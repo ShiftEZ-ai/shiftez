@@ -72,7 +72,7 @@ def session_context(data, shift):
         'locked': shift.get('locked', False)}
 
 
-def coverage_signature(rows, source_for, coverage_codes):
+def coverage_signature(rows, source_for, coverage_codes, who_key):
     """Different audiences or measured headcounts cannot share one inline repair."""
     facts = set()
     for row in rows:
@@ -83,7 +83,7 @@ def coverage_signature(rows, source_for, coverage_codes):
         actual = detail.get('available')
         # Historical/aggregate supervision evidence is not a headcount of the missing audience.
         if required is not None and actual is not None:
-            facts.add((json.dumps(source.get('who'), sort_keys=True), required, actual))
+            facts.add((who_key(source), required, actual))
     return tuple(sorted(facts))
 
 
@@ -123,12 +123,16 @@ def presentation(context, check, evidence, shift_ids, person_ids, template, *, l
     where = where_label(context, shift_ids)
     missing, facts, many = [], {}, {}
     from .finding_causes import COVERAGE_CODES
+    raw_sources = context.get('sources') if isinstance(context, dict) else None
+    sources_map = raw_sources if isinstance(raw_sources, dict) else {}
     for row in evidence:
         if row['code'] not in COVERAGE_CODES:
             continue
         detail = row.get('detail') or {}
-        source = (context.get('sources') or {}).get(json.dumps(
+        source = sources_map.get(json.dumps(
             [row.get('rule_id'), detail.get('line'), detail.get('slot')]), {})
+        if not isinstance(source, dict):
+            source = {}
         label, have = source.get('who_label'), detail.get('available')
         many[label] = source.get('who_many') or label
         need = detail.get('required', detail.get('target'))
@@ -202,6 +206,8 @@ def ordered_fixes(action, scope, evidence, *, safety, session_locks, adjust_unav
     cover = any((row.get('cause') or {}).get('eligible_people_basis') == 'potential_cover_known_records' for row in evidence)
     if scope.get('classification') == DUTIES_DURING_APPROVED_LEAVE:
         add('choose_cover')
+    if action == 'open_programmes':
+        add('open_programmes')
     if action == 'open_line':
         add('open_line')
     # A lead gap is a role decision on an existing seat.  It must open the

@@ -23,7 +23,7 @@ from .conftest import TEST_PASSWORD
 from .governance_support import identity, retirement_vote
 from .test_browser import (  # noqa: F401
     PAGE_LOAD_MS, add_filter, browser, condition, expect_loaded, fonts_ready, holding, live_server,
-    navigate, new_context, open_app, route_fetch, sign_in, wait_held,
+    navigate, new_context, open_app, route_fetch, sign_in, wait_held, wait_until,
 )
 from .test_browser_rule_catalogue import flag, rule_action, rules_action
 from .test_browser_rule_filter_builder import pick, rota_this_week
@@ -927,7 +927,7 @@ def test_measure_or_period_alone_refreshes_draft_reach(browser, live_server, h):
         loads = pop.get_by_role('option').filter(has_text=re.compile(r'\d+ of \d+'))
         for label, option, field, changed in (
                 ('Measure', 'Scheduled hours', 'measure', 'scheduled_hours'),
-                ('Period', 'Calendar month', 'period', {'kind': 'calendar_month'})):
+                ('Period', 'Day', 'period', {'kind': 'day'})):
             people.click()
             expect(pop.locator('.picker-foot')).to_contain_text('Reach fixture')
             expect(loads).not_to_have_count(0)
@@ -943,8 +943,14 @@ def test_measure_or_period_alone_refreshes_draft_reach(browser, live_server, h):
             assert draft['numbers'] == original['numbers']
             other = 'period' if field == 'measure' else 'measure'
             assert draft[other] == original[other]
-            people.click()
-            expect(pop.locator('.picker-foot')).to_have_text('today')
+            # The panel asks for its reach a moment after the page's own check, and a list opened before keeps what it had.
+            def reads_today():
+                people.click()
+                if pop.locator('.picker-foot').inner_text() == 'today':
+                    return True
+                page.keyboard.press('Escape')
+                expect(pop).to_have_count(0)
+            wait_until(page, reads_today, 'the list never showed the reach of the changed line')
             expect(pop.get_by_role('option').first).to_be_visible()
             expect(loads).to_have_count(0)
             page.reload()  # the saved line again
@@ -973,7 +979,7 @@ def test_role_permissions_on_catalogue_and_person_facts(browser, live_server, h,
     page.on('pageerror', lambda error: errors.append(str(error)))
     try:
         page.evaluate("location.hash='rules'")
-        if role in {'staff', 'installation_admin'}:
+        if role in {'staff', 'installation_admin', 'billing'}:
             expect(page.get_by_text('Restricted page', exact=True)).to_be_visible()
         else:
             expect(page.locator('#main li.rt-item')).to_have_count(3)
@@ -991,7 +997,7 @@ def test_role_permissions_on_catalogue_and_person_facts(browser, live_server, h,
                 expect(panel.get_by_role('button', name='Keep change', exact=True)).to_have_count(0)
                 expect(panel.locator('input:not([readonly]):not([disabled]):not([type=hidden]), textarea:not([readonly]):not([disabled]), select:not([disabled])')).to_have_count(0)
             panel.get_by_role('button', name='Close panel', exact=True).click()
-        if role == 'installation_admin':
+        if role in {'installation_admin', 'billing'}:
             main = page.locator('#main')
             main.evaluate("node => {node.removeAttribute('data-loaded-view'); location.hash='people';}")
             expect(main).to_have_attribute('data-loaded-view', 'restricted')

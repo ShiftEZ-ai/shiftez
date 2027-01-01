@@ -2,10 +2,12 @@ import {get,command,request,ApiError,rotaMeta,sessionChanged,sessionKey,onSessio
 import {weekdayOptions,el,button,note,select,area,check,showDialog,table,notify,field,formDialog,multi,toLocal,icon,plural,spanLabel,bidi,holdAfterPress} from './dom.js';
 import type {Row} from './types.js';
 import {conditionBuilder,scopeAsConditions} from './conditions.js';
-import {ruleConditionFields,safetyRule,type Context} from './forms.js';
+import {type Context} from './forms.js';
+import {ruleConditionFields,safetyRule} from './form_facts.js';
 import {candidateReview,diagnosticContext} from './candidate_review.js';
 import {clock,skeleton} from './loading.js';
 import {waitingWord,checkStoppedWords,checkEndedStopped,CHECK_AGAIN,USE_CHECKS,proposalProtection} from './rule_check_api.js';
+import {SOLVER_STATUSES as CONTRACT_SOLVER_STATUSES} from './generated.js';
 import {TERMS} from './terms.js';
 import {issueKey} from './findings.js';
 
@@ -48,7 +50,7 @@ export function findingsDiff(result:Row,name:(kind:string,id:string)=>string,zon
   return {added,existing};
 }
 type FactFinding={message:string;person:string;when:string;worse:boolean};
-const SOLVER_STATUSES=new Set(['OPTIMAL','FEASIBLE','INFEASIBLE','UNKNOWN']);
+const SOLVER_STATUSES:ReadonlySet<string>=new Set(CONTRACT_SOLVER_STATUSES);
 function factSolverStatus(result:Row):string{
   const status=result.checks?.proposed?.solver_status;
   return typeof status==='string'&&SOLVER_STATUSES.has(status)?status:'';
@@ -189,7 +191,7 @@ export async function ruleReview(given:Partial<Row>|Row[],canCheck:boolean,canAp
               definition.scope={conditions:who.read(),weekdays:scopeDays.values().map(Number),start_time:scopeStart.input.value,end_time:scopeEnd.input.value};
               if(ruleDays)definition.rule.weekdays=ruleDays.values().map(Number);
               for(const {key,control} of times)definition.rule[key]=control.input.value;
-              const checked=await request<{compatible:boolean;issues:Array<{message:string}>}>('/api/policies/check',{method:'POST',body:JSON.stringify({definition})});
+              const checked=await request<{compatible:boolean;issues:Array<{message:string}>}>('/api/policies/check',{method:'POST',body:JSON.stringify({policy_id:policy.id,definition,reply:'compact'})});
               if(!checked.compatible)throw new Error(checked.issues.map(i=>i.message).join(' '));
               const current=(await rotaMeta(w.id)).workspace;
               const queued=await command('job.create',{workspace_id:w.id,kind:'feasibility',check_seconds:Number(budget.input.value),rule_changes:[{policy_id:policy.id,expected_revision:policy.revision,definition}]},undefined,current.revision);

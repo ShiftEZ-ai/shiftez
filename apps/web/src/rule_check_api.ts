@@ -4,7 +4,7 @@
  *  here, so a contract change moves only this file. */
 import {get,request,command,serverChecking,rotaMeta,rotaWhole} from './api.js';
 import {couldntLoad} from './dom.js';
-import type {RuleLeavers,RuleLine,RuleLineEffectInput,PromoteAdjustmentInput,PromoteAdjustmentSeed,RotaSummary} from './generated.js';
+import type {AdjustmentRowEffect,RuleLeavers,RuleLine,RuleLineEffectInput,PromoteAdjustmentInput,PromoteAdjustmentSeed,RotaSummary} from './generated.js';
 import type {Row} from './types.js';
 
 /** How a line stands against the broader line with the same where: it takes over (`overrides`), or both apply and why. */
@@ -12,6 +12,8 @@ export type Relation={line_id:string;line_no:number;overrides:boolean;both_apply
   fix:null|'match_strength'|'match_settings';default_severity?:Record<string,string>;
   /** The stricter value that applies to this line when both lines remain active. */
   effective_numbers?:Record<string,number|null>;
+  /** When this line overrides a broader line for all its people only until an end date, the day that broader line holds again. */
+  holds_again_from?:string|null;
   /** maintenance: with `fix: match_settings`, the broader line's effective settings this line may take (copied as they are). */default_settings?:Record<string,unknown>};
 /** One draft whose dates overlap the line: what problems the change adds or clears. `status` and `started_at` come from the
  *  check job (elapsed time only, never an estimate). */
@@ -20,7 +22,9 @@ export type Effect={workspace_id:string;name:string;status?:string;clears?:numbe
   /** The number of problems in the approval comparison, which also checks staffing and candidate availability. */
   new_or_worse_count?:number;summary?:string|null;requires_acknowledgement?:boolean;
   /** Why activation is refused after a finished check (rule_effects review), or null. */
-  activation_blocker?:'RULE_INTRODUCES_CONFLICT'|'RULE_CHECK_FAILED'|'RULE_CHECK_UNRESOLVED'|null};
+  activation_blocker?:'RULE_INTRODUCES_CONFLICT'|'RULE_CHECK_FAILED'|'RULE_CHECK_UNRESOLVED'|null;
+  /** Server verdict on whether a rota adjustment clears the row it was opened from (#4935). */
+  row_effect?:AdjustmentRowEffect|null};
 /** The rule check (POST /api/rules/catalogue/{id}/check): `relations` by edited line id. */
 export type Checked={relations?:Record<string,Relation>};
 export const relationOf=(c:Checked|null|undefined,lineId:string):Relation|null=>c?.relations?.[lineId]??null;
@@ -248,11 +252,21 @@ export function effectWords(x:Effect):{text:string;tone:'ok'|'warn'|'err'|'neutr
   // A finished check that still refuses activation says why, never "No change" beside a disabled Approve.
   if(x.activation_blocker==='RULE_CHECK_FAILED')return {text:'Check failed',tone:'err'};
   if(x.activation_blocker)return {text:'Check incomplete',tone:'warn'};
+  if(x.row_effect){
+    if(x.row_effect.status==='no_number_clears_row')return {text:'No number clears this row',tone:'warn'};
+    if(x.row_effect.status==='does_not_clear_row')return {text:'Would not clear this row',tone:'warn'};
+    if(x.row_effect.status==='unresolved')return {text:'Check incomplete',tone:'warn'};
+    if(x.row_effect.status==='clears_row'&&!x.new_or_worse_count&&!x.adds&&!x.clears)return {text:'Clears this row',tone:'ok'};
+  }
   const adds=x.new_or_worse_count||x.adds;
   if(adds)return {text:`Adds ${adds} problem${adds===1?'':'s'}`,tone:'err'};
   if(x.clears)return {text:`Clears ${x.clears} problem${x.clears===1?'':'s'}`,tone:'ok'};
   return {text:'No change',tone:'neutral'};
 }
+/** The server's message (and next step, when no number can clear the row) for an adjustment that would not clear the
+ *  row it was opened from; null when it clears the row or has nothing to warn about. The client makes no rule of its own. */
+export const rowEffectText=(r?:AdjustmentRowEffect|null):string|null=>!r||r.status==='clears_row'?null
+  :[r.message,r.next_step].filter(Boolean).join(' ')||null;
 /** Whether every draft has a completed effect comparison. */
 export const effectReady=(rows:Effect[])=>rows.every(x=>!x.status||x.status==='ready');
 /** A draft whose check can be run again: not finished, or finished and still refused (a proven conflict stays until the rule changes). */
@@ -262,10 +276,10 @@ export const effectRecheckable=(x:Effect)=>x.activation_blocker!=='RULE_INTRODUC
  *  `subject`: who this line names ("Marta Turner"); `broader`: the broader line in words ("Internship ≥ 1"); `strength`: the
  *  number whose strength differs, both strengths in words; `differs`: what else keeps them apart (the reason `where_differs`
  *  stands for place, days and hours alike); `still`: what the broader line still asks ("Marta Turner still needs 1 duty"). */
-export function relationText(r:Relation,o:{subject:string;broader:string;strength?:{label:string;theirs:string;mine:string}|null;differs?:string;still?:string}):
+export function relationText(r:Relation,o:{subject:string;broader:string;strength?:{label:string;theirs:string;mine:string}|null;differs?:string;still?:string;holdsAgain?:string}):
   {warn:boolean;lead:string;link:string;tail:string;fix:string|null}{
   const link=`line ${r.line_no}`;
-  if(r.overrides)return {warn:false,lead:'Overrides ',link,tail:` for ${o.subject} · ${o.broader} at the same clinics`,fix:null};
+  if(r.overrides)return {warn:false,lead:'Overrides ',link,tail:` for ${o.subject} · ${o.broader} at the same clinics${o.holdsAgain?` (${link} holds again from ${o.holdsAgain})`:''}`,fix:null};
   if(r.reason==='safety')return {warn:true,lead:'Does not override ',link,tail:': safety lines all apply, so the stricter number binds.',fix:null};
   const why=r.reason==='strength_differs'&&o.strength?`its ${o.strength.label} is ${o.strength.theirs}, this one ${o.strength.mine}`
     :r.reason==='settings_differ'?'its settings differ':r.reason==='where_differs'&&o.differs||'they differ';
@@ -273,15 +287,31 @@ export function relationText(r:Relation,o:{subject:string;broader:string;strengt
   return {warn:true,lead:'Does not override ',link,tail:`: ${why}. Both apply${o.still?`, so ${o.still}`:''}.`,fix};
 }
 
-/** D8: the strength a new line's number starts with — the most specific broader line with the same where, days and hours
- *  that sets that number (the server applies the same default to an omitted level: rule_lines.default_line_strengths). */
-export function broaderStrength(line:RuleLine,lines:readonly RuleLine[],key:string,tier:(l:RuleLine)=>number):string|null{
+const datesOverlap=(a:Pick<RuleLine,'starts_on'|'ends_on'>,b:Pick<RuleLine,'starts_on'|'ends_on'>)=>
+  !(a.ends_on&&b.starts_on&&a.ends_on<=b.starts_on)&&!(b.ends_on&&a.starts_on&&b.ends_on<=a.starts_on);
+const coversDates=(a:Pick<RuleLine,'starts_on'|'ends_on'>,b:Pick<RuleLine,'starts_on'|'ends_on'>)=>
+  (!a.starts_on||!!b.starts_on&&a.starts_on<=b.starts_on)&&(!a.ends_on||!!b.ends_on&&b.ends_on<=a.ends_on);
+
+/** D8: the strength a new line's number starts with — the single constant strength of overlapping broader lines with
+ *  the same where, days and hours that cover all of this line's dates; 'inherit' when overlapping broader lines vary
+ *  across dates or do not cover every date; null when no overlapping broader line sets that number. */
+export function broaderStrengthChoice(line:RuleLine,lines:readonly RuleLine[],key:string,tier:(l:RuleLine)=>number):string|null{
   const same=(a:RuleLine,b:RuleLine)=>JSON.stringify(a.where||null)===JSON.stringify(b.where||null)
     &&JSON.stringify([...(a.weekdays?.length?a.weekdays:[0,1,2,3,4,5,6])].sort())===JSON.stringify([...(b.weekdays?.length?b.weekdays:[0,1,2,3,4,5,6])].sort())
     &&(a.start_time||'00:00')===(b.start_time||'00:00')&&(a.end_time||'24:00')===(b.end_time||'24:00');
   const t=tier(line);
-  const broader=lines.filter(l=>l.id!==line.id&&tier(l)<t&&l.numbers?.[key]&&same(l,line)).sort((a,b)=>tier(b)-tier(a));
-  return broader[0]?(broader[0].numbers[key].level??'mandatory'):null;
+  const broader=lines.filter(l=>l.id!==line.id&&tier(l)<t&&l.numbers?.[key]&&(key==='apply'||l.numbers[key].value!=null)&&same(l,line)&&datesOverlap(l,line));
+  if(!broader.length)return null;
+  const levels=new Set(broader.map(l=>l.numbers[key].level===undefined?'mandatory':l.numbers[key].level));
+  if(levels.has(null)||levels.size>1)return 'inherit';
+  const only=[...levels][0]!;
+  if(!broader.some(l=>coversDates(l,line)))return 'inherit';
+  return only;
+}
+
+export function broaderStrength(line:RuleLine,lines:readonly RuleLine[],key:string,tier:(l:RuleLine)=>number):string|null{
+  const chosen=broaderStrengthChoice(line,lines,key,tier);
+  return chosen==='inherit'?null:chosen;
 }
 
 // ---- Reach over the line's own dates (B3) ----
@@ -290,11 +320,14 @@ export const lineReachPath=(policyId:string,lineId:string,day:string)=>
   `/api/policies/reach?details=true&policy_id=${encodeURIComponent(policyId)}&line_id=${encodeURIComponent(lineId)}&day=${day}`;
 
 // ---- Relax for this person (B4) ----
+/** The row an adjustment form was opened from (Fix list cause and/or finding keys), checked by the server (#4935). */
+export type AdjustmentRowTarget={cause_id?:string;finding_keys?:string[]};
 export type RelaxTarget={rule_id:string;person_id:string;person_name?:string;binding_line_id:string;binding_line_no?:number;
   /** The blocker's number slot when the line has several (the server infers it only when unambiguous). */number?:string;
-  week_from?:string;week_to?:string;workspace_id:string;workspace_name?:string;workspace_revision?:number;relax_allowed?:boolean};
+  week_from?:string;week_to?:string;workspace_id:string;workspace_name?:string;workspace_revision?:number;relax_allowed?:boolean;
+  cause_id?:string;finding_keys?:string[]};
 /** D16: the rota-scoped adjustment (workspace.rule_adjust, line/person/period scope); the person supplies the amount. */
-export type Adjustment={policy_id:string;mode:'set'|'off'|'clear';amount?:number;line_id:string;number:string;person_id?:string;starts_on?:string;ends_on?:string};
+export type Adjustment={policy_id:string;mode:'set'|'off'|'clear';amount?:number;line_id?:string;number?:string;person_id?:string;starts_on?:string;ends_on?:string};
 /** The read-only prefill: the person line from the binding line (its where, settings and strength; the person; the
  *  blocker dates) for the department rule, and D16's `adjustment` seed for this rota (the default action). */
 export type RelaxSeed={catalogue_id:string;catalogue_version:number;expected_policy_id:string;expected_revision:number;
@@ -313,17 +346,22 @@ export const applyAdjustment=(workspaceId:string,revision:number,a:Adjustment,am
 /** One person the same adjustment could be made for, ranked by the server (a checked greedy lower bound, never a proof). */
 export type RankedFit={person_id:string;display_name:string;eligible_open_places:number;shift_ids:string[];cleared_checks:number;new_must_checks:number};
 export type AdjustmentPreview={revision:number;effect:{status:'ready'|'unresolved';clears:number;adds:number;effect:string;summary:string};
+  row_effect?:AdjustmentRowEffect|null;
   ranked_fit?:{candidates:RankedFit[];excluded:{person_id:string;code:string}[]}};
 /** D16: what the adjustment would do to this draft, nothing saved (POST /api/workspaces/{id}/adjustment-effect); with
- *  `fit`, the same adjustment ranked for each of those people. */
-export const previewAdjustment=(workspaceId:string,revision:number,a:Adjustment,amount:number,reason:string,fit:string[]=[])=>
+ *  `fit`, the same adjustment ranked for each of those people; with `target`, whether it clears the row opened from. */
+export const previewAdjustment=(workspaceId:string,revision:number,a:Adjustment,amount:number,reason:string,fit:string[]=[],target?:AdjustmentRowTarget,signal?:AbortSignal)=>
   request<AdjustmentPreview>(`/api/workspaces/${encodeURIComponent(workspaceId)}/adjustment-effect`,
-    {method:'POST',body:JSON.stringify({expected_revision:revision,adjustment:{...a,mode:'set',amount,reason},...(fit.length?{fit_person_ids:fit}:{})})});
+    {method:'POST',signal,body:JSON.stringify({expected_revision:revision,adjustment:{...a,mode:'set',amount,reason},
+      ...(fit.length?{fit_person_ids:fit}:{}),
+      ...(target?.cause_id?{cause_id:target.cause_id}:{}),
+      ...(target?.finding_keys?.length?{finding_keys:target.finding_keys}:{})})});
 /** The preview as the one Effect row of the rota it applies to. */
-export const adjustmentEffect=(workspaceId:string,name:string,revision:number,a:Adjustment,amount:number,reason:string)=>
-  previewAdjustment(workspaceId,revision,a,amount,reason)
+export const adjustmentEffect=(workspaceId:string,name:string,revision:number,a:Adjustment,amount:number,reason:string,target?:AdjustmentRowTarget,signal?:AbortSignal)=>
+  previewAdjustment(workspaceId,revision,a,amount,reason,[],target,signal)
   .then(r=>[{workspace_id:workspaceId,name,revision:r.revision,status:r.effect.status,clears:r.effect.clears,adds:r.effect.adds,
-    effect:(r.effect.adds?'adds':r.effect.clears?'clears':'no_change') as Effect['effect']}] as Effect[]);
+    effect:(r.effect.adds?'adds':r.effect.clears?'clears':'no_change') as Effect['effect'],
+    row_effect:r.row_effect??null}] as Effect[]);
 /** The workspace's revision when the caller has none (the adjustment is saved against it). */
 // The compact detail: the whole rota (megabytes on a real month) is never read for one number.
 export const workspaceRevision=(id:string)=>rotaMeta(id).then(r=>r.workspace.revision);

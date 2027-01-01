@@ -33,10 +33,20 @@ def _row(db, organisation_id):
 
 def effective(db, organisation_id) -> s.OrganisationSettings:
     """The organisation's settings with each default filled in."""
+    # A request can read the same settings through several permission and
+    # projection helpers. Keep one validated value for the transaction so the
+    # settings page does not re-read the sparse row for every helper call.
+    cache = db.info.get('_organisation_settings_cache')
+    if cache is not None and organisation_id in cache and not (db.new or db.dirty or db.deleted):
+        return cache[organisation_id].model_copy(deep=True)
     row = _row(db, organisation_id)
     # A newer release may have stored a setting this one does not know yet.
     known = s.OrganisationSettings.model_fields
-    return s.OrganisationSettings.model_validate({key: value for key, value in (row.values if row else {}).items() if key in known})
+    value = s.OrganisationSettings.model_validate(
+        {key: value for key, value in (row.values if row else {}).items() if key in known})
+    if not (db.new or db.dirty or db.deleted):
+        db.info.setdefault('_organisation_settings_cache', {})[organisation_id] = value.model_copy(deep=True)
+    return value
 
 
 def invitable(domains, email):
@@ -74,6 +84,7 @@ def change(db, actor, command):
               if kept is not None and kept != defaults.get(key)}
     changed = {name for name, given in details.items() if given != previous[name]}
     if changed or chosen != stored:
+        db.info.get('_organisation_settings_cache', {}).pop(organisation.id, None)
         for name in changed:
             setattr(organisation, DETAILS[name], details[name])
         if chosen != stored:
@@ -136,18 +147,31 @@ def overview(db, actor):
     """What the Organisation page shows beside the organisation itself: its settings, and each department with who
     administers it now."""
     require_editor(db, actor)
-    from .access import live_role_holder
+    from scripts.system_command import MAINTENANCE_ISSUER
     from .independence import today
     departments = list(db.scalars(select(m.Department).where(m.Department.organisation_id == actor.organisation_id)
                                   .order_by(func.lower(m.Department.name), m.Department.id)))
     ids = [department.id for department in departments]
     admins = {}
-    for binding, name in db.execute(select(m.RoleBinding, m.Identity.display_name)
-                                    .join(m.Identity, m.Identity.id == m.RoleBinding.identity_id)
-                                    .where(m.RoleBinding.department_id.in_(ids), m.RoleBinding.role == 'admin',
-                                           m.RoleBinding.revoked.is_(False)).order_by(m.Identity.display_name)):
-        if live_role_holder(db, binding, today(db, binding.department_id)):
-            admins.setdefault(binding.department_id, {})[binding.identity_id] = name
+    # All departments in an organisation share its timezone. Compute the local
+    # date once instead of once per department and once again per admin binding.
+    current_day = today(db, departments[0].id) if departments else None
+    if ids:
+        # Resolve the live-admin predicate in the same query. The previous
+        # projection loaded each binding's identity and managed account one at
+        # a time, which made organisation settings scale with admin count.
+        live_admins = select(m.RoleBinding.department_id, m.RoleBinding.identity_id,
+                             m.Identity.display_name).join(
+                                 m.Identity, m.Identity.id == m.RoleBinding.identity_id).outerjoin(
+                                 m.Account, m.Account.identity_id == m.Identity.id).where(
+            m.RoleBinding.department_id.in_(ids), m.RoleBinding.role == 'admin',
+            m.RoleBinding.revoked.is_(False), m.RoleBinding.starts_on <= current_day,
+            or_(m.RoleBinding.ends_on.is_(None), m.RoleBinding.ends_on > current_day),
+            m.Identity.disabled.is_(False),
+            m.Identity.issuer.not_in([SWAP_AUTOMATION_ISSUER, MAINTENANCE_ISSUER]),
+            or_(m.Account.id.is_(None), m.Account.accepted_at.is_not(None))).order_by(m.Identity.display_name)
+        for department_id, identity_id, name in db.execute(live_admins):
+            admins.setdefault(department_id, {})[identity_id] = name
     people = {identifier: count for identifier, count in db.execute(select(m.Department.id, select(func.count()).select_from(m.Person).where(
         m.Person.active.is_(True), department_person(actor.organisation_id, m.Department.id)).scalar_subquery())
         .where(m.Department.id.in_(ids)))}

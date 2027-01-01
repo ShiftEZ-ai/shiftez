@@ -222,6 +222,7 @@ def test_a_give_away_nobody_can_take_cannot_be_sent(browser, live_server, h):
         navigate(page, f'requests?new=1&type=swap&duty={ids[days[1].isoformat()]}')
         dialog = page.get_by_role('dialog')
         kind = dialog.get_by_label('Kind of offer')
+        expect(dialog.get_by_role('button', name='Send offer')).to_be_visible()
         if kind.count():
             kind.select_option(label='Give away · anyone eligible takes it')
             expect(dialog.get_by_label('Message to colleagues')).to_be_visible()

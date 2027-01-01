@@ -69,7 +69,7 @@ def test_outbox_failure_uses_savepoint_without_partial_notification_delivery(h,m
         worker.process_one(h.app.state.engine)
     with transaction(h.app.state.engine,write=True) as db:
         assert not db.scalar(select(m.Notification.id))
-        event=db.scalar(select(m.Outbox));assert event.state=='retry' and event.attempts==1
+        event=db.scalar(select(m.Outbox).where(m.Outbox.kind == 'publication'));assert event.state=='retry' and event.attempts==1
         event.next_attempt_at=m.now()-timedelta(seconds=1)
     worker.process_one(h.app.state.engine)
     assert len(h.get('staff','/api/notifications')['notifications'])==1

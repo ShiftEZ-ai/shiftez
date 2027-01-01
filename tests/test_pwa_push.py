@@ -22,6 +22,7 @@ from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 from fastapi.testclient import TestClient
 from PIL import Image
 from sqlalchemy import func, select, text, update
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.exc import DBAPIError
 
 from apps.api import models as m
@@ -104,7 +105,7 @@ def event(h, kind='availability', *, fan_out=True, **payload):
 
 
 def claims(h):
-    return retry_write(h.app.state.engine, lambda db: delivery.claim_batch(db, h.settings))
+    return delivery.claim_pending(h.app.state.engine, h.settings)
 
 
 def test_vapid_signature_audience_expiration_and_draining(ready):
@@ -193,10 +194,12 @@ def test_api_role_permissions_use_authoritative_catalogue(h, role):
     if login != role:
         with transaction(h.app.state.engine, write=True) as db:
             db.execute(update(m.RoleBinding).where(m.RoleBinding.identity_id == h.seed['identities'][login]).values(role=role))
-    # Every role reads the server-wide push switch: it explains silent desktop alerts and holds nothing personal.
-    assert h.get(login, '/api/me/push')['system_enabled'] is False
-    h.get(login, '/api/me/notification-preferences')
-    h.command(login, 'notification.preferences.update', {'department_id': h.seed['department_id'], 'reason': 'Choose own channels'}, revision=1)
+    # Every department role reads the server-wide push switch: it explains silent desktop alerts and holds nothing personal.
+    own = 403 if role == s.BILLING_ROLE else 200
+    push = h.get(login, '/api/me/push', status=own)
+    assert own == 403 or push['system_enabled'] is False
+    h.get(login, '/api/me/notification-preferences', status=own)
+    h.command(login, 'notification.preferences.update', {'department_id': h.seed['department_id'], 'reason': 'Choose own channels'}, revision=1, status=own)
     h.get(login, '/api/admin/notifications/policy', status=200 if role == 'admin' else 403)
     system = h.get(login, '/api/operator/pwa', status=200 if role == 'operator' else 403)
     changed = h.command(login, 'pwa.system.update', {'calendar_feeds_enabled': False, 'reason': 'Pause calendar feeds'},
@@ -314,7 +317,7 @@ def test_policy_versions_conflicts_undo_immutability_and_email_projection(ready)
         db.execute(update(m.NotificationPolicyVersion).values(reason='rewrite'))
 
 
-@pytest.mark.parametrize('status', [201, 404, 410, 429, 500, 403, 413])
+@pytest.mark.parametrize('status', [201, 404, 410, 429, 500, 401, 403, 413])
 def test_outbox_acceptance_expiry_retries_and_pause(ready, status):
     h = ready
     sub, _, _ = subscribe(h)
@@ -337,8 +340,9 @@ def test_outbox_acceptance_expiry_retries_and_pause(ready, status):
             assert child.state == 'failed'
         assert db.scalar(select(func.count()).select_from(m.Notification)) == count
         assert db.scalar(select(m.PushAttempt)).status == status
-        if status == 403:
-            assert db.get(m.PushProviderState, (claim['origin'], claim['key_id'])).paused
+        if status in (401, 403):
+            assert not db.get(m.PushProviderState, (claim['origin'], claim['key_id'])).paused
+            assert subscription.consecutive_failures == 1
     assert h.get('staff', '/api/me/push')['unread']['count'] == h.get('staff', '/api/notifications')['unread_total']
 
 
@@ -429,6 +433,22 @@ def test_claim_discards_legacy_push_fanned_out_from_an_off_period(ready, monkeyp
         child = db.get(m.Outbox, push.outbox_id)
         assert push.source_outbox_id == old
         assert (child.state, child.attempts, push.failure_code) == ('superseded', 0, 'PUSH_DISABLED_AT_ENQUEUE')
+
+
+def test_a_full_disk_while_claiming_cancels_no_push(ready, monkeypatch):
+    h = ready
+    subscribe(h)
+    event(h)
+    with monkeypatch.context() as during:
+        def full(*args):
+            fault = Exception('synthetic: disk full')
+            fault.sqlstate = '53100'
+            raise OperationalError('SELECT 1', {}, fault)
+        during.setattr(delivery, '_authorization', full)
+        assert claims(h) == []
+    assert claims(h) == []  # the organisation rests for some seconds
+    delivery.organisation_faults._RESTING.clear()
+    assert len(claims(h)) == 1
 
 
 def test_provider_timeout_keeps_stored_ceiling_and_bounds_transport(ready, monkeypatch):

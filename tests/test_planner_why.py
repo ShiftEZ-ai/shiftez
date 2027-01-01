@@ -32,6 +32,129 @@ def test_why_reuses_current_check_without_a_second_full_evaluation(h, monkeypatc
     assert result['sessions'][0]['shift_id'] == shift_id
 
 
+def test_why_reuses_the_cached_people_index_without_mutating_it(h, monkeypatch):
+    """A second Why click reuses the revision-bound index and checks out fresh trial caches."""
+    from apps.api.services import staffing
+
+    workspace = h.shift(h.workspace('Why index cache'), people=[h.seed['people'][0]])['workspace']
+    shift_id = h.detail(workspace)['shifts'][0]['id']
+    staffing._WHY_SOURCE_CACHE.clear()
+    staffing._WHY_RESULT_CACHE.clear()
+    calls = []
+    real = staffing.people_index
+
+    def counted(source):
+        calls.append(1)
+        return real(source)
+
+    monkeypatch.setattr(staffing, 'people_index', counted)
+    first = why(h, workspace, [shift_id])
+    second = why(h, workspace, [shift_id], person_id=h.seed['people'][1])
+    assert first['sessions'][0]['shift_id'] == second['sessions'][0]['shift_id'] == shift_id
+    assert calls == [1]
+    with staffing._WHY_CACHE_LOCK:
+        entries = list(staffing._WHY_SOURCE_CACHE.values())
+    assert len(entries) == 1 and entries[0]['base_index'] is not None
+
+
+def test_why_multi_session_runner_up_does_not_leak_candidate_presence_across_shifts(h):
+    """Multi-session Why checks out an index without a shared _assignment_presence_cache so
+    candidates evaluated on an earlier shift never reuse that shift's times on a later shift."""
+    from apps.api.services import staffing
+    from .test_staff_wishes import department_settings
+
+    h.command(
+        'admin',
+        'department.settings',
+        {**department_settings(h), 'generation_defaults': {'scoring': {'weights': {
+            'coverage': 2, 'rules': 0, 'fairness': 0, 'preferences': 1, 'stability': 0,
+        }}}},
+        h.seed['department_id'],
+        h.get('admin', '/api/me')['organisation']['revision'],
+    )
+    night_type = h.configure('assignment_types', {
+        'name': 'Synthetic night clinic',
+        'starts_on': '2020-01-01',
+        'definition': {'requirements': [{'minimum': 1}]},
+    })['record']['id']
+    h.policy({'kind': 'min_rest', 'hours': 12})
+    tired = h.seed['people'][0]
+    h.command('staff', 'wish.create', {
+        'person_id': tired,
+        'first_day': '2026-10-04',
+        'last_day': '2026-10-04',
+        'kind': 'prefer_shift_type',
+        'assignment_type_id': night_type,
+        'points': 10,
+    })
+    w = h.workspace('Why cap multi-session', '2026-10-04', '2026-10-06')
+    w = h.shift(w, '2026-10-04T08:00:00+02:00', '2026-10-04T20:00:00+02:00', people=[tired])['workspace']
+    w = h.shift(w, '2026-10-04T22:00:00+02:00', '2026-10-05T06:00:00+02:00', people=[tired], location=1, typ=night_type)['workspace']
+    w = h.lifecycle(h.detail(w)['workspace'], 'validate')['workspace']
+    day, night = sorted(h.detail(w)['shifts'], key=lambda s: s['start'])
+
+    staffing._WHY_SOURCE_CACHE.clear()
+    staffing._WHY_RESULT_CACHE.clear()
+    single_night = why(h, w, [night['id']], person_id=tired, runner_up=True)['sessions'][0]
+    expected_best = single_night['runner_up']
+    assert expected_best is not None
+    assert expected_best['point_difference'] < 0 < expected_best['uncapped_point_difference'], expected_best
+
+    # Warm-cache session tab click followed by multi-session "A person" with runner-up.
+    why(h, w, [day['id']])
+    warm_multi = why(h, w, [day['id'], night['id']], person_id=tired, runner_up=True)['sessions']
+    warm_night = next(row for row in warm_multi if row['shift_id'] == night['id'])
+    assert warm_night['score_status'] == 'complete'
+    assert warm_night['runner_up'] == expected_best
+
+    # Cold-cache multi-session check must match identically too.
+    staffing._WHY_SOURCE_CACHE.clear()
+    staffing._WHY_RESULT_CACHE.clear()
+    cold_multi = why(h, w, [day['id'], night['id']], person_id=tired, runner_up=True)['sessions']
+    cold_night = next(row for row in cold_multi if row['shift_id'] == night['id'])
+    assert cold_night['score_status'] == 'complete'
+    assert cold_night['runner_up'] == expected_best
+
+    with staffing._WHY_CACHE_LOCK:
+        base_index = next(iter(staffing._WHY_SOURCE_CACHE.values()))['base_index']
+    assert base_index is not None
+    assert '_assignment_presence_cache' not in staffing._checkout_staffing_index(base_index)['fast']
+    assert '_assignment_presence_cache' in staffing._checkout_staffing_index(base_index, target_shift=day)['fast']
+
+
+def test_why_cached_index_checkout_preserves_date_set_cache(h):
+    """Checking out a cached people_index preserves the prepared _date_set_cache structure."""
+    from apps.api.services import staffing
+
+    days = h.configure('date_sets', {
+        'name': 'Synthetic holiday set',
+        'entries': [{'name': 'Synthetic holiday', 'first_day': '2026-10-04', 'last_day': '2026-10-04'}],
+    })['record']
+    blocked = h.seed['people'][1]
+    h.policy(
+        {'kind': 'restriction'},
+        {'conditions': {'conditions': [
+            {'field': 'person_ids', 'values': [blocked]},
+            {'field': 'date_set_ids', 'values': [days['id']]},
+        ]}},
+    )
+    w = h.shift(h.workspace('Why date sets', '2026-10-04', '2026-10-06'), people=[h.seed['people'][0]])['workspace']
+    shift_id = h.detail(w)['shifts'][0]['id']
+    staffing._WHY_SOURCE_CACHE.clear()
+    staffing._WHY_RESULT_CACHE.clear()
+
+    first = why(h, w, [shift_id])['sessions'][0]
+    second = why(h, w, [shift_id], person_id=blocked)['sessions'][0]
+    first_blocked = next(row for row in first['rows'] if row['person_id'] == blocked)
+    second_blocked, = second['rows']
+    assert first_blocked['group'] == second_blocked['group'] == 'rule'
+    with staffing._WHY_CACHE_LOCK:
+        base_index = next(iter(staffing._WHY_SOURCE_CACHE.values()))['base_index']
+    checked_out = staffing._checkout_staffing_index(base_index)
+    assert 'first' in checked_out['fast']['_date_set_cache']
+    assert checked_out['fast']['_date_set_cache'] is not base_index['fast']['_date_set_cache']
+
+
 def test_why_rejects_cached_session_findings_outside_partial_scope(h):
     from apps.api.services import staffing
     from packages.contracts.schemas import WhyInput
@@ -171,6 +294,11 @@ def test_a_stored_check_follows_every_name_it_can_show(h):
             m.Policy: {**first, 'kind': 'max_hours', 'owner': 'Synthetic', 'source': 'Synthetic', 'status': 'retired',
                        'definition': {'rule': {'kind': 'max_hours', 'hours': 60, 'window_days': 7}, 'scope': {},
                                       'severity': 'advisory', 'exception_allowed': False}},
+            m.OrganisationComplianceFloor: {
+                'organisation_id': organisation, 'kind': 'min_rest', 'status': 'retired', 'starts_on': date(2020, 1, 1),
+                'definition': {'rule': {'kind': 'min_rest', 'hours': 11}, 'scope': {},
+                               'severity': 'mandatory', 'exception_allowed': False},
+                'proposed_by': h.seed['identities']['admin']},
             m.ProgrammeCalendarEntry: {'department_id': department, 'programme_id': programme.id, 'kind': 'academic_block',
                                        'starts_on': date(2026, 10, 4), 'ends_on': date(2026, 10, 11)},
         }
@@ -801,7 +929,9 @@ def test_why_stays_fast_at_department_scale(why_department_scale):
     assert len(session['rows']) == people and session['runner_up'] is None
     assert sum('effect' in row for row in session['rows']) == 12 and len(calls) == 13
     assert set(calls) == {shifts}
-    assert all(row['indexes'] == 1 for row in measurements.values())
+    # The first request builds the index.  Revision-bound source cache hits
+    # reuse it and check out fresh mutable trial state.
+    assert all(row['indexes'] <= 1 for row in measurements.values())
     assert measurements['default']['session_checks'] < 2 * shifts
     assert measurements['session']['session_checks'] < 2 * shifts
 

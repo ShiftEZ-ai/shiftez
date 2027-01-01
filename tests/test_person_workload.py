@@ -5,19 +5,22 @@ from time import process_time
 import uuid
 
 import pytest
-from sqlalchemy import event
 
 from apps.api import models as m
 from apps.api.auth import Actor
 from apps.api.db import transaction
-from apps.api.services.person_workload import _limits, _totals, read
+from apps.api.services.person_workload import _limits, _rota_display_end, _scope_mentions_person, _totals, read
 from packages.contracts.schemas import PERMISSIONS, ROLE_NAMES
 from packages.domain.quotas import METRIC_VERSION as QUOTA_METRIC_VERSION
 from packages.domain.time import aware, local_midnight
 from tests.governance_support import identity
+from tests.rota_strategies import policy as synthetic_policy, uid
+from tests.test_changes_inside_a_duty import SUNDAY, world as changed_rank_world
+from tests.test_replaced_limits import DUTIES, rota as replaced_limits_rota
 from tests.test_backend_reads_scale import insert_read_policies, read_department, scale_read_quota
 from tests.test_rule_templates import activate, propose
 from tests.test_performance_budget import python_budget
+from . import once_a_minute
 
 
 def endpoint(person, **query):
@@ -26,6 +29,116 @@ def endpoint(person, **query):
 
 def periods(result):
     return {row['key']: row for row in result['periods']}
+
+
+def test_workload_endpoint_accepts_duties_per_period_clinic_weekday_scope(h):
+    """A fixed duties-per-period maximum with a clinic and weekday scope must stay readable on a person record."""
+    from packages.domain.time import now
+
+    clinic = h.seed['services'][0]
+    first = now().astimezone().date().replace(day=1)
+    until = first.replace(year=first.year + 1).isoformat()
+    quota = {
+        'starts_on': first.isoformat(), 'ends_on': until, 'metric': 'duties',
+        'assignment_type_ids': [], 'participation': [], 'overtime': 'exclude',
+        'window_days': 28, 'window_alignment': 'fixed', 'prorate_department_days': False,
+        'reference_days': 28, 'rounding': 'nearest',
+    }
+    from .test_browser_rule_catalogue import catalogue_rule, line
+    rule = catalogue_rule(h, 'duties_per_period', [line(
+        {'max': {'value': 2, 'level': 'mandatory'}}, weekdays=[4, 5],
+        where={'conditions': [{'field': 'service_ids', 'values': [clinic]}]},
+        settings={'block_quota': quota}, starts_on=first.isoformat(), ends_on=until,
+    )])
+    from .test_browser_person_profile import related
+    related(h)
+    pubs = h.get('coordinator', '/api/publications')['publications']
+    starts_on = max(pubs, key=lambda p: p['starts_on'])['starts_on']
+    card = h.get('coordinator', f"/api/people/{h.seed['people'][0]}/card")
+    assert card['workload']
+    result = h.get('coordinator', f"/api/people/{h.seed['people'][0]}/workload?on={starts_on}")
+
+    assert result['person_id'] == h.seed['people'][0]
+    quota_rows = [row for period in result['periods'] for row in period['quotas']
+                  if row['policy_name'] == 'Duties per period']
+    assert quota_rows
+    assert all(row['scope']['service_ids'] == [clinic] and row['scope']['weekdays'] == [4, 5]
+               for row in quota_rows)
+
+
+def test_workload_keeps_unaffected_colleague_limit_when_another_person_changes_rank():
+    general = synthetic_policy('rank workload', {'kind': 'max_hours', 'hours': 40, 'window': 'week'},
+                               {'conditions': {'match': 'all', 'conditions': [
+                                   {'field': 'category_ids', 'op': 'any', 'values': [uid('rank')]}
+                               ]}})
+    data = changed_rank_world(SUNDAY, [general], [('p0', 'rank', 7)])
+    for membership in data['memberships']:
+        if membership['person_id'] == uid('p1'):
+            membership['category_id'] = uid('rank')
+    rows = _limits(data, uid('p1'), date(2027, 6, 14), date(2027, 6, 21))
+    assert [(row['maximum'], row['actual']) for row in rows] == [(40.0, 18.0)]
+
+
+def test_workload_shows_overridden_general_limit_when_person_has_zero_shifts():
+    general = synthetic_policy('general max hours', {'kind': 'max_hours', 'hours': 40, 'window': 'week'})
+    clinic = synthetic_policy('clinic max hours', {'kind': 'max_hours', 'hours': 48, 'window': 'week'}, DUTIES['a clinic'],
+                              overrides=[general['id']])
+    data = replaced_limits_rota([], [general, clinic])
+    rows = _limits(data, uid('p0'), date(2027, 6, 14), date(2027, 6, 21))
+    assert {(row['policy_name'], row['maximum'], row['actual']) for row in rows} == {
+        ('general max hours', 40.0, 0), ('clinic max hours', 48.0, 0)}
+
+
+def test_negative_person_selector_does_not_make_a_scope_person_specific():
+    """A selector excluding Bob still describes the general population for Alice's workload."""
+    scope = {'conditions': {'match': 'all', 'conditions': [
+        {'field': 'person_ids', 'op': 'none', 'values': [uid('bob')]},
+    ]}}
+    assert not _scope_mentions_person(scope, uid('alice'))
+
+
+@pytest.mark.parametrize('has_shifts', [True, False], ids=['with shifts', 'with zero shifts'])
+def test_workload_keeps_rank_limit_overridden_by_clinic_when_colleague_changes_rank(has_shifts):
+    """Rank-scoped 40 h overridden by Clinic A 48 h while p0 changes rank keeps p1's rank limit with or without shifts."""
+    general = synthetic_policy('rank max hours', {'kind': 'max_hours', 'hours': 40, 'window': 'week'},
+                               {'conditions': {'match': 'all', 'conditions': [
+                                   {'field': 'category_ids', 'op': 'any', 'values': [uid('rank')]},
+                               ]}})
+    clinic = synthetic_policy('clinic max hours', {'kind': 'max_hours', 'hours': 48, 'window': 'week'},
+                              DUTIES['a clinic'], overrides=[general['id']])
+    data = changed_rank_world(SUNDAY if has_shifts else [], [general, clinic], [('p0', 'rank', 7)])
+    for membership in data['memberships']:
+        if membership['person_id'] == uid('p1'):
+            membership['category_id'] = uid('rank')
+    rows = _limits(data, uid('p1'), date(2027, 6, 14), date(2027, 6, 21))
+    by_name = {row['policy_name']: (row['maximum'], row['actual']) for row in rows}
+    assert by_name['rank max hours'][0] == 40.0
+    assert by_name['clinic max hours'][0] == 48.0
+    if not has_shifts:
+        assert by_name == {'rank max hours': (40.0, 0), 'clinic max hours': (48.0, 0)}
+
+
+def test_workload_preserves_explicit_person_exclusion_rule_for_other_people():
+    """An explicit `person_ids op='none' [p0]` rule stays visible for p1 and hidden for p0."""
+    excluded = synthetic_policy('everyone except p0', {'kind': 'max_hours', 'hours': 36, 'window': 'week'},
+                                {'conditions': {'match': 'all', 'conditions': [
+                                    {'field': 'person_ids', 'op': 'none', 'values': [uid('p0')]},
+                                ]}})
+    data = changed_rank_world(SUNDAY, [excluded], [])
+    alice_rows = _limits(data, uid('p1'), date(2027, 6, 14), date(2027, 6, 21))
+    bob_rows = _limits(data, uid('p0'), date(2027, 6, 14), date(2027, 6, 21))
+    assert [(row['policy_name'], row['maximum'], row['actual']) for row in alice_rows] == [
+        ('everyone except p0', 36.0, 18.0)]
+    assert bob_rows == []
+
+
+
+def test_person_workload_does_not_mutate_the_input_snapshot():
+    general = synthetic_policy('immutable max hours', {'kind': 'max_hours', 'hours': 40, 'window': 'week'})
+    data = changed_rank_world(SUNDAY, [general], [('p0', 'rank', 7)])
+    before = copy.deepcopy(data)
+    _limits(data, uid('p0'), date(2027, 6, 14), date(2027, 6, 21))
+    assert data == before
 
 
 @pytest.mark.parametrize('role', ROLE_NAMES)
@@ -85,6 +198,64 @@ def test_workload_uses_effective_until_for_replaced_rotas(h):
     result = periods(h.get('coordinator', endpoint(person)))
     assert result['this_month']['totals']['duties'] == 2  # October 4 + 9; October 8 is no longer in force.
     assert result['this_rota']['ends_on'] == '2026-10-07'
+
+
+def test_workload_rota_period_reaches_the_limit_window_of_an_overnight_duty(h):
+    person = h.seed['people'][0]
+    workspace = h.workspace('Synthetic Sunday night', '2026-10-04', '2026-10-13')
+    workspace = h.shift(workspace, '2026-10-11T22:00:00+02:00', '2026-10-12T06:00:00+02:00',
+                        people=[person])['workspace']
+    h.publish(workspace)
+    h.policy({'kind': 'max_hours', 'hours': 4}, {'person_id': person}, severity='advisory')
+
+    rota = periods(h.get('coordinator', endpoint(person)))['this_rota']
+
+    assert rota['starts_on'] == '2026-10-04'
+    assert rota['ends_on'] == '2026-10-18'
+
+
+def test_limits_returns_every_week_in_a_four_week_range(h):
+    person = h.seed['people'][0]
+    workspace = h.workspace('Synthetic four week ceiling', '2026-10-04', '2026-11-01')
+    for day in (4, 11, 18, 25):
+        workspace = h.shift(workspace, f'2026-10-{day:02d}T08:00:00+02:00',
+                            f'2026-10-{day:02d}T12:00:00+02:00', people=[person])['workspace']
+    policy = h.policy({'kind': 'max_duties', 'maximum': 2, 'window': 'week'}, {'person_id': person})
+    data = h.snapshot(workspace)
+    rows = [row for row in _limits(data, person, date(2026, 10, 4), date(2026, 11, 1))
+            if row['policy_id'] == policy['id']]
+    assert len(rows) == 4
+    starts = [datetime.fromisoformat(row['start']) for row in rows]
+    assert len({start.date() for start in starts}) == 4
+    assert [later - earlier for earlier, later in zip(starts, starts[1:])] == [timedelta(days=7)] * 3
+
+
+def test_workload_rota_period_reaches_the_month_quota_of_an_overnight_duty(h):
+    person = h.seed['people'][0]
+    workspace = h.workspace('Synthetic Sunday night quota', '2026-10-04', '2026-10-13')
+    workspace = h.shift(workspace, '2026-10-11T22:00:00+02:00', '2026-10-12T06:00:00+02:00',
+                        people=[person])['workspace']
+    h.publish(workspace)
+    h.policy({'kind': 'block_quota', 'starts_on': '2026-10-01', 'ends_on': '2026-11-01',
+              'metric': 'duties', 'comparison': 'target', 'amount': 1}, {'person_id': person}, severity='advisory')
+
+    rota = periods(h.get('coordinator', endpoint(person)))['this_rota']
+
+    assert rota['ends_on'] == '2026-11-01'
+    assert any(row['starts_on'] == '2026-10-01' and row['ends_on'] == '2026-11-01'
+               for row in rota['quotas'])
+
+
+def test_rota_display_end_includes_a_quota_window_reached_by_an_overnight_duty():
+    person = 'synthetic-person'
+    data = {'organisation': {'timezone': 'Etc/GMT-2', 'week_start': 6}, 'policies': []}
+    shifts = [{'start': '2026-10-11T22:00:00+02:00', 'end': '2026-10-12T06:00:00+02:00',
+               'participants': [{'person_id': person, 'start': '2026-10-11T22:00:00+02:00',
+                                 'end': '2026-10-12T06:00:00+02:00'}]}]
+
+    assert _rota_display_end(data, person, date(2026, 10, 4), date(2026, 10, 12), shifts,
+                             [(local_midnight(date(2026, 10, 1), 'Etc/GMT-2'),
+                               local_midnight(date(2026, 11, 1), 'Etc/GMT-2'))]) == date(2026, 11, 1)
 
 
 def test_workload_compares_exact_quota_bounds_and_dated_person_line_limits(h):
@@ -206,14 +377,14 @@ def person_workload_scale(scale_harness):
     statements = []
     def count_statement(conn, cursor, statement, parameters, context, executemany):
         statements.append(statement)
-    event.listen(h.app.state.engine, 'before_cursor_execute', count_statement)
+    once_a_minute.listen(h.app.state.engine, count_statement)
     try:
         started = process_time()
         with transaction(h.app.state.engine) as db:
             result = read(db, actor, people[0], on=date(2026, 10, 6))
         elapsed = process_time() - started
     finally:
-        event.remove(h.app.state.engine, 'before_cursor_execute', count_statement)
+        once_a_minute.remove(h.app.state.engine, count_statement)
     return result, statements, elapsed
 
 
@@ -263,3 +434,37 @@ def test_department_scale_workload_bounds_duty_applicability(scale_harness, monk
         and 'proration' in row and 0 < row['amount'] < row['proration']['configured_amount']
         for row in rota['quotas'])
     assert 0 < calls <= 2_000, f'{calls} duty applicability checks for one person with 1,000 department rules'
+
+
+def test_workload_resolves_department_rules_once_for_every_period(scale_harness, monkeypatch):
+    from apps.api.services import person_workload
+    from packages.domain import conditions
+
+    h = scale_harness('h')
+    w = read_department(h, quota=True)
+    person = h.seed['people'][0]
+    resolved, indexed, offered = [], [], []
+    active, index, offers = person_workload.active_rules, conditions.source_index, person_workload.offered_context
+
+    def counted_rules(policies, *args, context=None, **kwargs):
+        rules = active(policies, *args, context=context, **kwargs)
+        # Every period reads this one list, so resolving it again must change nothing.
+        assert active(rules, context={**context, 'policies': rules}) == rules
+        resolved.append(rules)
+        return rules
+
+    def counted_index(policies, cache=None):
+        assert cache is not None, 'An unshared index is rebuilt from every rule for each line it is asked about'
+        indexed.append(id(policies))
+        return index(policies, cache)
+
+    def counted_offers(data):
+        offered.append(data)
+        return offers(data)
+
+    monkeypatch.setattr(person_workload, 'active_rules', counted_rules)
+    monkeypatch.setattr(conditions, 'source_index', counted_index)
+    monkeypatch.setattr(person_workload, 'offered_context', counted_offers)
+    result = h.get('coordinator', endpoint(person, workspace_id=w['id']))
+    assert len(result['periods']) == 4 and any(row['limits'] for row in result['periods'])
+    assert len(resolved) <= 3 and len(offered) <= 2

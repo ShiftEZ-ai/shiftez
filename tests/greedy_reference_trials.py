@@ -50,14 +50,17 @@ class Recheck:
         live = [s for s in data['shifts'] if not inactive(s) and s['id'] in focus]
         self.spans = [(aware(s['start']), aware(s['end']), s['id']) for s in live]
         people = set(data['people']) | {p['person_id'] for s in data['shifts'] for p in s['participants']}
-        self.parts = self._check({s['id'] for s in live}, people)
+        self.parts = self._check({s['id'] for s in live}, people, include_unkeyed=True)
 
-    def _check(self, shift_ids, people):
+    def _check(self, shift_ids, people, *, include_unkeyed=False):
         r = evaluate({**self.data, '_partial': {'shifts': shift_ids, 'people': people},
                       '_on_scoped_cover_gap': self.on_scoped_cover_gap}, explain_findings=False)
-        sessions, persons, rows = {i: [] for i in shift_ids}, {i: [] for i in [*people, None]}, {i: [] for i in people}
+        sessions = {i: [] for i in [*shift_ids, None] if include_unkeyed or i is not None}
+        persons, rows = {i: [] for i in [*people, None]}, {i: [] for i in people}
         for f in r['session_findings']:
-            sessions[f['shift_id']].append(f)
+            shift_id = f.get('shift_id')
+            if shift_id is not None or include_unkeyed:
+                sessions.setdefault(shift_id, []).append(f)
         for f in r['person_findings']:
             persons.setdefault(f['person_id'], []).append(f)
         for row in (r['quota_report'] or {}).get('rows', []):

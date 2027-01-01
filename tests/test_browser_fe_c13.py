@@ -5,7 +5,7 @@ import pytest
 from playwright.sync_api import expect
 
 from .browser_seed import seeded
-from .test_browser import browser, live_server, sign_in, navigate, keyboard_focus, wait_held  # noqa: F401
+from .test_browser import browser, live_server, sign_in, navigate, keyboard_focus, route_fetch, wait_held  # noqa: F401
 from .legend_guard import legend_entries
 from .test_browser import whole_list, view_settings, pick_calendar_layout, close_popover
 from .test_browser import fix_pill
@@ -167,6 +167,9 @@ def test_help_shows_on_keyboard_focus_and_not_on_focus_the_app_sets(browser, liv
         page.route('**/api/publications/*/coverage', lambda route: held.append(route))
         navigate(page, 'schedule/week/2026-10-05')
         wait_held(page, held)
+        fold = page.locator('.dt-fold')  # a phone's tools, opened without a press: what follows is about focus the app sets
+        if fold.count():
+            fold.evaluate('b => b.click()')
         target = page.locator('#main button.dt-tool').and_(page.get_by_role('button', name=re.compile('^View settings')))
         expect(target).to_be_visible()
         tip = target.get_attribute('data-tip')
@@ -181,8 +184,9 @@ def test_help_shows_on_keyboard_focus_and_not_on_focus_the_app_sets(browser, liv
         expect(page.get_by_role('tooltip')).to_have_text(tip)
         # WCAG 2.4.3 / 2.4.7: the background redraw rebuilds the toolbar; keyboard focus stays on View settings, visibly.
         target.evaluate('b => {window.focusedBeforeRedraw = b;}')
-        for route in held:
-            route.continue_()
+        for route in held:  # with news: one that only repeats what the page shows draws nothing again
+            reply = route_fetch(route)
+            route.fulfill(response=reply, json={**reply.json(), 'rules_note': 'Synthetic note.'})
         page.wait_for_function('() => !window.focusedBeforeRedraw.isConnected')  # the toolbar was rebuilt
         expect(target).to_be_focused()
         assert target.evaluate("b => b.matches(':focus-visible')")

@@ -1,6 +1,7 @@
 import {el,select,multiPick,iconButton,button,icon,menu as openMenu,opens,departmentToday,departmentTimeZone,toLocal,rankColour,type Choice,type IconName,type MenuItem} from './dom.js';
 import type {Condition,Conditions,RelativeOperand,ConditionDateParseResult} from './generated.js';
-import {CONDITION_FIELD_DEFINITIONS,CONDITION_OPERATORS,RELATIVE_TOKEN_CATALOGUE,TABLE_CONDITION_DEFINITIONS} from './generated.js';
+import {CONDITION_FIELD_DEFINITIONS,CONDITION_OPERATORS,RELATIVE_TOKEN_CATALOGUE} from './generated.js';
+import {TABLE_CONDITION_DEFINITIONS} from './generated_tables.js';
 import {openPicker} from './picker.js';
 import {dateInput,dateValue,parseDay,showDay,lastIncludedDate} from './date_picker.js';
 import {background,request,sessionKey,sessionChanged,onSessionReset} from './api.js';
@@ -172,12 +173,15 @@ export function treeMatches(n:Condition|Conditions,line:(c:Condition)=>boolean):
  *  in the browser). `got`: the row's values for the field, dates as yyyy-mm-dd. */
 export function lineMatches(c:Condition,got:unknown[],kind:ValueKind=kindOf(undefined,c.field),scope?:ResolveScope,ids?:unknown[]):boolean{
   const op=c.op||'any',present=(v:unknown)=>v!==null&&v!==undefined&&v!=='',held=got.filter(present);
+  // People rows keep display-name tags for presentation and canonical tag IDs
+  // in `tag_ids` for authored rule conditions. Compare both when available.
+  const comparedHeld=c.field==='tags'&&ids?.length?[...held,...ids.filter(present)]:held;
   // Is empty reads the row's own values (its ids when it has them), never a placeholder shown for none ("No current rank").
   if(op==='empty'||op==='not_empty'){const raw=(ids??got).filter(present);return op==='empty'?!raw.length:raw.length>0;}
   const same=comparable(c.field);
-  if(c.value===undefined||c.value===null){const have=held.map(same),want=c.values.map(same);  // tags as the server reads them
+  if(c.value===undefined||c.value===null){const have=comparedHeld.map(same),want=c.values.map(same);  // tags as the server reads them
     return op==='none'?!want.some(v=>have.includes(v)):op==='all'?want.length>0&&want.every(v=>have.includes(v)):!want.length||want.some(v=>have.includes(v));}
-  if(!held.length)return op==='none'||op==='is_not'||op==='not_contains';
+  if(!comparedHeld.length)return op==='none'||op==='is_not'||op==='not_contains';
   const operands=Array.isArray(c.value)?c.value:[c.value];
   if(kind==='date'){
     // A relative value not resolved yet (or decided per duty) holds back nothing until the server answers.
@@ -194,7 +198,7 @@ export function lineMatches(c:Condition,got:unknown[],kind:ValueKind=kindOf(unde
     return held.map(Number).some(v=>op==='between'?v>=lo&&v<=hi:op==='gt'?v>w:op==='gte'?v>=w:op==='lt'?v<w:op==='lte'?v<=w:op==='is_not'?v!==w:v===w);}
   if(kind==='text'){const w=String(absolute(operands[0])).toLowerCase();
     return held.map(v=>String(v).toLowerCase()).some(v=>op==='contains'?v.includes(w):op==='not_contains'?!v.includes(w):op==='starts_with'?v.startsWith(w):op==='ends_with'?v.endsWith(w):op==='is_not'?v!==w:v===w);}
-  const want=literalValues(c).map(same),have=held.map(same);
+  const want=literalValues(c).map(same),have=comparedHeld.map(same);
   return negativeOp(op)?!want.some(v=>have.includes(v)):op==='all'?want.length>0&&want.every(v=>have.includes(v)):want.some(v=>have.includes(v));
 }
 
@@ -242,7 +246,9 @@ export type BuilderOptions={
   /** Where the conditions are evaluated: which relative values the value picker offers (the viewer's, per the server's
    *  catalogue; rules and audiences only "relative to the duty"). Absent: exact values only. */context?:ConditionContext;
   /** The day dated facts are read on (the list's As of), the record type and the list's own table (its columns), for the
-   *  viewer's values. */asOf?:()=>string;collection?:string;tableKey?:string};
+   *  viewer's values. */asOf?:()=>string;collection?:string;tableKey?:string;
+  /** Names this builder where its own changes redraw the page it stands on: the value list that is open then stays open,
+   *  on the same line of the builder that takes this one's place. Absent: the list closes with its builder. */keep?:string};
 
 /** A value's own key while its line exists: focus finds it again after a redraw, also when its dates change its name. */
 let valueKeys=0;
@@ -276,6 +282,10 @@ export function conditionBuilder(fields:ConditionField[],given?:Conditions|null,
   const relativeOf=(f:ConditionField)=>o.context&&o.context!=='rule'?tokensFor(tokens,f):[];
   const nodes=new WeakMap<Condition,HTMLElement>(),keys=new WeakMap<Condition,number>();
   const focusKey=(c:Condition,at:0|1)=>{if(!keys.has(c))keys.set(c,++valueKeys);return `cond-value-${keys.get(c)}-${at}`;};
+  /** A line's value list by its field and its place among the lines `read` keeps: the next builder is made from those. */
+  const listKey=(c:Condition)=>{if(!o.keep)return undefined;
+    const lines=(t:Conditions):Condition[]=>t.conditions.flatMap(n=>isGroup(n)?lines(n):[n]),all=lines(model),kept=(x:Condition)=>NO_VALUE.has(x.op||'any')||x.value!=null||x.values.length>0;
+    return `${o.keep}:${c.field}:${all.slice(0,all.indexOf(c)).filter(kept).length}`;};
   const valueOf=(c:Condition,at:0|1)=>nodes.get(c)?.querySelectorAll<HTMLElement>('.pick-button,.cond-value')[at];
   /** A value asked for before the viewer's values are in (issue 4284): it shows that it is loading and opens once they
    *  are, unless the person has gone on meanwhile (another press, Tab, Escape, focus outside its line). */
@@ -423,7 +433,7 @@ export function conditionBuilder(fields:ConditionField[],given?:Conditions|null,
         const offered=[...rel,...exact.filter(x=>!hidden.includes(x))];
         const foot=()=>hidden.length&&!offered.includes(hidden[0])?el('p',{class:'picker-foot hint'},`${f.inactive!.count} inactive ${f.inactive!.noun[f.inactive!.count===1?0:1]} not shown · `,
           button('Show',()=>{offered.push(...hidden);values!.open();},'',{class:'link-button'})):null;
-        values=multiPick(f.label,offered,picked,undefined,'Choose…',!!f.creatable,foot);
+        values=multiPick(f.label,offered,picked,undefined,'Choose…',!!f.creatable,foot,listKey(c));
         values.wrap.classList.add('cond-values');
         values.wrap.addEventListener('change',()=>{const v=values!.values(),r=v.find(x=>x.startsWith('@'));
           if(r){c.value={kind:'relative',token:r.slice(1)} as Condition['value'];c.values=[];delete c.count;delete c.entry_names;if(c.op==='all')c.op='any';}
@@ -605,8 +615,10 @@ export function withoutFields(tree:Conditions|null|undefined,keys:string[]):Cond
 
 /** The entries a date-set line narrows to, in words: " (Eid al-Fitr, National Day)"; every entry: nothing. */
 export const entriesWords=(c:Condition)=>c.entry_names?.length?` (${c.entry_names.join(', ')})`:'';
+/** Every picked value of a condition tree with its field, nested groups included (search, printed terms). */
+export const operands=(t:Conditions|null|undefined):{field:string;value:string}[]=>(t?.conditions||[]).flatMap(c=>'conditions' in c?operands(c):(c.values||[]).map(v=>({field:c.field,value:String(v)})));
 /** The word before a where: "on Public holidays" for a date set (a day, not a place), "at" for every other where. */
-export const isDateCondition=(c:Condition|Conditions)=>!('conditions' in c)&&c.field==='date_set_ids'&&c.op!=='none';
+export const isDateCondition=(c:Condition|Conditions)=>!('conditions' in c)&&c.field==='date_set_ids'&&!negativeOp(c.op);
 export const placeWord=(tree:Conditions|null|undefined)=>{const c=tree?.conditions?.[0];return !c?'at':isDateCondition(c)?'on':!('conditions' in c)&&c.field==='date'?'when':'at';};
 
 /** A condition tree in plain words: "Rank is any of R1, R2 · Tag has all of #a + #b · except rank Consultants ·
@@ -615,9 +627,9 @@ export function conditionsText(tree:Conditions|null|undefined,label:(field:strin
   if(!tree?.conditions?.length)return '';
   return tree.conditions.map(c=>'conditions' in c?'('+conditionsText(c,label,fieldLabel)+')'+(c.count==='each'?' each':'')
     :NO_VALUE.has(c.op||'any')?`${fieldLabel(c.field)} ${opWord(c.op!).toLowerCase()}`
-    :c.value!=null?`${fieldLabel(c.field)} ${opWord(c.op||'any').toLowerCase()} ${[c.value].flat().map(x=>operandText(x,v=>label(c.field,v))).join(' and ')}`
-    :(c.op==='none'?'except '+fieldLabel(c.field).toLowerCase()+' ':fieldLabel(c.field)+(c.op==='all'?' has all of ':c.values.length>1?' is any of ':' is '))
-      +c.values.map(v=>label(c.field,v)).join(c.op==='all'?' + ':', ')+entriesWords(c)+(c.count==='each'&&c.op!=='none'?' each':'')).join(tree.match==='any'?' or ':' · ');
+    :c.value!=null?`${fieldLabel(c.field)} ${opWord(c.op||'any').toLowerCase()} ${[c.value].flat().map(x=>operandText(x,v=>label(c.field,v))).join(' and ')}${entriesWords(c)}`
+    :(negativeOp(c.op)?'except '+fieldLabel(c.field).toLowerCase()+' ':fieldLabel(c.field)+(c.op==='all'?' has all of ':c.values.length>1?' is any of ':' is '))
+      +c.values.map(v=>label(c.field,v)).join(c.op==='all'?' + ':', ')+entriesWords(c)+(c.count==='each'&&!negativeOp(c.op)?' each':'')).join(tree.match==='any'?' or ':' · ');
 }
 
 /** A scope in one short line, the one summary every surface shows (Recent runs, a run's setup line): one value is named
@@ -629,7 +641,7 @@ export function conditionsSummary(tree:Conditions|null|undefined,label:(field:st
     if(isGroup(c))return conditionsSummary(c,label);
     if(NO_VALUE.has(c.op||'any')||c.value!=null||!c.values?.length)return conditionsText({match:'all',conditions:[c]},label);
     const counted=c.values.length===1?label(c.field,c.values[0]):`${c.values.length} ${(DEFS.get(c.field) as {plural?:string}|undefined)?.plural||c.field}`;
-    return c.op==='none'?`except ${counted}`:counted;}).join(tree.match==='any'?' or ':' · ');
+    return negativeOp(c.op)?`except ${counted}`:counted;}).join(tree.match==='any'?' or ':' · ');
 }
 /** What a saved view's relative values mean today, for its menu: "1–31 Oct" for its first relative date, "per viewer"
  *  for a viewer's value (Me, My clinics); '' when it holds none (it is fixed). */

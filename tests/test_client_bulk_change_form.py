@@ -41,6 +41,31 @@ assert.deepEqual(await preview(),[{field:'numbers',how:'set',value:{max:{value:6
 """)
 
 
+def test_a_waiting_rule_preview_with_missing_leavers_fails_closed(client_modules):
+    run(client_modules, r"""
+const {policyLineLeaverNotice}=await mod('bulk_change.js');
+const node=policyLineLeaverNotice({collection:'policy_lines'},[{index:0,result:'waiting',leavers:undefined}]);
+assert.ok(node);assert.match(node.textContent,/could not be worked out/);
+""")
+
+
+def test_active_rule_number_warning_reads_the_proposed_record_for_added_line_words(client_modules):
+    run(client_modules, r"""
+const bulk=await mod('bulk.js'),{ruleNumberPreviewNotice}=await mod('bulk_rule.js'),{RULE_CATALOGUE_V2}=await mod('generated_tables.js');
+bulk.setBulkContext({...bulk.bulkContext(),labelOf:(_,id)=>id});
+const entry=RULE_CATALOGUE_V2.find(e=>e.id==='duties_per_week');
+const old={id:'old-line',measure:'duties',period:{kind:'calendar_week'},numbers:{max:{value:5,level:'mandatory'}},who:{match:'all',conditions:[]}};
+const added={id:'added-line',measure:'duties',period:{kind:'calendar_week'},numbers:{max:{value:7,level:'mandatory'}},starts_on:'2026-11-01',who:{match:'all',conditions:[]}};
+const active={definition:{rule:{lines:[old],settings:{}}}},proposed={definition:{rule:{lines:[old,added],settings:{}}}};
+const row={result:'waiting',record:active,after:{'rule.propose':proposed},results:[{record:proposed}],leavers:{complete:true,leave:[{
+  line_id:'old-line',number:'max',after:'partly',people:1,person_ids:['p1'],
+  now:[{line_id:'added-line',number:'max',level:'mandatory'}],days:[{starts_on:'2026-11-01',ends_on:null}],left_out_of:[]}],join:[]}};
+const e={...entry,rule:{id:'policy-1',revision:2,...active},proposed:null,reach:{},people:1,overlaps:0};
+const node=ruleNumberPreviewNotice(e,[added],[row]),text=node?.textContent||'';
+assert.match(text,/at most 7\b/);assert.match(text,/from 1 Nov 2026/);assert.doesNotMatch(text,/a line not shown here/);
+""")
+
+
 def test_add_to_programme_sends_the_action_and_its_inputs(client_modules):
     """The last day filled in is the last one included: it is sent as the day after."""
     run(client_modules, FORM + r"""
@@ -81,7 +106,7 @@ assert.match(words,/08:00.*10:15/);assert.doesNotMatch(words,/06:00/);
 def test_their_workflow_records_open_on_the_collections_first_statuses(client_modules, child):
     """Proposed, Active, Approved…: never Current / Future, and counted as the list's own filter, not as one the reader set."""
     run(client_modules, FORM + f"const child={json.dumps(child)};" + r"""
-const {relatedPage}=await mod('bulk_children.js'),{BULK_COLLECTIONS}=await mod('generated.js');
+const {relatedPage}=await mod('bulk_children.js'),{BULK_COLLECTIONS}=await mod('generated_tables.js');
 const status=BULK_COLLECTIONS[child].status,first=status.defaults.map(v=>status.options.find(o=>o.value===v).label);
 let asked;globalThis.fetch=async(path,options)=>{if(!path.includes('/bulk/rows'))return json({views:[],defaults:{},tokens:[]});
   asked=JSON.parse(options.body).selection.where;return json({count:2,rows:status.defaults.map(v=>({id:v,revision:1,person_id:'p',status:v}))});};
@@ -128,4 +153,28 @@ pop.querySelectorAll('.pick-button').at(-1).click();await settle();
 document.querySelectorAll('[role=option]').find(o=>o.textContent==='Waiting for approval').click();await settle();await tick(300);
 assert.deepEqual(JSON.parse(asked).conditions,{match:'all',conditions:[{field:'stage',op:'none',values:['waiting']}]});
 assert.match(main.textContent,/Declined/);
+""")
+
+
+def test_an_empty_number_is_asked_for_at_the_field_and_never_sent_as_zero(client_modules):
+    run(client_modules, FORM + r"""
+const empty=n=>(n.required||n.hasAttribute('required'))&&n.value==='';
+N.prototype.checkValidity=N.prototype.reportValidity=function(){return !(this.tagName==='INPUT'?empty(this):this.querySelectorAll('input').some(empty));};
+await open('categories',[{id:'rank-1',sort_order:7}]);await choose('Sort order');
+form.querySelector('.bulk-foot').querySelectorAll('button').find(b=>b.className.includes('primary')).click();await settle();
+assert.deepEqual(sent,[]);
+fill('Sort order','0');
+assert.deepEqual(await preview(),[{field:'sort_order',how:'set',value:0}]);
+""")
+
+
+def test_give_rank_asks_which_rank_and_from_when(client_modules):
+    """The first of several ranks is never chosen for the reader; one choice only stays chosen (Add to programme above)."""
+    run(client_modules, FORM + r"""
+bulk.setBulkContext({...bulk.bulkContext(),choices:(field,key)=>key==='category_id'?[{value:'r1',label:'Consultant'},{value:'r2',label:'Resident'}]:undefined});
+await open('people',[{id:'person-1'}]);await choose('Give rank');
+const rank=form.querySelectorAll('select').find(n=>n.getAttribute('aria-label')==='Rank');
+assert.deepEqual([rank.value,rank.required,rank.querySelectorAll('option').map(o=>o.textContent)],['',true,['Choose a rank…','Consultant','Resident']]);
+const from=form.querySelectorAll('input').find(n=>n.getAttribute('aria-label')==='From');
+assert.equal(dom.missingProblem(from),'Choose a start date');
 """)

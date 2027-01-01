@@ -21,6 +21,7 @@ from apps.api.serialization import (CANDIDATE_EVIDENCE_REF, CANDIDATE_EVIDENCE_V
                                     job_read_metadata, job_result_projection, proposal_content_digest)
 from apps.api.services.job_reads import page_identity, proposal_identity, require_reviewed, row_proposal_identity
 from packages.domain.input_manifest import digest
+from . import once_a_minute
 from .unit_seed import fast_workspace
 
 RANKED = {'decision': 'proven', 'reason': 'OPTIMAL',
@@ -214,7 +215,6 @@ def with_rows(value):
 
 def ranked_run(request, backend):
     """A run on the backend with 120 synthetic rows, its identity and a direct page reader that records statements."""
-    from sqlalchemy import event
     from apps.api.services.job_reads import ranked_turn_page
     h = request.getfixturevalue(backend)
     engine = h.app.state.engine
@@ -229,12 +229,12 @@ def ranked_run(request, backend):
 
     def page(offset, limit, job=None):
         statements.clear()
-        event.listen(engine, 'before_cursor_execute', record)
+        once_a_minute.listen(engine, record)
         try:
             with transaction(engine) as db:
                 return ranked_turn_page(db, job or db.get(m.Job, run), offset=offset, limit=limit)
         finally:
-            event.remove(engine, 'before_cursor_execute', record)
+            once_a_minute.remove(engine, record)
     return h, run, identity, page, statements
 
 
@@ -242,7 +242,6 @@ def ranked_run(request, backend):
 def test_the_database_extracts_one_ranked_page_with_its_count_and_identity(request, backend):
     """Issue 3851: a ranked page is cut out by the database in the statement that reads its count and identity, in
     report order, on each backend: the whole row list is never loaded to slice one page."""
-    from sqlalchemy import event
     from apps.api.services.job_reads import ranked_turn_page
     h = request.getfixturevalue(backend)
     engine = h.app.state.engine
@@ -259,11 +258,11 @@ def test_the_database_extracts_one_ranked_page_with_its_count_and_identity(reque
             job = db.get(m.Job, run)
             expected = row_proposal_identity(job)
             statements.clear()
-            event.listen(engine, 'before_cursor_execute', record)
+            once_a_minute.listen(engine, record)
             try:
                 value = ranked_turn_page(db, job, offset=offset, limit=limit)
             finally:
-                event.remove(engine, 'before_cursor_execute', record)
+                once_a_minute.remove(engine, record)
         [statement] = statements  # rows, count and identity in one statement
         assert ('json_each' if engine.dialect.name == 'sqlite' else 'json_array_elements') in statement
         assert value['proposal_identity'] == expected is not None

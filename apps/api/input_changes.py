@@ -11,7 +11,8 @@ KINDS = {m.Organisation: 'organisation', m.Department: 'department',
          m.SchedulingFact: 'scheduling_facts', m.Shift: 'shifts', m.Assignment: 'assignments',
          m.Publication: 'publications', m.Rotation: 'rotations', m.ProgrammeMembership: 'programme_memberships',
          m.Mentorship: 'mentorships', m.AvailabilityPattern: 'availability_patterns',
-         m.EventOccurrence: 'event_occurrences', m.TagMember: 'tag_members'}
+         m.EventOccurrence: 'event_occurrences', m.LocationClosure: 'closures', m.TagMember: 'tag_members'}
+_PARENT_REFS = {m.WishOverride: ('wishes', 'wish_id'), m.TagMember: ('tags', 'tag_id')}
 POLICY_INPUT_FIELDS = ('definition', 'status', 'active', 'starts_on', 'ends_on')
 
 
@@ -47,7 +48,7 @@ _KIND_ALIASES = {'policy': 'policies', 'scheduling_fact': 'scheduling_facts', 'e
                  'department_settings': 'department', 'organisation_settings': 'organisation'}
 # Manifest sources that project a record the audit names differently.
 _SOURCE_KIND_ALIASES = {'rotation_leave_availability': 'availability', 'types': 'assignment_types',
-                        '_duty_capabilities': 'capabilities', '_duty_categories': 'categories'}
+                        '_duty_capabilities': 'capabilities', '_duty_categories': 'categories', '_duty_programmes': 'programmes'}
 
 
 def _actor_key(row):
@@ -63,7 +64,7 @@ def _tracked_fields(row, kind):
     if isinstance(row, m.Shift):
         return (*SHIFT_FIELDS, 'participants')  # As in `shift_input`: a session's people are part of its input.
     if isinstance(row, m.Assignment):
-        return (*PARTICIPANT_FIELDS, 'shift_id')
+        return (*PARTICIPANT_FIELDS, 'shift_id', 'source')  # `source` tells a chosen role from one by rank.
     if isinstance(row, m.Availability):
         return FIELDS['rotation_leave_availability']  # The leave type decides rotation leave checks.
     return FIELDS.get(kind, ())
@@ -74,6 +75,12 @@ def _record_ref(refs, kind, ident, version):
     refs[kind, ident] = {'kind': kind, 'id': ident, 'revision': version}
 
 
+def _record_parent_ref(refs, model, parent_id):
+    if (parent := _PARENT_REFS.get(model)) and parent_id is not None:
+        parent_kind = parent[0]
+        refs.setdefault((parent_kind, parent_id), {'kind': parent_kind, 'id': parent_id, 'revision': None})
+
+
 def record_bulk_changes(db, *, deleted=(), updated=()):
     """Record Core bulk deletes and updates using the same classification as `collect`."""
     if not db.info.get('_track_input_changes'):
@@ -82,6 +89,8 @@ def record_bulk_changes(db, *, deleted=(), updated=()):
     metadata_only = db.info.setdefault('_input_metadata_only', set())
     for row in deleted:
         if type(row) in KINDS:
+            if parent := _PARENT_REFS.get(type(row)):
+                _record_parent_ref(refs, type(row), getattr(row, parent[1]))
             _record_ref(refs, KINDS[type(row)], row.id, row.revision)
     for row, changed_fields, version in updated:
         if type(row) not in KINDS:
@@ -92,6 +101,8 @@ def record_bulk_changes(db, *, deleted=(), updated=()):
             metadata_only.add((kind, row.id))
             continue
         metadata_only.discard((kind, row.id))
+        if parent := _PARENT_REFS.get(type(row)):
+            _record_parent_ref(refs, type(row), getattr(row, parent[1]))
         _record_ref(refs, kind, row.id, version)
 
 
@@ -103,15 +114,16 @@ def bulk_delete(db, model, *criteria, **execution_options):
     if not db.info.get('_track_input_changes') or model not in KINDS:
         db.execute(statement)
         return None
-    columns = (model.id, model.revision, model.wish_id) if model is m.WishOverride else (model.id, model.revision)
+    parent = _PARENT_REFS.get(model)
+    columns = (model.id, model.revision, getattr(model, parent[1])) if parent else (model.id, model.revision)
     result = db.execute(statement.returning(*columns))
     refs = db.info.setdefault('_input_changes', {})
     metadata_only = db.info.setdefault('_input_metadata_only', set())
     kind = KINDS[model]
     for row in sorted(result.all(), key=lambda item: item[0]):
-        if model is m.WishOverride:
-            ident, version, wish_id = row
-            refs['wishes', wish_id] = {'kind': 'wishes', 'id': wish_id, 'revision': None}
+        if parent:
+            ident, version, parent_id = row
+            _record_parent_ref(refs, model, parent_id)
         else:
             ident, version = row
         metadata_only.discard((kind, ident))
@@ -153,8 +165,8 @@ def collect(db, _context, _instances):
         kind = _KIND_ALIASES.get(kind, kind)
         if isinstance(row, m.DefinitionHistory) and (kind, ident) in metadata_only:
             continue
-        if isinstance(row, m.WishOverride):
-            refs['wishes', row.wish_id] = {'kind': 'wishes', 'id': row.wish_id, 'revision': None}
+        if parent := _PARENT_REFS.get(type(row)):
+            _record_parent_ref(refs, type(row), getattr(row, parent[1]))
         _record_ref(refs, kind, ident, version)
 
 

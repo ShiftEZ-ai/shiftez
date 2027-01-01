@@ -33,10 +33,22 @@ console.log(JSON.stringify({
     ]
     assert got['tabs'] == {
         'insights': ['fairness', 'workload', 'exports'],
-        'access': ['people', 'routes', 'history'],
+        'access': ['people', 'routes', 'history', 'support'],
         'system': ['imports', 'bulk', 'operations', 'delivery', 'audit', 'feedback'],
         'console': ['organisations'],
     }
+
+
+def test_malformed_percent_encoding_is_a_non_throwing_unknown_route(client_modules):
+    got = node(f"const {{parseRoute}}=await import({json.dumps((client_modules / 'routes.js').as_uri())});" + r"""
+const hashes=['#%','#planner/%E0%A4%A','#good/%'];
+const routes=hashes.map(hash=>{try{const route=parseRoute(hash);return {hash,route:{...route,query:[...route.query]}}}catch(error){return {hash,error:String(error)}}});
+console.log(JSON.stringify(routes));""")
+    assert got == [
+        {'hash': '#%', 'route': {'page': '%', 'parts': [], 'query': []}},
+        {'hash': '#planner/%E0%A4%A', 'route': {'page': 'schedule', 'parts': ['week'], 'query': [['edit', '%E0%A4%A']]}},
+        {'hash': '#good/%', 'route': {'page': 'good', 'parts': ['%'], 'query': []}},
+    ]
 
 
 def test_feedback_page_label_keeps_unknown_words_and_known_labels(client_modules):
@@ -93,7 +105,7 @@ console.log(JSON.stringify({
 
 def test_configuration_phone_scope_opens_forms_and_lists_and_gates_desktop_builders(client_modules):
     """Every Configuration address (bare page, each section including Connected agents, unknown section) is
-    desktop-only on a phone: the route has no `phone` test, so phone navigation, search and deep links never
+    desktop-only on a phone for every account that has another page, so phone navigation, search and deep links never
     open it, while daily phone pages still do."""
     source = (client_modules / 'app.js').read_text(encoding='utf-8')
     paths = cut(source, r'\n(const paths = withoutPrototype\(\{.*?\n\}\);)\n')
@@ -103,22 +115,22 @@ def test_configuration_phone_scope_opens_forms_and_lists_and_gates_desktop_build
         f"const {{TERMS}}=await import({json.dumps((client_modules / 'terms.js').as_uri())});"
         f"const ck=await import({json.dumps((client_modules / 'config_kinds.js').as_uri())});"
         r"""
-const SECTION_PERMISSION={};
+const SECTION_PERMISSION={};let billingOnly=()=>false;
 const configSections=()=>ck.CONFIG_GROUPS.flatMap(([,kinds])=>kinds);
 """ + paths + r"""
 const fits=(id,parts=[])=>!!paths[id]?.phone?.(parts,new URLSearchParams());
 const allKinds=ck.CONFIG_GROUPS.flatMap(([,kinds])=>kinds);
 const asked=['',...allKinds,...allKinds.map(ck.addressOf),'no-such-section'];
 console.log(JSON.stringify({
-  hasConfigPhone:'phone' in paths.configuration,
   kinds:allKinds.length,
   openOnPhone:asked.filter(part=>fits('configuration',part?[part]:[])),
   exports:['isPhoneConfigKind','configurationFitsPhone'].filter(name=>name in ck),
   desktopOnlyKinds:Object.keys(ck.CONFIG_KINDS).filter(k=>'desktopOnly' in ck.CONFIG_KINDS[k]),
   desktopPages:{rules:fits('rules'),programmes:fits('programmes'),system:fits('system')},
   phonePages:{home:fits('home'),requests:fits('requests')},
+  onlyPage:(billingOnly=()=>true,fits('configuration',['billing'])),
 }));""")
-    assert got['hasConfigPhone'] is False
+    assert got['onlyPage'] is True  # the one page of an account for plans and billing alone
     assert got['kinds'] > 20
     assert got['openOnPhone'] == []
     assert got['exports'] == []

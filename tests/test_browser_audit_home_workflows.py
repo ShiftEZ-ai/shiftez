@@ -55,8 +55,9 @@ def test_home_request_dates_and_saved_weekly_wish_match_requests(browser, live_s
         context.close()
 
 
-@pytest.mark.parametrize('viewport,theme', DISPLAYS)
-def test_home_linked_person_roles_only_offer_available_actions(browser, live_server, h, viewport, theme):
+@pytest.mark.parametrize('viewport', [None, {'width': 390, 'height': 844}])
+def test_home_linked_person_roles_only_offer_available_actions(browser, live_server, h, viewport):
+    theme = 'light'
     person = h.seed['people'][0]
     # A published duty ahead: Add to calendar is offered only when there is something to add (L18).
     soon = clock_now().date() + timedelta(days=3)

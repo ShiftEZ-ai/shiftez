@@ -109,13 +109,13 @@ def test_copy_period_crosses_months_and_preserves_overnight_end_boundary(h, alig
     assert h.detail(w)['shifts'] == before
 
 
-@pytest.mark.parametrize('source_day,target_day,status', [
-    ('2026-10-24', '2026-10-31', 200),
-    ('2026-10-31', '2026-10-24', 200),
-    ('2026-10-17', '2026-10-24', 422),
+@pytest.mark.parametrize('source_day,target_day,back_at', [
+    ('2026-10-24', '2026-10-31', '02:00'),
+    ('2026-10-31', '2026-10-24', '02:00'),
+    ('2026-10-17', '2026-10-24', '01:30'),  # comes twice on 25 October: the first, and the planner is told
 ])
 @pytest.mark.usefixtures('branding_editor')
-def test_copy_segmented_overnight_period_preserves_local_clocks_across_dst(h, source_day, target_day, status):
+def test_copy_segmented_overnight_period_preserves_local_clocks_across_dst(h, source_day, target_day, back_at):
     from packages.domain.time import local_stamp
     me = h.get('admin', '/api/me')
     org, dept = me['organisation'], me['department']
@@ -128,27 +128,24 @@ def test_copy_segmented_overnight_period_preserves_local_clocks_across_dst(h, so
     start, end = instant(first, '22:00'), instant(following, '04:00')
     participant = {'person_id': h.seed['people'][0], 'start': start, 'end': end, 'segments': [
         {'start': start, 'end': instant(following, '00:00')},
-        {'start': instant(following, '01:30' if status == 422 else '02:00'), 'end': end}]}
+        {'start': instant(following, back_at), 'end': end}]}
     w = h.shift(h.workspace(start=source_day, end=(first + timedelta(days=2)).isoformat()),
                 start=start, end=end, people=[participant])['workspace']
     before = h.detail(w)['shifts']
-    total = h.get('coordinator', '/api/workspaces')['total']
     target = date.fromisoformat(target_day)
     result = h.command('coordinator', 'workspace.create', {'name': 'Segmented offset copy',
         'starts_on': target_day, 'ends_on': (target + timedelta(days=2)).isoformat(),
-        'source_workspace_id': w['id'], 'source_revision': w['revision'], 'copy_people': True}, status=status)
-    assert h.detail(w)['shifts'] == before
-    if status == 422:
-        assert result['error']['code'] == 'VALUE_INVALID'
-        assert 'Ambiguous' in result['error']['message']
-        assert h.get('coordinator', '/api/workspaces')['total'] == total
-    else:
-        copied = h.detail(result['workspace'])['shifts'][0]
-        tomorrow = target + timedelta(days=1)
-        assert (copied['start'], copied['end']) == (instant(target, '22:00'), instant(tomorrow, '04:00'))
-        assert copied['participants'][0]['segments'] == [
-            {'start': instant(target, '22:00'), 'end': instant(tomorrow, '00:00')},
-            {'start': instant(tomorrow, '02:00'), 'end': instant(tomorrow, '04:00')}]
+        'source_workspace_id': w['id'], 'source_revision': w['revision'], 'copy_people': True})
+    assert h.detail(w)['shifts'] == before and result['left_out'] == []
+    copied = h.detail(result['workspace'])['shifts'][0]
+    tomorrow = target + timedelta(days=1)
+    twice = back_at == '01:30'
+    assert (copied['start'], copied['end']) == (instant(target, '22:00'), instant(tomorrow, '04:00'))
+    assert copied['participants'][0]['segments'] == [
+        {'start': instant(target, '22:00'), 'end': instant(tomorrow, '00:00')},
+        {'start': '2026-10-25T00:30:00+00:00' if twice else instant(tomorrow, back_at), 'end': instant(tomorrow, '04:00')}]
+    assert [(row['shift_id'], row['part'], row['date'], row['time']) for row in result.get('repeated_times', [])] == (
+        [(copied['id'], 'break', '2026-10-25', '01:30')] if twice else [])
 
 
 def test_workspace_creation_materialises_templates(h):

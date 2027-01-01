@@ -2,6 +2,7 @@
 from apps.api import models as m
 from apps.api.auth import require_role
 from apps.api.errors import require
+from apps.api.serialization import record
 from apps.api.settings import secret_from_env_alias
 from packages.contracts import schemas as s
 from .common import expected
@@ -33,6 +34,14 @@ def status(db, actor, settings):
             'data_key_configured': bool(settings.fmuc_data_key)}
 
 
+def options(db, actor):
+    """What an editor needs to choose how one announcement or event is emailed; no address, host or account."""
+    require_role(actor, 'admin', 'coordinator')
+    config = s.EmailSettings.model_validate(db.get(m.Department, actor.department_id).email_settings)
+    return {'senders': [mode for mode in ('smtp', 'microsoft') if config.sender_enabled(mode)],
+            'default_sender': config.default_sender, 'announcement_default': config.announcement_default}
+
+
 def save(db, actor, command, settings):
     require_role(actor, 'admin')
     require(command.target_id == actor.department_id, 'NOT_FOUND', 'Department not found', 404)
@@ -44,4 +53,4 @@ def save(db, actor, command, settings):
     previous = s.EmailSettings.model_validate(department.email_settings).model_dump(mode='json')
     department.email_settings = value.value.model_dump(mode='json')
     department.revision += 1
-    return {'value': department.email_settings, 'revision': department.revision, 'previous_value': previous}
+    return {'department': record(department), 'value': department.email_settings, 'revision': department.revision, 'previous_value': previous}

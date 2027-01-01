@@ -3,14 +3,15 @@ from dataclasses import dataclass
 import logging
 from types import SimpleNamespace
 
-from sqlalchemy import and_, case, false, func, null, or_, select
+from sqlalchemy import JSON, and_, case, cast, false, func, inspect, literal, null, or_, select, union_all
 
 from apps.api import models as m
 from apps.api.auth import department_roles
 from apps.api.settings import Settings
+from apps.api.snapshots import holds_escaped_nul
 from packages.contracts.notification_audiences import audience_definition
 from packages.contracts.schemas import PUBLICATION_AUDIENCE_REASON_LABELS, PublicationAudienceReason
-from .test_classification import is_test_identity, classified_ids
+from .test_classification import is_test_identity, classified_ids, preload
 
 
 # Payload source -> model, creator column, retained creation-history kind when needed.
@@ -24,6 +25,7 @@ OUTBOX_SOURCES = {
     "job_id": (m.Job, "requested_by", None),
     "publication_id": (m.Publication, "published_by", None),
     "supersedes_id": (m.Publication, "published_by", None),
+    "replaces_publication_id": (m.Publication, "published_by", None),
     "policy_id": (m.Policy, "created_by", None),
     "pattern_id": (m.AvailabilityPattern, "created_by", None),
     "availability_id": (m.Availability, "recorded_by", None),
@@ -41,6 +43,7 @@ NEVER_TEST_AUTHORED = {
     "recipient_id": "The opted-in recipient, not the author of the publication.",
     "person_id": "Audience person, not the author of the source.",
     "person_ids": "Audience people, not authors of the source.",
+    "answer_identity_id": "Whoever made the open offer and confirms next, a reader; the swap supplies the source author.",
     "reporter_identity_id": "Feedback recipient; authorship comes from the feedback source record.",
     "target_id": "Polymorphic self-approval audit target; the explicit event actor authors this notice.",
     "source_outbox_id": "Transport child; parent audience and pre-send authorization enforce its source privacy.",
@@ -86,9 +89,17 @@ def _test_source(creator):
     return ~select(m.Identity.id).where(m.Identity.id == creator, ~is_test_identity(m.Identity)).exists()
 
 
+def _is_test_identity_id(db, identity_id):
+    """Session-cached test-identity lookup backed by test_classification's transaction-scoped cache."""
+    if not identity_id:
+        return False
+    preload(db, m.Identity, {identity_id}, organisation_id=None)
+    return bool(db.info['identity_test_flags'].get(identity_id))
+
+
 def source_visibility(db, viewer, cls, object_id=None):
     """One SQL author predicate, shared by paged lists, calendar feeds and stored inbox items."""
-    if not _settings(db).publish_test_people_only or viewer.identity_id in classified_ids(db, m.Identity, {viewer.identity_id}):
+    if not _settings(db).publish_test_people_only or _is_test_identity_id(db, viewer.identity_id):
         return True
     creator = source_creator(cls, viewer.department_id, object_id)
     visible = or_(creator == viewer.identity_id, ~_test_source(creator))
@@ -145,20 +156,48 @@ def valid_notice_source(db, N, O):
              *(or_(key.is_(None), key == occurrence) for key in direct), or_(listed.is_(None), subset_matches)))
 
 
+def _snapshot_wishes(db, publication):
+    """Read only `snapshot.wishes` for a stored publication whose snapshot blob is deferred."""
+    if isinstance(publication, m.Publication) and publication.id and 'snapshot' in inspect(publication).unloaded:
+        P = m.Publication
+        pg = db.get_bind().dialect.name == 'postgresql'
+        escaped = holds_escaped_nul(db, P.snapshot)
+        wishes_col = case((~escaped, P.snapshot['wishes']), else_=cast(null(), JSON)) if pg else P.snapshot['wishes']
+        row = db.execute(select(escaped, wishes_col).where(
+            P.id == publication.id, P.department_id == publication.department_id)).first()
+        if row is None:
+            return ()
+        has_nul, wishes_value = row
+        if has_nul:
+            snap = db.scalar(select(P.snapshot).where(
+                P.id == publication.id, P.department_id == publication.department_id))
+            wishes_value = snap.get('wishes') if isinstance(snap, dict) else None
+        return wishes_value if isinstance(wishes_value, list) else ()
+    return publication.snapshot.get('wishes', [])
+
+
 def _publication_people(db, publication, *, person_changes=None):
     """Return rota and wish people for a stored or pre-publication snapshot."""
     if person_changes is not None:
         rota = set(person_changes)
+        # The StaffWish query serves pre-P6 snapshots without embedded wishes.
+        wishes = (set(db.scalars(select(m.StaffWish.person_id).where(
+            m.StaffWish.publication_id == publication.id).distinct())) if publication.id else set())
     elif publication.id:
-        rota = set(db.scalars(select(m.PublicationPerson.person_id).where(
-            m.PublicationPerson.publication_id == publication.id)))
+        rota, wishes = set(), set()
+        stmt = union_all(
+            select(literal('r').label('kind'), m.PublicationPerson.person_id.label('person_id'))
+            .where(m.PublicationPerson.publication_id == publication.id).distinct(),
+            select(literal('w').label('kind'), m.StaffWish.person_id.label('person_id'))
+            .where(m.StaffWish.publication_id == publication.id).distinct(),
+        )
+        for kind, pid in db.execute(stmt):
+            (rota if kind == 'r' else wishes).add(pid)
     else:
         rota = {participant['person_id'] for shift in publication.snapshot.get('shifts', [])
                 for participant in shift.get('participants', []) if participant.get('person_id')}
-    # The StaffWish query serves pre-P6 snapshots without embedded wishes.
-    wishes = (set(db.scalars(select(m.StaffWish.person_id).where(
-        m.StaffWish.publication_id == publication.id))) if publication.id else set())
-    wishes |= {wish['person_id'] for wish in publication.snapshot.get('wishes', []) if wish.get('person_id')}
+        wishes = set()
+    wishes |= {wish['person_id'] for wish in _snapshot_wishes(db, publication) if wish.get('person_id')}
     return rota, wishes
 
 
@@ -173,7 +212,7 @@ def _publication_ids(db, event):
     def visit(value):
         if isinstance(value, dict):
             for key, child in value.items():
-                if key == "publication_id" and isinstance(child, str):
+                if key in {"publication_id", "replaces_publication_id", "supersedes_id"} and isinstance(child, str):
                     ids.add(child)
                 visit(child)
         elif isinstance(value, list):
@@ -183,13 +222,16 @@ def _publication_ids(db, event):
     visit(payload)
     workspace_id = payload.get("workspace_id")
     if workspace_id:
-        workspace = db.scalar(select(m.Workspace).where(m.Workspace.id == workspace_id,
-            m.Workspace.department_id == event.department_id))
-        if workspace is not None:
-            if workspace.base_publication_id:
-                ids.add(workspace.base_publication_id)
-            publication_id = db.scalar(select(m.Publication.id).where(
-                m.Publication.workspace_id == workspace_id, m.Publication.department_id == event.department_id))
+        for base_publication_id, publication_id in db.execute(
+            select(m.Workspace.base_publication_id, m.Publication.id)
+            .outerjoin(m.Publication, and_(
+                m.Publication.workspace_id == m.Workspace.id,
+                m.Publication.department_id == event.department_id,
+            ))
+            .where(m.Workspace.id == workspace_id, m.Workspace.department_id == event.department_id)
+        ):
+            if base_publication_id:
+                ids.add(base_publication_id)
             if publication_id:
                 ids.add(publication_id)
     return ids
@@ -198,19 +240,23 @@ def _publication_ids(db, event):
 def _test_cause(db, event, live_publication_id=None):
     payload = event.payload or {}
     actor_id = payload.get("actor_id")
-    cause = actor_id if actor_id and actor_id in classified_ids(db, m.Identity, {actor_id}) else None
+    cause = actor_id if actor_id and _is_test_identity_id(db, actor_id) else None
     sources = {(spec[0], payload[key]) for key, spec in OUTBOX_SOURCES.items() if payload.get(key)}
     publication_ids = _publication_ids(db, event)
     if live_publication_id is not None:
         publication_ids.add(live_publication_id)
     sources.update((m.Publication, object_id) for object_id in publication_ids)
     unknown = 0
-    for cls, object_id in sources:
-        creator = source_creator(cls, event.department_id, object_id)
-        creator_id, test_source = db.execute(select(creator, _test_source(creator))).one()
-        unknown += creator_id is None
-        if test_source and creator_id is not None:
-            cause = cause or creator_id
+    if sources:
+        branches = []
+        for cls, object_id in sorted(sources, key=lambda pair: (pair[0].__tablename__, str(pair[1]))):
+            creator = source_creator(cls, event.department_id, object_id)
+            branches.append(select(creator.label("creator_id"), _test_source(creator).label("test_source")))
+        stmt = branches[0] if len(branches) == 1 else union_all(*branches)
+        for creator_id, test_source in db.execute(stmt):
+            unknown += creator_id is None
+            if test_source and creator_id is not None:
+                cause = cause or creator_id
     return cause, unknown
 
 
@@ -268,8 +314,14 @@ def publication_audience(db, publication, roles, identities=None, *, event, excl
     queries.  A pre-publication context uses the immutable candidate snapshot.
     """
     if identities is None:
-        identities = {identity.id: identity for identity in db.scalars(select(m.Identity).where(
-            m.Identity.id.in_(list(roles) or ['']), m.Identity.disabled.is_(False)))}
+        if not roles:
+            identities = {}
+        else:
+            identities = {
+                iid: SimpleNamespace(id=iid, person_id=pid)
+                for iid, pid in db.execute(select(m.Identity.id, m.Identity.person_id).where(
+                    m.Identity.id.in_(list(roles)), m.Identity.disabled.is_(False)))
+            }
     rota_people, wish_people = _publication_people(db, publication, person_changes=person_changes)
     reasons = {}
     for identity_id, identity in identities.items():
@@ -291,11 +343,21 @@ def publication_audience(db, publication, roles, identities=None, *, event, excl
     return PublicationAudience({identity_id: reasons[identity_id] for identity_id in filtered})
 
 
+def named_audience(db, publication, roles, people, identities, *, event, audit=True):
+    """Only the people whose duties these are, whoever published them: a rota that was archived, or one that is back."""
+    named = {iid: identity for iid, identity in identities.items() if identity.person_id in people}
+    return publication_audience(db, publication, roles, named, person_changes=set(people), event=event, audit=audit).identities
+
+
 def preview(db, actor, publication, *, person_changes=None):
     """Project a bounded, privacy-filtered in-app publication audience."""
     roles = department_roles(db, publication.department_id)
     event = SimpleNamespace(department_id=publication.department_id,
-                            payload={'actor_id': actor.identity_id, 'supersedes_id': publication.supersedes_id})
+                            payload={'actor_id': actor.identity_id,
+                                     'publication_id': getattr(publication, 'id', None),
+                                     'supersedes_id': getattr(publication, 'supersedes_id', None),
+                                     'replaces_publication_id': getattr(publication, 'replaces_publication_id', None),
+                                     'person_changes': person_changes})
     audience = publication_audience(db, publication, roles, event=event, exclude_identity_id=actor.identity_id,
                                    person_changes=person_changes, audit=False)
     from .people import visible_identity_names

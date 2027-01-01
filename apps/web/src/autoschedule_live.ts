@@ -6,7 +6,7 @@
  * Motion is transform and opacity only, through the Web Animations API (the app's reduced-motion CSS does not reach
  * it, so reduced motion is checked here: every change settles at once, nothing moves). A viewer's Still choice (account
  * menu, theme.ts) shows the run as the department's Off does: the grid holds still and the result lands at Done. */
-import {holdOnRefusal,el,icon,button,iconButton,badge,phoneQuery,duration,legend,paintMore} from './dom.js';
+import {holdOnRefusal,nameByShown,saidBeside,el,icon,button,iconButton,badge,phoneQuery,duration,legend,paintMore} from './dom.js';
 import {markOpen,paintOpenGap,CELL_MORE} from './planner_week.js';
 import {carryIssues,issuesIn} from './issue_marker.js';
 import {motionStill} from './theme.js';
@@ -88,11 +88,11 @@ const OVER_ENTRY=/^k\d+:over$/,overEntry=new WeakMap<HTMLElement,string>(),HOURS
  *  against its quota (`q`), over the quota's maximum or target the warning colour, alert and "over target", set and
  *  cleared as the count crosses the amount. The Over target key entry is the grid's own: an over cell carries it while
  *  the key lists it (the redraw at Done keys every mark). */
-export function paintHours(grid:HTMLElement,h:HTMLElement,now:number,q:QuotaRow|undefined,period=''){
+export function paintHours(grid:HTMLElement,h:HTMLElement,now:number,q:QuotaRow|undefined,period='',also:readonly number[]=[]){
   const amount=h.dataset.target?Number(h.dataset.target):undefined,of=Number(h.dataset.of)||1,over=q?quotaOver(q,now):h.classList.contains('over');
   const text=h.querySelector(':scope>span:not(.pg-bar)');if(text)text.textContent=totalText('hours',now,amount);
   h.querySelector<HTMLElement>('.pg-bar>span')?.style.setProperty('--fill',String(Math.min(1,Math.max(0,now/of))));
-  const label=totalLabel(HOURS,'hours',now,amount,over,period);
+  const label=totalLabel(HOURS,'hours',now,amount,over,period,also);
   h.setAttribute('aria-label',label);
   if(amount!==undefined)h.setAttribute('title',label);
   if(!q)return;
@@ -136,7 +136,7 @@ export function peopleView(grid:LiveHost,c:Ctx):View{
       const day=c.day(s);if(day<match.row.starts_on||day>=match.row.ends_on)return;
     }else if(!cellOf(p,s))return;
     const now=Number(h.dataset.hours)+sign*hoursOf(c.shift(s),p);h.dataset.hours=String(now);
-    paintHours(grid,h,now,match?.row,match?.period);};
+    paintHours(grid,h,now,match?.row,match?.period,match?.also);};
   // FLIP: read where each chip is, move it, read where it landed, then play it from the old place.
   const fly=(f:Batch,m:Motion,moves:{chip:HTMLElement;from?:HTMLElement;to:HTMLElement;bow:number}[],write:()=>void)=>{
     const firsts:DOMRect[]=[],lasts:DOMRect[]=[];
@@ -203,8 +203,10 @@ export function weekView(grid:HTMLElement,c:Ctx):View{
     const n=chips.length-limit;chips[limit-1].after(more);
     // Still no quieter than the chips it hides: they keep their marks as they move.
     carryIssues(paintMore(more,n,CELL_MORE),issuesIn(chips.slice(limit)),{title:more.dataset.cell?.split('|')[0]||''});}};
+  // Once per frame, after its last change: a grid redrawn mid-run replays every change so far in one frame.
+  let changes=0;const settle=()=>{if(!--changes)refit();};
   return {kind:'week',grid,rows:()=>0,ring:op=>(op.t==='fill'?[chipOf(op.s,op.p)]:op.t==='leave'?[gapOf(op.s)]:op.t==='person'?[chipOf(op.s,op.to)]:op.t==='shift'?[chipOf(op.to,op.p),gapOf(op.from)]
-    :[chipOf(op.s1,op.b),chipOf(op.s2,op.a)]).map(n=>cellOf(n)),apply(op,style,f,m){const flights=change(op,style,f,m);f.add({write:refit});return flights;}};
+    :[chipOf(op.s1,op.b),chipOf(op.s2,op.a)]).map(n=>cellOf(n)),apply(op,style,f,m){const flights=change(op,style,f,m);changes++;f.add({write:settle});return flights;}};
   function change(op:Op,style:Style,f:Batch,m:Motion):number{
     const st=style==='fly'?'fade':style;
     if(op.t==='fill'){f.add({write:()=>{const home=homeOf(op.s);if(!home)return;const n=make(op.s,op.p);put(op.s,n);gapBy(op.s,-1,m);enter(n,st,m);}});return 0;}
@@ -263,7 +265,7 @@ export function rowsView(grid:HTMLElement,c:Ctx,g:LiveGrid):View{
   const chipOf=(cell:HTMLElement,s:string)=>cell.querySelector<HTMLElement>(`:scope>.pg-chip[data-session="${esc(s)}"]:not(.sg-more)`);
   // A number that changed rises into place; its label says the new one.
   const number=(n:HTMLElement,to:string,style:Style,m:Motion)=>{if(n.textContent===to)return;n.textContent=to;enter(n,style==='fade'?style:style==='none'?style:'roll',m);};
-  const said=(n:HTMLElement,words:string)=>{const l=n.getAttribute('aria-label');if(l)n.setAttribute('aria-label',l.replace(/: [^:]*$/,': '+words));};
+  const said=(n:HTMLElement,words:string)=>{const own=saidBeside(n),l=(own??n.getAttribute('aria-label')??'').replace(/: [^:]*$/,': '+words);if(own!==undefined)nameByShown(n,l);else if(l)n.setAttribute('aria-label',l);};
   // Places filled / needed (Staffed / needed, a duty's cells): each session's places follow its live duties.
   const placed=(s:string,sign:number,style:Style,m:Motion)=>{const v=g.cover(s);if(!v)return;avail.set(s,Math.max(0,(avail.get(s)??v.available)+sign));g.open?.(s,Math.max(0,v.required-avail.get(s)!));
     for(const n of tallies.get(s)||[]){
@@ -517,7 +519,8 @@ function start(id:string,first:LiveHooks):Run{
     if(!done&&s.mode==='off'){if(!held){held=true;flush();if(view)endNow(view.grid.getAnimations({subtree:true}));}}
     else if(held){held=false;model.take();if(view&&!model.lost){flush(diff(shown,target,day));shown=new Set(target);}}
     // No grid bound yet (the first read can carry events): the queue waits, or its changes would be taken unshown.
-    if(done||model.lost||!queue.length||!view)return;
+    // A page nobody sees plays nothing: the changes wait, and seen again it shows their sum, not every step missed.
+    if(done||model.lost||!queue.length||!view||document.hidden)return;
     model.take();
     if(s.mode==='off'||held)return;  // the model follows; the grid is drawn at the end
     stream(diff(shown,target,day));shown=new Set(target);

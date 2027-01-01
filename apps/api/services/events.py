@@ -5,7 +5,7 @@ from types import SimpleNamespace
 from uuid import NAMESPACE_URL, uuid5
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import func, or_, select
+from sqlalchemy import func, inspect, or_, select
 
 from apps.api import models as m
 from apps.api.auth import department_person, require_role
@@ -402,9 +402,10 @@ def occurrence_update(db, actor, command):
     require(value.start >= m.now(), 'EVENT_HISTORY', 'An occurrence edit cannot move into recorded history', 409)
     require(not row.cancelled or value.cancelled, 'EVENT_SERIES_CANCELLED', 'Restore the event before reopening an occurrence', 409)
     previous = {k: v for k, v in occurrence.data.items() if k in s.EventInput.model_fields}
-    before_blocks = occurrence.data['type']['blocks_duties']
-    occurrence.start, occurrence.end, occurrence.data = value.start, value.end, data
-    occurrence.overridden, occurrence.cancelled = True, value.cancelled
+    was_overridden, before_blocks = occurrence.overridden, occurrence.data['type']['blocks_duties']
+    occurrence.start, occurrence.end = value.start, value.end
+    occurrence.data = {**data, 'start': value.start.isoformat(), 'end': value.end.isoformat()}  # as materialise writes them
+    occurrence.overridden, occurrence.cancelled = payload.overridden, value.cancelled
     occurrence.revision += 1
     row.revision += 1
     history(db, actor, 'event_occurrence', occurrence, payload.reason)
@@ -413,7 +414,7 @@ def occurrence_update(db, actor, command):
     db.get(m.Department, actor.department_id).events_checked_on = None
     if before_blocks or data['type']['blocks_duties']:
         bump_inputs(db, actor, availability=True)
-    return {'occurrence': record(occurrence), 'previous_value': previous}
+    return {'occurrence': record(occurrence), 'previous_value': previous, 'previous_overridden': was_overridden}
 
 
 def rsvp(db, actor, command):
@@ -440,18 +441,40 @@ def rsvp(db, actor, command):
     return {'receipt': record(receipt)}
 
 
-def reconcile(db, *, pending_only=False):
-    """Extend event windows and reconcile near-term audiences once per department-local day."""
-    departments = list(db.scalars(select(m.Department).where(not_paused(m.Department.id), select(m.Event.id).where(
-        m.Event.department_id == m.Department.id).exists())))
+def _with_events(*where):
+    return select(m.Department).where(not_paused(m.Department.id), select(m.Event.id).where(
+        m.Event.department_id == m.Department.id).exists(), *where)
+
+
+def _unchecked(db, department):
+    day = m.now().astimezone(ZoneInfo(db.get(m.Organisation, department.organisation_id).timezone)).date()
+    return department.events_checked_on is None or department.events_checked_on < day
+
+
+def unreconciled(db):
+    """The organisations whose events have not been checked today."""
+    now = m.now()
+    rows = db.execute(
+        select(m.Department.organisation_id, m.Department.events_checked_on, m.Organisation.timezone)
+        .join(m.Organisation, m.Organisation.id == m.Department.organisation_id)
+        .where(not_paused(m.Department.id),
+               select(m.Event.id).where(m.Event.department_id == m.Department.id).exists())
+    ).all()
+    zones = {}
+    out = set()
+    for organisation_id, checked_on, tz_name in rows:
+        day = zones.get(tz_name)
+        if day is None:
+            day = zones[tz_name] = now.astimezone(ZoneInfo(tz_name)).date()
+        if checked_on is None or checked_on < day:
+            out.add(organisation_id)
+    return out
+
+
+def reconcile(db, organisation_id):
+    """Extend an organisation's event windows and reconcile near-term audiences once per department-local day."""
     changed = set()
-    for department in departments:
-        if pending_only:
-            zone = db.get(m.Organisation, department.organisation_id).timezone
-            day = m.now().astimezone(ZoneInfo(zone)).date()
-            if department.events_checked_on is None or department.events_checked_on < day:
-                return True
-            continue
+    for department in list(db.scalars(_with_events(m.Department.organisation_id == organisation_id))):
         department_id = department.id
         try:
             with db.begin_nested():
@@ -494,11 +517,12 @@ def _reconcile_department(db, department):
     near = list(db.scalars(select(m.EventOccurrence).where(m.EventOccurrence.department_id == department.id,
         m.EventOccurrence.cancelled.is_(False), m.EventOccurrence.end > local_midnight(day, timezone),
         m.EventOccurrence.start < local_midnight(day + timedelta(days=department.event_receipt_window_days), timezone))))
+    facts = audiences.recipient_facts(db, department.id) if near else None
     contexts = {}
     for occurrence in near:
         at = event_delivery.local_day(db, occurrence)
         if at not in contexts:
-            contexts[at] = audiences.recipient_context(db, department.id, at)
+            contexts[at] = audiences.recipient_context(db, department.id, at, facts=facts)
         event_delivery.sync_receipts(db, occurrence, context=contexts[at])
     department.events_checked_on = day
     return True
@@ -540,36 +564,123 @@ def counts(db, occurrences, targets):
     return result
 
 
-def occurrence_targets(db, actor, rows):
+_AUDIENCE_PROFILE_KEYS = ('category_ids', 'service_ids', 'programme_ids', 'capability_ids', 'tags')
+
+
+def _audience_needs_tags(rows):
+    return any((aud := row.data.get('audience') or {}).get('where') and not aud.get('everyone') for row in rows)
+
+
+def _audience_is_everyone_only(rows):
+    return all((row.data.get('audience') or {'everyone': True}).get('everyone') for row in rows)
+
+
+def _audience_needs_profile(rows):
+    for row in rows:
+        aud = row.data.get('audience') or {'everyone': True}
+        if aud.get('everyone'):
+            continue
+        if aud.get('where') or any(aud.get(key) for key in _AUDIENCE_PROFILE_KEYS):
+            return True
+    return False
+
+
+def _viewer_organisation(db, viewer):
+    organisation_id = getattr(viewer, 'organisation_id', None)
+    if organisation_id is None:
+        department = db.get(m.Department, viewer.department_id)
+        organisation_id = department.organisation_id
+    return audiences.organisation_row(db, organisation_id)
+
+
+def _department_and_org(db, department_id):
+    key = inspect(m.Department).identity_key_from_primary_key((department_id,))
+    department = db.identity_map.get(key)
+    if department is not None:
+        return department, audiences.organisation_row(db, department.organisation_id)
+    return db.execute(
+        select(m.Department, m.Organisation)
+        .join(m.Organisation, m.Organisation.id == m.Department.organisation_id)
+        .where(m.Department.id == department_id)
+    ).one()
+
+
+def _department_occurrences(db, viewer, starts_on, ends_on):
+    from .notification_audience import source_visibility
+    organisation = _viewer_organisation(db, viewer)
+    timezone = organisation.timezone
+    rows = list(db.scalars(select(m.EventOccurrence).where(
+        m.EventOccurrence.department_id == viewer.department_id,
+        source_visibility(db, viewer, m.EventOccurrence),
+        m.EventOccurrence.start < local_midnight(ends_on, timezone),
+        m.EventOccurrence.end > local_midnight(starts_on, timezone),
+    ).order_by(m.EventOccurrence.start, m.EventOccurrence.id)))
+    return organisation, rows
+
+
+def occurrence_targets(db, actor, rows, *, timezone_name=None):
+    if not rows:
+        return {}
+    everyone_only = _audience_is_everyone_only(rows)
+    organisation = None if everyone_only and timezone_name is not None else _viewer_organisation(db, actor)
+    timezone = ZoneInfo(timezone_name or organisation.timezone)
+    if everyone_only:
+        bindings = audiences.role_bindings(db, actor.department_id)
+        enabled_ids = set(db.scalars(select(m.Identity.id).where(
+            m.Identity.id.in_({b.identity_id for b in bindings}), m.Identity.disabled.is_(False),
+        ))) if bindings else set()
+        by_day, targets = {}, {}
+        for row in rows:
+            day = aware(row.start).astimezone(timezone).date()
+            if day not in by_day:
+                active = audiences.department_roles(db, actor.department_id, effective=False, day=day, bindings=bindings)
+                by_day[day] = {ident for ident in enabled_ids if ident in active}
+            targets[row.id] = by_day[day]
+        return targets
+    bindings = audiences.role_bindings(db, actor.department_id)
+    identities = list(db.scalars(select(m.Identity).where(
+        m.Identity.id.in_({b.identity_id for b in bindings}), m.Identity.disabled.is_(False)))) if bindings else []
+    needs_profile = _audience_needs_profile(rows)
+    tags = audiences.tag_data(db, [actor.department_id]) if _audience_needs_tags(rows) else {}
+    if needs_profile:
+        people = {i.person_id for i in identities if i.person_id}
+        context = audiences.profile_context(db, actor.department_id, organisation.id, people)
+        facts = (bindings, identities, context, tags)
+        contexts, targets = {}, {}
+        for row in rows:
+            day = aware(row.start).astimezone(timezone).date()
+            if day not in contexts:
+                contexts[day] = audiences.recipient_context(db, actor.department_id, day, facts=facts)
+            targets[row.id] = audiences.recipients(db, actor.department_id, row.data['audience'], day, context=contexts[day])
+        return targets
+    org_meta = {'timezone': organisation.timezone, 'week_start': organisation.week_start}
     contexts, targets = {}, {}
-    timezone = ZoneInfo(zone(db, actor))
     for row in rows:
         day = aware(row.start).astimezone(timezone).date()
         if day not in contexts:
-            contexts[day] = audiences.recipient_context(db, actor.department_id, day)
+            active = audiences.department_roles(db, actor.department_id, effective=False, day=day, bindings=bindings)
+            day_identities = [i for i in identities if i.id in active]
+            contexts[day] = (active, day_identities, {None: audiences._calendar(org_meta, day)}, tags)
         targets[row.id] = audiences.recipients(db, actor.department_id, row.data['audience'], day, context=contexts[day])
     return targets
 
 
 def viewer_occurrence_audiences(db, viewer, starts_on, ends_on):
     """Department occurrences paired with viewer membership; never enumerate all recipients."""
-    from .notification_audience import source_visibility
-    department = db.get(m.Department, viewer.department_id)
-    organisation = db.get(m.Organisation, department.organisation_id)
-    timezone = organisation.timezone
-    rows = list(db.scalars(select(m.EventOccurrence).where(m.EventOccurrence.department_id == viewer.department_id,
-        source_visibility(db, viewer, m.EventOccurrence),
-        m.EventOccurrence.start < local_midnight(ends_on, timezone),
-        m.EventOccurrence.end > local_midnight(starts_on, timezone)).order_by(m.EventOccurrence.start, m.EventOccurrence.id)))
+    organisation, rows = _department_occurrences(db, viewer, starts_on, ends_on)
     if not rows:
         return []
-    labels = audiences.tag_data(db, [viewer.department_id])
+    if _audience_is_everyone_only(rows):
+        return [(row, True) for row in rows]
+    timezone = organisation.timezone
+    local_zone = ZoneInfo(timezone)
+    labels = audiences.tag_data(db, [viewer.department_id]) if _audience_needs_tags(rows) else {}
     bindings = audiences.role_bindings(db, viewer.department_id, viewer.identity_id)
     people = {viewer.person_id} if viewer.person_id else set()
-    context = audiences.profile_context(db, viewer.department_id, department.organisation_id, people)
+    context = audiences.profile_context(db, viewer.department_id, organisation.id, people)
     contexts, result = {}, []
     for row in rows:
-        day = aware(row.start).astimezone(ZoneInfo(timezone)).date()
+        day = aware(row.start).astimezone(local_zone).date()
         if day not in contexts:
             contexts[day] = audiences.viewer(db, viewer, day, context=context, tags=labels, bindings=bindings)
         in_audience = audiences.reaches(db, viewer, row.data.get('audience'), day, seen=contexts[day])
@@ -582,14 +693,28 @@ def viewer_occurrences(db, viewer, starts_on, ends_on):
     return [row for row, in_audience in viewer_occurrence_audiences(db, viewer, starts_on, ends_on) if in_audience]
 
 
+def shown_data(actor, data):
+    """An event's data as this reader sees it. Support access gets no link to join an online event, and of an event
+    that is not for everyone only that it takes place: its words, its type and who leads it can say why somebody is away."""
+    if actor.support_grant_id is None:
+        return data
+    data = {**data, 'url': ''}
+    if (data.get('audience') or {'everyone': True}).get('everyone'):
+        return data
+    return {**data, 'heading': 'Private event', 'description': '', 'format': 'in_person', 'location_id': None, 'place': '',
+            'organiser_ids': [], 'presenter_ids': [], 'tag_ids': [], 'max_attendees': None, 'event_type_id': '',
+            'type': {'id': '', 'name': 'Private event', 'attendance': 'optional'}}
+
+
 def schedule_occurrences(db, actor, starts_on, ends_on):
     """Planners see department events; staff see their audience, without duties or recipient evidence."""
     planner = actor.permits(*s.TEAM_READER_ROLES)
     return [s.ScheduleEventRow(id=row.id, revision=row.revision, event_id=row.event_id,
         start=aware(row.start), end=aware(row.end), cancelled=row.cancelled, in_audience=in_audience,
-        attendance=row.data['type']['attendance'], **{key: row.data[key] for key in (
+        attendance=data['type']['attendance'], **{key: data[key] for key in (
             'event_type_id', 'heading', 'description', 'format', 'location_id', 'place', 'url')}).model_dump(mode='json')
-        for row, in_audience in viewer_occurrence_audiences(db, actor, starts_on, ends_on) if planner or in_audience]
+        for row, in_audience in viewer_occurrence_audiences(db, actor, starts_on, ends_on) if planner or in_audience
+        for data in (shown_data(actor, row.data),)]
 
 
 def has_blocking_audience_inputs(db, department_ids):
@@ -601,12 +726,19 @@ def has_blocking_audience_inputs(db, department_ids):
     return bool(db.scalar(select(occurrence | event)))
 
 
-def occurrences(db, actor, starts_on, ends_on):
+def occurrences(db, actor, starts_on, ends_on, *, mine=False):
+    """`mine`: only events this person is in the audience of, without the editor's counts (Home)."""
     require(0 < (ends_on - starts_on).days <= s.EVENT_OCCURRENCE_RANGE_MAX_DAYS, 'EVENT_RANGE',
             f'Use a date range of 1 to {s.EVENT_OCCURRENCE_RANGE_MAX_DAYS} days')
-    planner = actor.permits(*s.TEAM_READER_ROLES)
-    rows = [row for row, in_audience in viewer_occurrence_audiences(db, actor, starts_on, ends_on)
-            if planner or in_audience]
+    planner = not mine and actor.permits(*s.TEAM_READER_ROLES)
+    organisation = None
+    if planner:
+        organisation, rows = _department_occurrences(db, actor, starts_on, ends_on)
+    else:
+        rows = [row for row, in_audience in viewer_occurrence_audiences(db, actor, starts_on, ends_on)
+                if in_audience]
+    if not rows:
+        return {'occurrences': []}
     editor = actor.permits('admin', 'coordinator')
     receipts = {r.event_occurrence_id: record(r) for r in db.scalars(select(m.AnnouncementReceipt).where(
         m.AnnouncementReceipt.event_occurrence_id.in_([r.id for r in rows]), m.AnnouncementReceipt.identity_id == actor.identity_id))}
@@ -615,10 +747,15 @@ def occurrences(db, actor, starts_on, ends_on):
             m.TagMember.department_id == actor.department_id, m.TagMember.kind == 'events',
             m.TagMember.member_id.in_({r.event_id for r in rows}))):
         labels.setdefault(event_id, []).append(tag_id)
-    totals = counts(db, rows, occurrence_targets(db, actor, rows)) if editor else {}
+    location_ids = {lid for r in rows if (lid := r.data.get('location_id'))}
+    places = dict(db.execute(select(m.Location.id, m.Location.name).where(m.Location.department_id == actor.department_id,
+        m.Location.id.in_(location_ids))).all()) if location_ids else {}
+    totals = counts(db, rows, occurrence_targets(db, actor, rows,
+        timezone_name=organisation.timezone if organisation else None)) if editor and not mine else {}
     result = []
     for row in rows:
-        data, typ = {**row.data, 'tag_ids': labels.get(row.event_id, [])}, row.data['type']
+        data = shown_data(actor, {**row.data, 'tag_ids': labels.get(row.event_id, [])})
+        typ = data['type']
         if not editor:
             data = {key: data[key] for key in ('event_type_id', 'heading', 'description', 'start', 'end',
                 'format', 'location_id', 'place', 'url', 'organiser_ids', 'presenter_ids', 'tag_ids',
@@ -626,6 +763,7 @@ def occurrences(db, actor, starts_on, ends_on):
             typ = {key: typ[key] for key in ('id', 'name', 'colour', 'attendance', 'blocks_duties',
                 'calendar', 'rsvp') if key in typ}
         result.append({**record(row), 'data': {**data, 'type': typ}, 'event_type': typ,
+            'location_name': places.get(data.get('location_id')),
             'audience_summary': 'Everyone' if row.data['audience'].get('everyone') else 'Configured audience',
             'receipt': receipts.get(row.id), **({'counts': totals[row.id]} if row.id in totals else {})})
     return {'occurrences': result}
@@ -657,18 +795,25 @@ def protected_facts(db, department_ids, people, lo, hi, zone, *, acquired=None, 
     if not rows or not people:
         return []
     going = {}
-    for occurrence_id, person_id in db.execute(select(m.AnnouncementReceipt.event_occurrence_id, m.AnnouncementReceipt.person_id).where(
-            m.AnnouncementReceipt.event_occurrence_id.in_([r.id for r in rows]), m.AnnouncementReceipt.response == "going")):
-        if person_id:
-            going.setdefault(occurrence_id, set()).add(person_id)
+    optional_rsvp_ids = [r.id for r in rows if r.data["type"]["attendance"] == "optional" and r.data["type"].get("rsvp")]
+    if optional_rsvp_ids:
+        for occurrence_id, person_id in db.execute(select(m.AnnouncementReceipt.event_occurrence_id, m.AnnouncementReceipt.person_id).where(
+                m.AnnouncementReceipt.event_occurrence_id.in_(optional_rsvp_ids), m.AnnouncementReceipt.response == "going")):
+            if person_id:
+                going.setdefault(occurrence_id, set()).add(person_id)
+    rows_by_dept = {}
+    for row in rows:
+        rows_by_dept.setdefault(row.department_id, []).append(row)
     contexts, dates, result = {}, {}, []
     for row in rows:
         if row.department_id not in contexts:
-            department = db.get(m.Department, row.department_id)
-            contexts[row.department_id] = (department.organisation_id, audiences.tag_data(db, [row.department_id]),
+            department, organisation = _department_and_org(db, row.department_id)
+            dept_rows = rows_by_dept[row.department_id]
+            contexts[row.department_id] = (department.organisation_id,
+                audiences.tag_data(db, [row.department_id]) if _audience_needs_tags(dept_rows) else {},
                 audiences.profile_context(db, row.department_id, department.organisation_id, people),
                 audiences.person_role_context(db, row.department_id, people),
-                ZoneInfo(db.get(m.Organisation, department.organisation_id).timezone))
+                ZoneInfo(organisation.timezone))
         organisation_id, tags, context, role_context, timezone = contexts[row.department_id]
         day = aware(row.start).astimezone(timezone).date()
         key = row.department_id, day

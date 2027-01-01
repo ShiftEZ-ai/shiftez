@@ -5,7 +5,7 @@ from datetime import date
 from time import perf_counter
 
 import pytest
-from sqlalchemy import event, insert
+from sqlalchemy import event, insert, select
 
 from apps.api import models as m
 from apps.api.auth import Actor
@@ -84,6 +84,36 @@ def test_academic_calendar_indexes_memberships_once_per_request(calendar_departm
     assert len(result['people']) == 150 and len(expected) == 500
     print('academic calendar', {'seconds': elapsed, 'membership_reads': dict(counted.work)})
     assert counted.work['programme_id'] <= 2 * 1502, 'Index programme membership once, not once per academic date'
+
+
+def test_calendar_people_response_projects_only_id_and_display_name(calendar_department):
+    h, actor, _ = calendar_department
+    statements = []
+
+    def capture_people_query(conn, cursor, statement, parameters, context, many):
+        normalized = ' '.join(statement.lower().split())
+        if ' from people ' in normalized:
+            statements.append(normalized)
+
+    event.listen(h.app.state.engine, 'before_cursor_execute', capture_people_query)
+    try:
+        with transaction(h.app.state.engine) as db:
+            result = calendar.calendar(db, actor, FIRST, LAST)
+    finally:
+        event.remove(h.app.state.engine, 'before_cursor_execute', capture_people_query)
+
+    with transaction(h.app.state.engine) as db:
+        expected = [{"id": person.id, "display_name": person.display_name}
+                    for person in db.scalars(select(m.Person).where(
+                        m.Person.organisation_id == actor.organisation_id,
+                        m.Person.id.in_({row['id'] for row in result['people']})
+                    ).order_by(m.Person.display_name, m.Person.id))]
+
+    assert result['people'] == expected
+    assert len(statements) == 1
+    assert statements[0].startswith('select people.id, people.display_name from people ')
+    assert 'people.organisation_id =' in statements[0]
+    assert 'people.given_name' not in statements[0]
 
 
 @pytest.mark.parametrize('role', ['staff', 'coordinator', 'auditor'])

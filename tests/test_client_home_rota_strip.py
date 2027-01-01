@@ -233,6 +233,7 @@ answers(async url => {
   if (path.startsWith('/api/schedule/sessions')) return json({ shifts: [], coverage: [], findings: [], people: {}, services: {}, locations: {} });
   if (path.startsWith('/api/calendar')) return json({ events: [], people: [], pair_names: {} });
   if (path.startsWith('/api/content')) return json({ items: [] });
+  if (path.startsWith('/api/events')) return json({ occurrences: [] });
   if (path.startsWith('/api/requests/all')) return json({ items: [] });
   return json({});
 }, cfg.slow_ms);
@@ -636,6 +637,9 @@ def test_coordinator_avoids_repeated_planning_facts_across_strip_attention_and_f
         rotas=[_rota('draft-nov', 'Blank draft', 'draft', '2026-11-01', '2026-12-01', fresh=True, places_needed=0, places_filled=0, session_count=0)],
     )
     _assert_legend_bijection(out_c['rota'])
+    cm = next(m for m in out_c['rota']['months'] if m['month'] == '2026-11')
+    assert cm['fills'] == []
+    assert 'draft-unknown' not in {entry['key'] for entry in out_c['rota']['legendEntries']}
     assert out_c['footer'] == ''
 
     # Case D: Coordinator with ONLY submitted/approved rotas (no draft) -> footer stays empty, no draft bar, no % filled.

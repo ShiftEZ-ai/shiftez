@@ -12,10 +12,10 @@ ROOT = Path(__file__).resolve().parents[1]
 def test_shipped_worker_caches_the_complete_bundle_and_keeps_data_on_the_network():
     web = ROOT / 'apps/web/dist'
     bundle = bundle_directory(web)
-    # Every file but the compressed copies and those only tests import modules by (scripts/bundle_web.mjs).
-    code = {'app.js', 'startup.js', *module_names(web, later=True)}
+    # Every file but the compressed copies, the licence texts and those only tests import modules by (scripts/bundle_web.mjs).
+    code = {'start.js', 'startup.js', *module_names(web, later=True)}
     expected = ['/'] + sorted('/' + p.relative_to(web).as_posix() for p in bundle.rglob('*')
-                             if p.is_file() and p.suffix not in ('.gz', '.br') and (p.suffix != '.js' or p.name in code))
+                             if p.is_file() and p.suffix not in ('.gz', '.br', '.txt') and (p.suffix != '.js' or p.name in code))
     assert not any(path.endswith(('/dom.js', '/all-modules.js')) for path in expected)
     script = r'''
 import fs from 'node:fs';import vm from 'node:vm';import assert from 'node:assert/strict';
@@ -53,7 +53,7 @@ function request(path,method='GET',cache='default'){let answer;handlers.fetch({r
 for(const p of ['/api/me','/api/branding','/auth/login','/calendar/private.ics','/assets/app.js','/assets/not-this-version/missing.js','/?state=private'])
   assert.equal(request(p),undefined,p);
 assert.equal(request('/', 'POST'),undefined);
-const module=files.find(p=>p.endsWith('/app.js'));offline=true;
+const module=files.find(p=>p.endsWith('/start.js'));offline=true;
 assert.equal(await (await request(module)).text(),module);assert.equal(network.length,0);
 assert.equal(await (await request('/')).text(),'/');
 offline=false;assert.equal(await (await request('/')).text(),page);await Promise.all(pending);

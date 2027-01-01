@@ -162,6 +162,16 @@ def test_catalogue_number_strengths_remain_readable_in_line_panel(browser, live_
             expect(page.get_by_role('menu', name='Target strength').get_by_role('menuitemradio', name='Mandatory')).to_have_count(0)
             page.keyboard.press('Escape')
             panel.get_by_role('button', name='Keep change', exact=True).click()
+            # #4535: adding a target to a saved weekly limit keeps the typed number, shows the refusal at this line with
+            # what to do instead, and clearing the target lets Propose work again.
+            expect(numbers.get_by_label('Target', exact=True)).to_have_value('3')
+            alert = panel.get_by_role('alert')
+            expect(alert).to_contain_text('counts work elsewhere')
+            expect(alert).to_contain_text('Keep the limit as it is and put a target on a separate line')
+            expect(numbers.get_by_role('button', name='Maximum: advisory · high', exact=True)).to_be_visible()
+            numbers.get_by_label('Target', exact=True).fill('')
+            panel.get_by_role('button', name='Keep change', exact=True).click()
+            expect(panel.get_by_role('alert')).to_have_count(0)
             expect(numbers.get_by_role('button', name='Maximum: advisory · high', exact=True)).to_be_visible()
         else:
             expect(none).to_have_count(0)
@@ -258,17 +268,31 @@ def test_unfinished_catalogue_check_never_reports_a_pass(browser, live_server, h
     record = _max_5_catalogue_rule(h)
     line_id = record['definition']['rule']['lines'][0]['id']
     context, page = sign_in(browser, live_server, 'coordinator')
-    held = []
+    held, failed = [], {'on': False}
     try:
-        page.route(CHECK, lambda route: held.append(route))
-        with page.expect_request(CHECK):
-            navigate(page, 'rules/duties_per_week/' + line_id)
+        navigate(page, 'rules/duties_per_week/' + line_id)
         panel = page.locator('.rc-line-panel')
         expect(panel).to_be_visible()
+
+        def hold(route):
+            if route.request.post_data_json['lines'][0].get('note') != 'Check pending':
+                return route.fallback()
+            if failed['on']:
+                return route.fulfill(status=503, json={'error': {'code': 'UNAVAILABLE', 'message': 'Check service unavailable'}})
+            held.append(route)
+
+        page.route(CHECK, hold)
+        panel.get_by_label('Note', exact=True).fill('Check pending')
+        with page.expect_request(lambda req: req.url.endswith('/api/rules/catalogue/duties_per_week/check')
+                                 and req.post_data_json['lines'][0].get('note') == 'Check pending'):
+            panel.get_by_role('button', name='Keep change', exact=True).click()
         if outcome == 'failure':
-            held[0].fulfill(status=503, json={'error': {'code': 'UNAVAILABLE', 'message': 'Check service unavailable'}})
+            failed['on'] = True
+            while held:
+                held.pop(0).fulfill(status=503, json={'error': {'code': 'UNAVAILABLE', 'message': 'Check service unavailable'}})
             expect(page.locator('.rc-checkbar')).to_contain_text('Couldn’t load the rule check. Check service unavailable')
         expect(panel).not_to_contain_text('✓ No duplicate or overlap')
+        expect(panel.locator('.rc-lp-ok')).to_have_count(0)
     finally:
         context.close()
 
@@ -814,8 +838,9 @@ def test_historical_safety_flag_cannot_offer_exceptions_or_weaker_rota_adjustmen
         page.get_by_role('region', name='Exceptions', exact=True).get_by_role('button', name='Request exception', exact=True).click()
         dialog = page.get_by_role('dialog', name='Request a rule exception', exact=True)
         choices = dialog.get_by_label('Exception-permitting rule', exact=True).locator('option')
-        assert rest['name'] not in choices.all_text_contents()
+        expect(choices.filter(has_text=hours['name'])).to_have_count(1)
         assert hours['name'] in choices.all_text_contents()
+        assert rest['name'] not in choices.all_text_contents()
         dialog.get_by_role('button', name='Close dialog', exact=True).click()
         open_rota(page, workspace['id'])
         planner_tool(page, 'Rules in this rota')
@@ -832,8 +857,9 @@ def test_historical_safety_flag_cannot_offer_exceptions_or_weaker_rota_adjustmen
         # The same contextual entry point permits stricter numbers but never Off or weaker safety limits.
         if not context_row.get_by_role('form', name='Make stricter for this rota').count():
             rule_action(context_row, 'Make stricter for this rota')
-        expect(context_row.get_by_role('button', name='Switch off for this rota', exact=True)).to_have_count(0)
         context_number = context_row.get_by_role('spinbutton')
+        expect(context_number).to_be_visible()  # the form stands: what it leaves out is left out
+        expect(context_row.get_by_role('button', name='Switch off for this rota', exact=True)).to_have_count(0)
         context_number.fill('8')
         context_row.get_by_role('button', name='Use for this rota', exact=True).click()
         assert not context_number.evaluate('(input) => input.checkValidity()')

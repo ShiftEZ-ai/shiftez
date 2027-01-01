@@ -24,7 +24,6 @@ export {layoutOfView} from './export_layout.js';
 export {samePrint} from './print_presets.js';
 export {buildPrintData,publishedPaper,nameOnce} from './schedule_print.js';
 export {ofTeam} from './page_data.js';
-export {scoreCheckPage} from './score_check.js';
 export {issuesPage,forgetLastBatch} from './issues.js';
 export {reviewPanel,approvalDialog} from './governance.js';
 export {staffingDialog} from './staffing.js';

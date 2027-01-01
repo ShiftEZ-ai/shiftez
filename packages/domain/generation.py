@@ -81,6 +81,7 @@ from .staffing_combinations import CODE as STAFFING_COMBINATION_TARGET
 # 101: post-midnight hours stay counted on a dated quota line's last night (#4669).
 # 106: recheck placements made with mixed regular and extra-cover revisions (#6243).
 # 117: recheck lead and handover coverage in the booked mode (#6256).
+# 118: recheck supervision credit in each participant's booked mode (#6254).
 # 120: explicit eligible-duty quotas use the planned dates across linked rotas (#6248).
 ALGORITHM_VERSION = "bounded-greedy-120"
 # Person-level errors that only the person's own duties decide (overlap, rest, travel, transitions, hours and duty limits).

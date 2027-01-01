@@ -3582,7 +3582,8 @@ def create_app(settings: Settings | None = None, engine=None):
                                             limit: int = Query(100, ge=1, le=500),
                                             offset: int = Query(0, ge=0),
                                             source_family: str | None = Query(None, max_length=80),
-                                            mode: str | None = Query(None, max_length=40)):
+                                            mode: str | None = Query(None, max_length=40),
+                                            page_token: str | None = Query(None, max_length=128)):
         """Page the immutable row-level evidence for the draft's current baseline."""
         from .baseline_manifest import dependencies_page
         from .workspace_baselines import latest as latest_baseline
@@ -3594,7 +3595,8 @@ def create_app(settings: Settings | None = None, engine=None):
             baseline = latest_baseline(db, workspace.id, include_payload=False)
             require(baseline is not None, 'BASELINE_MISSING', 'This draft has no saved baseline', 404)
             return dependencies_page(db, actor, baseline.id, limit=limit, offset=offset,
-                                     source_family=source_family, mode=mode)
+                                     source_family=source_family, mode=mode,
+                                     page_token=page_token, settings=settings)
 
     @app.get('/api/workspaces/{workspace_id}/baseline/refresh-preview', response_model=s.BaselineRefreshPreview)
     def get_workspace_baseline_refresh_preview(workspace_id: str, request: Request):

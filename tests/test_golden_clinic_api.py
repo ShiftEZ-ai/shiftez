@@ -16,6 +16,7 @@ from tests.conftest import sqlite_harness
 from tests.synthetic_departments import seed_synthetic
 from tests.test_backend_scale import measure
 from tests.test_be18_command_latency import worker_up
+from tests.test_draft_edit_scale import same_check
 from tests.test_shift_update_currency import edit_payload
 from tests.unit_seed import seed_sqlite_scenario
 
@@ -183,7 +184,10 @@ def test_replace_preview(rota, record_property):
     h.command('coordinator', 'workspace.validate', {'reason': 'Check synthetic leave conflicts'},
               target=workspace['id'], revision=workspace['revision'], hydrate_validation=False)
     with transaction(h.app.state.engine) as db:
-        findings = stored_findings(db.get(m.Workspace, workspace['id']))
+        draft = db.get(m.Workspace, workspace['id'])
+        findings = stored_findings(draft)
+        before_check = draft.validation
+        before = clinic_assignments(db, workspace['id'])
     keys = [k for k, f in findings.items() if f['code'] == 'UNAVAILABLE' and f['person_id'] == person]
     assert len(keys) == len(duties) == 50
     result = read_twice(h, record_property, 'POST', '/api/planner/issues/replace-preview', json={
@@ -191,6 +195,55 @@ def test_replace_preview(rota, record_property):
     assert {row['shift_id'] for row in result['plan']} == {s['id'] for s in duties}
     assert result['replaceable'] == sum(bool(row['replacement_id']) for row in result['plan']) > 0
     record_property('replacements', result['replaceable'])
+    assert result['workspace_id'] == workspace['id'] and result['workspace_revision'] == workspace['revision']
+    plan = result['plan']
+    assert len(plan) == len(before) == len(keys)
+    assert {row['assignment_id'] for row in plan} == before.keys()
+    changed = {row['shift_id'] for row in plan if row['replacement_id']}
+    assert result['open'] == len(plan) - len(changed)
+
+    applied = request(h, record_property, 'apply', 'POST', '/api/commands',
+                      headers={'Idempotency-Key': str(uuid4())}, json={
+                          'kind': 'issues.resolve', 'expected_revision': result['workspace_revision'],
+                          'payload': {'workspace_id': workspace['id'], 'action': 'replace', 'keys': keys,
+                                      'plan_hash': result['plan_hash'], 'reason': 'Cover synthetic leave'}})
+    saved = applied['workspace']
+    assert saved['id'] == workspace['id'] and saved['revision'] == workspace['revision'] + 1
+    assert applied['plan'] == plan
+    assert {s['id'] for s in applied['shifts']} == changed
+    assert set(keys).intersection(applied['issues']['removed']) == {k for k in keys if findings[k]['shift_id'] in changed}
+    with transaction(h.app.state.engine) as db:
+        assert db.scalar(select(m.Workspace.revision).where(m.Workspace.id == saved['id'])) == saved['revision']
+        current = clinic_assignments(db, saved['id'])
+    assert current.keys() == before.keys()
+    for row in plan:
+        old, new = before[row['assignment_id']], current[row['assignment_id']]
+        assert old['shift_id'] == new['shift_id'] == row['shift_id']
+        assert old['person_id'] == row['person_id'] == person
+        if row['replacement_id']:
+            assert new['person_id'] == row['replacement_id'] != person
+            assert (new['start'], new['end']) == (old['start'], old['end'])
+        else:
+            assert new == old
+
+    undone = request(h, record_property, 'undo', 'POST', '/api/commands',
+                     headers={'Idempotency-Key': str(uuid4())}, json={
+                         'kind': 'workspace.undo', 'target_id': saved['id'], 'expected_revision': saved['revision'],
+                         'payload': {'reason': 'Undo synthetic leave cover'}})
+    restored = undone['workspace']
+    assert restored['id'] == saved['id'] and restored['revision'] == saved['revision'] + 1
+    with transaction(h.app.state.engine) as db:
+        draft = db.get(m.Workspace, restored['id'])
+        assert draft.revision == restored['revision']
+        assert clinic_assignments(db, draft.id) == before
+        assert same_check(draft.validation, before_check)
+        assert draft.validation['score'] == before_check['score']
+
+
+def clinic_assignments(db, workspace_id):
+    from apps.api.serialization import record
+    rows = select(m.Assignment).join(m.Shift).where(m.Shift.workspace_id == workspace_id)
+    return {row.id: record(row) for row in db.scalars(rows)}
 
 
 def issued_rota(h, workspace, data):

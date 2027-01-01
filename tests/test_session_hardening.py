@@ -94,6 +94,24 @@ def test_session_refresh_records_rotation_audit(h):
         }
 
 
+@pytest.mark.parametrize("field", ["organisation_id", "department_id", "support_grant_id"])
+def test_session_rotation_rejects_mismatched_authority_before_writing(h, field):
+    from apps.api import auth
+    from apps.api.errors import Problem
+
+    token = h.client("staff").cookies["rota_session"]
+    with transaction(h.app.state.engine, write=True) as db:
+        actor = auth.authenticate(db, token, settings=h.settings)
+        stale = replace(actor, **{field: m.uid()})
+        with pytest.raises(Problem) as denied:
+            auth.rotate_session(db, stale, h.settings, presented_token=token)
+        assert denied.value.code == "SESSION_EXPIRED"
+        assert db.get(m.Session, actor.session_id).token_hash == digest(token)
+        assert db.scalar(select(m.AuditEvent.id).where(
+            m.AuditEvent.action == "auth.session.rotate", m.AuditEvent.target_id == actor.session_id,
+        )) is None
+
+
 def test_background_checks_do_not_count_as_activity(h):
     key = session_of(h, "staff")
     shift_session(h, key, expires_in=timedelta(minutes=5))

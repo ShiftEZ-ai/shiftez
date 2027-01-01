@@ -142,7 +142,23 @@ def test_leaving_returns_to_the_operators_own_organisation(inside):
         assert rotation.actor_id == h.seed["identities"]["operator"]
         target = db.get(m.SupportGrant, grant["id"])
         assert rotation.department_id == target.department_id
-        assert rotation.detail["support_grant_id"] == grant["id"]
+        assert rotation.detail["_audit_attribution"] == {"support_grant_id": grant["id"]}
+        rotation_id = rotation.id
+    for path in ("/api/audit", "/api/audit?fold=true", f"/api/audit/{rotation_id}", "/api/audit.jsonl"):
+        response = admin.get(path)
+        assert response.status_code == 200 and rotation_id in response.text
+        assert grant["id"] not in response.text
+    assert admin.get(f"/api/audit?target_id={grant['id']}").json()["events"] == []
+    for filters in ({}, {"target_id": [grant["id"]]}):
+        history = admin.post("/api/bulk/rows", json={
+            "selection": {"collection": "history", "where": {"filters": filters}},
+            "columns": ["action", "target_id"],
+        })
+        assert history.status_code == 200 and grant["id"] not in history.text
+        if filters:
+            assert history.json()["total"] == 0
+        else:
+            assert any(row["action"] == "support.open" for row in history.json()["rows"])
     adopt(client, None)
     assert client.head("/auth/session").status_code == 204  # how an open page finds out that its renewed sign-in still works
     assert client.get("/api/me").json()["organisation"]["id"] == organisation

@@ -70,6 +70,9 @@ def _value(value):
 
 
 def _read_column(db, cls, name, actor):
+    if cls is m.AuditEvent and name == "target_id":
+        from .audit_log import public_target_id
+        return public_target_id(cls).label(name)
     if cls is m.AuditEvent and name == "reason":
         from .audit_log import displayed_reason
         return displayed_reason(db, actor, cls).label(name)

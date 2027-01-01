@@ -417,7 +417,36 @@ def published_change_settings(display):
     return {key: value if type(value := (display or {}).get(key)) is bool else default for key, default in PUBLISHED_CHANGE_DEFAULTS.items()}
 
 
+# The legacy JSON column holds both public changes and a reserved, server-only attribution block.
+AUDIT_ATTRIBUTION = "_audit_attribution"
+AUDIT_ACTOR_FIELDS = ("support_grant_id", "impersonator_id")
+_PRIVATE_AUDIT_KEYS = frozenset((AUDIT_ATTRIBUTION, *AUDIT_ACTOR_FIELDS))
+SUPPORT_ACTION_PREFIX = "support."
+
+
+def public_audit_detail(value):
+    """Keep unrelated legacy fields, including nested values, without mutating immutable evidence."""
+    if isinstance(value, dict):
+        return {key: public_audit_detail(child) for key, child in value.items() if key not in _PRIVATE_AUDIT_KEYS}
+    if isinstance(value, (list, tuple)):
+        return [public_audit_detail(item) for item in value
+                if not (isinstance(item, dict) and isinstance(item.get("field"), str)
+                        and item["field"] in _PRIVATE_AUDIT_KEYS and ("before" in item or "after" in item))]
+    return value
+
+
+def public_audit_fields(value):
+    """The same projection for ordinary records, Home and both export formats."""
+    if "detail" in value:
+        value["detail"] = public_audit_detail(value["detail"])
+    if "target_id" in value and value.get("action", "").startswith(SUPPORT_ACTION_PREFIX):
+        value["target_id"] = None  # The target of a support lifecycle event is the grant itself.
+    return value
+
+
 def _finish_record(table, value, row=None):
+    if table == 'audit_events':
+        return public_audit_fields(value)
     if table == 'requests' and 'withdrawn_approval' in (value.get('details') or {}):
         value['details'] = {key: part for key, part in value['details'].items() if key != 'withdrawn_approval'}
     # Rows written while #4098 was live hold trace and timing keys that no reader uses. They stay out of every answer.

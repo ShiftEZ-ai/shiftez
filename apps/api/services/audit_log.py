@@ -20,7 +20,10 @@ from apps.api import models as m
 from apps.api.auth import SESSION_EVENT_REASONS, can_read_rules, department_person
 from apps.api.data_crypto import configured_data_key
 from apps.api.errors import require
-from apps.api.serialization import bulk_result_rows, json_array_rows, json_value, record, records_many
+from apps.api.serialization import (
+    AUDIT_ACTOR_FIELDS, AUDIT_ATTRIBUTION, SUPPORT_ACTION_PREFIX, bulk_result_rows, json_array_rows,
+    json_value, public_audit_detail, public_audit_fields, record, records_many,
+)
 from packages.contracts.audit import (AUDIT_ACTION_CATALOGUE, AUDIT_GROUP_ACTIONS, ORGANISATION_AUDIT_GROUP,
                                       CREDENTIAL_ACTIVITY, SYSTEM_ROLE_GRANT_LABELS,
                                       audit_summary)
@@ -854,6 +857,11 @@ def masked_reason(event, withdrawal=None, *, actor=None):
     return shown if actor is None or actor.support_grant_id is None else case((tells_why_away(event), literal('')), else_=shown)
 
 
+def public_target_id(event):
+    """Never let a grant ID participate in general history filters, sorting or bulk reads."""
+    return case((~event.action.startswith(SUPPORT_ACTION_PREFIX, autoescape=True), event.target_id))
+
+
 def system_role_grant_source(event):
     source = event.detail['source'].as_string()
     return case((and_(event.action == 'role.grant', source.in_(SYSTEM_ROLE_GRANT_LABELS)), source))
@@ -1592,16 +1600,16 @@ def record_event(db, actor, action, *, reason, target_id=None, target_label=None
     if outcome not in {"success", "denied", "failure"}:
         raise ValueError("Audit outcome must be success, denied, or failure")
     rows = change_list(changes or {})
-    payload = dict(detail or {})
-    for field in ("support_grant_id", "impersonator_id"):
-        if value := getattr(actor, field, None):
-            payload[field] = value
+    payload = public_audit_detail(detail or {})
+    attribution = {key: value for key in AUDIT_ACTOR_FIELDS if (value := getattr(actor, key, None))}
+    if attribution:
+        payload[AUDIT_ATTRIBUTION] = attribution
     if outcome != "success":
         payload["outcome"] = outcome
     if target_label:
         payload["target_label"] = target_label
     if rows:
-        payload["changes"] = rows
+        payload["changes"] = public_audit_detail(rows)
     event = m.AuditEvent(
         department_id=actor.department_id, actor_id=actor.identity_id, action=action,
         target_id=target_id, reason=reason, detail=payload,
@@ -1675,27 +1683,24 @@ def summary_match(db, actor, q):
             and_(e.detail['target_label'].as_string().ilike(like, escape=escape), ~erased_target)]
 
 
+def export_event(event, name):
+    return public_audit_fields({
+        "id": event.id, "actor_id": event.actor_id, "actor_display_name": name,
+        "kind": event.action.split(".", 1)[0], "action": event.action, "detail": event.detail or {},
+        "target_id": event.target_id, "department_id": event.department_id,
+    })
+
+
 def siem_lines(db, actor, batch):
     """Serialize a scoped batch of audit rows as NDJSON lines matching /api/audit projections."""
     if not batch:
         return []
-    events = [
-        {
-            'id': e.id,
-            'actor_id': e.actor_id,
-            'actor_display_name': name,
-            'kind': e.action.split('.', 1)[0],
-            'action': e.action,
-            'detail': dict(e.detail or {}),
-            'target_id': e.target_id,
-        }
-        for e, name, _, _ in batch
-    ]
+    events = [export_event(e, name) for e, name, _, _ in batch]
     mask_balance_details(db, actor, events)
     mask_absence_category(db, actor, events)
     subjects(db, actor.department_id, events)
     lines = []
-    for (e, _name, _actor_pid, visible_reason), event in zip(batch, events):
+    for (e, _name, _actor_pid, visible_reason), event in zip(batch, events, strict=True):
         detail = json_value(event['detail'] or {})
         payload = {
             'schema_version': '1',
@@ -1706,7 +1711,7 @@ def siem_lines(db, actor, batch):
             'actor_display_name': event['actor_display_name'],
             'action': e.action,
             'kind': event['kind'],
-            'target_id': e.target_id,
+            'target_id': event['target_id'],
             'summary': event['summary'],
             'reason': visible_reason,
             'self_approved': bool((event['detail'] or {}).get('self_approved')),

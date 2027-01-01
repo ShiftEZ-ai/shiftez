@@ -1,5 +1,6 @@
 """The one way a feature records an audit event, and who finds an event that changes the whole organisation."""
-from datetime import date
+from datetime import UTC, date, datetime
+import json
 from types import SimpleNamespace
 
 import pytest
@@ -36,6 +37,72 @@ def test_an_event_keeps_only_what_changed_in_the_callers_transaction(h):
     assert shown['summary'] == 'changed a feature flag: pilot' and shown['actor_id'] == h.seed['identities']['admin']
     assert shown['detail']['changes'] == [{'field': 'enabled', 'before': False, 'after': True}]
     assert 'enabled: false -> true' in h.client('auditor').get('/api/audit.csv?group=organisation').text
+
+
+def test_attribution_is_trusted_and_private_even_in_legacy_changes(monkeypatch):
+    from apps.api.serialization import record
+
+    saved = []
+    db = SimpleNamespace(info={}, add=saved.append)
+    operator = SimpleNamespace(department_id=m.uid(), identity_id=m.uid(),
+                               support_grant_id=m.uid(), impersonator_id=m.uid())
+    attribution = {"support_grant_id": operator.support_grant_id, "impersonator_id": operator.impersonator_id}
+    detail = {"revision": 2, "support_grant_id": "forged", "_audit_attribution": {"impersonator_id": "forged"}}
+    row = audit_log.record_event(db, operator, "auth.session.rotate", reason="Rotated", detail=detail)
+    assert saved == [row]
+    assert record(row)["detail"] == {"revision": 2}
+    assert row.detail == {"revision": 2, "_audit_attribution": attribution}
+    assert detail["support_grant_id"] == "forged"
+
+    legacy = m.AuditEvent(id=m.uid(), department_id=operator.department_id, actor_id=operator.identity_id,
+                          created_at=datetime(2026, 1, 1, tzinfo=UTC), action="auth.session.rotate",
+                          detail={**attribution, "changes": [
+                              {"field": "impersonator_id", "before": None, "after": operator.impersonator_id},
+                              {"field": "revision", "before": {"value": 1, **attribution}, "after": {"value": 2}},
+                          ]})
+    expected = {"changes": [{"field": "revision", "before": {"value": 1}, "after": {"value": 2}}]}
+    assert record(legacy)["detail"] == expected
+    assert audit_log.values_text(audit_log.export_event(legacy, "Operator")["detail"]) == 'revision: {"value": 1} -> {"value": 2}'
+    monkeypatch.setattr(audit_log, "subjects", lambda db, dept, events: events[0].update(summary="Rotated"))
+    line, = audit_log.siem_lines(db, operator, [(legacy, "Operator", None, "Rotated")])
+    assert json.loads(line)["detail"] == expected
+    assert legacy.detail["changes"][1]["before"]["support_grant_id"] == operator.support_grant_id
+
+
+def test_support_grant_targets_are_private_but_other_targets_remain_visible():
+    from apps.api.serialization import record
+
+    grant_id, other_id = m.uid(), m.uid()
+    support = m.AuditEvent(action="support.open", target_id=grant_id, detail={"hours": 2})
+    other = m.AuditEvent(action="agent_grant.create", target_id=other_id, detail={"scopes": ["employee.read"]})
+    for row, expected in ((support, None), (other, other_id)):
+        assert record(row)["target_id"] == expected
+        assert record(row, exclude=("detail", "reason"))["target_id"] == expected
+        assert audit_log.export_event(row, "Operator")["target_id"] == expected
+        assert record(row)["detail"] == row.detail
+    assert support.target_id == grant_id
+
+
+def test_audit_readers_cannot_recover_attribution_by_search_or_export(h):
+    operator = actor(h)
+    operator.support_grant_id, operator.impersonator_id = m.uid(), m.uid()
+    with transaction(h.app.state.engine, write=True) as db:
+        row = audit_log.record_event(db, operator, "auth.session.rotate", reason="Synthetic rotation",
+                                     detail={"revision": 2})
+        db.flush()
+        event_id = row.id
+    client = h.client("auditor")
+    for query in ("", "&fold=true"):
+        events = h.get("auditor", "/api/audit?q=Synthetic%20rotation" + query)["events"]
+        assert [(event["id"], event["detail"]) for event in events] == [(event_id, {"revision": 2})]
+    assert h.get("auditor", f"/api/audit/{event_id}")["detail"] == {"revision": 2}
+    for private in (operator.support_grant_id, operator.impersonator_id):
+        assert h.get("auditor", f"/api/audit?q={private}")["events"] == []
+    for suffix in ("csv", "jsonl"):
+        response = client.get(f"/api/audit.{suffix}?q=Synthetic%20rotation")
+        assert response.status_code == 200 and "Synthetic rotation" in response.text
+        assert operator.support_grant_id not in response.text
+        assert operator.impersonator_id not in response.text
 
 
 def test_an_unregistered_action_or_a_secret_value_is_never_recorded(h):

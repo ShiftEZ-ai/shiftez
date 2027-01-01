@@ -1,6 +1,6 @@
 """Opaque database sessions, explicit identity bindings and per-command authority."""
 from contextlib import contextmanager
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from datetime import datetime, timedelta
 from functools import partial
 import hashlib
@@ -1227,21 +1227,23 @@ def password_login(engine, data, peer: str, settings, *, user_agent=None, correl
 
 def rotate_session(db, actor, settings, *, presented_token, correlation_id=None):
     """Replace both bearer secrets without extending the original authentication lifetime."""
-    # The presented token must still be current after waiting for a competing rotation.
-    session = db.scalar(select(Session).where(Session.id == actor.session_id,
-                                             Session.token_hash == digest(presented_token))
-                        .with_for_update().execution_options(populate_existing=True))
-    require(session is not None and session.identity_id == actor.identity_id,
-            "SESSION_EXPIRED", SESSION_EXPIRED_MESSAGE, 401)
+    # Recheck the token and the full authority under lock, including cross-organisation support.
+    session = db.scalar(
+        select(Session).join(Department, Department.id == Session.department_id).where(
+            Session.id == actor.session_id, Session.token_hash == digest(presented_token),
+            Session.identity_id == actor.identity_id, Session.department_id == actor.department_id,
+            Session.support_grant_id == actor.support_grant_id, Department.organisation_id == actor.organisation_id,
+        ).with_for_update(of=Session).execution_options(populate_existing=True)
+    )
+    require(session is not None, "SESSION_EXPIRED", SESSION_EXPIRED_MESSAGE, 401)
     state, limits = require_live_session(db, session, settings)
     token, csrf = secrets.token_urlsafe(48), secrets.token_urlsafe(32)
     session.token_hash, session.csrf_hash = digest(token), digest(csrf)
     session.revision += 1
     from .services.audit_log import record_event
 
-    # The locked session owns this event, including during cross-organisation support.
     record_event(
-        db, replace(actor, department_id=session.department_id), "auth.session.rotate",
+        db, actor, "auth.session.rotate",
         reason="Session credentials rotated", target_id=session.id,
         correlation_id=correlation_id,
         detail={"session_id": session.id, "revision": session.revision},

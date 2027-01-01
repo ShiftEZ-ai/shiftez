@@ -6176,8 +6176,9 @@ def create_app(settings: Settings | None = None, engine=None):
             query = query.where(e.created_at < datetime.combine(f["end"] + timedelta(days=1), clock(), zone).astimezone(UTC))
         if f["actor_id"]:
             query = query.where(e.actor_id == f["actor_id"], person_acted)
+        public_target = audit_log.public_target_id(e)
         if f['target_id']:
-            query = query.where(e.target_id == f['target_id'])
+            query = query.where(e.target_id == f['target_id'], public_target.is_not(None))
         if f["action"]:
             query = query.where(or_(*(e.action.startswith(a + ".", autoescape=True) for a in f["action"])))
         if f["self_approved"]:
@@ -6199,7 +6200,8 @@ def create_app(settings: Settings | None = None, engine=None):
         context = evaluation_context(db, actor, as_of=f['collection_filter'].as_of, table_key='audit',
             tokens=required_tokens(f['collection_filter'].conditions)) if f['collection_filter'].conditions else None
         columns = {'id': e.id, 'action': e.action, 'kind': collection_filters.change_kind(e.action),
-                   'actor_id': case((person_acted, e.actor_id)), 'person': display_name, 'target_id': e.target_id,
+                   'actor_id': case((person_acted, e.actor_id)), 'person': display_name,
+                   'target_id': public_target,
                    'reason': masked, 'created_at': e.created_at, 'date': e.created_at}
         query = query.where(collection_filters.predicate(f['collection_filter'].conditions, columns, context, table_key='audit'))
         query = collection_filters.order_by(query, f['collection_filter'], columns, default=(e.created_at.desc(), e.seq.desc()))
@@ -6298,7 +6300,7 @@ def create_app(settings: Settings | None = None, engine=None):
             if total > cap:
                 writer.row([f"Note: only the newest {cap} matching changes are included. Narrow the dates or filters to export the rest."])
             writer.row(["time", "person", "action", "what_changed", "reason", "self_approved", "reference", "values", "department"])
-            from .services.audit_log import name_departments, subjects, values_text
+            from .services.audit_log import export_event, name_departments, subjects, values_text
             for start in range(0, len(selected), AUDIT_EXPORT_BATCH):
                 ids = selected[start:start + AUDIT_EXPORT_BATCH]
                 position = {ident: index for index, ident in enumerate(ids)}
@@ -6308,10 +6310,10 @@ def create_app(settings: Settings | None = None, engine=None):
                     batch = sorted(db.execute(query.add_columns(reason)),
                                    key=lambda row: position[row[0].id])
                     # what_changed is the on-screen sentence (packages/contracts/audit.py), subjects resolved per batch.
-                    for (e, _name, _actor_pid, visible_reason), event in zip(batch, subjects(db, actor.department_id, name_departments(db, actor, [
-                            {'id': e.id, 'actor_id': e.actor_id, 'actor_display_name': name, 'kind': e.action.split('.', 1)[0],
-                             'action': e.action, 'detail': dict(e.detail or {}), 'target_id': e.target_id, 'department_id': e.department_id}
-                            for e, name, _, _ in batch]))):
+                    events = [export_event(e, name) for e, name, _, _ in batch]
+                    name_departments(db, actor, events)
+                    subjects(db, actor.department_id, events)
+                    for (e, _name, _actor_pid, visible_reason), event in zip(batch, events, strict=True):
                         writer.row(((e.created_at if e.created_at.tzinfo else e.created_at.replace(tzinfo=s.timezone.utc)).astimezone(zone).strftime("%Y-%m-%d %H:%M:%S"), event['actor_display_name'] or "Account not available",
                                     e.action, event['summary'], visible_reason, "yes" if (event['detail'] or {}).get("self_approved") else "no", e.correlation_id,
                                     values_text(event['detail']), event.get('department') or department))

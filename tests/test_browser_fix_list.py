@@ -15,6 +15,7 @@ from playwright.sync_api import expect
 
 from .test_browser import browser, live_server, sign_in, navigate, open_rota, route_fetch, toolbar, condition, fix_list_reply  # noqa: F401
 from .test_browser import fix_pill
+from .legend_guard import assert_legend_matches
 from .test_browser_session_address import escape_from_nowhere
 
 pytestmark = pytest.mark.browser
@@ -581,6 +582,11 @@ def test_fix_list_fetches_evidence_on_expand_retries_and_searches_all_evidence(b
         expect(main.locator('.fix-list>li:visible')).to_have_attribute('data-cause', 'c2')
         assert len([q for q in reads if q.get('view') == ['full']]) == 1, 'Search hydrates once, not once per cause'
         page.screenshot(path=f'/tmp/perf-sweep-fix-list-{view["width"]}.png', full_page=True)
+        # Opening the already loaded evidence keeps only the matching severity in the key.
+        match = main.locator('li[data-cause=c2]')
+        match.get_by_role('button', name='Show evidence', exact=True).click()
+        expect(match.get_by_text('Retained evidence', exact=True)).to_be_visible()
+        assert assert_legend_matches(page, root='#main .fix-page') == {'issue:error'}
     finally:
         context.close()
 

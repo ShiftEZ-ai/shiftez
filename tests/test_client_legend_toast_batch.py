@@ -94,6 +94,7 @@ for (const close of done) close(false);
 
 
 LEGEND_DOM_SHIM = FAKE_DOM + r'''
+Node.TEXT_NODE = 3;
 let frames = [];
 globalThis.requestAnimationFrame = fn => { frames.push(fn); return frames.length; };
 globalThis.cancelAnimationFrame = () => {};
@@ -137,6 +138,119 @@ globalThis.MutationObserver = class {
   disconnect() {}
 };
 '''
+
+
+def test_follow_skips_unrelated_changes_but_refits_and_rebuilds_for_marks(client_modules):
+    uri = (client_modules / 'dom.js').as_uri()
+    out = run_node(
+        LEGEND_DOM_SHIM
+        + f"const d = await import({json.dumps(uri)});"
+        + r'''
+const key = d.legend(), view = d.el('div'), section = d.el('div'), detail = d.el('div');
+const a = key.mark(d.el('span'), 'a', 'red', 'A'), b = key.mark(d.el('span'), 'b', 'blue', 'B');
+key.mark(a, 'c', 'green', 'C');
+section.append(a, b);
+view.append(section, detail);
+let scans = 0, width = 200;
+const query = view.querySelectorAll.bind(view);
+view.querySelectorAll = s => { if (s === '[data-lg]') scans++; return query(s); };
+Object.defineProperty(key.root, 'clientWidth', {get: () => width});
+const holder = d.el('div', {}, key.root);
+document.body.append(holder);
+key.follow([view]);
+const sync = mutationObservers.at(-1).cb;
+const text = {type: 'childList', addedNodes: [{nodeType: 3}], removedNodes: [{nodeType: 3}]};
+const hidden = target => ({type: 'attributes', attributeName: 'hidden', target});
+const entries = () => key.root.children.map(li => li.dataset.lgK).join('');
+const states = [entries()];
+const change = (...records) => { sync(records); states.push(entries()); };
+width = 160;
+detail.hidden = true;
+change(text, hidden(detail));
+change(text);
+const stable = {scans, width: key.root.dataset.lgWidth};
+// Visibility can change outside the observed subtree, including between follow and mount.
+holder.hidden = true;
+holder.append(view);
+change(text);
+holder.hidden = false;
+change(text);
+a.hidden = true;
+change(hidden(a));
+a.hidden = false;
+change(text, hidden(a));
+section.hidden = true;
+change(hidden(section));
+section.hidden = false;
+section.prepend(b);
+change(text, {type: 'childList', addedNodes: [b], removedNodes: [b]}, hidden(section));
+section.replaceChildren(a);
+change(text, {type: 'childList', addedNodes: [], removedNodes: [b]});
+const stamp = a.getAttribute('data-lg');
+a.removeAttribute('data-lg');
+sync([{type: 'attributes', attributeName: 'data-lg', target: a}]);
+change(text);
+a.setAttribute('data-lg', stamp);
+change({type: 'attributes', attributeName: 'data-lg', target: a}, text);
+// A bulk filter should take one full pass without querying each changed subtree.
+let probes = 0;
+const prior = scans;
+for (const node of [detail, section]) {
+  const find = node.querySelector.bind(node);
+  node.querySelector = s => { probes++; return find(s); };
+}
+detail.hidden = false;
+section.hidden = true;
+change(hidden(detail), text, hidden(section));
+console.log(JSON.stringify({stable, states, bulk: [scans - prior, probes]}));
+''',
+    )
+    assert out['states'] == ['acb', 'acb', 'acb', '', 'acb', 'b', 'acb', '', 'bac', 'ac', '', 'ac', '']
+    assert out['bulk'] == [1, 0]
+    assert out['stable'] == {'scans': 1, 'width': '160'}
+
+
+def test_follow_reconciles_manual_edits_other_views_and_custom_visibility(client_modules):
+    uri = (client_modules / 'dom.js').as_uri()
+    out = run_node(
+        LEGEND_DOM_SHIM
+        + f"const d = await import({json.dumps(uri)});"
+        + r'''
+const key = d.legend(), view = d.el('div'), other = d.el('div'), mark = d.el('span');
+const events = [], action = name => ({act: () => events.push(name)});
+view.append(key.mark(mark, 'a', 'red', 'A', 1, action('first')));
+document.body.append(view, other, key.root);
+key.follow([view]);
+const text = [{type: 'childList', addedNodes: [{nodeType: 3}], removedNodes: []}];
+const sync = mutationObservers.at(-1).cb, states = [];
+for (const edit of [
+  () => key.mark(mark, 'a', 'red', 'New A', 1, action('current')),
+  () => key.mark(d.el('span'), 'a', 'red', 'Detached', 1, action('detached')),
+  () => key.laidOut('virtual', 'blue', 'Virtual'),
+  () => key.tag('lead'),
+  () => key.clear(),
+  () => key.follow([other]),
+]) {
+  edit();
+  await Promise.resolve();
+  sync(text);
+  states.push(key.root.textContent);
+  key.root.querySelector('button')?.click();
+}
+key.follow([view], n => n.textContent === 'shown');
+const custom = mutationObservers.at(-1).cb;
+const visibility = [key.root.hidden];
+for (const word of ['shown', 'gone']) {
+  mark.textContent = word;
+  custom(text);
+  visibility.push(key.root.hidden);
+}
+console.log(JSON.stringify({events, states, visibility}));
+''',
+    )
+    assert out['states'] == ['New A'] * 6
+    assert out['events'] == ['current'] * 6
+    assert out['visibility'] == [True, False, True]
 
 
 def test_unchanged_overflow_redraw_keeps_dom_popover_and_refreshes_live_handlers_and_marks(client_modules):

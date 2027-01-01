@@ -516,6 +516,20 @@ function wireLegendEvents(){
   if(typeof matchMedia==='function')matchMedia('print')?.addEventListener?.('change',()=>fitLegends(document,true));
   if(typeof document!=='undefined'&&document.fonts?.ready)document.fonts.ready.then(()=>fitLegends(document,true));
 }
+const legendShown=(n:Element)=>!n.closest('[hidden]');
+// Text replacements cannot move a mark. For a single disclosure check its subtree, but never
+// run a descendant query per row when a filter toggles a whole list.
+function leavesMarksAlone(records:MutationRecord[]){
+  let toggle:Element|undefined;
+  for(const r of records){
+    if(r.type==='childList'){
+      for(const n of r.addedNodes)if(n.nodeType!==Node.TEXT_NODE)return false;
+      for(const n of r.removedNodes)if(n.nodeType!==Node.TEXT_NODE)return false;
+    }else if(r.type==='attributes'&&r.attributeName==='hidden'&&!toggle)toggle=r.target as Element;
+    else return false;
+  }
+  return !toggle||(!toggle.hasAttribute('data-lg')&&!toggle.querySelector('[data-lg]'));
+}
 // What a key lists is chosen in its collection's one View settings (Properties, Colour by, Layers): the key has no
 // settings button of its own (D-163: one View settings per collection).
 export function legend(label='Legend'){
@@ -615,7 +629,10 @@ export function legend(label='Legend'){
   };
   legendFits.set(root,(force=false)=>queued||force?paint(force):fit(undefined,false));
   observeSize(root,(_element,size)=>{if(size.width!==width)fit(size.width);});
+  // Only the observer that last rebuilt the entries can reuse them. Even a detached mark can change a live handler.
+  let followedBy:symbol|undefined;
   const add=(key:string,mark:string|HTMLElement,text:string,order:number=LEGEND_ORDER.mark,use?:LegendUse)=>{
+    followedBy=undefined;
     const existing=items.get(key);
     if(existing){
       if(use!==undefined){
@@ -652,13 +669,30 @@ export function legend(label='Legend'){
       return mark(node,item.kind+':'+item.key,legendSymbol(item),item.label,LEGEND_KIND_ORDER.indexOf(item.kind)+(item.order??0)/100);
     },
     /** Forget every entry (a view that redraws part of itself in place). */
-    clear(){items.clear();schedule();},
+    clear(){followedBy=undefined;items.clear();schedule();},
     /** Views that redraw, page, group, append, search or collapse on their own (a table, the Fix list): the key follows
      *  what they show now, rebuilt from their stamped nodes after each change, including one hidden or shown in place
      *  (`shown`: which count; by default none inside [hidden]). Returns the key's root. */
-    follow(views:readonly Element[],shown=(n:Element)=>!n.closest('[hidden]')){
-      const sync=()=>{items.clear();for(const v of views)for(const n of v.querySelectorAll('[data-lg]'))if(shown(n))for(const a of stamps.get(n)||[])add(...a);paint();};
-      const o=new MutationObserver(sync);for(const v of views)o.observe(v,{childList:true,subtree:true,attributes:true,attributeFilter:['hidden']});sync();return root;},
+    follow(views:readonly Element[],shown=legendShown){
+      const owner=Symbol(),standard=shown===legendShown;
+      let visible:boolean[]=[];
+      const sync=(records?:MutationRecord[])=>{
+        // Keep stamp-only changes silent but invalidate the next observed change.
+        if(records?.length&&records.every(r=>r.attributeName==='data-lg')){followedBy=undefined;return;}
+        // A view can be mounted under a hidden ancestor outside our observation.
+        const reuse=standard&&followedBy===owner&&records?.length&&leavesMarksAlone(records)
+          &&views.every((v,i)=>legendShown(v)===visible[i]);
+        if(!reuse){
+          items.clear();
+          for(const v of views)for(const n of v.querySelectorAll('[data-lg]'))if(shown(n))for(const a of stamps.get(n)||[])add(...a);
+          if(standard)visible=views.map(legendShown);
+          followedBy=owner;
+        }
+        paint();
+      };
+      const o=new MutationObserver(sync);
+      for(const v of views)o.observe(v,{childList:true,subtree:true,attributes:true,attributeFilter:standard?['hidden','data-lg']:['hidden']});
+      sync();return root;},
     /** A short tag (TL, OT…) for a chip, entered in the key as it is drawn (null when configured off). */
     tag(k:MarkKey){
       const m=effectiveLegendMarks.get(k),n=markTag(k),sw=markTag(k);

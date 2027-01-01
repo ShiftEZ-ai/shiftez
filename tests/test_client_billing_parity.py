@@ -176,7 +176,8 @@ def test_missing_malformed_mismatched_or_denied_estimates_never_fall_back(client
     result = _quote_case(client_modules, r"""
 const cases=[()=>refusal(409,'INVOICES_PENDING'),()=>refusal(409,'STALE_REVISION'),()=>refusal(403,'FORBIDDEN'),
   ()=>{throw new Error('offline')},()=>json(null),...[{plan_id:'other'},{subscription_id:'other'},{plan_revision:8},
-    {subscription_revision:3},{currency:'USD'},{charges_minor:15000},{amount_minor:'-24150'},{unused_credit_minor:-35000},
+    {subscription_revision:3},{currency:'USD'},{charges_minor:15000,amount_minor:-23150},{amount_minor:'-24150'},
+    {unused_credit_minor:-35000,amount_minor:45850},
     {tax_minor:0.5},{quoted_at:'2026-12-16T01:32:30'},{period_ends_on:'2026-02-31'},{period_ends_on:'2026-12-16'},
     {period_starts_on:'2026-12-15'}].map(fields=>()=>json({...credit,...fields}))];
 const errors=[];
@@ -194,6 +195,38 @@ output({errors});
     assert 'Refresh plans' in result['errors'][1]['text']
     assert 'Not available for your role.' in result['errors'][2]['text']
     assert 'Couldn’t verify' in result['errors'][3]['text']
+
+
+def _assert_quote_rejected(result, reads):
+    assert not result['commands'] and len(result['reads']) == reads
+    assert not result['ready'] and 'Couldn’t verify' in result['text']
+    assert 'Estimated invoice' not in result['text'] and result['text'].count('KWD') == 3
+    assert '98.765' not in result['text']
+
+
+def test_quote_cannot_turn_a_credit_into_a_charge_on_open(client_modules):
+    result = _quote_case(client_modules, r"""
+reply=()=>json({...credit,amount_minor:24150});
+const dialog=open();await settle();
+const text=dialog.textContent, ready=enabled(dialog);
+press(dialog);await settle();
+output({text,ready});
+""")
+    _assert_quote_rejected(result, reads=1)
+
+
+def test_inconsistent_recheck_clears_prior_estimate_and_blocks_consent(client_modules):
+    result = _quote_case(client_modules, r"""
+const dialog=open();await settle();
+const initial=dialog.textContent;
+reply=()=>json({...credit,tax_minor:-3149});
+press(dialog);await settle();
+const text=dialog.textContent, ready=enabled(dialog);
+press(dialog);await settle();
+output({initial,text,ready});
+""")
+    assert 'Estimated invoice credit-KWD 24.150' in result['initial']
+    _assert_quote_rejected(result, reads=2)
 
 
 def test_quote_scope_for_trials_first_purchase_and_ended_subscriptions(client_modules):

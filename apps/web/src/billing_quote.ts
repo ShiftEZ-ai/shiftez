@@ -16,7 +16,8 @@ function validQuote(q:BillingPlanQuote,plan:BillingPlan,row:Subscription){
   return q&&q.plan_id===plan.id&&q.plan_revision===plan.revision&&q.subscription_id===row.id&&q.subscription_revision===row.revision
     &&q.currency===plan.currency&&day(q.period_starts_on)&&day(q.period_ends_on)&&q.period_starts_on<q.period_ends_on
     &&instant(q.quoted_at)&&[q.charges_minor,q.unused_credit_minor,q.tax_minor,q.amount_minor].every(Number.isSafeInteger)
-    &&q.charges_minor>=0&&q.unused_credit_minor>=0;
+    &&q.charges_minor>=0&&q.unused_credit_minor>=0
+    &&BigInt(q.amount_minor)===BigInt(q.charges_minor)-BigInt(q.unused_credit_minor)+BigInt(q.tax_minor);
 }
 
 function estimate(q:BillingPlanQuote){

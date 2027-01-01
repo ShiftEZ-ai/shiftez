@@ -212,6 +212,57 @@ class HierarchicalSetting(SettingValue, Base):
     )
 
 
+class Team(Record, Base):
+    __tablename__ = "teams"
+    organisation_id: Mapped[str] = mapped_column(ForeignKey("organisations.id"))
+    department_id: Mapped[str] = mapped_column(String(36))
+    name: Mapped[str] = mapped_column(String(160))
+    archived_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    __table_args__ = (
+        ForeignKeyConstraint(["organisation_id", "department_id"], ["departments.organisation_id", "departments.id"]),
+        UniqueConstraint("organisation_id", "department_id", "id"),
+        UniqueConstraint("organisation_id", "department_id", "name"),
+        CheckConstraint("name <> ''"),
+    )
+
+
+def _team_owner(column):
+    return ForeignKeyConstraint(["organisation_id", "department_id", column],
+                                ["teams.organisation_id", "teams.department_id", "teams.id"])
+
+
+class TeamMembership(Record, Base):
+    __tablename__ = "team_memberships"
+    organisation_id: Mapped[str] = mapped_column(String(36))
+    department_id: Mapped[str] = mapped_column(String(36))
+    team_id: Mapped[str] = mapped_column(String(36))
+    person_id: Mapped[str] = mapped_column(String(36))
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    __table_args__ = (
+        _team_owner("team_id"),
+        ForeignKeyConstraint(["organisation_id", "person_id"], ["people.organisation_id", "people.id"]),
+        UniqueConstraint("organisation_id", "department_id", "team_id", "person_id"),
+        Index("ix_team_memberships_person", "organisation_id", "person_id"),
+    )
+
+
+class TeamSetting(SettingValue, Base):
+    """Keep the original hierarchy table and its closed set of scopes intact."""
+    __tablename__ = "team_settings"
+    scope_type = "team"
+    organisation_id: Mapped[str] = mapped_column(String(36))
+    department_id: Mapped[str] = mapped_column(String(36))
+    scope_id: Mapped[str] = mapped_column(String(36))
+    compliance_floor_id: Mapped[str | None] = mapped_column(String(36))
+    __table_args__ = (
+        _team_owner("scope_id"),
+        ForeignKeyConstraint(["organisation_id", "compliance_floor_id"],
+                             ["organisation_compliance_floors.organisation_id", "organisation_compliance_floors.id"]),
+        UniqueConstraint("organisation_id", "department_id", "scope_id", "setting_key"),
+        *_setting_checks(),
+    )
+
+
 class OrganisationFeatureFlag(Record, Base):
     """One optional feature switched on or off for one organisation; no row means off (services/feature_flags.py)."""
     __tablename__ = "organisation_feature_flags"

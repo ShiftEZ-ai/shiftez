@@ -52,6 +52,9 @@ NEW_TENANT_RLS_TABLES = (
     "billing_payments",
     "support_grants",
     "billing_checkouts",
+    "teams",
+    "team_memberships",
+    "team_settings",
 )
 SEED_MOMENT = datetime(2026, 10, 3, 7, 0, tzinfo=timezone.utc)
 SEED_DAY = date(2026, 10, 3)

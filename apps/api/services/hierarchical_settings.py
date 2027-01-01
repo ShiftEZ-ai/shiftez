@@ -13,12 +13,13 @@ from apps.api.auth import authenticated_session_actor
 from apps.api.errors import require
 from packages.contracts.schemas import EffectiveHierarchicalSetting, HierarchyScope, HierarchyState, PERMISSIONS, valid_timezone
 from packages.domain.time import now, zone_info
+from . import teams
 from .audit_log import record_event
 from .org_floors import projected_rows
 
 SYSTEM_SCOPE_ID = "system"
-_CANONICAL_SCOPE = {"site": "location", "team": "department"}
-_ORDER = ("system", "organisation", "location", "department", "user")
+_CANONICAL_SCOPE = {"site": "location"}
+_ORDER = ("system", "organisation", "location", "department", "team", "user")
 _SETTING_VALIDATORS = {"timezone": valid_timezone, "default_timezone": valid_timezone}
 _PUBLIC_SYSTEM_SETTING_KEYS = frozenset({"timezone", "default_timezone"})
 _SCOPE_TYPES = frozenset(get_args(HierarchyScope))
@@ -66,17 +67,18 @@ class HierarchicalSettingsResolver:
         _require_tenant_context(self.db, organisation_id)
         validate_setting_key(setting_key)
         location = _coalesce_alias("site/location", location_id, site_id)
-        department = _coalesce_alias("team/department", department_id, team_id)
         identity = _coalesce_alias("identity/user", identity_id, user_id)
         chain = self._scopes(organisation_id, location_id=location,
-                             department_id=department, identity_id=identity, scopes=scopes)
-        zone = self._validate_scope_ownership(organisation_id, chain)
+                             department_id=department_id, team_id=team_id, identity_id=identity, scopes=scopes)
+        zone, team_row = self._validate_scope_ownership(organisation_id, chain, setting_key)
         keys = [(item.canonical_type, item.scope_id or SYSTEM_SCOPE_ID) for item in chain]
         rows = self.db.scalars(select(m.HierarchicalSetting).where(
             m.HierarchicalSetting.setting_key == setting_key, m.HierarchicalSetting.organisation_id == organisation_id,
             tuple_(m.HierarchicalSetting.scope_type, m.HierarchicalSetting.scope_id).in_(keys)
         ).execution_options(populate_existing=True))
         by_scope = {(row.scope_type, row.scope_id): row for row in rows}
+        if team_row is not None:
+            by_scope[("team", team_row.scope_id)] = team_row
         effective = _effective_floors(self.db, organisation_id, zone,
                                       {row.compliance_floor_id for row in by_scope.values() if row.state == "locked"})
         if setting_key in _PUBLIC_SYSTEM_SETTING_KEYS:
@@ -97,7 +99,8 @@ class HierarchicalSettingsResolver:
             if row is None or row.state == "inherit":
                 continue
             row_state = row.state
-            if row_state == "locked" and isinstance(row, m.HierarchicalSetting) and row.compliance_floor_id not in effective:
+            if (row_state == "locked" and isinstance(row, (m.HierarchicalSetting, m.TeamSetting))
+                    and row.compliance_floor_id not in effective):
                 row_state = "override"
             value = validate_setting_value(setting_key, row.value)
             source = f"{row.scope_type}:{row.scope_id}"
@@ -111,7 +114,7 @@ class HierarchicalSettingsResolver:
         return EffectiveHierarchicalSetting.model_validate(current)
 
     def _scopes(self, organisation_id: str, *, location_id: str | None, department_id: str | None,
-                identity_id: str | None, scopes: list[Scope] | tuple[Scope, ...] | None) -> list[Scope]:
+                team_id: str | None, identity_id: str | None, scopes: list[Scope] | tuple[Scope, ...] | None) -> list[Scope]:
         if scopes is not None:
             chain = [Scope(item.scope_type, item.scope_id) for item in scopes]
             require(all(item.scope_type in _SCOPE_TYPES for item in chain), "SETTING_SCOPE_INVALID",
@@ -123,14 +126,27 @@ class HierarchicalSettingsResolver:
             canonical = [item.canonical_type for item in chain]
             require(len(canonical) == len(set(canonical)) and canonical == sorted(canonical, key=_ORDER.index),
                     "SETTING_SCOPE_INVALID", "Scopes must follow hierarchy order", 422)
-            return chain
-        return [Scope("system", SYSTEM_SCOPE_ID), Scope("organisation", organisation_id),
-                *([Scope("location", location_id)] if location_id else []),
-                *([Scope("department", department_id)] if department_id else []),
-                *([Scope("user", identity_id)] if identity_id else [])]
+            if "team" in canonical or team_id is not None:
+                require(all(value is None for value in (location_id, department_id, team_id, identity_id)),
+                        "SETTING_SCOPE_INVALID", "Use either a scope chain or individual team identifiers", 422)
+        else:
+            chain = [Scope("system", SYSTEM_SCOPE_ID), Scope("organisation", organisation_id),
+                     *([Scope("location", location_id)] if location_id is not None else []),
+                     *([Scope("department", department_id)] if department_id is not None else []),
+                     *([Scope("team", team_id)] if team_id is not None else []),
+                     *([Scope("user", identity_id)] if identity_id is not None else [])]
+        ids = {item.canonical_type: item.scope_id for item in chain}
+        if "team" in ids:
+            require("department" in ids and all(isinstance(value, str) and value.strip()
+                                                for key, value in ids.items() if key != "system"),
+                    "SETTING_SCOPE_INVALID",
+                    "Team selection requires a team and its department", 422)
+        return chain
 
-    def _validate_scope_ownership(self, organisation_id: str, chain: list[Scope]) -> str:
-        """Check all supplied scopes and read the governing timezone in one statement."""
+    def _validate_scope_ownership(
+        self, organisation_id: str, chain: list[Scope], setting_key: str,
+    ) -> tuple[str, m.TeamSetting | None]:
+        """Validate parents first, then check team membership on the organisation's local day."""
         ids = {item.canonical_type: item.scope_id for item in chain}
         require(ids.keys() <= set(_ORDER), "SETTING_SCOPE_INVALID", "Unknown hierarchy scope")
         require(ids.get("system") in (None, SYSTEM_SCOPE_ID), "SETTING_SCOPE_INVALID", "Invalid system scope")
@@ -147,7 +163,8 @@ class HierarchicalSettingsResolver:
             if "department" in ids:
                 checks["Location is outside the department scope", 422] = location.where(
                     m.Location.department_id == ids["department"]).exists()
-        if "user" in ids:
+        # For a team chain, selected_setting checks the exact authenticated user and active grants.
+        if "user" in ids and "team" not in ids:
             people = select(m.Person.id).where(m.Person.organisation_id == organisation_id)
             members = select(m.RoleBinding.identity_id).where(m.RoleBinding.department_id.in_(departments))
             checks["User not found", 404] = select(m.Identity.id).where(
@@ -157,7 +174,12 @@ class HierarchicalSettingsResolver:
         require(result is not None, "SETTING_SCOPE_INVALID", "Organisation not found", 404)
         for (message, status), valid in zip(checks, result[1:], strict=True):
             require(valid, "SETTING_SCOPE_INVALID", message, status)
-        return result[0]
+        zone = result[0]
+        if "team" not in ids:
+            return zone, None
+        day = now().astimezone(zone_info(zone)).date()
+        return zone, teams.selected_setting(self.db, organisation_id, ids.get("department"), ids["team"],
+                                            ids.get("user"), day, setting_key)
 
 
 def upsert(
@@ -174,8 +196,8 @@ def upsert(
     correlation_id: str | None = None,
     compliance_floor_id: str | None = None,
     audit: bool = True,
-) -> m.HierarchicalSetting | m.InstallationSetting:
-    """Write one setting, enforcing scope ownership and recording department overrides."""
+) -> m.HierarchicalSetting | m.TeamSetting | m.InstallationSetting:
+    """Write one setting, enforcing scope ownership and recording department and team overrides."""
     canonical = _CANONICAL_SCOPE.get(scope_type, scope_type)
     validate_setting_key(setting_key)
     ident = SYSTEM_SCOPE_ID if canonical == "system" else scope_id
@@ -188,13 +210,23 @@ def upsert(
     else:
         require(organisation_id is not None, "SETTING_SCOPE_INVALID", "Tenant settings need an organisation", 422)
         _require_tenant_context(db, organisation_id)
-        zone = HierarchicalSettingsResolver(db)._validate_scope_ownership(organisation_id, [Scope(canonical, ident)])
+        if canonical == "team":
+            editor, _ = teams.team_editor(db, organisation_id, ident)
+            require(audit and updated_by == editor.identity_id, "SETTING_AUTH_REQUIRED",
+                    "Team changes must record the authenticated administrator", 403)
+            scope = Scope("department", editor.department_id)
+        else:
+            scope = Scope(canonical, ident)
+        zone, _ = HierarchicalSettingsResolver(db)._validate_scope_ownership(organisation_id, [scope], setting_key)
     value = None if state == "inherit" else validate_setting_value(setting_key, value)
     if canonical == "system" or state != "locked":
         require(compliance_floor_id is None, "SETTING_LOCK_INVALID", "Only tenant locks can reference a compliance floor")
     model = m.InstallationSetting if canonical == "system" else m.HierarchicalSetting
     key = {"setting_key": setting_key}
-    if canonical != "system":
+    if canonical == "team":
+        model = m.TeamSetting
+        key.update(organisation_id=organisation_id, department_id=editor.department_id, scope_id=ident)
+    elif canonical != "system":
         key.update(organisation_id=organisation_id, scope_type=canonical, scope_id=ident)
     row = db.scalar(select(model).filter_by(**key).with_for_update().execution_options(populate_existing=True))
     if canonical != "system":
@@ -212,14 +244,18 @@ def upsert(
         db.add(row)
     row.value, row.state = value, state
     row.locked_by = f"{canonical}:{ident}" if state == "locked" else None
-    if isinstance(row, m.HierarchicalSetting):
+    if isinstance(row, (m.HierarchicalSetting, m.TeamSetting)):
         row.compliance_floor_id = compliance_floor_id
     row.overridden_at = None if state == "inherit" else now()
     row.updated_by = updated_by
     db.flush()
-    if audit and updated_by and canonical in {"department", "location"}:
-        department_id = ident if canonical == "department" else db.scalar(
-            select(m.Location.department_id).where(m.Location.id == ident))
+    if audit and updated_by and canonical in {"department", "location", "team"}:
+        if canonical == "team":
+            department_id = editor.department_id
+        elif canonical == "location":
+            department_id = db.scalar(select(m.Location.department_id).where(m.Location.id == ident))
+        else:
+            department_id = ident
         actor = SimpleNamespace(identity_id=updated_by, department_id=department_id, organisation_id=organisation_id)
         record_event(db, actor, "settings.override", target_id=row.id, reason=reason, correlation_id=correlation_id,
                      changes={"value": (before_value, value), "state": (before_state, state)},
@@ -292,7 +328,7 @@ def resolve(db: Session, organisation_id: str, setting_key: str, **scope_ids) ->
 
 
 def effective_timezone(db: Session, organisation_id: str, *, department_id: str | None = None,
-                      identity_id: str | None = None) -> str:
+                      team_id: str | None = None, identity_id: str | None = None) -> str:
     """Return the validated effective timezone, retaining UTC as the final safe fallback."""
-    result = resolve(db, organisation_id, "timezone", department_id=department_id, identity_id=identity_id)
+    result = resolve(db, organisation_id, "timezone", department_id=department_id, team_id=team_id, identity_id=identity_id)
     return result.value if isinstance(result.value, str) else "UTC"

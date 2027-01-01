@@ -457,18 +457,22 @@ def test_operator_job_history_extracts_metadata_only_for_the_page_and_lookahead(
     from sqlalchemy import create_engine, insert
     from sqlalchemy.pool import NullPool
 
-    from apps.api.services.job_slots import reported_job_status
+    from apps.api.services.job_slots import CHECK_NOT_STARTED, reported_job_status
     from apps.api.services.operations import operator_job_history
 
     workspace = h.workspace()
     actor = SimpleNamespace(department_id=h.seed["department_id"], identity_id=h.seed["identities"]["operator"])
     with transaction(h.app.state.engine, write=True) as db:
-        db.execute(insert(m.Job), [
+        rows = [
             dict(id=f"job-{i}", department_id=actor.department_id, workspace_id=workspace["id"],
-                 requested_by=actor.identity_id, kind="validation", status="failed", created_at=NOW,
+                 requested_by=actor.identity_id, kind="validation", status="failed" if i else "queued", created_at=NOW,
                  input_fingerprint="synthetic", input_snapshot={}, read_metadata={"worker_release": f"build-{i}"})
-            for i in range(20)
-        ])
+            for i in range(512)
+        ]
+        db.execute(insert(m.Job), rows[:1])
+        # A newly analysed department can grow before SQLite next refreshes its statistics.
+        db.connection().exec_driver_sql("ANALYZE jobs")
+        db.execute(insert(m.Job), rows[1:])
 
     # Count actual SQLite field extractions on a disposable connection, independent of timing.
     reads = set()
@@ -478,10 +482,28 @@ def test_operator_job_history_extracts_metadata_only_for_the_page_and_lookahead(
             reads.add(source)
             return plain.execute("SELECT json_extract(?, ?)", (source, path)).fetchone()[0]
 
-        db.connection().connection.driver_connection.create_function("json_extract", 2, extract, deterministic=True)
-        jobs, more = operator_job_history(db, actor, reported_job_status(db, NOW), offset=12, limit=2)
-    assert more and [job["release"] for job in jobs] == ["build-7", "build-6"]
-    assert 2 <= len(reads) <= 3
+        raw = db.connection().connection.driver_connection
+        raw.create_function("json_extract", 2, extract, deterministic=True)
+        status = reported_job_status(db, NOW + timedelta(days=1))
+
+        def page(offset, limit):
+            reads.clear()
+            steps = []
+            raw.set_progress_handler(lambda: steps.append(1), 100)
+            try:
+                jobs, more = operator_job_history(db, actor, status, status="failed", offset=offset, limit=limit)
+            finally:
+                raw.set_progress_handler(None, 0)
+            assert len(jobs) <= len(reads) <= limit + 1
+            return jobs, more, len(steps)
+
+        jobs, more, small = page(504, 2)
+        assert more and [job["release"] for job in jobs] == ["build-7", "build-6"]
+        jobs, more, full = page(412, 100)
+        assert not more and [job["id"] for job in jobs] == [f"job-{i}" for i in reversed(range(100))]
+        assert jobs[-1]["error_code"] == CHECK_NOT_STARTED
+        # A wider page adds projection work, but must not multiply the cost of scanning the history.
+        assert 0 < full < 4 * small
 
 
 def test_unauthenticated_and_cross_tenant_callers_cannot_access_foreign_failed_jobs(h):

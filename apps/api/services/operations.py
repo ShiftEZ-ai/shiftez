@@ -223,12 +223,9 @@ def operator_job_history(db, actor, job_status, *, workspace_id=None, status=Non
         *([m.Job.kind.not_in(['catalogue_proof', 'swap_audience']), m.Job.workspace_id == workspace_id] if workspace_id else []),
         *([job_status == status] if status else []),
     ]
-    # Sort keys only. Otherwise SQLite can extract attempt JSON for every candidate entering the sort.
-    ordinal = m.Job.seq.label("ordinal")
-    window = (select(m.Job.id, m.Job.created_at, ordinal)
-              .where(*filters)
-              .order_by(m.Job.created_at.desc(), ordinal.desc())
-              .offset(offset).limit(limit + 1).subquery())
+    # Page before extracting attempt JSON. Joining the page can rescan all jobs per row with stale statistics.
+    history_order = (m.Job.created_at.desc(), m.Job.seq.desc())
+    page_ids = select(m.Job.id).where(*filters).order_by(*history_order).offset(offset).limit(limit + 1)
     rows = db.execute(
         select(
             m.Job.id,
@@ -243,9 +240,8 @@ def operator_job_history(db, actor, job_status, *, workspace_id=None, status=Non
             m.Job.completed_at,
             m.Job.revision,
         )
-        .join(window, m.Job.id == window.c.id)
-        .where(m.Job.department_id == actor.department_id)
-        .order_by(window.c.created_at.desc(), window.c.ordinal.desc())
+        .where(m.Job.department_id == actor.department_id, m.Job.id.in_(page_ids))
+        .order_by(*history_order)
     ).all()
     page = rows[:limit]
     parsed_histories = [_parse_attempt_history(row.attempt_history) for row in page]

@@ -442,9 +442,13 @@ def h(tmp_path, database_template, request):
     if getattr(request, 'param', 'sqlite') == 'postgresql':
         yield request.getfixturevalue('pg')
         return
+    from . import shared_statements
     in_browser = request.node.get_closest_marker('browser') is not None
+    if in_browser:
+        shared_statements.use_shared_dialect()
     for harness in sqlite_harness(tmp_path, database_template, app_on_use=in_browser):
         if in_browser:
+            shared_statements.share(harness.app.state.engine)
             scenario_cache = request.getfixturevalue('scenario_cache')
             harness.cached_scenario = lambda build, *args, **kw: scenario_cache(harness, build, args, kw)
         yield harness

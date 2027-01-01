@@ -21,6 +21,7 @@ from playwright.sync_api import expect, Error as PlaywrightError, TimeoutError a
 from .conftest import BROWSER_CLEANUP_SECONDS, TEST_PASSWORD, browser_cleanup_call
 from .governance_support import identity
 from . import two_api_processes
+from .shared_statements import share
 from packages.contracts.schemas import ROLE_NAMES
 from packages.domain.time import now as clock_now
 
@@ -464,6 +465,7 @@ def live_server(h,monkeypatch,tmp_path,request):
     activation_started=False
     try:
         app = make_app()
+        share(app.state.engine)
         activation_started=True
         context=proxy.activate(app)
         _live_server_event(log_path,"server_start",backend=backend,pid=os.getpid())

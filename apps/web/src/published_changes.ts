@@ -2,6 +2,7 @@
  *  panel (Replace…, Swap with another duty…, Mark absent, Move to another session…, Add a person, Close the session…). Every
  *  change joins the publication's one hidden change list, checked for the changed sessions only, and is sent for approval
  *  alone (urgent) or with the others (routine). The contract is mapped once, in published_changes_api.ts. */
+import {notifyReview} from './review_facts.js';
 import {issueList,allRows} from './issue_marker.js';
 import {findingNumbers} from './findings.js';
 import {bidi,distinct,type Child,keepSections,el,icon,button,iconButton,withIcon,note,unavailableNote,notify,badge,statusBadge,armed,plural,formatDay,formatTime,formatDutySpan,toLocal,reportError,needText,emptyLine,alive,departmentToday} from './dom.js';
@@ -483,10 +484,11 @@ export function publishedSession(dock:Dock,s:Row,pub:string,hooks:PublishedHooks
     addEventListener('online',online);addEventListener('offline',paint);stop=()=>{removeEventListener('online',online);removeEventListener('offline',paint);};
     async function go(){if(!reply)return;const id=reply.change.id,was=seen;sendFailed.replaceChildren();
       // F8: a send that failed is said in the panel (the change stays in the list, not sent); Send tries again.
-      try{await sendChanges(pub,{ids:urgency==='urgent'?[id]:undefined,urgency,reason:cmd.reason},hooks,was);}
+      let sent:Awaited<ReturnType<typeof sendChanges>>;
+      try{sent=await sendChanges(pub,{ids:urgency==='urgent'?[id]:undefined,urgency,reason:cmd.reason},hooks,was);}
       catch(e){if(body.isConnected){paint();sendFailed.replaceChildren(failure(e,'Not sent. The change is still in the list.'),...(movedOn(e)?news(was):[]));send.focus();}return;}
       session();
-      notify(`Sent for ${urgency==='urgent'?'urgent ':''}approval. ${joining} shows as waiting until it is approved.`,'success',{label:'Undo',run:()=>withdraw([id])});}
+      notifyReview(sent.approval_warning,`Sent for ${urgency==='urgent'?'urgent ':''}approval. ${joining} shows as waiting until it is approved.`,{label:'Undo',run:()=>withdraw([id])});}
   }
 
   /** Close the session…: a reason, the approval route (routine for a later day), then the armed "Confirm close?".
@@ -504,8 +506,10 @@ export function publishedSession(dock:Dock,s:Row,pub:string,hooks:PublishedHooks
     form.id='pc-cancel';
     form.addEventListener('submit',async e=>{e.preventDefault();if(!form.reportValidity())return;confirm.disabled=true;const base=set();
       try{const r=await step(pub,hooks,()=>makeChange(pub,{kind:'cancel',shift_id:s.id,reason:reason.value.trim()},base));after(r);
-        if(urgency==='urgent')await sendChanges(pub,{ids:[r.change.id],urgency,reason:reason.value.trim()},hooks);
-        session();notify(urgency==='urgent'?'Closing sent for urgent approval.':'Closing added to the changes. Send it with the others.','success',{label:'Undo',run:()=>urgency==='urgent'?withdraw([r.change.id]):undo(r.change.id)});}
+        const sent=urgency==='urgent'?await sendChanges(pub,{ids:[r.change.id],urgency,reason:reason.value.trim()},hooks):null;
+        session();
+        notifyReview(sent?.approval_warning,urgency==='urgent'?'Closing sent for urgent approval.':'Closing added to the changes. Send it with the others.',
+          {label:'Undo',run:()=>urgency==='urgent'?withdraw([r.change.id]):undo(r.change.id)});}
       catch(err){confirm.disabled=false;failed.replaceChildren(failure(err,'The session was not closed.'),...(movedOn(err)?news(base):[]));}});
     show(form,el('footer',{class:'form-footer pc-foot'},button('Keep it open',()=>session(),'ghost small'),el('span',{class:'grow'}),confirm));
     reason.focus();
@@ -672,6 +676,7 @@ async function sendChanges(pub:string,o:Parameters<typeof submitChanges>[1],hook
   // ME-21: the chip says the reply at once ("1 change waiting"); the page is drawn again once the list is read.
   for(const n of document.querySelectorAll<HTMLElement>('.pc-chip[data-pubs]')){const c=changesChip(JSON.parse(n.dataset.pubs!),hooks);if(c)n.replaceWith(c);else n.remove();}
   await reread(pub);hooks.redraw();
+  return done;
 }
 
 /** Before an urgent change goes: how the people it notifies are reached outside the app, from counts only (a channel set
@@ -736,8 +741,8 @@ export function openChanges(pub:string,hooks:PublishedHooks){
       const blocked=fixes.length?(places?'Fill the open place to send':fixes.every(onlySupervisor)?'Choose a supervisor to send':`Fix ${plural(fixes.length,'change')} with a must fix to send`):errors?`Fix ${plural(errors,'must-fix finding')} to send`:'';
       const why=el('span',{class:'muted',id:'pc-list-why'},!navigator.onLine?'Offline. Send when the connection is back.':blocked||(listOpenPoints.length?'Approver confirms each open point':''));
       const seen=set();  // Send goes with the list its button counts
-      const send=withIcon(button(`Send ${plural(unsent.length,'change')} for approval`,async()=>{await sendChanges(pub,{urgency:'routine',reason:`Changes to ${month||'the published rota'}`},hooks,seen);draw();
-        notify('Sent for approval.');},'primary small',{'aria-describedby':'pc-list-why'}),'send');
+      const send=withIcon(button(`Send ${plural(unsent.length,'change')} for approval`,async()=>{const sent=await sendChanges(pub,{urgency:'routine',reason:`Changes to ${month||'the published rota'}`},hooks,seen);draw();
+        notifyReview(sent.approval_warning,'Sent for approval.');},'primary small',{'aria-describedby':'pc-list-why'}),'send');
       send.disabled=!unsent.length||!!blocked||!navigator.onLine;
       // F9: nothing left to send, no Send button (never "Send 0 changes").
       // SW-06: the approver's return is said once above the list, with the way to edit the set and send it again.

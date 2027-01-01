@@ -116,6 +116,39 @@ def test_the_editor_offers_the_fields_that_a_line_can_hold(offered):
     assert {f for f, row in offered.items() if row['tag']} == TAG_FIELDS.keys() | {'tags'}
 
 
+def test_date_set_exclusion_distinguishes_empty_from_unread_and_preserves_names_on_refresh(client_modules):
+    run(client_modules, r"""
+const {ruleConditionFields}=await mod('form_facts.js'),{conditionBuilder}=await mod('conditions.js');
+const fields=()=>ruleConditionFields(ctx).filter(f=>f.key==='date_set_ids');
+const condition={field:'date_set_ids',op:'none',values:[]};
+const tree={match:'all',conditions:[condition]};
+const edit=conditionBuilder(fields(),tree);
+main.append(edit.root);
+assert.match(edit.root.textContent,/Date sets unavailable/);
+ctx.catalogues.date_sets=[];
+edit.setFields(fields());
+assert.match(edit.root.textContent,/No date sets yet.*admin.*Holidays & dates off/);
+assert.equal(edit.root.querySelector('.pick-button'),null);
+let opened;
+ctx.setup={can:k=>k==='date_sets',catalogue:k=>{opened=k;}};
+edit.setFields(fields());
+edit.root.querySelector('.link-button').click();
+assert.equal(opened,'date_sets');
+const set={id:'set1',name:'Shared days',entries:[{name:'Break'}]};
+ctx.catalogues.date_sets=[set];
+edit.setFields(fields());
+assert.ok(edit.root.querySelectorAll('option').some(x=>x.value===set.id&&x.textContent===set.name));
+condition.values=[set.id];condition.entry_names=['Break'];
+const saved=conditionBuilder(fields(),tree);
+main.append(saved.root);
+ctx.catalogues.date_sets=[{...set,name:'Renamed days',entries:[{name:'Other'}]}];
+saved.setFields(fields());
+assert.match(saved.root.textContent,/Renamed days/);
+assert.match(saved.root.textContent,/Break · unavailable/);
+assert.deepEqual(saved.read(),tree);
+""")
+
+
 @pytest.mark.parametrize('field', sorted(SCOPE_FIELDS))
 def test_the_check_and_both_schedulers_take_every_condition_of_the_editor(h, offered, field):
     """At most 1 duty a week, for whom or where the condition says. The rota check with the person on both sessions says

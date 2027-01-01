@@ -157,6 +157,7 @@ def test_the_list_and_its_csv_say_an_absent_doctor_is_absent_not_covering(browse
         context.close()
 
 
+@pytest.mark.full_browser  # The shell reports alerts as denied, and the settings then show other controls.
 def test_a_computer_is_not_told_to_allow_browser_alerts_the_department_has_off(browser, push, live_server):
     """SX-09 / SW3-C-08: Chrome with notifications blocked was given Site settings steps although the department has
     push off, so no alert could ever arrive."""

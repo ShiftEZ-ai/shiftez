@@ -148,7 +148,8 @@ def trainee_place_credit(ranked, model=None, *, ordinal=1):
 
 def recorded_trainee_pairs(data, shift):
     from .participation import presence_intervals
-    from .validation import effective_type_definition, qualified, qualified_supervisor, supervision_commitments, trainee_intervals
+    from .validation import (booked_duty, effective_type_definition, qualified, qualified_supervisor,
+                             supervision_commitments, trainee_intervals)
 
     if '_supervision_commitments' not in data:
         data = {**data, '_supervision_commitments': supervision_commitments(data)}
@@ -161,8 +162,10 @@ def recorded_trainee_pairs(data, shift):
         intervals = trainee_intervals(data, shift, trainee)
         staff = present[supervisor]
         staff_presence = presence_intervals(staff)
+        trainee_duty, staff_duty = booked_duty(shift, trainee), booked_duty(shift, staff)
         if intervals and all(any(lo <= a and b <= hi for lo, hi in staff_presence)
-                             and qualified(data, pid, shift, definition, a, b)
+                             and qualified(data, pid, trainee_duty, definition, a, b)
+                             and qualified(data, supervisor, staff_duty, definition, a, b)
                              and qualified_supervisor(data, shift, staff, a, b, definition=definition)
                              for a, b in intervals):
             yield pid, supervisor
@@ -438,16 +441,46 @@ def _overlapping_duties(shifts):
     return peers
 
 
-def eligible_trainee_pair(data, shift, definition, pid, intervals, staff, presence):
-    from .validation import can_supervise_rank, coverage_eligible, qualified_supervisor
+def eligible_trainee_pair(data, shift, definition, trainee, intervals, staff, presence, *,
+                          coverage_cache, active=1, overtime_choices=None, math=None):
+    """Return the supported part of a link or opportunity, or None if it is impossible."""
+    from .validation import booked_duty, can_supervise_rank, coverage_eligible, qualified_supervisor
 
-    supervisor = staff['person_id']
-    return bool(intervals) and all(
-        any(lo <= a and b <= hi for lo, hi in presence)
-        and coverage_eligible(data, shift, definition, supervisor, a, b)
-        and coverage_eligible(data, shift, definition, pid, a, b)
-        and qualified_supervisor(data, shift, staff, a, b, definition=definition)
-        and can_supervise_rank(data, shift, supervisor, pid, a, b) for a, b in intervals)
+    supervisor, pid = staff['person_id'], trainee['person_id']
+    if not intervals or not all(
+            any(lo <= a and b <= hi for lo, hi in presence)
+            and qualified_supervisor(data, shift, staff, a, b, definition=definition)
+            and can_supervise_rank(data, shift, supervisor, pid, a, b) for a, b in intervals):
+        return None
+
+    def covers(person, seat):
+        # The other end of the pair cannot change this person's coverage. Cache
+        # only within one evaluation, keeping split intervals and modes distinct.
+        for a, b in intervals:
+            key = shift['id'], person, bool(seat.get('overtime')), a, b
+            if key not in coverage_cache:
+                coverage_cache[key] = coverage_eligible(data, booked_duty(shift, seat), definition, person, a, b)
+            if not coverage_cache[key]:
+                return False
+        return True
+
+    conditions = [active]
+    for seat in (trainee, staff):
+        person = seat['person_id']
+        overtime = overtime_choices.get((shift['id'], person)) if overtime_choices else None
+        if overtime is None:
+            if not covers(person, seat):
+                return None
+            continue
+        # A solver seat's initial flag is only a placeholder. Each person's selected
+        # mode must work throughout the same intervals, including split attendance.
+        regular = covers(person, {'overtime': False})
+        extra = covers(person, {'overtime': True})
+        if not regular and not extra:
+            return None
+        if regular != extra and not (extra and active is overtime):
+            conditions.append(overtime if extra else 1 - overtime)
+    return active if len(conditions) == 1 else math.minimum(conditions, 1)
 
 
 def _saved_reservations(bookings, shifts, choices, participants, peers, pid, start, end):
@@ -484,7 +517,7 @@ def _trainee_bookings(data, shift, pid, bookings, participants, choices, saved):
 
 
 def trainee_place_opportunities(data, shifts, rules, lines, choices=None, participants=None, *, candidate_people=None,
-                                ties=None, bookings=None, math=None, saved_pairs=None):
+                                ties=None, bookings=None, math=None, saved_pairs=None, overtime_choices=None):
     """Supervisor-duty cells with an eligible trainee for the resolved line."""
     from .candidate_evidence import candidate_eligible
     from .conditions import counting_views
@@ -559,14 +592,21 @@ def trainee_place_opportunities(data, shifts, rules, lines, choices=None, partic
                     continue
                 intervals = trainee_intervals(data, shift, trainee)
                 booked = pid in roster and (saved_pairs is None or trainee is participants.get(key))
-                if not intervals or not booked and not (population_allows(bookings.population, shift, pid)
-                                                       and candidate_eligible(data, pid, shift)):
+                if not intervals:
                     continue
+                if not booked:
+                    if not population_allows(bookings.population, shift, pid):
+                        continue
+                    if not candidate_eligible(data, pid, shift):
+                        # A new overtime-only seat counts only when actually selected.
+                        if not overtime_choices or key not in overtime_choices or trainee is not participants.get(key):
+                            continue
+                        active = overtime_choices[key]
                 if saved_pairs is not None:
                     reserved = math.any(_saved_reservations(
                         bookings, shifts, choices, participants, peers[sid], pid, start, end))
                     active = math.minimum([active, 1 - reserved], 1)
-                spans[pid].append((intervals, active))
+                spans[pid].append((trainee, intervals, active))
             if pid in spans:
                 required[pid] = [(mentor, choices[sid, mentor])
                                  for mentor, strength in attached_to(data, pid, shift, a, b).items()
@@ -584,6 +624,7 @@ def trainee_place_opportunities(data, shifts, rules, lines, choices=None, partic
                         # Attendance can be constant while the solver replaces the link.
                         # Translation retains the old holder only when no pair was chosen.
                         required[pid].append((holder, 1 - paired_any.get(pid, 0)))
+        coverage_cache = {}
         for supervisor in people:
             staff = participants[sid, supervisor]
             presence = presence_intervals(staff)
@@ -595,11 +636,16 @@ def trainee_place_opportunities(data, shifts, rules, lines, choices=None, partic
                     blockers.append(paired_any[pid] - named[sid, pid].get(supervisor, 0))
                 if pid == supervisor or (math is None and any(blockers)):
                     continue
-                supported = [active for intervals, active in variants
-                             if eligible_trainee_pair(data, shift, definition, pid, intervals, staff, presence)]
+                supported = []
+                for trainee, intervals, active in variants:
+                    credit = eligible_trainee_pair(
+                        data, shift, definition, trainee, intervals, staff, presence, coverage_cache=coverage_cache,
+                        active=active, overtime_choices=overtime_choices, math=math)
+                    if credit is not None:
+                        supported.append(credit)
                 if not supported:
                     continue
-                if saved_pairs is not None:
+                if math is not None:
                     blockers.append(1 - sum(supported))
                 eligible[pid] = 1 - math.any(blockers) if math is not None else 1
                 for policy in trainee_place_policies(data, shift, pid, {supervisor}, rules, ties=ties).values():
@@ -642,7 +688,8 @@ def _recorded_places(data, shifts, rules, bookings, *, ties=None, reached=None, 
 
 
 def weighted_trainee_place_rows(data, shifts, rules, allocation_order, *, compiled_rows=None, choices=None,
-                                participants=None, ties=None, bookings=None, math=None, saved_pairs=None):
+                                participants=None, ties=None, bookings=None, math=None, saved_pairs=None,
+                                overtime_choices=None):
     if not shifts:
         return []
     weighted = [policy for policy in rules if trainee_place_ordinal(policy['definition']['rule'])
@@ -656,7 +703,7 @@ def weighted_trainee_place_rows(data, shifts, rules, allocation_order, *, compil
         available = defaultdict(list)
         for policy, _, _, choice, _ in trainee_place_opportunities(
                 data, shifts, rules, weighted, choices, participants, bookings=bookings, math=math,
-                saved_pairs=saved_pairs):
+                saved_pairs=saved_pairs, overtime_choices=overtime_choices):
             available[trainee_place_source(policy)].append(choice)
         counts = {trainee_place_source(p): sum(available[trainee_place_source(p)]) for p in weighted}
     credits = defaultdict(list)

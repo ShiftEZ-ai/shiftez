@@ -83,7 +83,7 @@ FULL_CAPTURE_V2_STORED = {
                      "rotation_type_service_grants", "rotations", "scheduling_facts", "type_lead_ownership"), list),
 }
 # Families the registry gained after the format was fixed: a new capture must hold them, an older one may not.
-FULL_CAPTURE_V2_LATER = {"catalogue_conversions": list}
+FULL_CAPTURE_V2_LATER = {"catalogue_conversions": list, "accounting_calendars": dict}
 LIVE_SAFETY_KINDS = frozenset(s.NEVER_OVERRIDDEN)
 ZERO_LIMIT_KINDS = frozenset({"max_duties", "max_hours", "max_consecutive_days", "max_consecutive_weekends", "block_quota"})
 LIVE_DRIFT_KEYS = frozenset(key for key, spec in SNAPSHOT_INPUT_BASELINE.items() if spec.classification == "live")

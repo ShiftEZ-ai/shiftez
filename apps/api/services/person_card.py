@@ -95,7 +95,8 @@ def _rules_snapshot_from_shared(dept_data, period_rows, day, person_rec):
             'timezone': dept_data['organisation']['timezone'],
             'week_start': week_start_of(dept_data),
         },
-        'people': people, **{k: period_rows[k] for k in _PERIOD_KEYS}, **{k: dept_data[k] for k in _RULES_SHARED_KEYS},
+        'people': people, **{k: period_rows[k] for k in _PERIOD_KEYS},
+        **{k: dept_data.get(k, {}) if k == 'accounting_calendars' else dept_data[k] for k in _RULES_SHARED_KEYS},
     }))
 
 

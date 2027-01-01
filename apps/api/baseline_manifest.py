@@ -289,8 +289,8 @@ DEPARTMENT_KINDS = {spec.key: spec.model for spec in snapshot_input_specs() if s
     "policy_seed_lines", "programme_memberships", "programmes", "recurring_series", "resource_pools", "rotation_types",
     "rotation_type_service_grants",
     "rotations", "scheduling_facts", "services", "source_bindings", "tags", "type_lead_ownership", "types"}}
-# The caller's own organisation and department, and the people the caller may see.
-OTHER_KINDS = frozenset({"organisation", "departments", "people"})
+# The caller's own organisation and department, and the people and accounting calendars the caller may see.
+OTHER_KINDS = frozenset({"organisation", "departments", "people", "accounting_calendars"})
 
 
 def _visible_people(db, actor):
@@ -339,6 +339,10 @@ def _visible_evidence_counts(db, actor, evidence):
         else:
             branches.append(select(literal("people").label("kind"), m.Person.id.label("id")).where(
                 department_person(actor.organisation_id, actor.department_id)))
+    if "accounting_calendars" in kinds:
+        from .services.accounting_calendars import visible_clause as visible_accounting_calendars
+        branches.append(select(literal("accounting_calendars").label("kind"), m.AccountingCalendar.id.label("id")).where(
+            visible_accounting_calendars(actor.organisation_id, actor.department_id)))
     if "scheduling_facts" in kinds:
         allowed["scheduling_facts"] = set(db.scalars(
             scheduling_facts.scoped_query(db, actor).with_only_columns(m.SchedulingFact.id)))
@@ -366,11 +370,14 @@ def _visible_evidence_counts(db, actor, evidence):
 def _visible(db, actor, manifest):
     """The manifest's rows that this caller may see: a condition for every read of them, counts included."""
     from .services import scheduling_facts
+    from .services.accounting_calendars import visible_clause as visible_accounting_calendars
     from .services.training import catalogue_scope
 
     row = m.WorkspaceBaselineDependency
     own = {"organisation": [actor.organisation_id], "departments": [actor.department_id],
-           "people": _visible_people_clause(db, actor)}
+           "people": _visible_people_clause(db, actor),
+           "accounting_calendars": select(m.AccountingCalendar.id).where(
+               visible_accounting_calendars(actor.organisation_id, actor.department_id))}
     # Read here, because the evidence reads include withdrawn records and this scope must not follow withdrawn links.
     own["scheduling_facts"] = db.scalars(scheduling_facts.scoped_query(db, actor).with_only_columns(m.SchedulingFact.id)).all()
     for kind, model in DEPARTMENT_KINDS.items():

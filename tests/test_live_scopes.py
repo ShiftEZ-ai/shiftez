@@ -337,6 +337,7 @@ def test_signal_drops_unknown_scope_instead_of_emitting_an_unscoped_change():
     ('workspace.create', 'workspace'), ('shift.action', 'workspace'), ('draft.move', 'workspace'),
     ('workspace.publish', 'publication'), ('policy.activate', 'rules'), ('rule.catalogue.check', 'rules'),
     ('membership.create', 'people'), ('catalogue.update', 'catalogue'), ('availability.record', 'availability'),
+    ('accounting_calendar.create', 'catalogue'), ('accounting_calendar.update', 'rules'),
     ('request.decide', 'requests'), ('swap.confirm', 'swaps'), ('notification.ack_all', 'inbox'),
     ('job.cancel', 'jobs'), ('score_import.check', 'jobs'), ('ai_provider.save', 'settings'),
     ('role.revoke', 'access'), ('review_route.activate', 'access'), ('feedback.update', 'feedback'),

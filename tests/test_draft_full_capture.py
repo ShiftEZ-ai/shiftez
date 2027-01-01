@@ -51,7 +51,7 @@ EXPECTED_V2_STORED = {
                      "rotation_type_service_grants", "rotations", "scheduling_facts", "type_lead_ownership"), list),
 }
 # Issue 195 gave catalogue conversions a payload key of their own after the format was fixed.
-EXPECTED_V2_LATER = {"catalogue_conversions": list}
+EXPECTED_V2_LATER = {"catalogue_conversions": list, "accounting_calendars": dict}
 EXPECTED_PROJECTED_KEYS = frozenset(spec.payload_key or key for key, spec in SNAPSHOT_INPUT_BASELINE.items()
                                     if spec.groups) | {"organisation", "departments", "department_ids"}
 

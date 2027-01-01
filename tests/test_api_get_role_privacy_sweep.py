@@ -126,6 +126,8 @@ GET_EXPECTATIONS: dict[str, GetSpec] = {
     "/api/about": GetSpec(ALL, installation_scoped=True),
     "/api/absence-report-settings": GetSpec(ALL),
     "/api/access": GetSpec(ADMIN | INST_ADMIN),
+    "/api/accounting-calendars": GetSpec(RULE_READ),
+    "/api/accounting-calendars/effective": GetSpec(RULE_READ, params={"day": START, "slug": "security-default"}),
     # This sweep holds two organisations, so what they share takes the operator (access.shared_settings_role).
     "/api/admin/auth-config": GetSpec(OPERATOR, installation_scoped=True),
     "/api/admin/branding": GetSpec(INST_ADMIN | ADMIN, installation_scoped=True),

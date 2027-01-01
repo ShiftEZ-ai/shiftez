@@ -315,6 +315,17 @@ def seed_security_world(h, owner, other, sibling) -> SecurityWorld:
         for scope in (dept_id, sibling["id"], other["department_id"]):
             db.get(m.Department, scope).score_check_enabled = True
             db.get(m.Department, scope).agent_access_enabled = True
+        for org_id, scope_dept, actor_id in (
+            (h.seed["organisation_id"], dept_id, h.seed["identities"]["admin"]),
+            (h.seed["organisation_id"], sibling["id"], h.seed["identities"]["sec_sweep_sibling_admin"]),
+            (other["organisation_id"], other["department_id"], h.seed["identities"][OTHER + "admin"]),
+        ):
+            db.add(m.AccountingCalendar(
+                organisation_id=org_id, department_id=scope_dept, slug="security-default",
+                label="Synthetic period", kind="calendar_month", timezone="UTC", week_start=0,
+                planning_cadence="calendar_month", effective_from=date(2026, 1, 1),
+                created_by=actor_id, updated_by=actor_id,
+            ))
     object.__setattr__(h.settings, "agent_access_enabled", True)
 
     # A reviewed conversion of the first rule, then an average-duty rule that every rota below is made under.

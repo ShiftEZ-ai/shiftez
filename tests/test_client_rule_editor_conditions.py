@@ -75,7 +75,8 @@ def two_sessions(h):
                 rotation_types={rotation: {'id': rotation, 'name': 'Synthetic rotation', **dated}},
                 cohorts={cohort: {'id': cohort, 'name': 'Synthetic cohort', 'programme_id': programme, **dated}},
                 date_sets={days: {'id': days, 'name': 'Synthetic days', 'active': True, 'entries': [
-                    {'id': 'one', 'name': 'One', 'repeat': 'once', 'first_day': DAY, 'last_day': DAY, 'overrides': []}]}},
+                    {'id': 'one', 'name': 'One', 'repeat': 'once', 'first_day': DAY, 'last_day': DAY, 'overrides': []}]},
+                    OTHER: {'id': OTHER, 'name': 'Synthetic other days', 'active': True, 'entries': []}},
                 grants=[*data['grants'], {'id': 'g', 'person_id': person, 'department_id': department, 'capability_id': skill,
                                           'service_id': None, 'revoked': False, **dated}],
                 programme_memberships=[{'id': 'm', 'person_id': person, 'programme_id': programme, **dated}],

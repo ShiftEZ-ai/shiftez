@@ -322,3 +322,25 @@ def test_safety_date_sets_recheck_strictest_merge_and_drift_scoping(h):
     assert org_cal['id'] in loaded_ids
     assert own_cal['id'] in loaded_ids
     assert sibling_cal_id not in loaded_ids
+
+
+def test_catalogue_preview_captures_accounting_calendars(h):
+    grant_branding_editor(h)
+    default = h.command('admin', CREATE, BASE)['record']
+    proposal = h.command('coordinator', 'rule.propose', {
+        'catalogue_id': 'other_counts_per_period', 'reason': 'Preview with accounting calendar',
+        'lines': [line(accounting_calendar_id=default['id'], starts_on='2026-10-04',
+                       numbers={'max': {'value': 2}}, settings={'block_quota': {'metric': 'duties'}})]})['record']
+    h.command('approver', 'policy.activate', {'reason': 'Approve preview quota'},
+              proposal['id'], proposal['revision'])
+    h.shift(h.workspace('Calendar preview rota'))
+    category = h.get('admin', '/api/catalogues')['categories'][0]
+    preview = h.client('admin').post('/api/catalogue/preview', json={
+        'kind': 'catalogue.update', 'target_id': category['id'], 'expected_revision': category['revision'],
+        'payload': {'catalogue': 'categories',
+                    'value': {'name': category['name'], 'starts_on': category['starts_on'], 'ends_on': '2026-10-06'},
+                    'reason': 'Preview with accounting calendar'},
+    })
+    assert preview.status_code == 200, preview.text
+    body = preview.json()
+    assert body['preview'] is True and body['committed'] is False and body['contract'] == 'catalogue-impact-v1'

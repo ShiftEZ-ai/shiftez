@@ -172,13 +172,53 @@ def database_template(tmp_path_factory):
     engine.dispose()
     return path, seed
 
+class AppOnUse:
+    """A harness's own API app, built when a test first uses it. Most browser tests read only its engine: their page
+    talks to the live server's app, and building a second one costs as much as the first. It is always built from the
+    settings and the engine it was made with, whatever a test put in `state` meanwhile."""
+    _OWN = frozenset({'state', '_made_from', '_app', '_building'})
+
+    def __init__(self, settings, engine=None):
+        from threading import Lock
+        from starlette.datastructures import State
+        settings.check(require_proxy=True)  # create_app's first step: settings it refuses are refused here already
+        engine = engine or make_engine(settings.database_url, settings=settings)
+        self._made_from, self._app, self._building = (settings, engine), None, Lock()
+        self.state = State({'engine': engine, 'settings': settings})
+
+    def _built(self):
+        with self._building:
+            if self._app is None:
+                settings, engine = self._made_from
+                app = create_app(settings, engine=engine)
+                for name, value in app.state._state.items():
+                    self.state._state.setdefault(name, value)
+                app.state = self.state
+                self._app = app
+        return self._app
+
+    async def __call__(self, scope, receive, send):
+        await self._built()(scope, receive, send)
+
+    def __getattr__(self, name):
+        if name.startswith('__') or name in self._OWN:
+            raise AttributeError(name)
+        return getattr(self._built(), name)
+
+    def __setattr__(self, name, value):
+        if name in self._OWN:
+            object.__setattr__(self, name, value)
+        else:
+            setattr(self._built(), name, value)
+
+
 class Harness:
-    def __init__(self, url, seed):
+    def __init__(self, url, seed, *, app_on_use=False):
         _load_integration_dependencies()
         # Shared fixtures exercise the legacy job and rule-activation paths; CP-SAT fixtures opt in.
         self.settings = Settings(environment="test", database_url=url, generation_engine="legacy",
                                  sqlite_synchronous=os.getenv("ROTA_SQLITE_SYNCHRONOUS") or ("OFF" if os.getenv("ROTA_ALLOW_DISPOSABLE_TEST_DB") == "yes" else "FULL"))
-        self.app = create_app(self.settings)
+        self.app = AppOnUse(self.settings) if app_on_use else create_app(self.settings)
         self.seed = copy.deepcopy(seed)
         self.clients = {}
 
@@ -383,14 +423,14 @@ class Harness:
         with transaction(self.app.state.engine) as db:
             return domain_snapshot(db, db.get(m.Workspace,w["id"]))
 
-def sqlite_harness(tmp_path, database_template):
+def sqlite_harness(tmp_path, database_template, *, app_on_use=False):
     template,seed=database_template
     path=tmp_path/"test.db"
     # The migrated and seeded template is immutable between tests.  Copying the sealed file lets
     # the filesystem perform one sequential transfer, while sqlite3.Connection.backup opens both
     # databases and copies pages through SQLite's API for every harness.
     shutil.copyfile(template, path)
-    harness=Harness("sqlite:///"+str(path),seed)
+    harness=Harness("sqlite:///"+str(path),seed,app_on_use=app_on_use)
     yield harness
     for client in harness.clients.values():
         client.close()
@@ -402,8 +442,9 @@ def h(tmp_path, database_template, request):
     if getattr(request, 'param', 'sqlite') == 'postgresql':
         yield request.getfixturevalue('pg')
         return
-    for harness in sqlite_harness(tmp_path, database_template):
-        if request.node.get_closest_marker('browser'):
+    in_browser = request.node.get_closest_marker('browser') is not None
+    for harness in sqlite_harness(tmp_path, database_template, app_on_use=in_browser):
+        if in_browser:
             scenario_cache = request.getfixturevalue('scenario_cache')
             harness.cached_scenario = lambda build, *args, **kw: scenario_cache(harness, build, args, kw)
         yield harness

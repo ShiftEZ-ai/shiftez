@@ -7129,13 +7129,15 @@ function exportPeriods(live:PlannerSession[],days:string[],everyone:Set<string>,
  *  duties; a filter about people only also takes the active people it holds for on a day of the range. Nothing
  *  published: every group is empty. `rows`: the people the pages draw a row for (null: no People grid, which groupPage
  *  refuses), so a group's size in the picker is the rows its images draw. */
-function exportGroups(list:PlannerSession[],days:string[],rows:Set<string>|null):ExportGroups{
+function exportGroups(list:PlannerSession[],days:string[],rows:Set<string>|null,groupIds?:string[]):ExportGroups{
   const live=list.filter(s=>!s.cancelled),memo=new Map<string,ReturnType<ExportGroups['of']>>();
   // The saved views as drawn: a save stores its print settings on the view, and the refresh that follows clears plannerMemo
   // before the later groups are read.
   const views=plannerMemo?.views||[];
   const active=new Set(catalogues.people.filter(p=>p.active!==false).map(p=>p.id));
   const everyone=new Set(live.length?[...active,...live.flatMap(s=>s.participants.map(p=>p.person_id))].filter(p=>!rows||rows.has(p)):[]);
+  // The preview counts every view. A download can release the index after just the selected groups.
+  const pending=new Set(groupIds??views.map(v=>v.id));
   let dated:ReturnType<typeof exportPeriods>|undefined=exportPeriods(live,days,everyone,views.length===1);
   return {everyone,of:id=>{
     if(!memo.has(id)){const v=views.find(x=>x.id===id),tree=v?joinFilter(filtersOf(v.definition.planner),v.definition.conditions):null;
@@ -7155,8 +7157,7 @@ function exportGroups(list:PlannerSession[],days:string[],rows:Set<string>|null)
         if(peopleOnly)for(const p of everyone)if(!members.has(p)&&active.has(p)&&(index?index.otherDays(p):days).some(d=>t.holdsOn(p,d)))members.add(p);
       }
       memo.set(id,{members,keeps:(s,p)=>!tree||kept.has(s+'|'+p)});
-      // The picker reads every saved view for its count. Only the results are needed after that.
-      if(dated&&memo.size>=views.length&&views.every(x=>memo.has(x.id)))dated=undefined;
+      pending.delete(id);if(!pending.size)dated=undefined;
     }
     return memo.get(id)!;}};
 }
@@ -7570,7 +7571,7 @@ function exportView(){
         // The people each page draws a row for (groupPage keeps a member's row only when the grid has one).
         const grids=out.flatMap(x=>[...x.view.querySelectorAll('.people-grid')]);
         const rows=grids.length?new Set(grids.flatMap(g=>[...g.querySelectorAll<HTMLElement>(':scope>.person-group')].map(r=>r.dataset.rowPerson||''))):null;
-        const group=exportGroups([...seen.values()],out.flatMap(x=>x.days.asked),rows);
+        const group=exportGroups([...seen.values()],out.flatMap(x=>x.days.asked),rows,o.groups);
         const leave=may('schedule.read_team')&&readsTeamLeave()?await exportAway(out.flatMap(x=>x.days.shown),revision):undefined;
         if(stopped())return [];
         for(const x of out)Object.assign(x,{group},leave);

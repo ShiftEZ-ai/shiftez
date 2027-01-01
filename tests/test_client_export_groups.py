@@ -160,6 +160,17 @@ catalogues.memberships=[];
 assert.equal(queryObjects(Boundary),0,'kept the period index after reading every saved view');
 expect(g,'rank',['b','a','off','idle'],kept);
 
+// A download needs only the selected groups. Everyone else can name a removed view or repeat an id.
+plannerMemo.views=[view('selected',r),view('later',w)];
+replaceRank();
+const selected=['selected','missing','selected'];
+const part=exportGroups(sessions,days,visible,selected);
+assert.deepEqual(groupSources([{group:part}],EVERYONE,'rest',selected),[['idle','b','other','off','unknown']]);
+catalogues.memberships=[];
+assert.equal(queryObjects(Boundary),0,'kept the period index while preparing the selected pages');
+expect(part,'selected',['a'],['repeat|a']);
+expect(part,'later',['a'],['early|a','night|a','late|a','outside|a','gap|a']);
+
 // A lone group with daily changes can short-circuit the rank predicate on tags alone.
 plannerMemo.views=[view('daily',{}, {match:'any',conditions:[
   {field:'tags',values:['red']},{field:'category_ids',values:['R']}]})];

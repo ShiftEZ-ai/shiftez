@@ -1,0 +1,139 @@
+"""Hosted checkout decisions with a fixed account and synthetic invoice responses."""
+from dataclasses import replace
+from datetime import timedelta
+from types import SimpleNamespace
+from unittest.mock import Mock
+
+import pytest
+
+from apps.api import models as m
+from apps.api.auth import Actor
+from apps.api.errors import Problem
+from apps.api.services import checkouts, payment_providers as providers
+from apps.api.settings import Settings
+from .api_command_cases import DATA_KEY_ATTR
+from .clock_support import freeze_clock
+
+REFERENCE = "00000000-0000-4000-8000-000000000001"
+URL = "https://pay.example.test/invoice"
+PATH = "/api/billing/notices/organisation/synthetic"
+KEY = "sk_test_synthetic_same"
+OTHER = "sk_test_other_same"
+
+
+@pytest.fixture
+def checkout(monkeypatch):
+    freeze_clock(monkeypatch)
+    settings = Settings(environment="test", **{DATA_KEY_ATTR: "17" * 32})
+    actor = Actor("id", "department", "organisation", "Synthetic", frozenset({"billing"}), None, "session")
+    row = m.PaymentProviderSettings(id="settings", revision=1, enabled=True, provider="moyasar", live=False,
+                                    key_hint=KEY[-4:], secret_ciphertext=checkouts.encrypt_secret(
+                                        KEY, checkouts.SECRET_CONTEXT, settings))
+    account = SimpleNamespace(owed=500, pages=[], row=row)
+    db = Mock()
+    db.get.return_value = SimpleNamespace(name="Synthetic")
+    db.scalar.return_value = "SAR"
+    db.add.side_effect = account.pages.append
+    monkeypatch.setattr(checkouts, "_subscription", lambda *args, **kwargs: object())
+    monkeypatch.setattr(checkouts, "_provider", lambda *args, **kwargs: row)
+    monkeypatch.setattr(checkouts, "_settings", lambda db: SimpleNamespace(name="Synthetic"))
+    monkeypatch.setattr(checkouts, "balance", lambda *args: account.owed)
+    monkeypatch.setattr(checkouts, "open_checkouts", lambda *args: account.pages)
+    return db, actor, settings, account
+
+
+def test_page_reuse_requires_a_current_generation_and_valid_lifetime(checkout):
+    db, actor, settings, account = checkout
+    prepared = checkouts.prepare(db, actor, settings)
+    assert KEY not in repr(prepared) and prepared.token not in repr(prepared)
+    assert 43 < len(prepared.token) <= m.BillingCheckout.token.type.length
+    assert checkouts.keep(db, actor, prepared, providers.Page(REFERENCE, URL), settings) == URL
+    assert checkouts.prepare(db, actor, settings) == URL
+    page, = account.pages
+    page.expires_at = m.now() + timedelta(minutes=30)
+    assert isinstance(checkouts.prepare(db, actor, settings), checkouts.Prepared)
+    page.expires_at = prepared.expires_at
+    for token in ("a" * 43, "v2." + prepared.token[3:], prepared.token[:-1], prepared.token + "x"):
+        page.token = token
+        assert isinstance(checkouts.prepare(db, actor, settings), checkouts.Prepared)
+    page.token = prepared.token
+    account.row.secret_ciphertext = checkouts.encrypt_secret(OTHER, checkouts.SECRET_CONTEXT, settings)
+    assert isinstance(checkouts.prepare(db, actor, settings), checkouts.Prepared)
+
+
+@pytest.mark.parametrize("change", [
+    {"identity_id": "other"}, {"department_id": "other"}, {"session_id": "other"},
+    {"organisation_id": "other"}, {"roles": frozenset({"staff"})},
+])
+def test_only_the_opening_session_can_finish(checkout, change):
+    db, actor, settings, account = checkout
+    prepared = checkouts.prepare(db, actor, settings)
+    with pytest.raises(Problem) as error:
+        checkouts.keep(db, replace(actor, **change), prepared, providers.Page(REFERENCE, URL), settings)
+    assert error.value.code == "FORBIDDEN" and not account.pages
+
+
+@pytest.mark.parametrize("change,code", [
+    ("currency", "CHECKOUT_CHANGED"), ("partial", "CHECKOUT_CHANGED"), ("expired", "CHECKOUT_CHANGED"),
+    ("settled", "NOTHING_TO_PAY"), ("credit", "NOTHING_TO_PAY"), ("settings", "CHECKOUT_CHANGED"),
+    ("disabled", "PAYMENT_PROVIDER_OFF"),
+])
+def test_page_is_saved_only_for_current_terms(checkout, change, code):
+    db, actor, settings, account = checkout
+    prepared = checkouts.prepare(db, actor, settings)
+    if change == "currency":
+        db.scalar.return_value = "EUR"
+    elif change == "expired":
+        prepared = replace(prepared, expires_at=m.now())
+    elif change == "settings":
+        account.row.revision += 1
+    elif change == "disabled":
+        account.row.enabled = False
+    else:
+        account.owed = {"partial": 400, "settled": 0, "credit": -1}[change]
+    with pytest.raises(Problem) as error:
+        checkouts.keep(db, actor, prepared, providers.Page(REFERENCE, URL), settings)
+    assert error.value.code == code and not account.pages
+
+
+@pytest.mark.parametrize("changes", [
+    {"callback_url": "https://past.example.test" + PATH + "x"},
+    {"callback_url": "https://past.example.test" + PATH.replace("organisation", "other")},
+    {"callback_url": 1}, {"callback_url": ""}, {"callback_url": "https://["},
+    {"amount": 499}, {"amount": "500"}, {"currency": "USD"}, {"id": "different"},
+    {"url": URL + "-other"}, {"amount": None}, {"currency": None}, {"url": None},
+])
+def test_unconfirmed_invoice_cannot_report_a_payment_or_closure(monkeypatch, changes):
+    provider = providers.Moyasar(KEY)
+    invoice = providers.Invoice(REFERENCE, URL, 500, "SAR", PATH, False)
+    response = {"id": REFERENCE, "status": "paid", "url": URL, "amount": 500, "currency": "SAR",
+                "payments": [{"status": "paid", "id": "payment", "amount": 500, "currency": "SAR",
+                              "callback_url": "https://past.example.test" + PATH}], **changes}
+    monkeypatch.setattr(provider, "_call", lambda *args: response)
+    with pytest.raises(Problem) as error:
+        provider.look_up(invoice)
+    assert error.value.code == "PAYMENT_PAGE_UNCONFIRMED"
+    assert PATH not in str(error.value) and URL not in str(error.value)
+
+
+@pytest.mark.parametrize("current,fields", [
+    (True, {}), (False, {"callback_url": "https://past.example.test" + PATH}),
+    (False, {"url": URL, "amount": 500, "currency": "SAR"}),
+])
+def test_authenticated_invoice_evidence(monkeypatch, current, fields):
+    provider = providers.Moyasar(KEY)
+    invoice = providers.Invoice(REFERENCE, URL, 500, "SAR", PATH, current)
+    response = {"id": REFERENCE, "status": "expired", **fields}
+    monkeypatch.setattr(provider, "_call", lambda *args: response)
+    assert provider.look_up(invoice) == providers.Outcome((), True)
+
+
+@pytest.mark.parametrize("changes", [{"amount": 100}, {"currency": "USD"}, {"callback_url": "https://other.example.test/"}])
+def test_provider_creation_must_agree_with_the_request(checkout, monkeypatch, changes):
+    db, actor, settings, _ = checkout
+    prepared = checkouts.prepare(db, actor, settings)
+    response = {"id": REFERENCE, "url": URL, **changes}
+    monkeypatch.setattr(providers.Moyasar, "_call", lambda *args: response)
+    with pytest.raises(Problem) as error:
+        checkouts.open_page(prepared)
+    assert error.value.code == "PAYMENT_PROVIDER_UNAVAILABLE"

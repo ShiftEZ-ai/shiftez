@@ -14,7 +14,7 @@ from zoneinfo import ZoneInfo
 from argon2.exceptions import VerificationError, InvalidHashError
 from sqlalchemy import and_, delete, func, inspect, null, or_, select, text, update
 from sqlalchemy.orm import Session as DatabaseSession, aliased
-from .models import (Account, AuditEvent, AuthLoginEvent, DefinitionHistory, Department, Identity, Membership,
+from .models import (Account, AuthLoginEvent, DefinitionHistory, Department, Identity, Membership,
                      Organisation, Person, RateLimit, RoleBinding, Session, now)
 from .errors import Problem, require
 from .settings import password_login_enabled
@@ -551,13 +551,19 @@ def session_cookie_max_age(deadline):
 
 def session_event(db, session, person_id, action, *, actor_id=None, correlation_id=None):
     """Persist only a database session reference and fixed labels, independently of session pruning."""
-    db.add(AuditEvent(department_id=session.department_id, actor_id=actor_id or session.identity_id,
-                      action=action, target_id=session.id,
-                      reason=SESSION_EVENT_REASONS[action],
-                      detail={"person_id": person_id, "identity_id": session.identity_id, "session_id": session.id,
-                              "device_label": session.device_label, "network_label": session.network_label,
-                              **({"method": session.auth_method} if action == "auth.sign_in" and session.auth_method else {})},
-                      correlation_id=correlation_id or db.info.get("correlation_id") or "session"))
+    from .services.audit_log import record_event
+
+    # Only the affected session binds the operator and grant. The revoker may belong to another organisation.
+    detail = {"person_id": person_id if session.support_grant_id is None else None,
+              "identity_id": session.identity_id, "session_id": session.id,
+              "device_label": session.device_label, "network_label": session.network_label}
+    if action == "auth.sign_in" and session.auth_method:
+        detail["method"] = session.auth_method
+    event = record_event(db, session, action, reason=SESSION_EVENT_REASONS[action], target_type="session",
+                         target_id=session.id, detail=detail,
+                         correlation_id=correlation_id or db.info.get("correlation_id") or "session")
+    if actor_id is not None:
+        event.actor_id = actor_id
 
 
 def allowed_departments(db, identity: Identity):

@@ -14,6 +14,7 @@ from uuid import UUID
 from zoneinfo import ZoneInfo
 
 from sqlalchemy import Date, Text, and_, case, cast, func, literal, or_, select, true, tuple_, union_all
+from sqlalchemy import event as orm_event
 from sqlalchemy.dialects.postgresql import JSONB, JSONPATH
 from sqlalchemy.orm import aliased
 
@@ -1593,6 +1594,26 @@ def support_attribution(actor):
     return {"support_grant_id": grant, "impersonator_id": actor.identity_id if grant is not None else None}
 
 
+def _session_event_organisations(db, _context, _instances):
+    """Resolve the affected departments together, including cross-organisation account revocations."""
+    from .common import query_in_chunks
+    rows = [row for row in db.new if isinstance(row, m.AuditEvent) and row.action in SESSION_EVENT_REASONS
+            and row.schema_version is not None and row.organisation_id is None]
+    if not rows:
+        return
+    # Revocation cleanup can trigger autoflush between devices. Reuse only this transaction's department IDs.
+    scope = db.get_nested_transaction() or db.get_transaction()
+    previous, organisations = db.info.get("_session_event_organisations", (None, {}))
+    if previous is not scope:
+        organisations = {}
+        db.info["_session_event_organisations"] = scope, organisations
+    missing = {row.department_id for row in rows} - organisations.keys()
+    query = select(m.Department.id, m.Department.organisation_id)
+    organisations.update(query_in_chunks(db, query, m.Department.id, missing))
+    for row in rows:
+        row.organisation_id = organisations[row.department_id]
+
+
 def _new_record_event(db, actor, action, *, reason, detail, target_id=None,
                       correlation_id=None, target_type=None, outcome="success"):
     """Build one audit event without adding it to the session.
@@ -1612,7 +1633,12 @@ def _new_record_event(db, actor, action, *, reason, detail, target_id=None,
     legacy_correlation = correlation_id or db.info.get('correlation_id') or request_id or m.uid()
     department_id = getattr(actor, "department_id", None)
     organisation_id = getattr(actor, "organisation_id", None)
-    if organisation_id is None and department_id is not None:
+    if action in SESSION_EVENT_REASONS:
+        # Session history keeps fixed device/network labels only. A session carries its department, not its tenant.
+        ip_address = user_agent = None
+        if not orm_event.contains(db, "before_flush", _session_event_organisations):
+            orm_event.listen(db, "before_flush", _session_event_organisations)
+    elif organisation_id is None and department_id is not None:
         # Audit enrichment must not flush an in-progress legacy writer just to recover its tenant id. The
         # command transaction owns the eventual flush and may still be assembling related rows.
         with db.no_autoflush:

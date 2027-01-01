@@ -1964,7 +1964,8 @@ def _dispatch_item(db, actor, item, value, settings, batch_id, *, include_leaver
     for command in commands:
         provenance = {}
         if value.get('request_import'):
-            provenance = {'source_kind': 'import', 'import_row_no': command.payload['import_row_no']}
+            provenance = {'source_kind': 'import', 'import_row_no': command.payload['import_row_no'],
+                          'request_file_entry': command.payload.pop('_request_file_entry')}
             state['request_import'] = True
             if command.kind != 'request.create':
                 command.payload.pop('import_row_no')

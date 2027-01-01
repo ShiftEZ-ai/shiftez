@@ -240,3 +240,23 @@ def test_intake_lookups_do_not_grow_per_row(h):
         assert len(rows) == count and all(row['item'] for row in rows)
         return len(reads)
     assert measured(1) == measured(100)
+
+
+def test_portal_edit_retains_source_and_cannot_reopen_an_applied_file_row(h):
+    with transaction(h.app.state.engine, write=True) as db:
+        db.get(m.Person, h.seed['people'][0]).short_code = 'S1'
+    body = selected(upload(h, MEETING, WISH)['rows'])
+    stamp = preview(h, 'staff', body)['expected_fingerprint']
+    submitted = h.command('staff', 'bulk.apply', body, expected_fingerprint=stamp)['rows']
+    record, wish = (row['record'] for row in submitted)
+    h.command('staff', 'wish.update', {'kind': wish['kind'], 'person_id': wish['person_id'],
+        'first_day': '2035-01-12', 'last_day': '2035-01-12', 'points': 2}, wish['id'], wish['revision'])
+    edited = h.command('staff', 'request.edit', {'kind': 'meeting', 'person_id': record['person_id'],
+        'start': '2035-01-09T09:00:00Z', 'end': '2035-01-09T10:00:00Z', 'private_reason': PRIVATE},
+        record['id'], record['revision'])['record']
+    assert (edited['source_kind'], edited['import_row_no']) == ('import', 2)
+    for role in ('coordinator', 'admin'):
+        reopened = upload(h, WISH.replace('me,', 'S1,'), MEETING.replace('me,', 'S1,'), role=role)['rows']
+        assert all(row['item'] is None and 'already exists' in row['problem'] for row in reopened)
+    assert h.command('staff', 'bulk.apply', body, expected_fingerprint=stamp,
+                     status=409)['error']['code'] == 'STALE_PREVIEW'

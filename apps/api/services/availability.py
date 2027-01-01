@@ -686,7 +686,8 @@ def edit_request(db, actor, command):
     # Where a request came from does not change with its dates, and the receipt's Undo must hold no copy of it.
     require(value.source_ref in (None, row.source_ref), 'REQUEST_SOURCE_CHANGED', 'Keep the same source on this request', 422)
     values, findings, warnings = _ordinary_request_values(db, actor, value, original=row, undo_snapshot=undo_snapshot)
-    values['source_ref'] = row.source_ref
+    for field in ('source_ref', 'source_kind', 'import_batch_id', 'import_row_no'):
+        values[field] = getattr(row, field)
     previous = {name: old for name, old in before.items() if values[name] != old}
     require(bool(previous), 'NOTHING_TO_CHANGE', 'Change the dates, type or reason before saving')
     row.private_undo_note = None

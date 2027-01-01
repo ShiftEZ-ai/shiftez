@@ -13,6 +13,7 @@ from apps.api.auth import department_person, purpose_key, require_permission
 from apps.api.errors import Problem, require
 from apps.api.snapshots import snapshot_hash
 from packages.contracts import schemas as s
+from packages.domain.serialization import json_value
 from packages.domain.time import LocalTimeUnresolved, aware, local_stamp
 from packages.domain.validation import person_active_on
 
@@ -109,6 +110,11 @@ def _key(value):
             value.start_time, value.end_time)
 
 
+def _entry_ref(entry):
+    # File order and submitter affect permission to apply, never the identity of a returned entry.
+    return snapshot_hash({'request_file_v1': json_value(_key(entry))})
+
+
 def _existing(db, actor, items):
     """Check all statuses, including declined/withdrawn rows. A re-upload cannot undo a decision."""
     keys = set()
@@ -124,8 +130,20 @@ def _existing(db, actor, items):
             getattr(model, field).between(min(dates), max(dates)))
         if model is m.StaffWish:
             query = query.where(model.repeat.is_(None))
+        originals = {_entry_ref(entry): _key(entry) for entry in entries}
         for batch in chunked_ids({entry.person_id for entry in entries}, db=db):
             keys.update(_key(row) for row in db.scalars(query.where(model.person_id.in_(batch))))
+            if model is m.AvailabilityPattern:
+                continue  # Weekly proposals have no edit command.
+            # An edit can move an entry entirely outside the returned dates. Read only its creation
+            # evidence, joined by department and target, without loading any note or receipt.
+            event = m.AuditEvent
+            action = 'request.create' if model is m.RequestRecord else 'wish.create'
+            prior = select(event.detail['request_file_entry'].as_string()).select_from(model).join(
+                event, (event.target_id == model.id) & (event.department_id == model.department_id)
+            ).where(model.department_id == actor.department_id, model.person_id.in_(batch),
+                    model.revision > 1, event.action == action)
+            keys.update(originals[ref] for ref in db.scalars(prior) if ref in originals)
     return keys
 
 
@@ -225,4 +243,4 @@ def prepare(db, actor, value, settings):
             payload.update(private_reason=raw.payload.get('private_reason'), source_kind='import',
                            source_ref=f'request-file:{source.fingerprint}')
             s.LeaveInput.model_validate(payload)
-        raw.payload = payload
+        raw.payload = {**payload, '_request_file_entry': _entry_ref(item.payload)}

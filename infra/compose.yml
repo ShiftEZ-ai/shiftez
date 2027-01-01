@@ -68,6 +68,8 @@ services:
       FORWARDED_ALLOW_IPS: ${EDGE_IPV4:?required}
       ROTA_IDENTITY_USERS_FILE: /var/lib/rota-identity/users
       ROTA_COMMON_PASSWORDS_FILE: &password-policy-file /run/common-passwords.sha256
+      SHIFTEZ_RELEASE_ID: ${SHIFTEZ_RELEASE_ID:-}
+      SHIFTEZ_RELEASE_COMMIT: ${SHIFTEZ_RELEASE_COMMIT:-}
     volumes:
       - identity:/var/lib/rota-identity:rw
       - type: bind
@@ -114,6 +116,8 @@ services:
       ROTA_ENV: production
       DATABASE_URL_FILE: /run/runtime-inputs/database-url
       ROTA_WORKER_ALIVE_FILE: /tmp/worker-alive
+      SHIFTEZ_RELEASE_ID: ${SHIFTEZ_RELEASE_ID:-}
+      SHIFTEZ_RELEASE_COMMIT: ${SHIFTEZ_RELEASE_COMMIT:-}
     volumes:
       - type: bind
         source: ${WORKER_INPUT_DIR:?required}
@@ -144,6 +148,8 @@ services:
     environment:
       ROTA_ENV: production
       DATABASE_URL_FILE: /run/runtime-inputs/database-url
+      SHIFTEZ_RELEASE_ID: ${SHIFTEZ_RELEASE_ID:-}
+      SHIFTEZ_RELEASE_COMMIT: ${SHIFTEZ_RELEASE_COMMIT:-}
     volumes:
       - type: bind
         source: ${MIGRATION_INPUT_DIR:?required}

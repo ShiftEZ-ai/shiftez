@@ -13,6 +13,7 @@ import zlib
 import httpx
 from sqlalchemy import and_, func, or_, select
 from packages.contracts import schemas as s
+from packages.contracts.release_version import is_calver
 from packages.domain.time import aware
 from apps.api import models as m
 from apps.api.auth import department_person, device_label, held_roles, require_permission
@@ -499,6 +500,20 @@ def send_github_export(prepared):
     return replace(prepared, url=url)
 
 
+_EXPORT_SEMVER_RE = re.compile(
+    r"v?\d+\.\d+\.\d+(?:-(?:alpha|beta|rc|dev)(?:\.\d+)?)?(?:\+[0-9a-f]{7,40})?|development|local"
+)
+_EXPORT_BUILD_META_RE = re.compile(r"\+[0-9a-f]{7,40}\Z")
+
+
+def _valid_export_version(raw: str) -> bool:
+    if _EXPORT_SEMVER_RE.fullmatch(raw):
+        return True
+    core = raw[1:] if raw.startswith("v") else raw
+    core = _EXPORT_BUILD_META_RE.sub("", core)
+    return is_calver(core, allow_zero_sequence=True)
+
+
 def export_github(db, actor, command, settings, *, exported=None):
     require_permission(actor, "feedback.export_github")
     value = s.FeedbackExport.model_validate(command.payload)
@@ -515,8 +530,7 @@ def export_github(db, actor, command, settings, *, exported=None):
     # These client fields are free text: preserve technical values, never export arbitrary clinical prose.
     version = row.app_version or "Not captured"
     commit = row.build_commit or "Not captured"
-    if row.app_version and not re.fullmatch(
-            r"v?\d+\.\d+\.\d+(?:-(?:alpha|beta|rc|dev)(?:\.\d+)?)?(?:\+[0-9a-f]{7,40})?|development|local", row.app_version):
+    if row.app_version and not _valid_export_version(row.app_version):
         version = "[redacted]"
     if row.build_commit and not re.fullmatch(r"[0-9a-fA-F]{7,40}|local-build|development", row.build_commit):
         commit = "[redacted]"

@@ -20,6 +20,10 @@ def target(shift, pid):
     return next(p['id'] for p in shift['participants'] if p['person_id'] == pid)
 
 
+def reason_status(shift):
+    return {p['person_id']: p['has_override_reason'] for p in shift['participants'] if 'has_override_reason' in p}
+
+
 def test_an_untargeted_reason_on_an_unchanged_session_is_never_lost(h):
     w, shift, value = assigned(h)
     for pid in h.seed['people'][:2]:
@@ -70,6 +74,17 @@ def test_reason_on_one_of_two_absent_people_is_stored_counted_audited_and_undoab
         assert entry['changes'] == [f'Reason for {name} · unavailable']
         assert 'Never disclose' not in json.dumps(entry)
         h.get('staff', url, status=403)
+    from apps.api.services.planner_tools import difference
+    current = h.detail(w)['shifts']
+    assert difference([shift], current)['changes'] == []  # General rota comparisons omit private decisions.
+    preview = h.client('coordinator').post('/api/planner/preview', json={
+        'kind': 'workspace.undo', 'target_id': w['id'], 'expected_revision': saved['workspace']['revision'],
+        'payload': {'reason': 'Restore original booking'}})
+    assert preview.status_code == 200, preview.text
+    [undo] = preview.json()['impact']['changes']
+    assert undo['before_id'] == shift['id'] and undo['fields'] == ['participants']
+    assert reason_status(undo['before']) == {pid: True} and reason_status(undo['after']) == {pid: False}
+    assert REASON not in preview.text
     undone = h.command('coordinator', 'workspace.undo', {'reason': 'Restore original booking'},
                        w['id'], saved['workspace']['revision'])['workspace']
     assert {p['person_id']: p['override_reason'] for p in h.detail(undone)['shifts'][0]['participants']} == {
@@ -159,3 +174,87 @@ def test_an_exceptable_limit_can_be_resolved_on_the_saved_booking_with_a_worker(
         f['code'] == 'MAX_DUTIES' and f['severity'] == 'warning' and f['detail']['override_applied']
         for f in settled['findings'])
     assert 'duty limit' in h.get('coordinator', path + '/history')['entries'][0]['changes'][0]
+
+
+def bulk_edit(w, value):
+    return {'reason': 'Review the rota', 'items': [{'item_kind': 'shift.update', 'target_id': w['id'],
+            'expected_revision': w['revision'], 'payload': value}]}
+
+
+@pytest.mark.parametrize('targeted', [False, True])
+def test_bulk_cannot_record_a_reason_only_edit_as_a_success(h, targeted):
+    from tests.test_bulk import preview
+    w, shift, value = assigned(h)
+    pid = h.seed['people'][0]
+    availability(h, pid, 'approved_leave')
+    if targeted:
+        value['override_assignment_id'] = target(shift, pid)
+    body = bulk_edit(w, value)
+    before, shifts = changes(h, w), h.detail(w)['shifts']
+    trial = preview(h, 'coordinator', body)
+    message = 'one session' if targeted else 'one person'
+    assert trial['counts']['problem'] == 1 and trial['counts']['ready'] == 0
+    issue = trial['items'][0]['issues'][0]
+    assert issue['code'] == 'EDIT_INVALID' and message in issue['message']
+    error = h.command('coordinator', 'bulk.apply', body, status=409)['error']
+    assert error['code'] == issue['code'] and error['message'] == issue['message']
+    assert changes(h, w) == before and h.detail(w)['shifts'] == shifts
+
+
+def test_bulk_real_edit_keeps_audit_note_and_reports_no_exception(h):
+    from tests.test_bulk import preview
+    w, shift, value = assigned(h)
+    availability(h, h.seed['people'][0], 'approved_leave')
+    value['participants'][0]['team_lead'] = True
+    body = bulk_edit(w, value)
+    trial = preview(h, 'coordinator', body)
+    saved = h.command('coordinator', 'bulk.apply', body, expected_fingerprint=trial['source_fingerprint'])
+    for result, status in ((trial, 'ready'), (saved, 'changed')):
+        assert result['counts'][status] == 1
+        [edit] = result['items'][0]['results']
+        assert edit['override_applied'] is False and 'No person' in edit['override_notice']
+    assert changes(h, w)[-1][1] == REASON
+    detail = h.detail(w)
+    assert all(p['override_reason'] is None for p in detail['shifts'][0]['participants'])
+    assert any(f['code'] == 'UNAVAILABLE' and f['severity'] == 'error'
+               for f in detail['workspace']['validation']['findings'])
+
+
+@pytest.mark.parametrize('worker', [False, True])
+@pytest.mark.parametrize('targeted', [False, True])
+def test_preview_distinguishes_a_session_note_from_one_assignment_exception(h, worker, targeted):
+    from apps.worker.main import process_one
+    from tests.test_planner_preview_async import enqueue
+    w, shift, value = assigned(h)
+    pid = h.seed['people'][0]
+    availability(h, pid, 'approved_leave')
+    if targeted:
+        value['override_assignment_id'] = target(shift, pid)
+    else:
+        value['participants'][0]['team_lead'] = True
+    command = {'kind': 'shift.update', 'expected_revision': w['revision'], 'payload': value}
+    before, shifts = changes(h, w), h.detail(w)['shifts']
+    if worker:
+        queued, _ = enqueue(h, w, command=command)
+        assert process_one(h.app.state.engine)
+        job = h.get('coordinator', '/api/jobs/' + queued['job']['id'])['job']
+        assert job['status'] == 'succeeded'
+        result = job['result']
+    else:
+        response = h.client('coordinator').post('/api/planner/preview', json=command)
+        assert response.status_code == 200, response.text
+        result = response.json()
+    impact = result['impact']
+    assert impact['counts']['changed'] == 1 and impact['unchanged'] == 0
+    [edit] = impact['changes']
+    assert edit['before_id'] == edit['after_id'] == shift['id'] and edit['fields'] == ['participants']
+    assert result['override_applied'] is targeted
+    if targeted:
+        assert 'override_notice' not in result
+        assert reason_status(edit['before']) == {pid: False} and reason_status(edit['after']) == {pid: True}
+    else:
+        assert 'No person' in result['override_notice']
+    assert [(f['person_id'], f['severity']) for f in result['validation']['findings']
+            if f['code'] == 'UNAVAILABLE'] == [(pid, 'warning' if targeted else 'error')]
+    assert REASON not in json.dumps(result) and 'Never disclose' not in json.dumps(result)
+    assert changes(h, w) == before and h.detail(w)['shifts'] == shifts

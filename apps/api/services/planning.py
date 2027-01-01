@@ -3904,7 +3904,7 @@ def save_shift(db, actor, command, update=False):
             participant['fixed'] = previous.get(parsed.person_id, {}).get('fixed', False)
         participant['override_reason'] = previous.get(parsed.person_id, {}).get('override_reason')
     reason_target = None
-    if update and value.override_reason and 'bulk' not in db.info:
+    if update and value.override_reason:
         from .planner_tools import normalise_shift
         unchanged = normalise_shift(proposed) == normalise_shift(prior)
         if value.override_assignment_id:
@@ -4003,24 +4003,27 @@ def save_shift(db, actor, command, update=False):
     if reason_ask:  # nothing left to check is still no reason given
         require(False, 'PERSON_UNAVAILABLE', reason_ask['message'], 422, reason_ask['details'])
     reason = value.override_reason.strip() if value.override_reason is not None else None
+    blockers = db.info.get('_assignment_override_blockers')
     if batch:
         from .bulk import keep_session_edit
-        return keep_session_edit(db, actor, batch, edited_shift, reason or 'Edit session')
-    if blockers := db.info.get('_assignment_override_blockers'):
-        before = {**before, '_assignment_override': {
-            'shift_id': row.id, 'person_id': blockers[0]['person_id'],
-            'codes': sorted({b['code'] for b in blockers})}}
-    result = changed(db, actor, workspace, before, reason or ("Edit session" if update else "Create session"),
-                     shared_inputs=inputs.get('shared_inputs'), defer_assignments=update,
-                     prepared=admission if assignment_reply else None,
-                     edit_sources=edit_sources,
-                     session_count=len(before['shifts']) + (0 if update else 1),
-                     staffed_creation=not update and bool(value.participants) and 'bulk' not in db.info)
-    result["shift_id"] = row.id
-    if reason and not blockers:
-        # Legacy clients also use this field as the audit note for a session edit.
-        result['override_applied'] = False
-        result['override_notice'] = 'Saved as the session edit reason. No person was granted an exception.'
+        result = keep_session_edit(db, actor, batch, edited_shift, reason or 'Edit session')
+    else:
+        if blockers:
+            before = {**before, '_assignment_override': {
+                'shift_id': row.id, 'person_id': blockers[0]['person_id'],
+                'codes': sorted({b['code'] for b in blockers})}}
+        result = changed(db, actor, workspace, before, reason or ("Edit session" if update else "Create session"),
+                         shared_inputs=inputs.get('shared_inputs'), defer_assignments=update,
+                         prepared=admission if assignment_reply else None,
+                         edit_sources=edit_sources,
+                         session_count=len(before['shifts']) + (0 if update else 1),
+                         staffed_creation=not update and bool(value.participants) and 'bulk' not in db.info)
+        result["shift_id"] = row.id
+    if reason:
+        result['override_applied'] = bool(blockers)
+        if not blockers:
+            # Legacy clients also use this field as the audit note for a session edit.
+            result['override_notice'] = 'Session edit note only. No person receives an exception.'
     return result
 
 

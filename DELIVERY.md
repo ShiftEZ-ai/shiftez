@@ -324,28 +324,47 @@ web root, network mount or container scratch space.
    [{"organisation_id":"10000000-0000-4000-8000-000000000001","department_id":"10000000-0000-4000-8000-000000000002","coordinator_id":"10000000-0000-4000-8000-000000000003","directory":"/mnt/rota-a","reader_gid":12345,"days":7,"refresh_minutes":60,"retain_hours":24}]
    ```
 
-The last three settings show the defaults. Each worker pass checks at most one
-destination, at most once per minute per row, and generates at most one workbook.
+The last three settings show the defaults. Each general worker pass checks at
+most one destination, at most once per minute per row, and generates at most one
+workbook. Startup recovery runs first. Use a continuously running general worker
+with spare capacity and measure delivery age during long solves. Push-only workers
+do no delivery. Solves, a backlog, busy database writers and volume outages can
+delay refresh and retirement. The refresh interval sets the earliest refresh time.
+
 Each in-force publication overlapping the next 1–14 local days including today
-gets its own complete workbook. Published amendments and shortened periods change
-the version. Unchanged copies refresh after 15–720 minutes. The worker retires
-superseded copies and removes intact originals on confirmed authority loss or at
-expiry (1–168 hours, longer than the refresh interval). When disabling, changing
-scope or stopping the worker, have the volume owner remove old copies and revoke
+gets its own complete workbook. A night duty stays with its original publication
+until the last carryover ends, even after a replacement starts. Check both files
+at handover. Archived rotas lose full export authority even if a running duty is
+still visible in ShiftEZ. Arrange separate cover information before archiving.
+Empty rotas and those exceeding the export or Excel limits produce a failure
+event and no new file. Check the largest expected rota in the outage drill.
+Workbooks show published assignments. They omit live absence and overlap flags,
+pending changes and private reasons. Confirm attendance and cover independently.
+
+Published amendments and shortened periods change the version. Unchanged copies
+become due after 15–720 minutes. The worker retires superseded and archived
+copies and removes intact originals on confirmed authority loss or at expiry
+(1–168 hours, longer than the refresh interval). When disabling, changing scope
+or stopping the worker, have the volume owner remove old copies and revoke
 access independently. Expiry needs a running worker and available volume.
 
 Alert on `emergency_delivery_failed`, persistent pending work, missing
 `emergency_checked` or `emergency_delivered` events, or an overdue UTC issue time.
 Monitor each organisation and department separately. A schedule export audit
 records authorisation. Only the delivery event confirms the file was synced.
+Repeated `emergency_delivery_deferred` events mean a busy writer is delaying
+delivery. An `INVALID_COPY` alert blocks new files. Intact siblings still expire
+and can be revoked. Restrict access and have the volume owner investigate and
+remove the suspect file before relying on the directory again.
 
 **Outage drill.** With synthetic data, use the coordinator's independent read-only
 access while ShiftEZ is unavailable. Open the newest `rota_*.xlsx` covering the duty.
-The filename gives the first day, exclusive end, version, publication ID and UTC
-issue time. Verify the expected assignments and freshness, then save a working copy
-elsewhere under the same privacy controls. Escalate missing, stale or ambiguous
-versions to the duty lead before use. Repeat after publishing an amendment and
-confirm another department cannot read the directory.
+The filename gives the first day, exclusive end for duty starts, version,
+publication ID and UTC issue time. Verify the expected assignments and freshness,
+then save a working copy elsewhere under the same privacy controls.
+Escalate missing, stale or ambiguous versions to the duty lead before use.
+Repeat after publishing an amendment and confirm another department cannot
+read the directory.
 
 ### CP-SAT Worker Sizing
 

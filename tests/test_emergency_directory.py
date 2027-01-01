@@ -111,19 +111,22 @@ def test_atomic_no_clobber_and_expiry_only_for_intact_worker_files(tmp_path):
             raise RuntimeError('audit failed')
         with store.staged(directory, row, KEY, NOW, b'published'):
             assert len(os.listdir(directory)) == 2
-        copy, = store.inventory(directory, row, NOW)
+        (copy,), invalid = store.inventory(directory, row, NOW)
+        assert not invalid
         original = path / copy.name
         before = original.stat()
         with pytest.raises(FileExistsError), store.staged(directory, row, KEY, NOW, b'published'):
             pass
         assert original.stat().st_ino == before.st_ino and original.read_bytes() == b'published'
         assert before.st_mode & 0o7777 == 0o440
-        assert store.inventory(directory, row, NOW + timedelta(hours=24)) == []
+        assert store.inventory(directory, row, NOW + timedelta(hours=24)) == ([], 0)
         assert not original.exists() and human.read_bytes() == b'human'
         original.write_bytes(b'edited')
         original.chmod(0o440)
-        with pytest.raises(ValueError, match='altered'):
-            store.inventory(directory, row, NOW + timedelta(days=3))
+        with store.staged(directory, row, KEY, NOW, b'intact'):
+            pass
+        assert store.inventory(directory, row, NOW + timedelta(days=3)) == ([], 1)
+        assert list(path.glob('rota_*.xlsx')) == [original]
         assert original.read_bytes() == b'edited'
 
 
@@ -133,3 +136,17 @@ def test_failure_log_names_stage_and_scope_without_path_or_exception(tmp_path, c
     event, = caplog.records
     assert (event.message, event.stage, event.department_id) == ('emergency_delivery_failed', 'directory', row.department_id)
     assert 'sensitive' not in str(vars(event)) and event.exc_info is None
+
+
+def test_expected_writer_deferral_is_reported_without_delivery_or_failure(tmp_path, monkeypatch, caplog):
+    row = provision(tmp_path / 'private')
+
+    def defer(*args):
+        raise delivery.DatabaseWriteDeferred()
+
+    monkeypatch.setattr(delivery, 'organisation_engine', defer)
+    with caplog.at_level('INFO', logger=delivery.log.name):
+        delivery.Delivery(row).refresh(None)
+    event, = caplog.records
+    assert (event.message, event.department_id) == ('emergency_delivery_deferred', row.department_id)
+    assert not list((tmp_path / 'private').glob('*.xlsx'))

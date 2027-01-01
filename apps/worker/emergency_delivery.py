@@ -12,7 +12,7 @@ from sqlalchemy import or_, select
 from sqlalchemy.orm import load_only
 
 from apps.api import auth, models as m
-from apps.api.db import organisation_engine, transaction
+from apps.api.db import DatabaseWriteDeferred, organisation_engine, transaction
 from apps.api.errors import Problem
 from apps.api.schema import require_current_schema
 from apps.api.services import schedule, schedule_export
@@ -35,27 +35,25 @@ def _authorise(db, row):
             or department.organisation_id != row.organisation_id or not identity):
         raise Problem(403, 'INACTIVE_ENROLLMENT', 'Inactive enrollment')
     require_sign_in(identity)
-    today = now.astimezone(ZoneInfo(organisation.timezone)).date()
+    local = now.astimezone(ZoneInfo(organisation.timezone))
     if identity.person_id and not db.scalar(select(m.Person.id).where(
-            m.Person.id == identity.person_id, m.Person.organisation_id == organisation.id, active_people_on(today))):
+            m.Person.id == identity.person_id, m.Person.organisation_id == organisation.id, active_people_on(local.date()))):
         raise Problem(403, 'INACTIVE_PERSON', 'Inactive person')
     actor = auth.build_agent_actor(db, identity, department, now, grant_id=None)
     auth.require_permission(actor, 'planning.draft')
-    return actor, today
+    return actor, local
 
 
-def _sources(db, row, today):
+def _sources(db, row, local):
     from apps.api.services.continuity import version
 
-    query = schedule.current_publications(
-        db, [row.department_id], today, today + timedelta(days=row.days), light=True, as_query=True)
-    # In-force periods cannot overlap. A missing bound must never turn into a bulk export.
+    publications = schedule.running_publications(
+        db, row.department_id, local, local.date() + timedelta(days=row.days),
+        zone=local.tzinfo, light=True, include_archived=False)
     result = {}
-    for publication in db.scalars(query.limit(row.days + 1)):
+    for publication in publications:
         source = version(publication)
         result[store.version_key(publication.starts_on, source)] = source
-    if len(result) > row.days:
-        raise ValueError('too many in-force publications')
     return result
 
 
@@ -72,28 +70,34 @@ class Delivery:
         try:
             with store.locked(row) as directory:
                 now = m.now()
-                copies = store.inventory(directory, row, now)
+                copies, invalid = store.inventory(directory, row, now)
+                if invalid:
+                    log.error('emergency_delivery_failed', extra={
+                        **fields, 'stage': 'inventory', 'error_code': 'INVALID_COPY', 'invalid_count': invalid})
                 bound = organisation_engine(engine, row.organisation_id)
                 try:
-                    self._refresh(bound, directory, copies, now, fields)
+                    self._refresh(bound, directory, copies, invalid, now, fields)
                 except Problem as exc:
                     if fields['stage'] == 'authority' and (exc.status == 403 or exc.code == 'AUTOMATION_IDENTITY'):
-                        store.retire(directory, store.inventory(directory, row, now))
+                        intact, _ = store.inventory(directory, row, now)
+                        store.retire(directory, intact)
                     raise
+        except DatabaseWriteDeferred:
+            log.info('emergency_delivery_deferred', extra=fields)
         except Exception as exc:
             # An unavailable share or a refused export must not stop other work or disclose an exception message.
             code = exc.code if isinstance(exc, Problem) else type(exc).__name__
             log.error('emergency_delivery_failed', extra={**fields, 'error_code': code})
 
-    def _refresh(self, bound, directory, copies, now, fields):
+    def _refresh(self, bound, directory, copies, invalid, now, fields):
         from apps.api.services.continuity import build_published_workbook
 
         row = self.row
         with transaction(bound, snapshot=True) as db:
             fields['stage'] = 'authority'
-            actor, today = _authorise(db, row)
+            actor, local = _authorise(db, row)
             fields['stage'] = 'publication'
-            sources = _sources(db, row, today)
+            sources = _sources(db, row, local)
             latest = {copy.version: copy for copy in sorted(copies, key=lambda item: item.issued)
                       if copy.version in sources}
             pending = [key for key in sources if key not in latest
@@ -103,6 +107,8 @@ class Delivery:
             # Never offer a known superseded version if its successor cannot be rendered.
             fields['stage'] = 'retention'
             store.retire(directory, [copy for copy in copies if copy != latest.get(copy.version)])
+            if invalid:  # Keep retiring intact copies but never release into a suspect directory.
+                return
             if not pending:
                 log.info('emergency_checked', extra=fields)
                 return
@@ -117,9 +123,9 @@ class Delivery:
             with transaction(bound, write=True) as db:
                 require_current_schema(db)
                 fields['stage'] = 'authority'
-                actor, today = _authorise(db, row)
+                actor, local = _authorise(db, row)
                 fields['stage'] = 'currency'
-                if _sources(db, row, today).get(key) != source:
+                if _sources(db, row, local).get(key) != source:
                     raise ValueError('publication changed')
                 fields['stage'] = 'audit'
                 # This event records release authority. Only the post-link log confirms durable delivery.

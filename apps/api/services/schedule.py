@@ -9,7 +9,7 @@ that had begun when its rota was archived: `running_publications`.
 """
 from contextlib import contextmanager
 from contextvars import ContextVar
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from types import SimpleNamespace
 from zoneinfo import ZoneInfo
 from sqlalchemy import and_, func, literal, not_, or_, select, true
@@ -379,17 +379,32 @@ def running_archived(db, department_id, start, end=None, *, zone, light=False, p
     return [Running(pub, running) for pub, running in found.values()]
 
 
-def running_publications(db, department_id, start, end=None, *, zone, light=False, person_id=None):
+def running_publications(db, department_id, start, end=None, *, zone, light=False, person_id=None,
+                         include_archived=True):
     """The publications a duty of which can run in [start, end): the current ones in force then, one whose last day is
     over while a duty that began on it still runs, and an archived one while a duty that had begun runs (`Running`). The
     one answer for every reader of what runs in a window; a duty stays with the rota it began in (in_force_clause), so it
     is never found twice. `person_id`: only that person's own duties keep an ended rota in view, for a reader who may see
-    no others."""
+    no others. Pass an instant as start to exclude duties finished earlier today. Readers requiring a current
+    workspace (such as a full workbook export) must exclude archived rotas, even if a duty remains visible."""
+    moment = aware(start) if isinstance(start, datetime) else None
+    if moment is not None:
+        start = moment.astimezone(zone_info(zone)).date()
     if start <= date.min + timedelta(days=3):
         return current_publications(db, [department_id], start, end, light=light)
-    lo = local_midnight(start, zone)
-    reach = (lo - MAX_DUTY_DURATION).astimezone(zone_info(zone)).date()
-    found, archived = with_running_archived(db, department_id, reach, end, light=light)
+    midnight = local_midnight(start, zone)
+    lo = moment or midnight
+    reach = (midnight - MAX_DUTY_DURATION).astimezone(zone_info(zone)).date()
+    if include_archived:
+        found, archived = with_running_archived(db, department_id, reach, end, light=light)
+    else:
+        archived = False
+        query = current_publications(db, [department_id], reach, end, light=light, as_query=True)
+        # Non-overlapping periods occupy at least one local day each, including the carryover window.
+        limit = max(0, (end - reach).days) if end is not None else None
+        found = list(db.scalars(query.limit(limit + 1) if limit is not None else query))
+        if limit is not None and len(found) > limit:
+            raise ValueError('too many in-force publications')
     over = [p for p in found if until(p) <= start]
     running = set()
     if over:

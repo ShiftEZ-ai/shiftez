@@ -147,20 +147,23 @@ def retire(directory, copies):
 def inventory(directory, row, now):
     """Keep expiry independent of DB availability. Only retire intact, scope-bound originals."""
     copies, expired = [], []
+    invalid = 0
     for name in os.listdir(directory):
         match = _NAME.fullmatch(name)
         if not match:
             continue
-        body = _read(directory, name, row, MAX_FILE_BYTES)
-        if _digest(row, name.rsplit('_', 1)[0], body) != match['digest']:
-            raise ValueError('altered emergency copy')
-        issued = datetime.strptime(match['issued'], '%Y%m%dT%H%M%SZ').replace(tzinfo=UTC)
-        if issued > now:
-            raise ValueError('future emergency copy')
+        try:
+            body = _read(directory, name, row, MAX_FILE_BYTES)
+            issued = datetime.strptime(match['issued'], '%Y%m%dT%H%M%SZ').replace(tzinfo=UTC)
+            if issued > now or _digest(row, name.rsplit('_', 1)[0], body) != match['digest']:
+                raise ValueError('invalid emergency copy')
+        except (OSError, ValueError):
+            invalid += 1
+            continue
         target = expired if now - issued >= timedelta(hours=row.retain_hours) else copies
         target.append(Copy(name, match['version'], issued))
     retire(directory, expired)
-    return copies
+    return copies, invalid
 
 
 @contextmanager

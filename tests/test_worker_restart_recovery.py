@@ -80,6 +80,8 @@ def test_main_recovers_owned_work_once_per_successful_start(monkeypatch):
     monkeypatch.setattr(worker, 'make_engine', lambda *a, **k: object())
     monkeypatch.setattr('apps.worker.score_check.run_loop', lambda *args: None)
     calls = []
+    delivery_passes = []
+    monkeypatch.setattr('apps.worker.emergency_delivery.tick', lambda *_: delivery_passes.append(len(calls)))
 
     def run(_engine, **kwargs):
         calls.append(kwargs)
@@ -92,3 +94,4 @@ def test_main_recovers_owned_work_once_per_successful_start(monkeypatch):
         worker.main()
     assert [call['recover_owned'] for call in calls] == [True, False]
     assert [call['solver_workers'] for call in calls] == [1, 1]
+    assert delivery_passes == [1, 1]  # After recovery, then before the next potentially long solve.

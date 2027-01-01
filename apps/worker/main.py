@@ -4889,7 +4889,6 @@ def run_worker(args, settings, engine, solver_workers):
                     worked = process_push_one(engine, settings, record_worker_heartbeat=False)
                 else:
                     from apps.api.services import bulk_jobs
-                    emergency_delivery.tick(engine, emergency)
                     # Startup recovery owns the first pass.  It must finish and start short lanes before any
                     # bulk claim can consume the worker's turn.
                     if recover_owned:
@@ -4898,7 +4897,10 @@ def run_worker(args, settings, engine, solver_workers):
                         # Keep bulk work out of the startup recovery pass. The next successful pass
                         # may claim ordinary jobs alongside the bulk lane.
                         recover_owned = False
+                        if not stop.asked.is_set():
+                            emergency_delivery.tick(engine, emergency)
                     else:
+                        emergency_delivery.tick(engine, emergency)
                         worked = process_one(engine, solver_workers=solver_workers, settings=settings,
                                              recover_owned=False, recovered=recovered, stop=stop)
                         bulk_worked = bulk_jobs.process_one(engine, settings, WORKER_ID, stop=stop)

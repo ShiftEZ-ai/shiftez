@@ -1,6 +1,6 @@
 """Retrieve real published workbooks with the API, database and renderer unavailable."""
 
-from datetime import timedelta
+from datetime import UTC, date, datetime, timedelta
 import json
 from zipfile import ZipFile
 
@@ -9,7 +9,7 @@ from sqlalchemy import select
 
 from apps.api import models as m
 from apps.api.db import transaction
-from apps.api.services import continuity, continuity_workbook
+from apps.api.services import continuity, continuity_workbook, schedule
 from apps.worker import emergency_delivery as delivery
 from .clock_support import freeze_clock
 from .test_emergency_directory import provision
@@ -104,12 +104,113 @@ def test_enrollment_cannot_mix_organisations_departments_or_identities(tenants, 
         assert not list(path.glob('*.xlsx'))
 
 
-@pytest.mark.parametrize('loss', ['paused', 'disabled', 'revoked', 'superseded'])
+@pytest.mark.parametrize('shortened', [False, True], ids=['natural', 'early-cut'])
+def test_last_night_survives_local_midnight_until_duty_ends(h, tmp_path, monkeypatch, shortened):
+    engine = h.app.state.engine
+    path = tmp_path / 'private'
+    row = enroll(h, path, days=1)
+    w = fast_workspace(h, end='2026-10-11' if shortened else '2026-10-05')
+    shift = fast_shift(h, w, '2026-10-04T20:00:00+02:00', '2026-10-05T08:00:00+02:00')
+    first = fast_publish(h, shift['workspace'])['publication_id']
+    with transaction(engine, write=True) as db:
+        if shortened:
+            db.get(m.Publication, first).effective_until = date(2026, 10, 5)
+        name = db.get(m.Person, h.seed['people'][0]).display_name
+    midnight = datetime(2026, 10, 4, 22, tzinfo=UTC)
+    freeze_clock(monkeypatch, midnight - timedelta(minutes=1))
+    worker = delivery.Delivery(row)
+    worker.refresh(engine)
+    original = offline(h, path, monkeypatch, first, [name])
+    freeze_clock(monkeypatch, midnight)
+    worker.refresh(engine)
+    assert original.exists()
+    freeze_clock(monkeypatch, midnight + timedelta(hours=7, minutes=59))
+    worker.refresh(engine)
+    refreshed = offline(h, path, monkeypatch, first, [name])
+    assert refreshed != original
+    freeze_clock(monkeypatch, midnight + timedelta(hours=8))
+    worker.refresh(engine)
+    assert not list(path.glob('*.xlsx'))
+
+
+def test_carryover_and_today_share_one_day_window_until_archive(h, tmp_path, monkeypatch):
+    engine = h.app.state.engine
+    path = tmp_path / 'private'
+    row = enroll(h, path, days=1)
+    w = fast_workspace(h, end='2026-10-05')
+    first = fast_publish(h, fast_shift(h, w, '2026-10-04T20:00:00+02:00',
+                                       '2026-10-05T08:00:00+02:00')['workspace'])['publication_id']
+    next_w = fast_workspace(h, start='2026-10-05')
+    second = fast_publish(h, fast_shift(h, next_w, '2026-10-05T09:00:00+02:00', '2026-10-05T11:00:00+02:00',
+                                        people=[h.seed['people'][1]])['workspace'])['publication_id']
+    freeze_clock(monkeypatch, datetime(2026, 10, 4, 23, tzinfo=UTC))
+    worker = delivery.Delivery(row)
+    worker.refresh(engine)
+    worker.refresh(engine)
+    assert {continuity_workbook.prepare_workbook(f.read_bytes()).publication_id
+            for f in path.glob('*.xlsx')} == {first, second}
+    with transaction(engine, write=True) as db:
+        db.get(m.Workspace, w['id']).archived_at = m.now()
+    with transaction(engine) as db:
+        visible = schedule.running_publications(db, row.department_id, date(2026, 10, 5),
+                                                 zone=schedule.zone_of(db, row.department_id), light=True)
+        assert [p.id for p in visible if isinstance(p, schedule.Running)] == [first]
+        name = db.get(m.Person, h.seed['people'][1]).display_name
+    worker.refresh(engine)
+    offline(h, path, monkeypatch, second, [name])
+
+
+def test_shortened_empty_rota_does_not_keep_a_withdrawn_duty(h, tmp_path, monkeypatch, caplog):
+    engine = h.app.state.engine
+    path = tmp_path / 'private'
+    worker = delivery.Delivery(enroll(h, path))
+    shift = fast_shift(h, fast_workspace(h), '2026-10-05T00:00:00+02:00', '2026-10-05T08:00:00+02:00')
+    publication = fast_publish(h, shift['workspace'])['publication_id']
+    worker.refresh(engine)
+    original, = path.glob('*.xlsx')
+    with transaction(engine, write=True) as db:
+        db.get(m.Publication, publication).effective_until = date(2026, 10, 5)
+    worker.refresh(engine)
+    assert not original.exists() and caplog.records[-1].stage == 'workbook'
+    freeze_clock(monkeypatch, datetime(2026, 10, 4, 23, tzinfo=UTC))
+    with caplog.at_level('INFO', logger=delivery.log.name):
+        worker.refresh(engine)
+    checked = next(event for event in caplog.records if event.message == 'emergency_checked')
+    assert checked.in_force == checked.pending == 0
+    assert not list(path.glob('*.xlsx'))
+
+
+def test_malformed_copy_blocks_release_but_not_revocation(h, tmp_path, caplog):
+    engine = h.app.state.engine
+    path = tmp_path / 'private'
+    row = enroll(h, path)
+    fast_publish(h, fast_shift(h, fast_workspace(h))['workspace'])
+    worker = delivery.Delivery(row)
+    worker.refresh(engine)
+    original, = path.glob('*.xlsx')
+    unsafe = path / (original.name.rsplit('_', 1)[0] + '_' + '0' * 64 + '.xlsx')
+    unsafe.symlink_to(original)
+    with transaction(engine, write=True) as db:
+        db.get(m.Identity, row.coordinator_id).disabled = True
+    worker.refresh(engine)
+    assert not original.exists() and unsafe.is_symlink()
+    assert any(getattr(event, 'error_code', None) == 'INVALID_COPY' and event.invalid_count == 1
+               for event in caplog.records)
+    with transaction(engine, write=True) as db:
+        db.get(m.Identity, row.coordinator_id).disabled = False
+    worker.refresh(engine)
+    assert list(path.glob('*.xlsx')) == [unsafe]
+
+
+@pytest.mark.parametrize('loss', ['paused', 'disabled', 'revoked', 'superseded', 'ended', 'archived'])
 def test_recheck_refuses_changes_during_generation(h, tmp_path, monkeypatch, caplog, loss):
     path = tmp_path / 'private'
     row = enroll(h, path)
     engine = h.app.state.engine
-    first = fast_publish(h, fast_shift(h, fast_workspace(h))['workspace'])['publication_id']
+    workspace = fast_workspace(h, end='2026-10-05')
+    first = fast_publish(h, fast_shift(h, workspace, '2026-10-04T20:00:00+02:00',
+                                       '2026-10-05T08:00:00+02:00')['workspace'])['publication_id']
+    freeze_clock(monkeypatch, datetime(2026, 10, 5, 5, 59, tzinfo=UTC))
     stage = delivery.store.staged
 
     def changed(*args):
@@ -121,13 +222,17 @@ def test_recheck_refuses_changes_during_generation(h, tmp_path, monkeypatch, cap
             elif loss == 'revoked':
                 for binding in db.scalars(select(m.RoleBinding).filter_by(identity_id=row.coordinator_id)):
                     binding.revoked = True
+            elif loss == 'ended':
+                freeze_clock(monkeypatch, m.now() + timedelta(minutes=1))
+            elif loss == 'archived':
+                db.get(m.Workspace, workspace['id']).archived_at = m.now()
             else:
                 db.get(m.Publication, first).current = False
         return stage(*args)
 
     monkeypatch.setattr(delivery.store, 'staged', changed)
     delivery.Delivery(row).refresh(engine)
-    assert caplog.records[-1].stage == ('currency' if loss == 'superseded' else 'authority')
+    assert caplog.records[-1].stage == ('currency' if loss in ('superseded', 'ended', 'archived') else 'authority')
     assert not list(path.glob('*.xlsx'))
     with transaction(engine) as db:
         assert not db.scalar(select(m.AuditEvent.id).where(m.AuditEvent.action == 'schedule.export'))

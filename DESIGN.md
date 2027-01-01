@@ -618,7 +618,9 @@ and a desktop window narrowed below it gets the same rule at once.
   reason, and Pause, Reactivate or New invitation link, each with a required reason. Pausing refuses every sign-in,
   session, agent and calendar feed there and holds its background work; nothing is deleted. The server names nobody
   but the administrator invited here. The operator's own organisation cannot be paused and offers New department where
-  the deployment allows it. Desktop only.
+  the deployment allows it. Desktop only. Organisations opens first. Health (`#console/overview`) shows a read-only
+  snapshot of the build, workers, faults and rate pressure, then one server page of organisation IDs with pause state,
+  jobs, delivery and plan usage. Refresh reads the current page again. No organisation names or tenant records appear.
 - Support access (`support_access.ts`): the operator asks in an organisation's panel for one department, a time and a
   reason; an administrator there answers in Access & approvals › Support access; Home's Needs you says when one waits. An approved request opens a read-only
   session with an auditor's view, except why anyone is away (always the general words), under a bar at the top of every page that names the organisation, says until when, and

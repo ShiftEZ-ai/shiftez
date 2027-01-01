@@ -1085,7 +1085,22 @@ def password_login(engine, data, peer: str, settings, *, user_agent=None, correl
                     reserved_account_deadline = deadline = _login_deadline(moment, timedelta(seconds=wait))
                 db.execute(insert(RateLimit).values(key_hash=key, hits=0, expires_at=deadline)
                            .on_conflict_do_update(index_elements=["key_hash"], set_={"expires_at": deadline}))
-        return _login_identity(db, data, settings)
+        account, identity = _login_identity(db, data, settings)
+        # The finish transaction opens a diagnostic savepoint before any application code.
+        # Bind its engine up front. issue_session rechecks live grants in that same scope.
+        owner = db.info.get("rota_organisation_id")
+        if not owner:
+            query = select(Department.organisation_id).join(RoleBinding).where(
+                RoleBinding.identity_id == (identity.id if identity else ""), RoleBinding.revoked.is_(False))
+            if data.department_id:
+                query = query.where(Department.id == data.department_id)
+            owners = db.scalars(query.distinct().limit(2)).all()
+            if len(owners) == 1:
+                owner = owners[0]
+            elif not owners:
+                from .services.access import sole_organisation
+                owner = sole_organisation(db)
+        return account, identity, owner
 
     try:
         try:
@@ -1094,7 +1109,7 @@ def password_login(engine, data, peer: str, settings, *, user_agent=None, correl
                 return password_work_busy()
             if isinstance(reserved, Problem):
                 return reserved
-            account, identity = reserved
+            account, identity, owner = reserved
             username = account.username if account else identity.subject if identity else data.username.strip().casefold()
             state = _credential_state(account, identity)
             valid = False
@@ -1133,7 +1148,7 @@ def password_login(engine, data, peer: str, settings, *, user_agent=None, correl
     finally:
         if verification_reserved:
             PASSWORD_VERIFICATIONS.release()
-    valid = bool(valid and identity and not identity.disabled)
+    valid = bool(valid and owner and identity and not identity.disabled)
     write_context = {"route": "auth.login", "phase": "finish",
                      "lock_diagnostic": "password_login", "lock_relations": ("accounts", "identities")}
 
@@ -1165,18 +1180,6 @@ def password_login(engine, data, peer: str, settings, *, user_agent=None, correl
         current = valid and all(locked_rows.get(model) is not None for model, row in
                                 ((Account, current_account), (Identity, current_identity)) if row is not None)
         current = bool(current and state == _credential_state(current_account, current_identity))
-        if current and not db.info.get("rota_organisation_id"):
-            # The canonical address must enforce the destination's policy too.
-            from .db import bind_organisation
-            query = select(Department.organisation_id).join(RoleBinding).where(
-                RoleBinding.identity_id == current_identity.id, RoleBinding.revoked.is_(False))
-            if data.department_id:
-                query = query.where(Department.id == data.department_id)
-            owners = db.scalars(query.distinct().limit(2)).all()
-            if len(owners) == 1:
-                bind_organisation(db, owners[0])
-            elif owners:
-                current = False
         current = bool(current and auth_configuration.password_eligible(
             db, current_identity, settings, password_verified=True))
         if current and users:
@@ -1232,7 +1235,9 @@ def password_login(engine, data, peer: str, settings, *, user_agent=None, correl
             db.execute(update(RateLimit).where(RateLimit.key_hash == key, RateLimit.hits > 0).values(hits=RateLimit.hits - 1))
 
     try:
-        return liveness_write(engine, finish, context=write_context)
+        from .db import organisation_engine
+        scoped = organisation_engine(engine, owner) if owner else engine
+        return liveness_write(scoped, finish, context=write_context)
     except Problem as exc:
         if exc.status >= 500:
             log.error("password_login_failed", extra={"correlation_id": correlation_id, "phase": "finish", "error_code": exc.code})

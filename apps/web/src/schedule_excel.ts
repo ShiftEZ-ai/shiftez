@@ -9,7 +9,7 @@ import {excelReturnPicker} from './excel_return.js';
 import {focusShown} from './issue_marker.js';
 import {readTimeout,settle,skeleton,timedOutWords} from './loading.js';
 import type {ServerExportRota} from './schedule_export.js';
-import {chooseCover} from './schedule_excel_selection.js';
+import {chooseCover,EXCEL_PAGE_SIZE} from './schedule_excel_selection.js';
 import {dockPanel} from './side_panel.js';
 import {renderMorePager} from './table_view.js';
 import {TERMS} from './terms.js';
@@ -48,7 +48,7 @@ function group(title:string,rows:(ContinuityIssue|ContinuityRow)[],zone:string,o
     el('summary',{},title),list,pager);
   const more=()=>{
     const start=list.childElementCount;
-    const next=rows.slice(start,start+20).map(r=>'action' in r?change(r,zone):problem(r));
+    const next=rows.slice(start,start+EXCEL_PAGE_SIZE).map(r=>'action' in r?change(r,zone):problem(r));
     list.append(...next);
     const shown=list.childElementCount;
     renderMorePager(pager,{show:shown<rows.length,status:`Showing ${shown} of ${rows.length}`,label:'Show more',onMore:more});
@@ -78,15 +78,17 @@ function review(data:ContinuityPreview,stage:(rows:ContinuityChoice[])=>Promise<
 
 function staged(data:ContinuityPreview,saved:ContinuityStaged,open:OpenChanges){
   const {staged_rows,unselected_rows,held_rows,issue_rows,publication_id}=saved;
-  const rows=(title:string,numbers:(number|null)[])=>numbers.length?el('details',{},
-    el('summary',{},bidi(`${title} · ${numbers.length}`)),
-    el('div',{},'Workbook rows · ',bidi(numbers.map(n=>n??'Workbook').join(', ')))):null;
+  const rows=(title:string,numbers:(number|null)[],all:(ContinuityIssue|ContinuityRow)[])=>{
+    const included=new Set(numbers);
+    return group(`${title} · ${numbers.length}`,all.filter(r=>included.has(r.row)),data.timezone,false);
+  };
   const day=data.changed.find(r=>r.row===staged_rows[0])?.date??data.starts_on;
-  return el('div',{class:'excel-review'},scope(data.source_name,data.starts_on,data.source,data.ends_on),
+  return el('div',{class:'excel-review'},scope(data.source_name,data.starts_on,data.target??data.source),
     el('strong',{role:'status'},bidi(`${staged_rows.length} staged · Nothing sent for approval`)),
     el('div',{},button('Review changes or undo',()=>open(publication_id,day),'primary')),
-    rows('Staged',staged_rows),rows('Not selected',unselected_rows),rows('Held',held_rows),rows('Needs attention',issue_rows),
-    group('Already recorded',data.recorded,data.timezone,false));
+    rows('Needs attention',issue_rows,data.issues),rows('Held',held_rows,data.held),
+    rows('Not selected',unselected_rows,data.changed),rows('Staged',staged_rows,data.changed),
+    group(`Already recorded · ${data.recorded.length}`,data.recorded,data.timezone,false));
 }
 
 const WRONG_FILE=`Choose the .xlsx file from ${TERMS.workInExcel}. Report exports can’t be brought back.`;
@@ -185,7 +187,8 @@ export function excelPanel(mode:'download'|'preview',permitted:()=>boolean,curre
           if(!fresh())return;
           const status=el('div');
           const stage=async(rows:ContinuityChoice[])=>{
-            if(staging||!fresh()||!data.target||data.stage_blocker)return;
+            const target=data.target;
+            if(staging||!fresh()||!target||data.stage_blocker)return;
             if(switchMode)switchMode.inert=true;
             staging=true;moved=false;choose.disabled=true;shown.result.inert=true;
             const saving=el('div',{role:'status',tabindex:-1},'Checking selected changes together…');
@@ -201,14 +204,15 @@ export function excelPanel(mode:'download'|'preview',permitted:()=>boolean,curre
               if(refused(e)){stop(ROLE_REFUSED);return;}
               if(e instanceof UnconfirmedSave||e instanceof ApiError&&e.status>=500){
                 cancel();
-                result.replaceChildren(note(errorWords(e),'warning'),button('Review published changes',()=>open(data.target!.id,data.starts_on)));
+                result.replaceChildren(note(errorWords(e)||'Check the change list before trying again.','warning'),
+                  button('Review published changes',()=>open(target.id,data.starts_on)));
                 result.querySelector('button')?.focus();return;
               }
               if(moved||e instanceof ApiError&&[404,409,428].includes(e.status)){
                 void check(file,true);return;
               }
               if(sessionChanged(e))return;
-              const message=note(errorWords(e)||'Couldn’t stage these rows. Check your selection.','error');
+              const message=note(`Nothing staged. ${errorWords(e)||'Check your selection.'}`,'error');
               message.tabIndex=-1;saving.replaceWith(message);message.focus();
             }finally{
               if(switchMode)switchMode.inert=false;

@@ -4,7 +4,7 @@ import {ABSENCE_CATEGORIES,PUBLICATION_CHANGE_LIMIT,type ContinuityChoice,type C
 import {replacementWords} from './replacement_words.js';
 import {renderPager} from './table_view.js';
 
-const PAGE=20;
+export const EXCEL_PAGE_SIZE=20;
 type Decision=NonNullable<ContinuityChoice['decision']>;
 type Render=(row:ContinuityRow,zone:string)=>HTMLLIElement;
 
@@ -14,17 +14,20 @@ export function chooseCover(rows:ContinuityRow[],zone:string,change:Render,stage
   const selected=new Set<number>(),decisions=new Map<number,Decision>();
   const group=(r:ContinuityRow)=>new Set([r.row,...r.related_rows]);
   const available=(r:ContinuityRow|undefined)=>r?.status==='ready'&&r.timing==='future';
-  const eligible=rows.filter(r=>[...group(r)].every(n=>available(byRow.get(n)))&&group(r).size<=PUBLICATION_CHANGE_LIMIT);
+  const eligible=rows.filter(r=>{
+    const linked=group(r);
+    return linked.size<=PUBLICATION_CHANGE_LIMIT&&[...linked].every(n=>available(byRow.get(n)));
+  });
   const ready=new Set(eligible.map(r=>r.row));
   const list=el('ul',{class:'excel-rows'}),pager=el('div');
   const count=el('strong',{role:'status',dir:'auto'}),warning=el('div',{role:'alert',dir:'auto'});
   const fields=new Map<number,{box:HTMLInputElement;decision?:HTMLSelectElement}>();
   let start=0;
-  const page=()=>rows.slice(start,start+PAGE);
+  const page=()=>rows.slice(start,start+EXCEL_PAGE_SIZE);
   const missing=()=>[...selected].filter(n=>byRow.get(n)?.required_decision&&!decisions.has(n));
   const next=button('Next decision',()=>{
     const n=missing()[0];if(n===undefined)return;
-    show(Math.floor(rows.findIndex(r=>r.row===n)/PAGE)*PAGE);
+    show(Math.floor(rows.findIndex(r=>r.row===n)/EXCEL_PAGE_SIZE)*EXCEL_PAGE_SIZE);
     fields.get(n)?.decision?.focus();
   },'secondary small');
   const submit=button('Stage selected',async()=>{
@@ -55,14 +58,18 @@ export function chooseCover(rows:ContinuityRow[],zone:string,change:Render,stage
       warning.textContent=`Select up to ${PUBLICATION_CHANGE_LIMIT} rows. Clear some rows first. Linked rows stay together.`;
     }else for(const n of numbers){
       if(on)selected.add(n);
-      else selected.delete(n);
+      else{
+        selected.delete(n);decisions.delete(n);
+        const field=fields.get(n)?.decision;
+        if(field)field.value='';
+      }
     }
     refresh();
   }
   function item(r:ContinuityRow){
     const li=change(r,zone);
     if(!ready.has(r.row)){
-      li.append(el('strong',{},group(r).size>PUBLICATION_CHANGE_LIMIT?
+      li.append(el('strong',{},r.timing!=='future'?'Only future duties can be staged here.':group(r).size>PUBLICATION_CHANGE_LIMIT?
         `This linked group exceeds the limit of ${PUBLICATION_CHANGE_LIMIT} rows.`:'Check this duty and all linked rows before staging.'));
       return li;
     }
@@ -90,13 +97,15 @@ export function chooseCover(rows:ContinuityRow[],zone:string,change:Render,stage
     const visible=page();
     list.replaceChildren(...visible.map(item));
     renderPager(pager,{status:`${start+1}–${start+visible.length} of ${rows.length}`,statusRole:true,
-      hasPrevious:start>0,hasNext:start+PAGE<rows.length,onPrevious:()=>show(start-PAGE,true),onNext:()=>show(start+PAGE,true)});
+      hasPrevious:start>0,hasNext:start+EXCEL_PAGE_SIZE<rows.length,onPrevious:()=>show(start-EXCEL_PAGE_SIZE,true),onNext:()=>show(start+EXCEL_PAGE_SIZE,true)});
     refresh();
+    const range=pager.querySelector<HTMLElement>('[role=status]');
+    if(range)range.dir='auto';
     if(focus){const first=list.firstElementChild as HTMLElement;first.tabIndex=-1;first.focus();}
   }
   show(0);
   return el('section',{class:'excel-review','aria-label':'Changed rows','data-lookup':''},
     el('div',{class:'pc-state-line'},el('strong',{},'Changed'),eligible.length?bulk:null,eligible.length?clear:null),
     rows.length>PUBLICATION_CHANGE_LIMIT?el('span',{class:'muted'},bidi(`Up to ${PUBLICATION_CHANGE_LIMIT} rows per change list.`)):null,
-    list,rows.length>PAGE?pager:null,eligible.length?el('footer',{class:'form-footer pc-state-line'},warning,count,next,submit):null);
+    list,rows.length>EXCEL_PAGE_SIZE?pager:null,eligible.length?el('footer',{class:'form-footer pc-state-line'},warning,count,next,submit):null);
 }

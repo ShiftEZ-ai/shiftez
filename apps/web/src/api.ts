@@ -548,7 +548,7 @@ async function sent<T>(path:string, options:RequestOptions, answered:(down:boole
   }
   // maintenance: a command answered 200 with an unreadable body (a proxy's page) did not say what happened: unknown, not success.
   // So with a read: a network's own sign-in page, or a reply cut off on its way, is never the page's data (#4397).
-  const unreadable=!parsed&&response.ok&&(path==='/api/commands'||reading&&response.status!==204);
+  const unreadable=!parsed&&response.ok&&(path==='/api/commands'||path===CONTINUITY_STAGE_PATH||reading&&response.status!==204);
   if(!unreadable&&response.status!==304)came();
   if(!response.ok||unreadable) {
     // A 4xx without a body is a form problem; a 5xx is the server's, not the person's.

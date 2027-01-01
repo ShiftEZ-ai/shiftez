@@ -1591,10 +1591,17 @@ and a desktop window narrowed below it gets the same rule at once.
 
 - On a computer, coordinators open **Work in Excel** from Schedule tools for the current published rota.
   Its panel names the version and full dates before download. Filters only affect reports in **Print or export**.
-- **Bring changes back** stays available on a different version or draft. It previews the working copy only.
-  The panel names the original rota, current version and time zone. Problems and the next step come before
-  changes, with workbook row numbers, duty, place, time, Before and After. Already recorded and unchanged rows
-  start folded. No changes are saved or approved. A newer file or a live change clears the previous review.
+- **Bring changes back** stays available on a different version or draft. The published rota review names the
+  original rota, current version and time zone. Edits count even on rows hidden by Excel filters. Problems come
+  first, followed by workbook row numbers, duty, place, time, Before and After. Recorded and unchanged rows start folded.
+- Nothing starts selected. A row and its linked rows move together across pages. **Select all** covers every eligible
+  page. Above the change list limit, **Select page and linked rows** keeps each group whole or leaves the selection
+  unchanged. The footer counts off-page selections. **Next decision** takes focus to a missing absence choice.
+  Replace requires a category or **Not absent**, Absent always requires a category. Keep reasons out of Excel.
+- **Stage selected** checks future cover together and saves it to the unsent change list. A conflict rechecks the
+  file and clears the selection. The result separates staged rows from those left out. **Review changes or undo**
+  opens the confirmed publication's change list on the first staged day, independent of the grid filters.
+  Sending for approval remains a separate action.
 
 ## Print and export
 

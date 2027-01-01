@@ -10,7 +10,10 @@ from playwright.sync_api import expect
 
 from apps.api import models as m
 from apps.api.db import transaction
-from .test_browser import route_fetch, browser, live_server, sign_in, navigate, fill_sign_in, reconnect, run_checks, wait_until, wait_held, expect_loaded  # noqa: F401
+from .test_browser import (  # noqa: F401
+    route_fetch, browser, live_server, sign_in, navigate, fill_sign_in, reconnect, run_checks, wait_until, wait_held,
+    expect_loaded, holding, restart_app, reads_settled,
+)
 from .test_browser_uiux_sessions import switch_account
 
 pytestmark = pytest.mark.browser
@@ -30,6 +33,29 @@ def notification(db, h, recipient, title):
     db.add(item)
     db.flush()
     return item.id
+
+
+def test_first_unchanged_stream_pulse_does_not_reread_an_open_inbox(browser, live_server):
+    context, page = sign_in(browser, live_server, 'coordinator')
+    try:
+        with holding(page) as held:
+            events = '**/api/events*'
+            held.hold(events)
+            restart_app(page)
+            wait_held(page, held[events])
+            reads = []
+            page.on('request', lambda r: reads.append(r.url) if urlsplit(r.url).path == '/api/notifications' else None)
+            navigate(page, 'inbox')
+            reads_settled(page)
+            assert reads == [live_server + '/api/notifications']
+            # The first pulse names no changes and wakes the catalogue listener. It can arrive just as we leave Inbox.
+            page.evaluate("() => addEventListener('catalogue-changed', () => { window.firstPulse = true; }, {once:true})")
+            held.release(events)
+            page.wait_for_function('() => window.firstPulse')
+            reads_settled(page)
+            assert reads == [live_server + '/api/notifications']
+    finally:
+        context.close()
 
 
 def test_idle_inbox_preserves_ui_and_receives_changed_payload_with_same_unread_count(browser, live_server, h):

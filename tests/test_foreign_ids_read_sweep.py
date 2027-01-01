@@ -32,7 +32,8 @@ NO_ID = set("""action active_only archived archived_only as_of at background boo
     level limit limits lines local metric mine mode month offset on once open_limit open_offset outcome page page_size pairing part partial
     people people_scope phase proof q remediation_type revision search search_options section self_approved sort sort_by
     sort_direction source source_family start starts_on state status table table_key time to tool trainees_only type undo_revision unread
-    upcoming version view whole_day wire within before_at choice collection history code error evidence_hash cause_id identity""".split())
+    upcoming version view whole_day wire within before_at choice collection history code error evidence_hash cause_id identity
+    organisation_limit organisation_search""".split())
 
 
 def tree(field):
@@ -151,10 +152,15 @@ UNPROBED = {
                                      "test_audit_siem_dev_portal.py::test_agent_calls_scoping_filtering_pagination_and_rbac",
     ("/api/audit.jsonl", "cursor"): "Signed for its organisation and department; test_audit_siem_dev_portal.py",
     ("/api/department/display/versions", "cursor"): "A revision number of the reader's own department",
+    ("/api/feature-rollouts", "cursor"): "Signed platform organisation-selector cursor; test_releases.py",
+    ("/api/feature-rollouts", "organisation_cursor"): "Signed platform organisation-selector cursor; test_releases.py",
     ("/api/events", "since"): "A place in the live messages, sealed for its person, department and roles. Any other, a future, broken "
                               "or too old one reads like none: test_event_stream_continues.py::test_without_proof_a_new_stream_names_nothing",
     ("/api/fairness/distribution", "goal_id"): "Derived from a rule's content and only looked up in the rota named beside it",
     ("/api/fairness/sessions", "goal_id"): "As above",
+    ("/api/platform/organisations", "cursor"): "Signed platform organisation-selector cursor; test_platform_organisations.py",
+    ("/api/platform/organisations/{organisation_id}/support", "cursor"): "Signed platform support cursor; test_support_access.py",
+    ("/api/platform/organisations/{organisation_id}/support", "department_cursor"): "Signed support department cursor; test_support_access.py",
 }
 # What a probed parameter needs beside it before its id is looked at.
 BESIDE = {

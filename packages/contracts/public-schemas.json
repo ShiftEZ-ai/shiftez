@@ -12076,7 +12076,8 @@
               "OPTIMAL",
               "FEASIBLE",
               "INFEASIBLE",
-              "UNKNOWN"
+              "UNKNOWN",
+              "MODEL_INVALID"
             ],
             "title": "Status",
             "type": "string"
@@ -15245,7 +15246,8 @@
           "OPTIMAL",
           "FEASIBLE",
           "INFEASIBLE",
-          "UNKNOWN"
+          "UNKNOWN",
+          "MODEL_INVALID"
         ],
         "title": "Solver Status",
         "type": "string"
@@ -121607,7 +121609,8 @@
           "OPTIMAL",
           "FEASIBLE",
           "INFEASIBLE",
-          "UNKNOWN"
+          "UNKNOWN",
+          "MODEL_INVALID"
         ],
         "title": "Solver Status",
         "type": "string"
@@ -132525,6 +132528,18 @@
         },
         "title": "Organisations",
         "type": "array"
+      },
+      "organisations_next_cursor": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Organisations Next Cursor"
       }
     },
     "required": [
@@ -132576,16 +132591,30 @@
         "type": "string"
       },
       "requested_by": {
-        "title": "Requested By",
-        "type": "string"
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Requested By"
       },
       "mine": {
         "title": "Mine",
         "type": "boolean"
       },
       "reason": {
-        "title": "Reason",
-        "type": "string"
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Reason"
       },
       "hours": {
         "title": "Hours",
@@ -132688,16 +132717,30 @@
             "type": "string"
           },
           "requested_by": {
-            "title": "Requested By",
-            "type": "string"
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Requested By"
           },
           "mine": {
             "title": "Mine",
             "type": "boolean"
           },
           "reason": {
-            "title": "Reason",
-            "type": "string"
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
           },
           "hours": {
             "title": "Hours",
@@ -132837,16 +132880,30 @@
             "type": "string"
           },
           "requested_by": {
-            "title": "Requested By",
-            "type": "string"
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Requested By"
           },
           "mine": {
             "title": "Mine",
             "type": "boolean"
           },
           "reason": {
-            "title": "Reason",
-            "type": "string"
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
           },
           "hours": {
             "title": "Hours",
@@ -132943,6 +133000,30 @@
         },
         "title": "Grants",
         "type": "array"
+      },
+      "next_cursor": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Next Cursor"
+      },
+      "departments_next_cursor": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Departments Next Cursor"
       },
       "departments": {
         "items": {
@@ -134819,14 +134900,10 @@
       },
       "PlatformOrganisationAdmin": {
         "additionalProperties": false,
-        "description": "The administrator invited when the organisation was created: the only person the platform page names.",
+        "description": "The administrator invited when the organisation was created, without personal identifiers.",
         "properties": {
-          "display_name": {
-            "title": "Display Name",
-            "type": "string"
-          },
-          "username": {
-            "title": "Username",
+          "reference": {
+            "title": "Reference",
             "type": "string"
           },
           "accepted_at": {
@@ -134855,8 +134932,7 @@
           }
         },
         "required": [
-          "display_name",
-          "username",
+          "reference",
           "accepted_at",
           "invite_expires_at"
         ],
@@ -134876,6 +134952,18 @@
       "total": {
         "title": "Total",
         "type": "integer"
+      },
+      "next_cursor": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Next Cursor"
       }
     },
     "required": [
@@ -135009,14 +135097,10 @@
       },
       "PlatformOrganisationAdmin": {
         "additionalProperties": false,
-        "description": "The administrator invited when the organisation was created: the only person the platform page names.",
+        "description": "The administrator invited when the organisation was created, without personal identifiers.",
         "properties": {
-          "display_name": {
-            "title": "Display Name",
-            "type": "string"
-          },
-          "username": {
-            "title": "Username",
+          "reference": {
+            "title": "Reference",
             "type": "string"
           },
           "accepted_at": {
@@ -135045,8 +135129,7 @@
           }
         },
         "required": [
-          "display_name",
-          "username",
+          "reference",
           "accepted_at",
           "invite_expires_at"
         ],
@@ -135066,12 +135149,26 @@
             "type": "string"
           },
           "actor": {
-            "title": "Actor",
-            "type": "string"
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Actor"
           },
           "reason": {
-            "title": "Reason",
-            "type": "string"
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
           },
           "created_at": {
             "format": "date-time",
@@ -135234,14 +135331,10 @@
       },
       "PlatformOrganisationAdmin": {
         "additionalProperties": false,
-        "description": "The administrator invited when the organisation was created: the only person the platform page names.",
+        "description": "The administrator invited when the organisation was created, without personal identifiers.",
         "properties": {
-          "display_name": {
-            "title": "Display Name",
-            "type": "string"
-          },
-          "username": {
-            "title": "Username",
+          "reference": {
+            "title": "Reference",
             "type": "string"
           },
           "accepted_at": {
@@ -135270,8 +135363,7 @@
           }
         },
         "required": [
-          "display_name",
-          "username",
+          "reference",
           "accepted_at",
           "invite_expires_at"
         ],

@@ -194,51 +194,7 @@ export function SystemDelivery({ session }: { session?: Session }) {
   );
 }
 
-export function SystemAudit({ session }: { session?: Session }) {
-  const [format, setFormat] = useState<'csv' | 'jsonl'>('csv');
-  const [search, setSearch] = useState('');
-  return (
-    <CollectionPage
-      title="Audit log"
-      search={
-        <Input
-          aria-label="Search audit log"
-          placeholder="Search audit events"
-          value={search}
-          onChange={(event) => setSearch(event.target.value)}
-        />
-      }
-      actions={
-        <>
-          <Button
-            variant={format === 'csv' ? 'primary' : 'secondary'}
-            onClick={() => setFormat('csv')}
-          >
-            CSV
-          </Button>
-          <Button
-            variant={format === 'jsonl' ? 'primary' : 'secondary'}
-            onClick={() => setFormat('jsonl')}
-          >
-            JSONL
-          </Button>
-          <Button
-            onClick={() => window.location.assign(`/api/audit.${format}`)}
-          >
-            Export
-          </Button>
-        </>
-      }
-    >
-      <SystemTable
-        title="audit events"
-        endpoint="audit"
-        session={session}
-        search={search}
-      />
-    </CollectionPage>
-  );
-}
+export { SystemAudit } from './audit';
 
 export function SystemFeedback({ session }: { session?: Session }) {
   const writable = can(session, 'feedback.triage');

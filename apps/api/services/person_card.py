@@ -25,7 +25,7 @@ from .person_record import require_person
 _PERIOD_KEYS = ('memberships', 'eligibilities', 'grants', 'rotations', 'programme_memberships')
 _RULES_SHARED_KEYS = (
     'categories', 'capabilities', 'programmes', 'rotation_types', 'cohorts', 'types', 'services', 'locations',
-    'tags', 'date_sets', 'type_lead_ownership', 'scheduling_facts', 'policy_seed_lines', 'catalogue_conversions',
+    'tags', 'date_sets', 'accounting_calendars', 'type_lead_ownership', 'scheduling_facts', 'policy_seed_lines', 'catalogue_conversions',
     'source_bindings',
 )
 
@@ -91,6 +91,7 @@ def _rules_snapshot_from_shared(dept_data, period_rows, day, person_rec):
     people[person_rec['id']] = person_rec
     return with_tags(DomainSnapshot({
         'organisation': {
+            'id': dept_data['organisation']['id'],
             'timezone': dept_data['organisation']['timezone'],
             'week_start': week_start_of(dept_data),
         },

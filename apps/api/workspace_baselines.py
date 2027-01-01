@@ -697,7 +697,10 @@ def _strictest_policy(frozen, live, kind, *, include_mandatory=False, bound_ids=
         def line_key(line):
             return (line.get("where"), line.get("who"), tuple(line.get("weekdays") or ()),
                     line.get("start_time"), line.get("end_time"), line.get("settings") or {},
-                    line.get("starts_on"), line.get("ends_on"), line.get("calendar_entry_id"))
+                    line.get("starts_on"), line.get("ends_on"), line.get("calendar_entry_id"),
+                    tuple(line.get("include_date_set_ids") or ()),
+                    tuple(line.get("exclude_date_set_ids") or ()),
+                    line.get("accounting_calendar_id"))
 
         def safety_number(rule, line, key):
             try:
@@ -2098,6 +2101,7 @@ def _refresh_drift_inputs(db, workspace, organisation_id):
     `rotation_type_service_grants`, and `people` tag members) that `_drift_group` discards.
     """
     from .serialization import records_many
+    from .services.accounting_calendars import visible_clause as visible_accounting_calendars
     from .services.date_sets import data as date_set_data
     from .services.org_floors import projected_rows
     from .snapshots import (ORG_FLOOR_ORDER, POLICY_ORDER, SCHEDULING_ORDER, SNAPSHOT_INPUT_SOURCE_SPECS,
@@ -2120,7 +2124,7 @@ def _refresh_drift_inputs(db, workspace, organisation_id):
             or spec.key in _REFRESH_DRIFT_SCHEDULING
         )
     }
-    sources['accounting_calendars'] = (m.AccountingCalendar, m.AccountingCalendar.organisation_id == org.id)
+    sources['accounting_calendars'] = (m.AccountingCalendar, visible_accounting_calendars(org.id, dep_id))
     sources['tag_members'] = (
         m.TagMember,
         (m.TagMember.department_id == dep_id) & (m.TagMember.kind != 'people'),

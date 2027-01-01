@@ -11,11 +11,16 @@ from .common import expected
 from .organisation_settings import require_editor
 
 
-def visible(organisation_id, department_id):
+def visible_clause(organisation_id, department_id):
     calendar = m.AccountingCalendar
-    return select(calendar).where(
-        calendar.organisation_id == organisation_id,
-        or_(calendar.department_id.is_(None), calendar.department_id == department_id))
+    return (
+        (calendar.organisation_id == organisation_id)
+        & or_(calendar.department_id.is_(None), calendar.department_id == department_id)
+    )
+
+
+def visible(organisation_id, department_id):
+    return select(m.AccountingCalendar).where(visible_clause(organisation_id, department_id))
 
 
 def list_calendars(db, actor, offset, limit):

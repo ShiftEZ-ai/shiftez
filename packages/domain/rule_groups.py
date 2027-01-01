@@ -20,7 +20,7 @@ import json
 import logging
 import re
 from collections import Counter, defaultdict
-from datetime import date
+from datetime import date, timedelta
 
 from packages.contracts import schemas
 from packages.contracts.schemas import (LINE_KINDS, LINE_SETTINGS, PER_PERSON_FIELD, PER_PERSON_KINDS, RULE_GROUP_PROBLEMS,
@@ -746,10 +746,13 @@ def _canonical_scope(scope):
     return requirements, sorted(scope.get('weekdays', range(7))), scope.get('start_time', '00:00'), scope.get('end_time', '24:00')
 
 
-def expanded(policies, id_map=None, week_start=0):
+def expanded(policies, id_map=None, week_start=0, *, accounting_calendars=None, organisation_id=None):
     """Every rule copy the checks read, one atom per person (and clinic, for restrictions), with the dates it holds and
     rule ids mapped through `id_map` (old id -> group id). Two sets of rules check the same things when these are equal."""
-    return expanded_copies(active_rules([{**p, 'definition': normal(p['definition'])} for p in policies]), id_map, week_start)
+    return expanded_copies(
+        active_rules([{**p, 'definition': normal(p['definition'])} for p in policies]),
+        id_map, week_start, accounting_calendars=accounting_calendars, organisation_id=organisation_id,
+    )
 
 
 def _who_wins(copies, line, id_map):
@@ -833,7 +836,8 @@ def _canonical_copy(c, copies, id_map):
     return {**c, 'definition': {**d, 'scope': scope, 'rule': rule, 'strength': None if d['severity'] == 'mandatory' else d.get('strength')}}
 
 
-def expanded_copies(copies, id_map=None, week_start=0, select=None):
+def expanded_copies(copies, id_map=None, week_start=0, select=None, *,
+                    accounting_calendars=None, organisation_id=None):
     """`expanded` over rule copies as `active_rules` gives them; `select` keeps some copies (the rest still say who
     replaces whom)."""
     from .quotas import applicable_policies
@@ -842,14 +846,27 @@ def expanded_copies(copies, id_map=None, week_start=0, select=None):
     quotas = [c for c in copies if c['definition']['rule']['kind'] == 'block_quota']
     if quotas:
         # Repeating blocks read as the blocks they are.
-        lo = min(c['definition']['rule']['starts_on'] for c in quotas)
-        hi = max(c['definition']['rule']['ends_on'] for c in quotas)
+        lo = min(str(c['definition']['rule']['starts_on']) for c in quotas)
+        ends = [str(c['definition']['rule']['ends_on']) for c in quotas if c['definition']['rule'].get('ends_on')]
+        open_starts = [str(c['definition']['rule']['starts_on']) for c in quotas if not c['definition']['rule'].get('ends_on')]
+        if open_starts:
+            ends.append((date.fromisoformat(max(open_starts)) + timedelta(days=366)).isoformat())
+        hi = max(ends)
         workspace = {'department_id': quotas[0].get('department_id'), 'starts_on': lo, 'ends_on': hi}
-        quotas = applicable_policies({'workspace': workspace, 'organisation': {'week_start': week_start}, 'policies': quotas})
+        calendars = accounting_calendars or {}
+        org_id = organisation_id or next(
+            (row.get('organisation_id') for row in calendars.values() if row.get('organisation_id')),
+            None,
+        )
+        organisation = {'week_start': week_start, **({'id': org_id} if org_id is not None else {})}
+        quotas = applicable_policies({
+            'workspace': workspace, 'organisation': organisation,
+            'accounting_calendars': calendars, 'policies': quotas,
+        })
         # A line beside others may count periods in which it never holds: those say nothing.
         quotas = [c for c in quotas if not c.get('_lines_together')
-                  or str(c.get('starts_on') or '') < c['definition']['rule']['ends_on']
-                  and c['definition']['rule']['starts_on'] < str(c.get('ends_on') or '9999-12-31')]
+                  or str(c.get('starts_on') or '') < str(c['definition']['rule'].get('ends_on') or '9999-12-31')
+                  and str(c['definition']['rule']['starts_on']) < str(c.get('ends_on') or '9999-12-31')]
     spans = {}
     for c in [c for c in copies if c['definition']['rule']['kind'] != 'block_quota'] + quotas:
         d = c['definition']

@@ -126,3 +126,199 @@ def test_one_set_drives_expansion_and_both_rule_predicates(h):
     created = h.command('coordinator', 'workspace.create', {'name': 'Reduced opening', 'starts_on': '2026-10-04',
         'ends_on': '2026-10-11', 'series_ids': [series['id']]})['workspace']
     assert [row['occurrence_on'] for row in h.detail(created)['shifts']] == ['2026-10-05']
+
+
+def test_none_only_rule_line_admission_rejects_foreign_and_unknown_references(h):
+    from types import SimpleNamespace
+
+    from apps.api.errors import Problem
+    from apps.api.services.policies import policy_references
+
+    grant_branding_editor(h)
+    own_cal = h.command('admin', CREATE, BASE)['record']
+    own_set = h.configure('date_sets', {'name': 'Own dates', 'entries': [
+        {'name': 'Day', 'first_day': '2026-10-04', 'last_day': '2026-10-04'}]})['record']
+    with transaction(h.app.state.engine, write=True) as db:
+        other_org = m.Organisation(name='Synthetic foreign organisation')
+        db.add(other_org)
+        db.flush()
+        other_org_dept = m.Department(organisation_id=other_org.id, name='Synthetic foreign department')
+        sibling_dept = m.Department(organisation_id=h.seed['organisation_id'], name='Synthetic sibling department')
+        db.add_all([other_org_dept, sibling_dept])
+        db.flush()
+        foreign_set = m.DateSet(department_id=other_org_dept.id, name='Foreign dates', entries=[], active=True)
+        sibling_set = m.DateSet(department_id=sibling_dept.id, name='Sibling dates', entries=[], active=True)
+        foreign_cal = calendar(h.seed, organisation_id=other_org.id, slug='foreign')
+        sibling_cal = calendar(h.seed, organisation_id=h.seed['organisation_id'], department_id=sibling_dept.id, slug='sibling')
+        db.add_all([foreign_set, sibling_set, foreign_cal, sibling_cal])
+        db.flush()
+        foreign_set_id, sibling_set_id = foreign_set.id, sibling_set.id
+        foreign_cal_id, sibling_cal_id = foreign_cal.id, sibling_cal.id
+    unknown_id = m.uid()
+    base_line = line(starts_on='2026-10-04', numbers={'max': {'value': 2}}, settings={'block_quota': {'metric': 'duties'}})
+
+    def suppression(**extra):
+        return line(starts_on='2026-10-04', numbers={'max': {'value': None}},
+                    settings={'block_quota': {'metric': 'duties'}}, **extra)
+
+    bad_kwargs = [
+        {'include_date_set_ids': [foreign_set_id]},
+        {'include_date_set_ids': [sibling_set_id]},
+        {'include_date_set_ids': [unknown_id]},
+        {'exclude_date_set_ids': [foreign_set_id]},
+        {'exclude_date_set_ids': [sibling_set_id]},
+        {'exclude_date_set_ids': [unknown_id]},
+        {'accounting_calendar_id': foreign_cal_id},
+        {'accounting_calendar_id': sibling_cal_id},
+        {'accounting_calendar_id': unknown_id},
+    ]
+
+    # 1. rule.propose must reject cross-tenant/sibling/unknown references even on None-only or off lines.
+    for kwargs in bad_kwargs:
+        expected_status = 404 if 'accounting_calendar_id' in kwargs else (404, 422)
+        h.command('coordinator', 'rule.propose', {
+            'catalogue_id': 'other_counts_per_period', 'on': False, 'reason': 'Bad suppression reference',
+            'lines': [suppression(**kwargs)]}, status=expected_status)
+        h.command('coordinator', 'rule.propose', {
+            'catalogue_id': 'other_counts_per_period', 'reason': 'Bad suppression reference',
+            'lines': [base_line, suppression(**kwargs)]}, status=expected_status)
+
+    # 2. policy_references on a CatalogueRule must reject the same None-only references.
+    actor = SimpleNamespace(organisation_id=h.seed['organisation_id'], department_id=h.seed['department_id'],
+                            identity_id=h.seed['identities']['coordinator'], roles={'coordinator'})
+    with transaction(h.app.state.engine) as db:
+        for kwargs in bad_kwargs:
+            defn = s.PolicyDefinition.model_validate({
+                'rule': {'kind': 'catalogue', 'id': 'other_counts_per_period',
+                         'lines': [base_line, suppression(**kwargs)]}})
+            with pytest.raises(Problem) as exc:
+                policy_references(db, actor, defn)
+            assert exc.value.status == 404
+        ok_defn = s.PolicyDefinition.model_validate({
+            'rule': {'kind': 'catalogue', 'id': 'other_counts_per_period',
+                     'lines': [base_line, suppression(include_date_set_ids=[own_set['id']],
+                                                      accounting_calendar_id=own_cal['id'])]}})
+        policy_references(db, actor, ok_defn)
+
+    # 3. SchedulingFact admission must reject cross-tenant/sibling/unknown references on None-only lines.
+    person_id = h.seed['people'][0]
+    for kwargs in bad_kwargs:
+        h.command('coordinator', 'person.workload.propose', {
+            'kind': 'workload', 'person_id': person_id, 'catalogue_id': 'workload_limit',
+            'catalogue_version': 2, 'on': False,
+            'reason': 'Bad personal suppression reference', 'line': suppression(**kwargs)}, status=404)
+
+    # Control: valid own-tenant references succeed on None-only suppression lines.
+    ok_rule = h.command('coordinator', 'rule.propose', {
+        'catalogue_id': 'other_counts_per_period', 'reason': 'Valid suppression reference',
+        'lines': [base_line, suppression(include_date_set_ids=[own_set['id']],
+                                         exclude_date_set_ids=[own_set['id']],
+                                         accounting_calendar_id=own_cal['id'])]})['record']
+    assert ok_rule['status'] == 'proposed'
+    ok_fact = h.command('coordinator', 'person.workload.propose', {
+        'kind': 'workload', 'person_id': person_id, 'catalogue_id': 'workload_limit',
+        'catalogue_version': 2, 'on': False,
+        'reason': 'Valid personal suppression reference',
+        'line': suppression(include_date_set_ids=[own_set['id']], accounting_calendar_id=own_cal['id'])})['fact']
+    assert ok_fact['status'] == 'proposed'
+
+
+def test_person_workload_rules_card_and_expanded_copies_with_named_calendar_quota(h):
+    from packages.domain.rule_groups import expanded, expanded_copies
+
+    grant_branding_editor(h)
+    default = h.command('admin', CREATE, BASE)['record']
+    override = h.command('admin', CREATE, {
+        **FIXED, 'department_id': h.seed['department_id'], 'effective_to': '2026-10-09'})['record']
+    proposal = h.command('coordinator', 'rule.propose', {
+        'catalogue_id': 'other_counts_per_period', 'reason': 'Named calendar quota',
+        'lines': [line(accounting_calendar_id=default['id'], starts_on='2026-10-04',
+                       numbers={'max': {'value': 2}}, settings={'block_quota': {'metric': 'duties'}})]})['record']
+    quota = h.command('approver', 'policy.activate', {'reason': 'Approve named calendar quota'},
+                      proposal['id'], proposal['revision'])['record']
+    person_id = h.seed['people'][0]
+
+    workload = h.get('coordinator', f'/api/people/{person_id}/workload?on=2026-10-05')
+    assert workload['person_id'] == person_id
+    assert any(quota['id'] in {row['policy_id'] for row in period['quotas']} for period in workload['periods'])
+
+    card = h.get('coordinator', f'/api/people/{person_id}/card')
+    assert card['person']['id'] == person_id
+
+    applies_day = h.get('coordinator', f'/api/policies/applies?person_id={person_id}&day=2026-10-05')
+    assert quota['id'] in {row['policy_id'] for row in applies_day['rules'] if row['applies']}
+
+    applies_week = h.get('coordinator', f'/api/policies/applies?person_id={person_id}&day=2026-10-05&days=7')
+    assert len(applies_week['days']) == 7
+    assert any(quota['id'] in {row['policy_id'] for row in day['lines'] if row['state'] == 'holds'}
+               for day in applies_week['days'])
+
+    calendars = {default['id']: default, override['id']: override}
+    copies = active_rules([quota])
+    by_copies = expanded_copies(copies, accounting_calendars=calendars, organisation_id=h.seed['organisation_id'])
+    by_policies = expanded([quota], accounting_calendars=calendars, organisation_id=h.seed['organisation_id'])
+    assert by_copies == by_policies
+    windows = [span for spans in by_copies.values() for span in spans]
+    assert ('2026-10-04', '2026-10-06') in windows
+    assert ('2026-10-06', '2026-10-09') in windows
+    assert ('2026-10-09', '2026-11-01') in windows
+
+
+def test_safety_date_sets_recheck_strictest_merge_and_drift_scoping(h):
+    from apps.api.workspace_baselines import _refresh_drift_inputs, _strictest_policy
+    from packages.domain.conditions import safety_scope_uses_changes
+
+    ds_a, ds_b, ds_other = m.uid(), m.uid(), m.uid()
+    include_line = line(include_date_set_ids=[ds_a], numbers={'min': {'value': 10}})
+    exclude_line = line(exclude_date_set_ids=[ds_a], numbers={'min': {'value': 12}})
+    safety_def = {
+        'rule': {
+            'kind': 'catalogue', 'id': 'rest_between_duties', 'catalogue_version': 1, 'on': True,
+            'lines': [include_line, {**exclude_line, 'exclude_date_set_ids': [ds_b]}],
+        }
+    }
+    assert safety_scope_uses_changes(safety_def, {'date_sets': {ds_a}}) is True
+    assert safety_scope_uses_changes(safety_def, {'date_sets': {ds_b}}) is True
+    assert safety_scope_uses_changes(safety_def, {'date_sets': {ds_other}}) is False
+
+    frozen = {
+        'id': m.uid(), 'revision': 1, 'status': 'active', 'active': True,
+        'definition': {
+            'rule': {
+                'kind': 'catalogue', 'id': 'rest_between_duties', 'catalogue_version': 1, 'on': True,
+                'lines': [deepcopy(include_line), deepcopy(exclude_line)],
+            }
+        },
+    }
+    live = deepcopy(frozen)
+    live['revision'] = 2
+    live['definition']['rule']['lines'][0]['numbers']['min']['value'] = 8   # looser than 10 -> keep 10
+    live['definition']['rule']['lines'][1]['numbers']['min']['value'] = 14  # stricter than 12 -> tighten to 14
+    merged = _strictest_policy(frozen, live, 'catalogue')
+    assert len(merged) == 1
+    merged_lines = merged[0]['definition']['rule']['lines']
+    assert merged_lines[0]['include_date_set_ids'] == [ds_a]
+    assert merged_lines[0]['numbers']['min']['value'] == 10
+    assert merged_lines[1]['exclude_date_set_ids'] == [ds_a]
+    assert merged_lines[1]['numbers']['min']['value'] == 14
+
+    # P1: _refresh_drift_inputs keeps org-wide and own-department calendars, excluding sibling departments.
+    grant_branding_editor(h)
+    org_cal = h.command('admin', CREATE, BASE)['record']
+    own_cal = h.command('admin', CREATE, {**FIXED, 'department_id': h.seed['department_id']})['record']
+    with transaction(h.app.state.engine, write=True) as db:
+        sibling = m.Department(organisation_id=h.seed['organisation_id'], name='Drift sibling department')
+        db.add(sibling)
+        db.flush()
+        sibling_cal = calendar(h.seed, organisation_id=h.seed['organisation_id'], department_id=sibling.id, slug='sibling-drift')
+        db.add(sibling_cal)
+        db.flush()
+        sibling_cal_id = sibling_cal.id
+    workspace = h.workspace()
+    with transaction(h.app.state.engine) as db:
+        ws_row = db.get(m.Workspace, workspace['id'])
+        drift_inputs, _, _ = _refresh_drift_inputs(db, ws_row, h.seed['organisation_id'])
+    loaded_ids = set(drift_inputs['accounting_calendars'])
+    assert org_cal['id'] in loaded_ids
+    assert own_cal['id'] in loaded_ids
+    assert sibling_cal_id not in loaded_ids

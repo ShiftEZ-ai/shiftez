@@ -598,11 +598,14 @@ def _prove(snapshot, check, deadline):
     seen = observed(snapshot, ranked_goals(snapshot), snapshot['shifts'], eligible)
     if unknown_history(seen['totals']):
         return 'unverified', 'unknown_history', eligible, {}
-    # Kept duties count as constants. Every counted turn on an editable duty must
-    # be representable on the baseline, even when no other candidate remains.
+    # held_places preserves whole-duty headcounts, including people with no ranked
+    # turn. A missing seat would shrink the baseline before those counts are held.
+    booked = {(s['id'], p['person_id']): p for s in snapshot['shifts'] for p in s['participants']}
+    editable = prepared['editable']
+    if any(key[0] in editable and key not in prepared['choices'] for key in booked):
+        return 'unverified', 'changed_links', eligible, {}
     for (_, partner), sid, pid, _ in seen['placements']:
-        if sid in prepared['editable'] and ((sid, pid) not in prepared['choices']
-                or partner is not None and (sid, pid, partner) not in prepared['pairings']):
+        if sid in editable and partner is not None and (sid, pid, partner) not in prepared['pairings']:
             return 'unverified', 'changed_links', eligible, {}
     constants = dict(prepared['ranked_constants'])
     ranked = [n for n, (name, _) in enumerate(tiers) if name.startswith('ranked_')]
@@ -616,7 +619,6 @@ def _prove(snapshot, check, deadline):
     tiers = [(name, terms) for name, terms in tiers[:ranked[-1] + 1]
              if name not in ('requested_cover_at_source', 'requested_work_at_source')]
     first = next(n for n, (name, _) in enumerate(tiers) if name.startswith('ranked_'))
-    booked = {(s['id'], p['person_id']): p for s in snapshot['shifts'] for p in s['participants']}
     control.reserve_seconds = 0
     solver = cp_model.CpSolver()
     solver.parameters.num_search_workers = 1
@@ -746,9 +748,9 @@ def ranked_report(data, shifts, policies, raw_policies, add, check, *, proof=Non
         except TimeLimit:
             decision, reason, eligible, values = 'unverified', 'UNKNOWN', None, {}
         seen = observed(data, policies, shifts, eligible or {})
-    # No counted place only once the opportunities are known: a proof that was never prepared, or ran out of
-    # time, keeps its unknown status even on an empty rota.
-    if eligible is not None and not seen['placements'] and not any(eligible.values()):
+    # An empty pool clears only a complete proof. A missing booking can itself
+    # remove the last opportunity from the model.
+    if decision == 'proven' and eligible is not None and not seen['placements'] and not any(eligible.values()):
         decision, reason = 'not_applicable', 'no_counted_places'
     elif unknown_history(seen['totals']):
         # A missing or overlapping history never reads as zero, so neither a fresh vector nor a check proves it.

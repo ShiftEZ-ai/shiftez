@@ -8,6 +8,7 @@ from packages.domain.conditions import active_rules
 from packages.domain.fill_priority import (
     allocation_order_rules, recorded_trainee_pairs, weighted_trainee_place_rows,
 )
+from packages.domain.weekly_rounds import current_round_proof
 from tests.rota_strategies import DEPARTMENT, RANK, policy, snapshot, uid
 from tests.scheduler_departments import apply
 
@@ -251,11 +252,55 @@ def test_missing_booked_turn_cannot_be_proven_as_no_choices():
     from tests.test_ranked_turns_solver import ranked_rule
 
     data = rota(('regular', 'overtime'), (False, True), fixed=(True, False))
+    data['policies'].pop()
+    checked = validation.evaluate(data)
+    weekly = checked['weekly_rounds']
+    assert (weekly['decision'], weekly['reason']) == ('unverified', 'INFEASIBLE')
+    assert not current_round_proof(data, checked)
     data['policies'] = [ranked_rule(data, SUPERVISOR, [[TRAINEE]])]
     checked = validation.evaluate(data)
     ranked = checked['ranked_turns']
     assert not checked['valid']
     assert (ranked['decision'], ranked['reason']) == ('unverified', 'changed_links')
+
+
+@pytest.mark.parametrize('booking,empty_pool', [
+    ('missing_offer', False), ('absent', False), ('offered', False), ('fixed', False), ('override', False),
+    ('locked', False), ('missing_offer', True), ('absent', True),
+])
+def test_ranked_baseline_includes_supervisor_without_a_counted_link(booking, empty_pool):
+    from tests.test_ranked_turns_solver import ranked_rule
+
+    data = rota(fixed=(True, False))
+    [duty] = data['shifts']
+    for definition in (data['types'][uid('day')]['definition'], duty['type_snapshot']['definition']):
+        definition['requirements'][0]['maximum'] = 3
+    peer = peer_of(data, SUPERVISOR)
+    data['eligibilities'][-1]['duty_mode'] = 'overtime'
+    original = next(p for p in duty['participants'] if p['person_id'] == SUPERVISOR)
+    if booking != 'absent':
+        seat = {**original, 'id': uid('peer-seat'), 'person_id': peer, 'overtime': True, 'fixed': booking == 'fixed'}
+        if booking == 'override':
+            seat['override_reason'] = 'Existing manual booking'
+        duty['participants'].append(seat)
+    duty['locked'] = booking == 'locked'
+    if booking != 'offered':
+        data['policies'].pop()
+    # Weekly comparisons hold every supervisor in place, even without a new offer.
+    weekly = validation.evaluate(data)['weekly_rounds']
+    assert (weekly['decision'], weekly['reason']) == ('proven', 'OPTIMAL')
+    data['policies'][0] = ranked_rule(data, peer if empty_pool else SUPERVISOR, [[TRAINEE]])
+    checked = validation.evaluate(data)
+    ranked = checked['ranked_turns']
+    turns = [(row['person_id'], row['pool']['supervisor_person_id'], row['turns']) for row in ranked['rows']]
+    assert turns == ([] if empty_pool else [(TRAINEE, SUPERVISOR, 1)])
+    if booking == 'missing_offer':
+        assert (ranked['decision'], ranked['reason']) == ('unverified', 'changed_links')
+    elif empty_pool:
+        assert (ranked['decision'], ranked['reason']) == ('not_applicable', 'no_counted_places')
+    else:
+        assert (ranked['decision'], ranked['reason']) == ('proven', 'no_choices' if duty['locked'] else 'OPTIMAL')
+    assert checked['valid'] == current_round_proof(data, checked) == (booking != 'missing_offer')
 
 
 def parallel_duties():

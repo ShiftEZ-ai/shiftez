@@ -50,17 +50,20 @@ def test_issued_contract_scoped_to_regular_work_and_frozen_at_publication(h):
     dates = date_set(h, entries=[entry(), entry(name='Another match')])
     terms = contract(dates, 13500)
     typ = h.configure('assignment_types', duty(mandatory_compensation=terms))['record']
-    quota(h, amount=1, overtime='exclude')
+    quota(h, amount=2, overtime='exclude')
     h.policy({'kind': 'min_rest', 'hours': 11})
     rota = h.shift(fast_workspace(h), typ=typ['id'], people=[person, other])['workspace']
+    # The same people can work outside the contract dates. Both duties count, only the first earns credit.
+    rota = h.shift(rota, '2026-10-06T08:00:00+02:00', '2026-10-06T11:00:00+02:00',
+                   typ=typ['id'], people=[person, other])['workspace']
     pub = fast_publish(h, rota)['publication_id']
     path = '/api/reports/' + pub
     credits = path + '?format=compensation'
     report = h.get('coordinator', path)
-    assert report['quotas']['rows'][0]['actual'] == 1
+    assert report['quotas']['rows'][0]['actual'] == 2
     assert report['overtime_marked_shifts'] == 0 and len(report['rows']) == 2
     assert all((r['scheduled_hours'], r['reserved_hours'], r['planned_overtime_hours'],
-                r['assignments'], r['workload_credit']) == (4, 4, 0, 1, 4) for r in report['rows'])
+                r['assignments'], r['workload_credit']) == (7, 7, 0, 2, 7) for r in report['rows'])
     assert h.get('staff', eligibility) == before
     team = h.get('coordinator', credits)
     assert sorted(row['person_id'] for row in team['rows']) == sorted([person, other])

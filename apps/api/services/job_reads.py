@@ -31,11 +31,10 @@ def job_stamp(db, *, department_id=None, workspace_id=None, now=None, history=No
     totals = select(func.count(m.Job.id), func.coalesce(func.sum(m.Job.revision), 0),
         func.max(m.Job.revision), func.max(m.Job.created_at), func.count().filter(expired_validation(db, now))).where(scope)
     if include_supersessions:
-        # Each fill takes a live run from NULL to a list without a command revision.
-        # It can change the currency of an older run outside its page or status filter.
-        from .jobs import LIVE_RUN_STATUSES
-        totals = totals.add_columns(func.count().filter(
-            m.Job.kind == 'generation', m.Job.supersedes.is_(None), m.Job.status.in_(LIVE_RUN_STATUSES)))
+        # A fill changes NULL to a list without a command revision and can affect
+        # an older run on another page. Other job kinds stay NULL, so with the
+        # total above a null count tracks every fill without inspecting the lists.
+        totals = totals.add_columns(func.count().filter(m.Job.supersedes.is_(None)))
     if history is None:
         return tuple(db.execute(totals).one())
     filters, offset, limit = history

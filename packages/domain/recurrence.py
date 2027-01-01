@@ -843,18 +843,25 @@ def usable_occurrences(snapshot, location_id, assignment_type_id, definition, oc
 
     def closed(occurrence):
         intervals = list(opening_intervals(snapshot, occurrence, type_definition, calendars))
-        sources = set()
+        source = None
         for calendar, a, b in intervals:
             for _, rule in closed_opening_days(calendar, a, b, data=snapshot):
-                if omissions is None:
+                if omissions is None or not rule.get('date_set_id') or not calendar.get('id'):
                     return True
-                sources.add((rule.get('date_set_id'), calendar.get('id')))
-        if len(sources) == 1:
-            set_id, calendar_id = sources.pop()
-            if set_id and calendar_id:
-                omissions[occurrence['occurrence_on'].isoformat()] = [set_id, calendar_id]
-            return True
-        return bool(sources)
+                candidate = [rule['date_set_id'], calendar['id']]
+                if source is not None and source != candidate:
+                    return True
+                source = candidate
+        # Only credit a date set if the session would fit every dated override without it.
+        start, end = occurrence['start'], occurrence['end']
+        for calendar in calendars:
+            windows = explicit_override_intervals(calendar, start, end)
+            if windows is not None and not any(a <= start and end <= b for a, b in windows):
+                return True
+        if source is None:
+            return False
+        omissions[occurrence['occurrence_on'].isoformat()] = source
+        return True
 
     zone = snapshot['organisation']['timezone'] if type_definition.get('default_timing') else definition.timezone
     maximum = maximum_duration_minutes(type_definition)
@@ -863,15 +870,6 @@ def usable_occurrences(snapshot, location_id, assignment_type_id, definition, oc
     usable = []
     for occurrence in occurrences:
         if closed(occurrence):
-            continue
-        for calendar in calendars:
-            intervals = explicit_override_intervals(calendar, occurrence['start'], occurrence['end'])
-            if intervals is None:
-                continue
-            if not any(a <= occurrence['start'] and occurrence['end'] <= b for a, b in intervals):
-                occurrence = None
-                break
-        if occurrence is None:
             continue
         a, b = occurrence['start'], occurrence['end']
         day = occurrence['occurrence_on']

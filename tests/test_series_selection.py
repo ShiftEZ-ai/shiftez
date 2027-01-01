@@ -25,14 +25,47 @@ def history(h, w, action):
     return h.command('coordinator', 'workspace.' + action, {'reason': REASON}, w['id'], w['revision'])['workspace']
 
 
-def test_competing_closures_and_explicit_overrides_have_no_single_set_proof():
-    fixture = _explicit_override_snapshot(service_calendar='clinic')
+def _opening_selection():
+    fixture = _explicit_override_snapshot(service_calendar='clinic', department_calendar='department')
     data, series = fixture['snapshot'], fixture['series']
     definition = SeriesDefinition(timezone='Etc/GMT-2', anchor='2026-10-04', service_ids=series.service_ids,
         days=[{'weekday': 6, 'start_time': '08:00', 'end_time': '12:00'}])
     data['date_sets'] = {'holiday': {'name': 'Dates', 'entries': [
         {'id': 'entry', 'name': 'Holiday', 'first_day': '2026-10-04', 'last_day': '2026-10-04'}]}}
-    data['department']['operating_calendar_id'] = 'department'
+    return data, series, definition
+
+
+@pytest.mark.parametrize(('holiday_calendar', 'override_calendar'), [
+    ('clinic', 'department'), ('department', 'clinic'), ('clinic', 'parent'), ('pool', 'location'),
+])
+@pytest.mark.parametrize(('opens_at', 'expected_count', 'expected_proof'), [
+    ('10:00', 0, False), ('08:00', 1, True),
+])
+def test_holiday_proof_requires_session_to_fit_other_overrides(
+        holiday_calendar, override_calendar, opens_at, expected_count, expected_proof):
+    data, series, definition = _opening_selection()
+    data['locations'][series.location_id].update(calendar_id='location', parent_id='building')
+    data['locations']['building'] = {'calendar_id': 'parent'}
+    data['resource_pools']['room'] = {'calendar_id': 'pool'}
+    data['types'][series.assignment_type_id]['definition']['resources'] = [
+        {'resource_pool_id': 'room', 'units': 1, 'from_minute': 60, 'to_minute': 120}]
+    holiday = _opening_calendar(holiday_calendar)
+    data['operating_calendars'] = {
+        holiday_calendar: holiday,
+        override_calendar: _opening_calendar(override_calendar, overrides=[
+            {'on': '2026-10-04', 'windows': [{'start_time': opens_at, 'end_time': '12:00'}]}]),
+    }
+    day, end = date(2026, 10, 4), date(2026, 10, 5)
+    proof = {}
+    assert len(series_occurrences(data, series, definition, day, end, omissions=proof)) == expected_count
+    assert proof == {}
+    holiday['definition']['date_set_rules'] = [{'date_set_id': 'holiday', 'windows': []}]
+    assert series_occurrences(data, series, definition, day, end, omissions=proof) == []
+    assert proof == ({day.isoformat(): ['holiday', holiday_calendar]} if expected_proof else {})
+
+
+def test_competing_closures_and_explicit_overrides_have_no_single_set_proof():
+    data, series, definition = _opening_selection()
     for key in ('clinic', 'department'):
         calendar = _opening_calendar(key)
         calendar['definition']['date_set_rules'] = [{'date_set_id': 'holiday', 'windows': []}]

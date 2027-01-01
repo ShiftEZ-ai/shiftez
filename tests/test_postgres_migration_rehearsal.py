@@ -18,7 +18,7 @@ from alembic import command
 from alembic.script import ScriptDirectory
 import pytest
 from sqlalchemy import MetaData, text
-from sqlalchemy.exc import DBAPIError
+from sqlalchemy.exc import DBAPIError, IntegrityError
 
 from apps.api.db import make_engine
 from migrations import safety
@@ -519,6 +519,10 @@ def test_postgres_production_live_head_migration_rehearsal():
                 with engine.begin() as db:
                     db.execute(text("UPDATE support_grants SET write_enabled = true WHERE id = :id"),
                                {"id": grant_id})
+            with pytest.raises(IntegrityError, match="foreign key"):
+                with engine.begin() as db:
+                    db.execute(text("UPDATE support_grants SET opened_by = :unknown WHERE id = :id"),
+                               {"unknown": str(uuid.uuid4()), "id": grant_id})
             # The migration connection may bypass RLS. Roll back a temporary restricted role
             # with this transaction, even if an assertion fails.
             with engine.connect() as db:

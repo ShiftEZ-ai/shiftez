@@ -2118,7 +2118,8 @@ def _dispatch_item(db, actor, item, value, settings, batch_id, *, include_leaver
                and before.get(k) != current.get(k)}
     status = "unchanged" if (not (reversible_count or irreversible_count) or
                              before and not changed and not related) else "ready"
-    if any(reply.get('staffing_proposal') or reply.get('staffing_proposals')
+    # A submitted leave request can be withdrawn even though no availability changed.
+    if any(reply.get("approval_required") or reply.get('staffing_proposal') or reply.get('staffing_proposals')
            or _public_row(reply).get("status") == "proposed" and command.kind.endswith(".propose")
            or reply.get("approval") and not reply["approval"]["complete"] for command, reply in zip(commands, result)):
         status = "waiting"

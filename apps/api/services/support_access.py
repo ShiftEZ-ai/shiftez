@@ -4,6 +4,7 @@ The operator asks from the console. An administrator there approves, declines or
 own request. Opening an approved request ends the operator's session and starts one in that department; apps/api/auth.py
 checks the approval on every request, refuses every change, and gives that session the roles in SUPPORT_ROLES.
 """
+from dataclasses import replace
 from datetime import datetime, timedelta
 
 from sqlalchemy import and_, delete, func, literal, or_, select
@@ -229,7 +230,7 @@ def open_session(engine, authorise, organisation_id, grant_id, settings, correla
                 'This organisation is paused. Reactivate it first', 409)
         grant.opened_by = actor.identity_id
         values = replace_session(db, actor, grant.department_id, settings, support_grant_id=grant.id)
-        _record(db, actor, grant, 'open', grant.reason, correlation_id)
+        _record(db, replace(actor, support_grant_id=grant.id), grant, 'open', grant.reason, correlation_id)
         _record_support_audit(db, actor, grant, 'open')
         return values
     return _write(engine, authorise, organisation_id, operation, correlation_id)

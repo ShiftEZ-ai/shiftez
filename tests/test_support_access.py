@@ -7,7 +7,8 @@ from sqlalchemy.exc import DBAPIError
 
 from apps.api import models as m
 from apps.api.db import bind_organisation, transaction
-from apps.api.auth import digest
+from apps.api.auth import digest, session_actor
+from apps.api.errors import Problem
 from packages.contracts import schemas as s
 from .test_accounts import PASSWORD, sign_in
 from .test_platform_organisations import PATH, REASON, harbour, listed, platform, post, runtime  # noqa: F401 (fixtures)
@@ -22,10 +23,13 @@ def code(response, status):
     return response.json()["error"]["code"]
 
 
+def support_request(department, minutes):
+    return {"department_id": department, "duration_minutes": minutes, "ticket": TICKET, "justification": REASON}
+
+
 def ask(h, organisation, minutes=30, status=200):
     department = h.get("operator", f"{PATH}/{organisation}/support")["departments"][0]["id"]
-    answer = post(h, f"/{organisation}/support", {"department_id": department, "duration_minutes": minutes,
-                                                  "ticket": TICKET, "justification": REASON}, status=status)
+    answer = post(h, f"/{organisation}/support", support_request(department, minutes), status=status)
     return answer["grants"][0] if status == 200 else answer["error"]["code"]
 
 
@@ -115,8 +119,7 @@ def test_platform_support_paginates_departments_beyond_the_first_page(harbour):
     assert second.status_code == 200, second.text
     second_page = second.json()
     target = next(row for row in second_page["departments"] if row["name"] == "Synthetic department 051")
-    requested = post(h, f"/{organisation}/support", {
-        "department_id": target["id"], "duration_minutes": 15, "ticket": TICKET, "justification": REASON})
+    requested = post(h, f"/{organisation}/support", support_request(target["id"], 15))
     assert requested["grants"][0]["department"] == "Synthetic department 051"
 
 
@@ -128,6 +131,9 @@ def test_an_approval_opens_one_department_to_read_and_nothing_to_change(inside):
     assert client.get("/api/audit").status_code == 200
     text_ = client.get("/api/audit").text + client.get("/api/me").text
     assert h.seed["department_id"] not in text_
+    with transaction(h.app.state.engine, write=True) as db, pytest.raises(Problem) as error:
+        session_actor(db, client.cookies["rota_session"], client.cookies["rota_csrf"], h.settings)
+    assert error.value.code == "SUPPORT_READ_ONLY"
     # The console, the approval itself and every kind of change are closed to it.
     assert code(client.get(PATH), 403) == "FORBIDDEN" and code(client.get(OURS), 403) == "FORBIDDEN"
     refused = [client.post(f"{OURS}/{grant['id']}/approve", json={"reason": REASON}),
@@ -135,6 +141,44 @@ def test_an_approval_opens_one_department_to_read_and_nothing_to_change(inside):
                client.post("/api/commands", json={"kind": "catalogue.create", "payload": {"catalogue": "people", "value": {"display_name": "Synthetic"}, "reason": REASON}}, headers={"idempotency-key": "x" * 20}),
                client.post("/api/feedback", json={"kind": "problem", "message": "Synthetic", "route": "#home"})]
     assert [row.json()["error"]["code"] for row in refused] == ["SUPPORT_READ_ONLY"] * len(refused), [row.text for row in refused]
+
+
+@pytest.mark.parametrize("role_fields", [
+    {"roles": ["Synthetic private role", {"role": "Synthetic private object"}]},
+    {"role": "Synthetic private role"},
+])
+def test_a_refused_command_from_support_records_the_grant(inside, role_fields):
+    h, organisation, _, grant, client = inside
+    response = client.post(
+        "/api/commands",
+        json={"kind": "catalogue.create", "payload": {
+            "catalogue": "people", "value": {"display_name": "Synthetic private nested name"},
+            "display_name": "Synthetic private name", "reason": REASON, **role_fields}},
+        headers={"idempotency-key": "support-refusal-regression", "user-agent": "SyntheticSupportAgent",
+                 "x-impersonator-id": "untrusted-identity"},
+    )
+    assert response.status_code == 403 and response.json()["error"]["code"] == "SUPPORT_READ_ONLY"
+    correlation_id = response.json()["correlation_id"]
+    with transaction(h.app.state.engine) as db:
+        bind_organisation(db, organisation)
+        event = db.scalar(select(m.AuditEvent).where(
+            m.AuditEvent.correlation_id == correlation_id, m.AuditEvent.action == "command.refused"))
+        assert event is not None
+        assert event.organisation_id == organisation and event.support_grant_id == grant["id"]
+        assert event.impersonator_id == event.actor_id == h.seed["identities"]["operator"]
+        assert event.outcome == "denied" and event.user_agent == "SyntheticSupportAgent"
+        assert event.detail["error_code"] == "SUPPORT_READ_ONLY"
+        assert "Synthetic private" not in repr(event.detail)
+        assert "target_label" not in event.detail and event.detail["roles"] == []
+        event_id = event.id
+    projected = client.get(f"/api/audit/{event_id}")
+    assert projected.status_code == 200 and projected.json()["outcome"] == "denied"
+    private = {"impersonator_id", "support_grant_id", "ip_address", "user_agent", "trace_id", "request_id"}
+    assert private.isdisjoint(projected.json())
+    assert "Synthetic private" not in projected.text
+    listed = client.get("/api/audit")
+    assert listed.status_code == 200 and event_id in listed.text
+    assert "Synthetic private" not in listed.text
 
 
 def test_leaving_returns_to_the_operators_own_organisation(inside):
@@ -310,8 +354,7 @@ def test_another_operator_cannot_open_the_approval(harbour):
 
 def test_a_request_names_a_department_of_that_organisation_and_a_short_time(harbour):
     h, organisation, _ = harbour
-    body = {"department_id": h.seed["department_id"], "duration_minutes": 30,
-            "ticket": TICKET, "justification": REASON}
+    body = support_request(h.seed["department_id"], 30)
     assert post(h, f"/{organisation}/support", body, status=404)["error"]["code"] == "NOT_FOUND"
     assert post(h, f"/{h.seed['organisation_id']}/support", body, status=409)["error"]["code"] == "OWN_ORGANISATION"
     for minutes in (14, s.SUPPORT_LIMITS["minutes"] + 1):
@@ -324,6 +367,17 @@ def test_every_step_is_audited_in_the_organisation_it_is_about(inside):
     assert h.client("operator").post(f"{PATH}/{organisation}/support/{grant['id']}/end", json={"reason": REASON}).status_code == 200
     events = [row for row in admin.get("/api/audit?group=organisation").json()["events"] if row["action"].startswith("support.")]
     assert sorted(row["action"] for row in events) == ["support." + verb for verb in ("approve", "end", "leave", "open", "request")]
+    assert all({"impersonator_id", "support_grant_id"}.isdisjoint(row) for row in events)
+    with transaction(h.app.state.engine) as db:
+        bind_organisation(db, organisation)
+        stored = db.scalars(select(m.AuditEvent).where(m.AuditEvent.id.in_([row["id"] for row in events]))).all()
+        assert len(stored) == len(events)
+        for event in stored:
+            if event.action in {"support.open", "support.leave"}:
+                assert event.support_grant_id == grant["id"]
+                assert event.impersonator_id == event.actor_id == h.seed["identities"]["operator"]
+            else:
+                assert event.impersonator_id is None and event.support_grant_id is None
     assert not [row for row in h.get("auditor", "/api/audit?group=organisation")["events"] if row["action"].startswith("support.")]
     with transaction(h.app.state.engine) as db:
         bind_organisation(db, organisation)

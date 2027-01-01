@@ -208,6 +208,9 @@ def test_a_persons_schedule_shows_their_own_timeline(browser, live_server, all_r
         timeline = tab.get_by_role("region", name="People timeline")
         expect(timeline.locator(".tl-row[data-row]")).to_have_count(1)
         expect(timeline.get_by_role("button", name=re.compile(r"Rotations: Emergency, 1 Oct – 31 Oct 2026"))).to_be_visible()
+        rail = timeline.locator(".tl-bar.tl-rail").first
+        expect(rail).to_be_visible()
+        assert rail.evaluate("bar => getComputedStyle(bar, '::before').height") == "3px"
         assert any(f"/api/people/{trainee}/timeline?" in u for u in asked)
         if os.getenv("TIMELINE_SHOTS"):
             page.screenshot(path=os.path.join(os.environ["TIMELINE_SHOTS"], f"person-timeline-{scheme}.png"))
@@ -251,7 +254,8 @@ def test_a_conflict_is_drawn_on_the_departments_day(browser, live_server, h, zon
         context.close()
 
 
-def test_a_persons_phone_timeline_is_their_own_agenda(browser, live_server, all_roles):
+@pytest.mark.parametrize("scheme", ["light", "dark"])
+def test_a_persons_phone_timeline_is_their_own_agenda(browser, live_server, all_roles, scheme):
     """On a phone, a person's Schedule › Timeline reads as their own agenda: the rotation they are on now and the ones
     months ahead, not the department's two-week summary."""
     h = all_roles
@@ -259,6 +263,7 @@ def test_a_persons_phone_timeline_is_their_own_agenda(browser, live_server, all_
     name = next(p["display_name"] for p in h.get("coordinator", "/api/catalogues")["people"] if p["id"] == trainee)
     context, page = sign_in(browser, live_server, "coordinator", {"width": 390, "height": 844})
     try:
+        page.emulate_media(color_scheme=scheme)
         navigate(page, "people")
         page.get_by_label("Search people", exact=True).fill(name)
         page.locator("#main .dt-body tbody tr, #main .dt-body .dt-card").filter(has_text=name).first.locator("strong").first.click()
@@ -269,6 +274,17 @@ def test_a_persons_phone_timeline_is_their_own_agenda(browser, live_server, all_
         expect(agenda).to_contain_text(types[0]["name"])
         expect(agenda).to_contain_text(types[2]["name"])  # December: well past the next two weeks
         expect(agenda).not_to_contain_text("No one is away")
+        # Skills and programme cards contain their dates and never paint a rail across another entry.
+        cards = agenda.locator(".tl-ag-item.tl-rail")
+        expect(cards.filter(has_text="Demo supervision")).to_be_visible()
+        if os.getenv("TIMELINE_SHOTS"):
+            page.screenshot(path=os.path.join(os.environ["TIMELINE_SHOTS"], f"person-agenda-{scheme}.png"))
+        assert cards.evaluate_all("""cards => cards.map(card => ({
+            label: card.querySelector('b').textContent,
+            overflow: card.querySelector('span').getBoundingClientRect().bottom > card.getBoundingClientRect().bottom,
+            rail: getComputedStyle(card, '::before').content !== 'none'
+        })).filter(item => item.overflow || item.rail)""") == []
+        expect(panel.locator(".tl-legend .tl-swatch.tl-rail").first).to_be_visible()
     finally:
         context.close()
 

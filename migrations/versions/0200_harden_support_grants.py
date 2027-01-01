@@ -7,8 +7,8 @@ from alembic import op
 import sqlalchemy as sa
 
 
-revision = '0198_harden_support_grants'
-down_revision = '0197_accounting_calendars'
+revision = '0200_harden_support_grants'
+down_revision = '0199_hierarchical_settings'
 branch_labels = depends_on = None
 SAFETY_CLASS = 'destructive'
 
@@ -21,7 +21,7 @@ def upgrade():
     op.add_column('support_grants', sa.Column('scoped_actions', sa.JSON(), nullable=False, server_default='[]'))
     op.add_column('support_grants', sa.Column('write_enabled', sa.Boolean(), sa.CheckConstraint(
         'NOT write_enabled', name='ck_support_grants_write_disabled'), nullable=False, server_default=sa.false()))
-    op.add_column('support_grants', sa.Column('opened_by', sa.String(36), nullable=True))
+    op.execute("ALTER TABLE support_grants ADD COLUMN opened_by VARCHAR(36) REFERENCES identities(id)")
     op.create_index('uq_support_grants_department_id_id', 'support_grants', ['department_id', 'id'], unique=True)
     op.create_table(
         'support_audit_events',

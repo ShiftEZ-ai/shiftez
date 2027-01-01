@@ -786,16 +786,21 @@ def destination(db, actor, notification_id, *, kinds=None):
 
 
 def _preference_query(department_id, identity_ids):
-    rank = select(m.NotificationPreferenceVersion.identity_id.label('identity'), func.max(m.NotificationPreferenceVersion.revision).label('revision')).where(
-        m.NotificationPreferenceVersion.department_id == department_id,
-        m.NotificationPreferenceVersion.identity_id.in_(identity_ids)).group_by(m.NotificationPreferenceVersion.identity_id).subquery()
-    return select(m.NotificationPreferenceVersion).join(rank,
-        (rank.c.identity == m.NotificationPreferenceVersion.identity_id) & (rank.c.revision == m.NotificationPreferenceVersion.revision)).where(
-        m.NotificationPreferenceVersion.department_id == department_id)
+    return _latest_preferences(department_id, m.NotificationPreferenceVersion.identity_id.in_(identity_ids))
+
+
+def _latest_preferences(department_id, selected):
+    pref = m.NotificationPreferenceVersion
+    rank = select(pref.identity_id.label('identity'), func.max(pref.revision).label('revision')).where(
+        pref.department_id == department_id, selected).group_by(pref.identity_id).subquery()
+    return select(pref).join(rank, (rank.c.identity == pref.identity_id) & (rank.c.revision == pref.revision)).where(
+        pref.department_id == department_id)
 
 
 def preference_rows(db, department_id, identity_ids):
-    return {row.identity_id: row for row in db.scalars(_preference_query(department_id, identity_ids))}
+    from .audiences import recipient_in
+    selected = recipient_in(db, m.NotificationPreferenceVersion.identity_id, identity_ids)
+    return {row.identity_id: row for row in db.scalars(_latest_preferences(department_id, selected))}
 
 
 def reach_channels(db, department, identity_ids, settings):

@@ -175,7 +175,8 @@ def queue(db, parent):
         target_ids = filter_recipients(db, parent, target_ids)
         contact_rows = list(db.execute(select(m.Identity, m.Person, m.Account).outerjoin(
             m.Person, email_messages.linked_person(organisation_id)).outerjoin(
-            m.Account, m.Account.identity_id == m.Identity.id).where(m.Identity.id.in_(target_ids)))) if target_ids else []
+            m.Account, m.Account.identity_id == m.Identity.id).where(
+                audiences.recipient_in(db, m.Identity.id, target_ids)))) if target_ids else []
         contacts_prefs = pwa.preference_rows(db, parent.department_id, target_ids)
         eligible = set()
         for identity, person, account in contact_rows:
@@ -197,7 +198,8 @@ def queue(db, parent):
             m.Identity, m.Identity.id == m.AnnouncementReceipt.identity_id).outerjoin(
             m.Person, email_messages.linked_person(organisation_id)).outerjoin(
             m.Account, m.Account.identity_id == m.Identity.id)
-        contact_rows = list(db.execute(contacts.where(m.AnnouncementReceipt.identity_id.in_(eligible)))) if eligible else []
+        contact_rows = list(db.execute(contacts.where(
+            audiences.recipient_in(db, m.AnnouncementReceipt.identity_id, eligible)))) if eligible else []
         contacts_prefs = pwa.preference_rows(db, parent.department_id, eligible)
         for receipt, identity, person, account in contact_rows:
             pref = contacts_prefs.get(identity.id)

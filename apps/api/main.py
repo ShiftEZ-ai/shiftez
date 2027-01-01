@@ -4336,13 +4336,14 @@ def create_app(settings: Settings | None = None, engine=None):
                     sort_by=sort_by, sort_direction=sort_direction, collection_filter=collection_filter,
                     decided=decided, for_me=for_me)
 
-            # Keep one durable page per audience. Arbitrary searches and pages still use the validator above.
-            default_page = (
-                limit == request_page_limit and offset == 0 and sort_by is None and sort_direction == "asc"
-                and type is None and status is None and person_id is None and not people and id is None
+            # Only the default list, stage counts and navigation badge have durable pages per audience.
+            cacheable = (
+                (limit, status) in ((request_page_limit, None), (1, None), (1, "waiting"))
+                and offset == 0 and sort_by is None and sort_direction == "asc"
+                and type is None and person_id is None and not people and id is None
                 and q is None and not decided and not for_me and collection_filter == s.CollectionFilter()
             )
-            if default_page:
+            if cacheable:
                 from .services.read_projections import cached_department
                 body = cached_department(db, actor, 'requests', tag, build, audience_values=('requests', representation))
             else:

@@ -103,7 +103,8 @@ def change(db, actor, command):
                        .values(events_checked_on=None))
         db.flush()
         keep(db, actor, organisation, value.reason, before=stored)
-    return {'organisation': record(organisation), 'previous': previous}
+    return {'organisation': record(organisation), 'previous': previous,
+            'terminology': effective(db, organisation.id).terminology()}
 
 
 def acting_in(db, actor, department_id):

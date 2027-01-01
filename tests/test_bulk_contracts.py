@@ -21,8 +21,7 @@ def item(**fields):
     return {'target_id': identifier(), 'expected_revision': 1, 'payload': {}, **fields}
 
 
-@pytest.mark.parametrize('field', ['bulk_staged_count', 'bulk_review_count'])
-def test_me_contract_requires_strict_nonnegative_bulk_counts_and_generates_them(field):
+def me_payload():
     value = {'identity_id': identifier(), 'display_name': 'Synthetic coordinator',
              'department': {'id': identifier(), 'name': 'Synthetic department'},
              'organisation': {'id': identifier(), 'name': 'Synthetic organisation'},
@@ -33,6 +32,25 @@ def test_me_contract_requires_strict_nonnegative_bulk_counts_and_generates_them(
              'environment': 'dev', 'deployment': 'local', 'production_qualified': False,
              'version': '0.0.0', 'release': 'synthetic', 'catalogue_version': 2,
              'bulk_staged_count': 0, 'bulk_review_count': 0, 'features': []}
+    return value
+
+
+def test_me_accepts_only_public_terminology_and_defaults_older_responses_to_clinical():
+    legacy = me_payload()
+    settings = s.OrganisationSettings(term_rank='Grade', invitation_email_domains=['example.org'])
+    body = {**legacy, 'terminology': settings.terminology()}
+    assert s.Me.model_validate(body).terminology == s.OrganisationTerminology(term_rank='Grade')
+    assert s.Me.model_validate(legacy).terminology == s.OrganisationTerminology()
+    for invalid in (settings.model_dump(), {'term_rank': '<b>Grade</b>'}, {'term_unknown': 'Grade'}, None):
+        with pytest.raises(ValidationError, match='terminology'):
+            s.Me.model_validate({**body, 'terminology': invalid})
+    with pytest.raises(ValidationError, match='invitation_email_domains'):
+        s.Me.model_validate({**body, 'invitation_email_domains': []})
+
+
+@pytest.mark.parametrize('field', ['bulk_staged_count', 'bulk_review_count'])
+def test_me_contract_requires_strict_nonnegative_bulk_counts_and_generates_them(field):
+    value = me_payload()
     assert getattr(s.Me.model_validate(value), field) == 0
     schema = s.Me.model_json_schema()
     assert set(schema['required']) == set(value)

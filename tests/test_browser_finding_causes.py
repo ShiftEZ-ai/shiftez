@@ -127,6 +127,11 @@ def test_coordinator_adds_the_whole_pattern_to_the_draft_in_one_change_with_one_
     """Recurring sessions are admin-only: a coordinator's fix adds the cause's days and times across its dates to this
     rota's draft as one bulk change. People are optional: the empty sessions are saved, the problems the save brings
     show at once as explained cards (never an all-clear), and one Undo takes the whole change back."""
+    from .conftest import grant_branding_editor
+    from .test_organisation_settings import save
+
+    grant_branding_editor(h)
+    save(h, settings={'term_services': 'Work areas'})
     people, policy, w = breach_rota(h)
     context, page = sign_in(browser, live_server, 'coordinator', viewport=DESKTOP)
     try:
@@ -134,6 +139,7 @@ def test_coordinator_adds_the_whole_pattern_to_the_draft_in_one_change_with_one_
         expect(add).to_have_class(re.compile(r'(^| )primary( |$)'))
         add.click()
         form = page.get_by_role('dialog', name=re.compile(r'^Add .+ sessions to this rota$'))
+        expect(form.get_by_role('group', name='Work areas').get_by_role('checkbox', checked=True)).to_have_count(1)
         days = form.get_by_role('group', name='Days')
         expect(form.get_by_label('Duty type', exact=True)).to_have_value(h.seed['type'])
         expect(form.get_by_label('Location', exact=True)).to_have_value(h.seed['locations'][0])

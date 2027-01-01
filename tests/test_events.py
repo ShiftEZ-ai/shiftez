@@ -71,7 +71,7 @@ def test_type_picker_and_type_and_event_write_permissions(h, role):
 def test_new_department_starter_types_are_editable_and_names_do_not_control_behavior(h):
     rows = h.get('admin', '/api/event-types')['event_types']
     defaults = {row['name']: row for row in rows}
-    assert set(defaults) == {'Morning meeting', 'M&M', 'Conference', 'Activity'}
+    assert set(defaults) == {'Morning meeting', 'Team review', 'Conference', 'Activity'}
     assert defaults['Morning meeting']['blocks_duties'] is False
     assert defaults['Conference']['blocks_duties'] is True
     activity = defaults['Activity']
@@ -104,7 +104,7 @@ def test_explicit_default_import_seeds_an_empty_legacy_department_once(h):
     assert h.get('legacy_admin', '/api/event-types')['event_types'] == []
     imported = h.command('legacy_admin', 'event_types.import_defaults', {'reason': 'Import initial event configuration'})
     assert imported['imported'] == 4
-    assert {row['name'] for row in imported['event_types']} == {'Morning meeting', 'M&M', 'Conference', 'Activity'}
+    assert {row['name'] for row in imported['event_types']} == {'Morning meeting', 'Team review', 'Conference', 'Activity'}
     assert all(row['starts_on'] == '2026-10-03' for row in imported['event_types'])
     again = h.command('legacy_admin', 'event_types.import_defaults', {'reason': 'Repeat safe initial import'})
     assert again['imported'] == 0

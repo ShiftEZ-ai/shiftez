@@ -3,6 +3,7 @@ import {LEGEND_ORDER,legendMark,markOrder,markTag,type Legend,phoneQuery,el,lege
 import {LEVEL_WORDS} from './issue_marker.js';
 import {fullNameOf} from './person_label.js';
 import {get} from './api.js';
+import {organisationTerms} from './terms.js';
 import {calendarPeriod,filterShifts,touchesAnyDay,isWeekend,isClosed,absentFrom,awayOn,usualAbsenceWords,coverageProjection,coverageText,ownDutyCoverage,staffingTally,staffingWords,waitingWords,type StaffingTally,type PlanRange,findingsNow,coverageNow,coverageIndex,outOfDate,checkWords,waitsForCheck,coverageRowsOf,hasCheck,paperCounts} from './planner_logic.js';
 import {scheduleFacts,type Trouble} from './schedule_facts.js';
 import {checkNow,checkShown,draftImpact} from './draft_impact.js';
@@ -460,7 +461,7 @@ export function scheduleView(ctx:Context,target:HTMLElement,data:WorkspaceData,f
       {key:'when',label:'When',sort:s=>String(s.start),facet:s=>formatDate(s.start,zone),text:s=>formatDate(s.start,zone),cell:s=>el('div',{class:'swap-duty'},el('strong',{},formatDate(s.start,zone)),el('small',{class:'muted mono'},`${formatTime(s.start,zone)}–${formatTime(s.end,zone)}`))},
       {key:'duty',label:'Duty',text:s=>s.type_snapshot.name,facet:s=>s.type_snapshot.name,cell:s=>el('span',{class:'lane-name'},hue(el('span',{class:`lane-dot duty-${dutyColour(s)}`,'aria-hidden':'true'}),s),el('span',{class:'truncate'},bidi(s.type_snapshot.name)))},
       {key:'place',label:'Place',text:place,facet:place,cell:s=>place(s)?bidi(place(s)):''},
-      {key:'service',label:'Service',text:s=>services(s).join(' '),facet:services,cell:s=>{const list=services(s);return list.length?el('span',{},...list.flatMap((name,i)=>[i?', ':'',bidi(name)])):'';}},
+      {key:'service',label:organisationTerms(ctx.me).term_service,text:s=>services(s).join(' '),facet:services,cell:s=>{const list=services(s);return list.length?el('span',{},...list.flatMap((name,i)=>[i?', ':'',bidi(name)])):'';}},
       {key:'people',label:'People',text:s=>who(s).filter(Boolean).join(' '),sort:s=>s.participants.length,cell:s=>el('div',{},s.participants.length?pillList(pills(s),{label:['person','people'],shown:3,rest:{count:drawnPeople(s).hidden.length,open:()=>week?.details(s)},counts:pillCounts(s)}):el('span',{class:'muted'},'No one yet'),usualAbsenceWords(s)?el('small',{class:'muted'},usualAbsenceWords(s)):'',s.uncounted_people?uncountedNote(key,s.uncounted_people):'')},
       {key:'status',label:'Status',text:state,facet:status,cell:s=>s.locked?el('span',{class:'tag-row'},badge(state(s),toneOf(state(s))),badge('Locked')):badge(state(s),toneOf(state(s)))},
       ...(workbenchOn('schedule')?listNumbers(data,week.fresh):[]),

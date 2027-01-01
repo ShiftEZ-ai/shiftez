@@ -17,7 +17,7 @@ from sqlalchemy import select, text
 from apps.api import models as m
 from apps.api.db import transaction
 from apps.api.settings import Settings, secret_from_env, MAX_SECRET_BYTES
-from packages.contracts.schemas import INSTALLATION_ADMIN_ROLE
+from packages.contracts.schemas import INSTALLATION_ADMIN_ROLE, NEUTRAL_TERMINOLOGY
 from scripts import backup, preflight
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -691,6 +691,7 @@ def test_first_admin_recovery_replaces_and_consumes_link_on_sqlite(tmp_path, mon
             assert client.post(f"/api/account-links/{replacement_token}", json={"password": password}).status_code == 404
 
             assert client.post("/auth/login", json={"username": "first-admin", "password": password}).status_code == 200
+            assert client.get("/api/me").json()["terminology"] == NEUTRAL_TERMINOLOGY.model_dump()
 
         with transaction(app.state.engine) as db:
             events = list(db.scalars(select(m.AuditEvent).where(m.AuditEvent.action == "account.resend")))

@@ -2,13 +2,13 @@
  *  (settings_defs.ts) and saves through one command, from one save bar that names what changed. The app keeps the
  *  session, the leave guard and the redraw (SettingsHost). */
 import {membersCode,organisationGovernance} from './page_code.js';
-import {CAPABILITY,button,confirmAction,couldntLoad,el,footerStatus,markSettingsSaved,note,notify,onlyHolders,paintSettingsFooter,plural,roleLabel,saveBar,sectionHead,settingsSavedAt,timeZoneChoices,weekdayOptions,type Choice} from './dom.js';
+import {CAPABILITY,button,confirmAction,couldntLoad,el,footerStatus,markSettingsSaved,note,notify,onlyHolders,paintSettingsFooter,plural,roleLabel,saveBar,sectionHead,segmented,settingsSavedAt,timeZoneChoices,weekdayOptions,type Choice} from './dom.js';
 import {background,command,get,sessionChanged,undoInPlace,type Undone} from './api.js';
-import {BULK_SETTING_FIELDS,EVENT_HORIZON_MAX_DAYS,INSTALLATION_ADMIN_ROLE,MAX_APPROVALS_REQUIRED,OFFLINE_DUTIES_TTL_HOURS_LIMITS,ORGANISATION_SETTING_LIMITS,PRINT_MIN_SCALE_LIMITS,SWAP_KINDS,SWAP_LIMITS,WHEREABOUTS_DEFAULTS,WHEREABOUTS_LIMITS} from './generated.js';
+import {BULK_SETTING_FIELDS,EVENT_HORIZON_MAX_DAYS,INSTALLATION_ADMIN_ROLE,MAX_APPROVALS_REQUIRED,OFFLINE_DUTIES_TTL_HOURS_LIMITS,NEUTRAL_TERMINOLOGY,ORGANISATION_SETTING_DEFAULTS,TERM_MAX_LENGTH,ORGANISATION_SETTING_LIMITS,PRINT_MIN_SCALE_LIMITS,SWAP_KINDS,SWAP_LIMITS,WHEREABOUTS_DEFAULTS,WHEREABOUTS_LIMITS} from './generated.js';
 import {watchChangedWhileEditing} from './changed_while_editing.js';
 import {kindLabel} from './config_kinds.js';
 import {LEAVE_DISPLAY_CHOICES} from './findings.js';
-import {SWAP_KIND_WORDS} from './settings_defs.js';
+import {SWAP_KIND_WORDS,TERMINOLOGY_GROUP} from './settings_defs.js';
 import {drawnBase} from './settings_base.js';
 import {settingDiff,sayChanges,type Change} from './settings_changes.js';
 import {defOf,same,savedSettings,settingsPayload,type Values} from './settings_defs.js';
@@ -183,6 +183,20 @@ export async function departmentSection(target:HTMLElement,kind:string,host:Sett
     saved,...drawn,command:'department.settings',base,
     send:(now,reason)=>command('department.settings',settingsPayload(saved,now,base.dept.revision,reason),base.dept.id,base.org.revision),at:[dept.updated_at,org.updated_at]});
 }
+/** Presets only edit the visible fields. The normal diff, confirmation and Undo own the save. */
+function terminologyRows(saved:Values):Rows{
+  const keys=Object.keys(NEUTRAL_TERMINOLOGY) as (keyof typeof NEUTRAL_TERMINOLOGY)[];
+  // Older servers omit these settings. Don't add required blanks or send them unknown fields.
+  if(!keys.every(k=>typeof saved[k]==='string'))return {entries:[]};
+  const fields=keys.map(key=>({key,control:textControl(defOf('organisation',key),saved[key],{maxLength:TERM_MAX_LENGTH,pattern:'.*\\S.*'})}));
+  const presets={Clinical:ORGANISATION_SETTING_DEFAULTS,Neutral:NEUTRAL_TERMINOLOGY};
+  const names=Object.keys(presets) as (keyof typeof presets)[];
+  const picker=segmented<keyof typeof presets>('Terminology preset',names.map(name=>[name,name]),null,name=>{
+    for(const {key,control} of fields)control.write(presets[name][key]);
+  });
+  return {entries:fields.map(({key,control})=>[key,control]),leads:{[TERMINOLOGY_GROUP]:picker},
+    check:now=>picker.set(names.find(name=>keys.every(k=>now[k]===presets[name][k]))??null)};
+}
 /** Organisation details: what every department shares, and the departments it holds (organisation.settings). Any admin
  *  sees the organisation's own values; only who may change them reads the rest. */
 export async function organisationSection(target:HTMLElement,host:SettingsHost,current:()=>boolean){
@@ -200,13 +214,15 @@ export async function organisationSection(target:HTMLElement,host:SettingsHost,c
   const lists=panels&&reads&&panels.organisationPanels(host.me(),reads);
   const governanceView=may?await organisationGovernance(host.me().identity_id,()=>void host.reload()):null;
   if(!current())return;
+  const terms=terminologyRows(saved);
   const details=own.map(([k])=>k),rest:SettingEntry[]=read?[
     ['invitation_days',numberControl(d('invitation_days'),saved.invitation_days,limits.invitation_days)],
     ['password_reset_hours',numberControl(d('password_reset_hours'),saved.password_reset_hours,limits.password_reset_hours)],
     ['invitation_email_domains',textControl(d('invitation_email_domains'),saved.invitation_email_domains,{required:false,placeholder:'Any domain',spellcheck:'false'})],
+    ...terms.entries,
     ['clear_leaver_absence_notes',switchControl(d('clear_leaver_absence_notes'),saved.clear_leaver_absence_notes)]]:[];
   draw(target,host,{kind:'organisation',what:'organisation settings',title:'Save organisation settings',confirm:'Save settings',done:'Organisation settings saved.',
-    says:'Applies to every department. Drafts are checked again after a change to the name, timezone or week. Published rotas keep their dates and timezone.',saved,entries:[...own,...rest],
+    says:'Applies to every department. Drafts are checked again after a change to the name, timezone or week. Published rotas keep their dates and timezone.',saved,entries:[...own,...rest],leads:terms.leads,check:terms.check,
     below:[...(lists?[lists.root]:[]),...(governanceView?[governanceView]:[])],undone:lists?.undone,
     command:'organisation.settings',base,
     // Only what changed: another setting keeps following its default.

@@ -172,7 +172,7 @@ import {guardedDirty} from './dom.js';  // unsaved changes in a dialog, popover 
 import {type PlanningContext,type GroupState} from './groups_view.js';
 import {DRAFT_GROUPS,draftGroup,draftGlyph,draftHint,editableDraft,sandboxPill,rotaFor} from './draft_kinds.js';
 import {CONFIG_KINDS,CONFIG_GROUPS,kindLabel,singularOf,purposeOf,effectOf,emptyLineOf,helpOf,createLabel,addressOf,kindAt,isSettings,configSectionShape} from './config_kinds.js';
-import {REQUEST_STAGES,type RequestStage,TERMS,PARTICIPATION,dutyRole,onlyRotaCoordinator,removeDetailsText,unlinkedCollectionBlocked,APPLY_NOT_CONFIRMED,DRAFT_CONFIG_TITLE,EXPORTS_UNLINKED_LINE,NO_ROTA_COORDINATORS,SAFETY_RETIREMENT_NOTICE} from './terms.js';
+import {REQUEST_STAGES,type RequestStage,TERMS,organisationTerms,rankTerms,serviceTerms,PARTICIPATION,dutyRole,onlyRotaCoordinator,removeDetailsText,unlinkedCollectionBlocked,APPLY_NOT_CONFIRMED,DRAFT_CONFIG_TITLE,EXPORTS_UNLINKED_LINE,NO_ROTA_COORDINATORS,SAFETY_RETIREMENT_NOTICE} from './terms.js';
 import {LEVEL_WORDS} from './issue_marker.js';
 import {type CheckHooks,type CheckSource} from './check_issues.js';
 import {tagLabel,tagRefs,tagsFor,tagEditor} from './tags.js';
@@ -6699,7 +6699,7 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
   const groupFolds={all:()=>{for(const g of shownGroups)collapsed.add(g);void redraw();},none:()=>{collapsed.clear();void redraw();}};
   // The Schedule grid groups by any dimension that is not its rows or columns, then by a second one (Then by).
   const grid=useGrid(),taken:string[]=[rowsNow()==='duty'?'type':rowsNow(),gridColumns];
-  const gridGroup:ToolbarSpec['group']={options:schedView==='people'?[opt('rank','Rank'),opt('tag','Tag')]:DIMENSIONS.filter(d=>!taken.includes(d.key)).map(d=>opt(d.key,d.label)),
+  const gridGroup:ToolbarSpec['group']={options:schedView==='people'?[opt('rank',organisationTerms(me).term_rank),opt('tag','Tag')]:DIMENSIONS.filter(d=>!taken.includes(d.key)).map(d=>opt(d.key,d.key==='rank'?organisationTerms(me).term_rank:d.key==='service'?organisationTerms(me).term_service:d.label)),
     value:()=>{const g=groupNow();return g==='none'?'':g;},defaultKey:schedView==='people'?'rank':'service',
     set:k=>{if(schedView==='people')peopleView.group=(k||'none') as typeof peopleView.group;else weekView.groupBy=(k||'none') as Dim|'none';if(!k||k===gridSubgroup)gridSubgroup='none';void redraw();},
     active:()=>groupNow()!==(schedView==='people'?'rank':'service')||gridSubgroup!=='none'||weekView.groupSort.length>0,
@@ -7006,9 +7006,9 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
 /** The Schedule's filter fields, in the Filter popover's order, with their choices (from the catalogues). */
 function scheduleFilterFields():{key:string;label:string;any:string;choices:Choice[]}[]{
   const tags=[...new Set(rows('people').flatMap(p=>(p.tags||[]) as string[]))].sort().map(t=>({value:t,label:t}));
-  return [{key:'person_ids',label:'Person',any:'Anyone',choices:peopleChoices(ctx())},{key:'category_ids',label:'Rank',any:'Any rank',choices:choices(rows('categories'))},
+  return [{key:'person_ids',label:'Person',any:'Anyone',choices:peopleChoices(ctx())},{key:'category_ids',label:organisationTerms(me).term_rank,any:'Any '+organisationTerms(me).term_rank.toLowerCase(),choices:choices(rows('categories'))},
     {key:'programme_ids',label:'Programme',any:'Any programme',choices:choices(rows('programmes'))},{key:'tags',label:'Tag',any:'Any tag',choices:tags},
-    {key:'service_ids',label:'Service',any:'Any service',choices:choices(rows('services'))},{key:'location_ids',label:'Location',any:'Anywhere',choices:choices(rows('locations'))},
+    {key:'service_ids',label:organisationTerms(me).term_service,any:'Any '+organisationTerms(me).term_service.toLowerCase(),choices:choices(rows('services'))},{key:'location_ids',label:'Location',any:'Anywhere',choices:choices(rows('locations'))},
     {key:'assignment_type_ids',label:'Duty type',any:'Any duty',choices:choices(rows('assignment_types'))},
     {key:'consultation_mode',label:'Consultation mode',any:'Any',choices:[{value:'physical',label:'In person'},{value:'virtual',label:'Virtual'},{value:'unspecified',label:'Not recorded'}]}];
 }
@@ -8158,7 +8158,7 @@ function patternSessions(data:WorkspaceData,p:FindingFixHint['prefill']){
   formDialog(`Add ${causeWhat([{action:'add_sessions',prefill:p}])||'matching'} sessions to this rota`,
     `Draft only, as one change with one Undo: ${spanLabel(from+'T00:00:00Z',until+'T00:00:00Z','UTC')}. Recurring sessions stay as they are.`,form=>{
     const typ=select('Duty type',choices(rows('assignment_types')),p.assignment_type_ids?.[0]||''),place=select('Location',choices(rows('locations')),p.location_id||'');
-    const clinics=multi('Clinics and services',choices(rows('services')),p.service_ids||[]);
+    const clinics=multi(serviceTerms(me).series,choices(rows('services')),p.service_ids||[]);
     const t=timing(typ.input.value),begin=field('Start','text',p.start_time||t?.start_time||'08:00',{required:true,pattern:'([01][0-9]|2[0-3]):[0-5][0-9]',inputmode:'numeric',maxlength:5});
     const finish=field('End','text',p.end_time||t?.end_time||'12:00',{required:true,pattern:'([01][0-9]|2[0-3]):[0-5][0-9]|24:00',inputmode:'numeric',maxlength:5});
     const days=weekOrder().map(i=>({i,box:check(WEEKDAYS[i],!!p.weekdays?.includes(i))}));
@@ -8816,7 +8816,7 @@ async function fixPage(target:HTMLElement,id:string,mySerial:number){
     checks:()=>navigate(routeHash('schedule',['issues'],{draft:id,view:'checks'}).slice(1)),
     personFacts:(p:string)=>({category_ids:ranks.get(p)||[],programme_ids:programmes.get(p)||[],tags:tags.get(p)||[]}),
     // Only what someone on the rota holds that day (F-09: no retired or test programmes, no rank nobody has).
-    fields:[{key:'category_ids',label:'Rank',choices:choices(rows('categories').filter(r=>heldBy(ranks).has(r.id)))},{key:'programme_ids',label:'Programme',choices:choices(rows('programmes').filter(r=>heldBy(programmes).has(r.id)))},{key:'tags',label:'Tag',choices:tagChoices}]}));
+    fields:[{key:'category_ids',label:organisationTerms(me).term_rank,choices:choices(rows('categories').filter(r=>heldBy(ranks).has(r.id)))},{key:'programme_ids',label:'Programme',choices:choices(rows('programmes').filter(r=>heldBy(programmes).has(r.id)))},{key:'tags',label:'Tag',choices:tagChoices}]}));
   if(mySerial!==renderSerial)return;
   if(data)commitPlannerBar(mySerial,()=>swapPlannerBar(fixBar(data,openAuto),target,data.workspace));
   const pageGate=rotaFixGateCheck(id,scheduleCache.drafts.get(id)||data,list.summary);
@@ -9545,6 +9545,7 @@ onSessionReset(()=>{forgetAreas();autoFound=null;accessRead=null;configNavScroll
   resetManualChecks();saveCheckClock.clear();deferringSaveCount.clear();rotaWorkers.clear();rotaWorkerReads.clear();summaryRevisions.clear();for(const t of rotaWorkerTimers.values())window.clearTimeout(t.timer);rotaWorkerTimers.clear();checksFollowed.clear();
   pillCounts.clear();draftChoice=null;draftMaps.clear();catalogueDirty=0;catalogueClean=0;missingCatalogueIds.clear();});
 function settingsPatched(result:Row){
+  if(result.terminology)me!.terminology=result.terminology;
   if(result.organisation)me!.organisation=result.organisation;if(result.department)me!.department=result.department;applyDisplay();}
 async function settingsSaved(result:Row){settingsPatched(result);leaveCheck=null;await renderPage();}
 /** What the settings sections (settings_pages.ts) need of the app: the session, the leave guard and the redraw. */
@@ -9674,7 +9675,7 @@ function catalogueColumns(kind:string):[string,(row:Row)=>Node|string,string?][]
   if(kind==='rotation_templates')return [['Programme',r=>r.programme_id?name('programmes',r.programme_id):'Any programme'],
     ['Blocks',r=>`${(r.blocks||[]).length} · ${(r.blocks||[]).map((x:Row)=>x.length+(x.unit==='weeks'?' wk':' mo')).join(', ')}`]];
   if(kind==='programme_memberships')return [['Effective',r=>dateUnits([formatDate(r.starts_on),'– '+formatDate(lastIncludedDate(r.ends_on))])],
-    ['Trainee',r=>r.external?badge('External rotator'+(r.home_programme?' · '+r.home_programme:''),'warn'):'Local'],
+    [organisationTerms(me).term_trainee,r=>r.external?badge('External rotator'+(r.home_programme?' · '+r.home_programme:''),'warn'):'Local'],
     ['Training year',r=>trainingYearText(r)||unset('Not recorded')]];
   return [['Effective',r=>dateUnits([r.starts_on?formatDate(r.starts_on):'From creation',...(r.ends_on?['– '+formatDate(lastIncludedDate(r.ends_on))]:[])])]];
 }
@@ -10254,7 +10255,7 @@ async function peoplePage(target:HTMLElement){
     rowActions:p=>{if(!full)return [];
       const open=personSections(ctx(),p,holdsLists(catalogues)&&canLookupRules()).map(([key,label,icon])=>({label,icon,run:():void=>personDetails(p,table.position(p.id),key)}));
       const acts=[...(may('availability.record')?[{label:'Record leave',icon:'leave' as const,form:true,run:()=>availabilityForm(ctx(),false,{person_id:p.id})}]:[]),
-        ...(may('membership.create')?[{label:'Add rank',icon:'people' as const,form:true,run:()=>relationshipForm(ctx(),'membership',p)}]:[]),
+        ...(may('membership.create')?[{label:rankTerms(me).add,icon:'people' as const,form:true,run:()=>relationshipForm(ctx(),'membership',p)}]:[]),
         ...(may('eligibility.create')?[{label:'Authorise eligibility',icon:'shield' as const,form:true,run:()=>relationshipForm(ctx(),'eligibility',p)}]:[]),
         ...(may('grant.create')?[{label:'Grant skill',icon:'check' as const,form:true,run:()=>relationshipForm(ctx(),'grant',p)}]:[]),
         ...(may('rule.propose')?[{label:'Add a rule for this person',icon:'rules' as const,form:true,run:()=>policyForm(ctx(),'',{person_id:p.id,title:p.display_name+' · '})}]:[])];
@@ -10356,7 +10357,7 @@ function personDetails(person:Row,position?:PanelPosition,tab='overview'){
         async result=>{impactNotice(`${named(r[key])} withdrawn.`,result);await refresh();},confirm);};
     // A skill can be limited to one clinic; the clinic is part of what it says.
     const scope=(r:Row)=>kind==='programme_memberships'?trainingYearText(r)
-      :kind==='grants'?(r.service_id?labelOf(source.services?.find(s=>s.id===r.service_id)):'All clinics'):'';
+      :kind==='grants'?(r.service_id?labelOf(source.services?.find(s=>s.id===r.service_id)):serviceTerms(me).all):'';
     // Change dates (M1): the start and last day, by the same command and roles the Bulk editor uses (its update_dates).
     const datesCommand=['memberships','eligibilities','grants'].includes(kind)?`${kind==='memberships'?'membership':kind==='eligibilities'?'eligibility':'grant'}.update_dates`:'';
     const changeable=(r:Row)=>!!datesCommand&&permits(...(editRoles(kind)||[]))&&!r.revoked;
@@ -10413,9 +10414,9 @@ function personDetails(person:Row,position?:PanelPosition,tab='overview'){
     },
     records:(source,readOnly)=>{
       const can=(...roles:string[])=>!readOnly&&permits(...roles),add=(label:string,run:()=>void,ok:boolean,name=label)=>ok?formButton(label,run,'ghost small',{'aria-label':name}):null;
-      const clinical=[records(p,source,'Clinics','eligibilities','service_id','services',can(CAPABILITY.CREDENTIALER),add('Authorise',()=>relationshipForm(ctx(),'eligibility',p),can(CAPABILITY.CREDENTIALER),'Authorise eligibility')),
+      const clinical=[records(p,source,organisationTerms(me).term_services,'eligibilities','service_id','services',can(CAPABILITY.CREDENTIALER),add('Authorise',()=>relationshipForm(ctx(),'eligibility',p),can(CAPABILITY.CREDENTIALER),'Authorise eligibility')),
         records(p,source,'Skills','grants','capability_id','capabilities',can(CAPABILITY.CREDENTIALER),add('Grant',()=>relationshipForm(ctx(),'grant',p),can(CAPABILITY.CREDENTIALER),'Grant skill'))];
-      const rank=[records(p,source,'Rank','memberships','category_id','categories',can(CAPABILITY.ADMIN,CAPABILITY.COORDINATOR),add('Add rank',()=>relationshipForm(ctx(),'membership',p),can(CAPABILITY.ADMIN,CAPABILITY.COORDINATOR))),
+      const rank=[records(p,source,organisationTerms(me).term_rank,'memberships','category_id','categories',can(CAPABILITY.ADMIN,CAPABILITY.COORDINATOR),add(rankTerms(me).add,()=>relationshipForm(ctx(),'membership',p),can(CAPABILITY.ADMIN,CAPABILITY.COORDINATOR))),
         records(p,source,'Programmes','programme_memberships','programme_id','programmes',!readOnly&&catalogueEditable('programme_memberships'),null)];
       // A credentialer's own work comes first for them.
       // Sign-ins and roles are on the Access tab.
@@ -11845,7 +11846,7 @@ async function workloadPage(target:HTMLElement){
       empty:['Nobody in this version',workloadEmptyLine(allowed('schedule'))],
       columns:[
         {key:'person',label:'Person',text:r=>String(r.display_name),cell:r=>personSource(r.person_id,personName(r.person_id,String(r.display_name)))},
-        ...(full?[{key:'rank',label:'Rank',ordered:rows('categories').map(r=>name('categories',r.id)),groupFirst:true,
+        ...(full?[{key:'rank',label:organisationTerms(me).term_rank,ordered:rows('categories').map(r=>name('categories',r.id)),groupFirst:true,
           text:(r:Row)=>rankIdsOf(r.person_id).map(id=>name('categories',id)).join(' '),
           facet:(r:Row)=>rankIdsOf(r.person_id).length?rankIdsOf(r.person_id).map(id=>name('categories',id)):['No current rank'],
           cell:(r:Row)=>rankIdsOf(r.person_id).length?pillList(rankIdsOf(r.person_id).map(id=>el('span',{class:`role-chip duty-${rankColour(id)}`,'data-lg-self':''},bidi(name('categories',id)))),{label:['rank','ranks']}):el('span',{class:'muted'},'—')}]:[]),
@@ -12903,7 +12904,7 @@ async function inspectSchedulingJob(job:Row){const [{job:result}]=await Promise.
         {key:'location',label:'Location',text:a=>a.location_name||'',facet:a=>a.location_name||'Not recorded',cell:a=>a.location_name||'Not recorded'},
         {key:'time',label:'Time',sort:a=>String(a.participant.start),cell:a=>hours(a.participant.start,a.participant.end)},
         {key:'participation',label:'Role',facet:a=>PARTICIPATION[a.participant.participation]||String(a.participant.participation),cell:a=>PARTICIPATION[a.participant.participation]||a.participant.participation},
-        ...(additions.some(a=>a.participant.supervisor_person_id)?[{key:'supervisor',label:'Supervisor',cell:(a:Row)=>a.participant.supervisor_person_id?bidi(name('people',a.participant.supervisor_person_id)):'—'}]:[]),
+        ...(additions.some(a=>a.participant.supervisor_person_id)?[{key:'supervisor',label:organisationTerms(me).term_supervisor,cell:(a:Row)=>a.participant.supervisor_person_id?bidi(name('people',a.participant.supervisor_person_id)):'—'}]:[]),
         {key:'overtime',label:'Overtime',facet:a=>a.participant.overtime?'Yes':'No',cell:a=>a.participant.overtime?'Yes':'No'},
       ]}).root);
     if(editable){syncChosen();actions.append(button(rechecked(result)?'Check again and apply':total===1?'Apply the change':`Apply all ${total} changes`,()=>applyJob(),'primary'),...(total>1?[applyChosen]:[]));

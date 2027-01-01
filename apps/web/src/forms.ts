@@ -19,7 +19,7 @@ import {configurationImpact,notifyPublishedImpact,type Impacts} from './configur
 import {pendingDutyStaffing} from './duty_staffing.js';
 import {renderPager} from './table_view.js';
 import {warningLines} from './findings.js';
-import {TERMS,onlyRotaCoordinator} from './terms.js';
+import {TERMS,organisationTerms,rankTerms,serviceTerms,onlyRotaCoordinator} from './terms.js';
 import {singularOf} from './config_kinds.js';
 import {emailChoice,type EmailChoiceValue} from './email_choice.js';
 import {dockPanel,rowMark,type Parked} from './side_panel.js';
@@ -249,6 +249,7 @@ function requirementsBuilder(ctx:Context,initial:RequirementSegment[]=[],session
 /** A rotation plan's blocks, in order (a rotation template, or Plan rotations): what each block is and how long. */
 export type RotationBlock={rotation_type_id:string|null;service_id:string|null;include_service_ids:string[];exclude_service_ids:string[];length:number;unit:'weeks'|'months';department_available:boolean};
 export function rotationBlocks(ctx:Context,initial:RotationBlock[]=[]){
+  const words=serviceTerms(ctx.me);
   const body=el('ol',{class:'block-list span-2'}),rows:{node:HTMLElement;read:()=>RotationBlock}[]=[];
   const count=el('p',{class:'hint span-2','aria-live':'polite'});
   const total=()=>{const w=rows.reduce((n,r)=>{const v=r.read();return n+(v.unit==='weeks'?v.length:v.length*52/12);},0);
@@ -263,8 +264,8 @@ export function rotationBlocks(ctx:Context,initial:RotationBlock[]=[]){
     const includeIds=v?.include_service_ids?.length?v.include_service_ids:(v?.service_id?[v.service_id]:[]);
     const excludeIds=v?.exclude_service_ids?.length?v.exclude_service_ids:[];
     const services=kept('services',[...includeIds,...excludeIds]);
-    const include=multi('Included services',services,includeIds,'None');
-    const exclude=multi('Excluded services',services,excludeIds,'None');
+    const include=multi(`Included ${words.services}`,services,includeIds,'None');
+    const exclude=multi(`Excluded ${words.services}`,services,excludeIds,'None');
     const length=field('Length','number',v?.length??4,{required:true,min:1,max:52});
     const unit=select('Unit',[{value:'weeks',label:'Weeks'},{value:'months',label:'Months'}],v?.unit||'weeks');
     const where=select('Department duties',[{value:'true',label:'Internal · may take duties'},{value:'false',label:'External · away'}],String(v?.department_available??true));
@@ -277,7 +278,7 @@ export function rotationBlocks(ctx:Context,initial:RotationBlock[]=[]){
   }
   (initial.length?initial:[{}]).forEach(add);
   body.addEventListener('input',total);body.addEventListener('change',total);
-  return {wrap:part('Blocks','In order. Each block needs a rotation type or a service.',body,count,el('div',{class:'actions span-2'},button('Add block',()=>add(rows.at(-1)?.read()),'secondary'))),
+  return {wrap:part('Blocks',`In order. Each block needs a rotation type or a ${words.service}.`,body,count,el('div',{class:'actions span-2'},button('Add block',()=>add(rows.at(-1)?.read()),'secondary'))),
     read:()=>rows.map(r=>r.read())};
 }
 
@@ -305,6 +306,7 @@ function trainingYears(initial:TrainingYearPeriod[],start:HTMLInputElement,end:H
  *  breach's fix); its dates and Active also change an edited record (a recurring session extended or switched on).
  *  `then`: what saving leads to next (said on the form), run after the save. */
 export function catalogueForm(ctx:Context,kind:string,row?:Row,preset?:Record<string,any>,then?:{note:string;run:()=>Promise<void>|void}){
+  const words=serviceTerms(ctx.me);
   const notice=kind==='department_content',titleNames:Record<string,string>={[kind]:singularOf(kind)};  // one source: config_kinds
   return formDialog(notice?(row?'Edit announcement':TERMS.newAnnouncement):`${row?'Edit':'New'} ${titleNames[kind]||kind}`,
     '',form=>{
@@ -315,7 +317,7 @@ export function catalogueForm(ctx:Context,kind:string,row?:Row,preset?:Record<st
     const end=field(notice?'Last day shown (optional)':kind==='mentorships'?'Last day (included, optional)':'Effective until (included)','date',preset?.ends_on||row?.ends_on||'');lastDayIncluded(end.input);
     const dates=dateRange('Dates',start,end);
     const active=check(notice?'Show this announcement':'Active for future use',preset?.active??(row?.configured_active??row?.active)!==false,kind==='locations'?'':notice?'Switch off to hide it from everyone while keeping it in history.':'Inactive records stay in history but cannot be chosen for new work.');
-    const reason=field('Change reason','text','',{maxlength:500,placeholder:'Optional note, e.g. new clinic from October'});
+    const reason=field('Change reason','text','',{maxlength:500,placeholder:`Optional note, e.g. new ${words.one} from October`});
     // Records that belong to one person (mentorship, programme membership, rotation) are created for many people at
     // once: pick them all, and one record is saved for each. Editing a saved record keeps its one person.
     let who='';
@@ -387,7 +389,7 @@ export function catalogueForm(ctx:Context,kind:string,row?:Row,preset?:Record<st
       value=()=>({name:name.input.value,programme_id:programme.input.value,kind:entryKind.input.value,starts_on:dateValue(start.input),ends_on:dateValue(end.input),description:description.input.value});
     }else if(kind==='mentorships'){
       const person=personField(row?.person_id||''),mentor=select('Mentor',peopleChoices(ctx),row?.mentor_id||''),programme=select('Programme (optional)',options(all(ctx,'programmes')),row?.programme_id||'',false);
-      const types=multi('Duty types',options(all(ctx,'assignment_types')),row?.assignment_type_ids||[],'All duty types'),clinics=multi('Clinics',options(all(ctx,'services')),row?.service_ids||[],'All clinics');
+      const types=multi('Duty types',options(all(ctx,'assignment_types')),row?.assignment_type_ids||[],'All duty types'),clinics=multi(words.label,options(all(ctx,'services')),row?.service_ids||[],words.all);
       const strength=select('Pairing',[{value:'required',label:'Required · always pair them'},{value:'preferred',label:'Preferred · pair them when possible'}],row?.strength||'preferred');
       const authority=el('small',{class:'hint',id:strength.input.id+'-authority'},'Grants no supervision authority.');
       strength.wrap.append(authority);strength.input.setAttribute('aria-describedby',authority.id);
@@ -418,12 +420,12 @@ export function catalogueForm(ctx:Context,kind:string,row?:Row,preset?:Record<st
       const includeIds=row?.include_service_ids?.length?row.include_service_ids:(row?.service_id?[row.service_id]:[]);
       const excludeIds=row?.exclude_service_ids?.length?row.exclude_service_ids:[];
       const services=kept('services',[...includeIds,...excludeIds]);
-      const include=multi('Included services',services,includeIds,'None');
-      const exclude=multi('Excluded services',services,excludeIds,'None');
+      const include=multi(`Included ${words.services}`,services,includeIds,'None');
+      const exclude=multi(`Excluded ${words.services}`,services,excludeIds,'None');
       attachEmptySetup(ctx,cohort,'cohorts','',false);
       const rotationType=select('Rotation type',options(all(ctx,'rotation_types')),row?.rotation_type_id||'',false);
       const available=select('Department availability',[{value:'true',label:'Internal rotation · may assign eligible duties'},{value:'false',label:'External rotation · unavailable for departmental duties'}],String(row?.department_available??true));
-      const impact=note('Impact preview updates as the service scope changes.');
+      const impact=note(`Impact preview updates as the ${words.service} scope changes.`);
       const refreshImpact=()=>{const name=(id:string)=>lookup(ctx,'services',id)?.name||id;const added=include.values().map(name);const removed=exclude.values().map(name);impact.textContent=`Included: ${added.length?added.join(', '):'none'} · Excluded: ${removed.length?removed.join(', '):'none'}`;};
       include.wrap.addEventListener('change',refreshImpact);exclude.wrap.addEventListener('change',refreshImpact);refreshImpact();
       available.wrap.classList.add('span-2');end.input.required=true;form.append(person.wrap,cohort.wrap,rotationType.wrap,include.wrap,exclude.wrap,impact,available.wrap,dates);
@@ -509,7 +511,7 @@ export function catalogueForm(ctx:Context,kind:string,row?:Row,preset?:Record<st
       }else if(kind==='services'){
         const mode=select('Consultation mode',[{value:'unspecified',label:'Not specified'},{value:'physical',label:'In person'},{value:'virtual',label:'Virtual'}],row?.mode||'unspecified');
         const calendar=openingHours(ctx,row);
-        const colour=colourSwatches(row?.colour||'',true,'Colours this service’s group on the schedule and calendars. Automatic picks a stable colour for you.');
+        const colour=colourSwatches(row?.colour||'',true,`Colours this ${words.service}’s group on the schedule and calendars. Automatic picks a stable colour for you.`);
         const code=codeField('services',row);
         form.append(code.wrap,mode.wrap,calendar.wrap,colour.wrap);
         value=()=>({name:name.input.value,description:description.input.value,active:active.input.checked,starts_on:dateValue(start.input),ends_on:dateValue(end.input)||null,mode:mode.input.value,calendar_id:calendar.input.value||null,colour:colour.input.value,short_code:code.input.value});
@@ -563,7 +565,7 @@ export function catalogueForm(ctx:Context,kind:string,row?:Row,preset?:Record<st
         const d:TypeDefinition=row?.definition||{};
         const shortCode=codeField('assignment_types',row);
         const purpose=select('Purpose',[{value:'staffed',label:'Staffed timed duty'},{value:'group',label:'Group activity'},{value:'protected',label:'Protected time'}],d.purpose||'staffed');
-        const missingService=missingSetup(ctx,'services','Staffed duties need a service before you can add sessions.');
+        const missingService=missingSetup(ctx,'services',`Staffed duties need a ${words.service} before you can add sessions.`);
         if(missingService)purpose.wrap.append(missingService);
         const colourTip='Colours this duty on the schedule, calendars and rotas. Automatic picks a stable colour; changing it never needs the draft refreshed.';
         const colour=colourSwatches(d.colour||'',true,'');
@@ -579,7 +581,7 @@ export function catalogueForm(ctx:Context,kind:string,row?:Row,preset?:Record<st
         defaultEnd.wrap.append(hoursDesc);defaultEnd.input.setAttribute('aria-describedby',hoursDesc.id);
         const allowedCategories=multi('Permitted ranks',rankOptions(ctx),d.allowed_category_ids||[],'Any eligible rank'),noRanks=missingSetup(ctx,'categories');if(noRanks)allowedCategories.wrap.append(noRanks);
         const allowedLocations=multi('Permitted location types',options(all(ctx,'location_types')),d.allowed_location_type_ids||[],'Any location type');
-        const shared=check('Support several services as one reviewed common duty',d.allow_shared_services||false);
+        const shared=check(`Support several ${words.services} as one reviewed common duty`,d.allow_shared_services||false);
         const sharedReason=area('Common-duty explanation',d.shared_duty_reason||'',2);
         // Extra cover: auto-schedule fills these sessions with overtime only; the second choice says what an unfilled place is.
         const extraCover=check('Extra cover: overtime only',d.extra_cover||false);
@@ -649,7 +651,7 @@ export function catalogueForm(ctx:Context,kind:string,row?:Row,preset?:Record<st
         const closes=d.close_when_all_usual_unavailable?note(TERMS.retiredCloseSetting,'info'):null;
         const needsPeople=()=>fixed.input.setCustomValidity(fixed.input.checked&&!assignees.values().length?'Choose the usual assignees first.':'');
         fixed.input.addEventListener('change',needsPeople);assignees.wrap.addEventListener('change',needsPeople);needsPeople();
-        const services=multi('Clinics and services',options(all(ctx,'services')),d.service_ids||[]);
+        const services=multi(words.series,options(all(ctx,'services')),d.service_ids||[]);
         attachEmptySetup(ctx,typ,'assignment_types');attachEmptySetup(ctx,location,'locations');
         const missingServices=missingSetup(ctx,'services');if(missingServices)services.wrap.append(missingServices);
         requireClinic(ctx,services,typ,missingServices);
@@ -1105,7 +1107,7 @@ function requireClinic(ctx:Context,services:{wrap:HTMLElement;values:()=>string[
     if(missing)missing.hidden=!need;
     const holder=services.wrap.querySelector<HTMLSelectElement|HTMLInputElement>('select[data-native],input[type=checkbox]');if(!holder)return;
     const was=holder.required;if(holder instanceof HTMLSelectElement)holder.required=need;
-    holder.setCustomValidity(need&&!services.values().length?'Choose at least one clinic':'');
+    holder.setCustomValidity(need&&!services.values().length?serviceTerms(ctx.me).required:'');
     syncProblem(holder);
     const form=services.wrap.closest('form');if(form&&was!==holder.required)markFields(form);};
   services.wrap.addEventListener('change',check);typ.input.addEventListener('change',check);check();
@@ -1126,10 +1128,10 @@ export function shiftForm(ctx:Context,data:WorkspaceData,shift?:Row,like?:{shift
     const location=select('Location',locationOptions(all(ctx,'locations')),base?.location_id||'');
     // A staffed duty needs a service (the server says so too): with only one service it is chosen already, otherwise
     // the form asks before anything is calculated or saved.
-    const serviceChoices=options(all(ctx,'services'));
+    const words=serviceTerms(ctx.me),serviceChoices=options(all(ctx,'services'));
     // The shared multi-choice field (dom.ts multi: ticks for a short list, the multi-select once it is long).
-    const services=multi('Clinics',serviceChoices,base?.service_ids||(serviceChoices.length===1?[serviceChoices[0].value]:[]));
-    const missingServices=missingSetup(ctx,'services','Staffed duties need a service.');
+    const services=multi(words.label,serviceChoices,base?.service_ids||(serviceChoices.length===1?[serviceChoices[0].value]:[]));
+    const missingServices=missingSetup(ctx,'services',`Staffed duties need a ${words.service}.`);
     if(missingServices)services.wrap.append(missingServices);
     requireClinic(ctx,services,typ,missingServices);
     const typeTiming=()=>lookup(ctx,'assignment_types',typ.input.value)?.definition?.default_timing;
@@ -1297,7 +1299,7 @@ export function shiftForm(ctx:Context,data:WorkspaceData,shift?:Row,like?:{shift
       const own=prior&&shift?{person:String(prior.person_id),times:{start:String(prior.start),end:String(prior.end),segments:((prior.segments||[]) as Row[]).map(x=>({start:String(x.start),end:String(x.end)}))},was:{start:String(shift.start),end:String(shift.end)}}:null;
       const saved=(id:string|undefined)=>prior?.id&&id?{value:id,label:fullNameOf(lookup(ctx,'people',id))}:undefined;
       const person=people.picker('Participant',{value:prior?.person_id||'',saved:saved(prior?.person_id)});
-      const participation=select('Participation role',[{value:'staff',label:'Staff member'},{value:'trainee',label:'Trainee'},{value:'supervisor',label:'Supervisor · verified capability required'}],prior?.participation||'staff');
+      const participation=select('Participation role',[{value:'staff',label:'Staff member'},{value:'trainee',label:organisationTerms(ctx.me).term_trainee},{value:'supervisor',label:organisationTerms(ctx.me).term_supervisor+' · verified capability required'}],prior?.participation||'staff');
       const overtime=check('Overtime',prior?prior.overtime||false:Boolean(lookup(ctx,'assignment_types',typ.input.value)?.definition?.extra_cover)),fixed=check('Keep assigned',prior?.fixed||false);
       // Two ideas named side by side (SR-15): Keep assigned holds this person; Lock (on the session) holds all of it.
       fixed.wrap.dataset.tip='Auto-schedule keeps this person here. Lock the session to keep everyone.';
@@ -1528,7 +1530,7 @@ export function shiftForm(ctx:Context,data:WorkspaceData,shift?:Row,like?:{shift
     if(shift)queueMicrotask(()=>{if(form.isConnected)sessionTabs(ctx,data,shift,form,person=>{addParticipant({id:'',revision:0,person_id:person,participation:'staff',start:shift.start,end:shift.end});notify('Added to this session. Check the impact below, then save.');});});
     // The save message offers Undo. When saving without someone, it also offers the fill panel.
     return async()=>{const told=cutSaid;if(needsClinic(lookup(ctx,'assignment_types',typ.input.value))&&!services.values().length)
-        throw new Error(serviceChoices.length?'Choose at least one clinic.':'A staffed duty needs at least one service. Add services in Configuration first.');
+        throw new Error(serviceChoices.length?words.required+'.':`A staffed duty needs at least one ${words.service}. Add ${words.services} in Configuration first.`);
       // Save pressed while the people list is on its way waits for it. A form that is held says why by itself.
       if(rows.length&&reads.valid())await untilLoaded(form,{...people,name:'the people list',allowed:reads.requireAccess,
         chosen:()=>JSON.stringify([shiftAt({start:dateValue(start.input),end:dateValue(end.input)}),clockPicks()])});
@@ -1544,28 +1546,29 @@ export function shiftForm(ctx:Context,data:WorkspaceData,shift?:Row,like?:{shift
 export function relationshipForm(ctx:Context,kind:'membership'|'eligibility'|'grant',person?:Row,saved?:()=>void){
   // The page's words (P-03): Add rank · Authorise clinics · Grant skill. The governance line stays visible: it limits
   // what the record means, so it is not cut with the other helper text.
-  const titles={membership:'Add rank',eligibility:'Authorise clinics',grant:'Grant skill'};
+  const words=serviceTerms(ctx.me),rank=rankTerms(ctx.me);
+  const titles={membership:rank.add,eligibility:`Authorise ${words.many}`,grant:'Grant skill'};
   const list=kind==='membership'?'categories':kind==='eligibility'?'services':'capabilities';
-  const said={membership:'Rank added.',eligibility:'Clinic authorised.',grant:'Skill granted.'};
+  const said={membership:rank.added,eligibility:`${words.singular} authorised.`,grant:'Skill granted.'};
   formDialog(titles[kind],'Membership labels do not establish clinical authority. Clinical records require an authorised credentialer.',form=>{
     const who=select('Person',peopleChoices(ctx),person?.id||'');
     attachEmptySetup(ctx,who,'people','',!person&&!all(ctx,'people').length);
-    const category=select(kind==='membership'?TERMS.rank:'Skill',options(all(ctx,list)));
+    const category=select(kind==='membership'?rank.label:'Skill',options(all(ctx,list)));
     if(kind!=='eligibility')attachEmptySetup(ctx,category,list,'',false);
     const start=field('From','date',departmentToday(),{required:true}),end=field('Last day (optional)','date','');lastDayIncluded(end.input);
-    const service=select('Only at clinic',options(all(ctx,'services')),'',false),evidence=area('Evidence you checked','');
+    const service=select(`Only at ${words.one}`,options(all(ctx,'services')),'',false),evidence=area('Evidence you checked','');
     // Onboarding usually covers several clinics: eligibility takes many clinics, one record each, same dates.
-    const services=kind==='eligibility'?multi('Clinics',options(all(ctx,'services')),[],'Choose one or more clinics'):null;
+    const services=kind==='eligibility'?multi(words.label,options(all(ctx,'services')),[],'Choose one or more '+words.many):null;
     const scopeKind=kind==='eligibility'?select('Permission scope',[
-      {value:'service',label:'Each service separately'},
-      {value:'composite',label:'Exact shared service combination'},
+      {value:'service',label:`Each ${words.service} separately`},
+      {value:'composite',label:`Exact shared ${words.service} combination`},
     ],'service'):null;
     const dutyMode=kind==='eligibility'?select('Duty mode',[{value:'any',label:'Regular and overtime'},
       {value:'regular',label:'Regular duties only'},{value:'overtime',label:'Overtime duties only'}],'any'):null;
     const choice=services?services.wrap:category.wrap;
     // Nothing to choose yet (P-24): say what is missing and where it is set up, instead of an empty required field.
     // Judged by the choices offered: a retired rank or skill is still a choice for historical dates.
-    const none=!all(ctx,list).length,missing=none?missingSetup(ctx,list)||el('p',{class:'hint missing-setup',role:'status'},`No ${kind==='grant'?'skills':kind==='membership'?'ranks':'clinics'} yet. An admin sets these up in Configuration.`):null;
+    const none=!all(ctx,list).length,missing=none?missingSetup(ctx,list)||el('p',{class:'hint missing-setup',role:'status'},`No ${kind==='grant'?'skills':kind==='membership'?'ranks':words.many} yet. An admin sets these up in Configuration.`):null;
     if(missing)choice.append(missing);
     // Scheduling requires a current rank (department membership) as well as clinic eligibility: surface it only when missing.
     const rankHint=kind==='eligibility'?el('div',{class:'span-2'}):null;
@@ -1573,15 +1576,15 @@ export function relationshipForm(ctx:Context,kind:'membership'|'eligibility'|'gr
       // Add rank opens over this form, which keeps what is chosen here and reads the rank once it is saved.
       const syncRankHint=()=>{
         rankHint.replaceChildren();
-        const missingRanks=missingSetup(ctx,'categories','People also need a current rank (department membership) before they can be scheduled.');
+        const missingRanks=missingSetup(ctx,'categories',`People also need a current ${rank.one} (department membership) before they can be scheduled.`);
         if(missingRanks){rankHint.hidden=false;rankHint.append(missingRanks);return;}
         const pid=person?.id||who.input.value;
         if(!pid){rankHint.hidden=true;return;}
         const target=person||lookup(ctx,'people',pid),day=departmentToday();
         const ranked=Boolean((target?.current_category_ids||[]).length||all(ctx,'memberships').some(m=>m.person_id===pid&&activeOn(m,day)));
         if(ranked){rankHint.hidden=true;return;}
-        const line=el('p',{class:'hint missing-setup',role:'status'},'This person has no current rank (department membership) yet — they also need a rank before they can be scheduled. ');
-        if(ctx.permits(CAPABILITY.ADMIN,CAPABILITY.COORDINATOR))line.append(formButton('Add rank',()=>relationshipForm(ctx,'membership',target,syncRankHint),'link-button'));
+        const line=el('p',{class:'hint missing-setup',role:'status'},`This person has no current ${rank.one} (department membership) yet — they also need a ${rank.one} before they can be scheduled. `);
+        if(ctx.permits(CAPABILITY.ADMIN,CAPABILITY.COORDINATOR))line.append(formButton(rank.add,()=>relationshipForm(ctx,'membership',target,syncRankHint),'link-button'));
         rankHint.hidden=false;rankHint.append(line);
       };
       if(!person)who.input.addEventListener('change',syncRankHint);
@@ -1592,14 +1595,14 @@ export function relationshipForm(ctx:Context,kind:'membership'|'eligibility'|'gr
       ...(scopeKind?[scopeKind.wrap]:[]),choice,...(dutyMode?[dutyMode.wrap]:[]),dateRange('Dates',start,end),...(rankHint?[rankHint]:[]));
     if(kind==='grant'){evidence.input.required=true;evidence.input.minLength=3;evidence.input.maxLength=500;form.append(service.wrap,evidence.wrap);}
     if(services)return async()=>{
-      const ids=services.values();if(!ids.length)throw new Error(none?'Set up clinics first.':'Choose at least one clinic.');
+      const ids=services.values();if(!ids.length)throw new Error(none?`Set up ${words.many} first.`:words.required+'.');
       const scoped=scopeKind?.input.value==='composite';
-      if(scoped&&ids.length<2)throw new Error('Choose at least two services for an exact shared-service permission.');
+      if(scoped&&ids.length<2)throw new Error(`Choose at least two ${words.services} for an exact shared-${words.service} permission.`);
       const mode=dutyMode?.input.value||'any';
       const items=scoped ? [{payload:{service_id:ids[0],scope_service_ids:ids,duty_mode:mode}}]
         : ids.map(id=>({payload:{service_id:id,duty_mode:mode}}));
-      await runBulk({collection:'eligibilities',noun:['clinic permission','clinic permissions'],message:ids.length>1?'{n} clinics authorised.':said.eligibility,
-        onDone:()=>ctx.refresh(),body:{item_kind:'eligibility.create',common:{person_id:who.input.value,starts_on:dateValue(start.input),ends_on:dateValue(end.input)||null},items,reason:'Clinic permissions authorised'}});};
+      await runBulk({collection:'eligibilities',noun:[`${words.one} permission`,`${words.one} permissions`],message:ids.length>1?`{n} ${words.many} authorised.`:said.eligibility,
+        onDone:()=>ctx.refresh(),body:{item_kind:'eligibility.create',common:{person_id:who.input.value,starts_on:dateValue(start.input),ends_on:dateValue(end.input)||null},items,reason:`${words.singular} permissions authorised`}});};
     // Claim the command's Undo immediately. formInto closes on the receipt, before any follow-up read.
     if(kind==='grant'){
       refreshAfterSave(form,ctx,'Saved. Could not refresh the person’s records. ');
@@ -1614,10 +1617,11 @@ export function relationshipForm(ctx:Context,kind:'membership'|'eligibility'|'gr
 }
 
 export function programmeEligibilityForm(ctx:Context){
-  formDialog('Authorise programme eligibility','Choose the dated roster and services. Only a credentialer can save clinical permissions.',form=>{
+  const words=serviceTerms(ctx.me);
+  formDialog('Authorise programme eligibility',`Choose the dated roster and ${words.services}. Only a credentialer can save clinical permissions.`,form=>{
     const programme=select('Programme',options(all(ctx,'programmes')));
     attachEmptySetup(ctx,programme,'programmes','',false);
-    const services=multi('Eligible services',options(all(ctx,'services')),[]);
+    const services=multi(`Eligible ${words.services}`,options(all(ctx,'services')),[]);
     const start=field('Valid from','date',departmentToday(),{required:true});
     const end=field('Valid until (included)','date','',{required:true});lastDayIncluded(end.input);
     const reason=area('Verification evidence or source','');reason.input.required=true;reason.input.minLength=3;reason.input.maxLength=500;
@@ -2331,7 +2335,7 @@ export async function policyForm(ctx:Context,rotationTypeId='',scope:RuleScope={
         const weekendDays=field('Weekend length in days','number',given.weekend_days??weekend.weekend_days,{min:1,max:3,required:true});
         const overtime=select('Overtime',[{value:'include',label:'Counted with ordinary duties'},{value:'exclude',label:'Not counted'},{value:'only',label:'Only overtime is counted'}],given.overtime||'include');
         const types=multi('Duty types counted',options(all(ctx,'assignment_types')),given.assignment_type_ids||[],'Every duty type');
-        const participation=multi('Roles counted',[{value:'staff',label:'Staff'},{value:'trainee',label:'Trainee'},{value:'supervisor',label:'Supervisor'}],given.participation||[],'Every role');
+        const participation=multi('Roles counted',[{value:'staff',label:'Staff'},{value:'trainee',label:organisationTerms(ctx.me).term_trainee},{value:'supervisor',label:organisationTerms(ctx.me).term_supervisor}],given.participation||[],'Every role');
         const limits=quotaLimits(given);
         const blockStart=field('From','date',given.starts_on||dateValue(start.input),{required:true}),blockEnd=field('Until (included)','date',given.ends_on||'',{required:true});lastDayIncluded(blockEnd.input);
         // One rule covers every week or month of the dates: no per-week copies.
@@ -2569,9 +2573,9 @@ export function audienceFields(ctx:Context,given?:Row){
   const who=select('For',[{value:'everyone',label:'Everyone in the department'},{value:'some',label:'People matching conditions'}],a.everyone?'everyone':'some');
   const roleChoices=preserveStoredRoleChoices(DEPARTMENT_MEMBER_ROLES.map(r=>({value:r,label:roleLabel(r)})),[...storedRoles]);
   const fields:ConditionField[]=[
-    {key:'category_ids',label:'Rank',choices:rankOptions(ctx)},
+    {key:'category_ids',label:organisationTerms(ctx.me).term_rank,choices:rankOptions(ctx)},
     {key:'roles',label:'Role',choices:roleChoices},
-    {key:'service_ids',label:'Clinic they can work',choices:[...options(all(ctx,'services')),...tagChoices(ctx,'service_ids')]},
+    {key:'service_ids',label:`${serviceTerms(ctx.me).singular} they can work`,choices:[...options(all(ctx,'services')),...tagChoices(ctx,'service_ids')]},
     {key:'programme_ids',label:'Programme',choices:[...options(all(ctx,'programmes')),...tagChoices(ctx,'programme_ids')]},
     {key:'capability_ids',label:'Skill',choices:options(all(ctx,'capabilities'))},
     // Tags by record (a person's tags follow them); older notices may name a tag as text.

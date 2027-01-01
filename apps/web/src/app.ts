@@ -6066,7 +6066,7 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
           const seesAway=permits(CAPABILITY.COORDINATOR,CAPABILITY.APPROVER);let awayFailed:unknown=null;
           const [layouts]=await Promise.all([layoutsCode.load(),loadStyle('wb_layouts.css')]);
           if(mySerial!==renderSerial)return;
-          const leave=seesAway?await (()=>{const l=scheduleLeave(me!,period.days[0],addDays(period.days.at(-1)!,1),pVisibleData);return Promise.resolve(l.data??l.p).catch(e=>{if(sessionChanged(e))throw e;awayFailed=e;return null;});})():null;
+          const leave=seesAway&&wb!.showsAwayCount(pBoard.view)?await (()=>{const l=scheduleLeave(me!,period.days[0],addDays(period.days.at(-1)!,1),pVisibleData);return Promise.resolve(l.data??l.p).catch(e=>{if(sessionChanged(e))throw e;awayFailed=e;return null;});})():null;
           if(mySerial!==renderSerial)return;
           if(!awayFailed){
             const awayDays=leave&&layouts.awayByDay(leave.availability,zone());
@@ -6596,7 +6596,8 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
       const yearDays=schedView==='year'?withStale(await summaries(yearPath),w?.id||'',yearHolds):null;
       // The week's other days are a help beside the day: a slow or failed read leaves their numbers out, never the day itself.
       const weekDays=schedView==='day'&&drawnNow.length===unfiltered.length&&!weekView.onlyOpen&&!weekView.onlyIssues?summaries(weekPath).catch(()=>null):null;
-      const leave=!seesAway||yearDays&&board!.view.yearShow!=='away'?null:await(yearDays?leaveRead(`${of}-01-01`,`${of+1}-01-01`):leaveRead(schedView==='day'?week[0]:period.days[0],addDays(schedView==='day'?week[6]:period.days.at(-1)!,1)));if(mySerial!==renderSerial)return;
+      const needsAway=yearDays?board!.view.yearShow==='away':newLayout!=='month'||wb!.showsAwayCount(board!.view);
+      const leave=!seesAway||!needsAway?null:await(yearDays?leaveRead(`${of}-01-01`,`${of+1}-01-01`):leaveRead(schedView==='day'?week[0]:period.days[0],addDays(schedView==='day'?week[6]:period.days.at(-1)!,1)));if(mySerial!==renderSerial)return;
       const awayDays=leave&&layouts.awayByDay(leave.availability,zone());
       if(yearDays){const pubs=yearDays.sources.filter(s=>s.kind==='published');exportServerState=resolveServerExport(pubs as never);exportRota??=exportServerState.rota;if(!w)viewPanel.dataset.published=publishedNow();}
       const session=(id:string)=>visibleData.shifts.find(s=>String(s.id)===id);

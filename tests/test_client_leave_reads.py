@@ -8,6 +8,48 @@ import subprocess
 from .test_client_autoschedule_live import FAKE_DOM, GLOBALS
 
 
+def test_month_and_its_incremental_edits_read_only_visible_away_counts(client_modules):
+    """Exercise both reads in schedulePage with cold leave data and the same toggles on each role."""
+    from .test_client_app_fragments import cut, node
+
+    source = (client_modules / 'app.js').read_text(encoding='utf-8')
+    permits = cut(source, r'\n(const permits = [^\n]+)')
+    start = r'(const seesAway = [^\n]+\s*let awayFailed = null;\s*'
+    patch = cut(source, start + r'const \[layouts\] = .*?)(?=\s*if \(!awayFailed\))')
+    full = cut(source, start + r'const leaveRead = .*?)(?=\s*const \[layouts,)')
+    full += cut(source, r'\n\s*const weekDays = schedView [^\n]+(\s+.*?)(?=\s*const awayDays = )')
+    result = node(GLOBALS + f"""
+const load=name=>import({json.dumps(client_modules.as_uri())}+'/'+name+'.js');
+const wb=await load('wb_schedule'),layouts=await load('schedule_layouts'),{{scheduleLeave}}=await load('schedule_data'),
+      {{CAPABILITY,hasAccess}}=await load('dom'),{{addDays}}=await load('planner_logic'),{{sessionChanged}}=await load('api');
+const layoutsCode={{load:()=>layouts}},loadStyle=()=>null,mySerial=1,renderSerial=1;
+const me={{identity_id:'i',department:{{id:'d'}},organisation:{{timezone:'UTC',input_revision:1,availability_revision:1}}}};
+{permits}
+const period={{days:['2026-10-01','2026-10-31']}},schedView='month',newLayout='month',yearDays=null;
+const view={{head:{{}},layers:{{}}}},board={{view}},pBoard=board;
+const visibleData={{current_input_revision:1,current_availability_revision:1}},pVisibleData=visibleData;
+let sent=0;
+globalThis.fetch=async()=>{{sent++;return Response.json({{availability:[],availability_partial:false}});}};
+const out=[];
+for(const draw of [async()=>{{{full}return !!leave;}},async()=>{{{patch}return !!leave;}}]){{
+  for(const role of ['coordinator','approver','staff']){{
+    me.roles=[role];
+    const reads=[];
+    for(const [leave,away] of [[false,true],[true,false],[false,false],[true,true]]){{
+      view.layers.leave=leave;view.head.away=away;
+      visibleData.current_availability_revision++;
+      const before=sent;
+      reads.push([await draw(),sent-before]);
+    }}
+    out.push(reads);
+  }}
+}}
+console.log(JSON.stringify(out));""")
+    hidden = [False, 0]
+    planner = [hidden, hidden, hidden, [True, 1]]
+    assert result == [planner, planner, [hidden] * 4] * 2
+
+
 def test_a_changed_leave_display_setting_reads_leave_again(client_modules):
     schedule = (client_modules/'schedule.js').as_uri()
     script = (

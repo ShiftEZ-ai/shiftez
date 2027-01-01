@@ -143,14 +143,10 @@ def _prune_dead_workspace_json_entries():
 
 
 def _merge_vary(headers, token="Accept-Encoding"):
-    existing_key = next((key for key in headers if key.lower() == "vary"), None)
-    if existing_key is None:
-        headers["Vary"] = token
-        return
-    parts = [part.strip() for part in str(headers[existing_key]).split(",") if part.strip()]
-    if not any(part.lower() == token.lower() for part in parts):
-        parts.append(token)
-        headers[existing_key] = ", ".join(parts)
+    key = "Vary" if "Vary" in headers else next((k for k in headers if k.lower() == "vary"), "Vary")
+    value = headers.get(key, "")
+    if token.lower() not in [part.strip() for part in value.lower().split(",")]:
+        headers[key] = f"{value}, {token}" if value else token
 
 
 def workspace_json_response(value, *, cache_key, headers=None, gzip_accepted=False):
@@ -203,7 +199,7 @@ def _workspace_cached_response(cached, *, cache_key, headers, gzip_accepted):
     body, compressed = cached
     response_headers = dict(headers or {})
     if len(body) >= 1024:
-        _merge_vary(response_headers, "Accept-Encoding")
+        _merge_vary(response_headers)
     if gzip_accepted and len(body) >= 1024:
         if compressed is None:
             compressed = gzip.compress(body, compresslevel=4, mtime=0)
@@ -219,7 +215,6 @@ def _workspace_cached_response(cached, *, cache_key, headers, gzip_accepted):
                             _, evicted = _WORKSPACE_JSON_CACHE.popitem(last=False)
                             _WORKSPACE_JSON_BYTES -= _workspace_entry_bytes(evicted)
         response_headers["Content-Encoding"] = "gzip"
-        _merge_vary(response_headers, "Accept-Encoding")
         response_headers["Content-Length"] = str(len(compressed))
         body = compressed
     return Response(content=body, media_type="application/json", headers=response_headers)

@@ -2793,7 +2793,7 @@ def create_app(settings: Settings | None = None, engine=None):
             require_role(actor, "coordinator", "approver", "programme_lead", "auditor")
             from .read_io import accepted_encodings
             from .serialization import cached_workspace_json_response, workspace_cache_key, workspace_json_response
-            from .services.conditional_reads import conditional_response
+            from .services.conditional_reads import conditional_json_headers
             from .services.workspace_reads import workspace_list_etag
             archived_only = archived_only or archived
             max_days = settings.workspace_read_max_days
@@ -2802,7 +2802,7 @@ def create_app(settings: Settings | None = None, engine=None):
                               max_days]
             etag_meta = {}
             tag, today = workspace_list_etag(db, actor, representation, metadata_out=etag_meta)
-            cached = conditional_response(request, tag)
+            cached = conditional_json_headers(request, tag)
             if isinstance(cached, Response):
                 return cached
             use_byte_cache = not q.strip() and search_options is None
@@ -3017,7 +3017,7 @@ def create_app(settings: Settings | None = None, engine=None):
                                revision: int | None = Query(None, ge=0),
                                fingerprint: str | None = Query(None, max_length=128)):
         from .services.rota_summary import workspace_fix_list
-        from .services.conditional_reads import conditional_response, revision_etag
+        from .services.conditional_reads import conditional_json_headers, revision_etag
         from .services.workspace_reads import fast_etag
         with transaction(engine) as db:
             actor = actor_for(request, db)
@@ -3029,7 +3029,7 @@ def create_app(settings: Settings | None = None, engine=None):
             if view != 'full':
                 tag_values += (view, revision, fingerprint)
             tag = revision_etag("workspace-fix-list-6", *tag_values)
-            cached = conditional_response(request, tag)
+            cached = conditional_json_headers(request, tag)
             if isinstance(cached, Response):
                 return cached
             response.headers.update(cached)
@@ -3089,7 +3089,7 @@ def create_app(settings: Settings | None = None, engine=None):
     def get_workspace_summary(workspace_id: str, request: Request, response: Response, group_version_id: s.ID | None = None,
                               view: Literal["full", "causes", "worker"] = "full"):
         from .services.rota_summary import workspace_cause_summary, workspace_summary
-        from .services.conditional_reads import conditional_response
+        from .services.conditional_reads import conditional_json_headers
         from .services.workspace_reads import summary_etag, worker_summary_etag
         with transaction(engine) as db:
             actor = actor_for(request, db)
@@ -3101,7 +3101,7 @@ def create_app(settings: Settings | None = None, engine=None):
             else:
                 full_view = 'causes' if view == 'causes' else 'full'
                 tag = summary_etag(db, actor, workspace, full_view, group_version_id)
-            cached = conditional_response(request, tag)
+            cached = conditional_json_headers(request, tag)
             if isinstance(cached, Response):
                 return cached
             response.headers.update(cached)
@@ -3358,10 +3358,10 @@ def create_app(settings: Settings | None = None, engine=None):
             require_role(actor, "coordinator", "approver", "programme_lead", "auditor")
             from .read_io import accepted_encodings
             from .serialization import cached_workspace_json_response, workspace_cache_key, workspace_json_response
-            from .services.conditional_reads import conditional_response
+            from .services.conditional_reads import conditional_json_headers
             from .services.workspace_reads import load_workspace_and_rule_map_etag
             workspace, tag, meta = load_workspace_and_rule_map_etag(db, actor, workspace_id)
-            cached = conditional_response(request, tag)
+            cached = conditional_json_headers(request, tag)
             if isinstance(cached, Response):
                 return cached
             cache_key = workspace_cache_key(db, actor, workspace.id, 'rule_map', tag)
@@ -3569,8 +3569,8 @@ def create_app(settings: Settings | None = None, engine=None):
                           shift_id: list[s.ID] = _edit_shift_id_query,
                           wire: Literal["full", "compact"] | None = None):
         """`part=edit`: of the same days, only what `shift_id` names, with the rota's outline (workspace_detail.edited)."""
-        from .serialization import _merge_vary, compact_shifts_payload
-        from .services.conditional_reads import conditional_json, conditional_response, revision_etag
+        from .serialization import compact_shifts_payload, fast_json_response
+        from .services.conditional_reads import conditional_json_headers, revision_etag
         from .services.workspace_reads import fast_etag, part_etag
         # An edit's sessions, findings and outline are drawn as one: they describe one committed state.
         one_state = query.part == 'edit' and engine.dialect.name == 'postgresql'
@@ -3588,21 +3588,15 @@ def create_app(settings: Settings | None = None, engine=None):
                 tag = part_etag(db, actor, workspace, query, settings)
             if wire_mode == 'compact':
                 tag = revision_etag("workspace-part-wire-compact", tag)
-            cached = conditional_response(request, tag)
+            extra_vary = "X-Shift-Wire" if query.part in ('shifts', 'edit') else None
+            cached = conditional_json_headers(request, tag, extra_vary=extra_vary)
             if isinstance(cached, Response):
-                if query.part in ('shifts', 'edit'):
-                    _merge_vary(cached.headers, "X-Shift-Wire")
                 return cached
-            response.headers.update(cached)
             body = (workspace_detail.edited(db, actor, workspace, query, settings, shift_id) if query.part == 'edit'
                     else workspace_detail.part(db, actor, workspace, query, settings))
             if wire_mode == 'compact':
                 body = compact_shifts_payload(body, field='items')
-            reply = conditional_json(
-                request, body, actor, tag=tag,
-                extra_vary="X-Shift-Wire" if query.part in ('shifts', 'edit') else None,
-            )
-            return reply
+            return fast_json_response(body, headers=cached)
 
     @app.get('/api/workspaces/{workspace_id}/baseline', response_model=s.WorkspaceBaselineResponse)
     def get_workspace_baseline(workspace_id: str, request: Request):
@@ -3706,8 +3700,8 @@ def create_app(settings: Settings | None = None, engine=None):
             db.info['_request_parents'] = {}
             actor = actor_for(request, db)
             workspace = require_read(db, actor, workspace_id)
-            from .serialization import _merge_vary, compact_shifts_payload
-            from .services.conditional_reads import conditional_json, conditional_response, revision_etag
+            from .serialization import compact_shifts_payload
+            from .services.conditional_reads import conditional_json, conditional_json_headers, revision_etag
             from .services.workspace_reads import fast_etag
             from .snapshots import fingerprints as read_fingerprints
             etag_meta = {}
@@ -3725,16 +3719,13 @@ def create_app(settings: Settings | None = None, engine=None):
                 tag = revision_etag("workspace-" + view, tag)
             if wire_mode == 'compact':
                 tag = revision_etag("workspace-wire-compact", tag)
-            cached = conditional_response(request, tag)
+            cached = conditional_json_headers(request, tag, extra_vary="X-Shift-Wire" if view != 'compact' else None)
             if isinstance(cached, Response):
-                if view != 'compact':
-                    _merge_vary(cached.headers, "X-Shift-Wire")
                 return cached
             if view == 'compact':
                 detail = workspace_detail.compact(db, actor, workspace, current=current_fingerprint,
                                                   review_progress=review_progress, etag_meta=etag_meta)
                 return conditional_json(request, s.WorkspaceCompactDetail.model_validate(detail), actor, tag=tag)
-            _merge_vary(cached, "X-Shift-Wire")
             from .read_io import accepted_encodings
             from .serialization import cached_workspace_json_response, workspace_cache_key
             cache_view = f"{view}:compact" if wire_mode == 'compact' else view

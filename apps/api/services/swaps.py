@@ -704,7 +704,8 @@ class Eligibility:
             target_overrides=inherited_adjustments(publication, 'target_overrides'))
         # Quotas count these copied duties as the candidate amendment's own work.
         own = [{**shift, 'workspace_id': preview.id} for shift in in_force_snapshot(db, publication)["shifts"]]
-        data = domain_snapshot(db, preview, own_shifts=own, include_fairness=False)
+        # These in-memory trials never publish a fingerprint or an input manifest.
+        data = domain_snapshot(db, preview, own_shifts=own, include_fairness=False, include_manifest=False)
         from packages.domain.conditions import active_rules
         if any(p['status'] == 'active'
                and p['definition'].get('severity') == 'mandatory'
@@ -713,18 +714,17 @@ class Eligibility:
                and p['definition']['rule'].get('share_bound') == 'maximum'
                and p['definition']['rule'].get('period') != 'rota'
                for p in active_rules(data['policies'], context=data)):
-            data = domain_snapshot(db, preview, own_shifts=own, include_fairness=True)
+            data = domain_snapshot(db, preview, own_shifts=own, include_fairness=True, include_manifest=False)
         if not absences:
             data['availability'] = []
             data['rotations'] = [{**row, 'department_available': True} for row in data['rotations']]
             data.pop('rotation_leave_availability', None)
-        original_focus = data['focus_ids']
-        from .published_changes import validation_scope
-        validation_scope(db, preview, data, own=own)
-        data['focus_ids'] = original_focus
-        data.pop("_published_session_checks", None)
-        data.pop("person_rule_subjects", None)
-        data.pop("quota_subjects", None)
+        # Every own session is an exact copy of the in-force publication. There are no staged
+        # changes in this new workspace. Keep the issued evidence without computing a whole
+        # amendment's affected people and sessions: pair_errors supplies each trial's scope.
+        data['_issued_type_versions'] = {shift['id'] for shift in own}
+        data['_published_sessions'] = own
+        data['_staged_absences'] = set()
         from packages.domain.recurrence import fixed_schedule_people
         fixed_people = fixed_schedule_people(data)
         from .staffing import people_index
@@ -1118,6 +1118,18 @@ class Eligibility:
         }
         return reasons.get(finding['code'], 'This swap fails a required scheduling check. Ask the coordinator to arrange cover.')
 
+    def staying_participant_away(self, first_id):
+        """An unexcused absence on the offered session survives every exchange and supervision choice."""
+        from packages.domain.assignment_override import has_override_reason
+        from packages.domain.validation import unavailability_overlaps
+        shift, _ = self.assignments[first_id]
+        # Capacity closures may be projected again when participants change.
+        if shift['id'] not in self.focus or self.data.get('_series_state_cache', {}).get('has_capacity_evidence'):
+            return False
+        return any(p['id'] != first_id and not has_override_reason(p)
+                   and any(unavailability_overlaps(self.data, p['person_id'], aware(p['start']), aware(p['end'])))
+                   for p in shift['participants'])
+
     def recipient(self, first_id, person_id, expires_at=None, kind="exchange"):
         if kind == "give":
             return self.pair(first_id, None, expires_at, recipient_id=person_id, public_only=True)
@@ -1161,8 +1173,22 @@ def read_option(actor, result):
     """A refusal can disclose a colleague's return duties even when the finding names the reader."""
     if result["eligible"] or can_read_private_time(actor):
         return result
+    return neutral_refusal()
+
+
+def neutral_refusal():
     return {"eligible": False, "message": COLLEAGUE_NOT_FREE_MESSAGE,
             "findings": [{"code": COLLEAGUE_NOT_FREE, "message": COLLEAGUE_NOT_FREE_MESSAGE}]}
+
+
+def recipient_options(actor, preview, first_id, people, kind):
+    # Only this staff list collapses every refusal (even no return duty) to the same answer.
+    # Planners, invitation audiences and commands still need the ordered, return-specific findings.
+    blocked = (not can_read_private_time(actor) and preview.older_problems_stop
+               and preview.staying_participant_away(first_id))
+    return [{"id": person.id, "display_name": person.display_name,
+             **(neutral_refusal() if blocked else read_option(actor, preview.recipient(first_id, person.id, kind=kind)))}
+            for person in people]
 
 
 def require_eligible(result):
@@ -2173,9 +2199,7 @@ def options(db, actor, assignment_id=None, swap_id=None, recipient_id=None, kind
             assignment_id = participant.id
         assignments = [summary(pub, a.id, indexes[pub.id]) for a, pub in entries[:200]]
         preview = Eligibility(db, publication, audience=True, reader=staff_reader(actor)) if assignment_id else None
-        recipients = [{"id": person.id, "display_name": person.display_name,
-                       **read_option(actor, preview.recipient(assignment_id, person.id, kind=kind))}
-                      for person in people[:500] if assignment_id]
+        recipients = recipient_options(actor, preview, assignment_id, people[:500], kind) if assignment_id else []
         if recipient_id:
             recipient = next((person for person in recipients if person["id"] == recipient_id), None)
             require(recipient is not None, "NOT_FOUND", "Choose an active departmental staff recipient", 404)

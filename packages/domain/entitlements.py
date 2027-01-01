@@ -21,6 +21,9 @@ JOB_RESOURCES = {
 }
 
 
+_Phase = Literal["trial", "paid"]
+
+
 class _Binding(BaseModel, extra="forbid", strict=True, frozen=True):
     organisation_id: ID
     subscription_id: ID
@@ -28,8 +31,14 @@ class _Binding(BaseModel, extra="forbid", strict=True, frozen=True):
 
 
 class _Subscription(_Binding):
+    activated_on: date | None
     revision: PlanCount
     limits: dict[str, object]
+
+    @property
+    def phase(self) -> _Phase:
+        # Paid subscriptions predating the agreement counter also have agreement zero.
+        return "trial" if self.activated_on is None else "paid"
 
 
 class _SnapshotLimits(PlanLimitValues, frozen=True):
@@ -48,6 +57,7 @@ class _PlanSnapshot(BaseModel, extra="forbid", strict=True, frozen=True):
 
 
 class _Override(_Binding):
+    phase: _Phase
     trial_revision: PlanCount | None = None
     plan: _PlanSnapshot | None = None
     # Keep omissions sparse even on a round trip. A defaulted null would grant unlimited use.
@@ -55,7 +65,7 @@ class _Override(_Binding):
 
     @model_validator(mode="after")
     def validate_override(self) -> Self:
-        if (self.agreement == 0) != (self.trial_revision is not None):
+        if (self.phase == "trial") != (self.trial_revision is not None):
             raise ValueError("Only trial overrides require a trial revision")
         if not self.choices.keys() <= RESOURCE_KEYS:
             raise ValueError("Unknown quota resource")
@@ -83,8 +93,8 @@ def resolve_entitlements(organisation_id: str, subscription: Mapping | None,
                          override: Mapping | None = None) -> EffectiveEntitlements:
     """Resolve saved limits only. Malformed or foreign records raise ValueError, never fall back.
 
-    A well-formed override for a previous subscription or agreement is stale. Trial plan
-    changes keep agreement zero, so any change to the trial revision also expires the override.
+    A well-formed override for a previous subscription, phase or agreement is stale.
+    Trial plan changes keep the agreement, so any trial revision change also expires it.
     Subscription status and permission checks remain the caller's responsibility.
     """
     _ORGANISATION_ID.validate_python(organisation_id, strict=True)
@@ -97,7 +107,8 @@ def resolve_entitlements(organisation_id: str, subscription: Mapping | None,
     if record is None:
         return EffectiveEntitlements(_effective_limits(current.limits), "none")
     if (record.subscription_id != current.subscription_id or record.agreement != current.agreement
-            or (current.agreement == 0 and record.trial_revision != current.revision)):
+            or record.phase != current.phase
+            or (record.phase == "trial" and record.trial_revision != current.revision)):
         return EffectiveEntitlements(_effective_limits(current.limits), "stale")
     return EffectiveEntitlements(_effective_limits(current.limits, record), "applied")
 

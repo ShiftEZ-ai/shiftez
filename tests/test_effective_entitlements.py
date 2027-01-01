@@ -1,5 +1,6 @@
 """Pure resolution of saved limits. All identifiers and terms are synthetic."""
 from copy import deepcopy
+from datetime import date, datetime
 
 import pytest
 
@@ -11,12 +12,15 @@ SUB = '00000000-0000-0000-0000-000000000002'
 PLAN = '00000000-0000-0000-0000-000000000003'
 OTHER = '00000000-0000-0000-0000-000000000004'
 BINDING = {'organisation_id': ORG, 'subscription_id': SUB, 'agreement': 1}
+PAID_BINDING = {**BINDING, 'phase': 'paid'}
 AGREED = dict.fromkeys(RESOURCE_KEYS, 12)
-CURRENT = {**BINDING, 'revision': 3, 'limits': AGREED}
+CURRENT = {**BINDING, 'activated_on': date(2025, 1, 1), 'revision': 3, 'limits': AGREED}
 SNAPSHOT = {'plan_id': PLAN, 'revision': 2, 'limits': dict.fromkeys(RESOURCE_KEYS, 6)}
-OVERRIDE = {**BINDING, 'choices': {'people': None}}
-TRIAL = {**CURRENT, 'agreement': 0}
-TRIAL_OVERRIDE = {**OVERRIDE, 'agreement': 0, 'trial_revision': TRIAL['revision']}
+OVERRIDE = {**PAID_BINDING, 'choices': {'people': None}}
+LEGACY_PAID = {**CURRENT, 'agreement': 0}
+LEGACY_OVERRIDE = {**OVERRIDE, 'agreement': 0}
+TRIAL = {**LEGACY_PAID, 'activated_on': None}
+TRIAL_OVERRIDE = {**LEGACY_OVERRIDE, 'phase': 'trial', 'trial_revision': TRIAL['revision']}
 
 
 @pytest.mark.parametrize('limits', [{}, {'people': 1}, {'departments': None, 'solver_jobs': MAX_DB_INT}, AGREED])
@@ -45,7 +49,7 @@ def test_absent_subscription_is_distinct_from_unlimited_and_cannot_be_overridden
 @pytest.mark.parametrize('value', [None, 1, MAX_DB_INT])
 @pytest.mark.parametrize('plan', [None, SNAPSHOT])
 def test_only_explicit_choices_replace_the_agreement_or_entire_snapshot(resource, value, plan):
-    record = {**BINDING, 'plan': deepcopy(plan), 'choices': {resource: value}}
+    record = {**PAID_BINDING, 'plan': deepcopy(plan), 'choices': {resource: value}}
     before = deepcopy(record)
     result = resolve_entitlements(ORG, CURRENT, record)
     assert record == before
@@ -56,7 +60,7 @@ def test_only_explicit_choices_replace_the_agreement_or_entire_snapshot(resource
 
 def test_snapshot_alone_is_a_copy_including_explicit_unlimited_limits():
     subscription = deepcopy(CURRENT)
-    record = {**BINDING, 'plan': deepcopy(SNAPSHOT)}
+    record = {**PAID_BINDING, 'plan': deepcopy(SNAPSHOT)}
     record['plan']['limits']['people'] = None
     before = deepcopy((subscription, record))
     result = resolve_entitlements(ORG, subscription, record)
@@ -67,16 +71,35 @@ def test_snapshot_alone_is_a_copy_including_explicit_unlimited_limits():
     assert result.limits.model_dump() == {**SNAPSHOT['limits'], 'people': None}
 
 
-def test_paid_revision_change_keeps_override_but_new_agreement_or_subscription_expires_it():
-    revised = {**CURRENT, 'revision': CURRENT['revision'] + 1}
-    result = resolve_entitlements(ORG, revised, OVERRIDE)
+@pytest.mark.parametrize(('current', 'record'), [(CURRENT, OVERRIDE), (LEGACY_PAID, LEGACY_OVERRIDE)])
+def test_paid_revision_change_keeps_override_but_new_agreement_or_subscription_expires_it(current, record):
+    revised = {**current, 'revision': current['revision'] + 1}
+    result = resolve_entitlements(ORG, revised, record)
     assert result.override_status == 'applied'
     assert result.limits.people is None
-    for change in ({'agreement': 2}, {'subscription_id': OTHER}):
-        updated = {**revised, **change, 'limits': {'people': 2}}
-        stale = resolve_entitlements(ORG, updated, {**OVERRIDE, 'plan': SNAPSHOT})
+    for change in ({'agreement': current['agreement'] + 1}, {'subscription_id': OTHER}):
+        updated = {**current, **change, 'limits': {'people': 2}}
+        stale = resolve_entitlements(ORG, updated, {**record, 'plan': SNAPSHOT})
         assert stale.override_status == 'stale'
         assert stale.limits == PlanLimitValues(people=2)
+
+
+@pytest.mark.parametrize(('current', 'record'), [(LEGACY_PAID, TRIAL_OVERRIDE), (TRIAL, LEGACY_OVERRIDE)])
+def test_phase_change_expires_override_even_at_identical_agreement_zero_and_revision(current, record):
+    result = resolve_entitlements(ORG, current, record)
+    assert result.override_status == 'stale'
+    assert result.limits == PlanLimitValues.model_validate(AGREED)
+
+
+def test_activation_must_be_supplied_even_without_an_override():
+    with pytest.raises(ValueError, match='activated_on'):
+        resolve_entitlements(ORG, {k: v for k, v in CURRENT.items() if k != 'activated_on'})
+
+
+@pytest.mark.parametrize('invalid', [True, 0, '2025-01-01', '', datetime(2025, 1, 1)])
+def test_activation_is_a_strict_date_or_explicit_null(invalid):
+    with pytest.raises(ValueError, match='activated_on'):
+        resolve_entitlements(ORG, {**LEGACY_PAID, 'activated_on': invalid}, LEGACY_OVERRIDE)
 
 
 def test_trial_revision_guards_plan_switch_return_and_extension_even_at_agreement_zero():
@@ -125,9 +148,12 @@ def test_incomplete_plan_cannot_silently_grant_unlimited_capacity(missing):
 
 
 @pytest.mark.parametrize('record', [
-    {}, BINDING, {**BINDING, 'choices': {}}, {**OVERRIDE, 'choices': None},
+    {}, PAID_BINDING, {**PAID_BINDING, 'choices': {}}, {**OVERRIDE, 'choices': None},
     {**OVERRIDE, 'choices': {'unknown': None}}, {**OVERRIDE, 'reason': 'unexpected'},
-    {**OVERRIDE, 'trial_revision': 3}, {**OVERRIDE, 'agreement': 0},
+    {**OVERRIDE, 'trial_revision': 3}, {**LEGACY_OVERRIDE, 'trial_revision': 3},
+    {**LEGACY_OVERRIDE, 'phase': 'trial'}, {**OVERRIDE, 'phase': 'unknown'}, {**OVERRIDE, 'phase': None},
+    {k: v for k, v in OVERRIDE.items() if k != 'phase'},
+    {k: v for k, v in TRIAL_OVERRIDE.items() if k != 'phase'},
     *({**TRIAL_OVERRIDE, 'trial_revision': value} for value in (None, True, 0, '3', MAX_DB_INT + 1)),
     *({**OVERRIDE, 'plan': plan} for plan in (
         {}, {'plan_id': PLAN, 'limits': AGREED}, {'revision': 1, 'limits': AGREED},
@@ -161,7 +187,7 @@ def test_invalid_identifiers_or_agreement_are_not_treated_as_stale(invalid):
 
 
 @pytest.mark.parametrize('invalid', [
-    {}, BINDING, {**BINDING, 'revision': 1}, {**BINDING, 'limits': AGREED},
+    {}, BINDING, *({k: v for k, v in CURRENT.items() if k != missing} for missing in ('revision', 'limits')),
     {**CURRENT, 'limits': None}, {**CURRENT, 'limits': {'unknown': 1}}, {**CURRENT, 'revision': False},
 ])
 def test_broken_subscription_is_never_treated_as_absent(invalid):

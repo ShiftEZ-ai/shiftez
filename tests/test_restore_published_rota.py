@@ -222,6 +222,50 @@ def test_who_may_approve_their_own_work_restores_with_a_reason_kept_with_person_
         assert len(list(db.scalars(select(m.Outbox).where(m.Outbox.kind == 'self_approval')))) == 1
 
 
+def test_each_restore_reason_shares_the_approved_command_audit_context(rotas):  # noqa: F811
+    h = rotas
+    role = may_approve_own_work(h)
+    people = h.seed['people'][:2]
+    workspace = h.shift(h.workspace('October rota'), *NIGHT, people=people)['workspace']
+    [duty] = h.detail(workspace)['shifts']
+    archived = archive(h, h.publish(workspace))
+    for person in people:
+        on_leave(h, person)
+    first, second = effect(h, archived, role)['conflicts']
+    assert {first['person_id'], second['person_id']} == set(people)
+    reasons = [(first['key'], 'First agreement'), (second['key'], 'Second agreement')]
+    # A refusal on the last reason must roll back the first reason and its self-approval.
+    refused = restore(h, archived, status=422, role=role, reasons=[reasons[0], (second['key'], 'Routine update')])
+    assert refused['error']['code'] == 'SELF_APPROVAL_REASON'
+    assert excused(h) == []
+
+    h.client(role).headers['x-trace-id'] = 'restore-two-reasons'
+    reply = restore(h, archived, role=role, reasons=reasons)
+    assert reply['workspace']['status'] == 'published'
+    with transaction(h.app.state.engine) as db:
+        events = list(db.scalars(select(m.AuditEvent).where(m.AuditEvent.action == 'workspace.restore')))
+        [command] = [row for row in events if row.detail.get('receipt_id') == reply['receipt_id']]
+        assert command.reason == 'Needed again'
+        assert [mark['action'] for mark in command.detail['self_approved']] == ['rota.approve']
+        assert len(list(db.scalars(select(m.Outbox).where(m.Outbox.kind == 'self_approval')))) == 1
+        assert len(events) == 3
+        assert {row.reason: row.detail for row in events if row is not command} == {
+            reason: {'excused': 'UNAVAILABLE', 'person_id': conflict['person_id'], 'rule_id': conflict['rule_id'],
+                     'shift_ids': [duty['id']]}
+            for conflict, (_, reason) in zip((first, second), reasons, strict=True)
+        }
+        assert command.correlation_id
+        for row in events:
+            assert row.organisation_id == h.seed['organisation_id']
+            assert row.department_id == h.seed['department_id']
+            assert row.actor_id == h.seed['identities'][role]
+            assert (row.target_type, row.target_id) == ('workspace', archived['id'])
+            assert (row.schema_version, row.outcome) == (1, 'success')
+            assert row.request_id == row.correlation_id == command.correlation_id
+            assert row.trace_id == 'restore-two-reasons'
+            assert row.before_summary is row.after_summary is None
+
+
 def test_the_permission_alone_never_replaces_a_seat_it_could_not_fill_at_approve(h):
     # Without an approver's role they could not approve the draft either.
     planner = may_approve_own_work(h, 'planner_only', ['coordinator'])

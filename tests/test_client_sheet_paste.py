@@ -234,3 +234,83 @@ assert.match(dialog.textContent,/2 lines give one record different values/);
 assert.match(dialog.textContent,/Person 1 · Pager: 201 or 301/);
 await send();assert.deepEqual(staged,[['p2','202']]);
 }""")
+
+
+ROTATION_SHEET = FORM + r"""{
+const {bulkEditorPage,sheetFields}=await mod('sheet.js');
+localStorage.getItem=k=>k==='rota.bulk.type'?'rotations':null;
+const plain=N.prototype.matches;
+N.prototype.matches=function(s){return s==='button[type=submit]'?this.tagName==='BUTTON'&&this.getAttribute('type')==='submit':plain.call(this,s);};
+const people=[{id:'p1',display_name:'Alex'},{id:'p2',display_name:'Sam'}];
+const catalogues={people,cohorts:[{id:'c',name:'Year A'}],rotation_types:[{id:'t',name:'First block'}],
+  services:[{id:'s',name:'West'},{id:'a',name:'Twin'},{id:'b',name:'Twin'}]};
+const matches={'001':['p1'],Sam:['p2'],Twin:['p1','p2']},lookups=[];
+const previewFetch=globalThis.fetch;
+globalThis.fetch=async(path,init)=>{
+  if(path==='/api/bulk/settings')return json({settings:{bulk_direct_max:10}});
+  if(path==='/api/bulk/rows')return json({rows:[],count:0});
+  if(path==='/api/bulk/resolve'){
+    const {collection,names}=JSON.parse(init.body);assert.equal(collection,'people');lookups.push(names);
+    return json({matches:names.map(line=>({line,ids:matches[line]||[]}))});
+  }
+  if(path.includes('/api/table-views'))return json({views:[],defaults:{}});
+  return previewFetch(path,init);
+};
+const mount=async role=>{
+  bulk.setBulkContext({...bulk.bulkContext(),permits:(...roles)=>roles.includes(role)});
+  bulkEditorPage(main,{...ctx,ready:async()=>{},catalogues});await settle();
+  return main.querySelectorAll('button').find(b=>b.textContent.includes('Paste from Excel'));
+};
+"""
+
+
+def test_rotation_paste_only_previews_unique_people_and_configured_values(client_modules):
+    run(client_modules, ROTATION_SHEET + r"""
+const paste=await mount('programme_lead');assert.ok(paste,main.textContent);
+const fields=sheetFields('rotations');
+assert.ok(fields.find(f=>f.key==='mentor_id').editable);
+assert.ok(!fields.find(f=>f.key==='person_id').editable);
+paste.click();await settle();
+const dialog=document.querySelector('form'),box=dialog.querySelector('textarea');
+const pasteText=async text=>{box.value=text;box.dispatchEvent(new Event('input',{bubbles:true}));await tick(150);};
+await pasteText('Person\tStaff number\tCohort\tClinic\tFrom\tLast day\nAlex\t001\tYear A\tWest\t01/03/2028\t31/03/2028');
+assert.match(dialog.textContent,/Map only one column to Person/);
+assert.equal(dialog.querySelector('button[type=submit]').disabled,true);
+await pasteText('Staff number\tCohort\tClinic\tRotation type\tMentor\tFrom\tLast day\tGrant skills\n'+
+  '001\tYear A\tWest\t\tSam\t29/02/2028\t29/02/2028\tYes\n'+
+  '001\tYear A\t\tFirst block\t\t01/03/2028\t31/03/2028\tYes\n'+
+  'Twin\tYear A\tWest\t\t\t01/04/2028\t30/04/2028\t\n'+
+  '001\tYear A\tWest\t\tTwin\t01/04/2028\t30/04/2028\t\n'+
+  '001\tYear A\tWest\t\tMissing\t01/04/2028\t30/04/2028\t\n'+
+  '001\tYear A\tTwin\t\t\t01/04/2028\t30/04/2028\t\n'+
+  '001\tYear A\tWest\t\t\t31/04/2028\t30/04/2028\t\n'+
+  '001\tYear A\tWest\t\t\t01/05/2028\t30/04/2028\t\n');
+assert.deepEqual(lookups,[['001','Sam','Twin','Missing']]);
+assert.equal(dialog.querySelector('button[type=submit]').textContent,'Review 2 new rows',dialog.textContent);
+assert.match(dialog.textContent,/Person: “Twin” names more than one person/);
+assert.match(dialog.textContent,/Mentor: “Twin” names more than one person/);
+assert.match(dialog.textContent,/Mentor: no person found/);
+assert.match(dialog.textContent,/Clinic: “Twin” names more than one record/);
+assert.match(dialog.textContent,/From: “31\/04\/2028” not recognised/);
+assert.match(dialog.textContent,/Last day must be on or after From/);
+assert.deepEqual(sent,[]);
+answer=()=>json({items:sent[0].items.map(({payload},index)=>({index,result:'ready',before:{},after:payload.value})),
+  counts:{ready:2},groups:[],source_fingerprint:'f'});
+dialog.dispatchEvent(new Event('submit',{bubbles:true,cancelable:true}));await settle();await tick(undefined);
+assert.equal(sent.length,1,document.body.textContent);
+assert.equal(sent[0].item_kind,'catalogue.create');
+assert.deepEqual(sent[0].common,{catalogue:'rotations'});
+assert.deepEqual(sent[0].items,[
+  {payload:{value:{person_id:'p1',cohort_id:'c',service_id:'s',mentor_id:'p2',starts_on:'2028-02-29',ends_on:'2028-03-01'}}},
+  {payload:{value:{person_id:'p1',cohort_id:'c',rotation_type_id:'t',starts_on:'2028-03-01',ends_on:'2028-04-01'}}},
+]);
+assert.match(document.body.textContent,/nothing saved yet/);
+}""")
+
+
+def test_read_only_rotation_sheet_has_no_paste_action(client_modules):
+    run(client_modules, ROTATION_SHEET + r"""
+assert.equal(await mount('auditor'),undefined);
+assert.match(main.textContent,/Rotations/);
+assert.ok(!sheetFields('rotations').some(f=>f.editable));
+}""")

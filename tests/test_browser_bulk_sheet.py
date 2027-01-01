@@ -1784,6 +1784,53 @@ def active_leave(h, person_ids):
     return [r for r in rows if r['person_id'] in person_ids and not r.get('retracted')]
 
 
+def test_rotation_paste_reviews_additions_and_undo_preserves_existing_rotation(browser, live_server, h):
+    from .test_rotation_attachments import rotation_value
+
+    staff_numbers(h)
+    original = rotation_value(h)
+    saved = h.configure('rotations', original, role='coordinator')['record']
+    clinic_row = clinic(h, 'West clinic')
+
+    def rotations():
+        return {r['starts_on']: r for r in h.get('coordinator', '/api/catalogues')['rotations']}
+
+    context, page = sign_in(browser, live_server, 'coordinator', route=ROUTE)
+    try:
+        main, grid = open_sheet(page, 'Rotations')
+        expect(grid.locator('tbody tr')).to_have_count(1)
+        main.get_by_role('button', name='Paste from Excel').click()
+        dialog = page.get_by_role('dialog', name='Paste from Excel')
+        expect(dialog.get_by_role('button', name='Stage 0 changes')).to_be_visible()
+        picker_choose(page, dialog, 'Mode', 'Add rows')
+        dialog.get_by_label('Pasted').fill(
+            'Staff number\tCohort\tClinic\tRotation type\tMentor\tFrom\tLast day\n'
+            '10423\tCurrent residents\tWest clinic\t\t10431\t01/11/2026\t30/11/2026\n'
+            '10423\tCurrent residents\t\tSynthetic attachment rotation\t\t01/12/2026\t31/12/2026\n')
+        dialog.get_by_role('button', name='Review 2 new rows').click()
+        panel = page.locator('.dock-panel.bulk-panel')
+        expect(panel.locator('.bulk-sum')).to_contain_text('2 ready')
+        expect(panel.locator('.ba-after', has_text='New')).to_have_count(2)
+        expect(panel).to_contain_text('West clinic')
+        expect(panel).to_contain_text('30 Nov 2026')
+        assert list(rotations()) == [saved['starts_on']]
+        panel.get_by_role('button', name=re.compile(r'^Apply ready rows \(2\)')).click()
+        expect(page.locator('#toast-tray .toast').filter(has_text='Rows added: 2')).to_be_visible()
+        rows = rotations()
+        assert set(rows) == {'2026-10-01', '2026-11-01', '2026-12-01'}
+        first, second = rows['2026-11-01'], rows['2026-12-01']
+        assert first['service_id'] == clinic_row['id'] and first['mentor_id'] == h.seed['people'][1]
+        assert first['ends_on'] == second['starts_on']
+        assert second['rotation_type_id'] == saved['rotation_type_id'] and second['mentor_id'] is None
+        assert second['ends_on'] == '2027-01-01'
+        panel.get_by_role('button', name='Undo the whole change').click()
+        expect(page.locator('#toast-tray')).to_contain_text(re.compile('Undone|undone'))
+        remaining = rotations()
+        assert [(r['id'], r['revision']) for r in remaining.values()] == [(saved['id'], saved['revision'])]
+    finally:
+        context.close()
+
+
 def test_paste_adds_leave_rows_reviewed_as_new_with_one_undo_and_one_audit_batch(browser, live_server, h):
     """Issue 323: Paste from Excel › Add rows makes each pasted line a new leave record. People are named by the server's
     name matcher (a staff number no one has is Not found), a required field no column gives takes one value for every

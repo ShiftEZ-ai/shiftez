@@ -1,6 +1,6 @@
 import {el,select,area,field,check,plural,button,notify,announce,formDialog,latestReading,formatDate,type Choice} from './dom.js';
 import {asUtf8} from './text_file.js';
-import {parseDay} from './date_picker.js';
+import {parseDay,shiftDay} from './date_picker.js';
 import {ApiError,request,sessionChanged} from './api.js';
 import {BULK_LIMITS,SCORE_CHECK_LIMITS,TIME_RESOLVE_BATCH_MAX,type TimeResolveBatchResult} from './generated.js';
 import type {SheetField,SheetRow} from './sheet.js';
@@ -21,8 +21,8 @@ function choose(choices:Choice[],s:string):Chosen{
 const dayWithTime=(raw:string)=>{const m=/^(.+?)[T ]\d{1,2}:\d{2}(?::\d{2}(?:\.\d+)?)?$/.exec(raw.trim());return !!m&&!!parseDay(m[1]);};
 const found=(c:Chosen):c is Choice=>!!c&&c!=='ambiguous';
 /** Why a pasted value is not read (the dialog's line note): it names several records, or none; a day with a time. */
-export const unreadWhy=(f:SheetField,raw:string)=>f.kind==='date'&&dayWithTime(raw)?'has a time: enter only the day':(f.kind==='select'?[raw.trim()]:f.kind==='multi'?splitValues(raw):[]).some(p=>choose(f.choices||[],p)==='ambiguous')
-  ?'names more than one record (choose it in the cell)':'not recognised';
+export const unreadWhy=(f:SheetField,raw:string,adding=false)=>f.kind==='date'&&dayWithTime(raw)?'has a time: enter only the day':(f.kind==='select'?[raw.trim()]:f.kind==='multi'?splitValues(raw):[]).some(p=>choose(f.choices||[],p)==='ambiguous')
+  ?adding?'names more than one record. Use a unique name.':'names more than one record (choose it in the cell)':'not recognised';
 
 /** A typed or pasted text as the field's value (null: not recognised). Dates are read day first (31/12/2026), as
  *  the shared date field reads them; choices by their name or code. */
@@ -36,7 +36,7 @@ export function readValue(f:SheetField,raw:string):{value:unknown}|null{
   }
   if(!s)return f.required?null:{value:f.kind==='multi'?[]:f.kind==='toggle'?false:null};
   // A last day included is stored as the day after (ends_on), as the shared date field's lastDayIncluded does.
-  if(f.kind==='date'){const d=parseDay(s);if(!d)return null;if(!f.lastDay)return {value:d};const x=new Date(d+'T12:00:00Z');x.setUTCDate(x.getUTCDate()+1);return {value:x.toISOString().slice(0,10)};}
+  if(f.kind==='date'){const d=parseDay(s);return d?{value:f.lastDay?shiftDay(d,1):d}:null;}
   if(f.kind==='toggle'){const yes=/^(yes|y|true|1|on)$/i.test(s);return yes||/^(no|n|false|0|off)$/i.test(s)?{value:yes}:null;}
   if(f.kind==='select'){const c=choose(f.choices||[],s);return found(c)?{value:c.value}:null;}
   // Each value as the Sheet copies it (table_text joinValues): a known one by its exact name first ("#student" is the tag
@@ -79,6 +79,8 @@ const NOT_LEAVE='not-leave';
 /** Add rows: each pasted line is a new record of the type, opened in the bulk-change review before anything is saved.
  *  `named`: the field the server's name matcher reads (a person, by name or staff number); `resolve` matches it. */
 export type AddRows={fields:SheetField[];named?:string;resolve?:(names:string[])=>Promise<{line:string;ids:string[]}[]>;
+  /** Each person column must identify one person, including optional references when filled in. */
+  uniquePeople?:string[];
   leaveFile?:{types:LeaveTypeChoice[]};create:(records:Record<string,unknown>[],retractions?:Record<number,string>)=>Promise<void>};
 
 /**
@@ -97,10 +99,14 @@ export function pasteDialog(o:{noun:[string,string];fields:SheetField[];candidat
   const intro=o.add?.leaveFile?`Copy columns from Excel or a CSV, or choose a file, including the header row. Nothing is saved yet. ${LEAVE_IMPORT_NOTE}`
     :'Copy columns from Excel or a CSV, including the header row. Nothing is saved yet.';
   formDialog('Paste from Excel',intro,form=>{
-    const pasted=area('Pasted','',5);pasted.input.placeholder='Staff number\tClinic\tLast day\n10423\tWalk-in North\t31/12/2026';
+    const pasted=area('Pasted','',5);
     const mapping=el('div',{class:'span-2 sheet-paste-map'}),summary=el('p',{class:'matrix-summary span-2',role:'status','aria-live':'polite'}),problems=el('div',{class:'span-2 table-scroll'});
     // Change rows (match each line to a record and stage its new values) or Add rows (each line a new record).
     let adding=!o.fields.length&&!!o.add;
+    const example=()=>{pasted.input.placeholder=adding&&o.add?.uniquePeople?.length
+      ?o.add.fields.map(f=>f.key===o.add!.named?'Staff number':f.label).join('\t')
+      :'Staff number\tClinic\tLast day\n10423\tWalk-in North\t31/12/2026';};
+    example();
     const mode=o.add&&o.fields.length?select('Mode',[{value:'change',label:'Change rows'},{value:'add',label:'Add rows'}],'change'):null;
     const file=o.add?.leaveFile?field('Choose a file','file','',{accept:'.csv,.tsv,.xlsx'}):null;
     const fileStatus=el('div',{class:'span-2'}),fileError=el('p',{class:'field-error',role:'alert'});
@@ -121,7 +127,7 @@ export function pasteDialog(o:{noun:[string,string];fields:SheetField[];candidat
     const every=new Map<string,string>();
     let rows:SheetRow[]|null=null,header:string[]=[],data:string[][]=[],goes:string[]=[],uses:Use[]=[],lines:Line[]=[],showMatched=false;
     let visibleRows:number=BULK_LIMITS.sample_rows,visibleCodes:number=BULK_LIMITS.sample_rows,reviewPage=0;
-    mode?.input.addEventListener('change',()=>{adding=mode.input.value==='add';if(file)file.wrap.hidden=!adding;
+    mode?.input.addEventListener('change',()=>{adding=mode.input.value==='add';example();if(file)file.wrap.hidden=!adding;
       if(!adding)clearFile();by=new Map(fieldsNow().map(f=>[f.key,f]));header=[];every.clear();forget();void analyse();});
     // A record chosen for an ambiguous line holds only while that line reads the same and the record is still one of its
     // candidates; a new mapping clears every choice.
@@ -270,7 +276,11 @@ export function pasteDialog(o:{noun:[string,string];fields:SheetField[];candidat
     async function addLines(mine:number){
       const n=named(),c=n?goes.indexOf(n):-1;let said=new Map<string,string[]>();
       const name=(cells:string[])=>c>=0?(cells[c]||'').trim():source&&n?(every.get(n)||'').trim():'';
-      if((source||c>=0)&&o.add!.resolve){const vals=[...new Set(data.map(name).filter(Boolean))];
+      const unique=o.add!.uniquePeople||[],others=unique.filter(k=>k!==n&&goes.includes(k)).map(k=>goes.indexOf(k));
+      const duplicate=unique.length&&fieldsNow().find(f=>goes.indexOf(f.key)!==goes.lastIndexOf(f.key));
+      if(duplicate){reading=false;forget();summary.replaceChildren(`Map only one column to ${duplicate.label}.`);return;}
+      if((source||c>=0)&&o.add!.resolve){
+        const vals=[...new Set(data.flatMap(cells=>[name(cells),...others.map(col=>cells[col]?.trim())]).filter(Boolean))];
         if(vals.length){summary.replaceChildren('Matching names…');hold();
           try{const all:{line:string;ids:string[]}[]=[];const chunks=Math.ceil(vals.length/500);for(let i=0;i<vals.length;i+=500){const batch=vals.slice(i,i+500);all.push(...await o.add!.resolve(batch));if(chunks>1)summary.replaceChildren(`Matching ${Math.min(i+batch.length,vals.length).toLocaleString()} / ${vals.length.toLocaleString()}…`);if(!reads.current(mine))return;}
             said=new Map(all.map(m=>[m.line,m.ids] as [string,string[]]));}
@@ -284,16 +294,27 @@ export function pasteDialog(o:{noun:[string,string];fields:SheetField[];candidat
         const text=grid?[name(cells),code,`${formatDate(cells[2],'UTC')} – ${formatDate(cells[3],'UTC')}`].join(' · '):name(cells)||cells.join(' · ');
         if(grid&&mappedCodes.get(code)===NOT_LEAVE)return {cells,text,found:[],bad,skip:true,number:fileRow?.number};
         if(c>=0&&fileRow?.problems[c])bad.push(fileRow.problems[c]);
-        for(const f of fieldsNow()){if(f.key===n)continue;const col=goes.indexOf(f.key),raw=grid&&f.key==='leave_type_id'?(mappedCodes.get(code)||''):
+        for(const f of fieldsNow()){const col=goes.indexOf(f.key),raw=grid&&f.key==='leave_type_id'?(mappedCodes.get(code)||''):
           col>=0?cells[col]||'':every.get(f.key)||'';
+          if(unique.includes(f.key)&&raw.trim()){
+            const ids=said.get(raw.trim())||[];
+            if(ids.length>1)bad.push(`${f.label}: “${raw}” names more than one person. Use a staff number.`);
+            else if(f.key!==n){
+              if(ids.length)values[f.key]=ids[0];
+              else bad.push(`${f.label}: no person found for “${raw}”.`);
+            }
+            continue;
+          }
+          if(f.key===n)continue;
           if(col>=0&&fileRow?.problems[col]){bad.push(`${f.label}: ${fileRow.problems[col]}`);continue;}
           const v=readValue(f,raw);
           if(!v)bad.push(grid&&f.key==='leave_type_id'?'Code not matched.':source&&f.key==='leave_type_id'&&raw.trim()?
-            'No leave type named like this.':`${f.label}: ${raw.trim()?`“${raw}” ${unreadWhy(f,raw)}`:'required'}`);
+            'No leave type named like this.':`${f.label}: ${raw.trim()?`“${raw}” ${unreadWhy(f,raw,true)}`:'required'}`);
           // A blank optional value is left to the record's own default.
           else if(v.value!==null)values[f.key]=v.value;}
         if(source&&values.start&&values.end&&String(values.start)>=String(values.end))bad.push('Until must be on or after From.');
-        const found=(said.get(name(cells))||[]).map(id=>({id,revision:0,title:labels.get(id)||id}));
+        if(values.starts_on&&values.ends_on&&String(values.starts_on)>=String(values.ends_on))bad.push('Last day must be on or after From.');
+        const found=(said.get(name(cells))||[]).map(id=>({id,revision:0,title:labels.get(id)||name(cells)}));
         return {cells,text,found,bad,values,number:fileRow?.number};});
       for(const i of [...picked.keys()])if(!lines[i]||!choice(lines[i],i))picked.delete(i);
       if(source){

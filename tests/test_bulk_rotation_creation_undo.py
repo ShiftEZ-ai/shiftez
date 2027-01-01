@@ -31,6 +31,25 @@ def create_rotation(h, value, bulk):
                  "payload": {"catalogue": "rotations", "reason": REASON}}
 
 
+def test_rotation_add_review_checks_programme_and_overlap_without_writing(h):
+    from apps.api.commands import command_roles
+    from packages.contracts import schemas as s
+
+    add = s.bulk_collection_registry(command_roles)["rotations"]["add"]
+    value = rotation_value(h, service=False)
+    payload = {"item_kind": add["kind"], "common": {"catalogue": "rotations"},
+               "items": [{"payload": {"value": value}}], "reason": REASON}
+    identity(h, "unrelated_lead", ["programme_lead"])
+    denied = preview(h, "unrelated_lead", payload)["items"][0]
+    assert denied["result"] == "problem" and denied["issues"][0]["code"] == "FORBIDDEN"
+    assert preview(h, "coordinator", payload)["items"][0]["result"] == "ready"
+    assert not h.get("coordinator", "/api/catalogues")["rotations"]
+    saved = h.configure("rotations", value, role="coordinator")["record"]
+    overlap = preview(h, "coordinator", payload)["items"][0]
+    assert overlap["result"] == "problem" and overlap["issues"][0]["code"] == "ROTATION_OVERLAP"
+    assert [r["id"] for r in h.get("coordinator", "/api/catalogues")["rotations"]] == [saved["id"]]
+
+
 @pytest.mark.parametrize("bulk", [False, True])
 @pytest.mark.parametrize("attachment_kind", ["owned", "adopted", "edited", "shared"])
 def test_rotation_creation_undo_allows_owned_link_and_preserves_independent_attachment(rotation_h, bulk, attachment_kind):

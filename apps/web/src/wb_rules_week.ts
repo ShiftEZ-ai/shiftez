@@ -1,6 +1,6 @@
 /** The rules on a week: at one clinic, the people each duty asks for on each day at its usual hours; for one person, the
  *  same week with what is theirs marked. Beside it, every rule that reaches that clinic or person. */
-import {el,formatDate,segmented,WEEKDAYS,weekOrder,weekdayNames,typeColour,labelOf,plural,emptyLine,select,readFailed,type Child} from './dom.js';
+import {alive,el,formatDate,segmented,WEEKDAYS,weekOrder,weekdayNames,typeColour,labelOf,plural,emptyLine,select,readFailed,type Child} from './dom.js';
 import {get,sessionChanged,sessionKey} from './api.js';
 import {personName} from './person_label.js';
 import {openRulesWords} from './rule_view.js';
@@ -48,7 +48,7 @@ export function weekMap(ctx:Context,desk:RulesDesk,shown:readonly ShownRule[]):H
   function ask(){const person=week.person;if(asked===person)return;asked=person;holding=null;olderHolding=null;unsettled='';
     // A return to the same person can have a newer read, even on this same map.
     const id=++request,session=sessionKey();
-    const current=()=>request===id&&session===sessionKey()&&root.isConnected&&week.lens==='person'&&week.person===person;
+    const current=()=>request===id&&session===sessionKey()&&alive(root)&&week.lens==='person'&&week.person===person;
     void get<{days:{day:string;lines:{line_id:string|null;policy_id?:string;state:string;lifted?:boolean}[];incomplete:{name:string}[]}[]}>(`/api/policies/applies?person_id=${encodeURIComponent(person)}&day=${first}&days=7`).then(r=>{if(!current())return;
       // A line that an approved exception lifts does not hold for them on that day.
       const held=new Map<string,Set<number>>(),older=new Map<string,Set<number>>();for(const d of r.days)for(const l of d.lines)if(l.state!=='replaced'&&!l.lifted){const id=l.line_id||l.policy_id;if(id){const map=l.line_id?held:older;let days=map.get(id);if(!days)map.set(id,days=new Set());days.add(weekday(d.day));}}

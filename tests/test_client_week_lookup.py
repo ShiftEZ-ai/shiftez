@@ -23,6 +23,11 @@ async function answer(request,id){
   await turn();
 }
 function redraw(){body.replaceChildren(week.weekMap(ctx,desk,shown));}
+function buildPage(){
+  const page=document.createElement('div');dom.buildingPage(page);
+  page.append(week.weekMap(ctx,desk,shown));return page;
+}
+function mount(page){body.replaceChildren(page);dom.buildingPage(null);}
 const side=()=>body.querySelector('.wr-week-side'),button=text=>body.querySelectorAll('button').find(b=>b.textContent===text);
 const person=()=>button('A person').click(),clinic=()=>button('A clinic').click();
 function choose(value){const s=body.querySelector('select');s.value=value;s.dispatchEvent(new Event('change'));}
@@ -34,6 +39,30 @@ assert.equal(requests[0].path,asks('a',entries.day,'days=7'));
 """
 
 CASES = {
+    'kept-before-mount': r"""
+await answer(requests[0],'first');
+const page=await api.keptReads(async()=>buildPage(),()=>{});
+assert.equal(requests.length,1);
+mount(page);
+assert.deepEqual(rules(),['First rule']);
+""",
+    'failure-before-mount': r"""
+await answer(requests[0],'first');
+const page=buildPage();
+requests[1].reject(new TypeError('offline'));await turn();
+mount(page);assert.ok(button('Retry'));
+button('Retry').click();await answer(requests[2],'second');
+assert.deepEqual(rules(),['Second rule']);
+""",
+    'abandoned-before-mount': r"""
+await answer(requests[0],'first');
+const abandoned=buildPage();api.readAfresh();
+const page=buildPage();
+await answer(requests[1],'first');
+assert.match(abandoned.textContent,/Finding the rules/);
+await answer(requests[2],'second');
+mount(page);assert.deepEqual(rules(),['Second rule']);
+""",
     'ordinary': r"""
 await answer(requests[0],'first');
 assert.deepEqual(rules(),['First rule']);

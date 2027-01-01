@@ -15,7 +15,7 @@ from packages.contracts import schemas as s
 from .clock_support import freeze_clock
 from .test_billing_plans import PLAN, REASON, add_person, choose, people, save_person, save_plan, shift_dates, today_of
 from .test_department_create import name_test_administrators, payload, preview, token
-from .test_effective_entitlements import OTHER as FOREIGN_ID, SNAPSHOT
+from .test_effective_entitlements import OTHER as FOREIGN_ID, OVERRIDE, SNAPSHOT
 from .test_organisation_isolation import OTHER, tenants  # noqa: F401
 from .test_organisation_usage import CREATED, add_job
 from .test_postgres_roles import runtime  # noqa: F401
@@ -198,14 +198,38 @@ def test_generic_settings_cannot_read_write_or_reset_the_reserved_key(h):
         assert db.scalar(select(m.HierarchicalSetting.id).filter_by(setting_key=billing.ENTITLEMENT_SETTING)) is None
 
 
-def test_orphan_does_not_create_a_subscription_or_limit_growth(h):
+@pytest.mark.parametrize('changes', [{'organisation_id': FOREIGN_ID}, {'choices': {'people': False}}])
+def test_invalid_orphan_blocks_people_and_department_growth_but_allows_deactivation(h, changes):
+    name_test_administrators(h)
+    person = add_person(h)['record']
+    value = payload(h)
+    fingerprint = token(h, value)
     org = h.seed['organisation_id']
     with transaction(h.app.state.engine, write=True) as db:
-        db.add(_setting(org, {'organisation_id': org, 'subscription_id': FOREIGN_ID, 'agreement': 0,
-                              'phase': 'paid', 'choices': {'people': 1, 'solver_jobs': 1}}))
+        assert billing._subscription(db, org) is None
+        db.add(_setting(org, {**OVERRIDE, 'organisation_id': org, **changes}))
+    denied = h.command('operator', 'department.create', value, expected_fingerprint=fingerprint, status=409)
+    for error in (denied['error'], preview(h, value, status=409)['error'], add_person(h, 'New colleague', status=409)):
+        assert error['code'] == 'ENTITLEMENT_INVALID' and FOREIGN_ID not in json.dumps(error)
+    off = save_person(h, person, active=False)
+    assert not off['active']
+    assert save_person(h, off, 409, active=True, inactive_from=None) == 'ENTITLEMENT_INVALID'
+
+
+@pytest.mark.parametrize('orphan', [False, True])
+def test_absent_subscription_allows_growth_with_or_without_a_valid_orphan(h, orphan):
+    name_test_administrators(h)
+    org = h.seed['organisation_id']
+    if orphan:
+        with transaction(h.app.state.engine, write=True) as db:
+            db.add(_setting(org, {**OVERRIDE, 'organisation_id': org, 'agreement': 0,
+                                  'choices': {'people': 1, 'departments': 1, 'solver_jobs': 1}}))
     view = h.get('billing', '/api/billing')
     assert view['subscription'] is None and view['usage']['people']['limit'] is None
-    add_person(h)
+    off = save_person(h, add_person(h)['record'], active=False)
+    assert save_person(h, off, active=True, inactive_from=None)['active']
+    value = payload(h)
+    assert h.command('operator', 'department.create', value, expected_fingerprint=token(h, value))['created']
     with transaction(h.app.state.engine) as db:
         assert admit_job(db, org, 'generation').limit is None
 

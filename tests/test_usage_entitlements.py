@@ -41,41 +41,53 @@ def test_job_resource_mapping_and_invalid_rows_fail_closed():
     assert not evaluate_admission('unknown', 0, None).allowed
 
 
-@pytest.mark.parametrize(('reactivated', 'department'), [(False, False), (True, False), (False, True)])
-def test_only_actual_growth_requires_valid_limits_after_locking(monkeypatch, reactivated, department):
+@pytest.mark.parametrize(('subscribed', 'override', 'invalid'), [
+    (True, {**OVERRIDE, 'choices': {'people': False}}, True),
+    (False, {**OVERRIDE, 'choices': {'people': False}}, True),
+    (False, {**OVERRIDE, 'organisation_id': OTHER}, True),
+    (False, None, False),
+    (False, {**OVERRIDE, 'choices': {'people': 1, 'departments': 1}}, False),
+])
+@pytest.mark.parametrize('growth', [None, 'added', 'former', 'department'])
+def test_only_actual_growth_requires_valid_limits_after_locking(monkeypatch, subscribed, override, invalid, growth):
     from apps.api.errors import Problem
     from apps.api.services import billing
 
     calls = []
-    before = {'leaving': (True, None), 'former': (False, None)}
+    before = {'leaving': (True, None), 'former': (False, None), 'added': None}
 
     class Changes:
-        info = {'plan_growth': {'people': before, 'departments': department}}
+        info = {'rota_organisation_id': ORG, 'plan_growth': {'people': before, 'departments': growth == 'department'}}
+
+        def get_bind(self):
+            return SimpleNamespace(dialect=SimpleNamespace(name='sqlite'))
 
         def scalar(self, statement):
             assert 'FOR UPDATE' in str(statement)
             calls.append('lock')
-            return SimpleNamespace(**CURRENT, ends_on=None)
+            if subscribed:
+                return SimpleNamespace(**CURRENT, id=SUB, terms={'limits': {}}, ends_on=None)
+            return None
 
         def scalars(self, statement):
             calls.append('read back')
-            return ['former'] if reactivated else []
+            return [growth] if growth in ('added', 'former') else []
 
-    def invalid(*args):
-        calls.append('limits')
-        raise Problem(409, 'ENTITLEMENT_INVALID', 'Invalid limits')
+        def execute(self, statement):
+            assert statement.column_descriptions[0]['entity'] == billing.m.HierarchicalSetting
+            calls.append('limits')
+            row = SimpleNamespace(state='override', value=override, locked_by=None, compliance_floor_id=None)
+            return SimpleNamespace(one_or_none=lambda: row if override is not None else None)
 
     monkeypatch.setattr(billing, 'local_today', lambda *_: date(2026, 1, 1))
-    monkeypatch.setattr(billing, 'effective_limits', invalid)
     actor = SimpleNamespace(organisation_id=ORG, department_id=OTHER)
-    if reactivated or department:
+    if growth and invalid:
         with pytest.raises(Problem) as error:
             billing.require_room(Changes(), actor)
         assert error.value.code == 'ENTITLEMENT_INVALID'
-        assert calls == ['lock', 'read back', 'limits']
     else:
         billing.require_room(Changes(), actor)
-        assert calls == ['lock', 'read back']
+    assert calls == ['lock', 'read back'] + (['limits'] if growth else [])
 
 
 @pytest.mark.parametrize('terms', [None, {}, {'interval': 'week'}, {'interval': ['year']}])

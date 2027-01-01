@@ -299,13 +299,17 @@ def require_room(db, actor, *, new_departments=0):
     """Refuse a change that adds people or departments past the plan. Run once, after the change and before commit, with the change flushed.
     A preview, which writes nothing, passes the departments it would add."""
     touched = {'people': {}, 'departments': True} if new_departments else db.info.pop('plan_growth', None)
-    if not touched or (row := _subscription(db, actor.organisation_id, lock=True)) is None:
+    if not touched:
         return
+    row = _subscription(db, actor.organisation_id, lock=True)
     day = local_today(db, actor.department_id)
     people = _added_people(db, touched['people'], day)
     if not people and not touched['departments']:
         return
+    # Even without a subscription, growth must reject malformed or foreign overrides.
     limits = effective_limits(db, actor.organisation_id, row)
+    if row is None:
+        return
     current = status(row, day) in CURRENT
     who = f"Ask a {s.ROLE_LABELS[s.BILLING_ROLE]} to choose a plan"
     for key, label in s.PLAN_LIMITS.items():

@@ -278,7 +278,7 @@ export const serverNow=(now=Date.now())=>serverClockOffsetMs===null?now:now+serv
 // The request path also runs without a page (Node checks of api.ts): the event only where a window is.
 function sayHealth(){const now=serverDown?'down':'ok';if(now!==health){health=now;if(typeof window!=='undefined')window.dispatchEvent(new CustomEvent('server-health',{detail:now}));}}
 export const serverHealth=()=>health;
-type RequestOptions=RequestInit & {question?:true;page?:boolean;quiet?:boolean;retryAttempt?:number};
+type RequestOptions=RequestInit & {question?:true;page?:boolean;quiet?:boolean;retryAttempt?:number;needsValidation?:boolean};
 /** The write budget shared by ordinary saves and the counted closure write. */
 export const SAVE_TIMEOUT_MS=150_000;
 type SessionProbe=(binding:SessionBinding|null)=>void;
@@ -459,7 +459,7 @@ export function hydrateShiftWire<T>(payload:T):T{
   return payload;
 }
 async function sent<T>(path:string, options:RequestOptions, answered:(down:boolean|null,waiting?:boolean)=>void, catalogueAttempt=0,replayed=false,onSession?:SessionProbe):Promise<T> {
-  const {question,page,quiet,retryAttempt=0,...http}=options;
+  const {question,page,quiet,retryAttempt=0,needsValidation,...http}=options;
   const generation=sessionGeneration,failureAtSend=failureEpoch,reading=question||readMethod(http.method),safeRead=readMethod(http.method);
   const binding=path.startsWith('/api/')&&!onSession?sessionBinding:null;
   if((!options.method||options.method==='GET')&&path!=='/api/pulse')readsSent++;
@@ -502,8 +502,9 @@ async function sent<T>(path:string, options:RequestOptions, answered:(down:boole
     // Sign-in save, reset and Undo bypass sendCommand but also change replies used on other pages.
     if(path==='/api/admin/auth-config'||path==='/api/admin/auth-config/undo')keptEpoch++;
   }}
-  // Only a save's outcome is kept past its session, never its reply.
-  try{requireSession(generation,reading?undefined:response.ok?SAVE_OUTCOME.saved:response.status<500?SAVE_OUTCOME.refused:SAVE_OUTCOME.unknown);left();}
+  // A discarded closure reply cannot pass validClosureResult. Only a refusal is known from its status alone.
+  const discarded=reading?undefined:response.status>=400&&response.status<500?SAVE_OUTCOME.refused:SAVE_OUTCOME.unknown;
+  try{requireSession(generation,!reading&&response.ok&&!needsValidation?SAVE_OUTCOME.saved:discarded);left();}
   catch(e){unread(response);throw e;}
   if(checkEarly&&earlyAt!==earlyVersion){
     unread(response);
@@ -512,6 +513,7 @@ async function sent<T>(path:string, options:RequestOptions, answered:(down:boole
   recordRequest(response.headers.get('X-Correlation-ID'));noteServerTime(response.headers.get('X-Server-Time'),early?.answered||undefined);
   // maintenance: a projection being rebuilt (the rule catalogue after an approval) answers 202 {state:'updating'}: never data.
   if(response.status===202){const text=await response.text().catch(()=>'');let busy:CatalogueUpdating|null=null;
+    requireSession(generation,discarded);left();
     try{const p=JSON.parse(text);if(p?.state==='updating')busy=p;}catch{/* not the envelope: read below as any 202 */}
     // Only ordinary reads wait for a rebuilt projection. Decisions and questions return control to their caller.
     if(busy&&(!reading||question)){answered(false);requireSession(generation);throw new ApiError('RULES_UPDATING',RULES_UPDATING,202,busy);}
@@ -529,8 +531,8 @@ async function sent<T>(path:string, options:RequestOptions, answered:(down:boole
     cached.at=asked;cached.epoch=epoch;return cached.payload as T;
   }
   const text=await response.text().catch(()=>'');let payload:any,parsed=true;
+  requireSession(generation,discarded);left();
   try{payload=hydrateShiftWire(JSON.parse(text));}catch{parsed=false;payload={error:{code:'UNEXPECTED_RESPONSE',message:'The service returned an unexpected response.'}};}
-  requireSession(generation);left();
   // The body can still be streaming when a change arrives.
   if(checkEarly&&earlyAt!==earlyVersion)return sent<T>(path,options,answered,catalogueAttempt,replayed,onSession);
   // Busy reads show the server's explanation and Retry without changing the overall connection status.
@@ -1284,7 +1286,8 @@ async function sendCommand<T>(kind:string,payload:Record<string,unknown>,target_
       sentAt=Date.now();const doubt=unconfirmedKeys.get(key);if(doubt)doubt.sentAt=sentAt;refusedKeys.delete(key);
       const releaseSignal=endsWith(endpoint?.options.signal,stop);
       const headers=new Headers(endpoint?.options.headers);headers.set('Idempotency-Key',key);
-      const sent=sendRequest<T>(endpoint?.path??'/api/commands',{...(endpoint?.options??{method:'POST',body}),headers,signal:stop.signal});
+      const sent=sendRequest<T>(endpoint?.path??'/api/commands',{...(endpoint?.options??{method:'POST',body}),headers,signal:stop.signal,
+        needsValidation:!!closure});
       try{result=await (own&&!endpoint?track(sent):sent);break;}
       // Abandoned at the timeout (sent() says PAGE_LEFT for an aborted request): as unknown as no answer at all.
       // Once one answer for this key was unknown, being turned away cannot say "not saved" either: asked again.

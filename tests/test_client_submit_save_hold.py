@@ -789,7 +789,7 @@ HELD_REPLIES = r"""
 const J=(o,s=200)=>new Response(JSON.stringify(o),{status:s,headers:{'Content-Type':'application/json','X-Session-Id':'s1'}});
 const held=[];
 globalThis.fetch=(p,o)=>o?.method==='POST'?new Promise((ok,no)=>{
-  held.push({ok:()=>ok(J({workspace:{id:'A',revision:2},
+  held.push({respond:ok,ok:()=>ok(J({workspace:{id:'A',revision:2},
     ...(p.includes('reconcile-closures')?{applied_count:1,closed_shift_ids:['s1']}:{})})),answer:body=>ok(J(body)),lose:()=>no(new TypeError('connection lost')),
     refuse:(status=422)=>ok(J({error:{code:'SYNTHETIC',message:'Refused'}},status))});
   o.signal?.addEventListener('abort',()=>no(new DOMException('aborted','AbortError')));}):Promise.resolve(J({identity_id:'me'}));
@@ -871,6 +871,34 @@ const all=[closure(),update()];await until('both are sent',()=>held.length===2);
 startAgain('access');const first=await said();held[0].refuse();held[1].ok();await Promise.all(all);
 console.log(JSON.stringify([first,await said(),held.length]));process.exit(0);""")
     assert got == [[], ['One change was saved, one was not saved.'], 2]
+
+
+@pytest.mark.parametrize('method', ['policy', 'manual', 'command'])
+@pytest.mark.parametrize('status,streaming', [(200, False), (200, True), (202, True), (403, False), (403, True)])
+def test_restarted_closure_does_not_confirm_or_decode_a_discarded_reply(client_modules, method, status, streaming):
+    got = restarted(client_modules, f"const method='{method}',status={status},streaming={json.dumps(streaming)};" + r"""
+const write=method==='policy'?closure():(method==='manual'
+  ?api.command('shift.action',{workspace_id:'A',shift_ids:['s1'],action:'cancel'},undefined,1)
+  :api.command('workspace.reconcile_closures',{workspace_id:'A'},'A',1)).catch(e=>e.code);
+await until('closure sent',()=>held.length);
+const reply=J({},status),outcomes=[];
+window.addEventListener('rota-save-outlived',e=>outcomes.push(e.detail));
+let finish,reads=0,decoded=0;
+const body=JSON.stringify({error:{code:'FORBIDDEN',message:'Private reply'}});
+const parse=JSON.parse;
+JSON.parse=(s,...args)=>{if(s===body)decoded++;return parse(s,...args);};
+reply.text=async()=>{reads++;return streaming?new Promise(done=>{finish=()=>done(body);}):body;};
+if(streaming){held[0].respond(reply);await until('body requested',()=>finish);}
+startAgain('access');
+if(streaming)finish();else held[0].respond(reply);
+const code=await write;
+console.log(JSON.stringify({code,words:await said(),outcomes,reads,decoded,posts:held.length,
+  saved:events.includes('rota-saved')}));process.exit(0);
+""")
+    message = ('The change you were saving was not saved.' if status == 403 else
+               'It is not known whether the change you were saving was saved. Check the page.')
+    assert got == {'code': 'SESSION_CHANGED', 'words': [message], 'outcomes': [{'message': message}],
+                   'reads': int(streaming), 'decoded': 0, 'posts': 1, 'saved': False}
 
 
 # `edits` changes are undone together, one step each. `restart` after so many answered steps, before the next one is sent.

@@ -226,16 +226,21 @@ const write=submit();await until('closure sent',()=>finish);
 
 
 @pytest.mark.parametrize('method', ['policy', 'manual', 'command'])
-def test_renewal_preserves_the_closure_key_and_readback_requirement(client_modules, method):
-    got = run_api(client_modules, f"const method='{method}';" + CLOSURE + RENEW + r"""
+@pytest.mark.parametrize('late_reply', ['lost', 'ok'])
+def test_renewal_preserves_the_closure_key_and_readback_requirement(client_modules, method, late_reply):
+    got = run_api(client_modules, f"const method='{method}';" + CLOSURE + RENEW + f"reply='{late_reply}';" + r"""
+const outcomes=[];
+window.addEventListener('rota-save-outlived',e=>outcomes.push(e.detail.message));
 await renew();finish();const first=await write;
 globalThis.fetch=serve;
 const missing=await api.settleUnconfirmed();api.clearUnconfirmedSave('A');
 const still=held(),again=await submit();
 receipt='committed';const stale=await api.settleUnconfirmed();
 revision=8;const done=await api.settleUnconfirmed();
-console.log(JSON.stringify({first,missing,still,again,stale,done,after:held(),asked,reads:read.length,posts:sent.length,saved}));
+console.log(JSON.stringify({first,missing,still,again,stale,done,after:held(),asked,reads:read.length,posts:sent.length,saved,outcomes}));
 """)
+    if late_reply == 'ok':
+        assert got['outcomes'] == ['It is not known whether the change you were saving was saved. Check the page.']
     assert got['still'] == 'unconfirmed' and got['again'] == got['first'] == 'SAVE_UNCONFIRMED'
     assert got['missing'] == got['stale'] == {'saved': 0, 'unsaved': 0}
     assert got['done'] == {'saved': 1, 'unsaved': 0} and got['after'] is None

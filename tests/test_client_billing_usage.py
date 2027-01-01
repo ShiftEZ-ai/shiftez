@@ -35,7 +35,7 @@ const host=document.createElement('div');document.body.append(host);
 let active=true;
 await billingPage(host,()=>active);
 const byName=name=>host.querySelectorAll('button').find(b=>b.textContent===name);
-const toggle=byName('Usage history for jobs'), panel=document.getElementById(toggle.getAttribute('aria-controls'));
+const toggle=byName('Job usage'), panel=document.getElementById(toggle.getAttribute('aria-controls'));
 const read=()=>({text:panel.textContent,expanded:toggle.getAttribute('aria-expanded'),
   next:!!byName('Next'),previous:!!byName('Previous'),retry:!!byName('Retry')});
 const out={initial:asked.length,overview:host.textContent};

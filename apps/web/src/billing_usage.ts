@@ -59,9 +59,9 @@ function results(u:OrganisationUsage,asked:Page|undefined,load:(page:Page)=>void
 }
 
 export function jobUsage(current:()=>boolean){
-  const slot='billing-job-usage',session=sessionKey();
-  const area=el('section',{id:slot,'aria-label':'Job usage',hidden:true,tabindex:-1,'aria-live':'polite'});
-  const toggle=button('Usage history for jobs',()=>{
+  const slot='billing-job-usage',label='Job usage',session=sessionKey();
+  const area=el('section',{id:slot,'aria-label':label,hidden:true,tabindex:-1,'aria-live':'polite'});
+  const toggle=button(label,()=>{
     if(!area.hidden){abortSlot(slot);return;}
     if(!current()||session!==sessionKey()||!alive(area))return;
     const signal=latestSignal(slot);

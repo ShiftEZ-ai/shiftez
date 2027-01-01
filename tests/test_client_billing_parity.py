@@ -19,8 +19,7 @@ const plan = {{id: 'new', revision: 1, name: 'Growth', description: '', currency
   price_minor: 10000, person_price_minor: 1000, trial_days: 0, available: true, limits: {{people: 100, departments: 20}}}};
 const overview = {{status: 'past_due', today: '2026-12-16', auto_schedule_runs: 2, trial_available: false,
   lifecycle_state: 'past_due', dunning: {{grace_ends_on: '2026-12-20', recovery_url: 'https://pay.example.test/recover'}},
-  closure: {{can_close: true}}, usage_summary: {{period: 'December 2026', headline: 'Growing steadily'}},
-  usage_history: [{{date: '2026-12-01', people: 4, departments: 2}}],
+  closure: {{can_close: true}},
   subscription: {{id: 'sub', revision: 2, plan_id: 'old', lifecycle_state: 'past_due', terms: plan,
     started_on: '2026-01-01', trial_ends_on: null, period_starts_on: '2026-12-01', period_ends_on: '2027-01-01', ends_on: null}},
   usage: {{people: {{used: 4, limit: 10}}, departments: {{used: 2, limit: 5}}}}, plans: [plan]}};
@@ -34,13 +33,20 @@ globalThis.fetch = async url => String(url).endsWith('/api/billing')
     {{status: 200, headers: {{'Content-Type': 'application/json'}}}});
 const host = document.createElement('div'); document.body.append(host);
 await billingPage(host, () => true);
-console.log(JSON.stringify({{estimate: prorationEstimate(overview, plan), text: host.textContent,
-  portal: host.querySelector('a[href="https://pay.example.test/portal"]') !== null,
-  history: host.textContent.includes('Usage history'), close: host.textContent.includes('Close organisation')}}));
+const buttons = host.querySelectorAll('button');
+const usage = buttons.filter(b => b.textContent === 'Job usage').map(b => {{
+  const panel = document.getElementById(b.getAttribute('aria-controls'));
+  return {{expanded: b.getAttribute('aria-expanded'), hidden: panel.hidden, text: panel.textContent}};
+}});
+const link = name => host.querySelectorAll('a').find(a => a.textContent === name)?.getAttribute('href');
+console.log(JSON.stringify({{estimate: prorationEstimate(overview, plan), text: host.textContent, usage,
+  portal: link('Billing portal'), recovery: link('Resolve payment'),
+  close: buttons.some(b => b.textContent === 'Close organisation')}}));
 """
     result = _run_node(script)
     assert result['estimate'] == 7226
     assert 'Payment past due' in result['text']
-    assert 'Resolve payment' in result['text']
-    assert 'Billing portal' in result['text']
-    assert result['history'] and result['close']
+    assert result['recovery'] == 'https://pay.example.test/recover'
+    assert result['portal'] == 'https://pay.example.test/portal'
+    assert result['close']
+    assert result['usage'] == [{'expanded': 'false', 'hidden': True, 'text': ''}]

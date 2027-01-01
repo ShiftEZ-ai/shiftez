@@ -28,7 +28,7 @@ def test_billing_job_usage_on_demand(h, browser, live_server, width):  # noqa: F
         page.on('request', lambda request: seen.append(urlsplit(request.url).path))
         page.reload()
         billing = page.locator('.billing')
-        toggle = billing.get_by_role('button', name='Usage history for jobs')
+        toggle = billing.get_by_role('button', name='Job usage', exact=True)
         expect(toggle).to_have_attribute('aria-expanded', 'false')
         assert USAGE not in seen
         monthly = billing.locator('.plan-use', has_text='Auto-schedule runs this month')
@@ -39,7 +39,7 @@ def test_billing_job_usage_on_demand(h, browser, live_server, width):  # noqa: F
             else:
                 toggle.press('Enter')
         assert response.value.ok and response.value.json()['pagination']['total'] == 2
-        panel = billing.get_by_role('region', name='Job usage')
+        panel = billing.get_by_role('region', name='Job usage', exact=True)
         expect(panel.locator('dt', has_text='Jobs this period').locator('+ dd')).to_have_text('2')
         expect(panel.get_by_role('heading')).to_contain_text('1 retry')
         expect(panel.get_by_text('1 succeeded', exact=True)).to_be_visible()
@@ -62,6 +62,6 @@ def test_staff_cannot_open_job_usage(browser, live_server):  # noqa: F811
         expect(page.locator('#main')).to_have_attribute('data-loaded-view', 'restricted')
         denied = context.request.get(live_server + USAGE)
         assert denied.status == 403 and denied.json()['error']['code'] == 'FORBIDDEN'
-        expect(page.get_by_role('button', name='Usage history for jobs')).to_have_count(0)
+        expect(page.get_by_role('button', name='Job usage', exact=True)).to_have_count(0)
     finally:
         context.close()

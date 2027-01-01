@@ -11,6 +11,7 @@ from sqlalchemy import event, text
 
 from apps.api import db
 from apps.api.logging_setup import CallbackSecretsFilter, JsonFormatter, configure_logging
+from apps.api.services.planning_preparation import RollbackPreparation
 from packages.web_assets import bundle_directory
 
 
@@ -86,6 +87,52 @@ def test_logged_write_lock_wait_overlaps_database_time_and_keeps_correlation(h, 
     line, = (row for row in map(json.loads, stream.getvalue().splitlines()) if row["message"] == "http_request")
     assert line["correlation_id"] == response.headers["x-correlation-id"]
     assert (line["write_lock_wait_ms"], line["db_time_ms"]) == (125, 375)
+
+
+@pytest.mark.parametrize("timeout", [False, True], ids=["acquired", "timed-out"])
+def test_request_writer_wait_includes_sqlite_preparation(monkeypatch, timeout):
+    now = 1.0
+    monkeypatch.setattr(db, "time", SimpleNamespace(monotonic=lambda: now))
+    engine = Mock(_proxied=None)
+    engine.dialect.name = "sqlite"
+    engine.get_execution_options.return_value = {"rota_write_settings": db.Settings(environment="test")}
+    connection = engine.connect.return_value
+    connection.info = {}
+    session = Mock(info={})
+    session.connection.return_value = connection
+    monkeypatch.setattr(db, "Session", lambda *args, **kwargs: session)
+
+    def execute(statement):
+        nonlocal now
+        assert str(statement) == "BEGIN IMMEDIATE"
+        if "rota_write" in connection.info:
+            now += 0.25
+            return
+        assert connection.info["rota_read_deadline"]["serializing"] is True
+        now += 0.125
+        if timeout:
+            raise db.DatabaseWriteTimeout()
+
+    session.execute.side_effect = execute
+    work = db.RequestDatabase(lambda: None, ms=375)
+    token = db.request_database.set(work)
+    try:
+        with pytest.raises(db.DatabaseWriteTimeout if timeout else RollbackPreparation):
+            with db.transaction(engine, deadline=10) as reader:
+                state = connection.info["rota_read_deadline"]
+                with db.waiting_for_writer(reader):
+                    reader.execute(text("BEGIN IMMEDIATE"))
+                now += 1  # Preparation work after acquisition is outside the wait.
+                raise RollbackPreparation()
+        assert state["serializing"] is False
+        assert (work.write_lock_wait_ms, work.ms) == (125, 375)
+        if not timeout:
+            with pytest.raises(RollbackPreparation):
+                with db.transaction(engine, write=True, deadline=10):
+                    raise RollbackPreparation()
+            assert (work.write_lock_wait_ms, work.ms) == (375, 375)
+    finally:
+        db.request_database.reset(token)
 
 
 def test_request_writer_wait_counts_contended_attempts_once(monkeypatch):

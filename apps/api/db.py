@@ -2242,11 +2242,14 @@ def waiting_for_writer(db):
     """In a read under a request deadline, let the statements inside wait for the instance writer until the
     deadline instead of only the lock limit, as SQLite's preparation does to begin its rolled-back write."""
     state = db.connection().info["rota_read_deadline"]
+    request_db = request_database.get()
+    started = time.monotonic()
     state["serializing"] = True
     try:
         yield
     finally:
         state["serializing"] = False
+        _record_write_lock_wait(request_db, started)
 
 
 def between_read_snapshots(db, operation):

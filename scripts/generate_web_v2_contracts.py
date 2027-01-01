@@ -241,6 +241,7 @@ def type_file() -> str:
         f"export const CAPABILITY = {dumped(s.CAPABILITIES)} as const;",
         "export type Capability = keyof typeof CAPABILITY;",
         f"export const ROLE_NAMES = {dumped(list(s.ROLE_NAMES))} as const;",
+        f"export const EXPLICIT_ROLES = {dumped(sorted(s.EXPLICIT_ROLES))} as const;",
         f"export const ROLE_LABELS = {dumped(s.ROLE_LABELS)} as const;",
         f"export const ROLE_GRANT_PERMISSIONS = {dumped(s.ROLE_GRANT_PERMISSIONS)} as const;",
         f"export const INVITE_FIELDS = {dumped(invite_fields)} as const;",

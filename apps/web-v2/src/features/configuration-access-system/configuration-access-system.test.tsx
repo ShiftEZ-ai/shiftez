@@ -366,10 +366,8 @@ describe('People & roles invitations', () => {
   }
 
   function fill() {
-    for (const [name, value] of Object.entries({
-      'Display name': 'Contact', 'Sign-in name': 'contact', Email: 'contact@example.test',
-      Reason: 'Manage invoices', 'Access role': billing,
-    })) fireEvent.change(screen.getByLabelText(name), { target: { value } });
+    for (const [name, value] of Object.entries({ 'Display name': 'Contact', 'Sign-in name': 'contact',
+      Email: 'contact@example.test', Reason: 'Manage invoices' })) fireEvent.change(screen.getByLabelText(name), { target: { value } });
   }
 
   it('gates reads independently from granting roles and from billing', () => {
@@ -408,28 +406,28 @@ describe('People & roles invitations', () => {
     expect(screen.queryByText('Invite person')).toBeNull();
   });
 
-  it('limits department admins to their grantable roles and requires an explicit selection', async () => {
+  it('limits department admins to their grantable roles and allows no role', async () => {
     await form(dept);
     expect(screen.getByRole('option', { name: ROLE_LABELS[CAPABILITY['ui.staff'][0]] })).toBeVisible();
     expect(screen.queryByRole('option', { name: ROLE_LABELS[billing] })).toBeNull();
     expect(screen.queryByRole('option', { name: ROLE_LABELS[CAPABILITY['ui.operator'][0]] })).toBeNull();
     fireEvent.click(button('Create invitation'));
     expect(screen.getByLabelText('Display name')).toHaveFocus();
-    expect(screen.getByText('Choose a role.')).toBeVisible();
+    expect(screen.getByLabelText('Access role')).toHaveValue('');
     expect(globalThis.fetch).toHaveBeenCalledTimes(1);
   });
 
-  it('submits only the explicit role and keeps the single-use link out of caches', async () => {
+  it('invites without protected roles and keeps the single-use link out of caches', async () => {
     const send = vi.spyOn(api, 'command').mockResolvedValue({ one_time_link: link });
     await form();
-    expect(screen.getByRole('option', { name: ROLE_LABELS[billing] })).toBeVisible();
+    expect(screen.queryByRole('option', { name: ROLE_LABELS[billing] })).toBeNull();
     fill();
     fireEvent.click(button('Create invitation'));
     expect(await screen.findByLabelText('One-time link')).toHaveValue(link);
     expect(send).toHaveBeenCalledWith('/api/commands', {
       kind: 'account.invite',
       payload: { display_name: 'Contact', username: 'contact', email: 'contact@example.test',
-        reason: 'Manage invoices', roles: [billing] },
+        reason: 'Manage invoices', roles: [] },
     }, [], undefined, { generation: 7, receipts: false });
     expect(queryClient.getMutationCache().getAll()).toHaveLength(0);
     expect(JSON.stringify([queryClient.getQueriesData({}), window.sessionStorage, window.localStorage])).not.toContain(link);
@@ -437,6 +435,71 @@ describe('People & roles invitations', () => {
     expect(screen.queryByLabelText('One-time link')).toBeNull();
     await screen.findByText('Alpha');
     expect(globalThis.fetch).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps direct protected invites available to an authorised operator', async () => {
+    const send = vi.spyOn(api, 'command').mockResolvedValue({ one_time_link: link });
+    await form({ ...session, capabilities: [...session.capabilities, 'access.system_roles'] });
+    fill();
+    fireEvent.change(screen.getByLabelText('Access role'), { target: { value: billing } });
+    fireEvent.click(button('Create invitation'));
+    await screen.findByLabelText('One-time link');
+    expect(send.mock.calls[0][1]).toMatchObject({ payload: { roles: [billing] } });
+  });
+
+  const account = { username: 'who.accepted', email: 'hidden@example.test', accepted_at: '2026-01-01T00:00:00Z' };
+  const accepted = { identities: directory.people, accounts_enabled: true, bindings: [], accounts: { '1': account } };
+  const pending = { ...accepted, accounts: { '1': { ...account, invite_open: true, accepted_at: null } } };
+  const read = (body: unknown) => vi.mocked(globalThis.fetch).mockImplementationOnce(() => jsonResponse(body));
+
+  function confirmGrant(fresh: unknown) {
+    fireEvent.change(screen.getByLabelText('Reason'), { target: { value: 'Manage invoices' } });
+    fireEvent.change(screen.getByLabelText('Access role'), { target: { value: billing } });
+    read(fresh);
+    read({ today: '2027-02-03' });
+    fireEvent.click(button('Confirm grant'));
+  }
+
+  it('requires an accepted account, an explicit grant and a reason', async () => {
+    const send = vi.spyOn(api, 'command').mockResolvedValue({});
+    read(pending);
+    render(<AccessPeople session={session} />);
+    await screen.findByText('Pending acceptance');
+    expect(screen.queryByText('Give a role')).toBeNull();
+    read(accepted);
+    fireEvent.click(button('Refresh'));
+    fireEvent.click(await screen.findByText('Give a role'));
+    expect(screen.getByText(account.username)).toBeVisible();
+    expect(document.body).not.toHaveTextContent(account.email);
+    fireEvent.click(button('Confirm grant'));
+    expect(screen.getByLabelText('Reason')).toHaveFocus();
+    expect(screen.getByText('Choose a role.')).toBeVisible();
+    expect(send).not.toHaveBeenCalled();
+    confirmGrant(accepted);
+    read({ ...accepted, bindings: [{ identity_id: '1', role: billing, history_state: 'current' }] });
+    fireEvent.submit(screen.getByRole('form', { name: 'Give a role' }));
+    await screen.findByText('Accepted · ' + ROLE_LABELS[billing]);
+    expect(screen.queryByText('Give a role')).toBeNull();
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(send).toHaveBeenCalledWith('/api/commands', { kind: 'role.grant', payload: {
+      identity_id: '1', role: billing, reason: 'Manage invoices', starts_on: '2027-02-03',
+    } }, [], undefined, { generation: 7, receipts: false });
+  });
+
+  it.each([
+    ['pending', pending], ['renamed', { ...accepted, accounts: { '1': { ...account, username: 'another' } } }],
+    ['already bound', { ...accepted, bindings: [{ identity_id: '1' }] }],
+    ['replaced', { ...accepted, identities: [{ ...directory.people[0], id: '2' }], accounts: { '2': account } }],
+    ['session changed', accepted],
+  ])('does not grant after refresh when %s', async (state, fresh) => {
+    const send = vi.spyOn(api, 'command');
+    read(accepted);
+    render(<AccessPeople session={session} />);
+    fireEvent.click(await screen.findByText('Give a role'));
+    confirmGrant(fresh);
+    if (state === 'session changed') verify.mockImplementation(() => { throw new Error('Changed'); });
+    await screen.findByRole('alert');
+    expect(send).not.toHaveBeenCalled();
   });
 
   it('clears a displayed link when another tab changes the session', async () => {

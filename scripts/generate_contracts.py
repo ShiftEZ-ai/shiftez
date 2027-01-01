@@ -24,7 +24,7 @@ CLASSES = [s.DisplaySettingsRestore, s.PersonPropertiesInput, s.ContactTypeInput
            s.BaselineRuleChange, s.BaselineRefreshFieldChange, s.BaselineCatalogueChange, s.BaselineRefreshChange,
            s.BaselineRefreshPreview, s.GenerationBaselineDependencyCounts, s.GenerationBaselineManifestSummary,
            s.GenerationManifestSummary, s.WorkspaceInputPreview,
-           s.ReviewRouteInput, s.ReviewDelegationInput, s.ReviewDecisionInput, s.AuthorityRestoreInput,
+           s.ReviewRouteInput, s.ReviewDelegationInput, s.ReviewDecisionInput, s.ApprovalWarning, s.AuthorityRestoreInput,
            s.SwapEligibility, s.SwapOfferInput, s.SwapCounterofferInput, s.SwapPrepareInput, s.PersonInput, s.TagInput, s.TagMembersInput, s.TagMemberChange, s.TagMemberPreviewInput, s.ServiceInput, s.DepartmentContentInput, s.ClosureInput, s.EmailSettings, s.EmailSettingsStatus, s.EmailOptions, s.EmailPreview, s.DepartmentContentSeen, s.LeaveInput, s.StaffWishInput, s.RequestRotaLink, s.SelfApprovalInput,
            s.WishOverrideInput, s.AuthConfig, s.IdentifierInput, s.IdentifierResponse, s.AuthSettings, s.AuthConfigInput, s.AuthConfigChange, s.AuthConfigStatus, s.AuthConnectionTest, s.AuthConnectionResult, s.LoginInput, s.LoginResponse, s.OIDCContinuation, s.OIDCDepartmentChoice, s.OIDCDepartment, s.OIDCDepartmentChoices, s.OIDCDepartmentSession, s.AccountInvite, s.SessionSettingsInput, s.PasswordSet, s.PasswordChange, s.RuleProposalInput, s.RuleMapProposal, s.RuleMigrationInput, s.RuleMigrationBlocker, s.RuleAcknowledgementInput,
            s.RulesExplainedResponse, s.DepartmentRulesExplainedResponse, s.ExplainedRule, s.RuleExplainedSentence,
@@ -87,6 +87,7 @@ CLASSES += [s.CalendarResponse, s.ScheduleWindow, s.ScheduleExportInput, s.Depar
             s.RequestListDetail, s.DirectoryResponse]
 CLASSES += [s.AgentConsentDetails, s.AgentConsentDecision, s.AgentConsentResult, s.AgentGrantList, s.AgentCallRow, s.AgentCallList]
 CLASSES += [s.OrganisationSettings, s.OrganisationSettingsInput, s.OrganisationOverview, s.OrganisationMembers]
+CLASSES += [s.HierarchicalSettingInput, s.EffectiveHierarchicalSetting]
 CLASSES += [s.FeatureFlagUpdate, s.FeatureFlagEntry, s.OfferedFeature, s.FeatureFlagList]
 CLASSES += [s.ReleaseItem, s.ReleaseNoteInput, s.ReleaseNoteEntry, s.ReleaseList,
             s.FeatureRolloutInput, s.FeatureRolloutEntry, s.RolloutOrganisation, s.FeatureRolloutList]
@@ -248,7 +249,7 @@ def render():
                  'STAFFING_COMBINATION_KIND', 'STAFFING_COMBINATION_LIMITS', 'WEEKEND_START_DEFAULT', 'WEEKEND_DAYS_DEFAULT',
                  'PASSWORD_LIMITS', 'CSV_IMPORT_LIMITS', 'DATE_SET_IMPORT_CHARACTERS', 'SHIFT_COPY_LIMIT',
                  'SCHEDULE_EXPORT_MAX_ROWS', 'SCHEDULE_EXPORT_FILTERED_MAX', 'FAIRNESS_SESSIONS_LIMIT', 'AUTH_ACTIVITY_RANGE_MAX_DAYS',
-                 'SELF_APPROVED_RECENT_DAYS', 'TIGHT_TURNAROUND_DEFAULT_HOURS'):
+                 'SELF_APPROVED_RECENT_DAYS', 'TIGHT_TURNAROUND_DEFAULT_HOURS', 'TRAINING_YEAR_LIMITS'):
         content += "export const " + name + " = " + json.dumps(getattr(s, name)) + " as const;\n"
     content += "export const ORG_FLOOR_ALLOWED_KINDS = " + json.dumps(sorted(s.ORG_FLOOR_ALLOWED_KINDS)) + " as const;\n"
     content += "export const ROTATION_BLOCK_UNITS = " + json.dumps(list(s.ROTATION_BLOCK_UNITS)) + " as const;\n"
@@ -488,17 +489,26 @@ def main():
     contract_file = ROOT / "packages/contracts/public-schemas.json"
     tool_file = ROOT / "packages/contracts/agent-tools.json"
     tools = json.loads(subprocess.check_output([sys.executable, "-B", "-m", "apps.api.main"], cwd=ROOT))
-    if "--check" in sys.argv:
+    outputs = {
+        target: content,
+        table_file: tables,
+        contract_file: json.dumps(schemas, indent=2) + "\n",
+        tool_file: json.dumps(tools, indent=2) + "\n",
+    }
+    if "--check-exact" in sys.argv:
+        # CI used to regenerate and git diff. Compare bytes without racing the other readers.
+        stale = [str(path) for path, text in outputs.items() if not path.is_file() or path.read_bytes() != text.encode()]
+        if stale:
+            raise SystemExit("Regenerate contracts: " + ", ".join(stale))
+    elif "--check" in sys.argv:
         if (not target.exists() or target.read_text() != content
                 or not table_file.exists() or table_file.read_text() != tables or json.loads(contract_file.read_text()) != schemas
                 or not tool_file.exists() or json.loads(tool_file.read_text()) != tools):
             raise SystemExit("Generated contracts are out of date")
         print("Generated contracts match server schemas")
     else:
-        target.write_text(content)
-        table_file.write_text(tables)
-        contract_file.write_text(json.dumps(schemas, indent=2) + "\n")
-        tool_file.write_text(json.dumps(tools, indent=2) + "\n")
+        for path, text in outputs.items():
+            path.write_text(text)
         print("Generated TypeScript and JSON schemas")
 
 

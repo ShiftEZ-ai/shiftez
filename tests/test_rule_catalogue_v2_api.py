@@ -302,6 +302,20 @@ def test_disabled_and_historical_sources_are_not_retired_by_conversion(h):
     with transaction(h.app.state.engine) as db:
         assert db.get(m.Policy, source['id']).status == 'retired'
         assert db.get(m.Policy, old['id']).definition == retained and db.get(m.Policy, old['id']).revision == revision
+        bound = set(db.scalars(select(m.RuleSourceBinding.source_policy_id).where(
+            m.RuleSourceBinding.migration_proposal_id == change['id'])))
+        assert source['id'] in bound and old['id'] not in bound
+
+    # A mixed page expands bindings, but the ordinary retired rule alone takes the unbound projection.
+    path = '/api/policies?status=retired&effective=true'
+    history = h.get('auditor', path)
+    originals = {p['id']: p for p in history['policies']}
+    for ident, status in ((source['id'], 'active'), (old['id'], 'retired')):
+        original, effective = originals[ident], history['effective'][ident]
+        assert original['status'] == 'retired' and original['approved_by_name']
+        assert effective['id'] == ident and effective['status'] == status
+        assert h.get('auditor', path + '&policy_id=' + ident) == {
+            **history, 'policies': [original], 'effective': {ident: effective}}
 
 
 def test_converted_source_still_accepts_exception_and_rota_adjustment(h):

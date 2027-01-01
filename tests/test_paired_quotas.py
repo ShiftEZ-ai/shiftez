@@ -213,8 +213,8 @@ def test_policy_creation_requires_authority_and_local_references(h):
             assert result['error']['code'] == 'NOT_FOUND'
 
 
-@pytest.mark.parametrize('change', ['move', 'withdraw'])
-def test_saved_draft_rechecks_paired_dates_after_catalogue_change(h, change):
+@pytest.fixture
+def staffed_pair(h):
     dates = h.configure('date_sets', {'name': 'Paired dates', 'entries': entries()})['record']
     leave = selected(h)
     pid = h.seed['people'][0]
@@ -226,6 +226,33 @@ def test_saved_draft_rechecks_paired_dates_after_catalogue_change(h, change):
     for day in (17, 18, 19):
         workspace = h.shift(workspace, f'2026-10-{day}T08:00:00+02:00', f'2026-10-{day}T12:00:00+02:00',
                             people=[pid])['workspace']
+    return workspace, dates, leave, pending
+
+
+def test_published_pair_keeps_both_bounds_without_request_details(h, staffed_pair):
+    from .test_publication_rules import kept
+    workspace, dates, leave, pending = staffed_pair
+    publication_id = h.publish(workspace)['publication_id']
+    stored = kept(h)[publication_id][2]
+    quota = next(p['definition']['rule'] for p in stored['policies'] if p['definition']['rule']['kind'] == 'block_quota')
+    assert quota.get('paired_windows') == {'date_set_id': dates['id'], 'leave_type_id': leave['id']}
+    assert 'incomplete' not in stored
+    encoded = json.dumps(stored)
+    for private in (pending['id'], 'request_id', 'verified_leave_request', 'private_reason', 'Synthetic private request note',
+                    'Synthetic approval', dates['name'], leave['name']):
+        assert private not in encoded
+
+    issued = h.snapshot(workspace)
+    assert not issued.get('_rules_note')
+    report = evaluate(issued)['quota_report']
+    assert report['complete']
+    assert {(r['comparison'], r['starts_on'], r['ends_on'], r['amount'], r['actual'], r['status']) for r in report['rows']} == {
+        (side, '2026-10-17', '2026-10-20', 3, 3, 'met') for side in ('minimum', 'maximum')}
+
+
+@pytest.mark.parametrize('change', ['move', 'withdraw'])
+def test_saved_draft_rechecks_paired_dates_after_catalogue_change(h, staffed_pair, change):
+    workspace, dates, _, _ = staffed_pair
     before = h.snapshot(workspace)
     report = evaluate(before)['quota_report']
     assert report['complete'] and [row['actual'] for row in report['rows']] == [3, 3]

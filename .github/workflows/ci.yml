@@ -47,7 +47,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          fetch-depth: 3 # Synthetic merge, base and head, and their parents. Lint deepens if needed.
+          fetch-depth: 2 # Lint the synthetic merge against its first parent.
           persist-credentials: false
 
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5

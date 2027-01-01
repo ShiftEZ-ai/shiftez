@@ -1,4 +1,5 @@
 """Department-scoped custom roles on ordinary sessions and the restricted PostgreSQL application role."""
+from contextlib import closing
 from datetime import date, timedelta
 from uuid import uuid4
 
@@ -58,10 +59,11 @@ def test_read_grant_changes_only_one_action_and_is_audited(tenants):  # noqa: F8
     h.get(OTHER + "staff", DATES, status=403)
     assert READ not in h.get(OTHER + "staff", "/api/me")["permissions"]
     with transaction(owner) as db:
-        for department in (other["department_id"], sibling["id"]):
-            foreign = db.scalar(select(m.RoleBinding.id).where(m.RoleBinding.department_id == department))
-            assert foreign
-            assign(h, change, binding_id=foreign, status=404)
+        bindings = [db.scalar(select(m.RoleBinding.id).where(m.RoleBinding.department_id == department))
+                    for department in (other["department_id"], sibling["id"])]
+    for foreign in bindings:
+        assert foreign
+        assign(h, change, binding_id=foreign, status=404)
     assert revoke(h, grant)["record"]["revoked"] is True
     assert revoke(h, grant, status=409)["error"]["code"] == "STALE_REVISION"
     h.get("staff", DATES, status=403)
@@ -139,13 +141,15 @@ def test_other_organisation_manages_only_its_own_rows_and_database_rejects_mixed
     with transaction(owner, write=True) as db:
         db.add(m.RoleBinding(department_id=other["department_id"], identity_id=other["identities"][admin],
                              role=s.INSTALLATION_ADMIN_ROLE, starts_on=date(2020, 1, 1)))
+        day = custom_roles.today(db, other["department_id"])
         foreign_binding = db.scalar(select(m.RoleBinding.id).where(
             m.RoleBinding.identity_id == other["identities"][staff], m.RoleBinding.role == "staff"))
         adjacent = db.scalar(select(m.RoleBinding.id).where(m.RoleBinding.department_id == sibling["id"]))
     assert h.get(admin, PAGE)["roles"] == []
     h.command(admin, "custom_role.revoke", REASON_ONLY, grant["id"], grant["revision"], status=404)
     second = h.command(admin, "custom_role.create", {**REASON_ONLY, "name": change.row["name"], "capabilities": [READ]})["record"]
-    payload = {**change.payload, "binding_id": foreign_binding}
+    payload = {**change.payload, "binding_id": foreign_binding,
+               "starts_on": day.isoformat(), "ends_on": (day + timedelta(days=1)).isoformat()}
     h.command(admin, "custom_role.grant", payload, change.target, change.revision, status=404)
     own = h.command(admin, "custom_role.grant", payload, second["id"], second["revision"])["record"]
     h.get(staff, DATES)
@@ -196,5 +200,28 @@ def test_same_staff_identity_does_not_take_grants_to_another_department(tenants)
             db.add(m.RoleBinding(department_id=department, identity_id=h.seed["identities"]["staff"],
                                  role="staff", starts_on=date(2020, 1, 1)))
     for department in (*scopes, h.seed["department_id"]):
-        with signed_in(h, "staff", department) as client:
+        with closing(signed_in(h, "staff", department)) as client:
             assert client.get(DATES).status_code == (200 if department == h.seed["department_id"] else 403)
+
+
+def test_assignment_needs_live_staff_within_binding_dates_and_manager_receipts_require_current_authority(h):
+    change = custom_role_change(h, "custom_role.grant")
+    day = date.fromisoformat(change.payload["starts_on"])
+    with transaction(h.app.state.engine, write=True) as db:
+        staff = db.get(m.RoleBinding, change.payload["binding_id"])
+        staff.ends_on = day + timedelta(days=2)
+        admin = db.scalar(select(m.RoleBinding.id).where(
+            m.RoleBinding.identity_id == h.seed["identities"]["admin"], m.RoleBinding.role == "admin"))
+    assert assign(h, change, binding_id=admin, status=409)["error"]["code"] == "INVALID_RECIPIENT"
+    assert assign(h, change, status=422)["error"]["code"] == "INVALID_PERIOD"
+    assert assign(h, change, starts_on=(day - timedelta(days=1)).isoformat(),
+                  ends_on=(day + timedelta(days=1)).isoformat(), status=422)["error"]["code"] == "INVALID_PERIOD"
+    key = str(uuid4())
+    data = {**change.payload, "ends_on": (day + timedelta(days=2)).isoformat()}
+    granted = h.command("admin", "custom_role.grant", data, change.target, change.revision, key=key)
+    assert h.committed("admin", key)["record"] == granted["record"]
+    with transaction(h.app.state.engine, write=True) as db:
+        db.scalar(select(m.RoleBinding).where(m.RoleBinding.role == s.INSTALLATION_ADMIN_ROLE)).revoked = True
+    h.get("admin", "/api/commands/" + key, status=403)
+    h.command("admin", "custom_role.grant", data, change.target, change.revision, key=key, status=403)
+    revoke(h, granted["record"], status=403)

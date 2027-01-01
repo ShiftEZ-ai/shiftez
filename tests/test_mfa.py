@@ -96,7 +96,7 @@ def test_repeating_first_factor_does_not_reset_mfa_budget(h, monkeypatch):
             assert rejected.json()["error"]["code"] == "MFA_INVALID"
         limited = login(client, mfa_code=codes[0], mfa_challenge=challenge)
         assert limited.status_code == 429 and limited.json()["error"]["code"] == "RATE_LIMITED"
-        assert not client.cookies
+        assert set(client.cookies) == {"rota_mfa"}
 
 
 def test_no_key_cannot_enroll_or_lock_out_the_admin(branding_editor):
@@ -121,19 +121,25 @@ def test_password_mfa_single_use_and_encrypted_storage(request, database, monkey
         client.cookies.clear()
         first = login(client)
         assert first.status_code == 401 and first.json()["error"]["code"] == "MFA_REQUIRED"
-        assert not client.cookies
+        assert set(client.cookies) == {"rota_mfa"}
         challenge = first.json()["error"]["details"]["challenge"]
 
-        def attempt(value, token=challenge):
-            return login(client, mfa_code=value, mfa_challenge=token)
+        with client_for(h, settings) as other:
+            foreign = login(other, mfa_code=codes[0], mfa_challenge=challenge)
+            assert foreign.json()["error"]["code"] == "MFA_REQUIRED" and "rota_session" not in other.cookies
+
+        def attempt(value, token=None):
+            return login(client, mfa_code=value, mfa_challenge=token or challenge)
 
         assert attempt(codes[0], "0" * 64).json()["error"]["code"] == "MFA_REQUIRED"
         assert attempt(code).json()["error"]["code"] == "MFA_INVALID"
         freeze_clock(monkeypatch, start + timedelta(seconds=30))
         new = mfa._totp(secret, int(m.now().timestamp()) // 30)
-        assert attempt(new).status_code == 200
+        assert attempt(new).status_code == 200 and "rota_mfa" not in client.cookies
+        challenge = login(client).json()["error"]["details"]["challenge"]
         assert attempt(new).json()["error"]["code"] == "MFA_INVALID"
         assert attempt(codes[0]).status_code == 200
+        challenge = login(client).json()["error"]["details"]["challenge"]
         assert attempt(codes[0]).json()["error"]["code"] == "MFA_INVALID"
         with transaction(h.app.state.engine) as db:
             bind_organisation(db, h.seed["organisation_id"])
@@ -160,7 +166,7 @@ def test_password_choice_binds_proof_and_preserves_remember_me(request, database
         required = login(client, department_id=selected).json()["error"]
         proof = {"mfa_challenge": required["details"]["challenge"], "mfa_code": codes[0]}
         wrong = login(client, department_id=h.seed["department_id"], **proof)
-        assert wrong.json()["error"]["code"] == "MFA_REQUIRED" and not client.cookies
+        assert wrong.json()["error"]["code"] == "MFA_REQUIRED" and set(client.cookies) == {"rota_mfa"}
         assert login(client, department_id=selected, remember_me=True, **proof).status_code == 200
         with transaction(h.app.state.engine) as db:
             session = db.scalar(select(m.Session).where(m.Session.token_hash == digest(client.cookies["rota_session"])))
@@ -191,7 +197,7 @@ def test_runtime_login_binds_before_policy_or_factor_lookup(runtime):  # noqa: F
         client.cookies.clear()
         assert login(client).json()["error"]["code"] == "MFA_NOT_ENROLLED"
         required = login(client, "admin").json()["error"]
-        assert required["code"] == "MFA_REQUIRED" and not client.cookies
+        assert required["code"] == "MFA_REQUIRED" and set(client.cookies) == {"rota_mfa"}
         assert login(client, "admin", mfa_challenge=required["details"]["challenge"], mfa_code=codes[0]).status_code == 200
         assert client.get("/api/me").json()["identity_id"] == h.seed["identities"]["admin"]
 

@@ -237,6 +237,7 @@ def create_app(settings: Settings | None = None, engine=None):
     schema_revision = supported_revision()
     cookie_name = "__Host-rota" if settings.environment == "production" else "rota_session"
     secure = settings.environment == "production"
+    mfa_cookie = "__Host-rota_mfa" if secure else "rota_mfa"
     oidc_browser_cookie = "__Host-rota_oidc_browser" if secure else "rota_oidc_browser"
     oidc_reauth_cookie = "__Host-rota_oidc_reauthenticate" if secure else "rota_oidc_reauthenticate"
     oidc_logout_cookie = "__Host-rota_oidc_logout" if secure else "rota_oidc_logout"
@@ -526,9 +527,12 @@ def create_app(settings: Settings | None = None, engine=None):
             # A person's browser opened this address: the sign-in page says why. Any other caller gets the answer itself.
             why = "busy" if exc.status == 429 else "config" if exc.code in SIGNIN_SETUP_ERRORS else "unavailable"
             return RedirectResponse("/?signin_error=" + why, status_code=303)
-        return JSONResponse({"error": problem_payload(exc),
-                             "correlation_id": request.state.correlation_id}, status_code=exc.status,
-                            headers={"Retry-After": str(retry)} if retry else None)
+        response = JSONResponse({"error": problem_payload(exc), "correlation_id": request.state.correlation_id},
+                                status_code=exc.status, headers={"Retry-After": str(retry)} if retry else None)
+        if exc.code == "MFA_REQUIRED" and request.url.path == "/auth/login":
+            response.set_cookie(mfa_cookie, request.state.mfa_browser, max_age=300, secure=secure,
+                                httponly=True, samesite="strict", path="/")
+        return response
 
     @app.exception_handler(RequestValidationError)
     @app.exception_handler(ValidationError)
@@ -838,27 +842,31 @@ def create_app(settings: Settings | None = None, engine=None):
         install_cookies(response, values)
         return response
 
-    def limit_proof(data):
+    def limit_proof(data, subject):
         # A new first-factor prompt must never clear the budget for guessing a live challenge.
         if data.mfa_code and data.mfa_challenge:
-            # Bound pre-authentication storage even for arbitrary well-formed challenge strings.
-            bucket, _ = auth_clock.login_account_bucket_keys(data.mfa_challenge, settings)
+            # Bound pre-authentication storage and share the limit across browsers.
+            bucket, _ = auth_clock.login_account_bucket_keys(subject, settings)
             enforce(engine, "mfa-proof", [bucket], settings.password_login_account_limit,
                     settings.password_login_window_seconds, "Too many verification attempts. Try again later.")
 
     @app.post("/auth/login")
     def login(data: s.LoginInput, request: Request):
         request.state.database.write_intent = True
-        limit_proof(data)
+        limit_proof(data, data.username)
+        browser = request.cookies.get(mfa_cookie, "")
+        request.state.mfa_browser = browser if re.fullmatch(r"[a-f0-9]{64}", browser) else secrets.token_hex(32)
         values = password_login(engine, data, request.client.host if request.client else "unknown", settings,
                                 user_agent=request.headers.get('user-agent'),
-                                previous_token=request.cookies.get(cookie_name),
+                                previous_token=request.cookies.get(cookie_name), browser_hash=digest(request.state.mfa_browser),
                                 correlation_id=request.state.correlation_id)
         request.state.password_login_audited = True
         if isinstance(values, Problem):
             raise values
         response = JSONResponse(s.LoginResponse(expires_at=values["expires_at"], display_name=values["display_name"]).model_dump(mode="json"))
         install_cookies(response, values)
+        if mfa_cookie in request.cookies:
+            response.delete_cookie(mfa_cookie, secure=secure, httponly=True, samesite="strict", path="/")
         return response
 
     @app.post("/auth/logout")
@@ -1114,7 +1122,7 @@ def create_app(settings: Settings | None = None, engine=None):
     @app.post("/auth/oidc/department", response_model=s.OIDCDepartmentSession)
     def oidc_department(data: s.OIDCDepartmentChoice, request: Request):
         limit_oidc_peer(request, "oidc-department")
-        limit_proof(data)
+        limit_proof(data, data.continuation)
         request.state.database.write_intent = True
         def redeem(db):
             configured = auth_configuration.effective(db, settings)

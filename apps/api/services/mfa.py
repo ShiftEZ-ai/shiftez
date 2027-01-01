@@ -78,12 +78,12 @@ def _consume(db, factor, code, settings, department_id):
     _audit(db, department_id, factor.identity_id, "auth.mfa_verify", factor, method)
 
 
-def _challenge(factor, department_id, flow, settings, window):
-    context = f"{factor.organisation_id}:{department_id}:{factor.identity_id}:{factor.id}:{flow.id if flow else ''}:{window}"
+def _challenge(factor, department_id, binding, settings, window):
+    context = f"{factor.organisation_id}:{department_id}:{factor.identity_id}:{factor.id}:{binding}:{window}"
     return hmac.digest(purpose_key(settings, b"mfa-challenge:v1"), context.encode(), "sha256").hex()
 
 
-def verify_login(db, department, identity_id, settings, proof, flow):
+def verify_login(db, department, identity_id, settings, proof, flow, browser_hash):
     """Only called after checking the department grant. An enrolled account always requires proof."""
     factor = factor_for(db, department.organisation_id, identity_id)
     required = organisation_settings.effective(db, department.organisation_id).mfa_required
@@ -91,12 +91,13 @@ def verify_login(db, department, identity_id, settings, proof, flow):
         require(not required and not (flow and flow.mfa_required), "MFA_NOT_ENROLLED",
                 "Your organisation requires an authenticator. Contact your administrator.", 403)
         return
+    binding = f"oidc:{flow.id}:{flow.browser_hash}" if flow else f"password:{browser_hash or secrets.token_hex(32)}"
     window = int(m.now().timestamp() // VALIDITY.total_seconds())
-    challenge = _challenge(factor, department.id, flow, settings, window)
+    challenge = _challenge(factor, department.id, binding, settings, window)
     if not proof or not proof.mfa_code:
         raise Problem(401, "MFA_REQUIRED", "Enter an authenticator or recovery code.", {"challenge": challenge})
     require(any(hmac.compare_digest(candidate, proof.mfa_challenge or "") for candidate in (
-        challenge, _challenge(factor, department.id, flow, settings, window - 1))),
+        challenge, _challenge(factor, department.id, binding, settings, window - 1))),
         "MFA_REQUIRED", "Request a new code.", 401, {"challenge": challenge})
     _consume(db, factor, proof.mfa_code, settings, department.id)
 

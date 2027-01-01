@@ -3,6 +3,7 @@ import asyncio
 from dataclasses import replace
 import json
 from threading import Event
+from types import SimpleNamespace
 
 from anyio.to_thread import current_default_thread_limiter
 import pytest
@@ -26,7 +27,6 @@ def test_transaction_releases_snapshot_and_projection_buffers(h):
 
 
 def test_snapshot_cache_discards_superseded_write_epochs(monkeypatch):
-    from types import SimpleNamespace
     writer = {'snapshot_epoch': 1}
     db = SimpleNamespace(info={}, flush=lambda: None,
                          connection=lambda: SimpleNamespace(info={'rota_write': writer}))
@@ -50,7 +50,10 @@ def test_reclaims_only_after_complete_response_above_configured_threshold(monkey
         steps.append(message['type'])
     observed_rss = 1024
     monkeypatch.setattr(memory, 'resident_bytes', lambda: observed_rss * 1024 * 1024)
-    monkeypatch.setattr(memory, 'release_memory', lambda: steps.append('reclaim'))
+    def reclaim():
+        steps.append('reclaim')
+        return True
+    monkeypatch.setattr(memory, 'release_memory', reclaim)
     middleware = memory.MemoryReclamationMiddleware(app, threshold)
     scope = {'type': 'http', 'path': '/api/workspaces'}
     response_steps = ['http.response.start', 'http.response.body', 'dependency_cleanup']
@@ -71,6 +74,7 @@ def test_a_large_steady_process_reclaims_on_growth_not_after_every_response(monk
         reclaims.append(rss[0])
         if rss[0] == 1700:
             rss[0] = 0  # The reading just after the second reclaim is unavailable.
+        return True
     monkeypatch.setattr(memory, 'resident_bytes', lambda: rss[0] * 1024 * 1024)
     monkeypatch.setattr(memory, 'release_memory', reclaim)
     middleware = memory.MemoryReclamationMiddleware(app, 512)
@@ -100,12 +104,13 @@ def test_responses_share_only_one_queued_reclaim(monkeypatch, interrupt):
 
     async def submit(*args):
         submissions.append(len(statuses))
-        await pool(*args)
+        return await pool(*args)
 
     def reclaim():
         reclaims.append(len(statuses))
         if interrupt == 'failure' and len(reclaims) == 1:
             raise RuntimeError('Synthetic failure')
+        return True
 
     monkeypatch.setattr(memory, 'memory_probe', probes.append)
     monkeypatch.setattr(memory, 'resident_bytes', lambda: 3 << 20)
@@ -141,38 +146,68 @@ def test_responses_share_only_one_queued_reclaim(monkeypatch, interrupt):
     assert middleware.floor == 3 << 20
 
 
-def test_growth_after_collection_starts_can_queue_another_reclaim(monkeypatch):
-    rss, reclaims = 2, []
-    started, finish = asyncio.Event(), Event()
+@pytest.mark.parametrize('unlock_after_first_miss', [True, False])
+def test_late_responses_can_still_reclaim_when_a_collection_is_trimming(monkeypatch, unlock_after_first_miss):
+    graphs, attempts, probes = [], [], []
+    trimming, finish, released = asyncio.Event(), Event(), Event()
 
     async def app(scope, receive, send):
-        pass
+        if scope['late']:
+            graphs.append(object())
 
     async def scenario():
-        nonlocal rss
         loop = asyncio.get_running_loop()
         current_default_thread_limiter().total_tokens = 2
 
-        def reclaim():
-            reclaims.append(rss)
-            if len(reclaims) == 1:
-                loop.call_soon_threadsafe(started.set)
+        def collect():
+            graphs.clear()
+            if len(attempts) == 1:
+                # The first pass has collected but still owns the real process lock.
+                loop.call_soon_threadsafe(trimming.set)
                 assert finish.wait(5)
 
-        monkeypatch.setattr(memory, 'resident_bytes', lambda: rss << 20)
+        def reclaim():
+            attempts.append(len(graphs))
+            attempt = len(attempts)
+            result = process_memory.release_memory()
+            if attempt == 1:
+                released.set()
+            elif attempt == 2 and unlock_after_first_miss:
+                finish.set()
+                assert released.wait(5)
+            return result
+
+        monkeypatch.setattr(process_memory, 'gc', SimpleNamespace(collect=collect))
+        monkeypatch.setattr(memory, 'memory_probe', probes.append)
+        monkeypatch.setattr(memory, 'resident_bytes', lambda: (2 + len(graphs)) << 20)
         monkeypatch.setattr(memory, 'release_memory', reclaim)
         middleware = memory.MemoryReclamationMiddleware(app, 1)
         middleware.floor = 1 << 20
-        scope = {'type': 'http', 'path': '/api/home'}
-        first = asyncio.create_task(middleware(scope, None, None))
+
+        def request(late=False):
+            return middleware({'type': 'http', 'path': '/api/home', 'late': late}, None, None)
+
+        first = asyncio.create_task(request())
         try:
-            await asyncio.wait_for(started.wait(), 5)
-            rss = 3
-            await asyncio.wait_for(middleware(scope, None, None), 5)
-            assert reclaims == [2, 3]
+            await asyncio.wait_for(trimming.wait(), 5)
+            await asyncio.wait_for(asyncio.gather(request(True), request(True)), 5)
         finally:
             finish.set()
             await first
+
+        assert attempts == [0, 2, 2]
+        if unlock_after_first_miss:
+            assert not graphs
+            assert middleware.floor == 2 << 20
+        else:
+            # Even the older pass returning last must not hide the missed growth.
+            assert len(graphs) == 2
+            assert middleware.floor == 1 << 20
+            await request()
+            assert attempts == [0, 2, 2, 2]
+            assert not graphs
+            assert middleware.floor == 2 << 20
+        assert probes.count('after_reclaim') == 2
 
     asyncio.run(scenario())
 

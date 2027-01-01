@@ -17,7 +17,7 @@ class _QueuedReclaim:
     def run(self):
         # A graph released after this point may miss this collection.
         self.started.set()
-        release_memory()
+        return release_memory()
 
 
 class MemoryReclamationMiddleware:
@@ -31,7 +31,7 @@ class MemoryReclamationMiddleware:
 
     async def _reclaim(self):
         # Share a submission only within this event loop and while it is queued.
-        # If the submitting request fails or is cancelled, a waiter takes its place.
+        # A waiter takes its turn on cancellation, failure or a busy process lock.
         while (queued := self._queued.get()) is not None and not queued.started.is_set():
             await queued.finished.wait()
             if queued.succeeded:
@@ -40,8 +40,12 @@ class MemoryReclamationMiddleware:
         queued = _QueuedReclaim()
         self._queued.set(queued)
         try:
-            await run_in_threadpool(queued.run)
-            self.floor = resident_bytes() or None
+            if not await run_in_threadpool(queued.run):
+                return
+            # An older pass may still be trimming when a later one misses the lock.
+            # Keep that growth eligible for the next response.
+            if self._queued.get() is queued:
+                self.floor = resident_bytes() or None
             memory_probe('after_reclaim')
             queued.succeeded = True
         finally:

@@ -33,11 +33,12 @@ def memory_probe(stage, claim=None):
         log.debug('memory_probe_unavailable', exc_info=True)
 
 
-def release_memory():
+def release_memory() -> bool:
+    """Return False if another collection already holds the process lock."""
     # Request-local closures and CP-SAT callbacks form cycles. On glibc, collection
     # frees their objects but malloc_trim is also needed to return native arenas.
     if not _reclaiming.acquire(blocking=False):
-        return
+        return False
     try:
         gc.collect()
         if sys.platform.startswith('linux'):
@@ -46,6 +47,7 @@ def release_memory():
                 ctypes.CDLL(None).malloc_trim(0)
             except (AttributeError, OSError):
                 pass
+        return True
     finally:
         _reclaiming.release()
 

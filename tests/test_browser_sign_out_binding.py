@@ -7,6 +7,7 @@ from .conftest import TEST_PASSWORD
 from .test_browser import (  # noqa: F401
     PRIOR_APP,
     browser,
+    fill_sign_in,
     live_server,
     open_app,
     prior_app_server,
@@ -121,3 +122,59 @@ def test_old_tab_cannot_sign_out_a_new_login(browser, prior_app_server, retry): 
         assert me.status == 200
         assert "coordinator" in me.json()["roles"]
         assert len(posts) == 1 + int(retry)
+
+
+def test_queued_sign_out_cannot_follow_a_new_login_without_storage(browser, prior_app_server):  # noqa: F811
+    origin = prior_app_server
+    context, page = sign_in(browser, origin, "operator")
+    with context:
+        # Hold the actual receiver callbacks, including their events, beyond channel.close().
+        page.add_init_script("""(() => {
+            Object.defineProperty(window, 'localStorage', {
+                get() { throw new DOMException('Blocked', 'SecurityError'); }
+            });
+            window.heldSignOut = [];
+            const add = BroadcastChannel.prototype.addEventListener;
+            BroadcastChannel.prototype.addEventListener = function(type, listener, options) {
+                if (type !== 'message') return add.call(this, type, listener, options);
+                return add.call(this, type, event => {
+                    if (event.data !== 'signing-out') return listener.call(this, event);
+                    heldSignOut.push({name: this.name, deliver: () => listener.call(this, event)});
+                }, options);
+            };
+        })()""")
+        restart_app(page)
+        names = ["rota-session", f"{PRIOR_APP}-session"]
+        page.evaluate("""names => {
+            for (const name of names) {
+                const sender = new BroadcastChannel(name);
+                sender.postMessage('signing-out');
+                sender.close();
+            }
+        }""", names)
+        page.wait_for_function("heldSignOut.length === 2")
+        assert page.evaluate("heldSignOut.map(item => item.name).sort()") == sorted(names)
+        url = origin + "/auth/logout"
+        posts = []
+        context.on("request", lambda request: posts.append(True) if request.url == url else None)
+        page.evaluate(COUNT_SIGN_OUT_POSTS)
+        with page.expect_response(url) as ended:
+            start_sign_out(page)
+        assert ended.value.status == 200 and ended.value.json().get("signed_out") is True
+        expect(page.get_by_role("heading", name="Sign in", exact=True)).to_be_visible()
+        assert page.evaluate("window.signOutChannels") == names
+        assert context.request.get(origin + "/api/me").status == 401
+
+        fill_sign_in(page, "coordinator")
+        expect(page.get_by_role("button", name=ACCOUNT)).to_be_visible()
+        reads_settled(page)
+        fresh = session_matches(context, origin)
+        assert page.evaluate("heldSignOut.map(item => { item.deliver(); return item.name; }).sort()") == sorted(names)
+        reads_settled(page)
+        expect(page.get_by_role("button", name=ACCOUNT)).to_be_visible()
+        restart_app(page)
+        assert fresh(context)
+        me = context.request.get(origin + "/api/me")
+        assert me.status == 200
+        assert "coordinator" in me.json()["roles"]
+        assert len(posts) == 1

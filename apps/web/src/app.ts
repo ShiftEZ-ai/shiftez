@@ -1451,21 +1451,27 @@ function accountMenu(anchor:HTMLElement){
 // next account must not inherit. Other open tabs of the app blank and sign out with it.
 const pageLoadedAt=Date.now();let ownSignOutAt='';
 const signOutMarks=()=>{try{return SIGNED_OUT_KEYS.map(key=>localStorage.getItem(key)||'');}catch{return [];}};
-let priorMarks=signOutMarks();
-window.addEventListener('rota-session-changed',()=>{priorMarks=signOutMarks();});
 /** Another tab of this device, on this bundle or the previous one, signed out after this page loaded (this page's own
  *  sign-out, written under each name, is followed by its own sign-in). */
 const signedOutSince=()=>signOutMarks().some(at=>at!==ownSignOutAt&&Number(at)>=pageLoadedAt);
 // Tabs still on the previous bundle listen and post only on its channel until the transition ends.
-const sessionChannels=typeof BroadcastChannel==='undefined'?[]:SESSION_CHANNELS.map(name=>new BroadcastChannel(name));
-for(const channel of sessionChannels)channel.addEventListener('message',e=>{
-  if(e.data!=='signing-out'||!me||!boundSessionId())return;
-  // Both channels can deliver the same click. Ignore a marker already present at this sign-in.
-  // A tab without storage still receives the previous bundle's plain message.
-  const marks=signOutMarks();
-  if(marks.some(Boolean)&&marks.every((at,i)=>at===priorMarks[i])&&hasSessionCookie())return;
-  void signOut(false);
-});
+let sessionChannels:BroadcastChannel[]=[];
+function listenForSignOut(){
+  // A bare message belongs to the session that received it, even if its callback runs after another
+  // sign-in with storage blocked. Keep the new channels available for sending after session cleanup.
+  for(const channel of sessionChannels)channel.close();
+  const generation=sessionKey(),priorMarks=signOutMarks();
+  sessionChannels=typeof BroadcastChannel==='undefined'?[]:SESSION_CHANNELS.map(name=>new BroadcastChannel(name));
+  for(const channel of sessionChannels)channel.addEventListener('message',e=>{
+    if(generation!==sessionKey()||e.data!=='signing-out'||!me||!boundSessionId())return;
+    // Both channels can deliver the same click. Ignore a marker already present at this sign-in.
+    const marks=signOutMarks();
+    if(marks.some(Boolean)&&marks.every((at,i)=>at===priorMarks[i])&&hasSessionCookie())return;
+    void signOut(false);
+  });
+}
+listenForSignOut();
+window.addEventListener('rota-session-changed',listenForSignOut);
 /** The start-up screen while the app waits; like at start-up (startup.ts), a quick answer never flashes it. */
 function bootScreen(...content:HTMLElement[]){
   const shell=el('main',{id:'main',class:'boot starting',tabindex:-1,'aria-busy':'true'},brandLogo(),...content);

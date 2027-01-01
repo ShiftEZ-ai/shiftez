@@ -54,9 +54,6 @@ def list_notices(db, actor, limit, offset):
 def save_notice(db, actor, value, correlation_id, notice_id=None):
     _operator(actor)
     fields = value.model_dump(exclude={"expected_revision"})
-    for key in ("starts_at", "ends_at"):
-        if fields[key] is not None:
-            fields[key] = aware(fields[key])
     if notice_id is None:
         action = "status_notice.create"
         row = m.StatusNotice()

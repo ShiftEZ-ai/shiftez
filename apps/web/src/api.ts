@@ -1174,11 +1174,13 @@ async function writeDraft<T>(writes:DraftWrites,id:string,kind:string,payload:Re
   writes.workspace=workspace;
   return result;
 }
+// The signed request rows include private reasons. Save progress needs the batch label only.
+const saveEventPayload=(payload:Record<string,unknown>)=>payload.request_import?{reason:payload.reason}:payload;
 /** An own save counts from the moment it is asked for, while it waits in the queue too, until it has ended: it holds the
  *  rota's steps (stepSaveBlock). `run` sends it, with the token it is counted by (none for what is not a save). */
 function countedSave<T>(kind:string,payload:Record<string,unknown>,target_id:string|undefined,run:(token:symbol|null)=>Promise<T>):Promise<T>{
   if(!isStepBlockingSave(kind,payload))return run(null);
-  const token=Symbol(kind),rotas=commandRotas(kind,payload,target_id),detail={kind,payload,target_id,rotas};
+  const token=Symbol(kind),rotas=commandRotas(kind,payload,target_id),detail={kind,payload:saveEventPayload(payload),target_id,rotas};
   pendingSaves.set(token,{kind,rotas,generation:sessionGeneration});
   if(typeof window!=='undefined')window.dispatchEvent(new CustomEvent('rota-save-pending',{detail}));
   return run(token).catch(e=>{
@@ -1257,7 +1259,8 @@ async function sendCommand<T>(kind:string,payload:Record<string,unknown>,target_
   inFlight++;
   // The person's save may change what any page shows: no reply kept from before it is shown as current (keptReads).
   const wire=token??Symbol(kind);if(own){keptEpoch++;ownInFlight++;ownSent++;sentSaves.add(wire);}
-  window.dispatchEvent(new CustomEvent('rota-saving',{detail:{kind,payload,target_id,rotas}}));
+  const detail={kind,payload:saveEventPayload(payload),target_id,rotas};
+  window.dispatchEvent(new CustomEvent('rota-saving',{detail}));
   let result!:T,checking=false,replayed=false;
   try {
     let deadline=0;  // set when the first try ends unknown: the end of the confirmation window
@@ -1282,7 +1285,7 @@ async function sendCommand<T>(kind:string,payload:Record<string,unknown>,target_
           if(done===undefined||unsure&&(e as ApiError).status>=500)throw unconfirmed();
           if(unsure&&(e as ApiError).status>=400)refusedKeys.add(key);
           throw e;}
-        if(!checking){checking=true;deadline=Date.now()+CONFIRM_WINDOW_MS;if(own&&generation===sessionGeneration)confirming++;window.dispatchEvent(new CustomEvent('rota-save-checking',{detail:{kind,payload,target_id,rotas}}));}
+        if(!checking){checking=true;deadline=Date.now()+CONFIRM_WINDOW_MS;if(own&&generation===sessionGeneration)confirming++;window.dispatchEvent(new CustomEvent('rota-save-checking',{detail}));}
         const wait=CONFIRM_DELAYS[Math.min(attempt,CONFIRM_DELAYS.length-1)];
         if(Date.now()+wait>=deadline)throw unconfirmed();
         await untilReconnected(wait);requireSession(generation);}  // never sent as another account
@@ -1302,7 +1305,7 @@ async function sendCommand<T>(kind:string,payload:Record<string,unknown>,target_
       inFlight=Math.max(0,inFlight-1);
       if(own)ownInFlight=Math.max(0,ownInFlight-1);
       if(token)pendingSaves.delete(token);
-      window.dispatchEvent(new CustomEvent('rota-save-settled',{detail:{kind,payload,target_id,rotas}}));
+      window.dispatchEvent(new CustomEvent('rota-save-settled',{detail}));
     }else{
       // A re-authentication changes the request generation, but the old request still owns its hold until it ends.
       // Do not unlock Submit while that request is on the wire. Once it ends, its outcome is unconfirmed and can be
@@ -1313,7 +1316,7 @@ async function sendCommand<T>(kind:string,payload:Record<string,unknown>,target_
       inFlight=Math.max(0,inFlight-1);
       if(own)ownInFlight=Math.max(0,ownInFlight-1);
       if(token)pendingSaves.delete(token);
-      if(typeof window!=='undefined')window.dispatchEvent(new CustomEvent('rota-save-settled',{detail:{kind,payload,target_id,rotas}}));
+      if(typeof window!=='undefined')window.dispatchEvent(new CustomEvent('rota-save-settled',{detail}));
       if(own)saveOutlived(caught);
     }
     let e=sessionRefusal(caught,kind,payload,false,!!current);
@@ -1338,7 +1341,7 @@ async function sendCommand<T>(kind:string,payload:Record<string,unknown>,target_
       ...((e.details as {swap_id?:unknown}|undefined)?.swap_id?{said:e.message}:{})}}));
     // The footer's save icon turns red until the next save goes through; a refused rota decision says so once, itself.
     const message=current&&staleSessionInputs(e,expected_fingerprint)||(e as Error).message;
-    if(!(e instanceof ApiError&&(e.details as {current?:unknown}|undefined)?.current))window.dispatchEvent(new CustomEvent('rota-save-failed',{detail:{kind,payload,target_id,rotas,code:(e as ApiError).code,message}}));throw e;}
+    if(!(e instanceof ApiError&&(e.details as {current?:unknown}|undefined)?.current))window.dispatchEvent(new CustomEvent('rota-save-failed',{detail:{...detail,code:(e as ApiError).code,message}}));throw e;}
   sentSaves.delete(wire);
   // While the reply is pending, onPulse keeps updates that would redraw the page. Its replay can skip a confirmed write.
   if(generation===sessionGeneration){
@@ -1358,7 +1361,7 @@ function announceSave<T>(kind:string,payload:Record<string,unknown>,result:T,rep
   if(!automatic(kind,payload))clearKeptEntries(kind);
   // `activity` is the pulse value this change leads to: the page already shows it, so that pulse is not a reason to refresh.
   // `replayed`: confirmed after an unknown outcome; the page reads the rota again so it shows what the server has.
-  window.dispatchEvent(new CustomEvent('rota-saved',{detail:{kind,payload,target_id,rotas,result,activity:(result as {activity?:number})?.activity,replayed,key}}));return result;
+  window.dispatchEvent(new CustomEvent('rota-saved',{detail:{kind,payload:saveEventPayload(payload),target_id,rotas,result,activity:(result as {activity?:number})?.activity,replayed,key}}));return result;
 }
 
 /* Undo, in one place. Each reversible command kind maps to the command(s) that put it back, built from what the

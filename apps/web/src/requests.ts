@@ -19,6 +19,7 @@ import {peopleChoices,REQUEST_FORM_KINDS} from './form_facts.js';
 import {periodName,rotaWish,ROTA_WISH} from './wish_words.js';
 import {turnaroundNode,turnaroundWords} from './agenda.js';
 import {swapActions,swapNext,swapOptions,type SwapHistoryEvent} from './swap_actions.js';
+const importRequests=lazy(()=>import('./request_file.js')).opens('requestFile');
 const wishesCode=lazy(()=>import('./wishes.js'));
 const governanceCode=lazy(()=>import('./governance.js'));
 import {swapDeclinedBy} from './review_facts.js';
@@ -174,7 +175,9 @@ export async function requestsPage(ctx:Context,target:HTMLElement,hooks:RequestH
   // A phone: the primary is one icon in the title row (as on Home), not a row of its own.
   const headerNew=!person&&kinds.length?(phoneQuery.matches?opensForm(iconButton(TERMS.newRequest,'plus',()=>open(),{class:'primary phone-primary'}))
     :withIcon(formButton(TERMS.newRequest,()=>open(),'primary'),'plus')):null;
-  const head=!person?sectionHead('Requests','',headerNew):null;
+  const fromFile=!person&&!phoneQuery.matches&&canCreateRequest(ctx)&&grants(me.roles,'request.create')
+    ?withIcon(button('Import requests',()=>importRequests(()=>reload()),'secondary'),'upload'):null;
+  const head=!person?sectionHead('Requests','',fromFile,headerNew):null;
   if(head)target.append(head);
   if(!person&&!scope&&me.person_id)target.append(loadLeaveBalances('/api/my-leave-balances'));
   const wishes=!person&&page.wishes?wishControls(ctx,page.wishes):null;

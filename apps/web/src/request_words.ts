@@ -105,7 +105,7 @@ export function ownRequestTitle(r:Row,ctx:Context){
   return r.kind==='give'?`Give-away ${proposed?'to':'from'} ${other}`:`Swap with ${other}`;
 }
 /** Whole days read as dates ("20 – 21 Oct 2026 · all day"); anything else keeps its times. */
-function spanParts(start:string,end:string,zone:string):string[]{
+export function spanParts(start:string,end:string,zone:string):string[]{
   const a=toLocal(start,zone),b=toLocal(end,zone);
   if(startsDay(start,zone)&&startsDay(end,zone)){const last=lastIncludedDate(b);return [formatDate(a.slice(0,10),zone),...(last===a.slice(0,10)?[]:['– '+formatDate(last,zone)]),'· all day'];}
   return a.slice(0,10)===b.slice(0,10)?[formatDate(start,zone),`· ${formatTime(start,zone)}–${formatTime(end,zone)}`]:[formatDate(start,zone),formatTime(start,zone),'– '+formatDate(end,zone),formatTime(end,zone)];

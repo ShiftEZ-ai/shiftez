@@ -2,12 +2,12 @@ import {disabledWhy,missingProblem,aOrAn,holdAfterPress,holdOnRefusal,unavailabl
 import {coverLines,type Impacts} from './configuration_impact.js';
 import {working} from './loading.js';
 import {repeatedNote,sayRepeated,type RepeatedTime} from './repeated_times.js';
-import {maybeSavedKind,savedAfterAll,SAVED_AFTER_ALL,STILL_UNCONFIRMED,bulkSessionOutcomes,unavailableSessionGroup,UnavailableChange,sessionRefusal,readOutcome,request,command,instant,applyUndone,sessionChanged,sessionKey,ApiError,onSessionReset} from './api.js';
+import {maybeSavedKind,savedAfterAll,SAVED_AFTER_ALL,STILL_UNCONFIRMED,bulkSessionOutcomes,unavailableSessionGroup,UnavailableChange,sessionRefusal,readOutcome,request,command,instant,applyUndone,sessionChanged,sessionKey,ApiError,onSessionChange,onSessionReset} from './api.js';
 import {dockPanel,setPanelWidth} from './side_panel.js';
 import {dateInput,dateTimeInput,dateValue,lastDayIncluded,showDay,lastIncludedDate} from './date_picker.js';
 import {dataTable,openFiltered,tableFilters,tableSearch,type Column,type FilterState} from './table_view.js';
 import {conditionBuilder} from './conditions.js';
-import {CONDITION_FIELD_DEFINITIONS,type BulkPreviewItem,type RuleLeavers} from './generated.js';
+import {CONDITION_FIELD_DEFINITIONS,type BulkPreviewItem,type RequestFileSource,type RuleLeavers} from './generated.js';
 import {LEAVERS_UNKNOWN} from './rule_leavers.js';
 import {keepRows,stagedRows,registry,nounOf,bulkContext,bulkSettings,resolveSelection,knownName,markRows,ruleHasDraft,markProposing,bulkWork,lineSelection,LAST_DAY,actingList,switchesOff,commandConfirmation,combineConfirmations,bulkChangeConfirmation,bulkBodyConfirmation,SWITCH_OFF_CONFIRMATION,type FieldSpec,type ActionSpec,type SelectionValue,type CommandConfirmation} from './bulk.js';
 import {recordText,isStructured} from './record_text.js';
@@ -25,7 +25,7 @@ import {stepper} from './dom.js';  // the one step rail (UX › controls S7)
 export type BulkItem={target_id?:string;expected_revision?:number;item_kind?:string;payload?:Record<string,unknown>;changes?:BulkChange[]};
 export type BulkChange={field?:string;how?:string;value?:unknown;item_kind?:string;payload?:Record<string,unknown>};
 export type BulkBody={item_kind?:string;common?:Record<string,unknown>;items?:BulkItem[];changes?:BulkChange[];selection?:SelectionValue;
-  reason:string;resolutions?:Record<string,string>;only?:number[];apply_ready_only?:boolean;staged_id?:string};
+  reason:string;request_import?:RequestFileSource[];resolutions?:Record<string,string>;only?:number[];apply_ready_only?:boolean;staged_id?:string};
 type Resolution={id:string;label:string;best?:boolean};
 type Issue={code:string;message:string;fixable_here:boolean;group_key:string;handoff?:{role:string;people?:Record<string,unknown>[];route:string}|null;resolutions?:Resolution[]};
 // Preview: ready / unchanged / problem / waiting (a ready row that carries its issue was fixed); apply: changed / skipped /
@@ -59,6 +59,8 @@ export type BulkRun={
    *  clinic / tag in Preview and Results. */rowOf?:(id:string)=>Record<string,unknown>|undefined;
   /** What the toast says once applied ({n} or function: how many changed), instead of "N records changed". */message?:string|((n:number)=>string);
   /** Always opens Preview, however small and clean the change (rows added from a paste are checked before they are saved). */review?:boolean;
+  /** File additions use the reviewed source row and description, never internal IDs or the raw payload. */
+  sourceRows?:readonly {record:string;change:string}[];
   /** Optional product warning rendered from the server's checked row before Apply. */
   previewNotice?:(rows:readonly Row[])=>Child|null};
 
@@ -133,7 +135,9 @@ const relatedColumns=(run:BulkRun,rows:Row[])=>{const seen=rows.map(r=>related(r
     .map(([key,label,facet])=>({key,label,hidden:true,cell:()=>null,text:(r:Row)=>([] as string[]).concat(facet(r)).join(' '),facet:(r:Row)=>facet(r) as string|string[]}));};
 /** A row's record by its identity: the list's own name for it, else the record's name or code, else whom and when it is
  *  for (a leave record: "Dr A · 3 Nov 2026 – 5 Nov 2026"); never a generic "Record". */
-const nameOf=(run:BulkRun,r:Row)=>{const id=r.target_id||r.record?.id,ctx=bulkContext();
+const nameOf=(run:BulkRun,r:Row)=>{
+  if(run.sourceRows)return run.sourceRows[r.index].record;
+  const id=r.target_id||r.record?.id,ctx=bulkContext();
   const rec={...(id?run.rowOf?.(String(id)):undefined),...r.record} as Record<string,unknown>;
   const known=(c:string,x:unknown)=>{const l=x?ctx.labelOf(c,String(x)):'';return l==='Record'?'':l;};
   const own=(id&&run.labelOf?.(String(id)))||rec.display_name||rec.name||rec.short_code||rec.code||known(run.collection,id);
@@ -183,7 +187,11 @@ async function runBulkNow(run:BulkRun){
     if(reply?.async_job&&reply.job)openFlow(run,{step:3,body,preview:p,reply});
     return reply;
   }
-  openFlow(run,{step:2,body,preview:p});
+  openBulkPreview({...run,body},p);
+}
+/** A file review has already checked its dry run for row problems before handing off to Preview. */
+export function openBulkPreview(run:BulkRun&{body:BulkBody},preview:Preview){
+  openFlow(run,{step:2,body:run.body,preview});
 }
 /** The universal Change form: any field or action of the collection, for every selected record. */
 export function openChange(run:BulkRun){
@@ -309,8 +317,13 @@ function openFlow(run:BulkRun,s:State){
   // Each new bulk review starts with clean shared table filters so a prior run's tile filter never carries over.
   if(s.step===2)openFiltered('bulk-preview',{});
   else if(s.step===3)openFiltered('bulk-results',{});
-  dockPanel({key:'bulk-change',title,width:s.step===1?620:820,className:'bulk-panel',onClose:()=>{s.jobPoll?.abort();s.jobPoll=undefined;},build:d=>{
+  let detach:(()=>void)|undefined;
+  dockPanel({key:'bulk-change',title,width:s.step===1?620:820,className:'bulk-panel',onClose:()=>{
+    detach?.();s.jobPoll?.abort();s.jobPoll=undefined;
+  },build:d=>{
+    if(s.body?.request_import)detach=onSessionChange(d.close);
     let rail:HTMLElement=stepper([]),stage=el('div',{class:'bulk-stage'});
+    if(run.sourceRows)stage.dataset.feedbackSkip='';
     d.body.append(rail,stage);
     const form=s.step===1||run.preset||!run.body?changeForm(run,d.tryClose):null;
     const go=(step:1|2|3)=>{s.step=step;draw();(stage.querySelector('h3') as HTMLElement|null)?.focus();};
@@ -398,8 +411,13 @@ function openFlow(run:BulkRun,s:State){
       const idx=new Set<number>();for(const k of keys){if(k.index!==undefined)idx.add(k.index);else for(const r of s.rows!)if(r.issues?.some(i=>i.group_key===k.group))idx.add(r.index);}
       return recheck([...idx]);
     };
+    const changeColumn={
+      text:(r:Row)=>run.sourceRows?.[r.index].change??changeWords(run.collection,r),
+      cell:(r:Row)=>run.sourceRows?.[r.index].change??ba(run.collection,r),
+    };
     function previewStep():Child[]{
-      const back=run.back?button(`← ${run.back.label}`,()=>{d.close();run.back!.run();},'secondary'):form?button('← Back',()=>go(1),'secondary'):null;
+      const back=run.back?button(`← ${run.back.label}`,()=>{d.close();run.back!.run();},'secondary',
+        s.body?.request_import?{disabled:!!s.busy,why:'Applying…'}:{}):form?button('← Back',()=>go(1),'secondary'):null;
       const cause=s.cause;
       if(cause instanceof UnavailableChange){
         form?.refuse(cause);
@@ -440,21 +458,21 @@ function openFlow(run:BulkRun,s:State){
       const fixMenu=(anchor:HTMLElement,keys:{index?:number;group?:string}[],issue:Issue)=>menu(anchor,'Fixes',
         (issue.resolutions||[]).map(x=>({label:x.label,icon:x.id==='skip'?'close' as const:'check' as const,run:()=>fix(keys,x.id)})),{placement:'below-end'});
       table=dataTable<Row>({id:'bulk-preview',noun:['row','rows'],rows,rowId:r=>String(r.index),pageSize:100,groupLimit:20,
-        defaults:{group:'problem'},
+        defaults:{group:'problem',...(run.sourceRows?{wrap:['record','change'],hidden:['fix']}:{})},
         onViewChange:syncTiles,
         columns:[...relatedColumns(run,rows),
           {key:'status',label:'Status',text:r=>unavailable(r)?unavailableStatus:PREVIEW[r.result][0],facet:previewStatus,
             cell:r=>r.result==='waiting'?statusBadge('waiting',PREVIEW.waiting[0]):badge(unavailable(r)?unavailableStatus:PREVIEW[r.result][0],PREVIEW[r.result][1])},
           {key:'record',label:'Record',text:r=>nameOf(run,r),cell:r=>{const id=r.target_id;const open=bulkContext().open;
-            return id&&open?button(nameOf(run,r),()=>open(run.collection,String(id)),'',{class:'link-button'}):nameOf(run,r);}},
-          {key:'change',label:'What changes',text:r=>changeWords(run.collection,r),cell:r=>ba(run.collection,r)},
+            return id&&open&&!run.sourceRows?button(nameOf(run,r),()=>open(run.collection,String(id)),'',{class:'link-button'}):nameOf(run,r);}},
+          {key:'change',label:'What changes',...changeColumn},
           {key:'problem',label:'Problem',text:groupOf,facet:groupOf,ordered:true,cell:r=>{const i=problemOf(r);if(!i||r.result==='ready')return '';
             return el('span',{},i.message,...(i.handoff?[' ',el('a',{href:i.handoff.route,class:'link-button'},'See who approves')]:[]));}},
           {key:'fix',label:'Fix',sort:false,cell:r=>{const i=problemOf(r);if(r.result==='fixed')return button('Undo fix',()=>fix([{index:r.index}],null),'ghost small');
             if(r.result!=='problem'||!i?.resolutions?.length)return '';const b=button('Fix',()=>fixMenu(b,[{index:r.index}],i),'secondary small',{'aria-haspopup':'menu','aria-label':'Fix '+nameOf(run,r)});b.append(icon('chevronDown'));return b;}},
         ],
         // Selected rows take one fix together (the fixes they share).
-        bulk:ids=>{const picked=rows.filter(r=>ids.includes(String(r.index))&&r.result==='problem'),shared=(picked[0]?.issues?.[0]?.resolutions||[]).filter(x=>picked.every(r=>r.issues?.[0]?.resolutions?.some(y=>y.id===x.id)));
+        bulk:run.sourceRows?undefined:ids=>{const picked=rows.filter(r=>ids.includes(String(r.index))&&r.result==='problem'),shared=(picked[0]?.issues?.[0]?.resolutions||[]).filter(x=>picked.every(r=>r.issues?.[0]?.resolutions?.some(y=>y.id===x.id)));
           return shared.map((x,i)=>({label:x.label,icon:x.id==='skip'?'close' as const:'check' as const,primary:i===0,run:(chosen:string[],done:()=>void)=>fix(chosen.map(id=>({index:Number(id)})),x.id).then(done)}));},
         // A problem group's header: its best fix as a split button (others in its menu) and Skip all.
         groupAction:(_,group)=>{const i=group[0]?.result==='problem'?group[0].issues?.[0]:undefined;if(!i?.resolutions?.length||!group.every(r=>r.issues?.[0]?.group_key===i.group_key))return null;
@@ -466,7 +484,7 @@ function openFlow(run:BulkRun,s:State){
           return el('span',{class:'bulk-group-fix'},...(best?[el('span',{class:'bulk-split'},button(best.label,()=>fix(keys,best.id),'primary small'),more)]:[]),
             ...(i.resolutions.some(x=>x.id==='skip')?[button('Skip all',()=>fix(keys,'skip'),'ghost small')]:[]));}});
       syncTiles(table.filters());
-      const apply=button(s.busy?'Applying…':run.governed?`Propose ${send}`:`Apply ready rows (${send}) → Results`,()=>bulkWork(applyStep),'primary',{disabled:!send||s.busy||s.stale||!!s.checking||s.preview?.cover_partial===true,why:s.busy?'Applying…':s.checking?'Checking…':s.stale?'The records changed: check again first.':'No ready rows to send.'});
+      const apply=button(s.busy?'Applying…':s.body?.request_import?`Submit ${send}`:run.governed?`Propose ${send}`:`Apply ready rows (${send}) → Results`,()=>bulkWork(applyStep),'primary',{disabled:!send||s.busy||s.stale||!!s.checking||s.preview?.cover_partial===true,why:s.busy?'Applying…':s.checking?'Checking…':s.stale?'The records changed: check again first.':'No ready rows to send.'});
       if(confirmOf().armed&&send)armed(apply,`Confirm ${verb().toLowerCase()} ${send}?`);
       return [el('h3',{tabindex:-1},'Preview — nothing saved yet'),
         ...(run.reviewNote?[el('p',{class:'muted'},run.reviewNote)]:[]),
@@ -478,9 +496,9 @@ function openFlow(run:BulkRun,s:State){
         ...(s.preview?.undoable===false?[note('undo_partial' in s.preview&&s.preview.undo_partial?'Undo will not restore removed records or erased personal details. Other changes can be undone.':'This change cannot be undone once applied.','warning')]:[]),
         ...repeatedNote(s.preview?.repeated_times,false),
         ...(total?[run.previewNotice?.(rows)||policyLineLeaverNotice(run,rows)||'']:[]),
-        ...(s.stale?[el('div',{class:'bulk-stale'},note('Things changed since the preview.','warning'),button('Preview again',()=>again(),'secondary small'))]:[]),
+        ...(s.stale?[el('div',{class:'bulk-stale'},note('Things changed since the preview.','warning'),s.body?.request_import?'Review the file again to check for duplicates.':button('Preview again',()=>again(),'secondary small'))]:[]),
         ...(s.error?[note(s.error,'error',s.cause)]:[]),
-        ...(run.back?[el('p',{class:'muted bulk-keep'},`Editing the ${run.back.label.replace(/^Back to /i,'')} re-checks this preview.`)]:[]),
+        ...(run.back&&!s.body?.request_import?[el('p',{class:'muted bulk-keep'},`Editing the ${run.back.label.replace(/^Back to /i,'')} re-checks this preview.`)]:[]),
         ...(s.busy?[el('div',{class:'bulk-progress',role:'status'},el('div',{class:'bulk-progress-bar'}),el('span',{},`Applying ${plural(send,'change')}… you can close this panel; you will be told when it is done.`))]:[]),
         table.root,
         el('div',{class:'bulk-foot'},back,el('span',{class:'grow'}),button(s.wide?'Narrower':'Wider',()=>{s.wide=!s.wide;width();},'ghost small'),apply)];
@@ -557,13 +575,13 @@ function openFlow(run:BulkRun,s:State){
         return b;};
       const tileRow=el('div',{class:'bulk-tiles',role:'group','aria-label':'What happened'},...(Object.keys(RESULT) as Result[]).map(filter));
       const resolve=reply.staged?.id?button(`Resolve ${reply.staged_count}`,()=>resolveStaged(run,reply.staged!.id),'secondary small'):null;
-      table=dataTable<typeof all[number]>({id:'bulk-results',noun:['row','rows'],rows:all,rowId:r=>String(r.index),pageSize:100,
+      table=dataTable<typeof all[number]>({id:'bulk-results',defaults:run.sourceRows?{wrap:['record','change']}:undefined,noun:['row','rows'],rows:all,rowId:r=>String(r.index),pageSize:100,
         onViewChange:syncTiles,
         columns:[...relatedColumns(run,all) as Column<typeof all[number]>[],
           {key:'status',label:'Status',text:r=>RESULT[r.out][0],facet:r=>RESULT[r.out][0],cell:r=>r.out==='waiting'?statusBadge('waiting',RESULT.waiting[0]):badge(RESULT[r.out][0],RESULT[r.out][1])},
           {key:'record',label:'Record',text:r=>nameOf(run,r),cell:r=>{const id=r.target_id;const open=bulkContext().open;
-            return id&&open?button(nameOf(run,r),()=>open(run.collection,String(id)),'',{class:'link-button','aria-label':'Open '+nameOf(run,r)}):nameOf(run,r);}},
-          {key:'change',label:'Before → after',text:r=>changeWords(run.collection,r),cell:r=>ba(run.collection,r)},
+            return id&&open&&!run.sourceRows?button(nameOf(run,r),()=>open(run.collection,String(id)),'',{class:'link-button','aria-label':'Open '+nameOf(run,r)}):nameOf(run,r);}},
+          {key:'change',label:'Before → after',...changeColumn},
           {key:'why',label:'Why',text:r=>r.out==='refused'||r.out==='skipped'?r.issues?.[0]?.message||'':'',cell:r=>r.out==='refused'||r.out==='skipped'?r.issues?.[0]?.message||'Kept to resolve':''},
         ]});
       syncTiles(table.filters());

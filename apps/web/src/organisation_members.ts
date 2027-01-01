@@ -8,6 +8,7 @@ import {dateRange,dateValue,lastDayIncluded,lastIncludedDate} from './date_picke
 import {grantOverlap} from './planner_logic.js';
 import {grantRefusal} from './role_grants.js';
 import {dataTable} from './table_view.js';
+import {DATA_REGION_LABEL,dataRegionValue} from './data_region.js';
 import type {Me} from './types.js';
 
 /** What an organisation-wide admin is in another department (organisation_settings.acting_in): never its Developer. */
@@ -43,6 +44,7 @@ export function organisationPanels(me:Me,first:[OrganisationOverview,Organisatio
     const chip=(r:OrganisationMemberRole)=>el('span',{class:'role-chip duty-slate','data-tip':`From ${formatDate(r.starts_on)}${r.ends_on?' until '+formatDate(lastIncludedDate(r.ends_on))+' (included)':' · no end date'}`},
       roleLabel(r.role),el('small',{},' · '+nameOf(r)),r.starts_on>today?el('small',{},' · Scheduled from '+formatDate(r.starts_on)):null);
     root.replaceChildren(
+      section('org-data-region',DATA_REGION_LABEL,dataRegionValue(overview,'settings')),
       section('org-departments','Departments',dataTable<OrganisationOverview['departments'][number]>({id:'organisation-departments',noun:['department','departments'],rows:overview.departments,rowId:r=>r.id,
         searchLabel:'Search departments',searchPlaceholder:'Department or admin',empty:['No departments yet',''],columns:[
           {key:'name',label:'Department',text:r=>r.name,sort:r=>r.name,cell:r=>el('span',{},el('strong',{},r.name),r.id===here?el('small',{class:'muted'},' · You are here'):null)},

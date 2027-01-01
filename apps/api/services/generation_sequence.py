@@ -18,6 +18,7 @@ from packages.domain.solver_control import SolverControl
 from . import generation_reconciliation as reconciliation, jobs
 from .common import scoped
 from .generation_resume import damaged_generation_result
+from .job_usage import retain_usage
 from .planning import chunks, draft
 from .workspace_access import require_edit, require_visible
 
@@ -96,6 +97,7 @@ def enqueue(db, actor, sequence, index, settings, previous=None, resolved_option
         'id': sequence.id, 'step_index': index, 'previous': previous,
     }}
     live.signal(db, actor.department_id, scope='jobs', id=job_id)
+    retain_usage(sequence, reset=True)
     sequence.result = {'step_index': index, 'step_job_id': job_id, 'attempt_base': sequence.attempts}
     sequence.status = 'queued'
 

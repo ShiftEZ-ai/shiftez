@@ -17,6 +17,11 @@ class JobUsage:
     estimated_seconds: float | None = None
     receipt_id: str | None = None
     recorded_at: datetime | None = None
+    retries: int | None = None
+
+    @property
+    def retry_count(self) -> int:
+        return max(0, self.attempts - 1) if self.retries is None else self.retries
 
 
 DURATIONS = ("queue_seconds", "preparation_seconds", "search_seconds")
@@ -26,7 +31,10 @@ TERMINAL = frozenset({"succeeded", "failed", "cancelled"})
 def measured_seconds(value) -> float | None:
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return None
-    return float(value) if math.isfinite(value) and value >= 0 else None
+    try:
+        return float(value) if math.isfinite(value) and value >= 0 else None
+    except OverflowError:
+        return None
 
 
 def _prefer(candidate: JobUsage, current: JobUsage) -> bool:
@@ -74,4 +82,4 @@ def summarise_usage(jobs: Iterable[JobUsage]) -> dict:
             "estimated_total": math.fsum(estimated) if estimated else None,
         }
     return {"jobs": len(latest), "by_kind_status": counts,
-            "retries": sum(max(0, job.attempts - 1) for job in latest.values()), **durations}
+            "retries": sum(job.retry_count for job in latest.values()), **durations}

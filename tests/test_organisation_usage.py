@@ -37,11 +37,13 @@ def add_job(db, department_id, identity_id, status, attempts, *, started=None, h
                             last_edited_by=identity_id)
     db.add(workspace)
     db.flush()
-    db.add(m.Job(department_id=department_id, workspace_id=workspace.id, requested_by=identity_id, kind=kind,
-                 status=status, attempts=attempts, input_fingerprint="0" * 64, input_snapshot={"note": SECRET},
-                 result=result, error_code=error_code,
-                 read_metadata={"attempt_history": history} if history else {},
-                 created_at=created_at, started_at=created_at + timedelta(seconds=started) if started is not None else None))
+    job = m.Job(department_id=department_id, workspace_id=workspace.id, requested_by=identity_id, kind=kind,
+                status=status, attempts=attempts, input_fingerprint="0" * 64, input_snapshot={"note": SECRET},
+                result=result, error_code=error_code,
+                read_metadata={"attempt_history": history} if history else {},
+                created_at=created_at, started_at=created_at + timedelta(seconds=started) if started is not None else None)
+    db.add(job)
+    return job
 
 
 def test_each_organisation_reads_only_its_own_jobs(tenants):
@@ -74,6 +76,42 @@ def test_each_organisation_reads_only_its_own_jobs(tenants):
     assert other_usage["queue_seconds"]["total"] == 11.0 and other_usage["search_seconds"]["total"] == 5.0
     assert other_usage["preparation_seconds"]["total"] is None
     assert SECRET not in json.dumps([usage, other_usage])
+
+
+def test_phase_resets_and_distinct_continuations_reconcile_per_organisation(tenants):
+    from apps.api.services.generation_resume import requeue_conflicted_generation
+
+    h, owner, other, _sibling = tenants
+    admin = h.seed["identities"]["admin"]
+    with transaction(owner, write=True) as db:
+        job = add_job(db, h.seed["department_id"], admin, "succeeded", 1, started=7, result={
+            "status": "requirements_conflict", "search_elapsed_seconds": 17,
+            "phase_timings": {"request_preparation_seconds": 2, "preparation_seconds": 3},
+            "message": SECRET})
+        db.flush()
+        requeue_conflicted_generation(job, job.input_snapshot, {"spent_seconds": 0},
+                                      prepared=None, checkpoint=None)
+        db.flush()
+        job.attempts, job.status = 2, "succeeded"
+        job.result = {"search_elapsed_seconds": 5, "phase_timings": {"preparation_seconds": 4},
+                      "continuation": {"from_job_id": job.id, "search_seconds": 5, "total_search_seconds": 22}}
+        add_job(db, h.seed["department_id"], admin, "succeeded", 1, started=3, result={
+            "search_elapsed_seconds": 6, "continuation": {"from_job_id": job.id,
+                "previous_search_seconds": 22, "search_seconds": 6, "total_search_seconds": 28}})
+        add_job(db, other["department_id"], other["identities"]["b_admin"], "failed", 2,
+                result={"search_elapsed_seconds": 100, "phase_timings": {"preparation_seconds": 1}})
+
+    def totals(org):
+        with transaction(owner) as db:
+            return organisation_usage(db, org, starts=CREATED.date(), ends=CREATED.date() + timedelta(days=1))
+
+    mine, theirs = totals(h.seed["organisation_id"]), totals(other["organisation_id"])
+    assert (mine["jobs"], mine["retries"], mine["queue_seconds"]["total"]) == (2, 0, 10)
+    assert (mine["preparation_seconds"]["total"], mine["preparation_seconds"]["missing"]) == (9, 1)
+    assert (mine["search_seconds"]["total"], mine["search_seconds"]["measured"]) == (28, 2)
+    assert (theirs["jobs"], theirs["retries"], theirs["search_seconds"]["total"]) == (1, 1, 100)
+    assert theirs["preparation_seconds"]["total"] == 1
+    assert SECRET not in json.dumps([mine, theirs])
 
 
 def test_terminal_entitlement_rejections_do_not_consume_usage_or_quota(tenants):

@@ -149,8 +149,11 @@ def transaction_control(sql):
     """Reject explicit transaction endings, including those in a batch, outside routine bodies."""
     if not re.search(r'\b(COMMIT|END|ABORT|ROLLBACK|PREPARE)\b', sql, re.IGNORECASE):
         return False
-    return any(tokens[0] in {'COMMIT', 'END', 'ABORT', 'ROLLBACK'} or tokens[:2] == ['PREPARE', 'TRANSACTION']
-               for tokens in _statements(_tokens(sql)))
+    # PostgreSQL doesn't have SQLite's unquoted CREATE TRIGGER ... BEGIN ... END
+    # body. A function named begin must never hide a later statement.
+    tokens = _tokens(sql)
+    return any(token in {'COMMIT', 'END', 'ABORT', 'ROLLBACK'} or tokens[i:i + 2] == ['PREPARE', 'TRANSACTION']
+               for i, token in enumerate(tokens) if i == 0 or tokens[i - 1] == ';')
 
 
 def _identifier(token):

@@ -10,6 +10,8 @@ from uuid import uuid4
 from alembic import command
 import pytest
 from sqlalchemy import create_engine, event, text
+from sqlalchemy.dialects.postgresql.psycopg import PGDialect_psycopg
+from sqlalchemy.engine import Engine, make_url
 from sqlalchemy.exc import DBAPIError
 
 from migrations import safety, writer
@@ -32,8 +34,8 @@ def migration(monkeypatch):
     monkeypatch.setattr(safety, 'read_source', lambda path: SOURCE)
     monkeypatch.setattr(safety, 'read_json', lambda *args: {'next': record})
     monkeypatch.setattr(safety, '_analyze', lambda path: {'class': 'destructive'})
-    monkeypatch.setattr(writer, 'event', Mock())
     ctx = MagicMock()
+    ctx.connection.connection = writer._MigrationDBAPI(MagicMock())
     ctx.connection.dialect.name = 'postgresql'
     ctx.connection.dialect.driver = 'psycopg'
     ctx.script.get_heads.return_value = ['next']
@@ -116,6 +118,13 @@ def test_pending_count_and_identity_are_mandatory(migration, approval, pending):
     run.assert_not_called()
 
 
+def test_plain_checkout_is_not_an_approved_writer(migration):
+    migration.connection.connection = MagicMock()
+    with pytest.raises(writer.Refused, match='MIGRATION_SESSION_REQUIRED'):
+        STEP.apply(migration, Mock(return_value=['next']), Mock())
+    migration.connection.exec_driver_sql.assert_not_called()
+
+
 @pytest.mark.parametrize('approval', [STEP, NOOP])
 def test_lost_or_extra_final_head_fails_even_on_noop(migration, approval):
     migration.get_current_heads.side_effect = [(approval.source,), ('next', 'extra')]
@@ -177,9 +186,75 @@ def test_exact_destination_and_redacted_failure(monkeypatch, capsys):
 
 
 def test_explicit_transaction_boundaries_cannot_hide_in_batches():
-    for statement in ('COMMIT', 'END WORK', 'ABORT', 'ROLLBACK', "PREPARE TRANSACTION 'example'"):
+    for statement in ('COMMIT', 'END WORK', 'ABORT', 'ROLLBACK', "PREPARE TRANSACTION 'example'",
+                      'CoMmIt /* nested /* */ */ AND CHAIN', 'ROLLBACK WORK AND NO CHAIN'):
         assert transaction_control('SELECT 1; /* comment */ ' + statement)
+    assert transaction_control('CREATE TRIGGER t AFTER INSERT ON x EXECUTE FUNCTION begin(); COMMIT; END')
     assert not transaction_control("DO $$ BEGIN PERFORM 'COMMIT'; END $$; SELECT 2")
+
+
+@pytest.fixture
+def offline_checkout(migration):
+    """Run the PostgreSQL dialect and real SQLAlchemy execution paths with a recording pool."""
+    raw = MagicMock()
+    raw.cursor.return_value.description = None
+    engine = Engine(Mock(), PGDialect_psycopg(), make_url('postgresql+psycopg://'))
+    engine.dialect.dbapi = SimpleNamespace(Error=OSError)
+    engine.pool.connect.return_value = raw
+    with writer.guarded_connection(engine) as db, db.begin():
+        migration.connection = db
+        yield raw
+
+
+@pytest.mark.parametrize('attempt', [
+    lambda db: db.connection.driver_connection.execute('COMMIT'),
+    lambda db: db.connection.driver_connection.cursor().execute('COMMIT'),
+    lambda db: db.connection.dbapi_connection.execute('END'),
+    lambda db: db.connection.driver_connection.pgconn.exec_(b'COMMIT'),
+    lambda db: db.connection.commit(),
+    lambda db: db.connection.rollback(),
+    lambda db: db.connection.execute('ROLLBACK'),
+    lambda db: db.connection.cursor().execute('SELECT 1; END WORK'),
+    lambda db: db.connection.cursor().executemany('COMMIT', [()]),
+    lambda db: db.connection.cursor().execute(b'COMMIT'),
+    lambda db: db.connection.cursor().copy('COMMIT'),
+    lambda db: db.connection.cursor().connection.execute('COMMIT'),
+    lambda db: db.connection.cursor('named').execute('COMMIT'),
+    lambda db: db.exec_driver_sql('SELECT 1; COMMIT AND CHAIN'),
+])
+def test_transaction_break_never_reaches_driver(migration, offline_checkout, attempt):
+    raw = offline_checkout
+    with pytest.raises(writer.Refused, match='MIGRATION_(TRANSACTION_CONTROL|DRIVER_ACCESS)'):
+        STEP.apply(migration, Mock(return_value=['next']), lambda: attempt(migration.connection))
+    raw.driver_connection.execute.assert_not_called()
+    raw.driver_connection.cursor.assert_not_called()
+    raw.dbapi_connection.execute.assert_not_called()
+    raw.driver_connection.pgconn.exec_.assert_not_called()
+    raw.commit.assert_not_called()
+    raw.rollback.assert_not_called()
+    raw.execute.assert_not_called()
+    raw.cursor.return_value.execute.assert_called_once()
+    assert raw.cursor.return_value.execute.call_args.args[0] == 'LOCK TABLE alembic_version IN ACCESS EXCLUSIVE MODE NOWAIT'
+    raw.cursor.return_value.executemany.assert_not_called()
+    raw.cursor.return_value.copy.assert_not_called()
+    raw.cursor.return_value.connection.execute.assert_not_called()
+
+
+def test_approved_bind_allows_normal_sql_and_batches(migration, offline_checkout):
+    db = migration.connection
+    cursor = offline_checkout.cursor.return_value
+
+    def run():
+        db.exec_driver_sql('CREATE TABLE probe (id integer)')
+        db.execute(text('INSERT INTO probe VALUES (:id)'), [{'id': 1}, {'id': 2}])
+        cursor.description = [('id', None, None, None, None, None, None)]
+        cursor.fetchall.return_value = [(1,), (2,)]
+        assert db.scalars(text('SELECT id FROM probe')).all() == [1, 2]
+
+    STEP.apply(migration, Mock(return_value=['next']), run)
+    assert cursor.execute.call_args_list[1].args[0] == 'CREATE TABLE probe (id integer)'
+    cursor.executemany.assert_called_once_with('INSERT INTO probe VALUES (%(id)s)', [{'id': 1}, {'id': 2}])
+    assert db.connection.driver_connection is offline_checkout.driver_connection
 
 
 @pytest.mark.parametrize('is_worker', [True, False])
@@ -256,6 +331,9 @@ def upgrade():
 
 
 @pytest.mark.postgres
+@pytest.mark.parametrize('approved_database', [
+    '    op.get_bind().execute(sa.text("INSERT INTO approved_probe VALUES (:id)"), [{"id": 1}, {"id": 2}])\n',
+], indirect=True)
 def test_postgres_ordinary_and_approved_writers_exclude_each_other_through_commit(approved_database, monkeypatch):
     url, engine, step = approved_database
     assert manage.check_migrations(url, ['next']) == ['next']
@@ -300,7 +378,7 @@ def test_postgres_ordinary_and_approved_writers_exclude_each_other_through_commi
     assert observed == ['ddl', 'commit', 'commit']
     with engine.begin() as db:
         assert db.scalars(text('SELECT version_num FROM alembic_version')).all() == ['next']
-        assert db.scalar(text('SELECT count(*) FROM approved_probe')) == 0
+        assert db.scalars(text('SELECT id FROM approved_probe ORDER BY id')).all() == [1, 2]
 
 
 @pytest.mark.postgres
@@ -317,14 +395,18 @@ def test_postgres_refuses_changed_head_after_backup(approved_database):
 
 
 @pytest.mark.postgres
-@pytest.mark.parametrize('approved_database', [
-    '    with op.get_context().autocommit_block():\n        pass\n',
-    '    op.execute("COMMIT")\n',
-    '    op.execute("INSERT INTO alembic_version VALUES (\'extra\')")\n',
-], indirect=True)
-def test_postgres_transaction_break_or_bad_final_head_rolls_back(approved_database):
+@pytest.mark.parametrize('approved_database,reason', [
+    ('    with op.get_context().autocommit_block():\n        pass\n', 'DRIVER_ACCESS'),
+    ('    op.execute("COMMIT")\n', 'TRANSACTION_CONTROL'),
+    ('    op.get_bind().connection.driver_connection.execute("COMMIT")\n', 'DRIVER_ACCESS'),
+    ('    op.get_bind().connection.driver_connection.cursor().execute("COMMIT")\n', 'DRIVER_ACCESS'),
+    ('    op.get_bind().connection.cursor().execute("SELECT 1; END WORK")\n', 'TRANSACTION_CONTROL'),
+    ('    op.get_bind().connection.cursor().executemany("COMMIT", [()])\n', 'TRANSACTION_CONTROL'),
+    ('    op.execute("INSERT INTO alembic_version VALUES (\'extra\')")\n', 'POST_HEAD_MISMATCH'),
+], indirect=['approved_database'])
+def test_postgres_transaction_break_or_bad_final_head_rolls_back(approved_database, reason):
     url, engine, step = approved_database
-    with pytest.raises(SystemExit, match='MIGRATION_(EXECUTION_FAILED|TRANSACTION_CONTROL|POST_HEAD_MISMATCH)'):
+    with pytest.raises(SystemExit, match=f'^MIGRATION_{reason}$'):
         manage.migrate_approved(url, step)
     with engine.connect() as db:
         assert db.scalar(text("SELECT to_regclass('approved_probe')")) is None

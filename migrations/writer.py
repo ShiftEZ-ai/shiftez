@@ -3,7 +3,7 @@ from dataclasses import dataclass
 import re
 import warnings
 
-from sqlalchemy import event
+from sqlalchemy import Connection
 from sqlalchemy.exc import DBAPIError
 
 from migrations import safety
@@ -26,9 +26,64 @@ def exclude_writers(db, *, reading=False):
         raise Refused('MIGRATION_WRITER_BUSY')
 
 
-def _reject_transaction_sql(_db, _cursor, statement, *_):
-    if transaction_control(statement):
+def _check_sql(statement):
+    if not isinstance(statement, str) or transaction_control(statement):
         raise Refused('MIGRATION_TRANSACTION_CONTROL')
+
+
+class _MigrationCursor:
+    """Only the DBAPI operations needed by SQLAlchemy. Never leak the cursor or its connection."""
+
+    def __init__(self, cursor):
+        self._cursor = cursor
+
+    def __getattr__(self, name):
+        if name in {'description', 'rowcount', 'arraysize', 'lastrowid', 'fetchone', 'fetchmany', 'fetchall', 'close'}:
+            return getattr(self._cursor, name)
+        raise Refused('MIGRATION_DRIVER_ACCESS')
+
+    def execute(self, statement, *args):
+        _check_sql(statement)
+        self._cursor.execute(statement, *args)
+        return self
+
+    def executemany(self, statement, parameters):
+        _check_sql(statement)
+        self._cursor.executemany(statement, parameters)
+
+
+class _MigrationDBAPI:
+    """Restrict this checkout during upgrade only, including access through result cursors."""
+
+    def __init__(self, checkout):
+        self._checkout = checkout
+        self._running = False
+
+    def __getattr__(self, name):
+        if self._running and name not in {'info', 'is_valid', 'closed', 'broken'}:
+            raise Refused('MIGRATION_DRIVER_ACCESS')
+        return getattr(self._checkout, name)
+
+    def cursor(self, *args, **kwargs):
+        if not self._running:
+            return self._checkout.cursor(*args, **kwargs)
+        if args or kwargs:
+            raise Refused('MIGRATION_DRIVER_ACCESS')
+        return _MigrationCursor(self._checkout.cursor())
+
+    def _run_step(self, run):
+        # psycopg's nested transaction protects commit() but cannot stop SQL COMMIT.
+        # Keep the actual driver private while the migration owns the bind.
+        with self._checkout.driver_connection.transaction():
+            self._running = True
+            try:
+                run()
+            finally:
+                self._running = False
+
+
+def guarded_connection(engine):
+    return Connection(engine, connection=_MigrationDBAPI(engine.raw_connection()))
 
 
 @dataclass(frozen=True)
@@ -68,7 +123,8 @@ class Approval:
 
     def apply(self, migration, check_pending, run):
         db = migration.connection
-        if db.dialect.name != 'postgresql' or db.dialect.driver != 'psycopg' or not db.in_transaction():
+        if (db.dialect.name != 'postgresql' or db.dialect.driver != 'psycopg'
+                or not db.in_transaction() or not isinstance(db.connection, _MigrationDBAPI)):
             raise Refused('MIGRATION_SESSION_REQUIRED')
         # EXCLUSIVE permits a legacy Alembic client to read the old head and start
         # (possibly autocommit) DDL before it attempts to update the version row.
@@ -84,13 +140,6 @@ class Approval:
             if check_pending(db, migration.script, confirmed) != expected:
                 raise Refused('MIGRATION_PENDING_MISMATCH')
         if expected:
-            # Inside the existing transaction psycopg creates a savepoint and forbids
-            # commit() (including Alembic autocommit_block). Reject SQL equivalents too.
-            event.listen(db, 'before_cursor_execute', _reject_transaction_sql)
-            try:
-                with db.connection.driver_connection.transaction():
-                    run()
-            finally:
-                event.remove(db, 'before_cursor_execute', _reject_transaction_sql)
+            db.connection._run_step(run)
         if migration.get_current_heads() != (self.target,):
             raise Refused('MIGRATION_POST_HEAD_MISMATCH')

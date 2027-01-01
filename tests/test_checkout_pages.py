@@ -12,6 +12,7 @@ from apps.api.auth import Actor
 from apps.api.errors import Problem
 from apps.api.services import checkouts, payment_providers as providers
 from apps.api.settings import Settings
+from packages.contracts.schemas import INVOICE_LIMITS
 from .api_command_cases import DATA_KEY_ATTR
 from .clock_support import freeze_clock
 
@@ -151,7 +152,7 @@ def test_each_payment_must_belong_to_the_invoice(monkeypatch, current, status):
 
 
 @pytest.mark.parametrize("fields,expected", [
-    ({"status": "paid"}, 500), ({"status": "paid", "captured": 0}, 500),
+    ({"status": "paid"}, 500), ({"status": "paid", "captured": 0}, 500), ({"status": "paid", "captured": 500}, 500),
     ({"status": "captured", "captured": 500}, 500), ({"status": "captured", "captured": 300}, 300),
     ({"status": "captured", "captured": 1}, 1), ({"status": "authorized", "captured": 0}, None),
 ])
@@ -174,6 +175,8 @@ INVALID_AMOUNTS = (None, "300", True, 300.0, 1.5, 0, -1, float("inf"), float("-i
     *({"status": "captured", "amount": 500, "captured": value} for value in INVALID_AMOUNTS),
     *({"status": "captured", "amount": value, "captured": 1} for value in INVALID_AMOUNTS),
     *({"status": "paid", "amount": value} for value in INVALID_AMOUNTS),
+    *({"status": "paid", "amount": 500, "captured": value}
+      for value in (None, "500", False, True, 0.0, 500.0, -1, 300, 501)),
 ])
 def test_invalid_amount_prevents_payment_and_closure(monkeypatch, fields):
     provider = providers.Moyasar(KEY)
@@ -188,13 +191,29 @@ def test_invalid_amount_prevents_payment_and_closure(monkeypatch, fields):
     assert (error.value.status, error.value.code) == (502, "PAYMENT_PROVIDER_UNAVAILABLE")
 
 
+@pytest.mark.parametrize("status", ["paid", "captured", "failed"])
+@pytest.mark.parametrize("fields", [
+    {}, *({"id": value} for value in (None, "", "  ", False, 5, [], {}, "x" * (INVOICE_LIMITS["reference"] + 1))),
+])
+def test_transaction_reference_is_required_before_credit_or_closure(monkeypatch, status, fields):
+    provider = providers.Moyasar(KEY)
+    invoice = providers.Invoice(REFERENCE, URL, 500, "SAR", PATH, True)
+    attempt = {"status": status, "currency": "SAR", "amount": 500, "captured": 500, **fields}
+    response = {"id": REFERENCE, "status": "expired" if status == "failed" else "paid", "payments": [attempt]}
+    monkeypatch.setattr(provider, "_call", lambda *args: response)
+    with pytest.raises(Problem) as error:
+        provider.look_up(invoice)
+    assert (error.value.status, error.value.code) == (502, "PAYMENT_PROVIDER_UNAVAILABLE")
+
+
 def test_repeated_capture_must_agree_on_the_amount(monkeypatch):
     provider = providers.Moyasar(KEY)
     invoice = providers.Invoice(REFERENCE, URL, 500, "SAR", PATH, True)
-    payment = {"id": "payment", "status": "captured", "amount": 500, "captured": 300, "currency": "SAR"}
+    reference = "x" * INVOICE_LIMITS["reference"]
+    payment = {"id": reference, "status": "captured", "amount": 500, "captured": 300, "currency": "SAR"}
     response = {"id": REFERENCE, "status": "paid", "payments": [payment, payment.copy()]}
     monkeypatch.setattr(provider, "_call", lambda *args: response)
-    assert provider.look_up(invoice) == providers.Outcome((providers.Received("payment", 300, "SAR"),), True)
+    assert provider.look_up(invoice) == providers.Outcome((providers.Received(reference, 300, "SAR"),), True)
     response["payments"][1]["captured"] = 500
     with pytest.raises(Problem) as error:
         provider.look_up(invoice)

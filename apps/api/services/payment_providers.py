@@ -11,6 +11,7 @@ from uuid import UUID
 import httpx
 
 from apps.api.errors import Problem
+from packages.contracts.schemas import INVOICE_LIMITS
 
 TIMEOUT = 15
 
@@ -136,14 +137,14 @@ class Moyasar:
     def settled_amount(payment: dict) -> int:
         """A direct sale can report captured=0. A capture can settle less than the authorization."""
         amount = payment['amount']
-        if type(amount) is not int or amount <= 0:
+        captured = payment.get('captured', 0)
+        if type(amount) is not int or amount <= 0 or type(captured) is not int:
             raise ValueError('Invalid payment amount')
-        if payment['status'] == 'paid':
+        if payment['status'] == 'paid' and captured in (0, amount):
             return amount
-        captured = payment.get('captured')
-        if payment['status'] != 'captured' or type(captured) is not int or not 0 < captured <= amount:
-            raise ValueError('Unconfirmed capture amount')
-        return captured
+        if payment['status'] == 'captured' and 0 < captured <= amount:
+            return captured
+        raise ValueError('Unconfirmed capture amount')
 
     def look_up(self, invoice: Invoice) -> Outcome:
         data = self._call('GET', f'/invoices/{invoice.reference}')
@@ -156,8 +157,11 @@ class Moyasar:
         payments: dict[str, Received] = {}
         try:
             for row in attempts:
+                reference = row['id']
+                if not isinstance(reference, str) or not reference.strip() or len(reference) > INVOICE_LIMITS['reference']:
+                    raise unavailable()
                 if row['status'] in self.PAID:
-                    paid = Received(str(row['id']), self.settled_amount(row), str(row['currency']))
+                    paid = Received(reference, self.settled_amount(row), str(row['currency']))
                     if payments.setdefault(paid.reference, paid) != paid:
                         raise unavailable()
         except (KeyError, TypeError, ValueError):

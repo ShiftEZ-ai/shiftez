@@ -430,14 +430,18 @@ def test_oauth_boundary_audit_records_consent_tokens_and_outcomes(h, tmp_path):
     assert requested.target_id == denied.target_id == consent.rsplit("/", 1)[1]
     assert accepted.target_id == allowed.target_id != denied.target_id
     assert exchanged.detail["grant_id"] == grant.target_id
-    assert denied.detail["outcome"] == "denied"
-    assert reused.detail["outcome"] == "failure"
+    assert [event.outcome for event in events] == [
+        "success", "denied", "success", "success", "success", "success", "success", "failure",
+    ]
     for event, response in ((denied, refusal), (exchanged, exchange),
                             (refreshed, refresh), (reused, reuse)):
         assert event.correlation_id == response.headers["x-correlation-id"]
     for event in events:
         assert event.actor_id == h.seed["identities"]["staff"]
         assert event.department_id == h.seed["department_id"]
+        assert event.organisation_id == h.seed["organisation_id"]
+        assert event.request_id == event.correlation_id and event.trace_id
+        assert "outcome" not in event.detail
         for secret in (code, VERIFIER, CHALLENGE, first["access_token"],
                        first["refresh_token"], rotated["access_token"],
                        rotated["refresh_token"]):

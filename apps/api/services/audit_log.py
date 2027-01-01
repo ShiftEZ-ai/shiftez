@@ -8,6 +8,7 @@ import re
 from copy import deepcopy
 import json
 from datetime import date, datetime, timedelta, timezone
+from types import SimpleNamespace
 from typing import Literal
 from uuid import UUID
 from zoneinfo import ZoneInfo
@@ -18,11 +19,12 @@ from sqlalchemy.orm import aliased
 
 from apps.api import models as m
 from apps.api.auth import SESSION_EVENT_REASONS, can_read_rules, department_person
+from apps.api.request_context import get_request_context
 from apps.api.data_crypto import configured_data_key
 from apps.api.errors import require
 from apps.api.serialization import (
-    AUDIT_ACTOR_FIELDS, AUDIT_ATTRIBUTION, SUPPORT_ACTION_PREFIX, bulk_result_rows, json_array_rows,
-    json_value, public_audit_detail, public_audit_fields, record, records_many,
+    SUPPORT_ACTION_PREFIX, bulk_result_rows, json_array_rows, json_value, public_audit_detail,
+    public_audit_fields, record, records_many,
 )
 from packages.contracts.audit import (AUDIT_ACTION_CATALOGUE, AUDIT_GROUP_ACTIONS, ORGANISATION_AUDIT_GROUP,
                                       CREDENTIAL_ACTIVITY, SYSTEM_ROLE_GRANT_LABELS,
@@ -933,6 +935,12 @@ def bound_input_changes(events, *, limit=AUDIT_INPUT_CHANGES_PAGE_LIMIT):
     return events
 
 
+def public_event(event):
+    """Only non-sensitive envelope fields belong on the audit page and its detail view."""
+    return {**record(event), 'target_type': event.target_type, 'outcome': event.outcome,
+            'schema_version': event.schema_version}
+
+
 def folded(db, query, zone, limit, cursor=None, *, reason=None, actor=None):
     """Find consecutive islands in SQL, then hydrate only one representative per returned run."""
     e = m.AuditEvent
@@ -975,7 +983,7 @@ def folded(db, query, zone, limit, cursor=None, *, reason=None, actor=None):
     rows = list(db.execute(page.limit(limit + 1)))
     events = []
     for event, name, person_id, count, first, last, oldest_id, visible_reason in rows[:limit]:
-        events.append({**record(event), 'reason': visible_reason,
+        events.append({**public_event(event), 'reason': visible_reason,
             'kind': event.action.split('.', 1)[0], 'actor_display_name': name, 'actor_person_id': person_id,
             'count': count, 'first_at': aware(first).isoformat(), 'last_at': aware(last).isoformat(),
             'first_id': oldest_id, 'last_id': event.id,
@@ -1586,35 +1594,64 @@ def note_changes(db, changes):
     db.info['audit_changes'] = change_list(changes)
 
 
-def record_event(db, actor, action, *, reason, target_id=None, target_label=None, changes=None, detail=None,
-                 correlation_id=None, outcome="success"):
-    """Record one audit event for a change made outside the command bus, in the caller's transaction.
+def _redacted_change_summary(rows):
+    """Return only changed field names for the durable envelope, never before/after values."""
+    return {"fields": [row["field"] for row in rows]} if rows else None
 
-    Register the action in packages/contracts/audit.py first: its wording, filter group and reach come from there.
-    `changes` is `{field: (before, after)}`. Omit unchanged fields. Only non-success
-    outcomes are stored in detail. Events are immutable, so keep secrets and private
-    request text out of changes, labels and detail. Refer to people by ID for erasure.
+
+def support_attribution(actor):
+    """Authentication binds the support grant's requesting operator to the session identity."""
+    grant = getattr(actor, "support_grant_id", None)
+    return {"support_grant_id": grant, "impersonator_id": actor.identity_id if grant is not None else None}
+
+
+def _new_record_event(db, actor, action, *, reason, detail, target_id=None,
+                      correlation_id=None, target_type=None, outcome="success"):
+    """Build one audit event without adding it to the session.
+
+    The request context is the sole source for transport metadata. Envelope summaries intentionally contain field
+    names only. Legacy ``reason``, ``detail`` and ``correlation_id`` remain populated during expand/contract.
     """
     if action not in AUDIT_ACTION_CATALOGUE:
         raise ValueError(f"Register {action!r} in packages/contracts/audit.py before recording it")
     if outcome not in {"success", "denied", "failure"}:
         raise ValueError("Audit outcome must be success, denied, or failure")
+    context = get_request_context()
+    request_id = (context.request_id if context else None) or db.info.get("request_id")
+    trace_id = (context.trace_id if context else None) or db.info.get("trace_id")
+    ip_address = context.ip_address if context else db.info.get("ip_address")
+    user_agent = context.user_agent if context else db.info.get("user_agent")
+    legacy_correlation = correlation_id or db.info.get('correlation_id') or request_id or m.uid()
+    department_id = getattr(actor, "department_id", None)
+    organisation_id = getattr(actor, "organisation_id", None)
+    if organisation_id is None and department_id is not None:
+        # Audit enrichment must not flush an in-progress legacy writer just to recover its tenant id. The
+        # command transaction owns the eventual flush and may still be assembling related rows.
+        with db.no_autoflush:
+            department = db.get(m.Department, department_id)
+        organisation_id = department.organisation_id if department is not None else None
+    # Both direct changes and command details (including closures) use validated change_list rows.
+    detail = public_audit_detail(detail)
+    change_rows = detail.get('changes')
+    return m.AuditEvent(
+        organisation_id=organisation_id, department_id=department_id,
+        actor_id=actor.identity_id, **support_attribution(actor), action=action,
+        target_type=target_type or (action.split(".", 1)[0] if target_id else None), target_id=target_id,
+        outcome=outcome, ip_address=ip_address, user_agent=user_agent,
+        request_id=request_id or legacy_correlation, trace_id=trace_id or legacy_correlation,
+        schema_version=1, before_summary=_redacted_change_summary(change_rows),
+        after_summary=_redacted_change_summary(change_rows), reason=reason, correlation_id=legacy_correlation,
+        detail=detail)
+
+
+def record_event(db, actor, action, *, reason, target_id=None, target_label=None, changes=None, detail=None,
+                 correlation_id=None, target_type=None, outcome="success"):
+    """Record one audit event for a change made outside the command bus, in the caller's transaction."""
     rows = change_list(changes or {})
-    payload = public_audit_detail(detail or {})
-    attribution = {key: value for key in AUDIT_ACTOR_FIELDS if (value := getattr(actor, key, None))}
-    if attribution:
-        payload[AUDIT_ATTRIBUTION] = attribution
-    if outcome != "success":
-        payload["outcome"] = outcome
-    if target_label:
-        payload["target_label"] = target_label
-    if rows:
-        payload["changes"] = public_audit_detail(rows)
-    event = m.AuditEvent(
-        department_id=actor.department_id, actor_id=actor.identity_id, action=action,
-        target_id=target_id, reason=reason, detail=payload,
-        correlation_id=correlation_id or db.info.get("correlation_id") or m.uid(),
-    )
+    evidence = {**(detail or {}), **({'target_label': target_label} if target_label else {}),
+                **({'changes': rows} if rows else {})}
+    event = _new_record_event(db, actor, action, reason=reason, target_id=target_id, detail=evidence,
+                              correlation_id=correlation_id, target_type=target_type, outcome=outcome)
     db.add(event)
     return event
 
@@ -1641,9 +1678,11 @@ def name_departments(db, actor, events):
 
 
 def command_event(db, kind, result, *, department_id, actor_id, target_id, reason, correlation_id, detail):
-    return m.AuditEvent(department_id=department_id, actor_id=actor_id, action=event_action(kind, result),
-        target_id=target_id, reason=reason, correlation_id=correlation_id,
-        detail={**subject_detail(db, kind, result, department_id=department_id), **detail})
+    actor = SimpleNamespace(department_id=department_id, identity_id=actor_id)
+    return _new_record_event(
+        db, actor, event_action(kind, result), reason=reason, target_id=target_id,
+        correlation_id=correlation_id, detail={**subject_detail(db, kind, result, department_id=department_id), **detail},
+    )
 
 
 def summary_match(db, actor, q):
@@ -1677,10 +1716,13 @@ def summary_match(db, actor, q):
         e.detail['person_id'].as_string().in_(erased),
         e.detail['identity_id'].as_string().in_(erased_identities),
     )
+    # A malformed legacy label can be an object. Searching its JSON text would match private nested values.
+    text_label = (func.json_type(e.detail, '$.target_label') == 'text' if db.bind.dialect.name == 'sqlite'
+                  else func.json_typeof(e.detail['target_label']) == 'string')
     return [e.action.in_(actions) if actions else false(),
             e.detail[('subject', 'person_id')].as_string().in_(people),
             *(e.detail[('subject', key)].as_string().in_(ids) for key, ids in items.items()),
-            and_(e.detail['target_label'].as_string().ilike(like, escape=escape), ~erased_target)]
+            and_(text_label, e.detail['target_label'].as_string().ilike(like, escape=escape), ~erased_target)]
 
 
 def export_event(event, name):

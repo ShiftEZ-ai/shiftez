@@ -88,6 +88,8 @@ def test_callback_defers_multi_department_session_to_browser_bound_typed_redempt
         )).one()
         assert choice.department_id == choice.target_id == selected
         assert choice.actor_id == me['identity_id']
+        assert choice.organisation_id == me['organisation']['id']
+        assert choice.outcome == 'success' and choice.detail == {}
         assert choice.correlation_id == response.headers['x-correlation-id']
         login = db.scalars(select(m.AuthLoginEvent).where(
             m.AuthLoginEvent.correlation_id == choice.correlation_id,
@@ -318,8 +320,9 @@ def test_denied_callback_does_not_cancel_other_flows_or_destroy_an_existing_sess
             m.AuditEvent.correlation_id == response.headers["x-correlation-id"],
         )).one()
         assert failure.actor_id == start.actor_id == h.seed["identities"]["coordinator"]
+        assert start.outcome == "success" and failure.outcome == "failure"
         assert failure.detail == {
-            "outcome": "failure", "phase": "provider_response",
+            "phase": "provider_response",
             "error_code": "OIDC_PROVIDER_DENIED",
         }
     replay = client.get("/auth/callback", params={"state": state, "error": "access_denied"}, follow_redirects=False)

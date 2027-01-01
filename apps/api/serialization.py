@@ -314,7 +314,13 @@ def compact_reply(result):
     return result
 
 
+# Home, personal sign-in activity and bulk history share these projections. The durable
+# envelope is private unless the audit view explicitly selects a public field.
+_PRIVATE_AUDIT_METADATA = ('impersonator_id', 'support_grant_id', 'ip_address', 'user_agent', 'request_id', 'trace_id')
+AUDIT_ENVELOPE_FIELDS = ('organisation_id', *_PRIVATE_AUDIT_METADATA, 'target_type', 'outcome', 'schema_version',
+                         'before_summary', 'after_summary')
 _RECORD_EXCLUSIONS = {
+    'audit_events': AUDIT_ENVELOPE_FIELDS,
     'publications': ('calendar_lineage',),
     'push_subscription_versions': ('endpoint_ciphertext', 'endpoint_digest', 'p256dh_ciphertext', 'auth_ciphertext'),
     'organisations': ('paused_at', 'paused_reason', 'pause_billed'),
@@ -417,10 +423,8 @@ def published_change_settings(display):
     return {key: value if type(value := (display or {}).get(key)) is bool else default for key, default in PUBLISHED_CHANGE_DEFAULTS.items()}
 
 
-# The legacy JSON column holds both public changes and a reserved, server-only attribution block.
-AUDIT_ATTRIBUTION = "_audit_attribution"
-AUDIT_ACTOR_FIELDS = ("support_grant_id", "impersonator_id")
-_PRIVATE_AUDIT_KEYS = frozenset((AUDIT_ATTRIBUTION, *AUDIT_ACTOR_FIELDS))
+# Older rows and caller-provided changes may repeat private envelope keys inside JSON.
+_PRIVATE_AUDIT_KEYS = frozenset(("_audit_attribution", *_PRIVATE_AUDIT_METADATA))
 SUPPORT_ACTION_PREFIX = "support."
 
 

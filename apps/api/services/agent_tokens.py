@@ -127,11 +127,7 @@ def exchange(db, value, kind, client_id, resource, redirect_uri, verifier, setti
         require(scope is None or set(scope.split(" ")) == set(grant.scopes), "INVALID_SCOPE",
                 "The requested scope differs from the granted scope", 400)
         grant.last_refresh_at = now
-        record_event(
-            db, actor, "agent_grant.refresh", reason="Agent token refreshed",
-            target_id=grant.id, correlation_id=correlation_id,
-            detail={"client_id": grant.client_id, "scopes": list(grant.scopes)},
-        )
+        grant_audit(db, grant, "refresh", reason="Agent token refreshed", correlation_id=correlation_id)
     elif kind == "code":
         record_event(
             db, actor, "agent_grant.token.exchange",

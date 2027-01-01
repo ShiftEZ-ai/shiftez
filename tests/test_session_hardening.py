@@ -88,10 +88,37 @@ def test_session_refresh_records_rotation_audit(h):
         session = db.get(m.Session, session_id)
         assert rotation.department_id == session.department_id
         assert rotation.actor_id == session.identity_id
+        assert rotation.organisation_id == h.seed["organisation_id"]
+        assert rotation.impersonator_id is None and rotation.support_grant_id is None
+        assert rotation.outcome == "success"
         assert rotation.correlation_id == response.headers["x-correlation-id"]
         assert rotation.detail == {
             "session_id": session_id, "revision": session.revision,
         }
+
+
+def test_audit_failure_rolls_back_session_rotation(h, monkeypatch):
+    from apps.api.errors import Problem
+    from apps.api.services import audit_log
+
+    staff = h.client("staff")
+    token = digest(staff.cookies["rota_session"])
+    with transaction(h.app.state.engine) as db:
+        session = db.scalars(select(m.Session).where(m.Session.token_hash == token)).one()
+        original = session.id, session.csrf_hash, session.revision
+
+    def fail_audit(db, actor, action, **kwargs):
+        assert action == "auth.session.rotate"
+        raise Problem(503, "AUDIT_UNAVAILABLE", "Synthetic audit outage")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(audit_log, "record_event", fail_audit)
+        response = staff.post("/auth/refresh", headers={"x-csrf-token": staff.cookies["rota_csrf"]})
+        assert response.status_code == 503 and response.json()["error"]["code"] == "AUDIT_UNAVAILABLE"
+    with transaction(h.app.state.engine) as db:
+        session = db.scalars(select(m.Session).where(m.Session.token_hash == token)).one()
+        assert (session.id, session.csrf_hash, session.revision) == original
+    assert staff.head("/auth/session").status_code == 204
 
 
 @pytest.mark.parametrize("field", ["organisation_id", "department_id", "support_grant_id"])

@@ -129,6 +129,44 @@ def test_an_approval_opens_one_department_to_read_and_nothing_to_change(inside):
     assert [row.json()["error"]["code"] for row in refused] == ["SUPPORT_READ_ONLY"] * len(refused), [row.text for row in refused]
 
 
+@pytest.mark.parametrize("role_fields", [
+    {"roles": ["Synthetic private role", {"role": "Synthetic private object"}]},
+    {"role": "Synthetic private role"},
+])
+def test_a_refused_command_from_support_records_the_grant(inside, role_fields):
+    h, organisation, _, grant, client = inside
+    response = client.post(
+        "/api/commands",
+        json={"kind": "catalogue.create", "payload": {
+            "catalogue": "people", "value": {"display_name": "Synthetic private nested name"},
+            "display_name": "Synthetic private name", "reason": REASON, **role_fields}},
+        headers={"idempotency-key": "support-refusal-regression", "user-agent": "SyntheticSupportAgent",
+                 "x-impersonator-id": "untrusted-identity"},
+    )
+    assert response.status_code == 403 and response.json()["error"]["code"] == "SUPPORT_READ_ONLY"
+    correlation_id = response.json()["correlation_id"]
+    with transaction(h.app.state.engine) as db:
+        bind_organisation(db, organisation)
+        event = db.scalar(select(m.AuditEvent).where(
+            m.AuditEvent.correlation_id == correlation_id, m.AuditEvent.action == "command.refused"))
+        assert event is not None
+        assert event.organisation_id == organisation and event.support_grant_id == grant["id"]
+        assert event.impersonator_id == event.actor_id == h.seed["identities"]["operator"]
+        assert event.outcome == "denied" and event.user_agent == "SyntheticSupportAgent"
+        assert event.detail["error_code"] == "SUPPORT_READ_ONLY"
+        assert "Synthetic private" not in repr(event.detail)
+        assert "target_label" not in event.detail and event.detail["roles"] == []
+        event_id = event.id
+    projected = client.get(f"/api/audit/{event_id}")
+    assert projected.status_code == 200 and projected.json()["outcome"] == "denied"
+    private = {"impersonator_id", "support_grant_id", "ip_address", "user_agent", "trace_id", "request_id"}
+    assert private.isdisjoint(projected.json())
+    assert "Synthetic private" not in projected.text
+    listed = client.get("/api/audit")
+    assert listed.status_code == 200 and event_id in listed.text
+    assert "Synthetic private" not in listed.text
+
+
 def test_leaving_returns_to_the_operators_own_organisation(inside):
     h, organisation, admin, grant, client = inside
     refreshed = client.post("/auth/refresh")
@@ -142,7 +180,10 @@ def test_leaving_returns_to_the_operators_own_organisation(inside):
         assert rotation.actor_id == h.seed["identities"]["operator"]
         target = db.get(m.SupportGrant, grant["id"])
         assert rotation.department_id == target.department_id
-        assert rotation.detail["_audit_attribution"] == {"support_grant_id": grant["id"]}
+        assert rotation.organisation_id == organisation
+        assert rotation.impersonator_id == target.requested_by == rotation.actor_id
+        assert rotation.support_grant_id == grant["id"] and rotation.outcome == "success"
+        assert set(rotation.detail) == {"session_id", "revision"}
         rotation_id = rotation.id
     for path in ("/api/audit", "/api/audit?fold=true", f"/api/audit/{rotation_id}", "/api/audit.jsonl"):
         response = admin.get(path)
@@ -247,6 +288,17 @@ def test_every_step_is_audited_in_the_organisation_it_is_about(inside):
     assert h.client("operator").post(f"{PATH}/{organisation}/support/{grant['id']}/end", json={"reason": REASON}).status_code == 200
     events = [row for row in admin.get("/api/audit?group=organisation").json()["events"] if row["action"].startswith("support.")]
     assert sorted(row["action"] for row in events) == ["support." + verb for verb in ("approve", "end", "leave", "open", "request")]
+    assert all({"impersonator_id", "support_grant_id"}.isdisjoint(row) for row in events)
+    with transaction(h.app.state.engine) as db:
+        bind_organisation(db, organisation)
+        stored = db.scalars(select(m.AuditEvent).where(m.AuditEvent.id.in_([row["id"] for row in events]))).all()
+        assert len(stored) == len(events)
+        for event in stored:
+            if event.action in {"support.open", "support.leave"}:
+                assert event.support_grant_id == grant["id"]
+                assert event.impersonator_id == event.actor_id == h.seed["identities"]["operator"]
+            else:
+                assert event.impersonator_id is None and event.support_grant_id is None
     assert not [row for row in h.get("auditor", "/api/audit?group=organisation")["events"] if row["action"].startswith("support.")]
 
 

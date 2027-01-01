@@ -14,7 +14,7 @@ from sqlalchemy import Date, DateTime, String, and_, case, false, func, literal,
 from apps.api import models as m
 from apps.api.auth import CATALOGUE_READ_ROLES, department_person, require_catalogue_read, require_role
 from apps.api.errors import Problem, require
-from apps.api.serialization import json_value, record
+from apps.api.serialization import AUDIT_ENVELOPE_FIELDS, json_value, record
 from packages.contracts import schemas as s
 from packages.domain import conditions
 from packages.domain.time import aware, local_midnight
@@ -98,7 +98,7 @@ def _private_columns(actor, collection):
     # Contact values and their role-dependent predicates belong to the shared person/contact reader.
     private = set(PRIVATE) | ({'details'} if collection == 'requests' else set()) | (
         # The log's own reads decide per reader what an event's detail may show (audit_log.py); rows never carry it.
-        {'detail'} if collection == 'history' else set()) | (LEGACY_FIELDS if collection == 'people' else set()) | (
+        {'detail', *AUDIT_ENVELOPE_FIELDS} if collection == 'history' else set()) | (LEGACY_FIELDS if collection == 'people' else set()) | (
         {"workspace_id"} if collection == "requests" and not actor.permits("coordinator", "approver") else set())
     if collection == "identities" and not actor.permits("admin"):
         from .access import ROLE_TARGET_IDENTITY_FIELDS

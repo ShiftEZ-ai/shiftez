@@ -151,10 +151,22 @@ def _changes(section, before, after, defaults=None):
 def _department_changes(older, newer, sections, defaults):
     found = []
     for section in SECTIONS:
-        if section in sections and (fields := DEPARTMENT_FIELDS.get(section)):
-            sides = [{name: leaf for key, path in fields.items() if (value := _at(record, path)) is not _ABSENT
-                      for name, leaf in _leaves(key, value).items()} for record in (older, newer, defaults)]
-            found += _changes(section, *sides)
+        if section not in sections or not (fields := DEPARTMENT_FIELDS.get(section)):
+            continue
+        before, after, usual = {}, {}, {}
+        for key, path in fields.items():
+            was, now = _at(older, path), _at(newer, path)
+            if was == now:
+                continue
+            if was is not _ABSENT:
+                before.update(_leaves(key, was))
+            if now is not _ABSENT:
+                after.update(_leaves(key, now))
+            if (default := _at(defaults, path)) is not _ABSENT:
+                usual.update(_leaves(key, default))
+        # Compare the whole section so newly added leaves still follow all previously saved ones.
+        if before or after:
+            found += _changes(section, before, after, usual)
     return found
 
 

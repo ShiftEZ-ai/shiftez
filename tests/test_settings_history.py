@@ -169,6 +169,36 @@ def test_defaults_that_were_only_written_down_are_no_change(h):
     assert set(said(entries(h, section='auto_schedule')[0])) == {'search_minutes'}
 
 
+def test_department_history_skips_equal_fields_and_keeps_new_leaves_last(monkeypatch):
+    defaults = settings_history._defaults()
+    older = {
+        'generation_defaults': {'scoring': {'weights': {'fairness': 12}}},
+        'wish_settings': {'types': {'retired': {'allowed': None}, 'prefer_off': {'approver_roles': ['admin']}}},
+    }
+    newer = {
+        'generation_defaults': {'scoring': {'weights': {'fairness': 12}}, 'target_score': 50},
+        'wish_settings': {'types': {'prefer_off': {'allowed': True, 'approver_roles': []}}},
+    }
+    originals = json.dumps([older, newer, defaults])
+    leaves = settings_history._leaves
+    flattened = set()
+
+    def record(key, value):
+        flattened.add(key)
+        return leaves(key, value)
+
+    monkeypatch.setattr(settings_history, '_leaves', record)
+    changes = settings_history._department_changes(older, newer, {'auto_schedule'}, defaults)
+    assert changes == [
+        {'section': 'auto_schedule', 'field': 'wishes.retired.allowed', 'known': True, 'was': None},
+        {'section': 'auto_schedule', 'field': 'wishes.prefer_off.approver_roles', 'known': True, 'was': ['admin'], 'now': []},
+        {'section': 'auto_schedule', 'field': 'target_score', 'known': True, 'now': 50},
+    ]
+    assert 'scoring' not in flattened  # Equal saved values, even though they differ from the default.
+    assert 'animation' not in flattened  # Absent on both sides, so its defaults are irrelevant too.
+    assert json.dumps([older, newer, defaults]) == originals
+
+
 def test_notifications_and_scheduling_groups_compare_their_own_versions(h):
     department = h.seed['department_id']
     policy = {'department_id': department, 'push_enabled': True, 'lock_screen_detail': 'event', 'reason': REASON}

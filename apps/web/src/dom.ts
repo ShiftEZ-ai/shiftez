@@ -1673,8 +1673,17 @@ const sayReason=(b:Disableable)=>{
   if(r.quiet){
     const hit=b.parentElement?.classList.contains('dt-check-hit')?b.parentElement:null;
     for(const n of hit?[b,hit]:[b]){if(shown)n.dataset.tip=shown;else delete n.dataset.tip;}
+    if(hit)askWhy(b,hit,shown);
   }
 };
+/** A disabled selection box takes no focus and no press, so while it has a reason a clear help button covers its whole
+ *  target (`checkTarget`): the keyboard and a tap read the reason as they read any "?", and nothing is ticked or opened. */
+function askWhy(b:Disableable,hit:HTMLElement,why:string){
+  let ask=hit.querySelector<HTMLButtonElement>('.check-why');
+  if(!why){const had=!!ask&&ask===document.activeElement;ask?.remove();if(had)focusQuietly(b);return;}
+  if(!ask)hit.append(ask=el('button',{type:'button',class:'check-why','aria-label':'Why unavailable','aria-describedby':whyOf.get(b)?.id,'data-help':'','data-focus-key':`why:${b.getAttribute('aria-label')||''}`}) as HTMLButtonElement);
+  ask.dataset.tip=why;
+}
 function because<T extends Disableable>(b:T,why:string,more:Child[]=[],at?:HTMLElement,quiet=false):T{
   ensureReasonObserver();
   reasons.set(b,{why,more,at,quiet});sayReason(b);return b;

@@ -67,12 +67,12 @@ const snap=b=>{{const id=b.getAttribute('aria-describedby'),n=body.querySelector
     icon:!!n.querySelector('svg'),button:!!n.querySelector('button')}};}};
 const make=()=>{{const b=document.createElement('button');body.append(b);return b;}},way=()=>[' ',dom.button('Retry',()=>{{}})];
 const plain=make(),step=make(),acted=make(),row=make();
-dom.notYet(plain,'Needs a complete check');dom.addStepHold(step,'checking',{{why:'Needs a complete check',shown:true}});
+dom.notYet(plain,'Needs a complete check');dom.addStepHold(step,'checking',{{why:'Needs a complete check'}});
 dom.addStepHold(acted,'unconfirmed',{{why:'Not confirmed.',more:way()}});
 const drawn=snap(acted);dom.removeStepHold(acted,'unconfirmed');dom.addStepHold(acted,'checking',{{why:'Waits'}});
 const held=dom.roleAction(row,false,true,'Only approvers change this',[],undefined,true);
 console.log(JSON.stringify({{plain:snap(plain),step:snap(step),drawn,after:snap(acted),row:{{...snap(row),same:held===row,held:row.getAttribute('aria-disabled'),disabled:!!row.disabled}},
-  empty:dom.reasonNote('').childNodes.length}}));process.exit(0);
+  empty:dom.reasonNote?.('').childNodes.length}}));process.exit(0);
 """
     out = subprocess.run(['node', '--input-type=module', '-e', script], capture_output=True, text=True, timeout=60)
     assert out.returncode == 0, out.stderr

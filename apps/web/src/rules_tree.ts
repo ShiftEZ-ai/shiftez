@@ -776,8 +776,11 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
     const dayWords=whenWords(e,l,settingsOf(e)),when:Child[]=[dayWords!==everyDay?dayWords:'',validText(l)!=='Always'?datesTip(validNode(l),countsWhole(e,l,draftView(e).lines,settingsOf(e))):''].filter(Boolean);
     // Reach only when it is not a plain count: No one, Starts later, Ended.
     const slotKinds=Object.keys(l.numbers||{}).filter(k=>k!=='apply').map(k=>k==='min'?'Minimum':k==='max'?'Maximum':k==='target'?'Target':k).join(' / ');
+    const pick=canEdit?box(`Select line ${n+1} of ${e.name}`,['l:'+l.id],ruleSelectWhy(e)):el('span',{});
+    // Its rule's box, just above, is the Tab stop for the same words; a tap or the pointer still reads them here.
+    const ask=pick.querySelector<HTMLElement>('.check-why');if(ask)ask.tabIndex=-1;
     return el('li',{class:'rt-ln'+(state?' rc-changed':''),'data-line':l.id},
-      canEdit?box(`Select line ${n+1} of ${e.name}`,['l:'+l.id],ruleSelectWhy(e)):el('span',{}),
+      pick,
       el('span',{class:'rt-n','aria-label':`${e.name} · Line ${n+1}${slotKinds?` (${slotKinds})`:''}`},String(n+1)),
       el('span',{class:'rt-ln-who'},pills(ctx,l.who,names,'Everyone',openTag,'Who',2,marks)),
       el('span',{class:'rt-ln-what'},el('span',{class:'rt-ln-when'},...when.flatMap((w,i)=>i?[' · ',w]:[w])),el('span',{class:'rt-ln-num'},...lock,num,tail),

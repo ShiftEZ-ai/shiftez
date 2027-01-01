@@ -5,7 +5,7 @@ import re
 import pytest
 from playwright.sync_api import expect
 
-from .test_browser import browser, live_server, navigate, sign_in  # noqa: F401
+from .test_browser import browser, keyboard_focus, live_server, navigate, sign_in  # noqa: F401
 from .test_browser_bulk_changes import switch_account
 from .test_browser_bulk_sheet import cell, open_sheet, stage_bar
 from .test_browser_rule_catalogue import flag, line, selection, set_numbers
@@ -364,6 +364,41 @@ def test_numbers_typed_while_somebody_else_changes_the_rule_are_not_sent_over_it
         rules.get_by_role('button', name=re.compile('^Workload limit,')).click()
         expect(page.locator('.wr-card').first).to_contain_text('7')
         expect(propose_button(page, 1)).to_be_visible()  # Days in a row alone
+        assert errors == []
+    finally:
+        context.close()
+
+
+def test_a_waiting_rules_box_in_the_side_list_says_why_and_the_arrows_pass_over_it(browser, live_server, h):
+    """The held box keeps the Tab stop its checkbox had, shows itself on focus and says why; ↑↓ still go rule to rule."""
+    days = two_rules(h)
+    h.command('coordinator', 'rule.propose', {'catalogue_id': 'days_in_a_row', 'catalogue_version': 2, 'expected_policy_id': days['id'],
+                                              'expected_revision': days['revision'], 'lines': [most(5)], 'reason': 'Waiting fixture',
+                                              'acknowledged_overlaps': []})
+    context, page, errors = opened(browser, live_server)
+    try:
+        nav, tip = page.locator('.wr-nav'), page.get_by_role('tooltip')
+        rule = nav.locator('.wr-item[data-rule=days_in_a_row]')
+        held = nav.locator('.wr-tick').filter(has=page.locator('.wr-item[data-rule=days_in_a_row]'))
+        ask, why = held.locator('.check-why'), 'Days in a row already has a change waiting for approval.'
+        here = page.url
+        keyboard_focus(rule)
+        page.keyboard.press('Shift+Tab')
+        expect(ask).to_be_focused()
+        expect(held.locator('.dt-check-hit')).to_have_css('opacity', '1')  # drawn on focus, as the free boxes are
+        expect(tip).to_have_text(why)
+        page.keyboard.press('Escape')
+        expect(tip).to_have_count(0)
+        page.keyboard.press('Enter')
+        expect(tip).to_have_text(why)
+        expect(held.get_by_role('checkbox')).to_be_disabled()
+        expect(nav.locator('input:checked')).to_have_count(0)
+        assert page.url == here
+        # From the button before it, one arrow reaches the rule itself, not its box.
+        keys = nav.locator('button:not(.check-why)').evaluate_all("all => all.map(b => b.dataset.key)")
+        keyboard_focus(nav.locator(f'[data-key="{keys[keys.index("rule:days_in_a_row") - 1]}"]'))
+        page.keyboard.press('ArrowDown')
+        expect(rule).to_be_focused()
         assert errors == []
     finally:
         context.close()

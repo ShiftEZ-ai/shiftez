@@ -364,3 +364,39 @@ def test_rules_tree_checkbox_helper_uses_shared_disabled_why():
     assert "function box(label:string,keys:string[],why='')" in src
     assert 'if(why)disabledWhy(b,why,[],undefined,true);' in src
     assert 'aria-description' not in src
+
+
+def test_a_disabled_selection_box_is_covered_by_one_help_button_while_it_has_a_reason(client_modules):
+    """The disabled input takes no focus and no tap: one real help button (the shared data-help tap and focus) over its
+    target says the reason. A new reason changes its words, the end of it removes it and hands its focus to the box."""
+    got = _run_node(
+        client_modules,
+        r"""
+        const input = ui.el('input', { type: 'checkbox', class: 'bulk-check', 'aria-label': 'Select rule' });
+        const wrap = ui.checkTarget(input);
+        body.append(wrap);
+        const snap = () => wrap.querySelectorAll('button').map(b => ({
+          name: b.getAttribute('aria-label'), type: b.getAttribute('type'), help: b.hasAttribute('data-help'),
+          tip: b.getAttribute('data-tip'), text: b.textContent, last: wrap.lastElementChild === b,
+          described: document.getElementById(b.getAttribute('aria-describedby'))?.textContent,
+        }));
+        const before = snap();
+        ui.disabledWhy(input, 'A change is being proposed.', [], undefined, true);
+        const first = snap(), ask = wrap.querySelector('button');
+        ui.disabledWhy(input, 'A change is waiting for approval.', [], undefined, true);
+        const second = snap(), same = wrap.querySelector('button') === ask;
+        ask?.focus();
+        ui.disabledWhy(input, '', [], undefined, true);
+        const after = snap(), focused = document.activeElement === input;
+        // Any other quiet control (a button) has no target of its own to cover: it gains no second button.
+        const plain = ui.el('button', { type: 'button' }, 'Calculate'), row = ui.el('div', {}, plain);
+        body.append(row);
+        ui.disabledWhy(plain, 'Already calculating.', [], undefined, true);
+        console.log(JSON.stringify({ before, first, second, same, after, focused, buttons: row.querySelectorAll('button').length }));
+        """,
+    )
+    ask = {'name': 'Why unavailable', 'type': 'button', 'help': True, 'text': '', 'last': True}
+    assert got['before'] == got['after'] == []
+    assert got['first'] == [{**ask, 'tip': 'A change is being proposed.', 'described': 'A change is being proposed.'}]
+    assert got['second'] == [{**ask, 'tip': 'A change is waiting for approval.', 'described': 'A change is waiting for approval.'}]
+    assert got['same'] is True and got['focused'] is True and got['buttons'] == 1

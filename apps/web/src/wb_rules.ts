@@ -219,8 +219,8 @@ export async function rulesPage(ctx:Context,target:HTMLElement,o:Options){
     const top=was||kept.top.nav||0;
     keepFocus(nav,()=>nav.replaceChildren(all,...groups.map(g=>section(g.id,g.name,g.rows.map(item),g.rows.map(x=>x.e))),...(waiting.length?[section('older-waiting','Older rules waiting',waiting.map(p=>older(p,()=>list.openOlder(p))))]:[]),
       ...(old.length?[section('older','Older rules',old.map(p=>older(p,()=>list.openKept(p))))]:[]),rows.length||waiting.length||old.length||v.mode!=='rules'||!filtered()?'':emptyLine('No rule matches')));
-    if(top)nav.scrollTop=top;rovingList([...nav.querySelectorAll<HTMLElement>('button')]);
-    const now=nav.querySelector<HTMLElement>('[aria-current]');if(now){for(const b of nav.querySelectorAll<HTMLElement>('button'))b.tabIndex=b===now?0:-1;}
+    if(top)nav.scrollTop=top;const stops=[...nav.querySelectorAll<HTMLElement>('button:not(.check-why)')];rovingList(stops);  // a held box keeps the Tab stop its checkbox has
+    const now=nav.querySelector<HTMLElement>('[aria-current]');if(now)for(const b of stops)b.tabIndex=b===now?0:-1;
   }
   function drawMain(typed=false){
     const v=store.view;

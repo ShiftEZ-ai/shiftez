@@ -59,7 +59,7 @@
 .wr-tick>:first-child{position:absolute;inset-block-start:0;inset-inline-start:0;z-index:1;display:grid;place-items:center;width:32px;height:100%;opacity:0}
 .wr-tick>.wr-group{gap:var(--space-2-5)}
 .wr-tick:is(:hover,:focus-within)>.dt-check-hit,.wr-nav:has(.wr-tick input:is(:checked,:indeterminate)) .wr-tick>.dt-check-hit{opacity:1}
-.wr-tick:is(:hover,:has(input:focus-visible)),.wr-nav:has(.wr-tick input:is(:checked,:indeterminate)) .wr-tick{--wr-icon:hidden}
+.wr-tick:is(:hover,:has(:is(input,.check-why):focus-visible)),.wr-nav:has(.wr-tick input:is(:checked,:indeterminate)) .wr-tick{--wr-icon:hidden}
 .wr-tick>button>svg:first-child{visibility:var(--wr-icon,inherit)}
 @media (hover:none){.wr-tick>:first-child{opacity:1}.wr-tick>button>svg:first-child{visibility:hidden}}
 .wr-item.is-off{color:var(--muted);font-weight:450}

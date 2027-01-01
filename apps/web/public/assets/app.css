@@ -2718,8 +2718,10 @@ td small.mono{font-size:var(--text-xs)}
 .bulk-check{width:16px;height:16px;margin:0 var(--space-2-5) 0 0;flex:none;accent-color:var(--accent);cursor:pointer}
 th .bulk-check,td>.bulk-check,.dt-check-hit>.bulk-check{margin:0}
 /* A selection box with no label of its own (dom.ts checkTarget): its native label is the 24 px target. */
-.dt-check-hit{display:inline-grid;place-items:center;min-width:var(--target-min);min-height:var(--target-min);flex:none;vertical-align:middle;cursor:pointer}
+.dt-check-hit{position:relative;display:inline-grid;place-items:center;min-width:var(--target-min);min-height:var(--target-min);flex:none;vertical-align:middle;cursor:pointer}
 .dt-check-hit:has(>:disabled){cursor:not-allowed}
+/* dom.ts askWhy: square, as a rounded corner takes no tap. */
+.check-why{position:absolute;inset:0;padding:0;border:0;background:none;cursor:inherit}
 @media(max-width:720px){.bulk-check{width:24px;height:24px}}  /* WCAG 2.5.8 target size on phones */
 /* A group's select-all box draws the rows' square; its 24 px target (.dt-check-hit) is spaced from the group toggle
    (WCAG 2.2 SC 2.5.8), so one column of boxes keeps one size and one left edge. */

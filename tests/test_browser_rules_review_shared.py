@@ -121,3 +121,82 @@ def test_a_rank_wears_one_tint_and_the_rule_page_key_covers_its_marks(browser, l
         expect(listed).to_have_css('background-color', on_page)  # one rank, one tint (C21), never Group purple
     finally:
         context.close()
+
+
+@pytest.mark.parametrize('touch', [False, True], ids=['keyboard', 'touch'])
+def test_a_rule_that_cannot_be_selected_says_why_without_a_mouse(browser, live_server, h, touch):
+    """A waiting rule's box stays natively disabled. Tab then Enter, or a tap anywhere on its target, shows the same reason as
+    hover does, and ticks, opens and selects nothing, also as the far end of a Shift+click."""
+    _waiting(h)
+    catalogue_rule(h, 'rest_between_duties', [line({'min': {'value': 11, 'level': 'mandatory'}})])
+    context, page = sign_in(browser, live_server, 'coordinator', viewport={'width': 1440, 'height': 900}, has_touch=touch)
+    try:
+        navigate(page, 'rules')
+        view(page, 'All rules')
+        main, tip = page.locator('#main'), page.get_by_role('tooltip')
+        row = main.locator('li.rt-item[data-rule=duties_per_week]')
+        box = row.get_by_role('checkbox', name='Select Duties per week', exact=True)
+        opener = row.get_by_role('button', name='Duties per week lines', exact=True)
+        ask = row.locator('.rt-row .check-why')
+        here = page.url
+
+        def nothing_else():
+            expect(box).to_be_disabled()
+            expect(box).not_to_be_checked()
+            expect(opener).to_have_attribute('aria-expanded', 'false')
+            assert page.url == here
+
+        expect(box).to_have_js_property('disabled', True)  # native, not aria-disabled
+        expect(ask).to_have_accessible_name('Why unavailable')
+        expect(ask).to_have_accessible_description(f'{WAITING}.')
+        expect(row.get_by_text(f'{WAITING}.', exact=True).and_(row.locator(':not(.sr-only)'))).to_have_count(0)  # no words drawn
+        ask.scroll_into_view_if_needed()
+        target, covered = row.locator('.rt-row > .dt-check-hit').bounding_box(), ask.bounding_box()
+        assert all(abs(target[k] - covered[k]) < 1 for k in target), (target, covered)
+        if touch:
+            for dx, dy in ((1, 1), (target['width'] / 2, target['height'] / 2), (target['width'] - 1, target['height'] - 1)):
+                page.touchscreen.tap(target['x'] + dx, target['y'] + dy)
+                expect(tip).to_have_text(f'{WAITING}.')
+                nothing_else()
+                page.keyboard.press('Escape')
+                expect(tip).to_have_count(0)
+        else:
+            # The help stands where the enabled box's Tab stop would be: one Tab before the row's opener.
+            keyboard_focus(opener)
+            page.keyboard.press('Shift+Tab')
+            expect(ask).to_be_focused()
+            expect(tip).to_have_text(f'{WAITING}.')
+            page.keyboard.press('Escape')
+            expect(tip).to_have_count(0)
+            for key in ('Enter', 'Space'):
+                page.keyboard.press(key)
+                expect(tip).to_have_text(f'{WAITING}.')
+                nothing_else()
+                page.keyboard.press('Escape')
+                expect(tip).to_have_count(0)
+            # Hover still says it (Escape keeps help shut on a control until the focus leaves it).
+            page.keyboard.press('Tab')
+            expect(opener).to_be_focused()
+            page.keyboard.press('Escape')
+            page.mouse.move(0, 0)
+            ask.hover()
+            expect(tip).to_have_text(f'{WAITING}.')
+        # A range never starts, ends or moves at a held box: the one ticked rule stays the whole selection.
+        free = main.locator('li.rt-item[data-rule=rest_between_duties] .rt-row .bulk-check')
+        free.check()
+        ticked = main.locator('.rt-item .rt-row .bulk-check:checked')
+        expect(ticked).to_have_count(1)
+        ask.click(modifiers=['Shift'])
+        nothing_else()
+        expect(ticked).to_have_count(1)
+        # Opened, its lines repeat the reason to a pointer or a tap, and add no Tab stop for the same words.
+        opener.click()
+        lines = row.locator('.rt-ln .check-why')
+        expect(lines).to_have_count(1)
+        expect(lines).to_have_js_property('tabIndex', -1)
+        expect(ask).to_have_js_property('tabIndex', 0)
+        (lines.tap if touch else lines.click)()
+        expect(tip).to_have_text(f'{WAITING}.')
+        expect(row.locator('.rt-ln .bulk-check')).not_to_be_checked()
+    finally:
+        context.close()

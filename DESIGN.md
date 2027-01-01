@@ -761,7 +761,9 @@ and a desktop window narrowed below it gets the same rule at once.
   - *Quiet*, in a toolbar (top bar, planner bar, Fix list bar), a table's row and any compact control: the held look, a
     tip and the control's description. `notYet`, `addStepHold` and `roleAction` with `quiet` keep the control in place, so
     the keyboard reaches its tip and a press or a tap says the words; `disabledWhy` with `quiet` disables it (hover and
-    description only), so use it only where the same words stand on the page too. The state itself is shown once, by its own mark (the footer's "Needs
+    description only), so use it only where the same words stand on the page too. A selection box (`checkTarget`) stays
+    disabled, and a clear help button over its whole target gives the keyboard and a tap its tip: no mark, nothing ticked.
+    A line's box whose rule says the same words just above is not a Tab stop. The state itself is shown once, by its own mark (the footer's "Needs
     a check" pill, its check clock, the failed-refresh banner). So Submit never moves the bar as a check starts and ends.
   - *A contained note* (`reasonNote`, `.why-unavailable`: an icon, the words, a hairline edge on `--sub`), in a form's
     footer, a dialog, a card, a panel, and where a control would be for someone who may use it. In a footer it leads and the

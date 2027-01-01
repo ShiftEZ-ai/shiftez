@@ -49,7 +49,7 @@ def _run_node(client_modules: Path, body: str, payload: object = None) -> object
         "  prepend(...items){const add=[];for(const it of items){if(it==null||it===false)continue;if(typeof it==='string'||typeof it==='number'){const t=new FakeNode(3);t.textContent=String(it);add.push(t);}else{it.parentElement=this;add.push(it);}}this.childNodes.unshift(...add);this.children=this.childNodes.filter(n=>n.nodeType===1);}"
         "  replaceChildren(...items){this.children=[];this.childNodes=[];this.append(...items);}"
         "  insertBefore(child,ref){const i=this.childNodes.indexOf(ref);if(i<0)this.append(child);else{child.parentElement=this;this.childNodes.splice(i,0,child);this.children=this.childNodes.filter(n=>n.nodeType===1);}return child;}"
-        "  remove(){}"
+        "  remove(){const p=this.parentElement;if(p){p.children=p.children.filter(x=>x!==this);p.childNodes=p.childNodes.filter(x=>x!==this);this.parentElement=null;}}"
         "  focus(){}"
         "  closest(){return null;}"
         "  contains(n){return n===this||this._walk().includes(n);}"
@@ -457,6 +457,102 @@ def test_phone_agenda_and_grid_enforce_own_duties_and_hide_planning_badges(clien
     assert got['gridPhoneHidden'] == {'issueMarks': 0, 'cellMarks': 0}, got['gridPhoneHidden']
     assert got['gridDesktopShown']['issueMarks'] > 0, got['gridDesktopShown']
     assert got['gridDesktopShown']['cellMarks'] > 0, got['gridDesktopShown']
+
+
+def test_my_duties_link_waits_only_for_the_needed_windows_and_retires_on_refusal(client_modules):
+    body = """
+    const {upcoming} = await import(new URL('agenda.js', SCHEDULE_URL));
+    const api = await import(new URL('api.js', SCHEDULE_URL));
+    const {default: assert} = await import('node:assert/strict');
+    window.clearTimeout = clearTimeout;
+    const tick = () => new Promise(resolve => setImmediate(resolve));
+    const ctx = {me:{person_id:'me', organisation:{timezone:'UTC'}}};
+    const today = Date.parse('2026-01-01T00:00Z'), RealDate = Date;
+    globalThis.Date = class extends RealDate {
+      constructor(...args) { super(...(args.length ? args : [today])); }
+      static now() { return today; }
+    };
+    const iso = days => new Date(today + days * 86400000).toISOString();
+    const duty = day => ({kind:'duty', person_id:'me', source_id:'s', id:day, start:iso(day), end:iso(day+1)});
+    const fail = status => new api.ApiError('DENIED','',status);
+    async function open(first=[]) {
+      const reads = [], visits = [];
+      const read = path => new Promise((ok, reject) => reads.push({path, send:(...events)=>ok({events}), reject}));
+      const nextDuty = async withdraw => {
+        const [next] = (await upcoming(ctx, 1, read, withdraw)).duties;
+        return next && {label:next.start, go:()=>visits.push(next.id)};
+      };
+      const node = sched.scheduleEmpty('week',{filtered:false, hooks:{mine:true,nextDuty}});
+      node.isConnected = true;
+      assert.equal(reads.length,1);
+      reads[0].send(...first);
+      await tick();
+      assert.equal(reads.length, first.length ? 1 : 4);
+      return {node, reads, visits, link:()=>node.querySelector('button')};
+    }
+    const hit = await open([duty(1)]);
+    assert.equal(hit.link().textContent,iso(1));
+    const fast = await open();
+    assert.deepEqual(fast.reads.map(r=>new URLSearchParams(r.path.split('?')[1]).get('start')),
+                     [0,14,45,76].map(day=>iso(day).slice(0,10)));
+    fast.reads[1].send(duty(24), duty(16), {...duty(16),start:iso(15)}, {...duty(14),cancelled:true},
+                       {...duty(14),person_id:'other'});
+    await tick();
+    assert.equal(fast.link()?.textContent,iso(16));
+    fast.link().click();
+    fast.reads[2].reject(new Error('dropped'));
+    fast.reads[3].send(duty(90));
+    await tick();
+    assert.deepEqual(fast.visits,[16]);
+    assert.equal(fast.node.querySelectorAll('button').length,1);
+    const retained = fast.link();
+    fast.node.isConnected = false;
+    retained.click();
+    assert.deepEqual(fast.visits,[16]);
+    for (const dropped of [false,true]) {
+      const gap = await open();
+      gap.reads[3].send(duty(91));
+      gap.reads[2].send(duty(52));
+      await tick();
+      assert.equal(gap.link(),null);
+      if (dropped) gap.reads[1].reject(new Error('dropped'));
+      else gap.reads[1].send();
+      await tick();
+      assert.equal(gap.link()?.textContent,dropped ? undefined : iso(52));
+    }
+    for (const stop of [r=>r.reject(fail(401)), r=>r.reject(fail(403)), ()=>api.leavePage(), ()=>api.clearSessionState()]) {
+      for (const early of [true,false]) {
+        const view = await open();
+        if (early) { stop(view.reads[3]); await tick(); }
+        view.reads[1].send(duty(15));
+        await tick();
+        const link = view.link();
+        if (!early) {
+          assert.equal(link.textContent,iso(15));
+          link.click();
+          stop(view.reads[3]);
+        }
+        view.reads[2].send(duty(55));
+        await tick();
+        assert.equal(view.link(),null);
+        link?.click();
+        assert.deepEqual(view.visits,early ? [] : [15]);
+      }
+    }
+    // Wide Home also asks for one duty. It must still see the final read settle before it can save.
+    let finish, count=0, shown=false;
+    const home = upcoming(ctx,1,async () => {
+      if (++count===4) return new Promise(resolve=>{finish=resolve;});
+      return {events:count===2 ? [duty(18)] : []};
+    }).then(result=>{shown=true;return result;});
+    await tick();
+    assert.equal(count,4);
+    assert.equal(shown,false);
+    finish({events:[]});
+    assert.equal((await home).duties[0].id,18);
+    return true;
+    """
+    assert _run_node(client_modules, body)
 
 
 def test_app_wiring_hides_phone_planning_badges_and_keeps_footer_status_pill():

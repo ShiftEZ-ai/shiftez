@@ -5616,6 +5616,12 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
   const changePubs=changing?layer!.sources.filter(x=>x.kind!=='draft'&&String(x.ends_on)>today&&String(x.in_force_until)>String(x.starts_on)).map(x=>String(x.id)):[];
   if(pubHooks)loadChanges(changePubs,()=>void redraw());
   const scope=scheduleScope(w?.id||'');
+  const nextDuty:WeekHooks['nextDuty']=!me!.person_id||!scope.ownOnly?undefined:async withdraw=>{
+    const next=(await upcoming(ctx(),1,readDutyCalendar,withdraw)).duties[0];
+    if(!next)return null;
+    const on=toLocal(next.start,zoneNow).slice(0,10);
+    return {label:`Next duty: ${formatDay(on,'UTC')}`,go:()=>navigate(`schedule/week/${on}`)};
+  };
   const changeChip=pubHooks&&!scope.hidePlanningBadges?changesChip(changePubs,pubHooks,w?.id):null;  // L11: not for the amendment on screen (its badge says its state)
 
   // ---- Top bar: the editable draft (or the page title), its status and its actions ----
@@ -6028,8 +6034,7 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
       const pShowAll=()=>{if(tabs){const was=tabs.view;wb!.showAll(tabs.store);if(tabs.view===was)void redraw();return;}
         schedFilters={};schedConditions=null;searchText='';schedSearch=undefined;weekView.onlyOpen=false;weekView.onlyIssues=false;void redraw();};
       const pMine={mine:scope.ownOnly,onShowEveryone:scope.canTogglePublishedScope&&!scope.showingEveryone?()=>{staffAllDuties=true;void redraw();}:mineOnly&&team?()=>{mineOnly=false;void redraw();}:undefined,
-        nextDuty:!me!.person_id||!scope.ownOnly?undefined:async()=>{const next=(await upcoming(ctx(),1,readDutyCalendar)).duties[0];if(!next)return null;const on=toLocal(next.start,zone()).slice(0,10);
-          return {label:`Next duty: ${formatDay(on,'UTC')}`,go:()=>navigate(`schedule/week/${on}`)};}};
+        nextDuty};
       const pAbout=pickedPeople(schedSearch,schedFilters,schedConditions);
       const pByText=!pSeeksPeople&&!pAbout.length&&searchText?fieldMatcher(searchText,normalSearch(schedSearch)):null;
       const pHooks:WeekHooks={fixedHeld:sessionsHeld(draftData),sessionsHeld:pEditing&&sessionsHeld(draftData),open:undefined,kept:false,name:displayName,code:shortCode,
@@ -6413,8 +6418,7 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
   };
   const mine={mine:scope.ownOnly,
     onShowEveryone:scope.canTogglePublishedScope&&!scope.showingEveryone?()=>showPublishedScope(true):mineOnly&&team?()=>{mineOnly=false;void redraw();}:undefined,
-    nextDuty:!me!.person_id||!scope.ownOnly?undefined:async()=>{const next=(await upcoming(ctx(),1,readDutyCalendar)).duties[0];if(!next)return null;const on=toLocal(next.start,zone()).slice(0,10);
-      return {label:`Next duty: ${formatDay(on,'UTC')}`,go:()=>navigate(`schedule/week/${on}`)};}};
+    nextDuty};
   const editing=draft&&!reading;
   const weekHooks:WeekHooks=draftData?{fixedHeld:sessionsHeld(draftData),sessionsHeld:editing&&sessionsHeld(draftData),open:reading||w?.archived_at?readOnly:undefined,kept:reading,name:displayName,code:shortCode,details:s=>{if(s.context)readOnly(s);else if(!openSession(s))sessionDock(s,weekHooks.sessionActions?.(s));},view:readOnly,dnd,proposal,editable:editing,fresh,selected,onSelect:updateSelectionBar,refresh,
     live:()=>heldDraft(draftData),lock:editing?(s,on)=>setLocked(heldDraft(draftData),[s],on):undefined,

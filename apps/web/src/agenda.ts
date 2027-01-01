@@ -1,4 +1,4 @@
-import {sessionChanged} from './api.js';
+import {ApiError,sessionChanged} from './api.js';
 import {departmentTimeZone,departmentToday,el,icon,toLocal} from './dom.js';
 import {TIGHT_TURNAROUND_DEFAULT_HOURS,type DutyTurnaround} from './generated.js';
 import {addDays} from './planner_logic.js';
@@ -117,8 +117,8 @@ export const upcomingPaths=(person:string,today=departmentToday())=>[[0,14],[14,
   '/api/calendar?'+new URLSearchParams({start:addDays(today,from),end:addDays(today,to),person_id:person}));
 /** Up to `limit` next duties. One duty is usually in the first window: the later ones are read only when it is not. A
  *  list of several nearly always needs the later windows too, so it asks for all four together.
- *  Calendar reads belong to the page. */
-export async function upcoming(ctx:Context,limit:number,readCalendar:(path:string)=>Promise<DutyCalendar>):Promise<Upcoming>{
+ *  Only the Schedule link can be withdrawn after display. Home waits for all later reads, including refusals. */
+export async function upcoming(ctx:Context,limit:number,readCalendar:(path:string)=>Promise<DutyCalendar>,withdrawLink?:()=>void):Promise<Upcoming>{
   const me=ctx.me.person_id!,now=Date.now(),today=departmentToday(),zone=ctx.me.organisation?.timezone||departmentTimeZone();
   const [soonPath,...laterPaths]=upcomingPaths(me,today);
   const read=async(path:string):Promise<{all:Row[];future:Row[];pairs:Record<string,string>}>=>{
@@ -132,8 +132,17 @@ export async function upcoming(ctx:Context,limit:number,readCalendar:(path:strin
   const allOwn=new Map(soon.all.map(duty=>[key(duty),duty]));
   const duties=new Map(soon.future.map(duty=>[key(duty),duty]));
   if(duties.size<limit){
-    const later=await (together||readLater());
-    for(const window of later){
+    // Attach handlers to every read now, but consume them in date order. A refusal even beyond the
+    // needed prefix retires the link. An ordinary failure there cannot change the next duty.
+    const later=withdrawLink&&limit===1?laterPaths.map(path=>read(path).then(
+      value=>({status:'fulfilled' as const,value}),
+      reason=>{
+        if(sessionChanged(reason)||reason instanceof ApiError&&[401,403].includes(reason.status))withdrawLink();
+        return {status:'rejected' as const,reason};
+      },
+    )):await (together||readLater());
+    for(const result of later){
+      const window=result instanceof Promise?await result:result;
       // A failed window ends the known prefix. A later duty could come after one hidden by that failure.
       if(window.status==='rejected'){if(sessionChanged(window.reason)||!duties.size)throw window.reason;break;}
       for(const duty of window.value.all)if(!allOwn.has(key(duty)))allOwn.set(key(duty),duty);

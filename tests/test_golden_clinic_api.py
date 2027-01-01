@@ -1,4 +1,5 @@
 """Golden clinic, seed zero. Each workflow starts on its own copy of the same open rota."""
+import datetime as dt
 import gzip
 from uuid import uuid4
 
@@ -8,6 +9,7 @@ from sqlalchemy import select
 from apps.api import models as m
 from apps.api.db import transaction
 from apps.api.services.issues import stored_findings
+from apps.api.serialization import fast_json_bytes
 from apps.api.snapshots import publication_snapshot
 from packages.domain.time import aware
 from scripts.golden_department import day
@@ -92,11 +94,69 @@ def test_readiness(rota, record_property):
     assert set(result['session_ids']) == set(data['focus_ids'])
 
 
+def validation_sizes(record, scope, findings, coverage):
+    # Detail is nested in findings. Size each assembled array once, outside the timed reads.
+    details = [row['detail'] for row in findings if row.get('detail') is not None]
+    for name, rows in (('findings', findings), ('coverage', coverage), ('finding_details', details)):
+        record(f'{scope}_{name}_count', len(rows))
+        record(f'{scope}_{name}_json_bytes', len(fast_json_bytes(rows)))
+
+
 def test_compact_schedule(rota, record_property):
     h, workspace, _, _, data = rota
     result = read_twice(h, record_property, 'GET', f"/api/workspaces/{workspace['id']}?view=schedule&wire=compact")
     assert result['_shift_wire']['field'] == 'shifts'
     assert {s['id'] for s in result['shifts']} == set(data['focus_ids'])
+    record_property('whole_shifts_count', len(result['shifts']))
+    record_property('whole_shifts_json_bytes', len(fast_json_bytes(result['shifts'])))
+    check = result['workspace']['validation']
+    validation_sizes(record_property, 'whole', check['findings'], check['coverage'])
+
+
+def test_week_validation(rota, record_property):
+    """Sum serial API work for readWindow's validation pages, independent of browser concurrency."""
+    h, workspace, _, sessions, data = rota
+    # Same Wednesday as the Golden clinic Week navigation, aligned to the organisation's week.
+    anchor = dt.date.fromisoformat(day(2))
+    start = anchor - dt.timedelta(days=(anchor.weekday() - data['organisation']['week_start']) % 7)
+    end = start + dt.timedelta(days=7)
+    path = f"/api/workspaces/{workspace['id']}/parts?part=validation&start={start}&end={end}"
+
+    def read(phase):
+        pages, totals = [], {}
+
+        def add(key, value):
+            totals[key] = totals.get(key, 0) + value
+
+        offset = 0
+        while True:
+            page = request(h, add, phase, 'GET', f'{path}&offset={offset}')
+            pages.append(page)
+            assert page['workspace_id'] == workspace['id'] and page['revision'] == workspace['revision']
+            assert page['part'] == 'validation' and page['offset'] == offset
+            assert (page['start'], page['end']) == (start.isoformat(), end.isoformat())
+            limit = pages[0]['limit']
+            assert page['limit'] == limit > 0
+            for rows, total, more in (('items', 'total', 'has_more'), ('coverage', 'coverage_total', 'coverage_has_more')):
+                assert page[total] == pages[0][total] > 0
+                assert len(page[rows]) == min(limit, max(0, page[total] - offset))
+                assert page[more] == (offset + limit < page[total])
+            if not (page['has_more'] or page['coverage_has_more']):
+                break
+            offset += limit
+        record_property(f'{phase}_pages', len(pages))
+        for key, value in totals.items():
+            record_property(key.replace('_gzip_bytes', '_recompressed_gzip_bytes'), value)
+        return pages
+
+    first = read('first')
+    if first != read('warm'):
+        pytest.fail('Repeated Week validation read changed the pages')
+    findings = [row for page in first for row in page['items']]
+    coverage = [row for page in first for row in page['coverage']]
+    target = sessions['clinic-0-mid', day(2)]['id']
+    assert any(row['shift_id'] == target for row in coverage)
+    validation_sizes(record_property, 'week', findings, coverage)
 
 
 def test_rule_map(rota, record_property):

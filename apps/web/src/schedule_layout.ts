@@ -6,7 +6,8 @@ import {describePerson} from './person_label.js';
 import {issueGlyph} from './issue_marker.js';
 import {scheduleFacts,troubleWords,type ScheduleFacts,type SessionFacts} from './schedule_facts.js';
 import {wbIcon} from './wb_icons.js';
-import {LOCKED_WORDS,waitMark,type WeekHooks} from './planner_week.js';
+import {lockMark,waitMark,type WeekHooks} from './planner_week.js';
+export {waitMark};
 import {findingsNow,waitSays,outsideWords} from './planner_logic.js';
 import type {PropKey} from './schedule_item.js';
 import type {Context} from './forms.js';
@@ -117,16 +118,14 @@ export const waitOf=(b:LayoutBoard,sessions:readonly Row[]|number):HTMLElement|n
 export const waitWords=(b:LayoutBoard,sessions:readonly Row[]|number)=>{const n=typeof sessions==='number'?sessions:factsOf(b).tally(sessions).old;return n&&checksShown(b)?waitSays(b.data.workspace,n).toLowerCase():'';};
 /** Sessions auto-schedule keeps as they are: the Week's padlock and its words, wherever a layout draws a session. */
 export const lockWords=(b:LayoutBoard,sessions:readonly Row[])=>{const n=b.hooks?sessions.filter(s=>s.locked&&!s.context).length:0;return n?sessions.length>1?`${n} locked`:'locked':'';};
-export const lockOf=(b:LayoutBoard,sessions:readonly Row[]):HTMLElement|null=>{const words=lockWords(b,sessions);if(!words)return null;
-  const mark=el('span',{class:'wl-lock',role:'img','data-export-skip':'','aria-label':words,'data-tip':`${words[0].toUpperCase()+words.slice(1)}: auto-schedule keeps it as it is`},icon('lock'));
-  return b.legend.mark(mark,'locked',el('span',{class:'lg-mark lg-icon','aria-hidden':'true'},icon('lock')),LOCKED_WORDS);};
+export const lockOf=(b:LayoutBoard,sessions:readonly Row[]):HTMLElement|null=>{const n=b.hooks?sessions.filter(s=>s.locked&&!s.context).length:0;return n?lockMark(b.legend,n):null;};
 export function dayNumbers(b:LayoutBoard,sessions:readonly Row[]):DayNumbers{
   const facts=factsOf(b),t=facts.tally(sessions),checks=checksShown(b),planning=planningShown(b);
   return {fix:checks?facts.toFix(sessions):0,have:t.have,need:planning?t.need:0,short:planning&&t.short,over:planning&&!t.short&&t.over,pct:planning?t.pct:0,sessions:sessions.length,old:t.old};
 }
 export function dayHead(b:LayoutBoard,day:string,n:DayNumbers|null,o:{narrow?:boolean}={}):HTMLElement[]{
   const checks=checksShown(b),planning=planningShown(b);
-  const bar=planning&&n&&n.need&&b.heads.count?el('span',{class:'wl-bar'+(n.short?' short':n.over?' over':''),'aria-hidden':'true'},el('span',{})):null;
+  const bar=planning&&n&&n.need&&b.heads.count&&(!n.old||n.short)?el('span',{class:'wl-bar'+(n.short?' short':n.over?' over':''),'aria-hidden':'true'},el('span',{})):null;
   if(bar)(bar.firstChild as HTMLElement).style.setProperty('width',n!.pct+'%');
   // A narrow column has no room for them beside the date: what is to fix and the clock stand before how full it is, in full.
   const marks=[checks&&n&&b.heads.trouble?fixCount(b.legend,n.fix):null,n?waitOf(b,n.old):null];

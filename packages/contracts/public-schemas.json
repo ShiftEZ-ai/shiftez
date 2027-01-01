@@ -21558,6 +21558,40 @@
         "title": "DutyTiming",
         "type": "object"
       },
+      "MandatoryCompensation": {
+        "additionalProperties": false,
+        "description": "Explicitly designate regular placements in this scope as mandatory at the contractual overtime rate.",
+        "properties": {
+          "date_set_id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Date Set Id",
+            "type": "string"
+          },
+          "participation": {
+            "enum": [
+              "staff",
+              "trainee",
+              "supervisor"
+            ],
+            "title": "Participation",
+            "type": "string"
+          },
+          "overtime_rate_bps": {
+            "description": "Total rate in basis points of ordinary pay, including base pay",
+            "exclusiveMinimum": 0,
+            "maximum": 2147483647,
+            "title": "Overtime Rate Bps",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "date_set_id",
+          "participation",
+          "overtime_rate_bps"
+        ],
+        "title": "MandatoryCompensation",
+        "type": "object"
+      },
       "RelativeOperand": {
         "additionalProperties": false,
         "properties": {
@@ -22069,6 +22103,17 @@
             "anyOf": [
               {
                 "$ref": "#/$defs/TeamLead"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "mandatory_compensation": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/MandatoryCompensation"
               },
               {
                 "type": "null"
@@ -29907,6 +29952,36 @@
     "type": "object"
   },
   "ProgrammeMembershipInput": {
+    "$defs": {
+      "TrainingYearPeriod": {
+        "additionalProperties": false,
+        "properties": {
+          "year": {
+            "maximum": 99,
+            "minimum": 1,
+            "title": "Year",
+            "type": "integer"
+          },
+          "starts_on": {
+            "format": "date",
+            "title": "Starts On",
+            "type": "string"
+          },
+          "ends_on": {
+            "format": "date",
+            "title": "Ends On",
+            "type": "string"
+          }
+        },
+        "required": [
+          "year",
+          "starts_on",
+          "ends_on"
+        ],
+        "title": "TrainingYearPeriod",
+        "type": "object"
+      }
+    },
     "additionalProperties": false,
     "properties": {
       "person_id": {
@@ -29942,6 +30017,14 @@
         "maxLength": 160,
         "title": "Home Programme",
         "type": "string"
+      },
+      "training_years": {
+        "items": {
+          "$ref": "#/$defs/TrainingYearPeriod"
+        },
+        "maxItems": 100,
+        "title": "Training Years",
+        "type": "array"
       }
     },
     "required": [
@@ -39933,6 +40016,58 @@
       }
     },
     "title": "ReviewDecisionInput",
+    "type": "object"
+  },
+  "ApprovalWarning": {
+    "additionalProperties": false,
+    "properties": {
+      "code": {
+        "const": "NO_ELIGIBLE_APPROVER",
+        "title": "Code",
+        "type": "string"
+      },
+      "step_key": {
+        "pattern": "^[a-z][a-z0-9_]{0,39}$",
+        "title": "Step Key",
+        "type": "string"
+      },
+      "role": {
+        "enum": [
+          "approver",
+          "programme_lead"
+        ],
+        "title": "Role",
+        "type": "string"
+      },
+      "is_next_step": {
+        "title": "Is Next Step",
+        "type": "boolean"
+      },
+      "message": {
+        "title": "Message",
+        "type": "string"
+      },
+      "suggestion": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Suggestion"
+      }
+    },
+    "required": [
+      "code",
+      "step_key",
+      "role",
+      "is_next_step",
+      "message"
+    ],
+    "title": "ApprovalWarning",
     "type": "object"
   },
   "AuthorityRestoreInput": {
@@ -133216,6 +133351,18 @@
       "has_more": {
         "title": "Has More",
         "type": "boolean"
+      },
+      "next_cursor": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Next Cursor"
       }
     },
     "required": [
@@ -133542,6 +133689,179 @@
       "members"
     ],
     "title": "OrganisationMembers",
+    "type": "object"
+  },
+  "HierarchicalSettingInput": {
+    "additionalProperties": false,
+    "description": "A validated value at one node of the system configuration hierarchy.",
+    "properties": {
+      "scope_type": {
+        "enum": [
+          "system",
+          "organisation",
+          "site",
+          "location",
+          "department",
+          "team",
+          "user"
+        ],
+        "title": "Scope Type",
+        "type": "string"
+      },
+      "scope_id": {
+        "anyOf": [
+          {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "type": "string"
+          },
+          {
+            "const": "system",
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Scope Id"
+      },
+      "setting_key": {
+        "maxLength": 120,
+        "minLength": 1,
+        "pattern": "^[a-z][a-z0-9_.-]*$",
+        "title": "Setting Key",
+        "type": "string"
+      },
+      "value": {
+        "anyOf": [
+          {},
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Value"
+      },
+      "state": {
+        "default": "override",
+        "enum": [
+          "inherit",
+          "override",
+          "locked"
+        ],
+        "title": "State",
+        "type": "string"
+      },
+      "compliance_floor_id": {
+        "anyOf": [
+          {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Compliance Floor Id"
+      },
+      "reason": {
+        "maxLength": 500,
+        "minLength": 3,
+        "title": "Reason",
+        "type": "string"
+      }
+    },
+    "required": [
+      "scope_type",
+      "setting_key",
+      "reason"
+    ],
+    "title": "HierarchicalSettingInput",
+    "type": "object"
+  },
+  "EffectiveHierarchicalSetting": {
+    "additionalProperties": false,
+    "description": "A resolved value plus the source and compliance-floor provenance.",
+    "properties": {
+      "setting_key": {
+        "title": "Setting Key",
+        "type": "string"
+      },
+      "value": {
+        "anyOf": [
+          {},
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Value"
+      },
+      "state": {
+        "default": "inherit",
+        "enum": [
+          "inherit",
+          "override",
+          "locked"
+        ],
+        "title": "State",
+        "type": "string"
+      },
+      "scope_type": {
+        "default": "system",
+        "title": "Scope Type",
+        "type": "string"
+      },
+      "scope_id": {
+        "default": "system",
+        "title": "Scope Id",
+        "type": "string"
+      },
+      "inherited_from": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Inherited From"
+      },
+      "locked_by": {
+        "anyOf": [
+          {
+            "maxLength": 120,
+            "pattern": "^[a-z]+:[^:]{1,100}$",
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Locked By"
+      },
+      "overridden_at": {
+        "anyOf": [
+          {
+            "format": "date-time",
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Overridden At"
+      }
+    },
+    "required": [
+      "setting_key"
+    ],
+    "title": "EffectiveHierarchicalSetting",
     "type": "object"
   },
   "FeatureFlagUpdate": {

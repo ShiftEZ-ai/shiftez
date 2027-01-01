@@ -1,7 +1,17 @@
 // Whose decision a review or a swap waits for, without the pages that take it (governance.ts).
 import {notify,roleLabel,CAPABILITY,roleForCapability} from './dom.js';
+import type {ApprovalWarning} from './generated.js';
 import type {Row,WorkspaceData} from './types.js';
 import type {SwapHistoryEvent} from './governance.js';
+
+export const reviewWarningText=(warning:ApprovalWarning)=>[warning.message,warning.suggestion].filter(Boolean).join(' ');
+
+/** A blocked review is still saved. Preserve Undo and keep the next action visible until dismissed. */
+export function notifyReview(warning:ApprovalWarning|undefined,saved:string,action?:Parameters<typeof notify>[2]){
+  if(!warning)return notify(saved,'success',action);
+  const message=(saved.endsWith('.')?saved:saved+'.')+' '+reviewWarningText(warning);
+  return notify(message,'warning',action,undefined,undefined,{stay:true,undoOnWarning:true});
+}
 
 export const APPROVER_ROLE=roleForCapability(CAPABILITY.APPROVER),PROGRAMME_LEAD_ROLE=roleForCapability(CAPABILITY.PROGRAMME_LEAD);
 /** `summary`: the rota as Submit showed it (app.ts rotaReviewSummary, SR-32), drawn into the form, for a whole rota and

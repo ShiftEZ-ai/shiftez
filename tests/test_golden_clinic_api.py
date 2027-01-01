@@ -159,6 +159,36 @@ def assign_from_fill(h, record, workspace, shift, options):
         assert job.input_snapshot['workspace']['revision'] == saved['workspace']['revision']
 
 
+def test_supervisor_options(rota, record_property):
+    h, workspace, ids, sessions, _ = rota
+    shift = sessions['clinic-0-teaching', day(0)]
+    assert not shift['participants'] and not shift.get('closed') and not shift.get('cancelled')
+    # Let the resident's rank and the consultant's grant decide, without forcing any roles.
+    trainee, consultant, clinician = ids['p006'], ids['p001'], ids['p019']
+    proposal = edit_payload(workspace, shift, participants=[
+        {'person_id': person, 'start': shift['start'], 'end': shift['end']}
+        for person in (trainee, consultant, clinician)])
+    del proposal['workspace_id'], proposal['shift_id']
+    result = read_twice(h, record_property, 'POST', '/api/planner/supervisor-options', json={
+        'workspace_id': workspace['id'], 'shift_id': shift['id'],
+        'expected_revision': workspace['revision'], 'trainee_person_id': trainee, 'shift': proposal})
+    assert result['workspace_id'] == workspace['id'] and result['expected_revision'] == workspace['revision']
+    assert result['trainee_person_id'] == trainee and result['supervision_configured'] and result['is_trainee']
+    assert result['eligible_ids'] == [consultant]
+    decisions = {row['supervisor_person_id']: row for row in result['decisions']}
+    assert len(result['decisions']) == 2 and set(decisions) == {consultant, clinician}
+    for person, eligible, codes in ((consultant, True, []), (clinician, False, ['GRANT_MISSING'])):
+        row = decisions[person]
+        interval, = row['intervals']
+        assert row['eligible'] is interval['eligible'] is eligible
+        assert (aware(interval['start']), aware(interval['end'])) == (aware(shift['start']), aware(shift['end']))
+        assert [reason['code'] for reason in interval['reasons']] == codes
+
+    with transaction(h.app.state.engine) as db:
+        assert db.get(m.Workspace, workspace['id']).revision == workspace['revision']
+        assert db.scalar(select(m.Assignment.id).where(m.Assignment.shift_id == shift['id'])) is None
+
+
 def test_replace_preview(rota, record_property):
     h, workspace, ids, sessions, _ = rota
     # The clinic opens unstaffed. Create 50 actual leave conflicts, then use

@@ -50,7 +50,7 @@ import {overflowMore,type MoreWords} from './dom.js';  // the one "+N" (DESIGN D
 import {groupToggle} from './dom.js';  // a group's header is its toggle (UX › controls S5)
 import {plannerPutBack,plannerScrollWrites,scrollPlannerTo} from './dom.js';
 import {dutyColour,shownGroups,isSessionGroup,collapsed,weekView} from './week_state.js';
-import {deepEqual,diffScheduleData,getSchedulePatcher,registerSchedulePatcher,sameDisplayedNames} from './schedule_patch.js';
+import {deepEqual,diffScheduleData,displayedNameChangedShiftIds,getSchedulePatcher,registerSchedulePatcher} from './schedule_patch.js';
 import {rowsWithSaving,withSaving} from './saving_shown.js';
 export {dutyColour,shownGroups,SESSION_GROUPS,setWeekLayout,weekLayoutNow,isSessionGroup,collapsed,weekView} from './week_state.js';
 const nameOf=(c:Row)=>String(c.display_name||'');
@@ -1905,6 +1905,7 @@ export function weekGrid(ctx:Context,data:WorkspaceData,visible:Row[],period:Per
     session:s=>openPanel({kind:'session',shift:s.id}),person:(s,assignment)=>openPanel({kind:'person',shift:s.id,assignment}),
     fill:(s,replace,q)=>openPanel({kind:'fill',shift:s.id,replace,q},true)}):null;
   let benchNode=buildUnder();
+  const liveBench=()=>benchNode?.isConnected?benchNode:(benchNode=layout.querySelector<HTMLElement>('.wg-bench'));
   layout.prepend(benchNode?el('div',{class:'wg-split'},scroller,benchNode):scroller);
   root.append(grid_key.root);
   type PreparedWeekPatch={
@@ -1922,8 +1923,9 @@ export function weekGrid(ctx:Context,data:WorkspaceData,visible:Row[],period:Per
       nInWeek,nById,nPeople,nServices,nLocations,changedVisible,srCoverageUpdates,touchedDays,touchedWeekRows,touchedGroups,touchedMonthRows}=plan;
     // Collect only people whose bench-visible assignment, attendance, or quota rows actually changed so peopleBench
     // skips rebuilding unchanged person rows (e.g. supervisor-only or saving-state transitions).
+    const curBench=liveBench();
     const affectedPeople=new Set<string>();
-    if(benchNode?.isConnected&&diff.changedShiftIds.size){
+    if(curBench&&diff.changedShiftIds.size){
       const prevChanged=new Map<string,Row>(),nextChanged=new Map<string,Row>();
       for(const s of cur.shifts){const id=String(s.id);if(diff.changedShiftIds.has(id))prevChanged.set(id,s);}
       for(const s of nData.shifts){const id=String(s.id);if(diff.changedShiftIds.has(id))nextChanged.set(id,s);}
@@ -1945,7 +1947,7 @@ export function weekGrid(ctx:Context,data:WorkspaceData,visible:Row[],period:Per
         for(const pid of nm.keys())if(!pm.has(pid))affectedPeople.add(pid);
       }
     }
-    if(benchNode?.isConnected){
+    if(curBench){
       const prevQuotaRows=cur.workspace.validation?.quota_report?.rows,nextQuotaRows=nW.validation?.quota_report?.rows;
       if(prevQuotaRows!==nextQuotaRows){
         const quotaByPerson=(rows:unknown):Map<string,Row[]>=>{
@@ -2078,15 +2080,16 @@ export function weekGrid(ctx:Context,data:WorkspaceData,visible:Row[],period:Per
         }
       }
     });
-    if(benchNode?.isConnected){
+    const activeBench=liveBench();
+    if(activeBench){
       const host:BenchHost={ctx,data,days,hooks,key,grid,dayOf,hour,time,
         session:s=>openPanel({kind:'session',shift:s.id},true),person:(s,a)=>openPanel({kind:'person',shift:s.id,assignment:a},true),
         fill:(s,replace,q)=>openPanel({kind:'fill',shift:s.id,replace,q},true)};
       if(weekView.look?.patchUnder){
-        benchNode=weekView.look.patchUnder(benchNode,host,affectedPeople);
+        benchNode=weekView.look.patchUnder(activeBench,host,affectedPeople);
       }else{
         const nextBench=buildUnder();
-        if(nextBench){keepFocus(benchNode,()=>benchNode!.replaceWith(nextBench));benchNode=nextBench;}
+        if(nextBench){keepFocus(activeBench,()=>activeBench.replaceWith(nextBench));benchNode=nextBench;}
       }
     }
     syncPanels?.(ctx,data,hooks,diff.changedShiftIds,isSavingOnly);
@@ -2145,11 +2148,15 @@ export function weekGrid(ctx:Context,data:WorkspaceData,visible:Row[],period:Per
         }
       }
     }
-    if(changedVisible.size>Math.max(20,Math.floor(inWeek.length*0.25)))return false;
+    const maxChanged=Math.max(20,Math.floor(inWeek.length*0.25));
+    if(changedVisible.size>maxChanged)return false;
     const nPeople=new Map(nCtx.catalogues.people.map(p=>[p.id,p]));
     const nServices=new Map((nCtx.catalogues.services||[]).map(s=>[s.id,s]));
     const nLocations=new Map((nCtx.catalogues.locations||[]).map(l=>[l.id,l]));
-    if(nHooks.name===displayName&&!sameDisplayedNames(inWeek,nInWeek,nPeople,false,changedVisible))return false;
+    if(nHooks.name===displayName){
+      for(const id of displayedNameChangedShiftIds(inWeek,nInWeek,nPeople,false,changedVisible))changedVisible.add(id);
+      if(changedVisible.size>maxChanged)return false;
+    }
     // Validate every changed visible shift stays in its exact structural slot (row/group/day) and DOM nodes exist.
     const touchedDays=new Set<string>(),touchedWeekRows=new Set<string>(),touchedGroups=new Set<string>(),touchedMonthRows=new Set<string>();
     const nextGroupName=(s:Row)=>weekView.groupBy==='type'?s.type_snapshot.name:weekView.groupBy==='location'?labelOf(nLocations.get(s.location_id)):weekView.groupBy==='time'?time(s):weekView.groupBy==='none'?'All sessions':(s.service_ids as string[]).map(id=>labelOf(nServices.get(id))).sort().join(' + ')||'No service';

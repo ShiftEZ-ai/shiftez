@@ -6,6 +6,8 @@ from .time import aware, now
 
 SOURCE_KINDS = frozenset({"manual", "import", "roster_feed", "api", "unresolved_source"})
 PERIOD_CATEGORIES = frozenset({"request", "leave", "break", "absence", "availability"})
+UNAVAILABLE_SAFE_MESSAGE = "Known unavailability overlaps the scheduled participation; no private reason is disclosed"
+UNRESOLVED_SAFE_MESSAGE = "Unresolved unavailability overlaps the scheduled participation; resolve its source before assigning"
 
 
 def effective_status(row, at=None):

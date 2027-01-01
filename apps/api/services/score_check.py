@@ -31,6 +31,7 @@ from .score_check_parser import (
 )
 
 
+_SESSION_FIELDS = ('date', 'start', 'end', 'end_date', 'duty_code', 'location', 'services')
 _ROW_REFUSAL_CODES = {'OUTSIDE_WORKSPACE', 'CONFIGURED_DURATION_REQUIRED', 'DURATION_LIMIT'}
 
 
@@ -60,11 +61,14 @@ def extraction_context(db, actor, source, *, dated_people=False, match_day=None)
     fields = ('id', 'display_name', 'short_code', 'rota_name', 'rota_aliases')
     if dated_people:
         fields += ('active', 'inactive_from')
+    locations = [{'id': r.id, 'name': r.name, 'kind': 'location'} for r in db.scalars(
+        select(m.Location).where(m.Location.department_id == actor.department_id))]
     return {'people': [{key: getattr(p, key) for key in fields} for p in people],
             'duty_types': [{'id': t.id, 'name': t.name} for t in db.scalars(select(m.AssignmentType).where(
                 m.AssignmentType.department_id == actor.department_id))],
-            'clinics': [{'id': r.id, 'name': r.name, 'kind': kind} for cls, kind in ((m.Service, 'service'), (m.Location, 'location'))
-                        for r in db.scalars(select(cls).where(cls.department_id == actor.department_id))],
+            'clinics': [{'id': r.id, 'name': r.name, 'kind': 'service'} for r in db.scalars(
+                select(m.Service).where(m.Service.department_id == actor.department_id))] + locations,
+            'locations': locations,
             'period_start': start, 'period_end': end, 'group': source.group}
 
 
@@ -106,24 +110,48 @@ def validate_extraction(db, actor, source, value, inventory=None):
     ids['services'] = {r['id'] for r in context['clinics'] if r['kind'] == 'service'}
     ids['locations'] = {r['id'] for r in context['clinics'] if r['kind'] == 'location'}
     for kind, field, allowed in (('duty_codes', 'suggested_type_id', 'duty_types'), ('clinics', 'suggested_service_id', 'services'),
-            ('clinics', 'suggested_location_id', 'locations')):
+            ('clinics', 'suggested_location_id', 'locations'), ('locations', 'suggested_location_id', 'locations')):
         for item in value[kind]:
             require(not item.get(field) or item[field] in ids[allowed], 'EXTRACTION_ID',
                     'The extraction suggests an identifier outside the candidate list')
-    for kind in ('people', 'duty_codes', 'clinics', 'assignments', 'unparsed', 'warnings'):
+    for kind in ('people', 'duty_codes', 'clinics', 'locations', 'sessions', 'assignments', 'unparsed', 'warnings'):
         for item in value[kind]:
             require(item['file_ref'] == source.file_ref, 'EXTRACTION_FILE', 'Unknown extraction file reference')
             cells = item.get('cell_refs', [item['cell_ref']] if 'cell_ref' in item else [])
             require(all(cell in refs for cell in cells), 'EXTRACTION_CELL', 'Unknown extraction cell reference')
-    for kind, label in (('people', 'as_written'), ('duty_codes', 'code'), ('clinics', 'as_written')):
-        labels = [r[label] for r in value[kind]]
-        require(len(labels) == len(set(labels)), 'EXTRACTION_DUPLICATE', 'Declare each person, code and clinic once per file')
-    declared = {kind: {r[field] for r in value[kind]} for kind, field in
-                (('people', 'as_written'), ('duty_codes', 'code'), ('clinics', 'as_written'))}
+    declared = {}
+    for kind, label in (('people', 'as_written'), ('duty_codes', 'code'), ('clinics', 'as_written'),
+                        ('locations', 'as_written'), ('sessions', 'session_id')):
+        declared[kind] = {r[label]: r for r in value[kind]}
+        require(len(declared[kind]) == len(value[kind]), 'EXTRACTION_DUPLICATE', f'Declare each label in {kind} once per file')
+    complete = value['coverage_basis'] == 'complete_sessions'
+    file = value['files'][0]
+    if complete and file.get('seed_basis'):
+        first, last = file.get('starts_on'), file.get('ends_on')
+        require(first and last and 0 < (date.fromisoformat(last) - date.fromisoformat(first)).days <= s.MAX_WORKSPACE_DAYS
+                and all(first <= row['date'] < last for row in value['sessions']),
+                'EXTRACTION_PERIOD', 'The template period must cover every session')
+    require(complete or not (value['sessions'] or value['locations']), 'EXTRACTION_SESSION',
+            'Session evidence requires complete-session coverage')
+    seats = set()
     for item in value['assignments']:
-        require(item['person'] in declared['people'] and item['duty_code'] in declared['duty_codes']
-                and (not item['clinic'] or item['clinic'] in declared['clinics']),
-                'EXTRACTION_DECLARATION', 'Every assignment must name declared people, codes and clinics')
+        require(item['person'] in declared['people'] and (not item['clinic'] or item['clinic'] in declared['clinics']),
+                'EXTRACTION_DECLARATION', 'Every assignment must name declared people and clinics')
+        if complete:
+            session = declared['sessions'].get(item['session_id'])
+            require(session and not item['clinic'] and all(item[k] == session[k] for k in _SESSION_FIELDS),
+                    'EXTRACTION_SESSION', 'Each assignment must agree with its declared session')
+            seat = item['session_id'], item['person']
+            require(seat not in seats, 'EXTRACTION_DUPLICATE', 'Assign each person only once per session')
+            seats.add(seat)
+        else:
+            require(not (item['session_id'] or item['location'] or item['services']), 'EXTRACTION_SESSION',
+                    'Use complete sessions for explicit locations and services')
+    for item in value['sessions'] if complete else value['assignments']:
+        require(item['duty_code'] in declared['duty_codes']
+                and (not item['location'] or item['location'] in declared['locations'])
+                and set(item['services']) <= declared['clinics'].keys(),
+                'EXTRACTION_DECLARATION', 'Each duty must name declared codes, locations and services')
         day = date.fromisoformat(item['date'])
         require(day < date.max, 'EXTRACTION_PERIOD', 'An extracted date needs a representable exclusive end')
         require((not context['period_start'] or day >= context['period_start']) and
@@ -134,14 +162,50 @@ def validate_extraction(db, actor, source, value, inventory=None):
 
 def _corrected(extraction, assignment, *, replace_cell=True):
     candidate = copy.deepcopy(extraction)
-    candidate['assignments'] = [a for a in candidate['assignments'] if not replace_cell or a['cell_ref'] != assignment['cell_ref']] + [assignment]
-    for collection, label, key in (('people', 'as_written', 'person'), ('duty_codes', 'code', 'duty_code'), ('clinics', 'as_written', 'clinic')):
-        text = assignment[key]
+    complete = candidate.get('coverage_basis') == 'complete_sessions'
+    state = assignment.get('state', 'scheduled')
+    person = assignment['person']
+    if replace_cell:
+        ref = assignment['cell_ref']
+        candidate['assignments'] = [a for a in candidate['assignments'] if a['cell_ref'] != ref]
+        if complete:
+            # A refused spreadsheet row can own the session declaration as well as one seat.
+            # Replace that declaration before checking for a clash with a different row.
+            replaced = {row['session_id'] for row in candidate['sessions'] if row['cell_ref'] == ref}
+            candidate['sessions'] = [row for row in candidate['sessions'] if row['cell_ref'] != ref]
+            for seat in candidate['assignments']:
+                if seat['session_id'] in replaced:
+                    require(seat['session_id'] == assignment.get('session_id'), 'EXTRACTION_SESSION',
+                            'Keep the session ID when correcting a duty with other people')
+                    seat.update({key: assignment.get(key) for key in _SESSION_FIELDS})
+    labels = [('people', 'as_written', person), ('duty_codes', 'code', assignment['duty_code']),
+              ('clinics', 'as_written', assignment['clinic'])]
+    if complete:
+        sid = assignment.get('session_id')
+        require(sid and not assignment['clinic'], 'EXTRACTION_SESSION', 'Use a session ID and separate services')
+        require(person or not (assignment.get('team_lead') or assignment.get('overtime')),
+                'EXTRACTION_SESSION', 'Overtime and team lead need a person')
+        session = next((row for row in candidate['sessions'] if row['session_id'] == sid), None)
+        if session:
+            require(person and session.get('state', 'scheduled') == state
+                    and all(session.get(k) == assignment.get(k) for k in _SESSION_FIELDS),
+                    'EXTRACTION_SESSION', 'Use a new session ID or match the existing session and name a person')
+        else:
+            candidate['sessions'].append({**{k: assignment.get(k) for k in (*_SESSION_FIELDS, 'file_ref', 'cell_ref')},
+                                          'session_id': sid, 'state': state})
+        labels.append(('locations', 'as_written', assignment.get('location')))
+        labels.extend(('clinics', 'as_written', name) for name in assignment.get('services', []))
+    else:
+        require(person and state == 'scheduled', 'EXTRACTION_SESSION', 'An assignment must name a person')
+    if person:
+        candidate['assignments'].append({k: v for k, v in assignment.items() if k != 'state'})
+    for collection, label, text in labels:
         if text and not any(r[label] == text for r in candidate[collection]):
             common = {'file_ref': assignment['file_ref'], 'cell_refs': [assignment['cell_ref']], 'confidence': 0,
                       'reason': 'Label entered while correcting an unreadable cell'}
             extra = ({'suggested_person_id': None} if collection == 'people' else
                      {'suggested_type_id': None, 'kind': 'other'} if collection == 'duty_codes' else
+                     {'suggested_location_id': None} if collection == 'locations' else
                      {'suggested_service_id': None, 'suggested_location_id': None})
             candidate[collection].append({label: text, **common, **extra})
     return candidate
@@ -169,33 +233,43 @@ def _with_period_days(reading, parsed, source, read):
     return reading
 
 
-def _effective_extraction(source, decisions):
-    extraction = source.extraction or {}
+def _effective_extraction(source, decisions, *, correcting=None, evidence=None):
+    extraction = _period_evidence(source, decisions) if evidence is None else evidence
+    if not extraction:
+        return extraction
     tabular = source.format in {'csv', 'tsv', 'xlsx'}
-    if tabular and extraction.get('unparsed'):
-        # An unreadable spreadsheet cell is omitted until its own correction; page references cover many neighbours.
-        extraction = copy.deepcopy(extraction)
-        unreadable = {r['cell_ref'] for r in extraction['unparsed']}
-        extraction['assignments'] = [a for a in extraction['assignments'] if a['cell_ref'] not in unreadable]
-    for decision in decisions.values():
-        if decision.source_id == source.id and decision.action == 'resolve':
-            extraction = _corrected(extraction, decision.replacement, replace_cell=tabular)
+    unreadable = {r['cell_ref'] for r in extraction['unparsed']} if tabular else set()
+    # Keep the declaration and its remaining seats together until the proposed edit is validated.
+    unreadable.discard(correcting)
+    unreadable.difference_update(d.replacement['cell_ref'] for d in decisions.values()
+                                 if d.source_id == source.id and d.action == 'resolve')
     excluded = {d.gap_id for d in decisions.values() if d.source_id == source.id and d.action == 'exclude'}
-    if extraction and excluded:
-        extraction = copy.deepcopy(extraction)
-        extraction['assignments'] = [a for a in extraction['assignments'] if all(
-            snapshot_hash([source.id, entity, a[field]]) not in excluded
-            for entity, field in (('person', 'person'), ('duty_code', 'duty_code'), ('clinic', 'clinic')))]
-    if extraction and source.starts_on and source.ends_on:
-        outside = [a for a in extraction['assignments'] if not source.starts_on <= date.fromisoformat(a['date']) < source.ends_on]
+    if unreadable:
+        extraction = {**extraction, **{key: [a for a in extraction.get(key, []) if a['cell_ref'] not in unreadable]
+                                      for key in ('assignments', 'sessions')}}
+
+    def kept(entity, label):
+        return not excluded or snapshot_hash([source.id, entity, label]) not in excluded
+
+    complete = extraction.get('coverage_basis') == 'complete_sessions'
+    duties = 'sessions' if complete else 'assignments'
+    rows = [a for a in extraction.get(duties, []) if kept('duty_code', a['duty_code']) and (
+        kept('location', a.get('location') or '') and all(kept('clinic', v) for v in a['services'])
+        if complete else kept('clinic', a['clinic']) and kept('person', a['person']))]
+    if source.starts_on and source.ends_on:
+        outside = [a for a in rows if not source.starts_on <= date.fromisoformat(a['date']) < source.ends_on]
         if outside:
-            extraction = copy.deepcopy(extraction)
-            extraction['assignments'] = [a for a in extraction['assignments'] if a not in outside]
-            already = {r['cell_ref'] for r in extraction['unparsed']}
-            extraction['unparsed'].extend({'file_ref': source.file_ref, 'cell_ref': a['cell_ref'],
-                'value': a['date'], 'reason': 'This duty is outside the edited file period; correct the date or leave it out'}
-                for a in outside if a['cell_ref'] not in already)
-    return extraction
+            refs = {a['cell_ref'] for a in outside}
+            rows = [a for a in rows if a['cell_ref'] not in refs]
+            extraction = {**extraction, 'unparsed': extraction['unparsed'] + [
+                {'file_ref': source.file_ref, 'cell_ref': a['cell_ref'], 'value': a['date'],
+                 'reason': 'This duty is outside the edited file period; correct the date or leave it out'}
+                for a in outside if a['cell_ref'] not in unreadable]}
+    if complete:
+        ids = {row['session_id'] for row in rows}
+        return {**extraction, 'sessions': rows, 'assignments': [a for a in extraction['assignments']
+                if a['session_id'] in ids and kept('person', a['person'])]}
+    return {**extraction, 'assignments': rows}
 
 
 def _period_evidence(source, decisions):
@@ -218,14 +292,16 @@ def refresh(db, batch):
     dates, ends, decisions = [], [], _decisions(db, batch)
     types = {r.id: r for r in db.scalars(select(m.AssignmentType).where(m.AssignmentType.department_id == batch.department_id))}
     for source in sources:
-        extraction = _effective_extraction(source, decisions)
+        inference = _period_evidence(source, decisions)
+        extraction = _effective_extraction(source, decisions, evidence=inference)
         if not extraction:
             continue
         file = extraction['files'][0]
-        inference = _period_evidence(source, decisions)
-        days, source_ends = [date.fromisoformat(a['date']) for a in inference.get('assignments', [])], []
+        complete = extraction.get('coverage_basis') == 'complete_sessions'
+        rows = inference.get('sessions' if complete else 'assignments', [])
+        days, source_ends = [date.fromisoformat(a['date']) for a in rows], []
         codes = {r['code']: r for r in inference.get('duty_codes', [])}
-        for assignment in inference.get('assignments', []):
+        for assignment in rows:
             code = codes[assignment['duty_code']]
             gap_id = snapshot_hash([source.id, 'duty_code', assignment['duty_code']])
             decision = decisions.get(gap_id)
@@ -236,8 +312,10 @@ def refresh(db, batch):
             end = assignment.get('end') or code.get('end') or timing.get('end_time')
             day = date.fromisoformat(assignment['date'])
             require(day < date.max - timedelta(days=1), 'EXTRACTION_PERIOD', 'The duty needs a representable exclusive end')
-            source_ends.append(day + timedelta(days=2 if start and end and end <= start else 1))
-        if source.period_inferred and days:
+            source_ends.append(_end_day(assignment, day, start, end) + timedelta(days=1))
+        if source.period_inferred and complete and file.get('seed_basis') and file.get('starts_on') and file.get('ends_on'):
+            source.starts_on, source.ends_on = date.fromisoformat(file['starts_on']), date.fromisoformat(file['ends_on'])
+        elif source.period_inferred and days:
             source.starts_on, source.ends_on = min(days), max(source_ends)
         if source.starts_on and source.ends_on:
             dates.append(source.starts_on)
@@ -247,6 +325,7 @@ def refresh(db, batch):
         assigned_people = {a['person'] for a in extraction.get('assignments', [])}
         for collection, entity, label, target in (('people', 'person', 'as_written', 'suggested_person_id'),
                 ('duty_codes', 'duty_code', 'code', 'suggested_type_id'),
+                ('locations', 'location', 'as_written', 'suggested_location_id'),
                 ('clinics', 'clinic', 'as_written', 'suggested_service_id')):
             for item in extraction.get(collection, []):
                 suggested = item.get(target)
@@ -260,9 +339,14 @@ def refresh(db, batch):
                     'kind': 'uncertain' if suggested else 'unknown', 'entity_kind': entity,
                     'source_id': source.id, 'file_ref': source.file_ref, 'cell_refs': item['cell_refs'],
                     'as_written': item[label], 'suggested_target_id': suggested,
+                    **({'location_required': False} if complete and entity == 'clinic' else {}),
                     'suggested_location_id': item.get('suggested_location_id'),
                     'confidence': item['confidence'], 'reason': item['reason']})
-        if any(not a['clinic'] for a in extraction.get('assignments', [])):
+        if complete and (refs := [r['cell_ref'] for r in inference['sessions'] if not r.get('location')]):
+            gaps.append({'id': snapshot_hash([source.id, 'location', '']), 'kind': 'unknown', 'entity_kind': 'location',
+                'source_id': source.id, 'file_ref': source.file_ref, 'cell_refs': refs, 'as_written': '',
+                'suggested_target_id': None, 'confidence': 0, 'reason': 'Choose the location for sessions without one'})
+        if not complete and any(not a['clinic'] for a in extraction.get('assignments', [])):
             gaps.append({'id': snapshot_hash([source.id, 'clinic', '']), 'kind': 'unknown', 'entity_kind': 'clinic',
                 'source_id': source.id, 'file_ref': source.file_ref, 'cell_refs': [a['cell_ref'] for a in extraction['assignments'] if not a['clinic']],
                 'as_written': '', 'suggested_target_id': None, 'suggested_location_id': None,
@@ -310,7 +394,8 @@ def _decisions(db, batch):
 
 def automatic_match(gap, threshold):
     return bool(gap.get('suggested_target_id') and (gap.get('confidence') or 0) >= threshold
-                and gap['kind'] != 'missing' and (gap['entity_kind'] != 'clinic' or gap.get('suggested_location_id')))
+                and gap['kind'] != 'missing' and (gap['entity_kind'] != 'clinic'
+                or not gap.get('location_required', True) or gap.get('suggested_location_id')))
 
 
 def _gap_state(db, batch):
@@ -353,9 +438,11 @@ def view(db, actor, batch):
     require_role(actor, 'coordinator')
     require(batch.department_id == actor.department_id, 'NOT_FOUND', 'Record not found', 404)
     gaps, counts, confident = _gap_state(db, batch)
-    files, effective_decisions = [], _decisions(db, batch)
+    files, effective_decisions, complete_sources = [], _decisions(db, batch), set()
     for source in _sources(db, batch):
         extraction = _effective_extraction(source, effective_decisions)
+        if extraction.get('coverage_basis') == 'complete_sessions':
+            complete_sources.add(source.id)
         file = extraction.get('files', [{}])[0]
         kinds = {r['code']: r['kind'] for r in extraction.get('duty_codes', [])}
         assignments = extraction.get('assignments', [])
@@ -367,9 +454,11 @@ def view(db, actor, batch):
         files.append({**{key: getattr(source, key) for key in s.ScoreCheckSource.model_fields if key != 'result'}, 'result': result})
     value = {key: getattr(batch, key) for key in ('id', 'revision', 'name', 'status', 'starts_on', 'ends_on',
              'workspace_id', 'confidence_threshold', 'use_ai', 'profile_id', 'created_at', 'manual_time_hours', 'manual_time_people', 'period_inferred')}
+    pending = any(g.get('source_id') in complete_sources and not g.get('decision')
+                  and not automatic_match(g, batch.confidence_threshold) for g in gaps)
     value.update(files=files, gaps=gaps, counts=counts, confident_matches=confident,
-                 can_save=batch.status == 'check' and bool(files) and counts['missing'] == 0 and bool(batch.starts_on and batch.ends_on
-                     and 0 < (batch.ends_on - batch.starts_on).days <= 93))
+                 can_save=batch.status == 'check' and not pending and bool(files) and counts['missing'] == 0 and bool(batch.starts_on and batch.ends_on
+                     and 0 < (batch.ends_on - batch.starts_on).days <= s.MAX_WORKSPACE_DAYS))
     return {'batch': s.ScoreCheckBatch.model_validate(value).model_dump(mode='json')}
 
 
@@ -479,7 +568,7 @@ def update(db, actor, command, settings):
                     'IMPORT_CONFIDENCE', 'Choose a confidence threshold')
             setattr(batch, key, getattr(value, key))
     start, end = value.starts_on or batch.starts_on, value.ends_on or batch.ends_on
-    require(not start or not end or 0 < (end - start).days <= 93, 'IMPORT_PERIOD', 'Choose a period of 1–93 days')
+    require(not start or not end or 0 < (end - start).days <= s.MAX_WORKSPACE_DAYS, 'IMPORT_PERIOD', 'Choose a period of 1–93 days')
     batch.starts_on, batch.ends_on = start, end
     if 'starts_on' in value.model_fields_set or 'ends_on' in value.model_fields_set:
         batch.period_inferred = False
@@ -498,7 +587,7 @@ def update(db, actor, command, settings):
                 require(set(edit.made_by) <= valid, 'IMPORT_PERSON', 'Choose people from this department')
             setattr(source, key, getattr(edit, key))
         require((source.starts_on is None) == (source.ends_on is None) and
-                (source.starts_on is None or 0 < (source.ends_on - source.starts_on).days <= 93),
+                (source.starts_on is None or 0 < (source.ends_on - source.starts_on).days <= s.MAX_WORKSPACE_DAYS),
                 'IMPORT_PERIOD', 'Choose file period dates spanning 1–93 days')
         if {'starts_on', 'ends_on'} & edit.model_fields_set:
             source.period_inferred = source.starts_on is None
@@ -516,7 +605,7 @@ def update(db, actor, command, settings):
             if source.extraction_job_id is None or source.extraction and source.starts_on and not covered:
                 parsed = parse_score_check_file(source.content, source.file_name, file_ref=source.file_ref,
                                                 **extraction_context(db, actor, source, dated_people=True))
-                source.extraction = (parsed if source.extraction_job_id is None else
+                source.extraction = (validate_extraction(db, actor, source, parsed) if source.extraction_job_id is None else
                                      _with_period_days(source.extraction, parsed, source, read))
     batch.revision += 1
     if time_only:
@@ -542,10 +631,11 @@ def decide(db, actor, command, settings):
         target = gap['suggested_target_id']
         require(target and value.target_id in (None, target), 'GAP_MATCH', 'Confirm the suggested match or choose Match')
     if value.location_id:
-        require(gap['entity_kind'] == 'clinic', 'GAP_LOCATION', 'Only a clinic match has a location')
+        require(gap['entity_kind'] == 'clinic' and gap.get('location_required', True), 'GAP_LOCATION',
+                'Match explicit session locations separately from services')
         scoped(db, m.Location, value.location_id, actor)
     if target:
-        cls = {'person': m.Person, 'duty_code': m.AssignmentType, 'clinic': m.Service}[gap['entity_kind']]
+        cls = {'person': m.Person, 'duty_code': m.AssignmentType, 'clinic': m.Service, 'location': m.Location}[gap['entity_kind']]
         if cls is m.Person:
             source = db.get(m.ImportSource, gap['source_id'])
             days = person_match_days(_effective_extraction(source, decisions).get('assignments', []))
@@ -567,10 +657,10 @@ def decide(db, actor, command, settings):
         target = result['record']['id']
     if value.action == 'resolve':
         source = db.get(m.ImportSource, gap['source_id'])
-        assignment = s.RotaExtractionAssignment.model_validate(value.replacement).model_dump(mode='json')
+        assignment = s.ScoreCheckCellReading.model_validate(value.replacement).model_dump(mode='json')
         require(assignment['file_ref'] == source.file_ref and assignment['cell_ref'] in gap['cell_refs'],
                 'EXTRACTION_CELL', 'Resolve the original unreadable cell')
-        candidate = _corrected(_effective_extraction(source, decisions), assignment,
+        candidate = _corrected(_effective_extraction(source, decisions, correcting=assignment['cell_ref']), assignment,
                                replace_cell=source.format in {'csv', 'tsv', 'xlsx'})
         validate_extraction(db, actor, source, candidate)
     decision = m.ScoreCheckGapDecision(department_id=actor.department_id, batch_id=batch.id,
@@ -626,6 +716,80 @@ def _apply_import_chunk(db, planner, workspace, batch, fieldnames, chunk_rows, s
             'reason': reason}))
 
 
+def _end_day(item, day, start, end):
+    if item.get('end_date'):
+        return date.fromisoformat(item['end_date'])
+    return day + timedelta(days=1 if start and end and end <= start else 0)
+
+
+def _duty_times(batch, item, code, type_row, zone):
+    timing = type_row.definition.get('default_timing') or {}
+    start_time = item.get('start') or code.get('start') or timing.get('start_time')
+    end_time = item.get('end') or code.get('end') or timing.get('end_time')
+    require(start_time and end_time, 'IMPORT_TIMING', 'A matched duty type needs explicit times or configured default timing')
+    day = date.fromisoformat(item['date'])
+    require(batch.starts_on <= day < batch.ends_on, 'IMPORT_PERIOD', 'An imported duty is outside the selected period')
+    try:
+        start = local_stamp(day, start_time, zone)
+        end = local_stamp(_end_day(item, day, start_time, end_time), end_time, zone)
+        require(end > start, 'IMPORT_TIMING', 'The duty must end after it starts')
+    except ValueError:
+        require(False, 'IMPORT_TIMING', 'Correct an ambiguous or invalid local duty time before saving')
+    return start, end
+
+
+def _write_sessions(db, actor, workspace, batch, sources, zone, reason, refusals):
+    """Session IDs belong to one upload. Every file starts numbering at S001."""
+    before = planning.workspace_content(db, workspace)
+    planning.require_change_authority(db, actor, workspace, before, session_definitions=True)
+    writes, ids = {}, {}
+    for _, _, targets in sources:
+        for (kind, _), target in targets.items():
+            if target:
+                ids.setdefault(kind, set()).add(target)
+    planning.prime_shift_batch(db, actor, writes, (
+        (cls, ids.get(kind, set())) for kind, cls in (('person', m.Person), ('duty_code', m.AssignmentType),
+                                                     ('clinic', m.Service), ('location', m.Location))))
+    for source, extraction, targets in sources:
+        codes = {r['code']: r for r in extraction['duty_codes']}
+        seats = {}
+        for a in extraction['assignments']:
+            if person := targets.get(('person', a['person'])):
+                seats.setdefault(a['session_id'], []).append((person, a))
+        for item in extraction['sessions']:
+            typ = targets.get(('duty_code', item['duty_code']))
+            location = targets.get(('location', item.get('location') or ''))
+            services = [targets.get(('clinic', name)) for name in item['services']]
+            if not typ or not location or not all(services):
+                require(refusals is not None, 'IMPORT_ALARMS', 'Resolve all session details before saving', 409)
+                continue
+            people = seats.get(item['session_id'], [])
+            try:
+                type_row = writes['inputs'][m.AssignmentType, typ]
+                start, end = _duty_times(batch, item, codes[item['duty_code']], type_row, zone)
+                require(len(people) <= s.MAX_SHIFT_PARTICIPANTS, 'IMPORT_SESSION_LIMIT', 'One session supports at most 100 people')
+                require(len({p for p, _ in people}) == len(people), 'IMPORT_DUPLICATE_ASSIGNMENT',
+                        'A person is listed twice for one session')
+                require(len(set(services)) == len(services), 'IMPORT_DUPLICATE_SERVICE',
+                        'A service is listed twice for one session')
+                value = s.ShiftInput(assignment_type_id=typ, location_id=location, service_ids=services,
+                    start=start, end=end, participants=[s.ParticipantInput(person_id=p, start=start, end=end,
+                        overtime=a.get('overtime', False), team_lead=a.get('team_lead', False)) for p, a in people])
+                shift = planning.write_shift(db, actor, workspace, value, source='import', batch=writes)
+            except Problem as error:
+                if refusals is None or error.status != 422:
+                    raise
+                refusals.append((source.id, item, error.message))
+                continue
+            if item.get('state') == 'cancelled':
+                shift.cancelled, shift.cancellation_reason = True, 'Cancelled in imported schedule'
+    if not writes.get('shifts'):
+        return False
+    planning.flush_shift_batch(db, writes)
+    planning.changed(db, actor, workspace, before, reason)
+    return True
+
+
 def _materialize(db, actor, batch, settings, *, name=None, reason='Saved checked department rota', refusal_sink=None, trial=False):
     decisions = _decisions(db, batch)
     planner = _planner(actor)
@@ -641,7 +805,7 @@ def _materialize(db, actor, batch, settings, *, name=None, reason='Saved checked
         workspace.target_overrides = copy.deepcopy(base.snapshot['workspace'].get('target_overrides', []))
         workspace.rule_adjustments = copy.deepcopy(base.snapshot['workspace'].get('rule_adjustments', []))
     zone = db.get(m.Organisation, actor.organisation_id).timezone
-    rows, mappings, row_items = [], [], []
+    rows, mappings, row_items, complete = [], [], [], []
     for source in _sources(db, batch):
         extraction = _effective_extraction(source, decisions)
         by_entity = {}
@@ -652,6 +816,9 @@ def _materialize(db, actor, batch, settings, *, name=None, reason='Saved checked
             target = (decision.target_id if decision and decision.action in {'match', 'confirm', 'add'} else
                       gap['suggested_target_id'] if not decision and automatic_match(gap, batch.confidence_threshold) else None)
             by_entity[gap['entity_kind'], gap['as_written']] = target
+        if extraction.get('coverage_basis') == 'complete_sessions':
+            complete.append((source, extraction, by_entity))
+            continue
         codes = {r['code']: r for r in extraction.get('duty_codes', [])}
         assignments = extraction.get('assignments', [])
         for item in assignments:
@@ -664,17 +831,7 @@ def _materialize(db, actor, batch, settings, *, name=None, reason='Saved checked
             code = codes[item['duty_code']]
             if code['kind'] == 'off':
                 continue
-            timing = type_row.definition.get('default_timing') or {}
-            start_time = item.get('start') or code.get('start') or timing.get('start_time')
-            end_time = item.get('end') or code.get('end') or timing.get('end_time')
-            require(start_time and end_time, 'IMPORT_TIMING', 'A matched duty type needs explicit times or configured default timing')
-            day = date.fromisoformat(item['date'])
-            require(batch.starts_on <= day < batch.ends_on, 'IMPORT_PERIOD', 'An imported duty is outside the selected period')
-            try:
-                start = local_stamp(day, start_time, zone)
-                end = local_stamp(day + timedelta(days=end_time <= start_time), end_time, zone)
-            except ValueError:
-                require(False, 'IMPORT_TIMING', 'Correct an ambiguous or invalid local duty time before saving')
+            start, end = _duty_times(batch, item, code, type_row, zone)
             clinic = next((r for r in extraction.get('clinics', []) if r['as_written'] == item['clinic']), {})
             clinic_gap = next((g for g in batch.gaps if g.get('source_id') == source.id
                 and g['entity_kind'] == 'clinic' and g['as_written'] == item['clinic']), None)
@@ -689,7 +846,10 @@ def _materialize(db, actor, batch, settings, *, name=None, reason='Saved checked
             mappings.append({'row_number': row_no, 'assignment_type_id': typ, 'location_id': location,
                              'service_id': service, 'person_id': person})
             row_items.append((source, item))
-    require(rows, 'EMPTY_IMPORT', 'No resolved duty assignments remain to save')
+    written = complete and _write_sessions(db, planner, workspace, batch, complete, zone, reason, refusal_sink)
+    if not rows:
+        require(written, 'EMPTY_IMPORT', 'No resolved duty assignments remain to save')
+        return workspace
     # Keep each complete session in one legacy import batch, including when files share the session.
     groups = {}
     for row, mapping, row_item in zip(rows, mappings, row_items):
@@ -700,7 +860,7 @@ def _materialize(db, actor, batch, settings, *, name=None, reason='Saved checked
         group.append((row, mapping, row_item))
     chunks, chunk_size = [[]], 0
     for group in groups.values():
-        require(len(group) <= 100, 'IMPORT_SESSION_LIMIT', 'One session supports at most 100 people')
+        require(len(group) <= s.MAX_SHIFT_PARTICIPANTS, 'IMPORT_SESSION_LIMIT', 'One session supports at most 100 people')
         if chunk_size + len(group) > 1000:
             chunks.append([])
             chunk_size = 0
@@ -771,7 +931,7 @@ def _persist_row_refusals(db, actor, batch, refusals):
 
 
 def _check_coverage(db, actor, batch, settings):
-    if batch.status != 'check' or not batch.starts_on or not batch.ends_on or (batch.ends_on - batch.starts_on).days > 93:
+    if batch.status != 'check' or not batch.starts_on or not batch.ends_on or (batch.ends_on - batch.starts_on).days > s.MAX_WORKSPACE_DAYS:
         return
     alarms, refusals = [], []
     nested = db.begin_nested()
@@ -815,8 +975,8 @@ def save(db, actor, command, settings):
     batch = _editable(db, actor, value.batch_id, command.expected_revision)
     check_current(db, actor, batch, settings)
     require(view(db, actor, batch)['batch']['can_save'], 'IMPORT_ALARMS',
-            'Acknowledge missing staff and cover before saving; the period must be known', 409)
-    require(0 < (batch.ends_on - batch.starts_on).days <= 93, 'IMPORT_PERIOD', 'Choose a period of 1–93 days')
+            'Resolve session details and acknowledge missing staff and cover before saving; the period must be known', 409)
+    require(0 < (batch.ends_on - batch.starts_on).days <= s.MAX_WORKSPACE_DAYS, 'IMPORT_PERIOD', 'Choose a period of 1–93 days')
     workspace = _materialize(db, actor, batch, settings, name=value.name, reason=value.reason or 'Saved checked department rota')
     batch.workspace_id, batch.status = workspace.id, 'saved'
     batch.revision += 1

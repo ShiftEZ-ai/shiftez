@@ -122,6 +122,12 @@ def claim_job(db, organisation_id):
         .limit(1).with_for_update(skip_locked=True))
     if job is None:
         return None
+    from apps.api.services.organisation_usage import admit_job
+    admission = admit_job(db, organisation_id, 'score_check', exclude_job_id=job.id)
+    if not admission.allowed:
+        _store(db, job, None, admission.code)
+        return {'finished': True, 'department_id': job.department_id,
+                'failure_log': {'job_id': job.id, 'error_code': admission.code}}
     try:
         _context(db, job)
     except Exception as failure:

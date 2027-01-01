@@ -5,7 +5,7 @@
 import {alive,area,badge,button,check,confirmAction,el,empty,factLine,field,footerStatus,formButton,formDialog,formatDate,note,notify,opensForm,plural,roleLabel,ruleFacts,sectionHead,select,table,withIcon,type Child} from './dom.js';
 import {command,get} from './api.js';
 import {kindLabel} from './config_kinds.js';
-import {accountParts,checkoutArrived,detailsForm,invoiceSettingsForm,lastDay,onlinePaymentForm} from './billing_account.js';
+import {accountParts,billingRows,checkoutArrived,detailsForm,invoiceSettingsForm,lastDay,onlinePaymentForm} from './billing_account.js';
 import {digits,money} from './money.js';
 import {PERMISSIONS,PLAN_FIELD_LIMITS,PLAN_LIMITS,type BillingAccount,type BillingOverview,type BillingPlan,type BillingPlanInput,type BillingPlanList,type InvoiceSettingsReply,type PlanTerms} from './generated.js';
 
@@ -68,7 +68,7 @@ function usageHistory(overview:BillingOverview):HTMLElement[]{
     const people=Number(item.people??item.active_people),departments=Number(item.departments);
     return {date,people,departments};
   }).filter(row=>!!row.date&&Number.isFinite(row.people)&&Number.isFinite(row.departments));
-  return values.length?[el('h3',{},'Usage history'),table(['Date','Active people','Departments'],values.map(row=>[formatDate(row.date!),row.people.toLocaleString(),row.departments.toLocaleString()]))]:[];
+  return values.length?[el('h3',{},'Usage history'),billingRows(['Date','Active people','Departments'],values.map(row=>[formatDate(row.date!),row.people.toLocaleString(),row.departments.toLocaleString()]))]:[];
 }
 function usageSummary(overview:BillingOverview):HTMLElement[]{
   const summary=recordOf(billingRecord(overview).usage_summary),period=optionalString(summary.period),headline=optionalString(summary.headline);
@@ -135,7 +135,7 @@ export async function billingPage(target:HTMLElement,current:()=>boolean){
     const close=canClose?formButton('Close organisation',()=>confirmAction('Close organisation?','The organisation will keep its data, but no new subscription changes can be made.',transition('closed'),'Close organisation'),'secondary'):null;
     const actions:Child[]= [recover,close,portal?el('a',{href:portal,target:'_blank',rel:'noopener noreferrer',class:'button secondary'},'Billing portal'):null,
       recoveryUrl?el('a',{href:recoveryUrl,target:'_blank',rel:'noopener noreferrer',class:'button secondary'},'Resolve payment'):null,...recoveryActions,...(live&&row?[row.ends_on?formButton('Keep the plan',()=>confirmAction('Keep the plan','It continues at the same price.',change('resume'),'Keep plan',undefined,true),'primary')
-      :formButton('End plan',()=>confirmAction('End the plan',`It stays until ${formatDate(row.period_ends_on!)}. After that nobody can be added until a plan is chosen.`,change('end'),'End plan'))]:[])].filter(Boolean);
+      :withIcon(formButton('End plan',()=>confirmAction('End the plan',`It stays until ${formatDate(row.period_ends_on!)}. After that nobody can be added until a plan is chosen.`,change('end'),'End plan')),'close')]:[])].filter(Boolean);
     const facts:[string,Child][]=[['Plan',el('span',{class:'plan-name'},terms?.name||'None',' ',badge(words,tone))]];
     if(terms)facts.push(['Price',priceWords(terms)]);
     if(b.status==='trial'&&row)facts.push(['Trial ends',formatDate(row.trial_ends_on!)]);
@@ -151,7 +151,7 @@ export async function billingPage(target:HTMLElement,current:()=>boolean){
     body.replaceChildren(sectionHead(kindLabel('billing'),'',formButton('Billing details',()=>detailsForm(account,reload)),...actions),...notices(),
       el('section',{class:'panel'},ruleFacts(facts)),
       el('h3',{},'Use'),el('section',{class:'panel plan-uses'},...LIMITS.map(k=>useRow(PLAN_LIMITS[k],b.usage[k].used,b.usage[k].limit)),useRow('Auto-schedule runs this month',b.auto_schedule_runs,null)),...usageSummary(b),...usageHistory(b),
-      el('h3',{},'Plans'),rows.length?table(['Plan','Price',...LIMITS.map(k=>PLAN_LIMITS[k]),''],rows)
+      el('h3',{},'Plans'),rows.length?billingRows(['Plan','Price',...LIMITS.map(k=>PLAN_LIMITS[k]),''],rows)
         :empty('No plans to choose yet',`A ${roleLabel(PERMISSIONS['billing.plans'][0])} adds them.`,null,'layers'),...accountParts(account,true));
   }
   draw();

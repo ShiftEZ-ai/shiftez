@@ -6297,7 +6297,9 @@ def create_app(settings: Settings | None = None, engine=None):
         def rows():
             writer = CsvWriter()
             if total > cap:
-                writer.row([f"Note: only the newest {cap} matching changes are included. Narrow the dates or filters to export the rest."])
+                collection = f['collection_filter']
+                order = "first" if collection.sort or collection.then_sort else "newest"
+                writer.row([f"Note: only the {order} {cap} matching changes are included. Narrow the dates or filters to export the rest."])
             writer.row(["time", "person", "action", "what_changed", "reason", "self_approved", "reference", "values", "department"])
             from .services.audit_log import name_departments, subjects, values_text
             for start in range(0, len(selected), AUDIT_EXPORT_BATCH):

@@ -4,7 +4,7 @@ import csv
 import io
 import json
 from dataclasses import replace
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 import pytest
 from sqlalchemy import event
@@ -217,6 +217,23 @@ def test_equal_timestamp_boundaries_filter_before_folding_expansion_and_export(h
     # The export token is a chronological checkpoint. Current filters and permissions still apply.
     assert read(client, PATHS[2], cursor=token, request_id="missing").headers["X-Audit-Count"] == "0"
     assert h.client("operator").get(PATHS[2], params={**selected, "cursor": token}).status_code == 403
+
+
+@pytest.mark.parametrize(("ordering", "reference", "position"), [
+    ({}, "ref-0", "newest"),
+    ({"sort": ["created_at", "asc"]}, "ref-1", "first"),
+    ({"then_sort": [["created_at", "asc"]]}, "ref-1", "first"),
+])
+def test_capped_csv_describes_the_selected_order(h, monkeypatch, ordering, reference, position):
+    selected = {"request_id": "selected"}
+    seed(h, selected, {**selected, "created_at": STAMP - timedelta(minutes=1)})
+    monkeypatch.setattr(main, "AUDIT_EXPORT_MAX", 1)
+    response = read(h.client("auditor"), PATHS[1], **selected, filter=json.dumps(ordering))
+    assert response.headers["X-Export-Truncated"] == "1"
+    note, header, row = csv.reader(io.StringIO(response.content.decode("utf-8-sig")))
+    assert header == ["time", "person", "action", "what_changed", "reason", "self_approved", "reference", "values", "department"]
+    assert row[6] == reference
+    assert note == [f"Note: only the {position} 1 matching changes are included. Narrow the dates or filters to export the rest."]
 
 
 def test_filtered_pages_bound_sql_and_use_indexed_history(h):

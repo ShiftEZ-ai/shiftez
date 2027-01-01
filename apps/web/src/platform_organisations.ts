@@ -102,7 +102,7 @@ function organisationPanel(row:PlatformOrganisation,o:PlatformHooks,position?:Pa
         admin&&!admin.accepted_at?formButton('New invitation link',()=>confirmAction('Make a new invitation link?','The earlier link stops working.',async reason=>
             showLink(await change('/invitation',reason)),'Make link'),'secondary'):null,
         detail.department_admins?formButton('New department',()=>newDepartment(detail.department_admins!,o,load),'secondary'):null].filter(Boolean) as HTMLElement[];
-      const facts:[string,Child][]=[['Status',stateBadge(x)],...(x.paused_at?[['Paused',stamp(x.paused_at,o.zone)],['Reason',x.paused_reason||''],['Paused days',detail.pause_billed?'Billed':'Not billed']] as [string,Child][]:[]),
+      const facts:[string,Child][]=[['Status',stateBadge(x)],...(x.paused_at?[['Paused',stamp(x.paused_at,o.zone)],['Paused days',detail.pause_billed?'Billed':'Not billed']] as [string,Child][]:[]),
         ['Departments',String(x.departments)],['People who can sign in',String(x.sign_ins)],['Last sign-in',day(x.last_sign_in_at,o.zone)],
         ['Time zone',x.timezone.replaceAll('_',' ')],['Week starts on',WEEKDAYS[x.week_start]],['Created',day(x.created_at,o.zone)],
         ...(admin?[['First administrator',admin.reference],['Invitation',admin.accepted_at?['Accepted ',day(admin.accepted_at,o.zone)]

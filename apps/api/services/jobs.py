@@ -12,7 +12,7 @@ from apps.api.auth import digest, require_role
 from apps.api.errors import Problem, require, unique_violation
 from apps.api.serialization import (VALIDATION_PRIORITY_KEY, record, job_record, job_progress_record, json_value,
                                     generation_defaults_record, progress_stage)
-from apps.api.serialization import (damaged_generation_context, job_result_with_reconciliation,
+from apps.api.serialization import (damaged_generation_context, job_result_with_reconciliation, linked_quota,
                                     retain_job_reconciliation, valid_proposal_edits, valid_run_selection)
 from apps.api.snapshots import (currency_hint, currency_match, domain_snapshot,
                                 preparation_stamp, prepared_event_currency_matches,
@@ -1089,8 +1089,8 @@ def frozen_toolchain_stale(snapshot, *, result=None, captured_limit_only=False):
 
     The one toolchain check Continue, the worker, Apply and history share. It uses the run's captured quota limit,
     or the current limit for a legacy run that captured none (history's projection passes captured_limit_only).
-    Only a snapshot with no ``input_manifest`` key at all and no retained proof of one is left to the compiler and
-    algorithm checks: a request still deferred before its first preparation, or a legacy row. Every manifest writer
+    A snapshot without an input manifest or retained proof of one can still be a deferred request or a
+    legacy run. Frozen linked quotas require evidence of complete draft history. Every manifest writer
     has recorded ``components.toolchain`` since the first format, so a present manifest that is null, partial or of
     another shape is stale, and so is a missing manifest whose launch provenance recorded a toolchain or build
     digest. A corrupt row fails closed instead of raising inside a claim that also serves other jobs."""
@@ -1104,7 +1104,9 @@ def frozen_toolchain_stale(snapshot, *, result=None, captured_limit_only=False):
     if inconsistent_launch(snapshot, result, saved, projected=captured_limit_only):
         return True
     if not saved:
-        return False
+        # A deferred request acquires current sources on lease. A frozen legacy
+        # linked quota has no proof that it included the complete history.
+        return bool((snapshot.get('_linked_quota') or linked_quota(snapshot)) and not snapshot.get('_deferred_generation'))
     limit = snapshot.get('quota_policy_limit')
     if limit is None and not captured_limit_only:
         limit = quota_policy_limit()

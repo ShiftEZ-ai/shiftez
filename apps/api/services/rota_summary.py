@@ -1,5 +1,5 @@
 """Read-only, current rota summaries and department date gaps."""
-from sqlalchemy import case, func, select, union_all
+from sqlalchemy import case, func, literal, select, union_all
 from .job_slots import CHECK_NOT_STARTED, expired_validation
 from apps.api import models as m
 from apps.api.snapshots import cheap_fingerprints, domain_snapshot, fingerprints, workspace_shifts
@@ -21,18 +21,21 @@ def _check_status(db):
     return case((missed, 'not_started'), else_=m.Job.status)
 
 
+def _latest_validation_id(scope, created_at):
+    # seq lives in record_insertions. Look it up only for attempts at the newest timestamp.
+    return (select(m.Job.id).where(scope, m.Job.kind == 'validation', m.Job.created_at == created_at)
+            .order_by(m.Job.seq.desc()).limit(1))
+
+
 def validation_job_stamp(db, *, department_id=None, workspace_id=None):
     """Bounded validation-only stamp; the general job stamp is job_reads.job_stamp."""
-    from sqlalchemy import literal, union_all
     scope = m.Job.department_id == department_id if department_id is not None else m.Job.workspace_id == workspace_id
     in_flight_q = select(
         literal(0).label('part'), m.Job.id.label('job_id'), _check_status(db).label('status'),
     ).where(scope, m.Job.kind == 'validation', m.Job.status.in_(('queued', 'running')))
-    newest_sub = select(
-        literal(1).label('part'), m.Job.id.label('job_id'), literal(None).label('status'),
-    ).where(scope, m.Job.kind == 'validation').order_by(
-        m.Job.created_at.desc(), m.Job.seq.desc()).limit(1).subquery()
-    combined = union_all(in_flight_q, select(newest_sub.c.part, newest_sub.c.job_id, newest_sub.c.status)).subquery()
+    latest = select(func.max(m.Job.created_at)).where(scope, m.Job.kind == 'validation').scalar_subquery()
+    newest_sub = _latest_validation_id(scope, latest).subquery()
+    combined = union_all(in_flight_q, select(literal(1), newest_sub.c.id, literal(None))).subquery()
     rows = db.execute(select(combined.c.part, combined.c.job_id, combined.c.status)
                       .order_by(combined.c.part, combined.c.job_id)).all()
     in_flight = tuple((job_id, status) for part, job_id, status in rows if part == 0)
@@ -46,13 +49,13 @@ NO_CHECK_JOB = dict(checking=False, check_status=None, check_queued_at=None, che
 def checking_workspaces(db, workspace_ids):
     if not workspace_ids:
         return {}
-    ranked = select(
-        m.Job.workspace_id, _check_status(db).label('status'), m.Job.created_at,
-        func.row_number().over(partition_by=m.Job.workspace_id,
-                               order_by=(m.Job.created_at.desc(), m.Job.seq.desc())).label('position'),
-        m.Job.started_at, m.Job.completed_at,
-    ).where(m.Job.workspace_id.in_(workspace_ids), m.Job.kind == 'validation').subquery()
-    rows = db.execute(select(ranked).where(ranked.c.position == 1))
+    latest = (select(m.Job.workspace_id, func.max(m.Job.created_at).label('created_at'))
+              .where(m.Job.workspace_id.in_(workspace_ids), m.Job.kind == 'validation')
+              .group_by(m.Job.workspace_id).subquery())
+    winner = _latest_validation_id(m.Job.workspace_id == latest.c.workspace_id, latest.c.created_at)
+    rows = db.execute(select(m.Job.workspace_id, _check_status(db).label('status'), m.Job.created_at,
+                             m.Job.started_at, m.Job.completed_at)
+                      .select_from(latest).join(m.Job, m.Job.id == winner.correlate(latest).scalar_subquery()))
     # Keep all instants on the same attempt. A refusal can have a finish without a start.
     return {row.workspace_id: dict(checking=row.status in {'queued', 'running'}, check_status=row.status,
                                    check_queued_at=json_value(row.created_at), check_started_at=json_value(row.started_at),

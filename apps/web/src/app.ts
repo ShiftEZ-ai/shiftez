@@ -14187,23 +14187,55 @@ function noteItem(n:Row,after:(saved:Row)=>void,tag:'li'|'div'='li'){
 /** The bell's menu opens on the click (maintenance: it used to wait for its read, so a first click looked dead and a second
  *  one closed what the first opened) and fills in when the read lands; a click while open closes it. */
 function notificationsMenu(anchor:HTMLElement){
+  const session=sessionKey(),path=`/api/notifications?limit=${NOTE_MENU}`;
   popover(anchor,(panel,close)=>{panel.classList.add('note-pop');panel.setAttribute('aria-busy','true');
     panel.append(el('div',{class:'note-pop-head'},el('strong',{},TERMS.inbox)),skeleton('lines',`Loading ${TERMS.inbox.toLowerCase()}…`));
-    void background<NotificationList>(`/api/notifications?limit=${NOTE_MENU}`).then(list=>{if(panel.isConnected)fill(panel,close,list);},
-      e=>{if(!panel.isConnected)return;close();if(!sessionChanged(e))reportError(e,couldntLoad(`the ${TERMS.inbox.toLowerCase()}`)+' ');});
+    void background<NotificationList>(path).then(list=>{if(panel.isConnected&&session===sessionKey())fill(panel,close,list);},
+      e=>{if(!panel.isConnected||session!==sessionKey())return;close();if(!sessionChanged(e))reportError(e,couldntLoad(`the ${TERMS.inbox.toLowerCase()}`)+' ');});
   },{label:TERMS.inbox,placement:'below-end'});
   function fill(panel:HTMLElement,close:()=>void,list:NotificationList){
-  // The server's totals, never this page's rows: the header and the bell say the same number (unreadCount, maintenance).
-  const messages=list.notifications,total=list.total??messages.length;let left=list.unread_total??0;
-  showUnread(left);setUnreadBaseline(left);
-    const markAll=left?button('Mark all as read',async()=>{await ackAll();close();void loadNavBadges(true);notify('All notifications marked as read.');},'ghost small'):null;
-    const count=el('span',{class:'muted'},unreadCount(left).label);
-    // SW3-C-10: marking one read (or acknowledging it) keeps the popover open: that item shows read in place, and the
-    // count follows, so several are marked without reopening it.
-    const item=(n:Row):HTMLElement=>{const li=noteItem(n,()=>{const now=new Date().toISOString();
-        const fresh=item({...n,read_at:n.read_at||now,...(n.acknowledgement_required?{acknowledged_at:n.acknowledged_at||now}:{})});
-        const back=li.contains(document.activeElement);li.replaceWith(fresh);if(back)fresh.querySelector<HTMLElement>('.note-main')?.focus();
-        left=Math.max(0,left-1);count.textContent=unreadCount(left).label;if(!left)markAll?.remove();void loadNavBadges(true);});
+    const messages=list.notifications,total=list.total??messages.length;
+    const current=()=>panel.isConnected&&session===sessionKey();
+    const markAll=button('Mark all as read',async()=>{await ackAll();if(!current())return;close();void loadNavBadges(true);notify('All notifications marked as read.');},'ghost small');
+    const count=el('span',{class:'muted'}),cards=new Map<string,{row:Row;li:HTMLElement}>();
+    let left=list.unread_total??0,refresh=0;
+    function updateCount(unread:number){
+      left=unread;count.textContent=unreadCount(left).label;markAll.hidden=!left;
+      showUnread(left);setUnreadBaseline(left);
+    }
+    updateCount(left);
+    // Keep the menu open and leave unchanged cards (including expanded text and focus) alone.
+    function replace(row:Row){
+      const card=cards.get(row.id);if(!card||row.revision<card.row.revision)return;
+      const {row:old,li}=card;
+      if(old.revision===row.revision&&old.read_at===row.read_at&&old.acknowledged_at===row.acknowledged_at)return;
+      // Disabling the acknowledgement button during its save can leave focus on the body.
+      const back=li.contains(document.activeElement)||document.activeElement===document.body&&li.querySelector<HTMLButtonElement>('.note-acknowledge')?.disabled;
+      const fresh=item(row);
+      li.replaceWith(fresh);if(back)fresh.querySelector<HTMLElement>('.note-main')?.focus();
+    }
+    function reconcile(){
+      const run=++refresh,before=unreadShown;
+      void freshBackground<NotificationList>(path).then(next=>{
+        if(!current()||run!==refresh)return;
+        next.notifications.forEach(replace);
+        // A later save or pulse may already have shown a newer total.
+        if(before===unreadShown&&typeof next.unread_total==='number')updateCount(next.unread_total);
+      },e=>{if(current()&&run===refresh&&!sessionChanged(e))reportError(e,couldntLoad('notifications')+' ');});
+    }
+    const item=(n:Row):HTMLElement=>{const li=noteItem(n,saved=>{
+        if(!current())return;
+        const row=saved.notification,unread=saved.unread_total;
+        if(row?.id===n.id)replace(row);
+        // A receipt can also acknowledge already-read siblings, even when the total does not move.
+        const siblings=n.source_id&&messages.some(m=>m.id!==n.id&&m.source_kind===n.source_kind&&m.source_id===n.source_id);
+        const ambiguous=row?.id!==n.id||siblings||left-unread!==(noteRead(n)?0:1);
+        // A late command reply can predate another read. Confirm an increase before raising the count.
+        if(typeof unread==='number'&&unread<=left)updateCount(unread);
+        else setUnreadBaseline(left);
+        if(ambiguous)reconcile();
+      });
+      cards.set(n.id,{row:n,li});
       li.addEventListener('click',e=>{if((e.target as HTMLElement).closest('.note-main'))close();});return li;};
     // Focus moves to the first item only if it is still where the open put it (in the panel, or on the bell).
     const here=!document.activeElement||document.activeElement===document.body||document.activeElement===anchor||panel.contains(document.activeElement);

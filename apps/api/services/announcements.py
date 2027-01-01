@@ -7,7 +7,7 @@ from sqlalchemy import String, Text, and_, cast, func, literal, or_, select, upd
 from sqlalchemy.dialects.postgresql import insert as postgres_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from apps.api import models as m
-from apps.api.auth import department_roles, held_roles, require_role, role_bindings
+from apps.api.auth import department_roles, held_roles, role_bindings
 from apps.api.errors import require
 from apps.api.serialization import record
 from packages.contracts import schemas as s
@@ -353,12 +353,20 @@ def queue_reminder(db, row, *, actor_id=None, automatic=False, day=None, recipie
 
 
 def remind(db, actor, command):
-    require_role(actor, "admin", "coordinator")
+    from .custom_roles import require_action
+    require_action(db, actor, "department_content.remind")
     s.Decision.model_validate(command.payload)
     row = scoped(db, m.DepartmentContent, command.target_id, actor)
+    manager = actor.permits(*s.PERMISSIONS["department_content.remind"])
+    if not manager:
+        day = today(db, actor.department_id)
+        require(active(row, day) and audiences.reaches(db, actor, row.audience, day),
+                "NOT_FOUND", "Record not found", 404)
     expected(row, command.expected_revision)
     count = queue_reminder(db, row, actor_id=actor.identity_id)
     db.flush()
+    if not manager:
+        return {"delegated": True}
     return {"record": record(row), "reminded": count}
 
 

@@ -4,13 +4,14 @@ from types import SimpleNamespace
 from sqlalchemy import select
 
 from apps.api import models as m
-from apps.api.auth import require_permission, require_role
+from apps.api.auth import require_role
 from apps.api.errors import require
 from apps.api.serialization import record
 from packages.contracts import schemas as s
 from packages.domain.conditions import absolute_values
 from packages.domain.date_sets import copy_set_to_next_year, parse_import, resolve_date_sets
 from .common import expected, scoped
+from .custom_roles import require_action
 
 
 def references(db, actor, set_ids, names, *, active=False, op='any'):
@@ -128,14 +129,14 @@ def data(db, department_ids, when=None, *, acquired=None):
 
 def read(db, actor, include_inactive=False):
     if include_inactive:
-        require_permission(actor, 'date_sets.read_all')
+        require_action(db, actor, 'date_sets.read_all')
     rows = data(db, [actor.department_id])
     return {'date_sets': [row for row in rows.values() if include_inactive or row['active']]}
 
 
 def resolved(db, actor, first_day, last_day, set_ids=None, entry_names=None, include_inactive=False):
     if include_inactive:
-        require_permission(actor, 'date_sets.read_all')
+        require_action(db, actor, 'date_sets.read_all')
     require(first_day <= last_day, 'DATE_SET_RANGE', 'The last day must be on or after the first day')
     require((last_day - first_day).days <= 3660, 'DATE_SET_RANGE', 'Resolve at most ten years at a time')
     for set_id in set_ids or []:

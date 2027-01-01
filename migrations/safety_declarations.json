@@ -911,5 +911,10 @@
     "class": "destructive",
     "sha256": "7e136286fe541624e7b1629a6c38c250474e6e8ecad2cbaaf0637a6f9b1616e9",
     "review": "Adds separate empty installation and tenant settings tables with forced row security. A unique index on organisation and floor id supports the composite tenant foreign key. Existing rows are unchanged. Forward recovery retains both tables and the index."
+  },
+  "0220_scoped_custom_roles": {
+    "class": "additive",
+    "review": "Creates empty department-scoped custom role and grant tables with tenant policies and composite keys. Adds a unique index including the existing role binding primary key. No existing rows change.",
+    "sha256": "997e521194998945f9be0ccdbaa33ad2d96efd9ff7ca58d7e31dcffd2f84362f"
   }
 }

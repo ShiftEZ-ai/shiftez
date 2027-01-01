@@ -526,7 +526,7 @@ export interface ApiPaths {
     GET: { parameters: Array<{ [key: string]: unknown; }>; request: undefined; response: undefined; };
   };
   "/api/access": {
-    GET: { parameters: Array<{ [key: string]: unknown; }>; request: undefined; response: undefined; };
+    GET: { parameters: Array<{ [key: string]: unknown; }>; request: undefined; response: HTTPValidationError; };
   };
   "/api/account-links/{token}": {
     GET: { parameters: Array<{ [key: string]: unknown; }>; request: undefined; response: HTTPValidationError; };

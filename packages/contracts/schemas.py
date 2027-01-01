@@ -162,6 +162,7 @@ CATALOGUE_READS: dict[str, dict[str, str]] = {
 
 
 PERMISSIONS: dict[str, tuple[RoleName, ...]] = {
+    'custom_role.manage': ('admin',),
     'notification.policy.update': ('admin',),
     'planning.configure': ('admin',),
     'planning_group.update': ('admin',),
@@ -9880,6 +9881,48 @@ class RotationInput(Schema):
             self.service_id = include[0]
         if not include and not self.rotation_type_id:
             raise ValueError("Select a rotation type or an included service")
+        return self
+
+
+# New permissions never become delegable implicitly. Every consumer opts in at the exact action.
+CustomCapability = Literal["date_sets.read_all", "department_content.remind"]
+CUSTOM_CAPABILITIES = get_args(CustomCapability)
+
+
+def approved_capabilities(values):
+    return (isinstance(values, list) and 0 < len(values) <= len(CUSTOM_CAPABILITIES)
+            and all(isinstance(v, str) and v in CUSTOM_CAPABILITIES and v in PERMISSIONS for v in values)
+            and len(set(values)) == len(values))
+
+
+class CustomRoleInput(Decision):
+    name: Name
+    capabilities: list[CustomCapability] = Field(min_length=1, max_length=len(CUSTOM_CAPABILITIES))
+
+    @model_validator(mode="after")
+    def validate_role(self):
+        from unicodedata import normalize
+
+        def key(value):
+            return "".join(ch for ch in normalize("NFKC", value).casefold() if ch.isalnum())
+
+        if not key(self.name) or key(self.name) in {key(v) for v in (*ROLE_NAMES, *ROLE_LABELS.values())}:
+            raise ValueError("Choose a distinct custom role name")
+        if not approved_capabilities(self.capabilities):
+            raise ValueError("Choose distinct approved capabilities")
+        return self
+
+
+class CustomRoleAssignment(Decision):
+    binding_id: ID
+    binding_revision: int = Field(ge=1, strict=True)
+    starts_on: date
+    ends_on: date
+
+    @model_validator(mode="after")
+    def valid_dates(self):
+        if self.ends_on <= self.starts_on:
+            raise ValueError("End must follow start")
         return self
 
 

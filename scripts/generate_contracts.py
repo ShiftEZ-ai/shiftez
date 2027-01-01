@@ -18,7 +18,7 @@ CLASSES = [s.DisplaySettingsRestore, s.PersonPropertiesInput, s.ContactTypeInput
            s.RotationBoard, s.ReferenceRotationFile, s.ReferenceRotationImport, s.ReferenceRotationConflict, s.ReferenceRotationReview,
            s.RotationBlock, s.RotationTemplateInput, s.RotationPlanInput, s.RotationCopyInput, s.RotationRemoveInput,
            s.RotationChangeInput, s.RotationSwapInput, s.TraineeNoteInput, s.TraineeNoteEdit,
-           s.WorkspaceInput, s.RotaSummary, s.RotaCauseSummary, s.WorkerSummary, s.PublishedScheduleSummary, s.LocationInput, s.RoleInput, s.CustomField, s.LeaveTypeInput, s.ParticipantRecord,
+           s.WorkspaceInput, s.RotaSummary, s.RotaCauseSummary, s.WorkerSummary, s.PublishedScheduleSummary, s.LocationInput, s.RoleInput, s.CustomRoleInput, s.CustomRoleAssignment, s.CustomField, s.LeaveTypeInput, s.ParticipantRecord,
            s.WorkspaceBaselineProjection, s.WorkspaceBaselineResponse, s.BaselineDependencyMetadata,
            s.BaselineDependency, s.WorkspaceBaselineManifest, s.WorkspaceBaselineDependenciesPage,
            s.BaselineRuleChange, s.BaselineRefreshFieldChange, s.BaselineCatalogueChange, s.BaselineRefreshChange,
@@ -316,6 +316,8 @@ def render():
     content += "export const ROLE_LABELS = " + json.dumps(s.ROLE_LABELS) + " as const;\n"
     content += "export const ROLE_WITH_ARTICLE = " + json.dumps(s.ROLE_WITH_ARTICLE) + " as const;\n"
     content += "export const PERMISSIONS = " + json.dumps(s.PERMISSIONS) + " as const;\n"
+    content += ("export const CUSTOM_CAPABILITIES = " + json.dumps(s.CUSTOM_CAPABILITIES)
+                + " as const satisfies readonly (keyof typeof PERMISSIONS)[];\n")
     content += "export const CAPABILITIES = " + json.dumps(s.CAPABILITIES) + " as const;\n"
     content += "export const APP_ROUTE_PARTS = " + json.dumps(list(s.APP_ROUTE_PARTS)) + " as const;\n"
     content += "export const FEEDBACK_KINDS = " + json.dumps(list(s.FEEDBACK_KINDS)) + " as const;\n"

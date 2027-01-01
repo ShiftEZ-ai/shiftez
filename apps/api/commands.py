@@ -19,7 +19,7 @@ from .schema import require_current_schema
 from .errors import Problem, require
 from .serialization import bulk_result_rows, compact_reply, json_value, without_round_evidence
 from .snapshots import snapshot_hash, fingerprint
-from .services import table_views, availability_patterns, request_batches
+from .services import custom_roles, table_views, availability_patterns, request_batches
 from .services import duty_staffing, former_staff, staff_import
 from .services import billing, planner_tools, catalogue, planning, policies, availability, access, imports, jobs, reviews, swaps, rule_catalogue
 from .services.common import scoped, expected, PROGRAMME_CATALOGUES, is_department_content_write
@@ -34,6 +34,7 @@ NON_SERIALIZED_COMMANDS = frozenset({"department_content.seen"})
 # Generation cancellation coordinates through the job row itself. Other job kinds can mutate shared swap/outbox
 # state, so they must enter the shared writer queue before taking the job row lock.
 COMMAND_PERMISSIONS = {
+    **dict.fromkeys(("custom_role.create", "custom_role.grant", "custom_role.revoke"), "custom_role.manage"),
     "department.create": "department.create",
     "branding.update": "branding.configure",
     "branding.undo": "branding.configure",
@@ -184,6 +185,15 @@ def command_roles(command):
     if kind == "outbox.retry":
         return ["operator"]
     require(False, "FORBIDDEN", "Your current role does not permit this action", 403)
+
+
+def require_command(db, actor, command):
+    allowed = command_roles(command)
+    if command.kind == "department_content.remind":
+        custom_roles.require_action(db, actor, "department_content.remind")
+    else:
+        require_role(actor, *allowed)
+    return allowed
 
 
 def require_workspace_command(db, actor, command):
@@ -356,6 +366,8 @@ def dispatch(db, actor, command, settings, *, github_check=None, github_export=N
     if kind == "session.revoke":
         from .services import person_accounts
         return person_accounts.revoke(db, actor, command, settings)
+    if kind.startswith("custom_role."):
+        return custom_roles.change(db, actor, command)
     if kind == 'organisation.settings':
         from .services import organisation_settings
         return organisation_settings.change(db, actor, command)
@@ -665,7 +677,10 @@ def authorize_receipt(db, actor, receipt):
     manifest = receipt.result.get("authorization_commands")
     checked = {}
     kind = receipt.command_kind
-    if kind not in COMMAND_PERMISSIONS:
+    if kind == "department_content.remind" and receipt.result.get("delegated") is True:
+        # Manager receipts contain audience and delivery details. Only a reduced reply is delegable.
+        custom_roles.require_action(db, actor, "department_content.remind")
+    elif kind not in COMMAND_PERMISSIONS:
         require_role(actor, *receipt.required_roles)
     elif kind.startswith("catalogue.") or kind == "request.decide":
         # Legacy catalogue/decision receipts have no context to resolve a narrower capability.
@@ -850,6 +865,8 @@ def _authorize_result(db, actor, kind, result, *, catalogue_kind=None):
     if kind == 'organisation.settings':
         from .services import organisation_settings
         organisation_settings.require_editor(db, actor)
+    if kind.startswith("custom_role."):
+        custom_roles.require_manager(db, actor)
     if kind in ROLE_CHANGES:
         from .services.access import require_role_change
         from .services.organisation_settings import acting_in
@@ -1304,8 +1321,7 @@ def _execute(engine, settings, token, csrf, idempotency_key, command, correlatio
         if github_export is not None:
             require((actor.identity_id, actor.department_id) == (github_export.identity_id, github_export.department_id),
                     "INTEGRATION_CONTEXT_CHANGED", "The signed-in department changed; export again", 409)
-        allowed = command_roles(command)
-        require_role(actor, *allowed)
+        allowed = require_command(db, actor, command)
         if command.kind.startswith(('score_import.', 'score_check.', 'ai_provider.')):
             from .services.score_check import require_enabled
             require_enabled(db, actor.department_id)
@@ -1490,7 +1506,9 @@ def _execute(engine, settings, token, csrf, idempotency_key, command, correlatio
             or command.kind == 'job.create' and command.payload.get('kind') == 'validation')
         # The grant service already writes a single audit event for its actual revocation.
         if not automatic_check and not conditional_cancel_missed and command.kind != "agent_grant.revoke":
-            if (command.kind in {'account.invite', 'identity.bind', 'role.grant', 'policy.create', 'rule.propose'}
+            if command.kind.startswith("custom_role."):
+                target_id = result["record"]["id"]
+            elif (command.kind in {'account.invite', 'identity.bind', 'role.grant', 'policy.create', 'rule.propose'}
                     or command.kind == 'availability.record' and result['record'].get('self_approved')):
                 target_id = result['record']['id']
             elif command.kind == 'date_set.copy_next_year' or command.kind.startswith(('planning_group.', 'planning.settings')):
@@ -1651,7 +1669,7 @@ def _execute(engine, settings, token, csrf, idempotency_key, command, correlatio
         with transaction(engine, deadline=deadline) as db:
             require_current_schema(db)
             actor = authenticate(db, token, csrf, write=True, settings=settings)
-            require_role(actor, *command_roles(command))
+            require_command(db, actor, command)
             if existing := existing_receipt(db, actor):
                 return receipt_result(existing.command_kind, existing.result, db=db, actor=actor, settings=settings, receipt=existing)
         raise
@@ -1695,7 +1713,7 @@ def execute(engine, settings, token, csrf, idempotency_key, command, correlation
                 if error.code == 'SUPPORT_READ_ONLY':
                     actor = authenticate(db, token, csrf, write=False, settings=settings)
                 raise
-            require_role(actor, *command_roles(command))
+            require_command(db, actor, command)
             if command.kind == "job.cancel":
                 row_first_cancel = (db.scalar(select(m.Job.kind).where(
                     m.Job.id == command.target_id,

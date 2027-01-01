@@ -126,6 +126,59 @@ def visible_ms(page, selector):
     return round(sample['end'] - sample['start'], 1)
 
 
+def cold_resources(page, name, record_property):
+    """One snapshot for scripts and Rules reads: timings() drains pending observer records."""
+    metrics = page.evaluate("""rules => {
+      const end = window.sample.end;
+      const entries = window.timings().filter(r => r.responseEnd <= end).map(r => [r, new URL(r.name)]);
+      const metrics = {scripts: entries.filter(([, url]) => url.pathname.endsWith('.js')).length};
+      if (!rules) return metrics;
+
+      // Keep URLs here. Count every completed attempt, reporting phases for the last to finish.
+      const reads = entries.filter(([, url]) => url.origin === location.origin && url.pathname.startsWith('/api/'));
+      const ms = n => Math.round(n * 10) / 10;
+      function read(key, path, matches = () => true, detail = false) {
+        const hits = reads.filter(([, url]) => url.pathname === path && matches(url.searchParams));
+        metrics[key + '_count'] = hits.length;
+        if (!hits.length) return 0;
+        const [last] = hits.reduce((a, b) => a[0].responseEnd > b[0].responseEnd ? a : b);
+        metrics[key + '_response_end_ms'] = ms(last.responseEnd);
+        if (detail) {
+          metrics[key + '_start_ms'] = ms(last.startTime);
+          metrics[key + '_request_start_ms'] = ms(last.requestStart);
+          metrics[key + '_response_start_ms'] = ms(last.responseStart);
+          metrics[key + '_encoded_bytes'] = last.encodedBodySize;
+        }
+        return last.responseEnd;
+      }
+      // Boot, store.ready and the live list are awaited. This gap includes any other work before visibility.
+      const live = q => !q.has('workspace_id') && !q.has('baseline_id');
+      const lastData = Math.max(
+        read('me', '/api/me'), read('pulse', '/api/pulse'), read('leave_types', '/api/leave-types'),
+        read('catalogues_full', '/api/catalogues', q =>
+          !['active_only', 'boot', 'counts_only', 'include', 'known'].some(k => q.has(k)), true),
+        read('tree_views', '/api/table-views', q => q.get('table') === 'rule-tree', true),
+        read('catalogue', '/api/rules/catalogue', live, true),
+        read('questions', '/api/rules-explained', q =>
+          live(q) && q.get('group_by') === 'question' && !q.has('rule_ids'), true));
+      metrics.data_to_visible_ms = ms(end - lastData);
+      read('catalogues_active', '/api/catalogues', q => q.get('active_only') === 'true', true);
+      read('directory', '/api/directory');
+      read('capabilities', '/api/policies/capabilities');
+      read('floors', '/api/organisation/compliance-floors');
+      read('conversions', '/api/rules/catalogue/conversions');
+      return metrics;
+    }""", name == 'rules')
+    for key, value in metrics.items():
+        record_property(f'cold_{name}_{key}', value)
+    assert metrics['scripts'] > 0
+    if name == 'rules':
+        for key in ('catalogue', 'questions'):
+            assert metrics[f'{key}_count'] > 0, key
+            assert 0 < metrics[f'{key}_start_ms'] <= metrics[f'{key}_response_end_ms'], key
+        assert metrics['data_to_visible_ms'] >= 0
+
+
 def assign_twice(page, targets, record_property):
     """Time from the actual clicks. Report redraws too, including a fallback that keeps zero cells."""
     put = '.wg-bench .wg-pbody:not([aria-busy=true]) button.wg-put[aria-label^="Put "]'
@@ -202,10 +255,7 @@ def test_golden_clinic_routes_and_consecutive_saves(browser, live_server, h, rec
             context.add_init_script(f'({WATCH_DOM})({json.dumps(selector)}, false)')
             page = open_app(context, live_server, route)
             record_property(f'cold_{name}_ms', visible_ms(page, selector))
-            scripts = page.evaluate("""() => window.timings().filter(r =>
-              r.responseEnd <= window.sample.end && new URL(r.name).pathname.endsWith('.js')).length""")
-            assert scripts > 0
-            record_property(f'cold_{name}_scripts', scripts)
+            cold_resources(page, name, record_property)
             expect(page.locator('#main [role=alert]')).to_have_count(0)
             if name == 'week':
                 reads_settled(page)

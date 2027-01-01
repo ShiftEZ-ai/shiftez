@@ -9,7 +9,7 @@ import pytest
 
 from apps.api.services import continuity_workbook as book, score_check_parser as parser
 from packages.contracts.schemas import ScheduleExportPublished
-from packages.domain.schedule_export import SHEET, tabular_xlsx
+from packages.domain.schedule_export import SHEET, _table_filter, tabular_xlsx
 from packages.domain.time import aware
 from .test_score_check_parser import workbook, zip_parts
 
@@ -104,6 +104,56 @@ def test_namesakes_on_one_duty_can_be_edited_by_visible_code_without_guessing_ro
         edit, = result.edits
         assert (edit.person_id, edit.assignment_id) == (pid, 'a-' + pid)
     assert review(data, expected, G2=values['G3'], I2='Absent').problems[0].code == 'changed_source'
+
+
+def assigned_namesakes():
+    return source(shift('before'), namesakes(), people={pid: name for pid, (name, _) in CANDIDATES.items()},
+                  short_codes={pid: code for pid, (_, code) in CANDIDATES.items()})
+
+
+def test_pasted_assigned_label_survives_shared_strings_and_a_narrower_candidate_list():
+    expected = assigned_namesakes()
+    values = cells(book.build_workbook(expected))
+    assert values['G2'] == 'ليلى'
+    for n in (3, 4):
+        label = values[f'G{n}']
+        pid = 's' if label == 'S1 · سارة' else 't'
+        edited = workbook({SHEET: {**values, 'H2': {'t': 's', 'value': 0}, 'I2': 'Replace'}}, shared=[label])
+        for candidates in (CANDIDATES, {pid: CANDIDATES[pid]}):
+            result = book.read_workbook(edited, expected, candidates=candidates)
+            assert not result.problems
+            edit, = result.edits
+            assert (edit.action, edit.assignment_id, edit.covering_id) == ('replace', 'a-before', pid)
+
+
+@pytest.mark.parametrize('candidates', [
+    {'s': ('سارة', 'S3')}, {'s': ('New name', 'S1')}, {'other': ('سارة', 'S1')},
+    {'other': ('S1 · سارة', None)}, {**CANDIDATES, 'other': ('s1 · سَارة', None)},
+    {**CANDIDATES, 'other': ('Other', 'S1')},
+])
+def test_stale_out_of_scope_and_colliding_assigned_labels_never_redirect_cover(candidates):
+    expected = assigned_namesakes()
+    values = cells(book.build_workbook(expected))
+    assert 'S1 · سارة' in (values['G3'], values['G4'])
+    edited = workbook({SHEET: {**values, 'H2': 'S1 · سارة', 'I2': 'Replace'}})
+    result = book.read_workbook(edited, expected, candidates=candidates)
+    assert not result.edits
+    problem, = result.problems
+    assert problem.row == 2 and problem.code in ('unknown_person', 'ambiguous_person')
+
+
+def test_copying_a_locked_namesake_cannot_pick_the_only_eligible_person_of_that_name():
+    expected = source(shift('before'), namesakes(), people={PID: 'ليلى', 's': 'سارة', 't': 'سارة'},
+                      short_codes={'s': 'S1'})
+    values = cells(book.build_workbook(expected))
+    assert {values['G3'], values['G4']} == {'سارة', 'S1 · سارة'}
+    for label in ('سارة', 'S1 · سارة', 'S1'):
+        edited = workbook({SHEET: {**values, 'H2': label, 'I2': 'Replace'}})
+        result = book.read_workbook(edited, expected, candidates={'s': CANDIDATES['s']})
+        if label == 'سارة':
+            assert not result.edits and result.problems[0].code in ('unknown_person', 'ambiguous_person')
+        else:
+            assert not result.problems and result.edits[0].covering_id == 's'
 
 
 @pytest.mark.parametrize('options', [{}, {'short_codes': {'s': 'S1', 't': 's1'}}])
@@ -289,6 +339,52 @@ def test_size_check_reserves_room_even_when_the_unedited_file_fits(monkeypatch):
     assert not review(data, expected).problems
     with pytest.raises(ValueError, match='smaller rota'):
         book.build_workbook(expected)
+
+
+def test_size_check_reserves_the_longest_visible_assigned_label_for_every_edit(monkeypatch):
+    name = '&' * 160
+    expected = source(namesakes(), people={'s': name, 't': name}, short_codes={'s': 'ABC123', 't': 'XYZ456'})
+    values = cells(book.build_workbook(expected))
+    required = sum(map(len, values.values())) + 2 * (len(values['G2']) + len('Replace'))
+    monkeypatch.setattr(parser, 'MAX_TEXT_CHARS', required - 1)
+    with pytest.raises(ValueError, match='smaller rota'):
+        book.build_workbook(expected)
+    monkeypatch.setattr(parser, 'MAX_TEXT_CHARS', required)
+    assert book.build_workbook(expected)
+
+
+def test_freezing_and_hiding_columns_affects_only_the_first_table():
+    rows = [('Duty', 'Location', 'Reference', 'Day'), ('Night' * 12, 'A', 'R-123', 'Sam')]
+    data = tabular_xlsx([('Grid', rows), ('Staff', rows)], freeze_columns=2, hidden_columns=('Reference',))
+    grid, staff = [xml_part(data, f'xl/worksheets/sheet{n}.xml') for n in (1, 2)]
+    assert grid.find('.//{*}pane').attrib == {
+        'xSplit': '2', 'ySplit': '1', 'topLeftCell': 'C2', 'activePane': 'bottomRight', 'state': 'frozen'}
+    assert [col.get('min') for col in grid.findall('.//{*}col[@hidden="1"]')] == ['3']
+    assert grid.find('.//{*}col').get('width') == '26' and staff.find('.//{*}col').get('width') == '44'
+    assert grid.findtext('.//{*}c[@r="A2"]/{*}is/{*}t') == rows[1][0]
+    assert grid.findtext('.//{*}c[@r="C2"]/{*}is/{*}t') == 'R-123'
+    assert staff.find('.//{*}pane').get('topLeftCell') == 'A2'
+    assert not staff.findall('.//{*}col[@hidden="1"]')
+
+
+def test_calc_filter_names_use_absolute_sheet_local_ranges_and_quote_the_sheet_name():
+    name = """O'Neil & "Team" A"""
+    data = tabular_xlsx([(name, iter([('Duty', 'Staff'), ('Night', 'Sam')])), ('Next', [('Day',)])])
+    xml = xml_part(data, 'xl/workbook.xml')
+    assert xml.find('.//{*}sheet').get('name') == name
+    filters = xml.findall('./{*}definedNames/{*}definedName')
+    assert [f.attrib for f in filters] == [
+        {'name': '_xlnm._FilterDatabase', 'hidden': '1', 'localSheetId': str(i)} for i in range(2)]
+    assert [f.text for f in filters] == ["""'O''Neil & "Team" A'!$A$1:$B$2""", "'Next'!$A$1:$A$1"]
+    assert [xml_part(data, f'xl/worksheets/sheet{n}.xml').find('./{*}autoFilter').get('ref')
+            for n in (1, 2)] == ['A1:B2', 'A1:A1']
+
+
+def test_filter_range_keeps_the_complete_month_grid_column_address():
+    span, definition = _table_filter(2, "Month", "AF", 32)
+    assert span == '<autoFilter ref="A1:AF32"/>'
+    assert definition == ('<definedName name="_xlnm._FilterDatabase" hidden="1" localSheetId="1">'
+                          "'Month'!$A$1:$AF$32</definedName>")
 
 
 def test_optional_layout_preserves_locked_blanks_and_existing_unprotected_exports():

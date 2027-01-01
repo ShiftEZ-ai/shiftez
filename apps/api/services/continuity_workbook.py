@@ -159,12 +159,13 @@ def build_workbook(expected: RotaSource) -> bytes:
             locked.add(number)
         table.append((*row.fixed, '', '', row.reference))
     data = tabular_xlsx([(SHEET, table)], editable=_INPUTS, locked_rows=locked)
-    # The input cells already exist in the XML. Allow a full name (even '&' expands
-    # to five bytes) and the longest action on every editable row at the same time.
+    # Reserve a full name or any pasted Assigned label (even '&' expands to five bytes)
+    # and the longest action on every editable row at the same time.
     unlocked = len(expected.rows) - len(locked)
     action_size = max(map(len, _ACTIONS))
-    room = unlocked * (5 * _NAME_LENGTH + action_size)
-    chars = sum(len(value) for row in table for value in row) + unlocked * (_NAME_LENGTH + action_size)
+    covering_size = max(_NAME_LENGTH, max(len(row.fixed[-1]) for row in expected.rows))
+    room = unlocked * (5 * covering_size + action_size)
+    chars = sum(len(value) for row in table for value in row) + unlocked * (covering_size + action_size)
     # Size depends on escaping, UTF-8 and compression, not just row counts. Use the actual
     # extractor so that even unusual labels cannot produce a file that fails its first read.
     try:
@@ -261,7 +262,8 @@ def read_workbook(data: bytes | PreparedWorkbook, expected: RotaSource, *,
     by_ref = {row.reference: row for row in expected.rows}
     counts = Counter(row['cells'].get(_REFERENCE) for row in upload.rows)
     duplicates = {ref for ref, count in counts.items() if count > 1}
-    index = candidate_ids(candidates)
+    assigned = {row.person_id: row.fixed[-1] for row in expected.rows if row.person_id}
+    index = candidate_ids(candidates, labels=assigned)
     edits, problems = [], []
     for line in upload.rows:
         proposal = _proposal(line, by_ref.get(line['cells'].get(_REFERENCE)), duplicates, index)

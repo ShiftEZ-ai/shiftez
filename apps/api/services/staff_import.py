@@ -124,13 +124,38 @@ def match_key(value):
                             if not unicodedata.combining(c)).casefold().split())
 
 
-def candidate_ids(candidates: dict[str, tuple[str, str | None]]) -> dict[str, set[str]]:
-    """An unlabelled cell may be a name or a short code. Keep collisions across both."""
+def _coded_name(name, code):
+    return f"{code.strip()} · {name.strip()}"
+
+
+def candidate_ids(candidates: dict[str, tuple[str, str | None]], *,
+                  labels: dict[str, str] | None = None) -> dict[str, set[str]]:
+    """Index names, codes and server-issued labels without expanding the authorised candidate set."""
     index = {}
-    for person_id, labels in candidates.items():
-        for label in labels:
+    for person_id, pair in candidates.items():
+        for label in pair:
             if key := match_key(label):
                 index.setdefault(key, set()).add(person_id)
+    # The assigned roster can be wider than the covering pool. Never redirect a pasted
+    # label to a different candidate whose name or code now happens to match it.
+    blocked = set()
+    for pid, label in (labels or {}).items():
+        key = match_key(label)
+        if pid not in candidates:
+            blocked.add(key)
+            continue
+        name, code = candidates[pid]
+        if key == match_key(name):
+            continue
+        if code and key == match_key(_coded_name(name, code)) and index.get(match_key(code)) == {pid}:
+            index.setdefault(key, set()).add(pid)
+            # A coded name was ambiguous on the issued roster even if just one namesake can cover.
+            if index.get(match_key(name)) == {pid}:
+                blocked.add(match_key(name))
+        else:
+            blocked.add(key)
+    for key in blocked:
+        index.pop(key, None)
     return index
 
 
@@ -148,7 +173,7 @@ def distinct_person_labels(people: dict[str, str], short_codes: dict[str, str | 
             labels[pid] = name.strip()
         elif (code := codes.get(pid)) and index.get(match_key(code)) == {pid}:
             # Keep the code visible even if a long name is clipped. A real name may itself look like this label.
-            label = f"{code.strip()} · {name.strip()}"
+            label = _coded_name(name, code)
             if match_key(label) not in index:
                 labels[pid] = label
     return labels

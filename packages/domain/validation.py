@@ -41,7 +41,7 @@ from .supervision_levelling import (levelled_finding, round_robin_finding, sessi
                                     session_spread_policies, spread_gap, spread_policy_key, spread_tie_key)  # noqa: E501
 from .generation_scope import pooled_anchor, selected_session_ids
 from .staffing_combinations import CODE as STAFFING_COMBINATION_TARGET, membership_classes, rank_and_shortfall
-from .request_leave_provenance import effective_status
+from .request_leave_provenance import UNAVAILABLE_SAFE_MESSAGE, UNRESOLVED_SAFE_MESSAGE, effective_status
 
 # 47: bind rotation leave policies and actual-absence conflicts to validation results.
 # 48: invalidate stored checks for actionable, grouped session overlap findings.
@@ -109,7 +109,8 @@ from .request_leave_provenance import effective_status
 # 129: weekly duty strength is anchored at the duty start (#5097).
 # 130: reserved engine tuple for PR #5372 after syncing origin/main.
 # 131: day pairing limits, weekday and slot rotation, conditional quota numbers and stepped supervision cadence.
-ENGINE_VERSION = "manual-core-131"
+# 132: post-midnight hours stay counted on a dated quota line's last night (#4669).
+ENGINE_VERSION = "manual-core-132"
 STAFFING_RULE_KINDS = frozenset({'minimum_cover', 'maximum_participants'})
 LEAVE_BUFFER_KINDS = frozenset({'approved_leave', 'recorded_leave'})
 OVER_MAXIMUM = {"MAXIMUM_PARTICIPANTS", "SCOPED_PARTICIPANT_LIMIT"}
@@ -3650,9 +3651,7 @@ def attendance_blockers(data, shift, definition, person_id, a, b):
     if rotation_blocks(data, person_id, a, b):
         yield 'EXTERNAL_ROTATION', 'An away rotation makes this person unavailable to the department', a, b
     for row, lo, hi in unavailability_overlaps(data, person_id, a, b):
-        message = ('Unresolved unavailability overlaps the scheduled participation; resolve its source before assigning'
-                   if effective_status(row, a) == 'unresolved'
-                   else 'Known unavailability overlaps the scheduled participation; no private reason is disclosed')
+        message = UNRESOLVED_SAFE_MESSAGE if effective_status(row, a) == 'unresolved' else UNAVAILABLE_SAFE_MESSAGE
         yield 'UNAVAILABLE', message, lo, hi
 
 

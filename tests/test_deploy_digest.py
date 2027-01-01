@@ -970,6 +970,10 @@ def test_release_workflow_contracts_and_security_hygiene():
     assert "promote_production" in dispatch_inputs
     assert "rollback_digest" in dispatch_inputs
     assert "attested_digest" in dispatch_inputs and "release_tag" in dispatch_inputs
+    assert "release_notes" in dispatch_inputs
+    assert dispatch_inputs["release_notes"]["type"] == "string"
+    assert dispatch_inputs["release_notes"]["required"] is False
+    assert dispatch_inputs["release_notes"]["default"] == ""
     assert dispatch_inputs["rollback_digest"]["type"] == "string"
     assert dispatch_inputs["rollback_digest"]["required"] is False
     assert dispatch_inputs["rollback_digest"]["default"] == ""
@@ -1297,6 +1301,16 @@ def test_release_workflow_job_graph_conditions_dispatch_only_verified_images():
         assert running("workflow_dispatch", ref=ref, targets="stg") == [plan, build, "agent_access", dispatch]
     assert running("workflow_dispatch", skip_deploy=True) == [plan, build]
     assert dispatch not in running("workflow_dispatch", skip_deploy=True, targets="dev stg prod")
+
+    # CalVer post-live tags are a strict no-op: only plan-release runs.
+    calver_noop = running(
+        "push",
+        ref="refs/tags/v2026.12.30.1",
+        mode="calver_tag_noop",
+        targets="",
+        build_res="skipped",
+    )
+    assert calver_noop == [plan]
 
     # Only a tag or manual staging build may run candidate code, even if a CI call requests staging.
     for event in ("workflow_run", "push", "pull_request", "schedule"):
@@ -2097,6 +2111,99 @@ exit 0
     assert kv_rc["run_stg"] == "true"
     assert kv_rc["run_prod"] == "false"
 
+    # 4b. Post-live CalVer tag (vYYYY.MM.DD.N): no-op guard skips build/deploy/release.
+    _, kv_calver, sum_calver = run_bash(
+        plan_script,
+        {
+            "EVENT_NAME": "push",
+            "GITHUB_SHA": sha3,
+            "GITHUB_REF": "refs/tags/v2026.12.30.1",
+            "GITHUB_REF_NAME": "v2026.12.30.1",
+            "EXPECTED_CI_HEAD_SHA": "",
+            "SKIP_DEPLOY": "false",
+            "PROMOTE_PRODUCTION": "false",
+            "ROLLBACK_DIGEST": "",
+            "ROLLBACK_TARGET": "stg",
+            "PRIOR_LKGR_JSON": lkgr3_text,
+        },
+    )
+    assert kv_calver["mode"] == "calver_tag_noop"
+    assert kv_calver["deployable_changed"] == "false"
+    assert kv_calver["change_reason"] == "calver_tag_noop"
+    assert kv_calver["run_dev"] == "false"
+    assert kv_calver["run_stg"] == "false"
+    assert kv_calver["run_prod"] == "false"
+    assert "CalVer Release Tag (No-Op)" in sum_calver
+
+    # 4c. workflow_dispatch(attested_digest) accepts CalVer vYYYY.MM.DD.N (N >= 1)
+    # and rejects invalid CalVer calendar dates, seq 0, and stray release_notes.
+    _, kv_calver_disp, sum_calver_disp = run_bash(
+        plan_script,
+        {
+            "EVENT_NAME": "workflow_dispatch",
+            "GITHUB_SHA": sha3,
+            "GITHUB_REF": "refs/heads/main",
+            "EXPECTED_CI_HEAD_SHA": "",
+            "SKIP_DEPLOY": "false",
+            "PROMOTE_PRODUCTION": "false",
+            "ATTESTED_DIGEST": PRIOR_DIGEST,
+            "RELEASE_TAG": "v2026.12.30.1",
+            "RELEASE_NOTES": "",
+            "ROLLBACK_DIGEST": "",
+            "ROLLBACK_TARGET": "stg",
+            "PRIOR_LKGR_JSON": lkgr3_text,
+        },
+    )
+    assert kv_calver_disp["mode"] == "digest_release"
+    assert kv_calver_disp["deployable_changed"] == "false"
+    assert kv_calver_disp["release_tag"] == "v2026.12.30.1"
+    assert kv_calver_disp["target_commit_sha"] == sha1
+    assert kv_calver_disp["run_dev"] == "false"
+    assert kv_calver_disp["run_stg"] == "false"
+    assert kv_calver_disp["run_prod"] == "false"
+    assert "v2026.12.30.1" in sum_calver_disp
+
+    for bad_tag in ("v2026.02.31.1", "v2026.12.30.0", "2026.12.30.1"):
+        bad_disp, _, _ = run_bash(
+            plan_script,
+            {
+                "EVENT_NAME": "workflow_dispatch",
+                "GITHUB_SHA": sha3,
+                "GITHUB_REF": "refs/heads/main",
+                "EXPECTED_CI_HEAD_SHA": "",
+                "SKIP_DEPLOY": "false",
+                "PROMOTE_PRODUCTION": "false",
+                "ATTESTED_DIGEST": PRIOR_DIGEST,
+                "RELEASE_TAG": bad_tag,
+                "RELEASE_NOTES": "",
+                "ROLLBACK_DIGEST": "",
+                "ROLLBACK_TARGET": "stg",
+                "PRIOR_LKGR_JSON": lkgr3_text,
+            },
+            check=False,
+        )
+        assert bad_disp.returncode != 0, bad_tag
+
+    stray_notes, _, _ = run_bash(
+        plan_script,
+        {
+            "EVENT_NAME": "workflow_dispatch",
+            "GITHUB_SHA": sha3,
+            "GITHUB_REF": "refs/heads/main",
+            "EXPECTED_CI_HEAD_SHA": "",
+            "SKIP_DEPLOY": "false",
+            "PROMOTE_PRODUCTION": "false",
+            "ATTESTED_DIGEST": "",
+            "RELEASE_TAG": "",
+            "RELEASE_NOTES": "### New\n- Stray note",
+            "ROLLBACK_DIGEST": "",
+            "ROLLBACK_TARGET": "stg",
+            "PRIOR_LKGR_JSON": lkgr3_text,
+        },
+        check=False,
+    )
+    assert stray_notes.returncode != 0
+
     # 5. Manual workflow_dispatch on main vs non-main branch (non-rollback)
     _, kv_disp_main, _ = run_bash(
         plan_script,
@@ -2247,3 +2354,325 @@ exit 0
 
     gh_calls = gh_log.read_text(encoding="utf-8")
     assert f"attestation verify oci://{REPO}@{PRIOR_DIGEST} --repo ShiftEZ-ai/shiftez" in gh_calls
+
+
+@pytest.mark.skipif(not BASH, reason="bash required to execute workflow step scripts")
+def test_publish_attested_release_calver_tag_and_notes_execution(tmp_path):
+    """Execute publish-attested-release step with stub docker/gh to verify
+    read-before-create annotated CalVer tags strictly precede GHCR tagging,
+    GHCR tag idempotency and digest-mismatch fail-closed guards,
+    idempotent release reuse, and strict/fallback markdown notes."""
+    jobs = yaml.safe_load(RELEASE_WORKFLOW.read_text(encoding="utf-8"))["jobs"]
+    assert jobs["github-release"]["permissions"] == {"contents": "write"}
+    pub_job = jobs["publish-attested-release"]
+    step = next(
+        s for s in pub_job["steps"]
+        if s.get("name") == "Tag the already-attested image and create the release"
+    )
+    script = step["run"]
+    tag_obj_sha = "d" * 40
+    other_commit = "e" * 40
+
+    def run_case(
+        *,
+        ref_mode: str = "missing",
+        docker_mode: str = "missing",
+        readback: str = "stored",
+        source_kind: str = "manifest",
+        registry: Path | None = None,
+        rel_exists: bool = False,
+        release_notes: str = "",
+        release_tag: str = "v2026.12.30.1",
+    ):
+        case = Path(tempfile.mkdtemp(dir=tmp_path))
+        registry = registry or case / "registry_digest"
+        calls_file = case / "gh_calls"
+        events_file = case / "events"
+        notes_copy = case / "notes.md"
+        _write_executable(
+            case / "docker",
+            f"""#!/usr/bin/env bash
+printf 'docker\\0' >> "{events_file}"
+printf '%s\\0' "$@" >> "{events_file}"
+printf '\\n\\0' >> "{events_file}"
+if [[ "$1" == "buildx" && "$2" == "imagetools" && "$3" == "inspect" ]]; then
+  [[ "$4" == "{REPO}:{release_tag}" && "$5" == "--format" && "$6" == '{{{{json .Manifest.Digest}}}}' ]] || exit 2
+  mode="{docker_mode}"
+  if [[ -f "{registry}" ]]; then mode="{readback}"; fi
+  case "$mode" in
+    stored)
+      cat "{registry}"
+      exit 0
+      ;;
+    empty)
+      exit 0
+      ;;
+    malformed)
+      echo '"{TARGET_DIGEST}""'
+      exit 0
+      ;;
+    missing)
+      echo "ERROR: {REPO}:{release_tag}: not found" >&2
+      exit 1
+      ;;
+    descriptor_missing)
+      echo "ERROR: could not fetch content descriptor {PRIOR_DIGEST}" \\
+        "(application/vnd.oci.image.config.v1+json) from remote: not found" >&2
+      exit 1
+      ;;
+    other_tag)
+      echo "ERROR: {REPO}:{release_tag}-other: not found" >&2
+      exit 1
+      ;;
+    mixed_success)
+      echo "ERROR: unauthorized" >&2
+      echo '"{TARGET_DIGEST}"'
+      exit 0
+      ;;
+    mixed_error|mixed_output|wrong_exit)
+      echo "ERROR: {REPO}:{release_tag}: not found" >&2
+      if [[ "$mode" == mixed_error ]]; then echo "ERROR: unauthorized" >&2; fi
+      if [[ "$mode" == mixed_output ]]; then echo '"{PRIOR_DIGEST}"'; fi
+      if [[ "$mode" == wrong_exit ]]; then exit 2; fi
+      exit 1
+      ;;
+    manifest_unknown)
+      echo "ERROR: manifest unknown" >&2
+      exit 1
+      ;;
+    same_digest)
+      printf '"%s"\\n' "{TARGET_DIGEST}"
+      exit 0
+      ;;
+    different_digest)
+      printf '"%s"\\n' "{PRIOR_DIGEST}"
+      exit 0
+      ;;
+    inspect_error)
+      echo "ERROR: 503 Service Unavailable" >&2
+      exit 1
+      ;;
+    unauthorized)
+      echo "ERROR: unauthorized: denied" >&2
+      exit 1
+      ;;
+  esac
+fi
+if [[ "$1" == "buildx" && "$2" == "imagetools" && "$3" == "create" ]]; then
+  # Model Buildx's default conversion of a single manifest to a new index.
+  digest="{TARGET_DIGEST}"
+  if [[ "$4" == "--prefer-index=false" ]]; then
+    shift
+  elif [[ "{source_kind}" == "manifest" ]]; then
+    digest="{PRIOR_DIGEST}"
+  fi
+  [[ "$4" == "--tag" && "$5" == "{REPO}:{release_tag}" && "$6" == "{REPO}@{TARGET_DIGEST}" && $# == 6 ]] || exit 2
+  printf '"%s"\\n' "$digest" > "{registry}"
+  exit 0
+fi
+echo "Unexpected docker args: $*" >&2
+exit 1
+""",
+        )
+        _write_executable(
+            case / "git",
+            """#!/usr/bin/env bash
+case "$1" in
+  tag) echo "v0.1.9"; exit 0 ;;
+  merge-base) exit 0 ;;
+  log) echo "chore: internal maintenance"; exit 0 ;;
+esac
+exit 0
+""",
+        )
+        _write_executable(
+            case / "gh",
+            f"""#!/usr/bin/env bash
+printf 'gh\\0' >> "{events_file}"
+printf '%s\\0' "$@" >> "{events_file}"
+printf '\\n\\0' >> "{events_file}"
+printf '%s\\0' "$@" >> "{calls_file}"
+printf '\\n\\0' >> "{calls_file}"
+if [[ "$1" == "api" ]]; then
+  if [[ "$2" == "--method" ]]; then
+    if [[ "$4" == *"/git/tags" ]]; then
+      echo '{{"sha":"{tag_obj_sha}"}}'
+      exit 0
+    fi
+    if [[ "$4" == *"/git/refs" ]]; then
+      echo '{{"ref":"refs/tags/{release_tag}"}}'
+      exit 0
+    fi
+  elif [[ "$2" == *"/git/ref/tags/"* ]]; then
+    case "{ref_mode}" in
+      missing)
+        echo "gh: Not Found (HTTP 404)" >&2
+        exit 1
+        ;;
+      same_annotated)
+        echo '{{"object":{{"type":"tag","sha":"{tag_obj_sha}"}}}}'
+        exit 0
+        ;;
+      wrong_commit)
+        echo '{{"object":{{"type":"tag","sha":"{tag_obj_sha}"}}}}'
+        exit 0
+        ;;
+      lightweight)
+        echo '{{"object":{{"type":"commit","sha":"{COMMIT_SHA}"}}}}'
+        exit 0
+        ;;
+      api_error)
+        echo "gh: Internal Server Error (HTTP 500)" >&2
+        exit 1
+        ;;
+    esac
+  elif [[ "$2" == *"/git/tags/"* ]]; then
+    if [[ "{ref_mode}" == "wrong_commit" ]]; then
+      echo '{{"object":{{"type":"commit","sha":"{other_commit}"}}}}'
+    else
+      echo '{{"object":{{"type":"commit","sha":"{COMMIT_SHA}"}}}}'
+    fi
+    exit 0
+  fi
+fi
+if [[ "$1" == "release" && "$2" == "view" ]]; then
+  if [[ "{1 if rel_exists else 0}" == "1" ]]; then
+    echo '{{"tagName":"{release_tag}"}}'
+    exit 0
+  fi
+  echo "release not found" >&2
+  exit 1
+fi
+if [[ "$1" == "release" && "$2" == "create" ]]; then
+  prev=""
+  for arg in "$@"; do
+    if [[ "$prev" == "--notes-file" ]]; then cp "$arg" "{notes_copy}"; fi
+    prev="$arg"
+  done
+  exit 0
+fi
+echo "Unexpected gh args: $*" >&2
+exit 1
+""",
+        )
+        env = {
+            **os.environ,
+            "PATH": f"{case}{os.pathsep}{os.environ['PATH']}",
+            "IMAGE_NAME": REPO,
+            "DIGEST": TARGET_DIGEST,
+            "RELEASE_TAG": release_tag,
+            "RELEASE_NOTES": release_notes,
+            "GH_REPO": "synthetic/repo",
+            "GH_TOKEN": "synthetic",
+            "COMMIT_SHA": COMMIT_SHA,
+        }
+        res = subprocess.run(
+            [BASH or "bash", "-c", script],
+            cwd=ROOT,
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        raw = calls_file.read_text(encoding="utf-8").split("\n\0")[:-1] if calls_file.exists() else []
+        calls = [line.split("\0")[:-1] for line in raw]
+        raw_events = events_file.read_text(encoding="utf-8").split("\n\0")[:-1] if events_file.exists() else []
+        events = [line.split("\0")[:-1] for line in raw_events]
+        notes = notes_copy.read_text(encoding="utf-8") if notes_copy.exists() else ""
+        return res, calls, events, notes
+
+    # 1. Missing tag + missing GHCR tag + empty release_notes ->
+    # verifies Git tag & GHCR tag first, creates Git tag BEFORE GHCR tag, then creates release.
+    res1, calls1, events1, notes1 = run_case(ref_mode="missing", docker_mode="missing", release_notes="")
+    assert res1.returncode == 0, res1.stderr
+    idx_git_read = next(i for i, e in enumerate(events1) if e[:3] == ["gh", "api", "repos/synthetic/repo/git/ref/tags/v2026.12.30.1"])
+    idx_ghcr_read = next(i for i, e in enumerate(events1) if e[:4] == ["docker", "buildx", "imagetools", "inspect"])
+    idx_git_tag = next(i for i, e in enumerate(events1) if e[:5] == ["gh", "api", "--method", "POST", "repos/synthetic/repo/git/tags"])
+    idx_git_ref = next(i for i, e in enumerate(events1) if e[:5] == ["gh", "api", "--method", "POST", "repos/synthetic/repo/git/refs"])
+    idx_ghcr_create = next(i for i, e in enumerate(events1) if e[:4] == ["docker", "buildx", "imagetools", "create"])
+    idx_rel_create = next(i for i, e in enumerate(events1) if e[:3] == ["gh", "release", "create"])
+    assert idx_git_read < idx_ghcr_read < idx_git_tag < idx_git_ref < idx_ghcr_create < idx_rel_create
+    assert events1[idx_ghcr_create + 1] == events1[idx_ghcr_read]
+    create1 = next(c for c in calls1 if c[:2] == ["release", "create"])
+    assert "--verify-tag" in create1 and "--prerelease" not in create1
+    assert f"**Image:** `{REPO}@{TARGET_DIGEST}`" in notes1
+    assert f"**Commit:** `{COMMIT_SHA}`" in notes1
+    assert "Maintenance and reliability updates." in notes1
+
+    # 2. Missing tag + missing GHCR tag + custom strict release_notes -> preserves notes with provenance.
+    res2, _, events2, notes2 = run_case(
+        ref_mode="missing",
+        docker_mode="missing",
+        release_notes="### New\n\n- Faster schedules.",
+    )
+    assert res2.returncode == 0, res2.stderr
+    assert any(e[:4] == ["docker", "buildx", "imagetools", "create"] for e in events2)
+    assert f"**Image:** `{REPO}@{TARGET_DIGEST}`" in notes2
+    assert "### New\n\n- Faster schedules." in notes2
+
+    # 3. Existing annotated tag at matching commit + missing GHCR tag -> reuses Git tag, creates GHCR tag and release.
+    res3, calls3, events3, _ = run_case(ref_mode="same_annotated", docker_mode="missing", rel_exists=False)
+    assert res3.returncode == 0, res3.stderr
+    assert not any(c[:2] == ["api", "--method"] for c in calls3)
+    assert any(e[:4] == ["docker", "buildx", "imagetools", "create"] for e in events3)
+    assert any(c[:2] == ["release", "create"] for c in calls3)
+
+    # 4. Existing annotated tag + GHCR tag already at exact digest -> idempotent no-op for GHCR tag.
+    res4, calls4, events4, _ = run_case(ref_mode="same_annotated", docker_mode="same_digest", rel_exists=True)
+    assert res4.returncode == 0, res4.stderr
+    assert not any(c[:2] == ["api", "--method"] for c in calls4)
+    assert not any(e[:4] == ["docker", "buildx", "imagetools", "create"] for e in events4)
+    assert not any(c[:2] == ["release", "create"] for c in calls4)
+
+    res4b, calls4b, events4b, _ = run_case(ref_mode="same_annotated", docker_mode="same_digest", rel_exists=False)
+    assert res4b.returncode == 0, res4b.stderr
+    assert not any(e[:4] == ["docker", "buildx", "imagetools", "create"] for e in events4b)
+    assert any(c[:2] == ["release", "create"] for c in calls4b)
+
+    # 5. Existing Git tag pointing to different commit, lightweight tag, or API error ->
+    # fail closed BEFORE inspecting or mutating GHCR.
+    for bad_mode in ("wrong_commit", "lightweight", "api_error"):
+        res_bad, calls_bad, events_bad, _ = run_case(ref_mode=bad_mode, docker_mode="missing")
+        assert res_bad.returncode != 0, bad_mode
+        assert not any(e[0] == "docker" for e in events_bad), f"{bad_mode} must not touch GHCR"
+        assert not any(c[:2] == ["release", "create"] for c in calls_bad)
+
+    # 6. Existing GHCR registry tag pointing to a different digest -> fail closed, refuse overwrite or Git tag creation.
+    for ref_mode in ("missing", "same_annotated"):
+        res_diff, calls_diff, events_diff, _ = run_case(ref_mode=ref_mode, docker_mode="different_digest")
+        assert res_diff.returncode != 0, ref_mode
+        assert PRIOR_DIGEST in res_diff.stderr and TARGET_DIGEST in res_diff.stderr
+        assert not any(e[:4] == ["docker", "buildx", "imagetools", "create"] for e in events_diff)
+        assert not any(c[:2] == ["api", "--method"] for c in calls_diff)
+        assert not any(c[:2] == ["release", "create"] for c in calls_diff)
+
+    # Formatted inspect can fail fetching config after resolving an existing tag.
+    # Only the exact missing target permits writes. All other cases stop after the two reads.
+    for bad_docker in (
+        "descriptor_missing", "other_tag", "manifest_unknown", "mixed_error", "mixed_output",
+        "mixed_success", "wrong_exit", "inspect_error", "unauthorized", "empty", "malformed",
+    ):
+        res_err, _, events_err, _ = run_case(ref_mode="missing", docker_mode=bad_docker)
+        assert res_err.returncode != 0, bad_docker
+        assert events_err == [events1[idx_git_read], events1[idx_ghcr_read]], bad_docker
+
+    # A successful write is insufficient until the exact tag can be verified.
+    for mode in ("different_digest", "missing", "manifest_unknown", "empty", "malformed", "unauthorized"):
+        failed, calls, events, _ = run_case(readback=mode)
+        assert failed.returncode != 0, mode
+        assert [e[3] for e in events if e[0] == "docker"] == ["inspect", "create", "inspect"]
+        assert not any(c[0] == "release" for c in calls)
+
+    # After a transient readback failure, retry against the actual stored digest.
+    for kind in ("manifest", "index"):
+        registry = tmp_path / kind
+        failed, calls, events, _ = run_case(source_kind=kind, registry=registry, readback="inspect_error")
+        assert failed.returncode != 0
+        assert not any(c[0] == "release" for c in calls)
+        assert [e[3] for e in events if e[0] == "docker"] == ["inspect", "create", "inspect"]
+        assert json.loads(registry.read_text()) == TARGET_DIGEST
+        retry, calls, events, _ = run_case(ref_mode="same_annotated", source_kind=kind, registry=registry)
+        assert retry.returncode == 0, retry.stderr
+        assert [e[3] for e in events if e[0] == "docker"] == ["inspect"]
+        assert not any(c[:2] == ["api", "--method"] for c in calls)
+        assert sum(c[:2] == ["release", "create"] for c in calls) == 1

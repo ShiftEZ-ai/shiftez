@@ -72,13 +72,13 @@ const contactFieldLabel=(collection:string,key:string)=>collection==='people'&&O
   ?legacyContactLabel(key,[],bulkContext().contactTypes?.()||[]):'';
 export const bulkFieldLabel=(collection:string,key:string)=>contactFieldLabel(collection,key)||registry(collection)?.fields[key]?.label||registry(collection)?.columns?.[key]?.label||humane(key);
 const fieldLabel=bulkFieldLabel;
-function valueText(collection:string,key:string,v:unknown):string{
+function valueText(collection:string,key:string,v:unknown,label?:(spec:FieldSpec,value:string)=>string|undefined):string{
   if(v===null||v===undefined||v===''||(Array.isArray(v)&&!v.length))return EMPTY_DASH;
   if(isStructured(key,v))return recordText(key,v,knownName);
-  if(Array.isArray(v))return v.map(x=>valueText(collection,key,x)).join(', ');
+  if(Array.isArray(v))return v.map(x=>valueText(collection,key,x,label)).join(', ');
   if(typeof v==='boolean')return v?'Yes':'No';
   const s=String(v),spec=registry(collection)?.fields[key];
-  const named=spec&&choicesOf(collection,key,spec).find(c=>c.value===s)?.label;if(named)return named;
+  const named=spec&&(label?label(spec,s):choicesOf(collection,key,spec).find(c=>c.value===s)?.label);if(named)return named;
   // ends_on is stored as the day after the last day: shown as the last day included, as every date field does.
   if(/^\d{4}-\d{2}-\d{2}$/.test(s))return showDay(LAST_DAY.has(key)?lastIncludedDate(s):s);
   if(/^\d{4}-\d{2}-\d{2}T/.test(s))return departmentDateTime(s);
@@ -587,7 +587,16 @@ const HOW:Record<string,string>={set:'Set to',clear:'Clear',move_by:'Move by day
  *  day reads Until changed, as a relationship without an end does. */
 function nowValues(run:BulkRun,key:string):[string,number][]{
   const rows=(run.ids||[]).map(id=>run.rowOf?.(id)).filter((r):r is Record<string,unknown>=>!!r&&key in r);if(!rows.length)return [];
-  const m=new Map<string,number>();for(const r of rows){const v=valueText(run.collection,key,r[key]);const t=v===EMPTY_DASH?LAST_DAY.has(key)?'Until changed':'Not set':v;m.set(t,(m.get(t)||0)+1);}
+  // Choices can scan the whole catalogue. Index them only for this summary, keeping the first match as find does.
+  let labels:Map<string,string>|undefined;
+  const label=(spec:FieldSpec,value:string)=>{
+    if(!labels){
+      labels=new Map();
+      for(const c of choicesOf(run.collection,key,spec))if(!labels.has(c.value))labels.set(c.value,c.label);
+    }
+    return labels.get(value);
+  };
+  const m=new Map<string,number>();for(const r of rows){const v=valueText(run.collection,key,r[key],label);const t=v===EMPTY_DASH?LAST_DAY.has(key)?'Until changed':'Not set':v;m.set(t,(m.get(t)||0)+1);}
   const all=[...m.entries()].sort((a,b)=>b[1]-a[1]);return all.length>4?[...all.slice(0,3),[`${all.length-3} other values`,all.slice(3).reduce((a,x)=>a+x[1],0)]]:all;
 }
 /** The kind that carries field changes (the collection's edit / update / update-dates command); records whose one

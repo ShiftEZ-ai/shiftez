@@ -7,6 +7,7 @@ Every change is audited (command bus, or an audit event written here for the pub
 """
 import secrets
 from datetime import timedelta
+from types import SimpleNamespace
 from sqlalchemy import case, or_, select, update
 from sqlalchemy.exc import IntegrityError
 from packages.contracts import schemas as s
@@ -21,6 +22,7 @@ from apps.api.serialization import record
 from .access import (has_protected_explicit_role, in_department_only, managed_identity_scope, organisation_identities,
                      require_role_change, require_sign_in, require_sign_in_manager, require_unlinked_person)
 from .agent_grants import lock_agent_identity, revoke_identity_grants
+from .audit_log import record_event
 from .common import expected, history
 from .test_classification import write_classification
 
@@ -362,9 +364,16 @@ def password_problems(password, account=None, *, settings):
     return problems
 
 
-def audit(db, department_id, identity_id, action, reason, correlation_id, **detail):
-    db.add(m.AuditEvent(department_id=department_id, actor_id=identity_id, action=action, target_id=identity_id,
-                        reason=reason, detail=detail, correlation_id=correlation_id))
+def audit(db, department_id, identity_id, action, reason, correlation_id, *, link_id=None, sessions_ended=None):
+    # The affected sign-in owns this activity, even when a different organisation issued the invitation.
+    actor = SimpleNamespace(department_id=department_id, identity_id=identity_id)
+    detail = {}
+    if link_id is not None:
+        detail["link_id"] = link_id
+    if sessions_ended is not None:
+        detail["sessions_ended"] = sessions_ended
+    record_event(db, actor, action, reason=reason, target_type="identity", target_id=identity_id, detail=detail,
+                 correlation_id=correlation_id, include_client_metadata=False)
 
 
 def link_password_checks(account, password, settings):
@@ -431,7 +440,7 @@ def change_password(db, actor, value, settings, correlation_id, *, account, pass
 
 # Sign-in through the provider ------------------------------------------------------------------------------------
 
-def bind_first_sign_in(db, settings, subject, username):
+def bind_first_sign_in(db, settings, subject, username, *, correlation_id=None):
     """An accepted invitation signs in for the first time: bind the provider's real subject to the pending identity.
     The username comes from the configured provider (the one this app manages the users of), never from the browser."""
     identity = db.scalar(select(m.Identity).where(m.Identity.issuer == settings.oidc_issuer,
@@ -442,7 +451,8 @@ def bind_first_sign_in(db, settings, subject, username):
     identity.subject, identity.revision = subject, identity.revision + 1
     link = db.scalar(select(m.AccountLink).where(m.AccountLink.identity_id == identity.id).order_by(m.AccountLink.created_at.desc(), m.AccountLink.seq.desc()))
     if link:
-        audit(db, link.department_id, identity.id, "account.first_sign_in", "First sign-in bound the provider's user ID", "oidc")
+        audit(db, link.department_id, identity.id, "account.first_sign_in",
+              "First sign-in bound the provider's user ID", correlation_id)
     db.flush()
     return identity
 

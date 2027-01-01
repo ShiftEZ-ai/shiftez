@@ -1594,7 +1594,7 @@ def support_attribution(actor):
 
 
 def _new_record_event(db, actor, action, *, reason, detail, target_id=None,
-                      correlation_id=None, target_type=None, outcome="success"):
+                      correlation_id=None, target_type=None, outcome="success", include_client_metadata=True):
     """Build one audit event without adding it to the session.
 
     The request context is the sole source for transport metadata. Envelope summaries intentionally contain field
@@ -1606,9 +1606,14 @@ def _new_record_event(db, actor, action, *, reason, detail, target_id=None,
         raise ValueError("Audit outcome must be success, denied, or failure")
     context = get_request_context()
     request_id = (context.request_id if context else None) or db.info.get("request_id")
-    trace_id = (context.trace_id if context else None) or db.info.get("trace_id")
-    ip_address = context.ip_address if context else db.info.get("ip_address")
-    user_agent = context.user_agent if context else db.info.get("user_agent")
+    if include_client_metadata:
+        trace_id = (context.trace_id if context else None) or db.info.get("trace_id")
+        ip_address = context.ip_address if context else db.info.get("ip_address")
+        user_agent = context.user_agent if context else db.info.get("user_agent")
+    else:
+        # A valid trace header can itself be a credential. Only the server assigns the request ID.
+        trace_id = request_id
+        ip_address = user_agent = None
     legacy_correlation = correlation_id or db.info.get('correlation_id') or request_id or m.uid()
     department_id = getattr(actor, "department_id", None)
     organisation_id = getattr(actor, "organisation_id", None)
@@ -1632,13 +1637,14 @@ def _new_record_event(db, actor, action, *, reason, detail, target_id=None,
 
 
 def record_event(db, actor, action, *, reason, target_id=None, target_label=None, changes=None, detail=None,
-                 correlation_id=None, target_type=None, outcome="success"):
+                 correlation_id=None, target_type=None, outcome="success", include_client_metadata=True):
     """Record one audit event for a change made outside the command bus, in the caller's transaction."""
     rows = change_list(changes or {})
     evidence = {**(detail or {}), **({'target_label': target_label} if target_label else {}),
                 **({'changes': rows} if rows else {})}
     event = _new_record_event(db, actor, action, reason=reason, target_id=target_id, detail=evidence,
-                              correlation_id=correlation_id, target_type=target_type, outcome=outcome)
+                              correlation_id=correlation_id, target_type=target_type, outcome=outcome,
+                              include_client_metadata=include_client_metadata)
     db.add(event)
     return event
 

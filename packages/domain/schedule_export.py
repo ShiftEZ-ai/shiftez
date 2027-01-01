@@ -58,17 +58,31 @@ _INVALID_XML = re.compile(r"[^\x09\x0a\x0d\x20-\ud7ff\ue000-\ufffd\U00010000-\U0
 _XSTRING_ESCAPE = re.compile(r"_(?=x[0-9a-fA-F]{4}_)")
 _NEEDS_XML_ESCAPE = re.compile(r"[&<>\r\x00-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff\ufffe\uffff]|_x[0-9a-fA-F]{4}_")
 # Cell styles, by their place in cellXfs. Written year first, so no reader's locale turns a date around.
-_DATE_STYLE, _TIME_STYLE, _HEAD_STYLE = 1, 2, 3
-_STYLES = (f'<styleSheet xmlns="{_SHEET_NS}"><numFmts count="2"><numFmt numFmtId="164" formatCode="yyyy\\-mm\\-dd"/>'
+_DATE_STYLE, _TIME_STYLE, _HEAD_STYLE, _INPUT_STYLE = 1, 2, 3, 4
+
+
+def _styles(editable):
+    fill = ('<fill><patternFill patternType="solid"><fgColor rgb="FFDAF3ED"/></patternFill></fill>'
+            if editable else '')
+    field = ('<xf numFmtId="49" fontId="0" fillId="2" borderId="0" xfId="0" applyFill="1" '
+             'applyNumberFormat="1" applyProtection="1"><protection locked="0"/></xf>' if editable else '')
+    return (f'<styleSheet xmlns="{_SHEET_NS}"><numFmts count="2"><numFmt numFmtId="164" formatCode="yyyy\\-mm\\-dd"/>'
            '<numFmt numFmtId="165" formatCode="yyyy\\-mm\\-dd\\ hh:mm"/></numFmts>'
            '<fonts count="2"><font><sz val="11"/><name val="Calibri"/></font><font><b/><sz val="11"/><name val="Calibri"/></font></fonts>'
-           '<fills count="2"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill></fills>'
+           f'<fills count="{3 if editable else 2}"><fill><patternFill patternType="none"/></fill>'
+           f'<fill><patternFill patternType="gray125"/></fill>{fill}</fills>'
            '<borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders>'
-           '<cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs><cellXfs count="4">'
+           '<cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>'
+           f'<cellXfs count="{5 if editable else 4}">'
            '<xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>'
            '<xf numFmtId="164" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/>'
            '<xf numFmtId="165" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/>'
-           '<xf numFmtId="0" fontId="1" fillId="0" borderId="0" xfId="0" applyFont="1"/></cellXfs></styleSheet>')
+           '<xf numFmtId="0" fontId="1" fillId="0" borderId="0" xfId="0" applyFont="1"/>'
+           f'{field}</cellXfs></styleSheet>')
+
+
+_STYLES = _styles(False)
+_INPUT_STYLES = _styles(True)
 _EPOCH = datetime(1899, 12, 30)
 
 
@@ -548,7 +562,7 @@ def _cell(column, index, value, style=0, *, str_cache=None, dt_cache=None):
     return f'<c r="{column}{index}"{mark} t="inlineStr"><is><t xml:space="preserve">{_escape_inline_str(value, str_cache)}</t></is></c>'
 
 
-def _table_head(rows):
+def _table_head(rows, editable):
     """Before the rows of a table: its header stays in sight, and each column is as wide as what it holds, within reason."""
     if not rows:
         longest = []
@@ -560,12 +574,23 @@ def _table_head(rows):
                 size = 16 if t is datetime else len(value) if t is str else 16 if isinstance(value, datetime) else len(str(value))
                 if size > longest[i]:
                     longest[i] = size
-    cols = ''.join(f'<col min="{i}" max="{i}" width="{min(44, max(9, size + 3))}" customWidth="1"/>' for i, size in enumerate(longest, 1))
+    if editable:
+        for i, label in enumerate(rows[0]):
+            if label in editable:
+                longest[i] = max(longest[i], 16)
+    cols = ''.join(f'<col min="{i}" max="{i}" width="{min(80 if editable else 44, max(9, size + 3))}" customWidth="1"/>' for i, size in enumerate(longest, 1))
     return ('<sheetViews><sheetView workbookViewId="0"><pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/>'
             f'</sheetView></sheetViews><cols>{cols}</cols>')
 
 
-def _xlsx_workbook(sheets, *, tables=False):
+def _input_lists(columns, last):
+    lists = [f'<dataValidation type="list" allowBlank="1" showErrorMessage="1" sqref="{col}2:{col}{last}">'
+             f'<formula1>"{escape(",".join(options))}"</formula1></dataValidation>'
+             for col, options in columns.items() if options and last >= 2]
+    return f'<dataValidations count="{len(lists)}">{"".join(lists)}</dataValidations>' if lists else ''
+
+
+def _xlsx_workbook(sheets, *, tables=False, editable=None, locked_rows=frozenset()):
     """Build one strict OPC SpreadsheetML workbook with inline strings only (no formulas or hyperlinks). `tables`: each sheet
     is one table under one header, with dates as dates."""
     output = BytesIO()
@@ -590,7 +615,7 @@ def _xlsx_workbook(sheets, *, tables=False):
                         for i, _, _, path in parts)
         if tables:
             links += f'<Relationship Id="rId{len(parts) + 1}" Type="{_OFFICE_REL}/styles" Target="styles.xml"/>'
-            workbook.writestr("xl/styles.xml", _STYLES)
+            workbook.writestr("xl/styles.xml", _INPUT_STYLES if editable else _STYLES)
         workbook.writestr("xl/_rels/workbook.xml.rels", f'<Relationships xmlns="{_OPC}relationships">{links}</Relationships>')
         str_get = str_cache.get
         dt_get = dt_cache.get
@@ -599,12 +624,21 @@ def _xlsx_workbook(sheets, *, tables=False):
             with workbook.open(f"xl/{path}", "w") as sheet:
                 if tables:
                     row_iter = list(row_iter)
-                chunks = [f'<worksheet xmlns="{_SHEET_NS}">{_table_head(row_iter) if tables else ""}<sheetData>']
+                chunks = [f'<worksheet xmlns="{_SHEET_NS}">{_table_head(row_iter, editable) if tables else ""}<sheetData>']
+                inputs = {}
                 for index, values in enumerate(row_iter, 1):
                     style = _HEAD_STYLE if tables and index == 1 else 0
                     row_cells = []
                     append_cell = row_cells.append
                     for col, value in zip(ascii_uppercase, values):
+                        if editable:
+                            if value is None:  # Omit a locked blank even in an editable column.
+                                continue
+                            if index == 1:
+                                if value in editable:
+                                    inputs[col] = editable[value]
+                            else:
+                                style = _INPUT_STYLE if col in inputs and index not in locked_rows else 0
                         t = type(value)
                         if t is str:
                             escaped = str_get(value)
@@ -639,7 +673,9 @@ def _xlsx_workbook(sheets, *, tables=False):
                         sheet.write(''.join(chunks).encode())
                         chunks.clear()
                 span = f'<autoFilter ref="A1:{ascii_uppercase[len(row_iter[0]) - 1]}{len(row_iter)}"/>' if tables else ''
-                chunks.append(f'</sheetData>{span}</worksheet>')
+                protection = '<sheetProtection sheet="1" autoFilter="0" sort="0"/>' if editable else ''
+                lists = _input_lists(inputs, len(row_iter)) if editable else ''
+                chunks.append(f'</sheetData>{protection}{span}{lists}</worksheet>')
                 sheet.write(''.join(chunks).encode())
     return output.getvalue()
 
@@ -699,9 +735,12 @@ def schedule_xlsx(rows, *, findings=None, timezone="UTC", note="", dated=True, f
     return tabular_xlsx(sheets)
 
 
-def tabular_xlsx(sheets):
-    """Workbook of named tables with frozen headers and sized columns."""
-    return _xlsx_workbook(sheets, tables=True)
+def tabular_xlsx(sheets, *, editable=None, locked_rows=frozenset()):
+    """Optionally unlock text fields by header, with a tuple of choices or () for free text.
+    None leaves a locked blank. Read-only row numbers include the header as row 1.
+    Sheet protection is just an editing aid.
+    """
+    return _xlsx_workbook(sheets, tables=True, editable=editable, locked_rows=locked_rows)
 
 
 def _diagnostic_scope(cause, ev):

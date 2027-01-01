@@ -123,6 +123,16 @@ def match_key(value):
                             if not unicodedata.combining(c)).casefold().split())
 
 
+def candidate_ids(candidates: dict[str, tuple[str, str | None]]) -> dict[str, set[str]]:
+    """An unlabelled cell may be a name or a short code. Keep collisions across both."""
+    index = {}
+    for person_id, labels in candidates.items():
+        for label in labels:
+            if key := match_key(label):
+                index.setdefault(key, set()).add(person_id)
+    return index
+
+
 def people_index(db, actor, people):
     index = {"staff_number": {}, "short_code": {}, "display_name": {}, "aliases": {}}
     imported = imported_aliases(db, actor)

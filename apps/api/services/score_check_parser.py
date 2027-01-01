@@ -153,7 +153,19 @@ def _part_path(target):
     return result
 
 
-def _xlsx(data, prepared, *, times=True):
+def check_workbook_room(data: bytes, *, extra_bytes: int, total_chars: int):
+    """Reserve room for edits in a generated workbook, including the largest expanded part.
+
+    For the server's own output only. Untrusted uploads must go through prepare_score_check_file.
+    """
+    with zipfile.ZipFile(io.BytesIO(data)) as archive:
+        sizes = [part.file_size for part in archive.infolist()]
+    if (max(sizes) + extra_bytes > MAX_PART_BYTES or sum(sizes) + extra_bytes > MAX_EXPANDED_BYTES
+            or len(data) + extra_bytes > MAX_FILE_BYTES or total_chars > MAX_TEXT_CHARS):
+        raise ScoreCheckParseError('The workbook would be too large after editing')
+
+
+def _xlsx(data, prepared, *, times=True, flat_table=False):
     try:
         archive = zipfile.ZipFile(io.BytesIO(data))
     except zipfile.BadZipFile as exc:
@@ -165,6 +177,8 @@ def _xlsx(data, prepared, *, times=True):
                 or any(p.file_size > MAX_PART_BYTES or p.flag_bits & 1
                        or p.file_size > max(p.compress_size, 1) * 200 for p in parts)):
             raise ScoreCheckParseError('The expanded workbook exceeds safe archive limits')
+        if flat_table and any(p.filename.lower().endswith('.bin') for p in parts):
+            raise ScoreCheckParseError('Save a workbook without macros or embedded objects')
         workbook = _xml(archive, 'xl/workbook.xml')
         relationships = _xml(archive, 'xl/_rels/workbook.xml.rels')
         targets = {}
@@ -213,10 +227,14 @@ def _xlsx(data, prepared, *, times=True):
             if targets[rel_id] in read:
                 raise ScoreCheckParseError('Workbook sheets must not share one worksheet')
             read.add(targets[rel_id])
+            if flat_table and sheet.get('state', 'visible') != 'visible':
+                raise ScoreCheckParseError('Use visible worksheets only')
             if sheet.get('state', 'visible') in {'hidden', 'veryHidden'}:
                 continue
             prepared.sheets[name] = {}
             worksheet = _xml(archive, targets[rel_id])
+            if flat_table and worksheet.find('./{*}mergeCells/{*}mergeCell') is not None:
+                raise ScoreCheckParseError('Unmerge cells so each edit belongs to just one row and column')
             cells = worksheet.findall('./{*}sheetData/{*}row/{*}c')
             cell_count += len(cells)
             if cell_count > MAX_WORKBOOK_CELLS:
@@ -230,6 +248,8 @@ def _xlsx(data, prepared, *, times=True):
                 if cell.find('./{*}f') is not None:
                     raw = '=' + cell.findtext('./{*}f', '')
                     reason = 'Formula cells are not evaluated; replace with a value'
+                elif flat_table and kind not in ('s', 'inlineStr', '', 'n', 'd', 'str'):
+                    raise ScoreCheckParseError('Use text or dates instead of errors or logical values')
                 elif kind == 's':
                     try:
                         index = int(raw)
@@ -291,9 +311,12 @@ def _xlsx(data, prepared, *, times=True):
                             _store(prepared, name, row, col, value, reason)
 
 
-def prepare_score_check_file(data: bytes, filename: str, *, file_ref: str | None = None, times: bool = True):
+def prepare_score_check_file(data: bytes, filename: str, *, file_ref: str | None = None, times: bool = True,
+                             flat_table: bool = False):
     """Keep bounded source values and exact references for deterministic/AI validation.
 
+    `flat_table`: for editable tables, refuse hidden sheets and merged cells rather than
+    dropping sheets or propagating a value into adjacent records.
     `times`: whether a workbook cell with a date and a time keeps its time.
     The score check wants the time: a duty has a start and an end.
     The leave import wants the day: leave is entered by whole days, and other programs write a day as its midnight.
@@ -310,7 +333,7 @@ def prepare_score_check_file(data: bytes, filename: str, *, file_ref: str | None
     extension = PurePath(filename).suffix.casefold()
     if extension == '.xlsx':
         try:
-            _xlsx(data, prepared, times=times)
+            _xlsx(data, prepared, times=times, flat_table=flat_table)
         except (ValueError, OverflowError, TypeError, zipfile.BadZipFile) as exc:
             if isinstance(exc, ScoreCheckParseError):
                 raise

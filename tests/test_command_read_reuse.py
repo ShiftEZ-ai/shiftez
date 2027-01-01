@@ -111,6 +111,89 @@ def test_an_apply_saves_the_rota_row_once_with_its_check(h):
 
 
 @both
+def test_full_fingerprint_addition_reads_catalogue_once_before_writing(h, monkeypatch, record_property):
+    """Run the same authenticated preparation twice. Only the second plan reaches the writer."""
+    from apps.api.services import planning_preparation
+    from tests.clock_support import freeze_clock
+    from tests.test_shift_update_currency import edit_payload
+
+    freeze_clock(monkeypatch)
+    w = h.shift(h.workspace(), people=[])['workspace']
+    wish(h, '2026-10-04')
+    before = h.snapshot(w)
+    shift, = before['shifts']
+    person = h.seed['people'][0]
+    payload = edit_payload(w, shift, participants=[{
+        'person_id': person, 'start': shift['start'], 'end': shift['end']}])
+    prepare = planning_preparation.prepare_then_replay
+    snapshot = snapshots._domain_snapshot_cached
+    engine = h.app.state.engine
+    counts = {}
+
+    def trial(mode, kind, attempt, options):
+        reads = counts[mode] = Counter()
+        completed = False
+
+        def count(_connection, _cursor, statement, *_args):
+            if completed:
+                return
+            sql = ' '.join(statement.lower().split())
+            if sql.startswith('select distinct shifts.assignment_type_id, shifts.location_id'):
+                reads['types_and_places'] += 1
+            elif sql.startswith('select distinct shift_services.service_id'):
+                reads['services'] += 1
+            elif 'union all' in sql and 'from rule_source_bindings' in sql:
+                reads['catalogue' if 'from assignment_types' in sql else 'lineage'] += 1
+
+        def observe(db, row, *args, **kwargs):
+            nonlocal completed
+            if mode == 'fresh':
+                kwargs.pop('_prewrite', None)
+            data = snapshot(db, row, *args, **kwargs)
+            if db.info['_planning_preparation']['next_snapshot'] == 2:
+                completed = True
+            return data
+
+        with monkeypatch.context() as patch:
+            patch.setattr(snapshots, '_domain_snapshot_cached', observe)
+            event.listen(engine, 'before_cursor_execute', count)
+            try:
+                return prepare(kind, attempt, **options)
+            finally:
+                event.remove(engine, 'before_cursor_execute', count)
+
+    def measured(kind, attempt, **options):
+        assert kind == 'shift.update'
+        fresh = trial('fresh', kind, attempt, options)
+        reused = trial('reuse', kind, attempt, options)
+        for index in (0, 1):
+            assert fresh['prepared_snapshots'][index][0] == reused['prepared_snapshots'][index][0]
+            assert fresh['restored_snapshots'][index] == reused['restored_snapshots'][index]
+        assert reused['restored_snapshots'][0]['wishes'] == before['wishes'] != []
+        assert reused['restored_snapshots'][1]['focus_ids'] == []
+        return reused
+
+    key = str(uuid4())
+    with monkeypatch.context() as patch:
+        patch.setattr(planning_preparation, 'prepare_then_replay', measured)
+        saved = h.command('coordinator', 'shift.update', payload, revision=w['revision'], key=key,
+                          expected_fingerprint=before['fingerprint'], hydrate_validation=False)['workspace']
+    record_property('draft_prewrite_reads', str(counts))
+    assert counts['fresh'] == Counter(types_and_places=2, services=2, lineage=2, catalogue=2)
+    assert counts['reuse'] == Counter(lineage=1, catalogue=1)
+    assert saved['revision'] == w['revision'] + 1
+    assert [p['person_id'] for p in h.detail(w)['shifts'][0]['participants']] == [person]
+    with transaction(engine) as db:
+        row = db.get(m.Workspace, w['id'])
+        assert row.validation['fingerprint'] == snapshots.domain_snapshot(db, row)['fingerprint']
+        receipt = db.scalar(select(m.CommandReceipt).where(m.CommandReceipt.key == key))
+        audit, = db.scalars(select(m.AuditEvent).where(m.AuditEvent.action == 'shift.update'))
+        assert audit.detail['receipt_id'] == receipt.id
+    h.lifecycle(saved, 'undo')
+    assert h.detail(w)['shifts'][0]['participants'] == []
+
+
+@both
 def test_held_sessions_and_sources_build_the_same_snapshot_as_fresh_reads(h):
     w = h.shift(h.workspace())['workspace']
     wish(h, '2026-10-04', kind='prefer_off')

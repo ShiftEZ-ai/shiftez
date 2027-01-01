@@ -26,8 +26,12 @@ def edit_payload(workspace, shift, **changes):
 
 
 @pytest.mark.parametrize('h', ['sqlite', pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
-@pytest.mark.parametrize('case', ['C1', 'C2', 'C3', 'C4'])
-def test_shift_update_checks_writer_currency(h, monkeypatch, record_property, case):
+@pytest.mark.parametrize('case, full_fingerprint', [
+    *(pytest.param(case, False, id=case) for case in ('C1', 'C2', 'C3', 'C4')),
+    pytest.param('C3', True, id='expired-event-with-fingerprint'),
+    pytest.param('C4', True, id='competing-edit-with-fingerprint'),
+])
+def test_shift_update_checks_writer_currency(h, monkeypatch, record_property, case, full_fingerprint):
     engine = h.app.state.engine
     person = h.seed['people'][0]
     before_start = START - timedelta(seconds=1)
@@ -94,6 +98,7 @@ def test_shift_update_checks_writer_currency(h, monkeypatch, record_property, ca
 
     monkeypatch.setattr(commands, 'retry_write', at_writer)
     reply = coordinator.post('/api/commands', headers={'idempotency-key': key}, json={
+        **({'expected_fingerprint': h.snapshot(workspace)['fingerprint']} if full_fingerprint else {}),
         'kind': 'shift.update', 'payload': payload, 'expected_revision': workspace['revision']})
     assert before_writer is not None
     revision, stored, fresh = current()
@@ -108,6 +113,7 @@ def test_shift_update_checks_writer_currency(h, monkeypatch, record_property, ca
         # The clock changed which recurring occurrences project after preparation; replay refuses, never stores.
         assert all(row['code'] != 'RESTRICTION' for row in before_writer[2]['findings'])
     assert reply.status_code == 409
-    assert error == ('STALE_REVISION' if case == 'C4' else 'STALE_INPUTS')
+    # With a full fingerprint, writer replay checks the precondition before draft() checks the revision.
+    assert error == ('STALE_REVISION' if case == 'C4' and not full_fingerprint else 'STALE_INPUTS')
     assert revision == before_writer[0]
     assert stored == before_writer[1]

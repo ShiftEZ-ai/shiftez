@@ -3301,7 +3301,7 @@ def prepare_deferred_generation(engine, claim, settings, *, cancelled=lambda: Fa
         if sequence_binding is not None:
             from apps.api.services.planning import draft
             draft(db, actor, workspace.id, expected_revision)
-            generation_sequence.check_previous(db, workspace, sequence_binding)
+            generation_sequence.check_previous(db, workspace, sequence_binding, job.requested_by)
         requested = generation_request_from_snapshot(workspace, prior)
         value = s.JobInput.model_validate({**requested, 'diagnostic_proposal': prior.get('diagnostic_proposal', False)})
         retained_population = prior.get('planning_population')

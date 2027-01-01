@@ -553,7 +553,7 @@ jobs:
     steps: *shard_steps
 
   # Only a pull request that runs the full suite has a first stage: the tests most likely to fail, in a few shards. The
-  # other shards start only after it passes, and leave its tests out.
+  # other shards start only after it passes, and run every test, these included.
   first:
     name: First stage (${{ matrix.shard }}/${{ strategy.job-total }})
     needs: [plan, web-build]

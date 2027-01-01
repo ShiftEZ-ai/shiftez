@@ -37,8 +37,8 @@ if str(ROOT) not in sys.path:
 from scripts import ci_first_stage, ci_test_history
 from scripts.ci_review_gate import CRITICAL_PATHS, names_on
 from scripts.ci_shard_tests import (
-    MATRIX_LIMIT, STARTUP_SECONDS, WEB_BLAST_STARTUP_SECONDS, _make_postgres_audit_cache, durations, is_browser, item_names,
-    matrix, plan_shards, planned_tests, source_needs_postgres,
+    MATRIX_LIMIT, STARTUP_SECONDS, WEB_BLAST_STARTUP_SECONDS, _make_postgres_audit_cache, durations, is_browser, matrix, plan_shards,
+    source_needs_postgres,
 )
 
 CODE = ("apps", "packages", "scripts", "tests")
@@ -853,25 +853,6 @@ def write_summary(title, note):
             file.write(f"### {title}\n\n{note}\n")
 
 
-def check_complete(plan, selection, repository):
-    """Stop when the first stage lost or repeated a test. Each file is planned whole, or as each of its tests once."""
-    planned, found = planned_tests(plan), defaultdict(dict)
-    for (argument, depth), count in planned.items():
-        path, _, name = argument.partition("::")
-        name, _, part = name.partition("@")
-        number, slices = map(int, part.split("/")) if part else (1, 1)
-        if depth != "full" or count != 1 or number in found[path].setdefault((name, slices), set()):
-            raise SystemExit(f"::error::The plan does not run {argument} exactly once")
-        found[path][name, slices].add(number)
-    for path in selection:
-        names = Counter(name for name, _ in found[path])
-        complete = all(numbers == set(range(1, slices + 1)) for (_, slices), numbers in found[path].items())
-        if not complete or (names != {"": 1} and names != Counter(item_names(repository.text[path]) or ())):
-            raise SystemExit(f"::error::The plan does not run all of {path} exactly once")
-    if extra := found.keys() - set(selection):
-        raise SystemExit(f"::error::The plan runs files nobody selected: {sorted(extra)[:3]}")
-
-
 def main():
     parser = argparse.ArgumentParser(description="Select tests and write the CI shard plan.")
     parser.add_argument("--history", type=Path, default=ROOT / "ci-history/history.json")
@@ -959,23 +940,21 @@ def main():
         # Thousands of browser tests spend roughly 261s in collection before xdist starts.
         packed = max(target - WEB_BLAST_STARTUP_SECONDS, target / 4)
     selection = without_empty_unit_layers(selection, repository)
-    # Only a pull request that runs the full suite has changed paths and no selection. The full-ci label reads none.
-    first, first_shards = {}, 0
+    plan = plan_shards(selection, history, repository.needs(history), max_workers=workers, target=packed, cores=cores,
+                       read=repository.text.__getitem__)
+    # The first stage only adds shards: nothing above knows of it, so the full suite is the same with and without it. Only
+    # a pull request that runs the full suite has changed paths and no selection. The full-ci label reads no paths.
+    first = []
     if selected is None and changed:
         minutes = setting("CI_PR_FIRST_STAGE_MINUTES", FIRST_STAGE_MINUTES, float, 0, 200)
-        first_shards, seconds = ci_first_stage.budget(minutes)
-        if first_shards:
-            first = ci_first_stage.choose(selection, changed, words(edited), ci_first_stage.read_failed(options.failed_before),
-                                          repository, history, words, seconds * cores)
-    plan = plan_shards(selection, history, repository.needs(history), max_workers=workers, target=packed, cores=cores,
-                       read=repository.text.__getitem__, first=first, first_workers=first_shards)
-    if plan["first"]:
-        check_complete(plan, selection, repository)
-        note = (f"First stage: {sum(planned_tests({**plan, 'tests': [], 'browser': []}).values())} tests or files in "
-                f"{len(plan['first'])} shards. The other {len(plan['tests'])} Python and {len(plan['browser'])} browser "
-                "shards start only after it passes.")
+        first = ci_first_stage.plan(minutes, selection, set(changed), words(edited), options.failed_before, repository,
+                                    history, words, cores)
+    if first:
+        note = (f"First stage: {sum(len(shard['full']) for shard in first)} tests or files in {len(first)} shards. The full "
+                f"suite, {len(plan['tests'])} Python and {len(plan['browser'])} browser shards, starts only after they pass.")
         print(note)
         write_summary("First stage", note)
+    plan["first"] = first
     if selected is not None:  # Shards narrow their marker audit to these paths, which a full run must not.
         plan["changed"] = changed
     if draft:
@@ -1069,8 +1048,10 @@ def main():
         with open(output, "a", encoding="utf-8") as file:
             file.write(f"full_ci={json.dumps(selected is None)}\n")
             file.write(f"plan_sha256={hashlib.sha256(encoded).hexdigest()}\n")
-            for bucket in ("first", *buckets):
+            for bucket in buckets:
                 file.write(f"{bucket}={json.dumps(matrix(plan[bucket]), separators=(',', ':'))}\n")
+            kinds = [{**row, "browser": shard["bucket"] == "browser"} for row, shard in zip(matrix(first), first)]
+            file.write(f"first={json.dumps(kinds, separators=(',', ':'))}\n")
 
 
 if __name__ == "__main__":

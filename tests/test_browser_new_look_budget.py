@@ -17,6 +17,7 @@ from sqlalchemy import select
 from apps.api import models as m
 from apps.api.db import transaction
 from apps.api.services.job_slots import CHECK_KINDS, INTERACTIVE_KINDS
+from apps.api.settings import Settings
 from apps.worker.main import heartbeat, process_one
 from scripts.golden_department import day
 
@@ -238,6 +239,49 @@ WEEK_TIMINGS = """({draft, first, until}) => {
 }"""
 
 
+# Observation only. Resource Timing cannot show revision acceptance, an unobserved tail
+# or how much time starting a continuation earlier would save.
+MONTH_TIMINGS = """({draft, first, until, pageSize}) => {
+  const {start, end} = window.sample;
+  const path = '/api/workspaces/' + encodeURIComponent(draft);
+  const details = [], parts = {shifts: [], validation: []};
+  const network = r => r.responseStatus === 200 && r.transferSize > 0 && r.encodedBodySize > 0 &&
+    r.workerStart === 0 && !r.deliveryType && r.requestStart > 0 && r.startTime <= r.requestStart &&
+    r.requestStart <= r.responseStart && r.responseStart <= r.responseEnd && r.responseEnd <= end;
+  for (const r of window.timings()) {
+    if (r.initiatorType !== 'fetch' || !(start <= r.startTime && r.startTime <= end)) continue;
+    const {origin, pathname, searchParams: q} = new URL(r.name);
+    if (origin !== location.origin) continue;
+    if (pathname === path) details.push({q, r});
+    if (pathname !== path + '/parts' || !q.getAll('start').includes(first) || !q.getAll('end').includes(until)) continue;
+    for (const part of Object.keys(parts)) {
+      if (q.getAll('part').includes(part)) parts[part].push({q, r});
+    }
+  }
+  const compact = details.length === 1 && details[0].q.size === 1 &&
+    details[0].q.get('view') === 'compact' && network(details[0].r) ? details[0].r : null;
+  const metrics = {};
+  for (const [part, rows] of Object.entries(parts)) {
+    const gap = part + '_observed_gap_after_first_page_ms';
+    const both = part + '_observed_gap_after_first_page_and_compact_ms';
+    metrics[gap] = metrics[both] = null;
+    // partPath sends only part, start, end and offset. Extra or repeated fields are ambiguous.
+    if (!compact || rows.length < 2 || !rows.every(({q, r}) => q.size === 4 && network(r))) continue;
+    // Require each canonical offset exactly once, including zero, regardless of completion order.
+    const pages = new Map(rows.map(({q, r}) => [q.get('offset'), r]));
+    if (rows.some((_, i) => !pages.has(String(i * pageSize)))) continue;
+    const firstEnd = pages.get('0').responseEnd;
+    pages.delete('0');
+    const next = Math.min(...Array.from(pages.values(), r => r.startTime));
+    const bothEnd = Math.max(firstEnd, compact.responseEnd);
+    if (next < bothEnd) continue;
+    metrics[gap] = Math.round((next - firstEnd) * 10) / 10;
+    metrics[both] = Math.round((next - bothEnd) * 10) / 10;
+  }
+  return metrics;
+}"""
+
+
 def golden_clinic_with_week_start(h, size, record_property):
     flag(h, legacy=False)
     clinic = seed_synthetic(h, size, 'clinic', seed=0)
@@ -263,7 +307,8 @@ def test_golden_clinic_routes_and_consecutive_saves(browser, live_server, h, rec
     auth = storage_state(live_server, h.client('coordinator').cookies, harness=h, role='coordinator')
     assert auth is not None
     grid = '#schedule-view:not([data-reading])'
-    edit = f"{day(2)}?edit={draft['id']}&look=new"
+    anchor = dt.date.fromisoformat(day(2))
+    edit = f"{anchor}?edit={draft['id']}&look=new"
     routes = [
         ('month', f'schedule/month/{edit}', f'{grid} .wl-month .wl-line[data-session]'),
         ('people_days', f'schedule/people/{edit}', f'{grid} .people-grid [data-row-person]'),
@@ -288,12 +333,19 @@ def test_golden_clinic_routes_and_consecutive_saves(browser, live_server, h, rec
             expect(page.locator('#main [role=alert]')).to_have_count(0)
             if name == 'week':
                 reads_settled(page)
-                anchor = dt.date.fromisoformat(day(2))
                 first = anchor - dt.timedelta(days=(anchor.weekday() - week_start) % 7)
                 week = {'draft': draft['id'], 'first': first.isoformat(), 'until': (first + dt.timedelta(days=7)).isoformat()}
                 for key, value in page.evaluate(WEEK_TIMINGS, week).items():
                     record_property(f'cold_week_{key}', value)
                 saved = assign_twice(page, targets, record_property)
+            elif name == 'month':
+                from .test_browser_home import month_start
+
+                month = {'draft': draft['id'], 'first': month_start(anchor).isoformat(),
+                         'until': month_start(anchor, 1).isoformat(),
+                         'pageSize': Settings.from_env().workspace_read_page_size}
+                for key, value in page.evaluate(MONTH_TIMINGS, month).items():
+                    record_property(f'cold_month_{key}', value)
         finally:
             context.close()
     actual = {s['id']: [p['person_id'] for p in s['participants']] for s in h.detail(draft)['shifts']}

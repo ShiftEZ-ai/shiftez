@@ -1,6 +1,8 @@
 """Webhook management safeguards, using synthetic destinations and keys only."""
 from contextlib import contextmanager
 from datetime import UTC, datetime
+import json
+from pathlib import Path
 from types import SimpleNamespace
 
 from fastapi import FastAPI
@@ -13,7 +15,7 @@ from apps.api.auth import Actor
 from apps.api.data_crypto import decrypt_secret
 from apps.api.db import organisation_engine, transaction
 from apps.api.errors import Problem
-from apps.api.services import webhook_management as management, webhooks
+from apps.api.services import audit_log, webhook_management as management, webhooks
 from packages.contracts import schemas as s
 
 ENDPOINTS = "/api/webhooks/endpoints"
@@ -21,8 +23,21 @@ DESTINATION = "https://sink.example.test/private-path?token=synthetic"
 ACTOR = Actor("admin", "dept", "org", "Synthetic", frozenset({"admin"}), None, "session")
 
 
+@pytest.fixture
+def audit_actors(monkeypatch):
+    actors = []
+    record = audit_log.record_event
+
+    def capture(db, actor, *args, **kwargs):
+        actors.append(actor)
+        return record(db, actor, *args, **kwargs)
+
+    monkeypatch.setattr(audit_log, "record_event", capture)
+    return actors
+
+
 @pytest.mark.parametrize("outcome", ["delivered", "rejected", "exception"])
-def test_ping_only_retries_the_receipt(monkeypatch, outcome):
+def test_ping_only_retries_the_receipt(monkeypatch, outcome, audit_actors):
     endpoint = SimpleNamespace(id="endpoint", revision=2, state="active", url=DESTINATION)
     settings = SimpleNamespace(rate_webhook_ping_per_minute=3)
     events, committed = [], []
@@ -38,7 +53,7 @@ def test_ping_only_retries_the_receipt(monkeypatch, outcome):
         assert bound == "org"
         for pending in ([], committed):
             events.append("record")
-            result = save(SimpleNamespace(execute=lambda statement: None, add=pending.append))
+            result = save(SimpleNamespace(execute=lambda statement: None, add=pending.append, info={}))
         return result
 
     def send(row, versions, config, key, payload):
@@ -63,12 +78,42 @@ def test_ping_only_retries_the_receipt(monkeypatch, outcome):
     assert events == ["read", "closed", "limited", "read", "closed", "send", "record", "record"]
     assert result == {"status": "delivered" if outcome == "delivered" else "failed",
                       "http_status": {"delivered": 204, "rejected": 400, "exception": None}[outcome]}
-    assert [row.action for row in committed] == ["webhook.endpoint.ping"]
-    assert committed[0].detail == {"revision": 2, **result}
+    assert audit_actors == [ACTOR, ACTOR]
+    receipt, = committed
+    assert (receipt.action, receipt.target_id) == ("webhook.endpoint.ping", endpoint.id)
+    assert (receipt.actor_id, receipt.department_id, receipt.correlation_id) == ("admin", "dept", "correlation")
+    assert receipt.detail == {"revision": 2, **result}
+    assert receipt.reason == "Tested webhook endpoint"
     monkeypatch.setattr(management, "enforce", lambda *_: setattr(endpoint, "state", "disabled"))
     with pytest.raises(Problem, match="disabled"):
         management.ping(object(), lambda _: ACTOR, endpoint.id, value, settings, "correlation")
     assert events.count("send") == 1
+
+
+def test_subscription_audit_retains_actor_and_safe_revision_details(audit_actors):
+    endpoint = SimpleNamespace(id="endpoint", state="active", url=DESTINATION)
+    sub = SimpleNamespace(id="sub", endpoint_id=endpoint.id, event_type="sample", catalog_version=1,
+                          state="active", revision=2)
+    reads = iter([endpoint, object(), sub])
+    committed = []
+    db = SimpleNamespace(scalar=lambda _: next(reads), flush=lambda: None, add=committed.append,
+                         info={"correlation_id": "transaction"})
+    value = s.WebhookSubscriptionInput(event_type=sub.event_type, catalog_version=1, expected_revision=2)
+    webhooks.subscribe(db, ACTOR, endpoint.id, value, "request", expected_revision=value.expected_revision)
+    assert audit_actors == [ACTOR]
+    receipt, = committed
+    assert (receipt.action, receipt.target_id) == ("webhook.subscription.save", sub.id)
+    assert (receipt.actor_id, receipt.department_id, receipt.correlation_id) == ("admin", "dept", "request")
+    assert receipt.detail == {"endpoint_id": endpoint.id, "catalog_version": 1, "revision": 3}
+    assert receipt.reason == "Webhook subscription changed"
+
+
+def test_webhook_endpoint_client_lengths_match_input_schema():
+    fields = s.WebhookEndpointInput.model_json_schema()["properties"]
+    lengths = {name: {"min": fields[name]["minLength"], "max": fields[name]["maxLength"]}
+               for name in ("name", "url")}
+    source = Path("apps/web/src/generated.ts").read_text(encoding="utf-8")
+    assert f"export const WEBHOOK_ENDPOINT_FIELDS = {json.dumps(lengths)} as const;" in source
 
 
 def test_authorise_before_dns_and_recheck_at_every_write_attempt(monkeypatch):

@@ -285,6 +285,12 @@ def render():
             out[name] = {'title': info.title, 'help': info.description, 'default': info.default, 'min': meta['ge'], 'max': meta['le'],
                          'integer': info.annotation is int}
         return out
+    endpoint = schemas["WebhookEndpointInput"]["properties"]
+    endpoint_lengths = {
+        name: {"min": endpoint[name]["minLength"], "max": endpoint[name]["maxLength"]}
+        for name in ("name", "url")
+    }
+    content += "export const WEBHOOK_ENDPOINT_FIELDS = " + json.dumps(endpoint_lengths) + " as const;\n"
     content += "export const WEBHOOK_ROTATION_FIELDS = " + json.dumps(described(s.WebhookRotationInput, ('grace_seconds',))) + " as const;\n"
     content += "export const WISH_PRIORITY_FIELDS = " + json.dumps(described(s.ScoringSettings, ('wish_priority_decay', 'wish_granted_credit', 'wish_history_periods'))) + " as const;\n"
     content += "export const GENERATION_FILL_FIELDS = " + json.dumps(described(s.GenerationOptions, ('fill_tier_time_share', 'first_round_fill_time_share'))) + " as const;\n"

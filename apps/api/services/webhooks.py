@@ -13,6 +13,7 @@ from sqlalchemy import func, select, tuple_
 from apps.api import models as m, oidc
 from apps.api.data_crypto import decrypt_secret
 from apps.api.errors import require
+from apps.api.services import audit_log
 from apps.api.services.common import expected
 
 DELIVERY_TIMEOUT = 8.0
@@ -89,10 +90,11 @@ def subscribe(db, actor, endpoint_id, value, correlation_id="", *, expected_revi
         row.catalog_version, row.state = value.catalog_version, "active"
         row.revision += 1
     db.flush()
-    db.add(m.AuditEvent(department_id=actor.department_id, actor_id=actor.identity_id, action="webhook.subscription.save",
-                        target_id=row.id, reason="Webhook subscription changed",
-                        detail={"endpoint_id": endpoint.id, "catalog_version": row.catalog_version, "revision": row.revision},
-                        correlation_id=correlation_id or m.uid()))
+    audit_log.record_event(
+        db, actor, "webhook.subscription.save", target_id=row.id, reason="Webhook subscription changed",
+        detail={"endpoint_id": endpoint.id, "catalog_version": row.catalog_version, "revision": row.revision},
+        correlation_id=correlation_id,
+    )
     return subscription_view(row)
 
 

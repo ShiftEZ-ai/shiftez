@@ -16,7 +16,7 @@ from apps.api.rate_limit import enforce
 from packages.contracts import schemas as s
 from packages.domain.time import aware
 
-from . import webhooks
+from . import audit_log, webhooks
 from .common import expected
 from .webhooks import active_endpoint, scope, subscription_view
 
@@ -24,9 +24,8 @@ Endpoint, Sub, Version = m.WebhookEndpoint, m.WebhookSubscription, m.WebhookSecr
 
 
 def _audit(db, actor, correlation_id, target, action, reason, **detail):
-    db.add(m.AuditEvent(department_id=actor.department_id, actor_id=actor.identity_id, action=action,
-                        target_id=target.id, reason=reason, detail={"revision": target.revision, **detail},
-                        correlation_id=correlation_id))
+    audit_log.record_event(db, actor, action, target_id=target.id, reason=reason,
+                           detail={"revision": target.revision, **detail}, correlation_id=correlation_id)
 
 
 def _views(db, actor, endpoints):

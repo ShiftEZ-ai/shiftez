@@ -4299,11 +4299,13 @@ def create_app(settings: Settings | None = None, engine=None):
             actor = actor_for(request, db)
             return availability.list_requests(db, actor, status)
 
+    request_page_limit = 100
+
     @app.get("/api/requests/all", response_model=s.RequestListPage | s.RequestListDetail)
     def requests_all(request: Request, type: str | None = Query(None, pattern="^(leave|weekly|wish|swap|other)(,(leave|weekly|wish|swap|other))*$"),
                      status: str | None = Query(None, pattern="^(waiting|reply|accepted|open|approved|declined|withdrawn|expired|unresolved)(,(waiting|reply|accepted|open|approved|declined|withdrawn|expired|unresolved))*$"),
                      person_id: str | None = None, id: str | None = None,
-                     limit: int = Query(100, ge=1, le=200), offset: int = Query(0, ge=0, le=100000),
+                     limit: int = Query(request_page_limit, ge=1, le=200), offset: int = Query(0, ge=0, le=100000),
                      q: str | None = Query(None, max_length=200), person_ids: str | None = Query(None, max_length=20000),
                      sort_by: s.RequestSortField | None = None,
                      sort_direction: str = Query("asc", pattern="^(asc|desc)$"),
@@ -4326,15 +4328,25 @@ def create_app(settings: Settings | None = None, engine=None):
             if isinstance(cached, Response):
                 return cached
             db.info['_request_parents'] = {}
-            from .services.read_projections import cached_department
-            body = cached_department(
-                db, actor, 'requests', tag,
-                lambda: availability.list_all(
+
+            def build():
+                return availability.list_all(
                     db, actor, (type or "").split(",") if type else (),
                     (status or "").split(",") if status else (), person_id, limit, offset, id, q, people,
                     sort_by=sort_by, sort_direction=sort_direction, collection_filter=collection_filter,
-                    decided=decided, for_me=for_me),
-                audience_values=('requests', representation))
+                    decided=decided, for_me=for_me)
+
+            # Keep one durable page per audience. Arbitrary searches and pages still use the validator above.
+            default_page = (
+                limit == request_page_limit and offset == 0 and sort_by is None and sort_direction == "asc"
+                and type is None and status is None and person_id is None and not people and id is None
+                and q is None and not decided and not for_me and collection_filter == s.CollectionFilter()
+            )
+            if default_page:
+                from .services.read_projections import cached_department
+                body = cached_department(db, actor, 'requests', tag, build, audience_values=('requests', representation))
+            else:
+                body = build()
         return JSONResponse(jsonable_encoder(body), headers=cached)
 
     @app.get("/api/availability", response_model=s.AvailabilityList)

@@ -812,7 +812,7 @@ def create_app(settings: Settings | None = None, engine=None):
             retry_write(engine, lambda db: signup.record_delivery(db, result["signup_id"], sent, settings, correlation),
                         context={"route": "signup.delivery"})
             signup.require_delivery(sent)
-        return result
+        return s.OrganisationSignupAccepted(status="accepted")
 
     @app.post("/api/signup/verify", response_model=s.OrganisationSignupVerification)
     def verify_organisation_signup(data: s.OrganisationSignupVerificationInput, request: Request):

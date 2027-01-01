@@ -72,6 +72,17 @@ def test_missing_identity_or_relay_and_invalid_store_are_closed(platform, monkey
     assert not organisation_signup.policy(None, platform).available
 
 
+def test_public_signup_receipt_only_accepts_a_neutral_status():
+    receipt = s.OrganisationSignupAccepted
+    schema = receipt.model_json_schema(mode="serialization")
+    assert set(schema["properties"]) == {"status"}
+    assert schema["properties"]["status"]["const"] == "accepted"
+    assert schema["required"] == ["status"] and schema["additionalProperties"] is False
+    assert receipt(status="accepted").model_dump() == {"status": "accepted"}
+    with pytest.raises(ValidationError):
+        receipt.model_validate({"status": "accepted", "signup_id": "private"})
+
+
 @pytest.mark.parametrize("field", ["accepted_terms", "accepted_privacy"])
 @pytest.mark.parametrize("bad", [None, False, 1, "true"])
 def test_consent_is_required_and_literal(field, bad):

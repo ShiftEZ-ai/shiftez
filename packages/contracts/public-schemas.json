@@ -137413,29 +137413,14 @@
   "OrganisationSignupAccepted": {
     "additionalProperties": false,
     "properties": {
-      "signup_id": {
-        "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
-        "title": "Signup Id",
-        "type": "string"
-      },
       "status": {
-        "enum": [
-          "pending",
-          "already_pending"
-        ],
+        "const": "accepted",
         "title": "Status",
-        "type": "string"
-      },
-      "expires_at": {
-        "format": "date-time",
-        "title": "Expires At",
         "type": "string"
       }
     },
     "required": [
-      "signup_id",
-      "status",
-      "expires_at"
+      "status"
     ],
     "title": "OrganisationSignupAccepted",
     "type": "object"

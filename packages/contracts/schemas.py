@@ -10063,9 +10063,7 @@ class OrganisationSignupInput(Schema):
 
 
 class OrganisationSignupAccepted(Schema):
-    signup_id: ID
-    status: Literal['pending', 'already_pending']
-    expires_at: AwareDatetime
+    status: Literal["accepted"]
 
 
 class OrganisationSignupVerificationInput(Schema):

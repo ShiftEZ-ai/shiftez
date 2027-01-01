@@ -13,6 +13,7 @@ from apps.api.main import create_app
 from apps.api.rate_limit import counter_key
 from apps.worker import email_delivery
 from packages.contracts import schemas as s
+from packages.domain.time import aware
 from .clock_support import freeze_clock
 from .test_accounts import anonymous, users_file
 from .test_billing_plans import PLAN
@@ -54,6 +55,11 @@ def token_from(h):
     return parse_qs(link.fragment)["token"][0]
 
 
+def assert_accepted(response):
+    assert response.status_code == 200
+    assert response.json() == {"status": "accepted"}
+
+
 def test_public_policy_is_available_only_with_a_trial_and_complete_configuration(h, signup):
     client = signup()
     assert client.get(POLICY).json() == {"available": False}
@@ -77,19 +83,25 @@ def test_accepted_only_after_send_no_secret_and_no_second_invite(h, signup, capl
     client = signup()
     add_plan(h)
     response = client.post(REQUEST, json=SIGNUP)
-    assert response.status_code == 200
-    accepted = response.json()
-    assert set(accepted) == {"signup_id", "status", "expires_at"} and accepted["status"] == "pending"
-    assert s.OrganisationSignupAccepted.model_validate(accepted).expires_at == m.now() + timedelta(hours=12)
+    assert_accepted(response)
     token = token_from(h)
-    again = client.post(REQUEST, json={**SIGNUP, "email": SIGNUP["email"].upper()})
-    assert again.json() == {**accepted, "status": "already_pending"} and len(h.mail) == 1
+    again = anonymous(h).post(REQUEST, json={**SIGNUP, "email": SIGNUP["email"].upper()})
+    assert_accepted(again)
+    assert again.content == response.content and len(h.mail) == 1
     with transaction(h.app.state.engine) as db:
-        row = db.get(m.OrganisationSignup, accepted["signup_id"])
+        row = db.scalars(select(m.OrganisationSignup)).one()
+        assert row.status == "pending" and row.email_normalized == SIGNUP["email"]
+        expiry = aware(row.token_expires_at)
+        assert expiry == m.now() + timedelta(hours=PUBLISHED["verification_hours"])
         assert row.token_hash == digest(token) and token not in repr(vars(row))
         audit = list(db.scalars(select(m.OrganisationSignupAudit)))
+        assert {a.signup_id for a in audit} == {row.id}
         assert {a.action for a in audit} == {"requested", "mail_sent"}
         assert token not in repr([vars(a) for a in audit])
+        for reply in (response, again):
+            headers = str(reply.headers.multi_items())
+            for private in (row.id, token, "pending", expiry.isoformat(), expiry.isoformat().replace("+00:00", "Z")):
+                assert private not in headers
     verified = client.post(VERIFY, json={"token": token})
     assert verified.status_code == 200 and verified.json()["status"] == "promoted"
     assert verified.json()["admin_invite_link"].startswith(h.settings.public_origin + "/invite/")
@@ -103,15 +115,25 @@ def test_stale_consent_cannot_promote_or_be_silently_refreshed(h, signup):
     add_plan(h)
     client = signup()
     assert client.post(REQUEST, json={**SIGNUP, "accepted_terms": False}).status_code == 422
-    first = client.post(REQUEST, json=SIGNUP).json()
+    first = client.post(REQUEST, json=SIGNUP)
+    assert_accepted(first)
     old = token_from(h)
+    with transaction(h.app.state.engine) as db:
+        first_id = db.scalars(select(m.OrganisationSignup.id)).one()
     client = signup(signup_privacy_version="privacy-v2")
     for path, payload in ((VERIFY, {"token": old}), (REQUEST, SIGNUP)):
         refused = client.post(path, json=payload)
         assert refused.status_code == 409 and refused.json()["error"]["code"] == "SIGNUP_CONSENT_STALE"
     assert users_file(h) == {} and len(h.mail) == 1
     renewed = client.post(REQUEST, json={**SIGNUP, "privacy_version": "privacy-v2"})
-    assert renewed.json()["signup_id"] != first["signup_id"] and len(h.mail) == 2
+    assert_accepted(renewed)
+    assert renewed.content == first.content and len(h.mail) == 2
+    with transaction(h.app.state.engine) as db:
+        previous = db.get(m.OrganisationSignup, first_id)
+        assert previous.status == "expired" and aware(previous.token_expires_at) == m.now()
+        current = db.scalars(select(m.OrganisationSignup).where(m.OrganisationSignup.status == "pending")).one()
+        assert current.id != first_id and current.privacy_version == "privacy-v2"
+        assert current.token_hash == digest(token_from(h))
     assert client.post(VERIFY, json={"token": old}).status_code == 404
     assert client.post(VERIFY, json={"token": token_from(h)}).status_code == 200
 
@@ -139,7 +161,8 @@ def test_in_flight_and_failed_mail_never_report_success_and_retry_rotates_secret
     assert client.post(VERIFY, json={"token": failed_token}).status_code == 503
     freeze_clock(monkeypatch, m.now() + timedelta(seconds=s.EmailSettings().retry_base_seconds))
     retry = client.post(REQUEST, json=SIGNUP)
-    assert retry.status_code == 200 and len(h.mail) == 2 and token_from(h) != failed_token
+    assert_accepted(retry)
+    assert len(h.mail) == 2 and token_from(h) != failed_token
     assert client.post(VERIFY, json={"token": failed_token}).status_code == 404
     assert client.post(VERIFY, json={"token": token_from(h)}).status_code == 200
 

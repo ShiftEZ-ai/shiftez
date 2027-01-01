@@ -46,6 +46,7 @@ def test_staged_changes_are_owner_only_and_reopen_rechecks_without_saving(h):
     with transaction(h.app.state.engine) as db:
         assert db.get(m.Availability, row["id"]).retracted is False
         assert db.get(m.Availability, row["id"]).revision == row["revision"]
+        assert db.scalar(select(m.AuditEvent).where(m.AuditEvent.action == "bulk.staged.expire")) is None
 
 
 @pytest.mark.parametrize('operation, code', [('reopen', s.DATABASE_READ_TIMEOUT), ('apply', s.COMMAND_WRITE_TIMEOUT)])
@@ -124,7 +125,8 @@ def test_staged_expiry_uses_department_setting_and_writes_history_once(h):
         saved = db.get(m.BulkStaged, staged["id"])
         assert aware(saved.expires_at) == aware(saved.created_at) + timedelta(days=3)
         saved.expires_at = m.now() - timedelta(seconds=1)
-    expired = h.client("coordinator").post(f"/api/bulk/staged/{staged['id']}/reopen")
+    expired = h.client("coordinator").post(f"/api/bulk/staged/{staged['id']}/reopen",
+                                            headers={"x-trace-id": "synthetic-reopen"})
     assert expired.status_code == 200, expired.text
     assert expired.json()["expired"] is True and expired.json()["preview"] is None
     assert h.get("coordinator", "/api/bulk/staged")["count"] == 0
@@ -136,6 +138,12 @@ def test_staged_expiry_uses_department_setting_and_writes_history_once(h):
         audit = list(db.scalars(select(m.AuditEvent).where(m.AuditEvent.action == "bulk.staged.expire",
                                                         m.AuditEvent.target_id == staged["id"])))
         assert len(audit) == 1
+        entry = audit[0]
+        assert (entry.organisation_id, entry.department_id, entry.actor_id) == (
+            h.seed["organisation_id"], h.seed["department_id"], saved.owner_id)
+        assert entry.target_type == "bulk_staged" and entry.detail == {"count": 1}
+        assert entry.request_id == entry.correlation_id == expired.headers["x-correlation-id"]
+        assert entry.trace_id == "synthetic-reopen"
         notes = list(db.scalars(select(m.DefinitionHistory).where(m.DefinitionHistory.kind == "bulk_staged",
             m.DefinitionHistory.object_id == staged["id"], m.DefinitionHistory.object_revision == saved.revision)))
         assert len(notes) == 1 and "expired" in notes[0].reason

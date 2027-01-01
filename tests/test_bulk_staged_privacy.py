@@ -5,12 +5,14 @@ from uuid import uuid4
 
 import pytest
 from pydantic import ValidationError
-from sqlalchemy import select
+from sqlalchemy import event, select
+from sqlalchemy.orm import with_loader_criteria
 
 from apps.api import models as m
 from apps.api.db import transaction
 from apps.api.errors import Problem
 from apps.api.services import bulk_staged
+from apps.worker import main as worker
 from . import once_a_minute
 from .governance_support import identity
 from .test_bulk_selection import actor
@@ -192,6 +194,8 @@ def test_stage_receipt_retains_no_personal_payload_and_rehydrates_only_live_chan
     retried = h.command("coordinator", "bulk.stage", payload, key=key)
     assert retried["staged"]["status"] == "dropped" and retried["staged"]["payload"] == {}
     assert PRIVATE_REASON not in str(retried)
+    with transaction(h.app.state.engine) as db:
+        assert db.scalar(select(m.AuditEvent).where(m.AuditEvent.action == "bulk.staged.expire")) is None
 
 
 def test_partial_review_keeps_original_owner_without_disclosing_hidden_private_reason(staged_h):
@@ -253,7 +257,10 @@ def test_global_expiry_purges_every_owner_department_and_legacy_terminal_payload
     h = staged_h
     staged = keep(h)
     with transaction(h.app.state.engine, write=True) as db:
-        other = m.Department(organisation_id=h.seed["organisation_id"], name="Fictional inactive staging department")
+        organisation = m.Organisation(name="Synthetic staging organisation")
+        db.add(organisation)
+        db.flush()
+        other = m.Department(organisation_id=organisation.id, name="Fictional inactive staging department")
         db.add(other)
         db.flush()
         other_id = other.id
@@ -267,6 +274,9 @@ def test_global_expiry_purges_every_owner_department_and_legacy_terminal_payload
             rows.append(row)
         db.flush()
         ids = [row.id for row in rows]
+        expected = [(row.id, other_id, row.owner_id, organisation.id) for row in rows[1:3]]
+        expected.append((due.id, due.department_id, due.owner_id, h.seed["organisation_id"]))
+        db.info.update(correlation_id="synthetic-expiry", receipt_id="synthetic-receipt")
         assert bulk_staged.expire(db) == len(rows)
         assert bulk_staged.expire(db) == 0
     with transaction(h.app.state.engine) as db:
@@ -274,11 +284,71 @@ def test_global_expiry_purges_every_owner_department_and_legacy_terminal_payload
         assert all(row.payload == {} for row in rows)
         assert all(row.status not in {"active", "waiting"} for row in rows)
         assert {row.department_id for row in rows} == {h.seed["department_id"], other_id}
+        events = list(db.scalars(select(m.AuditEvent).where(m.AuditEvent.action == "bulk.staged.expire")
+                                 .order_by(m.AuditEvent.seq)))
+        assert [(e.target_id, e.department_id, e.actor_id, e.organisation_id) for e in events] == expected
+        assert all(e.target_type == "bulk_staged" and e.detail == {"count": 1} and
+                   e.request_id == e.trace_id == e.correlation_id == "synthetic-expiry" for e in events)
         notes = list(db.scalars(select(m.DefinitionHistory).where(m.DefinitionHistory.kind == "bulk_staged",
             m.DefinitionHistory.object_id.in_(ids))))
+        assert {note.object_id for note in notes if note.batch_id == "synthetic-receipt"} == set(ids)
         assert all("payload" not in note.snapshot and PRIVATE_REASON not in str(note.snapshot) for note in notes)
         assert any(note.snapshot["item_count"] == 1 and note.snapshot["item_kinds"] == ["availability.record"]
                    for note in notes)
+
+
+def test_worker_expiry_reads_ownership_in_one_batch(h, monkeypatch):
+    engine = h.app.state.engine
+    with transaction(engine, write=True) as db:
+        departments = [m.Department(organisation_id=h.seed["organisation_id"], name=f"Synthetic {i}") for i in range(8)]
+        db.add_all(departments)
+        db.flush()
+        for department in departments:
+            db.add(m.BulkStaged(department_id=department.id, owner_id=h.seed["identities"]["staff"],
+                                payload=absence(h), expires_at=m.now() - timedelta(days=1)))
+    reads = []
+
+    def capture(connection, cursor, statement, *_):
+        if statement.lower().startswith("select"):
+            reads.append(statement)
+
+    monkeypatch.setattr(worker, "_bulk_staged_pruned", {})
+    event.listen(engine, "before_cursor_execute", capture)
+    try:
+        assert worker.prune_bulk_staged(engine) == len(departments)
+    finally:
+        event.remove(engine, "before_cursor_execute", capture)
+    assert len(reads) == 1
+    with transaction(engine) as db:
+        events = list(db.scalars(select(m.AuditEvent).where(m.AuditEvent.action == "bulk.staged.expire")))
+        assert len(events) == len(departments)
+        assert all(e.organisation_id == h.seed["organisation_id"] and e.outcome == "success" and
+                   e.schema_version == 1 and e.request_id == e.trace_id == e.correlation_id == "bulk-staged-expiry"
+                   for e in events)
+
+
+def test_expiry_refuses_missing_department_before_purging(h):
+    staged = keep(h)
+    with transaction(h.app.state.engine, write=True) as db:
+        due = db.get(m.BulkStaged, staged["id"])
+        due.expires_at = m.now() - timedelta(days=1)
+        visible = m.Department(organisation_id=h.seed["organisation_id"], name="Synthetic visible department")
+        db.add(visible)
+        db.flush()
+        earlier = m.BulkStaged(department_id=visible.id, owner_id=due.owner_id, payload=absence(h),
+                               expires_at=due.expires_at - timedelta(days=1))
+        db.add(earlier)
+        db.flush()
+
+        @event.listens_for(db, "do_orm_execute")
+        def hide_department(state):
+            state.statement = state.statement.options(with_loader_criteria(m.Department, m.Department.id != due.department_id))
+
+        with pytest.raises(RuntimeError, match="organisation"):
+            bulk_staged.expire(db)
+        assert earlier.status == "active" and earlier.payload == absence(h)
+        assert due.status == "waiting" and due.payload == staged["payload"]
+        assert db.scalar(select(m.AuditEvent).where(m.AuditEvent.action == "bulk.staged.expire")) is None
 
 
 def test_list_omits_expired_backlog_beyond_one_cleanup_batch(staged_h, monkeypatch):
@@ -296,6 +366,11 @@ def test_list_omits_expired_backlog_beyond_one_cleanup_batch(staged_h, monkeypat
         rows = list(db.scalars(select(m.BulkStaged).where(m.BulkStaged.id.in_([row["id"] for row in expired]))))
         assert sum(row.status == "expired" and row.payload == {} for row in rows) == 1
         assert sum(row.status == "waiting" and bool(row.payload) for row in rows) == 2
+    assert h.get("credentialer", "/api/bulk/staged")["count"] == 0
+    with transaction(h.app.state.engine) as db:
+        entry = db.scalars(select(m.AuditEvent).where(m.AuditEvent.action == "bulk.staged.expire",
+                           m.AuditEvent.actor_id == h.seed["identities"]["credentialer"])).one()
+        assert db.get(m.BulkStaged, entry.target_id).owner_id == h.seed["identities"]["coordinator"]
 
 
 def test_anonymise_scrubs_owned_direct_indirect_and_pending_stages_but_keeps_unrelated(staged_h):

@@ -313,40 +313,49 @@ def _history(db, actor, rows, reason):
             batch_id=db.info.get("receipt_id")))
 
 
-def expire(db, department_id=None, actor_id=None, *, staged_id=None):
+def expire(db, department_id=None, actor_id=None, *, staged_id=None, support_grant_id=None):
     """Worker housekeeping purges due payloads across owners/departments, in bounded batches."""
-    query = select(m.BulkStaged).where(or_(
+    from .audit_log import record_event
+
+    # Keep unresolvable departments visible so the whole batch fails before any payload is purged.
+    query = select(m.BulkStaged, m.Department.organisation_id).outerjoin(m.Department).where(or_(
         and_(m.BulkStaged.status.in_(("active", "waiting")), m.BulkStaged.expires_at <= m.now()),
         and_(m.BulkStaged.status.in_(("applied", "expired", "dropped")), cast(m.BulkStaged.payload, String) != "{}")))
     if department_id is not None:
         query = query.where(m.BulkStaged.department_id == department_id)
     if staged_id is not None:
         query = query.where(m.BulkStaged.id == staged_id)
-    rows = [row for row in db.scalars(query.order_by(m.BulkStaged.expires_at, m.BulkStaged.seq).limit(min(EXPIRE_BATCH_SIZE, EXPIRE_BATCH)))
+    query = query.order_by(m.BulkStaged.expires_at, m.BulkStaged.seq).limit(min(EXPIRE_BATCH_SIZE, EXPIRE_BATCH))
+    rows = [(row, organisation_id) for row, organisation_id in db.execute(query)
             if row.payload or row.status in {"active", "waiting"}]
+    if any(not organisation_id for _, organisation_id in rows):
+        raise RuntimeError("Cannot expire staged changes without a department organisation")
+    correlation_id = db.info.get("correlation_id") or (None if actor_id else "bulk-staged-expiry")
+    expiry_reason = "Unapplied bulk changes expired"
     expired_rows, closed_rows = [], []
-    for row in rows:
+    for row, organisation_id in rows:
         expired = row.status in {"active", "waiting"}
         row.status, row.revision = "expired" if expired else row.status, row.revision + 1
-        reason = "Unapplied bulk changes expired" if expired else "Private staged payload removed"
         if expired:
-            db.add(m.AuditEvent(department_id=row.department_id, actor_id=actor_id or row.owner_id,
-                action="bulk.staged.expire", target_id=row.id, reason=reason,
-                detail={"count": len(row.payload.get("items", []))},
-                correlation_id=db.info.get("correlation_id", "bulk-staged-expiry")))
+            audit_actor = SimpleNamespace(department_id=row.department_id, organisation_id=organisation_id,
+                                          identity_id=actor_id or row.owner_id, support_grant_id=support_grant_id)
+            record_event(db, audit_actor, "bulk.staged.expire", target_type="bulk_staged", target_id=row.id,
+                         reason=expiry_reason, detail={"count": len(row.payload.get("items", []))},
+                         correlation_id=correlation_id)
         (expired_rows if expired else closed_rows).append(row)
     actor = SimpleNamespace(identity_id=actor_id) if actor_id else None
     if expired_rows:
-        _history(db, actor, expired_rows, "Unapplied bulk changes expired")
+        _history(db, actor, expired_rows, expiry_reason)
     if closed_rows:
         _history(db, actor, closed_rows, "Private staged payload removed")
-    for row in rows:
+    for row, _ in rows:
         row.payload = {}
     return len(rows)
 
 
-def _expire(db, actor):
-    return expire(db, department_id=actor.department_id, actor_id=actor.identity_id)
+def _expire(db, actor, *, staged_id=None):
+    return expire(db, department_id=actor.department_id, actor_id=actor.identity_id, staged_id=staged_id,
+                  support_grant_id=getattr(actor, "support_grant_id", None))
 
 
 def _owned(db, actor, staged_id, owner_only=False):
@@ -432,7 +441,7 @@ def list_mine(db, actor, settings, *, limit=None, offset=0):
 def reopen(db, actor, staged_id, settings):
     from . import bulk
     row = _owned(db, actor, staged_id)
-    expire(db, department_id=actor.department_id, actor_id=actor.identity_id, staged_id=row.id)
+    _expire(db, actor, staged_id=row.id)
     if row.status == "expired":
         return {"staged": record(row), "preview": None, "expired": True}
     require(row.status in {"active", "waiting"}, "BULK_STAGED_CLOSED", "This staged change is no longer active", 409)

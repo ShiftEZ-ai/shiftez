@@ -180,9 +180,14 @@ button,input,select,textarea{font:inherit;color:inherit;transition:background-co
 button{cursor:pointer}
 /* Disabled is tokens, never opacity (WCAG 1.4.3): the colours sit in the Disabled state block at the end of this file. */
 button:disabled,button.is-disabled,button[aria-disabled=true],:is(select,input)[aria-disabled=true]{cursor:not-allowed}
-/* DL-007 (dom.ts unavailable): an action that can't be used now says why in words after it. */
+/* DL-007 (dom.ts sayWhy): what stops an action is a quiet note beside it, never loose words. */
 .why-unavailable{font-size:var(--text-xs);color:var(--muted);font-weight:400}
-.topbar .why-unavailable:not(.sr-only){min-width:13ch;line-height:1.2;text-wrap:balance}  /* wraps to two lines beside its button before it is squeezed out of the bar */
+.why-unavailable:not(.sr-only,.held){padding:var(--space-0-5) var(--space-2);border-radius:var(--r-sm);background:var(--subtle)}
+.topbar .why-unavailable:not(.sr-only,.held){min-width:13ch;line-height:1.2;text-wrap:balance}  /* wraps to two lines beside its button before it is squeezed out of the bar */
+/* A held step that only has to wait wears a clock; its words are its tip, its description and what a press says. */
+.why-unavailable.held{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+[data-held-why]{position:relative}
+[data-held-why]::after{content:'';position:absolute;top:0;right:0;width:13px;height:13px;border:1px solid var(--surface);border-radius:var(--r-full);background:linear-gradient(var(--surface),var(--surface)) 5px 2px/1.5px 4.5px no-repeat,linear-gradient(var(--surface),var(--surface)) 5px 5px/4px 1.5px no-repeat,var(--warn)}
 :focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 /* Forced colours focus outline lives in the Forced colours block under @layer utilities. */
 /* The page's main area takes focus after a route change (so screen readers start there); it is a landmark, not a control: no ring. */
@@ -8242,7 +8247,7 @@ input.switch::before{content:'';position:absolute;inset:min(0px,calc(50% - var(-
   .ops-dot,.status-dot.off::before,.ct-status.off::before,.rc-dot.none,.rc-dot.unchecked{forced-color-adjust:none;background:Canvas;border:1.5px solid GrayText;box-shadow:none}
   .ops-tile.ok .ops-dot{forced-color-adjust:none;background:CanvasText;border:1px solid CanvasText;box-shadow:none}
   .ops-tile.warn .ops-dot,.rc-dot.warn,.dirty-dot{forced-color-adjust:none;background:Canvas;border:2px solid Highlight;box-shadow:none}
-  .ops-tile.err .ops-dot,.rc-dot.err,.connection.offline::before,.nav-dot,.shell[data-nav=rail] .sidebar:not(.peek) .nav button.has-badge::after,.auto-button.has-proposal::after,.note-item:not(.read)::before,.version-pill-dot{forced-color-adjust:none;background:Highlight;border:1px solid CanvasText;box-shadow:none}
+  .ops-tile.err .ops-dot,.rc-dot.err,.connection.offline::before,.nav-dot,.shell[data-nav=rail] .sidebar:not(.peek) .nav button.has-badge::after,.auto-button.has-proposal::after,[data-held-why]::after,.note-item:not(.read)::before,.version-pill-dot{forced-color-adjust:none;background:Highlight;border:1px solid CanvasText;box-shadow:none}
   .version-pill{border:1px solid ButtonText;color:ButtonText}
   .badge,.role-chip,.tag-chip,.code-chip,.rp{border:1px solid CanvasText}
   .rp.except,.tag-chip.rc-not{border:1px dashed CanvasText}

@@ -12,7 +12,7 @@ from apps.api.auth import Actor
 from apps.api.errors import Problem
 from apps.api.services import checkouts, payment_providers as providers
 from apps.api.settings import Settings
-from packages.contracts.schemas import INVOICE_LIMITS
+from packages.contracts.schemas import INVOICE_LIMITS, MAX_DB_INT
 from .api_command_cases import DATA_KEY_ATTR
 from .clock_support import freeze_clock
 
@@ -21,6 +21,7 @@ URL = "https://pay.example.test/invoice"
 PATH = "/api/billing/notices/organisation/synthetic"
 KEY = "sk_test_synthetic_same"
 OTHER = "sk_test_other_same"
+OVERSIZED = (MAX_DB_INT + 1, 2**63)
 
 
 @pytest.fixture
@@ -61,6 +62,26 @@ def test_page_reuse_requires_a_current_generation_and_valid_lifetime(checkout):
     page.token = prepared.token
     account.row.secret_ciphertext = checkouts.encrypt_secret(OTHER, checkouts.SECRET_CONTEXT, settings)
     assert isinstance(checkouts.prepare(db, actor, settings), checkouts.Prepared)
+
+
+@pytest.mark.parametrize("amount", OVERSIZED)
+def test_checkout_limit_applies_before_creation_and_reuse(checkout, amount):
+    db, actor, settings, account = checkout
+    account.owed = amount
+    with pytest.raises(Problem) as error:
+        checkouts.prepare(db, actor, settings)
+    assert (error.value.status, error.value.code) == (409, "CHECKOUT_AMOUNT_LIMIT")
+
+    account.owed = MAX_DB_INT
+    prepared = checkouts.prepare(db, actor, settings)
+    assert prepared.page.amount_minor == MAX_DB_INT
+    checkouts.keep(db, actor, prepared, providers.Page(REFERENCE, URL), settings)
+    assert checkouts.prepare(db, actor, settings) == URL
+    # A matching page issued before the limit must not be handed out again.
+    account.pages[0].amount_minor = account.owed = amount
+    with pytest.raises(Problem) as error:
+        checkouts.prepare(db, actor, settings)
+    assert error.value.code == "CHECKOUT_AMOUNT_LIMIT"
 
 
 @pytest.mark.parametrize("change", [
@@ -155,23 +176,27 @@ def test_each_payment_must_belong_to_the_invoice(monkeypatch, current, status):
     ({"status": "paid"}, 500), ({"status": "paid", "captured": 0}, 500), ({"status": "paid", "captured": 500}, 500),
     ({"status": "captured", "captured": 500}, 500), ({"status": "captured", "captured": 300}, 300),
     ({"status": "captured", "captured": 1}, 1), ({"status": "authorized", "captured": 0}, None),
+    ({"status": "paid", "amount": MAX_DB_INT}, MAX_DB_INT),
+    ({"status": "captured", "amount": MAX_DB_INT, "captured": MAX_DB_INT}, MAX_DB_INT),
+    ({"status": "captured", "amount": MAX_DB_INT, "captured": 300}, 300),
 ])
 def test_only_settled_amounts_are_received(monkeypatch, fields, expected):
     provider = providers.Moyasar(KEY)
-    invoice = providers.Invoice(REFERENCE, URL, 500, "SAR", PATH, True)
     payment = {"id": "payment", "amount": 500, "currency": "SAR", **fields}
+    invoice = providers.Invoice(REFERENCE, URL, payment["amount"], "SAR", PATH, True)
     response = {"id": REFERENCE, "status": "initiated", "payments": [payment]}
     monkeypatch.setattr(provider, "_call", lambda *args: response)
     payments = () if expected is None else (providers.Received("payment", expected, "SAR"),)
     assert provider.look_up(invoice) == providers.Outcome(payments, False)
 
 
-INVALID_AMOUNTS = (None, "300", True, 300.0, 1.5, 0, -1, float("inf"), float("-inf"), float("nan"))
+INVALID_AMOUNTS = (None, "300", True, 300.0, 1.5, 0, -1, float("inf"), float("-inf"), float("nan"), *OVERSIZED)
 
 
 @pytest.mark.parametrize("fields", [
     {"status": "captured", "amount": 500}, {"status": "captured", "captured": 300},
     {"status": "captured", "amount": 500, "captured": 501},
+    *({"status": "captured", "amount": value, "captured": value} for value in OVERSIZED),
     *({"status": "captured", "amount": 500, "captured": value} for value in INVALID_AMOUNTS),
     *({"status": "captured", "amount": value, "captured": 1} for value in INVALID_AMOUNTS),
     *({"status": "paid", "amount": value} for value in INVALID_AMOUNTS),

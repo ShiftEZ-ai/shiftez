@@ -11,7 +11,7 @@ from uuid import UUID
 import httpx
 
 from apps.api.errors import Problem
-from packages.contracts.schemas import INVOICE_LIMITS
+from packages.contracts.schemas import INVOICE_LIMITS, MAX_DB_INT
 
 TIMEOUT = 15
 
@@ -138,7 +138,7 @@ class Moyasar:
         """A direct sale can report captured=0. A capture can settle less than the authorization."""
         amount = payment['amount']
         captured = payment.get('captured', 0)
-        if type(amount) is not int or amount <= 0 or type(captured) is not int:
+        if type(amount) is not int or not 0 < amount <= MAX_DB_INT or type(captured) is not int:
             raise ValueError('Invalid payment amount')
         if payment['status'] == 'paid' and captured in (0, amount):
             return amount

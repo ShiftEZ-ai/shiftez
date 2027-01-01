@@ -11,6 +11,7 @@ from apps.api import models as m
 from apps.api.db import transaction
 from apps.api.services import checkouts, payment_providers
 from apps.worker import main as worker
+from packages.contracts.schemas import MAX_DB_INT
 from .api_command_cases import DATA_KEY_ATTR
 from .test_billing_invoices import REASON, account, pay, run_worker, set_up
 from .test_billing_plans import SELLER, choose, save_plan
@@ -100,6 +101,48 @@ def test_a_balance_is_paid_on_the_providers_page_and_recorded_once(h, provider):
     assert seen["balance_minor"] == 0 and len(seen["payments"]) == 1 and not seen["checkout_open"]
     assert seen["invoices"][0]["status"] == "paid"
     assert open_page(h, 409)["error"]["code"] == "NOTHING_TO_PAY"
+
+
+def test_large_balance_can_be_paid_online_after_a_partial_payment(h, provider):
+    set_up(h, tax_rate_bp=10_000)
+    choose(h, save_plan(h, price_minor=MAX_DB_INT // 2 + 1, person_price_minor=0))
+    connect(h)
+    error = open_page(h, 409)["error"]
+    assert error["code"] == "CHECKOUT_AMOUNT_LIMIT" and "partial payment" in error["message"]
+    assert provider.asked == []
+    seen = account(h)
+    assert seen["balance_minor"] == seen["invoices"][0]["total_minor"] == MAX_DB_INT + 1
+    assert not seen["checkout_open"] and not seen["payments"]
+
+    pay(h, 1)
+    open_page(h)
+    page, = provider.pages.values()
+    assert page["amount"] == MAX_DB_INT
+    provider.pay(page)
+    assert notify(h, page).status_code == 204
+    seen = account(h)
+    assert seen["balance_minor"] == 0 and seen["invoices"][0]["status"] == "paid"
+    assert sorted(p["amount_minor"] for p in seen["payments"]) == [1, MAX_DB_INT]
+
+
+def test_oversized_payment_leaves_only_its_page_unsettled(h, provider):
+    owed = owing(h)
+    connect(h)
+    open_page(h)
+    pay(h, 1)
+    open_page(h)
+    first, second = provider.pages.values()
+    provider.pay(first)
+    first["payments"][0]["amount"] = 2**63
+    provider.pay(second)
+
+    reply = h.client("billing").post("/api/billing/checkout/refresh")
+    assert reply.status_code == 502 and reply.json()["error"]["code"] == "PAYMENT_PROVIDER_UNAVAILABLE"
+    seen = account(h)
+    assert seen["checkout_open"] and seen["balance_minor"] == 0
+    assert sorted(p["amount_minor"] for p in seen["payments"]) == [1, owed - 1]
+    with transaction(h.app.state.engine) as db:
+        assert db.scalars(select(m.BillingCheckout.reference).where(m.BillingCheckout.closed.is_(False))).one() == first["id"]
 
 
 @pytest.mark.parametrize("captured,owed,status", [(300, 200, "open"), (500, 0, "paid")])

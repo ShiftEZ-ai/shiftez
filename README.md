@@ -67,11 +67,29 @@ python scripts/dev.py
 
 The development server listens on `http://127.0.0.1:8000` (pass `--port <port>` to change it) and runs both the FastAPI app and the background worker in the foreground.
 
-After modifying shared contracts in `packages/contracts/schemas.py`, regenerate the TypeScript definitions:
+After changing shared schemas or API definitions, regenerate the contracts for both `apps/web` and `apps/web-v2` and commit the updated files.
 
 ```bash
 npm run contracts
 ```
+
+## Internal metrics
+
+Set a random `METRICS_TOKEN` of at least 32 characters or mount it with `METRICS_TOKEN_FILE`.
+Without a token, the API returns 404 for `GET /metrics`. Scrape with bearer authentication over a protected
+connection. The default format is Prometheus text 0.0.4. Request `application/openmetrics-text` for OpenMetrics 1.0.
+
+Scrape each long-running job worker separately. Set its token and `ROTA_WORKER_METRICS_PORT` (default 0, disabled)
+and collect `/metrics` on loopback from the same network namespace. The API and workers keep separate counters
+that reset on restart. Queue depth and oldest queued age cover the same shared backlog on every worker, so use
+the maximum across workers. The same applies to `worker_delivery_backlog`, which counts failed and retrying
+email and push deliveries by channel and state. Heartbeat age is per worker and reports `+Inf` until its first recorded heartbeat.
+Use `http_requests_total` and `worker_retry_events_total` for service alerts. They aggregate across organisations
+so a full per-organisation counter cannot hide new errors or retries. When route detail fills, HTTP counters and
+latency histograms retain each status class under method `OTHER` and route `/api/__overflow__` or `/__overflow__`.
+Worker retries exclude earlier scheduling steps, manual continuations and orderly handovers.
+Restrict scrape access to trusted operators
+because `organisation_resource_requests_total` and `worker_job_attempts_total` can include organisation IDs.
 
 ## Synthetic Departments
 
@@ -90,7 +108,7 @@ Use a fresh demo database for each set. The seeder waits whenever the server's r
 ## Running Tests & Checks
 
 ```bash
-# TypeScript typecheck + contract sync check
+# Typecheck apps/web and check both web clients for contract drift
 npm run check
 
 # Individual frontend checks

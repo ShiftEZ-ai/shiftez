@@ -42,7 +42,7 @@ _schedule_etags: OrderedDict = OrderedDict()
 _operational_cache: OrderedDict = OrderedDict()
 _SCHEDULE_CACHE_LOCK = Lock()
 _DAYS_ETAG_VERSION = "days-v7"  # Department filters exclude anonymous assignments.
-_SESSIONS_ETAG_VERSION = "v12"  # Staff see anonymous counts for people outside their department.
+_SESSIONS_ETAG_VERSION = "v13"  # Staff see anonymous counts for people outside their department.
 
 
 def _sessions_representation(planner: bool) -> str:

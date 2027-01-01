@@ -8,7 +8,7 @@ from sqlalchemy import select
 
 from apps.api import models as m
 from apps.api.db import transaction
-from apps.api.services.schedule_view import staff_department_shifts
+from apps.api.services import schedule_view
 from packages.domain.time import aware
 from .clock_support import freeze_clock
 from .governance_support import identity
@@ -85,7 +85,7 @@ def test_supervisor_reference_follows_department_scope_without_changing_the_duty
             {'id': 'paired', 'person_id': 'supervisor'}]
     duty = {'id': 'shift', 'participants': rows}
     for permitted in ({'mine'}, {'mine', 'supervisor'}):
-        [shown] = staff_department_shifts(actor, [duty], {'shift': rows}, permitted=permitted, everyone=everyone)
+        [shown] = schedule_view.staff_department_shifts(actor, [duty], {'shift': rows}, permitted=permitted, everyone=everyone)
         if 'supervisor' in permitted:
             assert shown['participants'] == rows
             assert 'staffing' not in shown
@@ -96,12 +96,21 @@ def test_supervisor_reference_follows_department_scope_without_changing_the_duty
 
 
 @pytest.mark.parametrize('paired', [False, True])
-def test_staff_roster_counts_but_never_identifies_outside_colleagues(department, paired):
+def test_staff_roster_counts_but_never_identifies_outside_colleagues(department, paired, monkeypatch):
     h = department
     outside, _, hidden, visible, _, publication_id = shared_duty(h, paired=paired)
     staff, colleague, _ = h.seed['people']
+    client = h.client('staff')
     for everyone in (False, True):
-        body = h.get('staff', WINDOW + ('&include_colleagues=true' if everyone else ''))
+        path = WINDOW + ('&include_colleagues=true' if everyone else '')
+        # v12 already shipped booking-aware lead marks, before department redaction.
+        with monkeypatch.context() as old:
+            old.setattr(schedule_view, '_SESSIONS_ETAG_VERSION', 'v12')
+            previous = client.get(path).headers['etag']
+        refreshed = client.get(path, headers={'If-None-Match': previous})
+        assert refreshed.status_code == 200 and refreshed.headers['etag'] != previous
+        assert client.get(path, headers={'If-None-Match': refreshed.headers['etag']}).status_code == 304
+        body = refreshed.json()
         [duty] = body['shifts']
         assert all(v not in json.dumps(body) for v in (outside, hidden, HIDDEN))
         assert duty['staffing'] == {'on_duty': 3, 'anonymous': 1}

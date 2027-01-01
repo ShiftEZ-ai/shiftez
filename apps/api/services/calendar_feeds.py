@@ -198,6 +198,34 @@ def publication_calendars(db, pubs, person_id, zone):
     metadata = {}
     for row in db.execute(query.where(P.id.in_(ids))):
         metadata[row.id] = {key: value for key, value in zip(fields, row[1:] if postgres else row[1]) if value is not None}
+    from .publication_facts import calendar_duties
+    issued_duties = calendar_duties(db, pubs, person_id, zone, _read_calendar_duties)
+    per_pub = [in_force_shifts(pub, issued_duties[pub.id][0], metadata[pub.id].get('timezone') or zone) for pub in pubs]
+    flat = [{**shift, 'workspace_id': shift.get('workspace_id') or pub.workspace_id}
+            for pub, pub_shifts in zip(pubs, per_pub, strict=True) for shift in pub_shifts]
+    if flat:
+        from .leadership import qualified_lead_marks
+        flat = qualified_lead_marks(db, pubs[0].department_id, flat, publications=pubs)
+    offset = 0
+    result = []
+    for pub, pub_shifts in zip(pubs, per_pub, strict=True):
+        snapshot = metadata[pub.id]
+        count = len(pub_shifts)
+        snapshot['shifts'] = flat[offset:offset + count]
+        offset += count
+        if pub.calendar_lineage:
+            snapshot['_calendar_duty_ids'] = issued_duties[pub.id][1]
+        if pub.effective_until:
+            snapshot['effective_until'] = pub.effective_until.isoformat()
+        result.append((snapshot, pub.sequence, pub.created_at))
+    return result
+
+
+def _read_calendar_duties(db, pubs, person_id, zone):
+    """Read all misses together. A missing predecessor may appear later, so only keep complete histories."""
+    P = m.Publication
+    ids = [p.id for p in pubs]
+    postgres = db.get_bind().dialect.name == 'postgresql'
     shifts = (func.json_array_elements(P.snapshot['shifts']).table_valued(column('value', JSON), with_ordinality='ordinality', joins_implicitly=True)
               if postgres else func.json_each(P.snapshot, '$.shifts').table_valued(column('value', JSON), 'key', joins_implicitly=True)).alias('feed_shift')
     people = (func.json_array_elements(shifts.c.value['participants']) if postgres else
@@ -227,19 +255,9 @@ def publication_calendars(db, pubs, person_id, zone):
         group = grouped.setdefault(publication_id, [])
         if shift is not None:
             group.append(shift)
-    per_pub = [in_force_shifts(pub, grouped[pub.id], metadata[pub.id].get('timezone') or zone) for pub in pubs]
-    flat = [{**shift, 'workspace_id': shift.get('workspace_id') or pub.workspace_id}
-            for pub, pub_shifts in zip(pubs, per_pub) for shift in pub_shifts]
-    if flat:
-        from .leadership import qualified_lead_marks
-        flat = qualified_lead_marks(db, pubs[0].department_id, flat, publications=pubs)
-    offset = 0
-    result = []
-    for pub, pub_shifts in zip(pubs, per_pub):
-        snapshot = metadata[pub.id]
-        count = len(pub_shifts)
-        snapshot['shifts'] = flat[offset:offset + count]
-        offset += count
+    issued, complete = {}, set()
+    for pub in pubs:
+        duty_ids = {}
         if pub.calendar_lineage:
             history, seen = [], set()
             current_id = pub.id
@@ -250,14 +268,13 @@ def publication_calendars(db, pubs, person_id, zone):
                 if tracked and replace_from and previous_id in lineage:
                     cutoff = local_midnight(replace_from, lineage[previous_id][3])
                 history.append((grouped[current_id], tracked, cutoff))
-                if not tracked:
+                if not tracked or previous_id is None:
+                    complete.add(pub.id)
                     break
                 current_id = previous_id
-            snapshot['_calendar_duty_ids'] = publication_duty_ids(reversed(history), person_id)
-        if pub.effective_until:
-            snapshot['effective_until'] = pub.effective_until.isoformat()
-        result.append((snapshot, pub.sequence, pub.created_at))
-    return result
+            duty_ids = publication_duty_ids(reversed(history), person_id)
+        issued[pub.id] = grouped[pub.id], duty_ids
+    return issued, complete
 
 
 def feed_events(db, feed, since, *, department=None, organisation=None):

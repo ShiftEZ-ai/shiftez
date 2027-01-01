@@ -89,7 +89,11 @@ type Loads={ahead:()=>Promise<unknown>};
  *  calls slow; a failure waits for the press. */
 export function warm(modules:readonly Loads[],drawn:()=>Promise<unknown>=()=>Promise.resolve()){
   if(saving())return;
-  const left=[...modules],idle=(run:()=>void)=>{if('requestIdleCallback' in window)requestIdleCallback(run,{timeout:5000});else setTimeout(run,1000);};
-  const next=()=>void drawn().catch(()=>{}).then(()=>left.shift()?.ahead().then(()=>idle(next))).catch(()=>{});
+  const session=sessionKey(),left=[...modules];
+  const idle=(run:()=>void)=>{if('requestIdleCallback' in window)requestIdleCallback(run,{timeout:5000});else setTimeout(run,1000);};
+  const next=()=>void drawn().catch(()=>{}).then(()=>{
+    if(session!==sessionKey()||saving())return;
+    return left.shift()?.ahead().then(()=>idle(next));
+  }).catch(()=>{});
   idle(next);
 }

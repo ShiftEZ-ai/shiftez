@@ -194,6 +194,9 @@ def test_candidate_evidence_migration_is_additive(migration_url):
         engine.dispose()
 
 
+BIGINT_MAX = 2 ** 63 - 1
+
+
 def attach_evidence(db, job, rows, *, stored=True):
     reference = {'version': CANDIDATE_EVIDENCE_VERSION, 'count': len(rows), 'digest': digest(rows)}
     job.result = {key: value for key, value in job.result.items() if key != 'candidate_evidence'}
@@ -216,7 +219,8 @@ def test_evidence_formats_return_the_same_pages_and_permissions(request, backend
             job = m.Job(id=identifier, department_id=h.seed['department_id'], workspace_id=workspace['id'],
                 requested_by=h.seed['identities']['coordinator'], kind='generation', status='succeeded',
                 input_fingerprint='frozen', input_snapshot={}, result={'status': 'requirements_conflict',
-                                                                       'candidate_evidence': rows})
+                                                                       'candidate_evidence': rows,
+                                                                       'diagnostics': [{'candidates': rows[:4]}]})
             db.add(job)
             db.flush()
             if identifier != 'inline-evidence':
@@ -239,9 +243,19 @@ def test_evidence_formats_return_the_same_pages_and_permissions(request, backend
         assert {key: value for key, value in old.items() if key not in run_keys} == {
             key: value for key, value in new.items() if key not in run_keys}
         assert new['candidates'] == matching[2:5] and new['total'] == len(matching)
+    for url, query, matching in ((inline, 'shift_id=clinic', rows[1::2]), (external, 'shift_id=clinic', rows[1::2]),
+                                 (inline, 'diagnostic_index=0', rows[:4])):
+        path = f'{url}/evidence?{query}&limit=50'
+        first = h.get('coordinator', path)
+        assert first['candidates'] == matching and first['total'] == len(matching)
+        offset = BIGINT_MAX + 1
+        empty = h.get('coordinator', f"{path}&offset={offset}&identity={first['identity']}")
+        assert empty == {**first, 'candidates': [], 'offset': offset, 'has_more': False}
     for role in ('staff', 'approver'):
         h.get(role, external + '/evidence', status=403)
     problem = h.get('coordinator', '/api/jobs/missing-evidence/evidence', status=404)
+    assert problem['error']['code'] == 'EVIDENCE_NOT_FOUND'
+    problem = h.get('coordinator', f'/api/jobs/missing-evidence/evidence?offset={BIGINT_MAX + 1}', status=404)
     assert problem['error']['code'] == 'EVIDENCE_NOT_FOUND'
 
 
@@ -1863,12 +1877,18 @@ def test_evidence_pages_stay_bound_to_the_result_they_started_from(request, back
     for _ in range(2):
         second = h.get('coordinator', path + '50&identity=' + first['identity'])
         assert second['identity'] == first['identity'] and second['candidates'] == rows[50:]
+    # The offset itself can fit even when the exclusive end of the SQL window does not.
+    for offset in (BIGINT_MAX - 50, BIGINT_MAX - 49, BIGINT_MAX + 1):
+        empty = h.get('coordinator', path + str(offset) + '&identity=' + first['identity'])
+        assert empty == {**first, 'candidates': [], 'offset': offset, 'has_more': False}
     # Only row 51's named supervisor changes: same run, inputs, total and order.
     changed = [*rows[:50], {**rows[50], 'supervisor_person_id': 'second'}, *rows[51:]]
     with transaction(h.app.state.engine, write=True) as db:
         replace_with(db, db.get(m.Job, run), changed)
     stale = h.get('coordinator', path + '50&identity=' + first['identity'], status=409)
     assert stale['error']['code'] == 'EVIDENCE_STALE'
+    distant = path + str(BIGINT_MAX + 1) + '&identity=' + first['identity']
+    assert h.get('coordinator', distant, status=409)['error']['code'] == 'EVIDENCE_STALE'
     fresh = h.get('coordinator', path + '50')
     assert fresh['identity'] != first['identity'] and fresh['total'] == 60
     assert fresh['candidates'][0]['supervisor_person_id'] == 'second'

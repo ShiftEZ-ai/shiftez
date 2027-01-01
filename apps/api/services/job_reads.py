@@ -980,7 +980,12 @@ def evidence_page(db, job, *, phase, diagnostic_index, shift_id, offset, limit):
                                else_=candidate['shift_id'].as_string())
     page = select(candidate.label('candidate'), ordinal.label('ordinal')).select_from(m.Job).join(entries, true()).join(
         summary, true()).where(*version)
-    if shift_id:
+    # Neither storage format can reach this window. Keep the metadata and artifact checks in the same statement
+    # without binding an unrepresentable ordinal or OFFSET in either branch.
+    beyond_range = offset + limit + first > SIGNED_BIGINT_MAX
+    if beyond_range:
+        page = page.where(false())
+    elif shift_id:
         page = page.where(candidate_shift == shift_id).offset(offset)
     else:
         page = page.where(ordinal >= offset + first, ordinal < offset + limit + first)
@@ -997,7 +1002,9 @@ def evidence_page(db, job, *, phase, diagnostic_index, shift_id, offset, limit):
     if top_level:
         evidence = m.JobCandidateEvidence
         saved = select(evidence.payload.label('candidate'), evidence.ordinal).where(evidence.job_id == job.id)
-        if shift_id:
+        if beyond_range:
+            saved = saved.where(false())
+        elif shift_id:
             saved = saved.where(evidence.shift_id == shift_id).offset(offset)
         else:
             saved = saved.where(evidence.ordinal >= offset)

@@ -58,11 +58,11 @@ def test_native_grid_last_night_and_same_day_duplicates_round_trip_after_real_ce
     grid = cells[book.GRID]
     assert (grid['I1'], grid['AM1']) == ('2026-07-01', '2026-07-31')
     assert [grid[f'{c}2'] for c in 'ABCDEF'] == ['Night', 'North', 'Clinic', '21:00–06:00 (+1)', '1', '1']
-    assert grid['I2'] == grid['AM2'] == grid['I4'] == 'Alex [AL1]'
+    assert grid['I2'] == grid['AM2'] == grid['I4'] == 'AL1 · Alex'
     assert grid['E4'] == '2' and grid['H4'] != grid['H2']
     assert grid['J3'] == grid['I3'] == book.OPEN
     assert (cells[book.INFO]['B2'], cells[book.INFO]['B3']) == (DRAFT.id, '7')
-    assert cells[book.STAFF]['A2'] == 'Alex [AL1]'
+    assert cells[book.STAFF]['A2'] == 'AL1 · Alex'
     assert book.read_workbook(data, source(*reversed(sessions))) == book.WorkbookReview((), ())
     path = 'xl/worksheets/sheet1.xml'
     with ZipFile(BytesIO(data)) as archive:
@@ -97,7 +97,7 @@ def test_row_sort_keeps_source_refs_and_aliases_for_original_staff_are_noops():
     grid['I2'] = {'t': 's', 'value': 0}
     cells[book.GRID] = {ref[:-1] + {'1': '1', '2': '3', '3': '2'}[ref[-1]]: value
                         for ref, value in grid.items()}
-    result = book.read_workbook(workbook(cells, shared=['Álex [AL2]']), expected)
+    result = book.read_workbook(workbook(cells, shared=['AL2 · Álex']), expected)
     assert not result.problems
     edit, = result.edits
     assert (edit.row, edit.assignment_id, edit.covering_id) == (3, 'night-one', 'two')
@@ -193,18 +193,48 @@ def test_split_replacement_keeps_the_exact_segments_and_uses_staffing_overtime_p
     assert review(source(session), I2='Sam').edits[0].overtime
 
 
-def test_ambiguous_scope_and_colliding_staff_labels_fail_closed():
+def test_ambiguous_scope_fails_closed():
     for sessions in [(shift(), shift()), (shift(workspace_id=OTHER.id),), (shift(people=('one', 'one')),)]:
         with pytest.raises(ValueError, match='unique'):
             source(*sessions)
     with pytest.raises(ValueError, match='31 days'):
         source(shift(), end=END + timedelta(days=1))
+
+
+@pytest.mark.parametrize('extra', [
+    ('Alex', None), ('Alex', 'al1'), ('AL2', 'SC'), ('al1 · Álex', 'SC'), ('Other', 'al1 · Álex'),
+    ('Other', 'SAM'), STAFF['one'],
+])
+def test_unresolved_namesakes_and_labels_shadowed_by_names_or_codes_block_export(extra):
     with pytest.raises(ValueError, match='short codes'):
-        source(shift(), candidates={**STAFF, 'same': STAFF['one']})
+        source(shift(), candidates={**STAFF, 'same': extra})
+
+
+@pytest.mark.parametrize('extra', [(book.REMOVE, None), ('Other', '[remove]'), ('[open]', 'SC'), ('Other', book.OPEN)])
+def test_names_and_codes_cannot_represent_instructions(extra):
     with pytest.raises(ValueError, match='reserved'):
-        source(shift(), candidates={**STAFF, 'same': (book.REMOVE, None)})
-    expected = source(shift(), candidates={**STAFF, 'same': ('AL2', 'SC')})
-    assert review(expected, I2='AL2').problems[0].code == 'ambiguous_person'
+        source(shift(), candidates={**STAFF, 'same': extra})
+
+
+def test_identical_names_need_codes_and_unique_names_do_not_display_codes():
+    candidates = {'one': ('Alex', 'AL1'), 'two': ('Alex', 'AL2'), 'three': ('Sam', 'S')}
+    expected = source(shift(), candidates=candidates)
+    cells = sheets(book.build_workbook(expected))
+    assert [cells[book.STAFF][f'A{i}'] for i in range(2, 5)] == ['AL1 · Alex', 'AL2 · Alex', 'Sam']
+    assert cells[book.GRID]['I2'] == 'AL1 · Alex'
+    result = review(expected, I2='Alex', I3='S')
+    assert not result.edits
+    assert [(p.cell_ref, p.code) for p in result.problems] == [('Assignments!I2', 'ambiguous_person')]
+    for value in ('al2', 'AL2 · Alex'):
+        edit, = review(expected, I2=value).edits
+        assert (edit.person_id, edit.covering_id) == ('one', 'two')
+
+
+def test_shared_code_never_selects_between_unique_names():
+    expected = source(shift(), candidates={'one': ('Alex', 'A'), 'two': ('Ash', 'a')})
+    result = review(expected, I2='A')
+    assert not result.edits and result.problems[0].code == 'ambiguous_person'
+    assert review(expected, I2='Ash').edits[0].covering_id == 'two'
 
 
 def test_download_must_fit_the_same_bounded_reader(monkeypatch):

@@ -21,7 +21,7 @@ from packages.domain.time import aware
 from packages.domain.xlsx import xlsx_column
 
 from .score_check_parser import MAX_CELLS, MAX_ROWS, ScoreCheckParseError, check_workbook_room, prepare_score_check_file
-from .staff_import import candidate_ids, match_key
+from .staff_import import candidate_ids, distinct_person_labels, match_key
 from .staffing import fill_slot
 
 GRID = 'Assignments'
@@ -84,16 +84,18 @@ class WorkbookReview:
 
 
 def _directory(candidates):
+    labels = distinct_person_labels(
+        {pid: name for pid, (name, _) in candidates.items()},
+        {pid: code for pid, (_, code) in candidates.items()},
+    )
     matches = candidate_ids(candidates)
-    labels = {}
-    for pid, (name, code) in candidates.items():
-        label = f'{name} [{code}]' if code else name
-        labels[pid] = label
+    for pid, label in labels.items():
         matches.setdefault(match_key(label), set()).add(pid)
     if any(match_key(token) in matches for token in (OPEN, REMOVE)):
         raise ValueError('A staff label conflicts with a reserved workbook instruction')
-    if any(not match_key(label) or len(matches[match_key(label)]) != 1 for label in labels.values()):
-        raise ValueError('Give staff with identical labels different short codes before exporting')
+    # Every Staff label must resolve on paste. Even a unique name can be someone else's short code.
+    if labels.keys() != candidates.keys() or any(len(matches[match_key(label)]) != 1 for label in labels.values()):
+        raise ValueError('Resolve conflicting staff names and short codes before exporting')
     staff = [('Assignment label', 'Name', 'Short code')]
     for pid in sorted(labels, key=labels.get):
         name, code = candidates[pid]

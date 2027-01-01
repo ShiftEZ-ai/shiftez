@@ -1277,7 +1277,8 @@ export function shiftForm(ctx:Context,data:WorkspaceData,shift?:Row,like?:{shift
       // Two ideas named side by side (SR-15): Keep assigned holds this person; Lock (on the session) holds all of it.
       fixed.wrap.dataset.tip='Auto-schedule keeps this person here. Lock the session to keep everyone.';
       const supervisor=people.picker('Named supervisor',{value:prior?.supervisor_person_id||'',
-        saved:saved(prior?.supervisor_person_id),savedActive:()=>person.input.value===prior?.person_id,required:false});
+        saved:saved(prior?.supervisor_person_id),savedActive:()=>person.input.value===prior?.person_id,required:false,
+        deferUntilShown:ordinary()});
       const leadInput=el('input',{type:'checkbox',name:leadGroup,checked:Boolean(prior?.team_lead)}) as HTMLInputElement,leadWhy=el('span',{class:'hint'});
       const lead={wrap:el('label',{class:'checkbox'},leadInput,el('span',{class:'check-text'},el('span',{},'Team lead'),leadWhy)),input:leadInput};
       const syncLead=()=>{
@@ -1295,7 +1296,7 @@ export function shiftForm(ctx:Context,data:WorkspaceData,shift?:Row,like?:{shift
       const syncRow=()=>{
         const who=person.input.value?person.input.selectedOptions[0]?.textContent||'':'this participant';
         overtime.input.setAttribute('aria-label',`Overtime — ${who}`);fixed.input.setAttribute('aria-label',`Keep assigned — ${who}`);
-        supervisor.wrap.hidden=participation.input.value!=='trainee'&&!supervisor.input.value;
+        supervisor.setHidden(participation.input.value!=='trainee'&&!supervisor.input.value);
       };
       // Another person never takes over what was decided for the one before: role, overtime and Keep assigned start anew
       // (on extra cover the overtime stays with the place), and choosing the first person again brings theirs back.

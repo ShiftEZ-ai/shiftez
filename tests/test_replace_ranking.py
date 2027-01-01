@@ -958,6 +958,9 @@ def test_best_replacement_parity_for_split_consecutive_run_and_supervised_traine
     sup_shift = next(s for s in source['shifts'] if s['id'] == orig_shift['id'])
     sup_seat = {**sup_shift['participants'][0], 'id': 'sup-old-seat', 'person_id': sup_old}
     sup_shift['participants'].append(sup_seat)
+    [checked], _ = staffing.check_people(source, sup_shift, sup_seat, {trainee}, own_role=True)
+    assert checked['status'] == ('blocked' if trainee_blocked else 'ok')
+    assert any(f['code'] == 'MIN_REST' for f in checked['findings']) is trainee_blocked
     # 2. Middle shift of `other`'s 6-day consecutive run (2026-10-07): removing `other` splits [5..10] into [5..6] & [8..10].
     mid_shift = next(s for s in source['shifts'] if s['start'].startswith('2026-10-07'))
     targets = {(sup_shift['id'], sup_old): ['k-sup'], (mid_shift['id'], other): ['k-mid']}

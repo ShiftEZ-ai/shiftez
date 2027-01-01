@@ -2992,7 +2992,7 @@ def supervision_plan(index, shift, kept, candidate, info, *, selected=None, reta
                     p_key = (cand_pid, index.get('person_version', {}).get(cand_pid, 0), len(cand_mine), has_cand_wish,
                              shift['id'] if has_cand_wish else None)
                     if p_key not in p_cache:
-                        base_snap = _scoped_base(cand_shifts, include_quotas=False, include_goals=False)
+                        base_snap = _scoped_base(cand_shifts, focused_sessions=())
                         p_view = _view(base_snap, shifts=cand_shifts, focus_ids=cand_focus,
                                        person_rule_subjects={cand_pid}, skip_coverage=True,
                                        _skip_staffing_quota=True, _allow_session_cache_with_skip_coverage=True,

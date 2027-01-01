@@ -1,6 +1,7 @@
 """A handover needs a real, uninterrupted meeting between two qualified people."""
 from copy import deepcopy
 from datetime import timedelta
+from tests.unit_seed import case_seed  # noqa: F401
 LEGACY_VALIDATORS = tuple(f'manual-core-{n}' for n in range(1, 130))
 LEGACY_COMPILERS = tuple(f'cp-sat-{n}' for n in range(1, 127))
 LEGACY_ALGORITHMS = tuple(f'bounded-greedy-{n}' for n in range(1, 98))
@@ -607,11 +608,11 @@ def test_pre_handover_validation_cannot_certify_an_unchanged_rota(h):
 
 
 @pytest.mark.parametrize('previous', (*LEGACY_VALIDATORS, *LEGACY_COMPILERS, *LEGACY_ALGORITHMS))
-def test_pre_handover_job_cannot_be_applied(h, previous):
-    assert_stale_job_refused(h, previous)
+def test_pre_handover_job_cannot_be_applied(h, previous, case_seed):  # noqa: F811
+    assert_stale_job_refused(h, previous, prepare=case_seed)
 
 
-def assert_stale_job_refused(h, previous):
+def assert_stale_job_refused(h, previous, *, prepare=None):
     """A run from `previous` is stale and refused by Apply; the same run on the current scheduler applies."""
     from apps.api import models as m
     from apps.api.db import transaction
@@ -621,10 +622,15 @@ def assert_stale_job_refused(h, previous):
 
     if previous.startswith('cp-sat-'):
         use_cp_sat(h)
-    w = h.shift(h.workspace(), people=[])['workspace']
-    job = h.command('coordinator', 'job.create', {'workspace_id': w['id'], 'kind': 'generation'},
-                    revision=w['revision'])['job']
-    assert process_one(h.app.state.engine)
+
+    def generate(target):
+        w = target.shift(target.workspace(), people=[])['workspace']
+        job = target.command('coordinator', 'job.create', {'workspace_id': w['id'], 'kind': 'generation'},
+                             revision=w['revision'])['job']
+        assert process_one(target.app.state.engine)
+        return w, job
+
+    w, job = prepare(h, (assert_stale_job_refused, h.settings.generation_engine), generate) if prepare else generate(h)
     path = '/api/jobs/' + job['id']
     current = h.get('coordinator', path)['job']
     assert current['status'] == 'succeeded' and not current['result_stale']

@@ -14,6 +14,7 @@ from apps.api.snapshots import currency_hint, currency_match, feasibility_finger
 from apps.worker.main import process_one
 from packages.domain import feasibility
 from . import once_a_minute
+from .unit_seed import case_seed  # noqa: F401
 from .test_contextual_feasibility import use_checked_activation
 from .test_rule_catalogue_api import line, propose
 
@@ -404,7 +405,8 @@ def test_mixed_receipts_activate_only_through_the_current_receipt(backend, monke
                                       'digest-number', 'hint-missing', 'hint-malformed'])
 @pytest.mark.parametrize('engine', ['current', 'fairness-v12'])
 @pytest.mark.parametrize('cache', ['cold', 'invalidated', 'cached'])
-def test_missing_or_malformed_receipt_metadata_cannot_prove_currency(backend, monkeypatch, metadata, engine, cache):
+def test_missing_or_malformed_receipt_metadata_cannot_prove_currency(
+        backend, monkeypatch, metadata, engine, cache, case_seed):  # noqa: F811
     """Damages the evidence a real receipt holds: its baseline manifest, or its currency hint.
 
     Review reads that manifest only when no current canonical fingerprint projection exists, so each case
@@ -414,7 +416,9 @@ def test_missing_or_malformed_receipt_metadata_cannot_prove_currency(backend, mo
     from packages.domain.input_manifest import digest, toolchain
     h = backend
     component, version = (None, None) if engine == 'current' else ('fairness', engine)
-    rota, policy, job = stale_approval(h, monkeypatch, component, version)
+    rota, policy, job = case_seed(
+        h, (stale_approval, component, version), lambda target: stale_approval(target, monkeypatch, component, version),
+        configure=use_checked_activation)
     with transaction(h.app.state.engine, write=True) as db:
         row = db.get(m.Job, job['id'])
         frozen = deepcopy(row.input_snapshot)

@@ -2368,10 +2368,31 @@ export function roving(grid:HTMLElement,scroller:HTMLElement){
       if(!at){const box=row?.getClientRects()[0]||null;rows.set(row,at={row,box,list:[]});}at.list.push({n,i});});
     return [...rows.values()];};
   const drawnBox=(n:HTMLElement)=>n.getClientRects().length?n.getBoundingClientRect():null;
-  // Its own row's: the heading, which stays put, can lie over a row scrolled under it.
-  const rowOf=(n:HTMLElement)=>{const own=n.closest('[role=row]'),r=n.getBoundingClientRect(),level=(q:DOMRect)=>q.top<r.bottom-2&&q.bottom>r.top+2;
-    return rowsOf().filter(x=>x.row===own).flatMap(x=>x.list).flatMap(({n:m,i})=>{const q=drawnBox(m);return q&&level(q)?[{m,i,left:q.left}]:[];})
-      .sort((x,y)=>x.left-y.left||x.i-y.i).map(x=>x.m);};
+  // A sticky heading can overlap another row. Stay in the nearest row, bounded by this grid.
+  const rowEnd=(from:HTMLElement,home:boolean)=>{
+    const own=from.closest<HTMLElement>('[role=row]'),root=own&&grid.contains(own)?own:grid,r=from.getBoundingClientRect();
+    let best:HTMLElement|undefined,left=home?Infinity:-Infinity;
+    const consider=(n:HTMLElement)=>{
+      if(n.closest('[role=row]')!==own||!member(n))return;
+      const q=drawnBox(n);
+      // In DOM order, the first tie wins for Home and the last for End.
+      if(q&&q.top<r.bottom-2&&q.bottom>r.top+2&&(home?q.left<left:q.left>=left)){best=n;left=q.left;}
+    };
+    if(root!==grid&&root.matches(focusable))consider(root);
+    for(const n of root.querySelectorAll<HTMLElement>(focusable))consider(n);
+    return best;
+  };
+  const gridEnd=(home:boolean)=>{
+    const walk=document.createTreeWalker(grid,NodeFilter.SHOW_ELEMENT);
+    let n:Node|null=home?walk.nextNode():grid;
+    // Reverse document order starts at the deepest last child, before its focusable ancestors.
+    if(!home)while(walk.lastChild())n=walk.currentNode;
+    while(n&&n!==grid){
+      const item=n as HTMLElement;
+      if(item.matches(focusable)&&member(item)&&drawnBox(item))return item;
+      n=home?walk.nextNode():walk.previousNode();
+    }
+  };
   grid.addEventListener('keydown',e=>{
     const from=(e.target as HTMLElement).closest<HTMLElement>('button,[tabindex]');if(!from||grip(from)||from.closest('.wk-more')||!grid.contains(from))return;
     if(e.key==='ContextMenu'||e.key==='F10'&&e.shiftKey){
@@ -2383,8 +2404,7 @@ export function roving(grid:HTMLElement,scroller:HTMLElement){
     }
     let to:HTMLElement|undefined;
     if(e.key==='Home'||e.key==='End'){const home=e.key==='Home';
-      if(e.ctrlKey){const all=[...grid.querySelectorAll<HTMLElement>(focusable)].filter(member);to=(home?all:all.reverse()).find(drawnBox);}
-      else to=rowOf(from).at(home?0:-1);}
+      to=e.ctrlKey?gridEnd(home):rowEnd(from,home);}
     else{
       const dir=({ArrowLeft:[-1,0],ArrowRight:[1,0],ArrowUp:[0,-1],ArrowDown:[0,1]} as Record<string,number[]>)[e.key];if(!dir)return;
       const [ax,ay]=centre(from.getBoundingClientRect());let score=Infinity,at=Infinity;

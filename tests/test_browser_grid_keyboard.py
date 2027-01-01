@@ -23,6 +23,60 @@ def tab_into(page, grid):
     raise AssertionError('Tab from the toolbar never reached the grid')
 
 
+def test_grid_endpoints_skip_unrelated_rows_and_follow_live_controls(browser, live_server, h):
+    """Home/End stay with the closest row. Ctrl follows document order, stopping at the first drawn member."""
+    context, page = sign_in(browser, live_server, 'coordinator')
+    try:
+        result = page.evaluate("""async () => {
+          const {roving} = await window.importBundle('planner_week.js');
+          const grid = document.createElement('div'), host = document.createElement('div');
+          grid.setAttribute('role', 'grid');
+          grid.innerHTML = `
+            <button>First</button>
+            <div role="row"><button>Unrelated</button></div>
+            <div role="row" tabindex="-1"><button>Start</button><button>End</button>
+              <span role="row"><button>Nested</button></span></div>
+            <div tabindex="-1"><button>Last</button><button disabled>Disabled</button></div>
+            <span class="pg-more"><button class="pg-held">Folded</button></span>`;
+          roving(grid, host);
+          host.append(grid);
+          document.body.append(host);
+          const [first, other, start, end, nested, last, , folded] = grid.querySelectorAll('button');
+          const row = start.parentElement;
+          start.focus();
+          let visits = 0;
+          for (const [node, method] of [[other, 'closest'], [other.parentElement, 'getClientRects'], [grid, 'querySelectorAll']]) {
+            const original = node[method].bind(node);
+            node[method] = (...args) => { visits++; return original(...args); };
+          }
+          const press = (key, target, ctrlKey = false, prevent = true) => {
+            const event = new KeyboardEvent('keydown', {key, ctrlKey, bubbles: true, cancelable: true});
+            document.activeElement.dispatchEvent(event);
+            if (document.activeElement !== target || event.defaultPrevented !== prevent) {
+              const actual = document.activeElement;
+              throw Error(`${ctrlKey ? 'Ctrl+' : ''}${key} expected ${target.outerHTML}, got ${actual.tagName} ${actual.textContent.slice(0, 40)}, prevented=${event.defaultPrevented}`);
+            }
+          };
+          press('Home', row);
+          press('End', end);
+          press('End', end);
+          press('Home', first, true);
+          press('Home', first, true, false);
+          press('End', last, true);
+          press('End', last, true, false);
+          last.parentElement.remove();
+          start.focus();
+          press('End', nested, true);
+          const cssHidden = !folded.hidden && !folded.getClientRects().length;
+          host.remove();
+          return {visits, cssHidden};
+        }""")
+        assert result['cssHidden']
+        assert result['visits'] == 0
+    finally:
+        context.close()
+
+
 @pytest.mark.parametrize('scheme', ['light', 'dark'])
 def test_tab_enters_the_schedule_grid_at_a_cell_and_a_grip_keeps_its_focus(browser, live_server, h, scheme):
     from .test_browser_schedule import october, show

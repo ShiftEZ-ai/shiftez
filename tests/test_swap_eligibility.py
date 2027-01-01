@@ -1188,3 +1188,56 @@ def test_the_reason_nobody_can_take_a_duty_never_names_a_colleagues_protected_ti
     assert recipient(options, colleague)['message'] == "Can't take this duty."
     assert_private_time_hidden(options)
     assert options['no_eligible_recipients_reason'] == swaps.UNKNOWN_AUDIENCE_REASON
+
+
+def test_undo_reopening_directed_offer_uses_neutral_reason_for_staff_and_detailed_for_planners(h):
+    pid, first, _, _ = source_pair(h)
+    withdrawn = {}
+    roles = [('staff', 'staff')]
+    for role in ('coordinator', 'approver'):
+        name = 'also_' + role
+        identity(h, name, ['staff', role], h.seed['people'][0])
+        roles.append((name, role))
+    for actor_name, _ in roles:
+        row = h.command(actor_name, 'swap.offer', offer_payload(h, pid, first, 'give'))['swap']
+        withdrawn[actor_name] = transition(h, row, 'withdraw', actor_name)['swap']
+    h.policy({'kind': 'min_rest', 'hours': 24})
+    staff_refused = transition(h, withdrawn['staff'], 'undo', 'staff', status=422)['error']
+    assert staff_refused['code'] == 'SWAP_INELIGIBLE'
+    assert staff_refused['message'] == swaps.COLLEAGUE_NOT_FREE_MESSAGE
+    assert staff_refused['details']['findings'] == [
+        {'code': swaps.COLLEAGUE_NOT_FREE, 'message': swaps.COLLEAGUE_NOT_FREE_MESSAGE}
+    ]
+    for actor_name, _ in roles[1:]:
+        exact = transition(h, withdrawn[actor_name], 'undo', actor_name, status=422)['error']
+        assert exact['code'] == 'SWAP_INELIGIBLE'
+        assert 'MIN_REST' in {f['code'] for f in exact['details']['findings']}
+        assert exact['message'] != swaps.COLLEAGUE_NOT_FREE_MESSAGE
+
+
+@pytest.mark.parametrize('code', ['SWAP_RETURN_REQUIRED', 'SWAP_EXPIRY'])
+def test_open_offer_hides_return_required_and_expiry_for_staff_and_keeps_them_for_planners(h, code):
+    assert isinstance(swaps.SAFE_AUDIENCE_REASONS, frozenset)
+    colleague = h.seed['people'][1]
+    identity(h, 'staff_two', ['staff'], colleague)
+    for role in ('coordinator', 'approver'):
+        identity(h, 'also_' + role, ['staff', role], h.seed['people'][0])
+    if code == 'SWAP_RETURN_REQUIRED':
+        w = fast_shift(h, fast_workspace(h))['workspace']
+        pid = h.publish(w)['publication_id']
+        first = h.get('coordinator', '/api/publications/' + pid)['snapshot']['shifts'][0]['participants'][0]['id']
+    else:
+        w = fast_shift(h, fast_workspace(h, start='2026-09-19'))['workspace']
+        w = fast_shift(h, w, '2026-09-19T08:00:00+02:00', '2026-09-19T12:00:00+02:00', people=[colleague])['workspace']
+        pid, first, _, _ = publish_pair(h, w)
+    payload = {'publication_id': pid, 'assignment_id': first, 'recipient_person_id': None,
+               'expires_at': (m.now() + timedelta(days=1)).isoformat(), 'reason': 'Open exchange', 'kind': 'exchange'}
+    staff_refused = h.command('staff', 'swap.offer', payload, status=422)['error']
+    assert staff_refused['code'] == 'SWAP_NO_RECIPIENTS'
+    assert staff_refused['message'] == 'Nobody can take this duty — ask your coordinator.'
+    for role in ('coordinator', 'approver'):
+        exact = h.command('also_' + role, 'swap.offer', payload, status=422)['error']
+        assert exact['code'] == 'SWAP_NO_RECIPIENTS'
+        assert exact['message'] == (
+            'Nobody can take this duty — ask your coordinator. ' + swaps.AUDIENCE_WORDS[code]
+        )

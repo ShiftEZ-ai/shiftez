@@ -131,9 +131,11 @@ AUDIENCE_WORDS = {
     "TYPE_INACTIVE": "This duty type is inactive at that time.",
     "TYPE_VERSION_CHANGED": "The duty type has changed and needs review.",
 }
-# A single possible recipient makes even an aggregate about return duties personally identifying.
-SAFE_AUDIENCE_REASONS = {words for code, words in AUDIENCE_WORDS.items() if code not in {"SWAP_RETURN_REQUIRED", "SWAP_EXPIRY"}}
-SAFE_AUDIENCE_REASONS.update({NO_OTHER_STAFF, UNKNOWN_AUDIENCE_REASON})
+# A single possible recipient makes even an aggregate about return duties or rota-wait personally identifying.
+SAFE_AUDIENCE_REASONS = frozenset(
+    words for code, words in AUDIENCE_WORDS.items()
+    if code not in {"SWAP_RETURN_REQUIRED", "SWAP_EXPIRY", SWAP_WAITS}
+) | {NO_OTHER_STAFF, UNKNOWN_AUDIENCE_REASON}
 # Whoever would get the duty cannot have it: not free, not allowed, or on another duty then.
 HINDRANCES = RECIPIENT_DUTY_CODES | NOT_FREE_CODES | {"TIME_OVERLAP"}
 # What a whole session lacks. They name nobody: a reason about the two only where the swap itself makes it (made_by_the_swap).
@@ -2617,7 +2619,8 @@ def undo(db, actor, row, reason):
         preview = Eligibility(db, publication, reader=staff_reader(actor))
         require_eligible(preview.pair(again.first_assignment_id, again.second_assignment_id,
                                     recipient_id=recipient_person_id) if later else
-                         preview.recipient(again.first_assignment_id, recipient_person_id, aware(again.expires_at), again.kind))
+                         read_option(actor, preview.recipient(again.first_assignment_id, recipient_person_id,
+                                                              aware(again.expires_at), again.kind)))
     notice_key = f"swap:{row.id}:{row.revision}:{last.action}"
     if row.status in OPEN_STATES:  # an offer in return or a confirmation: this swap closes forward
         row.status = "withdrawn"

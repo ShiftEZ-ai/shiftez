@@ -1841,16 +1841,16 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
                     continue
                 report = reports[pid]
                 qualified_modes = modes_by_person[pid]
+                if not (qualified_modes[False] or qualified_modes[True]):
+                    continue
                 non_eligibility_exclusions = [
                     reason for reason in report['exclusions']
                     if reason.get('code') != 'ELIGIBILITY_MISSING'
                 ]
-                if (not report['eligible_and_available']
-                        and any(qualified_modes.values())
-                        and not non_eligibility_exclusions):
+                if not report['eligible_and_available'] and not non_eligibility_exclusions:
                     report = {**report, 'eligible_and_available': True,
                               'exclusions': non_eligibility_exclusions}
-                can_place_anew = bool(report['eligible_and_available']) and any(qualified_modes.values())
+                can_place_anew = bool(report['eligible_and_available'])
                 orig_ot = bool(orig_p.get('overtime')) if orig_p is not None else False
                 stay_exclusions = non_eligibility_exclusions if qualified_modes[orig_ot] else report['exclusions']
                 can_stay = (orig_p is not None and qualified_modes[orig_ot]

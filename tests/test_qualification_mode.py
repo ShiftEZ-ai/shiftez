@@ -58,9 +58,85 @@ def scoped(**kwargs):
     return data
 
 
-def prepare(data):
+def prepare(data, *, evidence=None):
     return cp_sat._prepare(data, 5, 1, SolverControl(check_budget=lambda: None),
-                           GenerationOptions(mode='rebalance'), False, False, deterministic=True)
+                           GenerationOptions(mode='rebalance'), False, False, deterministic=True,
+                           _candidate_evidence=evidence)
+
+
+def booking_modes(*, booked_on_leave=False):
+    data = snapshot({
+        'first': '2027-03-27', 'zone': 'UTC', 'people': 2,
+        'duties': [[0, 'day']], 'cover': {'day': [1, 2]},
+        'placed': [[0, 0]] if booked_on_leave else [],
+        'leave': [[0, 0]] if booked_on_leave else [], 'rules': [],
+    })
+    data['policies'].append(policy('offer', {'kind': 'allocation_overtime'}, severity='advisory'))
+    return data
+
+
+def test_prepare_skips_exclusion_filter_for_neither_mode_but_keeps_the_evidence(monkeypatch):
+    data = booking_modes()
+    [duty] = data['shifts']
+    rejected, overtime = data['people']
+    data['eligibilities'] = [{**data['eligibilities'][1], 'duty_mode': 'overtime'}]
+    evidence = [candidates.candidate_evidence(data, pid, duty) for pid in sorted(data['people'])]
+    expected = deepcopy(evidence)
+    scans = []
+
+    class TrackedExclusions(list):
+        def __iter__(self):
+            scans.append(self[0]['person_id'])
+            return super().__iter__()
+
+    for report in evidence:
+        [reason] = report['exclusions']
+        assert reason['code'] == 'ELIGIBILITY_MISSING'
+        report['exclusions'] = TrackedExclusions([reason])
+
+    # Coverage and scoring may read every exclusion after the choices have been built.
+    before_coverage = []
+
+    def track_coverage(*args, **kwargs):
+        before_coverage.extend(scans)
+        return candidates.direct_coverage_shortages(*args, **kwargs)
+
+    monkeypatch.setattr(cp_sat, 'direct_coverage_shortages', track_coverage)
+    prepared = prepare(data, evidence=evidence)
+    assert before_coverage == [overtime]
+    assert prepared['result']['candidate_evidence_reused'] == 2
+    assert prepared['evidence'] == evidence == expected
+    assert prepared['decisions'] == {(duty['id'], overtime)}
+    assert (duty['id'], rejected) not in prepared['choices']
+
+
+@pytest.mark.parametrize('mode, booked_overtime, partial, reason, stays', [
+    (None, True, False, 'Approved', False),
+    ('regular', True, False, 'Approved', False),
+    ('overtime', True, False, 'Approved', True),
+    ('overtime', True, True, 'Approved', False),
+    ('overtime', True, False, '  ', False),
+    ('any', False, False, 'Approved', True),
+])
+def test_prepare_leave_override_requires_qualified_mode_and_whole_booking(mode, booked_overtime, partial, reason, stays):
+    data = booking_modes(booked_on_leave=True)
+    [duty] = data['shifts']
+    [booking] = duty['participants']
+    booking.update(override_reason=reason, overtime=booked_overtime)
+    if partial:
+        booking['start'] = '2027-03-27T09:00:00+00:00'
+    if mode is None:
+        data['eligibilities'].pop(0)
+    else:
+        data['eligibilities'][0]['duty_mode'] = mode
+
+    prepared = prepare(data)
+    key = duty['id'], PERSON
+    assert (key in prepared['decisions']) is stays
+    assert (key in prepared['overtime_choices']) is (stays and booked_overtime)
+    report = next(row for row in prepared['evidence'] if row['person_id'] == PERSON)
+    assert [reason['code'] for reason in report['exclusions']] == (
+        ['ELIGIBILITY_MISSING', 'UNAVAILABLE'] if mode in (None, 'overtime') else ['UNAVAILABLE'])
 
 
 @pytest.mark.parametrize('source', ['direct', 'rotation'])

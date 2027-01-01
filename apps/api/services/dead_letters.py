@@ -1,10 +1,22 @@
 """Tenant-scoped, payload-free inspection and control of terminal worker failures."""
 from sqlalchemy import select
+from sqlalchemy.orm import load_only
 
 from apps.api import models as m
 from apps.api.auth import require_role
 from apps.api.errors import require
 from apps.api.serialization import json_value
+from packages.contracts import schemas as s
+from packages.contracts.notification_audiences import TIMED_DUTY_UNCONFIRMED
+from packages.domain.time import aware
+from .common import expected, scoped
+from .job_slots import CHECK_NOT_STARTED
+
+DISCARDED = 'OPERATOR_DISCARDED'
+SAFE_CODES = {CHECK_NOT_STARTED, 'STALE_INPUTS', 'DATABASE_UNAVAILABLE', 'JOB_FAILED', DISCARDED,
+              'SMTP_TIMEOUT', 'SMTP_UNCONFIGURED', 'GRAPH_THROTTLED', 'EMAIL_DELIVERY_ERROR',
+              'EMAIL_ADDRESS_MISSING', 'EMAIL_DELIVERY_MISSING', 'PUSH_RATE_LIMITED',
+              'PUSH_PROVIDER_UNAVAILABLE', *TIMED_DUTY_UNCONFIRMED.values()}
 
 
 def mark_job_dead_letter(job, code, *, failed_at):
@@ -14,91 +26,109 @@ def mark_job_dead_letter(job, code, *, failed_at):
     job.terminal_failure_code = code
 
 
-def _job_row(job):
+def _record(row):
+    job = isinstance(row, m.Job)
+    code = row.terminal_failure_code if job else row.dead_letter_reason
     return {
-        "id": job.id, "kind": job.kind, "status": job.status,
-        "error_code": job.terminal_failure_code or job.error_code,
-        "attempts": job.attempts or 0, "first_failed_at": json_value(job.first_failed_at),
-        "dead_lettered_at": json_value(job.dead_lettered_at), "revision": job.revision,
+        "id": row.id, "kind": row.kind, **({"status": row.status} if job else {"state": row.state}),
+        "error_code": code if code in SAFE_CODES or code is None else "WORKER_FAILURE",
+        "attempts": row.attempts, "first_failed_at": json_value(row.first_failed_at),
+        "dead_lettered_at": json_value(row.dead_lettered_at), "revision": row.revision,
     }
 
 
-def _outbox_row(event):
-    return {
-        "id": event.id, "kind": event.kind, "state": event.state,
-        "error_code": event.dead_letter_reason or event.last_error,
-        "attempts": event.attempts or 0, "first_failed_at": json_value(event.first_failed_at),
-        "dead_lettered_at": json_value(event.dead_lettered_at), "revision": event.revision,
-    }
+def _rows(actor, model):
+    fields = (model.status, model.terminal_failure_code, model.workspace_id) if model is m.Job else (
+        model.state, model.dead_letter_reason, model.last_error, model.next_attempt_at)
+    return select(model).where(model.department_id == actor.department_id).options(load_only(
+        model.id, model.kind, model.attempts, model.revision, model.first_failed_at, model.dead_lettered_at, *fields))
 
 
-def list_rows(db, actor, limit=100):
-    """Return only stable IDs and failure metadata. Payloads, addresses, and content never cross this boundary."""
+def list_rows(db, actor, limit):
     require_role(actor, 'operator')
-    department = actor.department_id
-    jobs = list(db.scalars(select(m.Job).where(
-        m.Job.department_id == department, m.Job.status == 'failed', m.Job.dead_lettered_at.is_not(None),
-        m.Job.terminal_failure_code.is_distinct_from('OPERATOR_DISCARDED'))
-        .order_by(m.Job.dead_lettered_at.desc(), m.Job.id).limit(limit)))
-    outbox = list(db.scalars(select(m.Outbox).where(
-        m.Outbox.department_id == department, m.Outbox.state == 'failed', m.Outbox.dead_lettered_at.is_not(None),
-        m.Outbox.dead_letter_reason.is_distinct_from('OPERATOR_DISCARDED'))
-        .order_by(m.Outbox.dead_lettered_at.desc(), m.Outbox.id).limit(limit)))
-    return {"jobs": [_job_row(row) for row in jobs], "outbox": [_outbox_row(row) for row in outbox]}
+
+    def failed(model, state, reason):
+        query = _rows(actor, model).where(state == 'failed', model.dead_lettered_at.is_not(None),
+            reason.is_distinct_from(DISCARDED)).order_by(model.dead_lettered_at.desc(), model.id).limit(limit)
+        return [_record(row) for row in db.scalars(query)]
+
+    return {"jobs": failed(m.Job, m.Job.status, m.Job.terminal_failure_code),
+            "outbox": failed(m.Outbox, m.Outbox.state, m.Outbox.dead_letter_reason)}
 
 
-def change(db, actor, kind, item_id, action, expected_revision=None):
+def locked(db, actor, model, item_id, revision):
+    row = db.scalar(_rows(actor, model).where(model.id == item_id).with_for_update()
+                    .execution_options(populate_existing=True))
+    require(row is not None, 'NOT_FOUND', 'Record not found', 404)
+    expected(row, revision)
+    return row
+
+
+def retry_outbox(db, actor, row):
+    """Shared by the command bus and dead-letter replay, under the same row lock."""
+    require(row.state == 'failed' and row.dead_letter_reason != DISCARDED, 'OUTBOX_STATE',
+            'Only a failed, undiscarded event can be retried', 409)
+    errors = {row.last_error, row.dead_letter_reason}
+    require(errors.isdisjoint(TIMED_DUTY_UNCONFIRMED.values()), 'OUTBOX_STATE',
+            'The provider may have accepted this alert. Retrying could send it twice', 409)
+    if row.kind == 'email':
+        if 'GRAPH_THROTTLED' in errors:
+            require(aware(row.next_attempt_at) <= m.now(), 'EMAIL_THROTTLED',
+                    'Wait for Microsoft Retry-After before retrying this email', 429)
+        delivery = db.scalar(select(m.EmailDelivery).where(m.EmailDelivery.outbox_id == row.id,
+            m.EmailDelivery.department_id == actor.department_id).with_for_update())
+        require(delivery and delivery.state in ('failed', 'draft') and delivery.sent_at is None
+                and delivery.error_code not in TIMED_DUTY_UNCONFIRMED.values(),
+                'OUTBOX_STATE', 'This email cannot be safely retried', 409)
+        delivery.state, delivery.error_code = 'queued', None
+        delivery.revision += 1
+    if row.kind in ('push', 'push_test'):
+        delivery = db.scalar(select(m.PushDelivery).where(m.PushDelivery.outbox_id == row.id,
+            m.PushDelivery.department_id == actor.department_id).with_for_update())
+        require(delivery and delivery.accepted_at is None and aware(delivery.expires_at) > m.now()
+                and aware(row.next_attempt_at) <= m.now(), 'OUTBOX_STATE', 'This push cannot be safely retried', 409)
+        # PushAttempt is unique by delivery and attempt. Preserve the sequence on manual retry.
+    else:
+        row.attempts = 0
+    row.state, row.last_error, row.next_attempt_at = 'queued', None, m.now()
+    row.first_failed_at = row.dead_lettered_at = row.dead_letter_reason = None
+    row.revision += 1
+
+
+def change(db, actor, kind, item_id, action, expected_revision, correlation_id, settings):
     require_role(actor, 'operator')
     require(kind in {'job', 'outbox'}, 'INVALID_KIND', 'Unknown dead-letter kind', 422)
     require(action in {'replay', 'discard'}, 'INVALID_ACTION', 'Unknown dead-letter action', 422)
-    model = m.Job if kind == 'job' else m.Outbox
-    row = db.scalar(select(model).where(model.id == item_id, model.department_id == actor.department_id)
-                    .with_for_update())
-    require(row is not None, 'NOT_FOUND', 'Dead letter not found', 404)
-    require((row.status if kind == 'job' else row.state) == 'failed', 'NOT_DEAD_LETTER',
-            'Only a failed item can be changed', 409)
-    require(row.dead_lettered_at is not None, 'NOT_DEAD_LETTER', 'Item is not dead-lettered', 409)
-    marker = row.terminal_failure_code if kind == 'job' else row.dead_letter_reason
-    require(marker != 'OPERATOR_DISCARDED', 'DISCARDED', 'Dead letter was already discarded', 409)
-    if expected_revision is not None:
-        require(row.revision == expected_revision, 'STALE_REVISION', 'Dead letter changed; refresh and try again', 409)
-    if action == 'replay':
+    row = locked(db, actor, m.Job if kind == 'job' else m.Outbox, item_id, expected_revision)
+    require(row.dead_lettered_at is not None and (row.status == 'failed' if kind == 'job' else
+            row.state == 'failed' and row.dead_letter_reason != DISCARDED),
+            'NOT_DEAD_LETTER', 'Item is not dead-lettered', 409)
+    details = {'kind': kind, 'from_revision': row.revision}
+    if action == 'discard':
         if kind == 'job':
-            require(row.kind != 'generation_sequence', 'JOB_REPLAY_UNSAFE',
-                    'Sequence jobs must be restarted through their sequence controller', 409)
-            require(not db.scalar(select(m.Job.id).where(
-                m.Job.workspace_id == row.workspace_id, m.Job.kind == row.kind,
-                m.Job.status.in_(['queued', 'running']), m.Job.id != row.id).limit(1)),
-                    'JOB_ALREADY_RUNNING', 'This workspace already has a queued or running job of this kind', 409)
+            row.status, row.terminal_failure_code = 'cancelled', DISCARDED
         else:
-            from packages.contracts.notification_audiences import TIMED_DUTY_UNCONFIRMED
-            require(row.last_error not in TIMED_DUTY_UNCONFIRMED.values(), 'OUTBOX_STATE',
-                    'The provider may have accepted this alert. Retrying could send it twice', 409)
-            if row.kind == 'email' and row.last_error == 'GRAPH_THROTTLED':
-                from packages.domain.time import aware
-                require(aware(row.next_attempt_at) <= m.now(), 'EMAIL_THROTTLED',
-                        'Wait for Microsoft Retry-After before retrying this email', 429)
-        row.dead_lettered_at = None
-        row.first_failed_at = None
-        row.attempts = 0
-        if kind == 'job':
-            row.status, row.error_code, row.terminal_failure_code = 'queued', None, None
-            row.completed_at, row.started_at, row.worker_id = None, None, None
-            row.heartbeat_at, row.result, row.progress = None, None, None
-            row.resume_state, row.resume_checkpoint = None, None
-        else:
-            row.state, row.last_error, row.dead_letter_reason = 'queued', None, None
-            row.next_attempt_at = m.now()
-            if row.kind == 'email':
-                delivery = db.scalar(select(m.EmailDelivery).where(m.EmailDelivery.outbox_id == row.id))
-                if delivery is not None:
-                    delivery.state, delivery.error_code = 'queued', None
-                    delivery.revision += 1
+            if row.kind == 'push':
+                lease = db.get(m.PushTransportLease, row.id, with_for_update=True)
+                if lease is not None:
+                    require(aware(lease.until) <= m.now(), 'OUTBOX_STATE', 'This push is still in progress', 409)
+                    # An expired worker must not send or record a late result over this decision.
+                    lease.generation += 1
+            row.dead_letter_reason = DISCARDED
+        row.revision += 1
+    elif kind == 'outbox':
+        retry_outbox(db, actor, row)
     else:
-        if kind == 'job':
-            row.status, row.terminal_failure_code = 'cancelled', 'OPERATOR_DISCARDED'
-            row.completed_at = row.completed_at or m.now()
-        else:
-            row.dead_letter_reason = 'OPERATOR_DISCARDED'
-    row.revision += 1
-    return _job_row(row) if kind == 'job' else _outbox_row(row)
+        # Only a current validation can be reconstructed without replaying stale inputs or side effects.
+        from .jobs import create_job
+        require(row.kind == 'validation', 'JOB_REPLAY_UNSAFE', 'Restart this job through its original workflow', 409)
+        workspace = scoped(db, m.Workspace, row.workspace_id, actor)
+        command = s.Command(kind='job.create', expected_revision=workspace.revision,
+                            payload={'kind': row.kind, 'workspace_id': workspace.id})
+        details['replacement_id'] = create_job(db, actor, command, settings)['job']['id']
+        row.dead_lettered_at = None
+        row.revision += 1
+    db.add(m.AuditEvent(department_id=actor.department_id, actor_id=actor.identity_id,
+        action='dead_letter.' + action, target_id=item_id, reason='Operator ' + action, detail=details,
+        correlation_id=correlation_id))
+    return {**_record(row), **({'replacement_id': details['replacement_id']} if 'replacement_id' in details else {})}

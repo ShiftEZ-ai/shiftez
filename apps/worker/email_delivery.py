@@ -20,7 +20,7 @@ from apps.api.auth import current_roles, roles_of
 from apps.api.db import DatabaseWriteTimeout, bind_organisation, organisation_engine, transaction
 from apps.api.errors import Problem
 from apps.api.services import pwa, announcements, audiences, email_audiences, email_messages, event_delivery, mailboxes, published_cover_alerts
-from apps.api.services.email_settings import sender_allowed
+from apps.api.services.email_settings import sender_allowed, valid_relay
 from apps.api.services.independence import today
 from apps.api.services.organisation_pause import not_paused
 from apps.api.settings import env_alias, int_env_alias, secret_from_env_alias
@@ -335,7 +335,7 @@ def send_smtp(db, delivery, message, config, settings):
         # Deployment credentials must never follow an administrator's relay destination.
         host = env_alias("SMTP_HOST", "") if password else config.smtp_host
         port = int_env_alias("SMTP_PORT", 587) if password else config.smtp_port
-        if not host or any(c.isspace() or c in '/\\@:' or ord(c) < 32 or ord(c) == 127 for c in host) or not 1 <= port <= 65535:
+        if not valid_relay(host, port):
             raise DeliveryError("SMTP_UNCONFIGURED", draft=True)
         with RestrictedSMTP(host, port, timeout=config.timeout_seconds, allowed_hosts=settings.smtp_private_host_allowlist) as client:
             if password or config.smtp_starttls:
@@ -561,7 +561,11 @@ def _dispatch_one(engine, settings, department_id, fence, asked, taken):
     # Record the fence only after Tx 1 commits. A lost commit reply must not let a later retry lift a new fence.
     fence += organisation_id, *fenced
     with transaction(engine) as db:
-        child = db.scalar(select(m.Outbox).where(m.Outbox.id == fenced.id).with_for_update())
+        # A discard can win between the committed fence and this worker's send.
+        child = db.scalar(select(m.Outbox).where(m.Outbox.id == fenced.id,
+                          m.Outbox.revision == fenced.revision, m.Outbox.state == 'failed').with_for_update())
+        if child is None:
+            return set()
         delivery = db.scalar(select(m.EmailDelivery).where(m.EmailDelivery.outbox_id == fenced.id))
         # These updates commit only with the result. A crash or ambiguous database write preserves the fence.
         child.state, child.last_error = 'queued', None

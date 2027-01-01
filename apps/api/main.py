@@ -59,7 +59,7 @@ from .logging_setup import configure_logging
 from .serialization import record, job_record, json_value, progress_mapping, projection_json_value, response_model_value, without_round_evidence
 from . import agent_transport
 from .services import agent_oauth
-from .services.job_slots import expire_validation, expired_validation, reported_job_status
+from .services.job_slots import expired_validation, reported_job_status
 from .services.leave_disclosure import disclose_leave, leave_setting, with_leave_wording
 from .services.workspace_access import readable_changes, require_read
 from .settings import Settings
@@ -561,37 +561,39 @@ def create_app(settings: Settings | None = None, engine=None):
         if app.state.process_warmed is None:
             return answer({"status": "unavailable", "dependencies": {"process": {"status": "warming"}}}, 503)
         dependencies = {}
+        stage = "database"
         try:
             with transaction(engine) as db:
-                schema_ok = schema_ready(db)
-                dependencies["database"] = {"status": "ready"}
-                dependencies["migrations"] = {"status": "ready" if schema_ok else "unavailable",
-                                               "reason": None if schema_ok else "SCHEMA_NOT_CURRENT"}
-                if not schema_ok:
-                    for name in ("worker", "queue", "mail", "payment"):
-                        dependencies[name] = {"status": "not_checked", "reason": "SCHEMA_NOT_CURRENT", "optional": True}
+                db.execute(text("SELECT 1"))
+                dependencies[stage] = {"status": "ready"}
+                stage = "migrations"
+                if not accepts_schema(db):
+                    dependencies[stage] = {"status": "unavailable", "reason": "SCHEMA_NOT_CURRENT"}
                 else:
-                    from .services.operations import worker_state
-                    if service:
-                        worker = worker_state(db, m.now())
-                        dependencies["worker"] = {
-                            "status": "ready" if worker["worker_liveness"] == "running" else "unavailable",
-                            "reason": worker.get("worker_health_reason"),
-                            "fresh": worker["worker_liveness"] == "running",
-                        }
-                        dependencies["queue"] = dependencies["worker"].copy()
-                    else:
-                        dependencies["worker"] = {"status": "not_required", "optional": True}
-                        dependencies["queue"] = {"status": "not_checked", "optional": True}
-                    # Tenant mail and payment settings are intentionally not scanned by a public probe.
-                    # Their detailed readiness belongs to authenticated operator diagnostics.
-                    dependencies["mail"] = {"status": "not_checked", "reason": "TENANT_SCOPED", "optional": True}
-                    dependencies["payment"] = {"status": "not_checked", "reason": "TENANT_SCOPED", "optional": True}
+                    dependencies[stage] = {"status": "ready"}
+                    stage = "queue"
+                    # Check both queue projections and privileges without reading a tenant row.
+                    db.execute(select(m.Job.status, m.Job.dead_lettered_at).union_all(
+                        select(m.Outbox.state, m.Outbox.dead_lettered_at)).limit(0))
+                    dependencies[stage] = {"status": "ready", "scope": "storage"}
+                    stage = "worker"
+                    last = db.scalar(select(func.max(m.WorkerHeartbeat.last_seen_at)))
+                    from packages.domain.time import aware
+                    fresh = last is not None and aware(last) >= service_operations.worker_heartbeat_cutoff(db, m.now())
+                    dependencies[stage] = {"fresh": fresh, "optional": not service,
+                        "status": "ready" if fresh else "unavailable" if service else "degraded",
+                        "reason": None if fresh else "never_seen" if last is None else "stale"}
+                    from .services import email_settings, checkouts
+                    dependencies["mail"] = {"status": email_settings.deployment_status(settings),
+                                            "optional": True, "scope": "configuration"}
+                    stage = "payment"
+                    dependencies[stage] = {"status": checkouts.provider_status(db, settings),
+                                           "optional": True, "scope": "configuration"}
         except SQLAlchemyError:
-            return answer({"status": "unavailable", "dependencies": {"database": {"status": "unavailable",
-                                                                                         "reason": "DATABASE_UNAVAILABLE"}}}, 503)
-        blocked = any(item["status"] == "unavailable" for name, item in dependencies.items()
-                      if name in ({"database", "migrations", "worker"} if service else {"database", "migrations"}))
+            optional = stage == "payment" or (stage == "worker" and not service)
+            dependencies[stage] = {"status": "degraded" if optional else "unavailable",
+                                   "reason": stage.upper() + "_UNAVAILABLE", "optional": optional}
+        blocked = any(item["status"] == "unavailable" for item in dependencies.values())
         body = {"status": "unavailable" if blocked else "ready", "dependencies": dependencies}
         if app.state.process_warmed == "failed":
             body["warm"] = "failed"
@@ -4820,7 +4822,6 @@ def create_app(settings: Settings | None = None, engine=None):
         from .services import dead_letters
         with transaction(engine) as db:
             actor = actor_for(request, db)
-            require_role(actor, 'operator')
             return dead_letters.list_rows(db, actor, limit)
 
     @app.post('/api/operator/dead-letters/{kind}/{item_id}/{action}')
@@ -4830,7 +4831,7 @@ def create_app(settings: Settings | None = None, engine=None):
         admit_before_writer(request, csrf=True)
         from .services import dead_letters
         return retry_write(engine, lambda db: dead_letters.change(
-            db, actor_for(request, db, write=True), kind, item_id, action, expected_revision))
+            db, actor_for(request, db, write=True), kind, item_id, action, expected_revision, request.state.correlation_id, settings))
 
     @app.get('/api/jobs/{job_id}/input-changes')
     def job_input_changes(job_id: str, request: Request, limit: int = Query(100, ge=1, le=100),
@@ -4885,11 +4886,6 @@ def create_app(settings: Settings | None = None, engine=None):
             from .services.generation_sequence import KIND as SEQUENCE_KIND
             require(job.kind != SEQUENCE_KIND, 'NOT_FOUND', 'Record not found', 404)
             require_role(actor, 'coordinator', *(['approver'] if job.kind in {'feasibility', 'catalogue_proof'} else []))
-            if expired:
-                # A status poll is a writer for an abandoned validation. Materialize the
-                # derived expiry while the tenant-scoped row is authorized, so the
-                # terminal state and dead-letter marker survive the read transaction.
-                expired = bool(expire_validation(db, m.Job.id == job.id, m.now()))
             workspace = scoped(db, m.Workspace, job.workspace_id, actor, options=(defer(m.Workspace.validation),))
             if job.kind == 'fill_options':
                 # Candidate read metadata is already small, and contains no generated rota evidence.

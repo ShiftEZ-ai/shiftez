@@ -12,12 +12,14 @@ from fastapi.testclient import TestClient
 import pytest
 from starlette.routing import Mount
 
-from apps.api import main
 from apps.api.services.agent_oauth import AUTHORIZE, RESOURCE_METADATA, SERVER_METADATA, TOKEN
 from packages.contracts import schemas as s
 from packages.contracts.agent_access import AGENT_PATH
 from .api_security_support import (
     MISSING_ID,
+    SHELL,
+    SCRIPT,
+    synthetic_web_app,
     MISSING_TOKEN,
     PERIOD,
     START,
@@ -26,9 +28,6 @@ from .api_security_support import (
     enumerate_routes,
     text_body,
 )
-
-SHELL = b'<!doctype html><title>Synthetic shell</title><script type="module" src="/assets/' + b"a" * 64 + b'/app.js"></script>'
-SCRIPT = b"/* synthetic script */"
 
 # Short reviewed list of intentionally public routes (method, path_template) -> expected contract kind.
 PUBLIC_ROUTES: dict[tuple[str, str], str] = {
@@ -118,18 +117,7 @@ def _refused_auth(response, case):
 
 @pytest.mark.timeout(120)
 def test_every_registered_route_all_methods_signed_out(h, tmp_path, monkeypatch):
-    # Provide a synthetic static root so /assets, /sw.js, and SPA shells are mounted as in production.
-    assets = tmp_path / "assets"
-    assets.mkdir()
-    (assets / "sample.js").write_bytes(SCRIPT)
-    (tmp_path / "index.html").write_bytes(SHELL)
-    (tmp_path / "sw.js").write_bytes(SCRIPT)
-    monkeypatch.setattr(main, "WEB", tmp_path)
-    from apps.api.services import branding as branding_service
-    from packages import web_assets
-    monkeypatch.setattr(branding_service, "asset_url", lambda name: web_assets.asset_url(name, web=tmp_path))
-    monkeypatch.delenv("ROTA_BUILD_COMMIT", raising=False)
-    app = main.create_app(h.settings, engine=h.app.state.engine)
+    app = synthetic_web_app(h, tmp_path, monkeypatch)
 
     workspace = h.shift(h.workspace("Synthetic signed-out probe"))["workspace"]
     shift_id = h.detail(workspace)["shifts"][0]["id"]
@@ -144,7 +132,8 @@ def test_every_registered_route_all_methods_signed_out(h, tmp_path, monkeypatch)
             "result_id", "sequence_id", "series_id", "staged_id", "swap_id", "tag_id",
         ), MISSING_ID),
         "catalogue_id": "people_per_session",
-        "organisation_id": h.seed["organisation_id"],
+        "item_id": MISSING_ID,
+        "action": "discard",
         "decision": "approve",
         "flag_key": "pilot_planner",
         "version": "0.0.1",
@@ -236,9 +225,9 @@ def test_every_registered_route_all_methods_signed_out(h, tmp_path, monkeypatch)
             elif kind == "health_live":
                 assert response.status_code == 200 and response.json()["status"] == "alive", key
             elif kind == "health_ready":
-                assert response.status_code == 200 and response.json() == {"status": "ready"}, key
+                assert response.status_code == 200 and response.json()["status"] == "ready" and set(response.json()) == {"status", "dependencies"}, key
             elif kind == "health_service":
-                assert response.status_code == 503 and response.json() == {"status": "unavailable"}, key
+                assert response.status_code == 503 and response.json()["status"] == "unavailable" and set(response.json()) == {"status", "dependencies"}, key
             elif kind == "auth_config":
                 assert response.status_code == 200
                 s.AuthConfig.model_validate(response.json())

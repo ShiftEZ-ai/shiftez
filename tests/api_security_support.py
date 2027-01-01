@@ -33,6 +33,27 @@ PERIOD = {"start": START, "end": END}
 MISSING_ID = "00000000-0000-4000-8000-000000000001"
 MISSING_TOKEN = "unused-synthetic-link-with-a-valid-length"
 
+SHELL = b'<!doctype html><title>Synthetic shell</title><script type="module" src="/assets/' + b"a" * 64 + b'/app.js"></script>'
+SCRIPT = b"/* synthetic script */"
+
+
+def synthetic_web_app(h, tmp_path, monkeypatch):
+    from apps.api import main
+    from apps.api.services import branding
+    from packages import web_assets
+
+    # Provide a synthetic static root so /assets, /sw.js, and SPA shells are mounted as in production.
+    assets = tmp_path / "assets"
+    assets.mkdir()
+    (assets / "sample.js").write_bytes(SCRIPT)
+    (tmp_path / "index.html").write_bytes(SHELL)
+    (tmp_path / "sw.js").write_bytes(SCRIPT)
+    monkeypatch.setattr(main, "WEB", tmp_path)
+    monkeypatch.setattr(branding, "asset_url", lambda name: web_assets.asset_url(name, web=tmp_path))
+    monkeypatch.delenv("ROTA_BUILD_COMMIT", raising=False)
+    return main.create_app(h.settings, engine=h.app.state.engine)
+
+
 # Unique synthetic canaries used to assert privacy and tenant boundaries on response bodies.
 LOCAL_AGENT_NAME = "SYNTHETIC_LOCAL_AGENT_CLIENT_90z"
 LOCAL_LEAVE_REASON = "SYNTHETIC_LOCAL_OWN_LEAVE_REASON_91a"

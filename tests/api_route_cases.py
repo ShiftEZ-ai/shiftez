@@ -34,6 +34,17 @@ def route(*keys):
     return register
 
 
+@route('POST /api/operator/dead-letters/{kind}/{item_id}/{action}')
+def _(h, method, path):
+    with transaction(h.app.state.engine, write=True) as db:
+        event = m.Outbox(department_id=h.seed['department_id'], event_key=m.uid(), kind='request', payload={},
+                         state='failed', dead_lettered_at=m.now(), dead_letter_reason='WORKER_FAILURE')
+        db.add(event)
+        db.flush()
+        return Send('operator', params={'expected_revision': event.revision},
+                    path={'kind': 'outbox', 'item_id': event.id, 'action': 'discard'})
+
+
 # ---- Sign-in and accounts ----
 
 @route('HEAD /auth/session', 'POST /auth/refresh', 'POST /auth/logout')

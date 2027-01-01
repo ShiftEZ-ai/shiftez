@@ -243,10 +243,10 @@ def _retry_after(value):
 
 def finish(db, claim, status, retry_after, duration_ms, *, unsent_because=None):
     """`unsent_because`: why the provider was never asked. Even a timed duty alert may then be tried again."""
+    event = db.get(m.Outbox, claim['outbox_id'], with_for_update=True)
     lease = db.get(m.PushTransportLease, claim['outbox_id'])
     if lease is None or lease.owner != claim['owner'] or lease.generation != claim['generation']:
         return False
-    event = db.get(m.Outbox, claim['outbox_id'])
     delivery = db.scalar(select(m.PushDelivery).where(m.PushDelivery.outbox_id == event.id))
     subscription = db.get(m.PushSubscriptionVersion, delivery.subscription_id)
     lease.until = m.now()
@@ -362,6 +362,7 @@ def _send_claimed(engine, settings, claim, asked):
                 body, headers = transport.encode({'endpoint': endpoint, 'keys': keys}, payload(db, delivery),
                     claim['authorization'], ttl=remaining, topic=topic, urgency=urgency)
                 prepared = endpoint, body, headers, min(config.timeout_seconds, WORKER_IDLE_MAX_SECONDS)
+                lease_until = aware(lease.until)
             except Exception as exc:
                 if organisation_faults.everyones(exc):
                     raise  # as in claim_batch: it says nothing about this push
@@ -371,10 +372,10 @@ def _send_claimed(engine, settings, claim, asked):
         return claim['department_id']
     if denied:
         def cancel(db):
+            event = db.get(m.Outbox, claim['outbox_id'], with_for_update=True)
             lease = db.get(m.PushTransportLease, claim['outbox_id'])
             if lease is None or lease.owner != claim['owner'] or lease.generation != claim['generation']:
                 return
-            event = db.get(m.Outbox, claim['outbox_id'])
             delivery = db.scalar(select(m.PushDelivery).where(m.PushDelivery.outbox_id == event.id))
             if denied != 'PUSH_PROVIDER_COOLDOWN':
                 _cancel(event, delivery, denied)
@@ -387,6 +388,9 @@ def _send_claimed(engine, settings, claim, asked):
                     event.revision += 1
             lease.until = m.now()
         retry_write(engine, cancel)
+        return claim['department_id']
+    # Preparation may have outlived the lease. Its owner can now be replaced or discarded.
+    if lease_until <= m.now():
         return claim['department_id']
     asked.append(claim['outbox_id'])
     started = time.monotonic()

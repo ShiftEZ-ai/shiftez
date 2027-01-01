@@ -63,7 +63,7 @@ def test_shutdown_signal_chaining_wakes_stream_wait_and_restores_handlers(h):
             async with httpx.AsyncClient(transport=transport, base_url=h.settings.public_origin) as client:
                 assert (await client.get("/health/live")).status_code == 200
                 ready_before = await client.get("/health/ready")
-                assert ready_before.status_code == 200 and ready_before.json() == {"status": "ready"}
+                assert ready_before.status_code == 200 and ready_before.json()["status"] == "ready"
                 assert (await client.get("/api/events")).status_code == 401
             assert not live.is_draining()
 
@@ -98,7 +98,7 @@ def test_shutdown_signal_chaining_wakes_stream_wait_and_restores_handlers(h):
             transport = httpx.ASGITransport(app=h.app)
             async with httpx.AsyncClient(transport=transport, base_url=h.settings.public_origin) as client:
                 ready_after = await client.get("/health/ready")
-                assert ready_after.status_code == 200 and ready_after.json() == {"status": "ready"}
+                assert ready_after.status_code == 200 and ready_after.json()["status"] == "ready"
 
     try:
         asyncio.run(scenario())

@@ -1,57 +1,131 @@
 """Durable poison-job controls stay tenant-scoped and payload-free."""
+from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
+from threading import Barrier
+
+import pytest
+from sqlalchemy import select
 
 from apps.api import models as m
 from apps.api.db import transaction
+from packages.contracts.notification_audiences import TIMED_DUTY_UNCONFIRMED
+from .governance_support import identity
+
+URL = '/api/operator/dead-letters'
 
 
-def test_readiness_reports_redacted_dependency_states(h):
-    h.app.state.process_warmed = 'done'
-    body = h.client('operator').get('/health/ready').json()
-    assert {'database', 'migrations', 'worker', 'queue', 'mail', 'payment'} <= set(body['dependencies'])
-    assert all('secret' not in str(value).lower() for value in body['dependencies'].values())
+def failed(db, department_id, kind='request', code='SYNTHETIC_SECRET'):
+    row = m.Outbox(department_id=department_id, event_key=m.uid(), kind=kind, payload={'body': 'private content'},
+                   state='failed', attempts=4, first_failed_at=m.now(), dead_lettered_at=m.now(),
+                   last_error='synthetic@example.test', dead_letter_reason=code)
+    db.add(row)
+    db.flush()
+    return row.id
 
 
 def test_operator_dead_letters_are_redacted_scoped_and_idempotent(h):
     with transaction(h.app.state.engine, write=True) as db:
-        visible = m.Outbox(
-            department_id=h.seed['department_id'], event_key=m.uid(), kind='email',
-            payload={'secret': 'synthetic-secret', 'body': 'private content'}, state='failed', attempts=4,
-            first_failed_at=m.now() - timedelta(minutes=2), dead_lettered_at=m.now(),
-            dead_letter_reason='SMTP_TIMEOUT')
-        db.add(visible)
-        db.flush()
-        visible_id, visible_revision = visible.id, visible.revision
+        visible = failed(db, h.seed['department_id'])
         other = m.Department(organisation_id=h.seed['organisation_id'], name='Other synthetic department')
         db.add(other)
         db.flush()
-        db.add(m.Outbox(department_id=other.id, event_key=m.uid(), kind='email', payload={'secret': 'hidden'},
-                        state='failed', attempts=4, first_failed_at=m.now(), dead_lettered_at=m.now(),
-                        dead_letter_reason='SMTP_TIMEOUT'))
+        hidden = failed(db, other.id)
+    client = h.client('operator')
+    response = client.get(URL)
+    assert [row['id'] for row in response.json()['outbox']] == [visible]
+    assert response.json()['outbox'][0]['error_code'] == 'WORKER_FAILURE'
+    assert all(marker not in response.text for marker in ('private content', 'SYNTHETIC_SECRET', '@example.test'))
+    path = f'{URL}/outbox/{visible}/replay'
+    assert h.client('coordinator').get(URL).status_code == 403
+    assert h.client('coordinator').post(path + '?expected_revision=1').status_code == 403
+    assert client.post(path.replace(visible, hidden) + '?expected_revision=1').status_code == 404
+    assert client.post(path).status_code == 428
+    assert client.post(path + '?expected_revision=2').status_code == 409
+    replay = client.post(path + '?expected_revision=1')
+    assert replay.status_code == 200 and replay.json()['state'] == 'queued'
+    assert client.post(path + '?expected_revision=1').status_code == 409
+    assert client.get(URL).json()['outbox'] == []
+    with transaction(h.app.state.engine) as db:
+        event, = db.scalars(select(m.AuditEvent).where(m.AuditEvent.target_id.in_([visible, hidden])))
+        assert event.target_id == visible and event.action == 'dead_letter.replay'
+        assert event.department_id == h.seed['department_id'] and event.actor_id == h.seed['identities']['operator']
+        assert event.detail == {'kind': 'outbox', 'from_revision': 1} and event.correlation_id
+        assert db.get(m.Outbox, hidden).revision == 1
+        row = db.get(m.Outbox, visible)
+        assert row.revision == 2 and row.attempts == 0 and row.dead_lettered_at is None
 
-    response = h.client('operator').get('/api/operator/dead-letters')
-    assert response.status_code == 200
-    body = response.json()
-    assert [row['id'] for row in body['outbox']] == [visible_id]
-    assert 'secret' not in response.text and 'body' not in response.text
 
-    replay = h.client('operator').post(
-        f'/api/operator/dead-letters/outbox/{visible_id}/replay',
-        params={'expected_revision': visible_revision})
-    assert replay.status_code == 200
-    assert replay.json()['state'] == 'queued'
-    duplicate = h.client('operator').post(f'/api/operator/dead-letters/outbox/{visible_id}/replay')
-    assert duplicate.status_code == 409
-
-
-def test_dead_letter_controls_require_operator(h):
+def test_only_one_operator_wins_and_a_new_failure_cannot_be_replayed_by_an_old_request(h):
+    identity(h, 'second', ['operator'])
+    clients = [h.client('operator'), h.client('second')]
     with transaction(h.app.state.engine, write=True) as db:
-        row = m.Outbox(department_id=h.seed['department_id'], event_key=m.uid(), kind='email', payload={},
-                       state='failed', dead_lettered_at=m.now(), dead_letter_reason='SMTP_TIMEOUT')
-        db.add(row)
+        item = failed(db, h.seed['department_id'])
+    start = Barrier(2)
+
+    def act(index):
+        action = ('discard', 'replay')[index]
+        start.wait()
+        return clients[index].post(f'{URL}/outbox/{item}/{action}?expected_revision=1')
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = list(pool.map(act, range(2)))
+    assert sorted(r.status_code for r in results) == [200, 409]
+    with transaction(h.app.state.engine, write=True) as db:
+        event, = db.scalars(select(m.AuditEvent).where(m.AuditEvent.target_id == item))
+        row = db.get(m.Outbox, item)
+        assert row.revision == 2
+        if results[0].status_code == 200:
+            assert event.action == 'dead_letter.discard' and row.dead_letter_reason == 'OPERATOR_DISCARDED'
+            assert event.actor_id == h.seed['identities']['operator']
+        else:
+            assert event.action == 'dead_letter.replay' and row.state == 'queued'
+            assert event.actor_id == h.seed['identities']['second']
+            row.state, row.dead_lettered_at, row.revision = 'failed', m.now(), 3
+    assert clients[0].post(f'{URL}/outbox/{item}/replay?expected_revision=1').status_code == 409
+
+
+@pytest.mark.parametrize('code,status', [(next(iter(TIMED_DUTY_UNCONFIRMED.values())), 409), ('GRAPH_THROTTLED', 429)])
+def test_delivery_fences_and_discard_apply_to_both_retry_routes(h, code, status):
+    with transaction(h.app.state.engine, write=True) as db:
+        item = failed(db, h.seed['department_id'], 'email', code)
+        db.get(m.Outbox, item).next_attempt_at = m.now() + timedelta(hours=1)
+    path = f'{URL}/outbox/{item}/'
+    client = h.client('operator')
+    assert client.post(path + 'replay?expected_revision=1').status_code == status
+    h.command('operator', 'outbox.retry', {'reason': 'Synthetic retry'}, item, 1, status=status)
+    assert client.post(path + 'discard?expected_revision=1').status_code == 200
+    reply = h.command('operator', 'outbox.retry', {'reason': 'Synthetic retry'}, item, 2, status=409)
+    assert reply['error']['code'] == 'OUTBOX_STATE'
+    with transaction(h.app.state.engine) as db:
+        event, = db.scalars(select(m.AuditEvent).where(m.AuditEvent.target_id == item))
+        assert event.action == 'dead_letter.discard' and event.actor_id == h.seed['identities']['operator']
+        assert event.detail == {'kind': 'outbox', 'from_revision': 1} and event.correlation_id
+    assert client.get(URL).json()['outbox'] == []
+
+
+def test_validation_replay_requires_current_admission_and_preserves_failed_job(h):
+    workspace = h.workspace()
+    identity(h, 'planner', ['operator', 'coordinator'])
+    with transaction(h.app.state.engine, write=True) as db:
+        job = m.Job(department_id=h.seed['department_id'], workspace_id=workspace['id'], kind='validation',
+                    requested_by=h.seed['identities']['coordinator'], status='failed', attempts=2,
+                    input_fingerprint='a' * 64, input_snapshot={'obsolete': True}, error_code='SYNTHETIC_SECRET',
+                    first_failed_at=m.now(), dead_lettered_at=m.now(), terminal_failure_code='SYNTHETIC_SECRET')
+        db.add(job)
         db.flush()
-        row_id = row.id
-    response = h.client('coordinator').get('/api/operator/dead-letters')
-    assert response.status_code == 403
-    response = h.client('coordinator').post(f'/api/operator/dead-letters/outbox/{row_id}/replay')
-    assert response.status_code == 403
+        old = job.id
+    path = f'{URL}/job/{old}/replay?expected_revision=1'
+    assert h.client('operator').post(path).status_code == 403
+    client = h.client('planner')
+    reply = client.post(path)
+    assert reply.status_code == 200 and 'SYNTHETIC_SECRET' not in reply.text
+    assert client.post(path).status_code == 409
+    with transaction(h.app.state.engine) as db:
+        previous = db.get(m.Job, old)
+        assert previous.status == 'failed' and previous.attempts == 2 and previous.input_snapshot == {'obsolete': True}
+        new = db.get(m.Job, reply.json()['replacement_id'])
+        assert new.status == 'queued' and new.input_snapshot['validation_basis'] == 'current'
+        assert new.requested_by == h.seed['identities']['planner'] and new.id != old
+        event, = db.scalars(select(m.AuditEvent).where(m.AuditEvent.target_id == old))
+        assert event.action == 'dead_letter.replay' and event.actor_id == new.requested_by
+        assert event.detail == {'kind': 'job', 'from_revision': 1, 'replacement_id': new.id}

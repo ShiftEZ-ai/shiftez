@@ -189,6 +189,8 @@ WRITE_ROUTE_EXPECTATIONS: dict[tuple[str, str], WriteRouteSpec] = {
     ("POST", "/api/eligibilities/{credential_id}/published-impact"): WriteRouteSpec(roles("coordinator", "credentialer", "approver", "auditor"), csrf=False, mutates=False),
     ("POST", "/api/fairness/preview"): WriteRouteSpec(roles("coordinator", "approver"), csrf=False, mutates=False),
     ("POST", "/api/feedback"): WriteRouteSpec(ALL - {"billing"}, csrf=True, mutates=True),
+    ("POST", "/api/operator/dead-letters/{kind}/{item_id}/{action}"): WriteRouteSpec(
+        OPERATOR, csrf=True, mutates=True, path_id_map={"item_id": "job_id", "action": "decision"}),
     ("POST", "/api/people/properties"): WriteRouteSpec(ALL - {"billing"}, csrf=False, mutates=False),
     ("POST", "/api/planner/continuation-preview"): WriteRouteSpec(COORD, csrf=True, mutates=False),
     ("POST", "/api/planner/fill-options"): WriteRouteSpec(COORD, csrf=True, mutates=False),

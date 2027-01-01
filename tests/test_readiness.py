@@ -1,7 +1,7 @@
 """The actual current migration must be ready; stale or absent schemas must not."""
 from datetime import timedelta
 import pytest
-from sqlalchemy import text
+from sqlalchemy import event, select, text
 from fastapi.testclient import TestClient
 from apps.api import models as m
 from apps.api.main import create_app
@@ -68,9 +68,15 @@ def test_only_service_readiness_requires_a_recent_worker_using_the_deployment_th
     with TestClient(h.app, base_url=h.settings.public_origin) as client:
         response = client.get('/health/service')
         assert response.status_code == expected
+        worker = response.json()['dependencies']['worker']
+        assert worker['fresh'] == (expected == 200) and not worker['optional']
         assert readiness_status(response) == ('ready' if expected == 200 else 'unavailable')
         response = client.get('/health/ready')
         assert response.status_code == 200 and readiness_status(response) == 'ready'
+        deps = response.json()['dependencies']
+        assert deps['worker']['status'] == ('ready' if expected == 200 else 'degraded')
+        assert deps['worker']['optional'] and deps['worker']['fresh'] == (expected == 200)
+        assert deps['queue'] == {'status': 'ready', 'scope': 'storage'}
         assert client.get('/health/live').status_code == 200
 
 
@@ -133,3 +139,59 @@ def test_an_unreadable_schema_is_a_503_whose_logged_traceback_carries_no_sql(tmp
     logged = json.dumps([vars(record) for record in unavailable], default=str)
     for marker in ('alembic_version', 'SELECT', 'no such table', str(tmp_path)):
         assert marker not in rendered and marker not in logged, marker
+
+
+def test_public_provider_checks_are_local_redacted_and_optional(h, monkeypatch):
+    from apps.api.data_crypto import encrypt_secret
+    from apps.api.services.checkouts import SECRET_CONTEXT
+    from apps.api.settings import env_alias_names
+    for suffix in ('SMTP_PASSWORD', 'M365_CLIENT_SECRET', 'SMTP_HOST', 'SMTP_PORT'):
+        for name in env_alias_names(suffix):
+            monkeypatch.delenv(name, raising=False)
+            monkeypatch.delenv(name + '_FILE', raising=False)
+    object.__setattr__(h.settings, 'fmuc_data_key', 'ab' * 32)
+    with TestClient(h.app, base_url=h.settings.public_origin) as client:
+        deps = client.get('/health/ready').json()['dependencies']
+        assert deps['mail']['status'] == 'tenant_scoped' and deps['payment']['status'] == 'disabled'
+        monkeypatch.setenv('ROTA_SMTP_PASSWORD', 'synthetic-secret')
+        with monkeypatch.context() as invalid:
+            invalid.setenv('ROTA_SMTP_PORT', 'invalid-port')
+            response = client.get('/health/ready')
+            assert response.status_code == 200 and 'invalid-port' not in response.text
+            assert response.json()['dependencies']['mail']['status'] == 'degraded'
+        with transaction(h.app.state.engine, write=True) as db:
+            db.add(m.PaymentProviderSettings(provider='moyasar', enabled=True, live=True,
+                secret_ciphertext='invalid-secret', key_hint='hint'))
+        for status in ('degraded', 'configured'):
+            response = client.get('/health/ready')
+            assert response.status_code == 200 and all(x not in response.text for x in ('secret', 'hint', 'moyasar', '.test'))
+            deps = response.json()['dependencies']
+            assert all(deps[key]['optional'] and deps[key]['status'] == status for key in ('mail', 'payment'))
+            if status == 'degraded':
+                monkeypatch.setenv('ROTA_SMTP_HOST', 'synthetic.example.test')
+                with transaction(h.app.state.engine, write=True) as db:
+                    db.scalar(select(m.PaymentProviderSettings)).secret_ciphertext = encrypt_secret(
+                        'synthetic-secret', SECRET_CONTEXT, h.settings)
+
+
+def test_readiness_checks_storage_without_loading_tenant_data(h):
+    reads = []
+
+    def capture(_conn, _cursor, statement, parameters, _context, _many):
+        if statement.lstrip().upper().startswith('SELECT'):
+            reads.append((statement.lower(), parameters))
+
+    with TestClient(h.app, base_url=h.settings.public_origin) as client:
+        engine = h.app.state.engine
+        event.listen(engine, 'before_cursor_execute', capture)
+        try:
+            response = client.get('/health/ready')
+        finally:
+            event.remove(engine, 'before_cursor_execute', capture)
+    assert response.status_code == 200
+    assert set(response.json()['dependencies']) == {'database', 'migrations', 'queue', 'worker', 'mail', 'payment'}
+    queue, = [(sql, params) for sql, params in reads if 'from jobs' in sql or 'from outbox' in sql]
+    sql, params = queue
+    assert 'from jobs' in sql and 'from outbox' in sql and 'limit ?' in sql and params[0] == 0
+    assert not any('payload' in sql or 'input_snapshot' in sql or 'from departments' in sql for sql, _ in reads)
+    assert len(reads) <= 5, reads

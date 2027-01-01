@@ -617,23 +617,9 @@ def dispatch(db, actor, command, settings, *, github_check=None, github_export=N
         return notifications.command(db, actor, command)
     if kind == "outbox.retry":
         s.Decision.model_validate(command.payload)
-        event = scoped(db, m.Outbox, command.target_id, actor)
-        expected(event, command.expected_revision)
-        require(event.state == "failed", "OUTBOX_STATE", "Only a failed event can be retried", 409)
-        from packages.contracts.notification_audiences import TIMED_DUTY_UNCONFIRMED
-        require(event.last_error not in TIMED_DUTY_UNCONFIRMED.values(), 'OUTBOX_STATE',
-                'The provider may have accepted this alert. Retrying could send it twice', 409)
-        if event.kind == 'email' and event.last_error == 'GRAPH_THROTTLED':
-            from packages.domain.time import aware
-            require(aware(event.next_attempt_at) <= m.now(), 'EMAIL_THROTTLED',
-                    'Wait for Microsoft Retry-After before retrying this email', 429)
-        event.state, event.attempts, event.next_attempt_at = "queued", 0, m.now()
-        if event.kind == 'email':
-            delivery = db.scalar(select(m.EmailDelivery).where(m.EmailDelivery.outbox_id == event.id))
-            if delivery:
-                delivery.state, delivery.error_code = 'queued', None
-                delivery.revision += 1
-        event.revision += 1
+        from .services.dead_letters import locked, retry_outbox
+        event = locked(db, actor, m.Outbox, command.target_id, command.expected_revision)
+        retry_outbox(db, actor, event)
         # The reply and its stored receipt use the operations list's metadata-only projection: no payload or raw key.
         from .services.operations import outbox_diagnostic
         return {"event": outbox_diagnostic(event)}

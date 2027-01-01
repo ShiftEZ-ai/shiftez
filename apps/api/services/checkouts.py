@@ -67,6 +67,17 @@ def _usable(row, settings):
     return row is not None and (row.live or is_test_deployment(settings))
 
 
+def provider_status(db, settings):
+    """Installation configuration only. No checkout, organisation or remote provider access."""
+    row = _provider(db)
+    if not row or not row.enabled:
+        return 'disabled'
+    try:
+        return 'configured' if _usable(row, settings) and row.provider in PROVIDERS and _key(row, settings) else 'degraded'
+    except Problem:
+        return 'degraded'
+
+
 def open_checkouts(db, organisation_id):
     """The pages the saved key can still be asked about: one opened with a test key is unknown to a live one."""
     provider = _provider(db)

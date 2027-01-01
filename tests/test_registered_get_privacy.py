@@ -15,6 +15,7 @@ from packages.contracts.agent_access import AGENT_PATH
 from packages.contracts import schemas as s
 from packages.domain.time import local_midnight
 from . import once_a_minute
+from .api_security_support import SCRIPT, SHELL, synthetic_web_app
 from .conftest import TEST_PASSWORD
 from .governance_support import identity
 from .test_organisation_isolation import OTHER, create_sibling_department
@@ -27,8 +28,6 @@ START, END = '2026-10-04', '2026-10-11'
 PERIOD = {'start': START, 'end': END}
 MISSING_ID = '00000000-0000-4000-8000-000000000001'
 MISSING_TOKEN = 'unused-synthetic-link-with-a-valid-length'
-SHELL = b'<!doctype html><title>Synthetic shell</title>'
-SCRIPT = b'/* synthetic script */'
 
 QUERY_SAMPLES = {
     '/auth/oidc/departments': {'continuation': MISSING_TOKEN},
@@ -65,15 +64,7 @@ def refused(response, status, code, message=None, *, case):
 
 @pytest.mark.timeout(60)
 def test_every_registered_get_has_a_public_contract_or_requires_sign_in(h, tmp_path, monkeypatch):
-    # Keep the production mount and handlers in the sweep even when the test shard has no frontend build.
-    assets = tmp_path / 'assets'
-    assets.mkdir()
-    (assets / 'sample.js').write_bytes(SCRIPT)
-    (tmp_path / 'index.html').write_bytes(SHELL)
-    (tmp_path / 'sw.js').write_bytes(SCRIPT)
-    monkeypatch.setattr(main, 'WEB', tmp_path)
-    monkeypatch.delenv('ROTA_BUILD_COMMIT', raising=False)
-    app = main.create_app(h.settings, engine=h.app.state.engine)
+    app = synthetic_web_app(h, tmp_path, monkeypatch)
 
     workspace = h.shift(h.workspace())['workspace']
     shift = h.detail(workspace)['shifts'][0]['id']
@@ -127,7 +118,10 @@ def test_every_registered_get_has_a_public_contract_or_requires_sign_in(h, tmp_p
                 refused(response, 404, code, message, case=template)
             elif template in contracts:
                 assert response.status_code == 200 and set(response.json()) == set(contracts[template].model_fields), template
-                contracts[template].model_validate(response.json())
+                value = contracts[template].model_validate(response.json())
+                if template == '/api/branding':
+                    from packages.web_assets import asset_url
+                    assert value.emblem_url == asset_url(s.BRANDING_DEFAULTS['emblem_url'], web=tmp_path)
             elif template in PUBLIC_MANIFESTS:
                 assert response.status_code == 200 and response.headers['content-type'] == 'application/manifest+json'
                 value = response.json()

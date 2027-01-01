@@ -568,3 +568,61 @@ def test_a_database_fault_while_opening_the_mailbox_says_nothing_about_it(ready,
     email_delivery.dispatch_one(engine, h.settings, h.seed['department_id'])
     with transaction(engine) as db:
         assert db.execute(select(m.Outbox.state, m.Outbox.last_error).where(m.Outbox.kind == 'email')).one() == expected
+
+
+@BOTH
+@pytest.mark.parametrize('channel', ['email', 'push'])
+def test_discard_wins_over_a_stale_timed_alert_claim(ready, clock, monkeypatch, channel):  # noqa: F811
+    h, engine = ready, ready.app.state.engine
+    enable_channels(h)
+    dropped(h, clock, monkeypatch)
+    clock.now = before((START,), hours=10)
+    worker.dispatch_pending(engine)
+    reopen(h, 'operator')
+    client = h.client('operator')
+    sent = []
+
+    def discard():
+        rows = client.get('/api/operator/dead-letters').json()['outbox']
+        row, = [item for item in rows if item['kind'] == channel]
+        return client.post(f"/api/operator/dead-letters/outbox/{row['id']}/discard?expected_revision={row['revision']}")
+
+    if channel == 'email':
+        # The worker commits its send fence, then opens a new transaction before calling the provider.
+        @contextlib.contextmanager
+        def interrupt_after_fence(*args, **kwargs):
+            with transaction(*args, **kwargs) as db:
+                yield db
+            if not discarded:
+                discarded.append(discard().status_code)
+
+        discarded = []
+        monkeypatch.setattr(email_delivery, 'transaction', interrupt_after_fence)
+        monkeypatch.setattr(email_delivery, 'send', lambda *args: sent.append(channel))
+        email_delivery.dispatch_one(engine, h.settings, h.seed['department_id'])
+        assert discarded == [200]
+    else:
+        claim, = push_delivery.claim_pending(engine, h.settings)
+        denied = discard()
+        assert denied.status_code == 409 and denied.json()['error']['code'] == 'OUTBOX_STATE'
+        encode = pwa_transport.encode
+
+        def finish_after_expiry(*args, **kwargs):
+            encoded = encode(*args, **kwargs)
+            clock.now = expiry
+            return encoded
+
+        with transaction(engine) as db:
+            expiry = aware(db.get(m.PushTransportLease, claim['outbox_id']).until)
+        monkeypatch.setattr(pwa_transport, 'post', lambda *args: (sent.append(channel) or 201, None))
+        monkeypatch.setattr(pwa_transport, 'encode', finish_after_expiry)
+        push_delivery._send(engine, h.settings, claim)
+        assert clock.now == expiry and sent == []
+        assert discard().status_code == 200
+        push_delivery._send(engine, h.settings, claim)
+        with transaction(engine, write=True) as db:
+            assert not push_delivery.finish(db, claim, 503, None, 0)
+    assert sent == []
+    with transaction(engine) as db:
+        row, = db.scalars(select(m.Outbox).where(m.Outbox.kind == channel))
+        assert (row.state, row.dead_letter_reason) == ('failed', 'OPERATOR_DISCARDED')

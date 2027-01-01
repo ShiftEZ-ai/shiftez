@@ -661,7 +661,7 @@ def test_every_role_opens_the_schedule_on_desktop_in_light_and_phone_in_dark(bro
         context, page = sign_in(browser, live_server, 'linked-credentialer' if role == 'credentialer' else role, viewport)
         errors = watch(page)
         if role == 'credentialer':
-            page.on('request', lambda r: errors.append(r.url) if '/api/calendar?' in r.url else None)
+            page.on('request', lambda r, seen=errors: seen.append(r.url) if '/api/calendar?' in r.url else None)
         try:
             page.emulate_media(color_scheme=scheme)
             nav = page.locator('#department-nav [data-route=schedule]')

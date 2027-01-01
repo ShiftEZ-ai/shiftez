@@ -72,7 +72,7 @@ def test_home_linked_person_roles_only_offer_available_actions(browser, live_ser
         context, page = sign_in(browser, live_server, username, viewport)
         try:
             calendar_reads = []
-            page.on('request', lambda r: calendar_reads.append(r.url) if '/api/calendar?' in r.url else None)
+            page.on('request', lambda r, reads=calendar_reads: reads.append(r.url) if '/api/calendar?' in r.url else None)
             page.evaluate("theme => localStorage.setItem('rota.prefs', JSON.stringify({theme}))", theme)
             page.reload()
             expect_loaded(page, 'home')

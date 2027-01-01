@@ -105,8 +105,8 @@ export function sessionUnitsBadge(shifts:readonly Row[],personId?:string|null):H
 }
 /** Single source for phone Schedule own-duty defaults, published scope toggle, planning-badge hiding and footer unit.
  *  - On normal phone published Schedule (`phoneLite && !phoneDraftOpen`), every linked role defaults to own published
- *    duties (`ownOnly: true`) unless explicitly browsing Everyone (`?duties=all`) or opening a targeted session/colleague.
- *  - Unlinked non-staff accounts keep read-only published schedule visibility without desktop planning badges.
+ *    duties (`ownOnly: true`). Only staff and team readers can opt into Everyone or open a colleague’s duties.
+ *  - Unlinked team readers keep read-only published schedule visibility without desktop planning badges.
  *  - Explicit phone review links (`?approve=<id>`, `?rota=<id>`) keep full rota review and planning status intact. */
 export function phoneScheduleScope(input:PhoneScheduleScopeInput):PhoneScheduleScope{
   const linked=!!input.personId;
@@ -116,7 +116,7 @@ export function phoneScheduleScope(input:PhoneScheduleScopeInput):PhoneScheduleS
   const canTogglePublishedScope=staffSelfBrowse||phoneTeamBrowse;
   const showingEveryone=canTogglePublishedScope&&(input.allDuties||(phoneTeamBrowse&&input.explicitTarget));
   const ownOnly=!linked?false
-    :!input.team?!input.allDuties&&!input.hasSource
+    :!input.team?!showingEveryone&&!input.hasSource
     :phonePublished?!input.allDuties&&!input.explicitTarget&&!input.hasSource
     :input.mineOnly;
   const hidePlanningBadges=phonePublished;

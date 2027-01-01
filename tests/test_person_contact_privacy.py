@@ -63,7 +63,7 @@ def test_person_contact_visibility_across_readers(pg, role):
     duty, = h.detail(workspace)['shifts']
     pub = h.publish(workspace)['publication_id']
     client = h.client(reader)
-    can_read_schedule = bool(roles & {'staff', *PERMISSIONS['schedule.read_team']})
+    can_read_schedule = bool(roles.intersection(PERMISSIONS['schedule.read']))
     response = client.get('/api/schedule/sessions?start=2026-10-01&end=2026-11-01')
     assert response.status_code == (200 if can_read_schedule else 403)
     assert not any(value in response.text for field, value in CONTACT.items()

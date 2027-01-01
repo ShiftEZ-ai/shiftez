@@ -60,6 +60,7 @@ from .logging_setup import configure_logging
 from .serialization import record, job_record, json_value, progress_mapping, projection_json_value, response_model_value, without_round_evidence
 from . import agent_transport
 from .services import agent_oauth
+from .services.duty_types import visible_type, visible_shifts
 from .services.job_slots import expired_validation, reported_job_status
 from .services.leave_disclosure import disclose_leave, leave_setting, with_leave_wording
 from .services.workspace_access import readable_changes, require_read
@@ -1877,6 +1878,8 @@ def create_app(settings: Settings | None = None, engine=None):
             return [{**record(row), 'person_name': person_name} for row, person_name in rows]
         out = ([{**record(person), 'is_test': marked} for person, marked in rows]
                if show_person_classification else [record(r) for r in rows])
+        if kind == 'assignment_types':
+            out = [visible_type(actor, row) for row in out]
         if kind in {'services', 'locations'}:
             from .services.catalogue import with_code
             out = [with_code(kind, row) for row in out]
@@ -2041,8 +2044,6 @@ def create_app(settings: Settings | None = None, engine=None):
                     return (hit if fresh else None), building, owner
                 hit, building, owner = cached()
                 if building is not None:
-                    # Concurrent readers can reuse a prior fragment on timeout.
-                    # These lists must agree with the current validator even during a rebuild.
                     if building.wait(settings.catalogue_build_wait_seconds):
                         hit, _, owner = cached()
                     else:
@@ -2050,8 +2051,9 @@ def create_app(settings: Settings | None = None, engine=None):
                             hit = list_cache.get(key)
                             if hit is not None:
                                 list_cache.move_to_end(key)
-                        if hit is None or (kind in {'people', 'programme_memberships', 'department_content'}
-                                           and hit[1] != current_stamp):
+                        # Programme scope can change with the local day, even without a write.
+                        needs_current = restricted or kind in {'people', 'programme_memberships', 'department_content'}
+                        if hit is None or (needs_current and hit[1] != current_stamp):
                             raise Problem(503, "CATALOGUE_BUSY",
                                           "The catalogue is still updating; try again")
                         response.headers["X-FMUC-Stale"] = "1"
@@ -2315,18 +2317,26 @@ def create_app(settings: Settings | None = None, engine=None):
 
     @app.post("/api/catalogue/preview")
     def catalogue_preview(command: s.Command, request: Request):
-        from .services.catalogue_preview import StaleBeforeCapture, build_preview, capture_before, prepare_preview, evaluate_preview
+        from .services.catalogue_preview import (
+            StaleBeforeCapture, build_preview, capture_before, date_set_edit, evaluate_preview, prepare_preview, preview_dates,
+        )
         postgres = engine.dialect.name == 'postgresql'
         reader = engine.execution_options(isolation_level='REPEATABLE READ', postgresql_readonly=True) if postgres else engine
 
+        def reader_actor(db):
+            if not postgres:
+                db.execute(text('BEGIN'))
+            db.info['_request_parents'] = {}
+            return actor_for(request, db, write=True)
+
         def capture_and_trial(*, skip_contact_snapshots):
             with transaction(reader) as db:
-                if not postgres:
-                    db.execute(text('BEGIN'))
-                db.info['_request_parents'] = {}
-                before = capture_before(db, actor_for(request, db, write=True), command,
-                                        skip_contact_snapshots=skip_contact_snapshots)
+                before = capture_before(db, reader_actor(db), command, skip_contact_snapshots=skip_contact_snapshots)
             return retry_write(engine, lambda db: prepare_preview(db, actor_for(request, db, write=True), command, before, settings))
+
+        if date_set_edit(command):
+            with transaction(reader) as db:
+                return preview_dates(db, reader_actor(db), command)
 
         def prepare():
             prepared = capture_and_trial(skip_contact_snapshots=True)
@@ -2389,6 +2399,9 @@ def create_app(settings: Settings | None = None, engine=None):
                         scope = or_(scope, H.snapshot["programme_id"].as_string().is_(None))
                     query = query.where(scope)
             versions = [record(r) for r in db.scalars(query.order_by(m.DefinitionHistory.object_revision))]
+            if kind == 'assignment_types':
+                for version in versions:
+                    version['snapshot'] = visible_type(actor, version['snapshot'])
             if kind == 'people':
                 from .services.former_staff import person_versions
                 from .services.people import visible_person
@@ -3271,7 +3284,7 @@ def create_app(settings: Settings | None = None, engine=None):
         """Sessions of a draft whose usual people are all away, to review before one Close (`shift.action` cancel).
         Read only: nothing closes until the planner applies. Leave reasons follow the department's display setting."""
         from .snapshots import domain_snapshot
-        from .services.planning import require_open_draft
+        from .services.planning import _department_has_absence_closure_policy, require_open_draft
         from .services.planning_groups import unrestricted
         from .services.workspace_access import require_edit
         from packages.domain import recurrence
@@ -3297,7 +3310,10 @@ def create_app(settings: Settings | None = None, engine=None):
                 shift.cancelled.is_(False), shift.locked.is_(False)))
             sessions = []
             if finish is not None:
-                data = domain_snapshot(db, workspace, coverage_window=(start, aware(finish)),
+                # Automatic decisions need the same duty history as reconciliation
+                # (rest and workload limits can reach outside the displayed window).
+                window = None if _department_has_absence_closure_policy(db, workspace.department_id) else (start, aware(finish))
+                data = domain_snapshot(db, workspace, coverage_window=window,
                                        include_objectives=False, include_fairness=False, include_manifest=False)
                 sessions = recurrence.closure_proposal(data, start, end)
             return disclose_leave(db, actor, {"workspace_id": workspace.id, "starts_on": starts_on.isoformat(),
@@ -3701,7 +3717,8 @@ def create_app(settings: Settings | None = None, engine=None):
                 review_inputs, outdated = reviews.read_input_status(db, [workspace])
                 current_fingerprint = review_inputs.get(workspace.id) or read_fingerprints(
                     db, [workspace], reload=False)[workspace.id]
-                review_progress = reviews.viewer_progress(db, actor, workspace, stale_inputs=workspace.id in outdated)
+                review_progress = reviews.viewer_progress(db, actor, workspace, stale_inputs=workspace.id in outdated,
+                                                          include_warning=True)
                 tag = revision_etag("workspace-review", tag, review_progress)
             if view != 'full':
                 tag = revision_etag("workspace-" + view, tag)
@@ -3833,7 +3850,7 @@ def create_app(settings: Settings | None = None, engine=None):
             from .services.people import duty_ranks
             data['shifts'] = duty_ranks(db, actor.department_id, data['shifts'], org.timezone,
                                         issued=workspace.status in ('published', 'superseded'))
-            data['shifts'] = session_actions(db, actor, data['shifts'])
+            data['shifts'] = visible_shifts(actor, session_actions(db, actor, data['shifts']))
             data['workspace']['validation'] = finding_actions(db, actor, data['workspace'].get('validation'),
                                                               own={row['id'] for row in own_shifts if row['workspace_id'] == workspace.id})
             from .services.former_staff import published_check
@@ -4177,6 +4194,20 @@ def create_app(settings: Settings | None = None, engine=None):
                 person_id = actor.person_id
             if person_id:
                 require(person_id in projection["people"], "NOT_FOUND", "Person not found in this publication", 404)
+            if format == 'compensation':
+                from packages.domain.compensation import compensation_rows
+                from .services.schedule import is_current
+                require(not own_only or bool(person_id), "FORBIDDEN", "A personal report needs a linked person", 403)
+                require(is_current(db, pub), "PUBLICATION_NOT_CURRENT", "Choose the current published rota", 409)
+                require(not grouping, "GROUPING_UNSUPPORTED", "Contractual credits are listed by duty", 422)
+                # Staff projections hide contract settings. Use only the authorised person's issued placements.
+                try:
+                    rows = compensation_rows(in_force_snapshot(db, pub), actor.department_id, person_id)
+                except (ValueError, KeyError, TypeError) as exc:
+                    raise Problem(409, 'COMPENSATION_UNRESOLVED',
+                                  'Check the issued duty types, dates and assignments before using these credits') from exc
+                return {'publication_id': pub.id, 'publication_sequence': pub.sequence,
+                        'metric_version': 'scheduled-compensation-v1', 'basis': 'planned_presence', 'rows': rows}
             if format in {'print', 'assignments', 'ics'}:
                 # A copy taken now says who is absent now, to the readers who see it on the Schedule.
                 from packages.domain.participation import mark_absent
@@ -4229,7 +4260,7 @@ def create_app(settings: Settings | None = None, engine=None):
                                          calendar_name=f"{department.name} rota"),
                                 media_type="text/calendar", headers=headers)
             if format not in {"json", "csv", "quotas"}:
-                raise Problem(422, "FORMAT_UNSUPPORTED", "Supported formats are json, csv, assignments, quotas, ics and print")
+                raise Problem(422, "FORMAT_UNSUPPORTED", "Supported formats are json, csv, assignments, quotas, compensation, ics and print")
             if grouping:
                 from packages.domain.reports import workload_breakdown
                 result = workload_breakdown(report_projection, person_id, grouping)
@@ -5205,7 +5236,7 @@ def create_app(settings: Settings | None = None, engine=None):
             actor = actor_for(request, db)
             from .services.job_reads import (current_source_digest, full_job_result, generation_currency,
                                               checkpoint_result, legacy_run_context, private_results, result_state_column,
-                                              metadata, result_stale, reconciliation_column, retained_reconciliations)
+                                              metadata, recover_quota_links, result_stale, reconciliation_column, retained_reconciliations)
             from .services.jobs import superseded_flag
             from .serialization import (JOB_RESULT_VISIBILITY, effective_input_fingerprint, job_detail_result,
                                         job_result_with_reconciliation, public_generation_result,
@@ -5232,6 +5263,7 @@ def create_app(settings: Settings | None = None, engine=None):
             workspace = scoped(db, m.Workspace, job.workspace_id, actor)
             legacy = private_results(db, [(job, found[3])], detail=True)
             retained = metadata(job, load_legacy=False, legacy_results=legacy)
+            recover_quota_links(db, [(job.id, job.revision, job.attempts, job.kind, retained['input_snapshot'])])
             snapshot = metadata(job)['input_snapshot'] if full and job.read_metadata is None else retained['input_snapshot']
             if job.id in legacy:
                 result = legacy[job.id]

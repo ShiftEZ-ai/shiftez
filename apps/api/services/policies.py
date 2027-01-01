@@ -504,7 +504,8 @@ def override_checks(db, actor, definition):
             continue
         numeric = numeric_limit(theirs.rule.model_dump())
         require(numeric, "OVERRIDE_NOT_ALLOWED",
-                f"“{other.name}” cannot be replaced: only advisory rules (when this rule is advisory too) and numeric limits can be")
+                f"“{other.name}” cannot be replaced by this rule. "
+                "Deselect it under “Replaces these rules” and check again. Mandatory limits still apply.")
         require(definition.rule.kind == kind and (kind != "block_quota" or definition.rule.comparison == "maximum"), "OVERRIDE_KIND",
                 f"A limit can only be replaced by the same kind of limit; “{other.name}” is a {kind.replace('_', ' ')} rule")
         require(theirs.severity == "advisory" or definition.severity == "mandatory", "OVERRIDE_SEVERITY",

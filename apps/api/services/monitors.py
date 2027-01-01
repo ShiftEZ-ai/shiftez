@@ -1,6 +1,7 @@
 """Authenticated external monitor evidence and bounded host status observations."""
 from collections import deque
 import hashlib
+from io import BytesIO
 import json
 import os
 from pathlib import Path
@@ -104,6 +105,15 @@ def incidents(db, actor, offset):
             "next_offset": offset + s.MONITOR_LIMITS["page_size"] if len(rows) > s.MONITOR_LIMITS["page_size"] else None}
 
 
+def _status_records(*states: str) -> dict[bytes, str]:
+    # Only complete records qualify. Never decode or forward host-controlled text.
+    return {(state + ending).encode("ascii"): state for state in states for ending in ("\n", "\r\n")}
+
+
+_HEALTH_RECORDS = _status_records("ready", "unavailable", "draining")
+_ALERT_RECORDS = _status_records("up", "down", "firing", "resolved")
+
+
 def status_files(actor, directory, lines):
     require_permission(actor, "system.operations")
 
@@ -122,9 +132,11 @@ def status_files(actor, directory, lines):
                 start = max(0, info.st_size - s.MONITOR_LIMITS["status_bytes"]) if tail else 0
                 stream.seek(start)
                 raw = stream.read(s.MONITOR_LIMITS["status_bytes"])
+                if not tail and len(raw) != info.st_size:
+                    return b""  # A truncated health file could start with an otherwise valid state.
                 if start:
                     raw = raw.partition(b"\n")[2]  # Do not present a partial oldest line as a complete alert.
-                return raw.decode("utf-8", errors="replace")
+                return raw
         except FileNotFoundError:
             return None
         except OSError:
@@ -134,4 +146,6 @@ def status_files(actor, directory, lines):
                 os.close(descriptor)
 
     health, alerts = read("health.txt"), read("alerts.log", tail=True)
-    return {"health": health, "alerts": list(deque((alerts or "").splitlines(), maxlen=lines))}
+    recent = deque(BytesIO(alerts or b""), maxlen=lines)
+    return {"health": None if health is None else _HEALTH_RECORDS.get(health, "unknown"),
+            "alerts": [_ALERT_RECORDS.get(record, "unknown") for record in recent]}

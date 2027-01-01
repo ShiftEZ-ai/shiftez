@@ -61,6 +61,24 @@ def availability_rows_overrideable(data, person_id, start, end, *, require_match
     return availability_id is None or any(row.get('id') == availability_id for row in rows)
 
 
+def booking_stays_allowed(data, shift, participant, exclusions) -> bool:
+    """Whether an unlocked existing booking with a typed reason may stay as booked despite candidate exclusions."""
+    if not has_override_reason(participant):
+        return False
+    a, b = aware(shift['start']), aware(shift['end'])
+    if aware(participant['start']) != a or aware(participant['end']) != b:
+        return False
+    for row in exclusions:
+        code = row['code']
+        if code in {'EXTERNAL_ROTATION', 'OVERTIME_NOT_ALLOWED'}:
+            continue
+        if code == 'UNAVAILABLE' and availability_rows_overrideable(
+                data, participant['person_id'], a, b, require_match=False):
+            continue
+        return False
+    return True
+
+
 def _mandatory_zero_limit(finding) -> bool:
     # Read the limit the validator applied (the resolved catalogue line, prorated), not the
     # policy's top-level definition: per-person/rank lines carry their own numbers.

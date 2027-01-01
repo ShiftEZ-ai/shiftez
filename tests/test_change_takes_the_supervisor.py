@@ -20,6 +20,7 @@ class Away:
 
     def __init__(self, h, older_stops):
         self.h = h
+        self.older_stops = older_stops
         self.supervisor, self.trainee, self.here, self.publication, self.duty = with_a_trainee(h, needed=True)
         h.command('coordinator', 'availability.record', {'person_id': self.supervisor, 'kind': 'recorded_leave',
                                                          'start': FIRST[0], 'end': FIRST[1], 'private_reason': 'PRIVATE LEAVE'})
@@ -55,7 +56,16 @@ def away(request, store):  # noqa: F811
 @pytest.mark.parametrize('how', ['absence', 'replace'])
 def test_in_the_list_it_stops_and_the_question_is_asked(away, how):
     if how == 'absence':
+        # Under Setting 2 = True (default), an uncovered absence still records the mandatory supervision error,
+        # surfaces it first as an absence open point, and requires explicit per-point confirmation.
         changed = absent(away.h, away.publication, away.duty, away.supervisor)
+        assert pairing(changed['validation']['findings']) == [(away.trainee, 'error')]
+        assert any(p['point_kind'] == 'supervision' and p['person_id'] == away.trainee
+                   for p in changed['absence_open_points'])
+        # Under Setting 2 = False, the same absence stops submission directly until a supervisor is named.
+        switch_older_problems(away.h, away.older_stops, absence_can_publish_uncovered=False)
+        pending = away.h.get('coordinator', f'/api/publications/{away.publication}/pending-changes')
+        changed = {**changed, 'change': pending['changes'][0]}
     else:
         step = {'kind': 'replace', 'assignment_id': seat(away.duty, away.supervisor),
                 'person_id': colleague(away.h, 'Fictional newcomer', supervises=False)}
@@ -69,6 +79,24 @@ def test_in_the_list_it_stops_and_the_question_is_asked(away, how):
     # Somebody who is there can still be named, and then the changes go.
     named = supervise(away.h, away.publication, away.duty, away.trainee, away.here, after=changed)
     assert not pairing(named['validation']['findings']) and away.sent(named)
+
+
+def test_in_the_list_absence_confirms_open_supervision_when_setting_2_is_on(away):
+    """Under default Setting 2 = True, sending an absence that leaves a trainee unpaired passes only with explicit
+    per-point confirmation bound to the exact supervision open-point evidence."""
+    changed = absent(away.h, away.publication, away.duty, away.supervisor)
+    sent = send(away.h, away.publication, changed)
+    ws, items = sent['workspace'], sent['review_items']
+    assert any(i['kind'] == 'absence_open_point' and i['source']['point_kind'] == 'supervision'
+               and i['source']['person_id'] == away.trainee for i in items)
+    assert away.h.command('approver', 'workspace.approve', {'reason': 'Missing'}, ws['id'], ws['revision'],
+                          status=409)['error']['code'] == 'REVIEW_DECISIONS_REQUIRED'
+    approved = away.h.command('approver', 'workspace.approve', {
+        'reason': 'Confirmed supervision gap',
+        'decisions': [{'item_id': i['id'], 'kind': 'absence_open_point', 'accept': True,
+                       'evidence_hash': i['source']['evidence_hash']} for i in items],
+    }, ws['id'], ws['revision'])
+    assert approved['workspace']['status'] == 'approved'
 
 
 def test_in_an_amendment_draft_it_stops(away):

@@ -12,7 +12,7 @@ from sqlalchemy.orm import Session as DatabaseSession
 from packages.contracts import schemas as s
 from . import models as m
 from .auth import authenticate, person_access, require_permission, require_role
-from .db import DatabaseWriteTimeout, DatabaseWriterBusy, inputs_moved, retry_write, transaction
+from .db import DatabaseWriteTimeout, DatabaseWriterBusy, inputs_moved, publication_engine, retry_write, transaction
 from . import live
 from .schema import require_current_schema
 from .errors import Problem, require
@@ -1054,19 +1054,19 @@ def _execute(engine, settings, token, csrf, idempotency_key, command, correlatio
                 workspace = (planning.validation_workspace(db, actor, command) if command.kind == 'workspace.validate'
                              else scoped(db, m.Workspace, command.target_id, actor))
                 expected(workspace, command.expected_revision)
-                if command.kind != 'workspace.validate':
+                # Pending drafts go directly to lifecycle for authority checks and the deferred-check refusal.
+                pending = planning.assignment_check_pending(workspace)
+                if command.kind != 'workspace.validate' and not pending:
                     state = {'workspace.submit': 'draft', 'workspace.approve': 'submitted', 'workspace.publish': 'approved'}[command.kind]
                     require(workspace.status == state, 'WORKFLOW_STATE', 'The rota is not ready for this action', 409)
                     planning.require_official_context(db, workspace)
                     # Before the check is computed; an approval may reject items instead, which its writer tells apart.
                     if command.kind != 'workspace.approve':
                         planning.schedule.require_free_days(db, actor, workspace)
-                # Pending drafts go directly to lifecycle so authority and state checks keep their usual order; so do rotas
-                # beside a damaged safety rule, which it refuses and which this check may not be able to read.
+                # Lifecycle refuses damaged safety rules that this check may not be able to read.
                 # Publish keeps the cheap preconditions; only its final writer acquires inputs.
                 if command.kind != 'workspace.publish' and (command.kind == 'workspace.validate'
-                                                            or not planning.assignment_check_pending(workspace)
-                                                            and not damaged_safety_rules(db, workspace)):
+                                                            or not pending and not damaged_safety_rules(db, workspace)):
                     since = m.now()
                     if command.kind == 'workspace.submit':
                         checked, data = planning.review_gate_check(db, workspace, reuse=True)
@@ -1320,6 +1320,7 @@ def _execute(engine, settings, token, csrf, idempotency_key, command, correlatio
             planner_tools.assert_precondition(db, actor, previewed)
         receipt_id = m.uid()
         db.info["receipt_id"] = receipt_id
+        db.info["idempotency_key"] = idempotency_key
         if workspace_check is not None:
             from .services.finding_privacy import seed_policy_cache
             seed_policy_cache(db, workspace_check[2].get('policies'))
@@ -1500,6 +1501,9 @@ def _execute(engine, settings, token, csrf, idempotency_key, command, correlatio
                                                           and command.payload.get('kind') == 'absence_report'
                                                           and command.payload.get('category') is not None else {}),
                                                        **({"person_id": note["person_id"]} if note else {}),
+                                                       **({"identity_id": result["session"]["identity_id"]}
+                                                          if command.kind == "session.revoke" and result.get("session", {}).get("identity_id")
+                                                          else {}),
                                                        **({'person_id': result['record']['person_id'],
                                                            'contact_type_id': result['record']['contact_type_id'],
                                                            'contact_id': result['record']['id']}
@@ -1538,6 +1542,8 @@ def _execute(engine, settings, token, csrf, idempotency_key, command, correlatio
                                                        **({'on_duty': result['on_duty']} if result.get('on_duty') else {}),
                                                        **({'rule_changes': result['rule_changes']}
                                                           if result.get('rule_changes') else {}),
+                                                       **({'rule_evidence': result['rule_evidence']}
+                                                          if result.get('rule_evidence') else {}),
                                                        **({'closure_provenance': result['closure_provenance']}
                                                           if result.get('closure_provenance') else {}),
                                                        **({'closed_shift_ids': result['closed_shift_ids'],
@@ -1660,6 +1666,7 @@ def execute(engine, settings, token, csrf, idempotency_key, command, correlation
     ``deadline`` when the route started it earlier (before its session lookup and rate limit), or one from now."""
     from .services import planning_preparation
     actor = None
+    command_engine = engine
     row_first_cancel = False
     if deadline is None and planning_preparation.may_stage(command):
         deadline = planning_preparation.write_deadline(engine)
@@ -1711,7 +1718,9 @@ def execute(engine, settings, token, csrf, idempotency_key, command, correlation
                 if getattr(error.orig, 'sqlstate', None) == '55P03':
                     raise Problem(409, 'CHECK_IN_PROGRESS', 'This rota is already being checked; its result will refresh here') from error
                 raise
-        return _execute(engine, settings, token, csrf, idempotency_key, command, correlation_id,
+        if command.kind == 'workspace.publish':
+            command_engine = publication_engine(engine, actor.organisation_id)
+        return _execute(command_engine, settings, token, csrf, idempotency_key, command, correlation_id,
                         assignment_reply=assignment_reply, prepared_edit=prepared_edit, invite_guard=invite_guard,
                         deadline=deadline, row_first_cancel=row_first_cancel)
     except Problem as error:
@@ -1732,5 +1741,5 @@ def execute(engine, settings, token, csrf, idempotency_key, command, correlation
             from .services.command_refusals import record_refusal
             # Appended and settled by its event id within the request's deadline, never after it; the refusal stays
             # the reply (services/command_refusals.py).
-            record_refusal(engine, actor, command, error, idempotency_key, correlation_id, deadline=deadline)
+            record_refusal(command_engine, actor, command, error, idempotency_key, correlation_id, deadline=deadline)
         raise

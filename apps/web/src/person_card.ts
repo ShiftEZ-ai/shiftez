@@ -16,7 +16,7 @@ import {appliesWords} from './rule_numbers.js';
 import {contactAutocomplete,contactTypeLabel,contactVisibleTo} from './contacts.js';
 import {lastIncludedDate} from './date_picker.js';
 import {tagChips,whoChips} from './person_chips.js';
-import {hoursNow,unitQuota,PERIOD_WORDS} from './person_hours.js';
+import {hoursNow,unitQuota,PERIOD_WORDS,sessionUnitWords} from './person_hours.js';
 import {awayLines,cardFacts,cardCurrent,cardRead,dutyWords} from './person_summary.js';
 import {CONTACT_KIND_ACTIONS,type PersonCard,type PersonCardDuty,type VisibleContact,type ContactTypeInput} from './generated.js';
 import type {Row} from './types.js';
@@ -35,7 +35,6 @@ const ACTIONS:Record<NonNullable<typeof CONTACT_KIND_ACTIONS[keyof typeof CONTAC
 const actionOf=(c:VisibleContact)=>{const a=CONTACT_KIND_ACTIONS[c.kind as keyof typeof CONTACT_KIND_ACTIONS],x=a?ACTIONS[a]:null;
   return x&&c.dial_target?.startsWith(x.scheme)?x:null;};
 const num=(n:number)=>String(Math.round(n*10)/10);
-const unitNum=(n:number)=>String(Math.round(n*100)/100);
 
 /** The cards on the page. An open card outlives the redraws around it (side_panel.ts keepDock), so it follows its own
  *  answer: once that is forgotten (a live change, a save) or the department's day turns, it reads again in place; a burst
@@ -164,10 +163,10 @@ function hoursFacts(card:PersonCard,zone:string,person:string):HTMLElement[]{
       over?el('span',{class:'pc-over'},icon('alert'),el('span',{class:'sr-only'},'Over the limit by '),`+${num(h.hours-h.maximum!)}`):null,bar,el('small',{},h.period)));
   }
   const period=card.workload?.periods.find(x=>x.key==='this_rota')||card.workload?.periods.find(x=>x.key==='this_month');
-  if(period&&typeof period.totals.session_units==='number'&&period.totals.session_units){
+  if(period&&typeof period.totals.session_units==='number'){
     const target=unitQuota(period,person)?.amount;
-    const units=unitNum(period.totals.session_units);
-    out.push(el('div',{class:'pc-num small'},el('b',{},units),el('span',{},`${target!=null?`/ ${unitNum(target)} `:''}${units==='1'&&target==null?'session':'sessions'}`),el('small',{},PERIOD_WORDS[period.key])));
+    const units=sessionUnitWords(period.totals.session_units),space=units.indexOf(' ');
+    out.push(el('div',{class:'pc-num small'},el('b',{},units.slice(0,space)),el('span',{},units.slice(space)+(target!=null?` / ${sessionUnitWords(target)}`:'')),el('small',{},PERIOD_WORDS[period.key])));
   }
   return out;
 }

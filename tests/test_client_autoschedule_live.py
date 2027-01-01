@@ -378,6 +378,11 @@ def test_open_place_chip_has_adaptive_narrow_forms_and_updates_cleanly(client_mo
     assert '.export-body .wk-cell .pchip.gap{container-type:normal}' in css
     assert '@container gap (width < 112px){.pchip.gap>.gap-full{display:none}.pchip.gap>.gap-short{display:block}}' in css
     assert '@container gap (width < 60px){.pchip.gap>.gap-full,.pchip.gap>.gap-short{display:none}.pchip.gap>.gap-count{display:block;text-align:center}}' in css
+    schedule_css = (Path(__file__).resolve().parents[1] / 'apps/web/public/assets/wb_schedule.css').read_text(encoding='utf-8')
+    assert '.wb-schedule .wk-cell .pchip.gap{container-type:normal}' in schedule_css
+    assert '@container pill (width < 150px)' in schedule_css
+    assert '.wb-schedule .wk-cell .pchip.gap>.gap-short{display:block}' in schedule_css
+    assert '@container pill (width < 60px)' in schedule_css
 
 
 # What peopleView's Hours cells need beyond FAKE_DOM: toggle, prepend, a bar's style, SVG icons, removing data-*

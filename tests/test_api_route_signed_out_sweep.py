@@ -34,6 +34,10 @@ SCRIPT = b"/* synthetic script */"
 PUBLIC_ROUTES: dict[tuple[str, str], str] = {
     # SPA shell, static bundle, PWA manifest/icons
     ("MOUNT", "/assets"): "asset",
+    ("GET", "/assets-v2"): "asset_missing",
+    ("GET", "/assets-v2/{asset_path:path}"): "asset_missing",
+    ("GET", "/v2"): "v2_missing",
+    ("GET", "/v2/{rest:path}"): "v2_missing",
     ("GET", "/"): "shell",
     ("GET", "/n/{token}"): "shell",
     ("GET", "/invite/{token}"): "shell",
@@ -141,7 +145,7 @@ def test_every_registered_route_all_methods_signed_out(h, tmp_path, monkeypatch)
 
     samples = {
         **dict.fromkeys((
-            "batch_id", "blueprint_id", "consent_id", "content_id", "conversion_id", "credential_id", "entry_id",
+            "batch_id", "blueprint_id", "closure_id", "consent_id", "content_id", "conversion_id", "credential_id", "entry_id",
             "event_id", "exception_id", "fact_id", "floor_id", "grant_id", "image_id", "import_id", "job_id", "notification_id",
             "observation_id", "occurrence_id", "policy_id", "publication_id", "report_id", "request_id",
             "result_id", "sequence_id", "series_id", "staged_id", "swap_id", "tag_id",
@@ -160,6 +164,8 @@ def test_every_registered_route_all_methods_signed_out(h, tmp_path, monkeypatch)
         "token": MISSING_TOKEN,
         "organisation_id": h.seed["organisation_id"],
         "workspace_id": workspace["id"],
+        "asset_path": "missing.js",
+        "rest": "missing",
     }
     queries = {
         **QUERY_SAMPLES,
@@ -189,7 +195,11 @@ def test_every_registered_route_all_methods_signed_out(h, tmp_path, monkeypatch)
     with TestClient(app, base_url=h.settings.public_origin, follow_redirects=False) as client:
         for method, template, route in ordered:
             key = (method, template)
-            path = "/assets/sample.js" if isinstance(route, Mount) else template.format_map(samples)
+            path = "/assets/sample.js" if isinstance(route, Mount) else (
+                template.replace("{asset_path:path}", "{asset_path}")
+                .replace("{rest:path}", "{rest}")
+                .format_map(samples)
+            )
             params = queries.get(template) if method == "GET" else None
             http_method = "GET" if method == "MOUNT" else method
 
@@ -226,6 +236,16 @@ def test_every_registered_route_all_methods_signed_out(h, tmp_path, monkeypatch)
             kind = PUBLIC_ROUTES[key]
             if kind == "asset":
                 assert response.status_code == 200 and response.content == SCRIPT, key
+            elif kind == "asset_missing":
+                assert (
+                    response.status_code == 404
+                    and response.json()["error"]["code"] == "WEB_V2_NOT_BUILT"
+                ), key
+            elif kind == "v2_missing":
+                assert (
+                    response.status_code == 404
+                    and response.json()["error"]["code"] == "WEB_V2_NOT_BUILT"
+                ), key
             elif kind == "shell":
                 assert response.status_code == 200 and response.content == SHELL, key
             elif kind == "script":

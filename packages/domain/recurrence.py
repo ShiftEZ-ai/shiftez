@@ -596,8 +596,9 @@ def _supervisor_pools(data, shifts):
     evidence for staying open, never authority to write an assignment or to
     close a session that lost a competition for the same person.
     """
+    from . import leadership
     from .candidate_evidence import candidate_evidence
-    from .generation import allocation_overtime_allowed
+    from .generation import allocation_overtime_allowed, lead_options
     from .generation_scope import population_allows
     from .validation import (authority_intervals, can_supervise_rank, draft_type_safety_key, effective_type_definition,
                              is_trainee, qualification_evidence_state, qualified, qualified_supervisor)
@@ -636,9 +637,17 @@ def _supervisor_pools(data, shifts):
                         or any(qualification_evidence_state(data, pid, shift, r) == 'unknown' for r in exclusions)):
                     holds[sid] = 'supervision_unproven'
                 continue
-            if overtime and not allocation_overtime_allowed(
-                    data, shift, pid, participant={'participation': 'supervisor', 'team_lead': False}):
-                continue
+            seat = {'id': f'{sid}-{pid}', 'person_id': pid, 'start': shift['start'], 'end': shift['end'],
+                    'participation': 'supervisor', 'source': 'auto_schedule', 'fixed': False,
+                    'overtime': overtime, 'team_lead': False}
+            if overtime and not allocation_overtime_allowed(data, shift, pid, participant=seat):
+                # A lead-only offer must consume a lead turn in the joint trial too.
+                may_lead, _ = lead_options(data, shift, seat, leadership.summary(data, shift), editable=True)
+                if not may_lead:
+                    continue
+                seat['team_lead'] = True
+                if not allocation_overtime_allowed(data, shift, pid, participant=seat):
+                    continue
             # A solo trial does not exercise supervisor-specific capacity or rank limits.
             if trainees is None:
                 trainees = [tid for tid in data['people'] if population_allows(data, shift, tid)
@@ -647,7 +656,7 @@ def _supervisor_pools(data, shifts):
                        for tid in trainees):
                 holds[sid] = 'supervision_unproven'
                 continue
-            pool[pid] = overtime
+            pool[pid] = seat
         if pool:
             pools[sid] = pool
     return pools, holds
@@ -670,10 +679,7 @@ def _supervision_trial(shifts, pools):
         for pid, sid in matches.items():
             shift = shifts[sid]
             reserved[pid] = aware(shift['end'])
-            seat = {'id': f'{sid}-{pid}', 'person_id': pid, 'start': shift['start'], 'end': shift['end'],
-                    'participation': 'supervisor', 'source': 'auto_schedule', 'fixed': False,
-                    'overtime': pools[sid][pid]}
-            trial[sid] = {**shift, 'participants': [seat]}
+            trial[sid] = {**shift, 'participants': [pools[sid][pid]]}
 
     return trial
 

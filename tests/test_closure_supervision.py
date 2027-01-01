@@ -239,6 +239,40 @@ def test_overtime_only_backup_needs_live_permission_and_the_correct_trial_mode(e
     assert preview(data)[0]['auto_close_eligible']
 
 
+@pytest.mark.parametrize('extra', [False, True])
+@pytest.mark.parametrize('metric,limit,expected', [
+    ('duties', 1, 'alternate_supervisor'),
+    ('lead_turns', 1, 'alternate_supervisor'),
+    ('lead_turns', 0, 'supervision_unproven'),
+])
+def test_voluntary_overtime_backup_must_trial_the_authorized_role(extra, metric, limit, expected):
+    data = supervised(backups=1, minimum=False)
+    [shift] = data['shifts']
+    for typ in (shift['type_snapshot'], data['types'][shift['assignment_type_id']]):
+        typ['definition'].update(extra_cover=extra, lead={'minimum': 0})
+    data['eligibilities'][2]['duty_mode'] = 'overtime'
+    scope = {'person_id': BACKUP}
+    cap = policy('cap', {'kind': 'block_quota', 'starts_on': '2027-06-14', 'ends_on': '2027-06-19',
+                         'metric': metric, 'comparison': 'maximum', 'amount': limit}, scope)
+    offer = policy('standing', {'kind': 'allocation_overtime', 'required_policy_ids': [cap['id']],
+                                'volunteer_required': True}, scope, 'advisory')
+    request = policy('accepted', {'kind': 'allocation_overtime'}, scope, 'advisory')
+    request.update(_overtime_request=True, _overtime_dates=['2027-06-14'], _overtime_source={'policy_id': offer['id']})
+    data['policies'].extend([cap, offer, request])
+    data['_overtime_authority'] = [{'sources': [cap['id']], 'pins': [cap['id']], 'cap': cap}]
+    data['_overtime_current_offers'] = [{'sources': [offer['id']], 'offer': offer}]
+    data['quota_context'] = {'start': '2027-06-01T00:00:00+00:00', 'end': '2027-07-01T00:00:00+00:00',
+                             'complete': True}
+    [row] = preview(data)
+    assert not row['auto_close_eligible']
+    assert row['auto_close_blocker'] == expected
+    for typ in (shift['type_snapshot'], data['types'][shift['assignment_type_id']]):
+        typ['definition']['lead']['category_ids'] = [JUNIOR]
+    assert preview(data)[0]['auto_close_eligible'] == (metric == 'lead_turns')
+    data['policies'].remove(request)
+    assert preview(data)[0]['auto_close_eligible']
+
+
 def test_overtime_cannot_bypass_shared_capacity_restrictions_or_population():
     data = supervised(backups=1, duties=('day', 'late'))
     overtime_backup(data)

@@ -261,3 +261,132 @@ def test_tags_on_lines_read_as_their_members_and_a_tagged_who_is_a_group():
     assert copies[vip['id']]['definition']['scope']['service_ids'] == [clinic_tag, VIP]
     assert internal(copies[group['id']]) == [{'field': OUTRANKED, 'op': 'none', 'values': [mine['id']]}]  # the tag is a group
     assert internal(copies[everyone['id']]) == [{'field': OUTRANKED, 'op': 'none', 'values': [group['id'], mine['id']]}]
+
+
+def test_damaged_fair_share_settings_types_are_skipped_when_inactive_and_reported_when_active():
+    from copy import deepcopy
+
+    from pydantic import ValidationError
+    from packages.domain.conditions import with_tags
+    from packages.domain.rule_map import rule_number
+
+    shapes = [
+        {'settings': 'x', 'lines': []},
+        {'settings': {'balance_goal': 'x'}, 'lines': []},
+        {'lines': [{'id': 'l1', 'numbers': {}, 'settings': 'x'}]},
+        {'lines': [{'id': 'l1', 'numbers': {}, 'settings': {'balance_goal': 'x'}}]},
+        {'lines': [{'id': 'l1', 'numbers': {}, 'settings': ['x']}]},
+        {'lines': [{'id': 'l1', 'numbers': {}, 'settings': {'balance_goal': 5}}]},
+        {'lines': [{'id': 'l1', 'numbers': 'x', 'settings': {'balance_goal': {'metric': 'duties'}}}]},
+        {'lines': [{'id': 'l1', 'numbers': {'target': 'x'}, 'settings': {'balance_goal': {'metric': 'duties'}}}]},
+        {'lines': None},
+        {'lines': 'x'},
+        {'lines': [None]},
+    ]
+    tags = {str(uuid.uuid4()): {'name': 'Synthetic tag', 'members': {'people': [A]}}}
+
+    for extra in shapes:
+        base_rule = {'kind': 'catalogue', 'id': 'fair_share', 'catalogue_version': 2, 'on': True,
+                     'settings': {}, 'lines': [], **extra}
+        for state in ({'status': 'retired'}, {'active': False}):
+            inactive = {'id': str(uuid.uuid4()), 'name': 'Fair share', 'kind': 'catalogue',
+                        'status': 'active', 'active': True, 'department_id': 'd', 'revision': 1,
+                        'definition': {'rule': deepcopy(base_rule)}, **state}
+            assert rule_lines.unreadable_history(inactive) is True
+            for ctx in (None, {'fairness_default_window': {'period': 'rota'}}, {'scoring_version': 'legacy'}):
+                rq = {}
+                assert active_rules([deepcopy(inactive)], context=ctx, read_quality=rq) == []
+                assert rq.get('_fair_share_goal_findings', []) == []
+            tagged = with_tags({'tags': tags, 'people': {A: {}}, 'policies': [deepcopy(inactive)]})
+            assert tagged['policies'] == []
+
+        active = {'id': str(uuid.uuid4()), 'name': 'Fair share', 'kind': 'catalogue',
+                  'status': 'active', 'active': True, 'department_id': 'd', 'revision': 1,
+                  'definition': {'rule': deepcopy(base_rule)}}
+        assert rule_lines.unreadable_history(active) is False
+        original = deepcopy(active)
+        for ctx in (None, {'fairness_default_window': {'period': 'rota'}}, {'scoring_version': 'legacy'}):
+            rq = {}
+            assert active_rules([active], context=ctx, read_quality=rq) == []
+            findings = rq.get('_fair_share_goal_findings', [])
+            assert len(findings) == 1
+            assert findings[0]['code'] == 'FAIR_SHARE_GOAL_INVALID'
+            assert findings[0]['rule_id'] == active['id']
+        tagged = with_tags({'tags': tags, 'people': {A: {}}, 'policies': [deepcopy(active)]})
+        rq = {}
+        assert active_rules(tagged['policies'], read_quality=rq) == []
+        assert [f['code'] for f in rq.get('_fair_share_goal_findings', [])] == ['FAIR_SHARE_GOAL_INVALID']
+        assert active == original
+
+    with pytest.raises(ValidationError):
+        rule_lines.fair_share_goal_settings({'kind': 'catalogue', 'id': 'fair_share', 'settings': 'x'})
+    with pytest.raises(ValidationError):
+        rule_lines.fair_share_goal_settings({'kind': 'catalogue', 'id': 'fair_share'}, {'id': 'l1', 'settings': 'x'})
+    with pytest.raises(ValidationError):
+        rule_lines.fair_share_goal_settings({'kind': 'catalogue', 'id': 'fair_share'},
+                                            {'id': 'l1', 'settings': {'balance_goal': 'x'}})
+    assert rule_number({'kind': 'catalogue', 'id': 'duties_per_week',
+                        'lines': [{'id': 'l1', 'numbers': {'max': {'value': 3}}, 'settings': 'x'}]}) is None
+
+
+@pytest.mark.parametrize('version,catalogue_id,metric', [
+    (1, 'other_counts_per_period', 'session_units'),
+    (1, 'duties_per_period', 'duties'),
+    (2, 'workload_limit', 'duties'),
+    (2, 'workload_limit', 'session_units'),
+])
+@pytest.mark.parametrize('bound,level', [
+    ('min', 'mandatory'),
+    ('max', 'mandatory'),
+    ('target', 'medium'),
+])
+def test_undated_counting_rule_matches_dated_twin_without_mutating_input(version, catalogue_id, metric, bound, level):
+    from copy import deepcopy
+
+    line_id = str(uuid.uuid4())
+    base_line = {
+        'id': line_id,
+        'numbers': {bound: {'value': 2, 'level': level}},
+        'settings': {'block_quota': {'metric': metric}},
+    }
+    undated = rule(catalogue_id, base_line, starts_on='2026-10-01', ends_on=None)
+    undated['definition']['rule']['catalogue_version'] = version
+    twin = rule(catalogue_id, {**base_line, 'starts_on': '2026-10-01', 'ends_on': '2027-10-01'},
+                id=undated['id'], starts_on='2026-10-01', ends_on=None)
+    twin['definition']['rule']['catalogue_version'] = version
+
+    original = deepcopy(undated)
+    copies = active_rules([undated])
+    twin_copies = active_rules([twin])
+    assert copies == twin_copies
+    assert len(copies) == 1
+    assert copies[0]['starts_on'] == '2026-10-01'
+    assert copies[0]['ends_on'] == '2027-10-01'
+    assert copies[0]['definition']['rule']['starts_on'] == '2026-10-01'
+    assert copies[0]['definition']['rule']['ends_on'] == '2027-10-01'
+    assert copies[0]['_quota_full_window'] == ('2026-10-01', '2027-10-01')
+    assert rule_lines.source_lines(undated) == rule_lines.source_lines(twin)
+    assert rule_lines.unresolved_lines(undated) == []
+    assert undated == original
+
+
+def test_undated_counting_rule_keeps_explicit_rule_end_and_normalizes_repeating_quota():
+    # A rule with its own end date keeps that exact block interval (never stretched to a year).
+    short = rule('other_counts_per_period',
+                 line(numbers={'min': {'value': 2, 'level': 'mandatory'}},
+                      settings={'block_quota': {'metric': 'session_units'}}),
+                 starts_on='2026-10-01', ends_on='2026-12-01')
+    [short_copy] = active_rules([short])
+    assert (short_copy['starts_on'], short_copy['ends_on']) == ('2026-10-01', '2026-12-01')
+    assert short_copy['_quota_full_window'] == ('2026-10-01', '2026-12-01')
+
+    # A repeating monthly quota stored without line dates or explicit repeat matches with_blocks.
+    raw_line = line(numbers={'min': {'value': 1, 'level': 'mandatory'}})
+    repeating = rule('duties_per_month', raw_line, starts_on='2026-10-01', ends_on=None)
+    [dated_line] = rule_lines.with_blocks('duties_per_month', {}, [raw_line], '2026-10-01', 1)
+    twin = rule('duties_per_month', dated_line, id=repeating['id'], starts_on='2026-10-01', ends_on=None)
+    assert active_rules([repeating]) == active_rules([twin])
+    [rep_copy] = active_rules([repeating])
+    assert rep_copy['definition']['rule']['repeat'] is True
+    assert rep_copy['definition']['rule']['starts_on'] == '2026-10-01'
+    assert rep_copy['definition']['rule']['ends_on'] is None

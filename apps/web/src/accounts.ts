@@ -2,7 +2,7 @@
  *  invitation, one-time link and session-limit dialogs (Access & roles). Passwords only ever go to the API. */
 import {signedOutCard,collator,el,field,area,check,multi,button,note,formDialog,showDialog,notify,formatDate,type Choice,CAPABILITY,roleForCapability,armed,badge,bidi,plural,type Tone,download as save,syncProblem,validationSummary} from './dom.js';
 import {documentTitle} from './brand.js';
-import {request,command,ApiError,exportViewHash,recordExport} from './api.js';
+import {request,command,ApiError,recordExport} from './api.js';
 import {dataTable} from './table_view.js';
 import {dockPanel} from './side_panel.js';
 import {personName,nameText} from './person_label.js';
@@ -233,8 +233,9 @@ export function onboardingPanel(people:Row[],linked:Set<string>,refresh:(quiet?:
         // The links leave only as this file, once; nothing here keeps them.
         if(done.invitations.length){
           const csv=invitationsCsv(done.invitations,signInNames);
-          await recordExport({collection:'account_invitations',view_hash:await exportViewHash({fingerprint:view.expected_fingerprint,rows:done.invitations.length}),format:'csv',row_count:done.invitations.length,truncated:false},
-                             `account-invitations:${view.expected_fingerprint}`);
+          const {ready,conflict,stopped}=done.counts;
+          await recordExport({collection:'account_invitations',format:'csv',row_count:done.invitations.length,
+            truncated:!!(ready||conflict||stopped)},{fingerprint:view.expected_fingerprint});
           save(new Blob([csv],{type:'text/csv'}),'staff-invitations.csv');
         }
         const doneButton=button('Done',async()=>{

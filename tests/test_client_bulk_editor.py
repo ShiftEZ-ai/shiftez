@@ -12,6 +12,79 @@ ROOT = Path(__file__).resolve().parents[1]
 CSS = (ROOT / 'apps/web/public/assets/app.css').read_text(encoding='utf-8')
 
 
+def test_compiled_bulk_editor_pages_and_retry_preserve_staged_edits(client_modules):
+    """The compiled editor uses server paging, keeps staged rows, and remounts after a failed read."""
+    out = _run_node(
+        client_modules,
+        {'bulkMod': 'bulk.js', 'sheetMod': 'sheet.js'},
+        r"""
+bulkMod.setBulkContext({conditionFields: () => [], choices: () => undefined, permits: () => true, labelOf: (_, id) => id});
+ResizeObserver.prototype.unobserve = () => {};
+localStorage.setItem('rota.bulk.type', 'people');
+const rows = Array.from({length: 250}, (_, i) => ({id: 'p' + i, revision: 1, display_name: 'Staff ' + String(i).padStart(3, '0'), given_name: 'Staff', family_name: String(i), active: true, inactive_from: null, title: '', staff_number: String(i), directory_section: '', directory_order: i, short_code: '', rota_name: '', rota_aliases: [], tags: [], colour: ''}));
+let fail = false;
+globalThis.fetch = async (path, init) => {
+  const url = String(path), reply = data => new Response(JSON.stringify(data), {headers: {'Content-Type': 'application/json'}});
+  if (url.startsWith('/api/bulk/settings')) return reply({settings: {bulk_page_size: 200}});
+  if (url.startsWith('/api/bulk/rows')) {
+    if (fail) { fail = false; throw new Error('temporary read failure'); }
+    const body = JSON.parse(init?.body || '{}'), offset = body.offset || 0, page = rows.slice(offset, offset + (body.limit || 200));
+    return reply({rows: page, count: rows.length, total: rows.length, has_more: offset + page.length < rows.length});
+  }
+  if (url.startsWith('/api/table-views')) return reply({views: [], defaults: {}});
+  return reply({});
+};
+const host = document.createElement('main'); document.body.append(host);
+const ctx = {ready: async () => {}, catalogues: {people: rows}};
+const flush = async () => { for (let i = 0; i < 14; i++) await new Promise(r => setTimeout(r, 0)); };
+sheetMod.bulkEditorPage(host, ctx); await flush();
+const pager = () => host.querySelector('.dt-pager');
+const pageText = () => pager()?.textContent || '';
+out.first = {rows: host.querySelectorAll('.sheet-grid tbody tr[data-row]').length, text: pageText(), nextDisabled: [...(pager()?.querySelectorAll('button') || [])].find(b => b.textContent === 'Next')?.disabled ?? null};
+host.querySelector('.sheet').stage([{row: rows[0], key: 'directory_order', value: 999}]);
+const next = [...pager().querySelectorAll('button')].find(b => b.textContent === 'Next'); next.click(); await flush();
+out.second = {rows: host.querySelectorAll('.sheet-grid tbody tr[data-row]').length, text: pageText(), firstId: host.querySelector('.sheet-grid tbody tr[data-row]')?.getAttribute('data-row')};
+const prev = [...pager().querySelectorAll('button')].find(b => b.textContent === 'Previous'); prev.click(); await flush();
+out.restaged = host.querySelector('.sheet-grid tbody tr[data-row]')?.textContent || '';
+fail = true; const search = host.querySelector('input[type=search]'); search.value = 'retry'; search.dispatchEvent(new Event('input', {bubbles: true})); await new Promise(r => setTimeout(r, 400)); await flush();
+const retry = [...host.querySelectorAll('button')].find(b => b.textContent.includes('Try again'));
+out.error = !!retry;
+retry?.click(); await flush(); out.remounted = !!host.querySelector('.sheet-grid');
+""",
+    )
+    assert out['first']['rows'] == 200 and 'Page 1 of 2' in out['first']['text']
+    assert out['first']['nextDisabled'] is False
+    assert out['second']['rows'] == 50 and 'Page 2 of 2' in out['second']['text'] and out['second']['firstId'] == 'p200'
+    assert '999' in out['restaged']
+    assert out['error'] is True and out['remounted'] is True
+
+
+def test_compiled_bulk_paste_and_limits_behave_at_runtime(client_modules):
+    """Paste helpers run from compiled modules and keep bounded review behaviour and validation inputs wired."""
+    out = _run_node(
+        client_modules,
+        {'pasteMod': 'sheet_paste.js', 'bulkMod': 'bulk.js'},
+        r"""
+const dateField = {key: 'starts_on', label: 'Starts on', kind: 'date', editable: true};
+out.dateWithTime = pasteMod.unreadWhy(dateField, '2026-12-30T09:00');
+out.readDate = pasteMod.readValue(dateField, '30/12/2026')?.value || null;
+const number = {kind: 'number'};
+out.numbers = ['1,234.5', '-.25', '0', '1,2', ',', '0x10', '1e999', '  '].map(s => pasteMod.readValue(number, s));
+out.required = pasteMod.readValue({...number, required: true}, '');
+let sentBody;
+globalThis.fetch = async (path, init) => { sentBody = JSON.parse(init.body); return new Response(JSON.stringify({rows: [], count: 0}), {headers: {'Content-Type': 'application/json'}}); };
+await bulkMod.bulkRows({collection: 'people', where: {filters: {id: ['p1']}}}, {columns: [], limit: 1});
+out.bulkRowsBody = sentBody;
+""",
+    )
+    assert out['dateWithTime'] == 'has a time: enter only the day'
+    assert out['readDate'] == '2026-12-30'
+    assert out['numbers'] == [{'value': 1234.5}, {'value': -0.25}, {'value': 0}, None, None, None, None, None]
+    assert out['required'] is None
+    assert 'include_ids' not in out['bulkRowsBody']
+    assert out['bulkRowsBody']['selection']['where']['filters']['id'] == ['p1']
+
+
 def test_bulk_editor_css_uses_one_number_font_and_hides_empty_footer_status():
     """Sheet grid cells never switch to monospace; tabular numerals stay in the UI font and empty sheet status hides."""
     assert not re.search(r'\.sheet-grid[^{]*\.mono\b', CSS), 'sheet-grid must not apply monospace overrides to cells'
@@ -59,8 +132,10 @@ globalThis.fetch = async (path, init) => {
   const url = String(path);
   if (url.startsWith('/api/bulk/rows')) {
     const body = JSON.parse(init?.body || '{}');
-    const rows = dataByCollection[body?.selection?.collection] || [];
-    return reply({rows, count: rows.length});
+        const all = dataByCollection[body?.selection?.collection] || [];
+        const q = body?.selection?.where?.q || body?.q || '';
+        const rows = q ? all.filter(r => Object.values(r).some(v => String(v ?? '').toLowerCase().includes(q.toLowerCase()))) : all;
+        return reply({rows, count: rows.length, total: rows.length});
   }
   if (url.startsWith('/api/bulk/collections')) {
     return reply({collections: Object.fromEntries(Object.entries(dataByCollection).map(([k, v]) => [k, {count: v.length}]))});
@@ -109,6 +184,7 @@ out.peopleInitial = snapshotFooter();
 const search = host.querySelector('.dt-toolbar').querySelector('input[type=search]');
 search.value = 'Staff 02';
 search.dispatchEvent(new Event('input', {bubbles: true}));
+await new Promise(r => setTimeout(r, 250));
 await flush();
 out.peopleFiltered = snapshotFooter();
 
@@ -120,6 +196,7 @@ out.peopleStaged = snapshotFooter();
 // Clear search -> count restores to "3 people" and staged status stays live in the footer.
 search.value = '';
 search.dispatchEvent(new Event('input', {bubbles: true}));
+await new Promise(r => setTimeout(r, 250));
 await flush();
 out.peopleCleared = snapshotFooter();
 
@@ -304,3 +381,50 @@ out.recordBlank = [
 
     # Structured/blank recordText values all agree on the single em dash.
     assert out['recordBlank'] == ['—', '—', '—', '—', '—']
+
+
+def test_bulk_editor_number_cell_keeps_invalid_text_and_explains_the_error(client_modules):
+    """Only an intentional empty edit stages a clear. A correction stages the parsed number."""
+    out = _run_node(
+        client_modules,
+        {'bulkMod': 'bulk.js', 'sheetMod': 'sheet.js'},
+        r"""
+bulkMod.setBulkContext({conditionFields: () => [], choices: () => undefined, permits: () => true, labelOf: (_, id) => id});
+const row = {id: 'p1', revision: 1, display_name: 'Staff 01(test)', directory_order: 12};
+const grid = sheetMod.sheetGrid({collection: 'people', table: 'number-error', rows: [row], columns: ['directory_order', 'title'], refresh: () => {}});
+document.body.append(grid);
+const numberCell = grid.querySelector('td[aria-colindex="2"]');
+const key = (target, key) => target.dispatchEvent(Object.assign(new Event('keydown', {bubbles: true, cancelable: true}), {key}));
+const changes = () => sheetMod.stagedItems('people').items.flatMap(row => row.changes);
+numberCell.dispatchEvent(new Event('focusin', {bubbles: true}));
+key(numberCell, 'Enter');
+const input = grid.querySelector('.cellbar').querySelector('input');
+out.mode = input.getAttribute('inputmode');
+out.invalid = ['letters', '0x10', '1,2', '1.5', '  '].map(text => {
+  input.value = text;
+  key(input, 'Tab');
+  return input.isConnected && document.activeElement === input && input.value === text && !changes().length;
+});
+out.error = document.querySelector('#toast-tray')?.textContent ?? '';
+input.value = '1,234';
+key(input, 'Enter');
+out.corrected = changes();
+key(numberCell, 'Enter');
+const reopened = grid.querySelector('.cellbar').querySelector('input');
+reopened.value = '';
+key(reopened, 'Enter');
+out.cleared = changes();
+key(numberCell, 'ArrowRight');
+key(document.activeElement, 'Enter');
+const title = grid.querySelector('.cellbar').querySelector('input');
+title.value = '  Staff  ';
+key(title, 'Enter');
+out.title = changes().find(c => c.field === 'title');
+""",
+    )
+    assert out['invalid'] == [True] * 5, out
+    assert out['mode'] == 'decimal'
+    assert 'Directory order: enter a valid value.' in out['error'], out
+    assert out['corrected'] == [{'field': 'directory_order', 'how': 'set', 'value': 1234}]
+    assert out['cleared'] == [{'field': 'directory_order', 'how': 'clear'}]
+    assert out['title'] == {'field': 'title', 'how': 'set', 'value': '  Staff  '}

@@ -2,6 +2,8 @@
 import csv
 import io
 import re
+from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier
 from datetime import datetime, timezone
 from email import message_from_bytes, policy
 
@@ -15,6 +17,7 @@ from .test_accounts import with_users_file
 from .test_block_quotas import quota
 from .test_email_api import notice, staff_address
 from .test_events import event
+from .test_export_role_format_matrix import _ensure_print_asset_url
 from .test_feedback_api import submit
 from .test_rate_limits import limit
 
@@ -41,10 +44,7 @@ def event_for(h, response, collection, role, format, count, *, truncated=False):
     assert detail['truncated'] is truncated
     assert detail['privacy_mode'] in {'standard', 'restricted', 'client'}
     assert detail['target_scope'] in {'department', 'personal', 'private', 'team'}
-    assert detail['outcome'] == 'success'
-    assert detail['request_id'] == response.headers['x-correlation-id']
-    assert detail['correlation_id'] == response.headers['x-correlation-id']
-    assert not any(key in detail for key in ('rows', 'data', 'content', 'body', 'secret', 'token', 'email'))
+    assert set(detail) == {'collection', 'view_hash', 'format', 'row_count', 'truncated', 'privacy_mode', 'target_scope'}
     return detail['view_hash']
 
 
@@ -52,10 +52,13 @@ def csv_rows(response):
     return list(csv.reader(io.StringIO(response.text)))
 
 
-def test_publication_files_record_rows_and_the_used_view(h):
+def test_publication_files_record_rows_and_the_used_view(h, monkeypatch):
+    _ensure_print_asset_url(monkeypatch)
     quota(h)
     person = h.seed['people'][0]
     workspace = h.shift(h.workspace(), people=[person])['workspace']
+    quotas = h.client('coordinator').get(f"/api/workspaces/{workspace['id']}/quotas")
+    event_for(h, quotas, 'quota_report', 'coordinator', 'csv', len(csv_rows(quotas)) - 1)
     path = '/api/reports/' + h.publish(workspace)['publication_id']
     client = h.client('coordinator')
 
@@ -184,7 +187,7 @@ def test_client_export_records_validated_metadata_as_signed_in_actor(h, role, co
 
 def test_client_export_refuses_unreadable_collections_and_private_drafts(h):
     staff = h.client('staff')
-    for value in ({'collection': 'people'}, {'collection': 'rule'}, {'collection': 'account_invitations'},
+    for value in ({'collection': 'people'}, {'collection': 'rule', 'format': 'pdf'}, {'collection': 'account_invitations'},
                   {'collection': 'schedule', 'team': True}):
         response = staff.post(RECORD, json={**METADATA, **value})
         assert response.status_code == 403, response.text
@@ -196,7 +199,10 @@ def test_client_export_refuses_unreadable_collections_and_private_drafts(h):
     assert h.client('approver').post(RECORD, json=value).status_code == 404
     assert not h.get('auditor', '/api/audit?action=people&action=rule&action=schedule&action=account_invitations')['events']
     response = h.client('coordinator').post(RECORD, json=value)
-    event_for(h, response, 'schedule', 'coordinator', 'csv', 3)
+    assert response.status_code == 204
+    [receipt] = h.get('auditor', '/api/audit?action=schedule')['events']
+    assert receipt['target_id'] is None and receipt['detail'] == {'private': True}
+    assert receipt['reason'] == 'Private draft operation'
 
 
 def test_client_export_checks_csrf_and_rejects_untrusted_fields(h):
@@ -205,7 +211,9 @@ def test_client_export_checks_csrf_and_rejects_untrusted_fields(h):
     denied = client.post(RECORD, headers={'x-csrf-token': ''}, json=value)
     assert denied.status_code == 403 and denied.json()['error']['code'] == 'CSRF_FAILED'
     for bad in ({'actor_id': h.seed['identities']['admin']}, {'view_hash': 'raw filter text'},
-                {'collection': 'unknown'}, {'row_count': -1}, {'truncated': 'false'}):
+                {'collection': 'unknown'}, {'row_count': -1}, {'truncated': 'false'}, {'row_count': True},
+                {'collection': 'rule', 'format': 'zip'}, {'collection': 'rota_check'},
+                {'collection': 'account_invitations', 'team': True}):
         response = client.post(RECORD, json={**value, **bad})
         assert response.status_code == 422, response.text
     assert not h.get('auditor', '/api/audit?action=schedule')['events']
@@ -230,11 +238,47 @@ def test_client_export_idempotency_key_deduplicates_without_export_data(h):
     value = {**METADATA, 'collection': 'schedule'}
     client = h.client('coordinator')
     headers = {'X-Export-Idempotency-Key': 'browser-export-2026-10-04'}
-    first = client.post(RECORD, headers=headers, json=value)
-    second = client.post(RECORD, headers=headers, json=value)
-    assert first.status_code == second.status_code == 204
+    barrier = Barrier(2)
+
+    def retry():
+        barrier.wait(timeout=5)
+        return client.post(RECORD, headers=headers, json=value)
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        futures = [pool.submit(retry) for _ in range(2)]
+        assert [future.result().status_code for future in futures] == [204, 204]
+    assert client.post(RECORD, headers=headers, json=value).status_code == 204
+    assert client.post(RECORD, headers=headers, json={**value, 'row_count': 4}).status_code == 409
+    assert client.post(RECORD, headers={'X-Export-Idempotency-Key': 'x' * 129}, json=value).status_code == 422
+    assert client.post(RECORD, headers={'X-Export-Idempotency-Key': 'another-action'}, json=value).status_code == 204
+    assert h.client('staff').post(RECORD, headers=headers, json=value).status_code == 204
     events = h.get('auditor', '/api/audit?action=schedule')['events']
-    assert len(events) == 1
-    detail = events[0]['detail']
-    assert detail['idempotency_key'] == headers['X-Export-Idempotency-Key']
-    assert 'row' not in detail and 'data' not in detail
+    assert len(events) == 3
+    assert sorted(e['detail']['view_hash'] for e in events) == [value['view_hash']] * 3
+    assert headers['X-Export-Idempotency-Key'] not in str(events)
+
+
+def test_check_csv_requires_visible_workspace_and_records_all_findings(h):
+    value = {**METADATA, 'collection': 'rota_check', 'workspace_id': h.workspace()['id']}
+    client = h.client('coordinator')
+    assert h.client('staff').post(RECORD, json=value).status_code == 403
+    assert client.post(RECORD, json={**value, 'format': 'html'}).status_code == 422
+    assert client.post(RECORD, json={**value, 'workspace_id': '00000000-0000-0000-0000-000000000000'}).status_code == 404
+    response = client.post(RECORD, json=value)
+    event_for(h, response, 'rota_check', 'coordinator', 'csv', 3)
+    assert len(h.get('auditor', '/api/audit?action=rota_check')['events']) == 1
+
+
+def test_filtered_audit_downloads_share_definition_and_keep_independent_cursor(h):
+    h.workspace()
+    client = h.client('auditor')
+    params = {'action': 'workspace', 'from': '2026-01-01'}
+    response = client.get('/api/audit.csv', params=params)
+    count = len(csv_rows(response)) - 1
+    assert count > 0
+    definition = event_for(h, response, 'audit', 'auditor', 'csv', count)
+    stream = client.get('/api/audit.jsonl', params=params)
+    assert int(stream.headers['x-audit-count']) == count
+    assert event_for(h, stream, 'audit', 'auditor', 'jsonl', count) == definition
+    cursor = stream.headers['x-audit-next-cursor']
+    assert client.get('/api/audit.jsonl', params={**params, 'cursor': cursor}).status_code == 200

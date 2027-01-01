@@ -6,7 +6,7 @@ from sqlalchemy import and_, or_, select
 from apps.api import models as m
 from apps.api.auth import authenticate, require_role
 from apps.api.commands import execute
-from apps.api.db import retry_write, transaction
+from apps.api.db import organisation_engine, retry_write, transaction
 from apps.api.errors import Problem, require
 from apps.api.identity_store import pending_owner
 from apps.api.snapshots import snapshot_hash
@@ -124,10 +124,11 @@ def apply(engine, settings, token, csrf, value, correlation_id):
     invitations = []
     def export_invitations():
         totals = counts(ledger)
-        retry_write(engine, lambda db: audit_log.record_export(
-            db, actor.department_id, actor.identity_id, correlation_id, 'account_invitations',
-            value.expected_fingerprint, 'json', len(invitations),
-            truncated=bool(totals['ready'] or totals['stopped']), privacy_mode='restricted'))
+        if invitations:
+            retry_write(organisation_engine(engine, actor.organisation_id), lambda db: audit_log.record_export(
+                db, actor, correlation_id, 'account_invitations', value.expected_fingerprint, 'json', len(invitations),
+                truncated=bool(totals['ready'] or totals['stopped'] or totals['conflict']), privacy_mode='restricted'),
+                serialize=False)
         return {"ledger": ledger, "counts": totals, "invitations": invitations}
     if counts(ledger)["conflict"]:
         return export_invitations()

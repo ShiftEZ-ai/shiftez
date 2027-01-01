@@ -46,87 +46,69 @@ _PERSON_NAME_DETAIL_KEYS = (
 )
 
 
-def record_export(db, department_id, identity_id, correlation_id, collection, view_hash, format, row_count, *,
-                  truncated=False, privacy_mode="standard", target_scope=None, outcome="success",
-                  idempotency_key=None, target_id=None, reason="Exported collection", detail_extra=None):
-    """Append one redacted export receipt.
-
-    The receipt contains only the collection, canonical view hash, output shape and bounded counts.  It never
-    receives exported rows, names, addresses, bearer links or credentials.  A caller may provide an idempotency
-    key when a browser retries the capture request.
-    """
-    action = f"{collection}.export"
-    if action not in AUDIT_ACTION_CATALOGUE:
-        raise ValueError(f"Register {action!r} in packages/contracts/audit.py before recording it")
-    detail = {
-        "collection": collection, "view_hash": view_hash, "format": format,
-        "row_count": int(row_count), "truncated": bool(truncated),
-        "privacy_mode": privacy_mode, "target_scope": target_scope or "department",
-        "outcome": outcome, "request_id": correlation_id, "correlation_id": correlation_id,
-    }
-    if idempotency_key:
-        detail["idempotency_key"] = idempotency_key
-    if detail_extra:
-        detail.update({key: value for key, value in detail_extra.items() if key not in detail})
-    query = select(m.AuditEvent.id).where(
-        m.AuditEvent.department_id == department_id,
-        m.AuditEvent.actor_id == identity_id,
-        m.AuditEvent.action == action,
-    )
-    if idempotency_key:
-        query = query.where(m.AuditEvent.detail["idempotency_key"].as_string() == idempotency_key)
-    else:
-        query = query.where(m.AuditEvent.correlation_id == correlation_id)
-    if db.scalar(query.limit(1)):
-        return False
-    fields = dict(
-        department_id=department_id, actor_id=identity_id, action=action, target_id=target_id,
-        reason=reason, correlation_id=correlation_id,
-        detail=detail,
-    )
-    # The standardized envelope is additive and may arrive on main while this track is in flight.
-    # Populate it when present without making this branch depend on its migration.
-    for name, value in (("outcome", outcome), ("request_id", correlation_id), ("trace_id", correlation_id),
-                        ("schema_version", 1), ("target_type", collection)):
-        if hasattr(m.AuditEvent, name):
-            fields[name] = value
-    if hasattr(m.AuditEvent, "organisation_id"):
-        fields["organisation_id"] = db.scalar(select(m.Department.organisation_id).where(m.Department.id == department_id))
-    db.add(m.AuditEvent(**fields))
-    return True
+def record_export(db, actor, correlation_id, collection, view_hash, format, row_count, *,
+                  truncated=False, privacy_mode="standard", target_scope="department",
+                  private=False, target_id=None, reason="Exported collection", schedule_detail=None):
+    """Keep private drafts opaque. Correlation and actor belong to the event, never its detail."""
+    if private:
+        return record_event(db, actor, f"{collection}.export", reason="Private draft operation",
+                            detail={"private": True}, correlation_id=correlation_id)
+    return record_event(db, actor, f"{collection}.export", target_id=target_id, reason=reason,
+                        correlation_id=correlation_id, detail={
+                            **(schedule_detail or {}), "collection": collection, "view_hash": view_hash,
+                            "format": format, "row_count": row_count, "truncated": truncated,
+                            "privacy_mode": privacy_mode, "target_scope": target_scope,
+                        })
 
 
 def record_client_export(db, actor, correlation_id, value, *, idempotency_key=None):
-    """Authorize and record a browser-generated export without accepting exported content."""
+    """Reauthorize retries too. Only an opaque, actor-scoped event ID survives the retry key."""
+    from apps.api.snapshots import snapshot_hash
     from .common import scoped
+    from .workspace_access import access_record
+
     collection = value.collection
-    require(value.workspace_id is None or collection in {"schedule", "people", "rule"},
-            "EXPORT_SCOPE", "This collection does not use a draft", 422)
-    require(not value.team or collection in {"schedule", "people"},
-            "EXPORT_SCOPE", "This collection does not use a team view", 422)
-    require(value.baseline_id is None or (collection == "rule" and value.workspace_id is not None),
-            "TARGET_REQUIRED", "Choose a draft for the captured rules", 422)
-    if collection in {"schedule", "people"}:
-        if collection == "people":
-            require_catalogue_read(actor, "people")
-        if value.team:
-            require_permission(actor, "schedule.read_team")
-        elif collection == "schedule":
-            require_role(actor, "staff", *s.PERMISSIONS["schedule.read_team"])
-        if value.workspace_id is not None:
-            require_permission(actor, "planning.read")
-            scoped(db, m.Workspace, value.workspace_id, actor)
+    if collection == "people":
+        require_catalogue_read(actor, "people")
+    elif collection == "schedule":
+        require_role(actor, "staff", *s.PERMISSIONS["schedule.read_team"])
+    elif collection == "rota_check":
+        require_permission(actor, "planning.read")
     elif collection == "rule":
         require_permission(actor, "rules.read")
-        if value.workspace_id is not None:
+        if value.workspace_id:
             from .rule_catalogue import rules_source
             rules_source(db, actor, value.workspace_id, baseline_id=value.baseline_id)
-    elif collection == "account_invitations":
+    else:
         require_role(actor, "admin")
-    return record_export(db, actor.department_id, actor.identity_id, correlation_id, collection,
-                         value.view_hash, value.format, value.row_count, truncated=value.truncated,
-                         privacy_mode="client", target_scope="team" if value.team else "department",
-                         idempotency_key=idempotency_key)
+    if value.team:
+        require_permission(actor, "schedule.read_team")
+    private = False
+    if value.workspace_id:
+        require_permission(actor, "planning.read")
+        workspace = scoped(db, m.Workspace, value.workspace_id, actor)
+        private = access_record(db, workspace)["visibility"] == "private"
+    scope = "team" if value.team else "personal" if collection == "schedule" and not value.workspace_id else "department"
+    event_id = None
+    if idempotency_key:
+        # BEGIN IMMEDIATE on SQLite. On Postgres lock only this identity before checking the PK.
+        if db.get_bind().dialect.name == "postgresql":
+            db.execute(select(m.Identity.id).where(m.Identity.id == actor.identity_id).with_for_update())
+        digest = snapshot_hash({"export": idempotency_key, "department": actor.department_id,
+                                "actor": actor.identity_id, "organisation": actor.organisation_id})
+        event_id = str(UUID(digest[:32], version=5))
+        prior = db.scalar(select(m.AuditEvent).where(m.AuditEvent.id == event_id,
+                          m.AuditEvent.department_id == actor.department_id, m.AuditEvent.actor_id == actor.identity_id))
+        if prior:
+            require(prior.action == f"{collection}.export" and (prior.detail == {"private": True} if private else
+                    all(prior.detail.get(k) == v for k, v in {"format": value.format, "view_hash": value.view_hash,
+                        "row_count": value.row_count, "truncated": value.truncated, "target_scope": scope}.items())),
+                    "IDEMPOTENCY_CONFLICT", "This key already recorded a different export", 409)
+            return
+    event = record_export(db, actor, correlation_id, collection, value.view_hash, value.format, value.row_count,
+                          truncated=value.truncated, privacy_mode="client", target_scope=scope, private=private)
+    if event_id:
+        event.id = event_id
 
 
 @dataclass(frozen=True)
@@ -297,8 +279,30 @@ SHARED_DECISION_STATES = {'approved', 'rejected', 'withdrawn'}
 _OVERTIME_WITHDRAWAL_FIELDS = {'withdrawn_from', 'withdrawn_facts', 'previous_decision_reason', 'previous_decided_at'}
 
 
+def _owns_revoked_session(identity_id):
+    """Legacy commands can lack an owner and sessions can be pruned. Every known owner must agree."""
+    event = m.AuditEvent
+    paired = aliased(m.AuditEvent)
+    owners = union_all(
+        select(event.detail['identity_id'].as_string().label('owner')).correlate(event),
+        select(m.Session.identity_id).where(
+            m.Session.department_id == event.department_id,
+            m.Session.id == event.target_id,
+        ).correlate(event),
+        select(paired.detail['identity_id'].as_string()).where(
+            paired.department_id == event.department_id,
+            paired.action == 'auth.session_revoke',
+            paired.correlation_id == event.correlation_id,
+            paired.target_id == event.target_id,
+        ).correlate(event),
+    ).subquery()
+    # MIN and MAX ignore absent IDs and both return NULL when no owner is known.
+    return select(and_(func.min(owners.c.owner) == identity_id,
+                       func.max(owners.c.owner) == identity_id)).scalar_subquery()
+
+
 def authentication_read_scope(actor):
-    """An operator without an admin or auditor role reads only its own sign-in activity. Support access reads no billing:
+    """An operator without an admin or auditor role reads only its own account activity. Support access reads no billing:
     not which plan was chosen or ended, no billing details, not that a payment arrived, and not that a plan's limit refused a change."""
     if actor.support_grant_id is not None:
         e = m.AuditEvent
@@ -311,7 +315,17 @@ def authentication_read_scope(actor):
         e = m.AuditEvent
         # Session events name their session's owner; a first sign-in's actor is the person signing in.
         owner = func.coalesce(e.detail['identity_id'].as_string(), e.actor_id)
-        return or_(e.action.not_in((*SESSION_EVENT_REASONS, 'account.first_sign_in')), owner == actor.identity_id)
+        auth_actions = (*SESSION_EVENT_REASONS, 'account.first_sign_in')
+        session_scope = or_(
+            ~e.action.in_((*auth_actions, 'session.revoke')),
+            and_(e.action == 'session.revoke', _owns_revoked_session(actor.identity_id)),
+            and_(e.action.in_(auth_actions), owner == actor.identity_id),
+        )
+        account_scope = or_(~e.action.in_(('account.invite_accepted', 'account.password_reset',
+                                           'account.password_change', 'account.reset_link',
+                                           'account.end_other_sessions', 'account.end_sessions')),
+                          e.actor_id == actor.identity_id)
+        return and_(session_scope, account_scope)
     return true()
 
 

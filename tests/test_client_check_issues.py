@@ -84,13 +84,30 @@ out.twins=[[twin(1),twin(2)],[twin(2),twin(1)]].map(l=>m.orderedFindings(l).map(
 def test_filters_narrow_the_pages_but_never_the_totals_or_the_file(client_modules):
     out = run(client_modules, """
 const files=[];globalThis.URL.createObjectURL=b=>{files.push(b);return 'blob:x';};globalThis.URL.revokeObjectURL=()=>{};
-const v=m.checkIssues(check(200),h,{rota:'Synthetic rota',revision:3});document.body.append(v.root,v.exportButton);
+const actions=[];
+globalThis.fetch=async(path,options)=>{
+  actions.push({path,key:options.headers.get('X-Export-Idempotency-Key'),body:JSON.parse(options.body),files:files.length});
+  return new Response(null,{status:actions.length===3?429:204});};
+const v=m.checkIssues(check(200),h,{workspaceId:'ws',rota:'Synthetic rota',revision:3});document.body.append(v.root,v.exportButton);
 out.levels=v.root.querySelectorAll('button').filter(b=>b.getAttribute('role')==='radio').map(b=>b.textContent);
 out.kinds=v.root.querySelector('select').querySelectorAll('option').map(o=>o.textContent);
 press(v.root,'Next page').click();press(v.root,'Must fix 1').click();
 out.must=rows(v.root).map(r=>r[1]);out.pager=status(v.root);
 out.after=v.root.querySelectorAll('button').filter(b=>b.getAttribute('role')==='radio').map(b=>b.textContent);
-v.exportButton.click();await settle();out.csv='\\uFEFF'+await files[0].text();""")
+for(let i=0;i<3;i++){
+  v.exportButton.click();
+  while(v.exportButton.disabled)await new Promise(r=>setImmediate(r));
+}
+out.actions=actions;out.files=files.length;
+out.csv='\\uFEFF'+await files[0].text();""")
+    first, second, refused = out['actions']
+    assert [step['files'] for step in out['actions']] == [0, 1, 2] and out['files'] == 2
+    assert first['key'] and len({step['key'] for step in out['actions']}) == 3
+    assert first['path'] == '/api/exports/record'
+    assert first['body'] == second['body'] == refused['body']
+    assert len(first['body']['view_hash']) == 64
+    assert first['body'] == {'collection': 'rota_check', 'workspace_id': 'ws', 'format': 'csv', 'row_count': 201,
+                             'truncated': False, 'view_hash': first['body']['view_hash']}
     assert out['levels'] == out['after'] == ['All 201', 'Must fix 1', 'Could improve 200']
     assert out['kinds'] == ['All kinds · 2', 'Rest between duties · 1', 'Weekly hours · 200']
     assert out['must'] == ['The must fix'] and out['pager'] == ''

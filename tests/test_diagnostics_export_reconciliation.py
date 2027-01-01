@@ -657,12 +657,7 @@ def test_diagnostics_exports_write_safe_audit_entries_and_refusals_write_none(h,
         assert ev.action == "schedule.export"
         assert ev.target_id is None
         assert ev.reason == "Private draft operation"
-        assert ev.detail["private"] is True
-        assert ev.detail["collection"] == "schedule"
-        assert ev.detail["privacy_mode"] == "private"
-        assert ev.detail["target_scope"] == "private"
-        assert ev.detail["row_count"] >= 0
-        assert len(ev.detail["view_hash"]) == 64
+        assert ev.detail == {"private": True}
 
     # 3. Published diagnostics: every format writes one audit entry for team (personal=False) and staff (personal=True).
     for role, expected_personal in (("coordinator", False), ("staff", True)):

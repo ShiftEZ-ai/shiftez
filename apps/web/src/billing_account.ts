@@ -10,6 +10,14 @@ const STATUS:Record<Invoice['status'],[string,'ok'|'info'|'err'|'neutral']>={ope
 /** The last day of a period; the server keeps the first day after it. */
 export const lastDay=(after:string)=>{const d=new Date(after+'T00:00:00Z');d.setUTCDate(d.getUTCDate()-1);return d.toISOString().slice(0,10);};
 const percent=(bp:number)=>`${bp/100}%`;
+type BillingRecord=Record<string,unknown>;
+const recordOf=(value:unknown):BillingRecord=>value&&typeof value==='object'&&!Array.isArray(value)?value as BillingRecord:{};
+const optionalString=(value:unknown)=>typeof value==='string'&&value.trim()?value.trim():null;
+const safeExternalUrl=(value:unknown)=>{
+  const url=optionalString(value);if(!url)return null;
+  try{return /^https?:$/i.test(new URL(url).protocol)?url:null;}catch{return null;}
+};
+
 
 /** To the provider's own page: the card is typed there, never here. */
 async function pay(){location.assign((await request<CheckoutReply>('/api/billing/checkout',{method:'POST'})).url);}
@@ -17,14 +25,18 @@ async function pay(){location.assign((await request<CheckoutReply>('/api/billing
 export const checkoutArrived=async()=>(await request<CheckoutRefresh>('/api/billing/checkout/refresh',{method:'POST'})).received>0;
 
 export function accountParts(a:BillingAccount,payer=false):HTMLElement[]{
-  if(!a.currency||!a.invoices.length)return [];
+  const extra=recordOf(a),portal=safeExternalUrl(extra.portal_url),dunning=recordOf(extra.dunning),recoveryUrl=safeExternalUrl(dunning.recovery_url);
+  if(!a.currency||(!a.invoices.length&&!portal&&!recoveryUrl))return [];
   const currency=a.currency,owed=a.balance_minor;
+  const paymentActions=payer&&(a.pay_online||portal||recoveryUrl)?[el('div',{class:'actions'},a.pay_online?button(`Pay ${money(owed,currency)}`,pay,'primary'):null,a.pay_online==='test'?badge('Test payments','warn'):null,
+    portal?el('a',{href:portal,target:'_blank',rel:'noopener noreferrer',class:'button secondary'},'Billing portal'):null,
+    recoveryUrl?el('a',{href:recoveryUrl,target:'_blank',rel:'noopener noreferrer',class:'button secondary'},'Resolve payment'):null)]:[];
   return [el('h3',{},'Invoices'),
     ruleFacts([[owed<0?'In credit':'To pay',el('strong',{},money(Math.abs(owed),currency))]]),
-    ...payer&&a.pay_online?[el('div',{class:'actions'},button(`Pay ${money(owed,currency)}`,pay,'primary'),a.pay_online==='test'?badge('Test payments','warn'):null)]:[],
-    table(['Invoice','Issued','Due','Total','Status',''],a.invoices.map(i=>[el('strong',{},i.number),formatDate(i.issued_on),formatDate(i.due_on),
+    ...paymentActions,
+    ...a.invoices.length?[table(['Invoice','Issued','Due','Total','Status',''],a.invoices.map(i=>[el('strong',{},i.number),formatDate(i.issued_on),formatDate(i.due_on),
       money(i.total_minor,i.currency),el('span',{class:'plan-name'},badge(...STATUS[i.status]),i.paid_minor&&i.status!=='paid'?el('span',{class:'muted'},`${money(i.paid_minor,i.currency)} paid`):null),
-      el('div',{class:'actions'},formButton('View',()=>openInvoice(i),'small',{'aria-label':`View invoice ${i.number}`}))])),
+      el('div',{class:'actions'},formButton('View',()=>openInvoice(i),'small',{'aria-label':`View invoice ${i.number}`}))]))]:[],
     ...a.payments.length?[el('h3',{},'Payments'),table(['Received','Reference','Amount'],a.payments.map(p=>[formatDate(p.received_on),p.reference,money(p.amount_minor,currency)]))]:[]];
 }
 

@@ -741,3 +741,45 @@ def test_prepare_preview_trial_restores_session_info_and_revisions(h, kind):
         assert strip_events(db.info) == strip_events(before_info)
         assert (org.input_revision, org.availability_revision) == original_revisions
 
+
+def test_catalogue_preview_replays_capacity_slot_closures_with_large_shift_batch(h, monkeypatch):
+    resource = pool(h, capacity=2)
+    duty_type = typ(h, resource, resources=[{'resource_pool_id': resource['id'], 'units': 2}])
+    saved = fast_shift(h, fast_workspace(h), typ=duty_type['id'])
+    workspace_id, first_shift_id = saved['workspace']['id'], saved['shift_id']
+
+    with transaction(h.app.state.engine, write=True) as db:
+        workspace = db.get(m.Workspace, workspace_id)
+        template = db.get(m.Shift, first_shift_id)
+        department = db.get(m.Department, workspace.department_id)
+        organisation = db.get(m.Organisation, department.organisation_id)
+        for _ in range(1000):
+            db.add(m.Shift(
+                workspace_id=workspace.id, assignment_type_id=template.assignment_type_id,
+                type_revision=template.type_revision, type_snapshot=template.type_snapshot,
+                location_id=template.location_id, start=template.start, end=template.end,
+                cancelled=True, cancellation_reason='Synthetic cancelled shift for preview batching',
+                attributes={}, template_skipped=[]))
+        db.add(m.CapacitySlotAbsenceClosure(
+            organisation_id=organisation.id, department_id=department.id, workspace_id=workspace.id,
+            shift_id=template.id, service_id=h.seed['services'][0], person_id=h.seed['people'][0],
+            capacity_slot_key='synthetic-slot-1', closure_scope='person_capacity',
+            reason='Synthetic capacity closure for preview regression', effective_start=template.start,
+            effective_end=template.end, status='active'))
+
+    built = {}
+    from apps.api.services import catalogue_preview
+    evaluate = catalogue_preview.evaluate_preview
+
+    def inspect_build(prepared):
+        shifts = prepared['workspaces'][0]['after']['shifts']
+        projected = next(row for row in shifts if row['id'] == first_shift_id)
+        built['closure'] = projected['capacity_slot_closures'][0]
+        assert built['closure']['shift_id'] == first_shift_id
+        return evaluate(prepared)
+
+    monkeypatch.setattr(catalogue_preview, 'evaluate_preview', inspect_build)
+    result = preview(h, change(resource, capacity=1))
+    assert result['committed'] is False
+    assert built['closure']['capacity_slot_key'] == 'synthetic-slot-1'
+

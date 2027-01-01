@@ -149,3 +149,8 @@ def test_group_files_lead_with_the_group(client_modules):
                             '02 Everyone else · People · 7–13 Dec 2026 · page 1 of 1.png']
     rows = list(csv.reader(io.StringIO(out['contents'][1:])))
     assert [r[1:3] for r in rows[1:]] == [['People', 'Team one'], ['People', 'Everyone else']]
+
+def test_csv_count_uses_records_even_when_a_cell_spans_lines(client_modules):
+    result = node(client_modules, 'schedule_export.js', r'm.countedCsv([["Duty"],["First\r\nsecond"],["Third"]])')
+    assert result["count"] == 2
+    assert list(csv.reader(io.StringIO(result["text"]))) == [["Duty"], ["First\r\nsecond"], ["Third"]]

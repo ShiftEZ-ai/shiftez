@@ -12,7 +12,7 @@ import type {QuotaRow} from './quotas.js';
 import type {Row} from './types.js';
 import {pageAssets,pageFile} from './page_file.js';
 import {pageData,pageHolds,pageNames,type PageData,type PagePart,type PageSource} from './page_data.js';
-import {ApiError,downloadBlob,exportViewHash,recordExport,onSessionReset,sessionChanged,type BinaryDownloadOptions,type BinaryDownloadResult} from './api.js';
+import {ApiError,downloadBlob,recordExport,onSessionReset,sessionChanged,type BinaryDownloadOptions,type BinaryDownloadResult} from './api.js';
 import {dateRange,dateValue,lastIncludedDate} from './date_picker.js';
 import {orderRows} from './view_settings.js';
 import {segment} from './segment.js';
@@ -29,10 +29,6 @@ import {DRAFT,drain,drawLayout,evenColumns,headingWidth,htmlFile,lettersFit,long
 import {filteredLine,filteredSessions,filteredWords,type LeftOut} from './export_filtered.js';
 import {csvText} from './export_data.js';
 export {publishedExportSource,awayMap,csvText,csvCell} from './export_data.js';
-
-async function auditBrowserScheduleExport(format:'pdf'|'png'|'csv'|'zip'|'text',rowCount:number,view:unknown){
-  await recordExport({collection:'schedule',view_hash:await exportViewHash(view),format,row_count:rowCount,truncated:false});
-}
 
 export interface ExportSource{
   /** The view's name ("Week", or a saved view's name), the period on screen and the department. */
@@ -111,7 +107,7 @@ export interface ExportHost{
   layouts?:{people:boolean;coverage:boolean};
   /** The interactive page: the parts this reader is offered, and what is read for it with its own permission (who is away,
    *  rotations, targets) once such a part is on. */
-  page?:{scope:string;offers:readonly PageChoice[];read(on:ReadonlySet<PagePart>,src:ExportSource):Promise<Pick<PageSource,'away'|'rotations'|'targets'|'note'>>};
+  page?:{scope:string;offers:readonly PageChoice[];read(on:ReadonlySet<PagePart>,src:ExportSource):Promise<Pick<PageSource,'away'|'rotations'|'targets'|'ranks'|'note'>>};
   /** Server-side schedule export (an .xlsx workbook and grouped CSV via POST /api/schedule/export). */
   serverExport?:ServerExportContext;
   /** A host that draws its own pages (Rules): the formats, built-in presets, views and Include labels it offers, the
@@ -121,7 +117,8 @@ export interface ExportHost{
     pages(s:Print):Promise<Paged>};
 }
 /** A host's drawing: the pages to print (`doc`) or the text to save, the summary and the file name. */
-export type Paged={doc?:HTMLElement;text?:string;summary:string;name:string};
+export type Paged={doc?:HTMLElement;text?:string;summary:string;name:string;
+  audit:{count:number;definition:unknown;workspace?:{workspace_id:string;baseline_id:string}}};
 export type ExportFormat=Print['format']|'xlsx';
 export type ScheduleExportGrouping=NonNullable<ScheduleExportInput['grouping']>;
 export type CsvRows='list'|ScheduleExportGrouping;
@@ -1147,7 +1144,8 @@ export async function pagePng(doc:HTMLElement,index:number,dpi:number,stop:()=>b
   }finally{host.remove();}
 }
 /** CSV of the view's table (List, Coverage): headers, then each row, as shown. */
-export function csvOf(view:HTMLElement):string|null{
+export const csvOf=(view:HTMLElement)=>viewCsv(view)?.text??null;
+function viewCsv(view:HTMLElement){
   const copy=cleanCopy(view,normalise({include:[]})),table=copy.querySelector('table');
   // A cell's words as read: hidden labels left out, parts apart, people in a list separated by "; ", a place or service
   // drawn by its code as its name (data-words). A team's rows are people too: one per "; ", without the "Sup" word.
@@ -1160,12 +1158,12 @@ export function csvOf(view:HTMLElement):string|null{
     // People × Days: a line per person drawn (its name, each day's duties), then the view's totals in its order and names.
     const grid=copy.querySelector('.people-grid'),head=grid?.querySelector(':scope>.pg-head'),people=[...grid?.querySelectorAll(':scope>.pg-row.person-group')||[]];
     if(!head||!people.length)return null;
-    return csvText([['Person',...[...head.children].slice(1).map(c=>c.classList.contains('pg-day')?c.getAttribute('aria-label')||text(c):text(c))],
+    return countedCsv([['Person',...[...head.children].slice(1).map(c=>c.classList.contains('pg-day')?c.getAttribute('aria-label')||text(c):text(c))],
       ...people.map(r=>[...r.children].map((c,i)=>text(i?c:c.querySelector('strong')||c)))]);
   }
   // Columns without a visible heading (row actions) are not data.
   const named=[...table.rows[0]?.cells||[]].map(c=>!!text(c));
-  return csvText([...table.rows].map(r=>[...r.cells].filter((_,i)=>named[i]!==false).map(text)));
+  return countedCsv([...table.rows].map(r=>[...r.cells].filter((_,i)=>named[i]!==false).map(text)));
 }
 
 // ---- Bundles: several views and date ranges in one download ----
@@ -1329,9 +1327,11 @@ export const withLayout=(srcs:ExportSource[],layout:Layout|null,several=false):E
   :srcs.map(z=>({...z,layout,title:[layoutTitle(layout),several?z.title:''].filter(Boolean).join(' · ')}));
 /** The CSV of a chosen layout: its own rows, columns and fields, and its status where that is on. A range drawn in several
  *  parts has one header. */
-export function layoutCsv(srcs:ExportSource[],include:readonly string[]):string|null{
+export const layoutCsv=(srcs:ExportSource[],include:readonly string[])=>layoutFile(srcs,include)?.text??null;
+export const countedCsv=(rows:string[][])=>({text:csvText(rows),count:Math.max(0,rows.length-1)});
+function layoutFile(srcs:ExportSource[],include:readonly string[]){
   const rows=srcs.flatMap((z,i)=>{const m=modelOf(z.schedule!,csvForm(z.layout!),include);return m.total?layoutRows(m,markWords).slice(i&&z.layout!.kind!=='grid'?1:0):[];});
-  return rows.length?csvText(rows):null;
+  return rows.length?countedCsv(rows):null;
 }
 /** What a CSV leaves out. Machines read the file, so its rows and columns never depend on a filter: the window says it, and
  *  the file's name that something is. */
@@ -1914,7 +1914,14 @@ export function exportDialog(host:ExportHost){
     /** How many sessions a chosen layout draws, and what it leaves out, for the summary. */
     const layoutNotes=(srcs:ExportSource[])=>{if(!s.layout)return '';const ms=srcs.filter(z=>z.schedule).map(z=>modelOf(z.schedule!,z.layout!,s.include)),out=leftOut(ms);
       return (s.format==='csv'?` · ${plural(ms.reduce((a,m)=>a+m.drawn,0),'session')}`:'')+(out?' · '+out:'');};
-    const csvNow=(srcs:ExportSource[])=>srcs[0].layout?layoutCsv(srcs,s.include):csvOf(srcs[0].view);
+    const csvNow=(srcs:ExportSource[])=>srcs[0].layout?layoutFile(srcs,s.include):viewCsv(srcs[0].view);
+    const definitionOf=(srcs:ExportSource[])=>srcs.map(({title,days,period,filters,revision,left})=>({title,days,period,filters,revision,left}));
+    const auditSchedule=async(format:'html'|'pdf'|'png'|'zip'|'csv',row_count:number,definition:unknown,truncated=false)=>{
+      const rota=serverCtx?.rota;
+      await recordExport({collection:'schedule',format,row_count,truncated,team:serverCtx?.teamRead,
+        workspace_id:rota?.draft?rota.source.id:null},{source:rota?.source,definition});
+      return !closed;
+    };
     /** Fits what the preview holds to its box, and again whenever the box changes size (a first draw can finish before the
      *  dialog has one; a phone turns). A web page is scaled while that stays readable. Sheets show one whole page where
      *  there is height for it, so a sheet is judged as a sheet; the rest scroll beneath. */
@@ -2017,9 +2024,9 @@ export function exportDialog(host:ExportHost){
         }
         if(s.format==='csv'){
           const csv=csvNow(srcs);ready=!!csv;able();
-          const lines=csv?csv.split('\r\n').slice(0,-1):[];pages=0;
+          const lines=csv?csv.text.split('\r\n').slice(0,-1):[];pages=0;
           stage.replaceChildren(csv?el('pre',{class:'export-csv'},lines.slice(0,40).join('\n')+(lines.length>40?`\n… ${lines.length-40} more rows`:'')):el('p',{class:'muted export-wait'},'Nothing to list for these days and filters.'));
-          if(!saving)summary.textContent=csv?`${lines.length-1} ${lines.length===2?'row':'rows'} · ${s.layout?'the rows, columns and fields chosen'+layoutNotes(srcs):`columns as in the ${sources[0].view.querySelector('table')?'List':'view'}`}${(left=>left&&' · '+filteredLine(left))(leftOfData(srcs,s))}`:'';
+          if(!saving)summary.textContent=csv?`${csv.count} ${csv.count===1?'row':'rows'} · ${s.layout?'the rows, columns and fields chosen'+layoutNotes(srcs):`columns as in the ${sources[0].view.querySelector('table')?'List':'view'}`}${(left=>left&&' · '+filteredLine(left))(leftOfData(srcs,s))}`:'';
           info[i]={...info[i],images:csv?1:0,days:daysIn(sources)};paintSets();sync();return;
         }
         // Page 1 is there to read while the others are laid out; it is said to be at work, and saves nothing, until they are.
@@ -2047,7 +2054,7 @@ export function exportDialog(host:ExportHost){
     // contents file first. A set that cannot be drawn saves nothing: its row says why and the others say where it stopped.
     const bundle=async()=>{
       const print={...s},runSets=sets.map(x=>({...x})),n=runSets.length,short=phoneQuery.matches,table=print.format==='csv'&&!print.layout,chunk=!table&&!interactive(print)&&(print.page_break==='week'||print.page_break==='month')?print.page_break:null;
-      const items:BundleItem[]=[],files:{name:string;data:Uint8Array}[]=[],all:ExportSource[]=[];let i=0,department='';
+      const items:BundleItem[]=[],files:{name:string;data:Uint8Array}[]=[],all:ExportSource[]=[],definitions:ReturnType<typeof definitionOf>[]=[];let i=0,department='',csvCount=0;
       const each=grouped(),ids=groupIds(),skipped:string[]=[];let last='',raw:ExportSource[]=[],leavePartial=false;
       const knownCounts:(number|undefined)[]=runSets.map((_,k)=>info[k]?.images);
       const totalImages=()=>Math.max(files.length+1,knownCounts.reduce<number>((a,c)=>a+(c??1),0));
@@ -2078,9 +2085,11 @@ export function exportDialog(host:ExportHost){
           if(each){const got=groupSources(raw,x.group!,x.group_name!,ids);
             if(!got){skipped.push(x.group_name!);knownCounts[i]=0;info[i]={...info[i],images:0,days:daysIn(raw),state:'ready',page:''};paintSets();continue;}srcs=got;
             leavePartial||=srcs.some(z=>z.leavePartial);}
+          definitions.push(definitionOf(srcs));
           const draft=srcs.some(z=>z.draft),d=daysIn(srcs),start=items.length;info[i]={...info[i],days:d};
           if(print.format==='csv'){const csv=csvNow(srcs);if(!csv)throw new Error('Nothing to list for these days and filters.');
-            items.push({view:srcs[0].title||x.name,asked:d.asked,shown:d.shown,page:1,pages:1,draft,filtered:!!leftOfData(srcs,print),ext:'csv'});files.push({name:'',data:new TextEncoder().encode('﻿'+csv)});}
+            csvCount+=csv.count;
+            items.push({view:srcs[0].title||x.name,asked:d.asked,shown:d.shown,page:1,pages:1,draft,filtered:!!leftOfData(srcs,print),ext:'csv'});files.push({name:'',data:new TextEncoder().encode('﻿'+csv.text)});}
           else if(print.format==='html'){const file=await webFile(srcs,print,()=>closed);if(!file)return;items.push({view:srcs[0].title||x.name,asked:d.asked,shown:d.shown,page:1,pages:1,draft,ext:'html'});files.push({name:'',data:new TextEncoder().encode(file)});}
           else if(print.format==='print')all.push(...srcs);
           else{
@@ -2105,13 +2114,13 @@ export function exportDialog(host:ExportHost){
         if(closed)return;
         if(print.format==='print'){const laid=await pagesOfAsync(all,print,layoutOpts(()=>closed));if(!laid||closed)return;
           const one=new Set(all.map(z=>z.title)).size===1,on=all.flatMap(z=>z.days?.asked||[]).sort();
-          await auditBrowserScheduleExport('pdf',all.length,{format:print.format,period:on,views:all.map(z=>z.title)});
+          if(!await auditSchedule('pdf',laid.count,{print,runSets,definitions}))return;
           printPdf(laid.doc,print,fileTitle({title:one?all[0].title:all[0].department,period:on.length?dayRange(on[0],on.at(-1)!):all[0].period,draft:all.some(z=>z.draft)},print));close();return;}
         // Every group empty in every range: nothing to save, said where Save is.
         if(each&&!files.length){failed=NOBODY;return;}
         const list=bundleFiles(items,print.include),enc=new TextEncoder();
         if(closed)return;
-        await auditBrowserScheduleExport('zip',files.length,{format:print.format,items:items.map(x=>({view:x.view,page:x.page}))});
+        if(!await auditSchedule('zip',print.format==='csv'?csvCount:files.length,{print,runSets,definitions,items},leavePartial))return;
         download(new Blob([zipStore([{name:list.contentsName,data:enc.encode(list.contents)},...files.map((f,k)=>({...f,name:list.names[k]}))])],{type:'application/zip'}),bundleName(department,items,print.include));
         if(each){const done=groupsSaved(files.length,[...new Set(skipped)]);notify(leavePartial?`${done.text} ${TERMS.leaveIncomplete}`:done.text,leavePartial?'warning':done.tone);}
         else notify(`Saved ${plural(files.length,print.format==='png'?'image':'file')} (.zip)`,'success');
@@ -2163,16 +2172,24 @@ export function exportDialog(host:ExportHost){
         locked=lockControls();host.keep?.(print);
         // A paged host draws afresh for the settings as chosen: the text saved as a file, the pages printed.
         if(paged){const out=await paged.pages(print);if(closed)return;
-          if(out.text!==undefined){await auditBrowserScheduleExport('text',1,{format:print.format,name:out.name});download(new Blob([out.text],{type:'text/plain;charset=utf-8'}),out.name);}
-          else if(out.doc){await auditBrowserScheduleExport('pdf',1,{format:print.format,name:out.name});printPdf(out.doc,print);}
+          const {count,definition,workspace}=out.audit;
+          await recordExport({collection:'rule',format:out.text!==undefined?'text':'pdf',row_count:count,truncated:false,
+            workspace_id:workspace?.workspace_id,baseline_id:workspace?.baseline_id},{print,definition});
+          if(closed)return;
+          if(out.text!==undefined)download(new Blob([out.text],{type:'text/plain;charset=utf-8'}),out.name);else if(out.doc)printPdf(out.doc,print);
           close();return;}
         // A draft's file says so in its name, as its page says "Draft, not published"; the CSV's columns stay as they are.
-        const src=from[0],name=fileTitle(src,print);
-        if(print.format==='html'){const file=await webFile(from,print,()=>closed);if(!file)return;await auditBrowserScheduleExport('text',1,{format:print.format,name});download(new Blob([file],{type:'text/html;charset=utf-8'}),name+'.html');}
-        else if(print.format==='csv'){const csv=csvNow(from);if(csv&&!closed){await auditBrowserScheduleExport('csv',Math.max(0,csv.split('\n').length-1),{format:print.format,name,filtered:leftOfData(from,print)});download(new Blob(['﻿'+csv],{type:'text/csv'}),name+(leftOfData(from,print)?' filtered':'')+'.csv');}}
+        const src=from[0],name=fileTitle(src,print),view={print,sources:definitionOf(from)};
+        if(print.format==='html'){
+          const file=await webFile(from,print,()=>closed);if(!file||!await auditSchedule('html',1,view))return;
+          download(new Blob([file],{type:'text/html;charset=utf-8'}),name+'.html');
+        }else if(print.format==='csv'){
+          const csv=csvNow(from);if(!csv||closed||!await auditSchedule('csv',csv.count,view))return;
+          download(new Blob(['﻿'+csv.text],{type:'text/csv'}),name+(leftOfData(from,print)?' filtered':'')+'.csv');
+        }
         else if(print.format==='print'){
           const laid=await pagesOfAsync(from,print,layoutOpts(()=>closed));if(!laid||closed)return;
-          await auditBrowserScheduleExport('pdf',1,{format:print.format,name});
+          if(!await auditSchedule('pdf',laid.count,view))return;
           printPdf(laid.doc,print,name);
         }else{
           // Layout + PNG rendering tracked through one cancellable progress line ("Making images · i of N").
@@ -2192,14 +2209,14 @@ export function exportDialog(host:ExportHost){
               files.push({name:fileName(`${name} page ${String(k+1).padStart(String(total).length,'0')}.png`),data:bytes});
             }
             if(closed)return;
-            await auditBrowserScheduleExport('zip',files.length,{format:print.format,name,pages:total});
+            if(!await auditSchedule('zip',files.length,view))return;
             download(new Blob([zipStore(files)],{type:'application/zip'}),name+'.zip');
           }else{
             const at=page==='all'?1:Math.min(page,total);
             showProgress(1,1);
             await nextTick();if(closed)return;
             const png=await pagePng(doc,at-1,dpiOf(print),()=>closed);if(!png||closed)return;
-            await auditBrowserScheduleExport('png',1,{format:print.format,name,page:at,total});
+            if(!await auditSchedule('png',1,{...view,page:at,total}))return;
             download(png,name+(total>1?` page ${at}`:'')+'.png');
             // Several pages: the dialog stays for the next one.
             // The page after it is of the document saved (its count, not a preview's); offered once the save ends.

@@ -340,10 +340,20 @@ def download(db, actor, value: s.ScheduleExportInput, correlation_id, *, live=No
 
     from .people import duty_ranks
     shifts = duty_ranks(db, actor.department_id, shifts, zone, roles=actor.permits(*s.PERMISSIONS['schedule.read_team']))
+    closure_snapshot = None
+    from packages.domain.recurrence import inactive
+    if any(inactive(shift) for shift in shifts):
+        from apps.api.snapshots import domain_snapshot, publication_closure_context
+        if draft:
+            closure_snapshot = domain_snapshot(db, workspace, own_shifts=shifts)
+        else:
+            closure_snapshot = publication_closure_context(
+                db, publication, {**schedule.in_force_snapshot(db, publication), "shifts": shifts, "timezone": zone},
+            )
     labels = _labels(db, actor, shifts, person_id)
     rows = list(islice(files.presence_rows(
         shifts, *labels, zone, person_id, validation=validation,
-        include_coverage=include_coverage), MAX_ROWS + 1))
+        include_coverage=include_coverage, snapshot=closure_snapshot), MAX_ROWS + 1))
     require(len(rows) <= MAX_ROWS, "EXPORT_LIMIT", TOO_LARGE)
     export_findings = None
     if value.include_findings:
@@ -379,23 +389,17 @@ def download(db, actor, value: s.ScheduleExportInput, correlation_id, *, live=No
     }
     _record_export_audit(
         db, actor, target_id=source.id, private=private, reason="Schedule download",
-        detail=detail, correlation_id=correlation_id,
+        detail=detail, view=value.model_dump(mode="json"), correlation_id=correlation_id,
     )
     return response
 
 
-def _record_export_audit(db, actor, *, target_id, private, reason, detail, correlation_id):
-    """Record one schedule.export audit event with safe metadata only (target omitted for private drafts)."""
+def _record_export_audit(db, actor, *, target_id, private, reason, detail, view, correlation_id):
     from .audit_log import record_export
-    safe = {key: value for key, value in (detail or {}).items()
-            if key in {"source", "format", "grouping", "row_count", "truncated", "personal", "kind", "sequence", "filters"}}
-    view_hash = snapshot_hash(safe)
-    record_export(db, actor.department_id, actor.identity_id, correlation_id, "schedule",
-                  view_hash, detail.get("format", "csv"), int(detail.get("row_count", 0)),
-                  truncated=bool(detail.get("truncated", False)), privacy_mode="private" if private else "standard",
-                  target_scope="private" if private else "department", target_id=None if private else target_id,
-                  reason="Private draft operation" if private else reason,
-                  detail_extra={"private": True} if private else detail)
+    personal = detail.get("personal") or detail.get("person_filtered")
+    record_export(db, actor, correlation_id, "schedule", snapshot_hash(view), detail["format"], detail["row_count"],
+                  target_scope="personal" if personal else "department", private=private,
+                  target_id=target_id, reason=reason, schedule_detail=detail)
 
 
 def _diagnostics_audit_filters(*, group_version_id=None, level=None, remediation_type=None, sort="priority"):
@@ -431,9 +435,8 @@ def _diagnostics_response(causes, *, title, file_label, kind, first, last, expor
         "X-Diagnostics-Unique-Keys": str(summary["unique_finding_key_count"]),
         "X-Diagnostics-Merged-Findings": str(summary["merged_finding_count"]),
         "X-Diagnostics-Deduplicated": "true" if summary["deduplicated"] else "false",
-        "X-Diagnostics-Row-Count": str(len(projected["rows"])),
     }
-    return Response(body, media_type=media_type, headers=headers)
+    return Response(body, media_type=media_type, headers=headers), len(projected["rows"])
 
 
 def fix_list_export(db, actor, workspace_id, *, export_format="csv", group_version_id=None, level=None,
@@ -456,7 +459,7 @@ def fix_list_export(db, actor, workspace_id, *, export_format="csv", group_versi
         "revision": result.get("revision"),
         "fingerprint": result.get("fingerprint"),
     }
-    response = _diagnostics_response(
+    response, count = _diagnostics_response(
         result["causes"],
         title=f"{safe_name} — Reconciled diagnostics",
         file_label=safe_name,
@@ -476,12 +479,12 @@ def fix_list_export(db, actor, workspace_id, *, export_format="csv", group_versi
         db, actor,
         target_id=workspace.id,
         private=access_record(db, workspace)["visibility"] == "private",
-        reason="Diagnostics download",
+        reason="Diagnostics download", view={**metadata, "filters": filters},
         detail={
             "source": "draft",
             "kind": "diagnostics",
             "format": export_format,
-            "row_count": int(response.headers["X-Diagnostics-Row-Count"]),
+            "row_count": count,
             "personal": False,
             **({"filters": filters} if filters else {}),
         },
@@ -521,7 +524,7 @@ def publication_diagnostics_export(db, actor, pub, projection, *, export_format=
         file_label = f"{safe_name}-v{pub.sequence}"
         title = f"{safe_name} (v{pub.sequence}) — Reconciled diagnostics"
         metadata = {"publication_id": pub.id, "sequence": pub.sequence}
-    response = _diagnostics_response(
+    response, count = _diagnostics_response(
         causes,
         title=title,
         file_label=file_label,
@@ -540,13 +543,13 @@ def publication_diagnostics_export(db, actor, pub, projection, *, export_format=
         db, actor,
         target_id=pub.id,
         private=False,
-        reason="Diagnostics download",
+        reason="Diagnostics download", view={**metadata, "filters": filters, "person": person_id},
         detail={
             "source": "published",
             "kind": "diagnostics",
             "sequence": pub.sequence,
             "format": export_format,
-            "row_count": int(response.headers["X-Diagnostics-Row-Count"]),
+            "row_count": count,
             "personal": personal,
             **({"filters": filters} if filters else {}),
         },

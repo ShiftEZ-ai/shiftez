@@ -147,6 +147,10 @@ class Guard:
         page.keyboard.press('Shift')  # keyboard modality: a focused control draws its :focus-visible ring
         for width in CHECK_WIDTHS:
             page.set_viewport_size({'width': width, 'height': 900})
+            if page.locator('#main.page').count():
+                page.evaluate('() => new Promise(r => requestAnimationFrame(r))')
+                expect(page.locator('#main.page[data-loaded-view]')).to_have_count(1, timeout=20000)
+                wait_for_checks(page)
             for scheme in ('dark', 'light'):
                 page.emulate_media(color_scheme=scheme)
                 focus = scheme == 'light'  # ring geometry does not change with the theme
@@ -632,5 +636,44 @@ def test_a_menu_item_shows_its_whole_label_and_hint_without_breaking_a_word(brow
                                               'It has no number to make stricter here; the department rule changes with approval.',
                                               '3 changes'])
         assert problems == [], problems
+    finally:
+        context.close()
+
+
+def test_rules_topbar_wraps_cleanly_beside_docked_panel_and_opens_blueprints(browser, live_server, h):
+    """Regression for #5722 + #5720: at 1024 px with a docked rule panel narrowing .workspace-shell to 360 px, the Rules
+    topbar wraps its page actions onto row 2 without overflowing header.topbar, keeps the heading whole and zero inline
+    [style] attributes, restores single-row layout on close, and keeps Blueprints clickable."""
+    h.policy({'kind': 'maximum_participants', 'maximum': 3}, scope={'service_ids': [h.seed['services'][0]]})
+    context, page = sign_in(browser, live_server, 'admin', viewport={'width': 1024, 'height': 900})
+    try:
+        navigate(page, 'rules')
+        wait_for_checks(page)
+        topbar = page.locator('header.topbar')
+        expect(topbar).not_to_have_class(re.compile(r'\bactions-wrapped\b'))
+
+        # Opening a rule docks its side panel, shrinking the work column to 360 px.
+        page.locator('#main .rule-item .rl-text').first.click()
+        expect(page.locator('.dock-panel')).to_be_visible()
+        expect(topbar).to_have_class(re.compile(r'\bactions-wrapped\b'))
+        assert page.locator('header.topbar [style]').count() == 0
+        page.mouse.move(160, 1)
+        page.keyboard.press('Shift')
+        for scheme in ('dark', 'light'):
+            page.emulate_media(color_scheme=scheme)
+            found = page.evaluate(GUARD_SETTLED, {'allow': list(ALLOW), 'focus': scheme == 'light'})
+            assert not found, (scheme, found)
+
+        # Blueprints remains fully clickable from the wrapped Rules topbar and opens Policy blueprints cleanly.
+        page.locator('header.topbar .page-actions').get_by_role('button', name='Blueprints', exact=True).click()
+        panel = page.locator('.dock-panel')
+        expect(panel).to_be_visible()
+        expect(panel.get_by_role('heading', name='Policy blueprints', exact=True)).to_be_visible()
+        assert panel.locator('[style]').count() == 0
+
+        # Closing the docked panel restores single-row layout.
+        page.keyboard.press('Escape')
+        expect(page.locator('.dock-panel')).to_have_count(0)
+        expect(topbar).not_to_have_class(re.compile(r'\bactions-wrapped\b'))
     finally:
         context.close()

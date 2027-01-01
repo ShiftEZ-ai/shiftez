@@ -14,6 +14,7 @@ AUDIT_TONES = frozenset({'ok', 'warn', 'err', 'info', 'draft', 'neutral'})
 _KINDS = {
     'workspace': ('rota', 'rotas', 'rotas', 'draft', 'create submit approve publish validate undo redo reopen archive restore worked delete_draft archive_due designate merge.apply merge.preview baseline.capture baseline.refresh.preview baseline.refresh.apply share rule_adjust target_override resolve_overlap context reconcile_closures input.preview input.use_default input.keep input.use_all_defaults'),
     'shift': ('session', 'sessions', 'rotas', 'draft', 'create update action copy undo_batch'),
+    'capacity_closure': ('closed place', 'closed places', 'people', 'info', 'create update remove'),
     'publication': ('publication', 'publications', 'rotas', 'draft', 'publish change change.undo changes.prepare changes.submit changes.withdraw'),
     'job': ('check', 'checks', 'rotas', 'draft', 'create cancel add_time continue stop_keep_best dismiss attach release'),
     'generation': ('auto-schedule result', 'auto-schedule results', 'rotas', 'draft', 'apply'),
@@ -85,7 +86,7 @@ _KINDS = {
     'event': ('event', 'events', 'people', 'info', 'occurrence.update rsvp'),
     'event_types': ('event type', 'event types', 'config', 'warn', 'import_defaults'),
     'department_content': ('notice', 'notices', 'people', 'info', 'seen remind'),
-    'bulk': ('bulk change', 'bulk changes', 'system', 'neutral', 'apply stage staged.drop staged.expire'),
+    'bulk': ('bulk change', 'bulk changes', 'system', 'neutral', 'apply stage staged.drop staged.expire job.queued job.cancel_requested job.completed job.partial job.failed job.cancelled'),
     'issues': ('rota issue', 'rota issues', 'rotas', 'draft', 'resolve'),
     'outbox': ('notification', 'notifications', 'system', 'neutral', 'retry'),
     'draft': ('rota', 'rotas', 'rotas', 'draft', 'swap move'),
@@ -105,7 +106,8 @@ _VERBS = {
     'validate': 'checked', 'capture': 'captured', 'reject': 'returned', 'retire': 'retired', 'activate': 'activated', 'activate_many': 'activated',
     'propose': 'proposed', 'revoke': 'revoked', 'grant': 'granted', 'disable': 'disabled', 'enable': 'enabled', 'bind': 'bound',
     'link_person': 'changed the linked person of',
-    'end': 'ended', 'record': 'recorded', 'cancel': 'closed', 'decide': 'decided', 'decide_many': 'decided', 'action': 'updated',
+    'end': 'ended', 'record': 'recorded', 'cancel': 'closed', 'cancel_requested': 'requested cancellation of',
+    'decide': 'decided', 'decide_many': 'decided', 'action': 'updated',
     'leave_balance_settings': 'updated', 'settings': 'updated', 'bulk_settings': 'updated', 'display': 'updated', 'offer': 'offered', 'counteroffer': 'offered a duty in return for',
     'accept': 'accepted', 'confirm': 'confirmed', 'withdraw': 'withdrew', 'prepare': 'prepared a rota change for',
     'rule_adjust': 'changed a rule for', 'target_override': 'changed a target for',
@@ -115,6 +117,7 @@ _VERBS = {
     'unacknowledge': 'undid acknowledgement of', 'seen': 'read', 'remind': 'sent reminders for', 'expand': 'added sessions from',
     'reconcile': 'updated', 'reconcile_closures': 'reconciled automatic closures for', 'sign_in': 'signed in on', 'sign_out': 'signed out on', 'session_revoke': 'ended',
     'members': 'changed the members of', 'member_add': 'added a member to', 'member_remove': 'removed a member from',
+    'queued': 'queued', 'completed': 'completed', 'partial': 'partly completed', 'failed': 'failed', 'cancelled': 'cancelled',
     'restore': 'restored', 'restore_proposal': 'restored the proposal for', 'reopen': 'reopened', 'archive': 'archived', 'worked': 'said whether people worked', 'delete_draft': 'deleted',
     'retire_pending': 'approved a pending retirement of', 'restore_pending': 'approved a pending restoration of',
     'withdraw_approval': 'withdrew an approval to retire or restore',
@@ -157,7 +160,7 @@ AUDIT_ACTION_CATALOGUE = {
 }
 # Exports describe a collection; the audit detail holds only its hash, format and counts.
 for collection, (noun, group, colour) in {
-    'schedule': ('schedule view', 'rotas', 'draft'),
+    'rota_check': ('rota check', 'rotas', 'draft'),
     'people': ('people view', 'people', 'info'),
     'rule': ('rule pack', 'rules', 'info'),
     'workload_report': ('workload report', 'rotas', 'draft'),

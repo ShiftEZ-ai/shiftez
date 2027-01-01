@@ -22,8 +22,8 @@ from packages.domain.serialization import json_default
 from packages.domain.time import aware
 from packages.domain.validation import _effective_type_definition_view, stored_role, trainee_intervals
 from .planner_tools import PLANNER_ROLES
-from .staffing import (MAX_SCOPE_SHIFTS, QUALIFICATION_TEXT, blocker_text, cached_supervisor_context, people_index,
-                       supervision_plan, supervision_pool_context)
+from .staffing import (MAX_SCOPE_SHIFTS, QUALIFICATION_TEXT, _ephemeral_snapshot, blocker_text,
+                       cached_supervisor_context, people_index, supervision_plan, supervision_pool_context)
 
 # Safe, private-free wording. Attendance and restriction causes reuse the fill panel's sentences.
 MESSAGES = {
@@ -44,6 +44,9 @@ MESSAGES = {
     'RANK_NOT_SUPERVISED': 'A rule stops them supervising this rank.',
     'ATTACHMENT_ELSEWHERE': 'This trainee is attached to another supervisor on this session.',
     'CAPACITY_FULL': 'Already supervising as many trainees as allowed.',
+    'MIN_REST': 'Mandatory rest between duties would be too short.',
+    'REST_AFTER_DUTY_RUN': 'Mandatory rest after a duty run would be too short.',
+    'CONSECUTIVE_DUTY_DAYS': 'Mandatory consecutive-duty limit would be exceeded.',
     'PAIRING_REFUSED': 'Naming them would add a mandatory problem to the rota.',
 }
 RESTRICTED = {'code': 'RESTRICTED', 'message': 'Not available to supervise; the details are restricted.',
@@ -60,7 +63,7 @@ def _reason(disclosure, code):
     """Disclose a credential or attendance cause only to roles that may read it; otherwise one generic reason.
     `disclosure` is what the actor may read: {'grants': ..., 'planner': ...}."""
     if (code in CREDENTIAL_CODES and not disclosure['grants']
-            or code in reasons.ATTENDANCE_CODES and not disclosure['planner']):
+            or code in (reasons.ATTENDANCE_CODES | reasons.REST_CODES) and not disclosure['planner']):
         return RESTRICTED
     return {'code': code, 'message': MESSAGES[code], 'credential_remediable': code in reasons.GRANT_CODES}
 
@@ -146,12 +149,29 @@ def _issued(db, actor, workspace, rows, *, organisation=None, live_types=None):
     """`_configured`'s type resolution for these session records: (the types and draft safety the validator reads,
     each record with the type snapshot it resolves: its own issued one when it matches its type, else the live type
     as the save issues it, which a captured baseline tightens)."""
-    from apps.api.workspace_baselines import CAPTURED_GENERATION_STATES, _draft_catalogue_limits, captured_type, latest
+    from apps.api.snapshots import remember_baseline_hint
+    from apps.api.workspace_baselines import (
+        CAPTURED_GENERATION_STATES, _draft_catalogue_limits, baseline_metadata_rows,
+        baseline_rows, captured_type, latest_metadata,
+    )
     from packages.domain.validation import prepare_draft_type_safety
     from .common import scoped
     organisation = organisation or db.get(m.Organisation, actor.organisation_id)
-    baseline = (latest(db, workspace.id, include_payload=False)
-                if workspace.status in CAPTURED_GENERATION_STATES else None)
+    baseline = None
+    if workspace.status in CAPTURED_GENERATION_STATES:
+        b_key = (workspace.id, workspace.revision)
+        b_memo = baseline_rows(db)
+        if b_key in b_memo:
+            baseline = b_memo[b_key]
+        else:
+            m_memo = baseline_metadata_rows(db)
+            if b_key in m_memo:
+                baseline = m_memo[b_key]
+            else:
+                baseline = latest_metadata(db, workspace.id)
+                m_memo[b_key] = baseline
+                remember_baseline_hint(db, workspace, baseline.id if baseline else None,
+                                       baseline.payload_hash if baseline else None)
     types, records = {}, []
     for row in rows:
         type_id = row['assignment_type_id']
@@ -410,22 +430,43 @@ def name_supervisors(db, actor, workspace, proposed, comers, chosen=None, *, pic
 
 
 def pick_order(data, shift, trainee, supervisors):
-    """Who supervises this trainee when nobody is asked: whom the rules attach them to, required before preferred, then the
-    one with the fewest trainees on this duty, then a fixed order, so that the same data always gives the same person."""
+    """Who supervises this trainee when nobody is asked.
+
+    Required attachments win first. Among the remaining candidates, the current
+    named-pair load across the complete snapshot is minimised, then the load on
+    this duty, then the stable person id breaks ties. The snapshot includes a
+    linked context rota, so automatic naming cannot systematically favour a
+    supervisor already carrying more pairings there.
+    """
     from packages.domain.validation import attached_to, presence_intervals
+    from packages.domain.recurrence import inactive
     links = [attached_to(data, trainee['person_id'], shift, a, b) for a, b in presence_intervals(trainee)]
     taken = [p.get('supervisor_person_id') for p in shift['participants'] if p['person_id'] != trainee['person_id']]
+    loads = {pid: 0 for pid in supervisors}
+    for row in (data or {}).get('shifts', ()):
+        if inactive(row):
+            continue
+        for participant in row.get('participants', ()):
+            supervisor = participant.get('supervisor_person_id')
+            if (supervisor in loads
+                    and not (row.get('id') == shift.get('id') and participant.get('id') == trainee.get('id'))):
+                loads[supervisor] += 1
 
     def order(pid):
         attached = [link.get(pid) for link in links]
         rank = 2 if None in attached else 0 if 'required' in attached else 1
-        return rank, taken.count(pid), pid
+        return rank, loads[pid], taken.count(pid), pid
     return sorted(supervisors, key=order)
 
 
 def _choices(source, shift_id, trainee_person_id, visible, disclosure, *, index=None):
     """The pure trial for `supervisor_choices` on its prepared snapshot: no database and no actor."""
     index = people_index(source) if index is None else index
+    with _ephemeral_snapshot(index):
+        return _choices_body(index, shift_id, trainee_person_id, visible, disclosure)
+
+
+def _choices_body(index, shift_id, trainee_person_id, visible, disclosure):
     data = index['fast']
     shift = next(row for row in data['shifts'] if row['id'] == shift_id)
     trainee = next(p for p in shift['participants'] if p['person_id'] == trainee_person_id)
@@ -645,14 +686,14 @@ def _build_editor_proposal(db, actor, value: s.SupervisorOptionsInput, *, worksp
 
     updated = _in_memory_shift(actor, workspace, proposal, existing, previous, carried, typ, type_snapshot)
     shift_id = updated['id']
-    currency = _currency(db, actor, workspace, organisation=organisation)
 
     # Unrestricted editors (admins, private drafts, Rota Coordinators) need not load every shift for group authority.
     access = access if access is not None else require_edit(db, actor, workspace)
     if lazy_content and unrestricted(db, actor, access):
         return {'before': None, 'proposed': None, 'target': updated, 'shift_id': shift_id,
-                'is_new': existing is None, 'saved': saved, 'currency': currency,
+                'is_new': existing is None, 'saved': saved, 'currency': None,
                 'live_types': {typ.id: type_snapshot}, 'actor': (actor.identity_id, actor.department_id)}
+    currency = _currency(db, actor, workspace, organisation=organisation)
 
     before = workspace_content(db, workspace)
     if existing is not None:

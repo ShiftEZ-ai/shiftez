@@ -2,6 +2,8 @@
 from pathlib import Path
 import subprocess
 
+import pytest
+
 from .test_client_app_fragments import cut
 from .test_client_toast_save import FAKE_DOM
 
@@ -46,6 +48,7 @@ const notify=()=>{},commandRotas=()=>[],standingEnds=new Set();
 const endDoubt=()=>{},changesPages=()=>false,automatic=()=>true;
 const pulse=(n,title='New')=>{
   showUnread(n);const rise=beginInboxRise(inboxAlerts,n);seenUnread=inboxAlerts.seen;
+  if(!rise)return ()=>[];
   return ()=>takeInboxArrivals(inboxAlerts,rise.seq,n,
     {notifications:[ordinary(title)],unread_total:n}).map(r=>r.id);
 };
@@ -233,7 +236,26 @@ assert.deepEqual(second(),['Another']);
 """)
 
 
-def test_closed_menu_ignores_delayed_saves_and_sibling_refreshes():
+@pytest.mark.parametrize('all_items', [False, True])
+def test_dismissed_menu_still_records_current_save_before_next_arrival(all_items):
+    menu('const all=' + str(all_items).lower() + ';' + r"""
+const a=ordinary('A'),left=all?0:1;
+await open(all?[a]:[a,ordinary('B')],left+1);
+const action=all?panel.querySelector('.note-pop-head').querySelector('button').run()
+                :press('A');
+const original=panel.textContent;
+panel.remove();bell.focus();
+saves[0].resolve(all?{unread_total:0}:reply(saved(a),left));await action;
+const confirmed=[shown,seenUnread,inboxAlerts.toasted];
+assert.deepEqual(pulse(left+1)(),['New']);
+assert.deepEqual(confirmed,[left,left,left]);assert.equal(reads.length,1);
+assert.equal(panel.textContent,original);
+assert.ok(card('A').querySelector('.note-ack'));
+assert.ok(!panel.isConnected);assert.equal(document.activeElement,bell);
+""")
+
+
+def test_closed_menu_ignores_delayed_saves_and_sibling_refreshes_after_newer_pulse():
     menu(r"""
 const a=row('A'),b=row('B'),c=ordinary('C');await open([a,b,c],3);
 const receipt=press('A');saves[0].resolve(reply(saved(a),1));await receipt;
@@ -252,6 +274,17 @@ const arrivals=pulse(2);notificationsMenu(bell);assert.equal(reads.length,2);
 reads[1].resolve({notifications:[ordinary('New')],unread_total:2});await settle();
 reads[0].resolve({notifications:[ordinary('Old')],unread_total:1});await settle();
 check(2);assert.ok(card('New'));assert.deepEqual(arrivals(),['New']);
+""")
+
+
+def test_dismissed_menu_save_cannot_replace_a_reopened_menus_total():
+    menu(r"""
+const a=ordinary('A');await open([a],2);
+const action=press('A');panel.remove();notificationsMenu(bell);
+reads[1].resolve({notifications:[saved(a),ordinary('B')],unread_total:3});
+await settle();check(3);
+saves[0].resolve(reply(saved(a),1));await action;check(3);
+assert.equal(reads.length,2);
 """)
 
 

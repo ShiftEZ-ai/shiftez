@@ -14204,18 +14204,22 @@ function notificationsMenu(anchor:HTMLElement){
     const messages=list.notifications,total=list.total??messages.length;
     const current=()=>panel.isConnected&&session===sessionKey();
     const markAll=button('Mark all as read',async()=>{
-      const before=unreadShown,saved=await ackAll(true);if(!current())return;
-      updateCount(saved.unread_total,before);close();notify('All notifications marked as read.');
+      const before=unreadShown,saved=await ackAll(true);
+      if(!updateCount(saved.unread_total,before))return;
+      close();notify('All notifications marked as read.');
     },'ghost small');
     const count=el('span',{class:'muted'}),cards=new Map<string,{row:Row;li:HTMLElement}>();
     let left=list.unread_total??0,refresh=0;
     function updateCount(unread:number|undefined,before:number){
+      if(session!==sessionKey())return false;
+      // A confirmed read still sets the baseline for the next arrival after the menu closes.
       if(before===unreadShown&&typeof unread==='number'){
         left=unread;showUnread(left);
         // Repeating a pulse's total must not cancel its pending arrival read.
         if(left!==seenUnread)setUnreadBaseline(left);
       }else left=seenUnread??left;
-      count.textContent=unreadCount(left).label;markAll.hidden=!left;
+      if(!panel.isConnected)return false;
+      count.textContent=unreadCount(left).label;markAll.hidden=!left;return true;
     }
     updateCount(left,opening);
     // Keep the menu open and leave unchanged cards (including expanded text and focus) alone.
@@ -14237,13 +14241,12 @@ function notificationsMenu(anchor:HTMLElement){
       },e=>{if(current()&&run===refresh&&!sessionChanged(e))reportError(e,couldntLoad('notifications')+' ');});
     }
     const item=(n:Row):HTMLElement=>{const li=noteItem(n,(saved,before)=>{
-        if(!current())return;
         const row=saved.notification,unread=saved.unread_total;
-        if(row?.id===n.id)replace(row);
         // A receipt can also acknowledge already-read siblings, even when the total does not move.
         const siblings=n.source_id&&messages.some(m=>m.id!==n.id&&m.source_kind===n.source_kind&&m.source_id===n.source_id);
         const ambiguous=before!==unreadShown||row?.id!==n.id||siblings||left-unread!==(noteRead(n)?0:1);
-        updateCount(unread,before);
+        if(!updateCount(unread,before))return;
+        if(row?.id===n.id)replace(row);
         if(ambiguous)reconcile();
       },'li',true);
       cards.set(n.id,{row:n,li});

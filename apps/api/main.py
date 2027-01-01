@@ -72,7 +72,7 @@ from packages.web_assets import (
     available_bundle_version,
     is_bundle_id,
 )
-from .schema import accepts_schema, supported_revision
+from .schema import accepts_schema, require_current_schema, supported_revision
 from .snapshots import (domain_snapshot,
                         publication_snapshot, fingerprint, snapshot_hash)
 from .services.common import CATALOGUES, scoped, expected
@@ -5711,7 +5711,7 @@ def create_app(settings: Settings | None = None, engine=None):
             return {"url": prepared}
         enforce(engine, "billing-checkout", [prepared.organisation_id], 20, 3600,
                 "Too many payment pages were opened for this organisation; try again later")
-        page = checkouts.open_page(prepared)  # no transaction is open during the provider's answer
+        page = checkouts.open_page(engine, prepared)
         return {"url": retry_write(engine, lambda db: checkouts.keep(
             db, actor_for(request, db, write=True), prepared, page, settings))}
 
@@ -5722,6 +5722,7 @@ def create_app(settings: Settings | None = None, engine=None):
         with transaction(engine) as db:
             actor = actor_for(request, db, write=True)
             require_permission(actor, "billing.manage")
+            require_current_schema(db)
         enforce(engine, "billing-refresh", [actor.organisation_id], 60, 3600,
                 "The provider was asked too often; try again later")
         return {"received": checkouts.sync(engine, actor.organisation_id, settings)}

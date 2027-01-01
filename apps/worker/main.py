@@ -3459,6 +3459,7 @@ def issue_invoices(engine, settings=None):
     if time.monotonic() - _invoices_issued.get(engine, -3600.0) < 3600:
         return 0
     with transaction(engine) as db:
+        require_current_schema(db)
         if db.scalar(select(m.InvoiceSettings.id)) is None:
             return 0
         organisations = list(db.scalars(select(m.Organisation.id).where(m.Organisation.paused_at.is_(None))
@@ -3472,19 +3473,19 @@ def issue_invoices(engine, settings=None):
         try:
             issued += retry_write(organisation_engine(engine, organisation_id), lambda db, own=organisation_id: issue_for(db, own))
         except Exception as exc:  # one organisation's fault never stops the others' invoices
-            if organisation_faults.database_fault(exc):
+            if organisation_faults.everyones(exc):
                 raise
             log.warning("invoice_issue_failed", extra={"organisation_id": organisation_id, "error_code": type(exc).__name__})
         if time.monotonic() > until:
             continue
-        _payment_lookup_ended[engine] = organisation_id
         try:  # a notice that never arrived
             sync(engine, organisation_id, settings or Settings.from_env(), until=until)
         except Exception as exc:
-            if organisation_faults.database_fault(exc):
+            if organisation_faults.everyones(exc):
                 raise
             log.warning("payment_sync_failed", extra={"organisation_id": organisation_id,
                                                       "error_code": getattr(exc, 'code', type(exc).__name__)})
+        _payment_lookup_ended[engine] = organisation_id
     _invoices_issued[engine] = time.monotonic()
     return issued
 

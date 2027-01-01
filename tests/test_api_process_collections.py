@@ -11,6 +11,7 @@ from fastapi.testclient import TestClient
 
 from apps.api.main import create_app
 from apps.process_memory import MIDDLE_COLLECTIONS_BETWEEN_FULL
+from .readiness_support import assert_readiness
 
 ROOT = Path(__file__).resolve().parents[1]
 # The server that `python -m uvicorn apps.api.main:app` runs. It reports once it has started and then ends, so the test
@@ -59,7 +60,7 @@ def test_an_app_in_another_process_leaves_its_collections_alone(h):
     app = create_app(h.settings)
     try:
         with TestClient(app, base_url=h.settings.public_origin) as client:
-            assert client.get('/health/ready').json() == {'status': 'ready'}  # its start has run to the end
+            assert_readiness(client.get('/health/ready'))  # its start has run to the end
             # Not equal: the number falls when an object frozen earlier (tests/conftest.py) is released.
             assert gc.get_threshold() == threshold and gc.get_freeze_count() <= frozen
     finally:

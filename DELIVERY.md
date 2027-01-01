@@ -227,6 +227,12 @@ The deployer validates configuration before rollout. It runs `python -m scripts.
 
 Run them from a private repository. Actions logs in a public one show variables and command output, which can reveal hosts, paths, and settings. `scripts/deploy_digest.sh` keeps no log of its own, so save its output where you can read it later.
 
+### Reading the health probes
+
+Both `/health/ready` and `/health/service` return HTTP 200 with `status: ready` when their required checks pass. The public `dependencies` map reports database access, a compatible migration head and queue storage access. The queue check selects zero rows from jobs and outbox. It says nothing about backlog or delivery. Both probes report job-worker freshness using `ROTA_WORKER_HEARTBEAT_MAX_AGE_SECONDS`. Only `/health/service` requires a fresh job worker.
+
+Mail and payment are optional local configuration checks. `configured` means the shared configuration is usable locally, `degraded` signals a problem, `tenant_scoped` leaves mail to department settings, and `disabled` means online payment is off. Neither probe contacts providers or reads department settings. A failed check can leave later dependencies untested and absent. Warm-up and draining return 503. If warm-up fails but the required checks pass, the server can serve cold with `warm: failed`.
+
 ### Optional Post-Cutover Soak Check
 
 After a deploy passes its readiness and smoke checks, `scripts/deploy_digest.sh` can keep watching it before recording it as good. Set these variables on the host, or pass `--soak-seconds` and `--soak-interval`:

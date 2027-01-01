@@ -16,6 +16,7 @@ from apps.api import main
 from apps.api.services.agent_oauth import AUTHORIZE, RESOURCE_METADATA, SERVER_METADATA, TOKEN
 from packages.contracts import schemas as s
 from packages.contracts.agent_access import AGENT_PATH
+from .readiness_support import assert_readiness
 from .api_security_support import (
     MISSING_ID,
     MISSING_TOKEN,
@@ -268,9 +269,9 @@ def test_every_registered_route_all_methods_signed_out(h, tmp_path, monkeypatch)
             elif kind == "health_live":
                 assert response.status_code == 200 and response.json()["status"] == "alive", key
             elif kind == "health_ready":
-                assert response.status_code == 200 and response.json() == {"status": "ready"}, key
+                assert_readiness(response)
             elif kind == "health_service":
-                assert response.status_code == 503 and response.json() == {"status": "unavailable"}, key
+                assert_readiness(response, service=True)
             elif kind == "metrics_disabled":
                 assert response.status_code == 404 and not response.content, key
             elif kind == "auth_config":

@@ -2,8 +2,8 @@
 from alembic import op
 import sqlalchemy as sa
 
-revision = "0207_organisation_auth_branding"
-down_revision = "0198_audit_envelope"
+revision = "0221_organisation_auth_branding"
+down_revision = "0199_hierarchical_settings"
 branch_labels = depends_on = None
 SAFETY_CLASS = "destructive"
 DESTRUCTIVE_REVIEWED = "Creates empty tenant override and discovery relations and adds a nullable flow scope digest. Existing singleton settings and rows are preserved, with row-level security on tenant-owned override relations."

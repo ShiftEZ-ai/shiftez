@@ -1,7 +1,7 @@
 """Run the tests that are too slow or too variable for other CI jobs in their own lane, and record their numbers.
 
 The shards run the speed and scale tests (cpu_budget and wall_benchmark), one at a time on each runner and never
-retried. JOBS adds the load, cross-browser, every-screen, screen-walk and random-data runs. The daily lane leaves out the largest
+retried. JOBS adds the load, cross-browser, every-screen, screen-walk, two-process and random-data runs. The daily lane leaves out the largest
 synthetic department and the weekly jobs; the weekly lane, the first run of each week, has everything.
 
 - plan    chooses the lane and fetches the history that the newest run on this branch left as an artifact
@@ -35,6 +35,7 @@ MARKS = ("cpu_budget", "wall_benchmark")
 LANES = ("daily", "weekly")
 # The jobs beside the shards. A daily job is in both lanes.
 JOBS = {"load-ramp": "weekly", "load-soak": "weekly", "random-data": "weekly", "screens": "daily",
+        "two-api-sweeps": "weekly", "two-api-journeys": "weekly",
         "screen-walk-1": "daily", "screen-walk-2": "daily", "webkit": "daily", "firefox": "daily"}
 WEEKLY_ONLY = re.compile(r"\[(?:.*-)?(?:stress|xl)(?:-.*)?\]|largest_size")  # The 480-person department.
 RECENT_RUNS = 10  # A median covers at most this many runs.
@@ -173,7 +174,7 @@ def pytest_collection_modifyitems(config, items):
 
 
 def pytest_collection_finish(session):
-    """A job plans what -k left it, because another job can run the rest of the same file."""
+    """A job plans what -k or -m left it, because another job can run the rest of the same file."""
     if os.environ.get("QUALITY_JOB") and os.environ.get("PYTEST_XDIST_WORKER", "gw0") == "gw0":  # Each worker collects the same.
         write(planned=sorted(named(item.nodeid) for item in session.items))
 

@@ -12,7 +12,7 @@ import {filteredStrip,viewTabs,viewTools} from './wb_tabs.js';
 export {showAll} from './wb_tabs.js';
 import {settingsPanel,type SettingsHost} from './wb_settings.js';
 import {scheduleStore} from './wb_store.js';
-import {wbIcon} from './wb_icons.js';
+import {wbIcon} from './icons.js';
 import {dayNumber,weekdayName} from './schedule_layout.js';
 import {scheduleStyles} from './wb_switch.js';
 import type {Dims} from './wb_dims.js';

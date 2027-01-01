@@ -1,7 +1,7 @@
 /** The new Schedule's grid: today's Week grid (planner_week.ts) with quieter headings. The grid stays the one that draws,
  *  checks and edits; this only dresses what it drew, so nothing it can do is lost. */
 import {el,overflowMore} from './dom.js';
-import {wbIcon,type WbIcon} from './wb_icons.js';
+import {wbIcon,type WbIcon} from './icons.js';
 import type {Band,HeadBy,SummaryCell} from './planner_week.js';
 import type {Row} from './types.js';
 

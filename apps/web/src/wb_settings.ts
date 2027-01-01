@@ -13,7 +13,7 @@ import {RANGE_NAMES} from './schedule_data.js';
 import type {SchedRange} from './schedule.js';
 import {TIME_AXES} from './schedule_dimensions.js';
 import type {Row} from './types.js';
-import {isWbIcon,wbIcon,type WbIcon} from './wb_icons.js';
+import {isWbIcon,wbIcon,type WbIcon} from './icons.js';
 import {attempt,chipChoice,chipToggle,colourPicker,dragList,eyeButton,groupHead,iconPicker,segmentRow,selectRow,settingsRow,sliderRow,tiles,toggleRow,valueMark,wbButton,wbIconButton} from './wb_controls.js';
 import {STATUS_FILTERS,takenBy,WB_DIMS,wbDim} from './wb_dim_defs.js';
 import type {Dims} from './wb_dims.js';

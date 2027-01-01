@@ -7,7 +7,7 @@ import {bucketsOf} from './schedule_axes.js';
 import {isTime} from './schedule_dimensions.js';
 import {openPlacesOf} from './schedule.js';
 import {displayName,distinctNames,fullNameOf,paperLabels} from './person_label.js';
-import {wbIcon} from './wb_icons.js';
+import {wbIcon} from './icons.js';
 import {wbDim,type Dims} from './wb_dims.js';
 import {checksShown,dayNumbers,factsOf,planned,planningShown,type DayNumbers,weekdayOf,type LayoutBoard,type OpenKind,type Shown} from './schedule_layout.js';
 import {monthLayout} from './schedule_month.js';

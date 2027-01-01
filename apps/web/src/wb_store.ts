@@ -8,7 +8,7 @@ import {fetchViewList,inTurn,keepPageState,keepShown,keptPageState,newestView,ta
 import type {TableViewDefaults,TableViewDefinition,ViewTabs} from './generated.js';
 import {canonical,extraOf,fromSaved,layoutIcon,rulesBuiltIns,rulesDefaults,scheduleBuiltIns,scheduleDefaults,toSaved,withDefaults,withExtra,
   type BuiltIn,type RulesView,type ScheduleView,type ViewMeta,type WbExtra,type WbView} from './wb_view.js';
-import type {WbIcon} from './wb_icons.js';
+import type {WbIcon} from './icons.js';
 
 type Page='schedule'|'rules';
 type Definition=Partial<TableViewDefinition>;

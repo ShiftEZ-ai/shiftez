@@ -1712,7 +1712,7 @@ and a desktop window narrowed below it gets the same rule at once.
     change) are told apart by the first's name, or by ticking its duties; nothing in the product says what a clinic is.
   - Columns are as wide as whole days allow: none stands cut at the edge, and nothing spills out of its box at any width.
   - The key opens beside the schedule, only with what is drawn, and says when the file was made; paper has it at the end.
-  - Icons are the Schedule's (`wb_icons.ts`), colours and sizes its tokens, and role marks the department's own registry (`legendMark`),
+  - Icons are the Schedule's (`icons.ts`), colours and sizes its tokens, and role marks the department's own registry (`marks.ts` / `legendMark`),
     written into the file. It cannot load `dom.ts`, so its lists are the browser's own, styled on the tokens.
   - With a place open, *Coverage* counts filled places only: one more than needed on another session never hides it. Hours are of the days shown, or of the rota beside a target.
   - One file with no address in it: its data, one program allowed by its hash, one stylesheet

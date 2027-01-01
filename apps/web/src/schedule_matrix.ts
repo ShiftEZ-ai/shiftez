@@ -8,7 +8,7 @@ import {dayIssues,dressSessions,markMore,markAround} from './schedule_dress.js';
 import {carryIssues} from './issue_marker.js';
 import {sessionPeople} from './schedule_people.js';
 import {iconTile} from './wb_grid.js';
-import {wbIcon} from './wb_icons.js';
+import {wbIcon} from './icons.js';
 import {OPEN_NAMED,wbDim,type DimGroup,type Dims} from './wb_dims.js';
 import type {ScheduleView,WbDim} from './wb_view.js';
 import type {Row} from './types.js';

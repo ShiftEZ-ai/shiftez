@@ -1922,6 +1922,28 @@ def check_name(check):
     return f"{(check or {}).get('evaluated_at') or ''}/{(check or {}).get('fingerprint') or ''}"
 
 
+def _pending_coverage_unchanged(before, after, old_pending, new_pending, touched):
+    """Outside the patch, compare every input to coverage_rows and its session replacements in order."""
+    from packages.domain.validation import finding_observations
+
+    def outside(rows):
+        return [row for row in rows if row.get('shift_id') not in touched]
+
+    def same_intervals(old, new):
+        # The full diff uses repr. Equal instants with different offsets can still have different interval keys.
+        if not isinstance(old, list) or not isinstance(new, list):
+            return False
+        retained = outside(old)
+        return retained == outside(new) and all(
+            isinstance(row.get('shift_id'), str) and isinstance(row.get('start', ''), str)
+            and isinstance(row.get('end', ''), str) for row in retained)
+
+    # A derived observation can affect a different session from the issue that holds it.
+    return (same_intervals(before.get('coverage', []), after.get('coverage', []))
+            and same_intervals(old_pending, new_pending)
+            and outside(finding_observations(before)) == outside(finding_observations(after)))
+
+
 def edit_delta(before, workspace, changed_rows, removed_shift_ids, previous_validation, validation, *, scope=None,
                current_fingerprint='', current_input_revision=None, current_availability_revision=None, bounded=True,
                validation_job_id=None):
@@ -1977,20 +1999,24 @@ def edit_delta(before, workspace, changed_rows, removed_shift_ids, previous_vali
 
     before_check = previous_validation or {}
     pending = (validation or {}).get('checking') and validation.get('scope') == 'command_changes'
-    before_coverage = replace_session_coverage(coverage_rows(before_check),
-                                               before_check.get(PENDING_ASSIGNMENT_COVERAGE, []))
-    all_coverage = coverage_rows(validation or {})
-    if pending:
-        all_coverage = replace_session_coverage(all_coverage,
-                                                (workspace.validation or {}).get(PENDING_ASSIGNMENT_COVERAGE, []))
-    old_coverage = {repr((row.get('shift_id'), row.get('start'), row.get('end'))): row for row in before_coverage}
-    new_coverage = {repr((row.get('shift_id'), row.get('start'), row.get('end'))): row for row in all_coverage}
-    for key in set(old_coverage) | set(new_coverage):
-        if old_coverage.get(key) == new_coverage.get(key):
-            continue
-        for row in (old_coverage.get(key), new_coverage.get(key)):
-            if row and row.get('shift_id'):
-                touched_shifts.add(row['shift_id'])
+    old_pending = before_check.get(PENDING_ASSIGNMENT_COVERAGE, [])
+    new_pending = (workspace.validation or {}).get(PENDING_ASSIGNMENT_COVERAGE, []) if pending else []
+    if pending and _pending_coverage_unchanged(before_check, validation, old_pending, new_pending, touched_shifts):
+        # A pending reply has no rota totals. Keep all findings for enrichment, including children of other issues.
+        rows = [row for row in validation.get('coverage', []) if row['shift_id'] in touched_shifts]
+        refreshed = [row for row in new_pending if row['shift_id'] in touched_shifts]
+        all_coverage = replace_session_coverage(coverage_rows({**validation, 'coverage': rows}), refreshed)
+    else:
+        before_coverage = replace_session_coverage(coverage_rows(before_check), old_pending)
+        all_coverage = replace_session_coverage(coverage_rows(validation or {}), new_pending)
+        old_coverage = {repr((row.get('shift_id'), row.get('start'), row.get('end'))): row for row in before_coverage}
+        new_coverage = {repr((row.get('shift_id'), row.get('start'), row.get('end'))): row for row in all_coverage}
+        for key in set(old_coverage) | set(new_coverage):
+            if old_coverage.get(key) == new_coverage.get(key):
+                continue
+            for row in (old_coverage.get(key), new_coverage.get(key)):
+                if row and row.get('shift_id'):
+                    touched_shifts.add(row['shift_id'])
 
     def finding_touched(row):
         if row.get('shift_id') in touched_shifts or row.get('person_id') in touched_people:

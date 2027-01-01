@@ -2,7 +2,7 @@
  * The only writes here are the browser's download and the server's export audit. */
 import {ApiError,downloadBlob,onSessionReset,request,sessionChanged} from './api.js';
 import {lastIncludedDate} from './date_picker.js';
-import {agree,announce,badge,bidi,button,dayRange,download,el,errorWords,formatDutySpan,note,refused,ROLE_REFUSED,withIcon} from './dom.js';
+import {agree,announce,badge,bidi,button,dayRange,download,el,errorWords,formatDutySpan,note,notify,refused,ROLE_REFUSED,withIcon} from './dom.js';
 import {CONTINUITY_DOWNLOAD_PATH,CONTINUITY_PREVIEW_PATH,type ContinuityIssue,type ContinuityPreview,type ContinuityRow,
   type ContinuityUpload,type LiveChange,type ScheduleExportPublished} from './generated.js';
 import {focusShown} from './issue_marker.js';
@@ -38,7 +38,18 @@ function change(row:ContinuityRow,zone:string){
       el('dt',{},'After'),el('dd',{},bidi(row.after??(row.action==='absent'?'Absent':'Unknown')))),
     row.required_decision?el('span',{},bidi(DECISION[row.required_decision])):null,
     row.changed.length?el('span',{},'Changed since download · ',bidi(row.changed.map(field=>field.replaceAll('_',' ')).join(', '))):null,
-    linked.length?el('span',{},'Linked rows · ',bidi(linked.join(', '))):null);
+    linked.length?el('span',{},'Linked rows · ',bidi(linked.join(', '))):null,
+    row.swap_id?el('span',{},el('a',{class:'link-button',href:'#requests?open='+encodeURIComponent(row.swap_id),
+      'aria-label':`Open swap for row ${row.row} in Requests`},'Open swap')):null);
+}
+
+function swapSteps(steps:string){
+  const text=el('p',{},bidi(steps));
+  const copy=button('Copy swap steps',async()=>{
+    try{await navigator.clipboard.writeText(steps);notify('Swap steps copied.');}
+    catch{notify('Copying is blocked. Select the steps above and copy them.','warning');}
+  },'secondary small');
+  return el('details',{},el('summary',{},'Swap steps for staff'),text,withIcon(copy,'copy'));
 }
 function problem(issue:ContinuityIssue){
   return el('li',{},el('strong',{},issue.row===null?'Workbook':`Row ${issue.row}`),el('span',{},bidi(issue.message)));
@@ -69,6 +80,7 @@ function review(data:ContinuityPreview){
     el('div',{class:'muted'},target?`Current version ${target.sequence} · `:'',bidi(timezone)),
     el('div',{class:'pc-state-line'},...counts.map((label,i)=>badge(label,i===0&&attention?'warn':'neutral','',{dir:'auto'}))),
     stage_blocker?note(BLOCKER[stage_blocker],'warning'):null,
+    data.swap_steps?swapSteps(data.swap_steps):null,
     group('Needs attention',[...issues,...held],timezone,true),
     changed.length?el('span',{},bidi('Screened for review only. Proposed changes still need to be checked together.')):null,
     group('Changed',changed,timezone,true),

@@ -22,7 +22,9 @@ from .test_browser import (
 )  # noqa: F401
 from .test_browser_published_currency import WIDE, moved, only_their_own, reading, week  # noqa: F401
 from .test_browser_qa_planner import settled
+from .governance_support import transition
 from .test_continuity_api import download, edited, issue
+from .test_continuity_swaps import exchange, offer
 from .test_schedule_export import published_source
 
 pytestmark = pytest.mark.browser
@@ -41,6 +43,42 @@ def choose(page, panel, content, name='working copy.xlsx'):
     with page.expect_file_chooser() as chooser:
         panel.get_by_role('button', name='Choose Excel file').press('Enter')
     chooser.value.set_files({'name': name, 'mimeType': XLSX_MEDIA, 'buffer': content})
+
+
+@pytest.mark.parametrize('linked', [False, True])
+def test_exchange_instructions_or_live_request(browser, live_server, h, linked):
+    source, shifts = issue(h)
+    data, first, second = exchange(h, source, shifts)
+    if linked:
+        swap = transition(h, offer(h, source, first), 'counteroffer', 'staff_two', {'assignment_id': second})['swap']
+    context, page = sign_in(browser, live_server, 'coordinator', WIDE)
+    try:
+        navigate(page, WEEK)
+        settled(page)
+        panel = open_return(page)
+        with page.expect_response('**' + s.CONTINUITY_PREVIEW_PATH) as reply:
+            choose(page, panel, data)
+        expect(panel).to_contain_text('2 need attention')
+        links = panel.get_by_role('link', name=re.compile('Open swap'))
+        steps = panel.get_by_text('Swap steps for staff')
+        if linked:
+            expect(steps).to_have_count(0)
+            expect(links).to_have_count(2)
+            expect(links.first).to_have_attribute('href', '#requests?open=' + swap['id'])
+            links.first.press('Enter')
+            expect(page.locator('.request-panel')).to_contain_text('Private offer note')
+            expect(panel).to_have_count(0)
+        else:
+            expect(links).to_have_count(0)
+            steps.press('Enter')
+            page.evaluate("""Object.defineProperty(navigator, 'clipboard', {
+                value: {writeText: async text => {window.copiedSteps = text;}}})""")
+            panel.get_by_role('button', name='Copy swap steps').press('Enter')
+            assert page.evaluate('window.copiedSteps') == reply.value.json()['swap_steps']
+            with transaction(h.app.state.engine) as db:
+                assert not db.scalar(select(m.SwapRequest.id))
+    finally:
+        context.close()
 
 
 def test_download_and_preview_the_issued_workbook(browser, live_server, h, tmp_path):

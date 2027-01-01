@@ -16172,6 +16172,7 @@ class ContinuityRow(Schema):
     after: str | None
     changed: list[str]
     related_rows: list[int]
+    swap_id: ID | None
 
 
 class ContinuityIssue(Schema):
@@ -16193,6 +16194,7 @@ class ContinuityPreview(Schema):
     changed: list[ContinuityRow]
     recorded: list[ContinuityRow]
     held: list[ContinuityRow]
+    swap_steps: str | None
     issues: list[ContinuityIssue]
 
 

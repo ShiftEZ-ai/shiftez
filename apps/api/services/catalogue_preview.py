@@ -2,6 +2,7 @@
 from .workspace_access import shared_clause, shared_scope
 from contextlib import contextmanager
 from dataclasses import dataclass
+from functools import cache
 from zoneinfo import ZoneInfo
 from sqlalchemy import String, and_, cast, func, or_, select
 from apps.api import models as m
@@ -25,7 +26,7 @@ from packages.domain.overlap import overlap_dates
 from packages.domain.time import aware, local_midnight
 from packages.domain.validation import evaluate
 from packages.domain.finding_causes import COVERAGE_CODES
-from packages.domain.finding_identity import finding_key, finding_index, recited_findings
+from packages.domain.finding_identity import finding_index, recited_findings
 from .common import CATALOGUES, PROGRAMME_CATALOGUES, neutral_rota_names, scoped
 from .catalogue import CatalogueWrite, enrolment_access, programme_write_access, with_code, write_catalogue
 from .credential_impact import coverage, eligibility_losses
@@ -323,23 +324,46 @@ def _date_window(data, row):
 def _date_workspaces(db, actor, rows, before, proposed, captured_at):
     if not rows:
         return
+    from apps.api.baseline_manifest import _visible_people
+    from .date_set_projection import linked_projection, project_dates, visible_effects
+
+    @cache
+    def people():
+        return _visible_people(db, actor)
+
     current = snapshot_inputs(db, db.get(m.Organisation, actor.organisation_id))
     ident = proposed['id']
     _require_current(current['date_sets'].get(ident) == before)
     changed = {**current, 'date_sets': {**current['date_sets'], ident: proposed}}
     names = neutral_rota_names(db, {w.id: w.name for w in rows})
     options = dict(operational=True, current_openings=True, include_manifest=False, _event_now=captured_at)
-    for w in rows:
+    approved = set(db.scalars(select(m.Approval.workspace_id).join(m.Workspace,
+        m.Workspace.id == m.Approval.workspace_id).where(m.Workspace.id.in_([w.id for w in rows]),
+        m.Approval.content_revision == m.Workspace.content_revision))) if before else set()
+    calendar_id = current['departments'][actor.department_id]['operating_calendar_id']
+    live_series = [s for s in current['recurring_series'] if s['department_id'] == actor.department_id]
+    contexts = {w.context_draft_id for w in rows if w.context_draft_id}
+    changes = {}
+    # A valid link always points to an earlier, non-overlapping period.
+    for w in sorted(rows, key=lambda w: (w.starts_on, w.id)):
         previous = domain_snapshot(db, w, shared_inputs=current, preview_date_set_id=ident if before else None, **options)
         after = domain_snapshot(db, w, shared_inputs=changed, preview_date_set_id=ident, **options)
+        after = linked_projection(after, w, changes)
         was_in_scope = before is not None and _date_window(previous, before)
         if not _date_window(after, proposed) and not was_in_scope:
             continue
+        effects = []
+        if before is not None:
+            after, delta, effects = project_dates(after, previous['date_sets'], ident, live_series,
+                                                  calendar_id=calendar_id, approved=w.id in approved)
+            if delta and w.id in contexts:
+                changes[w.id] = delta
         # Saving a set leaves the baseline in place. Show the actual mandatory
         # recheck separately from the targeted refresh above.
         saved = domain_snapshot(db, w, shared_inputs=changed, include_manifest=False, _event_now=captured_at)
         yield {'workspace_id': w.id, 'name': names[w.id], 'status': w.status,
-               'before': previous, 'after': after, 'saved': saved}
+               'before': previous, 'after': after, 'saved': saved,
+               'date_impact': visible_effects(db, actor, w, effects, people, after['people'])}
 
 
 def preview_dates(db, actor, command):
@@ -608,7 +632,7 @@ def evaluate_preview(prepared, *, project_validation=None):
             "introduced": [f for key, f in new_findings.items() if key in introduced],
             "resolved": [f for key, f in old_findings.items() if key in resolved],
             "recited": [*recited_findings(old, new), *recited_findings(equivalent, new)],
-            **({"proposed_validation": proposed, "before_quota_report": previous.get("quota_report")}
+            **({"proposed_validation": proposed, "before_quota_report": previous.get("quota_report"), **w["date_impact"]}
                if project_validation else {}),
             "saved_draft_validation": check(w["saved"], explain=True) if w["saved"] is not None else None})
     if at is not None and 'published_impact' not in response:

@@ -1,0 +1,299 @@
+"""Dry-run one shared calendar change against materialised and linked recurring sessions."""
+import pytest
+
+from apps.api import models as m
+from apps.api.db import transaction
+from .governance_support import identity
+from .test_catalogue_preview import preview, state
+from .test_date_set_calendars import date_set, opening
+from .test_date_set_impact import linked, move, read_only_preview
+from .test_requests_unified import leave
+from .test_series_date_effects import days, pattern
+from .test_series_reconciliation import edit, materialise, template
+
+
+@pytest.fixture
+def editor(h):
+    identity(h, 'date-editor', ['admin', 'coordinator'])
+    h.client('date-editor')
+    return 'date-editor'
+
+
+def quota(impact, rule, before=False):
+    report = impact['before_quota_report'] if before else impact['proposed_validation']['quota_report']
+    assert report['complete']
+    row, = [r for r in report['rows'] if r['policy_id'] == rule['id']]
+    return row['actual'], row['difference'], row['status']
+
+
+@pytest.mark.parametrize('effect', ['excluded_date_set_ids', 'suspend_default_date_set_ids'])
+def test_preview_projects_both_sides_of_linked_minimum_and_rechecks_approved_leave(h, editor, effect):
+    dates = date_set(h, '2026-10-12', '2026-10-12')
+    rule = h.policy({'kind': 'block_quota', 'metric': 'duties', 'comparison': 'minimum', 'amount': 4,
+                     'starts_on': '2026-10-04', 'ends_on': '2026-10-18', 'proration_bounds': 'none'},
+                    {'person_id': h.seed['people'][0]})
+    series = template(h, definition={'timezone': 'Etc/GMT-2', 'anchor': '2026-10-04',
+        'days': [{'weekday': i, 'start_time': '08:00', 'end_time': '12:00'} for i in (6, 0, 2)],
+        'service_ids': [h.seed['services'][0]], 'default_person_ids': [h.seed['people'][0]],
+        'usual_assignees_fixed': False, effect: [dates['id']]})
+    early = materialise(h, series)
+    late = materialise(h, series, linked(h, early))
+    cmd = move(dates, entries=[dict(dates['entries'][0], first_day='2026-10-04', last_day='2026-10-05')])
+    original = state(h), h.detail(early), h.detail(late)
+
+    def check():
+        with read_only_preview(h):
+            result = preview(h, cmd, editor)
+        assert not result['committed'] and 'Family matter' not in str(result)
+        impacts = {i['workspace_id']: i for i in result['impacts']}
+        return result['source_fingerprint'], impacts[early['id']], impacts[late['id']]
+
+    token, first, second = check()
+    assert quota(second, rule, before=True) == (5, 1, 'met')
+    assert quota(first, rule)[0] == 1
+    assert quota(second, rule) == (4, 0, 'met')
+    assert second['proposed_validation']['quota_report']['source_draft']['proposed']
+    omit = effect == 'excluded_date_set_ids'
+    assert [(r['occurrence_on'], r['action']) for r in first['date_effects']] == [
+        (day, 'omit' if omit else 'suspend') for day in ('2026-10-04', '2026-10-05')]
+    assert len(first['proposed_validation']['coverage']) == (1 if omit else 3)
+    assert len(second['proposed_validation']['coverage']) == 3
+    restored, = second['date_effects']
+    assert restored['occurrence_on'] == '2026-10-12'
+    assert restored['after_participants'] == [{'person_id': h.seed['people'][0], 'source': 'recurring', 'fixed': False}]
+    assert h.seed['people'][0] in second['date_people']
+    assert check() == (token, first, second)
+    assert (state(h), h.detail(early), h.detail(late)) == original
+
+    request = leave(h, day='2026-10-12')
+    h.command('approver', 'request.decide', {'decision': 'approve', 'reason': 'Cover arranged'},
+              request['id'], request['revision'])
+    with read_only_preview(h):
+        stale = preview(h, {**cmd, 'expected_fingerprint': token}, editor, 409)
+    assert stale['error']['code'] == 'STALE_PREVIEW'
+    fresh, first, second = check()
+    assert fresh != token
+    assert quota(second, rule) == (3, -1, 'below_minimum')
+    restored, = second['date_effects']
+    assert restored['action'] == 'review' and 'REOPEN_UNSAFE' in restored['reasons']
+    assert not restored['after_participants'] and restored['skipped'] == ['UNAVAILABLE']
+    assert 'QUOTA_BELOW_MINIMUM' in {f['code'] for f in second['introduced']}
+
+
+def test_opening_closes_only_matching_service_and_keeps_fixed_work_for_review(h, editor):
+    dates = date_set(h, '2026-10-30', '2026-10-30')
+    opening(h, dates)
+    targeted, fixed, other = [pattern(h, usual_assignees_fixed=n == 1, default_person_ids=[h.seed['people'][n]],
+        service_ids=[h.seed['services'][int(n == 2)]]) for n in range(3)]
+    w = h.command('coordinator', 'workspace.create', {'name': 'Services at the same site',
+        'starts_on': '2026-10-04', 'ends_on': '2026-10-06',
+        'series_ids': [s['id'] for s in (targeted, fixed, other)]})['workspace']
+    before = h.detail(w)
+    shifts = {r['series_id']: r for r in before['shifts'] if r['occurrence_on'] == '2026-10-04'}
+    with read_only_preview(h):
+        impact, = preview(h, move(dates, '2026-10-04'), editor)['impacts']
+    rows = {r['series_id']: r for r in impact['date_effects']}
+    assert set(rows) == {targeted['id'], fixed['id']}
+    assert rows[targeted['id']]['action'] == 'close'
+    held = rows[fixed['id']]
+    assert held['action'] == 'review' and 'ASSIGNMENT_FIXED' in held['reasons']
+    assert held['before_participants'] == held['after_participants']
+    assert held['before_participants'][0]['fixed'] and not shifts[fixed['id']]['locked']
+    coverage = {r['shift_id']: r for r in impact['proposed_validation']['coverage']}
+    assert coverage[shifts[targeted['id']]['id']]['status'] == 'cancelled'
+    assert coverage[shifts[other['id']]['id']]['available_eligible'] == 1
+    assert h.detail(w) == before
+
+
+def test_mixed_lineage_cannot_duplicate_a_session_or_hide_a_proven_restore(h, editor):
+    dates = date_set(h)
+    mixed, healthy = [pattern(h, usual_assignees_fixed=False, excluded_date_set_ids=[dates['id']],
+         default_person_ids=[h.seed['people'][n]], service_ids=[h.seed['services'][n]]) for n in range(2)]
+    w = h.command('coordinator', 'workspace.create', {'name': 'Partial series',
+        'starts_on': '2026-10-04', 'ends_on': '2026-10-07',
+        'series_ids': [mixed['id'], healthy['id']]})['workspace']
+    legacy = next(r for r in h.detail(w)['shifts'] if r['series_id'] == mixed['id'])
+    with transaction(h.app.state.engine, write=True) as db:
+        row = db.get(m.Shift, legacy['id'])
+        row.occurrence_on = row.series_revision = None
+    before = h.detail(w)
+    with read_only_preview(h):
+        result, = preview(h, move(dates, entries=[]), editor)['impacts']
+    assert [(r['series_id'], r['action'], r['reasons']) for r in result['date_effects']] == [
+        (mixed['id'], 'review', ['SERIES_LINEAGE_UNKNOWN']), (healthy['id'], 'restore', [])]
+    assert len(result['proposed_validation']['coverage']) == 5
+    assert h.detail(w) == before
+
+
+def test_calendar_authority_does_not_grant_sandbox_or_group_assignment_details(h, editor):
+    from .test_planning_groups_drafts import group, private
+
+    dates = date_set(h, '2026-10-30', '2026-10-30')
+    series = pattern(h, usual_assignees_fixed=False, suspend_default_date_set_ids=[dates['id']])
+    w = private(h, role=editor, series_ids=[series["id"]])
+    cmd = move(dates, '2026-10-04')
+    assert preview(h, cmd, editor)['impacts'] == []
+    assert preview(h, cmd, 'coordinator', 403)['error']['code'] == 'FORBIDDEN'
+    h.command(editor, 'workspace.share', {'reason': 'Show the draft'}, w['id'], w['revision'])
+    with read_only_preview(h):
+        hidden, = preview(h, cmd)['impacts']
+        own, = preview(h, cmd, editor)['impacts']
+    assert hidden['date_effect_counts'] == {'suspend': 1} and 'date_effects' not in hidden
+    assert own['date_effects'][0]['before_participants'][0]['source'] == 'recurring'
+    group(h, owner=editor)
+    integrated = h.command('admin', 'workspace.create', {'name': 'Integrated', 'purpose': 'integrated',
+        'starts_on': '2026-10-04', 'ends_on': '2026-10-11', 'series_ids': [series['id']]})['workspace']
+    with read_only_preview(h):
+        restricted = preview(h, cmd, editor)
+    impact = next(i for i in restricted['impacts'] if i['workspace_id'] == integrated['id'])
+    assert impact['date_effect_counts'] == {'suspend': 1} and 'date_effects' not in impact
+
+
+@pytest.mark.parametrize('whole', [False, True])
+def test_restoring_requires_exact_evidence_for_every_missing_session(h, editor, whole):
+    dates = date_set(h, last='2026-10-05')
+    series = pattern(h, usual_assignees_fixed=False, excluded_date_set_ids=[dates['id']])
+    w = h.command('coordinator', 'workspace.create', {'name': 'Omitted sessions', 'starts_on': '2026-10-04',
+        'ends_on': '2026-10-06' if whole else '2026-10-07', 'series_ids': [series['id']]})['workspace']
+    with transaction(h.app.state.engine, write=True) as db:
+        workspace = db.get(m.Workspace, w['id'])
+        selection = workspace.series_selection[series['id']]
+        assert selection['omissions']['2026-10-04'] == [dates['id'], None]
+        workspace.series_selection = {series['id']: {**selection, 'omissions': {
+            **selection['omissions'], '2026-10-05': None}}}
+    before = h.detail(w)
+    with read_only_preview(h):
+        result, = preview(h, move(dates, entries=[]), editor)['impacts']
+    assert [(r['occurrence_on'], r['action'], r['reasons']) for r in result['date_effects']] == [
+        ('2026-10-04', 'restore', []), ('2026-10-05', 'review', ['SERIES_LINEAGE_UNKNOWN'])]
+    assert len(result['proposed_validation']['coverage']) == len(before['shifts']) + 1
+    assert h.detail(w) == before
+
+
+def test_suspending_defaults_keeps_manual_qualified_cover_and_flags_the_edit(h, editor):
+    dates = date_set(h, '2026-10-30', '2026-10-30')
+    series = pattern(h, usual_assignees_fixed=False, suspend_default_date_set_ids=[dates['id']])
+    w = materialise(h, series)
+    row = days(h, w)['2026-10-04']
+    alternate = h.seed['people'][1]
+    w = edit(h, w, row, participants=[{'person_id': alternate, 'start': row['start'], 'end': row['end']}])
+    before = h.detail(w)
+    with read_only_preview(h):
+        result, = preview(h, move(dates, '2026-10-04'), editor)['impacts']
+    held, = result['date_effects']
+    assert held['action'] == 'review' and held['reasons'] == ['SERIES_MODIFIED']
+    assert held['after_participants'] == [{'person_id': alternate, 'source': 'manual', 'fixed': False}]
+    cover = next(r for r in result['proposed_validation']['coverage'] if r['shift_id'] == row['id'])
+    assert cover['available_eligible'] == cover['scheduled'] == 1
+    assert h.detail(w) == before
+
+
+def test_linked_later_draft_counts_previously_closed_openings_once_and_loses_its_own(h, editor):
+    dates = date_set(h, '2026-10-04', '2026-10-05')
+    opening(h, dates)
+    series = pattern(h, usual_assignees_fixed=False)
+    rule = h.policy({'kind': 'block_quota', 'metric': 'duties', 'comparison': 'minimum', 'amount': 13,
+                     'starts_on': '2026-10-04', 'ends_on': '2026-10-18', 'proration_bounds': 'none'},
+                    {'person_id': h.seed['people'][0]})
+    early = materialise(h, series)
+    late = materialise(h, series, linked(h, early))
+    before = h.detail(early), h.detail(late)
+    with read_only_preview(h):
+        impacts = preview(h, move(dates, '2026-10-12'), editor)['impacts']
+    first, second = [next(i for i in impacts if i['workspace_id'] == w['id']) for w in (early, late)]
+    assert [(r['occurrence_on'], r['action']) for r in first['date_effects']] == [
+        ('2026-10-04', 'reopen'), ('2026-10-05', 'reopen')]
+    assert all(r['after_participants'][0]['source'] == 'recurring' for r in first['date_effects'])
+    assert [(r['occurrence_on'], r['action']) for r in second['date_effects']] == [('2026-10-12', 'close')]
+    assert quota(second, rule, before=True) == (12, -1, 'below_minimum')
+    assert quota(second, rule) == (13, 0, 'met')
+    assert (h.detail(early), h.detail(late)) == before
+
+
+def test_superseded_series_and_unselected_series_cannot_supply_an_old_placement(h, editor):
+    from .test_series_reconciliation import amend_template
+
+    dates = date_set(h)
+    series = pattern(h, usual_assignees_fixed=False, excluded_date_set_ids=[dates['id']])
+    skipped = pattern(h, usual_assignees_fixed=False, excluded_date_set_ids=[dates['id']],
+                      default_person_ids=[h.seed['people'][1]], service_ids=[h.seed['services'][1]])
+    w = materialise(h, series)
+    cmd = move(dates, entries=[])
+    with read_only_preview(h):
+        result = preview(h, cmd, editor)
+    assert [r['series_id'] for r in result['impacts'][0]['date_effects']] == [series['id']]
+    amend_template(h, series)
+    before = h.detail(w)
+    with read_only_preview(h):
+        stale = preview(h, {**cmd, 'expected_fingerprint': result['source_fingerprint']}, editor, 409)
+        impact, = preview(h, cmd, editor)['impacts']
+    assert stale['error']['code'] == 'STALE_PREVIEW'
+    assert skipped['id'] not in str(impact['date_effects'])
+    assert {(r['action'], tuple(r['reasons'])) for r in impact['date_effects']} == {('review', ('SERIES_CHANGED',))}
+    assert len(impact['proposed_validation']['coverage']) == len(before['shifts'])
+    assert h.detail(w) == before
+
+
+def test_department_calendar_drift_requires_baseline_refresh(h, editor):
+    from .test_department_quota_calendar import settings
+
+    dates = date_set(h, '2026-10-30', '2026-10-30')
+    calendar = opening(h, dates, attach_service=False)
+    w = materialise(h, pattern(h, usual_assignees_fixed=False))
+    settings(h, operating_calendar_id=calendar['id'])
+    before = h.detail(w)
+    with read_only_preview(h):
+        failure = preview(h, move(dates, '2026-10-04'), editor, 409)
+    assert failure['error']['code'] == 'PREVIEW_INPUTS_INCOMPLETE'
+    assert h.detail(w) == before
+
+
+@pytest.mark.parametrize('guard', ['approval', 'accepted', 'exception'])
+def test_initially_omitted_dates_respect_approvals_and_participant_exceptions(h, editor, guard):
+    dates = date_set(h)
+    if guard == 'exception':
+        rule = h.policy({'kind': 'max_hours', 'hours': 24, 'window': 'day'}, exception=True)
+    w = materialise(h, pattern(h, usual_assignees_fixed=False, excluded_date_set_ids=[dates['id']]))
+    if guard == 'exception':
+        h.command('coordinator', 'exception.create', {'policy_id': rule['id'], 'person_id': h.seed['people'][0],
+                  'starts_on': '2026-10-04', 'ends_on': '2026-10-05', 'reason': 'Pending review'})
+    else:
+        with transaction(h.app.state.engine, write=True) as db:
+            workspace = db.get(m.Workspace, w['id'])
+            if guard == 'accepted':
+                workspace.accepted_issues = [{'key': 'reviewed', 'reason': 'Private review'}]
+            else:
+                db.add(m.Approval(workspace_id=w['id'], content_revision=workspace.content_revision,
+                    approved_by=h.seed['identities']['approver'], fingerprint='f' * 64, reason='Private review'))
+    before = h.detail(w)
+    with read_only_preview(h):
+        result, = preview(h, move(dates, entries=[]), editor)['impacts']
+    held, = result['date_effects']
+    assert held['action'] == 'review' and held['occurrence_on'] == '2026-10-04'
+    assert ('EXCEPTION' if guard == 'exception' else 'APPROVAL') in held['reasons']
+    assert not held['after_participants'] and len(result['proposed_validation']['coverage']) == len(before['shifts'])
+    assert 'Private review' not in str(result)
+    assert h.detail(w) == before
+
+
+def test_optional_session_stays_omitted_when_usual_people_are_unavailable(h, editor):
+    from .test_absence_closure_automation import _absence_policy, _series_with_type, _zero_min_type
+    from .test_closure_proposal import PRIVATE, away_all_week
+
+    dates = date_set(h)
+    person = h.seed['people'][0]
+    series = _series_with_type(h, 'Optional session', 6, [person], 0, type_id=_zero_min_type(h),
+                               usual_assignees_fixed=False, excluded_date_set_ids=[dates['id']])
+    away_all_week(h, person)
+    w = h.command('coordinator', 'workspace.create', {'name': 'Omitted optional session',
+        'starts_on': '2026-10-04', 'ends_on': '2026-10-05', 'series_ids': [series['id']]})['workspace']
+    for expected in ('REOPEN_UNSAFE', 'OTHER_CLOSURE'):
+        if expected == 'OTHER_CLOSURE':
+            _absence_policy(h, auto_close=True)
+            w = h.refresh_draft_baseline(w)
+        with read_only_preview(h):
+            impact, = preview(h, move(dates, entries=[]), editor)['impacts']
+        held, = impact['date_effects']
+        assert held['action'] == 'review' and expected in held['reasons']
+        assert held['skipped'] == ['UNAVAILABLE'] and PRIVATE not in str(impact)
+        assert not impact['proposed_validation']['coverage'] and not h.detail(w)['shifts']

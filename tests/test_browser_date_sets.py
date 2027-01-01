@@ -745,3 +745,45 @@ def test_holidays_screens_fit_the_width(browser, live_server, h, width, theme):
         assert page.evaluate('document.documentElement.scrollWidth <= innerWidth + 1')
     finally:
         context.close()
+
+
+def test_calendar_preview_shows_draft_sources_and_holds_before_saving(browser, live_server, h):
+    from .test_date_set_calendars import date_set as single_day
+    from .test_series_date_effects import pattern
+    from .test_series_reconciliation import materialise
+
+    dates = single_day(h, '2026-10-30', '2026-10-30')
+    series = pattern(h, usual_assignees_fixed=True, excluded_date_set_ids=[dates['id']])
+    draft = materialise(h, series)
+    original = h.detail(draft)
+    context, page = sign_in(browser, live_server, 'admin')
+    try:
+        open_config(page, SECTION)
+        row = page.locator('[data-row]').filter(has_text=dates['name'])
+        row.hover()
+        row.get_by_role('button', name='Edit', exact=True).click()
+        dialog = page.get_by_role('dialog')
+        for label in ('First day', 'Last day'):
+            dialog.locator('.ds-entry').first.get_by_label(label, exact=True).fill('2026-10-04')
+        dialog.get_by_label('Change reason', exact=True).fill('Review recurring staff')
+
+        def incomplete(route):
+            result = route_fetch(route).json()
+            del result['impacts'][0]['date_effects'][0]['before_participants']
+            route.fulfill(json=result)
+
+        page.route('**/api/catalogue/preview', incomplete, times=1)
+        save = dialog.get_by_role('button', name='Save version', exact=True)
+        save.click()
+        expect(dialog.get_by_text('The date check was incomplete.', exact=False)).to_be_visible()
+        save.click()
+        summary = dialog.locator('.configuration-impact-comparison summary')
+        expect(summary).to_contain_text('1 held for review')
+        summary.press('Enter')
+        details = dialog.locator('.configuration-impact-comparison details')
+        for value in ('4 Oct 2026', series['name'], 'Fixed assignment', 'recurring'):
+            expect(details).to_contain_text(value)
+        assert h.detail(draft) == original
+        assert next(r for r in h.get('admin', '/api/date-sets')['date_sets'] if r['id'] == dates['id']) == dates
+    finally:
+        context.close()

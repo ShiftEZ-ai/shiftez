@@ -186,6 +186,7 @@ def test_operator_cancel_and_receipt_replay_redact_private_progress(h, replay_af
     if replay_after_role_loss:
         first = h.command('coordinator', 'job.cancel', {'reason': 'Stop this test run'}, target=job['id'], key=key)
         assert first['job']['progress'] == {'stage': 'improving'}
+        h.assured_client()
         h.command('operator', 'role.grant', {'identity_id': h.seed['identities']['coordinator'], 'role': 'operator',
                   'starts_on': '2020-01-01', 'reason': 'Synthetic operator-only role'})
         binding = next(row for row in h.get('admin', '/api/access')['bindings']

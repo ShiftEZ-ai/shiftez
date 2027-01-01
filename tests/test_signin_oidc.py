@@ -383,6 +383,18 @@ def test_verified_department_choice_is_browser_bound_one_use_and_uses_current_gr
                 oidc.choose_department(db, provider.settings, state, browser, selected)
 
 
+def test_multi_department_webauthn_assurance_survives_department_choice(h, provider):
+    provider.claims.update(amr=["webauthn"], auth_time=int(m.now().timestamp()))
+    state, browser, flow_id, selected, _ = pending_department_choice(h, provider)
+    with transaction(h.app.state.engine, write=True) as db:
+        flow = db.get(m.OIDCFlow, flow_id)
+        assert flow.auth_assurance == "phishing_resistant" and flow.auth_assurance_at is not None
+        values = oidc.choose_department(db, provider.settings, state, browser, selected)
+        session = db.get(m.Session, values["session_id"])
+        assert session.auth_assurance == "phishing_resistant"
+        assert session.auth_assurance_at == flow.auth_assurance_at
+
+
 @pytest.mark.parametrize('database', ['h', pytest.param('pg', marks=pytest.mark.postgres)])
 @pytest.mark.parametrize('invalid', ['browser', 'configuration', 'expired', 'cancelled', 'disabled',
                                     'empty_rights', 'changed_rights', 'reauthentication'])
@@ -541,3 +553,50 @@ def test_oidc_logout_identifies_client_without_sending_identity_claims(provider)
 def test_non_oidc_logout_does_not_contact_provider(provider, method):
     assert oidc.logout_url(provider.settings, method, "state") is None
     assert provider.requests == []
+
+
+def test_userinfo_cannot_fill_in_authentication_evidence(provider):
+    provider.settings.oidc_groups_claim = "amr"
+    provider.config["userinfo_endpoint"] = "https://idp.test/userinfo"
+    provider.tokens.update(id_token=provider.token(auth_time=provider.claims["iat"]), access_token="synthetic")
+    provider.userinfo = {"sub": provider.claims["sub"], "amr": ["webauthn"]}
+    claims, _ = exchange(provider)
+    assert "amr" not in claims
+
+
+def test_operator_can_reauthenticate_with_a_signed_webauthn_claim(h, provider):
+    from fastapi.testclient import TestClient
+    from .test_signin_config import PATH, provider as configuration
+
+    settings = provider.settings
+    binding = {"identity_id": h.seed["identities"]["operator"], "issuer": settings.oidc_issuer,
+               "subject": provider.claims["sub"]}
+    body = configuration(h, mode="both", issuer=settings.oidc_issuer, client_id=settings.oidc_client_id,
+                         discovery_url=settings.oidc_discovery_url, institutional_bindings=[binding])
+    saved = h.client("operator").put(PATH, json=body)
+    assert saved.status_code == 200, saved.text
+
+    def login(amr):
+        start = client.get("/auth/start")
+        assert start.status_code == 303, start.text
+        params = parse_qs(urlparse(start.headers["location"]).query)
+        provider.tokens["id_token"] = provider.token(nonce=params["nonce"][0], amr=amr, auth_time=int(m.now().timestamp()))
+        callback = client.get("/auth/callback", params={"state": params["state"][0], "code": "synthetic"})
+        assert callback.status_code == 303, callback.text
+        client.headers["x-csrf-token"] = client.cookies["rota_csrf"]
+        return params
+
+    path = "/api/feature-rollouts/synthetic_feature"
+    body = {"expected_revision": None, "name": "Synthetic feature", "stage": "off"}
+    with TestClient(h.app, base_url=h.settings.public_origin, follow_redirects=False) as client:
+        client.headers["origin"] = h.settings.public_origin
+        login(["pwd", "mfa"])
+        old = client.get("/api/me").headers["x-session-id"]
+        refused = client.put(path, json=body)
+        assert refused.status_code == 403 and refused.json()["error"]["code"] == "PRIVILEGED_STEP_UP_REQUIRED"
+        assert client.post("/auth/logout").status_code == 200
+        assert login(["webauthn"])["prompt"] == ["login"]
+        replaced = client.put(path, json=body, headers={"x-session-id": old})
+        assert replaced.status_code == 401 and replaced.json()["error"]["code"] == "SESSION_EXPIRED"
+        saved = client.put(path, json=body)
+        assert saved.status_code == 200 and saved.json()["stage"] == "off"

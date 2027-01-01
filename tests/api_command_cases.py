@@ -437,6 +437,7 @@ def _(h, kind):
     ready(h)
     value = {'name': 'Synthetic plan', 'currency': 'SAR', 'interval': 'month', 'price_minor': 50000, 'available': True,
              'reason': REASON}
+    h.assured_client()
     plan = h.command('operator', 'billing.plan.save', value)['record']
     if kind == 'billing.plan.save':
         return Change('operator', {**value, 'price_minor': 60000}, plan)
@@ -455,6 +456,7 @@ def _(h, kind):
     role = 'operator' if kind == 'billing.settings.save' else 'billing'
     value = {'name': 'Synthetic party', 'reason': REASON}
     if role == 'operator':
+        h.assured_client()
         value |= {'tax_name': 'VAT', 'tax_rate_bp': 1500, 'due_days': 14}
     saved = h.command(role, kind, value)['record']
     return Change(role, {**value, 'address': 'Synthetic street'}, bare(saved['revision']))
@@ -463,6 +465,7 @@ def _(h, kind):
 @case('billing.provider.save')
 def _(h, kind):
     object.__setattr__(h.settings, DATA_KEY_ATTR, '17' * 32)
+    h.assured_client()
     value = {'provider': 'moyasar', 'secret_key': 'sk_test_synthetic', 'enabled': True, 'reason': REASON}
     saved = h.command('operator', kind, value)['record']
     return Change('operator', {**value, 'enabled': False}, bare(saved['revision']))

@@ -81,6 +81,8 @@ class Actor:
     agent_grant_id: str | None = None
     is_test: bool = False
     support_grant_id: str | None = None
+    auth_assurance: str | None = None
+    auth_assurance_at: datetime | None = None
 
     def permits(self, *roles: str) -> bool:
         return bool(self.roles.intersection(roles))
@@ -347,7 +349,9 @@ def _authorize_session(db, token, csrf, write, settings, *, paused_too=False):
     from .services.test_classification import is_test_identity
     actor = Actor(identity.id, department.id, department.organisation_id, identity.display_name,
                   roles, None if support else identity.person_id, session.id, support_grant_id=session.support_grant_id,
-                  is_test=settings.publish_test_people_only and is_test_identity(identity, db))
+                  is_test=settings.publish_test_people_only and is_test_identity(identity, db),
+                  auth_assurance=session.auth_assurance, auth_assurance_at=aware(session.auth_assurance_at)
+                  if session.auth_assurance_at else None)
     return actor, department, state, limits
 
 
@@ -366,6 +370,7 @@ def replace_session(db, actor, department_id, settings, *, support_grant_id=None
                       token_hash=digest(token), csrf_hash=digest(csrf), expires_at=deadline or moment,
                       expiry_unlimited=deadline is None, last_active_at=moment, device_label=old.device_label,
                       network_label=old.network_label, auth_method=old.auth_method, oidc_id_token=old.oidc_id_token,
+                      auth_assurance=old.auth_assurance, auth_assurance_at=old.auth_assurance_at,
                       support_grant_id=support_grant_id)
     revoke_session(old)
     db.add(session)
@@ -450,10 +455,12 @@ def _admit_activity(connection, expected, token, csrf, write, settings, arrived)
         return None
 
 
-def session_actor(db, token, csrf, settings) -> Actor:
+def session_actor(db, token, csrf, settings, *, expected_session_id: str | None = None) -> Actor:
     """Who a session belongs to, checked for a change, without binding the transaction to their organisation."""
     db.info.pop('_session_authority', None)
     actor = refuse_support_change(_response_authority(db, token, csrf, True, settings)[0])
+    require(expected_session_id is None or expected_session_id == actor.session_id,
+            "SESSION_EXPIRED", SESSION_EXPIRED_MESSAGE, 401)
     db.info['_session_authority'] = (db.get_transaction(), actor)
     return actor
 
@@ -587,7 +594,8 @@ def allowed_departments(db, identity: Identity):
 
 
 def issue_session(db, identity: Identity, department_id: str | None, settings, *, user_agent=None, peer=None,
-                  correlation_id=None, id_token=None, method="oidc", remember_me=False):
+                  correlation_id=None, id_token=None, method="oidc", remember_me=False,
+                  assurance=None, assurance_at=None):
     allowed = allowed_departments(db, identity)
     if department_id is None:
         names = dict(db.execute(select(Department.id, Department.name).where(Department.id.in_(allowed))).all())
@@ -607,7 +615,8 @@ def issue_session(db, identity: Identity, department_id: str | None, settings, *
                       token_hash=digest(token), csrf_hash=digest(csrf),
                       expires_at=deadline or moment, expiry_unlimited=deadline is None,
                       last_active_at=moment, device_label=device_label(user_agent), network_label=network_label(peer),
-                      auth_method=method, remember_me=remember_me)
+                      auth_method=method, auth_assurance=assurance,
+                      auth_assurance_at=assurance_at, remember_me=remember_me)
     identity.last_sign_in_at = moment
     db.add(session)
     db.flush()

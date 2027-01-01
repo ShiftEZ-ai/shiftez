@@ -19,6 +19,7 @@ TODAY = m.now().date()
 
 
 def set_up(h, **changes):
+    h.assured_client()
     return h.command("operator", "billing.settings.save", {**SELLER, **changes, "reason": REASON})["record"]
 
 

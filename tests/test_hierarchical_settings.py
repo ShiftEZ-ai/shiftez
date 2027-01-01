@@ -7,7 +7,7 @@ from sqlalchemy.exc import DBAPIError
 from sqlalchemy.orm import Session
 
 from apps.api import models as m
-from apps.api.auth import session_actor
+from apps.api.auth import authenticated_session_actor, session_actor
 from apps.api.db import bind_organisation, transaction
 from apps.api.errors import Problem
 from apps.api.services.hierarchical_settings import Scope, platform_upsert, resolve, upsert
@@ -222,6 +222,30 @@ def test_tenant_context_is_required_for_hierarchy_reads_and_writes(h):
         with pytest.raises(Problem, match="bound to this organisation"):
             upsert(db, organisation_id=foreign.id, scope_type="organisation", scope_id=foreign.id,
                    setting_key="default_timezone", value="UTC", state="override")
+
+
+def test_stale_session_clears_platform_authority_in_the_same_transaction(h):
+    authorise = _login(h)
+    with transaction(h.app.state.engine, write=True) as db:
+        operator = authorise(db)
+        assert authenticated_session_actor(db) is operator
+        write = partial(platform_upsert, db, organisation_id=None, scope_type="system", scope_id=None,
+                        setting_key="timezone", value="UTC", state="override", updated_by=operator.identity_id)
+        setting = select(m.InstallationSetting).filter_by(setting_key="timezone")
+        assert db.scalar(setting) is None
+        with pytest.raises(Problem) as expired:
+            authorise(db, expected_session_id="replaced")
+        assert (expired.value.status, expired.value.code) == (401, "SESSION_EXPIRED")
+        assert authenticated_session_actor(db) is None
+        with pytest.raises(Problem) as denied:
+            write()
+        assert (denied.value.status, denied.value.code) == (403, "SETTING_AUTH_REQUIRED")
+        assert db.scalar(setting) is None
+
+        current = authorise(db, expected_session_id=operator.session_id)
+        assert authenticated_session_actor(db) is current
+        assert write().value == "UTC"
+        assert db.scalar(setting).updated_by == operator.identity_id
 
 
 def test_platform_write_requires_authenticated_platform_actor_and_can_manage_system_locks(h):

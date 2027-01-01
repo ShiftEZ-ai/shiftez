@@ -289,6 +289,13 @@ def test_every_non_get_route_has_a_declared_expectation(h):
     assert not stale, f"Stale WRITE_ROUTE_EXPECTATIONS entries no longer in app: {stale}"
 
 
+def test_feature_rollout_checks_manager_before_step_up(h):
+    object.__setattr__(h.settings, "privileged_writes_kill_switch", True)
+    response = h.client("staff").put("/api/feature-rollouts/synthetic_feature", json={
+        "expected_revision": None, "name": "Synthetic feature", "stage": "gradual", "percent": 10})
+    assert response.status_code == 403 and response.json()["error"]["code"] == "FORBIDDEN"
+
+
 def test_malformed_bodies_are_refused_without_a_server_error_or_a_change(tenants):
     """A body no route understands gets a client error with its code from the role the route admits, never a 5xx."""
     h, owner, other, sibling = tenants

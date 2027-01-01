@@ -196,6 +196,7 @@ def test_approval_cannot_be_reused_under_another_organisation_or_survive_revocat
     path = f"{PATH}/{organisation}/support/{grant_id}/open"
     other, status = sign_in(h, "operator", TEST_PASSWORD)
     assert status == 200
+    h.assure_session(other.cookies["rota_session"])
     first = enter(h, organisation, grant)
     opened = other.post(path)
     audited(owner_engine, opened, department, operator_id, {"support.open": grant_id})
@@ -226,6 +227,7 @@ def test_support_expires_at_the_approved_instant_even_after_refresh(harbour, mon
     freeze_clock(monkeypatch, expiry - timedelta(seconds=1))
     operator, status = sign_in(h, "operator", TEST_PASSWORD)
     assert status == 200
+    h.assure_session(operator.cookies["rota_session"])
     path = f"{PATH}/{organisation}/support/{request['id']}/open"
     opened = operator.post(path)
     assert opened.status_code == 200, opened.text

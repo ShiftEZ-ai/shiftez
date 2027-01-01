@@ -33,6 +33,8 @@ def note(h, version, status=200, role="operator", **body):
 
 
 def rollout(h, stage, status=200, role="operator", key=FLAG, **body):
+    if role == "operator":
+        h.assured_client()
     return put(h, role, f"{ROLLOUTS}/{key}", status, **{"name": "Pilot planner", "stage": stage, **body})
 
 
@@ -219,3 +221,19 @@ def test_changes_are_audited_with_what_they_replaced(h):
     assert second == {"stage": ("gradual", "everyone"), "organisations": (1, 0)}
     assert h.seed["organisation_id"] not in str(rows[0][2])
     assert [(r[2]["organisations_added"], r[2]["organisations_removed"]) for r in rows[:2]] == [(1, 0), (0, 1)]
+
+
+def test_stale_operator_cannot_stop_or_remove_a_rollout(h):
+    from datetime import timedelta
+    from apps.api.auth import digest
+
+    saved = rollout(h, "everyone")
+    client = h.client("operator")
+    with transaction(h.app.state.engine, write=True) as db:
+        session = db.scalar(select(m.Session).where(m.Session.token_hash == digest(client.cookies["rota_session"])))
+        session.auth_assurance_at = m.now() - timedelta(seconds=h.settings.privileged_step_up_grace_seconds + 1)
+    denied = put(h, "operator", f"{ROLLOUTS}/{FLAG}", 403, name="Pilot planner", stage="off", expected_revision=saved["revision"])
+    assert denied["error"]["code"] == "PRIVILEGED_STEP_UP_REQUIRED"
+    refused = client.delete(f"{ROLLOUTS}/{FLAG}", params={"rollout_id": saved["id"], "expected_revision": saved["revision"]})
+    assert refused.status_code == 403 and refused.json()["error"]["code"] == "PRIVILEGED_STEP_UP_REQUIRED"
+    assert is_on(h.app.state.engine, h.seed["organisation_id"])

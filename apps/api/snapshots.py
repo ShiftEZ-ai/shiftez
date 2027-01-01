@@ -3899,7 +3899,7 @@ def _same_inputs(prepared, current):
     return comparable(prepared) == comparable(current)
 
 
-def preparation_stamp(db, workspace):
+def preparation_stamp(db, workspace, *, initial_sources=None):
     """Complete bounded source currency, checked again under the serialized writer."""
     from .services.planning import validation_stamp
     from packages.domain.input_manifest import digest, toolchain
@@ -3910,6 +3910,9 @@ def preparation_stamp(db, workspace):
     revisions = list(db.execute(select(m.Department.id, m.Department.revision, m.Department.catalogue_revision)
                     .where(m.Department.organisation_id == organisation.id).order_by(m.Department.id)))
     db.info.setdefault('_snapshot_department_ids', {}).setdefault(organisation.id, [row.id for row in revisions])
+    if initial_sources is not None:
+        # The graph needs the verified row anyway. Its identity supplies both hints in this stamp.
+        initial_sources['draft_inputs'] = _verified_baseline(db, workspace)
     stamp = {**currency_hint(db, workspace), 'validation_stamp': validation_stamp(db, workspace),
              'department_revisions': [list(row) for row in revisions],
              'toolchain': digest(toolchain(quota_policy_limit()))}
@@ -3949,7 +3952,8 @@ def domain_snapshot(db, workspace, *args, edit_sources=None, _known_own_shifts=N
     return value
 
 
-def _domain_snapshot_cached(db, workspace, *args, edit_sources=None, _known_own_shifts=None, **kwargs):
+def _domain_snapshot_cached(db, workspace, *args, edit_sources=None, _known_own_shifts=None,
+                            _before_published_edit=False, **kwargs):
     if edit_sources is not None:
         # A local session edit shares inputs only within the transaction that read them.
         db.flush()
@@ -3971,10 +3975,12 @@ def _domain_snapshot_cached(db, workspace, *args, edit_sources=None, _known_own_
         db.flush()
         index = state['next_snapshot']
         state['next_snapshot'] += 1
-        stamp = preparation_stamp(db, workspace)
+        cached = state['prepared_snapshots'].get(index)
+        # A retry with a prepared graph and the writer only need metadata to check currency.
+        initial_sources = {} if _before_published_edit and cached is None and not state['replay'] else None
+        stamp = preparation_stamp(db, workspace, initial_sources=initial_sources)
         workspace_record = record(workspace, exclude=('validation', 'review_snapshot'))
         key = snapshot_hash({'workspace': workspace_record, 'options': kwargs, 'stamp': stamp})
-        cached = state['prepared_snapshots'].get(index)
         resolved = currency_match(stamp, stamp)
         if cached and cached[0] == key and resolved:
             # Recurring occurrences follow the clock; a prepared graph is current only if they still match.
@@ -3999,6 +4005,8 @@ def _domain_snapshot_cached(db, workspace, *args, edit_sources=None, _known_own_
                 409, {'recoverable': True})
         event_currency = []
         sources = _edit_snapshot_sources(db, state, workspace, workspace_record, stamp, kwargs)
+        if sources is not None and initial_sources:
+            sources.update(initial_sources)
         gather_kwargs = ({**kwargs, 'own_shifts': _known_own_shifts, 'complete_own_shifts': True}
                          if _known_own_shifts is not None and 'own_shifts' not in kwargs else kwargs)
         value = _domain_snapshot(db, workspace, *args, _event_currency=event_currency, _edit_sources=sources, **gather_kwargs)

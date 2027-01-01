@@ -1432,7 +1432,8 @@ def command(db, actor, command, settings):
         seats.append(participant(target['participants'], other)['id'])
     if value.kind in {'replace', 'add', 'move', 'swap'} or value.handover is not None:
         data = domain_snapshot(db, workspace, include_fairness=False, include_objectives=False,
-                               include_manifest=False, _known_own_shifts=rows, edit_sources=cold_edit_sources)
+                               include_manifest=False, _known_own_shifts=rows, edit_sources=cold_edit_sources,
+                               _before_published_edit=True)
     at = command_time(db)
     origin = planning.assignment_source(actor, 'swap' if value.kind == 'swap' else 'manual', at=at)
     changed = changed_sessions(db, value, kept, seats, data, {**origin, 'source_at': origin['source_at'].isoformat()})

@@ -96,8 +96,11 @@ function serverQuery(ctx:Context,table:string,link:RequestLink,fixedPerson:boole
   if(link.person)q.set('person_id',link.person);
   // Waiting for you (maintenance): the server's own "waiting for you" union, never a client rule (the view's scope, no column).
   if(scoped&&f[FOR_ME]?.length)q.set('for_me','1');
-  const people=(ctx.catalogues.people||[]).filter(p=>(f.person||[]).includes(String(p.display_name))).map(p=>p.id);
-  if(!fixedPerson&&f.person?.length)q.set('person_ids',people.join(',')||'00000000-0000-0000-0000-000000000000');
+  if(!fixedPerson&&f.person?.length){
+    const selected=new Set(f.person);
+    const people=(ctx.catalogues.people||[]).filter(p=>selected.has(String(p.display_name))).map(p=>p.id);
+    q.set('person_ids',people.join(',')||'00000000-0000-0000-0000-000000000000');
+  }
   // Older saved views may name a derived column that no longer offers sorting. The table clears it on draw.
   const sort=tableSort(table);if(sort&&REQUEST_SORT_FIELDS.some(key=>key===sort[0])){q.set('sort_by',sort[0]);q.set('sort_direction',sort[1]);}
   // Or / is-not conditions go to the server too (in its codes: the columns' `server`), before it counts and pages.

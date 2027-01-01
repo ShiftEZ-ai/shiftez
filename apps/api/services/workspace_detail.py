@@ -272,7 +272,7 @@ def _checks(db, workspace, shifts, lo, hi):
                 return True  # Unlocated, rota-wide findings must never disappear.
         return False
 
-    validation = published_check(db, workspace, workspace_validation(db, workspace) or {})
+    validation = published_check(db, workspace, workspace_validation(db, workspace, include_score=False) or {})
     rows = [row for row in validation.get('findings', []) if in_window(row)]
     coverage = [row for row in validation.get('coverage', []) if row['shift_id'] in ids
         and (not row.get('start') or not row.get('end') or (aware(row['start']) < hi and aware(row['end']) > lo))]

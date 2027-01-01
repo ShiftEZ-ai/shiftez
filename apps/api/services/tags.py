@@ -299,12 +299,19 @@ def usage(db, department_id, tags, *, include_workspace=False, include_retired=F
             m.Policy.department_id == department_id, m.Policy.status.in_(statuses)),
             lambda policy: policy.department_id == department_id and policy.status in statuses, department_id))
     policies = [d for d in definitions if include_workspace or not (d or {}).get("workspace_id")]
-    # Walk a rule again only for the tags whose id or name is among its words, not for every tag of the department.
-    words = [(d, {text for word in json_strings(d) for text in (word, word.lower())}) for d in policies]
+    # Keep only requested words. Lists share each policy's position even when it names every tag.
+    requested = [(tag, tag.id, tag.name.lower()) for tag in tags]
+    positions = {key: [] for _, ident, name in requested for key in (ident, name)}
+    for i, definition in enumerate(policies):
+        hits = {key for word in json_strings(definition) for key in (word, word.lower()) if key in positions}
+        for key in hits:
+            positions[key].append(i)
     out = {}
-    for tag in tags:
-        counts = [n for n in (lines_naming(d, tag) for d, said in words if tag.id in said or tag.name.lower() in said) if n]
-        out[tag.id] = {"lines": sum(counts), "rules": len(counts)}
+    for tag, ident, name in requested:
+        # A rule may mention both keys. Equal definitions at different positions are separate rules.
+        matches = sorted(set(positions[ident]).union(positions[name]))
+        counts = [n for i in matches if (n := lines_naming(policies[i], tag))]
+        out[ident] = {"lines": sum(counts), "rules": len(counts)}
     return out
 
 

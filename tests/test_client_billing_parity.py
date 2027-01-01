@@ -229,6 +229,30 @@ output({initial,text,ready});
     _assert_quote_rejected(result, reads=2)
 
 
+def test_free_plan_change_still_requires_a_verified_zero_quote(client_modules):
+    result = _quote_case(client_modules, r"""
+plan.price_minor=plan.person_price_minor=row.terms.price_minor=row.terms.person_price_minor=0;
+await draw();
+const zero={...credit,charges_minor:0,unused_credit_minor:0,tax_minor:0,amount_minor:0};
+reply=()=>json(zero);
+const first=open();await settle();
+const initial=first.textContent;
+reply=()=>refusal(409,'INVOICES_PENDING');
+press(first);await settle();
+const pending=first.textContent, blocked=!enabled(first)&&commands.length===0;
+cancel(first);
+reply=()=>json(zero);
+const next=open();await settle();press(next);
+await until('choose free plan',()=>commands.length>0||failures.length);
+output({initial,pending,blocked});
+""")
+    assert 'Estimated invoice totalKWD 0.000' in result['initial']
+    assert result['blocked'] and 'Invoicing is still in progress' in result['pending']
+    assert 'Estimated invoice' not in result['pending']
+    assert len(result['reads']) == 4 and all(read[1:] == ['GET', 'no-store'] for read in result['reads'])
+    assert len(result['commands']) == 1 and result['commands'][0]['kind'] == 'billing.plan.choose'
+
+
 def test_quote_scope_for_trials_first_purchase_and_ended_subscriptions(client_modules):
     result = _quote_case(client_modules, r"""
 const visits=[];

@@ -1761,9 +1761,15 @@ def lead_decision_rationale(data, shifts=None, focus=None):
     expanded = (active_rules(raw_policies, context=dict(data))
                 if any(p.get('definition', {}).get('rule', {}).get('kind') == 'catalogue' for p in raw_policies)
                 else raw_policies)
-    work = {**data, 'policies': expanded}
-    if '_leadership_cache' not in work:
-        prepare(work)
+    # Index restrictions once for all candidates. Only this explanation owns the
+    # dated answers and row indexes, even when the caller prepared earlier facts.
+    facts = {key: value for key, value in data.items()
+             if not key.endswith('_cache') and key not in ('_person_rows', '_scope_membership_index')}
+    if facts.get('_active_policies') is not expanded:
+        facts.pop('_active_policies', None)
+    facts.update(policies=expanded, _restriction_index_cache={})
+    work = EvaluationSnapshot(facts)
+    prepare(work)
     live_shifts = [s for s in (shifts if shifts is not None else work.get('shifts', ())) if not inactive(s)]
     focus_set = set(focus) if focus is not None else set(work.get('focus_ids') or [s['id'] for s in live_shifts])
     lead_pref_rules = lead_preference_rules(work)

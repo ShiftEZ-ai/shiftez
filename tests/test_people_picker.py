@@ -1,4 +1,5 @@
 from datetime import date
+import json
 from urllib.parse import urlencode
 
 import pytest
@@ -125,20 +126,27 @@ def test_people_picker_uses_acting_department_dates_and_explicit_org_sharing(h):
     assert not ids(h.get('admin', invite + '?q=Discovery'))
 
 
+def add_local_people(db, seed, names_and_starts):
+    rows = [(m.uid(), name, start) for name, start in names_and_starts]
+    db.execute(insert(m.Person), [
+        {'id': pid, 'organisation_id': seed['organisation_id'], 'display_name': name} for pid, name, _ in rows])
+    db.execute(insert(m.Membership), [
+        {'person_id': pid, 'department_id': seed['department_id'], 'category_id': seed['category'],
+         'starts_on': start} for pid, _, start in rows])
+    return [pid for pid, _, _ in rows]
+
+
 def test_large_local_pages_keep_default_explicit_and_shared_limits_and_dated_access(h):
-    org, dept = h.seed['organisation_id'], h.seed['department_id']
+    org = h.seed['organisation_id']
     workspace = h.workspace()
     rota = f"/api/people-picker?workspace_id={workspace['id']}"
     path = rota + '&day=2026-10-06'
     batch = path + '&local_batch=true'
     initial = h.get('coordinator', path)['people']
-    ids = [m.uid() for _ in range(4001 - len(initial))]
     with transaction(h.app.state.engine, write=True) as db:
-        db.execute(insert(m.Person), [
-            {'id': pid, 'organisation_id': org, 'display_name': f'Local {i:04}'} for i, pid in enumerate(ids)])
-        db.execute(insert(m.Membership), [
-            {'person_id': pid, 'department_id': dept, 'category_id': h.seed['category'],
-             'starts_on': date(2020, 1, 1) if i < 201 else date(2026, 10, 6)} for i, pid in enumerate(ids)])
+        ids = add_local_people(db, h.seed, [
+            (f'Local {i:04}', date(2020, 1, 1) if i < 201 else date(2026, 10, 6))
+            for i in range(4001 - len(initial))])
         _, *remote = other_department_people(db, org, *(['Remote namesake'] * 201))
         db.get(m.Organisation, org).share_people_between_departments = True
 
@@ -167,6 +175,27 @@ def test_large_local_pages_keep_default_explicit_and_shared_limits_and_dated_acc
     h.get('coordinator', rota + '&day=2026-10-11&local_batch=true', status=422)
     h.get('staff', batch, status=403)
     h.get('coordinator', '/api/people-picker?local_batch=true', status=403)
+
+
+def test_local_batch_splits_by_encoded_bytes_and_resumes_on_the_first_omitted_name(h):
+    from apps.api.services.people import LOCAL_PICKER_BATCH_BYTES
+
+    path = '/api/people-picker?local_batch=true'
+    existing = h.get('admin', path)['people']
+    names = [f'{i:04}' + '𠀀"' * 78 for i in range(700)]
+    with transaction(h.app.state.engine, write=True) as db:
+        ids = add_local_people(db, h.seed, [(name, date(2020, 1, 1)) for name in names])
+    first = h.get('admin', path)
+    assert first['has_more']
+    second = h.get('admin', path + f"&offset={len(first['people'])}")
+    assert not second['has_more']
+    expected = [{'id': pid, 'name': name} for pid, name in zip(ids, names, strict=True)]
+    assert first['people'] + second['people'] == expected + existing
+
+    def size(rows):
+        return len(json.dumps(rows, ensure_ascii=False, separators=(',', ':')).encode())
+
+    assert size(first['people']) <= LOCAL_PICKER_BATCH_BYTES < size(first['people'] + second['people'][:1])
 
 
 def test_session_picker_names_only_the_people_already_saved_on_that_session(h):

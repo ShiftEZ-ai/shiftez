@@ -1,9 +1,10 @@
-import {abortSlot, latestSignal, request, transientRead} from './api.js';
+import {abortSlot, latestSignal, request} from './api.js';
 import {byLabel, distinct, el, readFailed, select, type Choice} from './dom.js';
 import {skeleton} from './loading.js';
 import {showDay} from './date_picker.js';
 import {selectSearch} from './picker.js';
 import type {PeoplePickerPage} from './generated.js';
+import {transientRead} from './api.js';
 
 type SharedPick = {id: string; name: string};
 export type SavedNonmember = {id: string; name: string};
@@ -122,6 +123,7 @@ export function peoplePickerScope(workspace?: string, localChoices?: (day?: stri
     return reading = mine;
   }
   async function read(on?: string) {
+    if (day !== on) failure = undefined;
     day = on;
     pending?.abort();
     if (workspace && !day) { state = 'empty'; draw(); settled?.(); return; }
@@ -171,6 +173,7 @@ export function peoplePickerScope(workspace?: string, localChoices?: (day?: stri
       buildTemplate();
       retained = fresh;
       sharing = page.sharing;
+      failure = undefined;
       state = 'ready';
     } catch (e) {
       if (load.signal.aborted) return;

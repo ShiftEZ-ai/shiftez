@@ -2985,10 +2985,8 @@ def create_app(settings: Settings | None = None, engine=None):
                 shift = db.get(m.Shift, shift_id)
                 require(shift is not None and shift.workspace_id == workspace_id, 'NOT_FOUND', 'Session not found', 404)
                 saved = saved_session_people(db, actor, shift.id)
-            # Only forms loading the entire local list opt in. Searches and explicit limits keep their bounds.
-            if local_batch and not q and 'limit' not in request.query_params:
-                limit = 4_000
-            return {**picker_people(db, actor, organisation, day, search=q, offset=offset, limit=limit),
+            return {**picker_people(db, actor, organisation, day, search=q, offset=offset, limit=limit,
+                                    local_batch=local_batch and 'limit' not in request.query_params),
                     'saved_people': saved}
 
     @app.post("/api/workspaces/{workspace_id}/lead-context", response_model=s.LeadContext)

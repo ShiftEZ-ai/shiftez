@@ -65,7 +65,7 @@ from .services.job_slots import expired_validation, reported_job_status
 from .services.leave_disclosure import disclose_leave, leave_setting, with_leave_wording
 from .services.workspace_access import readable_changes, require_read
 from .settings import Settings
-from .read_io import IndependentFileResponse, IndependentStaticFiles, background_io
+from .read_io import IndependentFileResponse, IndependentStaticFiles, background_io, prefers_gzip
 from packages.web_assets import (
     WEB,
     WEB_V2,
@@ -2791,7 +2791,6 @@ def create_app(settings: Settings | None = None, engine=None):
             db.info['_request_parents'] = {}
             actor = actor_for(request, db)
             require_role(actor, "coordinator", "approver", "programme_lead", "auditor")
-            from .read_io import accepted_encodings
             from .serialization import cached_workspace_json_response, workspace_cache_key, workspace_json_response
             from .services.conditional_reads import conditional_json_headers
             from .services.workspace_reads import workspace_list_etag
@@ -2807,7 +2806,7 @@ def create_app(settings: Settings | None = None, engine=None):
                 return cached
             use_byte_cache = not q.strip() and search_options is None
             cache_key = workspace_cache_key(db, actor, None, 'workspace_list', tag)
-            gzip_accepted = "gzip" in accepted_encodings(request.headers.get("accept-encoding", ""))
+            gzip_accepted = prefers_gzip(request.scope)
             if use_byte_cache:
                 warm = cached_workspace_json_response(
                     cache_key=cache_key, headers=cached, gzip_accepted=gzip_accepted)
@@ -3356,7 +3355,6 @@ def create_app(settings: Settings | None = None, engine=None):
             db.info['_request_parents'] = {}
             actor = actor_for(request, db)
             require_role(actor, "coordinator", "approver", "programme_lead", "auditor")
-            from .read_io import accepted_encodings
             from .serialization import cached_workspace_json_response, workspace_cache_key, workspace_json_response
             from .services.conditional_reads import conditional_json_headers
             from .services.workspace_reads import load_workspace_and_rule_map_etag
@@ -3365,7 +3363,7 @@ def create_app(settings: Settings | None = None, engine=None):
             if isinstance(cached, Response):
                 return cached
             cache_key = workspace_cache_key(db, actor, workspace.id, 'rule_map', tag)
-            gzip_accepted = "gzip" in accepted_encodings(request.headers.get("accept-encoding", ""))
+            gzip_accepted = prefers_gzip(request.scope)
             warm = cached_workspace_json_response(
                 cache_key=cache_key, headers=cached, gzip_accepted=gzip_accepted)
             if warm is not None:
@@ -3726,11 +3724,10 @@ def create_app(settings: Settings | None = None, engine=None):
                 detail = workspace_detail.compact(db, actor, workspace, current=current_fingerprint,
                                                   review_progress=review_progress, etag_meta=etag_meta)
                 return conditional_json(request, s.WorkspaceCompactDetail.model_validate(detail), actor, tag=tag)
-            from .read_io import accepted_encodings
             from .serialization import cached_workspace_json_response, workspace_cache_key
             cache_view = f"{view}:compact" if wire_mode == 'compact' else view
             cache_key = workspace_cache_key(db, actor, workspace.id, cache_view, tag)
-            gzip_accepted = "gzip" in accepted_encodings(request.headers.get("accept-encoding", ""))
+            gzip_accepted = prefers_gzip(request.scope)
             warm = cached_workspace_json_response(
                 cache_key=cache_key, headers=cached, gzip_accepted=gzip_accepted)
             if warm is not None:
@@ -6964,6 +6961,15 @@ def create_app(settings: Settings | None = None, engine=None):
         response.headers["Cache-Control"] = "no-store"
         return response
 
+    # Only these representation reads may return 406 after the handler succeeds.
+    # Some other GETs commit changes (callbacks, score import) or report a committed command.
+    app.state.negotiated_reads = frozenset({
+        live, ready, service_ready, auth_config, me, calendar_view, schedule_overlaps, schedule_days,
+        schedule_sessions, catalogues, person_card, workspaces, get_workspace_fix_list, get_workspace_summary,
+        workspace_rule_map, get_workspace_part, get_workspace, coverage, requests_all, fairness_goals,
+        fairness_exposure, fairness_distribution, rule_catalogue_page, jobs_list, bulk_rows_get,
+    })
+    app.state.identity_reads = frozenset({calendar_subscription, branding_image, pwa_icon})
     agent_transport.register(app)
     agent_oauth.register(app, actor_for, admit_before_writer, peer_key)
     return app

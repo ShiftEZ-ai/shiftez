@@ -273,6 +273,33 @@ def test_workspace_get_accept_encoding_negotiation(h, monkeypatch):
     serialization.clear_workspace_json_cache()
 
 
+def test_authorized_encoding_selection_and_denials(h):
+    workspace = _ensure_large_workspace(h)
+    client = h.client("coordinator")
+    base = f"/api/workspaces/{workspace['id']}"
+    paths = ["/api/workspaces", base, base + "/rule-map", base + "?view=schedule",
+             "/api/schedule/days?start=2026-10-04&end=2026-10-11",
+             "/api/schedule/sessions?start=2026-10-04&end=2026-10-11"]
+    serialization.clear_workspace_json_cache()
+    for path in paths:
+        preferred = [("Accept-Encoding", "gzip;q=0.2"), ("Accept-Encoding", "identity")]
+        plain = client.get(path, headers=preferred)
+        assert plain.status_code == 200 and "content-encoding" not in plain.headers, path
+        zipped = client.get(path, headers={"Accept-Encoding": "gzip"})
+        assert zipped.status_code == 200 and zipped.content == plain.content, path
+        assert (zipped.headers.get("content-encoding") == "gzip") == (len(plain.content) >= 1024), path
+        warm = client.get(path, headers=preferred)
+        assert warm.content == plain.content and "content-encoding" not in warm.headers, path
+        for condition in ({}, {"If-None-Match": plain.headers["etag"]}):
+            denied = client.get(path, headers={"Accept-Encoding": "*;q=0", **condition})
+            assert denied.status_code == 406 and denied.content == b"", path
+            assert denied.headers["cache-control"] == "no-store" and "etag" not in denied.headers, path
+
+    refusal = h.client("staff").get("/api/workspaces", headers={"Accept-Encoding": "*;q=0"})
+    assert refusal.status_code == 403 and refusal.json()["error"]["code"] == "FORBIDDEN"
+    serialization.clear_workspace_json_cache()
+
+
 def test_workspace_siblings_keep_variant_headers_on_revalidation(h):
     workspace = _ensure_large_workspace(h)
     client = h.client("coordinator")

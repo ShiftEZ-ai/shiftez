@@ -10,7 +10,7 @@ from anyio import CancelScope
 from starlette.datastructures import Headers
 from starlette.exceptions import HTTPException
 from starlette.middleware.gzip import GZipMiddleware, GZipResponder, IdentityResponder
-from starlette.responses import FileResponse
+from starlette.responses import FileResponse, MalformedRangeHeader, RangeNotSatisfiable, Response
 from starlette.staticfiles import NotModifiedResponse, StaticFiles
 from packages.web_assets import PRECOMPRESSED, versioned_asset
 
@@ -81,12 +81,28 @@ class IndependentStaticFiles(StaticFiles):
         versioned = versioned_asset(path)
         compressed = None
         media_type = mimetypes.guess_type(full_path)[0]
-        if versioned and self.precompressed and 'range' not in headers:
-            for encoding in accepted_encodings(headers.get('accept-encoding', '')):
-                zipped, zipped_stat = await background_io(self.lookup_path, path + PRECOMPRESSED[encoding])
-                if zipped_stat is not None and stat.S_ISREG(zipped_stat.st_mode):
-                    full_path, result, compressed = zipped, zipped_stat, encoding
-                    break
+        # Select a file once. Recompressing an identity fallback would invalidate
+        # its strong validator and make GET disagree with HEAD.
+        scope["rota.static_file"] = True
+        variants = versioned and self.precompressed and 'range' not in headers
+        for encoding in accepted_encodings(scope):
+            if encoding == 'identity':
+                break
+            if not variants:
+                continue
+            zipped, zipped_stat = await background_io(self.lookup_path, path + PRECOMPRESSED[encoding])
+            if zipped_stat is not None and stat.S_ISREG(zipped_stat.st_mode):
+                full_path, result, compressed = zipped, zipped_stat, encoding
+                break
+        else:
+            response = IndependentFileResponse(full_path, stat_result=result, media_type=media_type)
+            # Let Starlette return the original 400/416 for an invalid range.
+            if 'range' in headers and ('if-range' not in headers or response._should_use_range(headers['if-range'])):
+                try:
+                    response._parse_range_header(headers['range'], result.st_size)
+                except (MalformedRangeHeader, RangeNotSatisfiable):
+                    return response
+            return not_acceptable()
         response = IndependentFileResponse(full_path, stat_result=result, media_type=media_type)
         if versioned:
             response.headers['Vary'] = 'Accept-Encoding'
@@ -94,9 +110,31 @@ class IndependentStaticFiles(StaticFiles):
                 response.headers['Cache-Control'] = f'public, max-age={self.cache_seconds}, immutable'
         if compressed:
             response.headers['Content-Encoding'] = compressed
-        if self.is_not_modified(response.headers, Headers(scope=scope)):
+        if self.is_not_modified(response.headers, headers):
             return NotModifiedResponse(response.headers)
         return response
+
+
+def not_acceptable():
+    return Response(status_code=406, headers={"Cache-Control": "no-store", "Vary": "Accept-Encoding"})
+
+
+def _unacceptable_read(scope, message, encodings):
+    if scope.get("method") not in ("GET", "HEAD") or message["status"] not in (200, 304):
+        return False
+    state = getattr(scope.get("app"), "state", None)
+    endpoint = scope.get("endpoint")
+    identity_only = endpoint in getattr(state, "identity_reads", ())
+    if not identity_only and endpoint not in getattr(state, "negotiated_reads", ()):
+        return False
+    database = scope.get("state", {}).get("database")
+    if database and (database.write_intent or database.idempotency_replayed):
+        return False
+    if message["status"] == 304:
+        # A validator can match before the handler knows the projected body's size.
+        return identity_only or "gzip" not in encodings
+    headers = Headers(raw=message["headers"])
+    return "content-length" in headers and headers.get("content-encoding", "identity").lower() not in encodings
 
 
 class AcceptAwareGZipMiddleware(GZipMiddleware):
@@ -106,10 +144,16 @@ class AcceptAwareGZipMiddleware(GZipMiddleware):
         if scope["type"] != "http":
             await self.app(scope, receive, send)
             return
-        headers = Headers(scope=scope)
-        if "gzip" in accepted_encodings(headers.get("Accept-Encoding", "")):
+        encodings = accepted_encodings(scope)
+        if prefers_gzip(scope):
+            async def serve(scope, receive, compress):
+                async def send_file_or_compress(message):
+                    await (send if scope.get("rota.static_file") else compress)(message)
+
+                await self.app(scope, receive, send_file_or_compress)
+
             responder = GZipResponder(
-                self.app,
+                serve,
                 self.minimum_size,
                 compresslevel=self.compresslevel,
                 thread_minimum_size=self.thread_minimum_size,
@@ -122,10 +166,19 @@ class AcceptAwareGZipMiddleware(GZipMiddleware):
                 exclude_content_types=self.exclude_content_types,
             )
 
+        rejected = False
+
         async def send_response(message):
+            nonlocal rejected
+            if rejected:
+                return
             # Both Starlette responders append Accept-Encoding to a large response,
             # even if its route already varies on it for small bodies and 304s.
             if message["type"] == "http.response.start":
+                if "identity" not in encodings and _unacceptable_read(scope, message, encodings):
+                    rejected = True
+                    await not_acceptable()(scope, receive, send)
+                    return
                 for index, (name, value) in enumerate(message["headers"]):
                     if name == b"vary" and value.lower().count(b"accept-encoding") > 1:
                         fields = {}
@@ -138,8 +191,19 @@ class AcceptAwareGZipMiddleware(GZipMiddleware):
         await responder(scope, receive, send_response)
 
 
-def accepted_encodings(value):
-    """The precompressed encodings an Accept-Encoding header allows, the most wanted first, then the smallest."""
+def prefers_gzip(scope):
+    """The dynamic responder and the workspace byte cache both offer gzip and identity."""
+    for encoding in accepted_encodings(scope):
+        if encoding in ("gzip", "identity"):
+            return encoding == "gzip"
+    return False
+
+
+def accepted_encodings(scope):
+    """Rank once per request. Explicit identity competes on weight, implicit identity is a fallback."""
+    if "rota.encodings" in scope:
+        return scope["rota.encodings"]
+    value = ",".join(Headers(scope=scope).getlist("accept-encoding"))
     qualities = {}
     for item in value.lower().split(','):
         encoding, *parameters = item.strip().split(';')
@@ -154,4 +218,10 @@ def accepted_encodings(value):
                     quality = 0
         qualities[encoding] = quality
     wanted = {encoding: qualities.get(encoding, qualities.get('*', 0)) for encoding in PRECOMPRESSED}
-    return sorted((encoding for encoding in PRECOMPRESSED if 0 < wanted[encoding] <= 1), key=lambda e: -wanted[e])
+    if "identity" in qualities:
+        wanted["identity"] = qualities["identity"]
+    ordered = sorted((name for name, weight in wanted.items() if 0 < weight <= 1), key=wanted.get, reverse=True)
+    if "identity" not in qualities and qualities.get("*") != 0:
+        ordered.append("identity")
+    scope["rota.encodings"] = tuple(ordered)
+    return scope["rota.encodings"]

@@ -213,16 +213,20 @@ function impactRows(ctx:Context,result:LeaveSimulation){
   const area={cover:'Cover',supervision:'Supervision',unavailable:'Duty during leave'};
   const changes=(label:string,items:LeaveSimulation['after'])=>{
     if(!items.length)return;
-    rows.push(el('div',{},label),issueList(items.map(f=>({
-      severity:f.severity,code:f.code,words:plainCode(f.code)||area[f.area],
-      where:[f.start&&spanLabel(f.start,f.end,ctx.me.organisation.timezone),
-        f.available!=null&&f.required!=null?`${f.available} of ${f.required}`:''].filter(Boolean).join(' · ')
-    })),{label,interactive:false,limit:ISSUE_LIST_LIMIT,expand:true}));
+    rows.push(el('div',{},label),issueList(items.map(f=>{
+      const handover=f.code==='HANDOVER_OVERLAP';
+      const words=handover?'Handover too short':plainCode(f.code)||area[f.area];
+      const amount=f.available!=null&&f.required!=null?`${f.available} of ${f.required}${handover?' continuous minutes':''}`:'';
+      const where=[f.start&&spanLabel(f.start,f.end,ctx.me.organisation.timezone),amount].filter(Boolean).join(' · ');
+      return {severity:f.severity,code:f.code,words,where};
+    }),{label,interactive:false,limit:ISSUE_LIST_LIMIT,expand:true}));
   };
+  if(result.rules_note)rows.push(note(result.rules_note,'warning'));
   changes('With leave',result.after);
   changes('Before leave',result.before);
   if(!result.counts_as_unavailable)rows.push(note('This leave type does not block duties.'));
-  else if(!result.after.length&&!result.before.length)rows.push(note('No change to cover or supervision warnings.'));
+  if(result.rules_note)return rows;
+  if(result.counts_as_unavailable&&!result.after.length&&!result.before.length)rows.push(note('No change to cover or supervision warnings.'));
   if(!result.quotas_complete)rows.push(note('Quota check incomplete. Check the rota before deciding.','warning'));
   else if(!result.quota_changes.length)rows.push(el('small',{class:'muted'},'No quota changes'));
   else{

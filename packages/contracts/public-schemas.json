@@ -30729,6 +30729,19 @@
         "title": "Counts As Unavailable",
         "type": "boolean"
       },
+      "rules_note": {
+        "anyOf": [
+          {
+            "maxLength": 200,
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Rules Note"
+      },
       "before": {
         "items": {
           "$ref": "#/$defs/LeaveImpactFinding"

@@ -6246,6 +6246,7 @@ class LeaveQuotaChange(Schema):
 
 class LeaveSimulation(Schema):
     counts_as_unavailable: bool
+    rules_note: str | None = Field(default=None, max_length=200, exclude_if=lambda value: value is None)
     before: list[LeaveImpactFinding]
     after: list[LeaveImpactFinding]
     quotas_complete: bool

@@ -7,8 +7,9 @@ from apps.api.auth import department_person, require_role
 from apps.api.errors import require
 from apps.api.snapshots import DomainSnapshot, domain_snapshot
 from packages.contracts import schemas as s
-from packages.domain.finding_causes import COVERAGE_CODES, SUPERVISION_CODES
+from packages.domain.finding_causes import SUPERVISION_CODES
 from packages.domain.finding_identity import finding_key
+from packages.domain.generation import PLACEMENT_GAPS
 from packages.domain.quotas import quota_identity
 from packages.domain.validation import evaluate, finding_observations
 from .availability import availability_values
@@ -47,16 +48,17 @@ def _findings(check, focus, people):
             continue
         if code in SUPERVISION_CODES:
             area = 'supervision'
-        elif code in COVERAGE_CODES:
+        elif code in PLACEMENT_GAPS:
             area = 'cover'
         elif code == 'UNAVAILABLE' and finding.get('person_id') in people:
             area = 'unavailable'
         else:
             continue
         detail = finding.get('detail') or {}
+        required, available = ('minimum_minutes', 'observed_minutes') if code == 'HANDOVER_OVERLAP' else ('required', 'available')
         result[finding_key(finding)] = dict(area=area, code=code, severity=finding['severity'],
             start=finding.get('start'), end=finding.get('end'),
-            required=detail.get('required'), available=detail.get('available'))
+            required=detail.get(required), available=detail.get(available))
     return result
 
 
@@ -83,19 +85,22 @@ def compare(source, proposed):
 
     def check(data):
         outcome = evaluate(data, explain_findings=False, include_fairness_goals=False, workload_hours_cache=hours)
-        return _findings(outcome, focus, people), outcome.get('quota_report', {'complete': True, 'rows': []})
+        # No applicable quotas normally means no report. Unknown published rules invalidate even an empty check.
+        return _findings(outcome, focus, people), outcome.get('quota_report'), outcome.get('rules_note')
 
-    old, previous = check(source)
-    new, current = check(overlay)
-    complete = previous['complete'] and current['complete']
+    old, previous, old_note = check(source)
+    new, current, new_note = check(overlay)
+    rules_note = old_note or new_note
+    complete = not rules_note and all(report is None or report['complete'] for report in (previous, current))
     changes = []
     if complete:
-        left, right = _quota_rows(previous, people), _quota_rows(current, people)
+        left = _quota_rows(previous, people) if previous else {}
+        right = _quota_rows(current, people) if current else {}
         for key, row in (left | right).items():
             before, after = _quota_value(left.get(key)), _quota_value(right.get(key))
             if before != after:
                 changes.append(dict(person_id=row['person_id'], starts_on=row['starts_on'], ends_on=row['ends_on'],
                                     metric=row['metric'], comparison=row['comparison'], before=before, after=after))
-    return dict(counts_as_unavailable=blocks, quotas_complete=complete, quota_changes=changes,
+    return dict(counts_as_unavailable=blocks, rules_note=rules_note, quotas_complete=complete, quota_changes=changes,
                 before=[v for k, v in old.items() if k not in new],
                 after=[v for k, v in new.items() if k not in old])

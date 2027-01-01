@@ -3,10 +3,12 @@ coordinators), and the type's name on Requests, Home and the People timeline as 
 import re
 import pytest
 from playwright.sync_api import expect
+from packages.contracts.schemas import PUBLISHED_RULES_UNKNOWN
 from .test_browser import browser, live_server, sign_in, navigate, open_config, pick, save_dialog  # noqa: F401
 from .test_browser import whole_list
 from .test_browser_requests import day, published, rows, row, new_request
 from .test_leave_disclosure import setting
+from .test_leave_preview import publish_without_rules
 from .test_leave_types import selected, value
 
 pytestmark = pytest.mark.browser
@@ -201,13 +203,16 @@ def test_coordinator_records_leave_with_a_type_and_the_timeline_shows_it(browser
             context.close()
 
 
-def test_leave_preview_keeps_the_reason_private_and_clears_on_change(browser, live_server, h):
+@pytest.mark.parametrize('unknown_rules', [False, True])
+def test_leave_preview_keeps_the_reason_private_and_clears_on_change(browser, live_server, h, monkeypatch, unknown_rules):
     w = h.shift(h.workspace())['workspace']
+    if unknown_rules:
+        publish_without_rules(h, w, monkeypatch)
     context, page = sign_in(browser, live_server, 'coordinator', route='requests')
     try:
         whole_list(page)
         dialog = new_request(page, 'Record leave or absence')
-        pick(dialog, 'People', ['Staff 01(test)'])
+        pick(dialog, 'People', ['Staff 02(test)' if unknown_rules else 'Staff 01(test)'])
         typ = dialog.get_by_label('Type', exact=True)
         typ.select_option(label='Annual')
         dialog.get_by_label('First day', exact=True).fill(w['starts_on'])
@@ -220,7 +225,13 @@ def test_leave_preview_keeps_the_reason_private_and_clears_on_change(browser, li
         assert sent.value.url.endswith(f"/{w['id']}/leave-preview")
         notice = dialog.get_by_text('Preview only · No leave or notes saved')
         expect(notice).to_be_visible()
-        expect(dialog.get_by_role('list', name='With leave')).to_be_visible()
+        if unknown_rules:
+            expect(dialog.get_by_text(PUBLISHED_RULES_UNKNOWN)).to_be_visible()
+            expect(dialog.get_by_text('No change to cover or supervision warnings.')).to_have_count(0)
+            expect(dialog.get_by_text('No quota changes')).to_have_count(0)
+        else:
+            expect(dialog.get_by_role('list', name='With leave')).to_be_visible()
+            expect(dialog.get_by_text('No quota changes')).to_be_visible()
         expect(reason).to_have_value('Synthetic private reason')
         typ.select_option(label='Sick')
         expect(notice).to_have_count(0)

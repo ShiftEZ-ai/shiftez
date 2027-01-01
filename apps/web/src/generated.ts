@@ -4090,6 +4090,7 @@ export type LeaveQuotaValue = {
 
 export type LeaveSimulation = {
   "counts_as_unavailable": boolean;
+  "rules_note"?: string | null;
   "before": Array<LeaveImpactFinding>;
   "after": Array<LeaveImpactFinding>;
   "quotas_complete": boolean;

@@ -398,11 +398,12 @@ export function peopleTimeline(ctx:Context,data:WorkspaceData,visible:Row[],hook
           // its name says the first duty as the chip does.
           if(more){
             const m=overflowMore(items.length-1,['duty','duties'],{of:`for ${fullNameOf(person)} on ${formatDate(d,zone)}`,all:items.length,cls:'link-button pg-more',title:'Duties',
-              list:()=>[...items.map(({shift,p})=>{const b=el('button',{type:'button',class:'link-button'},`${shift.type_snapshot.name} · ${formatTime(p.start,zone)}–${formatTime(p.end,zone)}${shift.cancelled?' · cancelled':''}`);
+              list:()=>[...items.map(({shift,p})=>{const b=el('button',{type:'button',class:'link-button'},`${shift.type_snapshot.name} · ${formatTime(p.start,zone)}–${formatTime(p.end,zone)}${shift.cancelled?' · cancelled':''}${shift.locked&&!shift.context?' · locked':''}`);
                 b.addEventListener('click',e=>openDuty(e,shift,p));return b;}),...(cell.dataset.pt?[el('span',{class:'pg-pop-pt'},cell.dataset.pt)]:[])]});
             const first=items[0].shift,chip=cell.querySelector(':scope>.pg-chip')!;
             const fold=el('span',{class:'pg-fold','aria-hidden':'true'},sessionCode(ctx,first));fold.classList.add('duty-'+stampChip(fold,first,person.id));
-            m.prepend(fold);m.setAttribute('aria-label',m.getAttribute('aria-label')+' · '+chip.getAttribute('aria-label'));
+            const locked=items.slice(1).filter(({shift})=>shift.locked&&!shift.context).length;
+            m.prepend(fold);m.setAttribute('aria-label',m.getAttribute('aria-label')+' · '+chip.getAttribute('aria-label')+(locked?locked>1?` · ${locked} locked`:' · locked':''));
             const own=dutyProblems(issues,first,person.id),held=items.slice(1).flatMap(({shift})=>dutyProblems(issues,shift,person.id));
             carryIssues(m,held,{title:fullNameOf(person),key,wait:items.slice(1).some(({shift})=>old.has(String(shift.id)))?{mark:waitMark(data.workspace,key),words:checkWords(data.workspace).toLowerCase()}:null});
             const rest=m.querySelector(':scope>.iss-mark');

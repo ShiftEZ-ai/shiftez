@@ -12,7 +12,8 @@ from sqlalchemy.orm import Session as DatabaseSession
 from packages.contracts import schemas as s
 from . import models as m
 from .auth import authenticate, person_access, require_permission, require_role
-from .db import DatabaseWriteTimeout, DatabaseWriterBusy, inputs_moved, publication_engine, retry_write, transaction
+from .db import (DatabaseWriteTimeout, DatabaseWriterBusy, inputs_moved, publication_engine,
+                 request_database, retry_write, transaction)
 from . import live
 from .schema import require_current_schema
 from .errors import Problem, require
@@ -961,7 +962,10 @@ def receipt_result(kind, result, *, db=None, actor=None, settings=None, receipt=
         if kind == 'workspace.approve':
             from .services.workspace_detail import approval_reply
             result = approval_reply(db, actor, result)
-        result = former_staff.of_reply(db, actor, former_staff.of_job_reply(db, actor, result))
+        if kind == 'score_check.benchmark':
+            result = former_staff.benchmark_reply(db, actor, result)
+        else:
+            result = former_staff.of_reply(db, actor, former_staff.of_job_reply(db, actor, result))
         if actor is not None:
             from .services.finding_privacy import redact_result
             result = redact_result(db, actor, result)
@@ -1017,6 +1021,9 @@ def _execute(engine, settings, token, csrf, idempotency_key, command, correlatio
             require(existing.department_id == actor.department_id and existing.payload_hash == payload_hash,
                     "IDEMPOTENCY_CONFLICT", "This operation key was already used with different content or scope", 409)
             authorize_receipt(db, actor, existing)
+            # Only the writer (or conflict recovery) knows which concurrent request won the key.
+            if (request_db := request_database.get()) is not None:
+                request_db.idempotency_replayed = True
         return existing
 
     class CheckInputsChanged(Exception):
@@ -1569,6 +1576,8 @@ def _execute(engine, settings, token, csrf, idempotency_key, command, correlatio
             from .services.workspace_detail import approval_reply
             current = workspace_check[2]['fingerprint'] if workspace_check is not None else None
             result = approval_reply(db, actor, result, current_fingerprint=current)
+        if command.kind == 'score_check.benchmark':
+            result = former_staff.benchmark_reply(db, actor, result)
         if command.kind.startswith(('person.contact.', 'catalogue.', 'bulk.', 'staff_import.')):
             from .services.contacts import redact_reply
             result = redact_reply(db, actor, result)
@@ -1678,7 +1687,14 @@ def execute(engine, settings, token, csrf, idempotency_key, command, correlation
             if editing:
                 db.info['_request_parents'] = {}  # one snapshot: the department and organisation are read once
             require_current_schema(db)
-            actor = authenticate(db, token, csrf, write=True, settings=settings)
+            try:
+                actor = authenticate(db, token, csrf, write=True, settings=settings)
+            except Problem as error:
+                # Authentication deliberately rejects support sessions before a write. Re-read the still-valid
+                # session as read-only so the refusal recorder can retain its support grant attribution.
+                if error.code == 'SUPPORT_READ_ONLY':
+                    actor = authenticate(db, token, csrf, write=False, settings=settings)
+                raise
             require_role(actor, *command_roles(command))
             if command.kind == "job.cancel":
                 row_first_cancel = (db.scalar(select(m.Job.kind).where(

@@ -7,10 +7,13 @@
 Budgets are the owner's targets, without an allowance for a slow machine: the nightly report gives the machine's own
 speed beside a failure. A time near its limit is taken five times and the middle one counts. No fixed waits.
 """
+from contextlib import nullcontext
 from statistics import median
 
 import pytest
 from playwright.sync_api import expect
+
+from packages.contracts.schemas import WEB_KEPT_READS
 
 from .test_backend_scale import scale_department
 from .test_browser import PAGE_LOAD_MS, browser, holding, live_server, navigate, sign_in  # noqa: F401
@@ -67,27 +70,43 @@ def department(h):
     return h.lifecycle(w, 'validate')['workspace']
 
 
+def age_kept_reads(page):
+    # Cross the freshness threshold without changing performance.now() or the frame clock.
+    page.evaluate('fresh => {const now = Date.now; Date.now = () => now() + fresh;}', WEB_KEPT_READS['fresh_ms'])
+
+
 def reopened_while_held(browser, live_server, department):
     """Each page opened again while every read is held: [(hash, ms)], after the behaviour itself is checked."""
     context, page = sign_in(browser, live_server, 'coordinator')
     planner = f"schedule/week/2026-10-11?edit={department['id']}"
     try:
-        for address in ('people', planner, 'requests', 'home'):
-            navigate(page, address)
+        navigate(page, 'people')
+        navigate(page, planner)
+        # Capture the paged list, distinct from the sidebar's count and Home's recent decisions.
+        with page.expect_request('**/api/requests/all?**&offset=0') as warmed:
+            navigate(page, 'requests')
+        list_url = warmed.value.url
+        navigate(page, 'home')
+        age_kept_reads(page)
+
+        def revalidation(request):
+            return request.method == 'GET' and request.url == list_url
+
         with holding(page) as held:
             held.hold('**/api/**')  # nothing the server answers from here on reaches the page until released
             opens = []
             for hash, view, selector in (('#people', 'people', 'tbody tr'), ('#' + planner, 'schedule', '[data-session]'),
                                          ('#requests', 'requests', None), ('#home', 'home', None)):
-                try:
-                    opens.append((hash, timed_open(page, hash, view, selector)))
-                except Exception as error:
-                    # Diagnostic (REOPEN-HELD, failure only): the reads held when the page was not drawn, and the view
-                    # the page says it has drawn; the failure itself is unchanged.
-                    urls = [route.request.url for route in held['**/api/**']]
-                    loaded = page.locator('#main').get_attribute('data-loaded-view')
-                    raise AssertionError(f'{hash} not drawn while held; data-loaded-view={loaded}; held reads={urls}') from error
-            assert held['**/api/**'], 'no read was asked again in the background'
+                with page.expect_request(revalidation) if view == 'requests' else nullcontext():
+                    try:
+                        opens.append((hash, timed_open(page, hash, view, selector)))
+                    except Exception as error:
+                        # Diagnostic (REOPEN-HELD, failure only): the reads held when the page was not drawn, and the view
+                        # the page says it has drawn; the failure itself is unchanged.
+                        urls = [route.request.url for route in held['**/api/**']]
+                        loaded = page.locator('#main').get_attribute('data-loaded-view')
+                        raise AssertionError(f'{hash} not drawn while held; data-loaded-view={loaded}; held reads={urls}') from error
+            assert any(revalidation(route.request) for route in held["**/api/**"]), f"revalidation not held: {list_url}"
         # Released: the background reads answer (unchanged) and the page stays as drawn, without an error.
         expect(page.locator('#main')).to_have_attribute('data-loaded-view', 'home')
         expect(page.locator('#main [role=alert]')).to_have_count(0)
@@ -124,6 +143,7 @@ def test_a_change_made_elsewhere_reaches_a_page_opened_again(browser, live_serve
         navigate(page, 'home')
         h.command('staff', 'request.create', {'person_id': h.seed['people'][0], 'kind': 'leave',
             'start': '2026-10-06T00:00:00+02:00', 'end': '2026-10-06T23:59:00+02:00', 'private_reason': 'Made elsewhere (test)'})
+        age_kept_reads(page)
         page.evaluate("() => { location.hash = '#requests'; }")
         expect(page.locator('#main tbody tr[data-row]')).to_have_count(rows + 1, timeout=PAGE_LOAD_MS)
         expect(page.locator('#main [role=alert]')).to_have_count(0)

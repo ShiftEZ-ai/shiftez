@@ -1119,10 +1119,15 @@ const personTagChoices=()=>rows('tags').filter(t=>((t.labels||[]) as string[]).i
 // Each list's records by id, indexed once per list: keyed by the array itself, so a reloaded list (always a new array)
 // is indexed afresh. Every name on every page goes through here (name(), findings' wording), so not a scan per name.
 const byIds=new WeakMap<Row[],Map<unknown,Row>>();
+function firstById(list:Row[]){
+  const index=new Map<string,Row>();
+  for(const r of list)if(!index.has(r.id))index.set(r.id,r);
+  return index;
+}
 function find(kind:'people',id:string):PersonRow|undefined;
 function find(kind:string,id:string):Row|undefined;
 function find(kind:string,id:string):Row|undefined{const list=rows(kind);let m=byIds.get(list);
-  if(!m){m=new Map();for(const r of list)if(!m.has(r.id))m.set(r.id,r);byIds.set(list,m);}return m.get(id);}
+  if(!m){m=firstById(list);byIds.set(list,m);}return m.get(id);}
 // A rule line may name a tag where it names records: it reads "#Tag".
 const name=(kind:string,id:string)=>{const r=find(kind,id);return r?labelOf(r):tagLabel(ctx(),id)||labelOf(r);};
 setFindingNamer(name);
@@ -5611,6 +5616,7 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
   // top bar's chip opens its change list. Only publications still running are read.
   const changing=permits(CAPABILITY.COORDINATOR)&&!!layer&&(!source||(!!source.publication.current&&!source.publication.archived));
   const pubHooks:PublishedHooks|null=changing?{zone:zoneNow,name:id=>fullNameOf(sctx().catalogues.people.find(p=>p.id===id)),place:s=>shiftPlace(sctx(),s),
+    names:()=>{const people=firstById(sctx().catalogues.people);return id=>fullNameOf(people.get(id));},
     sessions:()=>source?layer!.shifts.map(s=>({...s,publication_id:source!.publication.id})):layer!.shifts,sources:()=>layer!.sources,redraw:()=>void redraw(),open:s=>readOnly(s)}:null;
   // An archived rota with a duty still running is in the layer without a day of its own: its changes can't be sent any more.
   const changePubs=changing?layer!.sources.filter(x=>x.kind!=='draft'&&String(x.ends_on)>today&&String(x.in_force_until)>String(x.starts_on)).map(x=>String(x.id)):[];

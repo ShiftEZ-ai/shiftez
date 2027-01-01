@@ -1289,13 +1289,16 @@ def active_programme_memberships(data, person_id, dept, a, b, *, allowed_program
     # Whether a programme runs is asked of today's list, as for a duty's ranks and skills.
     programmes = data.get("_duty_programmes", data.get("programmes")) or {}
     check_programme = require_definition or "programmes" in data or "_duty_programmes" in data
+    # Reduced snapshots can omit ownership for an ordinary programme check.
+    # A placement grant needs positive evidence for both membership and definition.
+    membership_owners = (dept,) if require_definition else (dept, None)
     default_department = None if require_definition else dept
     allowed = set(allowed_programme_ids)
     matched = []
     for row in person_rows(data, "programme_memberships", person_id):
         if row.get("withdrawn"):
             continue
-        if row.get("department_id", default_department) != dept:
+        if row.get("department_id") not in membership_owners:
             continue
         pid = row.get("programme_id")
         if allowed and pid not in allowed:
@@ -1383,10 +1386,12 @@ def rotation_grant_services(data, person_id, a, b, *, shift=None, definition=Non
         elif legacy:
             # Older projections have no catalogues. Only a unique enrolment
             # can identify a programme there.
-            held = {m['programme_id'] for m in active_programme_memberships(data, person_id, department, a, b)
-                    if m.get('programme_id')}
+            held = {(m['programme_id'], m.get('department_id'))
+                    for m in active_programme_memberships(data, person_id, department, a, b) if m.get('programme_id')}
             if len(held) == 1:
-                programme = next(iter(held))
+                ident, owner = next(iter(held))
+                if owner == department:
+                    programme = ident
         elif (data.get('programmes') or '_duty_programmes' in data or '_duty_cohorts' in data
               or '_duty_rotation_types' in data or person_rows(data, 'programme_memberships', person_id)):
             # A reduced type-only placement may carry an unscoped grant.

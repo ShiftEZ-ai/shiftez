@@ -74,6 +74,8 @@ def test_programme_scope_duty_type_and_mode_are_fail_closed():
     assert not has_eligibility_for_shift(snapshot, "person", duties[0], definition, a, b)
     overtime = {**duties[0], "overtime": True}
     assert has_eligibility_for_shift(snapshot, "person", overtime, definition, a, b)
+    snapshot["programme_memberships"][0]["department_id"] = None
+    assert not has_eligibility_for_shift(snapshot, "person", overtime, definition, a, b)
 
 
 def test_person_level_eligibility_remains_backward_compatible_and_snapshot_is_immutable():
@@ -271,6 +273,25 @@ def test_missing_or_ambiguous_rotation_authority_never_substitutes_another_progr
     assert not has_eligibility_for_shift(snapshot, "person", duty, duty["type_snapshot"]["definition"], *_window(duty))
     tree = {"conditions": [{"field": "eligible_service_ids", "values": ["service-a"]}]}
     assert not conditions_match(snapshot, tree, "person", duty, *_window(duty))
+
+
+@pytest.mark.parametrize("owner", [None, "other"])
+def test_reduced_programme_membership_cannot_authorise_a_rotation_grant(owner):
+    snapshot, duty = _placement()
+    snapshot["programme_memberships"][0]["department_id"] = owner
+    duty["required_programme_ids"] = ["one"]
+    definition = duty["type_snapshot"]["definition"]
+
+    def codes():
+        return {row["code"] for row in qualification_failures(snapshot, "person", duty, definition, *_window(duty))}
+
+    # A reduced membership can meet an ordinary programme requirement only.
+    expected = set() if owner is None else {"PROGRAMME_MISSING"}
+    assert codes() == expected | {"ELIGIBILITY_MISSING"}
+    snapshot["eligibilities"] = [{"id": "direct", "person_id": "person", "service_id": "service-a"}]
+    assert codes() == expected
+    snapshot["programmes"]["one"]["ends_on"] = "2026-10-01"
+    assert codes() == {"PROGRAMME_MISSING"}
 
 
 def _captured_view(frozen, current):

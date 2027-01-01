@@ -78,6 +78,83 @@ def test_a_groups_leave_is_days_alone_whatever_the_leave_display(h, client_modul
                            'rest': ['away', 'leavePartial'], 'partial': partial}, mode
 
 
+def test_dated_groups_keep_visible_duties_and_check_each_membership_period_once(client_modules):
+    app = (client_modules / 'app.js').read_text(encoding='utf-8')
+    export = (client_modules / 'schedule_export.js').read_text(encoding='utf-8')
+    model = '\n'.join((
+        cut(app, r'\n(function filtersOf\(.*?\n\})\n'),
+        cut(app, r'\n(function sessionTest\(tree\) \{.*?\nfunction exportGroups\(.*?\n\})\n'),
+        cut(export, r'\n(const EVERYONE = [^\n]*;)\n'),
+        cut(export, r'\n(function groupSources\(.*?\n\})\n'),
+    ))
+    result = node(f"""
+const {{joinFilter,holdsForSomeone:evaluate}}=await import({json.dumps((client_modules/'table_view.js').as_uri())});
+const {{activeOn}}=await import({json.dumps((client_modules/'dated_facts.js').as_uri())});
+const {{toLocal}}=await import({json.dumps((client_modules/'dom.js').as_uri())});
+""" + model + r"""
+import assert from 'node:assert/strict';
+let checks=0,tz='Europe/London';
+const holdsForSomeone=(...args)=>{checks++;return evaluate(...args);};
+const zone=()=>tz,rows=kind=>catalogues[kind]||[];
+const [A,B,C,D]=['2026-03-29','2026-03-30','2026-03-31','2026-04-01'];
+const rank=(person_id,starts_on,ends_on)=>({person_id,starts_on,ends_on,category_id:'R'});
+const ids=['idle','a','b','hidden','off','out','other'];
+let catalogues={
+  people:ids.map(id=>({id,tags:['Red'],active:!['off','out'].includes(id)})),
+  memberships:[rank('a',B,C),rank('b',null,B),rank('idle',C,D),rank('hidden'),rank('off',D),rank('out'),
+    {...rank('other'),revoked:true},{...rank('other'),active:false}],
+  programme_memberships:[{person_id:'a',programme_id:'W',ends_on:B},{person_id:'a',programme_id:'W',starts_on:C}]
+};
+const duty=(id,start,...people)=>({id,start,end:new Date(Date.parse(start)+36000000).toISOString(),
+  service_ids:[id],participants:people.map(person_id=>({person_id}))});
+const live=[duty('early',A+'T00:30Z','a','b','hidden','a','other'),duty('night',A+'T22:45Z','a','b'),
+  duty('late',A+'T23:30Z','a','b'),duty('repeat',B+'T08:00Z','a'),duty('outside',D+'T09:00Z','off','a'),
+  duty('gap',C+'T09:00Z','a','unknown')];
+const sessions=[...live,{...duty('cancel',C+'T09:00Z','idle','out'),cancelled:true}];
+const visible=new Set([...ids,'unknown'].filter(p=>p!=='hidden')),days=[C,A,C,B];
+const view=(id,filters,conditions)=>({id,definition:{planner:{filters},conditions}});
+const r={category_ids:['R']},w={programme_ids:['W']};
+const views=[view('rank',r),view('programme',w),view('mixed',{...r,service_ids:['late']}),
+  view('both',{tags:['red']},{match:'any',conditions:[{field:'category_ids',values:['R']},
+    {field:'programme_ids',values:['W']}]}),view('prime',r),view('zone',r),view('edit',r),view('swap',r),view('revoke',r)];
+const plannerMemo={views},groupPage=(_z,_name,members)=>[...members];
+const g=exportGroups(sessions,days,visible);
+function expect(group,id,members,kept){
+  const t=group.of(id);
+  assert.deepEqual([...t.members],members,id);
+  assert.deepEqual(sessions.flatMap(s=>[...ids,'unknown'].filter(p=>t.keeps(s.id,p)).map(p=>s.id+'|'+p)),kept,id);
+}
+const kept=['early|b','night|b','late|a','repeat|a','outside|off'];
+expect(g,'rank',['b','a','off','idle'],kept);
+assert.deepEqual(groupSources([{group:g}],EVERYONE,'rest',['rank','rank']),[['other','unknown']]);
+const rankChecks=checks;
+expect(g,'programme',['a'],['early|a','night|a','outside|a','gap|a']);
+const programmeChecks=checks-rankChecks;
+expect(g,'both',['a','b','off','idle'],['early|a','early|b','night|a','night|b',...kept.slice(2,4),'outside|a','outside|off','gap|a']);
+expect(g,'mixed',['a'],['late|a']);
+expect(exportGroups(sessions,[],visible),'rank',['b','a','off'],kept);
+// All visible people already matched a duty. A long requested range must stay unread.
+const unused=Object.defineProperty([...days],0,{get(){assert.fail('scanned days despite matching duties');}});
+expect(exportGroups(sessions,unused,new Set(['a','b','off'])),'rank',['b','a','off'],kept);
+for(const empty of [exportGroups([sessions.at(-1)],days,visible),exportGroups(sessions,days,new Set())])expect(empty,'rank',[],[]);
+
+// A new view must observe time zone, in-place date, catalogue and revocation changes.
+expect(g,'prime',['b','a','off','idle'],kept);
+tz='UTC';
+expect(g,'zone',['b','a','off','idle'],['early|b','night|b','late|b','repeat|a','outside|off']);
+Object.assign(catalogues.memberships[0],{starts_on:C,ends_on:D});
+expect(g,'edit',['b','off','a','idle'],['early|b','night|b','late|b','outside|off','gap|a']);
+catalogues={...catalogues,memberships:[rank('a',B,C)]};
+expect(g,'swap',['a'],['repeat|a']);
+catalogues.memberships[0].revoked=true;
+expect(g,'revoke',[],[]);
+expect(g,'rank',['b','a','off','idle'],kept);
+console.log(JSON.stringify({rankChecks,programmeChecks}));
+""")
+    # Only intervals touched by duties or needed to find an active row. Unrelated memberships cannot split them.
+    assert result == {'rankChecks': 9, 'programmeChecks': 8}
+
+
 def test_each_group_is_for_views_of_people_by_days(client_modules):
     views = {'person': {'mode': 'person'}, 'timeline': {'mode': 'timeline'},
              'timeline_people_days': {'mode': 'timeline', 'rows': 'person', 'columns': 'day', 'cells': 'counts'},

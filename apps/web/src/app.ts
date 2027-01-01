@@ -7051,6 +7051,7 @@ function sessionTest(tree:Conditions){
     :field==='consultation_mode'?(s.service_ids as string[]).map(id=>modes.get(id)||'unspecified'):field==='weekday'?weekdayOf(day):[];
   const dayOf=(s:PlannerSession)=>toLocal(s.start,zone()).slice(0,10),alone=(o:(f:string)=>unknown[],p:(f:string)=>unknown[])=>(f:string)=>[...o(f),...p(f)];
   return {
+    dayOf,
     keeps:(s:PlannerSession)=>{const day=dayOf(s),o=own(s,day),peopleFns=s.participants.map(p=>person(p.person_id,day));
       return holdsForSomeone(tree,f=>[...o(f),...peopleFns.flatMap(pf=>pf(f))],peopleFns.map(pf=>alone(o,pf)));},
     keepsFor:(s:PlannerSession,id:string)=>{const day=dayOf(s),w=alone(own(s,day),person(id,day));return holdsForSomeone(tree,w,[w]);},
@@ -7059,8 +7060,61 @@ function sessionTest(tree:Conditions){
 }
 /** The fields `holdsOn` reads: a filter of these alone is about people, so it also takes members without a duty.
  *  shortcut: "can work at" (eligibility) is not read in the browser, so a filter naming it is read on duties only; add it here when sessionTest reads eligibility. */
-const PEOPLE_ONLY=new Set(['person_ids','category_ids','programme_ids','tags']);
+const DATED_PERSON_FIELDS=new Map([['category_ids','memberships'],['programme_ids','programme_memberships']]);
+const PEOPLE_ONLY=new Set(['person_ids','tags',...DATED_PERSON_FIELDS.keys()]);
 const leavesOf=(n:Conditions|Condition):Condition[]=>'conditions' in n?n.conditions.flatMap(leavesOf):[n];
+type ExportPeriod={person:string;day:string;duties:string[]};
+/** Only a membership start or exclusive end can change the facts read by a dated people filter. Group the actual
+ *  days queried, in first encounter order. activeOn still decides which records count on each representative day. */
+function exportPeriods(live:PlannerSession[],days:string[],everyone:Set<string>){
+  function group(bounds:string[],dayOf:(s:PlannerSession)=>string){
+    const periods:ExportPeriod[]=[],by=new Map<string,{dates:string[];own:ExportPeriod[];other?:string[]}>();
+    for(const p of everyone)by.set(p,{dates:[],own:[]});
+    for(let i=0;i<bounds.length;i+=2)by.get(bounds[i])!.dates.push(bounds[i+1]);
+    for(const {dates} of by.values())dates.sort();
+    // Count boundaries on or before this day. Both a start and an exclusive end begin a new interval.
+    function interval(dates:string[],day:string){
+      let lo=0,hi=dates.length;
+      while(lo<hi){const mid=(lo+hi)>>>1;if(dates[mid]<=day)lo=mid+1;else hi=mid;}
+      return lo;
+    }
+    for(const s of live){
+      let day:string|undefined;
+      for(const {person_id:person} of s.participants)if(everyone.has(person)){
+        const {dates,own}=by.get(person)!,i=interval(dates,day??=dayOf(s));
+        if(!own[i])periods.push(own[i]={person,day,duties:[]});
+        own[i].duties.push(s.id);
+      }
+    }
+    // Only a person without a matching duty needs the remaining requested days.
+    function otherDays(person:string){
+      const entry=by.get(person)!;
+      if(!entry.other){
+        if(!entry.dates.length)return entry.other=entry.own[0]?[]:days.slice(0,1);
+        const seen=new Set<number>();
+        entry.other=days.filter(day=>{
+          const i=interval(entry.dates,day);
+          if(entry.own[i]||seen.has(i))return false;
+          seen.add(i);return true;
+        });
+      }
+      return entry.other;
+    }
+    return {zone:zone(),bounds,periods,otherDays};
+  }
+  let previous:ReturnType<typeof group>|undefined;
+  return (leaves:Condition[],dayOf:(s:PlannerSession)=>string)=>{
+    // Keep just the last set of (person, date) pairs. Compare by value to catch in-place edits between views.
+    const bounds:string[]=[],last=previous;
+    for(const [field,kind] of DATED_PERSON_FIELDS)if(leaves.some(c=>c.field===field))for(const r of rows(kind)){
+      if(!everyone.has(r.person_id))continue;
+      if(r.starts_on)bounds.push(r.person_id,r.starts_on);
+      if(r.ends_on)bounds.push(r.person_id,r.ends_on);
+    }
+    if(last&&last.zone===zone()&&last.bounds.length===bounds.length&&bounds.every((x,i)=>last.bounds[i]===x))return last;
+    return previous=group(bounds,dayOf);
+  };
+}
 /** Print or export › Each group: a saved Schedule view is a group of people over the published sessions of the range
  *  (schedule_export.ts groupPage draws it). A person is in it when its filter holds for them alone on one of their
  *  duties; a filter about people only also takes the active people it holds for on a day of the range. Nothing
@@ -7073,13 +7127,24 @@ function exportGroups(list:PlannerSession[],days:string[],rows:Set<string>|null)
   const views=plannerMemo?.views||[];
   const active=new Set(catalogues.people.filter(p=>p.active!==false).map(p=>p.id));
   const everyone=new Set(live.length?[...active,...live.flatMap(s=>s.participants.map(p=>p.person_id))].filter(p=>!rows||rows.has(p)):[]);
+  const dated=exportPeriods(live,days,everyone);
   return {everyone,of:id=>{
     if(!memo.has(id)){const v=views.find(x=>x.id===id),tree=v?joinFilter(filtersOf(v.definition.planner),v.definition.conditions):null;
       const members=new Set<string>(),kept=new Set<string>();
       if(v&&live.length&&!tree)for(const p of everyone)members.add(p);
-      else if(v&&tree){const t=sessionTest(tree);
-        for(const s of live)for(const p of s.participants)if(everyone.has(p.person_id)&&t.keepsFor(s,p.person_id)){members.add(p.person_id);kept.add(s.id+'|'+p.person_id);}
-        if(live.length&&leavesOf(tree).every(c=>PEOPLE_ONLY.has(c.field)))for(const p of everyone)if(!members.has(p)&&active.has(p)&&days.some(d=>t.holdsOn(p,d)))members.add(p);}
+      else if(v&&live.length&&tree){
+        const t=sessionTest(tree),leaves=leavesOf(tree),peopleOnly=leaves.every(c=>PEOPLE_ONLY.has(c.field));
+        const index=peopleOnly&&leaves.some(c=>DATED_PERSON_FIELDS.has(c.field))?dated(leaves,t.dayOf):null;
+        if(index){
+          for(const {person,day,duties} of index.periods)if(t.holdsOn(person,day)){
+            members.add(person);
+            for(const sid of duties)kept.add(sid+'|'+person);
+          }
+        }else{
+          for(const s of live)for(const p of s.participants)if(everyone.has(p.person_id)&&t.keepsFor(s,p.person_id)){members.add(p.person_id);kept.add(s.id+'|'+p.person_id);}
+        }
+        if(peopleOnly)for(const p of everyone)if(!members.has(p)&&active.has(p)&&(index?index.otherDays(p):days).some(d=>t.holdsOn(p,d)))members.add(p);
+      }
       memo.set(id,{members,keeps:(s,p)=>!tree||kept.has(s+'|'+p)});}
     return memo.get(id)!;}};
 }

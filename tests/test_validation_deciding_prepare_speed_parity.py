@@ -392,6 +392,38 @@ def test_overnight_week_parts_outranked_mid_duty_change_order_parity():
 
 
 @pytest.mark.unit
+@pytest.mark.parametrize('what', ['rank', 'programme', 'skill'])
+@pytest.mark.parametrize('acquired', [False, True], ids=['ends', 'begins'])
+def test_weekly_numbers_change_at_midnight_inside_a_split_duty(what, acquired):
+    """When numbers count together, the narrower and general lines own opposite parts of the night."""
+    from tests.rota_strategies import uid
+    from tests.test_changes_inside_a_duty import world
+    from tests.test_lines_inside_a_week import HELD, catalogue, held
+    from tests.test_replaced_limits import all_of
+
+    limits = catalogue({'kind': 'max_hours', 'window': 'week'}, 'hours',
+                       ('general', 24, None, {}), ('group', 60, all_of(HELD[what]), {}))
+    work = [(day, 'night' if day == 6 else 'day', 'elsewhere', ('p0',)) for day in (5, 6, 8)]
+    data = held(world(work, limits), what, acquired, '2027-06-21')
+    raw = resolved_rule_context(data)
+    [general] = [p for p in raw['policies'] if '_others' in p and p['definition']['rule']['hours'] == 24]
+    before, night, after = [(s, s['participants'][0], aware(s['start']), aware(s['end'])) for s in data['shifts']]
+    midnight = aware('2027-06-21T00:00:00+00:00')
+    early, late = (night[2], midnight), (midnight, night[3])
+    expected, other = (early, late) if acquired else (late, early)
+    reference = deciding(raw, general, uid('p0'), [night])
+    for warm in ([], [before], [after]):
+        cached = EvaluationSnapshot({**raw, '_line_index_cache': {}, '_person_dates_cache': {},
+                                     '_policy_applies_cache': {}, '_policy_applies_kinds': True})
+        if warm:
+            deciding(cached, general, uid('p0'), warm)
+        actual = deciding(cached, general, uid('p0'), [night])
+        assert _deciding_signature(actual) == _deciding_signature(reference)
+        assert [row[2:4] for row in actual] == [expected]
+        assert [row[2:4] for row in actual.others] == [other]
+
+
+@pytest.mark.unit
 def test_solver_provenance_policy_name_byte_identical_with_unicode_and_special_chars():
     """Fast pre-encoded policy_name path is byte-identical to canonical sort_keys=True JSON serialization."""
     policy = {

@@ -3537,7 +3537,10 @@ def _own_hours_meta(data, policy):
     default_exact = not together and '_counted_scope' in policy and work_of(policy['_counted_scope']) != work_of(unreplaced(scope))
     named = v.named_people(rest)
     named_set = frozenset(named) if named is not None else None
-    whole_sel = has_session_lines(scope_tree(rest), {INHERITED_LEVEL, OUTRANKED})
+    # For linked limits, a change of rank, programme or skill can switch the
+    # applicable number mid-duty. Inherited strength still reads the whole duty.
+    tree = scope_tree(rest)
+    whole_sel = _asks_a_strength(tree) if together else has_session_lines(tree, {INHERITED_LEVEL, OUTRANKED})
     meta = (scope, rest, clock, tuple(by), together, default_exact, named_set, whole_sel)
     if cache is not None and len(known) < _SCOPE_CACHE_LIMIT:
         known[id(policy)] = (policy, policies, len(policies), meta)
@@ -3604,19 +3607,14 @@ def _any_time(data, scope):
     return entry[1:]
 
 
-def _in_force(data, policy, scope, person_id, shift, a, b, rotation_at, *, _whole_sel=None):
+def _in_force(data, policy, scope, person_id, shift, a, b, rotation_at, *, _whole_sel):
     """The parts [from, to) of a duty in which this limit is in force for the person, whatever its days and hours (`_any_time`).
     A duty is cut only where that begins or ends: a change of the person that the limit does not ask for is no edge."""
     data = safety_scope_inputs(data, scope)
     zone, parts = data['organisation']['timezone'], []
-    # A split overnight part is counted in its own period, while person/rank
-    # selectors are authored for the complete duty. Keep the selector answer
-    # stable across the split so a rank acquired during the duty governs every
-    # counted part of that duty.
-    duty_scope_bounds = shift[COUNTED][1:] if shift and COUNTED in shift else None
-    whole_person_scope = duty_scope_bounds is not None and (
-        _whole_sel if _whole_sel is not None else has_session_lines(scope_tree(scope), {INHERITED_LEVEL, OUTRANKED}))
-    kept = _kept_answers(data, policy, scope, person_id, shift) if rotation_at is None and not whole_person_scope else None
+    # A whole-duty answer can depend on facts outside the part's cache interval.
+    duty_scope_bounds = shift[COUNTED][1:] if _whole_sel and shift and COUNTED in shift else None
+    kept = _kept_answers(data, policy, scope, person_id, shift) if rotation_at is None and duty_scope_bounds is None else None
     if kept is not None:
         of_person, of_duty, edges, answers, fact_answers, asked = kept
         changes = _all_change_points(data, person_id) if of_person else ()
@@ -3669,7 +3667,7 @@ def _in_force(data, policy, scope, person_id, shift, a, b, rotation_at, *, _whol
                 if asked:
                     fact_answers[held] = holds
         else:
-            scope_a, scope_b = duty_scope_bounds if whole_person_scope else (lo, hi)
+            scope_a, scope_b = duty_scope_bounds or (lo, hi)
             holds = within_dates(policy, lo, hi, zone) and (
                 scope_applies(data, scope, person_id, shift, scope_a, scope_b) if rotation_at is None
                 else scope_matches_throughout(data, scope, person_id, shift, lo, hi, rotation_at=rotation_at))

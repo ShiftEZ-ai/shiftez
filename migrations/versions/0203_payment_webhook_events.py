@@ -2,8 +2,8 @@
 import sqlalchemy as sa
 from alembic import op
 
-revision = '0191_payment_webhook_events'
-down_revision = '0190_org_policy_blueprints'
+revision = '0203_payment_webhook_events'
+down_revision = '0197_accounting_calendars'
 branch_labels = depends_on = None
 SAFETY_CLASS = 'destructive'
 DESTRUCTIVE_REVIEWED = (
@@ -51,6 +51,7 @@ def upgrade():
         """)
         op.execute('ALTER TABLE payment_webhook_events ENABLE ROW LEVEL SECURITY')
         op.execute('ALTER TABLE payment_webhook_events FORCE ROW LEVEL SECURITY')
+        # PostgreSQL json has no equality operator. Compare the stored text exactly.
         # Event identity and evidence are append-only. Processing fields remain mutable so a
         # retried worker can finish the event. Signature result is mutable only to let an
         # event recorded while the webhook secret was unavailable recover after configuration.
@@ -63,7 +64,7 @@ def upgrade():
                    OR OLD.provider_event_id IS DISTINCT FROM NEW.provider_event_id
                    OR OLD.event_type IS DISTINCT FROM NEW.event_type
                    OR OLD.payload_hash IS DISTINCT FROM NEW.payload_hash
-                   OR OLD.payload IS DISTINCT FROM NEW.payload
+                   OR OLD.payload::text IS DISTINCT FROM NEW.payload::text
                    OR OLD.received_at IS DISTINCT FROM NEW.received_at THEN
                     RAISE EXCEPTION 'immutable payment webhook identity';
                 END IF;

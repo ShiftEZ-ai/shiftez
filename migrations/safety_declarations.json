@@ -901,5 +901,10 @@
     "class": "destructive",
     "review": "Creates only the empty accounting calendars table, its indexes, range guards and forced tenant policies. No existing rows change. Forward-only recovery retains all calendar revisions.",
     "sha256": "ebc4ab10f6747b72fddcef072b2dfca695b7668a25f38de91f64ba89a4a34f2b"
+  },
+  "0203_payment_webhook_events": {
+    "class": "destructive",
+    "review": "Adds an empty tenant-scoped webhook evidence table, an encrypted nullable secret column, and identity guards. No existing billing rows are changed or deleted. Confirm this revision after a verified backup and recover with a forward repair or the compatible backup image if the guard needs correction.",
+    "sha256": "92f4c2b21fa195d8fe6a58e97efc754fb9b87474133990a87ab2ebb5b7398cf1"
   }
 }

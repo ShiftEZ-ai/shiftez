@@ -265,7 +265,7 @@ def webhook(h, organisation_id, payload, secret='synthetic-webhook-secret', **he
     signature = hmac.new(secret.encode(), raw, hashlib.sha256).hexdigest()
     request = TestClient(h.app, base_url=h.settings.public_origin)
     return request.post(f'/api/billing/webhooks/moyasar/{organisation_id}', content=raw,
-                        headers={'origin': h.settings.public_origin, 'x-moyasar-signature': signature, **headers})
+                        headers={'x-moyasar-signature': signature, **headers})
 
 
 def test_unconfigured_webhook_authenticates_before_feature_off_response(h):
@@ -274,9 +274,10 @@ def test_unconfigured_webhook_authenticates_before_feature_off_response(h):
     response = TestClient(h.app, base_url=h.settings.public_origin).post(
         f"/api/billing/webhooks/moyasar/{h.seed['organisation_id']}",
         content=raw, headers={'origin': h.settings.public_origin})
-    assert response.status_code == 401 and response.json()['error']['code'] == 'PAYMENT_WEBHOOK_SIGNATURE'
+    assert response.status_code == 401 and response.json()['error']['code'] == 'AUTH_REQUIRED'
 
 
+@pytest.mark.parametrize('h', ['sqlite', pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
 def test_signed_webhook_is_durable_and_duplicate_safe(h, provider, monkeypatch):
     owed = owing(h)
     connect(h, webhook_secret='synthetic-webhook-secret')
@@ -284,6 +285,8 @@ def test_signed_webhook_is_durable_and_duplicate_safe(h, provider, monkeypatch):
                         lambda _self, _payload: AuthoritativeStatus(
                             'payment-evt-1', 'paid', owed, 'SAR', organisation_id=h.seed['organisation_id']))
     payload = {'id': 'event-evt-1', 'type': 'payment_paid', 'data': {'id': 'payment-evt-1'}}
+    cross_origin = webhook(h, h.seed['organisation_id'], payload, origin='https://other.example.test')
+    assert cross_origin.status_code == 403 and cross_origin.json()['error']['code'] == 'ORIGIN_REJECTED'
     first = webhook(h, h.seed['organisation_id'], payload)
     assert first.status_code == 204 and first.headers['x-payment-webhook'] == 'accepted'
     assert webhook(h, h.seed['organisation_id'], payload).headers['x-payment-webhook'] == 'duplicate'

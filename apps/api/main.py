@@ -93,6 +93,7 @@ from . import live as live_updates
 from . import stream_leases
 
 ROOT = Path(__file__).resolve().parents[2]
+PAYMENT_WEBHOOK_PATH = "/api/billing/webhooks/moyasar/{organisation_id}"
 AUDIT_EXPORT_MAX = 50_000  # rows per decision-history CSV
 AUDIT_EXPORT_BATCH = 1_000  # rows read per short decision-history CSV transaction
 log = logging.getLogger("rota.api")
@@ -404,6 +405,9 @@ def create_app(settings: Settings | None = None, engine=None):
         outside_notice = request.method == "POST" and (request.url.path.rstrip("/") == "/api/system/monitor-events"
                                                        or request.url.path.startswith("/api/billing/notices/"))
         origin = request.headers.get("origin")
+        # Providers sign the body and send neither a browser origin nor a session.
+        if request.method == "POST" and path == PAYMENT_WEBHOOK_PATH and not db_work.has_session_cookie:
+            outside_notice = origin is None
         if bearer_endpoint:
             rejects_origin = len(request.headers.getlist("origin")) > 1 or origin not in {None, settings.public_origin}
         else:
@@ -5697,7 +5701,7 @@ def create_app(settings: Settings | None = None, engine=None):
         checkouts.notice(engine, organisation_id, token, settings)
         return Response(status_code=204)
 
-    @app.post("/api/billing/webhooks/moyasar/{organisation_id}", status_code=204, response_class=Response)
+    @app.post(PAYMENT_WEBHOOK_PATH, status_code=204, response_class=Response)
     async def moyasar_payment_webhook(organisation_id: str, request: Request):
         """Receive a signed Moyasar event. The path fixes the tenant before any payload is trusted."""
         from .services import payment_webhooks

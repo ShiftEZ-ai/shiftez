@@ -39,6 +39,7 @@ PUBLIC_ROUTES: dict[tuple[str, str], str] = {
     ("GET", "/v2"): "v2_missing",
     ("GET", "/v2/{rest:path}"): "v2_missing",
     ("GET", "/"): "shell",
+    ("GET", "/status"): "status_shell",
     ("GET", "/n/{token}"): "shell",
     ("GET", "/invite/{token}"): "shell",
     ("GET", "/reset/{token}"): "shell",
@@ -129,6 +130,8 @@ def test_every_registered_route_all_methods_signed_out(h, tmp_path, monkeypatch)
     assets.mkdir()
     (assets / "sample.js").write_bytes(SCRIPT)
     (tmp_path / "index.html").write_bytes(SHELL)
+    status_shell = b"<!doctype html><title>Service status</title>"
+    (tmp_path / "status.html").write_bytes(status_shell)
     (tmp_path / "sw.js").write_bytes(SCRIPT)
     monkeypatch.setattr(main, "WEB", tmp_path)
     from apps.api.services import branding as branding_service
@@ -245,6 +248,9 @@ def test_every_registered_route_all_methods_signed_out(h, tmp_path, monkeypatch)
                     response.status_code == 404
                     and response.json()["error"]["code"] == "WEB_V2_NOT_BUILT"
                 ), key
+            elif kind == "status_shell":
+                assert response.status_code == 200 and response.content == status_shell, key
+                assert response.headers["cache-control"] == "no-store"
             elif kind == "shell":
                 assert response.status_code == 200 and response.content == SHELL, key
             elif kind == "script":

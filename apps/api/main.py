@@ -6889,6 +6889,14 @@ def create_app(settings: Settings | None = None, engine=None):
             response.headers["Vary"] = "Cookie"
         return response
 
+    # Public even with a session cookie. Shell selection would authenticate and read the database.
+    @app.get("/status", include_in_schema=False)
+    async def status_page():
+        page = web / "status.html"
+        require(await background_io(page.is_file), "WEB_NOT_BUILT",
+                "Run the frontend build script before opening the application", 503)
+        return IndependentFileResponse(page)
+
     @app.get("/")
     async def sign_in_page(request: Request, state: str = ""):
         if state:

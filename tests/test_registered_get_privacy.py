@@ -49,6 +49,7 @@ QUERY_SAMPLES = {
 }
 
 PUBLIC_SHELLS = dict.fromkeys(('/', '/n/{token}', '/invite/{token}', '/reset/{token}'), SHELL)
+PUBLIC_SHELLS['/status'] = b'<!doctype html><title>Service status</title>'
 PUBLIC_MANIFESTS = {'/assets/manifest.webmanifest', '/api/pwa/manifest.webmanifest'}
 PUBLIC_PNGS = {'/api/pwa/icons/{artifact_id}.png', '/api/pwa/apple-touch-icon.png'}
 PUBLIC_V2_MISSING = {
@@ -76,6 +77,7 @@ def test_every_registered_get_has_a_public_contract_or_requires_sign_in(h, tmp_p
     assets.mkdir()
     (assets / 'sample.js').write_bytes(SCRIPT)
     (tmp_path / 'index.html').write_bytes(SHELL)
+    (tmp_path / 'status.html').write_bytes(PUBLIC_SHELLS['/status'])
     (tmp_path / 'sw.js').write_bytes(SCRIPT)
     monkeypatch.setattr(main, 'WEB', tmp_path)
     from apps.api.services import branding as branding_service

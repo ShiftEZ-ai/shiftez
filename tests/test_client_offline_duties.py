@@ -322,7 +322,7 @@ const api = await import({api_url});
 const dom = await import({dom_url});
 const off = await import({off_url});
 const {{ApiError}} = api;
-const {{el, button, note, brandShort}} = dom;
+const {{el, button, note, brandShort, statusLink}} = dom;
 const {{brandLogo}} = await import({brand_url});
 const {{clearOfflineDuties, isOfflineReachFailure, offlineDutiesScreen, readOfflineDuties, saveOfflineDuties}} = off;
 
@@ -427,6 +427,7 @@ console.log(JSON.stringify({{renderedOffline, retriesAfterClick, afterClear, rea
     assert got['afterClear']['stored'] is None
     assert got['afterClear']['isOfflineView'] is False
     assert 'can’t be reached' in got['afterClear']['text']
+    assert 'Service status and support' in got['afterClear']['text']
     assert got['reachChecks'] == {'networkOffline': True, 'http401': False, 'http403': False, 'http500': False}
     assert got['sameDay'] == 'today at 07:30'
     assert got['otherDay'] == 'Mon 9 Nov at 21:45'

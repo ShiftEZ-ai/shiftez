@@ -1,7 +1,7 @@
 /** Signing in: the form, the department step, coming back from an institution, and signing in again over the page a
  *  session ended on. It needs little code, so it can be on screen before the app's own has come (start.ts). What it asks of
  *  the app is `host`: start.ts's until app.ts gives its own. */
-import {signedOutCard,el,field,select,check,button,note,iconButton,type Field,readFailed,avatar} from './dom.js';
+import {signedOutCard,statusLink,el,field,select,check,button,note,iconButton,type Field,readFailed,avatar} from './dom.js';
 import {rememberedAccount,forgetAccount,signingInAs} from './account_memory.js';
 import {providerRecoveryLink,providerRecoveryStart,providerRecoveryTab,rememberProviderRecovery,providerRecoveryChannel,finishProviderRecovery,type ProviderRecoveryResult} from './signin_recovery.js';
 import {oidcDepartments,oidcChoose,oidcCancel,get,login,ApiError,sessionKey,identify,SIGN_IN_UNCHECKED} from './api.js';
@@ -326,6 +326,7 @@ export async function showLogin(reason='',resume='',again=false,typed=''){
   if(reason===SIGNED_OUT.ORGANISATION_PAUSED)formWrap.append(button('Sign out',()=>host.signOut(),'secondary'));
   if(!config.institutional_login&&!passwords)formWrap.append(note('Identity integration is not configured. Contact the institutional operator.','error'));
 
+  if(!resume)formWrap.append(statusLink());
   if(resume)showResumeDialog(formWrap,resume);
   else root.replaceChildren(el('main',{id:'main',class:'login-layout'},el('section',{class:'login-form-wrap'},formWrap)));
   // Continuing: Continue (or the institutional button) has focus; else the username (N-07).

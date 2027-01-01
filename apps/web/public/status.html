@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<meta name="robots" content="noindex,nofollow">
+<title>Service status and support</title>
+<link rel="icon" href="/assets/brand/emblem.png" type="image/png">
+<link rel="stylesheet" href="/assets/app.css">
+<link rel="stylesheet" href="/assets/status.css">
+<script type="module" src="/assets/status_page.js"></script>
+</head>
+<body>
+<main class="public-status">
+  <header><h1>Service status</h1><a href="/">Back to app</a></header>
+  <noscript>Turn on JavaScript to check the service and send a report.</noscript>
+  <a href="#support">Contact support</a>
+  <section aria-label="Service checks">
+    <div class="check-heading">
+      <h2 aria-live="polite" id="summary">Checking service…</h2>
+      <button type="button" class="button" id="refresh" disabled>Refresh</button>
+    </div>
+    <div id="checks" hidden>
+      <p class="muted" id="observed"></p>
+      <ul id="components"></ul>
+      <section id="updates" hidden>
+        <h2>Incidents and maintenance</h2>
+        <ul id="notices"></ul>
+      </section>
+    </div>
+  </section>
+  <section id="support" tabindex="-1">
+    <h2>Contact support</h2>
+    <p class="muted">Anonymous reports include only your choices. Support can’t reply directly.</p>
+    <form hidden novalidate>
+      <div class="field"><label for="kind">Report type</label><select id="kind" required></select></div>
+      <div class="field"><label for="area">Affected area</label><select id="area" required></select></div>
+      <div class="field"><label for="symptom">What happened?</label><select id="symptom" required></select></div>
+      <button type="submit" class="button primary">Send report</button>
+    </form>
+    <div role="status" id="result" tabindex="-1"></div>
+  </section>
+</main>
+</body>
+</html>

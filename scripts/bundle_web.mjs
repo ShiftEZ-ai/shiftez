@@ -56,8 +56,8 @@ if (moduleFiles) {
 } else await build({...bundle, entryPoints: entries});
 
 // Whole in one file each, apart from the app's: the classic script before the module graph (issue 3273), and the program
-// a saved schedule page carries (page_file.ts).
-for (const [name, format] of [['startup.js', 'iife'], ['schedule_page.js', 'esm']])
+// a saved schedule page carries (page_file.ts), and the public status page (no account or app startup).
+for (const [name, format] of [['startup.js', 'iife'], ['schedule_page.js', 'esm'], ['status_page.js', 'esm']])
   if (await fs.stat(path.join(compiled, name)).catch(() => null)) await build({...common, format, entryPoints: [name]});
 const styles = (await fs.readdir(assets)).filter(n => n.endsWith('.css')).map(n => path.join(assets, n));
 await Promise.all(styles.map(async file => fs.writeFile(file, rewrite(await fs.readFile(file, 'utf8')))));

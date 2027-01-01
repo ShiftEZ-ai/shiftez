@@ -14391,7 +14391,13 @@ async function accessPage(target:HTMLElement,data:Promise<Row>,tab:'people'|'his
       return async()=>{await command('identity.link_person',{person_id:person.input.value||null,reason:reason.input.value},who.id,who.revision);await refresh();};
     });
   };
-  const rolesOf=(i:Row)=>access.bindings.filter((b:Row)=>b.identity_id===i.id&&unended(b));
+  // Keep the index local to this People table. Role history and bulk actions still use the full response.
+  const bindingsByIdentity=new Map<string,Row[]>();
+  if(tab==='people')for(const b of access.bindings){
+    const id=b.identity_id,bindings=bindingsByIdentity.get(id);
+    if(bindings)bindings.push(b);else bindingsByIdentity.set(id,[b]);
+  }
+  const rolesOf=(i:Row)=>bindingsByIdentity.get(i.id)?.filter(unended)??[];
   // Removing a role is a row action (never a small × on the chip) that acts at once with Undo in its message; your own
   // asks twice (same-button confirm): without it you may not be allowed to give it back.
   // Your own last Admin role is not offered: removing it would lock you out of this page.

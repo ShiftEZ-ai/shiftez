@@ -12,6 +12,8 @@ from packages.contracts import schemas as s
 
 from . import test_continuity_api as api
 from .test_continuity_api import download, edited, preview
+from .test_published_replace_hands_over import colleague
+from .test_reason_stays_with_its_person import send
 from .test_schedule_export import published_source
 from .unit_seed import fast_publish, fast_shift, fast_workspace
 
@@ -159,6 +161,50 @@ def test_only_selected_rows_and_no_private_file_data_in_receipts(issued, caplog)
         receipt = db.get(m.CommandReceipt, result['receipt_id'])
         audit, = db.scalars(select(m.AuditEvent).where(m.AuditEvent.action == KIND))
         assert PRIVATE not in str([receipt.result, audit.reason, audit.detail, [vars(record) for record in caplog.records]])
+
+
+@pytest.mark.parametrize('recorded, outstanding', [(2, 3), (3, 2)])
+def test_only_outstanding_replacement_stages_on_successor(pool, recorded, outstanding):
+    h = pool.prepare_test()
+    people = api.name_people(h)
+    cover = {2: people['Third'], 3: colleague(h, 'Fourth')}
+    w = fast_shift(h, fast_workspace(h), people=h.seed['people'][:2])['workspace']
+    pub = fast_publish(h, w)['publication_id']
+    original = download(h, published_source(h, pub))
+    names = api.cells(original)
+    data = edited(original, H2='Third', I2='Replace', H3='Fourth', I3='Replace')
+    assert [r['related_rows'] for r in preview(h, data)['changed']] == [[2, 3], [2, 3]]
+
+    def place(publication, row):
+        shift, = h.get('coordinator', f'/api/publications/{publication}')['snapshot']['shifts']
+        person = people[names[f'G{row}']]
+        seat, = [p for p in shift['participants'] if p['person_id'] == person]
+        return shift['id'], seat['id']
+
+    shift, seat = place(pub, recorded)
+    changed = h.command('coordinator', 'publication.change', {
+        'kind': 'replace', 'shift_id': shift, 'assignment_id': seat, 'person_id': cover[recorded],
+        'absence_reason': '', 'reason': 'Arrange cover in the portal'}, target=pub, hydrate_validation=False)
+    successor = api.approve_and_publish(h, send(h, pub, changed))
+    review = preview(h, data)
+    assert review['target']['id'] == successor and review['stage_blocker'] is None
+    assert [(r['row'], r['code']) for r in review['held']] == []
+    assert review['issues'] == []
+    done, = review['recorded']
+    todo, = review['changed']
+    assert (done['row'], done['related_rows'], done['code']) == (recorded, [recorded], 'already_recorded')
+    assert (todo['row'], todo['related_rows'], todo['status'], todo['required_decision']) == (
+        outstanding, [outstanding], 'ready', 'absence_or_not_absent')
+    refused = stage(h, data, review, [{'row': recorded, 'decision': 'not_absent'}], status=422)
+    assert refused['code'] == 'CONTINUITY_SELECTION'
+    result = stage(h, data, review, [{'row': outstanding, 'decision': 'not_absent'}])
+    assert result['publication_id'] == successor and result['staged_rows'] == [outstanding]
+    pending = h.get('coordinator', f'/api/publications/{successor}/pending-changes')
+    change, = pending['changes']
+    assert change['status'] == pending['workspace']['status'] == 'draft'
+    assert change['kind'] == 'replace' and not change['records_absence']
+    assert change['person_id'] == cover[outstanding]
+    assert (change['shift_id'], change['assignment_id']) == place(successor, outstanding)
 
 
 def test_linked_rows_cannot_split_or_restage_unsent_work(h):

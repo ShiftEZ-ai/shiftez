@@ -29,6 +29,7 @@ from packages.contracts.notification_audiences import TIMED_DUTY_UNCONFIRMED
 from packages.domain.time import aware
 from . import organisation_faults, unsent
 from .failure_logging import failure_code
+from .provider_metrics import Provider
 
 log = logging.getLogger("rota.worker.email")
 
@@ -343,15 +344,25 @@ def send_smtp(db, delivery, message, config, settings):
         port = int_env_alias("SMTP_PORT", 587) if password else config.smtp_port
         if not host or any(c.isspace() or c in '/\\@:' or ord(c) < 32 or ord(c) == 127 for c in host) or not 1 <= port <= 65535:
             raise DeliveryError("SMTP_UNCONFIGURED", draft=True)
-        with RestrictedSMTP(host, port, timeout=config.timeout_seconds, allowed_hosts=settings.smtp_private_host_allowlist) as client:
-            if password or config.smtp_starttls:
-                client.starttls(context=ssl.create_default_context())
-            if config.smtp_username:
-                client.login(config.smtp_username, password)
-            # send_message removes Bcc from the wire while preserving its envelope recipient.
-            refused = client.send_message(message, from_addr=config.sender_address, to_addrs=[delivery.address])
-            if refused:
-                raise DeliveryError("SMTP_RECIPIENT_REJECTED", retry=any(400 <= value[0] < 500 for value in refused.values()))
+        tls_context = ssl.create_default_context() if password or config.smtp_starttls else None
+        replied = False
+        try:
+            with RestrictedSMTP(host, port, timeout=config.timeout_seconds,
+                                allowed_hosts=settings.smtp_private_host_allowlist) as client:
+                if tls_context is not None:
+                    client.starttls(context=tls_context)
+                if config.smtp_username:
+                    client.login(config.smtp_username, password)
+                # send_message removes Bcc from the wire while preserving its envelope recipient.
+                refused = client.send_message(message, from_addr=config.sender_address, to_addrs=[delivery.address])
+                replied = True
+                if refused:
+                    Provider.SMTP.failed()
+                    raise DeliveryError("SMTP_RECIPIENT_REJECTED", retry=any(400 <= value[0] < 500 for value in refused.values()))
+        except OSError:  # includes SMTPException and TLS failures, but not local policy refusals
+            if not replied:  # QUIT cannot change the send result
+                Provider.SMTP.failed()
+            raise
     except smtplib.SMTPAuthenticationError:
         raise DeliveryError("SMTP_AUTH_FAILED", draft=True) from None
     except ssl.SSLError:
@@ -387,13 +398,18 @@ def send_microsoft(db, delivery, message, config, settings):
     try:
         # MIME preserves the shared calendar attachment; sendMail saves to the signed-in mailbox's Sent Items.
         with httpx.Client(timeout=config.timeout_seconds, follow_redirects=False, trust_env=False) as client:
-            response = client.post(config.m365_graph_url.rstrip("/") + "/me/sendMail",
-                headers={"Authorization": "Bearer " + token, "Content-Type": "text/plain"},
-                content=base64.b64encode(message.as_bytes(policy=policy.SMTP)))
+            content = base64.b64encode(message.as_bytes(policy=policy.SMTP))
+            try:
+                response = client.post(config.m365_graph_url.rstrip("/") + "/me/sendMail",
+                    headers={"Authorization": "Bearer " + token, "Content-Type": "text/plain"}, content=content)
+            except (httpx.HTTPError, OSError) as exc:
+                Provider.MICROSOFT.http_error(exc)
+                raise
+            if response.status_code == 202:
+                return
+            Provider.MICROSOFT.failed()
     except httpx.HTTPError:
         raise DeliveryError("GRAPH_UNAVAILABLE", retry=True) from None
-    if response.status_code == 202:
-        return
     if response.status_code in {401, 403}:
         raise DeliveryError("MAILBOX_UNAVAILABLE", draft=True)
     if response.status_code == 429:

@@ -87,11 +87,23 @@ Set a random `METRICS_TOKEN` of at least 32 characters or mount it with `METRICS
 Without a token, the API returns 404 for `GET /metrics`. Scrape with bearer authentication over a protected
 connection. The default format is Prometheus text 0.0.4. Request `application/openmetrics-text` for OpenMetrics 1.0.
 
-Scrape each long-running job worker separately. Set its token and `ROTA_WORKER_METRICS_PORT` (default 0, disabled)
+Scrape each long-running job worker separately as `shiftez-worker`. Set its token and `ROTA_WORKER_METRICS_PORT` (default 0, disabled)
 and collect `/metrics` on loopback from the same network namespace. The API and workers keep separate counters
 that reset on restart. Queue depth and oldest queued age cover the same shared backlog on every worker, so use
 the maximum across workers. The same applies to `worker_delivery_backlog`, which counts failed and retrying
 email and push deliveries by channel and state. Heartbeat age is per worker and reports `+Inf` until its first recorded heartbeat.
+
+Both job workers and `--push-only` workers can send Web Push. Scrape every long-running `--push-only` process
+as `shiftez-push-worker` using the same bearer protection and its own `ROTA_PUSH_WORKER_METRICS_PORT` (default 0,
+disabled). Use distinct ports for processes sharing a network namespace. Push-only scrapes omit job heartbeat,
+queue and backlog samples. Single-pass (`--once`) workers open no listener.
+
+Each worker starts `worker_provider_failures_total` at zero for each `provider` (`smtp`, `microsoft`, `web_push`).
+Each failed send, including transport errors and provider rejections, increments its counter once. A failed retry adds another
+failure. Local policy refusals, message or token preparation, cooldowns and database writes add none.
+Sum counter increases across both worker jobs after enabling and scraping all instances. Failures before the
+first scrape, between a scrape and process exit, or on unmonitored workers can be missed.
+
 Use `http_requests_total` and `worker_retry_events_total` for service alerts. They aggregate across organisations
 so a full per-organisation counter cannot hide new errors or retries. When route detail fills, HTTP counters and
 latency histograms retain each status class under method `OTHER` and route `/api/__overflow__` or `/__overflow__`.

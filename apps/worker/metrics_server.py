@@ -8,6 +8,7 @@ from sqlalchemy import func, select
 from apps.api import metrics, models as m
 from apps.api.db import transaction
 from packages.domain.time import aware
+from .provider_metrics import Provider
 
 _CHANNELS = ("email", "push")
 _STATES = ("failed", "retry")
@@ -34,21 +35,30 @@ def refresh_worker_gauges(engine, worker_id):
     metrics.REGISTRY.set("worker_heartbeat_age_seconds", age)
 
 
+def _metrics_app(token, engine, worker_id):
+    from starlette.applications import Starlette
+    from starlette.routing import Route
+
+    # A push-only process never writes a job heartbeat or owns the shared queue gauges.
+    def refresh(db_engine):
+        refresh_worker_gauges(db_engine, worker_id)
+
+    def endpoint(request):
+        return metrics.scrape(request, token, engine, refresh=refresh if worker_id is not None else None)
+
+    return Starlette(routes=[Route("/metrics", endpoint, methods=["GET"])])
+
+
 @contextmanager
 def worker_metrics_server(token, engine, worker_id, *, port):
+    for provider in Provider:
+        provider.initialize()
     if port is None:
         yield
         return
 
     import uvicorn
-    from starlette.applications import Starlette
-    from starlette.routing import Route
-
-    def endpoint(request):
-        return metrics.scrape(request, token, engine,
-                              refresh=lambda db_engine: refresh_worker_gauges(db_engine, worker_id))
-
-    app = Starlette(routes=[Route("/metrics", endpoint, methods=["GET"])])
+    app = _metrics_app(token, engine, worker_id)
     config = uvicorn.Config(app, log_config=None, access_log=False, lifespan="off", ws="none",
                             proxy_headers=False, limit_concurrency=4, timeout_graceful_shutdown=2)
     server = uvicorn.Server(config)

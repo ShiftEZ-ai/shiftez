@@ -25,6 +25,7 @@ from apps.api.services.organisation_pause import not_paused
 from packages.contracts.notification_audiences import TIMED_DUTY_UNCONFIRMED
 from packages.domain.time import aware
 from . import organisation_faults, unsent
+from .provider_metrics import Provider
 
 log = logging.getLogger('rota.worker')
 COVER_CHECK_UNAVAILABLE = 'PUSH_COVER_CHECK_UNAVAILABLE'
@@ -229,6 +230,10 @@ def _retry_after(value):
             return 0
 
 
+def _accepted(status):
+    return status is not None and 200 <= status < 300
+
+
 def finish(db, claim, status, retry_after, duration_ms, *, unsent_because=None):
     """`unsent_because`: why the provider was never asked. Even a timed duty alert may then be tried again."""
     lease = db.get(m.PushTransportLease, claim['outbox_id'])
@@ -240,7 +245,7 @@ def finish(db, claim, status, retry_after, duration_ms, *, unsent_because=None):
     lease.until = m.now()
     if not _sendable(event, delivery):
         outcome = 'cancelled_in_flight'
-    elif status is not None and 200 <= status < 300:
+    elif _accepted(status):
         event.state, event.last_error = 'sent', None
         delivery.accepted_at = subscription.last_accepted_at = m.now()
         subscription.consecutive_failures = 0
@@ -373,14 +378,26 @@ def _send_claimed(engine, settings, claim, asked):
         retry_write(engine, cancel)
         return claim['department_id']
     asked.append(claim['outbox_id'])
+    _post_and_finish(engine, claim, prepared)
+    return claim['department_id']
+
+
+def _post_and_finish(engine, claim, prepared):
     started = time.monotonic()
+    status = retry_after = provider_status = None
     try:
         status, retry_after = transport.post(*prepared)
-    except Exception:
-        status, retry_after = None, None
+        provider_status = status
+    except transport.PushClientError as exc:
+        # A cleanup failure still takes the existing delivery error path.
+        provider_status = exc.status
+    except Exception as exc:
+        if not isinstance(exc, transport.UnsafePushAddress):
+            Provider.WEB_PUSH.http_error(exc)
+    if provider_status is not None and not _accepted(provider_status):
+        Provider.WEB_PUSH.failed()
     elapsed = int((time.monotonic() - started) * 1000)
     retry_write(engine, lambda db: finish(db, claim, status, retry_after, elapsed))
-    return claim['department_id']
 
 
 def claim_pending(engine, settings):

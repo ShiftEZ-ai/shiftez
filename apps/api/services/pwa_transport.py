@@ -1,6 +1,7 @@
 """Small standards-library adapter; capabilities never enter logs or exception messages."""
 import base64
 import binascii
+from contextlib import ExitStack
 import ipaddress
 import json
 import re
@@ -125,6 +126,10 @@ def encode(subscription, payload, authorization_value, *, ttl, topic, urgency):
         'Urgency': urgency, 'Content-Encoding': 'aes128gcm', 'Content-Type': 'application/octet-stream'}
 
 
+class UnsafePushAddress(httpx.ConnectError):
+    """Local egress policy rejected the resolved address before connecting."""
+
+
 class PinnedTransport(httpx.BaseTransport):
     """Pin public DNS results while preserving Host and TLS SNI; never follow a redirect."""
     def __init__(self):
@@ -134,8 +139,10 @@ class PinnedTransport(httpx.BaseTransport):
         try:
             host = request.url.host
             peers = [ipaddress.ip_address(row[4][0]) for row in socket.getaddrinfo(host, 443, type=socket.SOCK_STREAM)]
-            if not peers or any(not (getattr(ip, 'ipv4_mapped', None) or ip).is_global or ip.is_multicast for ip in peers):
+            if not peers:
                 raise ValueError
+            if any(not (getattr(ip, 'ipv4_mapped', None) or ip).is_global or ip.is_multicast for ip in peers):
+                raise UnsafePushAddress('PUSH_PROVIDER_DNS')
             pinned = httpx.Request(request.method, request.url.copy_with(host=str(peers[0])),
                 headers=request.headers, stream=request.stream,
                 extensions={**request.extensions, 'sni_hostname': host})
@@ -147,8 +154,29 @@ class PinnedTransport(httpx.BaseTransport):
         self.inner.close()
 
 
+class PushClientError(Exception):
+    """Local setup or cleanup failed. Keep only the provider status, if received."""
+    def __init__(self, status):
+        super().__init__('PUSH_CLIENT_ERROR')
+        self.status = status
+
+
 def post(endpoint, body, headers, timeout):
-    with httpx.Client(timeout=timeout, transport=PinnedTransport(), follow_redirects=False, trust_env=False) as client:
-        # Stream responses: the untrusted provider body is neither retained nor logged.
-        with client.stream('POST', endpoint, content=body, headers=headers) as response:
-            return response.status_code, response.headers.get('Retry-After')
+    status = send_error = None
+    try:
+        with ExitStack() as stack:
+            client = stack.enter_context(httpx.Client(
+                timeout=timeout, transport=PinnedTransport(), follow_redirects=False, trust_env=False))
+            # Entering the stream sends the request without reading the untrusted body.
+            try:
+                response = stack.enter_context(client.stream('POST', endpoint, content=body, headers=headers))
+            except Exception as exc:
+                send_error = exc
+                raise
+            status = response.status_code
+            return status, response.headers.get('Retry-After')
+    except Exception:
+        # A second failure closing the client must not mask the send outcome.
+        if send_error is not None:
+            raise send_error from None
+        raise PushClientError(status) from None

@@ -235,6 +235,10 @@ def type_file() -> str:
         f"export const ROLE_NAMES = {dumped(list(s.ROLE_NAMES))} as const;",
         "export const ALWAYS_MANDATORY_KINDS = "
         f"{dumped(sorted(s.ALWAYS_MANDATORY_KINDS))} as const;",
+        f"export const REQUEST_FILE_PATH = {dumped(s.REQUEST_FILE_PATH)} as const;",
+        f"export const REQUEST_FILE_COLUMNS = {dumped(list(s.REQUEST_FILE_COLUMNS))} as const;",
+        f"export const REQUEST_FILE_KINDS = {dumped(list(s.REQUEST_FILE_KINDS))} as const;",
+        f"export const REQUEST_FILE_REASON_LIMITS = {dumped(s.REQUEST_FILE_REASON_LIMITS)} as const;",
         f"export const LIMITS = {dumped(limits)} as const;",
         f"export const COMMAND_NAMES = {dumped(sorted(COMMAND_PERMISSIONS))} as const;",
         "export type CommandName = typeof COMMAND_NAMES[number];",

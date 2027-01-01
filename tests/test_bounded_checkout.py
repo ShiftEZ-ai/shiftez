@@ -1932,11 +1932,12 @@ def test_a_transient_cleanup_failure_after_a_confirmed_commit_never_repeats_the_
 
 def test_rollback_and_cleanup_share_one_allowance_past_the_deadline(monkeypatch):
     clock = _controlled_clock(monkeypatch)
+    clock.hold()
 
     def allowances():
         deadline = clock.monotonic() - 1  # the work outlasted the request's time
         until = database._allow_cleanup(deadline)
-        assert until == pytest.approx(clock.monotonic() + database._REPLY_ALLOWANCE)
+        assert until == clock.monotonic() + database._REPLY_ALLOWANCE
         clock.offset += 0.2  # the rollback took most of the allowance
         # Cleanup that follows ends at the same moment; it never starts an allowance of its own.
         assert database._allow_cleanup(deadline, until) == until == database._reply_deadline.get()

@@ -248,6 +248,8 @@ TOLD = {
     'required_programme_ids': ([], [ID]), 'allow_shared_services': (False, True),
     'shared_duty_reason': ('', 'One common duty'), 'resources': ([], [s.ResourceRequirement(resource_pool_id=ID, units=1).model_dump()]),
     'lead': (None, {'minimum': 1}), 'workload_credit_per_hour': (1, 2), 'session_units': (1, 2),
+    'mandatory_compensation': (None, s.MandatoryCompensation(date_set_id=ID, participation='staff',
+                                                           overtime_rate_bps=13500).model_dump()),
     'session_unit_basis': ('fixed', 'proportional'), 'training_credit_per_hour': (0, 1),
     'fields': ([], [{'key': 'room', 'label': 'Room', 'kind': 'text'}]), 'requirements.target': (None, 2),
     'supervision.trainee_category_ids': ([ID], [ID, OTHER]), 'supervision.capability_id': (ID, OTHER)}

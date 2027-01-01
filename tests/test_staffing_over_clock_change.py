@@ -716,6 +716,7 @@ STORED = {
     'packages/domain/validation.py': {'_validated_type_definition': {'authored', 'canonical'}, 'attribute_finding': {'authored'},
                                       'validate_session_setup': {'authored'}, 'evaluate': {'_stored_type_definition_view(data, shift)'}},
     'packages/domain/finding_causes.py': {'pattern': {'writer'}},
+    'packages/domain/compensation.py': {'compensation_rows': {'definition'}},  # Frozen duty type from the publication.
     'packages/domain/cp_sat.py': {'_prepare': {"shift['type_snapshot']['definition']"}},
     'apps/api/workspace_baselines.py': {'_series_attribute_changes': {"duty.get('definition')"}},
     'apps/api/services/catalogue.py': {'validate_references': {'typ.definition'}},

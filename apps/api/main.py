@@ -5444,6 +5444,20 @@ def create_app(settings: Settings | None = None, engine=None):
         with transaction(engine) as db:
             return score_check_ai.choices(db, score_actor_for(request, db))
 
+    @app.get("/api/score-imports/template.xlsx")
+    def score_import_template(request: Request, starts_on: date | None = None, ends_on: date | None = None,
+                              workspace_id: str | None = None, publication_id: str | None = None):
+        from .services import score_check_template
+        with transaction(engine) as db:
+            actor = score_actor_for(request, db)
+            require_role(actor, 'coordinator')
+            require(starts_on is not None and ends_on is not None, 'SCHEMA_INVALID',
+                    'Choose starts_on and ends_on dates for the template', 422)
+            content = score_check_template.build_template(db, actor, starts_on, ends_on,
+                                                          workspace_id=workspace_id, publication_id=publication_id)
+            return Response(content=content, media_type=XLSX_MEDIA,
+                            headers={'Content-Disposition': 'attachment; filename="score-check-template.xlsx"'})
+
     @app.get("/api/score-imports/{import_id}")
     def score_import_detail(import_id: str, request: Request):
         from .services import score_check_api

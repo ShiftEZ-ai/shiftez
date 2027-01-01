@@ -69,6 +69,10 @@ def test_only_operator_may_create_department(department_h, role):
     with transaction(h.app.state.engine) as db:
         assert len(list(db.scalars(select(m.Department).where(m.Department.name == value['name'])))) == (
             1 if role in s.SYSTEM_ROLES else 0)
+        if role not in s.SYSTEM_ROLES:
+            assert db.scalar(select(m.AuditEvent.id).where(
+                m.AuditEvent.action.in_(('department.create', 'role.grant')),
+                m.AuditEvent.reason == value['reason'])) is None
 
 
 @pytest.mark.parametrize(('environment', 'deployment', 'allowed'), [
@@ -202,7 +206,13 @@ def test_creation_is_audited_atomic_idempotent_and_does_not_grant_the_creator_ac
     organisation = h.get('admin', '/api/me')['organisation']
     key = str(uuid4())
     fingerprint = token(h, value)
-    created = h.command('operator', 'department.create', value, key=key, expected_fingerprint=fingerprint)
+    response = h.client('operator').post('/api/commands',
+        headers={'idempotency-key': key, 'x-trace-id': 'synthetic-create', 'x-correlation-id': 'untrusted'},
+        json={'kind': 'department.create', 'payload': value, 'expected_fingerprint': fingerprint})
+    assert response.status_code == 200, response.text
+    request_id = response.headers['x-correlation-id']
+    assert request_id and request_id != 'untrusted'
+    created = response.json()
     assert created['created'] is True
     assert h.command('operator', 'department.create', value, key=key, expected_fingerprint=fingerprint) == created
     assert h.committed('operator', key) == created
@@ -228,12 +238,28 @@ def test_creation_is_audited_atomic_idempotent_and_does_not_grant_the_creator_ac
         assert {row.kind for row in histories} == {'department_settings', 'access'}
         assert all(row.actor_id == operator and row.reason == value['reason'] for row in histories)
         events = list(db.scalars(select(m.AuditEvent).where(m.AuditEvent.department_id == department['id'])))
-        assert {row.action for row in events} == {'department.create', 'role.grant'}
-        assert all(row.actor_id == operator and row.reason == value['reason']
-                   and row.detail['receipt_id'] == created['receipt_id'] for row in events)
         source = list(db.scalars(select(m.AuditEvent).where(m.AuditEvent.department_id == h.seed['department_id'],
             m.AuditEvent.action == 'department.create')))
         assert len(source) == 2 and all(row.target_id == department['id'] and row.reason == value['reason'] for row in source)
+        assert {row.detail['receipt_id']: row.detail['created'] for row in source} == {
+            created['receipt_id']: True, resumed['receipt_id']: False}
+        original, = [row for row in source if row.detail['created']]
+        assert original.target_type == 'department'
+        assert len(events) == 2
+        for row in [original, *events]:
+            assert row.organisation_id == organisation['id'] and row.actor_id == operator
+            assert row.outcome == 'success' and row.schema_version == 1
+            assert row.request_id == row.correlation_id == request_id
+            assert row.trace_id == 'synthetic-create'
+            assert row.reason == value['reason']
+        admin = db.get(m.Identity, value['first_admin_identity_id'])
+        assert {row.action: (row.target_type, row.target_id, row.detail) for row in events} == {
+            'department.create': ('department', department['id'], {
+                'receipt_id': created['receipt_id'], 'target_label': department['name'],
+                'first_admin_binding_id': bindings[0].id}),
+            'role.grant': ('role', bindings[0].id, {
+                'receipt_id': created['receipt_id'], 'target_label': admin.display_name, 'roles': ['admin']}),
+        }
     with TestClient(h.app, base_url=h.settings.public_origin) as client:
         client.headers['origin'] = h.settings.public_origin
         response = client.post('/auth/login', json={'username': 'admin', 'password': TEST_PASSWORD,
@@ -358,23 +384,27 @@ def test_preview_token_expires_when_another_holder_would_lose_authority(departme
     assert h.command('operator', 'department.create', value, expected_fingerprint=review['expected_fingerprint'])['created']
 
 
-def test_failure_rolls_back_department_binding_history_and_receipt(department_h, monkeypatch):
+@pytest.mark.parametrize('stage', ['history_many', 'create'])
+def test_failure_rolls_back_department_binding_history_and_receipt(department_h, monkeypatch, stage):
     h = department_h
     value, key = payload(h), str(uuid4())
     fingerprint = token(h, value)
-    original = departments.history_many
+    original = getattr(departments, stage)
 
-    def fail_after_history(*args, **kwargs):
-        original(*args, **kwargs)
-        raise Problem(409, 'TEST_INTERRUPTED', 'Synthetic interruption after the binding and history flush')
+    def fail_after_flush(db, *args, **kwargs):
+        original(db, *args, **kwargs)
+        db.flush()
+        raise Problem(409, 'TEST_INTERRUPTED', f'Synthetic interruption after {stage}')
 
     with monkeypatch.context() as patch:
-        patch.setattr(departments, 'history_many', fail_after_history)
-        h.command('operator', 'department.create', value, key=key, status=409, expected_fingerprint=fingerprint)
+        patch.setattr(departments, stage, fail_after_flush)
+        reply = h.command('operator', 'department.create', value, key=key, status=409, expected_fingerprint=fingerprint)
+        assert reply['error']['code'] == 'TEST_INTERRUPTED'
     with transaction(h.app.state.engine) as db:
         assert db.scalar(select(m.Department).where(m.Department.name == value['name'])) is None
         assert db.scalar(select(m.CommandReceipt).where(m.CommandReceipt.key == key)) is None
         assert db.scalar(select(m.DefinitionHistory).where(m.DefinitionHistory.reason == value['reason'])) is None
+        assert db.scalar(select(m.AuditEvent).where(m.AuditEvent.reason == value['reason'])) is None
     assert h.command('operator', 'department.create', value, key=key, expected_fingerprint=fingerprint)['created'] is True
 
 

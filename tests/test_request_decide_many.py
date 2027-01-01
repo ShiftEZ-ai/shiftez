@@ -122,12 +122,43 @@ def test_single_logic_compatibility_and_one_undo(database, decision):
     assert state(h) == before
 
 
+def assert_mixed_batch_audit(db, h, rows, reply, operation, reason):
+    action = "request.decide_many" if operation == "decide" else "request.undo"
+    aggregate = select(m.AuditEvent).where(m.AuditEvent.action == action)
+    if operation == "undo":  # Individual request undos share the aggregate action.
+        aggregate = aggregate.where(m.AuditEvent.target_id.is_(None))
+    generic = db.scalars(aggregate).one()
+    assert generic.target_id is None
+    assert generic.detail["receipt_id"] == reply["receipt_id"]
+    assert generic.detail["batch_id"] == reply["batch_id"] and generic.detail["count"] == 2
+    assert generic.request_id and generic.request_id == generic.correlation_id
+    assert generic.trace_id == f"mixed-{operation}"
+    events = list(db.scalars(select(m.AuditEvent).where(m.AuditEvent.target_id.in_([r["id"] for r in rows]))))
+    assert all("Fictional confidential request" not in json.dumps(e.detail) for e in events)
+    items = [e for e in events if e.action in (f"request.{operation}", f"availability_pattern.{operation}")]
+    assert len(items) == 2
+    assert {(e.action, e.target_id, e.target_type) for e in items} == {
+        (f"request.{operation}", rows[0]["id"], "request"),
+        (f"availability_pattern.{operation}", rows[1]["id"], "availability_pattern"),
+    }
+    for event in items:
+        assert event.actor_id == h.seed["identities"]["admin"] and event.reason == reason
+        assert event.department_id == h.seed["department_id"] and event.organisation_id == h.seed["organisation_id"]
+        assert event.schema_version == 1 and event.outcome == "success"
+        assert event.request_id == event.correlation_id == generic.request_id
+        assert event.trace_id == generic.trace_id
+        assert event.ip_address == generic.ip_address and event.user_agent == generic.user_agent
+        assert event.before_summary is None and event.after_summary is None
+        assert event.detail == {"batch_id": reply["batch_id"], "receipt_id": reply["receipt_id"]}
+
+
 @pytest.mark.parametrize("decision", ["approve", "reject"])
 def test_mixed_sources_reply_audit_and_idempotency(database, decision):
     h = database
     rows = [request_row(h), pattern_row(h)]
     key = str(uuid.uuid4())
     inputs_before = state(h)["inputs"]
+    h.client("admin").headers["x-trace-id"] = "mixed-decide"
     reply = decide(h, rows, decision, "admin", key=key)
     assert reply["count"] == 2 and reply["batch_id"] and reply["receipt_id"]
     assert [r["source"] for r in reply["records"]] == ["request", "pattern"]
@@ -145,17 +176,7 @@ def test_mixed_sources_reply_audit_and_idempotency(database, decision):
                           "leave_type_id", "leave_type_name"):
                 assert patch[field] == current[field]
     with transaction(h.app.state.engine) as db:
-        events = list(db.scalars(select(m.AuditEvent).where(m.AuditEvent.target_id.in_([r["id"] for r in rows]))))
-        decisions = [e for e in events if e.action in ("request.decide", "availability_pattern.decide")]
-        assert len(decisions) == 2
-        assert {e.action for e in decisions} == {"request.decide", "availability_pattern.decide"}
-        assert all(e.reason == REASON and e.actor_id == h.seed["identities"]["admin"]
-                   and e.detail["batch_id"] == reply["batch_id"] and e.detail["receipt_id"] == reply["receipt_id"]
-                   for e in decisions)
-        assert all("Fictional confidential request" not in json.dumps(e.detail) for e in events)
-        generic = db.scalars(select(m.AuditEvent).where(m.AuditEvent.action == "request.decide_many")).one()
-        assert generic.detail["receipt_id"] == reply["receipt_id"]
-        assert generic.detail["batch_id"] == reply["batch_id"] and generic.detail["count"] == 2
+        assert_mixed_batch_audit(db, h, rows, reply, "decide", REASON)
         if decision == "reject":
             assert list(db.scalars(select(m.Availability).where(m.Availability.request_id.in_([r["id"] for r in rows])))) == []
     before = state(h)
@@ -164,17 +185,21 @@ def test_mixed_sources_reply_audit_and_idempotency(database, decision):
     h.command("admin", "request.decide_many", {"items": [item(r) for r in rows], "decision": decision,
               "reason": "Different content"}, key=key, status=409)
     assert state(h) == before
-    undone = h.command("admin", "request.undo", {"batch_id": reply["batch_id"], "reason": "Undo mixed batch"})
+    undo_key = str(uuid.uuid4())
+    undo_payload = {"batch_id": reply["batch_id"], "reason": "Undo mixed batch"}
+    h.client("admin").headers["x-trace-id"] = "mixed-undo"
+    undone = h.command("admin", "request.undo", undo_payload, key=undo_key)
+    assert undone["batch_id"] == reply["batch_id"] and undone["receipt_id"] != reply["receipt_id"]
     assert (undone["input_revision"], undone["availability_revision"]) == tuple(v + 1 for v in expected_inputs)
     assert undone["counts"]["to_decide"] == h.get("admin", "/api/requests/all")["counts"]["to_decide"]
     assert [r["source"] for r in undone["records"]] == ["request", "pattern"]
     assert [r["status"] for r in undone["records"]] == ["submitted", "proposed"]
     assert all(r["stage"] == "waiting" and r["decided_by"] is None for r in undone["records"])
+    before = state(h)
+    assert h.command("admin", "request.undo", undo_payload, key=undo_key) == undone
+    assert state(h) == before
     with transaction(h.app.state.engine) as db:
-        generic = db.scalars(select(m.AuditEvent).where(m.AuditEvent.action == "request.undo",
-                                                       m.AuditEvent.target_id.is_(None))).one()
-        assert generic.detail["receipt_id"] == undone["receipt_id"]
-        assert generic.detail["batch_id"] == reply["batch_id"] and generic.detail["count"] == 2
+        assert_mixed_batch_audit(db, h, rows, undone, "undo", undo_payload["reason"])
 
 
 def test_coordinator_overtime_batch_receipt_and_replay(database):

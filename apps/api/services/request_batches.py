@@ -5,6 +5,7 @@ from apps.api import models as m
 from apps.api.auth import held_roles, require_role
 from apps.api.errors import Problem, require
 from . import availability, availability_patterns, independence, leave_types
+from .audit_log import record_event
 from .common import bump_inputs
 
 
@@ -82,14 +83,13 @@ def _apply(db, actor, items, reason, decision, batch_id, approval_context=None):
                         **({"retracted_availability": reply["retracted_availability"]} if "retracted_availability" in reply else {}),
                         "stage": (availability.PATTERN_STAGE if pattern else availability.REQUEST_STAGE)[row["status"]],
                         "record_id": None, "record_revision": None, "record_retracted": None})
-        db.add(m.AuditEvent(department_id=actor.department_id, actor_id=actor.identity_id,
-                            action=command.kind, target_id=item.id, reason=reason,
-                            detail={"batch_id": batch_id, "receipt_id": db.info.get("receipt_id"),
-                                    **({"leave_balance_overdrawn": True} if reply.get("leave_balance_overdrawn") else {}),
-                                    **({"self_approved": used} if (used := db.info.pop("self_approved", None)) else {}),
-                                    **({"entered_on_behalf_by": sorted(enterers)}
-                                       if (enterers := db.info.pop("entered_on_behalf_by", None)) else {})},
-                            correlation_id=db.info.get("correlation_id") or "bulk-preview"))
+        record_event(db, actor, command.kind, target_id=item.id, reason=reason,
+                     detail={"batch_id": batch_id, "receipt_id": db.info.get("receipt_id"),
+                             **({"leave_balance_overdrawn": True} if reply.get("leave_balance_overdrawn") else {}),
+                             **({"self_approved": used} if (used := db.info.pop("self_approved", None)) else {}),
+                             **({"entered_on_behalf_by": sorted(enterers)}
+                                if (enterers := db.info.pop("entered_on_behalf_by", None)) else {})},
+                     correlation_id=db.info.get("correlation_id") or "bulk-preview")
     return {"batch_id": batch_id, "records": records, "count": len(records), "affected_count": affected}, inputs_changed
 
 

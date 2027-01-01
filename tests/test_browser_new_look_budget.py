@@ -6,6 +6,7 @@ allowance for a slow machine: the nightly report gives the machine's own speed b
 Golden clinics also report single-sample navigation and assignment times to visible DOM at three sizes.
 These observations have no pass/fail time budget."""
 import json
+import re
 from statistics import median
 from time import perf_counter
 
@@ -119,7 +120,8 @@ WATCH_DOM = """(selector, click = true) => {
     const entries = [];
     const resources = new PerformanceObserver(list => entries.push(...list.getEntries()));
     resources.observe({type: 'resource', buffered: true});
-    window.timings = () => [...entries, ...resources.takeRecords()];
+    // Keep pending entries for subsequent counts against the same visibility mark.
+    window.timings = () => { entries.push(...resources.takeRecords()); return entries; };
     if (selector) watch(0);
   }
 }"""
@@ -196,20 +198,39 @@ def golden_clinic(h, size, record_property):
     return draft, sessions
 
 
+def check_admin_settings(page, selector, record_property):
+    field = page.locator(selector)
+    expect(field).to_be_editable()
+    expect(field).to_have_value(re.compile(r'\S'))
+    counts = page.evaluate("""() => {
+      const paths = window.timings().filter(r => r.responseEnd <= window.sample.end)
+        .map(r => new URL(r.name)).filter(url => url.origin === location.origin).map(url => url.pathname);
+      const count = path => paths.filter(p => p === path).length;
+      return {me: count('/api/me'), catalogues: count('/api/catalogues'), directory: count('/api/directory'),
+              workspaces: count('/api/workspaces'), agent_grants: count('/api/agent-grants')};
+    }""")
+    for key, value in counts.items():
+        record_property(f'cold_admin_settings_{key}_count', value)
+    assert counts['me'] > 0 and counts['catalogues'] > 0, counts
+
+
 @pytest.mark.parametrize('size', ['s', 'm', 'l'])
 def test_golden_clinic_routes_and_consecutive_saves(browser, live_server, h, record_property, size):  # noqa: F811
     """Fresh signed-in contexts (browser cold, server shared), then two edits in the same Week."""
     draft, sessions = golden_clinic(h, size, record_property)
     # Wednesday has two places so the next edit also exercises leaving the filtered People tray.
     targets = [sessions['clinic-0-mid', day(offset)]['id'] for offset in (2, 3)]
-    auth = storage_state(live_server, h.client('coordinator').cookies, harness=h, role='coordinator')
-    assert auth is not None
+    auth = {role: storage_state(live_server, h.client(role).cookies, harness=h, role=role)
+            for role in ('coordinator', 'admin')}
+    assert all(auth.values())
     grid = '#schedule-view:not([data-reading])'
     edit = f"{day(2)}?edit={draft['id']}&look=new"
     routes = [
         ('month', f'schedule/month/{edit}', f'{grid} .wl-month .wl-line[data-session]'),
         ('people_days', f'schedule/people/{edit}', f'{grid} .people-grid [data-row-person]'),
         ('settings', 'configuration', '.setup-steps'),
+        ('admin_settings', 'configuration/department',
+         '.config-pane[data-kind=department] [data-setting=department_name] input:read-write:valid'),
         ('requests', 'requests', '.requests .dt-body[aria-busy=false]'),
         ('rules', 'rules?look=new', '.wr-item[data-rule]'),
         ('people', 'people', 'tbody tr[data-row]'),
@@ -218,7 +239,8 @@ def test_golden_clinic_routes_and_consecutive_saves(browser, live_server, h, rec
     ]
     for name, route, content in routes:
         selector = f'#main[data-loaded-view="{loaded_page(route)}"] {content}'
-        context = new_context(browser, storage_state=auth, todays_look=False)
+        role = 'admin' if name == 'admin_settings' else 'coordinator'
+        context = new_context(browser, storage_state=auth[role], todays_look=False)
         try:
             context.add_init_script(f'({WATCH_DOM})({json.dumps(selector)}, false)')
             page = open_app(context, live_server, route)
@@ -228,6 +250,8 @@ def test_golden_clinic_routes_and_consecutive_saves(browser, live_server, h, rec
             assert scripts > 0
             record_property(f'cold_{name}_scripts', scripts)
             expect(page.locator('#main [role=alert]')).to_have_count(0)
+            if name == 'admin_settings':
+                check_admin_settings(page, selector, record_property)
             if name == 'week':
                 reads_settled(page)
                 saved = assign_twice(page, targets, record_property)

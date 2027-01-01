@@ -902,9 +902,14 @@
     "review": "Creates only the empty accounting calendars table, its indexes, range guards and forced tenant policies. No existing rows change. Forward-only recovery retains all calendar revisions.",
     "sha256": "ebc4ab10f6747b72fddcef072b2dfca695b7668a25f38de91f64ba89a4a34f2b"
   },
-  "0206_organisation_closure": {
+  "0198_audit_envelope": {
+    "class": "additive",
+    "review": "Adds nullable expand-only standardized audit envelope columns and indexes without changing legacy fields or retained rows. New canonical writers populate tenant and request metadata during the contract window.",
+    "sha256": "5ee19360c775da1ceb35b5b170973abe787957335c9d6161cb56ff83509af91f"
+  },
+  "0210_organisation_closure": {
     "class": "destructive",
-    "sha256": "1005657661efd5b238d17310b18cd4a155ea828dd7d765fb941a3b2ef841c4fd",
-    "review": "Adds forward-only organisation closure state, the nullable verified export artifact and append-only closure evidence. No existing rows are rewritten and no migration-time purge runs. The deferred worker purge is separately gated by a customer export and a grace period."
+    "sha256": "a0af505b8c90d05e785372d57c2594cd8f3dacc4d7ef12096a73ffcb4367a83a",
+    "review": "Adds forward-only organisation closure state, the nullable export artifact and append-only closure evidence. No existing rows are rewritten and no migration-time purge runs. Purge and retention expiry are disabled pending legal hold integration."
   }
 }

@@ -466,7 +466,21 @@ RULE_MARKS = """async ([extra, check]) => {
     }
     if (main.dataset.rkRules === undefined) throw new Error('Rule mark sweep did not finish');
   };
+  // Before the map is requested, only the mount and the selection bar replacement can schedule a sweep.
+  const measure = performance.measure;
+  let mountSweeps = 0;
   try {
+    performance.measure = function(name, ...args) {
+      if (name === 'rk-decorate') mountSweeps++;
+      return measure.call(this, name, ...args);
+    };
+    const bar = document.createElement('div');
+    main.append(bar);
+    m.mountRules(ctx, data, body, main, hooks);
+    bar.replaceWith(document.createElement('div'));
+    await Promise.resolve();  // deliver child-list mutations before queuing the frame checkpoint
+    await new Promise(requestAnimationFrame);
+    performance.measure = measure;
     const loaded = await m.loadRuleMap(data);
     let markerReads = 0;
     for (const [index, marker] of loaded.markers.entries()) {
@@ -497,8 +511,8 @@ RULE_MARKS = """async ([extra, check]) => {
       targets.forEach((t, i) => {const want = old(t), got = nodes[i].querySelector(':scope>.rk-mark');
         if ((want.length ? label(want) : null) !== (got ? got.getAttribute('aria-label') : null)) differences++;});
     }
-    return {markerReads: Math.max(...runs), marked: main.querySelectorAll('.rk-mark').length, differences};
-  } finally {window.fetch = real; body.remove();}
+    return {mountSweeps, markerReads: Math.max(...runs), marked: main.querySelectorAll('.rk-mark').length, differences};
+  } finally {performance.measure = measure; window.fetch = real; body.remove();}
 }"""
 
 
@@ -510,6 +524,7 @@ def test_rule_marks_sweep_reads_indexes_not_every_mark_per_node(browser, live_se
         navigate(page, 'people')
         few = page.evaluate(RULE_MARKS, [0, True])
         many = page.evaluate(RULE_MARKS, [6000, False])
+        assert few['mountSweeps'] == many['mountSweeps'] == 1, (few, many)
         assert few['differences'] == 0 and few['marked'] > 300, few
         assert many['marked'] == few['marked'], (few, many)  # the extra marks name no session on screen
         assert few['markerReads'] <= 2 * 600, few

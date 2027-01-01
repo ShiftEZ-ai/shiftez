@@ -17,10 +17,10 @@ from sqlalchemy.exc import DBAPIError
 from migrations import safety, writer
 from migrations.sql_safety import transaction_control
 from scripts import manage, preflight
-from . import test_postgres_roles
+from . import test_postgres_roles as pg_roles
 
-runtime = test_postgres_roles.runtime
-runtime_preflight_root = test_postgres_roles.runtime_preflight_root
+runtime = pg_roles.runtime
+runtime_preflight_root = pg_roles.runtime_preflight_root
 
 SOURCE = "revision = 'next'\ndown_revision = 'prior'\nSAFETY_CLASS = 'destructive'\n"
 DIGEST = sha256(SOURCE.encode()).hexdigest()
@@ -416,20 +416,20 @@ def test_postgres_transaction_break_or_bad_final_head_rolls_back(approved_databa
 @pytest.mark.postgres
 def test_postgres_current_head_needs_both_runtime_checks(pg, runtime, runtime_preflight_root,
                                                        common_passwords_file, monkeypatch):
-    from .test_deployment_preflight import clean_env, production
+    from apps.api.settings import Settings
+    from .test_deployment_preflight import production_env
 
     users = runtime_preflight_root / 'users.yml'
     users.write_text('{}')
     head = preflight.supported_revision(runtime_preflight_root / 'migrations')
     with monkeypatch.context() as env:
-        clean_env(env)
+        production_env(env, users, ROTA_COMMON_PASSWORDS_FILE=str(common_passwords_file))
+        base = Settings.from_env()
         for engine, is_worker, allowed in (
             (runtime.app.state.engine, False, True), (runtime.worker_engine, True, True),
             (pg.app.state.engine, False, False), (pg.app.state.engine, True, False),
         ):
-            settings = production(database_url=engine.url.render_as_string(hide_password=False),
-                                  identity_users_file=str(users), common_passwords_file=str(common_passwords_file),
-                                  fmuc_data_key='01' * 32)
+            settings = replace(base, database_url=engine.url.render_as_string(hide_password=False))
             result = preflight.inspect(settings, connect=True, require_production=True, worker=is_worker,
                                        root=runtime_preflight_root, target_revision=head)
             checks = {check['check']: check['status'] for check in result['checks']}

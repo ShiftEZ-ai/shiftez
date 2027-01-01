@@ -74,8 +74,8 @@ def worker_state(db, now):
             "worker_last_seen_age_seconds": age_seconds,
             "workers_running": 0,
         }
-    latest = latest_worker_heartbeat(db, now)
-    if latest is None or _label(latest.release) == UNKNOWN:
+    release = db.scalar(_latest_worker_query(cutoff, m.WorkerHeartbeat.release))
+    if _label(release) == UNKNOWN:
         return {
             "worker_liveness": "running",
             "worker_health": UNKNOWN,
@@ -92,11 +92,17 @@ def worker_state(db, now):
     }
 
 
+def _latest_worker_query(cutoff, *columns):
+    worker = m.WorkerHeartbeat
+    return (select(*columns).where(worker.last_seen_at >= cutoff)
+            .order_by(worker.last_seen_at.desc(), worker.worker_id.asc()).limit(1))
+
+
 def latest_worker_heartbeat(db, now):
     """Return the latest fresh job-worker report, or None when no job worker is currently live."""
-    return db.execute(select(m.WorkerHeartbeat.worker_id, m.WorkerHeartbeat.release, m.WorkerHeartbeat.last_seen_at)
-                      .where(m.WorkerHeartbeat.last_seen_at >= worker_heartbeat_cutoff(db, now))
-                      .order_by(m.WorkerHeartbeat.last_seen_at.desc(), m.WorkerHeartbeat.worker_id.asc()).limit(1)).first()
+    worker = m.WorkerHeartbeat
+    return db.execute(_latest_worker_query(worker_heartbeat_cutoff(db, now), worker.worker_id,
+                                           worker.release, worker.last_seen_at)).first()
 
 
 def _parse_attempt_history(raw_history):

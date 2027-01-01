@@ -135,17 +135,26 @@ def test_overview_reports_release_workers_and_each_organisation(world):
     assert rows[h.seed["organisation_id"]]["jobs"]["failed_jobs_24h"] == 1
 
 
-def test_unclaimed_validation_expires_on_read_without_changing_its_stored_state(world):
+@pytest.mark.parametrize("timeout, expiry_age, counted", [
+    (180, timedelta(seconds=1), True),
+    (180, timedelta(hours=23, minutes=58), True),
+    (37, timedelta(days=1, seconds=-1), True),
+    (37, timedelta(days=1), True),
+    (37, timedelta(days=1, seconds=1), False),
+])
+def test_unclaimed_validation_expires_on_read_without_changing_its_stored_state(world, timeout, expiry_age, counted):
     h = world
+    object.__setattr__(h.settings, "worker_heartbeat_max_age_seconds", timeout)
     with transaction(h.app.state.engine, write=True) as db:
         check = m.Job(department_id=h.second["department_id"], workspace_id=h.second["workspace"],
                       requested_by=h.second["identities"]["b_coordinator"], kind="validation", status="queued",
-                      created_at=m.now() - timedelta(seconds=h.settings.worker_heartbeat_max_age_seconds + 1),
+                      created_at=m.now() - expiry_age - timedelta(seconds=timeout),
                       input_fingerprint="e" * 64, input_snapshot={"validation_request_key": "synthetic"})
         db.add(check)
     rows = h.get("operator", PATH)["organisations"]
     jobs = next(row["jobs"] for row in rows if row["id"] == h.second["organisation_id"])
-    assert (jobs["queued"], jobs["failed_jobs_24h"]) == (1, 2)
+    # The fixture also has one queued generation and one old job that completed recently.
+    assert (jobs["queued"], jobs["failed_jobs_24h"]) == (1, 1 + counted)
     with transaction(h.app.state.engine) as db:
         assert db.get(m.Job, check.id).status == "queued"
 
@@ -189,6 +198,8 @@ def test_private_columns_are_never_selected_and_health_is_read_only(world):
         event.remove(engine, "before_cursor_execute", capture)
     reads = [sql for sql in statements if re.search(r"FROM (jobs|outbox|rate_limits|people|organisation_subscriptions)\b", sql)]
     assert len([sql for sql in reads if "FROM jobs" in sql]) == 2
+    worker_columns = [sql.partition("FROM ")[0] for sql in statements if "FROM worker_heartbeats" in sql]
+    assert worker_columns and all("worker_id" not in columns for columns in worker_columns)
     private = ("outbox.payload", "outbox.last_error", "outbox.event_key", "jobs.input_snapshot", "jobs.result",
                "jobs.progress", "jobs.requested_by", "jobs.resume_state", "jobs.error_code", "rate_limits.key_hash",
                "departments.name", "workspaces.name", "people.display_name")

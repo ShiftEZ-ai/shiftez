@@ -39,7 +39,10 @@ def _faults(engine):
 def _jobs(db, organisation_id, now, since):
     job = m.Job
     status = reported_job_status(db, now)
-    recent = func.coalesce(job.completed_at, job.created_at).between(since, now)
+    recorded_failure = and_(job.status == "failed", func.coalesce(job.completed_at, job.created_at).between(since, now))
+    # An unclaimed validation fails one heartbeat window after it was queued.
+    expired_in_window = and_(job.status == "queued", status == "failed",
+                             job.created_at >= operations.worker_heartbeat_cutoff(db, since))
     # Keep the mapped entity in FROM so the shared workspace filter covers the aggregates too.
     row = db.execute(select(
         func.count().filter(status == "queued").label("queued"),
@@ -48,10 +51,10 @@ def _jobs(db, organisation_id, now, since):
         func.count().filter(job.status == "running", expired_lease(now)).label("expired_running_job_leases"),
         func.count().filter(job.status == "running", job.started_at.is_(None)).label("running_jobs_without_lease_start"),
         func.count().filter(waiting_for_recovery()).label("jobs_waiting_for_recovery"),
-        func.count().filter(status == "failed", recent).label("failed_jobs_24h"),
+        func.count().filter(or_(recorded_failure, expired_in_window)).label("failed_jobs_24h"),
     ).select_from(job).join(m.Department, m.Department.id == job.department_id).where(
         m.Department.organisation_id == organisation_id,
-        or_(job.status.in_(("queued", "running")), and_(job.status == "failed", recent)))).one()
+        or_(job.status.in_(("queued", "running")), recorded_failure))).one()
     values = row._asdict()
     oldest = values.pop("oldest")
     return s.ConsoleJobs(**values, oldest_queued_job_age_seconds=_age(now, oldest))

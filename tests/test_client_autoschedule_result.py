@@ -612,13 +612,55 @@ def test_a_run_that_placed_nothing_lists_no_stage_and_no_score_row(client_module
     assert 'Schedule score' not in got['text'] and 'better one may exist' not in got['text'].lower()
 
 
-@pytest.mark.parametrize(('status', 'tone'), [('OPTIMAL', 'ok'), ('FEASIBLE', 'warn'), ('INFEASIBLE', 'err'), ('UNKNOWN', 'neutral')])
+@pytest.mark.parametrize(('status', 'tone'), [
+    ('OPTIMAL', 'ok'), ('FEASIBLE', 'warn'), ('INFEASIBLE', 'err'),
+    ('MODEL_INVALID', 'err'), ('UNKNOWN', 'neutral'),
+])
 def test_receipt_badges_the_true_cp_sat_status(client_modules, status, tone):
     got = stages(client_modules, {'status': 'candidate_feasible', 'solver_status': status,
                                   'generation_outcome': {'status': status}})
     assert got['status'] == 'badge ' + tone
     assert got['rows'] is None  # a result without stage rows lists none
     assert got['text'].startswith(f'Solver status: {status}')
+
+
+@pytest.mark.parametrize('result', [
+    {
+        'status': 'model_invalid', 'solver_status': 'MODEL_INVALID', 'change_count': 0,
+        'search_stop': {'reason': 'failed'},
+        'generation_outcome': {
+            'status': 'MODEL_INVALID', 'candidate': 'none', 'optimality_proven': False,
+        },
+    },
+    {
+        'status': 'model_invalid', 'solver_status': 'MODEL_INVALID', 'change_count': 0,
+        'search_stop': {'reason': 'failed'},
+        'generation_outcome': {
+            'status': 'UNKNOWN', 'candidate': 'none', 'optimality_proven': False,
+        },
+    },
+    {
+        'status': 'model_invalid', 'solver_status': 'UNKNOWN', 'change_count': 0,
+        'search_stop': {'reason': 'failed'},
+        'generation_outcome': {
+            'status': 'UNKNOWN', 'candidate': 'none', 'optimality_proven': False,
+        },
+    },
+    {
+        'status': 'model_invalid', 'solver_status': 'MODEL_INVALID', 'change_count': 0,
+        'search_stop': {'reason': 'failed'},
+    },
+], ids=['canonical', 'legacy-unknown-outcome', 'legacy-unknown-model', 'no-outcome'])
+def test_solver_receipt_preserves_model_invalid_without_collapsing_to_unknown(
+        client_modules, result):
+    got = stages(client_modules, result)
+    assert got['status'] == 'badge err'
+    expected = (
+        'Solver status: MODEL_INVALID · Stop reason: stopped by an error'
+        ' · no score: nothing placed'
+    )
+    assert got['text'].startswith(expected)
+    assert receipt_tip(client_modules, result) is None
 
 
 def test_solver_receipt_reports_valid_feasible_without_proven_best(client_modules):
@@ -773,7 +815,7 @@ def test_only_who_may_change_the_draft_gets_a_control_that_changes_it_on_the_cla
     got = run(client_modules, toggle + "const {el,button}=await import(new URL('dom.js',a.modules).href),clashCard=m.clashCard,facts={conflict:a.conflict};let edits=false,pages=false;"
               "const may=p=>{if(p!=='planning.draft')throw Error(p);return edits;},allowed=()=>pages,find=(k,id)=>({name:'Rule '+id}),name=(k,id)=>k+' '+id,"
               "openRuleSource=async()=>{},openFiltered=()=>{},navigate=()=>{},setUpRun=()=>{},refresh=async()=>{},reportError=()=>{},fillRest=()=>{},latest={},close=()=>{},"
-              "exceptionButton=()=>button('Allow an exception…',()=>{});" + source
+              "findingDays=()=>({day:'2026-10-05',until:'2026-10-05'}),zone=()=>'UTC',exceptionButton=()=>button('Allow an exception…',()=>{});" + source
               + ";const read=n=>({text:n.textContent,controls:n.all().filter(x=>['button','input','textarea','select'].includes(x.tag)&&!('help' in x.dataset)).map(x=>x.tag==='button'?x.textContent:x.tag),"
               "headings:n.all().filter(x=>x.tag==='h3').map(x=>x.textContent),empty:n.all().filter(x=>['ul','section','li'].includes(x.tag)&&!x.textContent).length});"
               "console.log(JSON.stringify(a.people.map(([e,data,p])=>{edits=e;pages=p;const now=data,rota=data,applied=false,o={strict:false},stale='x',act=true;return ["
@@ -1128,3 +1170,16 @@ console.log(JSON.stringify({{plain:[held,gap],errors:errors.map(e=>e.message),re
     assert {name, room, 'rank 10', '1 of 3 places filled', 'deficit 2, limit 1'} <= set(got['review'])
     assert got['review'].count(name) == 2
     assert not any(mark in text for text in got['texts'] for mark in '\u2068\u2069')
+
+
+def test_a_result_says_who_in_the_rota_has_no_rest_or_hours_limit(client_modules):
+    reach = {'mandatory': True, 'advised': False, 'people': 9, 'without': 0, 'partly': 0}
+    runs = [{**reach, 'mandatory': False, 'people': 0}, {**reach, 'mandatory': False, 'advised': True, 'people': 0},
+            {**reach, 'without': 3}, reach, None]  # None: a result from before the count
+    got = run(client_modules, "const words=n=>n?n.textContent:'';console.log(JSON.stringify([...a.runs.map(work_limits=>"
+              "words(m.noLimitNote({summary:{work_limits}},()=>{}))),words(m.noLimitNote({summary:{work_limits:a.runs[0]}})),"
+              "words(m.noLimitNote({})),words(m.noLimitNote({status:'candidate_feasible'})),words(m.noLimitNote({status:'requirements_conflict'}))]));", {'runs': runs})
+    assert got == ['No rest or hours limit yetOpen rules', 'Rest and hours limits are advice onlyOpen rules',
+                   '3 of 9 people have no rest or hours limitOpen rules', '',
+                   'Rest and hours limits could not be counted for this resultOpen rules', 'No rest or hours limit yet', '',
+                   'Rest and hours limits could not be counted for this result', '']  # a stopped run keeps no summary

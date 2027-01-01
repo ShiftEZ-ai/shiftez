@@ -15,7 +15,7 @@ def selected_calendar(h):
     return chosen
 
 
-def partial_quota(h, selected):
+def partial_quota(h, selected, severity='mandatory'):
     if selected:
         calendar_id = selected_calendar(h)['id']
     else:
@@ -24,14 +24,14 @@ def partial_quota(h, selected):
     person = h.seed['people'][0]
     policy = h.policy({'kind': 'block_quota', 'starts_on': '2026-09-27', 'ends_on': '2026-10-04',
         'window_alignment': 'calendar_week', 'metric': 'duties', 'comparison': 'range',
-        'amount': 6, 'maximum_amount': 6}, {'person_id': person})
+        'amount': 6, 'maximum_amount': 6}, {'person_id': person}, severity=severity)
     proration = {'configured_amount': 6, 'amount': 2, 'working_days': 1, 'full_working_days': 5,
         'starts_on': '2026-09-27', 'ends_on': '2026-10-04', 'calendar_id': calendar_id, 'rounding': 'up'}
     return policy, person, proration
 
 
-def partial_rota(h, selected=True):
-    policy, person, proration = partial_quota(h, selected)
+def partial_rota(h, selected=True, severity='mandatory'):
+    policy, person, proration = partial_quota(h, selected, severity)
     workspace = h.workspace('Partial week quota API', '2026-10-01', proration['ends_on'])
     return workspace, policy, person, proration
 

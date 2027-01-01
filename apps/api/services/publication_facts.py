@@ -1,0 +1,168 @@
+"""Small facts read from inside a publication, kept per process so that later reads need not open it again.
+
+A publication's snapshot and check never change (the database refuses it), so a kept fact never expires; only the number
+of entries is bounded. Nothing here decides who may see a publication: callers pass publications their reader may see."""
+from collections import OrderedDict
+from threading import Lock
+from weakref import ref
+
+_LIMIT = 4096
+_publication_facts: OrderedDict = OrderedDict()
+_LOCK = Lock()
+
+
+def _held(db, publications, fact):
+    engine = ref(db.get_bind().engine)
+    keys = {p.id: (engine, p.department_id, p.id, fact) for p in publications}
+    found = {}
+    with _LOCK:
+        for pid, key in keys.items():
+            if key in _publication_facts:
+                _publication_facts.move_to_end(key)
+                found[pid] = _publication_facts[key]
+    return keys, found
+
+
+def _keep(keys, values):
+    with _LOCK:
+        for key in [key for key in _publication_facts if key[0]() is None]:
+            del _publication_facts[key]
+        for pid, value in values.items():
+            _publication_facts[keys[pid]] = value
+        while len(_publication_facts) > _LIMIT:
+            _publication_facts.popitem(last=False)
+
+
+def _one(db, publication, fact, read):
+    keys, found = _held(db, [publication], fact)
+    if publication.id not in found:
+        found[publication.id] = read()
+        _keep(keys, found)
+    return found[publication.id]
+
+
+def _normalize_valid(value):
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, int) and value in (0, 1):
+        return bool(value)
+    return False
+
+
+def _facts_from_validation(validation):
+    """Total normalizer for (issued_valid, issued_score) from any stored validation JSON shape."""
+    if not isinstance(validation, dict):
+        return False, None
+    valid = _normalize_valid(validation.get('valid'))
+    if validation.get('scope'):
+        return valid, None
+    score = validation.get('score')
+    if not isinstance(score, dict) or score.get('score') is None:
+        return valid, None
+    if 'coverage' in validation:
+        coverage = validation['coverage']
+        if not isinstance(coverage, list) or not any(
+            isinstance(row, dict) and row.get('status') not in {'cancelled', 'closed'}
+            for row in coverage
+        ):
+            return valid, None
+    return valid, score['score']
+
+
+def _read_issued_valid(db, publication):
+    from sqlalchemy import JSON, case, cast, null, select
+    from sqlalchemy.inspection import inspect
+    from apps.api import models as m
+    from apps.api.snapshots import holds_escaped_nul
+
+    state = inspect(publication, raiseerr=False)
+    if state is not None and 'validation' not in state.unloaded:
+        return _facts_from_validation(publication.validation)[0]
+    P = m.Publication
+    pg = db.get_bind().dialect.name == 'postgresql'
+    escaped = holds_escaped_nul(db, P.validation)
+    valid_col = case((~escaped, P.validation['valid']), else_=cast(null(), JSON)) if pg else P.validation['valid']
+    scope = (P.id == publication.id, P.department_id == publication.department_id)
+    row = db.execute(select(escaped, valid_col).where(*scope)).first()
+    if row is None:
+        return None
+    has_nul, valid = row
+    if has_nul:
+        return _facts_from_validation(db.scalar(select(P.validation).where(*scope)))[0]
+    return _normalize_valid(valid)
+
+
+def _read_issued_score(db, publication):
+    from sqlalchemy import JSON, case, cast, column, exists, false, func, literal, null, or_, select
+    from sqlalchemy.inspection import inspect
+    from apps.api import models as m
+    from apps.api.snapshots import holds_escaped_nul
+
+    state = inspect(publication, raiseerr=False)
+    if state is not None and 'validation' not in state.unloaded:
+        return _facts_from_validation(publication.validation)[1]
+    P = m.Publication
+    pg = db.get_bind().dialect.name == 'postgresql'
+    escaped = holds_escaped_nul(db, P.validation)
+    scope = (P.id == publication.id, P.department_id == publication.department_id)
+    if pg:
+        score_col = case((~escaped, P.validation['score']['score']), else_=cast(null(), JSON))
+        scope_col = case((~escaped, P.validation['scope']), else_=cast(null(), JSON))
+        has_cov_col = case((~escaped, func.json_typeof(P.validation['coverage']).is_not(None)), else_=false())
+        cov_arr = case(
+            (escaped, literal([], JSON)),
+            (func.json_typeof(P.validation['coverage']) == 'array', P.validation['coverage']),
+            else_=literal([], JSON),
+        )
+        elem = func.json_array_elements(cov_arr).table_valued(
+            column('value', JSON), joins_implicitly=True,
+        ).alias('cov_row')
+        is_obj = func.json_typeof(elem.c.value) == 'object'
+        status_text = elem.c.value['status'].as_string()
+    else:
+        score_col = P.validation['score']['score']
+        scope_col = P.validation['scope']
+        has_cov_col = func.json_type(P.validation, '$.coverage').is_not(None)
+        cov_arr = case(
+            (func.json_type(P.validation, '$.coverage') == 'array', func.json_extract(P.validation, '$.coverage')),
+            else_=literal('[]'),
+        )
+        elem = func.json_each(cov_arr).table_valued(
+            column('value', JSON), column('type'), joins_implicitly=True,
+        ).alias('cov_row')
+        is_obj = elem.c.type == 'object'
+        status_text = case((is_obj, func.json_extract(elem.c.value, '$.status')))
+    has_active_col = exists(
+        select(literal(1)).select_from(elem).correlate(P).where(
+            is_obj,
+            or_(status_text.is_(None), status_text.notin_(('cancelled', 'closed'))),
+        )
+    )
+    row = db.execute(
+        select(escaped, score_col, scope_col, has_cov_col, has_active_col).select_from(P).where(*scope)
+    ).first()
+    if row is None:
+        return None
+    has_nul, score_value, check_scope, has_cov, has_active = row
+    if has_nul:
+        return _facts_from_validation(db.scalar(select(P.validation).where(*scope)))[1]
+    if check_scope or score_value is None:
+        return None
+    if has_cov and not has_active:
+        return None
+    return score_value
+
+
+def issued_counts(db, publication):
+    """The counts of the check it was issued with."""
+    from packages.domain.rota_summary import rota_summary
+    return dict(_one(db, publication, 'issued_counts', lambda: rota_summary(publication.validation)['issued_counts']))
+
+
+def issued_valid(db, publication):
+    return _one(db, publication, 'issued_valid', lambda: _read_issued_valid(db, publication))
+
+
+def issued_score(db, publication):
+    """The numeric schedule score of the check it was issued with, without loading the full validation blob."""
+    return _one(db, publication, 'issued_score', lambda: _read_issued_score(db, publication))

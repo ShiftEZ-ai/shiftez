@@ -475,6 +475,26 @@ def test_department_people_table_uses_server_line_identity_and_omits_inherited_c
     assert all(row['kind'] != 'person' or row['cells'] for row in table['rows'])
 
 
+def test_department_people_table_does_not_promote_programme_line_to_everyone(h):
+    """A programme audience is resolved per person before matrix precedence is applied."""
+    day = h.get('coordinator', '/api/rules/catalogue')['day']
+    member, non_member = h.seed['people'][:2]
+    programme = h.configure('programmes', {'name': 'Synthetic matrix programme',
+                                           'starts_on': '2020-01-01'})['record']
+    h.configure('programme_memberships', {'person_id': member, 'programme_id': programme['id'],
+                                          'starts_on': '2020-01-01', 'ends_on': '9999-12-31'})
+    scoped = line(who={'conditions': [{'field': 'programme_ids', 'values': [programme['id']]}]},
+                  numbers={'max': {'value': 1, 'level': 'mandatory'}})
+    approve(h, propose(h, 'workload_limit', [scoped], catalogue_version=2)['record'])
+    table = h.get('coordinator', f'/api/rules-explained?at={day}')['people_table']
+    cells = {row['id']: [cell for cell in row['cells'].values() if cell.get('line_id') == scoped['id']]
+             for row in table['rows'] if row['kind'] == 'person'}
+    assert cells.get(member)
+    assert not cells.get(non_member)
+    assert not [cell for row in table['rows'] if row['kind'] == 'everyone'
+                for cell in row['cells'].values() if cell.get('line_id') == scoped['id']]
+
+
 def test_department_people_table_lists_people_only_under_ranks_held_that_day(h):
     day = h.get('coordinator', '/api/rules/catalogue')['day']
     person = h.seed['people'][0]

@@ -14,7 +14,7 @@ from tests.outbox_support import process_one_after_undo as process_one
 from packages.contracts import schemas as s
 from .governance_support import identity
 from .test_email_delivery import smtp
-from .test_events import event, event_type, input_of, occurrences
+from .test_events import event, event_type, input_of, occurrences, value
 from .test_events import repeat
 
 
@@ -348,3 +348,19 @@ def test_maintained_event_sender_still_requires_organiser_and_configured_modes(h
     settings(h, smtp_enabled=False)
     rejected = sender_update(h, scope, current, {'description': 'Modes must still permit this sender'}, status=409)
     assert rejected['error']['code'] == 'EMAIL_SENDER_MODE'
+
+
+def test_an_event_with_its_own_sender_is_still_cancelled_after_a_mode_is_turned_off(h):
+    both = {'smtp_enabled': True, 'smtp_host': '127.0.0.1', 'sender_address': 'department@example.test',
+            'm365_enabled': True, 'm365_tenant_id': 'tenant.example', 'm365_client_id': 'client'}
+    settings(h, **both)
+    row = event(h, also_email=True, email_sender='smtp')
+    settings(h, **{**both, 'm365_enabled': False})
+    occurrence = occurrences(h)[0]
+    changed = h.command('coordinator', 'event.occurrence.update', {'value': input_of(row, cancelled=True),
+        'reason': 'Synthetic cancellation'}, occurrence['id'], occurrence['revision'])['occurrence']
+    assert changed['cancelled']
+    # A new choice still needs both.
+    refused = h.command('coordinator', 'catalogue.create', {'catalogue': 'events', 'reason': 'Synthetic event',
+        'value': value(event_type(h), email_sender='smtp')}, status=409)
+    assert refused['error']['code'] == 'EMAIL_SENDER_MODE'

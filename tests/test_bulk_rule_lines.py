@@ -11,6 +11,7 @@ from packages.contracts import schemas as s
 from packages.contracts.rule_catalogue import RULE_CATALOGUE_V2
 from .test_bulk import REASON, preview
 from .test_rule_catalogue_api import approve, line, person, propose
+from .test_browser_rule_catalogue_v2 import line as v2line
 
 
 def _active(h, lines=()):
@@ -52,6 +53,44 @@ def test_workload_rule_first_version_and_additions_preview_waiting_and_apply_as_
     h.command("coordinator", "policy.activate", {"reason": REASON}, proposed["id"], proposed["revision"], status=403)
     with transaction(h.app.state.engine) as db:
         assert db.get(m.Policy, proposed["id"]).status == "proposed"
+
+
+def test_bulk_rule_line_preview_keeps_the_left_without_mandatory_number_warning(h):
+    one = h.seed["people"][0]
+    everyone = v2line({"max": {"value": 5, "level": "mandatory"}}, measure="duties", period={"kind": "calendar_week"})
+    policy = approve(h, propose(h, "workload_limit", [everyone], catalogue_version=2)["record"])
+    no_limit = {"id": str(uuid.uuid4()), "who": person(one),
+                "numbers": {"max": {"value": None}},
+                "measure": "duties", "period": {"kind": "calendar_week"}}
+    checked = preview(h, "coordinator", _body(policy, [no_limit]))
+    row = checked["items"][0]
+    found = row["leavers"]
+    assert row["result"] == "waiting"
+    assert found["complete"] and found["leave"]
+    leaving = next(x for x in found["leave"] if x["number"] == "max")
+    assert leaving["people"] == 1 and leaving["after"] == "nothing"
+    assert leaving["now"] == []
+
+
+def test_keep_previous_resolution_recomputes_leavers_from_resolved_lines(monkeypatch):
+    from types import SimpleNamespace
+    from apps.api.services import bulk_rule_lines
+
+    previous = [{"id": "old", "numbers": {"max": {"value": 5}}, "who": {"conditions": []}}]
+    added = [{"id": "new", "numbers": {"max": {"value": 3}}, "who": {"conditions": []}}]
+    proposal = {"catalogue_id": "workload_limit", "lines": [*previous, *added]}
+    policy = SimpleNamespace(definition={"rule": {"lines": previous}})
+    db = SimpleNamespace(info={})
+    checked = {"issues": [], "duplicates": [], "overlaps": [],
+               "leavers": {"complete": True, "leave": [], "join": []}}
+    monkeypatch.setattr(bulk_rule_lines, "tier", lambda line: 3)
+    monkeypatch.setattr(bulk_rule_lines.rule_catalogue, "check", lambda *args, **kwargs: checked)
+
+    resolved = bulk_rule_lines._resolve(db, object(), policy, proposal, previous, added,
+                                        [("old", "new")], "keep_previous_lines")
+
+    assert resolved["lines"] == previous
+    assert db.info["bulk_rule_leavers"] == checked["leavers"]
 
 
 @pytest.mark.parametrize("invalid", ["duplicate", "schema"])

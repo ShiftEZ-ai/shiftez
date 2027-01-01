@@ -125,14 +125,19 @@ def rank_code(value):
 
 def duplicate_rank_codes(db, actor):
     grouped = {}
-    for row in db.scalars(select(m.Category).where(m.Category.department_id == actor.department_id).order_by(m.Category.name, m.Category.id)):
-        value = record(row)
+    C = m.Category
+    for row_id, name, short_code, active, starts_on, ends_on in db.execute(
+        select(C.id, C.name, C.short_code, C.active, C.starts_on, C.ends_on)
+        .where(C.department_id == actor.department_id)
+        .order_by(C.name, C.id)
+    ):
+        value = {'name': name, 'short_code': short_code or ''}
         code = rank_code(value)
         if code:
-            grouped.setdefault(code, []).append({'id': row.id, 'name': row.name,
-                'short_code': value.get('short_code', ''), 'active': row.active,
-                'starts_on': value['starts_on'], 'ends_on': value['ends_on'],
-                'code_source': 'short_code' if value.get('short_code') else 'legacy_name'})
+            grouped.setdefault(code, []).append({'id': row_id, 'name': name,
+                'short_code': short_code or '', 'active': active,
+                'starts_on': json_value(starts_on), 'ends_on': json_value(ends_on),
+                'code_source': 'short_code' if short_code else 'legacy_name'})
     return {'department_id': actor.department_id,
             'duplicates': [{'short_code': code, 'ranks': grouped[code]} for code in sorted(grouped) if len(grouped[code]) > 1]}
 
@@ -317,8 +322,8 @@ def validate_references(db, actor, kind, value, existing_id=None, *, rotation_co
         if value.mentor_id:
             person_access(db, actor, value.mentor_id, department_people=department_people)
         cohort = scoped(db, m.Cohort, value.cohort_id, actor)
-        if value.service_id:
-            scoped(db, m.Service, value.service_id, actor)
+        for service_id in set(value.include_service_ids) | set(value.exclude_service_ids) | ({value.service_id} if value.service_id else set()):  # noqa: E501
+            scoped(db, m.Service, service_id, actor)
         require(cohort.starts_on <= value.starts_on and value.ends_on <= cohort.ends_on,
                 "ROTATION_WINDOW", "Rotation must lie within its cohort window")
         rotation_membership(db, actor, value.person_id, cohort.programme_id, value.starts_on, value.ends_on, rotation_context)
@@ -339,7 +344,8 @@ def validate_references(db, actor, kind, value, existing_id=None, *, rotation_co
         if value.programme_id:
             scoped(db, m.Programme, value.programme_id, actor)
         for cls, ids in ((m.RotationType, {b.rotation_type_id for b in value.blocks} - {None}),
-                         (m.Service, {b.service_id for b in value.blocks} - {None})):
+                         (m.Service, {service_id for b in value.blocks for service_id in
+                                      (b.include_service_ids + b.exclude_service_ids + ([b.service_id] if b.service_id else []))})):  # noqa: E501
             known = set(db.scalars(select(cls.id).where(cls.department_id == actor.department_id, cls.id.in_(ids)))) if ids else set()
             known -= {row.id for row in db.deleted if isinstance(row, cls)}
             require(known == ids, "NOT_FOUND", "Record not found", 404)
@@ -454,7 +460,25 @@ def write_catalogue(db, actor, command, update=False, *, preview_only=False, res
         payload.value = {**payload.value, 'definition': with_programme_limits(
             payload.value['definition'], {key: row.definition.get(key, off) for key, off in PROGRAMME_LIMITS_OFF.items()},
             (row.definition.get('supervision') or {}).get('programme_required', False))}
-    value = s.CATALOGUE_SCHEMAS[kind].model_validate(payload.value)
+    raw_value = dict(payload.value)
+    if kind == 'rotations' and row is not None:
+        if {'service_id', 'include_service_ids'} <= raw_value.keys():
+            stored_include = list(row.include_service_ids or ([row.service_id] if row.service_id else []))
+            # A persisted single-service row carries the legacy service_id and its derived
+            # one-item include list. Full-row editors submit both fields, so keep those
+            # mirrors aligned when only service_id was changed. A changed include list,
+            # including any multi-service scope, still goes through strict validation.
+            if (len(stored_include) == 1 and raw_value['include_service_ids'] == stored_include
+                    and raw_value['service_id'] != row.service_id):
+                raw_value['include_service_ids'] = ([raw_value['service_id']]
+                                                    if raw_value['service_id'] else [])
+        if 'include_service_ids' not in raw_value and 'service_id' not in raw_value:
+            raw_value['include_service_ids'] = list(row.include_service_ids or ([row.service_id] if row.service_id else []))  # noqa: E501
+        if 'exclude_service_ids' not in raw_value:
+            raw_value['exclude_service_ids'] = list(row.exclude_service_ids or [])
+    value = s.CATALOGUE_SCHEMAS[kind].model_validate(raw_value)
+    if kind == 'rotations':
+        value = s.RotationInput.model_validate(value.model_dump(mode='python'))
     if kind == 'recurring_series':
         from .series_conflicts import complete_series_timezone
         value = complete_series_timezone(db, actor, value, row)
@@ -470,6 +494,15 @@ def write_catalogue(db, actor, command, update=False, *, preview_only=False, res
             programme_write_access(db, actor, kind, row if kind == "programmes" else value)
         if kind == "programme_memberships":
             enrolment_access(db, actor, value, row)
+    if kind == "rotation_type_service_grants":
+        # Every reference is resolved through the current department context.
+        # This prevents a valid UUID from another tenant becoming an authority.
+        scoped(db, m.RotationType, value.rotation_type_id, actor)
+        scoped(db, m.Service, value.service_id, actor)
+        if value.programme_id:
+            scoped(db, m.Programme, value.programme_id, actor)
+        for duty_type_id in value.duty_type_ids:
+            scoped(db, m.AssignmentType, duty_type_id, actor)
     # A save that leaves the short code out keeps the stored one (forms and imports that predate the field).
     if kind in {'categories', 'assignment_types', 'services', 'locations'} and row and 'short_code' not in payload.value:
         value = value.model_copy(update={'short_code': row.short_code or ''})
@@ -554,7 +587,8 @@ def write_catalogue(db, actor, command, update=False, *, preview_only=False, res
         # The dedicated cancellation only removes one occurrence. Retained timing issues cannot be made worse.
         if resolved_occurrence is None:
             # A batch context holds the serialized preview, which omits clock-change fields at their defaults.
-            require_series_times(overlap_preview.get('unresolved_times', []), overlap_preview.get('invalid_duration_dates', []))
+            require_series_times(overlap_preview.get('unresolved_times', []), overlap_preview.get('invalid_duration_dates', []),
+                                 overlap_preview.get('invalid_duration_reasons', {}))
             require(not overlap_preview.get('conflict_check_incomplete'), 'SERIES_OVERLAP_INCOMPLETE',
                     'A recurring duty with unresolved timing prevents a complete conflict check', 409)
         acknowledgement = (series_context or {}).get('acknowledgement') or payload.overlap_acknowledgement
@@ -631,6 +665,9 @@ def write_catalogue(db, actor, command, update=False, *, preview_only=False, res
     else:
         if kind == "people":
             values["organisation_id"] = actor.organisation_id
+        elif kind == "rotation_type_service_grants":
+            values["organisation_id"] = actor.organisation_id
+            values["department_id"] = actor.department_id
         else:
             values["department_id"] = actor.department_id
         if kind == "programmes" and not actor.permits("admin", "coordinator"):
@@ -737,9 +774,11 @@ def sync_rotation_attachments(db, actor, changes, reason):
             m.RotationAttachment.mentorship_id == attachment.id, m.RotationAttachment.rotation_id != rotation.id).limit(1))
         if shared:
             continue
+        service_ids = list(rotation.include_service_ids or ([rotation.service_id] if rotation.service_id else []))
+        service_ids = [service_id for service_id in service_ids if service_id not in set(rotation.exclude_service_ids or ())]
         value = s.MentorshipInput(person_id=rotation.person_id, mentor_id=mentor_id,
             starts_on=rotation.starts_on, ends_on=rotation.ends_on,
-            service_ids=[rotation.service_id] if rotation.service_id else [])
+            service_ids=service_ids)
         if all(getattr(attachment, key) == val for key, val in value.model_dump().items()):
             continue
         staged.append((attachment, link, value))
@@ -768,9 +807,11 @@ def sync_rotation_attachment(db, actor, rotation, mentor_id, reason):
         select(m.RotationAttachment.rotation_id).where(m.RotationAttachment.mentorship_id == attachment.id,
                                                       m.RotationAttachment.rotation_id != rotation.id).limit(1)))
     if mentor_id:
+        service_ids = list(rotation.include_service_ids or ([rotation.service_id] if rotation.service_id else []))
+        service_ids = [service_id for service_id in service_ids if service_id not in set(rotation.exclude_service_ids or ())]
         value = s.MentorshipInput(person_id=rotation.person_id, mentor_id=mentor_id,
             starts_on=rotation.starts_on, ends_on=rotation.ends_on,
-            service_ids=[rotation.service_id] if rotation.service_id else [])
+            service_ids=service_ids)
         if owned and all(getattr(attachment, key) == val for key, val in value.model_dump().items()):
             return 0
         # A separately maintained attachment keeps its scope and strength, including on an Undo.
@@ -934,6 +975,8 @@ def bulk_catalogue(db, actor, command):
         series_context = prepare_writes(db, actor, [write_item(db, actor, part) for part in commands],
                                         payload.overlap_acknowledgement)
     saved, previous, proposals, inverse, affected = [], [], [], [], 0
+    if payload.catalogue == 'people':
+        from .contacts import LEGACY_FIELDS
     for single in commands:
         written = write_catalogue(db, actor, single, update=True, series_context=series_context)
         affected += written.get('affected_count', 1)
@@ -946,8 +989,11 @@ def bulk_catalogue(db, actor, command):
         row, before = written['record'], written['previous_value']
         saved.append(row)
         previous.append(before)
+        # Keep untouched legacy contact fields out of the Undo payload so contact redaction does not alter Undo.
+        undo_value = ({k: v for k, v in before.items() if k not in LEGACY_FIELDS or k in payload.set}
+                      if payload.catalogue == 'people' else before)
         inverse.append({'target_id': row['id'], 'expected_revision': row['revision'],
-            'payload': {'catalogue': payload.catalogue, 'value': before, 'reason': payload.reason}})
+            'payload': {'catalogue': payload.catalogue, 'value': undo_value, 'reason': payload.reason}})
     undo = {'item_kind': 'catalogue.update', 'reason': payload.reason, 'items': inverse,
         **({'undo_of': db.info['receipt_id']} if db.info.get('receipt_id') else {})}
     if payload.catalogue == 'recurring_series':
@@ -1023,7 +1069,7 @@ def _clear_relationship_rows(db, *_):
 
 
 def _relationship_state(db, actor, cls, person_ids, ref_key, ref_ids, starts_on, ends_on, *,
-                        existing_id=None, service_id=None):
+                        existing_id=None, service_id=None, scope_service_ids=(), duty_mode='any'):
     """One live-row and interval check for single, bulk, programme and import relationship writes."""
     people, references = set(person_ids), set(ref_ids)
     bulk = db.info.get('bulk')
@@ -1055,6 +1101,9 @@ def _relationship_state(db, actor, cls, person_ids, ref_key, ref_ids, starts_on,
         if ref_id not in references or existing_id is not None and row.id == existing_id:
             continue
         if cls is m.CapabilityGrant and (row.revoked or row.service_id != service_id):
+            continue
+        if cls is m.Eligibility and (tuple(row.scope_service_ids or ()) != tuple(scope_service_ids or ())
+                                     or (row.duty_mode or 'any') != duty_mode):
             continue
         if range_overlaps(row.starts_on, row.ends_on, starts_on, ends_on):
             key = (row.person_id, ref_id)
@@ -1094,8 +1143,14 @@ def _relationship_value(db, actor, kind, payload, existing_id=None, reason=None,
         service = scoped(db, m.Service, value.service_id, actor)
         if bulk is not None:
             references[(m.Service, service.id)] = service
+    if isinstance(value, s.EligibilityInput):
+        for scoped_service_id in value.scope_service_ids:
+            scoped_service = scoped(db, m.Service, scoped_service_id, actor)
+            if bulk is not None:
+                references[(m.Service, scoped_service.id)] = scoped_service
     _, states = _relationship_state(db, actor, cls, [value.person_id], ref_key, [getattr(value, ref_key)],
-        value.starts_on, value.ends_on, existing_id=existing_id, service_id=getattr(value, 'service_id', None))
+        value.starts_on, value.ends_on, existing_id=existing_id, service_id=getattr(value, 'service_id', None),
+        scope_service_ids=getattr(value, 'scope_service_ids', ()), duty_mode=getattr(value, 'duty_mode', 'any'))
     require(not states, "DUPLICATE_RELATIONSHIP", overlap_message, 409)
     return cls, value
 
@@ -1356,6 +1411,9 @@ def _publication_reference_strings(snapshot):
     from apps.api.snapshots import COVER_CATALOGUE_KEYS
 
     qualifications = (snapshot.get('fairness_qualification') or {}) if isinstance(snapshot, dict) else {}
+    if 'checked_lists' in qualifications:  # Whole lists, kept to read a rule; they use none of their entries.
+        qualifications = {key: value for key, value in qualifications.items() if key != 'checked_lists'}
+        snapshot = {**snapshot, 'fairness_qualification': qualifications}
     cover = qualifications.get('cover')
     if not isinstance(cover, dict) or 'format' in cover:
         return json_strings(snapshot)
@@ -1744,13 +1802,25 @@ def eligibility_gaps(db, department_id):
     there after it: the permissions that end on that last date (department data, e.g. a trial month's permissions).
     Each: {id, revision, person_id, service_id, starts_on, ends_on}. Opening them (until changed) is a credentialer's
     call. (A clinic a target or a preference merely counts is not a gap: rotators' dated permissions end with them.)"""
-    rows = list(db.scalars(select(m.Eligibility).where(m.Eligibility.department_id == department_id)))
     from datetime import date
     from types import SimpleNamespace
+    from apps.api.serialization import records_many
     from packages.domain.conditions import active_rules, with_tags
-    from apps.api.snapshots import scheduling_inputs, tag_data
-    data = {**scheduling_inputs(db, [department_id]), "tags": tag_data(db, [department_id]),
-            "policies": [record(p) for p in db.scalars(select(m.Policy).where(m.Policy.department_id == department_id))]}
+    from apps.api.snapshots import SCHEDULING_ORDER, scheduling_inputs, scheduling_sources, tag_data
+    sources = {
+        'eligibilities': (m.Eligibility, m.Eligibility.department_id == department_id),
+        'policies': (m.Policy, m.Policy.department_id == department_id),
+        'tags': (m.Tag, m.Tag.department_id == department_id),
+        'tag_members': (m.TagMember, m.TagMember.department_id == department_id),
+        **scheduling_sources([department_id]),
+    }
+    acquired = records_many(db, sources, order_by=SCHEDULING_ORDER)
+    rows = acquired['eligibilities']
+    if not rows:
+        return []
+    data = {**scheduling_inputs(db, [department_id], acquired=acquired),
+            "tags": tag_data(db, [department_id], acquired=acquired),
+            "policies": acquired['policies']}
     # Approved retired destination rows retain lineage; only active resolved minimum-cover copies bind.
     with_tags(data)
     rules = [SimpleNamespace(definition=c["definition"], ends_on=date.fromisoformat(str(c["ends_on"])) if c.get("ends_on") else None)
@@ -1762,14 +1832,18 @@ def eligibility_gaps(db, department_id):
         found = set(scope.get("service_ids") or []) | ({scope["service_id"]} if scope.get("service_id") else set())
         return found | {c for r in d.get("per_person") or [] for c in r.get("service_ids") or []}
     out = []
-    for service_id in {r.service_id for r in rows}:
-        here = [r for r in rows if r.service_id == service_id]
-        if any(r.ends_on is None for r in here):
+    by_service = defaultdict(list)
+    for row in rows:
+        by_service[row['service_id']].append(row)
+    for service_id, here in by_service.items():
+        if any(r['ends_on'] is None for r in here):
             continue
-        last = max(r.ends_on for r in here)
+        last = max(date.fromisoformat(r['ends_on']) for r in here)
+        last_iso = last.isoformat()
         if any(service_id in clinics(p) and (p.ends_on is None or p.ends_on > last) for p in rules):
-            out += [{"id": r.id, "revision": r.revision, "person_id": r.person_id, "service_id": r.service_id,
-                     "starts_on": r.starts_on, "ends_on": r.ends_on} for r in here if r.ends_on == last]
+            out += [{"id": r["id"], "revision": r["revision"], "person_id": r["person_id"], "service_id": r["service_id"],
+                     "starts_on": date.fromisoformat(r["starts_on"]), "ends_on": last}
+                    for r in here if r["ends_on"] == last_iso]
     return sorted(out, key=lambda r: (r["service_id"], r["person_id"]))
 
 
@@ -1778,8 +1852,35 @@ def closure(db, actor, command):
     value = s.ClosureInput.model_validate(command.payload)
     scoped(db, m.Location, value.location_id, actor)
     require((value.end - value.start).days <= 366, "INTERVAL_TOO_LONG", "Closure intervals are bounded to one year")
-    row = m.LocationClosure(department_id=actor.department_id, **value.model_dump())
-    db.add(row)
+    previous = None
+    if command.kind == "closure.update":
+        row = scoped(db, m.LocationClosure, command.target_id, actor)
+        expected(row, command.expected_revision)
+        previous = _closure_value(row)
+        for key, v in value.model_dump().items():
+            setattr(row, key, v)
+        row.revision += 1
+    else:
+        row = m.LocationClosure(department_id=actor.department_id, **value.model_dump())
+        db.add(row)
     db.flush()
     bump_inputs(db, actor)
-    return {"record": record(row)}
+    return {"record": record(row), **({"previous_value": previous} if previous else {})}
+
+
+def _closure_value(row):
+    value = record(row)
+    return {key: value[key] for key in s.ClosureInput.model_fields}
+
+
+def remove_closure(db, actor, command):
+    """The location is open again. The row goes, as every evaluator reads all rows; the audit log keeps its values (_closure_detail)."""
+    require_role(actor, "admin", "coordinator")
+    s.Decision.model_validate(command.payload)
+    row = scoped(db, m.LocationClosure, command.target_id, actor)
+    expected(row, command.expected_revision)
+    previous = _closure_value(row)
+    db.delete(row)
+    db.flush()
+    bump_inputs(db, actor)
+    return {"removed": command.target_id, "previous_value": previous}

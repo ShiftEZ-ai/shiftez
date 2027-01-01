@@ -11,12 +11,19 @@ from collections import defaultdict
 from datetime import date, timedelta
 from zoneinfo import ZoneInfo
 
-from ortools.sat.python import cp_model
+from packages.contracts.schemas import SUPERVISION_CONTINUITY_MAX_PERIOD_DAYS
 
-from .conditions import conditions_match, counting_views
+from .conditions import conditions_match, counting_views, safety_scope_inputs
 from .recurrence import inactive
 from .solver_provenance import policy_name
 from .time import aware, local_midnight
+
+KIND = 'supervision_continuity'
+# How far before a rota its earlier windows still count. The last window absorbs a remainder, so every window that
+# meets the rota is shorter than two periods and starts inside this limit.
+HISTORY_DAYS = 2 * SUPERVISION_CONTINUITY_MAX_PERIOD_DAYS
+# What a missed usual window costs while the fallback is met, unless the rule says otherwise (percent of the rule).
+PRIMARY_MISS_PERCENT = 50
 
 
 def _parse_date(value):
@@ -47,8 +54,9 @@ def _rotation_chain_key(row):
         return ('rotation_type', row['rotation_type_id'])
     if row.get('programme_id'):
         return ('programme', row['programme_id'])
-    if row.get('service_id'):
-        return ('service', row['service_id'])
+    services = tuple(sorted(row.get('include_service_ids') or (() if not row.get('service_id') else (row['service_id'],))))  # noqa: E501
+    if services:
+        return ('services', services)
     return ('default',)
 
 
@@ -116,6 +124,26 @@ def continuity_windows(span_start, span_end, period_days):
     return windows
 
 
+def cadence_steps(rule):
+    """``(period_days, minimum_pairings, cost percent)`` of each window length, the usual one first.
+
+    With a fallback window, a missed usual window costs its share and a missed fallback the rest. The fallback is a
+    whole number of usual windows and asks for no more pairings, so whoever misses it has missed a usual one too. That
+    needs a whole fallback window: a shorter span has only its usual windows (`checked_continuity_spans`)."""
+    usual = int(rule.get('period_days', 28)), int(rule.get('minimum_pairings', 1))
+    if not rule.get('fallback_period_days'):
+        return [(*usual, 100)]
+    share = int(rule.get('primary_miss_percent') or PRIMARY_MISS_PERCENT)
+    return [(*usual, share), (int(rule['fallback_period_days']), int(rule.get('fallback_minimum_pairings') or 1), 100 - share)]
+
+
+def _spans_by_step(data, policy, pid, rota_start, rota_end):
+    """Each window length with every span it is checked over."""
+    for step in cadence_steps(policy['definition']['rule']):
+        for span in checked_continuity_spans(data, policy, pid, rota_start, rota_end, step[0]):
+            yield step, span
+
+
 def _policy_overlaps_span(policy, span_start, span_end):
     p_start = _parse_date(policy.get('starts_on'))
     p_end = _parse_date(policy.get('ends_on'))
@@ -134,10 +162,13 @@ def _effective_span_clip(policy, span_start, span_end):
     return (lo, hi) if lo < hi else None
 
 
-def checked_continuity_spans(data, policy, pid, rota_start, rota_end):
-    """Yield ``(span_start, span_end, completed_windows)`` checked for ``pid`` against this rota."""
+def checked_continuity_spans(data, policy, pid, rota_start, rota_end, period_days=None):
+    """Yield ``(span_start, span_end, completed_windows)`` checked for ``pid`` against this rota.
+
+    The usual window also judges a span shorter than itself. A longer one (the fallback) needs its whole length."""
     rule = policy['definition']['rule']
-    period_days = int(rule.get('period_days', 28))
+    usual_days = int(rule.get('period_days', 28))
+    period_days = period_days or usual_days
     chain = bool(rule.get('chain_rotations', True))
     spans = continuing_rotation_spans(data, pid, chain_rotations=chain, fallback_span=(rota_start, rota_end))
     for span_start, span_end in spans:
@@ -149,14 +180,72 @@ def checked_continuity_spans(data, policy, pid, rota_start, rota_end):
         if clipped is None:
             continue
         c_start, c_end = clipped
+        if period_days > usual_days and (c_end - c_start).days < period_days:
+            continue
         windows = continuity_windows(c_start, c_end, period_days)
-        # Only enforce windows whose deadline has been reached by the end of the evaluated rota.
-        completed = [w for w in windows if w[1] <= rota_end]
+        # Only enforce windows whose deadline has been reached by the end of the evaluated rota, and whose sessions
+        # a snapshot of this rota loads (history_needs).
+        horizon = rota_start - timedelta(days=HISTORY_DAYS)
+        completed = [w for w in windows if w[1] <= rota_end and w[0] >= horizon]
         if not completed:
             continue
         if not any(w[0] < rota_end and rota_start < w[1] for w in completed):
             continue
         yield c_start, c_end, completed
+
+
+def history_needs(data, before):
+    """``{person_id: first day}`` whose pairings before the local day ``before`` an active rule still counts.
+
+    Includes everyone the rule can judge, before its rank and clinic conditions are read. Empty without an active
+    rule, so other departments load no earlier session.
+    """
+    if not any(rule['kind'] == KIND or rule.get('id') == KIND
+               for rule in (policy['definition']['rule'] for policy in data['policies'])):
+        return {}
+    from .conditions import active_rules
+    from .validation import named_people
+
+    rotations = defaultdict(list)
+    for row in data['rotations']:
+        rotations[row['person_id']].append(row)
+    view = {'rotations': data['rotations'], '_person_rows': {'rotations': rotations}}
+    workspace = data['workspace']
+    rota_start, rota_end = _parse_date(workspace['starts_on']), _parse_date(workspace['ends_on'])
+    needs = {}
+    for policy in active_rules(data, read_quality={}):
+        if policy['definition']['rule']['kind'] != KIND:
+            continue
+        named = named_people(policy['definition']['scope'])
+        members = {row['person_id'] for row in data['memberships'] if row['department_id'] == policy['department_id']}
+        # Someone without a rotation is judged over this rota alone.
+        for pid in sorted(rotations.keys() & (members if named is None else members & named)):
+            for period_days, _, _ in cadence_steps(policy['definition']['rule']):
+                for _, _, windows in checked_continuity_spans(view, policy, pid, rota_start, rota_end, period_days):
+                    if windows[0][0] < before:
+                        needs[pid] = min(needs.get(pid, before), windows[0][0])
+    return needs
+
+
+def _counted_sessions(data, shifts):
+    """The sessions the windows count, and the facts that decide who could supervise them.
+
+    ``continuity_history`` holds the pairings from before the snapshot's own sessions, and whatever else those
+    supervisors did meanwhile. No other rule reads it.
+    """
+    from .validation import supervision_commitments
+
+    active = [s for s in shifts if not inactive(s)]
+    history = [s for s in data.get('continuity_history') or () if not inactive(s)]
+    if not history:
+        return data, active
+    commitments = data.get('_supervision_commitments')
+    if commitments is None:
+        commitments = supervision_commitments(data)
+    commitments = dict(commitments)
+    for pid, rows in supervision_commitments({'shifts': history}).items():
+        commitments[pid] = [*commitments.get(pid, ()), *rows]
+    return {**data, '_supervision_commitments': commitments}, [*history, *active]
 
 
 def _continuity_subjects(data, policy, rota_start, rota_end, zone):
@@ -201,7 +290,14 @@ def _supervisor_matches(data, rule, sup_id, shift, a, b):
     conds = rule.get('supervisor_conditions')
     if not conds:
         return True
-    return conditions_match(data, conds, sup_id, shift, a, b)
+    return conditions_match(safety_scope_inputs(data, rule), conds, sup_id, shift, a, b)
+
+
+def _trainee_ranks(data, policy):
+    """A mandatory rule counts the pairings of today's trainees, as a new draft does. A safety kind keeps either list."""
+    if policy['definition']['severity'] != 'mandatory' or '_duty_categories' not in data:
+        return data
+    return {**data, 'categories': data['_duty_categories'], '_categories_cache': {}}
 
 
 def evaluate_supervision_continuity(data, shifts, focus, policies, add, check):
@@ -220,20 +316,21 @@ def evaluate_supervision_continuity(data, shifts, focus, policies, add, check):
         return
     zone = data['organisation']['timezone']
     local_tz = ZoneInfo(zone)
-    active_shifts = [s for s in shifts if not inactive(s)]
+    facts, active_shifts = _counted_sessions(data, shifts)
 
     for policy in continuity_policies:
         check()
         rule = policy['definition']['rule']
-        minimum = int(rule.get('minimum_pairings', 1))
-        period_days = int(rule.get('period_days', 28))
         same_supervisor = bool(rule.get('same_supervisor', True))
         mandatory = policy['definition']['severity'] == 'mandatory'
         subjects = _continuity_subjects(data, policy, rota_start, rota_end, zone)
+        ranks = _trainee_ranks(data, policy)
 
         for pid in subjects:
             check()
-            for span_start, span_end, windows in checked_continuity_spans(data, policy, pid, rota_start, rota_end):
+            missed = {}  # span -> (cost percent so far, the last finding: a missed fallback says more than the usual window)
+            for (period_days, minimum, percent), (span_start, span_end, windows) in _spans_by_step(
+                    data, policy, pid, rota_start, rota_end):
                 # Track per-window pairing counts per eligible supervisor.
                 counts = [defaultdict(int) for _ in windows]
                 for shift in active_shifts:
@@ -253,14 +350,14 @@ def evaluate_supervision_continuity(data, shifts, focus, policies, add, check):
                     definition = effective_type_definition(data, shift)
                     if not definition.get('supervision'):
                         continue
-                    intervals = trainee_intervals(data, shift, participant)
+                    intervals = trainee_intervals(ranks, shift, participant)
                     if not intervals:
                         continue
                     sup_participant = next((p for p in shift['participants'] if p['person_id'] == sup_id), None)
                     if sup_participant is None:
                         continue
                     if not all(
-                        qualified_supervisor(data, shift, sup_participant, lo, hi, definition=definition)
+                        qualified_supervisor(facts, shift, sup_participant, lo, hi, definition=definition)
                         and _supervisor_matches(data, rule, sup_id, shift, lo, hi)
                         for lo, hi in intervals
                     ):
@@ -311,9 +408,8 @@ def evaluate_supervision_continuity(data, shifts, focus, policies, add, check):
                         f'Trainee needs at least {minimum} eligible supervision pairing'
                         f'{"s" if minimum != 1 else ""} every {period_days} days across the continuing rotation'
                     )
-                    add(
-                        'SUPERVISION_CONTINUITY',
-                        msg,
+                    cost = missed.get((span_start, span_end), (0,))[0] + percent
+                    missed[span_start, span_end] = cost, msg, dict(
                         person=pid,
                         a=local_midnight(span_start, zone),
                         b=local_midnight(span_end, zone),
@@ -328,15 +424,23 @@ def evaluate_supervision_continuity(data, shifts, focus, policies, add, check):
                             'windows': window_details,
                             'missing_windows': len(missing_windows),
                             **({'best_supervisor_id': best_supervisor} if best_supervisor else {}),
+                            **({'penalty_percent': cost, 'fallback_missed': cost == 100}
+                               if rule.get('fallback_period_days') else {}),
                         },
                     )
+            for _, msg, finding in missed.values():
+                add('SUPERVISION_CONTINUITY', msg, **finding)
 
 
 def add_supervision_continuity_constraints(
     model, data, shifts, choices, participants, pairings, focus, editable, penalise,
-    strict_constraints, diagnostic_domains, variable_minima, feasibility_only, check,
+    strict_constraints, diagnostic_domains, variable_minima, feasibility_only, check, step_loss,
 ):
-    """Compile mandatory and advisory ``supervision_continuity`` rules into CP-SAT."""
+    """Compile mandatory and advisory ``supervision_continuity`` rules into CP-SAT.
+
+    ``step_loss(percent expression, policy, person)`` scores a stepped cadence: the same share of the rule as the check."""
+    from ortools.sat.python import cp_model  # The API reads this module's windows without loading the solver.
+
     from .validation import effective_type_definition, policy_applies, qualified_supervisor, trainee_intervals
 
     raw_policies = [
@@ -353,8 +457,9 @@ def add_supervision_continuity_constraints(
         return
     zone = data['organisation']['timezone']
     local_tz = ZoneInfo(zone)
-    active_shifts = [s for s in shifts if not inactive(s)]
+    facts, active_shifts = _counted_sessions(data, shifts)
 
+    snapshot_ids = {s['id'] for s in shifts}
     # Index candidate pairing variables by (shift_id, trainee_id) -> {supervisor_id: var}
     pairs_by_shift_trainee = defaultdict(dict)
     for (sid, tid, sup_id), pair_var in pairings.items():
@@ -363,14 +468,23 @@ def add_supervision_continuity_constraints(
     for policy in policies:
         check()
         rule = policy['definition']['rule']
-        minimum = int(rule.get('minimum_pairings', 1))
         same_supervisor = bool(rule.get('same_supervisor', True))
         mandatory = policy['definition']['severity'] == 'mandatory'
         subjects = _continuity_subjects(data, policy, rota_start, rota_end, zone)
+        ranks = _trainee_ranks(data, policy)
 
         for pid in subjects:
             check()
-            for span_start, span_end, windows in checked_continuity_spans(data, policy, pid, rota_start, rota_end):
+            stepped = defaultdict(int)
+
+            def advise(breach, percent, span, *, policy=policy, pid=pid, stepped=stepped):
+                if percent == 100:
+                    penalise(breach, policy, subject=pid)
+                else:
+                    stepped[span] += percent * breach
+
+            for (_, minimum, percent), (span_start, span_end, windows) in _spans_by_step(
+                    data, policy, pid, rota_start, rota_end):
                 # Map (sup_id, w_idx) -> list of pairing expressions (bool vars or constant 1s).
                 window_terms = defaultdict(list)
                 candidate_supervisors = set()
@@ -392,7 +506,7 @@ def add_supervision_continuity_constraints(
                         participant = participants.get((sid, pid))
                         if participant is None:
                             continue
-                        intervals = trainee_intervals(data, shift, participant)
+                        intervals = trainee_intervals(ranks, shift, participant)
                         if not intervals:
                             continue
                         if (sid, pid) in pairs_by_shift_trainee:
@@ -403,7 +517,7 @@ def add_supervision_continuity_constraints(
                                 if sup_part is None:
                                     continue
                                 if not all(
-                                    qualified_supervisor(data, shift, sup_part, lo, hi, definition=definition)
+                                    qualified_supervisor(facts, shift, sup_part, lo, hi, definition=definition)
                                     and _supervisor_matches(data, rule, sup_id, shift, lo, hi)
                                     for lo, hi in intervals
                                 ):
@@ -415,7 +529,7 @@ def add_supervision_continuity_constraints(
                             sup_id = participant.get('supervisor_person_id')
                             sup_part = participants.get((sid, sup_id)) if sup_id else None
                             if sup_id and sup_id != pid and sup_part is not None and all(
-                                qualified_supervisor(data, shift, sup_part, lo, hi, definition=definition)
+                                qualified_supervisor(facts, shift, sup_part, lo, hi, definition=definition)
                                 and _supervisor_matches(data, rule, sup_id, shift, lo, hi)
                                 for lo, hi in intervals
                             ):
@@ -429,20 +543,21 @@ def add_supervision_continuity_constraints(
                         sup_id = participant.get('supervisor_person_id')
                         if not sup_id or sup_id == pid:
                             continue
-                        intervals = trainee_intervals(data, shift, participant)
+                        intervals = trainee_intervals(ranks, shift, participant)
                         if not intervals:
                             continue
                         sup_part = next((p for p in shift['participants'] if p['person_id'] == sup_id), None)
                         if sup_part is None:
                             continue
                         if all(
-                            qualified_supervisor(data, shift, sup_part, lo, hi, definition=definition)
+                            qualified_supervisor(facts, shift, sup_part, lo, hi, definition=definition)
                             and _supervisor_matches(data, rule, sup_id, shift, lo, hi)
                             for lo, hi in intervals
                         ):
                             window_terms[sup_id, w_idx].append(1)
                             candidate_supervisors.add(sup_id)
-                            touched_sessions.add(sid)
+                            if sid in snapshot_ids:  # An explanation names only sessions its reader can look up.
+                                touched_sessions.add(sid)
 
                 start_dt = local_midnight(span_start, zone)
                 end_dt = local_midnight(span_end, zone)
@@ -507,7 +622,7 @@ def add_supervision_continuity_constraints(
                             satisfied = model.new_bool_var('advisory_continuity_satisfied')
                             model.add_max_equality(satisfied, anchors)
                             model.add(breach == 1 - satisfied)
-                        penalise(breach, policy, subject=pid)
+                        advise(breach, percent, (span_start, span_end))
                 else:
                     met_windows = []
                     impossible = False
@@ -549,7 +664,7 @@ def add_supervision_continuity_constraints(
                         if impossible:
                             breach = model.new_bool_var('advisory_continuity_breach')
                             model.add(breach == 1)
-                            penalise(breach, policy, subject=pid)
+                            advise(breach, percent, (span_start, span_end))
                         elif met_windows:
                             breach = model.new_bool_var('advisory_continuity_breach')
                             if len(met_windows) == 1:
@@ -558,4 +673,6 @@ def add_supervision_continuity_constraints(
                                 satisfied = model.new_bool_var('advisory_continuity_satisfied')
                                 model.add_min_equality(satisfied, met_windows)
                                 model.add(breach == 1 - satisfied)
-                            penalise(breach, policy, subject=pid)
+                            advise(breach, percent, (span_start, span_end))
+            for percent in stepped.values():
+                step_loss(percent, policy, pid)

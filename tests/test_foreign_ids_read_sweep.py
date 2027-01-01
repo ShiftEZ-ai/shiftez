@@ -28,11 +28,12 @@ WINDOW = {"starts_on": START, "ends_on": END}
 NO_ID = set("""action active_only archived archived_only as_of at background boot bucket context context_before
     copy_starts_on counts_only current_only day days decided details diagnostic_index duty_day effective end ends_on entry_name events
     field fingerprint fold for_me format from full group group_by grouping hide hide_leave_types include include_archived
-    include_colleagues include_evidence include_hidden include_history include_inactive include_unresolved kind known layers layout
-    level limit lines local metric mine mode month offset on once open_limit open_offset outcome page page_size pairing part partial
+    include_colleagues include_evidence include_hidden include_history include_inactive include_trace include_unresolved kind known layers layout
+    level limit limits lines local metric mine mode month offset on once open_limit open_offset outcome page page_size pairing part partial
     people people_scope phase proof q remediation_type revision search search_options section self_approved sort sort_by
-    sort_direction source source_family start starts_on state status table table_key to tool trainees_only type undo_revision unread
-    upcoming version view whole_day within before_at choice collection history code error evidence_hash cause_id identity""".split())
+    sort_direction source source_family start starts_on state status table table_key time to tool trainees_only type undo_revision unread
+    upcoming version view whole_day wire within before_at choice collection history code error evidence_hash cause_id identity
+    organisation_limit organisation_search""".split())
 
 
 def tree(field):
@@ -78,6 +79,10 @@ QUERY = {
     ("/api/people/{person_id}/timeline", "filter"): ("category_id", filtered("category_ids")),
     ("/api/planning-groups", "group_id"): "group",
     ("/api/policies/applies", "person_id"): "person_id",
+    ("/api/policies/applies", "workspace_id"): "workspace_id",
+    ("/api/policies/applies", "service_id"): "service_id",
+    ("/api/policies/applies", "location_id"): "location_id",
+    ("/api/policies/applies", "assignment_type_id"): "assignment_type_id",
     ("/api/policies/reach", "workspace_id"): "workspace_id",
     ("/api/policies/reach", "policy_id"): "policy_id",
     ("/api/policies/reach", "line_id"): "rule_line",
@@ -122,6 +127,7 @@ QUERY = {
     ("/api/workspaces/{workspace_id}/fix-list", "group_version_id"): "group_version",
     ("/api/workspaces/{workspace_id}/fix-list/export", "group_version_id"): "group_version",
     ("/api/workspaces/{workspace_id}/summary", "group_version_id"): "group_version",
+    ("/api/workspaces/{workspace_id}/parts", "shift_id"): "shift_id",
     ("/api/workspaces/{workspace_id}/quotas", "person_id"): "person_id",
     ("/api/workspaces/{workspace_id}/rules-explained", "who"): ("person_id", "person:{}".format),
     ("/api/workspaces/{workspace_id}/rules-explained", "where"): ("location_id", "location:{}".format),
@@ -144,8 +150,18 @@ UNPROBED = {
     ("/api/admin/branding/history", "before"): "A version of the installation's own branding, which no organisation owns",
     ("/api/audit.jsonl", "cursor"): "Signed for its organisation and department; test_audit_siem_dev_portal.py",
     ("/api/department/display/versions", "cursor"): "A revision number of the reader's own department",
+    ("/api/feature-rollouts", "cursor"): "Signed platform organisation-selector cursor; test_releases.py",
+    ("/api/feature-rollouts", "organisation_cursor"): "Signed platform organisation-selector cursor; test_releases.py",
+    ("/api/events", "since"): "A place in the live messages, sealed for its person, department and roles. Any other, a future, broken "
+                              "or too old one reads like none: test_event_stream_continues.py::test_without_proof_a_new_stream_names_nothing",
     ("/api/fairness/distribution", "goal_id"): "Derived from a rule's content and only looked up in the rota named beside it",
     ("/api/fairness/sessions", "goal_id"): "As above",
+    ("/api/platform/organisations", "cursor"): "Signed platform organisation-selector cursor; test_platform_organisations.py",
+    ("/api/platform/organisations/{organisation_id}/support", "cursor"): "Signed platform support cursor; test_support_access.py",
+    ("/api/platform/organisations/{organisation_id}/support", "department_cursor"): "Signed support department cursor; test_support_access.py",
+    ("/api/workspaces/{workspace_id}/baseline/dependencies", "page_token"):
+        "HMAC sealed for this baseline's own manifest and department; any other or unknown token triggers full manifest verification: "
+        "test_baseline_manifest_jobs.py::test_a_list_of_rows_is_checked_when_it_is_opened_not_on_every_page",
 }
 # What a probed parameter needs beside it before its id is looked at.
 BESIDE = {
@@ -161,6 +177,9 @@ BESIDE = {
     ("/api/swaps/options", "recipient_id"): {"assignment_id": "{assignment}"},
     ("/api/conditions/catalogue", "target_id"): {"collection": "people"},
     ("/api/search/references", "q"): {"collection": "people", "kind": "people"},
+    **{("/api/policies/applies", name): {"day": START, "person_id": "{person_id}"} for name in
+       ("workspace_id", "service_id", "location_id", "assignment_type_id")},
+    ("/api/workspaces/{workspace_id}/parts", "shift_id"): {"part": "edit"},
     ("/api/audit", "before_id"): {"before_at": "2026-10-05T00:00:00Z"},
     ("/api/audit", "cursor"): {"fold": "true"},
     ("/api/fairness/sessions", "workspace_id"): {"person_id": "{person_id}", "metric": "workload", "goal_id": "synthetic"},
@@ -175,13 +194,13 @@ REQUIRED = {**dict.fromkeys(("/api/calendar", "/api/timeline", "/api/people/{per
             "/api/schedule/overlaps": WINDOW, "/api/time/resolve": {"local": START + "T12:00"},
             "/api/workspaces/{workspace_id}/compare": {"other_id": "{other_workspace_id}"}}
 # Kinds that seed_security_world() gives no id for, read from the department's own rows.
-ROWS = {"workspace_id": m.Workspace, "job_id": m.Job, "service_id": m.Service, "location_id": m.Location,
+ROWS = {"workspace_id": m.Workspace, "job_id": m.Job, "bulk_job_id": m.BulkJob, "service_id": m.Service, "location_id": m.Location,
         "assignment_type_id": m.AssignmentType, "category_id": m.Category, "programme_id": m.Programme, "policy_id": m.Policy,
         "publication_id": m.Publication, "grant": m.AgentGrant, "date_set": m.DateSet, "group_version": m.PlanningGroupVersion,
         "history": m.DefinitionHistory, "audit_event": m.AuditEvent, "actor": m.RoleBinding, "content_id": m.DepartmentContent}
 SIBLING = "sec_sweep_sibling_"
 GROUPS = 4
-WORDS = {"catalogue_id", "kind", "day"}  # path parameters that name a word of the product or a date, not a record
+WORDS = {"catalogue_id", "kind", "day", "decision"}  # path parameters that name a word of the product or a date, not a record
 # Nobody in this world can read these even with their own record; the same lookup is open in the route named.
 CLOSED = {("/api/fairness/distribution", "workspace_id"): "Read only for a goal's id: /api/fairness/goals",
           ("/api/fairness/sessions", "workspace_id"): "Read only for a workload goal's id: /api/fairness/distribution's workspace lookup",

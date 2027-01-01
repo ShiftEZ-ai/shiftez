@@ -77,6 +77,14 @@ export function nearestGaps<G extends {starts_on:string;ends_on:string}>(gaps:G[
   return [...gaps].sort((x,y)=>away(x)-away(y)||x.starts_on.localeCompare(y.starts_on));
 }
 
+/** The gaps without the `taken` days (all [starts_on, ends_on) in ISO days): what is left of each. A cut gap loses the
+ *  name suggested for the whole of it. */
+export function withoutDays<G extends {starts_on:string;ends_on:string;suggested_name?:string}>(gaps:readonly G[],taken:readonly {starts_on:string;ends_on:string}[]):G[]{
+  return taken.reduce<G[]>((left,t)=>left.flatMap(g=>t.ends_on<=g.starts_on||t.starts_on>=g.ends_on?[g]:[
+    ...(g.starts_on<t.starts_on?[{...g,suggested_name:undefined,ends_on:t.starts_on}]:[]),
+    ...(t.ends_on<g.ends_on?[{...g,suggested_name:undefined,starts_on:t.ends_on}]:[])]),[...gaps]);
+}
+
 // Baseline evidence: the rows a baseline recorded, read page by page (GET …/baseline/dependencies).
 export type EvidenceFilter={source:string;mode:string};
 /** Every group a row can be recorded under: the New rota groups, the two always followed live, and derived inputs. */
@@ -130,13 +138,13 @@ export type EvidenceView={status:'loading'|'ready'|'failed'|'missing';rows:reado
 /** Reads the rows for one panel. The newest request alone draws; a failed page keeps the rows already read, and asking
  *  again reads that same page; a baseline replaced between two pages starts over rather than mixing two baselines.
  *  `outcome`: what a failed read means here ('ignore': the account or page it was for has gone). */
-export function evidenceReader(read:(filter:EvidenceFilter,offset:number)=>Promise<WorkspaceBaselineDependenciesPage>,
+export function evidenceReader(read:(filter:EvidenceFilter,offset:number,pageToken?:string)=>Promise<WorkspaceBaselineDependenciesPage>,
   outcome:(error:unknown)=>'ignore'|'missing'|'failed',draw:(view:EvidenceView)=>void){
   let turn=0,filter:EvidenceFilter={source:'',mode:''},rows:BaselineDependency[]=[],page:WorkspaceBaselineDependenciesPage|null=null;
   const more=async():Promise<void>=>{
     const mine=++turn;draw({status:'loading',rows,page});
     try{
-      const next=await read(filter,rows.length);
+      const next=await read(filter,rows.length,page?.page_token??undefined);
       if(mine!==turn)return;
       if(page&&next.manifest?.id!==page.manifest?.id){rows=[];page=null;return more();}
       rows=[...rows,...(next.items||[])];page=next;draw({status:'ready',rows,page});

@@ -7,7 +7,7 @@ from time import monotonic, sleep
 from types import SimpleNamespace
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.exc import OperationalError
 
 from apps.api import db as database, models as m
@@ -330,6 +330,41 @@ def test_a_renewal_that_meets_a_slow_portion_lets_every_save_through(budget_h, m
     assert worker.process_one(engine)
     assert dropped_advances(caplog) == [] and saved == ['running']  # not refused by a lock that is held
     assert_delivered(h, job_id, results[0]['candidate_evidence'])
+
+
+@pytest.mark.parametrize('h', [pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
+def test_stage_candidate_does_not_convoy_a_save_when_renewal_is_due(budget_h, monkeypatch):  # noqa: F811
+    """A renewal waits on the run row without first holding the advisory lock used by planner saves."""
+    h, engine, owner = budget_h, budget_h.app.state.engine, get_ident()  # noqa: F811
+    job_id, _, _ = _finishing_run(h, monkeypatch)
+    with transaction(engine) as db:
+        workspace_id = db.scalar(select(m.Job.workspace_id).where(m.Job.id == job_id))
+    staged, renewal_started, save_finished = Event(), Event(), Event()
+    at_once = engine.execution_options(rota_defer_busy_writer=True)
+    store = worker.store_generation_candidate
+    renew = worker.heartbeat_job
+
+    def stage(job, *args, **kwargs):
+        store(job, *args, **kwargs)
+        staged.set()
+        assert renewal_started.wait(30)
+        with ThreadPoolExecutor(1) as pool:
+            saved = pool.submit(retry_write, at_once, lambda db: db.execute(update(m.Workspace).where(
+                m.Workspace.id == workspace_id).values(revision=m.Workspace.revision)).rowcount).result(timeout=2)
+        assert saved == 1
+        save_finished.set()
+
+    def renewal(*args, **kwargs):
+        if staged.is_set() and get_ident() != owner:
+            renewal_started.set()
+        return renew(*args, **kwargs)
+
+    monkeypatch.setattr(worker, 'store_generation_candidate', stage)
+    monkeypatch.setattr(worker, 'heartbeat_job', renewal)
+    assert worker.process_one(engine)
+    assert save_finished.is_set()
+    with transaction(engine) as db:
+        assert db.get(m.Job, job_id).status == 'succeeded'
 
 
 @BOTH

@@ -2,17 +2,18 @@
 from datetime import timedelta
 
 import pytest
-from sqlalchemy import event, select
+from sqlalchemy import select
 
 from apps.api import models as m
 from apps.api.db import transaction
 from apps.api.services import home
-from packages.contracts.schemas import FINDING_MESSAGES, ROLE_NAMES
+from packages.contracts.schemas import DEPARTMENT_MEMBER_ROLES, FINDING_MESSAGES
 from packages.domain.finding_causes import COVERAGE_CODES, DUTIES_DURING_APPROVED_LEAVE, MINIMUM_SHORTFALL_CODES
 from packages.domain.rota_summary import fix_list
 from packages.domain.score import NOT_BREACHES
 from packages.domain.solver_summary import REASON_KIND
 from packages.domain.time import aware
+from . import once_a_minute
 from .clock_support import freeze_clock
 from .governance_support import identity
 from .test_home import keys
@@ -54,7 +55,7 @@ def test_approved_leave_names_the_draft_duty_only_for_coordinators(database, mon
     assert item == {'key': 'leave_conflicts', 'count': 1, 'classification': DUTIES_DURING_APPROVED_LEAVE, 'sample': [expected]}
     impact = h.get('coordinator', '/api/requests/all?id=' + request['id'])['item']['schedule_impact']
     assert impact['draft_count'] == 1 and impact['duties'][0]['assignment_id'] == duty.id
-    for role in ROLE_NAMES:
+    for role in DEPARTMENT_MEMBER_ROLES:
         username = 'conflict-' + role
         identity(h, username, [role])
         assert ('leave_conflicts' in keys(h.get(username, '/api/home'))) == (role in ('coordinator', 'admin'))
@@ -223,11 +224,11 @@ def test_conflict_count_and_samples_use_two_queries_across_rotas(database):
         if 'join requests on' in statement.lower():
             statements.append((statement.lower(), parameters))
 
-    event.listen(h.app.state.engine, 'before_cursor_execute', capture)
+    once_a_minute.listen(h.app.state.engine, capture)
     try:
         items = h.get('coordinator', '/api/home')['attention']
     finally:
-        event.remove(h.app.state.engine, 'before_cursor_execute', capture)
+        once_a_minute.remove(h.app.state.engine, capture)
     item = next(i for i in items if i['key'] == 'leave_conflicts')
     assert item['count'] == 3 and [sample['shift_id'] for sample in item['sample']] == expected
     assert [sample['request_id'] for sample in item['sample']] == expected_requests

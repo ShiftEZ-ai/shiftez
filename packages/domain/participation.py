@@ -7,7 +7,7 @@ hours use the same intervals. Earlier snapshots without segments remain valid.
 from datetime import timedelta
 from functools import cache
 from packages.contracts.schemas import ABSENT_WORD, ParticipantInput
-from .time import aware
+from .time import aware, same_clock
 
 
 def _presence_intervals(person_id, start, end, participation, overtime, segments):
@@ -26,25 +26,34 @@ _cached_presence_intervals = cache(_presence_intervals)
 _VALID_PARTICIPATIONS = frozenset((None, '', 'staff', 'trainee', 'supervisor'))
 
 
-def presence_intervals(participant: dict, *, cache_result=True) -> list[tuple]:
+def _has_tz(value) -> bool:
+    if type(value) is str:
+        return 'Z' in value or '+' in value or '-' in value[10:]
+    return hasattr(value, 'tzinfo') and value.tzinfo is not None
+
+
+def is_valid_contiguous_participant(participant: dict) -> bool:
+    """Whether `participant` satisfies ParticipantInput's contiguous (no segments) fast-path guards."""
     raw_segments = participant.get('segments')
-    if not raw_segments and (raw_segments is None or type(raw_segments) is list):
+    if raw_segments or not (raw_segments is None or type(raw_segments) is list):
+        return False
+    pid = participant.get('person_id')
+    return (type(pid) is str and 1 <= len(pid) <= 64
+            and participant.get('participation') in _VALID_PARTICIPATIONS
+            and _has_tz(participant.get('start'))
+            and _has_tz(participant.get('end')))
+
+
+def presence_intervals(participant: dict, *, cache_result=True) -> list[tuple]:
+    if is_valid_contiguous_participant(participant):
         # Fast path for the common contiguous duty (no planned-presence segments): avoid Pydantic + per-person cache churn.
-        pid = participant.get('person_id')
-        start = participant.get('start')
-        end = participant.get('end')
-        participation = participant.get('participation')
-        if (type(pid) is str and 1 <= len(pid) <= 64 and participation in _VALID_PARTICIPATIONS
-                and ((type(start) is str and ('Z' in start or '+' in start or '-' in start[10:]))
-                     or (hasattr(start, 'tzinfo') and start.tzinfo is not None))
-                and ((type(end) is str and ('Z' in end or '+' in end or '-' in end[10:]))
-                     or (hasattr(end, 'tzinfo') and end.tzinfo is not None))):
-            try:
-                a, b = aware(start), aware(end)
-                if a < b:
-                    return [(a, b)]
-            except Exception:
-                pass
+        try:
+            a, b = aware(participant['start']), aware(participant['end'])
+            if a < b:
+                return [(a, b)]
+        except Exception:
+            pass
+    raw_segments = participant.get('segments')
     if raw_segments is None:
         raw_segments = []
     segments = (tuple(('dict', tuple(segment.items())) for segment in raw_segments)
@@ -71,12 +80,14 @@ def double_booked_people(shift) -> set[str]:
     return {row['person_id'] for row in shift.get('double_booking_conflicts') or () if row['code'] == 'TIME_OVERLAP'}
 
 
-def mark_absent(shifts) -> list[dict]:
+def mark_absent(shifts, person_id=None) -> list[dict]:
     """The same sessions for the files, marking who is absent and whose supervisor is: never the kind of absence or its
-    reason."""
+    reason. `person_id`: the one person a file is about, who then is the only one it can mark."""
     result = []
     for shift in shifts:
         away = absent_people(shift)
+        if person_id is not None:
+            away &= {person_id}
         result.append({**shift, 'participants': [
             {**p, 'absent': p['person_id'] in away, 'supervisor_absent': p.get('supervisor_person_id') in away}
             for p in shift['participants']]} if away else shift)
@@ -88,6 +99,17 @@ def shifted_segments(participant: dict, offset: timedelta) -> list[dict]:
     return [{"start": (aware(part["start"]) + offset).isoformat(),
              "end": (aware(part["end"]) + offset).isoformat()}
             for part in participant.get("segments", [])]
+
+
+def on_another_day(session: dict, days: int, zone: str) -> dict:
+    """The session as it is `days` local days later: every time in it keeps its place on the wall. Its real length, which
+    hours and rest count, can therefore change with the clocks."""
+    def moved(part):
+        return {key: same_clock(part[key], days, zone) for key in ('start', 'end')}
+    return {**session, **moved(session), 'participants': [
+        {**person, **moved(person), **({'segments': [{key: stamp.isoformat() for key, stamp in moved(part).items()}
+                                                     for part in person['segments']]} if 'segments' in person else {})}
+        for person in session['participants']]}
 
 
 def replaced_participants(participants, replacements, *, redirect_supervision=True):
@@ -104,4 +126,25 @@ def replaced_participants(participants, replacements, *, redirect_supervision=Tr
     return [{**p, 'person_id': replacements.get(p['id'], p['person_id']),
              'supervisor_person_id': people.get(p.get('supervisor_person_id'), p.get('supervisor_person_id')),
              **({'override_reason': None} if replacements.get(p['id'], p['person_id']) != p['person_id'] else {})}
+            for p in participants]
+
+
+def depends_on(participants, leaving):
+    """What the person in the seat `leaving` has on a duty: the lead, and the trainees who are named to them. Another lead
+    may stay: leadership.still_led."""
+    return bool(leaving.get('team_lead')), sorted(p['person_id'] for p in participants if p['id'] != leaving['id']
+                                                  and p.get('supervisor_person_id') == leaving['person_id'])
+
+
+def without(participants, leaving):
+    """The people of a duty once the person in the seat `leaving` is gone and nobody takes over: their trainees stay, named
+    to nobody, for the check to say."""
+    return hand_over([p for p in participants if p['id'] != leaving['id']], None, dict.fromkeys(depends_on(participants, leaving)[1]))
+
+
+def hand_over(participants, team_lead, supervisors):
+    """The same people with the lead given to `team_lead` (None: to nobody) and each of these trainees to their new
+    supervisor (None: to nobody). Everybody else's role and pair stays."""
+    return [{**p, **({'team_lead': True} if p['person_id'] == team_lead else {}),
+             **({'supervisor_person_id': supervisors[p['person_id']]} if p['person_id'] in supervisors else {})}
             for p in participants]

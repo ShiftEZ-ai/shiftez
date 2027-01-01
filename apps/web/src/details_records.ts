@@ -92,7 +92,7 @@ const recordChips=(ctx:Context,kind:RecordKind,ids:readonly string[])=>{
 function checksOf(src:DetailsSource){
   const cover=src.checks?coverOf({workspace:{validation:{coverage:src.checks.coverage||[],findings:src.checks.findings||[]}}} as unknown as WorkspaceData):new Map<string,ReturnType<typeof coverOf> extends Map<string,infer C>?C:never>();
   const must=new Map<string,Row[]>();
-  for(const f of (src.checks?.findings||[]) as Row[])if(f.severity==='error'&&f.shift_id)must.set(String(f.shift_id),[...(must.get(String(f.shift_id))||[]),f]);
+  for(const f of (src.checks?.findings||[]) as Row[])if(f.severity==='error'&&f.shift_id){const k=String(f.shift_id),l=must.get(k);if(l)l.push(f);else must.set(k,[f]);}
   return {open:(s:Row)=>isClosed(s)?0:cover.get(String(s.id))?.open||0,must:(s:Row)=>isClosed(s)?[]:must.get(String(s.id))||[]};
 }
 type Checks=ReturnType<typeof checksOf>;
@@ -141,7 +141,7 @@ const dayButton=(day:string)=>{const b=el('button',{type:'button',class:'det-day
 function calendar(src:DetailsSource,c:Checks,list:readonly Row[]):HTMLElement|null{
   const ws=src.ctx.me.organisation.week_start,first=weekOf(src.from,ws),days=daysBetween(first,addDays(weekOf(src.to,ws),6));
   if(daysBetween(src.from,src.to).length<8)return null;  // one week: the list below says it all
-  const by=new Map<string,Row[]>();for(const s of list){const d=dayOf(src.ctx,s);by.set(d,[...(by.get(d)||[]),s]);}
+  const by=new Map<string,Row[]>();for(const s of list){const d=dayOf(src.ctx,s),l=by.get(d);if(l)l.push(s);else by.set(d,[s]);}
   const today=departmentToday(),cells=days.map(d=>{
     const on=by.get(d)||[],bad=on.filter(s=>troubled(c,s)).length,out=d<src.from||d>src.to;
     if(out)return el('span',{class:'det-cell out','aria-hidden':'true'});
@@ -272,11 +272,11 @@ function recordView(host:DetailsHost,kind:RecordKind,id:string):DetailsView|null
 function dayBody(host:DetailsHost,src:DetailsSource,day:string):DetailsBody{
   const {ctx}=src,c=checksOf(src),zone=zoneOf(ctx),list=src.shifts.filter(s=>dayOf(ctx,s)===day).sort((a,b)=>String(a.start).localeCompare(String(b.start)));
   const live=list.filter(s=>!isClosed(s)),bad=live.filter(s=>troubled(c,s)),ids=list.map(s=>String(s.id));
-  const on=new Map<string,Row[]>();for(const s of live)for(const p of peopleOn(s))on.set(p,[...(on.get(p)||[]),s]);
+  const on=new Map<string,Row[]>();for(const s of live)for(const p of peopleOn(s)){const l=on.get(p);if(l)l.push(s);else on.set(p,[s]);}
   const hours=(id:string,ss:Row[])=>ss.reduce((n,s)=>{const p=((s.participants||[]) as Row[]).find(x=>String(x.person_id)===id);return n+(Date.parse(p?.end||s.end)-Date.parse(p?.start||s.start))/36e5;},0);
   const clinics=()=>{
     // What to fix stands first; the other sessions follow under their clinics.
-    const by=new Map<string,Row[]>();for(const s of list){if(bad.includes(s))continue;const k=((s.service_ids||[]) as string[]).join('+');by.set(k,[...(by.get(k)||[]),s]);}
+    const badSet=new Set(bad),by=new Map<string,Row[]>();for(const s of list){if(badSet.has(s))continue;const k=((s.service_ids||[]) as string[]).join('+'),l=by.get(k);if(l)l.push(s);else by.set(k,[s]);}
     return el('div',{class:'det'},
       el('div',{class:'det-stats'},stat(live.length,live.length===1?'session':'sessions'),stat(on.size,'on duty','people'),src.checks&&!bad.length?stat(0,'to fix'):null),
       bad.length?section(`To fix · ${bad.length}`,el('ul',{class:'det-list'},...bad.map(s=>sessionRow(src,c,s,ids)))):null,

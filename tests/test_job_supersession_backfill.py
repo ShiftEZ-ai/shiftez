@@ -4,13 +4,14 @@ from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 
 import pytest
-from sqlalchemy import event, insert, select, update
+from sqlalchemy import insert, select, update
 
 from apps.api import models as m
 from apps.api.db import transaction
 from apps.api.settings import Settings
 from apps.api.services.jobs import backfill_supersessions, superseded_runs
 from apps.worker.main import fill_supersessions, _supersessions_filled
+from . import once_a_minute
 
 
 def old_runs(h, name, specs):
@@ -134,12 +135,12 @@ def test_worker_scan_is_read_only_and_writer_batch_is_capped(h):
         if 'jobs' in statement or 'advisory_xact_lock' in statement:
             statements.append((statement, bool(conn.info.get('rota_write'))))
     engine = h.app.state.engine
-    event.listen(engine, 'before_cursor_execute', capture)
+    once_a_minute.listen(engine, capture)
     try:
         _supersessions_filled.pop(engine, None)
         assert fill_supersessions(engine, settings=settings) == 5
     finally:
-        event.remove(engine, 'before_cursor_execute', capture)
+        once_a_minute.remove(engine, capture)
     scans = [statement for statement, writing in statements
              if statement.lstrip().upper().startswith('SELECT') and 'jobs' in statement and not writing]
     writes = [statement for statement, writing in statements
@@ -177,12 +178,12 @@ def test_empty_history_persists_done_marker_and_stops_job_scans(h, monkeypatch):
     statements = []
     def capture(_conn, _cursor, statement, _parameters, _context, _many):
         statements.append(statement)
-    event.listen(engine, 'before_cursor_execute', capture)
+    once_a_minute.listen(engine, capture)
     try:
         clock[0] += 2
         assert fill_supersessions(engine, settings=settings) == 0
     finally:
-        event.remove(engine, 'before_cursor_execute', capture)
+        once_a_minute.remove(engine, capture)
     assert not any('FROM jobs' in statement for statement in statements)
 
 
@@ -253,3 +254,24 @@ def test_null_generation_insert_clears_done_marker_and_next_pass_fills_it(reques
     assert fill_supersessions(engine, settings=settings) == 1
     with transaction(engine) as db:
         assert db.get(m.Job, job_id).supersedes == []
+
+
+@pytest.mark.parametrize('backend', ['h', pytest.param('pg', marks=pytest.mark.postgres)])
+def test_the_newest_run_is_known_without_reading_any_frozen_input(request, backend):
+    h = request.getfixturevalue(backend)
+    _, alone = old_runs(h, 'alone', [('succeeded', 'both', None), ('failed', 'both', None), ('dismissed', 'both', None)])
+    _, replaced = old_runs(h, 'replaced', [('succeeded', 'first', None), ('succeeded', 'both', None)])
+    engine, statements = h.app.state.engine, []
+
+    def seen(_connection, _cursor, statement, *_rest):
+        statements.append(statement)
+
+    with transaction(engine) as db:
+        runs = {job.id: job for job in db.scalars(select(m.Job).where(m.Job.id.in_([*alone, *replaced])))}
+        once_a_minute.listen(engine, seen)
+        try:
+            assert superseded_runs(db, [runs[alone[0]]]) == set() == superseded_runs(db, [runs[replaced[1]]])
+            assert len(statements) == 2 and not any('input_snapshot' in text for text in statements)
+            assert superseded_runs(db, list(runs.values())) == {replaced[0]}
+        finally:
+            once_a_minute.remove(engine, seen)

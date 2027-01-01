@@ -61,6 +61,9 @@ markers = [
   "wall_benchmark: elapsed-time and external-process benchmarks; run only by the same nightly lane, which reports failures in one issue and never blocks a merge or a release",
   "postgres: requires a disposable PostgreSQL database via TEST_POSTGRES_URL",
   "postgresql: alias of postgres for database-free local selection",
+  "postgres_fresh: force a fresh PostgreSQL clone instead of the per-worker reset path",
+  "postgres_clone: alias for postgres_fresh",
+  "postgres_isolated: alias for postgres_fresh",
   "browser: real browser and real running API/database",
   "both_looks: runs once in each look of the Schedule, the default one and the earlier one (tests/conftest.py schedule_look)",
   "todays_rules: opens Rules in today's look, which phones and ?look=today keep (tests/test_browser.py TODAYS_RULES)",
@@ -78,3 +81,33 @@ show_missing = true
 
 [tool.ruff]
 extend-exclude = ["tests/fixtures/guards"]
+
+[tool.ruff.lint]
+# Keep the repository-wide gate limited to rules with a clean baseline. Broader
+# families are enforced on added lines in changed Python files by PR CI.
+# E501 is intentionally excluded because the current tree has 214,496 existing
+# line-length findings, including 1,546 on added lines across the last 20 main
+# commits. The project has no 88-column formatting contract.
+ignore = ["E501"]
+select = [
+  "F821", "F822", "F823",
+  "E9",
+  "B006", "B010", "B011", "B014", "B015", "B016", "B021", "B022",
+  "B024", "B025", "B026", "B027", "B029", "B030", "B031", "B032",
+  "B033", "B034", "B035", "B039",
+  "S112", "S602", "S610",
+]
+
+[tool.ruff.lint.per-file-ignores]
+# Pytest tests must use plain functions/classes with assert (CI shard splitting
+# forbids unittest.TestCase).
+"tests/**/*.py" = ["S101", "S105", "S106", "S107", "S108", "S311", "S603", "S607"]
+# Scripts use deterministic synthetic data and invoke fixed local tools. These
+# Bandit findings are repository tooling patterns, while production code keeps
+# the corresponding security rules enabled.
+"scripts/**/*.py" = ["S101", "S105", "S106", "S107", "S108", "S311", "S603", "S607"]
+# This test intentionally invokes the local Ruff executable to prove the gate
+# rejects a real violation. The subprocess is fixed and local by construction.
+"tests/test_ruff_config.py" = ["S603"]
+# This CI helper invokes fixed local git and Ruff commands with shell=False.
+"scripts/check_changed_python_lint.py" = ["S603", "S607"]

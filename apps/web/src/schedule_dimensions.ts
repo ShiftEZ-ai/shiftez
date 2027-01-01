@@ -2,7 +2,7 @@
  *  dimension's values for a session, or for one person's duty on it on that day. The grid, View settings and the
  *  toolbar's Group all read this list (PlannerViewSettings rows / columns / group_by / subgroup). */
 import {labelOf,formatTime,departmentTimeZone} from './dom.js';
-import {activeOn} from './forms.js';
+import {activeOn} from './form_facts.js';
 import type {Row} from './types.js';
 import {PLANNER_DIMENSIONS,PLANNER_TIME_AXES,type PlannerViewSettings} from './generated.js';
 

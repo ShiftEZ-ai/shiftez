@@ -1,5 +1,6 @@
 """People rows of the new Schedule (`?look=new`), with codes (the People by rank tab) as with duties: search by person,
 rotations and protected time, the academic calendar, and one line a row."""
+from datetime import date, timedelta
 import re
 
 import pytest
@@ -55,6 +56,70 @@ def test_search_finds_people_by_name_code_or_tag_with_codes_and_with_duties(brow
         context.close()
 
 
+def test_search_typed_while_a_tab_read_is_held_stays_and_filters(browser, live_server, h):
+    """A search typed immediately after a tab switch survives that tab's delayed redraw."""
+    from apps.api import models as m
+    from apps.api.db import transaction
+    from .test_browser_schedule import october
+    _, draft = october(h)
+    _, _, off = h.seed['people']
+    with transaction(h.app.state.engine, write=True) as db:
+        who = db.get(m.Person, off)
+        who.short_code, who.tags = 'ZQ7', ['Night crew']
+    context, page = sign_in(browser, live_server, 'coordinator', {'width': 1440, 'height': 900})
+    try:
+        show_new(page, f"schedule/week/2026-10-14?edit={draft['id']}&look=new")
+        # The next answer waits; in the page itself, for the tabs change nothing but its address and load no new page.
+        page.evaluate("""() => {
+          const fetch0 = window.fetch;
+          window.__held = 0;
+          window.fetch = async (...args) => {
+            const answer = await fetch0(...args);
+            if (window.__holdNextScheduleRead) {
+              window.__holdNextScheduleRead = false;
+              await new Promise(resolve => setTimeout(resolve, 1000));
+              window.__held++;
+            }
+            return answer;
+          };
+        }""")
+        tab(page, 'People by rank')
+        rows = page.locator('#schedule-view .people-grid [data-row-person]')
+        expect(rows.first).to_be_visible()
+        page.evaluate("document.querySelector('.wb-tools').dataset.beforeRedraw = '1'; window.__holdNextScheduleRead = true;")
+        tab(page, 'Supervision')
+        box = page.get_by_role('searchbox', name='Search people')
+        expect(box).to_be_visible()
+        box.fill('zq7')
+        page.wait_for_function("() => !document.querySelector('.wb-tools[data-before-redraw]')", timeout=15000)
+        page.wait_for_function('() => window.__held === 1', timeout=15000)  # typed before the answer came
+        expect(box).to_have_value('zq7')
+        expect(page.locator('.wb-strip')).to_contain_text('Search: zq7')
+        rows = page.locator('#schedule-view .people-grid [data-row-person]')
+        expect(rows).to_have_count(1)
+        expect(rows.first).to_have_attribute('data-row-person', off)
+        # Another week keeps it; another tab has a search of its own.
+        page.get_by_role('button', name=re.compile('^Next ')).first.click()
+        expect(page).not_to_have_url(re.compile('2026-10-14'))
+        expect(box).to_have_value('zq7')
+        expect(rows).to_have_count(1)
+        tab(page, 'Week')
+        expect(page.get_by_role('searchbox', name='Search sessions')).to_be_visible()
+        expect(page.get_by_role('searchbox', name='Search sessions')).to_have_value('')
+        # An address clears it, also the same one opened again: never everybody under a word still in the box.
+        for _ in range(2):
+            page.evaluate("location.hash = '#home'")
+            expect(page.locator('#main[data-loaded-view=home]')).to_have_count(1)
+            show_new(page, f"schedule/people/2026-10-14?edit={draft['id']}")
+            expect(page.locator('.wb-search input')).to_have_value('')
+            expect(rows).not_to_have_count(1)
+            page.locator('.wb-search input').fill('zq7')
+            expect(page.locator('.wb-strip')).to_contain_text('Search: zq7')
+            expect(rows).to_have_count(1)
+    finally:
+        context.close()
+
+
 def test_codes_show_rotations_protected_time_and_the_academic_calendar(browser, live_server, placed):  # noqa: F811
     w, person, day, other = placed
     context, page = sign_in(browser, live_server, 'coordinator', {'width': 1440, 'height': 900})
@@ -86,6 +151,43 @@ def test_codes_show_rotations_protected_time_and_the_academic_calendar(browser, 
         expect(page.locator('#schedule-view .pg-rot, #schedule-view .pg-pt, #schedule-view .cal-academic')).to_have_count(0)
     finally:
         page.unroute_all(behavior='ignoreErrors')
+        context.close()
+
+
+def test_a_rotation_and_leave_are_each_one_band_over_their_days(browser, live_server, h, placed):  # noqa: F811
+    """As on the exported page: a rotation once above the week's duties, leave once over its free days, and a duty on a day
+    away keeps its chip, dashed. In one line a row the rotation stands on the free days alone."""
+    w, person, day, other = placed
+    colleague, first = h.seed['people'][1], date.fromisoformat(min(day, other))
+    first -= timedelta(days=(first.weekday() - h.get('coordinator', '/api/me')['organisation']['week_start']) % 7)
+    at = [(first + timedelta(days=n)).isoformat() for n in range(7)]
+    h.command('coordinator', 'availability.record', {'person_id': colleague, 'kind': 'recorded_leave', 'leave_type': 'Annual leave',
+        'start': f'{at[1]}T00:00:00+02:00', 'end': f'{at[4]}T00:00:00+02:00', 'private_reason': 'Fictional leave'})
+    context, page = sign_in(browser, live_server, 'coordinator', {'width': 1440, 'height': 900})
+    row = lambda who: page.locator(f'#schedule-view .sg-grid [data-row-person="{who}"]')  # noqa: E731
+    # The days a band lies over, by the middle of each.
+    under = """n => {const b = n.getBoundingClientRect(); return [...n.closest('.pg-row').querySelectorAll('.pg-cell')].filter(c => {const r = c.getBoundingClientRect(), x = (r.left + r.right) / 2; return x > b.left && x < b.right;}).map(c => c.dataset.col);}"""
+    try:
+        show_new(page, f"schedule/week/{day}?edit={w['id']}&look=new")
+        tab(page, 'People by rank')
+        rotation, away = row(person).locator('.wg-band.rot'), row(colleague).locator('.wg-band.leave')
+        expect(rotation).to_have_count(1)
+        expect(rotation).to_have_text(TYPE)
+        drawn = row(person).locator('.pg-cell[data-col]').evaluate_all('ns => ns.map(n => n.dataset.col)')
+        assert set(at) <= set(drawn) and rotation.evaluate(under) == drawn
+        chip, band = row(person).locator('.pg-chip').bounding_box(), rotation.bounding_box()
+        assert chip['y'] >= band['y'] + band['height'], 'the duty stands below its rotation'
+        expect(away).to_have_count(1)
+        expect(away).to_contain_text('Away')
+        assert away.evaluate(under) == at[1:4]
+        # Drawn once, said on each day.
+        expect(row(colleague).locator('.pg-cell.leave')).to_have_count(3)
+        assert away.get_attribute('aria-hidden') == rotation.get_attribute('aria-hidden') == 'true'
+        page.evaluate(CHANGE, {'size.row': 'same'})
+        expect(page.locator('.sg-grid.uniform')).to_be_visible()
+        expect(rotation.first).to_be_visible()
+        assert sorted(d for n in rotation.all() for d in n.evaluate(under)) == [d for d in drawn if d != day]
+    finally:
         context.close()
 
 

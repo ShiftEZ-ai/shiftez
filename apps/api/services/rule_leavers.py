@@ -5,8 +5,8 @@ from datetime import date, timedelta
 from zoneinfo import ZoneInfo
 
 from packages.contracts import schemas as s
-from packages.domain.conditions import (SCOPE_CONTEXT_BUDGET, ScopeContextLimit, change_points, choice_scopes, scope_has_duty_witness,
-                                        scope_segments)
+from packages.domain.conditions import (SCOPE_CONTEXT_BUDGET, ScopeContextLimit, change_points, choice_scopes, has_session_lines,
+                                        scope_has_duty_witness, scope_segments)
 from packages.domain.rule_lines import _earlier, _entry, _group, _later, bound_policies, expand, when
 from packages.domain.time import local_midnight
 from packages.domain.validation import index_person_rows, named_people, person_active_end, person_rows
@@ -18,6 +18,8 @@ AT_EACH_DUTY = frozenset({'restriction', 'min_rest', 'forbidden_transition', 'su
 # What holds afterwards, worst first: nothing, only a wish, the line on fewer days, hours or places, or a weaker mandatory number.
 AFTER = ('nothing', 'wish', 'partly', 'weaker')
 HORIZON = timedelta(days=366)
+# In a scope: whom it holds for hangs on the other lines of its rule or on each choice, so the same words are not yet the same people.
+NOT_BY_ITSELF = ('"each"', '"outranked_by"', '"inherited_level"', '"overridden_by"', '"own_line_of"', '"count_bucket"')
 log = logging.getLogger(__name__)
 
 
@@ -58,6 +60,47 @@ def _measured(rows):
                     [line['id'], *when(rule, line), row.get('starts_on'), row.get('ends_on'),
                      {k: v for k, v in line.items() if k not in ('note', 'settings')}], sort_keys=True, default=str))
     return {measure: sorted(found) for measure, found in out.items()}
+
+
+def _same_rule(before, after, today):
+    """Whether the proposal says what the one rule in force says from today on, but for its notes and line ids. Any other difference,
+    also of the rule's own dates, settings or a line's date, is compared in full; so is a rule counted over a block, which its own
+    start can change, and a strength for each choice. A rule that cannot be read raises here as it does there."""
+    def said(rule):
+        lines = [json.dumps({k: v for k, v in line.items() if k not in ('id', 'note')}, sort_keys=True, default=str) for line in rule.get('lines') or []]
+        return json.dumps({**rule, 'on': rule.get('on', True), 'lines': sorted(lines)}, sort_keys=True, default=str)
+    if len(before) != 1 or before[0]['definition'].get('workspace_id') != after['definition'].get('workspace_id'):
+        return False
+    [old], rule = before, after['definition']['rule']
+    if (str(old.get('starts_on') or today) > str(today) or str(old.get('ends_on') or '') != str(after.get('ends_on') or '')
+            or (text := said(rule)) != said(old['definition']['rule']) or 'block_quota' in text or 'each' in text):
+        return False
+    return not any(copy['kind'] == 'block_quota' for copy in expand(after))
+
+
+def _all_kept(before, after, measures, today):
+    """Whether every mandatory number of these measures stands on the other side word for word, from today on: then nobody leaves or
+    joins one, and no person has to be read. False where the lines alone cannot tell. The rows are read with their tags (`_tagged`): a
+    person's own line comes before a tag's, though both name people."""
+    for row in (*before, after):
+        rule = row['definition']['rule']
+        if (rule['id'] == 'fair_share' or '"each"' in json.dumps(rule, default=str)
+                or any(line.get('source_bindings') for line in rule.get('lines') or [])):
+            return False
+    def dates(number):
+        return _later(number['starts_on'] and str(number['starts_on']), str(today)), number['ends_on'] and str(number['ends_on'])
+    was, will = [number for row in before for number in _numbers(row)], _numbers(after)
+    return all(any(_twin(number, other) and dates(number) == dates(other) for other in theirs)
+               for mine, theirs in ((was, will), (will, was)) for number in mine if number['must'] and number['measure'] in measures)
+
+
+def _twin(old, new):
+    """Whether `new` is the mandatory number `old` for the same people, as far as that is plain. Their dates are not compared here."""
+    from .rule_catalogue import _reach_scope_needs_duty_witness
+    if not new['must'] or any(old[field] != new[field] for field in ('line', 'key', 'value', 'measure', 'place', 'days', 'hours', 'scope')):
+        return False
+    text = json.dumps(old['scope'], default=str)
+    return not any(word in text for word in NOT_BY_ITSELF) and not _reach_scope_needs_duty_witness(old['scope'])
 
 
 def _within(place, wider):
@@ -107,6 +150,13 @@ class _Side:
         for number in found:
             number['who'] = named_people(number['scope'])
 
+    def window(self, number):
+        """(from, to): the dates of a number inside the days compared."""
+        if 'window' not in number:
+            number['window'] = tuple(bound(limit, local_midnight(date.fromisoformat(str(day)), self.zone)) if day else limit
+                                     for bound, limit, day in ((max, self.a, number['starts_on']), (min, self.b, number['ends_on'])))
+        return number['window']
+
     def by_choice(self, measures):
         """Whether a blank strength is taken for each choice of "Count: Each" by itself: one answer for the whole line would be wrong."""
         data = {**self.data, 'workspace': {'department_id': self.data['_department']}}
@@ -116,12 +166,28 @@ class _Side:
         """[(from, to)]: when this number holds for this person."""
         if number['who'] is not None and person not in number['who']:
             return ()
-        key = id(number), person
-        if key not in self.known:
-            lo, hi = (bound(limit, local_midnight(date.fromisoformat(str(day)), self.zone)) if day else limit
-                      for bound, limit, day in ((max, self.a, number['starts_on']), (min, self.b, number['ends_on'])))
-            self.known[key] = _joined(self._matched(number['scope'], person, lo, hi)) if lo < hi else ()
-        return self.known[key]
+        if 'held' not in number:  # numbers for the same people on the same dates share their answers
+            number['held'] = self.known.setdefault((json.dumps(number['scope'], sort_keys=True, default=str), self.window(number)), {})
+        known = number['held']
+        if person not in known:
+            lo, hi = self.window(number)
+            known[person] = _joined(self._matched(number['scope'], person, lo, hi)) if lo < hi else ()
+        return known[person]
+
+    def trigger(self, number, person):
+        """[(from, to)]: when this minimum-cover line protects this person as its trigger."""
+        counts = json.loads(number['measure'])[2]
+        named = counts.get('when_person_ids') or ()
+        if named:
+            return (self.window(number),) if person in named else ()
+        tree = counts.get('when_conditions')
+        if not tree:
+            return (self.window(number),)
+        if has_session_lines(tree, {'roles'}) and not self.data.get('generation_role_bindings'):
+            raise ScopeContextLimit('Role trigger conditions need role bindings')
+        lo, hi = self.window(number)
+        scope = {'conditions': tree}
+        return _joined((x, y) for x, y, matched in scope_segments(self.data, scope, person, None, lo, hi) if matched)
 
     def _matched(self, scope, person, lo, hi):
         from packages.domain.rule_map import scope_and_sources
@@ -161,6 +227,65 @@ def _meet(xs, ys):
     return _joined([(max(a, c), min(b, d)) for a, b in xs for c, d in ys if max(a, c) < min(b, d)])
 
 
+def _subtract(xs, ys):
+    """The portions of `xs` not covered by `ys`."""
+    out = []
+    for start, end in xs:
+        points = sorted({start, end, *(point for span in ys for point in span if start < point < end)})
+        out.extend((lo, hi) for lo, hi in zip(points, points[1:], strict=False) if not any(a <= lo and hi <= b for a, b in ys))
+    return _joined(out)
+
+
+def _eligibility_spans(data, person, services, lo, hi):
+    """Dated eligibility intervals for one of the named services."""
+    zone = data['organisation']['timezone']
+    spans = []
+    for row in person_rows(data, 'eligibilities', person):
+        if row.get('active', True) is False or row.get('service_id') not in services:
+            continue
+        start = local_midnight(date.fromisoformat(str(row['starts_on'])), zone) if row.get('starts_on') else lo
+        end = local_midnight(date.fromisoformat(str(row['ends_on'])), zone) if row.get('ends_on') else hi
+        if (start := max(start, lo)) < (end := min(end, hi)):
+            spans.append((start, end))
+    return _joined(spans)
+
+
+def _services(number):
+    return set(number['scope'].get('service_ids') or ())
+
+
+def _covered(side, number, person):
+    """The dated coverage for a person, including service eligibility when that snapshot has it."""
+    lo, hi = side.window(number)
+    found = side.held(number, person)
+    if found and number['kind'] in AT_EACH_DUTY and side.data.get('eligibilities') and (services := _services(number)):
+        found = _meet(found, _eligibility_spans(side.data, person, services, lo, hi))
+    return found
+
+
+def _lost_trigger(old, same_line, mine, theirs, person, belongs):
+    """Return trigger intervals no longer selected by an edited minimum-cover line."""
+    before = _meet(mine.trigger(old, person), belongs[person])
+    if not before:
+        return ()
+    after = _joined(span for new in same_line for span in theirs.trigger(new, person))
+    return _subtract(before, after)
+
+
+def _subjects(old, same_line, mine, people):
+    """People named by a companion change, retaining disjoint companion and trigger pools."""
+    companions = set(people) if old['who'] is None else set(old['who']) & set(people)
+    if old['kind'] != 'minimum_cover' or not same_line:
+        return companions
+    triggers = {person for person in people if mine.trigger(old, person)}
+    overlap = companions & triggers
+    return overlap or companions
+
+
+def _companion_unchanged(old, new):
+    return all(old[field] == new[field] for field in ('line', 'key', 'value', 'place', 'days', 'hours', 'scope'))
+
+
 def _gone(mine, theirs, measures, people, belongs):
     """{(line, number, what holds instead, those numbers, days): {people}}: whom a mandatory number of `mine` holds and `theirs` does not.
     The days are named when the person keeps the number on others.
@@ -169,18 +294,58 @@ def _gone(mine, theirs, measures, people, belongs):
     days, hours or places, another way of counting."""
     out, olds = {}, [number for number in mine.all if number['must'] and number['measure'] in measures]
     for old in olds:
-        news = [new for new in theirs.all if new['key'] == old['key'] and (new['measure'] == old['measure'] or new['line'] == old['line'])]
-        for person in people if old['who'] is None else [p for p in people if p in old['who']]:
-            held = _meet(mine.held(old, person), belongs[person])
+        lo, hi = mine.window(old)
+        if lo >= hi:
+            continue
+        news = [new for new in theirs.all if new['key'] == old['key'] and (new['measure'] == old['measure'] or new['line'] == old['line'])
+                and max(lo, theirs.window(new)[0]) < min(hi, theirs.window(new)[1])]  # one on other days holds nobody on these
+        # A line id is the durable identity of an authored line. An unchanged sibling with the same measure can
+        # replace a deleted line, but it must never replace a line that still exists and was edited in place.
+        same_line = [new for new in news if new['line'] == old['line']]
+        service_scope_changed = bool(same_line) and any(
+            old['scope'].get('service_ids') != new['scope'].get('service_ids') for new in same_line)
+        if service_scope_changed:
+            old_services = _services(old)
+            news = [new for new in news if new['line'] == old['line'] or old_services <= _services(new)]
+        if any(new['line'] == old['line'] and theirs.window(new) == (lo, hi) and _twin(old, new) for new in news):
+            continue
+
+        if old['kind'] == 'minimum_cover':
+            trigger_tree = json.loads(old['measure'])[2].get('when_conditions')
+            if trigger_tree and has_session_lines(trigger_tree, {'roles'}) and not mine.data.get('generation_role_bindings'):
+                raise ScopeContextLimit('Role trigger conditions need role bindings')
+
+        # A companion line's `who` pool and its `when_*` trigger pool are separate subjects. A
+        # trigger edit can remove a trigger person even while every companion remains covered.
+        if old['kind'] == 'minimum_cover' and same_line:
+            trigger_lost = {}
+            trigger_people = [person for person in people if mine.trigger(old, person)]
+            for person in trigger_people:
+                found = _lost_trigger(old, same_line, mine, theirs, person, belongs)
+                if found:
+                    before = _meet(mine.trigger(old, person), belongs[person])
+                    after = 'nothing' if found == before else 'partly'
+                    days = () if after == 'nothing' else found
+                    trigger_lost.setdefault((old['line'], old['key'], after, (), days), set()).add(person)
+            out.update({key: found for key, found in trigger_lost.items()})
+            if all(_companion_unchanged(old, new) for new in same_line):
+                continue
+
+        for person in sorted(_subjects(old, same_line, mine, people)):
+            held = _meet(_covered(mine, old, person), belongs[person])
             if not held:
                 continue
-            spans = [(new, theirs.held(new, person)) for new in news]
-            cuts = {point for _, found in spans for span in found for point in span}
+            spans = [(new, _covered(theirs, new, person), theirs.held(new, person)) for new in news]
+            cuts = {point for _, found, raw in spans for span in (*found, *raw) for point in span}
             lost = {}
             for x, y in held:
                 points = sorted({x, y, *(point for point in cuts if x < point < y)})
                 for lo, hi in zip(points, points[1:]):
-                    now = [new for new, found in spans if any(c <= lo and hi <= d for c, d in found)]
+                    now = [new for new, found, raw in spans
+                           if any(c <= lo and hi <= d for c, d in found)
+                           or (any(c <= lo and hi <= d for c, d in raw)
+                               and _services(old) - _services(new)
+                               and _meet(_eligibility_spans(mine.data, person, _services(old) - _services(new), lo, hi), [(lo, hi)]))]
                     musts = [new for new in now if new['must']]
                     same = [new for new in musts if new['measure'] == old['measure']]
                     if _replaces(old, [new for new in same if new['line'] == old['line'] or _as_strong(old, new)]):
@@ -275,6 +440,7 @@ def of_proposal(db, actor, definition, replaced, ends_on=None):
     """`leavers` for a rule about to be saved, or one waiting: its definition as it will be stored and the versions it replaces."""
     from packages.domain import rule_catalogue_migration as migration
     from apps.api.serialization import record
+    from apps.api.snapshots import tag_data
     from . import independence
     from .policies import people_period
     from .rule_catalogue import _tagged
@@ -288,7 +454,10 @@ def of_proposal(db, actor, definition, replaced, ends_on=None):
         before = [_as_lines(migration, row) for row in before]
         after = {**before[0], 'id': '00000000-0000-4000-9000-000000000000', 'starts_on': str(today), 'ends_on': ends_on and str(ends_on),
                  'definition': definition}
-        if not changed(before, after):
+        if _same_rule(before, after, today) or not (measures := changed(before, after)):
+            return {'complete': True, 'leave': [], 'join': []}
+        *old, new = _tagged({'tags': tag_data(db, [actor.department_id])}, [*before, after])
+        if _all_kept(old, new, measures, today):
             return {'complete': True, 'leave': [], 'join': []}
     except (migration.Kept, ValueError, KeyError) as error:
         return _unknown(error)

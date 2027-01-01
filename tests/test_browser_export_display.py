@@ -18,7 +18,7 @@ from .browser_seed import seeded
 from .test_browser import (browser, live_server, sign_in, navigate, planner_tool, toolbar,  # noqa: F401
                            close_popover, filter_by, view_settings, fonts_ready, show_names)
 from .test_browser_qa_planner import checked_rota, settled
-from .test_browser_schedule_export import open_export, preset
+from .test_browser_schedule_export import open_export, preset, whole
 from .test_browser_final_shared_controls import capture
 from .test_browser_schedule_team_pills import full_names
 
@@ -87,6 +87,9 @@ def screen_state(page):
     return page.wait_for_function('''() => {
         const view = document.querySelector('#schedule-view');
         if (!view?.getClientRects().length) return false;
+        // The browser lays out the rows of People with its next frame, and innerText leaves out what is not laid out.
+        const row = view.querySelector('[data-row-person]'), at = row?.getBoundingClientRect();
+        if (at && at.bottom > 0 && at.top < innerHeight && !row.innerText.trim()) return false;
         return {
             label: view.getAttribute('aria-label'), text: view.innerText,
             sessions: [...view.querySelectorAll('[data-session]')].map(n => n.dataset.session),
@@ -530,6 +533,7 @@ def test_export_axes_properties_density_and_wrapping_reach_searchable_output(bro
         expect(preview.locator('.wk-grid')).to_have_class(re.compile(r'\bcompact\b'))
         capture(page, tmp_path, 'export-axes-properties-wrap')
         page.evaluate('() => { window.print = () => {}; }')
+        whole(preview)
         count = preview.locator('.export-page').count()
         dialog.get_by_role('button', name='Print…', exact=True).click()
         expect(page.locator('#export-print .export-page')).to_have_count(count)

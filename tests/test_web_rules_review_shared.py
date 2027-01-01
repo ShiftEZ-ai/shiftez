@@ -118,7 +118,7 @@ def test_the_legend_is_one_line_below_its_view_with_plus_n():
 def test_a_rank_is_never_offered_a_problem_colour_and_its_key_swatch_is_rank_tints():
     assert re.search(r"export const PROBLEM_HUES:readonly string\[\]=\['coral','pink'\];", DOM)
     assert re.search(r"colourSwatches\([^;]*'This rank’s one colour everywhere it is shown\.[^;]*,PROBLEM_HUES\);", FORMS)
-    assert ".filter(([v])=>!exclude.includes(v))" in FORMS
+    assert ".filter(([v])=>!exclude.includes(v))" in (SRC / 'form_facts.ts').read_text(encoding='utf-8')
     swatch = re.search(r'\.lg-swatch\.lg-ranks\{[^}]*\}', CSS).group(0)
     assert re.findall(r'var\(--(\w+)\)', swatch) and all(re.fullmatch(r'rank\d+', t) for t in re.findall(r'var\(--(\w+)\)', swatch))
     assert "rank:[()=>el('span',{class:'lg-swatch lg-ranks'" in CATALOGUE

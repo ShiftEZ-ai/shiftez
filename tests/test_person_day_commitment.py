@@ -140,13 +140,13 @@ def test_a_commitment_is_not_shown_for_somebody_who_is_not_in_the_department_in_
 
 
 def test_somebody_who_holds_something_again_later_in_the_period_keeps_its_limits_on_the_page(h):
-    """A night duty before a break in what they hold: its hours after midnight count in a period in which they hold it again."""
+    """A night duty before a break in what they hold counts after midnight in the period starting Thursday."""
     from sqlalchemy import select
     from apps.api import models as m
     from apps.api.db import transaction
     away, moves, renews = h.seed['people'][:3]
     rank, other, department = h.seed['category'], h.seed['trainee_category'], h.seed['department_id']
-    begins = {**WHOLE, 'starts_on': str(FRIDAY)}
+    begins = {**WHOLE, 'starts_on': str(THURSDAY)}
     with transaction(h.app.state.engine, write=True) as db:
         skill = db.scalars(select(m.Capability.id).where(m.Capability.department_id == department).order_by(m.Capability.id)).first()
         for kind in (m.Membership, m.CapabilityGrant):
@@ -172,3 +172,39 @@ def test_somebody_who_holds_something_again_later_in_the_period_keeps_its_limits
         missing += [(name, 'day')] * (limit['id'] not in shown(h, person, THURSDAY))
         missing += [(name, 'week')] * (limit['id'] not in {row['line_id'] for row in thursday['lines'] if row['state'] == 'holds'})
     assert not missing
+
+
+def test_midnight_rank_change_uses_the_new_limit_for_an_overnight_duty(h):
+    """An overnight duty crossing the period start applies the rank held at midnight in Which rule applies?"""
+    from sqlalchemy import select
+    from apps.api import models as m
+    from apps.api.db import transaction
+
+    person = h.seed['people'][0]
+    rank, other, department = h.seed['category'], h.seed['trainee_category'], h.seed['department_id']
+    with transaction(h.app.state.engine, write=True) as db:
+        for row in db.scalars(select(m.Membership).where(m.Membership.person_id == person,
+                                                        m.Membership.department_id == department)):
+            db.delete(row)
+        db.flush()
+        db.add(m.Membership(person_id=person, department_id=department, category_id=rank,
+                            starts_on=date(2026, 1, 1), ends_on=FRIDAY))
+        db.add(m.Membership(person_id=person, department_id=department, category_id=other,
+                            starts_on=FRIDAY, ends_on=None))
+        db.get(m.Organisation, h.seed['organisation_id']).input_revision += 1
+
+    begins = {**WHOLE, 'starts_on': str(FRIDAY)}
+    ranked = line(numbers={'max': number(40)}, measure='scheduled_hours', period=begins, who=tree(among('category_ids', rank)))
+    other_limit = line(numbers={'max': number(20)}, measure='scheduled_hours', period=begins, who=tree(among('category_ids', other)))
+    approve(h, propose(h, 'workload_limit', [ranked, other_limit], catalogue_version=2,
+                       acknowledged=[ranked['id'], other_limit['id']])['record'])
+    workspace = h.shift(h.workspace(), '2026-10-08T23:00:00+02:00', '2026-10-09T02:00:00+02:00', people=[person])['workspace']
+
+    applies = shown(h, person, THURSDAY)
+    assert other_limit['id'] in applies
+    assert ranked['id'] not in applies
+    from packages.domain.validation import evaluate
+    rows = {row['line_id']: row for row in evaluate(h.snapshot(workspace))['quota_report']['rows']
+            if row['person_id'] == person}
+    assert rows[other_limit['id']]['actual'] == 2.0
+    assert ranked['id'] not in rows or rows[ranked['id']]['actual'] == 0.0

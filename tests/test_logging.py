@@ -107,3 +107,19 @@ def test_configure_logging_keeps_httpx_clients_at_warning_with_callback_redactio
         logger = logging.getLogger(name)
         assert logger.level == logging.WARNING
         assert any(isinstance(item, CallbackSecretsFilter) for item in logger.filters)
+
+
+def test_exception_stack_keeps_type_and_frames_but_drops_exception_text():
+    stream, stop = capture()
+    try:
+        try:
+            private_input = "SYNTHETIC-PRIVATE-INPUT"
+            raise ValueError(private_input)
+        except ValueError:
+            logging.getLogger("rota.api").exception("operation_failed", extra={"error_code": "ValueError"})
+    finally:
+        stop()
+    line = json.loads(stream.getvalue())
+    assert "ValueError" in line["stack"]
+    assert "test_exception_stack_keeps_type_and_frames" in line["stack"]
+    assert "SYNTHETIC-PRIVATE-INPUT" not in stream.getvalue()

@@ -36,11 +36,17 @@ from .test_browser_ux_audit_b2 import pin_schedule_changes
 pytestmark = pytest.mark.browser
 
 
+def whole(preview):
+    """Page 1 is shown at once and the others join it: wait until all are there, for a test that counts or reads them."""
+    expect(preview.locator('.export-page').first).to_be_visible()
+    expect(preview).not_to_have_attribute('aria-busy', 'true')
+
+
 def open_export(page):
     planner_tool(page, 'Export…')
     dialog = page.get_by_role('dialog', name='Print or export', exact=True)
     preview = dialog.get_by_role('img', name='Preview of the pages', exact=True)
-    expect(preview.locator('.export-page').first).to_be_visible()
+    whole(preview)
     return dialog, preview
 
 
@@ -149,6 +155,7 @@ def test_export_pages_the_view_and_saves_pdf_and_png(browser, live_server, h, tm
         expect(dialog.get_by_label('Paper', exact=True)).to_have_value('a3')
         # PNG: one image per page; only a single-page document completes the dialog.
         dialog.get_by_role('radiogroup', name='Format').get_by_role('radio', name='Image (PNG)', exact=True).click()
+        expect(dialog.get_by_role('status')).to_contain_text(' px')
         page_count = preview.locator('.export-page').count()
         with page.expect_download() as download:
             dialog.get_by_role('button', name='Save PNG', exact=True).click()

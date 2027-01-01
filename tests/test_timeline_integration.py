@@ -10,7 +10,7 @@ from packages.domain.time import aware
 from packages.domain.validation import evaluate
 
 
-def test_bulk_planned_leave_routes_to_approval_without_bulk_undo(h):
+def test_bulk_planned_leave_routes_to_approval_and_undo_withdraws_request(h):
     pid = h.seed['people'][0]
     programme = h.configure('programmes', {'name': 'Synthetic bulk rotation', 'starts_on': '2026-01-01'})['record']
     cohort = h.configure('cohorts', {'name': 'Synthetic bulk cohort', 'programme_id': programme['id'],
@@ -35,9 +35,12 @@ def test_bulk_planned_leave_routes_to_approval_without_bulk_undo(h):
         request_id = request.id
         assert request.status == 'submitted' and request.details['availability_kind'] == 'recorded_leave'
         assert db.scalar(select(func.count()).select_from(m.Availability)) == 0
-    assert applied['counts']['waiting'] == 1 and applied['undo'] is None
+    assert applied['counts']['waiting'] == 1
+    assert applied['counts'].get('changed', 0) == 0
+    undo = applied['undo']
+    h.command('coordinator', undo['kind'], undo['payload'], undo.get('target_id'), undo.get('expected_revision'))
     with transaction(h.app.state.engine) as db:
-        assert db.get(m.RequestRecord, request_id).status == 'submitted'
+        assert db.get(m.RequestRecord, request_id).status == 'withdrawn'
 
 
 @pytest.mark.parametrize('kind', ['actual_absence', 'external_commitment', 'off_duty'])

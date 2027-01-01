@@ -149,7 +149,7 @@ def test_leave_import_reports_pending_request_as_waiting_and_duplicate(h):
     from .test_rotation_leave_policy import resident
 
     resident(h, policy='needs_approval')
-    leave_type = h.get('admin', '/api/catalogues')['leave_types'][0]
+    leave_type, other_type, *_ = h.get('admin', '/api/catalogues')['leave_types']
     line = {'person_id': h.seed['people'][0], 'leave_type_id': leave_type['id'],
             'start': '2026-10-04T08:00:00+02:00', 'end': '2026-10-04T12:00:00+02:00',
             'private_reason': 'Synthetic spreadsheet leave'}
@@ -162,7 +162,19 @@ def test_leave_import_reports_pending_request_as_waiting_and_duplicate(h):
                         expected_fingerprint=checked['source_fingerprint'])
     assert applied['counts']['waiting'] == 1
     assert applied['counts'].get('changed', 0) == 0
-    duplicate = h.client('coordinator').post('/api/bulk/leave-file/check',
-        json=[{key: value for key, value in line.items() if key != 'private_reason'}])
-    assert duplicate.status_code == 200, duplicate.text
-    assert duplicate.json() == [{'duplicate': True}]
+    candidate = {key: value for key, value in line.items() if key != 'private_reason'}
+    client = h.client('coordinator')
+    url = '/api/bulk/leave-file/check'
+    response = client.post(url, json=[
+        {**candidate, 'start': '2026-10-04T06:00:00Z'},
+        {**candidate, 'end': '2026-10-04T11:00:00+02:00'},
+        {**candidate, 'leave_type_id': other_type['id']},
+        {**candidate, 'person_id': h.seed['people'][1]},
+    ])
+    assert response.status_code == 200, response.text
+    assert response.json() == [{'duplicate': True}, {'overlaps': []}, {'overlaps': []}, {'overlaps': []}]
+    replay = h.command('coordinator', 'bulk.apply', body,
+                       expected_fingerprint=checked['source_fingerprint'], status=409)
+    assert replay['error']['code'] == 'STALE_PREVIEW'
+    h.command('coordinator', **applied['undo'])
+    assert client.post(url, json=[candidate]).json() == [{'overlaps': []}]

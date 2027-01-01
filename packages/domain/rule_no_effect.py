@@ -8,7 +8,8 @@ from heapq import merge
 
 from packages.contracts.schemas import ALWAYS_MANDATORY_KINDS
 
-from .rule_lines import (_broader_levels, _by_number, _canonical_tree, _entry, _measure_settings, _settings, _slot, _spans, outranking_by_number,
+from .rule_lines import (Selector, _SELECTOR_GROUPS as _GROUPS, _broader_levels, _by_number, _canonical_tree, _choices, _entry,
+                         _measure_settings, _selector_fields as _fields, _settings, _slot, _spans, outranking_by_number,
                          resolved_settings, strength_of)
 
 # A maximum over fewer sessions counts at most as much, so the tighter maximum over all of them is always reached first.
@@ -17,8 +18,6 @@ _TOTALS = frozenset({'max_duties', 'max_hours', 'maximum_participants'})
 _OF_A_SESSION = frozenset({'maximum_participants', 'minimum_cover'})
 # Days in a row are counted between free days: provable only on the same days and hours.
 _RUNS = frozenset({'max_consecutive_days', 'max_consecutive_weekends'})
-# Groups a person is in from one dated row to the next. A skill or a role may also hang on the clinic or the hour.
-_GROUPS = frozenset({'person_ids', 'category_ids', 'programme_ids', 'rotation_type_ids', 'cohort_ids', 'eligible_service_ids'})
 
 
 def covered_words(lines, behind):
@@ -63,11 +62,12 @@ def without_effect(policy, would, parents=None, same_groups=None, only=None):
     setters = {key: [n for n, line in enumerate(lines) if (line.get('numbers') or {}).get(key, {}).get('value') is not None] for key in ('min', 'max')}
     if not any(len(found) > 1 for found in setters.values()):
         return {}
+    from .validation import named_people
     winners, spans, out, parents = outranking_by_number(policy), _spans(rule, lines, policy), {}, parents or {}
     wheres, whos = ([Selector(line.get(side)) for line in lines] for side in ('where', 'who'))
     measures, theirs, times = {}, {}, [(_days(line), _hours(line)) for line in lines]
     # Only lines that count the same thing at a clinic they share are ever compared, the tightest first: many lines stay quick.
-    alike = defaultdict(list)
+    alike, holding, names = defaultdict(_Alike), _holding(spans), [named_people({'conditions': line.get('who')}) for line in lines]
     for key, found in setters.items():
         for n in found:
             kind = _slot(entry, key, rule, lines[n], list(lines[n]['numbers']))['kind']
@@ -77,7 +77,7 @@ def without_effect(policy, would, parents=None, same_groups=None, only=None):
             # A blank strength is a broader line's: a must for one person or day and advice for the next, so it covers nothing.
             if lines[n]['numbers'][key].get('level') == 'mandatory' or kind in ALWAYS_MANDATORY_KINDS:
                 for place in wheres[n].clinics:
-                    alike[key, kind, measures[n, key][2], place].append((lines[n]['numbers'][key]['value'] * (-1 if key == 'min' else 1), n))
+                    alike[key, kind, measures[n, key][2], place].add((lines[n]['numbers'][key]['value'] * (-1 if key == 'min' else 1), n), names[n], spans[n])
     for found in alike.values():
         found.sort()
 
@@ -124,7 +124,8 @@ def without_effect(policy, would, parents=None, same_groups=None, only=None):
         kind, _, body = measures[n, key]
         own, everyone, usable = lines[n]['numbers'][key]['value'] * (-1 if key == 'min' else 1), None, []
         # A wider line names all clinics of this one, or none.
-        for amount, k in merge(*(alike.get((key, kind, body, place), ()) for place in dict.fromkeys((None, wheres[n].clinics[0])))):
+        places = [alike[at] for place in dict.fromkeys((None, wheres[n].clinics[0])) if (at := (key, kind, body, place)) in alike]
+        for amount, k in merge(*(rows for found in places for rows in found.beside(names[n], holding[spans[n]]))):
             if amount > own:
                 break
             if k == n or not around(n, k, key):
@@ -155,6 +156,43 @@ def without_effect(policy, would, parents=None, same_groups=None, only=None):
     return out
 
 
+class _Alike:
+    """Lines that count the same thing at one place, as (amount, line), found by whom they name or by their dates."""
+    __slots__ = ('size', 'people', 'dates')
+
+    def __init__(self):
+        self.size, self.people, self.dates = 0, defaultdict(list), defaultdict(list)
+
+    def add(self, row, named, span):
+        self.size += 1
+        self.dates[span].append(row)
+        for person in (None,) if named is None else named:  # under None: a line that may reach anybody
+            self.people[person].append(row)
+
+    def sort(self):
+        for rows in (*self.people.values(), *self.dates.values()):
+            rows.sort()
+
+    def beside(self, named, holding):
+        """Sorted lists with every line that could cover one that names these people (None: anybody) and whose dates lie in
+        `holding`. Lines that name only other people share nobody with it. A line may be in more than one list."""
+        if named is not None:
+            found = [self.people[person] for person in (None, *named) if person in self.people]
+            if sum(map(len, found)) <= self.size:
+                return found
+        return [self.dates[span] for span in holding if span in self.dates]
+
+
+def _holding(spans):
+    """{dates: all the dates that hold on each of their days}, in one pass by first day: dates that are over are not looked at again."""
+    out, running, every = {}, [], sorted(sorted(set(spans), key=lambda span: span[1], reverse=True), key=lambda span: span[0])
+    for span in every:
+        running = [*(other for other in running if other[1] > span[0]), span]
+        # Dates without a day in them may lie in some that are over.
+        out[span] = [other for other in (running if span[0] < span[1] else every) if other[0] <= span[0] and other[1] >= span[1]]
+    return out
+
+
 def _hours(line):
     return line.get('start_time') or '00:00', line.get('end_time') or '24:00'
 
@@ -173,48 +211,3 @@ def _provable(kind, settings, key, time, other, who, their_who):
                 and not settings.get('prorate_partial_windows') and not settings.get('prorate_department_days'))
     # A minimum of another group is a need of its own; rest is asked of each person, so whom it reaches is enough.
     return kind == 'min_rest' or kind == 'minimum_cover' and settings.get('aggregation') == 'assignment' and who.tree == their_who.tree
-
-
-class Selector:
-    """A line's who or where, read once: its canonical form, and its plain choices where it has no other."""
-    __slots__ = ('tree', 'choices', 'groups', 'clinics')
-
-    def __init__(self, conditions):
-        self.tree, self.choices = _canonical_tree(conditions), _choices(conditions)
-        self.groups = _fields(conditions) <= _GROUPS
-        # Where to look for it: under each clinic it names, else under None.
-        self.clinics = tuple(sorted((self.choices or {}).get('service_ids') or ())) or (None,)
-
-    def inside(self, wide, parents=None):
-        """Whether all this one selects is selected by `wide` too, whoever and wherever that is."""
-        if self.tree == wide.tree or wide.choices == {}:
-            return True
-        if self.choices is None or wide.choices is None:
-            return False
-
-        def within(place, places):
-            seen = set()
-            while place and place not in seen:
-                if place in places:
-                    return True
-                seen.add(place)
-                place = (parents or {}).get(place)
-            return False
-        return all(field in self.choices and (self.choices[field] <= values or field == 'location_ids' and all(within(value, values) for value in self.choices[field]))
-                   for field, values in wide.choices.items())
-
-
-def _fields(conditions):
-    return {field for one in (conditions or {}).get('conditions') or () for field in (_fields(one) if 'conditions' in one else {one['field']})}
-
-
-def _choices(where):
-    """{field: the values one of which must be there} of a plain where, or None when it says anything else."""
-    out = {}
-    for one in (where or {}).get('conditions') or ():
-        if ((where.get('match') or 'all') != 'all' or 'conditions' in one or (one.get('op') or 'any') != 'any' or one.get('value') is not None
-                or (one.get('count') or 'together') != 'together' or one['field'] in out or not one.get('values')
-                or any(str(value).startswith(('tag:', '#', '@')) for value in one['values'])):
-            return None
-        out[one['field']] = set(one['values'])
-    return None if (where or {}).get('count') == 'each' else out

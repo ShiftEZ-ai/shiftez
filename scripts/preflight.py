@@ -18,13 +18,48 @@ from sqlalchemy.engine import make_url
 from apps.api import models as m
 from packages.web_assets import bundle_directory
 from apps.api.schema import supported_revision
-from apps.api.settings import COMMON_PASSWORDS_FILE, Settings
+from apps.api.settings import COMMON_PASSWORDS_FILE, Settings, secret_from_env
 
 ROOT = Path(__file__).resolve().parents[1]
 EVIDENCE = ('audit_events', 'auth_login_events', 'definition_history', 'approvals', 'command_receipts', 'review_decisions', 'swap_events', 'reference_imports', 'source_mappings')
 RETIRED = ('review_routes', 'review_delegations', 'swap_requests')
 HISTORY_REDACTION_PRIVILEGE_SQL = "SELECT COALESCE(has_function_privilege(current_user, to_regprocedure('rota_redact_person_history(text)'), 'EXECUTE'), false)"
 HISTORY_REDACTION_REQUIRED = 'Runtime role cannot EXECUTE rota_redact_person_history(text); reapply infra/database-roles.sql using the migration owner'
+
+
+def runtime_login_findings(db) -> list[str]:
+    """Check the authenticated login before any application schema or grants exist."""
+    findings = []
+    if db.scalar(text("""SELECT current_user = session_user AND rolcanlogin
+                              AND NOT (rolsuper OR rolcreatedb OR rolcreaterole OR rolreplication
+                                       OR rolbypassrls OR rolinherit)
+                         FROM pg_catalog.pg_roles WHERE rolname = session_user""")) is not True:
+        findings.append('RUNTIME_ROLE_ATTRIBUTES')
+    if db.scalar(text("""SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_roles r
+                         WHERE pg_catalog.pg_has_role(session_user, r.oid, 'MEMBER')
+                           AND (r.rolsuper OR r.rolcreatedb OR r.rolcreaterole OR r.rolreplication OR r.rolbypassrls))""")):
+        findings.append('PRIVILEGED_ROLE_OR_MEMBERSHIP')
+    return findings
+
+
+def check_runtime_login() -> None:
+    """Use only this service's database input. Never print connection exceptions."""
+    try:
+        url = make_url(secret_from_env('DATABASE_URL'))
+        if url.drivername != 'postgresql+psycopg':
+            raise ValueError('PostgreSQL required')
+        engine = create_engine(url, connect_args={'connect_timeout': 5})
+        try:
+            with engine.connect() as db:
+                db.execute(text('SET TRANSACTION READ ONLY'))
+                db.execute(text("SET LOCAL statement_timeout='5000ms'"))
+                findings = runtime_login_findings(db)
+        finally:
+            engine.dispose()
+    except Exception:
+        raise SystemExit('RUNTIME_LOGIN_CHECK_FAILED') from None
+    if findings:
+        raise SystemExit(','.join(findings))
 
 
 def runtime_privilege_findings(db) -> list[str]:
@@ -34,18 +69,9 @@ def runtime_privilege_findings(db) -> list[str]:
     functions, grants in other databases, network or operating-system access.
     Actual denied-write tests are a separate disposable-database qualification.
     """
-    findings = []
-    # Runtime logins must be unable to bypass row security or inherit a
-    # migration-owner grant.  Membership checks below cover inherited roles,
-    # while this direct check catches a mis-provisioned login itself.
-    if db.scalar(text("""SELECT rolsuper OR rolcreatedb OR rolcreaterole OR rolreplication
-                              OR rolbypassrls OR rolinherit
-                       FROM pg_roles WHERE rolname = current_user""")):
-        findings.append('RUNTIME_ROLE_ATTRIBUTES')
+    findings = runtime_login_findings(db)
     if not db.scalar(text(HISTORY_REDACTION_PRIVILEGE_SQL)):
         findings.append(HISTORY_REDACTION_REQUIRED)
-    if db.scalar(text("SELECT EXISTS (SELECT 1 FROM pg_roles r WHERE pg_has_role(current_user,r.oid,'MEMBER') AND (r.rolsuper OR r.rolcreatedb OR r.rolcreaterole OR r.rolreplication OR r.rolbypassrls))")):
-        findings.append('PRIVILEGED_ROLE_OR_MEMBERSHIP')
     if db.scalar(text("SELECT has_schema_privilege(current_schema(),'CREATE') OR EXISTS (SELECT 1 FROM pg_namespace n WHERE n.nspname=current_schema() AND pg_has_role(current_user,n.nspowner,'MEMBER'))")):
         findings.append('SCHEMA_OWNER_OR_CREATE')
     if db.scalar(text("SELECT EXISTS (SELECT 1 FROM pg_database d WHERE d.datname=current_database() AND pg_has_role(current_user,d.datdba,'MEMBER'))")):
@@ -161,14 +187,20 @@ def inspect(settings: Settings, *, connect: bool = False, require_production: bo
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--connect', action='store_true', help='Read the explicitly configured database using runtime credentials')
+    parser.add_argument('--runtime-login-only', action='store_true', help='With --connect, check only PostgreSQL login eligibility before migration')
     parser.add_argument('--require-production', action='store_true')
     parser.add_argument('--worker', action='store_true', help='Use the worker startup configuration contract; never require API identity/key mounts')
-    parser.add_argument('--release-image', default=os.getenv('ROTA_IMAGE'))
+    parser.add_argument('--release-image')
     parser.add_argument('--output', type=Path, help='Write a new, non-overwriting private JSON report')
     args = parser.parse_args()
+    if args.runtime_login_only:
+        if not args.connect or args.require_production or args.worker or args.release_image is not None or args.output:
+            parser.error('Use --connect --runtime-login-only alone for each runtime service')
+        return check_runtime_login()
     try:
         result = inspect(Settings.from_env(), connect=args.connect, require_production=args.require_production,
-                         release_image=args.release_image, worker=args.worker)
+                         release_image=args.release_image if args.release_image is not None else os.getenv('ROTA_IMAGE'),
+                         worker=args.worker)
     except Exception:
         result = {'passed':False,'production_ready':False,'checks':[{'check':'environment','status':'failed','detail':'Environment or secret-file loading failed; values and paths omitted'}]}
     encoded = json.dumps(result,indent=2) + '\n'

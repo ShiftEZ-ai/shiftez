@@ -113,13 +113,15 @@ PostgreSQL integration tests (`-m postgres`) create and drop databases, schemas 
 
 A hardened production Compose definition is provided in [infra/compose.yml](infra/compose.yml), running:
 
-- `db` — PostgreSQL. Create separate logins for `rota_migrator`, `rota_app` and `rota_worker`. Before upgrading, check that both runtime logins have `NOINHERIT NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE NOREPLICATION`. The grants and runtime preflight reject unsafe attributes. Apply `infra/database-roles.sql` after every migration.
+- `db` — PostgreSQL. Create separate logins for `rota_migrator`, `rota_app` and `rota_worker`. Provision both runtime logins with `NOINHERIT NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE NOREPLICATION`. Apply `infra/database-roles.sql` after every migration.
 - `api` — FastAPI application (`apps.api.main:app`), plus optional `api-next` (`swap` profile) for rolling restarts
 - `worker` — Background scheduling and notification worker (`apps.worker.main`)
 - `migration` — One-shot migration runner (`ops` profile). By default it only checks (`check-migrations`); run it with `python scripts/manage.py migrate` to upgrade
 - `edge` — Reverse proxy and TLS termination, with your own Caddyfile. No service publishes a host port
 
 Container images are published on annotated release tags (`vX.Y.Z`) to `ghcr.io/shiftez-ai/shiftez-public` and pinned by SHA-256 digest in deployment configuration.
+
+Before migrating, `scripts/deploy_digest.sh` checks each runtime login against the PostgreSQL system catalogue. For manual upgrades, run `python scripts/preflight.py --connect --runtime-login-only` in each of the `api` and `worker` services with the target image. Stop if either check fails. Correct the login settings through your database administrator and repeat both checks before upgrading. This check requires no application tables and does not replace the full post-migration preflight.
 
 All environment files, database URLs, encryption keys, TLS certificates, and backup schedules live outside this repository on the deployment host. Never commit secrets or real tenant data to git.
 

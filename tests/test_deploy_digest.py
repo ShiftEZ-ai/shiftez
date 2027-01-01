@@ -132,6 +132,10 @@ fi
 
 if [[ "${cmd}" == "compose" ]]; then
   args="$*"
+  if [[ "${args}" == *"--runtime-login-only"* ]]; then
+    [[ "${args}" == *" --no-deps ${MOCK_FAIL_ON:-none} python scripts/preflight.py "* ]] && exit 1
+    exit 0
+  fi
   if [[ "${args}" == *"check-migrations"* ]]; then
     [[ "${MOCK_FAIL_ON:-}" == "check-migrations" ]] && exit 1
     exit 0
@@ -300,6 +304,11 @@ def test_deploy_digest_happy_path_zero_downtime_swap_and_smoke(tmp_path):
     idx_curl = next(i for i, line in enumerate(calls) if line.startswith("curl "))
     idx_smoke = next(i for i, line in enumerate(calls) if line.startswith("smoke "))
 
+    logins = [line for line in calls[idx_pull:idx_check] if "--runtime-login-only" in line]
+    assert len(logins) == 2
+    for line, service in zip(logins, ("api", "worker"), strict=True):
+        assert f"[APP={TARGET_HEX} SWAP={TARGET_HEX}]" in line
+        assert line.endswith(f"run --rm -T --no-deps {service} python scripts/preflight.py --connect --runtime-login-only")
     assert idx_pull < idx_check < idx_migrate < idx_next_up < idx_api_up < idx_next_stop < idx_next_rm < idx_worker_up < idx_curl < idx_smoke
     assert f"[APP={PRIOR_HEX} SWAP={TARGET_HEX}]" in calls[idx_next_up]
     assert f"[APP={TARGET_HEX} SWAP={TARGET_HEX}]" in calls[idx_api_up]
@@ -412,7 +421,7 @@ def test_deploy_digest_piped_via_bash_s_survives_docker_consuming_stdin(tmp_path
 
 
 @pytest.mark.skipif(not BASH, reason="bash is unavailable")
-@pytest.mark.parametrize("fail_step", ["check-migrations", "migrate"])
+@pytest.mark.parametrize("fail_step", ["api", "worker", "check-migrations", "migrate"])
 def test_deploy_digest_pre_swap_migration_failure_leaves_running_services_untouched(tmp_path, fail_step):
     compose_file, state_file, _smoke_script, log_file, env = _setup_sandbox(tmp_path, fail_on=fail_step)
     res = subprocess.run(
@@ -434,6 +443,10 @@ def test_deploy_digest_pre_swap_migration_failure_leaves_running_services_untouc
     assert res.returncode != 0
     assert state_file.read_text(encoding="utf-8").strip() == f"{PRIOR_DIGEST} 0148_current"
     calls = log_file.read_text(encoding="utf-8")
+    if fail_step in {"api", "worker"}:
+        assert f"Runtime login check failed for {fail_step} before migration" in res.stderr
+        assert "scripts/manage.py" not in calls
+        assert "MigrationContext" not in calls
     assert "api-next" not in calls
     assert " up -d " not in calls
 

@@ -215,7 +215,7 @@ The deployer validates configuration before rollout. It runs `python -m scripts.
 
 `release.yml` runs neither of these scripts. They are supported tools for your own private deploy workflow or host:
 
-- `scripts/deploy_digest.sh` deploys one digest on a host. It runs pre-migration checks (`check-migrations`), additive migrations (`migrate`), a zero-downtime `api-next` swap (`infra/compose.yml`), and `/health/ready` + worker heartbeat verification. If a check fails, it rolls back only when that is safe for the database (`PRIOR_SCHEMA_REV == SCHEMA_REV_AFTER` with no migration applied); otherwise it fails loudly for a roll-forward.
+- `scripts/deploy_digest.sh` deploys one digest on a host. Before `check-migrations` or `migrate`, it runs `python scripts/preflight.py --connect --runtime-login-only` in one-off API and worker containers using the target digest. Both runtime logins must pass the read-only PostgreSQL attribute and membership checks. A failed or unavailable check stops the deploy before schema changes or service replacement. After migration the deployer swaps in `api-next` (`infra/compose.yml`) and verifies `/health/ready` and the worker heartbeat. It rolls back only when the prior image accepts the schema or the recorded schema still matches without a migration.
 - `scripts/ci_tailscale_oidc.py` lets a GitHub Actions job join a tailnet without a stored credential.
 
 Run them from a private repository. Actions logs in a public one show variables and command output, which can reveal hosts, paths, and settings. `scripts/deploy_digest.sh` keeps no log of its own, so save its output where you can read it later.

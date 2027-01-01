@@ -158,13 +158,18 @@ def test_predecessor_grants_and_0109_preserve_append_only_runtime_access(pg, run
             db.execute(text('DROP SCHEMA '+schema+' CASCADE'))
 
 
-def test_runtime_attributes_rejected_by_grants_and_preflight(pg, runtime):
-    from scripts.preflight import runtime_privilege_findings
+def test_runtime_attributes_rejected_by_grants_and_preflight(pg, runtime, monkeypatch):
+    from scripts.preflight import check_runtime_login, runtime_privilege_findings
 
     owner = pg.app.state.engine
+    monkeypatch.delenv("DATABASE_URL_FILE", raising=False)
     with owner.connect() as db:
         schema = db.scalar(text("SELECT current_schema()"))
     for role, engine in ((runtime.api_role, runtime.app.state.engine), (runtime.worker_role, runtime.worker_engine)):
+        # The pre-migration gate must work before any application tables or grants are visible.
+        login = engine.url.update_query_dict({"options": "-csearch_path=pg_catalog"})
+        monkeypatch.setenv("DATABASE_URL", login.render_as_string(hide_password=False))
+        check_runtime_login()
         with engine.connect() as db:
             assert db.scalar(text("SELECT current_user")) == role
             assert runtime_privilege_findings(db) == []
@@ -172,6 +177,8 @@ def test_runtime_attributes_rejected_by_grants_and_preflight(pg, runtime):
             try:
                 with owner.begin() as db:
                     db.exec_driver_sql(f"ALTER ROLE {role} {attribute}")
+                with pytest.raises(SystemExit, match="RUNTIME_ROLE_ATTRIBUTES"):
+                    check_runtime_login()
                 with pytest.raises(DBAPIError, match="unsafe runtime role attributes"):
                     apply_grants(owner, schema, runtime.api_role, worker_role=runtime.worker_role)
                 with engine.connect() as db:
@@ -179,6 +186,7 @@ def test_runtime_attributes_rejected_by_grants_and_preflight(pg, runtime):
             finally:
                 with owner.begin() as db:
                     db.exec_driver_sql(f"ALTER ROLE {role} NO{attribute}")
+        check_runtime_login()
 
 
 def test_preflight_detects_dangerous_grants_on_tables_outside_runtime_metadata(pg, runtime):

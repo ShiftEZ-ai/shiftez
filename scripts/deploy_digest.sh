@@ -4,7 +4,7 @@
 # Performs:
 #   1. Pull exact immutable @sha256:... image digest (or verify pre-loaded image),
 #      confirming RepoDigests and (when --expected-commit is set) OCI revision label
-#   2. Pre-migration check (python scripts/manage.py check-migrations)
+#   2. Check API and worker logins, then migration safety (check-migrations)
 #   3. Snapshot Alembic schema revision -> run additive migration -> detect whether schema changed
 #   4. Zero-downtime api-next swap (infra/compose.yml swap profile) + api rollout
 #   5. Worker rollout + /health/ready + worker heartbeat + optional smoke check + optional soak
@@ -556,6 +556,13 @@ main() {
 
   export APP_IMAGE_SHA256="${TARGET_SHA256}"
   export SWAP_IMAGE_SHA256="${TARGET_SHA256}"
+
+  local service
+  for service in api worker; do
+    log "Checking ${service} database login before migration."
+    dc run --rm -T --no-deps "${service}" python scripts/preflight.py --connect --runtime-login-only || \
+      die "Runtime login check failed for ${service} before migration."
+  done
 
   log "Running pre-migration safety check (check-migrations)."
   dc --profile ops run --rm -T --no-deps migration python scripts/manage.py check-migrations "${confirm_args[@]}"

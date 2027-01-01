@@ -2964,9 +2964,25 @@ class CalendarOverride(Schema):
         return opening_windows_are_disjoint(value)
 
 
+DateSetYear = Annotated[int, Field(ge=1, le=9999, strict=True)]
+
+
+class DateSetCancellation(Schema):
+    year: DateSetYear
+    cancelled: Literal[True]
+
+    @field_validator('cancelled', mode='before')
+    @classmethod
+    def explicit_cancellation(cls, value):
+        # Literal[True] alone also accepts the number 1.
+        if value is not True:
+            raise ValueError('Cancellation requires the boolean true')
+        return value
+
+
 class DateSetOverride(Schema):
     """The recurrence's native year: Hijri for a Hijri repeat, Gregorian otherwise."""
-    year: int = Field(ge=1, le=9999, strict=True)
+    year: DateSetYear
     first_day: date
     last_day: date
 
@@ -2975,6 +2991,9 @@ class DateSetOverride(Schema):
         if self.last_day < self.first_day:
             raise ValueError('The last day must be on or after the first day')
         return self
+
+
+DateSetYearOverride = DateSetOverride | DateSetCancellation
 
 
 class DateSetEntry(Schema):
@@ -2986,7 +3005,7 @@ class DateSetEntry(Schema):
     last_day_of_month: bool = False
     start_year: int | None = Field(default=None, ge=1, le=9999, strict=True)
     fixed_duration: bool = False
-    overrides: list[DateSetOverride] = Field(default_factory=list, max_length=500)
+    overrides: list[DateSetYearOverride] = Field(default_factory=list, max_length=500)
 
     @model_validator(mode='after')
     def valid_dates(self):
@@ -3027,8 +3046,8 @@ class DateSetEntryDeleteInput(DateSetDeleteInput):
 
 
 class DateSetAdjustmentInput(DateSetEntryDeleteInput):
-    year: int = Field(ge=1, le=9999, strict=True)
-    override: DateSetOverride | None
+    year: DateSetYear
+    override: DateSetYearOverride | None
 
     @model_validator(mode='after')
     def same_year(self):
@@ -14046,7 +14065,7 @@ PRINT_SORT_LABELS = {"time": "Time", **{key: PLANNER_PEOPLE_SORT_LABELS[key] for
 PRINT_PAGE_PARTS = {"people": "People", "time": "Times", "hours": "Hours", "duty": "Duty", "code": "Short codes", "service": "Service", "location": "Location",
                     "rank": "Rank", "programme": "Programme", "tags": "Tags", "lead": "Team lead", "overtime": "Overtime", "supervisor": "Supervision teams",
                     "open": "Open places", "places": "Places filled", "away": "Leave days", "rotations": "Rotations", "targets": "Hours target"}
-PRINT_PAGE_ASKED = ("programme", "tags", "overtime", "away", "rotations", "targets")
+PRINT_PAGE_ASKED = ("programme", "tags", "away", "rotations", "targets")
 PrintDimension = Literal[tuple(item["key"] for item in PRINT_DIMENSIONS)]
 PrintAxis = Literal[tuple(item["key"] for item in PRINT_DIMENSIONS) + tuple(key for key, _ in PLANNER_TIME_AXES)]
 
@@ -14250,7 +14269,7 @@ class ScheduleLook(Schema):
     group: LookDimension | None = None
     then: LookDimension | None = None
     cells: LookCells | None = None
-    status: Annotated[list[Literal["breaks", "open", "improve", "away", "overtime", "locked", "staffed"]], Field(max_length=7)] | None = None
+    status: Annotated[list[Literal["breaks", "open", "improve", "away", "overtime", "lead", "locked", "staffed"]], Field(max_length=8)] | None = None
     statusMatch: Literal["any", "all"] | None = None
     sort: Annotated[list[LookSort], Field(max_length=11)] | None = None
     groupOrder: Literal["own", "az", "trouble", "most"] | None = None
@@ -14276,6 +14295,9 @@ class ScheduleLook(Schema):
     monthShow: Literal["names", "diff", "marks", "rows"] | None = None
     teamRows: Annotated[int, Field(ge=0, le=PLANNER_TEAM_ROWS_LIMIT, strict=True)] | None = None  # 0: the supervisor and how many
     yearShow: Literal["fix", "fill", "away"] | None = None
+    # A person's totals: as a bar, a number or both, and what the number says.
+    totalForm: Literal["both", "bar", "number"] | None = None
+    totalNumber: Literal["of", "total", "left"] | None = None
 
 
 class RulesShown(Schema):

@@ -1,6 +1,6 @@
 """Choose the tests a CI run needs and plan its shards. Standard library only, so planning needs no installation.
 
-Push, nightly and manual runs always get every test file. A pull request gets the invariant tests, the deterministic
+Push, merge group, nightly and manual runs always get every test file. A pull request gets the invariant tests, the deterministic
 performance-counter guards whose subsystem changed, the test files it
 changes, every test file that directly or transitively imports a changed tests/*.py module, the client tests that name
 a changed client module, and then the browser and Python tests closest to its changed code until its workers are full.
@@ -71,7 +71,7 @@ WEB_REQUIRED = re.compile(r"client_modules|compiled_client|web_assets|build_web|
                           r"|[\"'](?:node|npm|npx|dist)[\"']|which\([\"']node|\bnode -", re.I)
 # Without a recorded run, anything that starts the app might serve the built client.
 WEB_POSSIBLE = re.compile(r"\bh\b|\bpg\b|harness|TestClient|create_app|\bclient\b", re.I)
-FULL_RUNS = ("push", "schedule", "workflow_dispatch")
+FULL_RUNS = ("merge_group", "push", "schedule", "workflow_dispatch")
 # A pull request that changes one of these runs every test file, as with the full-ci label: the paths that need a
 # review, and the parts of the worker, the data model, the job queue and the rules whose faults show far from the change.
 # A name ending in "/" covers the whole directory. tests/test_ci_select_tests.py checks that every path exists.
@@ -82,6 +82,7 @@ FULL_CI_EXTRA_PATHS = (
     "tests/test_browser.py",
     "tests/browser_seed.py",
     "apps/api/snapshots.py",
+    "apps/api/services/availability.py",
     "apps/api/services/bulk_rule_lines.py",
     "apps/api/services/job_recovery.py",
     "apps/api/services/job_slots.py",
@@ -760,7 +761,7 @@ def worker_limit(full_pr=False, most=None):
             buffer = 0  # An emergency hotfix takes every free runner. Running pull requests keep theirs.
         if total < 1 or buffer < 0:
             raise ValueError("CI_ORG_CONCURRENCY must be positive and CI_PR_BUFFER not negative")
-        busy = 0 if full_pr else busy_jobs()
+        busy = 0 if full_pr or os.environ.get("EVENT_NAME") == "merge_group" else busy_jobs()
     except Exception as error:  # Sizing is an optimisation: whatever goes wrong here must not fail the run.
         print(f"::warning::Using {fixed} workers, because the free runners are unknown: {type(error).__name__}")
         return fixed

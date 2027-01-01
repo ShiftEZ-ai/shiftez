@@ -10,7 +10,7 @@ import {noLimitNote,releasesCode,dimsCode,layoutsCode,yearCode,twoCode,billingCo
 import {RANKED_OFF,RANKED_TURNS} from './balance_goal.js';
 import {watchJob,watchedJobs,ownChange,serverNow,checkSessionOnReturn,sessionHolds,sessionInDoubt,SIGN_IN_UNCHECKED} from './api.js';
 import {SIGNED_OUT_AT,LEGACY_SIGNED_OUT_AT,SIGNED_OUT_KEYS,SESSION_CHANNELS,stored,store} from './storage_names.js';
-import {hasUnreadRelease,markReleaseSeen,maxSemver} from './release_seen.js';
+import {formatBuildIdentity,formatCompactReleaseLabel,hasBuildCommitSkew,hasUnreadRelease,markReleaseSeen,maxReleaseVersion} from './release_seen.js';
 import {sameControl,type ControlKey} from './focus_key.js';
 import {checkingWords,waitingWord,summaryWaits,checkHolds,gateWarns,checkIsOver,footerCheck,checkUnfinished,checkEndedStopped,rotaCheckCurrent,checkCancellable,checkRefused,checkTakeover,checkMissedStart,checkStoppedWords,CHECK_STOPPED_WHY,CHECK_TAKEN_OVER,takeOverJob,CHECK_NOT_STARTED,CHECK_AGAIN,CHECK_WAIT,CHECK_INCOMPLETE,CHECK_RESULTS_LOADING,CHECK_RESULTS_FAILED,CHECK_RESULTS_WAIT,CHECK_NEWER,CHECK_NEWER_WAIT,CHECK_CANCELLED,CHECK_RESULTS_FOCUS,gateBusy,checkSettledWords,checkBoundMs,summaryGateCheck,createSaveCheckClock} from './rule_check_api.js';
 import type {CheckWorker,FixGateCheck} from './rule_check_api.js';
@@ -366,7 +366,7 @@ phoneQuery.addEventListener('change',()=>{if(!me)return;
   if(!phoneQuery.matches)frame?.drawer(false);
   // Same address (only the width changed): parse it again without re-applying a link's resets (search, filters, view).
   if(phoneScope()){if(location.hash===routeSeen)setRoute(location.hash.length>1?location.hash:view);else readRoute(view);renderedView='';applyNavBadges();void redraw();return;}
-  if(view==='schedule'&&!schedSubPage()&&['week','month','day'].includes(schedView))void redraw();});
+  if(view==='schedule'&&!schedSubPage()&&(['week','month','day'].includes(schedView)||Boolean(document.querySelector('#schedule-view.wb-schedule'))!==workbenchOn('schedule',routeQuery)))void redraw();});
 
 /** Phone scope reviewed: on a phone Rota is for employees. A page opens there
  *  only if its `phone` test (paths) passes; any other page shows "Best on a desktop", whose "Continue anyway" opens it as on
@@ -1240,7 +1240,7 @@ function forgetSession(){againAnew();pulseDown=false;endRotaVisit();  // while t
   plannerPutBack.end();
   trackStatusFooter(null);
   navBadges={};scheduleReviews=0;badgesLoaded=0;badgesRun++;badgesLoading=false;badgesOwed=null;lastSaved=0;saveError='';saveUnconfirmed=false;forgetNames();queueMicrotask(paintSave);
-  inboxSnapshot='';inboxPulseKey='';inboxPending=null;inboxPendingPath='';publishedCache=null;
+  inboxSnapshot='';inboxPulseKey=null;inboxPending=null;inboxPendingPath='';publishedCache=null;
   connectionInterrupted=false;reconnectQueued=false;
   deferredPulse=null;heldUntold=false;burst=null;pulseOwed=false;seenActivity=null;seenAt='';ownActivities.clear();inputSaves.clear();heardRotas.clear();inboxAlerts=freshInboxAlerts();seenUnread=null;tabPushEnabled=false;streamSeen=0;streamLost=streamBack=false;streamFailures=0;streamResume=0;lastPoll=0;booting=false;
   setBadge(0);
@@ -1520,7 +1520,7 @@ function shortcutsDialog(){
     ...(allowed('schedule')?SCHED_VIEWS.map(v=>[el('kbd',{},v.letter),`Schedule: ${v.label} view`]):[]),
     ...(allowed('schedule')?[[el('kbd',{},'J'),'Fix list focus: next cause'],[el('kbd',{},'K'),'Fix list focus: previous cause']]:[])])));
 }
-type About={version:string;release:string;commit:string|null;build_date:string|null;image_digest:string|null;dev_build?:string|null;deployment:string;migration:string;
+type About={version:string;release:string;commit:string|null;deployed_release_id?:string|null;deployed_release_commit?:string|null;build_date:string|null;image_digest:string|null;dev_build?:string|null;deployment:string;migration:string;
   engines:Record<'compiler'|'validator'|'greedy'|'score'|'fairness',string>;worker:{release:string|null;last_seen_at:string}|null};
 /** Reload, pressed: an own save still open ends first (the button is busy meanwhile). One that was not saved keeps the page
  *  and its reason; the next press reloads. After the wait, with something unsaved, the page's own question: Discard changes
@@ -1539,20 +1539,23 @@ function aboutDialog(){
     body.append(skeleton('lines'));
     get<About>('/api/about').then(a=>{
       const when=(iso:string|null)=>iso?`${formatDate(iso,zone())} ${formatTime(iso,zone())}`:'Not recorded';
+      const displayRelease=a.deployed_release_id||a.version;
+      const deployedCommit=a.deployed_release_commit||a.commit;
+      const buildIdentity=formatBuildIdentity(displayRelease,deployedCommit);
       const workerRelease=a.worker?(a.worker.release||'release not reported'):'not seen yet';
-      const stale=WEB_RELEASE!==a.release;
+      const stale=WEB_RELEASE!==a.release||hasBuildCommitSkew(WEB_COMMIT,a.deployed_release_commit);
       const problems=[stale?`This page is ${WEB_RELEASE}; the server runs ${a.release}`:'',
         !a.worker?`The worker has not been seen yet; the server runs ${a.release}`
           :!a.worker.release?`The worker has not reported its release; the server runs ${a.release}`
           :a.worker.release!==a.release?`The worker runs ${workerRelease}; the server runs ${a.release}`:''].filter(Boolean);
-      const facts:[string,string][]=[['Commit',a.commit||'Not recorded'],['Built',when(a.build_date)],
+      const facts:[string,string][]=[['Build',buildIdentity],['Commit',deployedCommit||'Not recorded'],['Built',when(a.build_date)],
         ['Image',a.image_digest||'Not recorded'],['Environment',a.deployment==='production'?'Production':'Test'],['Database schema',a.migration],
         ['Web page',WEB_RELEASE],['Worker',a.worker?`${workerRelease} · seen ${when(a.worker.last_seen_at)}`:'Not seen yet'],
         ['Solver',a.engines.compiler],['Validator',a.engines.validator],['Greedy fill',a.engines.greedy],['Score',a.engines.score],['Fairness',a.engines.fairness]];
       const copy=button('Copy details',async()=>{
         try{await navigator.clipboard.writeText(`${brand().app_name} ${a.release}\n`+facts.map(([k,v])=>`${k}: ${v}`).join('\n'));notify('Details copied.');}
         catch{notify('Copying is blocked here. Select the details and press Ctrl+C.','info');}});
-      body.replaceChildren(el('p',{class:'about-release'},a.version),
+      body.replaceChildren(el('p',{class:'about-release'},displayRelease),
         a.dev_build?el('p',{class:'muted about-dev-build'},a.dev_build):'',
         el('div',{class:'about-status'},...(problems.length?problems.map(p=>badge(p,'warn','',{icon:'alert'})):[badge('Frontend and backend run the same release','ok','',{icon:'check'})])),
         stale?el('div',{class:'about-actions'},button('Reload to update',()=>reloadToUpdate(),'primary')):'',
@@ -1564,7 +1567,7 @@ function aboutDialog(){
 }
 // The rule catalogue (admin flag, off by default) is the Rules page; whoever the server lets read rules may read it.
 const ruleCatalogueOn=()=>!!(me?.department as Row|undefined)?.display_settings?.rule_catalogue;
-function applyDisplay(){
+function applyDisplay(accountChanged=false){
   feedReaderStale=false;  // the account was read again
   if(feedVisit&&!feedVisit.current())forgetFeedVisit();  // a reader change ends the visit even when Exports has no panel
   if(feedDialog&&!feedDialog.current())feedDialog.stop();
@@ -1573,7 +1576,8 @@ function applyDisplay(){
     setTableAccount(me.identity_id,me.department.id);setWeekStart(me.organisation.week_start,me.organisation.timezone);setWeekend((me.department as Row|undefined)?.weekend_days);setLeaveDisplay((me.department as Row|undefined)?.leave_reason_display,me.person_id);if(!catalogues.assignment_types)setTypeColours(me.duty_types||[]);}const d=(me?.department as Row|undefined)?.display_settings||{};
   Object.assign(paths.rules,{title:'Rules',roles:[ruleCatalogueOn()?CAPABILITY.RULES_READ:CAPABILITY.RULES_PAGE]});/* B128: the contract's role lists, never a copy */setDepartmentNames(d.names_default);setDepartmentProperties(d.person_labels_enabled===true&&Array.isArray(d.properties)&&d.properties.length?d.properties as ViewProperty[]:null);codeRules.ignoreAl=d.ignore_al_prefix!==false;codeRules.unique=d.avoid_duplicate_codes!==false;
   // The department's title and particle lists (D75, display settings), else the contract's defaults.
-  codeRules.titles=[...(Array.isArray(d.honorifics)?d.honorifics as string[]:HONORIFIC_DEFAULTS)];codeRules.particles=[...(Array.isArray(d.name_particles)?d.name_particles as string[]:NAME_PARTICLE_DEFAULTS)];forgetNames();}
+  codeRules.titles=[...(Array.isArray(d.honorifics)?d.honorifics as string[]:HONORIFIC_DEFAULTS)];codeRules.particles=[...(Array.isArray(d.name_particles)?d.name_particles as string[]:NAME_PARTICLE_DEFAULTS)];forgetNames();
+  if(accountChanged&&me){syncVersionPill();checkBuildSkew(me);}}
 /** Names of pages that were merged, so Ctrl K still finds them. */
 const OLD_NAMES:Record<string,string>={home:'overview today dashboard',requests:'availability leave wishes swaps shift swap absence',people:'directory contacts eligibility',
   'insights/fairness':'fairness my hours','insights/workload':'reports workload hours','insights/exports':'reports export csv calendar subscription','access/routes':'governance delegation review routes approvals',
@@ -1624,7 +1628,7 @@ function commandItems(rotas:Row[]=[],people:Row[]=holdsLists(catalogues)?rows('p
   // Leave is recorded or asked for from Requests; the search finds it too, for whoever has that button there.
   if(inPalette('requests')&&permits(CAPABILITY.COORDINATOR))items.push({group:'Actions',label:'Record leave',hint:navLabel('requests'),icon:'leave',keywords:'absence absent sick holiday vacation time day off away',run:()=>void ensureCatalogues().then(()=>availabilityForm(ctx()),()=>{})});
   if(inPalette('requests')&&canCreateRequest(ctx()))items.push({group:'Actions',label:TERMS.newRequest,hint:navLabel('requests'),icon:'plus',keywords:'ask for leave holiday vacation time day off wish swap unavailable',run:()=>navigate('requests?new=1')});
-  if(desk&&permits(CAPABILITY.COORDINATOR)&&scoreCheckOn())items.push({group:'Actions',label:scoreCheckTitle(),icon:'upload',keywords:'benchmark import department rota files compare score check',run:openScoreCheck});
+  if(desk&&canReadScoreCheck()&&scoreCheckOn())items.push({group:'Actions',label:scoreCheckTitle(),icon:'upload',keywords:'benchmark import department rota files compare score check',run:openScoreCheck});
   if(desk&&permits(CAPABILITY.ADMIN,CAPABILITY.COORDINATOR))items.push({group:'Actions',label:TERMS.newAnnouncement,icon:'bell',keywords:'notice message tell staff notify broadcast',run:()=>void ensureCatalogues().then(()=>catalogueForm(ctx(),'department_content'),()=>{})});
   if(desk&&permits(CAPABILITY.COORDINATOR))for(const w of rotas.filter(r=>r.status==='draft')){
     items.push({group:'Actions',label:`${TERMS.autoSchedule} ${w.name}`,hint:'Schedule',icon:'sparkle',keywords:'auto schedule generate fill run',run:()=>openPaletteRota(w,true)});
@@ -1738,13 +1742,19 @@ function feedbackButton(){
   return b;
 }
 /** Top bar, right: always-visible release version pill with unread dot; 1 click opens What’s new (#releases). */
+const runningReleaseId=()=>me?.deployed_release_id||me?.version||APP_VERSION;
+const runningReleaseCommit=()=>me?.deployed_release_commit||WEB_COMMIT||null;
 function paintVersionPill(pill:HTMLElement){
-  const label=`v${APP_VERSION}`,unread=!!me&&hasUnreadRelease(me.identity_id,me.latest_release_version);
+  const releaseId=runningReleaseId(),label=formatCompactReleaseLabel(releaseId,APP_VERSION);
+  const identity=formatBuildIdentity(releaseId,runningReleaseCommit());
+  const unread=!!me&&hasUnreadRelease(me.identity_id,me.latest_release_version);
+  const labelEl=pill.querySelector<HTMLElement>('.version-pill-label');
+  if(labelEl)labelEl.textContent=label;
   pill.classList.toggle('has-unread',unread);
   if(unread)pill.dataset.unread='true';else delete pill.dataset.unread;
   if(view==='releases')pill.setAttribute('aria-current','page');else pill.removeAttribute('aria-current');
-  pill.setAttribute('aria-label',unread?`${label} · What’s new (unread updates)`:`${label} · What’s new`);
-  pill.dataset.tip=unread?`What’s new in ${label} · Unread updates`:`What’s new in ${label}`;
+  pill.setAttribute('aria-label',unread?`${label} · What’s new (${identity}, unread updates)`:`${label} · What’s new (${identity})`);
+  pill.dataset.tip=unread?`What’s new (${identity}) · Unread updates`:`What’s new (${identity})`;
   const dot=pill.querySelector<HTMLElement>('.version-pill-dot');
   if(dot)dot.hidden=!unread;
 }
@@ -1752,7 +1762,7 @@ function syncVersionPill(){
   document.querySelectorAll<HTMLElement>('.version-pill[data-version-pill]').forEach(paintVersionPill);
 }
 function versionPill(){
-  const label=`v${APP_VERSION}`;
+  const label=formatCompactReleaseLabel(runningReleaseId(),APP_VERSION);
   const pill=el('button',{type:'button',class:'version-pill mono','data-version-pill':''},
     el('span',{class:'version-pill-label'},label),el('span',{class:'version-pill-dot','aria-hidden':'true',hidden:true}));
   pill.addEventListener('click',()=>navigate('releases'));
@@ -1761,12 +1771,17 @@ function versionPill(){
 }
 function markSeenRelease(version?:string|null){
   if(!me)return;
-  const seen=maxSemver(me.latest_release_version,version);
+  const seen=maxReleaseVersion(me.latest_release_version,version);
   if(seen){
     me.latest_release_version=seen;
     markReleaseSeen(me.identity_id,seen);
   }
   syncVersionPill();
+}
+function checkBuildSkew(account:Me){
+  if(WEB_COMMIT&&account.deployed_release_commit){
+    if(hasBuildCommitSkew(WEB_COMMIT,account.deployed_release_commit))newVersion(undefined,'New update ready — refresh');
+  }else if(account.release&&account.release!==WEB_RELEASE)newVersion();
 }
 /** Footer, left: "Updating…" while a background read is slow (api.ts updatingNow): neutral, never the connection's. */
 const paintUpdating=(n:HTMLElement)=>{const on=updatingNow()||behindShown&&!ownSavingNow();n.hidden=!on;
@@ -2174,7 +2189,7 @@ function shell(){
   // whatever it ends up nested in.
   const footer=el('footer',{class:'app-footer',role:'contentinfo','aria-label':'Status'},updatingState(),el('div',{class:'page-status'}),
     el('div',{class:'service-status'},allowed('feedback')?feedbackButton():null,saveState(),el('span',{id:'connection',role:'status'}),
-      deploymentBadge(me.deployment,`Release ${me.version}`)));
+      deploymentBadge(me.deployment,`Release ${runningReleaseId()}`)));
   const shellRoot=el('div',{class:'shell','data-nav':pinned?'pinned':'rail'},sidebar,scrim,el('div',{class:'workspace-shell'},globalStatusStrip(me,zone(),me.support?leaveSupportSession:movedSession),top,content,footer));
   const refocus=keepDock(shellRoot);root.replaceChildren(shellRoot);refocus();
   frame={key,root:shellRoot,nav,drawer,sidebar,top,actions,footer};
@@ -2694,7 +2709,7 @@ async function refreshOnce(stale=()=>false,readsBefore?:number){
   try{const session=sessionKey(),account=touches(ME_SCOPES)?await background<Me>('/api/me'):me;
     if(session!==sessionKey()||over())return;
     if(account!==me&&followAccess(account))return;
-    const shownFor=frameKey();me=account;manualAccessRead();applyDisplay();
+    const shownFor=frameKey(),meChanged=account!==me;me=account;manualAccessRead();applyDisplay(meChanged);
     if(touches(LIST_SCOPES))await loadCatalogues();
     if(session!==sessionKey()||over())return;
     if(drop===drops)showConnection(true);void loadNavBadges(true,saved.length?saved:scopes?[]:undefined,scopes);
@@ -2774,7 +2789,7 @@ async function boot(card?:HTMLElement|null,shown?:HTMLElement|null){
     if(shown?.childElementCount){main.className=shown.className;setEarlier([...shown.children] as HTMLElement[]);main.append(...shown.childNodes);}
     else main.append(el('div',{},pageSkeleton()));
     // A page cached from an earlier release talks to a newer server: say so (About Rota shows the same).
-    if(me.release&&me.release!==WEB_RELEASE)newVersion();
+    checkBuildSkew(me);
     // The live baseline is read before the page: a change after it moves the next pulse (one refresh), one before it is
     // in the page's own read. Without it the first pulse cannot tell and would redraw the page for nothing.
     // Pages that need deferred lists load them in one read (not the lean set and then the rest, maintenance):
@@ -4800,9 +4815,9 @@ type BaselineDrift=RefreshPlan|{error:unknown};
 const baselineDriftCache=new Map<string,BaselineDrift|Promise<BaselineDrift>>();
 const EVIDENCE_PAGE=50;
 // Asked afresh: after a refresh or an Undo, never the answer to a read already on its way for the earlier baseline.
-const readBaselineEvidence=(rotaId:string,{source,mode}:EvidenceFilter,offset:number)=>freshBackground<WorkspaceBaselineDependenciesPage>(
+const readBaselineEvidence=(rotaId:string,{source,mode}:EvidenceFilter,offset:number,pageToken?:string)=>freshBackground<WorkspaceBaselineDependenciesPage>(
   `/api/workspaces/${encodeURIComponent(rotaId)}/baseline/dependencies?${new URLSearchParams({limit:String(EVIDENCE_PAGE),offset:String(offset),
-    ...(source?{source_family:source}:{}),...(mode?{mode}:{})})}`);
+    ...(source?{source_family:source}:{}),...(mode?{mode}:{}),...(pageToken?{page_token:pageToken}:{})})}`);
 /** Row names come only from what this account already holds: its lists, its department and its organisation. */
 const evidenceRecord=(list:string,id:string):Row|undefined=>[me!.department,me!.organisation].find((r:Row)=>r.id===id)||find(list,id);
 const evidenceNames:EvidenceNames={record:evidenceRecord,singular:singularOf,
@@ -4856,7 +4871,7 @@ function baselineEvidenceDialog(w:Row){
         if(!left&&foot.contains(document.activeElement))list.focus({preventScroll:true});
         more.hidden=!left;foot.hidden=none||!shown.textContent;
       };
-      const reader=evidenceReader((f,offset)=>readBaselineEvidence(id,f,offset),
+      const reader=evidenceReader((f,offset,token)=>readBaselineEvidence(id,f,offset,token),
         e=>sessionChanged(e)?'ignore':e instanceof ApiError&&e.code==='BASELINE_MISSING'?'missing':'failed',draw);
       const start=()=>{if(baseline)void reader.show(filter);else reader.none();};
       source.input.addEventListener('change',()=>{filter.source=source.input.value;void reader.show(filter);});
@@ -5629,7 +5644,7 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
       w&&w.id===workspaceId&&!w.archived_at&&permits(CAPABILITY.COORDINATOR)?menuItem('New private draft','fork',()=>{close();void newPrivateDraft(w,drafts.filter(x=>x.purpose==='sandbox'&&x.owner_identity_id===me!.identity_id)).then(x=>chooseDraft(String(x.id),x),e=>{if(!saidWithRestore(e))reportError(e);});},{role:'button'},'Copy of '+w.name):null,
       permits(CAPABILITY.COORDINATOR)?act('New rota','plus',()=>workspaceForm(ctx(),undefined,w?undefined:inView())):null,
       permits(CAPABILITY.COORDINATOR)?act('Archived rotas','history',()=>void archivedRotas(me!.identity_id,restoredRota).catch(reportError)):null,
-      permits(CAPABILITY.COORDINATOR)&&scoreCheckOn()?act(scoreCheckTitle(),'upload',openScoreCheck):null,
+      canReadScoreCheck()&&scoreCheckOn()?act(scoreCheckTitle(),'upload',openScoreCheck):null,
       page.has_more||workspaceListOffset>0?el('div',{class:'actions'},el('span',{},`${page.total} rotas · page ${workspaceListOffset/50+1}`),
         button('Previous rotas',()=>{workspaceListOffset=Math.max(0,workspaceListOffset-50);close();renderPage();},'small',{disabled:workspaceListOffset===0,why:PAGE_WHY.first}),
         button('Next rotas',()=>{workspaceListOffset+=50;close();renderPage();},'small',{disabled:!page.has_more,why:PAGE_WHY.last})):null);
@@ -8203,12 +8218,13 @@ function findingActions(data:WorkspaceData,f:Row,s:Row|undefined,done:()=>void):
 const scoreCheckOn=()=>(me?.department as Row|undefined)?.score_check_enabled===true;
 const agentAccessOn=()=>(me?.department as Row|undefined)?.agent_access_enabled===true;
 const connectedAgentsVisible=()=>permits(CAPABILITY.ADMIN)&&(agentAccessOn()||(knownAdminAgentGrants()??0)>0);
-const openScoreCheck=()=>navigate(routeHash('schedule',['benchmark','upload']).slice(1));
-/** Schedule › Compare your rota with Rota (score_check.ts): its address is #schedule/benchmark/<step>?import|draft=… */
+const canReadScoreCheck=()=>permits(CAPABILITY.COORDINATOR,CAPABILITY.APPROVER,CAPABILITY.PROGRAMME_LEAD,CAPABILITY.AUDITOR);
+const openScoreCheck=()=>navigate(routeHash('schedule',['benchmark',permits(CAPABILITY.COORDINATOR)?'upload':'compare']).slice(1));
+/** Schedule › Compare your rota with Rota (score_check.ts): its address is #schedule/benchmark/<step>?import|draft|result=… */
 function scoreCheckHooks(mySerial:number){
   const step=(['upload','check','compare'].includes(routeParts[1]||'')?routeParts[1]:'upload') as ScoreStep;
   const kinds:Record<string,string>={person:'people',duty_code:'assignment_types',clinic:'services',location:'locations',cell:'people',session:'assignment_types'};
-  return {step,query:routeQuery,zone:zone(),canEdit:permits(CAPABILITY.COORDINATOR),canRead:permits(CAPABILITY.COORDINATOR,CAPABILITY.APPROVER,CAPABILITY.PROGRAMME_LEAD,CAPABILITY.AUDITOR),canAddMissing:may('score_check.add_missing'),
+  return {step,query:routeQuery,zone:zone(),canEdit:permits(CAPABILITY.COORDINATOR),departmentName:me!.department.name,canRead:canReadScoreCheck(),canAddMissing:may('score_check.add_missing'),
     go:(to:ScoreStep,q:Record<string,string>)=>navigate(routeHash('schedule',['benchmark',to],q).slice(1)),leave:()=>navigate('schedule'),
     setLeave:(dirty:(()=>boolean|string)|null)=>setLeaveCheck(mySerial,dirty),
     choices:(kind:string)=>choices(rows(kinds[kind]||'people'),(kinds[kind]||'people')==='people'),
@@ -8380,8 +8396,9 @@ function focusedCause(l:FixList,data:WorkspaceData|null):{cause:FixCause;shift:R
   const f=fixFocus;if(!f||!data||f.rota!==data.workspace.id)return null;
   const cause=(f.cause&&l.causes.find(c=>c.id===f.cause))||(f.shift&&causeOfShift(l,f.shift))||l.causes.find(c=>c.level==='must'&&assignable(c));
   if(!cause)return null;
-  const open=sessionsOf(cause,data);
-  return {cause,shift:open.find(s=>s.id===f.shift)||open.find(s=>!!drawnSession(s.id))||open[0]||null};
+  const open=sessionsOf(cause,data),waiting=hasCheck(data.workspace)&&data.workspace.validation?.scope==='command_changes'?outOfDate(data.workspace):null;
+  const ready=waiting?.size?open.filter(s=>!waiting.has(String(s.id))):open;
+  return {cause,shift:open.find(s=>s.id===f.shift)||ready.find(s=>!!drawnSession(s.id))||ready[0]||open.find(s=>!!drawnSession(s.id))||open[0]||null};
 }
 /** The cause's sessions ringed on the schedule: the one in focus solid, the others dashed (a ring, not colour alone). */
 function ringCause(at:{cause:FixCause;shift:Row|null}|null,scroll=false){
@@ -8446,6 +8463,7 @@ function sessionFocusBox(c:FixCause,s:Row,data:WorkspaceData):HTMLElement{
 /** What the Fix list's rows do in place for a coordinator of the draft (the panel and the page alike). */
 function fixFocusHooks(id:string,data:WorkspaceData|null,l:FixList,again:()=>void,panel:boolean):Partial<FixHooks>{
   if(!data||data.workspace.status!=='draft'||data.workspace.archived_at||!permits(CAPABILITY.COORDINATOR))return {};
+  const waiting=hasCheck(data.workspace)&&data.workspace.validation?.scope==='command_changes'?outOfDate(data.workspace):undefined;
   const at=focusedCause(l,data);
   const go=(c:FixCause,s:Row)=>{focusOn(id,{cause:c.id,shift:s.id,chosen:true});
     // A session in another week: the schedule moves there; the panel follows it (it is drawn again with the page).
@@ -8456,15 +8474,15 @@ function fixFocusHooks(id:string,data:WorkspaceData|null,l:FixList,again:()=>voi
     workspaceId=id;draftNone=false;queueFill(id,String(s.id),assignmentId,issue);toCalendar(s);
     if(view==='schedule'&&!schedSubPage()){closeDock();void redraw();}
     else navigate(routeHash('schedule',[schedView,planDay],{edit:id}).slice(1));};
-  return {focused:()=>at?.cause.id,chips:c=>causeChips(c,data,at?.cause.id===c.id?at.shift?.id||'':'',s=>go(c,s),again),
-    assign:c=>assignable(c)&&at?.cause.id!==c.id?()=>{const sid=String(c.fixes?.[0]?.scope?.shift_id||''),s=sessionsOf(c,data).find(x=>x.id===sid)||sessionsOf(c,data)[0];if(s)go(c,s);}:null,
+  return {waitingShifts:waiting,focused:()=>at?.cause.id,chips:c=>causeChips(c,data,at?.cause.id===c.id?at.shift?.id||'':'',s=>go(c,s),again),
+    assign:c=>{if(!assignable(c)||at?.cause.id===c.id)return null;const sid=String(c.fixes?.[0]?.scope?.shift_id||''),ready=sessionsOf(c,data).filter(x=>!waiting?.has(String(x.id))),s=ready.find(x=>x.id===sid)||ready[0];return s?()=>go(c,s):null;},
     place:c=>{const at1=placeLimit(c,findingsNow(data.workspace));if(!at1)return null;
       const s=sessionsOf(c,data).filter(x=>!x.locked&&!isClosed(x)),mine=s.find(x=>at?.cause.id===c.id&&x.id===at.shift?.id)||s[0],place=find('locations',at1.resource_id);
       return {line:`${place?labelOf(place):'This place'} · ${at1.sessions} sessions at once, limit ${at1.limit}`,run:mine?()=>shiftForm(ctx(),data,mine):null,
         more:[...(mine?[formButton('Remove session…',()=>bulkImpactDialog(ctx(),data,[String(mine.id)],'remove',()=>{}),'secondary small')]:[]),
           ...(place&&catalogueEditable('locations')?[formButton('Change the place’s limit…',()=>catalogueForm(ctx(),'locations',place),'secondary small')]:[])]};},
     replace:c=>{if(assignable(c))return null;const t=replaceableSession(c,data.shifts,at?.cause.id===c.id?at.shift?.id:undefined);return t?()=>openReplace(c,t.shift,String(t.assignment.id)):null;},
-    fill:c=>at?.cause.id===c.id&&at.shift?(assignable(c)&&!at.shift.locked&&!isClosed(at.shift)?fillBox(c,at.shift,data,again):!panel&&fixFocus?.chosen?sessionFocusBox(c,at.shift,data):null):null};
+    fill:c=>at?.cause.id===c.id&&at.shift?(assignable(c)&&!at.shift.locked&&!isClosed(at.shift)&&!waiting?.has(String(at.shift.id))?fillBox(c,at.shift,data,again):!panel&&fixFocus?.chosen?sessionFocusBox(c,at.shift,data):null):null};
 }
 /** A rota's whole Fix list as held (the panel and the page): read again only when the rota or its check changed. A list
  *  an edit's fix_list_delta brought up to date counts as read for that revision, so an edit never costs a read; the
@@ -8773,7 +8791,7 @@ async function fixPage(target:HTMLElement,id:string,mySerial:number){
     manualRequests.get(id)?.restore.set(column,()=>redrawAfterPress(column,()=>pageHooks.redraw?.()));  // drawn busy: drawn again when it settles
     watchGateCheck(id,d,s,state,()=>redrawAfterPress(column,()=>{if(alive(column))pageHooks.redraw?.();}),column);
     return state;};
-  const pageHooks:FixHooks&{redraw?:()=>void}={...fixHooks(id,data),check:pageGateCheck,...(fixEditable?{focused:()=>inPlace().focused?.(),chips:c=>inPlace().chips?.(c)||null,fill:c=>inPlace().fill?.(c)||null,assign:c=>inPlace().assign?.(c)||null,replace:c=>inPlace().replace?.(c)||null,place:c=>inPlace().place?.(c)||null}:{act:undefined})};
+  const pageHooks:FixHooks&{redraw?:()=>void}={...fixHooks(id,data),check:pageGateCheck,...(fixEditable?{get waitingShifts(){return inPlace().waitingShifts;},focused:()=>inPlace().focused?.(),chips:c=>inPlace().chips?.(c)||null,fill:c=>inPlace().fill?.(c)||null,assign:c=>inPlace().assign?.(c)||null,replace:c=>inPlace().replace?.(c)||null,place:c=>inPlace().place?.(c)||null}:{act:undefined})};
   // One hooks object: the page sets its redraw on it (fix_list.ts), which the chips call.
   const checkSummary=(summary:FixSummary):FixSummary=>{const stop=data&&!data.workspace.validation_current?checkStopFor(data.workspace):null;
     if(stop){const drawn=data!.workspace;return {...summary,checking:false,check_stop:{lead:stop.lead,cause:stop.cause,tryAgain:stop.refused?undefined:()=>checkAgain(stop,drawn)}};}
@@ -14191,7 +14209,8 @@ function notificationsMenu(anchor:HTMLElement){
     if(here)panel.querySelector<HTMLElement>('.note-main,.note-pop-foot button')?.focus();
   }
 }
-let inboxSnapshot='',inboxDefaulted='',inboxPulseKey='',inboxPendingPath='';
+let inboxSnapshot='',inboxDefaulted='',inboxPendingPath='';
+let inboxPulseKey:{activity:number|null;unread:number}|null=null;
 let inboxPending:NotificationList|null=null;
 /** How many notifications the bell's menu lists; the inbox page reads the server's page (100) and the next on request. */
 const NOTE_MENU=8;
@@ -14230,6 +14249,8 @@ async function inboxPage(target:HTMLElement){
     if(!startUnread){readPath=inboxPath(0,true);page=await get<NotificationList>(readPath);unread=page.unread_total??0;rememberTotals(true,page);}
   }
   inboxDefaulted=me!.identity_id;
+  // The first stream pulse can arrive after this fresh read. Compare it with the list we just opened.
+  inboxPulseKey={activity:seenActivity,unread};
   // `totals`: the server's counts for the latest read (maintenance); `messages`: every page read so far.
   const messages:Row[]=[...page.notifications];let totals=page;
   let first:Row[]=page.notifications;inboxSnapshot=inboxSig(first);
@@ -14373,7 +14394,13 @@ async function accessPage(target:HTMLElement,data:Promise<Row>,tab:'people'|'his
       return async()=>{await command('identity.link_person',{person_id:person.input.value||null,reason:reason.input.value},who.id,who.revision);await refresh();};
     });
   };
-  const rolesOf=(i:Row)=>access.bindings.filter((b:Row)=>b.identity_id===i.id&&unended(b));
+  // Keep the index local to this People table. Role history and bulk actions still use the full response.
+  const bindingsByIdentity=new Map<string,Row[]>();
+  if(tab==='people')for(const b of access.bindings){
+    const id=b.identity_id,bindings=bindingsByIdentity.get(id);
+    if(bindings)bindings.push(b);else bindingsByIdentity.set(id,[b]);
+  }
+  const rolesOf=(i:Row)=>bindingsByIdentity.get(i.id)?.filter(unended)??[];
   // Removing a role is a row action (never a small × on the chip) that acts at once with Undo in its message; your own
   // asks twice (same-button confirm): without it you may not be allowed to give it back.
   // Your own last Admin role is not offered: removing it would lock you out of this page.
@@ -15114,13 +15141,13 @@ const reloadLoses=()=>unsavedNow()||guardedDirty()||heldChanges()>0||[...documen
 let reloadWaiting:(()=>void)|null=null;
 staleHooks({unsaved:()=>reloadLoses()||ownUnconfirmedNow()||!!document.querySelector('dialog[open]'),ask:()=>newVersion(),
   waiting:on=>{reloadWaiting?.();reloadWaiting=on?notify('The page reloads once your last change is saved.','info',undefined,undefined,undefined,{stay:true})||null:null;}});
-function newVersion(later=()=>{}){
+function newVersion(later=()=>{},headline?:string){
   const shown=document.querySelector<HTMLElement>('.update-bar .update-detail');
   if(shown)return shown;
   const unsaved=reloadLoses();
   const detail=el('span',{class:'update-detail'});
   const reload=button('Reload',()=>reloadToUpdate(),'primary small'),dismiss=button('Later',()=>{later();bar.remove();},'ghost small');
-  const bar=el('div',{class:'update-bar',role:'status'},icon('sparkle'),el('span',{},el('strong',{},`A new version of ${brand().short_name} is ready.`),unsaved?' Reloading loses the entries not yet saved.':'',detail),reload,dismiss);
+  const bar=el('div',{class:'update-bar',role:'status'},icon('sparkle'),el('span',{},el('strong',{},headline||`A new version of ${brand().short_name} is ready.`),unsaved?' Reloading loses the entries not yet saved.':'',detail),reload,dismiss);
   document.body.append(bar);
   return detail;
 }
@@ -15822,10 +15849,10 @@ async function onPulse(given?:Row){
         else if(sessionKey()===account&&!refreshFailed&&!redrawOwed)for(const c of needed||[])if(c.scope==='workspace'&&c.id)heardRotas.add(c.id);}}
     // A pushed pulse that moved neither activity nor the unread count changes nothing here; the periodic check (no
     // pulse given) still reads, since equal counts can hide a changed inbox (one read, another arrived).
-    else if(view==='inbox'&&!changes&&(!given||JSON.stringify([pulse.activity,pulse.unread])!==inboxPulseKey)){
+    else if(view==='inbox'&&!changes&&(!given||pulse.activity!==inboxPulseKey?.activity||pulse.unread!==inboxPulseKey?.unread)){
       if(editing||savingNow()||document.querySelector('dialog[open]'))hold(pulse);
       else{
-        inboxPulseKey=JSON.stringify([pulse.activity,pulse.unread]);
+        inboxPulseKey={activity:pulse.activity,unread:pulse.unread};
         const serial=renderSerial,identity=me.identity_id;
         const latestPath=inboxPath();
         const latest=await background<NotificationList>(latestPath);

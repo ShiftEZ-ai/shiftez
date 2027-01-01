@@ -21,7 +21,7 @@ export type Urgency='urgent'|'routine';
 /** One change of a publication's list. The changed sessions (and the changed people's other duties) are what is checked,
  *  never the whole published rota (D11). */
 export interface PublishedChange{id:string;kind:ChangeKind;shift_id:string;assignment_id?:string|null;person_id?:string|null;
-  target_shift_id?:string|null;target_assignment_id?:string|null;absence_reason?:string;reason?:string;handover?:DutyHandover|null;status:ChangeStatus;workspace_id:string;created_at:string;
+  target_shift_id?:string|null;target_assignment_id?:string|null;records_absence?:boolean;absence_reason?:string;reason?:string;handover?:DutyHandover|null;status:ChangeStatus;workspace_id:string;created_at:string;
   /** The sessions it changed, with who was on them before and after (still readable after an urgent subset publishes). */
   sessions?:{id:string;start:string;end:string;location_id:string;service_ids:string[];before_person_ids:string[];after_person_ids:string[];cancelled:boolean}[];
   /** The new person's role on the duty, decided by the server from their rank and skills; null when nobody comes to it. */

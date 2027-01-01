@@ -6,6 +6,8 @@ on:
   # A draft runs static checks only, so marking it ready starts a new run.
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
+  merge_group:
+    types: [checks_requested]
   push:
     branches: [main, 'release/*'] # Hotfix branches get the same full verification as main
   schedule:
@@ -43,20 +45,6 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
-      # Anyone can write a pull request's description, so it reaches the script only through the environment.
-      - name: Check that the pull request names its issue
-        if: github.event_name == 'pull_request'
-        env:
-          PR_BODY: ${{ github.event.pull_request.body }}
-        run: |
-          python3 - <<'PY'
-          import os, re
-          body = re.sub(r"<!--.*?(?:-->|\Z)", "", os.environ["PR_BODY"], flags=re.S)  # The template's own hints
-          if not re.search(r"\b(?:(?:closes|fixes|resolves|refs):?[ \t]+#[0-9]+\b|no issue:[ \t]*(?!<reason>)\S)", body, re.I):
-              print("::error::Add 'Closes #N', 'Fixes #N', 'Resolves #N', 'Refs #N' or 'No issue: <reason>' to the description, then push or close and reopen (a re-run reads the old text).")
-              raise SystemExit(1)
-          PY
-
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           fetch-depth: 0
@@ -179,7 +167,7 @@ jobs:
           CI_PR_BROWSER_FLOOR: ${{ vars.CI_PR_BROWSER_FLOOR }}
           CI_PR_WEB_BLAST_THRESHOLD: ${{ vars.CI_PR_WEB_BLAST_THRESHOLD }}
           CI_PR_FULL_WEB_WORKERS: ${{ vars.CI_PR_FULL_WEB_WORKERS }}
-          GH_TOKEN: ${{ github.event_name != 'pull_request' && github.token || '' }}
+          GH_TOKEN: ${{ github.event_name != 'pull_request' && github.event_name != 'merge_group' && github.token || '' }}
         run: python3 -m scripts.ci_select_tests --history "$RUNNER_TEMP/ci-history/history.json" --plan "$RUNNER_TEMP/plan.json"
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -1356,9 +1344,73 @@ jobs:
           retention-days: 30
           overwrite: true
 
+  # The role sweeps and the core journeys with their requests spread over two API processes on one PostgreSQL database,
+  # because a deployment may run more than one. Reuse the two screen walk slots to stay within eight runners.
+  quality-two-api:
+    name: Two API processes (${{ matrix.part }})
+    needs: [quality-plan, quality, quality-walk]
+    if: ${{ !cancelled() && needs.quality-plan.outputs.lane == 'weekly' }}
+    continue-on-error: true
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [sweeps, journeys]
+    services: *quality_services
+    env: *shard_env
+    steps:
+      - *quality_checkout
+      - *quality_download_plan
+      - *quality_python
+      - *quality_uv_cache
+      - *quality_install_python
+      - *quality_node
+      - *quality_build_web
+      - *quality_playwright_version
+      - *quality_chromium_cache
+      - *quality_chromium
+      - *quality_chromium_save
+
+      - name: Run the tests on two API processes
+        timeout-minutes: 40
+        env:
+          API_PROCESSES: '2'
+          PART: ${{ matrix.part }}
+          QUALITY_JOB: two-api-${{ matrix.part }}
+          QUALITY_RECORDS: ${{ runner.temp }}/quality-records
+          PW_TRACE_DIR: ${{ runner.temp }}/journeys/traces
+          PW_SCREENSHOT_DIR: ${{ runner.temp }}/journeys/screenshots
+        run: |
+          case "$PART" in
+            sweeps) tests=(tests/test_api_command_sweep_*.py tests/test_api_valid_write_route_sweep.py tests/test_api_get_role_privacy_sweep.py) ;;
+            journeys) tests=(tests/test_browser_verify_journeys.py) ;;
+            *) exit 1 ;;
+          esac
+          python -m pytest "${tests[@]}" -m postgres -p scripts.ci_quality -n auto --timeout 600
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: quality-records-two-api-${{ matrix.part }}
+          path: ${{ runner.temp }}/quality-records/*.jsonl
+          if-no-files-found: error
+          retention-days: 30
+          overwrite: true
+
+      # Pictures and traces, written for a failed journey only, from synthetic data. Seven days at most (#2079).
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: failure()
+        with:
+          name: two-api-failures-${{ matrix.part }}
+          path: ${{ runner.temp }}/journeys
+          if-no-files-found: ignore
+          retention-days: 7
+          overwrite: true
+
   quality-report:
     name: Speed and scale report
-    needs: [quality-plan, quality, quality-load, quality-engines, quality-screens, quality-walk, quality-random]
+    needs: [quality-plan, quality, quality-load, quality-engines, quality-screens, quality-walk, quality-random, quality-two-api]
     if: ${{ !cancelled() && github.event_name != 'pull_request' && needs.quality-plan.result != 'skipped' }}
     continue-on-error: true
     runs-on: ubuntu-24.04

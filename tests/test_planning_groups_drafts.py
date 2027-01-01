@@ -199,11 +199,13 @@ def test_private_audit_envelope_keeps_unrelated_governance_and_self_approval_evi
         public = s.Command(kind='policy.activate', target_id=str(uuid4()), payload={'reason': REASON})
         assert audit_envelope(db, public, {}, governance).detail == details
         assert governance.reason == REASON
-        private_event = m.AuditEvent(action='shift.update', reason='Secret text', detail=deepcopy(details))
+        private_event = m.AuditEvent(action='shift.update', reason='Secret text', detail=deepcopy(details),
+                                     before_summary={'fields': ['start']}, after_summary={'fields': ['start']})
         command = s.Command(kind='shift.update', payload={'workspace_id': workspace['id']})
         sanitized = audit_envelope(db, command, {}, private_event)
         assert sanitized.reason == 'Private draft operation'
         assert sanitized.detail == {'private': True, **details}
+        assert sanitized.before_summary is None and sanitized.after_summary is None
 
 
 def test_membership_is_dated_deterministic_and_attribution_is_disjoint(h):

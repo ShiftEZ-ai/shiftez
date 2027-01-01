@@ -7,13 +7,14 @@ import json
 from .conditions import (FLAT_ONE, TAG_FIELDS, EvaluationSnapshot, _session_answer, absolute_values, active_rules,
                          change_points, flat_scope_values, reported_rule_id, safety_scope_inputs,
                          scope_matches_throughout, scope_segments, setup_excludes, tag_scope)
-from .staffing_selection import first_tier
 from .time import aware, local_midnight
 from packages.contracts.schemas import LEAD_FIELDS, SESSION_SCOPE_FIELDS
 from .participation import presence_intervals
 from .generation_scope import pooled_anchor
 from .recurrence import inactive
-from .rule_evaluator.catalogue import STAFFING_KINDS, evaluate_catalogue_pool
+from .rule_evaluator.catalogue import (
+    STAFFING_KINDS, evaluate_catalogue_pool, lead_order, match_tier_index, partition_priority_tiers, resolve_tier_scopes,
+)
 
 
 LEAD_QUALIFICATION_MESSAGE = 'This team lead does not meet who may lead this duty'
@@ -541,39 +542,30 @@ def shared_lead_countable(data, duty, participant, requirement, a, b, *, overlap
     return requirement.get('continuity') != 'whole_duty' or covers_required(data, participant, duty)
 
 
-def _candidate_groups(data, shift, requirement, candidates, a, b, *, overlap_pairs=None):
+def _candidate_groups(data, shift, requirement, candidates, a, b, *, overlap_pairs=None, tiers_only=False):
     """Partition qualified candidates by their first matching group, in rule order."""
     order = requirement.get('selection_order', ())
     if not order:
         return []
     windows = [(a, b)]
-    overlap_pairs = _double_booked(data) if overlap_pairs is None else overlap_pairs
     if requirement['continuity'] == 'whole_duty':
         key = requirement_key(requirement)
         windows = [(r['start'], r['end']) for r in requirements(data, shift, shift['start'], shift['end'])
                    if requirement_key(r) == key]
         if not windows:
             return [set() for _ in order]
-        participants = {p['person_id']: p for p in shift.get('participants', ())}
-        candidates = [pid for pid in candidates if all(
-            available_lead(data, shift, participants.get(pid) or {'person_id': pid}, lo, hi,
-                           overlap_pairs=overlap_pairs)
-            for lo, hi in windows)]
+        if not tiers_only:
+            overlap_pairs = _double_booked(data) if overlap_pairs is None else overlap_pairs
+            participants = {p['person_id']: p for p in shift.get('participants', ())}
+            candidates = [pid for pid in candidates if all(
+                available_lead(data, shift, participants.get(pid) or {'person_id': pid}, lo, hi,
+                               overlap_pairs=overlap_pairs)
+                for lo, hi in windows)]
     scope_data = safety_scope_inputs(data, requirement)
-    # ``selection_order`` is authored with canonical tag IDs.  Person facts keep
-    # display names for catalogue compatibility, so resolve each tier through the
-    # shared tag map before evaluating it.
-    scopes = [tag_scope(safety_scope_inputs(data, requirement), {'conditions': conditions}) for conditions in order]
-    groups = [set() for _ in scopes]
-    for pid in candidates:
-        index = first_tier(scopes, lambda scope: all(
-            scope_matches_throughout(scope_data, scope, pid, shift, lo, hi) for lo, hi in windows))
-        if index >= 0:
-            groups[index].add(pid)
-    return groups
+    return partition_priority_tiers(scope_data, order, candidates, shift=shift, windows=windows)
 
 
-def ordered_candidate_pool(data, shift, requirements_, candidates, a, b, *, overlap_pairs=None):
+def ordered_candidate_pool(data, shift, requirements_, candidates, a, b, *, overlap_pairs=None, tiers_only=False):
     """Return the people admitted by every ordered lead requirement's tier union.
 
     CP-SAT and the rota validator both use ``_candidate_groups``.  Each ordered
@@ -585,8 +577,9 @@ def ordered_candidate_pool(data, shift, requirements_, candidates, a, b, *, over
     pool = set(candidates)
     if not ordered or not pool:
         return pool
+    group_reader = partial(_candidate_groups, tiers_only=True) if tiers_only else _candidate_groups
     for requirement in ordered:
-        groups = _candidate_groups(data, shift, requirement, pool, a, b, overlap_pairs=overlap_pairs)
+        groups = group_reader(data, shift, requirement, pool, a, b, overlap_pairs=overlap_pairs)
         req_pool = set().union(*groups) if groups else set()
         pool &= req_pool
         if not pool:
@@ -959,7 +952,7 @@ def staffing_pool_funnel(data, candidates, scope, a, b, *, available=(), tier_pe
                          shift=None, qualified_people=None, category_scopes=None):
     """Return the per-stage candidate sets for a lead pool explanation."""
     from .rule_map import person_side_scope
-    from .validation import effective_type_definition, has_eligibility_for_shift, person_rows, qualified, valid_dates
+    from .validation import effective_type_definition, has_eligibility_for_shift, qualified, scope_people
 
     zone = data['organisation']['timezone']
     a, b = aware(a), aware(b)
@@ -973,21 +966,18 @@ def staffing_pool_funnel(data, candidates, scope, a, b, *, available=(), tier_pe
 
     raw_scopes = list(category_scopes) if category_scopes else [scope or {}]
     person_scopes = [ps for ps in (_person_scope(sc) for sc in raw_scopes) if ps]
-    if person_scopes:
-        category_people = {
-            pid for pid in candidates
-            if all(scope_matches_throughout(data, p_scope, pid, shift, a, b) for p_scope in person_scopes)
-        }
-    else:
-        category_people = set(candidates)
+    category_people = candidates
+    for person_scope in person_scopes:
+        category_people = scope_people(data, person_scope, category_people, shift, a, b)
 
     if shift is not None:
-        shift_services = tuple(shift.get('service_ids') or ())
-        if shift_services:
-            service_people = {
-                pid for pid in category_people
-                if has_eligibility_for_shift(data, pid, shift, effective_type_definition(data, shift), a, b)
-            }
+        if shift.get('service_ids'):
+            definition = effective_type_definition(data, shift)
+            # QualifiedPeople has already proved service authority in a permitted
+            # duty mode. Only the other candidates need an eligibility-only read.
+            service_people = category_people.intersection(qualified_people or ())
+            service_people.update(pid for pid in category_people - service_people
+                                  if has_eligibility_for_shift(data, pid, shift, definition, a, b))
         else:
             service_people = set(category_people)
         if qualified_people is not None:
@@ -1046,15 +1036,6 @@ def _eligible_leads(data, shift, available, a, b, *, whole):
     return {p['person_id'] for p in available
             if coverage_qualified(data, p['person_id'], shift, a, b)
             and (not whole or covers_required(data, p, shift))}
-
-
-def lead_order(data, shift, a, b, available, lead, *, overlap_pairs=None):
-    """Use the duty's combined continuity to group eligible attendees for every ordered line."""
-    ordered = [r for r in (lead or {}).get('_requirements', ()) if r.get('selection_order')]
-    if not ordered:
-        return set(), []
-    pool = _eligible_leads(data, shift, available, a, b, whole=lead['continuity'] == 'whole_duty')
-    return pool, [(r, _candidate_groups(data, shift, r, pool, a, b, overlap_pairs=overlap_pairs)) for r in ordered]
 
 
 def lead_order_boundaries(data, shift, *, boundary_inputs=None):
@@ -1756,22 +1737,24 @@ def lead_decision_rationale(data, shifts=None, focus=None):
                           if any(pid in group for group in groups)), orders[0][0].get('selection_order') or ())
             return [(number, selection_tier_label(work, order[number - 1])) for number in range(1, min(tier, len(order) + 1))]
 
-        def tier_info_for(pid):
+        static_tiers = []
+        for req, _ in orders:
+            scope_data = safety_scope_inputs(work, req)
+            order = req['selection_order']
+            static_tiers.append((scope_data, order, resolve_tier_scopes(scope_data, order)))
+
+        def tier_info_for(pid, *, orders=orders, static_tiers=static_tiers, shift=shift, windows=((start, end),)):
             for req, groups in orders:
                 order = req.get('selection_order') or ()
                 for idx, group in enumerate(groups):
                     if pid in group:
                         label = selection_tier_label(work, order[idx]) if idx < len(order) else None
                         return idx + 1, label
-            # Also check static tier membership for non-attendees so skipped people report their configured tier.
-            for req in lead.get('_requirements', ()):
-                order = req.get('selection_order') or ()
-                if not order:
-                    continue
-                scope_data = safety_scope_inputs(work, req)
-                for idx, conds in enumerate(order):
-                    if scope_matches_throughout(scope_data, {'conditions': conds}, pid, shift, start, end):
-                        return idx + 1, selection_tier_label(work, conds)
+            # Skipped people have no attendee group. Use the same resolved tiers.
+            for scope_data, order, scopes in static_tiers:
+                idx = match_tier_index(scope_data, scopes, pid, shift, windows)
+                if idx >= 0:
+                    return idx + 1, selection_tier_label(work, order[idx])
             return None, None
 
         # Only attendees who could hold the lead place are comparable: a trainee's zero turns decide nothing.

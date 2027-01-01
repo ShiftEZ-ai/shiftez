@@ -14,6 +14,7 @@ from .generation import duty_labels
 from .patterns import wish_outcomes
 from .time import aware
 from .validation import evaluate, finding_observations
+from .rule_evaluator import validation_staffing_diagnostics
 from .rota_summary import rota_summary, with_fix_list_context
 
 NOT_USABLE = {'UNAVAILABLE': 'unavailable', 'EXTERNAL_ROTATION': 'away on rotation',
@@ -114,6 +115,7 @@ def summarise(data, validation, evidence, editable, *, diagnostics=(), explain_l
 
     validation = with_fix_list_context(validation, data)
     summary = rota_summary(validation)
+    staffing = validation_staffing_diagnostics(validation)
     required, filled = summary['places_needed'], summary['places_filled']
     short = [(shifts[s['shift_id']]['start'], s['shift_id'], s['places_needed'], s['places_open'])
              for s in summary['sessions'] if s['shift_id'] in shifts and s['places_open']]
@@ -331,6 +333,7 @@ def summarise(data, validation, evidence, editable, *, diagnostics=(), explain_l
             'sessions_affected': len(blocking_short), 'top_reasons': [row for _, row in ranked[:5]],
             'skipped_priority_services': skipped_priority,
             'lead_decisions': lead_decisions,
+            **({'staffing_shortfalls': list(staffing)} if staffing else {}),
             'rotation_decisions': rotation_decisions,
             'excluded_people': [{'code': code, 'people_count': len(people),
                                  'message': f'{_people(len(people))} excluded: {exclusion_labels[code]}'}

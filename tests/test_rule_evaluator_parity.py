@@ -150,3 +150,109 @@ def test_every_person_condition_field_is_supported_and_unknown_fields_fail_close
 
     with pytest.raises(ValueError, match="Unsupported person condition field"):
         _person_values(data, "p1", "future_person_dimension", date(2027, 1, 1))
+
+
+def test_every_stored_safety_kind_stays_mandatory():
+    snapshot = _snapshot()
+    rules = [{'kind': kind, 'severity': 'advisory'} for kind in ALWAYS_MANDATORY_KINDS]
+    inputs = RuleEvaluationSnapshot.from_inputs(snapshot.people_period, {}, rules, snapshot.target_window)
+    assert evaluate_schedule_rules(inputs).mandatory_kinds == ALWAYS_MANDATORY_KINDS
+
+
+def test_solver_and_validator_use_the_same_order_and_preserve_hard_lead_minimum():
+    from packages.domain.cp_sat import generate
+    from packages.domain.solver_summary import summarise
+    from packages.domain.validation import evaluate
+    from packages.domain.validation_scope import assignment_scope
+    from .test_hotfix_placement_seniority import _base_snapshot, _catalogue_policy, _id
+
+    senior, backup = _id('senior'), _id('backup')
+    duty, clinic, room, sid = map(_id, ('duty', 'clinic', 'room', 'session'))
+    tags = {_id(name): {'name': name, 'members': {'people': [pid]}}
+            for name, pid in [('Primary', senior), ('Reserve', backup)]}
+    order = [{'conditions': [{'field': 'tags', 'values': [key]}]} for key in tags]
+    line = {'id': _id('lead-line'), 'numbers': {'min': {'value': 1, 'level': 'mandatory'}},
+            'settings': {'team_lead_requirement': {'selection_order': order}}}
+    data = _base_snapshot(
+        people_specs=[{'id': senior, 'name': 'One', 'tags': ['Primary']},
+                      {'id': backup, 'name': 'Two', 'tags': ['Reserve']}],
+        locations=[{'id': room, 'name': 'Room'}], services=[{'id': clinic, 'name': 'Service'}],
+        types=[{'id': duty, 'name': 'Duty', 'definition': {'requirements': [{'minimum': 2, 'maximum': 2}]}}],
+        shifts=[{'id': sid, 'assignment_type_id': duty, 'location_id': room, 'service_ids': [clinic],
+                 'start': '2027-01-04T08:00:00+00:00', 'end': '2027-01-04T12:00:00+00:00'}],
+        policies=[_catalogue_policy(_id('leaders'), 'Lead', 'team_leads', [line])], tags=tags)
+    before = deepcopy(data)
+    checked = evaluate(data)
+    [gap] = [row for row in checked['findings'] if row['code'] == 'LEAD_GAP']
+    assert gap['severity'] == 'error'
+    assert set(gap['cause']['stage_counts'].values()) == {2}
+    assert set(gap['cause']['dropoff_counts'].values()) == {0}
+    summary = summarise(data, checked, [], {sid})
+    [evidence] = summary['staffing_shortfalls']
+    assert evidence['stage_counts'] == gap['cause']['stage_counts']
+    assert evidence['dropoff_counts'] == gap['cause']['dropoff_counts']
+    inputs = RuleEvaluationSnapshot.from_inputs(data, {}, data['policies'], (date(2027, 1, 4), date(2027, 1, 5)))
+    scoped = evaluate_schedule_rules(inputs, scope=assignment_scope(data, [], data['shifts']))
+    assert scoped.explanation_evidence == (evidence,)
+    assert scoped.input_fingerprint == inputs.input_fingerprint
+    solved = generate(data, 5, workers=1, deterministic=True)
+    assert solved['solver_status'] in {'FEASIBLE', 'OPTIMAL'}, solved
+    assert solved['validation']['valid']
+    [decision] = solved['summary']['lead_decisions']
+    assert [(p['person_id'], p['matched_tier']) for p in decision['selected']] == [(senior, 1)]
+    assert [(p['person_id'], p['matched_tier']) for p in decision['skipped']] == [(backup, 2)]
+    assert data == before
+
+    # Neither a second tier nor a fallback proposal can weaken a hard count.
+    line['numbers']['min']['value'] = 2
+    strict = generate(data, 5, workers=1, deterministic=True, feasibility_only=True)
+    assert strict['solver_status'] == 'INFEASIBLE', strict
+    proposal = generate(data, 5, workers=1, deterministic=True, diagnostic_proposal=True)
+    assert proposal['solver_status'] in {'OPTIMAL', 'FEASIBLE'}, proposal
+    assert not proposal['validation']['valid']
+    [short] = proposal['summary']['staffing_shortfalls']
+    assert short == evidence
+
+
+def test_raw_cover_credit_and_scoped_gap_share_tag_ids_and_display_names():
+    from packages.domain.finding_causes import FindingCauses
+    from packages.domain.validation import staffing_credit
+    from .test_hf01_team_lead_pool import A, B, _lead_shift, _typed_data
+
+    data = _typed_data()
+    data['tags'] = {'primary': {'name': 'First', 'members': {'people': ['p1']}}}
+    data['people']['p1']['tags'] = ['First']
+    order = [{'conditions': [{'field': 'tags', 'values': ['primary']}]}]
+    policy = {'id': 'cover', 'name': 'Cover', 'department_id': 'dept-1',
+              'definition': {'scope': {}, 'severity': 'mandatory', 'rule': {
+                  'kind': 'minimum_cover', 'minimum': 2, 'selection_order': order}}}
+    shift = _lead_shift('joint', ['clinic_a'])
+    data['shifts'] = [shift]
+    before = deepcopy(data)
+    assert staffing_credit(data, policy, shift, A, B, {'p1': 1, 'p2': 1, 'p3': 1}) == {'p1': 1}
+    cause = FindingCauses(data).coverage('SCOPED_COVERAGE_GAP', shift['id'], A, B,
+                                         {'available': 0, 'required': 2}, policy)['cause']
+    assert cause['eligible_people'] == 1
+    assert cause['stage_counts'] == {
+        'matched_reach': 3, 'after_category': 3, 'after_tag_tiers': 1,
+        'after_service_eligibility': 1, 'after_duty_type': 1, 'after_availability': 1}
+    assert cause['dropoff_counts']['after_tag_tiers'] == 2
+    assert data == before
+
+
+def test_grouped_intervals_keep_their_own_evidence_without_mutating_findings():
+    from packages.domain.rule_evaluator import validation_staffing_diagnostics
+
+    pool = evaluate_staffing_pool(_snapshot(), _lead_rule())
+    cause = {'stage_counts': pool.stage_counts, 'dropoff_counts': pool.dropoff_counts}
+    first = {'code': 'LEAD_GAP', 'shift_id': 'joint', 'rule_id': 'lead', 'person_id': None,
+             'start': '2027-01-01T08:00:00Z', 'end': '2027-01-01T09:00:00Z', 'cause': cause}
+    second = {'code': 'SCOPED_COVERAGE_GAP', 'rule_id': 'cover', 'cause': cause,
+              'start': first['end'], 'end': '2027-01-01T12:00:00Z'}
+    check = {'findings': [{**first, 'detail': {'derived_findings': [second]}}]}
+    before = deepcopy(check)
+    primary, derived = validation_staffing_diagnostics(check)
+    assert primary['rule_id'] == 'lead' and primary['end'] == derived['start']
+    assert (derived['shift_id'], derived['rule_id'], derived['end']) == ('joint', 'cover', second['end'])
+    derived['stage_counts']['after_category'] = 0
+    assert check == before

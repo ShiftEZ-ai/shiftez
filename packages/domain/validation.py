@@ -42,6 +42,8 @@ from .supervision_levelling import (levelled_finding, round_robin_finding, sessi
 from .generation_scope import pooled_anchor, selected_session_ids
 from .staffing_combinations import CODE as STAFFING_COMBINATION_TARGET, membership_classes, rank_and_shortfall
 from .request_leave_provenance import effective_status
+from .rule_evaluator.catalogue import staffing_credit
+from .rule_evaluator.resolver import valid_dates, within_dates
 
 # 47: bind rotation leave policies and actual-absence conflicts to validation results.
 # 48: invalidate stored checks for actionable, grouped session overlap findings.
@@ -109,7 +111,8 @@ from .request_leave_provenance import effective_status
 # 129: weekly duty strength is anchored at the duty start (#5097).
 # 130: reserved engine tuple for PR #5372 after syncing origin/main.
 # 131: day pairing limits, weekday and slot rotation, conditional quota numbers and stepped supervision cadence.
-ENGINE_VERSION = "manual-core-131"
+# 132: resolve the selected staffing tier against canonical tag IDs (#5966).
+ENGINE_VERSION = "manual-core-132"
 STAFFING_RULE_KINDS = frozenset({'minimum_cover', 'maximum_participants'})
 LEAVE_BUFFER_KINDS = frozenset({'approved_leave', 'recorded_leave'})
 OVER_MAXIMUM = {"MAXIMUM_PARTICIPANTS", "SCOPED_PARTICIPANT_LIMIT"}
@@ -144,7 +147,10 @@ def finding_observations(validation):
     def unpack(finding):
         detail = finding.get('detail') or {}
         children = detail.get('derived_findings', [])
-        yield {**finding, 'detail': {k: v for k, v in detail.items() if k != 'derived_findings'} or None} if children else finding
+        if children:
+            # An abbreviated child without detail must never inherit its own sibling list.
+            finding = {**finding, 'detail': {k: v for k, v in detail.items() if k != 'derived_findings'} or None}
+        yield finding
         for child in children:
             # Only abbreviated children need the parent's context.
             context = {} if {'shift_id', 'person_id', 'rule_id'} <= child.keys() else finding
@@ -323,26 +329,6 @@ _EVAL_CACHE_LIMIT = 65_536
 
 def _midnight(day: str, zone: str) -> datetime:
     return local_midnight(day, zone)
-
-
-def valid_dates(item: dict, a: datetime, b: datetime, zone: str) -> bool:
-    if 'active' in item and not item['active']:
-        return False
-    starts_on = item.get("starts_on")
-    if starts_on and not (_midnight(starts_on, zone) <= a):
-        return False
-    ends_on = item.get("ends_on")
-    return not ends_on or b <= _midnight(ends_on, zone)
-
-
-def within_dates(item: dict, a: datetime, b: datetime, zone: str) -> bool:
-    if 'active' in item and not item['active']:
-        return False
-    starts_on = item.get("starts_on")
-    if starts_on and not (_midnight(starts_on, zone) < b):
-        return False
-    ends_on = item.get("ends_on")
-    return not ends_on or a < _midnight(ends_on, zone)
 
 
 def categories_for(data, person_id, a, b, *, for_duty=False):
@@ -4204,39 +4190,6 @@ def staffing_peers(data, policy, a, b, *, shifts=None):
     return [s for s in source_shifts if not inactive(s)
         and data['types'][s['assignment_type_id']]['department_id'] == policy['department_id']
         and aware(s['start']) < b and a < aware(s['end']) and scope_matches_throughout(data, selector, None, s, a, b)]
-
-
-def staffing_credit(data, policy, shift, a, b, choices, *, conditional_credit=None):
-    """Qualified contributions on one duty; conditional people need independently qualifying companions.
-
-    The compiler supplies only the Boolean translation of conditional credit; population selection and the
-    same-duty, non-circular counting semantics stay here for validation, greedy and CP-SAT.
-    """
-    rule, scope = policy['definition']['rule'], policy['definition']['scope']
-    triggers = cover_trigger_ids(data, rule, shift, choices) if rule.get('companion_count') != 'supervisor' else set()
-    scope_data = safety_scope_inputs(data, rule)
-    matched = scope_people(data, scope, (pid for pid in choices if pid not in triggers), shift, a, b)
-    eligible = {pid: choice for pid, choice in choices.items() if pid in matched}
-    if rule.get('selection_order'):
-        from .staffing_selection import selected_tier
-        tier = selected_tier(data, policy, shift, a, b)
-        if tier < 0:
-            return {}
-        conditions = rule['selection_order'][tier]
-        eligible = {pid: choice for pid, choice in eligible.items()
-                    if scope_matches_throughout(scope_data, {'conditions': conditions}, pid, shift, a, b)}
-    conditions, minimum = rule.get('credit_conditions'), rule.get('credit_minimum_others', 0)
-    if not conditions or not minimum:
-        return eligible
-    conditional = {pid: choice for pid, choice in eligible.items()
-                   if scope_matches_throughout(scope_data, {'conditions': conditions}, pid, shift, a, b)}
-    independent = {pid: choice for pid, choice in eligible.items() if pid not in conditional}
-    if not conditional or len(independent) < minimum:
-        return independent
-    others = sum(independent.values())
-    if conditional_credit is not None:
-        return independent | conditional_credit(conditional, others, minimum)
-    return eligible if others >= minimum else independent
 
 
 def companion_population(data, rule, shift, a, b, available, supervision, *,

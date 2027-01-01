@@ -2913,6 +2913,8 @@ export type FindingCause = {
   "limit_blocks"?: OpenPlaceLimitBlocks | null;
   "eligible_people_basis"?: "potential_cover_known_records" | null;
   "eligible_people_breakdown"?: LeadPoolBreakdown | null;
+  "stage_counts"?: StaffingStageCounts | null;
+  "dropoff_counts"?: StaffingStageCounts | null;
   "sessions_found": number;
   "eligible_people": number;
   "places_available"?: number | null;
@@ -8492,6 +8494,15 @@ export type StaffingCombinations = {
   "kind": "staffing_combinations";
   "groups": Array<Conditions>;
   "combinations": Array<Array<number>>;
+};
+
+export type StaffingStageCounts = {
+  "matched_reach": number;
+  "after_category": number;
+  "after_tag_tiers": number;
+  "after_service_eligibility": number;
+  "after_duty_type": number;
+  "after_availability": number;
 };
 
 export type StaffingSuggestionsInput = {

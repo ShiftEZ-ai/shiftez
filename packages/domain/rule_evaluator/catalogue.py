@@ -1,11 +1,79 @@
 """Catalogue evaluation on indexed people-period records, without copying a department per line."""
 from .models import StaffingFunnelResult, dropoff_counts
 from .resolver import rule_effective_severity
-from ..conditions import _condition_points, change_points, scope_matches_throughout, tag_scope
-from ..staffing_selection import first_tier
+from ..conditions import (_condition_points, change_points, cover_trigger_ids, safety_scope_inputs,
+                          scope_matches_throughout, tag_scope)
+from ..staffing_selection import first_tier, selected_tier_and_scope
 from ..time import aware, dated_span, local_midnight
 
 STAFFING_KINDS = ('team_lead_requirement', 'minimum_cover', 'handover_overlap')
+
+
+def resolve_tier_scopes(data, order):
+    """Resolve `selection_order` condition trees through the snapshot's canonical tag map."""
+    return tuple(tag_scope(data, {'conditions': tier}) for tier in (order or ()))
+
+
+def match_tier_index(data, scopes, pid, shift, windows):
+    """First tier that matches throughout every required interval, or -1."""
+    if not windows:
+        return -1
+    return first_tier(scopes, lambda scope: all(
+        scope_matches_throughout(data, scope, pid, shift, lo, hi) for lo, hi in windows))
+
+
+def partition_priority_tiers(data, order, candidates, *, shift, windows):
+    scopes = resolve_tier_scopes(data, order)
+    groups = [set() for _ in scopes]
+    for pid in candidates:
+        index = match_tier_index(data, scopes, pid, shift, windows)
+        if index >= 0:
+            groups[index].add(pid)
+    return groups
+
+
+def lead_order(data, shift, a, b, available, lead, *, overlap_pairs=None):
+    """Use the duty's combined continuity to group eligible attendees for every ordered line."""
+    from ..leadership import _candidate_groups, _eligible_leads
+
+    ordered = [r for r in (lead or {}).get('_requirements', ()) if r.get('selection_order')]
+    if not ordered:
+        return set(), []
+    pool = _eligible_leads(data, shift, available, a, b, whole=lead['continuity'] == 'whole_duty')
+    return pool, [(r, _candidate_groups(data, shift, r, pool, a, b, overlap_pairs=overlap_pairs)) for r in ordered]
+
+
+def staffing_credit(data, policy, shift, a, b, choices, *, conditional_credit=None):
+    """Qualified contributions on one duty; conditional people need independently qualifying companions.
+
+    The compiler supplies only the Boolean translation of conditional credit; population selection and the
+    same-duty, non-circular counting semantics stay here for validation, greedy and CP-SAT.
+    """
+    from ..validation import scope_people
+
+    rule, scope = policy['definition']['rule'], policy['definition']['scope']
+    triggers = cover_trigger_ids(data, rule, shift, choices) if rule.get('companion_count') != 'supervisor' else set()
+    scope_data = safety_scope_inputs(data, rule)
+    matched = scope_people(data, scope, (pid for pid in choices if pid not in triggers), shift, a, b)
+    eligible = {pid: choice for pid, choice in choices.items() if pid in matched}
+    if rule.get('selection_order'):
+        _, tier_scope = selected_tier_and_scope(data, policy, shift, a, b)
+        if tier_scope is None:
+            return {}
+        eligible = {pid: choice for pid, choice in eligible.items()
+                    if scope_matches_throughout(scope_data, tier_scope, pid, shift, a, b)}
+    conditions, minimum = rule.get('credit_conditions'), rule.get('credit_minimum_others', 0)
+    if not conditions or not minimum:
+        return eligible
+    conditional = {pid: choice for pid, choice in eligible.items()
+                   if scope_matches_throughout(scope_data, {'conditions': conditions}, pid, shift, a, b)}
+    independent = {pid: choice for pid, choice in eligible.items() if pid not in conditional}
+    if not conditional or len(independent) < minimum:
+        return independent
+    others = sum(independent.values())
+    if conditional_credit is not None:
+        return independent | conditional_credit(conditional, others, minimum)
+    return eligible if others >= minimum else independent
 
 
 def needs_duty_witness(scope):
@@ -47,8 +115,9 @@ def catalogue_population(data, scope, candidates, a, b, *, department_id=None, w
     return {pid for pid in candidates if match(data, scope, pid, None, a, b)}
 
 
-def funnel_result(initial, category, tiers, service, duty, available, minimum, rule, fingerprint=""):
-    tagged = frozenset().union(*tiers) if tiers else frozenset(category)
+def funnel_result(initial, category, tiers, service, duty, available, minimum, rule, fingerprint="", *, tagged=None):
+    if tagged is None:
+        tagged = frozenset().union(*tiers) if tiers else frozenset(category)
     stages = (("matched_reach", frozenset(initial)), ("after_category", frozenset(category)),
               ("after_tag_tiers", tagged), ("after_service_eligibility", frozenset(service)),
               ("after_duty_type", frozenset(duty)), ("after_availability", frozenset(available)))
@@ -80,7 +149,7 @@ def evaluate_catalogue_pool(data, candidates, scope, a, b, *, line=None, rule=No
         return funnel_result(initial, initial, (), initial, initial, available, minimum, rule, fingerprint)
 
     setup_points = lead._setup_change_points(data, branches, a, b, zone)
-    tier_scopes = tuple(tag_scope(data, {'conditions': tier}) for tier in order)
+    tier_scopes = resolve_tier_scopes(data, order)
     env_cache = {}
     indexed = data if data.get('_person_rows') is not None else {**data, '_person_rows': index_person_rows(data)}
 
@@ -95,7 +164,7 @@ def evaluate_catalogue_pool(data, candidates, scope, a, b, *, line=None, rule=No
         return False
 
     def tier_at(pid, lo, hi):
-        return first_tier(tier_scopes, lambda tier: scope_matches_throughout(indexed, tier, pid, None, lo, hi))
+        return match_tier_index(indexed, tier_scopes, pid, None, ((lo, hi),))
 
     tiers = [set() for _ in order]
     service, duty = set(), set()
@@ -129,6 +198,38 @@ def evaluate_catalogue_pool(data, candidates, scope, a, b, *, line=None, rule=No
     available = duty if available_ids is None else duty.intersection(available_ids)
     return funnel_result(initial, initial, tuple(map(frozenset, tiers)), service, duty, available,
                          minimum, rule, fingerprint)
+
+
+def evaluate_shift_staffing_pool(data, shift, a, b, *, policy, requirements, qualified, available, required):
+    """Count the same pool in catalogue order and in the historical duty-first breakdown.
+
+    A whole-duty tier checks tag membership across every required interval. Its
+    availability checks belong only in the final stage, already computed by the
+    coverage reader. Keep overlapping copies of a line distinct until aggregation.
+    """
+    from .. import leadership as lead
+
+    scopes = [r['policy']['definition']['scope'] for r in requirements if r.get('policy')]
+    scope = policy['definition']['scope'] if policy else {}
+    facts = lead.staffing_pool_funnel(
+        data, data['people'], scope, a, b, shift=shift, qualified_people=qualified,
+        category_scopes=scopes if not policy else None, available=available, tier_people=available)
+    matched = facts['category']
+    tagged = matched
+    rule = policy['definition']['rule'] if policy else {}
+    if requirements:
+        tagged = lead.ordered_candidate_pool(data, shift, requirements, matched, a, b, tiers_only=True)
+    elif rule.get('selection_order'):
+        groups = partition_priority_tiers(safety_scope_inputs(data, rule), rule['selection_order'],
+                                          matched, shift=shift, windows=((a, b),))
+        tagged = set().union(*groups)
+    service = facts['service_eligibility'] & tagged
+    duty = facts['duty_type'] & service
+    # Simultaneous requirements can have incompatible tier orders. Only their
+    # intersected membership is meaningful in a single aggregate.
+    result = funnel_result(matched, matched, (), service, duty, duty.intersection(available),
+                           required, rule, tagged=frozenset(tagged))
+    return result, facts
 
 
 def pool_counts(results):

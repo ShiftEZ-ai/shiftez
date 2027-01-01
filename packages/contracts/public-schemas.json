@@ -31972,6 +31972,28 @@
             ],
             "default": null
           },
+          "stage_counts": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/StaffingStageCounts"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "dropoff_counts": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/StaffingStageCounts"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
           "sessions_found": {
             "minimum": 0,
             "title": "Sessions Found",
@@ -34915,6 +34937,51 @@
           "supervisor_person_id"
         ],
         "title": "SessionSupervisionItem",
+        "type": "object"
+      },
+      "StaffingStageCounts": {
+        "additionalProperties": false,
+        "properties": {
+          "matched_reach": {
+            "minimum": 0,
+            "title": "Matched Reach",
+            "type": "integer"
+          },
+          "after_category": {
+            "minimum": 0,
+            "title": "After Category",
+            "type": "integer"
+          },
+          "after_tag_tiers": {
+            "minimum": 0,
+            "title": "After Tag Tiers",
+            "type": "integer"
+          },
+          "after_service_eligibility": {
+            "minimum": 0,
+            "title": "After Service Eligibility",
+            "type": "integer"
+          },
+          "after_duty_type": {
+            "minimum": 0,
+            "title": "After Duty Type",
+            "type": "integer"
+          },
+          "after_availability": {
+            "minimum": 0,
+            "title": "After Availability",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "matched_reach",
+          "after_category",
+          "after_tag_tiers",
+          "after_service_eligibility",
+          "after_duty_type",
+          "after_availability"
+        ],
+        "title": "StaffingStageCounts",
         "type": "object"
       },
       "SupervisorShortfallItem": {
@@ -94200,6 +94267,28 @@
             ],
             "default": null
           },
+          "stage_counts": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/StaffingStageCounts"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "dropoff_counts": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/StaffingStageCounts"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
           "sessions_found": {
             "minimum": 0,
             "title": "Sessions Found",
@@ -95533,6 +95622,51 @@
         "title": "SeriesOverlapConflict",
         "type": "object"
       },
+      "StaffingStageCounts": {
+        "additionalProperties": false,
+        "properties": {
+          "matched_reach": {
+            "minimum": 0,
+            "title": "Matched Reach",
+            "type": "integer"
+          },
+          "after_category": {
+            "minimum": 0,
+            "title": "After Category",
+            "type": "integer"
+          },
+          "after_tag_tiers": {
+            "minimum": 0,
+            "title": "After Tag Tiers",
+            "type": "integer"
+          },
+          "after_service_eligibility": {
+            "minimum": 0,
+            "title": "After Service Eligibility",
+            "type": "integer"
+          },
+          "after_duty_type": {
+            "minimum": 0,
+            "title": "After Duty Type",
+            "type": "integer"
+          },
+          "after_availability": {
+            "minimum": 0,
+            "title": "After Availability",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "matched_reach",
+          "after_category",
+          "after_tag_tiers",
+          "after_service_eligibility",
+          "after_duty_type",
+          "after_availability"
+        ],
+        "title": "StaffingStageCounts",
+        "type": "object"
+      },
       "TimelineConflict": {
         "additionalProperties": false,
         "description": "A finding from the shared validator; message is its user-facing reason.",
@@ -95946,6 +96080,28 @@
             "anyOf": [
               {
                 "$ref": "#/$defs/LeadPoolBreakdown"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "stage_counts": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/StaffingStageCounts"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "dropoff_counts": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/StaffingStageCounts"
               },
               {
                 "type": "null"
@@ -97038,6 +97194,51 @@
           "services"
         ],
         "title": "RotationBoardChoices",
+        "type": "object"
+      },
+      "StaffingStageCounts": {
+        "additionalProperties": false,
+        "properties": {
+          "matched_reach": {
+            "minimum": 0,
+            "title": "Matched Reach",
+            "type": "integer"
+          },
+          "after_category": {
+            "minimum": 0,
+            "title": "After Category",
+            "type": "integer"
+          },
+          "after_tag_tiers": {
+            "minimum": 0,
+            "title": "After Tag Tiers",
+            "type": "integer"
+          },
+          "after_service_eligibility": {
+            "minimum": 0,
+            "title": "After Service Eligibility",
+            "type": "integer"
+          },
+          "after_duty_type": {
+            "minimum": 0,
+            "title": "After Duty Type",
+            "type": "integer"
+          },
+          "after_availability": {
+            "minimum": 0,
+            "title": "After Availability",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "matched_reach",
+          "after_category",
+          "after_tag_tiers",
+          "after_service_eligibility",
+          "after_duty_type",
+          "after_availability"
+        ],
+        "title": "StaffingStageCounts",
         "type": "object"
       },
       "TimelineArea": {
@@ -98140,6 +98341,28 @@
             "anyOf": [
               {
                 "$ref": "#/$defs/LeadPoolBreakdown"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "stage_counts": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/StaffingStageCounts"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "dropoff_counts": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/StaffingStageCounts"
               },
               {
                 "type": "null"
@@ -99283,6 +99506,51 @@
         "title": "RotationInput",
         "type": "object"
       },
+      "StaffingStageCounts": {
+        "additionalProperties": false,
+        "properties": {
+          "matched_reach": {
+            "minimum": 0,
+            "title": "Matched Reach",
+            "type": "integer"
+          },
+          "after_category": {
+            "minimum": 0,
+            "title": "After Category",
+            "type": "integer"
+          },
+          "after_tag_tiers": {
+            "minimum": 0,
+            "title": "After Tag Tiers",
+            "type": "integer"
+          },
+          "after_service_eligibility": {
+            "minimum": 0,
+            "title": "After Service Eligibility",
+            "type": "integer"
+          },
+          "after_duty_type": {
+            "minimum": 0,
+            "title": "After Duty Type",
+            "type": "integer"
+          },
+          "after_availability": {
+            "minimum": 0,
+            "title": "After Availability",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "matched_reach",
+          "after_category",
+          "after_tag_tiers",
+          "after_service_eligibility",
+          "after_duty_type",
+          "after_availability"
+        ],
+        "title": "StaffingStageCounts",
+        "type": "object"
+      },
       "TimelineConflict": {
         "additionalProperties": false,
         "description": "A finding from the shared validator; message is its user-facing reason.",
@@ -99578,6 +99846,28 @@
             "anyOf": [
               {
                 "$ref": "#/$defs/LeadPoolBreakdown"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "stage_counts": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/StaffingStageCounts"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "dropoff_counts": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/StaffingStageCounts"
               },
               {
                 "type": "null"
@@ -100736,6 +101026,51 @@
           "ends_on"
         ],
         "title": "RotationRecord",
+        "type": "object"
+      },
+      "StaffingStageCounts": {
+        "additionalProperties": false,
+        "properties": {
+          "matched_reach": {
+            "minimum": 0,
+            "title": "Matched Reach",
+            "type": "integer"
+          },
+          "after_category": {
+            "minimum": 0,
+            "title": "After Category",
+            "type": "integer"
+          },
+          "after_tag_tiers": {
+            "minimum": 0,
+            "title": "After Tag Tiers",
+            "type": "integer"
+          },
+          "after_service_eligibility": {
+            "minimum": 0,
+            "title": "After Service Eligibility",
+            "type": "integer"
+          },
+          "after_duty_type": {
+            "minimum": 0,
+            "title": "After Duty Type",
+            "type": "integer"
+          },
+          "after_availability": {
+            "minimum": 0,
+            "title": "After Availability",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "matched_reach",
+          "after_category",
+          "after_tag_tiers",
+          "after_service_eligibility",
+          "after_duty_type",
+          "after_availability"
+        ],
+        "title": "StaffingStageCounts",
         "type": "object"
       },
       "TimelineConflict": {

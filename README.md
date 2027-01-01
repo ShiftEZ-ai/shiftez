@@ -138,6 +138,10 @@ Bootstrap and initial seeding record the deployment key. On `POST /api/platform/
 
 When the stored key conflicts with deployment storage, the API refuses schedule downloads, publication reports, diagnostics, quotas, audit downloads, calendar subscriptions, email draft files, feedback screenshots and bulk staff invitation files. The response is HTTP 409 (`INCOMPATIBLE_DATA_REGION`) without either key. This includes conditional calendar requests. Ordinary application reads and administration remain available.
 
+The API checks the current organisation of the signed-in department before parsing multipart Score Check uploads and leave spreadsheets, since parsing can use temporary files. Leave previews do not retain the spreadsheet. The API rechecks storage in the transaction that creates a Score Check import or adds files, including legacy uploads. Feedback submissions with or without screenshots use the same check before duplicate matching. A mismatch returns the same 409 without saving a file or report, queueing extraction, counting a duplicate or notifying the reporter. Retries and command status requests recheck storage before returning a saved submission result.
+
+This check covers tenant uploads at the application boundary. It does not control request buffering by proxies or servers, installation-wide branding, or where temporary files are located.
+
 These declarations neither verify physical location nor route traffic or move data. There is no region edit operation. Changing configuration cannot migrate an organisation. Check database and file placement, backups, log destinations, exports and external processors separately.
 
 #### Outbound notification, feedback and Score Check providers

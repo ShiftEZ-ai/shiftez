@@ -30,6 +30,7 @@ log = logging.getLogger(__name__)
 ACCOUNT_ROLES = list(s.ROLE_NAMES)  # every account ends its own sessions
 DEPARTMENT_ROLES = list(s.DEPARTMENT_MEMBER_ROLES)
 NON_SERIALIZED_COMMANDS = frozenset({"department_content.seen"})
+SCORE_UPLOAD_COMMANDS = frozenset({"score_import.upload", "score_import.add_files", "score_check.upload"})
 # Generation cancellation coordinates through the job row itself. Other job kinds can mutate shared swap/outbox
 # state, so they must enter the shared writer queue before taking the job row lock.
 COMMAND_PERMISSIONS = {
@@ -318,7 +319,7 @@ def dispatch(db, actor, command, settings, *, github_check=None, github_export=N
         from .services import feedback
         require(command.target_id is None and command.expected_revision is None, "FEEDBACK_CREATE_TARGET",
                 "A new feedback report has no existing target or revision")
-        return feedback.create(db, actor, s.FeedbackCreate.model_validate(command.payload), settings)
+        return feedback.create(db, actor, command.payload, settings)
     if command.kind.startswith(("person.workload.", "person.overtime.", "calendar.protection.")):
         from .services import scheduling_facts
         return scheduling_facts.command(db, actor, command)
@@ -923,6 +924,9 @@ def _authorize_result(db, actor, kind, result, *, catalogue_kind=None):
 
 def receipt_result(kind, result, *, db=None, actor=None, settings=None, receipt=None):
     """Return safe receipt outcomes while retaining the original stored evidence."""
+    if db is not None and (kind in SCORE_UPLOAD_COMMANDS or kind == "feedback.create"):
+        from .data_regions import require_upload_region
+        require_upload_region(db, actor, settings.data_regions)
     if kind != 'generation.apply':
         result = without_round_evidence(result)
     if kind in {'notification.policy.update', 'notification.policy.undo',

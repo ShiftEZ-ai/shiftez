@@ -1,9 +1,12 @@
 """Deployment region policy and public contracts, without database or provider access."""
 import json
+from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 from pydantic import ValidationError
 
+from apps.api.data_regions import require_upload_region
 from apps.api.errors import Problem
 from apps.api.settings import Settings
 from packages.contracts import schemas as s
@@ -52,6 +55,33 @@ def test_downloads_follow_the_loaded_storage_policy_without_disclosing_keys(conf
         error = caught.value
         assert (error.status, error.code, error.details) == (409, "INCOMPATIBLE_DATA_REGION", None)
         assert error.message == "This deployment cannot provide downloads for this organisation"
+
+
+def test_upload_requires_a_current_owner_and_a_matching_transaction(configure):
+    regions = configure("north-1", ROWS)
+    actor = SimpleNamespace(organisation_id="bound", department_id="department")
+    db = Mock(info={"rota_organisation_id": "bound"})
+    row = db.execute.return_value.one_or_none
+    for stored in ("north-1", None):
+        row.return_value = SimpleNamespace(data_region=stored)
+        require_upload_region(db, actor, regions)
+    for stored in ("south-2", "retired", "default", "", "private.invalid"):
+        row.return_value = SimpleNamespace(data_region=stored)
+        with pytest.raises(Problem) as caught:
+            require_upload_region(db, actor, regions, writing=True)
+        error = caught.value
+        assert (error.status, error.code, error.details) == (409, "INCOMPATIBLE_DATA_REGION", None)
+        assert error.message == "This deployment cannot accept uploads for this organisation"
+    row.return_value = None
+    with pytest.raises(Problem, match="cannot accept uploads"):
+        require_upload_region(db, actor, regions)
+    row.return_value = SimpleNamespace(data_region=None)
+    db.execute.reset_mock()
+    for binding in ({}, {"rota_organisation_id": "other"}):
+        db.info = binding
+        with pytest.raises(Problem, match="cannot accept uploads"):
+            require_upload_region(db, actor, regions)
+    db.execute.assert_not_called()
 
 
 def test_github_approval_is_for_one_repository_in_the_storage_region(configure):

@@ -13,6 +13,7 @@ from sqlalchemy import func, select
 
 from apps.api import models as m
 from apps.api.auth import _local_today, require_role
+from apps.api.data_regions import require_upload_region
 from apps.api.errors import Problem, require
 from apps.api.serialization import record
 from apps.api.snapshots import snapshot_hash, workspace_shifts
@@ -381,6 +382,7 @@ def list_batches(db, actor):
 
 
 def upload(db, actor, command, settings):
+    require_upload_region(db, actor, settings.data_regions, writing=True)
     value = s.ScoreCheckImportInput.model_validate(command.payload)
     batch = m.ScoreCheckImportBatch(department_id=actor.department_id, created_by=actor.identity_id,
         name=value.name or 'Department (imported)', starts_on=value.starts_on, ends_on=value.ends_on,
@@ -440,6 +442,7 @@ def _read_files(db, actor, batch, files, settings, *, group='', starts_on=None, 
 
 
 def add_files(db, actor, command, settings):
+    require_upload_region(db, actor, settings.data_regions, writing=True)
     value = s.InternalScoreImportAddFilesCommand.model_validate(command.payload)
     batch = scoped(db, m.ScoreCheckImportBatch, value.import_id, actor)
     expected(batch, command.expected_revision)

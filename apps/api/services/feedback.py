@@ -17,7 +17,7 @@ from packages.contracts.release_version import is_calver
 from packages.domain.time import aware
 from apps.api import models as m
 from apps.api.auth import department_person, device_label, held_roles, require_permission
-from apps.api.data_regions import INCOMPATIBLE_DATA_REGION, require_download_region
+from apps.api.data_regions import INCOMPATIBLE_DATA_REGION, require_download_region, require_upload_region
 from apps.api.errors import Problem, require
 from apps.api.serialization import record
 from apps.api.settings import valid_feedback_github_repo
@@ -157,6 +157,7 @@ def _notify(db, actor, row, *, undo_of=()):
 
 def create(db, actor, value, settings):
     """Called in the shared write transaction: count, match and increment are one atomic write."""
+    require_upload_region(db, actor, settings.data_regions, writing=True)
     value = s.FeedbackCreate.model_validate(value)
     route = _safe_route(_redact_credentials(value.route))
     recent_routes = [_safe_route(route) for route in value.recent_routes]

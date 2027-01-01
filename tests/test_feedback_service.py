@@ -7,6 +7,7 @@ import httpx
 import pytest
 
 from .clock_support import freeze_clock
+from apps.api.data_regions import SINGLE_REGION
 from apps.api.errors import Problem
 from apps.api.services import feedback
 
@@ -108,12 +109,15 @@ def test_export_errors_fail_closed_on_unstructured_text(message, expected):
 @pytest.mark.parametrize("remaining,expected", [(3600, 3600), (3599.5, 3600), (1.0005, 2), (0.001, 1), (3600.5, 3600)])
 def test_hourly_limit_retry_after_rounds_up_and_stays_within_one_hour(monkeypatch, remaining, expected):
     moment = freeze_clock(monkeypatch)
-    db = Mock()
+    db = Mock(info={"rota_organisation_id": "bound"})
+    db.execute.return_value.one_or_none.return_value = SimpleNamespace(data_region=None)
     db.execute.return_value.one.return_value = (10, moment + timedelta(seconds=remaining - 3600))
-    actor = SimpleNamespace(person_id="fictional-person", identity_id="fictional-identity")
+    actor = SimpleNamespace(person_id="fictional-person", identity_id="fictional-identity",
+                            organisation_id="bound", department_id="department")
 
     with pytest.raises(Problem) as caught:
-        feedback.create(db, actor, {"kind": "question", "message": "Synthetic question", "route": "#home"}, None)
+        feedback.create(db, actor, {"kind": "question", "message": "Synthetic question", "route": "#home"},
+                        SimpleNamespace(data_regions=SINGLE_REGION))
 
     assert caught.value.status == 429 and caught.value.code == "RATE_LIMITED"
     assert caught.value.details == {"retry_after": expected}

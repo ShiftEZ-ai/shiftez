@@ -68,6 +68,10 @@ def test_settings_that_belong_together_are_never_mixed_by_themselves(client_modu
     ('locations', {'location_type_id': 'room', 'parent_id': 'l1'}, {'location_type_id': 'site'}, {'parent_id': 'l2'}, {'capacity': 3}),
     ('department_content', {'description': 'Old text', 'url': ''}, {'description': 'New text'}, {'url': 'https://example.test/policy'}, {'audience': {'everyone': True}}),
     ('rotation_templates', {'programme_id': 'g1', 'blocks': [{'rotation_type_id': 'a', 'length': 4, 'unit': 'weeks'}]}, {'programme_id': 'g2'}, {'blocks': []}, {'description': 'x'}),
+    ('programme_memberships', {'person_id': 'p1', 'training_years': []}, {'person_id': 'p2'},
+     {'training_years': [{'year': 1, 'starts_on': '2026-02-01', 'ends_on': '2026-06-01'}]}, {}),
+    ('programme_memberships', {'ends_on': '2026-07-01', 'training_years': []},
+     {'training_years': [{'year': 2, 'starts_on': '2026-03-01', 'ends_on': '2026-07-01'}]}, {'ends_on': '2026-05-01'}, {}),
     ('cohorts', {'programme_id': 'g1'}, {'programme_id': 'g2'}, {'ends_on': '2027-01-01'}, {'name': 'x'}),
     ('people', {'work_phone': '100', 'work_extension': '1'}, {'work_phone': '200'}, {'work_extension': '2'}, {'pager': '7'}),
 ])

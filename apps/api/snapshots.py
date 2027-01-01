@@ -117,7 +117,7 @@ SNAPSHOT_INPUT_SOURCE_SPECS = (
         SnapshotInputBaseline('captured_safety', ('rules',), safety_exceptions_only=True)),
     SnapshotInputSpec('recurring_series', m.RecurringSeries, 'general', 'department', 'listed', frozenset(),
         SnapshotInputBaseline('captured', ('duties',))),
-    SnapshotInputSpec('programme_memberships', m.ProgrammeMembership, 'general', 'department', 'listed', frozenset(),
+    SnapshotInputSpec('programme_memberships', m.ProgrammeMembership, 'general', 'department', 'listed', frozenset({'training_years'}),
         SnapshotInputBaseline('live', ('people',), overlay='qualification')),
     SnapshotInputSpec('mentorships', m.Mentorship, 'general', 'department', 'listed', frozenset(),
         SnapshotInputBaseline('live', ('people',), overlay='qualification')),
@@ -2010,8 +2010,8 @@ def _snapshot_inputs(db, org, *, rotation_period=None):
     sources['rotation_attachments'] = (m.RotationAttachment, m.RotationAttachment.rotation_id.in_(
         select(m.Rotation.id).where(rotation_where & m.Rotation.withdrawn.is_(False))))
     sources.update(_scheduling_rule_sources(db, department_ids, organisation_id=org.id))
-    # A pager number is a contact detail, not a scheduling input: the rota snapshot leaves it out.
-    acquired = records_many(db, sources, exclude={'people': ('pager',)},
+    # Keep contact details and descriptive training years out of scheduling inputs.
+    acquired = records_many(db, sources, exclude={'people': ('pager',), 'programme_memberships': ('training_years',)},
         order_by={**SCHEDULING_ORDER, 'eligibilities': (m.Eligibility.created_at, m.Eligibility.seq, m.Eligibility.id),
                   'policies': POLICY_ORDER, 'org_floors': ORG_FLOOR_ORDER,
                   'recurring_series': (m.RecurringSeries.id,),

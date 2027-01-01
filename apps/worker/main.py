@@ -979,12 +979,12 @@ def stale_generation_compiler(snapshot, *, check_policies=False):
     """Whether this build may not continue, recover or finish the run: compiler or frozen toolchain changed."""
     from apps.api.services.jobs import frozen_toolchain_stale
     from packages.domain.solver_rules import COMPILER_VERSION
-    from packages.domain.generation import requires_strict_proof
+    from packages.domain.generation import effective_engine
 
     if frozen_toolchain_stale(snapshot) or damaged_generation_context(snapshot, check_policies=check_policies):
         return True
     if snapshot.get('generation_engine', 'legacy') == 'legacy' and not snapshot.get('_deferred_generation'):
-        return requires_strict_proof(snapshot)
+        return effective_engine(snapshot, 'legacy') != 'legacy'
     version = snapshot.get('compiler_version')
     return (snapshot.get('generation_engine') == 'cp_sat' and version != COMPILER_VERSION
             and not (version is None and snapshot.get('_deferred_generation')))
@@ -3368,7 +3368,7 @@ def prepare_deferred_generation(engine, claim, settings, *, cancelled=lambda: Fa
             snapshot['strict_weekly_rounds'] = True
             snapshot['generation_engine'] = 'cp_sat'
         else:
-            snapshot['generation_engine'] = settings.generation_engine
+            snapshot['generation_engine'] = effective_engine(snapshot, settings.generation_engine)
         from packages.domain.ranked_turns import requires_ranked_solver
         if requires_ranked_solver(snapshot):
             # Its result carries the ranked report, so it needs the writer switch and the proving scheduler.

@@ -79,7 +79,8 @@ from .staffing_combinations import CODE as STAFFING_COMBINATION_TARGET
 # 99: day pairing limits, weekday and slot rotation, and quota numbers that other duties change.
 # 100: preserve unlocked bookings with typed reasons in Rebalance (#5344).
 # 101: post-midnight hours stay counted on a dated quota line's last night (#4669).
-ALGORITHM_VERSION = "bounded-greedy-101"
+# 114: route shortage-only staffing to CP-SAT for an independent minimum before Apply.
+ALGORITHM_VERSION = "bounded-greedy-114"
 # Person-level errors that only the person's own duties decide (overlap, rest, travel, transitions, hours and duty limits).
 OWN_DUTY_CODES = {'TIME_OVERLAP', 'MIN_REST', 'TRAVEL_BUFFER', 'FORBIDDEN_TRANSITION', 'MAX_HOURS', 'MAX_DUTIES',
                   'CONSECUTIVE_DAYS', 'CONSECUTIVE_WEEKENDS', DAY_PAIRING_CODE, *DUTY_RUN_CODES.values()}
@@ -1445,7 +1446,8 @@ def requires_strict_proof(snapshot):
 
 def effective_engine(snapshot, configured):
     """Select the actual engine before freezing compiler and checkpoint identity."""
-    return 'cp_sat' if configured == 'legacy' and requires_strict_proof(snapshot) else configured
+    from .shortage_only import required
+    return 'cp_sat' if configured == 'legacy' and (requires_strict_proof(snapshot) or required(snapshot)) else configured
 
 
 def scheduler_version_stale(snapshot, result):

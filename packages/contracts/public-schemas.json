@@ -5136,6 +5136,11 @@
             "default": null,
             "title": "Maximum Amount"
           },
+          "shortage_only": {
+            "default": false,
+            "title": "Shortage Only",
+            "type": "boolean"
+          },
           "target_amount": {
             "anyOf": [
               {
@@ -23045,6 +23050,11 @@
             ],
             "default": null,
             "title": "Maximum Amount"
+          },
+          "shortage_only": {
+            "default": false,
+            "title": "Shortage Only",
+            "type": "boolean"
           },
           "target_amount": {
             "anyOf": [

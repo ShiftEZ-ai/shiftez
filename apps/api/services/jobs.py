@@ -949,6 +949,13 @@ def apply_generation(db, actor, command):
     require(job.result and job.result["status"] in {"candidate_feasible", "candidate_with_gaps", "unknown_time_limit"},
             "NO_CANDIDATE", "This job did not produce an applicable candidate")
     require(bool(job.result.get("additions") or job.result.get('removals')), "NO_ADDITIONS", "The candidate contains no changes")
+    from packages.domain import shortage_only
+    proof = job.result.get('shortage_proof')
+    if proof or shortage_only.required(current_data):
+        require(current == job.input_fingerprint and proof
+                and shortage_only.complete_selection(job.result, receipt['addition_indexes'], receipt['removal_indexes'])
+                and shortage_only.counted_extras(plan['validation']) == proof['minimum'],
+                'STALE_INPUTS', 'Shortage-only staffing needs the full proposal on its original rota. Run Auto-schedule again.', 409)
     from packages.domain.weekly_rounds import strict_order_words, verified_rounds
     if not verified_rounds(plan['data'], plan['validation'], launch=job.input_snapshot):
         raise Problem(409, 'CHECK_NOT_CURRENT',
@@ -1382,6 +1389,11 @@ def require_application_toolchain(job):
 
     require(valid_proposal_edits(job.result, complete=True),
             'NO_CANDIDATE', 'This job did not produce an applicable proposal')
+    from packages.domain import shortage_only
+    if job.result.get('shortage_proof') or shortage_only.required(job.input_snapshot):
+        require(job.input_fingerprint == job.input_snapshot.get('fingerprint')
+                and shortage_only.verified(job.input_snapshot, job.result), 'NO_CANDIDATE',
+                'Run Auto-schedule again to prove the minimum duties above base for this selection', 409)
     from packages.domain.weekly_rounds import strict_order_words, verified_rounds
     if not verified_rounds(job.input_snapshot, job.result.get('validation') or {}, proposal=job.result):
         raise Problem(409, 'NO_CANDIDATE', f'Generate a fresh proposal with verified {strict_order_words(job.input_snapshot)}')

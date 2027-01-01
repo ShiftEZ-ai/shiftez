@@ -401,20 +401,31 @@ def _elsewhere(keys, metric=None, overtime=None):
     return COUNTS_ELSEWHERE.format(what=what)
 
 
-def exact_line_issue(entry, settings, line):
-    """Why a line's exact regular workload is ambiguous (None: not exact, or one amount as both mandatory bounds).
-
-    An exact workload never comes from a maximum-only limit or a range: the line states the same mandatory number as
-    its at-least and its at-most, and no separate target."""
+def workload_line_issue(entry, settings, line):
+    """Check workload modes that require two mandatory numbers before the line is split into bounds."""
     block = {**entry['default_settings'].get('block_quota', {}), **settings.get('block_quota', {}),
              **line.settings.get('block_quota', {})}
+    if block.get('shortage_only'):
+        bindings = {k: v.model_dump() for k, v in line.source_bindings.items()}
+        for key in ('min', 'max'):
+            number = line.numbers.get(key)
+            slot = slot_for_number(entry, key, {'settings': settings},
+                                   {'settings': line.settings, 'source_bindings': bindings}, list(line.numbers))
+            if (not number or number.value is None or number.level not in (None, 'mandatory')
+                    or slot['kind'] != 'block_quota' or bindings.get(key, {}).get('exception_allowed')):
+                return 'invalid_shortage_only', 'shortage-only staffing needs a mandatory quota minimum and maximum without exceptions'
+            if slot['fixed'].get('metric', block.get('metric', line.measure)) != 'duties':
+                return 'invalid_shortage_only', 'shortage-only staffing counts duties'
+        if (line.numbers.get('target') and line.numbers['target'].value is not None
+                or block.get('adjust_mode') or block.get('workload_mode')):
+            return 'invalid_shortage_only', 'shortage-only staffing needs duties without a target or conditional adjustment'
     if block.get('workload_mode') != 'exact':
         return None
     numbers = {key: {'value': number.value, 'level': number.level} for key, number in line.numbers.items()}
     if (numbers.get('target') or {}).get('value') is not None:
-        return 'an exact workload has no separate target; clear the target'
+        return 'invalid_exact_workload', 'an exact workload has no separate target; clear the target'
     if line_comparison(numbers) != 'exact':
-        return ('an exact workload needs the same mandatory number as its at-least and its at-most; '
+        return 'invalid_exact_workload', ('an exact workload needs the same mandatory number as its at-least and its at-most; '
                 'a maximum-only limit is never an obligation')
     keys = list(line.numbers)
     bindings = {k: v.model_dump() for k, v in line.source_bindings.items()}
@@ -422,7 +433,7 @@ def exact_line_issue(entry, settings, line):
         slot = slot_for_number(entry, key, {'settings': settings},
                                {'settings': line.settings, 'source_bindings': bindings}, keys)
         if slot['kind'] != 'block_quota':
-            return 'an exact workload counts both bounds over one quota period; keep both numbers on the quota'
+            return 'invalid_exact_workload', 'an exact workload counts both bounds over one quota period; keep both numbers on the quota'
     return None
 
 
@@ -657,12 +668,14 @@ _V2_ENTRIES['workload_limit'].update(
     measures=list(get_args(_MODELS['block_quota'].model_fields['metric'].annotation)),
     periods=list(get_args(WorkloadPeriod.model_fields['kind'].annotation)),
     modes=list(get_args(get_args(RuleLine.model_fields['mode'].annotation)[0])),
-    setting_labels={'workload_mode': 'Workload mode', 'proration_bounds': 'Adjust bounds for partial periods',
+    setting_labels={'shortage_only': 'Extra duties only for shortages',
+                    'workload_mode': 'Workload mode', 'proration_bounds': 'Adjust bounds for partial periods',
                     'rounding': 'Round a share', 'exclude_fixed_schedule': 'Exclude fixed-schedule staff',
                     'adjust_mode': 'When other duties fall in the period', 'adjust_by': 'Change the number by',
                     'adjust_when': 'Duties that change it', 'adjust_weekdays': 'Only when they start on',
                     'adjust_start_time': 'Only when they start from', 'adjust_end_time': 'Only when they start before'},
     setting_help={
+        'shortage_only': 'Use a mandatory duty range. Auto-schedule proves the fewest duties above the minimum before filling desired places.',
         'workload_mode': 'Exact regular workload sets one mandatory amount as both at-least and at-most (regular work only, overtime excluded).',
         'proration_bounds': 'Choose which bounds scale in partial or leave-shortened periods. Empty keeps the default (minimums and targets scale up; maximums stay whole).',
         'rounding': 'How a scaled whole count is rounded once.',

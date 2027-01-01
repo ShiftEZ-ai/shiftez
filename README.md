@@ -14,6 +14,7 @@ ShiftEZ is built to support any organisation across sectors—including clinical
 ## Core Safety & Architecture
 
 - **Mandatory safety rules** — Safety rule kinds in `ALWAYS_MANDATORY_KINDS` (including clinical duty-run rest and consecutive duty limits) are strictly enforced as hard constraints and can never be weakened to advisory.
+- **Shortage-only duties** — Set `shortage_only: true` on a mandatory duty quota range to reserve capacity above its minimum. Auto-schedule preserves manual and locked placements and minimizes the sum of extra duties per person and accounting window before desired cover and preferences. Apply requires an optimal result for that stage, the complete proposal and unchanged inputs. Diagnostic, feasibility-only, repair and projected group results cannot supply this proof.
 - **Strict multi-tenant isolation** — Organisations are isolated tenants backed by per-transaction tenant scoping, composite tenant foreign keys, and PostgreSQL row-level security (`packages/contracts/tenancy.py`).
 - **Append-only migrations** — Schema changes follow expand/contract discipline using Alembic (`migrations/`), protecting live production data during upgrades.
 - **Single-source contracts** — Python schemas in `packages/contracts/schemas.py` generate the TypeScript types in `apps/web/src/generated.ts` with zero runtime frontend CDN or npm dependencies.

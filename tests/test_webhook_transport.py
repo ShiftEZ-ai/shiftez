@@ -151,6 +151,70 @@ def test_signature_covers_exact_wire_bytes_and_preserves_host_and_delivery(wire,
     assert not any(value in caplog.text for value in ("opaque", KEY, *signatures, *secrets))
 
 
+def test_explicit_json_matches_default_with_unicode_and_literal_escapes(wire):
+    payload = {"x": ["🌐", r"\ud800"]}
+    wire.replies *= 2
+    assert send(payload=payload) == (204, "delivered", 0)
+    assert transport.send_delivery(URL, KEY, payload, ("current",), wire_format="json") == (204, "delivered", 0)
+    default, explicit = wire.writes
+    assert default == explicit
+    assert default.endswith(b'\r\n\r\n{"x":["\\ud83c\\udf10","\\\\ud800"]}')
+    assert transport.sign_payload("current", TIMESTAMP, payload, wire_format="json") == transport.sign_payload(
+        "current", TIMESTAMP, payload,
+    )
+
+
+def test_ndjson_signs_one_utf8_record_including_the_final_lf(wire):
+    payload = {"z": "é🌐\r\nnext", "a": {"y": 1, "b": "line\nbreak"}}
+    keys = ("current", "grace")
+    wire.delays = dict.fromkeys(["dns", "connect", "tls", "write", "read"], 0.5)
+    assert transport.send_delivery(URL, KEY, payload, keys, wire_format="ndjson") == (204, "delivered", 2500)
+    assert wire.connections == [(PUBLIC, 8443)] and wire.hosts == ["events.example.test"]
+    assert wire.timeouts == [7.5, 7, 6.5, 6] and wire.closed
+    [request] = wire.writes
+    head, body = request.split(b"\r\n\r\n")
+    assert body == '{"a":{"b":"line\\nbreak","y":1},"z":"é🌐\\r\\nnext"}\n'.encode()
+    line, *fields = head.decode().split("\r\n")
+    assert line == "POST /hook?key=opaque HTTP/1.1"
+    headers = dict(field.split(": ", 1) for field in fields)
+    assert headers["Content-Type"] == "application/x-ndjson; charset=utf-8"
+    assert headers["Content-Length"] == str(len(body))
+    assert headers["X-ShiftEZ-Timestamp"] == str(TIMESTAMP) and headers["X-ShiftEZ-Delivery"] == KEY
+    signatures = headers["X-ShiftEZ-Signature"].split(",")
+    signed = b"1700000000." + body
+    for key, signature in zip(keys, signatures, strict=True):
+        assert signature == "v1=" + hmac.digest(key.encode(), signed, "sha256").hex()
+        assert signature != "v1=" + hmac.digest(key.encode(), signed[:-1], "sha256").hex()
+        assert signature == transport.sign_payload(key, TIMESTAMP, payload, wire_format="ndjson")
+
+
+@pytest.mark.parametrize(("wire_format", "payload"), [
+    ("xml", PAYLOAD), ("ndjson\r\nInjected: value", PAYLOAD), (None, PAYLOAD),
+    ("ndjson", [PAYLOAD]), ("ndjson", {"x": "\ud800"}), ("json", {"x": "\ud800"}),
+    ("json", {"nested": [{"\udfff": "value"}]}), ("ndjson", {"\udfff": "value"}),
+    ("ndjson", {"nested": [float("nan")]}), ("ndjson", {"x": float("inf")}),
+    ("ndjson", {"x": float("-inf")}),
+])
+def test_invalid_wire_input_rejected_before_dns_and_signing(wire, wire_format, payload):
+    assert transport.send_delivery(URL, KEY, payload, ("current",), wire_format=wire_format) == (None, "rejected", 0)
+    with pytest.raises(ValueError):
+        transport.sign_payload("current", TIMESTAMP, payload, wire_format=wire_format)
+    assert not wire.dns and not wire.connections and not wire.writes
+
+
+def test_ndjson_limit_counts_utf8_bytes_and_the_final_lf_before_dns(wire):
+    value = "é" + "x" * (transport.MAX_BODY - len('{"x":"é"}\n'.encode()))
+    overflow = {"x": value + "x"}
+    assert transport.send_delivery(URL, KEY, overflow, ("current",), wire_format="ndjson") == (None, "rejected", 0)
+    with pytest.raises(ValueError):
+        transport.sign_payload("current", TIMESTAMP, overflow, wire_format="ndjson")
+    assert not wire.dns and not wire.writes
+    assert transport.send_delivery(URL, KEY, {"x": value}, ("current",), wire_format="ndjson") == (204, "delivered", 0)
+    [request] = wire.writes
+    _, body = request.split(b"\r\n\r\n")
+    assert len(body) == transport.MAX_BODY and body.endswith(b"}\n")
+
+
 @pytest.mark.parametrize("url", [
     "http://example.test", "https://user:pass@example.test", "https://example.test/a#frag",
     "https://localhost/", "https://127.0.0.1/", "https://[::1]/", "https://[::ffff:127.0.0.1]/",

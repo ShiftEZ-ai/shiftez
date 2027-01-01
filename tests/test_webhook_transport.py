@@ -59,6 +59,8 @@ class Wire:
         self.writes = []
         self.replies = [b"HTTP/1.1 204 No Content\r\n\r\n"]
         self.closed = False
+        self.layers = []
+        self.fail_close = None
         self.delays = {}
 
     def resolve(self, host, port, *, type):
@@ -93,10 +95,13 @@ class Wire:
         return chunk
 
     def __enter__(self):
+        self.layers.append("tls" if self.hosts else "raw")
         return self
 
     def __exit__(self, *args):
         self.closed = True
+        if self.layers.pop() == self.fail_close:
+            raise OSError("private close error")
 
 
 @pytest.fixture
@@ -236,11 +241,22 @@ def test_timeout_can_leave_only_a_hostname_lookup_running(wire, monkeypatch):
     assert not wire.connections and not wire.writes
 
 
-def test_slow_headers_cannot_reset_the_total_budget(wire):
+@pytest.mark.parametrize("boundary", ["raw", "tls", "deadline"])
+@pytest.mark.parametrize(("status", "outcome"), [(204, "delivered"), (400, "rejected"), (503, "retryable")])
+def test_final_headers_decide_outcome_even_at_cleanup_or_deadline(wire, boundary, status, outcome, caplog):
+    wire.fail_close = boundary
+    wire.delays["read"] = transport.DELIVERY_TIMEOUT if boundary == "deadline" else 0
+    wire.replies = [f"HTTP/1.1 {status} Status\r\n\r\n".encode()]
+    assert send() == (status, outcome, 8000 if boundary == "deadline" else 0)
+    assert wire.connections == [(PUBLIC, 8443)] and len(wire.writes) == 1
+    assert not wire.layers and "private close error" not in caplog.text
+
+
+def test_slow_incomplete_headers_cannot_reset_the_total_budget(wire):
     wire.delays = {"dns": 2, "read": 3}
-    wire.replies = [b"HTTP/1.1 ", b"204 No Content\r\n\r\n"]
+    wire.replies = [b"HTTP/1.1 ", b"204 No Content\r\n", b"\r\n"]
     assert send() == (None, "retryable", 8000)
-    assert wire.timeouts[-2:] == [6, 3] and wire.closed
+    assert wire.timeouts[-2:] == [6, 3] and wire.closed and wire.replies == [b"\r\n"]
 
 
 def test_partial_write_cannot_continue_after_deadline(wire, monkeypatch):
@@ -254,15 +270,18 @@ def test_partial_write_cannot_continue_after_deadline(wire, monkeypatch):
     assert wire.writes == [b"POST "] and wire.closed
 
 
-@pytest.mark.parametrize("phase", ["connect", "handshake", "send", "recv"])
-def test_io_failures_are_metadata_only_and_never_fall_back(wire, phase, monkeypatch, caplog):
+@pytest.mark.parametrize(("phase", "fail_close"), [
+    ("connect", None), ("handshake", None), ("send", None), ("recv", None), ("recv", "raw"), ("recv", "tls"),
+])
+def test_io_failures_are_metadata_only_and_never_fall_back(wire, phase, fail_close, monkeypatch, caplog):
     def fail(*args):
         raise OSError("private diagnostics")
 
+    wire.fail_close = fail_close
     monkeypatch.setattr(wire, phase, fail)
     assert send() == (None, "retryable", 0)
     assert len(wire.dns) == 1 and len(wire.connections) <= 1 and len(wire.writes) <= 1
-    assert wire.closed and "private diagnostics" not in caplog.text
+    assert wire.closed and not wire.layers and "private" not in caplog.text
 
 
 @pytest.mark.parametrize("reply", [b"", b"not HTTP\r\n\r\n", b"HTTP/1.1 200 OK\r\nBad Header\r\n\r\n"])

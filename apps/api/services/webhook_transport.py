@@ -112,7 +112,6 @@ def _exchange(stream, protocol, request, deadline):
     while True:
         event = protocol.next_event()
         if isinstance(event, h11.Response):
-            _remaining(deadline)
             return event.status_code  # Stop at the final headers, before any body events.
         if event is h11.NEED_DATA:
             stream.settimeout(_remaining(deadline))
@@ -136,12 +135,19 @@ def _post(target, address, body, delivery_key, secrets, deadline):
     context = httpx.create_ssl_context(trust_env=False)
     context.keylog_filename = None  # Python's TLS defaults can honor SSLKEYLOGFILE independently.
     family = socket.AF_INET6 if ":" in address else socket.AF_INET
-    with socket.socket(family, socket.SOCK_STREAM) as raw:
-        raw.settimeout(_remaining(deadline))
-        raw.connect((address, target.port or 443))
-        raw.settimeout(_remaining(deadline))
-        with context.wrap_socket(raw, server_hostname=target.raw_host.decode("ascii")) as stream:
-            return _exchange(stream, protocol, request, deadline)
+    status = None
+    try:
+        with socket.socket(family, socket.SOCK_STREAM) as raw:
+            raw.settimeout(_remaining(deadline))
+            raw.connect((address, target.port or 443))
+            raw.settimeout(_remaining(deadline))
+            with context.wrap_socket(raw, server_hostname=target.raw_host.decode("ascii")) as stream:
+                status = _exchange(stream, protocol, request, deadline)
+    except (OSError, ValueError):
+        # Neither socket's close failure can undo a final response and justify a duplicate POST.
+        if status is None:
+            raise
+    return status
 
 
 def send_delivery(url: str, delivery_key: str, payload: dict, secrets: Sequence[str]) -> tuple[int | None, str, int]:

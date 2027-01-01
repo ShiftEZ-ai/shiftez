@@ -36,13 +36,16 @@ def _profile(data, **kwargs):
     prepared = profiler.runcall(_prepare, data, control, **kwargs)
     assert 'model' in prepared, prepared.get('issues')
     calls = sum(entry.callcount for entry in profiler.getstats() if entry.code is validation.qualified.__code__)
-    return prepared, calls, len(checks)
+    evaluator = 'PrepareCandidateEvidence.shift_reader.<locals>.evaluate'
+    evidence_calls = sum(entry.callcount for entry in profiler.getstats()
+                         if getattr(entry.code, 'co_qualname', '') == evaluator)
+    return prepared, calls, len(checks), evidence_calls
 
 
-def _compare(data, monkeypatch, tmp_path, *, saved, **kwargs):
+def _compare(data, monkeypatch, tmp_path, *, saved, expected_counts=None, **kwargs):
     monkeypatch.setattr(candidate_evidence, 'clock_now', lambda: aware('2027-03-01T00:00:00+00:00'))
     original = deepcopy(data)
-    actual, calls, checks = _profile(data, **kwargs)
+    actual, calls, checks, evaluations = _profile(data, **kwargs)
     assert data == original
     modes = []
     canonical = cp_sat.qualified
@@ -53,10 +56,13 @@ def _compare(data, monkeypatch, tmp_path, *, saved, **kwargs):
 
     with monkeypatch.context() as patch:
         patch.setattr(cp_sat, 'qualified', both)
-        expected, baseline, baseline_checks = _profile(data, **kwargs)
+        expected, baseline, baseline_checks, baseline_evaluations = _profile(data, **kwargs)
     assert data == original
     assert modes
     assert baseline - calls == saved
+    assert evaluations == baseline_evaluations
+    if expected_counts is not None:
+        assert (baseline, calls, evaluations) == expected_counts
     assert checks == baseline_checks
     assert actual['participants'] == expected['participants']
     if not kwargs.get('_for_reconciliation'):
@@ -142,7 +148,8 @@ def test_extra_cover_uses_effective_definition(monkeypatch, tmp_path, mode):
     assert result['participants'][uid('d0'), uid('p0')]['overtime']
 
 
-def test_reused_report_cannot_authorize_matching_ids_in_another_organisation(monkeypatch, tmp_path):
+@pytest.mark.parametrize('reconcile', [False, True])
+def test_reused_report_cannot_authorize_matching_ids_in_another_organisation(monkeypatch, tmp_path, reconcile):
     data = _rota()
     first = _prepare(data, SolverControl())
     report = next(row for row in first['evidence'] if row['person_id'] == uid('p0'))
@@ -150,8 +157,10 @@ def test_reused_report_cannot_authorize_matching_ids_in_another_organisation(mon
     second = deepcopy(data)
     second['organisation']['id'] = uid('other-organisation')
     second['eligibilities'].pop(0)
-    result = _compare(second, monkeypatch, tmp_path, saved=14, _candidate_evidence=[report])
-    assert result['result']['candidate_evidence_reused'] == 1
+    result = _compare(second, monkeypatch, tmp_path, saved=7 if reconcile else 14,
+                      _candidate_evidence=[report], _for_reconciliation=reconcile)
+    if not reconcile:
+        assert result['result']['candidate_evidence_reused'] == 1
     assert all(pid != uid('p0') for _, pid in result['choices'])
 
 
@@ -162,7 +171,8 @@ def test_custom_evidence_keeps_both_checks(monkeypatch, tmp_path):
     _compare(data, monkeypatch, tmp_path, saved=0)
 
 
-def test_custom_qualification_receives_both_modes_in_order(monkeypatch):
+@pytest.mark.parametrize('reconcile', [False, True])
+def test_custom_qualification_receives_both_modes_in_order(monkeypatch, reconcile):
     calls = []
 
     def overtime_only(view, pid, shift, definition, a, b):
@@ -172,7 +182,7 @@ def test_custom_qualification_receives_both_modes_in_order(monkeypatch):
     data = _rota()
     data['organisation']['id'] = uid('custom-organisation')
     monkeypatch.setattr(cp_sat, 'qualified', overtime_only)
-    result = _prepare(data, SolverControl())
+    result = _prepare(data, SolverControl(), _for_reconciliation=reconcile)
     assert calls == [(sid, pid, mode) for sid in sorted(data['focus_ids'])
                      for pid in sorted(data['people']) for mode in (False, True)]
     assert len(result['overtime_choices']) == 8
@@ -196,8 +206,9 @@ def test_indexed_grants_are_also_checked(monkeypatch, tmp_path):
     assert all(not row['eligible_and_available'] for row in result['evidence'] if row['person_id'] == uid('p0'))
 
 
+@pytest.mark.parametrize('reconcile', [False, True])
 @pytest.mark.parametrize('cancel_after', [2, 6])
-def test_candidate_loops_still_cancel(cancel_after):
+def test_candidate_loops_still_cancel(cancel_after, reconcile):
     data = _rota()
     checks = None
 
@@ -214,14 +225,15 @@ def test_candidate_loops_still_cancel(cancel_after):
         return checks == cancel_after
 
     with pytest.raises(Cancelled):
-        _prepare(data, SolverControl(progress=progress, cancelled=cancelled))
+        _prepare(data, SolverControl(progress=progress, cancelled=cancelled), _for_reconciliation=reconcile)
     assert checks == cancel_after
 
 
 def test_reconciliation_skips_ineligible_people_before_evidence(monkeypatch, tmp_path):
     data = _rota()
     data['eligibilities'].pop()
-    result = _compare(data, monkeypatch, tmp_path, saved=12, _for_reconciliation=True)
+    # Four people over two duties. Both passes must reject p3 before reading evidence.
+    result = _compare(data, monkeypatch, tmp_path, saved=8, expected_counts=(16, 8, 6), _for_reconciliation=True)
     assert len(result['choices']) == 6
     assert all(pid != uid('p3') for _, pid in result['choices'])
 

@@ -24,6 +24,7 @@ from .services import duty_staffing, former_staff, staff_import
 from .services import billing, planner_tools, catalogue, planning, policies, availability, access, imports, jobs, reviews, swaps, rule_catalogue
 from .services.common import scoped, expected, PROGRAMME_CATALOGUES, is_department_content_write
 from .services.duty_relative import damaged_safety_rules
+from .services.duty_types import visible_amendment_reply
 
 
 log = logging.getLogger(__name__)
@@ -924,6 +925,20 @@ def _authorize_result(db, actor, kind, result, *, catalogue_kind=None):
 
 def receipt_result(kind, result, *, db=None, actor=None, settings=None, receipt=None):
     """Return safe receipt outcomes while retaining the original stored evidence."""
+    if result.get('approval_warning'):
+        # Suggestions are for the current coordinator only. Rebuild them on a
+        # recovered command, never save names or replay a resolved shortage.
+        warning = result['approval_warning']
+        result = {key: value for key, value in result.items() if key != 'approval_warning'}
+        if db is None:
+            result['approval_warning'] = {key: value for key, value in warning.items() if key != 'suggestion'}
+        elif actor is not None:
+            workspace = db.get(m.Workspace, result['workspace']['id'])
+            if (workspace and workspace.department_id == actor.department_id
+                    and workspace.revision == result['workspace']['revision']):
+                current = reviews.review_approver_warning(db, workspace, actor=actor)
+                if current:
+                    result['approval_warning'] = current
     if kind != 'generation.apply':
         result = without_round_evidence(result)
     if kind in {'notification.policy.update', 'notification.policy.undo',
@@ -962,6 +977,7 @@ def receipt_result(kind, result, *, db=None, actor=None, settings=None, receipt=
         if kind == 'workspace.approve':
             from .services.workspace_detail import approval_reply
             result = approval_reply(db, actor, result)
+        result = visible_amendment_reply(actor, result)
         if kind == 'score_check.benchmark':
             result = former_staff.benchmark_reply(db, actor, result)
         else:
@@ -1576,6 +1592,7 @@ def _execute(engine, settings, token, csrf, idempotency_key, command, correlatio
             from .services.workspace_detail import approval_reply
             current = workspace_check[2]['fingerprint'] if workspace_check is not None else None
             result = approval_reply(db, actor, result, current_fingerprint=current)
+            result = visible_amendment_reply(actor, result)
         if command.kind == 'score_check.benchmark':
             result = former_staff.benchmark_reply(db, actor, result)
         if command.kind.startswith(('person.contact.', 'catalogue.', 'bulk.', 'staff_import.')):

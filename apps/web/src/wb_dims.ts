@@ -13,7 +13,7 @@ import type {Conditions,TimeOfDay} from './generated.js';
 import type {Row,WorkspaceData} from './types.js';
 import type {WbIcon} from './wb_icons.js';
 import type {ScheduleView,SortField,WbDim,WbStatus} from './wb_view.js';
-import {OPEN_NAMED,STATUS_GROUPS,wbDim} from './wb_dim_defs.js';
+import {OPEN_NAMED,STATUS_GROUPS,STATUS_OF_PERSON,wbDim} from './wb_dim_defs.js';
 export {OPEN_NAMED,STATUS_FILTERS,STATUS_GROUPS,takenBy,WB_DIMS,wbDim,type WbDimension} from './wb_dim_defs.js';
 
 /** A Filter tree on sessions, as today's page reads it (app.ts sessionTest). */
@@ -46,11 +46,11 @@ export function dimensions(src:DimSource,view:ScheduleView){
     return {cover,error,warning,old:outOfDate(data?.workspace),known:hasCheck(data?.workspace)};});
   const isStatus=(s:Row,k:WbStatus):boolean=>{const c=checked();
     return k==='breaks'?c.error.has(s.id):k==='open'?!isClosed(s)&&!!c.cover.get(s.id)?.gap:k==='improve'?c.warning.has(s.id)
-      :k==='away'?absentFrom(s,data?.workspace.status||'',findingsNow(data?.workspace)).size>0:k==='overtime'?(s.participants||[]).some((p:Row)=>p.overtime)
+      :k==='away'?absentFrom(s,data?.workspace.status||'',findingsNow(data?.workspace)).size>0:STATUS_OF_PERSON[k]?(s.participants||[]).some((p:Row)=>p[STATUS_OF_PERSON[k]!])
       :k==='locked'?!!s.locked:!isClosed(s)&&c.known&&!c.old.has(String(s.id))&&!c.cover.get(s.id)?.gap&&!c.error.has(s.id);};
   /** Whether a quick filter keeps a session. One that waits for its check may be any of what a check says, so it stays,
    *  with its clock: dropped, it would look as if nothing were wrong. */
-  const fromCheck=(k:WbStatus)=>k!=='locked'&&k!=='overtime';
+  const fromCheck=(k:WbStatus)=>k!=='locked'&&!STATUS_OF_PERSON[k];
   const keepsStatus=(s:Row,k:WbStatus)=>isStatus(s,k)||fromCheck(k)&&waitsForCheck(data?.workspace,s);
   const statusKey=(s:Row)=>isClosed(s)?'closed':isStatus(s,'breaks')?'breaks':isStatus(s,'open')?'open':checked().old.has(String(s.id))?NONE:isStatus(s,'improve')?'improve':checked().known?'staffed':NONE;
   const openOf=(s:Row)=>openPlaces(checked().cover.get(s.id));

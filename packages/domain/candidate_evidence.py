@@ -822,7 +822,7 @@ class PrepareCandidateEvidence:
             entry = self._restriction_lists[key] = list(policies)
         return entry
 
-    def shift_reader(self, shift, definition, a, b, *, existing_people=None, qualifications=None):
+    def shift_reader(self, shift, definition, a, b, *, existing_people=None, qualifications=None, proven_modes=None):
         """Return a per-shift read-only evidence evaluator sharing shift-invariant setup facts."""
         sid = shift['id']
         start_str, end_str = shift['start'], shift['end']
@@ -922,7 +922,11 @@ class PrepareCandidateEvidence:
                                 'boundary': boundary}
             reasons = None
             cached = None
-            if failures_cache is not None:
+            # Reconciliation already tested this person on this duty before admission.
+            proven = proven_modes.get(person_id) if proven_modes is not None else None
+            if proven and proven[False] and proven[True]:
+                reasons = []
+            elif failures_cache is not None:
                 points = points_by_person.get(person_id)
                 if points is not None and has_span:
                     if not points:

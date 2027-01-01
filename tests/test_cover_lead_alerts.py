@@ -9,6 +9,7 @@ from apps.api.db import make_engine, transaction
 from apps.api.services import published_cover_alerts, pwa, pwa_transport
 from apps.worker import cover_alerts, email_delivery, main as worker, push_delivery
 from packages.contracts import schemas as s
+from packages.contracts.notification_audiences import TIMED_DUTY_UNCONFIRMED
 from packages.domain.time import aware
 from .clock_support import freeze_clock
 from .governance_support import identity
@@ -371,6 +372,19 @@ def test_cover_channels_retry_a_failed_preflight_before_provider_io(ready, monke
         }
         assert all(aware(child.next_attempt_at) > now for child in children)
         now = max(aware(child.next_attempt_at) for child in children)
+    # A provider cooldown can start after the timed push has been claimed.
+    [claim] = push_delivery.claim_pending(engine, h.settings)
+    with transaction(engine, write=True) as db:
+        child = db.get(m.Outbox, claim['outbox_id'])
+        assert child.first_failed_at == child.dead_lettered_at is not None
+        assert child.dead_letter_reason == TIMED_DUTY_UNCONFIRMED[KIND]
+        db.get(m.PushProviderState, (claim['origin'], claim['key_id'])).cooldown_until = now + timedelta(seconds=1)
+    push_delivery._send(engine, h.settings, claim)
+    with transaction(engine) as db:
+        child = db.get(m.Outbox, claim['outbox_id'])
+        assert (child.state, child.last_error, child.attempts) == ('retry', 'PUSH_PROVIDER_COOLDOWN', 1)
+        assert (child.first_failed_at, child.dead_lettered_at, child.dead_letter_reason) == (None, None, None)
+    now += timedelta(seconds=1)
     email_delivery.dispatch_one(engine, h.settings, h.seed['department_id'])
     push_delivery.dispatch_pending(engine, h.settings)
     assert sent == ['email', 'push']
@@ -434,18 +448,21 @@ def test_advisory_shortfall_never_alerts_and_pending_channels_recheck_live_cover
     worker.dispatch_pending(engine)
     [note] = cover_notes(h)
     assert note['link']['shift_id'] == duty
+    [claim] = push_delivery.claim_pending(engine, h.settings)
     h.command('coordinator', 'availability.retract', {'reason': 'The duty now has its original cover'},
               absence['id'], absence['revision'])
     sent = []
     monkeypatch.setattr(email_delivery, 'send', lambda *args: sent.append('email'))
     monkeypatch.setattr(pwa_transport, 'post', lambda *args: (sent.append('push') or 201, None))
     email_delivery.dispatch_one(engine, h.settings, h.seed['department_id'])
-    push_delivery.dispatch_pending(engine, h.settings)
+    push_delivery._send(engine, h.settings, claim)
     assert sent == []
     with transaction(engine) as db:
         [push] = list(db.scalars(select(m.PushDelivery).where(m.PushDelivery.source_outbox_id == note['outbox_id'])))
         [email] = list(db.scalars(select(m.EmailDelivery).where(m.EmailDelivery.source_outbox_id == note['outbox_id'])))
-        assert db.get(m.Outbox, push.outbox_id).state == 'superseded'
+        child = db.get(m.Outbox, push.outbox_id)
+        assert child.id == claim['outbox_id'] and child.state == 'superseded'
+        assert (child.first_failed_at, child.dead_lettered_at, child.dead_letter_reason) == (None, None, None)
         assert email.sent_at is None and db.get(m.Outbox, email.outbox_id).state == 'available_in_app'
 
 

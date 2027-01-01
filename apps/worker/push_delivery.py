@@ -50,6 +50,7 @@ def _clear_dead_letter(event):
 
 def _cancel(event, delivery, reason):
     event.state, event.last_error, delivery.failure_code = 'superseded', reason, reason
+    _clear_dead_letter(event)
     event.revision += 1
 
 
@@ -385,6 +386,7 @@ def _send_claimed(engine, settings, claim, asked):
                 event.attempts -= 1
                 if delivery.event_id in TIMED_DUTY_UNCONFIRMED:
                     event.state, event.last_error = 'retry', denied
+                    _clear_dead_letter(event)
                     event.revision += 1
             lease.until = m.now()
         retry_write(engine, cancel)

@@ -1742,10 +1742,9 @@ def test_the_workflow_fetches_the_web_client_only_where_needed_and_reads_jobs_on
         assert [step.get("name") or step["uses"].partition("@")[0] for step in jobs[job]["steps"]
                 if step.get("if") == "matrix.needs_web"] == [
             "actions/setup-node", "actions/cache/restore", "actions/download-artifact", "Check the shared web client"]
-    # The issue line and changed-file lint are only for a pull request.
-    # Everything else in this job always runs.
+    assert "github.event.pull_request.body" not in str(jobs["static"]["steps"])
+    # Only cache publication and changed-file lint are conditional.
     assert [step["if"] for step in jobs["static"]["steps"] if "if" in step] == [
-        "github.event_name == 'pull_request'",
         "github.ref == 'refs/heads/main' && steps.uv_static_cache.outputs.cache-hit != 'true'",
         "github.event_name == 'pull_request'",
     ]
@@ -2085,40 +2084,6 @@ def test_a_draft_never_reports_the_required_check():
     assert evaluate(name, "pull_request", draft=True) == "ci-gate (draft)"
     for event in ("pull_request", "push", "schedule", "workflow_dispatch"):
         assert evaluate(name, event) == "ci-gate"
-
-
-def issue_line_check(body):
-    steps = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))["jobs"]["static"]["steps"]
-    step, = [step for step in steps if step.get("name") == "Check that the pull request names its issue"]
-    assert step["if"] == "github.event_name == 'pull_request'"
-    assert step["env"] == {"PR_BODY": "${{ github.event.pull_request.body }}"} and "${{" not in step["run"]
-    return subprocess.run(["bash", "-e", "-c", step["run"]], env={"PATH": os.environ["PATH"], "PR_BODY": body},
-                          capture_output=True, text=True)
-
-
-@pytest.mark.parametrize("body", [
-    "Closes #1", "Fixes #2", "Resolves #3", "Refs #4", "No issue: docs cleanup", "closes #1", "REFS #4",
-    "NO ISSUE: docs", "## What\r\n\r\nText.\r\n\r\nCloses #12\r\n", "<!-- hint -->\nRefs #4, refs #5"])
-def test_a_pull_request_that_names_its_issue_passes(body):
-    result = issue_line_check(body)
-    assert result.returncode == 0, result.stdout + result.stderr
-
-
-@pytest.mark.parametrize("body", [
-    "", "  \r\n\t ", "No issue:", "No issue:   ", "No issue:\r\n\r\nSomething else", "No issue: <reason>", "#12", "Closes #N",
-    "Closes 12", "It discloses #12", "<!-- Closes #1 -->", "<!-- No issue: hidden", "Adds a button.",
-    "$(touch pwned) `touch pwned` \"; touch pwned; '"])
-def test_a_pull_request_without_an_issue_line_fails_with_one_message(body, tmp_path, monkeypatch):
-    monkeypatch.chdir(tmp_path)
-    result = issue_line_check(body)
-    assert result.returncode == 1 and result.stderr == "" and not list(tmp_path.iterdir())
-    assert result.stdout.startswith("::error::Add 'Closes #N'") and result.stdout.count("\n") == 1
-
-
-def test_the_unedited_template_does_not_pass_as_an_issue_line():
-    template = (ROOT / ".github/pull_request_template.md").read_text(encoding="utf-8")
-    assert issue_line_check(template).returncode == 1
-    assert issue_line_check(template.replace("Closes #N", "Closes #12")).returncode == 0
 
 
 @pytest.mark.parametrize("event,labels,full,workers,seconds", [

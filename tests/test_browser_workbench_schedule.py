@@ -319,7 +319,8 @@ def test_a_change_on_the_page_belongs_to_the_open_view_and_is_kept(browser, live
         expect(save).to_have_count(0)
         group.click()
         expect(save).to_be_visible()
-        tabs.get_by_role('tab', name='Day').click()
+        page.get_by_role('button', name=re.compile('^All views')).click()  # the tab itself may find no room
+        page.get_by_role('menuitemradio', name='Day', exact=True).click()
         expect(page.locator('#schedule-view .wl-hours')).to_be_visible()
         expect(save).to_have_count(0)
         tabs.get_by_role('tab', name=re.compile('^Week($|[^l])')).click()

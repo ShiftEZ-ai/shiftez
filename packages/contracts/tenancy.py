@@ -210,7 +210,7 @@ TABLES = {
     "policy_exceptions": Table(DEPARTMENT),
     "policy_seed_lines": Table(DEPARTMENT, "line"),
     "programme_calendar_entries": Table(DEPARTMENT),
-    "programme_memberships": Table(DEPARTMENT),
+    "programme_memberships": Table(DEPARTMENT, "training_years"),
     "programmes": Table(DEPARTMENT),
     "publication_change_lists": Table(DEPARTMENT, "changes"),
     "publication_people": Table(via("publication_id", "publications")),

@@ -912,10 +912,15 @@
     "sha256": "7e136286fe541624e7b1629a6c38c250474e6e8ecad2cbaaf0637a6f9b1616e9",
     "review": "Adds separate empty installation and tenant settings tables with forced row security. A unique index on organisation and floor id supports the composite tenant foreign key. Existing rows are unchanged. Forward recovery retains both tables and the index."
   },
+  "0200_training_years": {
+    "class": "additive",
+    "review": "Adds a display-only period list with an empty default for existing memberships and older writers. Previous readers ignore the new column.",
+    "sha256": "0d1f25133b5d1b4620b7c9c667415a11a76063ef5d3ec6a2a3afd3a29dce3965"
+  },
   "0214_cover_calls": {
     "class": "additive",
     "review": "Creates two empty organisation-owned cover reservation tables with forced PostgreSQL row-level security, composite tenant references and filtered uniqueness indexes. No existing rows or columns change.",
-    "sha256": "0fbe3377e2cc21f5b6ae2e5f9ad5477649bc389d74228e9c693803c187c7c818"
+    "sha256": "98bffaa11edb3a448d637d64b5ef440f2c073b0104d0bd7a166593e0588d2b5c"
   },
   "0228_series_selection": {
     "class": "additive",

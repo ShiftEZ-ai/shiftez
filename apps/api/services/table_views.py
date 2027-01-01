@@ -112,7 +112,7 @@ def lock_department_views(db, actor):
 
 
 def make_paste_room(db, actor, value, confirmation):
-    """Count the whole scope, including obsolete layouts. Only offer to replace the writer’s own oldest."""
+    """Prefer the writer’s oldest layout. Only an administrator can reclaim a slot from another writer."""
     from apps.api.snapshots import snapshot_hash
     lock_department_views(db, actor)
     view = m.TableView
@@ -130,12 +130,18 @@ def make_paste_room(db, actor, value, confirmation):
         require(confirmation is None, "STALE_PREVIEW", "Space is now available. Save the columns again.", 409)
         return
     require(len(layouts) == maximum, "SAVED_VIEW_LIMIT", "Too many saved layouts for this list", 409)
+    require(not value.undo_of, "SAVED_VIEW_LIMIT", "Free space before restoring the removed layout.", 409)
     oldest = next((row for row in layouts if row.owner_id == actor.identity_id), None)
-    require(oldest is not None, "SAVED_VIEW_LIMIT",
-            "Department layouts full. Remove a shared layout before sharing another.", 409)
-    token = snapshot_hash({"replace": oldest.id, "revision": oldest.revision, "layout": value.name})
-    require(confirmation == token, "PASTE_MAPPING_LIMIT", "Confirm replacing your oldest saved layout", 409,
-            {"expected_fingerprint": token})
+    recover = oldest is None
+    if recover:
+        require(shared and actor.permits("admin"), "SAVED_VIEW_LIMIT",
+                "Department layouts full. Remove one or ask a department admin to free space.", 409)
+        oldest = layouts[0]
+    token = snapshot_hash({"replace": oldest.id, "revision": oldest.revision, "layout": value.name,
+                           "actor": actor.identity_id, "recover": recover, "mapping": value.definition.paste.model_dump()})
+    require(confirmation == token, "PASTE_DEPARTMENT_LIMIT" if recover else "PASTE_MAPPING_LIMIT",
+            "Confirm replacing the oldest department layout" if recover else "Confirm replacing your oldest saved layout",
+            409, {"expected_fingerprint": token})
     db.delete(oldest)
     return oldest.id
 
@@ -271,6 +277,20 @@ def set_tabs(db, actor, command):
     return {"default": {"id": row.id, "scope": "personal"}, "defaults": list_defaults(db, actor, value.table_key)}
 
 
+def removed_layout_owner(db, actor, value):
+    """Undo can only recreate the exact shared mapping removed by this actor, once, under the layout lock."""
+    receipt = m.CommandReceipt
+    own = select(receipt).where(receipt.department_id == actor.department_id, receipt.actor_id == actor.identity_id)
+    deleted = db.scalar(own.where(receipt.id == value.undo_of, receipt.command_kind == "table_view.delete"))
+    require(deleted and deleted.result.get("_paste_owner"), "NOT_FOUND", "Removed layout not found", 404)
+    require(deleted.result["previous_view"] == {**value.model_dump(mode="json"), "undo_of": value.undo_of},
+            "STALE_REVISION", "Undo must restore the removed columns.", 409)
+    restored = db.scalar(own.where(receipt.command_kind == "table_view.create",
+                                   receipt.result["undo_of"].as_string() == value.undo_of).limit(1))
+    require(not restored, "STALE_REVISION", "This removal has already been undone.", 409)
+    return deleted.result["_paste_owner"]
+
+
 def view_command(db, actor, command):
     row = None
     previous = None
@@ -289,12 +309,17 @@ def view_command(db, actor, command):
     if command.kind == "table_view.delete":
         if row.scope == "department" and "paste" not in row.definition:
             lock_department_views(db, actor)
+        if row.scope == "department" and "paste" in row.definition:
+            previous["undo_of"] = db.info["receipt_id"]
+            db.info["_paste_owner"] = row.owner_id
         db.delete(row)
         return {"deleted_view_id": row.id, "previous_view": previous}
     payload = {"scope": row.scope, **command.payload} if row is not None else command.payload
     value = s.TableViewInput.model_validate(payload)
     scope = value.scope
     paste = value.definition.paste
+    require(value.undo_of is None or row is None and scope == "department" and paste and command.expected_fingerprint is None,
+            "INVALID_UNDO", "Only a removed department layout can be restored.")
     require(command.expected_fingerprint is None or paste and row is None,
             "UNSUPPORTED_PRECONDITION", "Only new paste layouts support replacement")
     if scope == "department":
@@ -338,7 +363,8 @@ def view_command(db, actor, command):
         else:
             check_limit(db, actor, m.TableView, scope, value.table_key)
     if row is None:
-        row = m.TableView(department_id=actor.department_id, owner_id=actor.identity_id, **value.model_dump(mode="json"))
+        owner = removed_layout_owner(db, actor, value) if value.undo_of else actor.identity_id
+        row = m.TableView(department_id=actor.department_id, owner_id=owner, **value.model_dump(mode="json"))
         db.add(row)
     else:
         row.name, row.definition = value.name, value.definition.model_dump(mode="json")
@@ -350,7 +376,8 @@ def view_command(db, actor, command):
     if replaced_id:
         from .audit_log import note_changes
         note_changes(db, {"paste_layout_id": (replaced_id, row.id)})
-    return {"view": view_record(row, actor, list_defaults(db, actor, row.table_key)), "previous_view": previous}
+    return {"view": view_record(row, actor, list_defaults(db, actor, row.table_key)), "previous_view": previous,
+            **({"undo_of": value.undo_of} if value.undo_of else {})}
 
 
 def list_views(db, actor, table_key):

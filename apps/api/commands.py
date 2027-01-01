@@ -1006,6 +1006,8 @@ def receipt_result(kind, result, *, db=None, actor=None, settings=None, receipt=
     if kind == "feedback.export_github" and db is not None:
         from .services import feedback
         return feedback.redact_export_result(db, actor, result, settings)
+    if kind == 'table_view.delete':
+        return {key: value for key, value in result.items() if key != '_paste_owner'}
     if kind in {'request.edit', 'request.undo_edit'}:
         return {key: value for key, value in result.items() if key != '_request_edit_previous'}
     return {key: value for key, value in result.items() if key != 'path'} if kind == 'calendar_feed.create' else result
@@ -1440,6 +1442,8 @@ def _execute(engine, settings, token, csrf, idempotency_key, command, correlatio
         # A calendar URL is a bearer credential shown once, like invitation/reset links. Keep the committed
         # outcome for retries without storing its secret in receipt evidence or returning it on recovery.
         outcome = receipt_result(command.kind, result)
+        if command.kind == 'table_view.delete' and (owner := db.info.pop('_paste_owner', None)):
+            outcome = {**outcome, '_paste_owner': owner}
         if previous := db.info.pop('_request_edit_previous', None):
             outcome = {**outcome, '_request_edit_previous': previous}
         db.add(m.CommandReceipt(id=receipt_id, department_id=actor.department_id, actor_id=actor.identity_id,

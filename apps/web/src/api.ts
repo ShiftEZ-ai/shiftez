@@ -1223,7 +1223,8 @@ export function pasteCapacity(error:unknown,confirmation?:string){
   if(!(error instanceof ApiError)||error.status!==409)return;
   if(error.code==='STALE_PREVIEW'&&confirmation)return {available:true};
   const token=(error.details as {expected_fingerprint?:unknown})?.expected_fingerprint;
-  if(error.code==='PASTE_MAPPING_LIMIT'&&typeof token==='string'&&/^[a-f0-9]{64}$/.test(token))return {token};
+  if(typeof token!=='string'||!/^[a-f0-9]{64}$/.test(token))return;
+  if(error.code==='PASTE_MAPPING_LIMIT'||error.code==='PASTE_DEPARTMENT_LIMIT')return {token,recover:error.code==='PASTE_DEPARTMENT_LIMIT'};
 }
 async function sendCommand<T>(kind:string,payload:Record<string,unknown>,target_id?:string,expected_revision?:number,expected_fingerprint?:string,current?:()=>boolean,token?:symbol|null):Promise<T> {
   const generation=sessionGeneration,sender=signedInAs;

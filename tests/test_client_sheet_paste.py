@@ -421,10 +421,11 @@ const attempt=async(payload,code,details,confirmation)=>{
 for(const scope of ['department','personal']){
   const payload={scope,definition:{paste:{columns:[]}}};
   await attempt(payload,'PASTE_MAPPING_LIMIT',{expected_fingerprint:token});
+  if(scope==='department')await attempt(payload,'PASTE_DEPARTMENT_LIMIT',{expected_fingerprint:token});
   await attempt(payload,'STALE_PREVIEW',null,token);
 }
 assert.deepEqual(failed,[]);assert.deepEqual(conflicts,[]);assert.equal(api.failedSaves(),before);
-assert.deepEqual(settled,Array(4).fill('table_view.create'));
+assert.deepEqual(settled,Array(5).fill('table_view.create'));
 await attempt({definition:{paste:{}}},'PASTE_MAPPING_LIMIT',{});
 await attempt({definition:{paste:{}}},'STALE_PREVIEW',null);
 await attempt({definition:{}},'STALE_PREVIEW',null,token);

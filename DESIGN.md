@@ -1286,9 +1286,10 @@ and a desktop window narrowed below it gets the same rule at once.
     second press. It is offered to colleagues with the same roles and fields. Personal mappings take precedence.
     Missing, repeated or changed headings and changed fields require a fresh mapping. Department suggestions keep
     fingerprints and field positions with their uses. Headings, cell contents, role lists, chosen records and blank
-    clearing stay out of shared mappings. At capacity, replacing an old layout takes explicit confirmation. Only a
-    layout you saved in the same scope, list and mode can be replaced, including one from an earlier role or schema.
-    Each paste still needs Stage or Review.
+    clearing stay out of shared mappings. Undo of a shared removal keeps its original owner. At capacity you can
+    explicitly replace your oldest layout for the same scope, list and mode. With no shared layout of their own,
+    department admins alone can confirm replacing the department’s oldest, even if hidden. The audit records both
+    layout IDs. Each paste still needs Stage or Review.
   - **Paste**: a blank cell leaves the saved value as it is, in the grid and in Paste from Excel; there "Blank cells clear
     the value" (off, shown only when a blank meets a saved value) clears on purpose and the summary counts it. A paste
     opens Preview (the bar says "Preview N changes") when it did something the grid does not show: a saved value replaced

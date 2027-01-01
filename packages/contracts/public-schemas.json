@@ -82727,6 +82727,20 @@
     },
     "additionalProperties": false,
     "properties": {
+      "undo_of": {
+        "anyOf": [
+          {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "Receipt for a removed department paste layout.",
+        "title": "Undo Of"
+      },
       "table_key": {
         "pattern": "^[a-z0-9_-]{1,60}$",
         "title": "Table Key",

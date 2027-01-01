@@ -275,21 +275,18 @@ def test_import_replay_is_private_and_tracks_original_subject_after_reassignment
     key = m.uid()
     result = h.command('coordinator', 'bulk.apply', body, key=key, expected_fingerprint=check['expected_fingerprint'])
     wish = result['rows'][0]['record']
-    replay_key = request_import.purpose_key(h.settings, request_import._REPLAY_PURPOSE)
-    refs = [request_import._entry_ref(replay_key, h.seed['department_id'],
-                                      s.RequestFileItem.model_validate(row['item']).payload).hex() for row in reviewed]
     for response in (reviewed, check, result, h.committed('coordinator', key)):
         assert 'request_file_entry' not in str(response)
-        assert all(ref not in str(response) for ref in refs)
+        assert PRIVATE not in str(response)
     with transaction(h.app.state.engine) as db:
         events = list(db.scalars(select(m.AuditEvent).where(m.AuditEvent.action.in_(['wish.create', 'request.create']))))
         assert {event.detail['import_row_no'] for event in events} == {2, 3}
-        assert all('request_file_entry' not in event.detail for event in events)
+        assert all(set(event.detail) == {'batch_id', 'receipt_id', 'source_kind', 'import_row_no'} for event in events)
     for path in ('/api/audit', '/api/audit.jsonl', '/api/audit.csv'):
         reply = h.client('auditor').get(path)
         assert reply.status_code == 200 and 'wish.create' in reply.text
         assert 'request_file_entry' not in reply.text and PRIVATE not in reply.text
-        assert all(ref not in reply.text for ref in refs)
+        assert all(row['fingerprint'] not in reply.text for row in reviewed)
     changed = h.command('coordinator', 'wish.update', {**{k: wish[k] for k in ('kind', 'first_day', 'last_day', 'points')},
         'person_id': other}, wish['id'], wish['revision'])['wish']
     assert changed['person_id'] == other
@@ -325,3 +322,47 @@ def test_meeting_apply_batches_checks_writes_and_undo_targets(h):
         return len(statements)
 
     assert measured(1, 1) == measured(20, 2) == measured(60, 3)
+
+
+def test_original_lookup_expands_only_relevant_edited_receipts(h, monkeypatch):
+    from types import SimpleNamespace
+
+    from sqlalchemy import func
+
+    first, other = h.seed['people'][:2]
+    with transaction(h.app.state.engine, write=True) as db:
+        db.get(m.Person, first).short_code = 'S1'
+        db.get(m.Person, other).short_code = 'S2'
+
+    def submit(*lines):
+        body = selected(upload(h, *lines, role='coordinator')['rows'])
+        stamp = preview(h, 'coordinator', body)['expected_fingerprint']
+        return h.command('coordinator', 'bulk.apply', body, expected_fingerprint=stamp)
+
+    withdrawn = submit(MEETING.replace('me,', 'S1,'), WISH.replace('me,', 'S1,'))
+    undo = withdrawn['undo']
+    h.command('coordinator', undo['kind'], undo['payload'])
+    for code in ('S1', 'S2'):
+        rows = submit(*(MEETING.replace('me,', f'{code},').replace('01-03', day) for day in ('01-07', '01-08')))['rows']
+        for row, day in zip(rows, ('2035-01-09', '2035-01-10'), strict=True):
+            item = row['record']
+            h.command('coordinator', 'request.edit', {'kind': 'meeting', 'person_id': item['person_id'],
+                'start': f'{day}T09:00:00Z', 'end': f'{day}T10:00:00Z', 'private_reason': PRIVATE},
+                item['id'], item['revision'])
+
+    # Count actual inputs to SQLite's json_each, before any filtering of the expanded rows.
+    expand = request_import.json_array_rows
+    monkeypatch.setattr(request_import, 'json_array_rows',
+                        lambda db, value, name: expand(db, func.measure_receipt(value), name))
+    actor = SimpleNamespace(department_id=h.seed['department_id'])
+    opened = []
+    with transaction(h.app.state.engine) as db:
+        connection = db.connection().connection.driver_connection
+        connection.create_function('measure_receipt', 1, lambda rows: opened.append(len(rows)) or rows)
+        try:
+            requests = list(request_import._originals(db, actor, s.RequestFileRequest, m.RequestRecord, [first]))
+            wishes = list(request_import._originals(db, actor, s.RequestFileWish, m.StaffWish, [first]))
+        finally:
+            connection.create_function('measure_receipt', 1, None)
+    assert (len(opened), len(requests), len(wishes)) == (1, 2, 0)
+    assert {row.person_id for row in requests} == {first}

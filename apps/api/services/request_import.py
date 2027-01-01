@@ -14,7 +14,6 @@ from apps.api.errors import Problem, require
 from apps.api.serialization import json_array_rows
 from apps.api.snapshots import snapshot_hash
 from packages.contracts import schemas as s
-from packages.domain.serialization import json_value
 from packages.domain.time import LocalTimeUnresolved, aware, local_stamp
 from packages.domain.validation import person_active_on
 
@@ -22,7 +21,6 @@ from . import leave_types
 from .common import chunked_ids
 from .score_check_parser import ScoreCheckParseError, prepare_score_check_file, spreadsheet_table
 
-_REPLAY_PURPOSE = b'request-file-replay:v1'
 _CLOCK = TypeAdapter(s.Clock)
 _COLUMNS = TypeAdapter(list[s.RequestFileColumn])
 _SUBJECT = 'Use your own short code or ask a coordinator to check the person.'
@@ -112,25 +110,26 @@ def _key(value):
             value.start_time, value.end_time)
 
 
-def _entry_ref(key, department_id, entry):
-    binding = snapshot_hash({'department': department_id, 'entry': json_value(_key(entry))})
-    return hmac.digest(key, binding.encode(), 'sha256')
-
-
 def _originals(db, actor, schema, model, batch):
     """Read the original subject from the immutable creation receipt, even after reassignment."""
     event, receipt = m.AuditEvent, m.CommandReceipt
-    action = 'request.create' if model is m.RequestRecord else 'wish.create'
-    edited = select(event.detail['receipt_id'].as_string()).select_from(model).join(
+    action, edit = ('request.create', 'request.edit') if model is m.RequestRecord else ('wish.create', 'wish.update')
+    # Decisions and withdrawals bump revisions without changing the entry. Only edits can move it.
+    changed = select(model.id).join(
         event, (event.target_id == model.id) & (event.department_id == model.department_id)
-    ).where(model.department_id == actor.department_id, model.revision > 1, event.action == action,
-            event.detail['source_kind'].as_string() == 'import')
+    ).where(model.department_id == actor.department_id, event.action == edit)
+    if model is m.RequestRecord:  # Request edits preserve the person. Wishes can be reassigned.
+        changed = changed.where(model.person_id.in_(batch))
+    edited = select(event.detail['receipt_id'].as_string().label('receipt_id')).where(
+        event.department_id == actor.department_id, event.action == action, event.target_id.in_(changed),
+        event.detail['source_kind'].as_string() == 'import').distinct().subquery()
     # Expand each matching receipt once, projecting only the fields used for the comparison.
     rows = json_array_rows(db, receipt.result['rows'], 'submitted')
     saved = rows.c.value['record']
     fields = [k for k in schema.model_fields if k not in ('import_row_no', 'points')]
-    query = select(*(saved[k].as_string().label(k) for k in fields)).select_from(receipt).join(rows, true()).where(
-        receipt.department_id == actor.department_id, receipt.command_kind == 'bulk.apply', receipt.id.in_(edited),
+    query = select(*(saved[k].as_string().label(k) for k in fields)).select_from(edited).join(
+        receipt, receipt.id == edited.c.receipt_id).join(rows, true()).where(
+        receipt.department_id == actor.department_id, receipt.command_kind == 'bulk.apply',
         rows.c.value['results'][0]['authorization_command']['kind'].as_string() == action,
         saved['person_id'].as_string().in_(batch))
     for row in db.execute(query).mappings():
@@ -140,10 +139,9 @@ def _originals(db, actor, schema, model, batch):
             yield model(**row)
 
 
-def _existing(db, actor, items, settings):
+def _existing(db, actor, items):
     """Check all statuses, including declined/withdrawn rows. A re-upload cannot undo a decision."""
     keys = set()
-    key = purpose_key(settings, _REPLAY_PURPOSE)
     for schema, model, field in ((s.RequestFileRequest, m.RequestRecord, 'start'),
                                  (s.RequestFileWish, m.StaffWish, 'first_day'),
                                  (s.RequestFilePattern, m.AvailabilityPattern, 'starts_on')):
@@ -156,16 +154,11 @@ def _existing(db, actor, items, settings):
             getattr(model, field).between(min(dates), max(dates)))
         if model is m.StaffWish:
             query = query.where(model.repeat.is_(None))
-        originals = {_entry_ref(key, actor.department_id, entry): _key(entry) for entry in entries
-                     if model is not m.AvailabilityPattern}
+        originals = {_key(entry) for entry in entries}
         for batch in chunked_ids({entry.person_id for entry in entries}, db=db):
             keys.update(_key(row) for row in db.scalars(query.where(model.person_id.in_(batch))))
             if model is not m.AvailabilityPattern:  # Weekly proposals have no edit command.
-                # Both sides use the current key. No comparison token is persisted or exported.
-                for row in _originals(db, actor, schema, model, batch):
-                    ref = _entry_ref(key, actor.department_id, row)
-                    if ref in originals:
-                        keys.add(originals[ref])
+                keys.update(originals.intersection(_key(row) for row in _originals(db, actor, schema, model, batch)))
     return keys
 
 
@@ -216,7 +209,7 @@ def review(db, actor, rows, settings):
             row.person, row.item, row.leave_type = person.display_name, item, typ['name'] if typ else None
             row.fingerprint = _proof(key, actor, zone, person, item, typ)
     items = [row.item for row in result if row.item]
-    existing = _existing(db, actor, items, settings)
+    existing = _existing(db, actor, items)
     counts = Counter(_key(item.payload) for item in items)
     for row in result:
         if row.item:
@@ -258,7 +251,7 @@ def prepare(db, actor, value, settings):
                 and hmac.compare_digest(source.fingerprint, _proof(key, actor, zone, person, item, typ))
                 and _key(item.payload) not in seen, 'STALE_PREVIEW', _STALE, 409)
         seen.add(_key(item.payload))
-    require(not seen.intersection(_existing(db, actor, items, settings)), 'STALE_PREVIEW', _STALE, 409)
+    require(not seen.intersection(_existing(db, actor, items)), 'STALE_PREVIEW', _STALE, 409)
     # The set check above includes all statuses and all selected rows. Dispatch can reuse
     # this exact result in the same transaction, even before the new rows are flushed.
     db.info['reviewed_request_keys'] = seen

@@ -2,7 +2,7 @@
  *  checks and edits; this only dresses what it drew, so nothing it can do is lost. */
 import {el,overflowMore} from './dom.js';
 import {wbIcon,type WbIcon} from './wb_icons.js';
-import type {HeadBy,SummaryCell} from './planner_week.js';
+import type {Band,HeadBy,SummaryCell} from './planner_week.js';
 import type {Row} from './types.js';
 
 export const HEAD_ICON:Record<HeadBy,WbIcon>={service:'stethoscope',type:'clipboard-list',location:'map-pin',time:'clock',person:'user',rank:'award',programme:'graduation-cap',tag:'tag',none:'calendar-days'};
@@ -10,6 +10,11 @@ export const HEAD_ICON:Record<HeadBy,WbIcon>={service:'stethoscope',type:'clipbo
 export const hourIcon=(hour:number):WbIcon=>hour<5||hour>=21?'moon':hour<11?'sunrise':hour<16?'sun':'sunset';
 /** A small tinted tile: an icon that stands beside a name, never alone. */
 export const iconTile=(name:WbIcon,hue='')=>el('span',{class:'wg-tile'+(hue?' duty-'+hue:''),'aria-hidden':'true'},wbIcon(name,14));
+
+/** Leave and rotations are one kind of band over their days, as the exported page has them (schedule_page.ts): the icon and the name stay in
+ *  sight. Every day says it in words of its own, so the band is drawn only. */
+export function band(b:Band):HTMLElement{const n=el('span',{class:`wg-band ${b.kind}${b.hue?' duty-'+b.hue:''}`,'aria-hidden':'true'},wbIcon(b.kind==='rot'?'repeat':'palmtree',12),el('span',{},b.words));
+  n.style.setProperty('--run',String(b.days));return n;}
 
 /** Sessions with a problem a closed group's day names before "+N". */
 const NAMED=2;

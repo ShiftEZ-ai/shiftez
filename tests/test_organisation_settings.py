@@ -544,6 +544,13 @@ def test_terminology_is_sparse_audited_and_undoable_without_changing_stored_bran
     assert next(row['name'] for row in rows if row['id'] == event['id']) == 'M&M'
 
 
+def test_sparse_neutral_terminology_exposes_only_labels_to_signed_in_people():
+    sparse = s.NEUTRAL_TERMINOLOGY.model_dump(exclude_defaults=True)
+    assert sparse == {'term_services': 'Services', 'term_rank': 'Level', 'term_trainee': 'Learner'}
+    settings = s.OrganisationSettings(**sparse, invitation_email_domains=['example.org'], clear_leaver_absence_notes=False)
+    assert settings.terminology() == s.NEUTRAL_TERMINOLOGY.model_dump()
+
+
 @pytest.mark.parametrize('invalid', [' ', 'x' * 41, 1, 'Team\nlead', '<b>Team</b>'])
 def test_invalid_terminology_is_rejected(invalid):
     with pytest.raises(s.ValidationError, match='term_rank'):

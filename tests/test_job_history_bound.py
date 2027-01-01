@@ -110,11 +110,12 @@ def test_fresh_history_hashes_only_the_page_but_checks_all_newer_runs(h, monkeyp
     with transaction(h.app.state.engine, write=True) as db:
         db.execute(insert(m.Job), [{
             'id': f'run-{i}', 'department_id': h.seed['department_id'], 'workspace_id': workspace['id'],
-            'requested_by': h.seed['identities']['coordinator'], 'kind': 'generation', 'status': 'succeeded',
+            'requested_by': h.seed['identities']['coordinator'], 'kind': 'generation',
+            'status': 'failed' if i == 12 else 'succeeded',
             'input_fingerprint': 'history', 'input_snapshot': {'generation_engine': 'cp_sat'},
             'result': {'status': 'candidate_feasible'}, 'created_at': first + timedelta(minutes=i // 2),
             'supersedes': ['run-5'] if i == 11 else [],
-        } for i in range(12)])
+        } for i in range(13)])
         hashes_per_run = len(history_versions(db))
 
     # Count SQLite's actual version hashes, independent of its chosen query plan.
@@ -126,12 +127,16 @@ def test_fresh_history_hashes_only_the_page_but_checks_all_newer_runs(h, monkeyp
         return sha256(value)
 
     monkeypatch.setattr('apps.api.db.sha256', count_hash)
-    page = h.get('coordinator', f"/api/jobs?workspace_id={workspace['id']}&limit=2&offset=6")
+    path = f"/api/jobs?workspace_id={workspace['id']}&status=succeeded&limit=2"
+    page = h.get('coordinator', path + '&offset=6')
     assert [job['id'] for job in page['jobs']] == ['run-5', 'run-4']
     assert page['has_more']
     assert page['jobs'][0]['currency'] == 'superseded'
     assert page['jobs'][1]['currency'] != 'superseded'
     assert 0 < hashes <= (page['limit'] + 1) * hashes_per_run
+    last = h.get('coordinator', path + '&offset=10')
+    assert [job['id'] for job in last['jobs']] == ['run-1', 'run-0']
+    assert not last['has_more']
 
 
 def test_jobs_list_etag_tracks_worker_create_and_finish(jobs_backend):

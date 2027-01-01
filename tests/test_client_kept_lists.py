@@ -94,25 +94,135 @@ console.log(JSON.stringify([steps,kept,causeFocus]));""")
     assert got == [[1], True, None]
 
 
-def test_currently_away_follows_another_as_of_day(client_modules):
+def away_preset(client_modules):
     parts = [app(client_modules, pattern) for pattern in (
-        r'\n( +const activeDay = [^\n]*)\n', r'\n( +let awayPeople = [^\n]*)\n', r'\n( +const syncDay = .*?return true; \};)\n',
-        r'\n( +const loadAway = \(\) => \{.*?\n    \};)\n')]
-    failed, where = app(client_modules, r"label: 'Currently away'.*?failed: (\(\) => .*?), where: (\(p\) => .*?) \}\] : \[\]\)")
-    got = run(client_modules, r"""
-let asOf='2099-01-05',peopleDay=asOf,info,isSup,fail=false,reads=0;const listState={},tableAsOf=()=>asOf,departmentToday=()=>asOf,infoFor=()=>null,supFor=()=>null,canSeeAway=true;
-const addDays=d=>d,awayOf=g=>g.away,alive=()=>true,people=[{id:'p1'},{id:'p2'}];let shown=[];
-const get=async url=>{reads++;if(fail)throw new Error('No answer');return {people:[{id:url.includes('2099-01-05')?'p1':'p2',segments:[{away:true}]}],has_more:false,offset:0};};
-""" + '\n'.join(parts) + '\nconst where = ' + where + ',failed = ' + failed + r""";
-const readFailed=(name,error,again)=>({name,again});
-const table={root:null,refresh(){shown=people.filter(where).map(p=>p.id);}};
-loadAway();await settle();const first=shown;
-asOf='2099-02-05';table.refresh();await settle();const second=shown;
-fail=true;asOf='2099-03-05';table.refresh();await settle();
-const asked=reads,said=failed();fail=false;said.again();await settle();
-console.log(JSON.stringify([first,second,asked,said.name,shown,failed()]));""")
-    # A failed read is said, and not asked again by the draw it causes, only by the person.
-    assert got == [['p1'], ['p2'], 3, 'who is away', ['p2'], None]
+        r'\n( +const activeDay = .*?)\n    const supFor = ',
+        r'\n( +const syncDay = .*?)\n    const of = ',
+        r'\n    const canSeeAccountInvite = [^\n]+\n(.*?)\n    let linkedPeople = ')]
+    preset = app(client_modules, r"canSeeAway \? \[(\{ label: 'Currently away'.*?\})\] : \[\]\)")
+    return r"""
+const {alive,buildingPage,el}=await at('dom.js'),{addDays}=await at('planner_logic.js'),{awayOf}=await at('rota_availability.js');
+const {get:read,background,pageReadSignal,leavePage}=await at('api.js');
+const calls=[],get=url=>{calls.push(url);return read(url);};
+let asOf='',peopleDay=asOf,info,isSup,account=1,shown=[],refreshes=0;
+const listState='people',departmentToday=()=>'2099-01-01',infoFor=()=>null,supFor=()=>null;
+const sessionKey=()=>account,canSeeAway=true,accessLoading=false,readFailed=(name,error,again)=>({name,again});
+const people=[{id:'p1'},{id:'p2'},{id:'p3'},{id:'p4'},{id:'off',active:false}],away=id=>({id,segments:[{kind:'leave'}]});
+const reads=[],frames=[],paint=async()=>{frames.splice(0).forEach(f=>f());await settle();};
+globalThis.requestAnimationFrame=f=>frames.push(f);
+globalThis.fetch=url=>url.startsWith('/api/timeline?')
+  ?new Promise((ok,no)=>reads.push({url,no,send:(people,has_more=false,offset=0)=>ok(json({people,has_more,offset}))}))
+  :Promise.resolve(json({views:[]}));
+""" + '\n'.join(parts) + '\nconst preset = ' + preset + ';\n'
+
+
+def currently_away(client_modules, scenario, before=''):
+    loading = app(client_modules, r'loading: (\(\) => [^,\n]*awayLoading[^,\n]*),')
+    return run(client_modules, away_preset(client_modules) + 'const loading = ' + loading + r""";
+const tableAsOf=()=>asOf,{where,failed}=preset;
+const draw=()=>{shown=people.filter(where).map(p=>p.id);},choose=day=>{asOf=day;syncDay();draw();};
+const state=()=>[shown,loading(),failed()?.name??null,refreshes,reads.length];
+const page=el('div',{});buildingPage(page);
+""" + before + r"""
+loadAway();
+const table={root:el('section',{}),presetOn:()=>preset,refresh(){refreshes++;draw();}};
+page.append(table.root);draw();await settle();
+""" + scenario)
+
+
+def test_currently_away_follows_another_as_of_day(client_modules):
+    got = currently_away(client_modules, r"""
+reads[0].send([away('p1')]);await settle();const first=shown;
+choose('2099-02-05');await paint();reads[1].send([away('p2')]);await settle();const second=shown;
+choose('2099-03-05');await paint();reads[2].send([away('p1')],true);await settle();
+const waiting=state();reads[3].no(Error('No answer'));await settle();const failure=state();
+failed().again();await settle();reads[4].send([away('p2')]);await settle();
+console.log(JSON.stringify([first,second,waiting,failure,state()]));""")
+    # Never show a partial result, or retry a failure on the draw that reports it.
+    assert got == [['p1'], ['p2'], [[], True, None, 2, 4], [[], False, 'who is away', 3, 4],
+                   [['p2'], False, None, 5, 5]]
+
+
+def test_currently_away_coalesces_dates_and_follows_only_the_latest_pages(client_modules):
+    got = currently_away(client_modules, r"""
+for(let i=2;i<=10;i++)choose('2099-01-'+String(i).padStart(2,'0'));
+await paint();const pending=state();
+reads[0].send([away('p1')],true);await settle();const stale=state();
+reads[1].send([away('p2'),{id:'p1'},{id:'p4',segments:[]}],true,7);await settle();
+reads[2].send([away('p3'),away('off'),away('absent')]);await settle();
+console.log(JSON.stringify([pending,stale,state(),reads.map(r=>r.url)]));""")
+    path = '/api/timeline?start=2099-01-10&end=2099-01-11&layers=&bucket=day&limit=200'
+    assert got == [[[], True, None, 0, 2], [[], True, None, 0, 2], [['p2', 'p3'], False, None, 1, 3],
+                   ['/api/timeline?start=2099-01-01&end=2099-01-02&layers=&bucket=day&limit=200', path, path+'&offset=10']]
+
+
+def test_currently_away_bounds_overlapping_reads_and_ignores_late_failure(client_modules):
+    got = currently_away(client_modules, r"""
+for(const d of ['02','03','04']){choose('2099-01-'+d);await paint();}
+const busy=state();reads[1].send([away('p1')],true);await paint();const next=state();
+reads[2].send([away('p2')]);await settle();const fresh=state();
+reads[0].no(Error('Old failure'));await settle();
+console.log(JSON.stringify([busy,next,reads[2].url,fresh,state()]));""")
+    assert got == [[[], True, None, 0, 2], [[], True, None, 0, 3],
+                   '/api/timeline?start=2099-01-04&end=2099-01-05&layers=&bucket=day&limit=200',
+                   [['p2'], False, None, 1, 3], [['p2'], False, None, 1, 3]]
+
+
+def test_currently_away_back_to_today_shares_the_read_but_only_one_load_continues(client_modules):
+    got = currently_away(client_modules, r"""
+choose('2099-02-05');choose('');await paint();
+reads[0].send([away('p1')],true);await settle();const busy=state();
+reads[1].send([away('p2')]);await settle();
+console.log(JSON.stringify([busy,state(),calls.filter(url=>url.includes('offset=')).length]));""")
+    assert got == [[[], True, None, 0, 2], [['p1', 'p2'], False, None, 1, 2], 1]
+
+
+def test_currently_away_rechecks_the_day_before_following_a_page(client_modules):
+    got = currently_away(client_modules, r"""
+reads[0].send([away('p1')],true);await settle();
+asOf='2099-02-05';reads[1].send([away('p2')],true,1);await paint();
+reads[2].send([]);await settle();draw();
+console.log(JSON.stringify([reads[2].url,state()]));""")
+    assert got == ['/api/timeline?start=2099-02-05&end=2099-02-06&layers=&bucket=day&limit=200',
+                   [[], False, None, 2, 3]]
+
+
+def test_currently_away_stops_when_the_table_page_or_session_goes_away(client_modules):
+    for leave in ('buildingPage(null)', 'leavePage()', 'account++'):
+        got = currently_away(client_modules, leave + r""";
+reads[0].send([away('p1')],true);await settle();
+console.log(JSON.stringify([shown,refreshes,reads.length,failed()?.name,(await shared).people[0].id]));""",
+            before="const shared=background('/api/timeline?start=2099-01-01&end=2099-01-02&layers=&bucket=day&limit=200');")
+        assert got == [[], 0, 1, None, 'p1'], leave
+
+
+def test_currently_away_never_starts_a_queued_read_on_a_detached_table(client_modules):
+    got = currently_away(client_modules, r"""
+choose('2099-02-05');buildingPage(null);await paint();
+reads[0].send([away('p1')],true);await settle();
+console.log(JSON.stringify([shown,refreshes,reads.length]));""")
+    assert got == [[], 0, 1]
+
+
+def test_currently_away_stops_on_another_preset_and_reopens_on_the_same_day(client_modules):
+    got = run(client_modules, away_preset(client_modules) + r"""
+Object.defineProperty(N.prototype,'placeholder',{get(){return this.getAttribute('placeholder')??'';},set(v){this.setAttribute('placeholder',v);},configurable:true});
+const {dataTable,tableAsOf}=await at('table_view.js');
+const other={label:'Other',definition:{},where:()=>false};
+const table=dataTable({id:listState,noun:['person','people'],rows:people,rowId:p=>p.id,presets:[preset,other],
+  columns:[{key:'name',label:'Person',text:p=>p.id,cell:p=>p.id}]});
+document.body.append(table.root);await settle();
+const choose=async p=>{
+  const menu=el('div',{},...table.parts.saved.items(()=>{}));
+  menu.all().find(n=>n.getAttribute('data-view-key')==='builtin:'+p.label).click();await paint();
+};
+const empty=()=>table.root.textContent.includes('No matching people');
+await choose(preset);const waiting=empty();
+await choose(other);const left=empty();
+reads[0].send([away('p1')],true);await settle();const stopped=reads.length;
+await choose(preset);reads[1].send([away('p2')]);await settle();
+console.log(JSON.stringify([waiting,left,stopped,reads.length,table.ids()]));""")
+    assert got == [False, True, 1, 2, ['p2']]
 
 
 def test_a_view_that_could_not_be_told_says_so_instead_of_no_matching(client_modules):

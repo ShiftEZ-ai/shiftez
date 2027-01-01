@@ -77,9 +77,10 @@ KINDS = {
      'importance': 'normal'}, {**NAMED, 'kind': 'link', 'url': 'https://b.example', **{'audience.' + k: v for k, v in OTHER_AUDIENCE.items()},
      'importance': 'important'}),
  'event_types': ({**BASE, 'colour': 'teal', 'default_start_time': '09:00', 'default_length_minutes': 60, 'default_audience': AUDIENCE,
-     'attendance': 'expected', 'calendar': 'everyone', 'default_tag_ids': [A], 'blocks_duties': False, 'rsvp': False, 'notify_inbox': True},
+     'attendance': 'expected', 'calendar': 'everyone', 'default_tag_ids': [A], 'blocks_duties': False, 'rsvp': False, 'notify_inbox': True,
+     'also_email': False},
    {**NAMED, 'colour': 'blue', 'default_start_time': '10:00', 'default_length_minutes': 90, **{'default_audience.' + k: v for k, v in OTHER_AUDIENCE.items()}, 'attendance': 'optional', 'calendar': 'none', 'default_tag_ids': [B], 'blocks_duties': True,
-       'rsvp': True, 'notify_inbox': False}),
+       'rsvp': True, 'notify_inbox': False, 'also_email': True}),
  'operating_calendars': ({**BASE, 'definition': {'schema_version': 1, 'timezone': 'UTC', 'week': [{'weekday': 0,
      'windows': [{'start_time': '08:00', 'end_time': '12:00'}]}], 'overrides': [{'on': '2026-03-01', 'label': 'O',
      'windows': [{'start_time': '08:00', 'end_time': '12:00'}]}], 'date_set_rules': [{'date_set_id': A, 'entry_names': ['E'],
@@ -148,7 +149,6 @@ KEPT = {
     'leave_types': ['short_name'],
     'contact_types': ['action_off'],
     'department_content': ['also_email', 'email_sender', 'email_sender_identity_id'],
-    'event_types': ['also_email'],
     'assignment_types': ['definition.programme_required', 'definition.required_programme_ids'],
     'recurring_series': ['definition.capacity_slot_absence_closure'],
     'tags': ['short_name'],
@@ -182,7 +182,7 @@ const two=['11111111-1111-4111-8111-111111111111','22222222-2222-4222-8222-22222
   starts_on:'2020-01-01',definition:{purpose:'staffed',fields:[{key:'k',label:'K',kind:'number'}]},entries:[{id:'e1',name:'E'},{id:'e2',name:'F'}],person_id:id,programme_id:id,labels:['people']}));
 Object.assign(ctx,{permits:()=>true,catalogues:new Proxy({},{get:(_,k)=>k==='tag_members'?[]:two,has:()=>true})});
 let saved=null;
-globalThis.fetch=async(url,o)=>{if(url.includes('/resolved'))return json([]);const b=o?.body&&JSON.parse(o.body),v=b?.payload?.value??b?.commands?.[0]?.payload?.value??b?.value;if(v)saved=v;return json({conflicts:[],protections:[],impacts:[],workspaces:[]});};
+globalThis.fetch=async(url,o)=>{if(url.includes('/resolved'))return json([]);const b=o?.body&&JSON.parse(o.body),v=b?.payload?.value??b?.commands?.[0]?.payload?.value??b?.value;if(v)saved=v;return json({conflicts:[],protections:[],impacts:[],workspaces:[],senders:[]});};
 // What the controls hold: a picker's choices are named by its buttons. Words beside the controls don't count.
 const open=r=>{
   for(const f of document.querySelectorAll('form'))(f.closest('dialog')||f).remove();

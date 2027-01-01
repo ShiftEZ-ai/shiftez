@@ -65,7 +65,7 @@ export function draw(target:HTMLElement,host:SettingsHost,p:Page){
   if(!asked.hidden)twoEditorsStyle();
   /** What was typed for a setting that both changed, while it waits for its answer: unsaved, though the rows hold the
    *  newer value. It keeps Save on, so all that asks "is anything unsaved" by it (both Undos, leaving, the bar) knows. */
-  const waiting=():Change[]=>[...asked.querySelectorAll('tbody tr')].flatMap((r,i)=>r.querySelector('input:checked')?[]:both[i].lines.map(l=>({label:l.label,was:l.theirs,now:l.mine})));
+  const waiting=():Change[]=>[...(asked.querySelector('tbody')?.querySelectorAll('tr')||[])].flatMap((r,i)=>[...r.querySelectorAll<HTMLInputElement>('input')].some(x=>x.checked)?[]:both[i].lines.map(l=>({label:l.label,was:l.theirs,now:l.mine})));
   const save=button(p.button||'Save settings',()=>{
     answered(asked);
     if(!rows.valid(laid?.open)||p.extra&&!p.extra.valid())return;

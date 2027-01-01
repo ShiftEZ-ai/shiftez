@@ -145,7 +145,7 @@ export function sideBySide(pairs:readonly Pair[]):HTMLElement{
       return el('tr',{},el('th',{scope:'row'},label),cell('mine','Use mine'),cell('theirs','Use theirs'));})));
 }
 /** The first choice of the first row without an answer. */
-const unanswered=(root:ParentNode)=>[...root.querySelectorAll('tbody tr')].find(r=>![...r.querySelectorAll('input')].some(i=>i.checked))?.querySelector('input');
+const unanswered=(root:ParentNode)=>[...(root.querySelector('tbody')?.querySelectorAll('tr')||[])].find(r=>![...r.querySelectorAll('input')].some(i=>i.checked))?.querySelector('input');
 /** Throws while a row has no answer, and puts the focus there. */
 export function answered(root:ParentNode){
   const first=unanswered(root);

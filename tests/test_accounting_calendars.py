@@ -81,6 +81,83 @@ def test_range_decomposition_keeps_full_windows_and_transitions():
     )
 
 
+def test_range_visits_short_department_override_and_resumes_full_parent_window():
+    resolver = CadenceResolver([
+        row("org"),
+        row("dept", department_id="dept-1", kind="weekly", start="2027-01-13", end="2027-01-16"),
+    ])
+    parent = AccountingWindow(date(2027, 1, 4), date(2027, 2, 1))
+    week = AccountingWindow(date(2027, 1, 11), date(2027, 1, 18))
+
+    def windows(first, last):
+        return resolver.accounting_windows_in_range("org-1", "dept-1", "payroll", first, last)
+
+    assert windows("2027-01-04", "2027-01-13") == (parent,)
+    assert windows("2027-01-13", "2027-01-16") == (week,)
+    assert windows("2027-01-16", "2027-02-01") == (parent,)
+    assert windows("2027-01-04", "2027-02-01") == (parent, week, parent)
+
+
+@pytest.mark.parametrize(("organisation", "department", "slug"), [
+    ("org-1", "dept-2", "payroll"),
+    ("org-1", None, "payroll"),
+    ("org-2", "dept-1", "payroll"),
+    ("org-1", "dept-1", "reporting"),
+])
+def test_range_ignores_overrides_outside_the_requested_scope(organisation, department, slug):
+    resolver = CadenceResolver([
+        row("parent", organisation_id=organisation, slug=slug),
+        row("dept", department_id="dept-1", kind="weekly", start="2027-01-13", end="2027-01-16"),
+    ])
+    assert resolver.accounting_windows_in_range(organisation, department, slug, "2027-01-04", "2027-02-01") == (
+        AccountingWindow(date(2027, 1, 4), date(2027, 2, 1)),
+    )
+
+
+def test_next_change_tracks_only_the_winning_calendar():
+    resolver = CadenceResolver([
+        row("org", end="2027-01-14"),
+        row("next", start="2027-01-14", kind="calendar_month"),
+        row("late", department_id="dept-1", kind="weekly", start="2027-01-25"),
+        row("early", department_id="dept-1", kind="weekly", start="2027-01-13", end="2027-01-16"),
+    ])
+
+    def period(day):
+        calendar, end = resolver.resolve_calendar_until_change("org-1", "dept-1", "payroll", day)
+        return calendar.id, end
+
+    assert period("2027-01-12") == ("org", date(2027, 1, 13))
+    assert period("2027-01-13") == ("early", date(2027, 1, 16))
+    assert period("2027-01-16") == ("next", date(2027, 1, 25))
+    assert period("2027-01-25") == ("late", None)
+
+
+@pytest.mark.parametrize(("parent_end", "first_gap"), [
+    ("2027-01-12", "2027-01-12"),
+    ("2027-01-14", "2027-01-16"),
+])
+def test_range_fails_at_first_uncovered_day_around_department_override(parent_end, first_gap):
+    resolver = CadenceResolver([
+        row("later", start="2027-01-18"),
+        row("earlier", end=parent_end),
+        row("dept", department_id="dept-1", kind="weekly", start="2027-01-13", end="2027-01-16"),
+    ])
+    with pytest.raises(ValueError, match=f"No accounting calendar for organisation org-1, slug payroll, on {first_gap}"):
+        resolver.accounting_windows_in_range("org-1", "dept-1", "payroll", "2027-01-04", "2027-02-01")
+
+
+def test_range_keeps_each_week_once_across_adjacent_revisions():
+    resolver = CadenceResolver([
+        row("second", kind="weekly", start="2027-01-13"),
+        row("first", kind="weekly", end="2027-01-13"),
+    ])
+    assert resolver.accounting_windows_in_range("org-1", "dept-1", "payroll", "2027-01-10", "2027-01-19") == (
+        AccountingWindow(date(2027, 1, 4), date(2027, 1, 11)),
+        AccountingWindow(date(2027, 1, 11), date(2027, 1, 18)),
+        AccountingWindow(date(2027, 1, 18), date(2027, 1, 25)),
+    )
+
+
 def date_data():
     return {"date_sets": {"special_coverage_week_1": {"id": "special_coverage_week_1", "name": "Synthetic coverage",
         "active": True, "entries": [{"id": "e1", "name": "Synthetic week", "first_day": "2027-01-04", "last_day": "2027-01-08"}]}}}

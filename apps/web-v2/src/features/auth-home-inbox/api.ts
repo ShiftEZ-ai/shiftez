@@ -1,7 +1,12 @@
 import { useQuery } from '@tanstack/react-query'
-import { command, request } from '../../core/api/client'
+import { ApiError, command, request } from '../../core/api/client'
 import { scopedKey } from '../../core/query/client'
 import type { FeedbackList, FeatureRolloutList, HomeData, NotificationList, ReleaseList, Scope } from './types'
+
+export const messageOf = (error: unknown) =>
+  error instanceof ApiError && error.message
+    ? error.message
+    : 'Couldn’t complete that request. Try again.'
 
 export const queryScope = (scope: Scope) => ({ orgId: scope.orgId ?? 'none', deptId: scope.deptId ?? 'none' })
 export function useLaneQuery<T>(scope: Scope, name: string, path: string, enabled = true) {

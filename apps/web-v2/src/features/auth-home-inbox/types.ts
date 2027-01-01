@@ -1,12 +1,5 @@
 export type ApiRow = Record<string, unknown>
 export type Scope = { orgId?: string; deptId?: string; capabilities?: readonly string[]; phone?: boolean }
-export type AuthConfig = {
-  password_login?: boolean
-  institutional_login?: boolean
-  mode?: 'password_only' | 'institutional_only' | 'both'
-  environment?: string
-  deployment?: string
-}
 export type HomeData = ApiRow & {
   attention?: ApiRow[]
   today?: ApiRow[]

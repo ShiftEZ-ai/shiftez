@@ -1,8 +1,9 @@
 from datetime import date
+import json
 from urllib.parse import urlencode
 
 import pytest
-from sqlalchemy import func, select
+from sqlalchemy import func, insert, select
 
 from apps.api import models as m
 from apps.api.db import transaction
@@ -73,6 +74,7 @@ def test_people_picker_uses_acting_department_dates_and_explicit_org_sharing(h):
     h.get('staff', path + '&day=2026-10-06', status=403)
     h.get('coordinator', invite, status=403)
     h.get('other-coordinator', path + '&day=2026-10-06', status=404)
+    h.get('other-coordinator', path + '&day=2026-10-06&local_batch=true', status=404)
     h.get('coordinator', path + '&day=2026-10-11', status=422)
 
     settings = {'department_name': me['department']['name'], 'department_revision': me['department']['revision'],
@@ -124,6 +126,99 @@ def test_people_picker_uses_acting_department_dates_and_explicit_org_sharing(h):
     assert not ids(h.get('admin', invite + '?q=Discovery'))
 
 
+def add_local_people(db, seed, names_and_starts):
+    rows = [(m.uid(), name, start) for name, start in names_and_starts]
+    db.execute(insert(m.Person), [
+        {'id': pid, 'organisation_id': seed['organisation_id'], 'display_name': name} for pid, name, _ in rows])
+    db.execute(insert(m.Membership), [
+        {'person_id': pid, 'department_id': seed['department_id'], 'category_id': seed['category'],
+         'starts_on': start} for pid, _, start in rows])
+    return [pid for pid, _, _ in rows]
+
+
+def test_large_local_pages_keep_default_explicit_and_shared_limits_and_dated_access(h):
+    org = h.seed['organisation_id']
+    workspace = h.workspace()
+    rota = f"/api/people-picker?workspace_id={workspace['id']}"
+    path = rota + '&day=2026-10-06'
+    batch = path + '&local_batch=true'
+    initial = h.get('coordinator', path)['people']
+    with transaction(h.app.state.engine, write=True) as db:
+        ids = add_local_people(db, h.seed, [
+            (f'Local {i:04}', date(2020, 1, 1) if i < 201 else date(2026, 10, 6))
+            for i in range(4001 - len(initial))])
+        _, *remote = other_department_people(db, org, *(['Remote namesake'] * 201))
+        db.get(m.Organisation, org).share_people_between_departments = True
+
+    first = h.get('coordinator', batch)
+    assert len(first['people']) == 4000 and first['has_more']
+    tail = h.get('coordinator', batch + '&offset=4000')
+    assert len(tail['people']) == 1 and not tail['has_more']
+    all_rows = first['people'] + tail['people']
+    assert {p['id'] for p in all_rows} == set(ids) | {p['id'] for p in initial}
+    assert all(set(p) == {'id', 'name'} for p in all_rows)
+    assert h.get('coordinator', batch + '&offset=1') == {
+        'people': all_rows[1:], 'sharing': True, 'has_more': False}
+    for suffix in ('', '&local_batch=true&limit=200'):
+        assert h.get('coordinator', path + suffix) == {
+            'people': all_rows[:200], 'sharing': True, 'has_more': True}
+    assert h.get('coordinator', batch + '&limit=1')['people'] == all_rows[:1]
+    h.get('coordinator', batch + '&limit=0', status=422)
+    h.get('coordinator', batch + '&limit=201', status=422)
+    search = h.get('coordinator', batch + '&q=Remote')
+    assert search['people'] == [{'id': pid, 'name': 'Remote namesake', 'ambiguous': True}
+                                for pid in sorted(remote)[:200]]
+    assert search['has_more']
+    earlier = h.get('coordinator', rota + '&day=2026-10-05&local_batch=true')
+    assert {p['id'] for p in earlier['people']} == set(ids[:201]) | {p['id'] for p in initial}
+    assert h.get('admin', '/api/people-picker?local_batch=true') == earlier
+    h.get('coordinator', rota + '&day=2026-10-11&local_batch=true', status=422)
+    h.get('staff', batch, status=403)
+    h.get('coordinator', '/api/people-picker?local_batch=true', status=403)
+
+
+def test_wide_local_batch_stops_consuming_the_cursor_at_the_first_omitted_name():
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    from sqlalchemy.engine.result import IteratorResult, SimpleResultMetaData
+    from apps.api.services.people import LOCAL_PICKER_BATCH_ROWS, picker_people
+
+    # A real SQLAlchemy result with a lazy source. Count consumed rows independently of driver buffering.
+    numbers = iter(range(LOCAL_PICKER_BATCH_ROWS + 1))
+    rows = IteratorResult(SimpleResultMetaData(['id', 'name']),
+                          ((f'00000000-0000-4000-8000-{i:012}', '𠀀' * 160) for i in numbers))
+    db = SimpleNamespace(execute=Mock(return_value=rows))
+    actor = SimpleNamespace(organisation_id=m.uid(), department_id=m.uid())
+    page = picker_people(db, actor, SimpleNamespace(share_people_between_departments=False),
+                         date(2026, 10, 6), search='', offset=0, limit=200, local_batch=True)
+    assert page['has_more'] and 200 < len(page['people']) < LOCAL_PICKER_BATCH_ROWS
+    assert next(numbers, None) == len(page['people']) + 1
+    assert rows.closed
+    assert 0 < db.execute.call_args.args[0].get_execution_options()['yield_per'] < LOCAL_PICKER_BATCH_ROWS
+
+
+def test_local_batch_splits_by_encoded_bytes_and_resumes_on_the_first_omitted_name(h):
+    from apps.api.services.people import LOCAL_PICKER_BATCH_BYTES
+
+    path = '/api/people-picker?local_batch=true'
+    existing = h.get('admin', path)['people']
+    names = [f'{i:04}' + '𠀀"' * 78 for i in range(700)]
+    with transaction(h.app.state.engine, write=True) as db:
+        ids = add_local_people(db, h.seed, [(name, date(2020, 1, 1)) for name in names])
+    first = h.get('admin', path)
+    assert first['has_more']
+    second = h.get('admin', path + f"&offset={len(first['people'])}")
+    assert not second['has_more']
+    expected = [{'id': pid, 'name': name} for pid, name in zip(ids, names, strict=True)]
+    assert first['people'] + second['people'] == expected + existing
+
+    def size(rows):
+        return len(json.dumps(rows, ensure_ascii=False, separators=(',', ':')).encode())
+
+    assert size(first['people']) <= LOCAL_PICKER_BATCH_BYTES < size(first['people'] + second['people'][:1])
+
+
 def test_session_picker_names_only_the_people_already_saved_on_that_session(h):
     rota = h.shift(h.workspace(), people=[h.seed['people'][0]])['workspace']
     shift = h.detail(rota)['shifts'][0]
@@ -144,6 +239,7 @@ def test_session_picker_names_only_the_people_already_saved_on_that_session(h):
     assert former_supervisor not in {row['id'] for row in choices['people']}
     assert choices['saved_people'] == {h.seed['people'][0]: expected_name,
                                       former_supervisor: 'Synthetic Saved Supervisor'}
+    assert h.get('coordinator', f"{path}&shift_id={shift['id']}&local_batch=true") == choices
     different = h.workspace('Another rota')
     denied = h.get('coordinator',
         f"/api/people-picker?workspace_id={different['id']}&day=2026-10-05&shift_id={shift['id']}", status=404)

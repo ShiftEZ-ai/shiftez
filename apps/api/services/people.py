@@ -2,6 +2,7 @@
 from threading import Lock
 from zoneinfo import ZoneInfo
 
+from pydantic_core import to_json
 from sqlalchemy import and_, func, or_, select
 
 from apps.api import models as m
@@ -66,7 +67,12 @@ def shared_people_matches(actor, day, *name_filters):
         matching.c.local_member.is_(False))
 
 
-def picker_people(db, actor, organisation, day, *, search, offset, limit):
+# Keep short local lists in one round trip and long Unicode names below 19s at 128 kbit/s uncompressed.
+LOCAL_PICKER_BATCH_ROWS = 4_000
+LOCAL_PICKER_BATCH_BYTES = 288 * 1024
+
+
+def picker_people(db, actor, organisation, day, *, search, offset, limit, local_batch=False):
     from .search import contains_literal, picker_search_ready, picker_search_terms, search_name_key
 
     P = m.Person
@@ -80,10 +86,27 @@ def picker_people(db, actor, organisation, day, *, search, offset, limit):
         choices = shared_people_matches(actor, day, *(contains_literal(name_key, search_name_key(term)) for term in terms))
     else:
         choices = select(P.id, P.display_name.label('name')).where(*department_people_on(actor, day))
+    batch = local_batch and not search
+    if batch:
+        limit = LOCAL_PICKER_BATCH_ROWS
     columns = choices.selected_columns
-    people = db.execute(choices.order_by(func.lower(columns.name), columns.id)
-                        .offset(offset).limit(limit + 1)).mappings().all()
-    return {'people': [dict(row) for row in people[:limit]], 'sharing': sharing, 'has_more': len(people) > limit}
+    query = choices.order_by(func.lower(columns.name), columns.id).offset(offset).limit(limit + 1)
+    if batch:
+        # A page of wide names can fill the byte budget well before the row limit.
+        query = query.execution_options(yield_per=1_000)
+    page = []
+    has_more = False
+    remaining = LOCAL_PICKER_BATCH_BYTES - 2  # JSON array brackets. Saved references travel separately.
+    with db.execute(query) as rows:
+        for row in rows.mappings():
+            person = dict(row)
+            if batch:
+                remaining -= len(to_json(person)) + bool(page)  # Comma between rows.
+            if len(page) == limit or (remaining < 0 and page):
+                has_more = True
+                break
+            page.append(person)
+    return {'people': page, 'sharing': sharing, 'has_more': has_more}
 
 
 def saved_session_people(db, actor, shift_id):

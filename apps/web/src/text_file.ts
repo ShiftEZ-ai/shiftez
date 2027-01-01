@@ -68,6 +68,8 @@ export async function asUtf8(file:File):Promise<{file:File;shown:HTMLElement|''}
 export interface TextFile extends Field{
   /** The text as shown. Throws while the file, its reading or an open question is not settled. */
   text():Promise<string>;
+  /** For live previews. A pending file or unanswered question invalidates an earlier result. */
+  currentText():string;
   /** "Read as Windows-1252.", or '' for UTF-8: for the preview that follows. */
   said():string;
 }
@@ -111,7 +113,7 @@ export function textFile(label:string,o:{accept:string;limit:number;tooLarge:str
     }catch(e){if(mine!==turn)return;const said=(e as Error).message;open=()=>said;f.input.setCustomValidity(said);f.input.reportValidity();}
   };
   f.input.addEventListener('change',()=>{const run=load();ready=run;void run.then(()=>{if(ready===run)ready=null;});});
-  return {...f,said:()=>chosen?readAs(chosen.encoding):'',async text(){
+  return {...f,said:()=>chosen?readAs(chosen.encoding):'',currentText:()=>!ready&&chosen&&!open()?chosen.text:'',async text(){
     // Pressed before the reading was on screen: what it shows has to be seen first.
     if(ready){await ready;if(status.children.length)throw new Error('Check the names, then press again.');}
     const problem=open();if(problem)throw new Error(problem);

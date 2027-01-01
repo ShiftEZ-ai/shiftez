@@ -15,7 +15,7 @@ ShiftEZ (`ShiftEZ-ai/shiftez`) is an open-source, multi-tenant shift & rota plan
 
 Define every shared concept once across backend and frontend—never duplicate domain logic, schemas, permissions, limits, or labels. Key canonical sources include (not limited to):
 
-- **Contracts:** `packages/contracts/schemas.py` generates `apps/web/src/generated.ts`, `apps/web/src/generated_tables.ts` and `packages/contracts/public-schemas.json` (`npm run contracts`). Never duplicate kinds, fields, limits, permissions, or `ROLE_NAMES` in web code.
+- **Contracts:** `npm run contracts` regenerates both web clients from `packages/contracts/schemas.py` and the API definitions. It updates `apps/web/src/generated.ts`, `apps/web/src/generated_tables.ts`, `apps/web-v2/src/contracts/`, `packages/contracts/public-schemas.json` and `packages/contracts/agent-tools.json`. Never duplicate kinds, fields, limits, permissions, or `ROLE_NAMES` in web code.
 - **Domain logic:** Shared scheduling, validation, scoring, and condition evaluation live once in `packages/domain` (e.g., `conditions.active_rules`, mirrored by `apps/web/src/conditions.ts`)—do not duplicate across `apps/api` and `apps/worker`.
 - **Branding & UI:** Brand strings live in `BRANDING_DEFAULTS` only; shared DOM helpers live in `apps/web/src/dom.ts` and design tokens in [DESIGN.md](DESIGN.md).
 - **Icons & marks:** All SVG icon paths live once in `apps/web/src/icons.ts` and pure marks/legend labels live once in `apps/web/src/marks.ts` (zero-DOM leaf modules imported by both app UI and standalone exports).
@@ -30,8 +30,8 @@ Define every shared concept once across backend and frontend—never duplicate d
 - **Build web:** `npm run build` (the compiled modules are in `.run/web-build/modules`; the build also adds one file per module, such as `dom.js`, so a browser test can import the running app's own modules. The app never loads those files, and the image has none)
 - **Run API + worker (dev):** `python scripts/dev.py` (requires `npm run build` first; initialize local DB with `python scripts/manage.py migrate` or `python scripts/manage.py init-demo`)
 - **Seed a synthetic department (local):** `python -m scripts.golden_department --local http://127.0.0.1:8000 --size s --shape clinic --seed 0` (sizes, shapes and the test helper: README, Synthetic Departments)
-- **Regenerate contracts:** `npm run contracts`
-- **Typecheck & contract check:** `npm run typecheck` · `npm run check`
+- **Regenerate contracts for both web clients:** `npm run contracts`
+- **Typecheck `apps/web`:** `npm run typecheck`. Use `npm run check` to also check both clients for contract drift.
 - **Lint:** `python -m ruff check .` (repo-wide clean bug/security rules; pull requests also enforce `E,B,UP,S` on added lines in changed Python files)
 - **Tenancy & web static checks:** `python -m scripts.check_tenancy` · `python scripts/check_web_import_cycles.py` · `python scripts/check_web_permission_literals.py` · `python scripts/check_web_save_base.py`
 - **Every screen, compared with a base commit:** `python scripts/route_screens.py against origin/main --out .run/screens` (build the web client first; `--only people,rules` for a few screens). The report is `.run/screens/report.html`; it also counts each screen's words, sentences and repeats at rest ([DESIGN.md](DESIGN.md), Quiet screens). Keep the pictures out of public CI artifacts; `--no-images` writes words and numbers only.

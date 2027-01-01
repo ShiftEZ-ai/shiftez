@@ -96,17 +96,53 @@ def may_name_swap(roles, person_id, swap_people):
     return bool(set(roles) & set(SWAP_NAME_READERS)) or (person_id is not None and person_id in swap_people)
 
 
-def neutral_rota_name(name):
-    """The rota label without the swappers' names that amendments stored before SW3-C-07 (new ones store none)."""
-    return str(name).partition(SWAP_SUFFIX)[0] if name else name
+def neutral_rota_names(db, labels):
+    """Only a matching, independently named workspace can vouch for words after the separator.
+
+    Follow consecutive swaps in one query, scoped to the same department. UNION stops cycles.
+    A missing source, inconsistent link or unmatched stored copy keeps the old conservative cut.
+    """
+    result = dict(labels)
+    ambiguous = [wid for wid, name in result.items() if name and SWAP_SUFFIX in name]
+    if not ambiguous:
+        return result
+    W, P, S = m.Workspace, m.Publication, m.SwapRequest
+    chain = select(W.id.label("requested"), W.id, W.department_id, W.base_publication_id, W.name).where(
+        W.id.in_(ambiguous)).cte(recursive=True)
+    c = chain.c
+    chain = chain.union(select(c.requested, W.id, W.department_id, W.base_publication_id, W.name)
+        .select_from(chain).join(S, S.workspace_id == c.id)
+        .join(P, (P.id == S.publication_id) & (P.id == c.base_publication_id))
+        .join(W, W.id == P.workspace_id).where(W.department_id == c.department_id))
+    own = dict(db.execute(select(chain.c.requested, chain.c.name).outerjoin(
+        S, S.workspace_id == chain.c.id).where(S.id.is_(None))).all())
+    for wid in ambiguous:
+        name, source = result[wid], own.get(wid)
+        if source and (name == source or name.startswith(source + SWAP_SUFFIX)):
+            result[wid] = source
+        else:
+            result[wid] = name.partition(SWAP_SUFFIX)[0]
+    return result
 
 
-def neutral_notification_title(title):
-    """A stored publication title ("<rota> · swap A ↔ B published") without the names; the outcome is kept."""
+def neutral_rota_name(db, workspace):
+    if not workspace.name or SWAP_SUFFIX not in workspace.name:
+        return workspace.name
+    return neutral_rota_names(db, {workspace.id: workspace.name})[workspace.id]
+
+
+def neutral_notification_title(title, own_name=None):
+    """Keep only verified rota words and known publication wording, even for cut legacy labels."""
     if not title or SWAP_SUFFIX not in title:
         return title
+    for before, after in (("", " published"), ("", " was replaced"), ("Your duties in ", " changed"),
+                          ("Your duty in ", " goes on")):
+        if title.startswith(before) and title.endswith(after):
+            label = title[len(before):-len(after)]
+            if own_name and (label == own_name or label.startswith(own_name + SWAP_SUFFIX)):
+                return before + own_name + after
     outcome = next((end for end in (" published", " was replaced", " changed") if title.endswith(end)), "")
-    return neutral_rota_name(title) + outcome
+    return title.partition(SWAP_SUFFIX)[0] + outcome
 
 
 def shortened(text, room):
@@ -120,7 +156,7 @@ def rota_names(db, roles, person_id, labels):
     A swap amendment says who swapped (from the owning swap row, never the stored label) only to the swap reviewers
     and the two swappers; everyone else reads the rota's own name.
     """
-    labels = dict(labels)
+    labels = neutral_rota_names(db, labels)
     swaps = {row.workspace_id: row for row in db.scalars(select(m.SwapRequest).where(
         m.SwapRequest.workspace_id.in_(labels)))} if labels else {}
     swaps = {wid: row for wid, row in swaps.items()
@@ -129,7 +165,7 @@ def rota_names(db, roles, person_id, labels):
     people = dict(db.execute(select(m.Person.id, m.Person.display_name).where(m.Person.id.in_(ids))).all()) if ids else {}
 
     def label(workspace_id, name):
-        base, row = neutral_rota_name(name), swaps.get(workspace_id)
+        base, row = name, swaps.get(workspace_id)
         if row is None:
             return base
         # Words, not an arrow: they keep who gives before who takes in whatever letters the names are written.

@@ -2168,7 +2168,7 @@ def named_supervisors(db, form):
 def swap_rota_name(db, publication, row):
     """Keep swap identities in the scoped request/audit, never in a shared rota label."""
     base = db.get(m.Workspace, publication.workspace_id)
-    return neutral_rota_name(base.name if base else f"Rota version {publication.sequence}")[:160]
+    return neutral_rota_name(db, base) if base else f"Rota version {publication.sequence}"
 
 
 def prepare(db, actor, row, value):

@@ -5518,7 +5518,7 @@ def lifecycle(db, actor, command, *, validation=None, shared_inputs=None):
         db.info.pop('_isolated_publication', None)
         from .common import neutral_rota_name
         outbox(db, actor, "publication:" + publication.id, "publication",
-               {"publication_id": publication.id, "sequence": sequence, "workspace_name": neutral_rota_name(workspace.name),
+               {"publication_id": publication.id, "sequence": sequence, "workspace_name": neutral_rota_name(db, workspace),
                 "supersedes_id": workspace.base_publication_id or publication.supersedes_id,
                 "replaces_publication_id": workspace.replaces_publication_id,
                 'person_changes': person_changes,

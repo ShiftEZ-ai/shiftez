@@ -9,13 +9,13 @@ from apps.api.db import transaction
 from apps.api.services.common import neutral_notification_title, rota_names
 from apps.worker.main import process_one
 from .governance_support import transition
-from .test_staff_swaps import fixed_clock, offered, source_pair  # noqa: F401 (autouse clock)
+from .test_staff_swaps import _build_source_pair, fixed_clock, offered, source_pair  # noqa: F401 (autouse clock)
 
 SUFFIX = ' · swap '
 
 
-def published_swap(h):
-    pid, first, second, _ = source_pair(h, third=True)
+def published_swap(h, source=None):
+    pid, first, second, _ = source or source_pair(h, third=True)
     row = offered(h, pid, first)
     row = transition(h, row, 'counteroffer', 'staff_two', {'assignment_id': second, 'reason': 'Offer this exact duty'})['swap']
     row = transition(h, row, 'confirm')['swap']
@@ -143,3 +143,37 @@ def test_a_shortened_name_says_so_and_a_label_that_fits_is_left_alone(kind, betw
                 else:
                     shorter, longer = sorted(((first, giver), (second, taker)), key=lambda pair: len(pair[0]))
                     assert longer[1] != longer[0] and (shorter[1] == shorter[0] or len(shorter[0]) > room // 2), label
+
+
+def test_rota_words_survive_publication_and_swap_but_stored_people_do_not(h):
+    name = 'Ward · swap week October'
+    source = _build_source_pair(h, third=True, name=name)
+    original = source[3]['workspace']
+    assert original['name'] == name
+    assert h.detail(original['id'])['workspace']['name'] == name
+    swap, pid = published_swap(h, source)
+    first, second = names(h)
+    wid = swap['workspace_id']
+    assert h.detail(wid)['workspace']['name'] == f'{name}{SUFFIX}{first} with {second}'
+    assert h.get('staff_three', '/api/publications/' + pid)['snapshot']['workspace']['name'] == name
+    with transaction(h.app.state.engine, write=True) as db:
+        assert db.get(m.Workspace, wid).name == name
+        event = db.scalar(select(m.Outbox.id).where(m.Outbox.event_key == 'publication:' + pid))
+        reader = h.seed['identities']['staff_three']
+        note = db.scalar(select(m.Notification).where(m.Notification.outbox_id == event,
+                                                      m.Notification.identity_id == reader))
+        # Unchanged colleagues may not receive the publication. Seed the earlier stored notice explicitly.
+        if note is None:
+            note = m.Notification(outbox_id=event, identity_id=reader, title=name + ' published', message='The rota is final.')
+            db.add(note)
+            db.flush()
+        note_id = note.id
+    for stored, expected in ((name, name), (name[:-3], 'Ward'), (name + SUFFIX + first + ' ↔ ' + second, name),
+                             (name + SUFFIX + first[:4], name)):
+        with transaction(h.app.state.engine, write=True) as db:
+            db.get(m.Workspace, wid).name = stored
+            db.get(m.Notification, note_id).title = stored + ' published'
+        with transaction(h.app.state.engine) as db:
+            assert rota_names(db, (), None, {wid: stored})[wid] == expected
+        titles = {n['id']: n['title'] for n in h.get('staff_three', '/api/notifications')['notifications']}
+        assert titles[note_id] == expected + ' published'

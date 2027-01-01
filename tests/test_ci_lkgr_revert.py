@@ -1071,8 +1071,12 @@ case "$1 $2" in
   "pr create") [[ -z "$PR_CREATE_FAILS" ]] && echo https://example.test/pull/1 ;;
   "issue create") echo https://example.test/issues/1 ;;
   "issue close") [[ "$3" != "$CLOSE_FAILS" ]] ;;
-  "api --paginate"*) [[ -z "$JOBS_FAIL" ]] && echo "$JOBS_JSON" ;;
-  "api "*) [[ -z "$API_FAILS" ]] && echo "$API_ANSWER" ;;
+  "api "*)
+    if [[ "$2 $3" == "--paginate --slurp" ]]; then
+      [[ -z "$JOBS_FAIL" ]] && echo "$JOBS_JSON"
+    else
+      [[ -z "$API_FAILS" ]] && echo "$API_ANSWER"
+    fi ;;
 esac
 """
 

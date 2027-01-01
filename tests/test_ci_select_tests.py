@@ -1,5 +1,6 @@
 """A pull request runs the invariant guards, the tests it changes and the tests closest to its changed code."""
 from collections import defaultdict
+from fnmatch import fnmatchcase
 import io
 import json
 import os
@@ -2325,7 +2326,8 @@ def test_workflow_scripts_never_interpolate_expressions():
 
 @pytest.mark.parametrize("job", ["tests", "browser"])
 def test_only_failed_main_shards_upload_their_failed_tests(job):
-    steps = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))["jobs"][job]["steps"]
+    jobs = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))["jobs"]
+    steps = jobs[job]["steps"]
     main_push = "github.event_name == 'push' && github.ref == 'refs/heads/main'"
     run, = [step for step in steps if step.get("name") == "Run shard"]
     assert run["env"]["CI_FAILED_NODEIDS"] == (
@@ -2333,7 +2335,13 @@ def test_only_failed_main_shards_upload_their_failed_tests(job):
         "runner.temp, github.job, matrix.shard) || '' }}")
     note, upload = steps[steps.index(run) + 1:][:2]
     assert note["if"] == upload["if"] == f"failure() && {main_push}"
-    assert upload["with"]["name"] == "failed-nodeids-${{ github.job }}-${{ matrix.shard }}"
+    # On "Re-run failed jobs", a now-passing shard leaves its old artifact behind.
+    download, = [step for step in jobs["red-main-guard"]["steps"] if step.get("id") == "download"]
+    pattern = download["with"]["pattern"].replace("${{ github.run_attempt }}", "2")
+    name = upload["with"]["name"].replace("${{ github.job }}", job)
+    assert fnmatchcase(name.replace("${{ github.run_attempt }}", "2").replace("${{ matrix.shard }}", "1"), pattern)
+    assert not fnmatchcase(name.replace("${{ github.run_attempt }}", "1").replace("${{ matrix.shard }}", "2"), pattern)
+    assert upload["with"]["name"] == "failed-nodeids-${{ github.run_attempt }}-${{ github.job }}-${{ matrix.shard }}"
     # The guard tells the shards apart by the file names, because a single artifact gets no folder of its own.
     assert upload["with"]["path"] == "${{ runner.temp }}/failed-nodeids-${{ github.job }}-${{ matrix.shard }}.txt"
     assert note["run"] == 'touch "$RUNNER_TEMP/failed-nodeids-$GITHUB_JOB-$SHARD.txt"'

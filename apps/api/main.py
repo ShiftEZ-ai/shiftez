@@ -510,9 +510,6 @@ def create_app(settings: Settings | None = None, engine=None):
         if request.method == "POST" and template in {"/api/system/monitor-events", "/api/billing/notices/{organisation_id}/{token}"}:
             metrics.REGISTRY.inc("webhook_events", labels={"route": template,
                                                            "outcome": "accepted" if status < 400 else "rejected"})
-        if organisation_id and template.startswith("/api/"):
-            metrics.REGISTRY.inc("organisation_resource_requests", labels={"organisation_id": organisation_id,
-                                                                           "route": template})
         level = logging.INFO if client_aborted else logging.ERROR if status >= 500 else logging.WARNING if status >= 400 else logging.INFO
         log.log(level, "client_aborted" if client_aborted else "http_request", extra=fields)
         if reason := legacy_web_client(request, path):

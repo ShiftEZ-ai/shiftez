@@ -106,22 +106,16 @@ def test_metrics_endpoint_rejects_malformed_authorization_bytes_without_raising(
         assert route.endpoint(request).status_code == 401
 
 
-def test_http_method_metrics_use_other_bucket_without_suppressing_known_methods(
-    monkeypatch,
-):
-    from apps.api import metrics
-
+@pytest.fixture
+def small_registry(monkeypatch):
     registry = MetricsRegistry(max_series=2)
-    registry.register(
-        "http_requests", "counter",
-        ("method", "route", "status_class", "organisation_id"),
-    )
-    registry.register(
-        "http_request_duration_seconds", "histogram",
-        ("method", "route", "status_class"),
-    )
+    for name, (kind, labels, buckets) in REGISTRY._definitions.items():
+        registry.register(name, kind, labels, buckets=buckets)
     monkeypatch.setattr(metrics, "REGISTRY", registry)
+    return registry
 
+
+def test_http_method_metrics_use_other_bucket_without_suppressing_known_methods(small_registry):
     assert normalize_http_method("GET") == "GET"
     assert normalize_http_method("custom-method") == "OTHER"
     for index in range(500):
@@ -132,29 +126,43 @@ def test_http_method_metrics_use_other_bucket_without_suppressing_known_methods(
         method="GET", route="/health/live", status=405, duration=0.01,
     )
 
-    output = registry.render()
+    output = small_registry.render()
     assert 'method="OTHER"' in output
     assert 'method="GET"' in output
     assert 'method="ATTACKER-' not in output
     assert output.count('http_requests_total{') == 2
 
 
-def test_worker_metrics_use_only_kind_outcome_and_organisation_id_labels(monkeypatch):
-    registry = MetricsRegistry()
-    for name, (kind, labels, buckets) in REGISTRY._definitions.items():
-        registry.register(name, kind, labels, buckets=buckets)
-    monkeypatch.setattr(metrics, "REGISTRY", registry)
+def test_tenant_saturation_preserves_first_http_error_and_worker_failure_retry(small_registry):
+    for index, status in enumerate((200, 200, 503), start=1):
+        tenant = f"00000000-0000-4000-8000-{index:012d}"
+        metrics.observe_request(method="GET", route="/api/jobs", status=status, duration=0.01, organisation_id=tenant)
+        record_worker_job("validation", 0.2, "failed" if status == 503 else "succeeded", tenant, attempts=2)
+
+    output = small_registry.render().splitlines()
+    assert 'http_requests_total{method="GET",route="/api/jobs",status_class="5xx"} 1' in output
+    assert 'http_requests_total{method="GET",route="/api/jobs",status_class="2xx"} 2' in output
+    assert 'worker_retry_events_total{kind="validation",outcome="failed"} 1' in output
+    assert 'worker_retry_events_total{kind="validation",outcome="succeeded"} 2' in output
+    assert [line for line in output if line.startswith("organisation_resource_requests_total{")] == [
+        f'organisation_resource_requests_total{{organisation_id="00000000-0000-4000-8000-{index:012d}",route="/api/jobs"}} 1'
+        for index in (1, 2)
+    ]
+    assert sum(line.startswith("worker_job_attempts_total{") for line in output) == 2
+
+
+def test_worker_metrics_use_only_kind_outcome_and_organisation_id_labels(small_registry):
     record_worker_queue(3, 4.5)
     record_worker_job("validation", 0.2, "succeeded", "00000000-0000-4000-8000-000000000001")
     record_worker_job("validation", 0.2, "succeeded", "00000000-0000-4000-8000-000000000001", attempts=2)
-    output = registry.render()
+    output = small_registry.render()
     assert 'worker_queue_depth{queue="jobs"} 3' in output
     assert 'worker_queue_age_seconds{queue="jobs"} 4.5' in output
     assert 'worker_job_attempts_total{kind="validation",outcome="succeeded",organisation_id="00000000-0000-4000-8000-000000000001"} 2' in output
-    assert 'worker_retry_events_total{kind="validation",outcome="succeeded",organisation_id="00000000-0000-4000-8000-000000000001"} 1' in output
+    assert 'worker_retry_events_total{kind="validation",outcome="succeeded"} 1' in output
     assert "customer" not in output
     record_worker_queue(0, None)
-    assert 'worker_queue_age_seconds{queue="jobs"} 0' in registry.render()
+    assert 'worker_queue_age_seconds{queue="jobs"} 0' in small_registry.render()
 
 
 def test_series_caps_are_independent_and_preserve_large_counter_precision():

@@ -155,10 +155,12 @@ def metrics_token_matches(authorization: str, configured_token: str) -> bool:
     return secrets.compare_digest(presented, expected)
 
 
+_HTTP_LABELS = ("method", "route", "status_class")
+_JOB_LABELS = ("kind", "outcome")
 REGISTRY = MetricsRegistry()
 for _name, _kind, _labels in (
-    ("http_requests", "counter", ("method", "route", "status_class", "organisation_id")),
-    ("http_request_duration_seconds", "histogram", ("method", "route", "status_class")),
+    ("http_requests", "counter", _HTTP_LABELS),
+    ("http_request_duration_seconds", "histogram", _HTTP_LABELS),
     ("auth_attempts", "counter", ("outcome",)),
     ("rate_limit_events", "counter", ("route", "outcome")),
     ("webhook_events", "counter", ("route", "outcome")),
@@ -173,8 +175,8 @@ for _name, _kind, _labels in (
     ("worker_queue_age_seconds", "gauge", ("queue",)),
     ("worker_delivery_backlog", "gauge", ("channel", "state")),
     ("worker_job_duration_seconds", "histogram", ("kind",)),
-    ("worker_job_attempts", "counter", ("kind", "outcome", "organisation_id")),
-    ("worker_retry_events", "counter", ("kind", "outcome", "organisation_id")),
+    ("worker_job_attempts", "counter", (*_JOB_LABELS, "organisation_id")),
+    ("worker_retry_events", "counter", _JOB_LABELS),
 ):
     REGISTRY.register(_name, _kind, _labels)
 
@@ -185,8 +187,10 @@ def observe_request(*, method: str, route: str, status: int, duration: float, or
         "route": route,
         "status_class": f"{status // 100}xx",
     }
-    REGISTRY.inc("http_requests", labels={**labels, "organisation_id": organisation_id or "none"})
+    REGISTRY.inc("http_requests", labels=labels)
     REGISTRY.observe("http_request_duration_seconds", duration, labels=labels)
+    if organisation_id and route.startswith("/api/"):
+        REGISTRY.inc("organisation_resource_requests", labels={"organisation_id": organisation_id, "route": route})
 
 
 def scrape(request, token, engine, *, refresh=None):
@@ -224,8 +228,8 @@ def record_worker_queue(depth: int, age_seconds: float | None, *, queue="jobs"):
 
 
 def record_worker_job(kind: str, duration: float, outcome: str, organisation_id=None, *, attempts=1):
-    labels = {"kind": kind, "outcome": outcome, "organisation_id": organisation_id or "none"}
+    labels = {"kind": kind, "outcome": outcome}
     REGISTRY.observe("worker_job_duration_seconds", max(0, duration), {"kind": kind})
-    REGISTRY.inc("worker_job_attempts", labels=labels)
+    REGISTRY.inc("worker_job_attempts", labels={**labels, "organisation_id": organisation_id or "none"})
     if attempts > 1:
         REGISTRY.inc("worker_retry_events", labels=labels)

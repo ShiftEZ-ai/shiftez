@@ -127,10 +127,21 @@ def _next_due(row, day):
     return starts if starts <= day and (row.ends_on is None or starts < row.ends_on) else None
 
 
+def _due_lines(db, row, people, starts, tax_rate_bp, paused=None):
+    ends = period(row.activated_on, row.terms['interval'], starts)[1]
+    before = (_previous_charge(db, row.organisation_id, row.agreement - 1, starts)
+              if starts == row.activated_on else None)
+    return ends, _lines(row.terms, people, before, starts, ends, tax_rate_bp, paused)
+
+
 def quote_amounts(db, row, terms, people, starts, ends, tax_rate_bp):
     """Never omit or invent an invoice that choosing the plan would issue first."""
-    require(_next_due(row, starts) is None, 'INVOICES_PENDING',
-            'The current plan has unprocessed periods. Try again after invoicing finishes.', 409)
+    if (due := _next_due(row, starts)) is not None:
+        # A plan change catches up every period at today's headcount. Only the first can also carry a credit,
+        # so if it has no lines, neither does any later period, even when invoicing was never set up.
+        _, pending = _due_lines(db, row, people, due, tax_rate_bp)
+        require(not pending, 'INVOICES_PENDING',
+                'The current plan has unprocessed periods. Try again after invoicing finishes.', 409)
     before = _previous_charge(db, row.organisation_id, row.agreement, starts)
     lines = _lines(terms, people, before, starts, ends, tax_rate_bp)
     totals = _totals(lines)
@@ -191,12 +202,9 @@ def issue_due(db, organisation_id, day, paused=None):
         settings = settings or _settings(db, lock=True)
         if settings is None:
             return 0
-        ends = period(row.activated_on, row.terms['interval'], starts)[1]
-        before = (_previous_charge(db, organisation_id, row.agreement - 1, starts)
-                  if starts == row.activated_on else None)
         if people is None:  # Catch-up periods all use the count on the issue day.
             people = _count(db, organisation_id, 'people', day) if row.terms['person_price_minor'] else 0
-        lines = _lines(row.terms, people, before, starts, ends, settings.tax_rate_bp, paused)
+        ends, lines = _due_lines(db, row, people, starts, settings.tax_rate_bp, paused)
         if lines:
             _issue(db, row, settings, starts, ends, day, lines)
             issued += 1

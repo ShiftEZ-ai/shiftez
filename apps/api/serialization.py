@@ -1337,15 +1337,13 @@ def job_run_context(snapshot):
             'basis': 'frozen_workspace_and_selected_duties'}
 
 
-def schedule_projection(data):
-    session, participant = SCHEDULE_DETAIL_FIELDS['session'], SCHEDULE_DETAIL_FIELDS['participant']
-    shifts = [{**{key: value for key, value in row.items() if key not in session},
-               'participants': [{key: value for key, value in p.items() if key not in participant}
-                                for p in row['participants']]} for row in data['shifts']]
-    workspace = data['workspace']
-    if isinstance(workspace.get('validation'), dict):
-        workspace = {**workspace, 'validation': schedule_check(workspace['validation'])}
-    return {**data, 'workspace': workspace, 'shifts': shifts}
+_SCHEDULE_SESSION_DETAILS = frozenset(SCHEDULE_DETAIL_FIELDS['session'])
+_SCHEDULE_PARTICIPANT_DETAILS = frozenset(SCHEDULE_DETAIL_FIELDS['participant'])
+
+
+def schedule_projection(data, *, compact=False, shared=False):
+    """Project reader-visible rows directly into the requested Schedule representation."""
+    return _shift_payload(data, field='shifts', schedule=True, compact=compact, shared=shared)
 
 
 _COMPACT_SHIFT_CORE_FIELDS = (
@@ -1401,6 +1399,21 @@ def compact_shifts_payload(data, *, field='shifts', shared=False):
     rows = data.get(field) if isinstance(data, dict) else None
     if not isinstance(rows, list) or not rows:
         return data
+    return _shift_payload(data, field=field, schedule=False, compact=True, shared=shared)
+
+
+def _omit_defaults(rows, defaults):
+    # Only fresh staging dictionaries reach here. Every selected key exists on every row.
+    if defaults:
+        for row in rows:
+            for key, token in defaults.items():
+                if _compact_default_token(row[key]) == token:
+                    del row[key]
+
+
+def _shift_payload(data, *, field, schedule, compact, shared):
+    rows = data[field]
+    excluded = _SCHEDULE_SESSION_DETAILS if schedule else ()
     types, type_idx, series, series_idx = [], {}, [], {}
 
     def intern(value, table, index):
@@ -1421,11 +1434,13 @@ def compact_shifts_payload(data, *, field='shifts', shared=False):
     for shift in rows:
         out = {}
         for key, value in shift.items():
-            if key == 'type_snapshot' and type(value) is dict:
+            if key in excluded:
+                continue
+            if compact and key == 'type_snapshot' and type(value) is dict:
                 out['_t'] = intern(value, types, type_idx)
-            elif key == 'series_snapshot' and type(value) is dict:
+            elif compact and key == 'series_snapshot' and type(value) is dict:
                 out['_s'] = intern(value, series, series_idx)
-            elif key == 'participants' and type(value) is list and value:
+            elif not schedule and key == 'participants' and type(value) is list and value:
                 p_list = []
                 for p in value:
                     if type(p) is dict:
@@ -1437,18 +1452,27 @@ def compact_shifts_payload(data, *, field='shifts', shared=False):
                 out['participants'] = p_list
             else:
                 out[key] = value
+        if schedule:
+            # Replacing the value retains the original key position on the wire.
+            parts = [{k: v for k, v in p.items() if k not in _SCHEDULE_PARTICIPANT_DETAILS}
+                     for p in shift['participants']]
+            out['participants'] = parts
+            if compact and parts:
+                all_participants.extend(parts)
         staged.append(out)
+
+    result = {**data, field: staged}
+    if schedule:
+        workspace = data['workspace']
+        if isinstance(workspace.get('validation'), dict):
+            result['workspace'] = {**workspace, 'validation': schedule_check(workspace['validation'])}
+    if not compact or not staged:
+        return result
 
     defaults_tok = _pick_row_defaults(staged, exclude=_COMPACT_SHIFT_CORE_FIELDS)
     p_defaults_tok = _pick_row_defaults(all_participants, exclude=_COMPACT_PARTICIPANT_CORE_FIELDS)
-    if p_defaults_tok:
-        for shift in staged:
-            if type(parts := shift.get('participants')) is list and parts:
-                shift['participants'] = [
-                    {pk: pv for pk, pv in p.items() if pk not in p_defaults_tok or _compact_default_token(pv) != p_defaults_tok[pk]}
-                    if type(p) is dict else p for p in parts]
-    compact_rows = ([{k: v for k, v in s.items() if k not in defaults_tok or _compact_default_token(v) != defaults_tok[k]}
-                     for s in staged] if defaults_tok else staged)
+    _omit_defaults(staged, defaults_tok)
+    _omit_defaults(all_participants, p_defaults_tok)
     wire = {'v': 1, 'field': field}
     if types:
         wire['types'] = types
@@ -1458,7 +1482,8 @@ def compact_shifts_payload(data, *, field='shifts', shared=False):
         wire['defaults'] = {k: _compact_default_value(tok) for k, tok in defaults_tok.items()}
     if p_defaults_tok:
         wire['p_defaults'] = {k: _compact_default_value(tok) for k, tok in p_defaults_tok.items()}
-    return {**data, field: compact_rows, '_shift_wire': wire}
+    result['_shift_wire'] = wire
+    return result
 
 
 def without_round_evidence(check):

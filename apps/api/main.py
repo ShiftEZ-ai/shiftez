@@ -2286,11 +2286,16 @@ def create_app(settings: Settings | None = None, engine=None):
 
     @app.get("/api/policies")
     def policies_list(request: Request, status: str = Query("retired", pattern="^(retired|active|proposed)$"), effective: bool = False,
-                      limit: int = Query(4000, ge=1, le=4000), offset: int = Query(0, ge=0)):
+                      limit: int = Query(4000, ge=1, le=4000), offset: int = Query(0, ge=0),
+                      policy_id: str | None = Query(None, pattern=r'^[^\x00]*$')):
         with transaction(engine) as db:
             actor = actor_for(request, db)
             require_catalogue_read(actor, 'policies')
-            rows = list(db.scalars(select(m.Policy).where(m.Policy.department_id == actor.department_id, m.Policy.status == status).order_by(m.Policy.id).offset(offset).limit(limit + 1)))
+            query = select(m.Policy).where(m.Policy.department_id == actor.department_id, m.Policy.status == status)
+            # A finding can name a scheduling fact instead. Non-policy identifiers must yield an empty page.
+            if policy_id is not None:
+                query = query.where(m.Policy.id == policy_id)
+            rows = list(db.scalars(query.order_by(m.Policy.id).offset(offset).limit(limit + 1)))
             has_more, rows = len(rows) > limit, rows[:limit]
             from .services.scoring_defaults import seeded_rows
             from .services.policies import pending_transition_approvals, policy_versions

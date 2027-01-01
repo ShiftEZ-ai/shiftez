@@ -126,8 +126,29 @@ def test_history_can_read_effective_converted_sources_without_renaming_evidence(
     effective = history['effective'][source['id']]
     assert effective['id'] == source['id'] and effective['status'] == 'active'
     assert effective['definition']['rule'] == source['definition']['rule']
+    path = '/api/policies?effective=true&policy_id=' + source['id']
+    assert h.get('auditor', path) == {**history, 'policies': [stored], 'effective': {source['id']: effective}}
+    empty = {**history, 'policies': [], 'effective': {}}
+    assert h.get('auditor', path + '&offset=1') == {**empty, 'offset': 1}
+    assert h.get('auditor', path + '&status=active') == empty
+    assert h.get('auditor', '/api/policies?effective=true&policy_id=fact-1') == empty
+    h.get('staff', path, status=403)
     assert 'effective' not in h.get('auditor', '/api/policies?status=retired')
     h.get('staff', '/api/policies?status=retired&effective=true', status=403)
+
+
+def test_policy_filter_preserves_status_and_selects_before_paging(h):
+    from .test_rule_templates import propose
+
+    active = h.policy({'kind': 'min_rest', 'hours': 10})
+    proposals = [propose(h, {'kind': 'min_rest', 'hours': n}) for n in (11, 12)]
+    for status, policy in [('active', active), ('proposed', max(proposals, key=lambda p: p['id']))]:
+        path = '/api/policies?status=' + status
+        page = h.get('auditor', path)
+        expected = next(p for p in page['policies'] if p['id'] == policy['id'])
+        assert h.get('auditor', path + '&limit=1&policy_id=' + policy['id']) == {
+            'policies': [expected], 'offset': 0, 'limit': 1, 'has_more': False}
+        assert not h.get('auditor', '/api/policies?policy_id=' + policy['id'])['policies']
 
 
 def preview(h, proof=True):

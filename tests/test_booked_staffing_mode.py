@@ -203,12 +203,7 @@ def test_retained_or_changed_booking_uses_selected_mode(kind, offer, mode):
     assert validation.evaluate(draft)['valid']
 
 
-@pytest.mark.parametrize('kind', ['lead', 'handover'])
-@pytest.mark.parametrize('rotation_mode', ['overtime', 'regular'])
-@pytest.mark.parametrize('offer', [False, True])
-def test_chosen_booking_must_qualify_after_rotation_change(kind, rotation_mode, offer):
-    # Both forms qualify at the start of the night. Only the direct grant lasts
-    # until the other duty starts. Without a new offer, only a kept seat may use OT.
+def _night_rotation(kind, rotation_mode):
     data = _pair(kind, 0, rotation_mode, rotation=True)
     first, second = data['shifts']
     [p] = first['participants']
@@ -221,6 +216,18 @@ def test_chosen_booking_must_qualify_after_rotation_change(kind, rotation_mode, 
     data['rotations'][0]['ends_on'] = '2026-10-02'
     data['eligibilities'].append({**data['eligibilities'][0], 'id': _id('other-mode'), 'person_id': p['person_id'],
                                   'duty_mode': 'regular' if rotation_mode == 'overtime' else 'overtime'})
+    return data
+
+
+@pytest.mark.parametrize('kind', ['lead', 'handover'])
+@pytest.mark.parametrize('rotation_mode', ['overtime', 'regular'])
+@pytest.mark.parametrize('offer', [False, True])
+def test_chosen_booking_must_qualify_after_rotation_change(kind, rotation_mode, offer):
+    # Both forms qualify at the start of the night. Only the direct grant lasts
+    # until the other duty starts. Without a new offer, only a kept seat may use OT.
+    data = _night_rotation(kind, rotation_mode)
+    first = data['shifts'][0]
+    [p] = first['participants']
     if kind == 'handover':
         data['policies'][0]['definition']['rule'].update(from_start='23:00', to_start='00:00', from_days_before=1)
     if offer:
@@ -294,3 +301,114 @@ def test_lead_marks_follow_each_booking_even_on_leave(mode, reverse, governed):
     assert {p['person_id']: p['team_lead'] for p in marked['participants']} == {
         extra['person_id']: mode == 'overtime', regular['person_id']: True}
     assert data == before
+
+
+def _ordered_night(rotation_mode, end_time):
+    data = _night_rotation('lead', rotation_mode)
+    first, peer = data['shifts']
+    [p], [q] = first['participants'], peer['participants']
+    q.update(team_lead=True, start=first['start'])
+    peer['start'] = first['start']
+    policy = data['policies'][0]['definition']
+    policy['scope'].update(start_time='00:00', end_time=end_time)
+    policy['rule']['selection_order'] = [
+        {'conditions': [{'field': 'person_ids', 'values': [seat['person_id']]}]} for seat in (p, q)]
+    _offer(data)
+    return data
+
+
+def _pinned_status(data, overtime, retain):
+    first = data['shifts'][0]
+    p = first['participants'][0]
+    prepared = cp_sat._prepare(data, 5, 1, SolverControl(), GenerationOptions(mode='rebalance'),
+                               True, False, deterministic=True)
+    key = first['id'], p['person_id']
+    model = prepared['model']
+    model.add(prepared['choices'][key] == 1)
+    model.add(prepared['overtime_choices'][key] == int(overtime))
+    model.add(prepared['lead_vars'][key] == int(p['team_lead']))
+    [stay] = [model.get_bool_var_from_proto_index(i) for i, var in enumerate(model.proto.variables)
+              if var.name == 'stays_as_booked']
+    model.add(stay == int(retain))
+    solver = cp_model.CpSolver()
+    solver.parameters.num_workers = 1
+    return solver.solve(model)
+
+
+@pytest.mark.parametrize('rotation_mode', ['regular', 'overtime'])
+@pytest.mark.parametrize('overtime', [False, True])
+@pytest.mark.parametrize('retain', [False, True])
+@pytest.mark.parametrize('end_time', ['00:30', '23:30'])
+def test_lead_order_uses_one_selected_booking_across_windows(rotation_mode, overtime, retain, end_time):
+    data = _ordered_night(rotation_mode, end_time)
+    first, peer = data['shifts']
+    [p], [q] = first['participants'], peer['participants']
+    data['shifts'] = [first]
+    data['focus_ids'] = [first['id']]
+    p.update(team_lead=False, overtime=overtime if retain else not overtime)
+    first['participants'].append(q)
+    typ = first['assignment_type_id']
+    for definition in (data['types'][typ]['definition'], first['type_snapshot']['definition']):
+        [row] = definition['requirements']
+        definition['requirements'] = [{**row, 'to_minute': 60, 'minimum': 2, 'maximum': 2},
+                                      {**row, 'from_minute': 60, 'minimum': 1, 'maximum': 2}]
+    windows = leadership.requirements(data, first, first['start'], first['end'])
+    assert len(windows) == (1 if end_time == '00:30' else 2)
+
+    # The rotation expires at midnight. Only the other mode displaces the fixed lead.
+    actual = deepcopy(data)
+    booked = actual['shifts'][0]['participants'][0]
+    booked['overtime'] = overtime
+    if not retain:
+        booked.pop('override_reason')
+    allowed = overtime == (rotation_mode == 'overtime')
+    checked = validation.evaluate(actual)
+    assert checked['valid'] is allowed, validation.finding_observations(checked)
+    if not allowed:
+        assert {'LEAD_NOT_QUALIFIED', 'LEAD_GAP'} <= {
+            row['code'] for row in validation.finding_observations(checked)}
+
+    assert _pinned_status(data, overtime, retain) == (cp_model.OPTIMAL if allowed else cp_model.INFEASIBLE)
+
+
+@pytest.mark.parametrize('overtime', [False, True])
+def test_ordered_lead_must_qualify_even_when_peer_already_covers_minimum(overtime):
+    data = _ordered_night('regular', '23:30')
+    data['policies'][0]['definition']['rule']['maximum'] = 2
+    actual = deepcopy(data)
+    actual['shifts'][0]['participants'][0]['overtime'] = overtime
+    checked = validation.evaluate(actual)
+    assert checked['valid'] is overtime
+    if not overtime:
+        assert {f['code'] for f in validation.finding_observations(checked)} == {'LEAD_NOT_QUALIFIED'}
+    assert _pinned_status(data, overtime, retain=overtime) == (cp_model.OPTIMAL if overtime else cp_model.INFEASIBLE)
+
+
+@pytest.mark.parametrize('mode', ['regular', 'overtime'])
+@pytest.mark.parametrize('overtime', [False, True])
+def test_nomination_checks_the_booked_service_mode(mode, overtime):
+    data = _pair('lead', 0, mode, overtime=overtime)
+    duty = data['shifts'][0]
+    [p] = duty['participants']
+    eligible = overtime == (mode == 'overtime')
+    failures = leadership.nomination_failures(data, duty, p, boundaries=())
+    assert [f['code'] for f in failures] == ([] if eligible else ['NOT_ELIGIBLE'])
+
+
+@pytest.mark.parametrize('mode,overtime', [('regular', True), ('overtime', False)])
+def test_lead_gap_explains_service_rejection_in_booked_mode(mode, overtime):
+    data = _pair('lead', 0, mode, overtime=overtime)
+    [gap] = [row for row in validation.finding_observations(validation.evaluate(data))
+             if row['code'] == 'LEAD_GAP']
+    assert gap['detail']['lead_rejection_dimensions'] == [{'code': 'service_eligibility', 'count': 1}]
+
+
+@pytest.mark.parametrize('overtime', [False, True])
+def test_prospective_nominee_uses_proposed_duty_mode(overtime):
+    data = _pair('lead', 0)
+    duty = data['shifts'][0]
+    duty['overtime'] = overtime
+    person = duty['participants'].pop()['person_id']
+    candidate = {'person_id': person, 'start': duty['start'], 'end': duty['end']}
+    failures = leadership.nomination_failures(data, duty, candidate, boundaries=())
+    assert [f['code'] for f in failures] == ([] if overtime else ['NOT_ELIGIBLE'])

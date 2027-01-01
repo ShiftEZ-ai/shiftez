@@ -2566,16 +2566,26 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
                 if not leadership.covers_required(data, participants[sid, pid], shift):
                     model.add(lead_terms[sid, pid] == 0).with_name('duty:' + sid)
 
+    def qualifying_lead_choice(sid, pid, windows):
+        # Each seat's forms are mutually exclusive. One selected booking must qualify
+        # throughout, including when only the retained form carries an override.
+        forms = staffing_forms(sid, pid)
+        eligible = [x for p, x in forms if leadership.available_throughout(
+            data, shift_lookup[sid], p, windows, overlap_pairs=data['_kept_double_booked'])]
+        if not eligible:
+            return 0
+        return choices[sid, pid] if len(eligible) == len(forms) else sum(eligible)
+
     @cache
     def enforce_lead_order(sid, a, b):
         if sid not in ordered_lead_duties:
             return {}
         shift = shift_lookup[sid]
         lead = leadership.summary(data, shift, a, b)
-        # Whole-duty tiers inspect the bookings on the duty, including editable alternatives.
         available = present_at(shift, a, b, True)
-        trial = {**shift, 'participants': [p for pid in available for p, _ in staffing_forms(sid, pid)]}
-        pool, orders = leadership.lead_order(data, trial, a, b, (participants[sid, pid] for pid in available), lead)
+        # For editable duties the solver must bind availability to the chosen form below.
+        pool, orders = leadership.lead_order(data, shift, a, b, (participants[sid, pid] for pid in available),
+                                             lead, tiers_only=sid in editable)
         memberships = {}
         for requirement, groups in orders:
             key = leadership.requirement_key(requirement)
@@ -2585,12 +2595,18 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
             memberships[key] = set().union(*groups)
             for pid in sorted(pool - memberships[key]):
                 model.add(lead_terms[sid, pid] == 0).with_name('duty:' + sid)
+            windows = leadership.tier_windows(data, shift, requirement, a, b)
             higher_present = 0
             for group in filter(None, groups):
+                present = []
                 for pid in sorted(group):
+                    eligible = qualifying_lead_choice(sid, pid, windows)
+                    present.append(eligible)
+                    if eligible is not choices[sid, pid]:
+                        model.add(lead_terms[sid, pid] <= eligible).with_name('duty:' + sid)
                     model.add(lead_terms[sid, pid] + higher_present <= 1).with_name('duty:' + sid)
                 any_present = model.new_bool_var('higher_lead_group_present')
-                model.add_max_equality(any_present, [higher_present, *(choices[sid, pid] for pid in sorted(group))])
+                model.add_max_equality(any_present, [higher_present, *present])
                 higher_present = any_present
         return memberships
 
@@ -2665,14 +2681,12 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
                         continue
                     # Availability is interval-specific. Only the chosen booking can
                     # supply minimum credit, even when another mode qualifies elsewhere.
-                    forms = staffing_forms(sid, pid)
-                    eligible = [x for p, x in forms if leadership.available_lead(
-                        data, duty, p, group['start'], group['end'], overlap_pairs=data['_kept_double_booked'])]
-                    if not eligible:
+                    eligible = qualifying_lead_choice(sid, pid, [(group['start'], group['end'])])
+                    if isinstance(eligible, int) and eligible == 0:
                         continue
-                    if len(eligible) != len(forms):
+                    if eligible is not choices[sid, pid]:
                         qualified_lead = model.new_bool_var('qualified_shared_lead')
-                        model.add_min_equality(qualified_lead, [term, sum(eligible)])
+                        model.add_min_equality(qualified_lead, [term, eligible])
                         term = qualified_lead
                     leads_by_person[pid].append(term)
             distinct_terms = {}

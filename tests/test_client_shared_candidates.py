@@ -114,7 +114,63 @@ stop('fix');
 calls[0].reject(Object.assign(new Error('gone'),{code:'ISSUE_GONE'}));await failure;
 assert.equal(calls.length,1,'an abandoned ask cannot start a fallback job');
 const active=hold('panel',key,'finding');
+calls[1].o.onPage(result);
 calls[1].reject(Object.assign(new Error('gone'),{code:'ISSUE_GONE'}));
 await Promise.resolve();assert.equal(calls.length,3);assert.equal(calls[2].body.finding_key,'');
+calls[1].o.onPage(result);assert.equal(active.page,null,'the old finding cannot seed the fallback');
+calls[2].o.onPage(result);assert.deepEqual(active.page,result);
 calls[2].resolve(result);assert.equal((await active.final).issue_gone,true);
+""")
+
+
+def test_terminal_job_cannot_republish_progress_from_before_its_failure(client_modules):
+    check(client_modules, """
+const pages=[],failed={id:'job',status:'failed',error_code:'STALE_INPUTS',
+  progress:{result:{...result,provisional_page:true}}};
+const answer=candidates.askCandidates(body(''),{
+  post:async()=>({job:{id:'job',status:'queued'}}),
+  wait:async(job,o)=>{o.seen(failed);return failed;}
+},{stopped:()=>false,onPage:page=>pages.push(page)});
+assert.equal(await answer.catch(e=>e.code),'STALE_INPUTS');assert.deepEqual(pages,[]);
+""")
+
+
+def test_job_rejection_retires_shared_pages_but_not_an_independent_wait(client_modules):
+    check(client_modules, """
+const released=[],pages=[],stale=Object.assign(new Error('stale'),{code:'STALE_INPUTS'});
+const panel=hold('panel'),failed=panel.final.catch(e=>e.code);
+calls[0].o.held(()=>released.push('panel'),'old');
+calls[0].o.onPage(result);
+const bench=hold('bench');assert.deepEqual(bench.page,result);
+calls[1].o.held(()=>released.push('bench'),'old');
+calls[1].o.onPage(result);
+const fix=hold('fix');calls[2].o.held(()=>released.push('fix'),'new');
+fix.on.add(page=>pages.push(page));
+calls[0].reject(stale);assert.equal(await failed,'STALE_INPUTS');
+assert.deepEqual(pages,[null]);assert.equal(hold('bench').page,null);
+assert.equal(hold('fix').page,null);assert.equal(stopped(1),false);assert.equal(stopped(2),false);
+calls[1].o.onPage(result);calls[0].o.onPage(result);
+assert.deepEqual(pages,[null],'delayed progress from the rejected job stays retired');
+const fresh={...result,candidates:[{person_id:'p2',status:'ok'}]};
+calls[2].o.onPage(fresh);assert.deepEqual(fix.page,fresh);
+calls[1].reject(stale);assert.equal(await bench.final.catch(e=>e.code),'STALE_INPUTS');
+assert.deepEqual(pages,[null,fresh]);assert.deepEqual(hold('fix').page,fresh);
+assert.equal(hold('bench').page,null);assert.equal(calls.length,3);assert.deepEqual(released,[]);
+calls[2].resolve(fresh);assert.deepEqual(await fix.final,fresh);
+assert.equal(fix.page,null);assert.deepEqual(released,[]);
+""")
+
+
+def test_late_failure_cannot_erase_new_progress_or_restore_a_refused_page(client_modules):
+    check(client_modules, """
+const panel=hold('panel'),bench=hold('bench'),failed=panel.final.catch(e=>e.code);
+calls[0].o.onPage(result);
+const fresh={...result,candidates:[{person_id:'p2',status:'ok'}]};
+calls[1].o.onPage(fresh);
+calls[0].reject(Object.assign(new Error('stale'),{code:'STALE_INPUTS'}));
+assert.equal(await failed,'STALE_INPUTS');assert.deepEqual(hold('bench').page,fresh);
+const refusal={replace_refusal:'Fixed assignment'};
+calls[1].resolve(refusal);assert.deepEqual(await bench.final,refusal);
+const fix=hold('fix');assert.equal(fix.page,null);
+calls[2].resolve(result);assert.deepEqual(await fix.final,result);
 """)

@@ -2957,7 +2957,7 @@ function sessionPanel(ctx:Context,data:WorkspaceData,shift:Row,state:Panel,hooks
     assign:(c,reason,form)=>void assignPerson(c,result,reason,form),supervisorPick:(c,plan,redraw)=>supervisorPick(c,plan,result,redraw)});
   // A provisional page: its people (final for each), one line while the rest are checked; the final page replaces it.
   let final=false;
-  const page=(rows:Row)=>{if(final||!list.isConnected)return;draw(rows);};
+  const page=(rows:Row|null)=>{if(!final&&list.isConnected)candidatePage(list,held.started,rows,draw);};
   held.on.add(page);if(held.page)page(held.page);
   held.final.then(result=>{final=true;held.on.delete(page);
     // SW3-A-10 (maintenance): the server says before anyone is picked when this replace is not the reader's to make.
@@ -3044,6 +3044,12 @@ export function benchFill(hooks:WeekHooks,w:Row,shift:Row,replace='',leaver=''){
 // A panel keeps its search and list nodes across pages. Only the current answer may respond to them.
 const candidateViews=new WeakMap<HTMLElement,()=>void>();
 function retireCandidates(list:HTMLElement){candidateViews.get(list)?.();candidateViews.delete(list);}
+// The other surface's preview may be withdrawn while this surface still awaits its own answer.
+function candidatePage(list:HTMLElement,started:number,rows:Row|null,draw:(rows:Row)=>void){
+  if(rows)return draw(rows);
+  retireCandidates(list);
+  list.replaceChildren(elapsed('Finding who can work it',started));
+}
 
 /** Who can take a place (the draft fill panel, and Replace or Add on a published session): the server's candidates in its
  *  order, searchable, with their facts. The first who passes every rule is the one primary Assign; each Assign is named
@@ -3203,7 +3209,7 @@ export function inlineFill(o:{data:WorkspaceData;shift:Row;issue?:FillIssue;limi
   const busy=(on:boolean)=>list.querySelectorAll('button').forEach(b=>(b as HTMLButtonElement).disabled=on);
   // A provisional page: its people, assignable, and one line while the rest are checked; the final page replaces it.
   let final=false;
-  const page=(rows:Row)=>{if(final||!list.isConnected||assigning.has(flight))return;draw(rows);};
+  const page=(rows:Row|null)=>{if(!final&&list.isConnected&&!assigning.has(flight))candidatePage(list,held.started,rows,draw);};
   held.on.add(page);if(held.page)page(held.page);
   void held.final.then(result=>{final=true;held.on.delete(page);
     draw(result);

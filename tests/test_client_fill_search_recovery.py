@@ -1,4 +1,6 @@
 """Search and late events during real Fill options jobs, with controlled server answers and timers."""
+import json
+
 import pytest
 
 from tests.test_client_read_recovery import run
@@ -24,12 +26,13 @@ globalThis.fetch=async(path,opts={})=>{
   if(path.startsWith('/api/jobs/'))return json({job:statuses.shift()});
   writes.push([path,opts.body]);return fail(422);
 };
-const submitJob=async()=>{
-  reads.at(-1).send(json({job:{id:'job',kind:'fill_options',status:'queued'}}));await settle();
+let jobId='job';
+const submitJob=async(id='job')=>{
+  jobId=id;reads.at(-1).send(json({job:{id,kind:'fill_options',status:'queued'}}));await settle();
 };
 const next=async(status,fields)=>{
-  statuses.push({id:'job',kind:'fill_options',status,...fields});
-  window.dispatchEvent(new CustomEvent('jobs-changed',{detail:['job']}));await settle();
+  statuses.push({id:jobId,kind:'fill_options',status,...fields});
+  window.dispatchEvent(new CustomEvent('jobs-changed',{detail:[jobId]}));await settle();
   assert.equal(statuses.length,0);
 };
 const row=id=>({person_id:id,display_name:'Synthetic '+id,status:'ok',findings:[]});
@@ -106,12 +109,62 @@ assert.deepEqual(writes,[]);
 """)
 
 
-def test_bench_search_and_end_cannot_restore_rejected_rows(client_modules):
-    run(client_modules, FILL + r"""
+BENCH = r"""
 const bench=await mod('wb_bench.js'),grid=document.createElement('div');
 N.prototype.scrollTo=function({top}){this.scrollTop=top;};
 main.append(grid,bench.peopleBench({ctx,data,days,hooks,grid,dayOf:()=>days[0],hour:()=>8,time:()=>'08:00'},0));
-assert.ok(bench.choosePlace(workspace.id,shift.id));await settle();
+const choose=async()=>{assert.ok(bench.choosePlace(workspace.id,shift.id));await settle();};
+const puts=()=>main.querySelectorAll('.wg-put');
+"""
+
+
+@pytest.mark.parametrize('overlap', [False, True])
+def test_bench_cannot_replay_panel_rejection_even_on_redraw(client_modules, overlap):
+    run(client_modules, PANEL + BENCH + f"const overlap={json.dumps(overlap)};" + r"""
+await submitJob();await page(row('p1'));
+let old;
+if(overlap){
+  await choose();assert.equal(puts().length,1);old=puts()[0];
+}
+await reject();assert.ok(again());
+if(!overlap)await choose();
+assert.equal(puts().length,0);old?.click();
+const searchAndEnd=()=>{
+  const box=main.querySelector('.wg-find');
+  box.value='Synthetic';box.dispatchEvent(new Event('input',{bubbles:true}));
+  const end=new Event('keydown');end.key='End';main.querySelector('.wg-pscroll').dispatchEvent(end);
+  assert.equal(puts().length,0);assert.equal(reads.length,2);assert.deepEqual(writes,[]);
+};
+searchAndEnd();
+await choose(); // Rejoins the same pending consumer. Its initial page must be retired too.
+searchAndEnd();
+reads[1].send(json(result(row('s2'))));await settle();
+assert.deepEqual(puts().map(b=>b.getAttribute('aria-label')),['Put Synthetic s2 here']);
+assert.ok(again());assert.equal(reads.length,2);assert.deepEqual(writes,[]);
+""")
+
+
+def test_fix_list_drops_borrowed_page_while_its_own_check_continues(client_modules):
+    run(client_modules, PANEL + r"""
+const fix=pw.inlineFill({data,shift,code:id=>id,stale:()=>{},done:()=>{},more:()=>{}});
+main.append(fix);await settle();
+reads[0].send(json({job:{id:'job',kind:'fill_options',status:'queued'}}));await settle();
+await page(row('p1'));
+const assign=fix.querySelector('.wk-cand').querySelector('button');
+assert.equal(assign.disabled,false);await reject();assign.click();await settle();
+assert.equal(fix.querySelector('.wk-cand'),null);assert.ok(again());assert.deepEqual(writes,[]);
+await submitJob('fresh');await page(row('s2'));
+assert.equal(fix.querySelector('.wk-cand').querySelector('strong').textContent,'Synthetic s2');
+assert.deepEqual(names(),[]);assert.ok(again());
+await next('succeeded',{result:result(row('s3'))});
+assert.equal(fix.querySelector('.wk-cand').querySelector('strong').textContent,'Synthetic s3');
+assert.equal(reads.length,2);assert.deepEqual(writes,[]);
+""")
+
+
+def test_bench_search_and_end_cannot_restore_rejected_rows(client_modules):
+    run(client_modules, FILL + BENCH + r"""
+await choose();
 await submitJob();await page(...Array.from({length:30},(_,i)=>row(String(i))));
 type('Synthetic');
 const visible=main.querySelectorAll('.wg-put');

@@ -317,10 +317,15 @@ export function peopleBench(h:BenchHost,top?:number):HTMLElement{
       list(rows,!final?el('div',{class:'wg-wait',role:'status'},'Still checking others…')
         :Math.max(fits.length,warned.length,every?stopped.length:0)>limit?el('div',{class:'wg-wait'},button(`Show all ${fits.length+warned.length+(every?stopped.length:0)}`,()=>{all=true;draw(result);},'ghost small')):null);
     };
+    const page=(rows:Row|null)=>{
+      if(final||held?.key===key)return;
+      if(rows)return draw(rows);
+      search=()=>{};clearRows();
+      grid.replaceChildren(el('div',{class:'wg-wait'},elapsed('Finding who can work it',ask.held.started)));
+    };
+    ask.held.on.add(page);
     if(held?.key===key){draw(held.result);grid.setAttribute('aria-busy','true');}
-    else grid.replaceChildren(el('div',{class:'wg-wait'},elapsed('Finding who can work it',ask.held.started)));
-    const page=(rows:Row)=>{if(!final&&held?.key!==key)draw(rows);};
-    ask.held.on.add(page);if(ask.held.page)page(ask.held.page);
+    else page(ask.held.page);
     ask.held.final.then(r=>{final=true;ask.held.on.delete(page);held={key,result:r};grid.removeAttribute('aria-busy');draw(r);}).catch(e=>{ask.held.on.delete(page);search=()=>{};clearRows();grid.removeAttribute('aria-busy');
       if((e as {code?:string}).code==='STOPPED'||!alive(grid))return;
       if(held?.key===key)held=null;

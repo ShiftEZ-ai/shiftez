@@ -5,7 +5,7 @@
 import {notifyReview} from './review_facts.js';
 import {issueList,allRows} from './issue_marker.js';
 import {findingNumbers} from './findings.js';
-import {bidi,distinct,type Child,keepSections,el,icon,button,iconButton,withIcon,note,unavailableNote,notify,badge,statusBadge,armed,plural,formatDay,formatTime,formatDutySpan,toLocal,reportError,needText,emptyLine,alive,departmentToday} from './dom.js';
+import {bidi,distinct,type Child,keepSections,el,icon,button,iconButton,withIcon,note,unavailableNote,notify,badge,statusBadge,armed,plural,formatDay,formatTime,formatDutySpan,dutySpanFormatter,type Choice,toLocal,reportError,needText,emptyLine,alive,departmentToday} from './dom.js';
 import {ApiError,onSessionReset,ownChange,readOutcome,outcomeData,sessionChanged} from './api.js';
 import {openPicker} from './picker.js';
 import {dockPanel,type Dock} from './side_panel.js';
@@ -28,7 +28,7 @@ import {changeable,reading,sets,stale} from './change_sets.js';
 export {changeable,forgetChanges,holdsChanges} from './change_sets.js';
 
 /** What the Schedule gives: names, the published sessions it knows and a redraw (chip and grid marks). */
-export type PublishedHooks={zone:string;name:(personId:string)=>string;place:(s:Row)=>string;sessions:()=>Row[];sources:()=>{id:string;starts_on?:string}[];redraw:()=>void;
+export type PublishedHooks={zone:string;name:(personId:string)=>string;names:()=>(personId:string)=>string;place:(s:Row)=>string;sessions:()=>Row[];sources:()=>{id:string;starts_on?:string}[];redraw:()=>void;
   /** Opens a published session's panel (a change list row's fix). */open:(s:Row)=>void};
 
 const LIVE=new Set(['draft','submitted','approved']);
@@ -299,7 +299,8 @@ export function markChanges(root:HTMLElement,hooks:PublishedHooks){
   }
 }
 
-const sessionWhen=(s:Row,zone:string)=>formatDutySpan(s.start,s.end,zone,{weekday:true,sameDaySep:' · '});
+const sessionSpan={weekday:true,sameDaySep:' · '};
+const sessionWhen=(s:Row,zone:string)=>formatDutySpan(s.start,s.end,zone,sessionSpan);
 const personOf=(s:Row,assignment?:string|null)=>s.participants.find((p:Row)=>p.id===assignment)?.person_id as string|undefined;
 
 /** The published session panel for a coordinator: the session's people, each with its ⋯ changes, and the steps
@@ -558,8 +559,16 @@ export function publishedSession(dock:Dock,s:Row,pub:string,hooks:PublishedHooks
 
   /** Swap and Move pick their other side with the shared picker, from this publication's future sessions in view. */
   const others=()=>hooks.sessions().filter(x=>x.id!==s.id&&changeable(x)&&(x.publication_id||pub)===(s.publication_id||pub));
-  function swap(p:Row,anchor:HTMLElement){const who=hooks.name(p.person_id);
-    const choices=others().flatMap(x=>x.participants.filter((q:Row)=>q.person_id!==p.person_id).map((q:Row)=>({value:`${x.id}|${q.id}`,label:hooks.name(q.person_id),group:`${sessionWhen(x,zone)} · ${x.type_snapshot.name}`})));
+  function swap(p:Row,anchor:HTMLElement){
+    const name=hooks.names(),who=name(p.person_id),span=dutySpanFormatter(zone,sessionSpan),choices:Choice[]=[];
+    for(const x of others()){
+      let group:string|undefined;
+      for(const q of x.participants){
+        if(q.person_id===p.person_id)continue;
+        group??=`${span(x.start,x.end)} · ${x.type_snapshot.name}`;
+        choices.push({value:`${x.id}|${q.id}`,label:name(q.person_id),group});
+      }
+    }
     if(!choices.length){notify('No other duty in view to swap with. Move to the week of the other duty first.','warning');return;}
     openPicker(anchor,anchor.parentElement||document.body,{label:`Swap ${who} with`,multiple:false,selected:new Set(),choices,recent:false,onPick:v=>{const [shift,assignment]=v.split('|');
       void press({kind:'swap',shift_id:s.id,assignment_id:p.id,target_shift_id:shift,target_assignment_id:assignment,reason:`${who} swaps duties`},
@@ -650,7 +659,7 @@ export function endedChanges(changes:PublishedChange[],h:{zone:string;name:(id:s
   return el('section',{class:'pc-ended','aria-label':'Changes that ended'},note(`${plural(changes.length,'change')} ended: the rota changed first`,'warning'),
     el('ul',{class:'home-needs-list pc-changes'},...changes.map(c=>{const yours=wanted(c,h.name),s=c.ended!.sessions[0]||c.sessions?.[0];
       const now:Child[]=c.ended!.sessions.length?c.ended!.sessions.flatMap((x,i)=>[i?' · ':'',...names(x.person_ids.map(h.name),'open place')]):['Removed'];
-      return el('li',{},needText(c.ended!.message,s?formatDutySpan(s.start,s.end,h.zone,{weekday:true,sameDaySep:' · '}):''),
+      return el('li',{},needText(c.ended!.message,s?formatDutySpan(s.start,s.end,h.zone,sessionSpan):''),
         iconButton(`Take this ended change off the list: ${yours.said}`,'close',async()=>{await dismiss(c);},{class:'bare',once:true}),
         el('div',{class:'change-summary'},el('p',{},el('span',{class:'change-label'},'Yours'),el('span',{},yours.shown)),el('p',{},el('span',{class:'change-label'},'Now'),el('strong',{},now))));})));
 }

@@ -1421,13 +1421,20 @@ def create_app(settings: Settings | None = None, engine=None):
     def calendar_view(request: Request, start: s.date, end: s.date, workspace_id: str | None = None,
                       programme_id: str | None = None, category_id: str | None = None, person_id: str | None = None,
                       service_id: str | None = None, location_id: str | None = None, mode: str | None = None):
-        from .services.calendar import calendar
-        from .services.conditional_reads import conditional_json
+        from .services.calendar import calendar, calendar_etag
+        from .services.conditional_reads import conditional_json, conditional_response
         with duty_reader() as db:
             actor = actor_for(request, db)
+            tag = calendar_etag(
+                db, actor, start, end, workspace_id, programme_id, category_id, person_id,
+                service_id, location_id, mode)
+            cached = conditional_response(request, tag)
+            if isinstance(cached, Response):
+                cached.headers["Vary"] = "Cookie, Accept-Encoding"
+                return cached
             value = calendar(db, actor, start, end, workspace_id, programme_id, category_id, person_id,
                              service_id, location_id, mode)
-            return conditional_json(request, value, actor)
+            return conditional_json(request, value, actor, tag=tag)
 
     @app.get("/api/schedule/overlaps")
     def schedule_overlaps(request: Request, starts_on: s.date | None = None, ends_on: s.date | None = None,
@@ -5833,10 +5840,18 @@ def create_app(settings: Settings | None = None, engine=None):
             db, actor, version, data, request.state.correlation_id))
 
     @app.get("/api/feature-rollouts", response_model=s.FeatureRolloutList)
-    def feature_rollouts(request: Request):
+    def feature_rollouts(request: Request, search: str | None = Query(None, max_length=s.PLATFORM_ORGANISATION_LIMITS['max_search']),
+                        cursor: str | None = Query(None, max_length=1000),
+                        limit: int = Query(s.PLATFORM_ORGANISATION_LIMITS['page'], ge=1, le=s.PLATFORM_ORGANISATION_LIMITS['page']),
+                        organisation_search: str | None = Query(None, max_length=s.PLATFORM_ORGANISATION_LIMITS['max_search']),
+                        organisation_cursor: str | None = Query(None, max_length=1000),
+                        organisation_limit: int | None = Query(None, ge=1, le=s.PLATFORM_ORGANISATION_LIMITS['page'])):
         from .services import releases
         with transaction(engine) as db:
-            return releases.rollouts(db, actor_for(request, db))
+            return releases.rollouts(db, actor_for(request, db), settings,
+                                     search=organisation_search if organisation_search is not None else search,
+                                     cursor=organisation_cursor if organisation_cursor is not None else cursor,
+                                     limit=organisation_limit or limit)
 
     @app.put("/api/feature-rollouts/{flag_key}", response_model=s.FeatureRolloutEntry)
     def save_feature_rollout(flag_key: s.FeatureFlagKey, data: s.FeatureRolloutInput, request: Request):
@@ -5851,10 +5866,12 @@ def create_app(settings: Settings | None = None, engine=None):
             db, actor, flag_key, rollout_id, expected_revision, request.state.correlation_id))
 
     @app.get("/api/platform/organisations", response_model=s.PlatformOrganisationList)
-    def platform_organisation_list(request: Request):
+    def platform_organisation_list(request: Request, search: str | None = Query(None, max_length=s.PLATFORM_ORGANISATION_LIMITS['max_search']),
+                                   cursor: str | None = Query(None, max_length=1000),
+                                   limit: int = Query(s.PLATFORM_ORGANISATION_LIMITS['page'], ge=1, le=s.PLATFORM_ORGANISATION_LIMITS['page'])):
         from .services import platform_organisations
         with transaction(engine) as db:
-            return platform_organisations.listing(db, actor_for(request, db))
+            return platform_organisations.listing(db, actor_for(request, db), settings, search=search, cursor=cursor, limit=limit)
 
     @app.get("/api/platform/organisations/{organisation_id}", response_model=s.PlatformOrganisationDetail)
     def platform_organisation(organisation_id: s.ID, request: Request):
@@ -5908,14 +5925,19 @@ def create_app(settings: Settings | None = None, engine=None):
                                                          settings, request.state.correlation_id)
 
     @app.get("/api/platform/organisations/{organisation_id}/support", response_model=s.PlatformSupport)
-    def platform_support(organisation_id: s.ID, request: Request):
+    def platform_support(organisation_id: s.ID, request: Request,
+                         search: str | None = Query(None, max_length=s.PLATFORM_ORGANISATION_LIMITS['max_search']),
+                         cursor: str | None = Query(None, max_length=1000),
+                         department_cursor: str | None = Query(None, max_length=1000),
+                         limit: int = Query(s.SUPPORT_LIMITS['rows'], ge=1, le=s.SUPPORT_LIMITS['rows'])):
         from .services import platform_organisations, support_access
         with transaction(engine) as db:
             actor = actor_for(request, db)
             require_permission(actor, platform_organisations.PERMISSION)
         # A second transaction: this one is bound to the organisation it is about.
         with transaction(engine) as db:
-            return support_access.platform_view(db, actor, organisation_id)
+            return support_access.platform_view(db, actor, organisation_id, settings, search=search, cursor=cursor,
+                                                department_cursor=department_cursor, limit=limit)
 
     @app.post("/api/platform/organisations/{organisation_id}/support", response_model=s.SupportGrantList)
     def request_support(organisation_id: s.ID, data: s.SupportRequest, request: Request):

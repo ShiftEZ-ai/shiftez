@@ -56,6 +56,16 @@ def test_readers_see_published_notes_of_the_versions_that_run_here(h):
     assert [row["upcoming"] for row in h.get("operator", NOTES)["releases"]] == [True, False, False, False]
 
 
+def test_rollout_organisation_selector_has_bounded_search(h):
+    organisation_name = h.get("operator", "/api/me")["organisation"]["name"]
+    response = h.client("operator").get(ROLLOUTS, params={"search": organisation_name[:5], "limit": 1})
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert len(body["organisations"]) == 1 and body["organisations_next_cursor"] is None
+    assert body["organisations"][0]["name"] == organisation_name
+    assert h.client("operator").get(ROLLOUTS, params={"search": "x" * 81}).status_code == 422
+
+
 def test_an_edit_needs_the_revision_it_read_and_keeps_the_publication_date(h):
     first = note(h, "0.9.0", items=[{"kind": "new", "text": "Synthetic change"}])
     second = note(h, "0.9.0", title="Better title", expected_revision=first["revision"])

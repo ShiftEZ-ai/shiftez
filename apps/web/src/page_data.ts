@@ -8,6 +8,7 @@ import {fullNameOf} from './person_label.js';
 import type {Row} from './types.js';
 import {PRINT_PAGE_PARTS} from './generated.js';
 import {ROLE_GAP_WORDS} from './planner_logic.js';
+import {teamOrder} from './planner_teams.js';
 import {timeParts,workedHours,workedSpans} from './export_layout.js';
 
 /** Each part that can be switched off: the page's own, and those it has in common with paper (Include). */
@@ -98,7 +99,8 @@ export function pageData(src:PageSource,chosen:Iterable<PagePart>,team:boolean):
       const own=(p:PrintParticipant):Partial<PageSeat>=>{const spans=workedSpans(s,p),x=spans[0];if(spans.length===1&&Date.parse(x.start)===Date.parse(s.start)&&Date.parse(x.end)===Date.parse(s.end))return {};
         const night=spans.some(y=>isNight(s,y.end,zone));
         return {...(timed?{v:spans.map(y=>spanOf(s,y,zone)),...(named&&night!==isNight(s,s.end,zone)?{i:night?1 as const:0 as const}:{})}:{}),...(has('hours')?{h:rounded(workedHours(s,p))}:{})};};
-      const list=s.participants,seats:PageSeat[]=list.map(p=>{const m=marks(p,context);return {p:person(p),...own(p),...(m?{m}:{})};});
+      // Each supervisor with their own trainees after them, in the app's one team order.
+      const list=has('supervisor')&&!context?teamOrder(s.participants).map(e=>e.p):s.participants,seats:PageSeat[]=list.map(p=>{const m=marks(p,context);return {p:person(p),...own(p),...(m?{m}:{})};});
       if(has('supervisor')&&!context)list.forEach((p,i)=>{const n=p.supervisor_person_id&&list.some(x=>x.person_id===p.supervisor_person_id)?people.at.get(p.supervisor_person_id):undefined;if(n!==undefined)seats[i].s=n;if(p.team_problem)seats[i].n=p.team_problem.words;});
       // Beside a count of places, who fills none says so: the reason stays in the app.
       if(counted&&!context){list.forEach((p,i)=>{if(p.uncounted)seats[i].m=(seats[i].m||'')+'N';});if(s.uncounted_people)out.u=s.uncounted_people;}

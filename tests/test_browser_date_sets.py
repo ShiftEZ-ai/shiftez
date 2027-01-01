@@ -7,7 +7,8 @@ import re
 import pytest
 from playwright.sync_api import expect
 
-from .test_browser import add_filter, browser, live_server, navigate, open_config, open_rota, save_dialog, sign_in  # noqa: F401
+from .test_browser import (add_filter, browser, holding, live_server, navigate, open_config, open_rota,  # noqa: F401
+                           route_fetch, save_dialog, sign_in, wait_until)
 from .test_browser_rule_catalogue import catalogue_rule, flag, line, shot
 from .test_browser_rule_catalogue_v2 import themed
 
@@ -88,11 +89,33 @@ def test_admin_creates_a_set_with_gregorian_and_hijri_entries_and_sees_their_dat
         expect(dialog.locator('.configuration-impact')).to_have_attribute('data-impact-state', 'error')
         expect(dialog.get_by_label('Name', exact=True)).to_have_value('Public holidays')
         assert not creates
-        page.route('**/api/catalogue/preview', lambda route: route.fulfill(
-            json={'partial': False, 'impacts': []}), times=1)
+
+        def malformed(route):
+            # Keep a valid binding for this exact proposal but truncate its comparison.
+            response = route_fetch(route)
+            assert response.ok
+            route.fulfill(response=response, json={**response.json(), 'workspace_count': 1,
+                                                   'impacts': [{'introduced': []}]})
+
+        page.route('**/api/catalogue/preview', malformed, times=1)
         dialog.locator('.form-footer button[type=submit]').click()
         expect(dialog.get_by_text('The date check was incomplete.', exact=False)).to_be_visible()
         assert not creates and not h.get('admin', '/api/date-sets')['date_sets']
+        page.route('**/api/catalogue/preview', lambda route: route.fulfill(
+            json={'partial': False, 'impacts': []}), times=1)
+        with page.expect_response(lambda r: r.url.endswith('/api/catalogue/preview')):
+            dialog.locator('.form-footer button[type=submit]').click()
+        expect(dialog.get_by_text('The date check was incomplete.', exact=False)).to_be_visible()
+        assert not creates and not h.get('admin', '/api/date-sets')['date_sets']
+        with holding(page) as held:
+            pattern = '**/api/catalogue/preview'
+            held.hold(pattern)
+            dialog.locator('.form-footer button[type=submit]').click()
+            wait_until(page, lambda: held[pattern], 'The first-save preview was never requested')
+            dialog.get_by_label('Change reason', exact=True).fill('Updated planning dates')
+            held.release(pattern)
+        expect(dialog.locator('.configuration-impact')).to_have_attribute('data-impact-state', 'idle')
+        assert not creates
         with page.expect_response(lambda r: r.url.endswith('/api/catalogue/preview')) as checked, \
              page.expect_request(lambda r: r.url.endswith('/api/commands') and
                                  r.post_data_json.get('kind') == 'catalogue.create') as write:

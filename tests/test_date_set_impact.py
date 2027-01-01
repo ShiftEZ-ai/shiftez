@@ -27,7 +27,11 @@ def read_only_preview(h, *, no_rotas=False):
         if statement.lstrip().upper().startswith(('INSERT', 'UPDATE', 'DELETE')):
             writes.append(statement.split()[0])
         if no_rotas:
-            scans.update(re.findall(r'\b(workspaces|shifts|workspace_baselines|publications)\b', statement))
+            # The selector probe reads draft input entries and captured rule branches.
+            # It must never load rota rows, fingerprint drafts, or count duties.
+            scans.update(re.findall(
+                r'\b(?:shifts|publications|publication_change_lists|workspaces\.(?:name|content_revision|validation)'
+                r'|workspace_baselines\.payload_hash)\b', statement))
 
     event.listen(h.app.state.engine, 'before_cursor_execute', observe)
     try:
@@ -46,7 +50,7 @@ def create_dates():
 
 
 @pytest.mark.parametrize('h', ['sqlite', pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
-def test_first_set_preview_validates_without_writing_or_scanning_rotas(h):
+def test_first_set_preview_without_dependencies_skips_duty_and_publication_reads(h):
     fast_shift(h, fast_workspace(h))
     cmd = create_dates()
     assert not h.get('admin', '/api/date-sets')['date_sets']
@@ -105,6 +109,48 @@ def linked(h, earlier):
     return h.command('coordinator', 'workspace.create', {'name': 'Later period',
         'starts_on': '2026-10-11', 'ends_on': '2026-10-18', 'context_draft_id': earlier['id']},
         hydrate_validation=False)['workspace']
+
+
+@pytest.mark.parametrize(('op', 'changes'), [('empty', 'resolved'), ('not_empty', 'introduced')])
+def test_first_set_changes_all_set_restrictions_and_binds_linked_drafts(h, op, changes):
+    duty = fast_shift(h, fast_workspace(h))
+    h.policy({'kind': 'restriction'}, {'person_id': h.seed['people'][0], 'conditions': {
+        'conditions': [{'field': 'date_set_ids', 'op': op}]}})
+    later = linked(h, duty['workspace'])
+    cmd = create_dates()
+    h.client('admin')
+    with read_only_preview(h):
+        result = preview(h, cmd)
+    assert result['before'] is None and not result['partial']
+    impact = next(i for i in result['impacts'] if i['workspace_id'] == duty['workspace']['id'])
+    assert {(f['code'], f['shift_id']) for f in impact[changes]} == {
+        ('RESTRICTION', duty['shift_id']), ('COVERAGE_GAP', duty['shift_id'])}
+    assert result['source_fingerprint'] == preview(h, cmd)['source_fingerprint']
+    fast_shift(h, later, '2026-10-12T08:00:00+02:00', '2026-10-12T12:00:00+02:00', people=[h.seed['people'][1]])
+    assert apply(h, cmd, result['source_fingerprint'], 409)['error']['code'] == 'STALE_PREVIEW'
+    assert not h.get('admin', '/api/date-sets')['date_sets']
+    reviewed = preview(h, cmd)
+    saved = apply(h, cmd, reviewed['source_fingerprint'])['record']
+    assert saved['id'] != reviewed['proposed']['id']
+    assert saved['name'] == reviewed['proposed']['name']
+
+
+@pytest.mark.parametrize('h', ['sqlite', pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
+def test_first_set_checks_predicate_retained_only_in_draft_baseline(h):
+    policy = h.policy({'kind': 'restriction'}, {'person_id': h.seed['people'][0], 'conditions': {
+        'conditions': [{'field': 'date_set_ids', 'op': 'not_empty'}]}})
+    duty = fast_shift(h, fast_workspace(h))
+    with transaction(h.app.state.engine, write=True) as db:
+        row = db.get(m.Policy, policy['id'])
+        row.definition = {**row.definition, 'scope': {'person_id': h.seed['people'][1]}}
+        row.revision += 1
+        db.get(m.Organisation, h.seed['organisation_id']).input_revision += 1
+    h.client('admin')
+    with read_only_preview(h):
+        result = preview(h, create_dates())
+    impact, = result['impacts']
+    assert {(f['code'], f['shift_id']) for f in impact['introduced']} == {
+        ('RESTRICTION', duty['shift_id']), ('COVERAGE_GAP', duty['shift_id'])}
 
 
 @pytest.mark.parametrize('h', ['sqlite', pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)

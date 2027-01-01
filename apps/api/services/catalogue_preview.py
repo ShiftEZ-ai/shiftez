@@ -3,7 +3,7 @@ from .workspace_access import shared_clause, shared_scope
 from contextlib import contextmanager
 from dataclasses import dataclass
 from zoneinfo import ZoneInfo
-from sqlalchemy import and_, func, or_, select
+from sqlalchemy import String, and_, cast, func, or_, select
 from apps.api import models as m
 from apps.api.auth import require_permission, require_role
 from apps.api.catalogue_snapshot_sources import (
@@ -13,10 +13,11 @@ from apps.api.errors import Problem, require
 from apps.api.serialization import json_value, record
 from apps.api.snapshots import (
     context_draft_hints, current_toolchain_digest, domain_snapshot, prepared_event_currency_matches, snapshot_hash,
-    snapshot_inputs, tag_data,
+    scheduling_rule_inputs, snapshot_inputs, tag_data,
 )
-from apps.api.workspace_baselines import baseline_rows, latest_many, verified_baseline_keys
+from apps.api.workspace_baselines import baseline_rows, latest_baseline_id, latest_many, verified_baseline_keys
 from packages.contracts.schemas import CATALOGUE_SCHEMAS, PERMISSIONS, PersonInput
+from packages.domain.conditions import safety_scope_uses_changes
 from packages.domain.date_sets import resolve_date_sets
 from packages.domain.feasibility import matching_supervision_sources
 from packages.domain.input_manifest import check_inputs
@@ -194,16 +195,40 @@ def _fingerprint_rows(db, actor, day, *, linked=False):
             'baselines': {wid: [b.id, b.payload_hash] for wid, b in baselines.items()}}
 
 
-def source_fingerprint(db, actor, command, *, day=None):
-    """Bind both current inputs and the exact proposed content/reason/target."""
+def _uses_new_set(db, actor, day):
+    """An unqualified selector observes any new ID, even in a draft's older rule or local override."""
+    def observes(value):
+        return safety_scope_uses_changes(value, {'date_sets': set()})
+
+    live = scheduling_rule_inputs(db, [actor.department_id])
+    if observes(live):
+        return True
+    # Project only selector-bearing branches of the latest capture. The text
+    # prefilter avoids transferring unrelated payloads, the domain decides membership.
+    W, B = m.Workspace, m.WorkspaceBaseline
+    captured = select(W.input_entries, *(B.canonical_payload[key] for key in live)).select_from(W).outerjoin(
+            B, B.id == latest_baseline_id()).where(
+                shared_clause(), W.department_id == actor.department_id, W.archived_at.is_(None),
+                W.status.in_(LIVE), W.ends_on > day,
+                or_(cast(W.input_entries, String).contains('date_set_ids'),
+                    cast(B.canonical_payload, String).contains('date_set_ids')))
+    return any(observes(value) for row in db.execute(captured) for value in row)
+
+
+def _fingerprint_and_scope(db, actor, command, day):
+    """Bind the exact proposal and the same draft scope used for evaluation."""
     org = db.get(m.Organisation, actor.organisation_id)
-    day = day or operational_day(db, actor)
+    checks_drafts = True
     if date_set_edit(command):
         rows = {'actor': actor.identity_id, 'toolchain': current_toolchain_digest()}
         if command.kind != 'catalogue.create':
-            require_permission(actor, 'planning.read')
             source = scoped(db, m.DateSet, command.target_id, actor)
-            rows.update(_fingerprint_rows(db, actor, day, linked=True), date_set_revision=source.revision)
+            rows['date_set_revision'] = source.revision
+        with shared_scope(db, actor):
+            checks_drafts = command.kind != 'catalogue.create' or _uses_new_set(db, actor, day)
+            if checks_drafts:
+                require_permission(actor, 'planning.read')
+                rows.update(_fingerprint_rows(db, actor, day, linked=True))
     else:
         rows = _fingerprint_rows(db, actor, day)
     change = command.model_dump(mode="json", exclude={"expected_fingerprint"})
@@ -213,7 +238,11 @@ def source_fingerprint(db, actor, command, *, day=None):
         "scope_starts_on": day.isoformat(),
         "input_revision": org.input_revision, "availability_revision": org.availability_revision,
         "workspaces": rows,
-        "change": change})
+        "change": change}), checks_drafts
+
+
+def source_fingerprint(db, actor, command, *, day=None):
+    return _fingerprint_and_scope(db, actor, command, day or operational_day(db, actor))[0]
 
 
 def _require_current(condition, *, before_capture=False):
@@ -263,10 +292,10 @@ def _preview_source(db, actor, command):
 
 
 def _preview_token(db, actor, command, day):
-    token = source_fingerprint(db, actor, command, day=day)
+    token, checks_drafts = _fingerprint_and_scope(db, actor, command, day)
     if command.expected_fingerprint:
         _require_current(token == command.expected_fingerprint)
-    return token
+    return token, checks_drafts
 
 
 def _date_window(data, row):
@@ -295,16 +324,15 @@ def _date_workspaces(db, actor, rows, before, proposed, captured_at):
     if not rows:
         return
     current = snapshot_inputs(db, db.get(m.Organisation, actor.organisation_id))
-    ident = before['id']
+    ident = proposed['id']
     _require_current(current['date_sets'].get(ident) == before)
     changed = {**current, 'date_sets': {**current['date_sets'], ident: proposed}}
     names = neutral_rota_names(db, {w.id: w.name for w in rows})
-    options = dict(operational=True, current_openings=True, include_manifest=False,
-                   preview_date_set_id=ident, _event_now=captured_at)
+    options = dict(operational=True, current_openings=True, include_manifest=False, _event_now=captured_at)
     for w in rows:
-        previous = domain_snapshot(db, w, shared_inputs=current, **options)
-        after = domain_snapshot(db, w, shared_inputs=changed, **options)
-        was_in_scope = _date_window(previous, before)
+        previous = domain_snapshot(db, w, shared_inputs=current, preview_date_set_id=ident if before else None, **options)
+        after = domain_snapshot(db, w, shared_inputs=changed, preview_date_set_id=ident, **options)
+        was_in_scope = before is not None and _date_window(previous, before)
         if not _date_window(after, proposed) and not was_in_scope:
             continue
         # Saving a set leaves the baseline in place. Show the actual mandatory
@@ -328,14 +356,13 @@ def preview_dates(db, actor, command):
         _, before = _preview_source(db, actor, command)
         captured_at = m.now()
         day = operational_day(db, actor, now=captured_at)
-        token = _preview_token(db, actor, command, day)
         proposal = (date_sets.command(db, actor, command, preview_only=True) if command.kind in date_sets.EDIT_SCHEMAS
                     else write_catalogue(db, actor, command, update=command.kind == 'catalogue.update', preview_only=True))
         proposed = proposal['record']
+        token, checks_drafts = _preview_token(db, actor, command, day)
         output = {'preview': True, 'committed': False, 'contract': 'catalogue-impact-v1',
                   'source_fingerprint': token, 'before': before, 'proposed': proposed, 'scope_starts_on': day.isoformat()}
-        # References use server-assigned set IDs. No draft can reference a new set.
-        if before is None:
+        if not checks_drafts:
             return {**output, 'workspace_count': 0, 'session_count': 0, 'partial': False,
                     'inventory_only': True, 'impacts': [], 'scope': 'New date set in this department.',
                     'message': 'No rotas use this set yet. Nothing has been saved.'}
@@ -368,7 +395,7 @@ def capture_before(db, actor, command, *, skip_contact_snapshots):
     """Read the fresh operational baseline from one consistent read transaction."""
     payload, before_record = _preview_source(db, actor, command)
     day = operational_day(db, actor)
-    token = _preview_token(db, actor, command, day)
+    token, _ = _preview_token(db, actor, command, day)
     if payload is not None and (payload.catalogue == 'recurring_series' or (
             skip_contact_snapshots and contact_update(command, payload, before_record))):
         return None
@@ -420,7 +447,7 @@ def prepare_preview(db, actor, command, before, settings):
     pattern = payload is not None and payload.catalogue == 'recurring_series'
     captured_at = m.now()
     day = operational_day(db, actor, now=captured_at)
-    token = _preview_token(db, actor, command, day)
+    token, _ = _preview_token(db, actor, command, day)
     if before is not None:
         _require_current(before.currency == _capture_currency(db, actor, token) and
                          all(prepared_event_currency_matches(db, window, now=captured_at) for window in before.event_windows),

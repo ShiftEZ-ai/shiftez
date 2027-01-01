@@ -12,6 +12,24 @@ export type Impacts={published_impact?:Impact;draft_impact?:Impact;cover_limited
 type SavedConfiguration=CatalogueConflictDetails & Row & Impacts & {staffing_proposal?:unknown;message?:string};
 type PreviewBinding={source_fingerprint:string};
 
+function completeDatePreview(result:Row,c:Command){
+  const count=(n:number)=>Number.isSafeInteger(n)&&n>=0;
+  const findings=(list:unknown)=>Array.isArray(list)&&list.every(f=>typeof f?.message==='string'&&
+    (f.severity==='error'||f.severity==='warning'||f.severity==='info'));
+  const proposed=result?.proposed;
+  return result?.preview===true&&result.committed===false&&result.contract==='catalogue-impact-v1'&&
+    typeof result.source_fingerprint==='string'&&/^[a-f0-9]{64}$/.test(result.source_fingerprint)&&
+    result.partial===false&&count(result.workspace_count)&&count(result.session_count)&&
+    typeof proposed?.id==='string'&&!!proposed.id&&Array.isArray(proposed.entries)&&
+    (c.kind==='catalogue.create'?result.before===null&&proposed.revision===1:
+      !!c.target_id&&result.before?.id===c.target_id&&result.before.revision===c.expected_revision&&
+      proposed.id===c.target_id&&proposed.revision===result.before.revision+1)&&
+    Array.isArray(result.impacts)&&result.impacts.length<=result.workspace_count&&result.impacts.every((i:Row)=>
+      typeof i?.workspace_id==='string'&&typeof i.name==='string'&&typeof i.status==='string'&&
+      [i.before_error_count,i.after_error_count,i.before_warning_count,i.after_warning_count].every(count)&&
+      findings(i.introduced)&&findings(i.resolved));
+}
+
 export function coverLines(r:Impacts, zone=departmentTimeZone(), committed=false){
   // SW-24: name the person once and show each duty and its time. Extra rows open in place.
   const part=(g:Impact|undefined,one:string,many:string,draft=false)=>{const list=g?.sessions||[],n=Number(g?.count||list.length);if(!n)return [];
@@ -95,6 +113,7 @@ export function configurationImpact(form:HTMLFormElement,read:()=>Command|Comman
   const changesDates=(c:Command)=>c.kind.startsWith('date_set.')||
     (c.kind==='catalogue.create'||c.kind==='catalogue.update')&&c.payload?.catalogue==='date_sets';
   let captured='',previews:PreviewBinding[]=[],harmless=false;
+  const clearPreview=()=>{captured='';previews=[];harmless=false;};
   const show=(result:any,into:HTMLElement)=>{
     if(result.cover_preview&&result.published_impact)into.append(...coverLines(result));
     if(result.staffing_approval_required)
@@ -162,9 +181,10 @@ export function configurationImpact(form:HTMLFormElement,read:()=>Command|Comman
   };
   setState('idle',false);
   async function calculateNow(asked:boolean){
+    clearPreview();
     const version=inputVersion,values=many(),body=JSON.stringify(values),labels=names?.()||[];
     const recheckFocused=asked&&document.activeElement===calculate;
-    calculate.disabled=true;captured='';previews=[];harmless=false;
+    calculate.disabled=true;
     if(!values.length){output.replaceChildren(note('Choose at least one person first.','warning'));setState('findings',false);calculate.disabled=false;return;}
     // The result never shrinks the form under the pointer (an armed button above would move away): the space it
     // took is kept until the values change. Checking is one line, like the plainest result.
@@ -188,16 +208,10 @@ export function configurationImpact(form:HTMLFormElement,read:()=>Command|Comman
           setState('error',true);return;
         }
       }
-      if(results.some((r,i)=>changesDates(values[i])&&(!r?.source_fingerprint||r.partial!==false||!Array.isArray(r.impacts)))){
+      if(results.some((r,i)=>changesDates(values[i])&&!completeDatePreview(r,values[i]))){
         output.replaceChildren(note('The date check was incomplete. Check again before saving.','warning'));setState('error',true);return;}
       if(results.some(r=>r.cover_preview&&r.partial)){
         output.replaceChildren(note('The full duty impact could not be checked. Nothing has been saved.','warning'));setState('error',true);return;}
-      captured=body;previews=results.map(({source_fingerprint})=>({source_fingerprint}));
-      // Nothing to read: no rota checked partly, no new conflict or warning. Save may go ahead on the click that asked.
-      harmless=results.every(r=>!r.partial&&!r.cover_limited&&!r.published_impact?.count&&!r.draft_impact?.count
-        &&(!r.impacts||r.impacts.every((i:any)=>!i.introduced.length)));
-      const noPublishedCoverLoss=results.every(r=>r.cover_preview&&!r.cover_limited&&r.published_impact?.count===0);
-      form.dispatchEvent(new CustomEvent('impact-calculated',{detail:{noPublishedCoverLoss,asked}}));
       output.replaceChildren();
       if(results.length===1)show(results[0],output);
       else{
@@ -210,7 +224,15 @@ export function configurationImpact(form:HTMLFormElement,read:()=>Command|Comman
         if(!cover)output.append(el('p',{class:'configuration-impact-status'},'No rota changes found.'));
         setState('clean',false);
       }
+      // Publish the binding only once the entire comparison rendered successfully.
+      harmless=results.every(r=>!r.partial&&!r.cover_limited&&!r.published_impact?.count&&!r.draft_impact?.count
+        &&(!r.impacts||r.impacts.every((i:any)=>!i.introduced.length)));
+      previews=results.map(({source_fingerprint})=>({source_fingerprint}));
+      captured=body;
+      const noPublishedCoverLoss=results.every(r=>r.cover_preview&&!r.cover_limited&&r.published_impact?.count===0);
+      form.dispatchEvent(new CustomEvent('impact-calculated',{detail:{noPublishedCoverLoss,asked}}));
     }catch(error){
+      clearPreview();
       if(version!==inputVersion||JSON.stringify(many())!==body){output.replaceChildren();setState('idle',false);return;}
       series?.refused(error);output.replaceChildren(note((error as Error).message,'error',error));setState('error',true);
     }
@@ -228,14 +250,14 @@ export function configurationImpact(form:HTMLFormElement,read:()=>Command|Comman
     output.style.removeProperty('min-height');
     if(captured||section.getAttribute('data-impact-state')==='error'){
       const hadVisible=!section.hidden;
-      captured='';previews=[];
+      clearPreview();
       if(cover&&hadVisible){output.replaceChildren(note('Values changed: working out the impact again.'));setState('checking',false);}
       else{output.replaceChildren();setState('idle',false);}
     }
     if(cover||previous)soon();};
   form.addEventListener('input',invalidate);form.addEventListener('change',invalidate);
   // A change on the other side of a booking can invalidate even an unchanged proposal.
-  if(series)form.addEventListener('configuration-inputs-changed',()=>{inputVersion++;captured='';previews=[];invalidate();});
+  if(series)form.addEventListener('configuration-inputs-changed',()=>{inputVersion++;clearPreview();invalidate();});
   if(cover)soon();
   return async()=>{
     // The form's busy Save (dom.ts formInto) says the step it is on, as the status line here does: checking, then saving.
@@ -266,12 +288,12 @@ export function configurationImpact(form:HTMLFormElement,read:()=>Command|Comman
       }
       catch(e){
         if(series?.refused(e)||e instanceof ApiError&&e.code==='STALE_PREVIEW'){
-          captured='';previews=[];
+          clearPreview();
           output.replaceChildren(el('p',{class:'configuration-impact-status'},'Impact preview is out of date.'));
           setState('stale',true);
         }
         if(values.length===1)throw e;
-        captured='';previews=[];leaveClashes(clashes);throw new Error(`${n} of ${values.length} saved. Stopped: ${(e as Error).message}`);
+        clearPreview();leaveClashes(clashes);throw new Error(`${n} of ${values.length} saved. Stopped: ${(e as Error).message}`);
       }
     }
     leaveClashes(clashes);

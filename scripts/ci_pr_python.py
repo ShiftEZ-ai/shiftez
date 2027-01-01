@@ -1,0 +1,69 @@
+"""Optionally use one verified python-build-standalone archive for pull request shards."""
+
+import hashlib
+import os
+from pathlib import Path
+import sqlite3
+import ssl
+import subprocess
+import sys
+import tempfile
+
+VERSION = "3.13.18"
+RELEASE = "20261211"
+SHA256 = "611aa9224aa2888f72cb561e68938a16fd6fdfef92a2bbdaee439adf54b61dca"
+URL = (f"https://github.com/astral-sh/python-build-standalone/releases/download/{RELEASE}/"
+       f"cpython-{VERSION}%2B{RELEASE}-x86_64-unknown-linux-gnu-install_only_stripped.tar.gz")
+
+
+def verify(archive):
+    with archive.open("rb") as source:
+        if hashlib.file_digest(source, "sha256").hexdigest() != SHA256:
+            raise ValueError("standalone Python archive checksum mismatch")
+
+
+def prepare(archive):
+    """Only main downloads the release. Publish the archive, never an installed environment."""
+    subprocess.run(["curl", "--fail", "--silent", "--show-error", "--location", "--proto", "=https",
+                    "--max-time", "45", "--output", archive, URL], check=True, timeout=50)
+    verify(archive)
+    with Path(os.environ["GITHUB_OUTPUT"]).open("a", encoding="utf-8") as output:
+        print("verified=true", file=output)
+
+
+def activate(archive):
+    """Leave setup-python first on PATH until all checks, including the interpreter probe, pass."""
+    verify(archive)
+    dest = Path(tempfile.mkdtemp(dir=archive.parent))
+    subprocess.run(["tar", "-xzf", archive, "-C", dest], check=True, timeout=30)
+    bin_dir = dest / "python/bin"
+    probe = subprocess.run(
+        [bin_dir / "python", "-I", "-c",
+         "import pip, sqlite3, ssl, sys; print(sys.version.split()[0], sqlite3.sqlite_version, ssl.OPENSSL_VERSION)"],
+        capture_output=True, text=True, check=True, timeout=10,
+    )
+    version, sqlite, openssl = probe.stdout.strip().split(maxsplit=2)
+    if version != VERSION:
+        raise ValueError("standalone Python version mismatch")
+    with Path(os.environ["GITHUB_PATH"]).open("a", encoding="utf-8") as path:
+        print(bin_dir, file=path)
+    print(f"Using python-build-standalone {version}+{RELEASE}, SQLite {sqlite}, {openssl}")
+
+
+def main():
+    archive = Path(os.environ["RUNNER_TEMP"]) / "pr-python.tar.gz"
+    try:
+        if os.environ["GITHUB_EVENT_NAME"] == "pull_request":
+            if sys.version.split()[0] != VERSION:
+                raise ValueError("setup-python version differs from the pinned version")
+            activate(archive)
+            return
+        if os.environ["GITHUB_REF"] == "refs/heads/main":
+            prepare(archive)
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
+        print(f"::warning::Optional PR interpreter unavailable ({type(error).__name__})")
+    print(f"Using setup-python {sys.version.split()[0]}, SQLite {sqlite3.sqlite_version}, {ssl.OPENSSL_VERSION}")
+
+
+if __name__ == "__main__":
+    main()

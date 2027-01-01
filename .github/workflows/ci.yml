@@ -277,6 +277,34 @@ jobs:
           python-version: ${{ env.PYTHON_VERSION }}
           cache-dependency-path: requirements/uv-tool.lock
 
+      # Main seeds a compressed, checksummed archive. PRs can only consume it, never publish it.
+      - name: Restore optional PR interpreter
+        id: pr_python_cache
+        if: >-
+          vars.CI_PR_STANDALONE_PYTHON == 'true' &&
+          (github.event_name == 'pull_request' ||
+          (github.ref == 'refs/heads/main' && github.job == 'tests' && matrix.shard == 1))
+        continue-on-error: true
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with: &pr_python_archive
+          path: ${{ runner.temp }}/pr-python.tar.gz
+          key: pr-python-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/ci_pr_python.py') }}
+
+      - name: Prepare optional PR interpreter
+        id: pr_python
+        if: >-
+          vars.CI_PR_STANDALONE_PYTHON == 'true' &&
+          (github.event_name == 'pull_request' ||
+          (github.ref == 'refs/heads/main' && github.job == 'tests' && matrix.shard == 1 &&
+          steps.pr_python_cache.outputs.cache-hit != 'true'))
+        run: python scripts/ci_pr_python.py
+
+      - name: Save verified PR interpreter
+        if: github.ref == 'refs/heads/main' && steps.pr_python.outputs.verified == 'true'
+        continue-on-error: true
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with: *pr_python_archive
+
       # Only GitHub's own actions are allowed here, so uv comes from its hash-pinned lock.
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         id: uv_shards_cache

@@ -182,7 +182,7 @@ SNAPSHOT_INPUT_SOURCE_SPECS = (
     SnapshotInputSpec('workspaces', m.Workspace, 'general', 'department', None, frozenset({
         'access_version_id', 'name', 'origin', 'content_revision', 'created_by', 'last_edited_by',
         'base_publication_id', 'context_draft_id', 'submitted_fingerprint', 'submitted_at', 'review_snapshot', 'urgency',
-        'urgency_reason', 'target_overrides', 'rule_adjustments', 'input_entries', 'accepted_issues', 'archived_by',
+        'urgency_reason', 'target_overrides', 'rule_adjustments', 'input_entries', 'series_selection', 'accepted_issues', 'archived_by',
         'archive_reason', 'archive_state', 'return_note', 'replaces_publication_id',
         'id', 'revision', 'created_at', 'department_id', 'validation'}),
         SnapshotInputBaseline('live')),
@@ -930,7 +930,8 @@ def inactive_series_shift_ids(db, selected_ids):
 def workspace_snapshot_record(workspace) -> dict:
     # Undo, Redo and the edit-authority guard compare the draft's configuration entries; the public record omits them.
     return {**record(workspace, exclude=("validation", "submitted_fingerprint")),
-            "input_entries": json_value(workspace.input_entries)}
+            "input_entries": json_value(workspace.input_entries),
+            "series_selection": json_value(workspace.series_selection)}
 
 
 def workspace_content(db, workspace, *, shifts=None) -> dict:
@@ -2434,6 +2435,8 @@ def _snapshot_context(db, workspace, *, operational=False, policy_overrides=None
     result.update({"workspace": record(workspace, exclude=("validation", "review_snapshot")), "department": record(department),
                    "operational": operational,
                    "quota_policy_limit": quota_policy_limit()})
+    if workspace.status == 'draft':
+        result['_series_selection'] = json_value(workspace.series_selection)
     from .workspace_baselines import CAPTURED_GENERATION_STATES, frozen_department_settings, workspace_generation_defaults
     department_settings = result['department']
     if baseline is not None:

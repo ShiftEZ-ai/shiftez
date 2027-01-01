@@ -9,13 +9,35 @@ import pytest
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 
-from apps.api import models as m
+from apps.api import auth, models as m
 from apps.api.db import organisation_engine, transaction
 from apps.api.errors import Problem
 from apps.api.services import organisation_closure
 from apps.api.services.organisation_closure import PurgeIncomplete, purge_one
 
+from .clock_support import freeze_clock
 from .conftest import grant_branding_editor
+
+
+def test_closed_admin_neither_pauses_sign_in_nor_allows_recovery(monkeypatch):
+    now = freeze_clock(monkeypatch, datetime(2026, 10, 4, tzinfo=UTC))
+    db, identity = Mock(), SimpleNamespace(id='shared', disabled=False)
+    live = dict(starts_on=now.date(), ends_on=None, revoked=False, timezone='UTC')
+    admin = SimpleNamespace(**live, department_id='first', role='admin', closed_at=now, paused_at=now)
+    staff = SimpleNamespace(**live, department_id='open', role='staff', closed_at=None, paused_at=None)
+    db.execute.return_value.all.return_value = [admin, staff]
+    assert auth.active_department_roles(db, identity.id) == ({'open': {'staff'}}, False)
+    db.execute.assert_called_once()
+    assert db.execute.call_args.args[0].selected_columns.closed_at.shares_lineage(m.Organisation.closed_at)
+    admin.paused_at = None
+    assert auth.allowed_departments(db, identity) == ['open']
+    assert auth.allowed_departments(db, identity, recovery=True) == []
+    admin.closed_at, admin.paused_at = None, now
+    assert auth.active_department_roles(db, identity.id) == ({'open': {'staff'}}, True)
+    admin.paused_at = None
+    assert auth.allowed_departments(db, identity, recovery=True) == ['first']
+    admin.revoked = True
+    assert auth.allowed_departments(db, identity, recovery=True) == []
 
 
 @pytest.fixture
@@ -148,52 +170,35 @@ def test_closure_requires_export_can_be_cancelled_and_purges_only_one_tenant(h, 
     cancelled = client.post('/api/organisation/closure/cancel')
     assert cancelled.status_code == 200 and cancelled.json()['state'] == 'cancelled'
 
-    requested = client.post('/api/organisation/closure', json=request)
-    assert requested.status_code == 200
-    client.post('/api/organisation/closure/export').raise_for_status()
-    query = select(m.OrganisationClosure).filter_by(organisation_id=h.seed['organisation_id'])
-    with transaction(h.app.state.engine) as db:
-        db.scalar(query).purge_at = m.now() - timedelta(seconds=1)
-    # Immutable audit/history rows make this tenant ineligible for destructive completion. The worker must roll back
-    # the partial delete and leave an explicit blocked state instead of claiming the purge succeeded.
-    assert not purge_one(h.app.state.engine, organisation_id=h.seed['organisation_id'])
-    assert not purge_one(h.app.state.engine, organisation_id=h.seed['organisation_id'])
-    with transaction(h.app.state.engine) as db:
-        closure = db.scalar(query)
-        assert closure.state == 'blocked' and closure.purged_at is None
-        assert db.scalar(select(m.OrganisationClosureEvent.id).where(
-            m.OrganisationClosureEvent.organisation_id == h.seed['organisation_id'],
-            m.OrganisationClosureEvent.action == 'blocked')) is not None
-        assert db.scalar(select(m.Organisation.closed_at).where(
-            m.Organisation.id == h.seed['organisation_id'])) is None
-        assert db.scalar(select(m.Person.id).where(
-            m.Person.organisation_id == h.seed['organisation_id'])) is not None
+    _assert_blocked_purge(h, client, request)
 
 
 @pytest.mark.parametrize('failure', [PurgeIncomplete('synthetic identity'), IntegrityError(
     'synthetic query', {'identity': 'private'}, ValueError('synthetic driver details'))])
 def test_closure_rolls_back_and_blocks_when_deletion_fails(h, monkeypatch, cleared, failure):
     grant_branding_editor(h)
-    client = h.client('admin')
-    client.post('/api/organisation/closure', json={'confirmation': True, 'reason': 'Synthetic failure test'}).raise_for_status()
+    delete_rows = Mock(side_effect=failure)
+    monkeypatch.setattr(organisation_closure, '_delete_owned_rows', delete_rows)
+    detail = _assert_blocked_purge(h, h.client('admin'), {'confirmation': True, 'reason': 'Synthetic failure test'})
+    delete_rows.assert_called_once()
+    assert detail == {'reason': 'purge_rolled_back'}
+
+
+def _assert_blocked_purge(h, client, request):
+    engine, org = h.app.state.engine, h.seed['organisation_id']
+    assert client.post('/api/organisation/closure', json=request).status_code == 200
     client.post('/api/organisation/closure/export').raise_for_status()
-    query = select(m.OrganisationClosure).filter_by(organisation_id=h.seed['organisation_id'])
-    with transaction(h.app.state.engine) as db:
+    query = select(m.OrganisationClosure).filter_by(organisation_id=org)
+    with transaction(engine) as db:
         db.scalar(query).purge_at = m.now() - timedelta(seconds=1)
-
-    def fail(*_args, **_kwargs):
-        raise failure
-
-    monkeypatch.setattr(organisation_closure, '_delete_owned_rows', fail)
-    assert not purge_one(h.app.state.engine, organisation_id=h.seed['organisation_id'])
-    with transaction(h.app.state.engine) as db:
+    assert not purge_one(engine, organisation_id=org)
+    assert not purge_one(engine, organisation_id=org)
+    with transaction(engine) as db:
         closure = db.scalar(query)
-        assert db.scalar(select(m.OrganisationClosureEvent.detail).where(
-            m.OrganisationClosureEvent.action == 'blocked')) == {'reason': 'purge_rolled_back'}
-        assert db.get(m.Organisation, h.seed['organisation_id']).closed_at is None
         assert closure.state == 'blocked' and closure.purged_at is None
-        assert db.scalar(select(m.Person.id).where(
-            m.Person.organisation_id == h.seed['organisation_id'])) is not None
+        assert db.get(m.Organisation, org).closed_at is None
+        assert db.scalar(select(m.Person.id).filter_by(organisation_id=org)) is not None
+        return db.scalars(select(m.OrganisationClosureEvent.detail).filter_by(organisation_id=org, action='blocked')).one()
 
 
 def _composite_scope_rows(db, h):
@@ -206,7 +211,6 @@ def _composite_scope_rows(db, h):
     db.flush()
     job = m.Job(department_id=h.seed['department_id'], workspace_id=workspace.id, requested_by=identity_id,
                 kind='validation', input_fingerprint='synthetic-closure', input_snapshot={})
-    db.add(job)
     start = datetime(2026, 10, 4, 8, tzinfo=UTC)
     shift = m.Shift(workspace_id=workspace.id, assignment_type_id=h.seed['type'], type_revision=1,
                     type_snapshot={}, location_id=h.seed['locations'][0], start=start,
@@ -231,7 +235,7 @@ def _composite_scope_rows(db, h):
                                      contact_type_id=contact_type.id, value='synthetic-contact')
     db.add(person_contact)
     db.flush()
-    return workspace, job, shift, contact_type, person_contact
+    return contact_type, person_contact
 
 
 def test_closure_exports_deletes_and_detects_composite_key_rows(h, monkeypatch, cleared):
@@ -239,7 +243,7 @@ def test_closure_exports_deletes_and_detects_composite_key_rows(h, monkeypatch, 
     organisation_id = h.seed['organisation_id']
     identity_id = h.seed['identities']['admin']
     with transaction(h.app.state.engine, write=True) as db:
-        workspace, job, shift, contact_type, person_contact = _composite_scope_rows(db, h)
+        contact_type, person_contact = _composite_scope_rows(db, h)
         db.add(m.OrganisationClosure(organisation_id=organisation_id, requested_by=identity_id,
                                      reason='Synthetic composite closure test', state='pending',
                                      purge_at=m.now(), retention_until=m.now() + timedelta(days=30)))
@@ -261,15 +265,13 @@ def test_closure_exports_deletes_and_detects_composite_key_rows(h, monkeypatch, 
         owned = organisation_closure._scope(db, organisation_id)
         assert (h.seed['department_id'], contact_type.id) in owned['contact_types']
         assert (person_contact.id,) in owned['person_contacts']
-        before = {name: len(keys) for name, keys in organisation_closure._scope(db, organisation_id).items()}
-        assert before['contact_types'] == len(owned['contact_types'])
-        assert all(before.get(name) == 1 for name in (
+        assert organisation_closure._scope(db, organisation_id) == owned
+        assert all(len(owned[name]) == 1 for name in (
             'job_candidate_evidence', 'job_feasibility_results', 'shift_services', 'workspace_read_projections',
             'person_contacts'))
 
         organisation_closure._delete_owned_rows(db, organisation_id, owned)
-        after = organisation_closure._scope(db, organisation_id)
-        assert not after
+        assert not organisation_closure._scope(db, organisation_id)
 
 
 def test_closure_preserves_platform_rows_for_shared_identity(h, monkeypatch, cleared):

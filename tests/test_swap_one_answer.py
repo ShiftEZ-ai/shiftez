@@ -102,7 +102,11 @@ def test_choosing_and_offering_give_one_answer(h, kind):
     path = f'/api/swaps/options?assignment_id={mine}&kind={kind}'
     identity(h, 'also_coordinator', ['staff', 'coordinator'], h.seed['people'][0])
     exact = {row['id']: row for row in h.get('also_coordinator', path)['recipients']}
+    identity(h, 'also_approver', ['staff', 'approver'], h.seed['people'][0])
+    assert {row['id']: row for row in h.get('also_approver', path)['recipients']} == exact
+    assert exact[people['MIN_REST']]['message'] == 'This swap leaves too little rest between duties.'
     rows = {row['id']: row for row in h.get('staff', path)['recipients']}
+    assert {pid: row['eligible'] for pid, row in rows.items()} == {pid: row['eligible'] for pid, row in exact.items()}
     assert rows[people['free']]['eligible'] is True, exact[people['free']]
     offer = {'kind': kind, 'publication_id': publication, 'assignment_id': mine, 'expires_at': soon(), 'reason': 'Synthetic question'}
     for name in CHECKS:

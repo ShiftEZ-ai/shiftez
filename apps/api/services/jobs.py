@@ -310,7 +310,21 @@ def create_job(db, actor, command, settings):
                                                        m.Shift.auto_closed.is_(True)).limit(1))):
             access = require_edit(db, actor, workspace)
             if unrestricted(db, actor, access):
-                reconciled = planning_service.apply_automatic_closures(db, actor, workspace, emit_audit=True)
+                reconciled = planning_service.apply_automatic_closures(
+                    db, actor, workspace, shift_ids=value.session_ids or None, emit_audit=True)
+        if reconciled.get('applied_count'):
+            if value.session_ids:
+                closed = set(reconciled['closed_shift_ids'])
+                remaining = [sid for sid in value.session_ids if sid not in closed]
+                # An empty request means the entire draft. Refuse atomically instead of widening the selection.
+                require(remaining, 'INVALID_SCOPE',
+                        'All selected sessions would close. Apply policy closures or select other sessions.')
+                require_generation_sessions_in_scope(remaining, db=db, workspace=workspace)
+                value = value.model_copy(update={'session_ids': remaining})
+            if group_metadata or value.generation_scope is not None:
+                group_metadata = guard_generation(db, actor, workspace, None, value, after_reconciliation=True)
+                if 'planning_group_version_id' in group_metadata:
+                    group_metadata['generation_scope_source'] = identity['source_digest']
         queued = queue_generation_request(db, actor, workspace, value, settings, defaults, options, baseline, identity,
                                           group_metadata, engine=engine)
         for key in ('closed_shift_ids', 'reopened_shift_ids', 'closure_review_shift_ids'):

@@ -545,7 +545,7 @@ def _proposal_requirements(data, shift, start, end, rules, overlapping_shifts, c
     return list(lines.values())
 
 
-def closure_proposal(data, start, end):
+def closure_proposal(data, start, end, *, shift_ids=None):
     """Offer editable sessions whose usual people are away for the entire duty."""
     from . import leadership
     from .conditions import DRAFT_PROOF_AUTHORITY_KEYS, active_rules
@@ -553,7 +553,10 @@ def closure_proposal(data, start, end):
     from .validation import (TrialPresence, coverage_boundaries, coverage_boundary_inputs, effective_type_definition,
                              index_person_rows, supervision_commitments)
 
+    # Limit edits, never the validation horizon or the remaining duties.
     focus = set(data['focus_ids'])
+    if shift_ids is not None:
+        focus.intersection_update(shift_ids)
     candidates = [row for row in data['shifts'] if row['id'] in focus
                   and not inactive(row) and not row.get('locked') and start <= aware(row['start']) < end
                   and usual_assignee_ids(row)]
@@ -624,7 +627,7 @@ def closure_proposal(data, start, end):
     return proposal
 
 
-def automatic_closure_candidates(data, start=None, end=None):
+def automatic_closure_candidates(data, start=None, end=None, *, shift_ids=None):
     """Identify unlocked draft sessions eligible for policy-gated automatic closure."""
     workspace = data.get('workspace') or {}
     if workspace.get('status') and workspace['status'] != 'draft':
@@ -645,7 +648,7 @@ def automatic_closure_candidates(data, start=None, end=None):
         start = start or min(aware(row['start']) for row in shifts)
         end = end or max(aware(row['end']) for row in shifts)
     candidates = []
-    for session in closure_proposal(data, start, end):
+    for session in closure_proposal(data, start, end, shift_ids=shift_ids):
         if not session['auto_close_eligible']:
             continue
         policy_name = session.get('closure_policy_name') or 'Absence closure policy'

@@ -4095,19 +4095,72 @@ def _closure_history(db, workspace, rows):
     return proofs
 
 
-def _automatic_reopenings(db, workspace, snap, own_shifts, start, end):
+def _reopening_supervisor(context, row, definition, seat, intervals):
+    from packages.domain.participation import presence_intervals
+    from packages.domain.validation import is_trainee, supervision_limit_policies, supervision_opportunity
+
+    presence = presence_intervals(seat)
+    pid = seat['person_id']
+    for a, b in intervals:
+        if (not any(lo <= a and b <= hi for lo, hi in presence)
+                or not qualified_supervisor(context, row, seat, a, b, definition=definition)):
+            return False
+        # A sole returning supervisor has no trainee on the trial duty to exercise rank or capacity limits.
+        limits = supervision_limit_policies(context, row, pid, a, b)
+        if limits and not any(
+                is_trainee(context, definition['supervision'], {'person_id': tid}, a, b, row)
+                and supervision_opportunity(context, limits, tid, a, b) is not None for tid in context['people']):
+            return False
+    return True
+
+
+def _reopening_cover_proven(snap, proposed):
+    """Trial the usual seats omitted during leave alongside all retained seats. Never write trial seats."""
+    from packages.domain.candidate_evidence import candidate_eligible
+    from packages.domain.proposal_reconciliation import comparison
+    from packages.domain.recurrence import series_participants
+    from packages.domain.validation import authority_intervals, effective_type_definition, prepare_assignment_trials
+
+    trial, definitions = {}, {}
+    for sid, row in proposed.items():
+        participants = row['participants']
+        if not participants:
+            series_id = row['series_id']
+            if series_id not in definitions:
+                definitions[series_id] = stored_series_definition(row['series_snapshot']['definition'])
+            participants = [{**p.model_dump(mode='json'), 'id': f'{sid}-{p.person_id}', 'source': 'recurring'}
+                            for p in series_participants(definitions[series_id], row)]
+        trial[sid] = {**row, 'participants': participants}
+    projected = {**snap, 'shifts': [trial.get(r['id'], r) for r in snap['shifts']]}
+    context = prepare_assignment_trials(projected)
+    context['_supervision_commitments'] = supervision_commitments(context)
+    for row in trial.values():
+        seats = row['participants']
+        if not all(candidate_eligible(context, p['person_id'], row) for p in seats):
+            return False
+        definition = effective_type_definition(context, row)
+        if definition.get('supervision'):
+            intervals = authority_intervals(context, aware(row['start']), aware(row['end']))
+            if not any(_reopening_supervisor(context, row, definition, p, intervals) for p in seats):
+                return False
+    return comparison(evaluate(snap, explain_findings=False), evaluate(projected, explain_findings=False),
+                      aggregate_coverage=False)['no_new_problems']
+
+
+def _automatic_reopenings(db, workspace, snap, current, own_shifts, start, end, *, shift_ids=None):
     """Reopen only a proven untouched closure with no remaining or replacement absence, even part-day."""
     from packages.domain.assignment_override import has_override_reason
     from packages.domain.generation_scope import protects_existing
     from packages.domain.recurrence import (
         _proposal_absences, absence_closure_policy_for, active_absence_closure_policies, usual_assignee_ids,
     )
-    from packages.domain.resources import evaluate_resources
+    from packages.domain.resources import check_calendar, evaluate_resources
     from packages.domain.validation import (EffectiveDefinitions, person_active_for_interval, room_areas,
                                             type_may_reserve, valid_dates, validate_session_setup)
 
     focus = set(snap['focus_ids'])
-    rows = {r['id']: r for r in own_shifts if r['id'] in focus and r['cancelled'] and r['auto_closed']
+    selected = focus if shift_ids is None else focus.intersection(shift_ids)
+    rows = {r['id']: r for r in own_shifts if r['id'] in selected and r['cancelled'] and r['auto_closed']
             and start <= aware(r['start']) < end}
     if not rows:
         return {}, []
@@ -4117,7 +4170,7 @@ def _automatic_reopenings(db, workspace, snap, own_shifts, start, end):
     live = {sid: revision for chunk in snapshots._shift_id_chunks(db, sorted(ids), fixed_variables=32)
             for sid, revision in db.execute(select(series.id, series.revision).where(
                 series.department_id == workspace.department_id, series.active.is_(True), series.id.in_(chunk)))}
-    policies = active_absence_closure_policies(snap)
+    authorities = [(data, active_absence_closure_policies(data)) for data in (snap, current)]
     people = {pid for row in rows.values() for pid in usual_assignee_ids(row)}
     absences = _proposal_absences(snap, people, start, max(aware(r['end']) for r in rows.values()))
     proposed, review = {}, []
@@ -4136,8 +4189,9 @@ def _automatic_reopenings(db, workspace, snap, own_shifts, start, end):
         if any(absences[pid](a, b) for pid in usual):
             continue
         opened = {**row, **_REOPEN_FIELDS, 'series_modified': prior[sid]}
-        policy = absence_closure_policy_for(snap, opened, policies=policies)
-        if (not policy or not policy['auto_close'] or policy['policy_id'] != row['closure_policy_id']
+        # Captured rules can outlive retirement. The original opt-in must still govern this session today.
+        policies = (absence_closure_policy_for(data, opened, policies=rules) for data, rules in authorities)
+        if (not all(p and p['auto_close'] and p['policy_id'] == row['closure_policy_id'] for p in policies)
                 or not all(person_active_for_interval(snap, pid, a, b) for pid in usual)):
             review.append(sid)
             continue
@@ -4155,39 +4209,38 @@ def _automatic_reopenings(db, workspace, snap, own_shifts, start, end):
 
         for opened in proposed.values():
             validate_session_setup(context, opened, active, opened['type_snapshot']['definition'], issue)
+            for data, _ in authorities:
+                if calendar_id := data['department'].get('operating_calendar_id'):
+                    check_calendar(data, calendar_id, aware(opened['start']), aware(opened['end']),
+                                   opened['id'], issue, {'department_id': workspace.department_id})
         definitions = EffectiveDefinitions(context, {r['id']: r for r in active})
         evaluate_resources(context, definitions, active, set(proposed), issue, room_areas, valid_dates,
                            may_reserve=lambda shift: type_may_reserve(context, shift))
         for sid in sorted(blocked):
             proposed.pop(sid)
             review.append(sid)
-        # Reinstating even a retained recurring seat can create a new conflict (e.g. another duty
-        # was booked while this one was closed). Prove the whole staffed batch together.
-        staffed = {sid for sid, row in proposed.items() if row['participants']}
-        if staffed:
-            from packages.domain.proposal_reconciliation import comparison
-            projected = {**snap, 'shifts': [proposed.get(r['id'], r) for r in snap['shifts']]}
-            checked = comparison(evaluate(snap, explain_findings=False), evaluate(projected, explain_findings=False),
-                                 aggregate_coverage=False)
-            if not checked['no_new_problems']:
-                for sid in sorted(staffed):
-                    proposed.pop(sid)
-                    review.append(sid)
+        if proposed and not _reopening_cover_proven(snap, proposed):
+            review.extend(sorted(proposed))
+            proposed.clear()
     return proposed, review
 
 
-def automatic_closure_snapshot(db, workspace, own_shifts, start=None, end=None):
+def automatic_closure_snapshot(db, workspace, own_shifts, start=None, end=None, *, shift_ids=None):
     """Preview and apply share the same post-reopening context for the closure decision."""
     require_open_draft(workspace)
-    check_live = start is not None and any(r['auto_closed'] for r in own_shifts)
+    selected = set(shift_ids) if shift_ids is not None else None
+    check_live = start is not None and any(r['auto_closed'] and (selected is None or r['id'] in selected)
+                                           for r in own_shifts)
+    shared = snapshots._fingerprint_shared_inputs(db, workspace) if check_live else None
     snap = domain_snapshot(
-        db, workspace, own_shifts=own_shifts,
+        db, workspace, own_shifts=own_shifts, shared_inputs=shared,
         current_openings=check_live, current_place_capacity=check_live,
         include_objectives=False, include_fairness=False, include_manifest=False,
     )
     reopen, review = {}, []
     if check_live:
-        reopen, review = _automatic_reopenings(db, workspace, snap, own_shifts, start, end)
+        current = snapshots._snapshot_context(db, workspace, current_scheduling=True, shared_inputs=shared)[0]
+        reopen, review = _automatic_reopenings(db, workspace, snap, current, own_shifts, start, end, shift_ids=selected)
         if reopen:
             snap = {**snap, 'shifts': [reopen.get(r['id'], r) for r in snap['shifts']]}
     return snap, reopen, review
@@ -4197,12 +4250,9 @@ def _apply_automatic_closures_to_rows(db, workspace, before, *, start=None, end=
     """Series writes close only the new slice. Explicit and pre-generation reconciliation also reopen."""
     from packages.domain.recurrence import automatic_closure_candidates
 
-    own_shifts = before['shifts'] if shift_ids is None else workspace_shifts(db, workspace.id)
-    snap, reopen, review = automatic_closure_snapshot(db, workspace, own_shifts, start, end)
-    candidates = automatic_closure_candidates(snap, start, end)
-    if shift_ids is not None:
-        allowed = set(shift_ids)
-        candidates = [c for c in candidates if c['shift_id'] in allowed]
+    own_shifts = workspace_shifts(db, workspace.id) if start is None else before['shifts']
+    snap, reopen, review = automatic_closure_snapshot(db, workspace, own_shifts, start, end, shift_ids=shift_ids)
+    candidates = automatic_closure_candidates(snap, start, end, shift_ids=shift_ids)
     affected = [c['shift_id'] for c in candidates] + list(reopen)
     rows = {
         row.id: row
@@ -4251,8 +4301,8 @@ def _apply_automatic_closures_to_rows(db, workspace, before, *, start=None, end=
     }
 
 
-def apply_automatic_closures(db, actor, workspace, *, starts_on=None, ends_on=None, reason=None, emit_audit=False,
-                             before=None):
+def apply_automatic_closures(db, actor, workspace, *, starts_on=None, ends_on=None, shift_ids=None,
+                             reason=None, emit_audit=False, before=None):
     """Reconcile automatic closures in one reversible draft edit."""
     if workspace.status != 'draft' or workspace.archived_at is not None:
         return {'workspace': record(workspace, exclude=('validation',)), 'applied_count': 0,
@@ -4265,7 +4315,7 @@ def apply_automatic_closures(db, actor, workspace, *, starts_on=None, ends_on=No
     zone = schedule.zone_of(db, workspace.department_id)
     start, end = local_midnight(start_day, zone), local_midnight(end_day, zone)
     before = before or workspace_content(db, workspace)
-    receipt = _apply_automatic_closures_to_rows(db, workspace, before, start=start, end=end)
+    receipt = _apply_automatic_closures_to_rows(db, workspace, before, start=start, end=end, shift_ids=shift_ids)
     if not receipt['applied_count']:
         return {'workspace': record(workspace, exclude=('validation',)), **receipt}
     closed, reopened = len(receipt['closed_shift_ids']), len(receipt['reopened_shift_ids'])

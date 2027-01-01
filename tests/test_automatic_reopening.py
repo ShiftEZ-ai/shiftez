@@ -69,6 +69,7 @@ def test_reopen_once_after_every_cause_clears_with_history_and_replay(h):
     opened = result['workspace']
     [row] = h.detail(opened)['shifts']
     assert not row['cancelled'] and not row['auto_closed'] and not row['series_modified']
+    assert row['participants'] == closed['participants'] == []
     assert row['closure_policy_id'] is row['closure_source_absences'] is row['cancellation_reason'] is None
     assert row['revision'] == closed['revision'] + 1
     assert reconcile(h, opened)['applied_count'] == 0

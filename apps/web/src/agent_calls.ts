@@ -41,7 +41,23 @@ function agentCallClientCell(row: AgentCallRow): HTMLElement {
   );
 }
 
-function agentCallReferenceCell(row: AgentCallRow): HTMLElement {
+function agentCallOutcomeCell(row: AgentCallRow): HTMLElement {
+  // The transport can return 200 even when the downstream tool refused the call.
+  const outcome = badge(row.outcome, agentCallOutcomeTone(row.outcome));
+  const facts: HTMLElement[] = [];
+  if (row.transport_status != null) facts.push(el('div', {}, `Transport HTTP ${row.transport_status}`));
+  if (row.downstream_status != null) facts.push(el('div', {}, `Downstream HTTP ${row.downstream_status}`));
+  if (row.elapsed_ms != null) facts.push(el('div', {}, `Elapsed ${row.elapsed_ms} ms`));
+  if (row.error_code && row.error_code !== row.outcome) {
+    facts.push(el('div', {}, 'Error code ', el('code', {}, row.error_code)));
+  }
+  if (!facts.length) return outcome;
+  return el('div', {}, outcome, el('details', {},
+    el('summary', {'aria-label': `Call details for ${row.tool}`}, 'Call details'), ...facts));
+}
+
+function agentCallReferenceCell(row: AgentCallRow): HTMLElement | null {
+  if (!row.correlation_id?.trim()) return null;
   const copy = iconButton(
     `Copy reference ${row.correlation_id}`,
     'copy',
@@ -104,7 +120,7 @@ export function recentAgentCallsSection(opts: {
         call.identity_display_name || 'Account not available',
         agentCallClientCell(call),
         el('span', {class: 'mono'}, call.tool),
-        badge(call.outcome, agentCallOutcomeTone(call.outcome)),
+        agentCallOutcomeCell(call),
         agentCallReferenceCell(call),
       ]),
     ));

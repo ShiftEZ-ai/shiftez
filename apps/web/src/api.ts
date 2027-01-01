@@ -470,11 +470,11 @@ async function sent<T>(path:string, options:RequestOptions, answered:(down:boole
   if(!readMethod(http.method)){headers.set('X-CSRF-Token',csrf());if(!question)inflight.clear();}
   // Big reads (catalogues, a rota's detail) revalidate with their ETag: unchanged data is not sent again.
   // Kept in memory only, cleared on sign-out; nothing is written to the browser's disk cache.
-  const cached=!options.method&&!onSession&&kept.get(path),epoch=keptEpoch;
+  const cached=!options.method&&!onSession&&forRevalidation(path),epoch=keptEpoch;
   // A kept reply is as old as its question: one asked before a change made elsewhere can arrive after it, however slow.
   const early=options.method||onSession?null:earlyReply(path,options.signal);
   if(!options.method&&!onSession&&!['/api/me','/api/pulse'].includes(path)&&!DRAFT_ONLY.test(path))firstReads?.add(path);
-  const asked=early?.at??Date.now();if(cached){if(cached.tag)headers.set('If-None-Match',cached.tag);kept.delete(path);kept.set(path,cached);}
+  const asked=early?.at??Date.now();if(cached&&cached.tag)headers.set('If-None-Match',cached.tag);
   let response:Response;
   const left=()=>{if(options.signal?.aborted)throw new ApiError('PAGE_LEFT','The page that asked for this was left.',0);};
   try {response=await (early?.reply??fetch(path,{...http,headers,credentials:'same-origin',cache:'no-store'}));}
@@ -608,14 +608,31 @@ async function sent<T>(path:string, options:RequestOptions, answered:(down:boole
 /* Replies kept for this tab (FE-PERF). Every read's last reply, in memory only (never the disk cache), cleared on
  * sign-out: a big one revalidates with its ETag, and a page opened again shows its kept replies at once (keptReads). */
 type Kept={tag?:string;digest?:number;payload:unknown;size:number;at:number;epoch:number};
-const kept=new Map<string,Kept>();
+type Validator=Omit<Kept,'payload'>&{ref:WeakRef<object>};
+const kept=new Map<string,Kept|Validator>();
+function forRevalidation(path:string):Kept|undefined{
+  const k=kept.get(path);if(!k)return;
+  kept.delete(path);
+  if('ref' in k){
+    // Hold the body through fetch: the page may release it before the 304 arrives.
+    const payload=k.ref.deref();if(!payload)return;
+    kept.set(path,k);
+    return {...k,payload};
+  }
+  kept.set(path,k);return k;
+}
 // Bounded per tab by the contract's WEB_KEPT_READS: the least recently read go first once the kept replies pass
-// max_chars of JSON text or max_paths; a single reply larger than the whole budget is not kept at all.
+// max_chars of JSON text or max_paths. Schedule already owns its windows, so an oversized one can still be
+// revalidated while it is live. Only the validator counts toward max_paths, never a second strong owner.
 let keptChars=0;
 function keep(path:string,entry:Kept){
   const old=kept.get(path);if(old){keptChars-=old.size;kept.delete(path);}
-  if(entry.size>WEB_KEPT_READS.max_chars)return;
-  kept.set(path,entry);keptChars+=entry.size;
+  if(entry.size>WEB_KEPT_READS.max_chars){
+    if(!entry.tag||!path.startsWith('/api/schedule/sessions?')||typeof WeakRef!=='function'
+      ||!entry.payload||typeof entry.payload!=='object')return;
+    const {payload,...meta}=entry;
+    kept.set(path,{...meta,ref:new WeakRef(payload),size:0});
+  }else{kept.set(path,entry);keptChars+=entry.size;}
   for(const [p,k] of kept){if(keptChars<=WEB_KEPT_READS.max_chars&&kept.size<=WEB_KEPT_READS.max_paths)break;kept.delete(p);keptChars-=k.size;}
 }
 /** FNV-1a over the reply's text: tells an unchanged reply without an ETag from a changed one. */
@@ -639,7 +656,7 @@ export function keptReads<T>(open:()=>Promise<T>,after:(error?:unknown)=>void):P
 }
 function keptReply<T>(path:string):Promise<T>|null{
   const batch=keptBatch,k=batch&&kept.get(path);
-  if(!batch||!k||k.epoch!==keptEpoch)return null;
+  if(!batch||!k||'ref' in k||k.epoch!==keptEpoch)return null;
   if(Date.now()-k.at>=WEB_KEPT_READS.fresh_ms&&!batch.paths.has(path)){batch.paths.add(path);
     // An app read: leaving the page does not abort it, so the kept reply is brought up to date either way.
     batch.checks.push(read<T>(path,'app').then(r=>{if(r!==k.payload)batch.changed=true;},e=>{if(!sessionChanged(e)&&!notReadable(batch.error))batch.error=e;}));}  // a refusal is said whatever else fails

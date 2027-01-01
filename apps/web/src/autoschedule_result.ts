@@ -32,7 +32,7 @@ import type {Row} from './types.js';
  *    (`GET /api/jobs/{id}/input-changes`). */
 /** BE-FIX-B `result.generation_outcome`: the final proposal's truth (COVERAGE-STATUS.md). The headline reads it, never
  *  the strict phase's history; `strict_status` is kept as evidence only. */
-export type GenerationOutcome={status:'OPTIMAL'|'FEASIBLE'|'INFEASIBLE'|'UNKNOWN';candidate:'valid'|'with_gaps'|'none';strict_status:'INFEASIBLE'|null;optimality_proven:boolean};
+export type GenerationOutcome=Outcome;
 export interface RunFacts{scoreDelta:number|null;before:FixSummary|null;after:FixSummary|null;beforeCauses:FixCause[];afterCauses:FixCause[];
   conflict:Row|null;currency:string;reconciliation:Row|null;outcome:GenerationOutcome|null;keptAbsence?:Row;/** The server's words when the run's Fix list was not prepared. */fixListMissing:string}
 export function outsideGroupLine(job:Row):HTMLElement|string{
@@ -82,12 +82,16 @@ function stopReason(r:Row,job?:Row):string{
 }
 
 /** The receipt always labels the status "Solver status" and badges the exact CP-SAT status verbatim
- *  (OPTIMAL, FEASIBLE, INFEASIBLE, UNKNOWN). When the solver's model status differs from the final proposal outcome
+ *  (OPTIMAL, FEASIBLE, INFEASIBLE, UNKNOWN, MODEL_INVALID). When the solver's model status differs from the final proposal outcome
  *  after checks, the help button explains both; only an OPTIMAL outcome may say "proven best", and it says it there
  *  (Quiet screens: the badge has said it). */
 export function solverReceipt(job:Row):HTMLElement|null{
   if(job.kind&&job.kind!=='generation')return null;
-  const r:Row=job.result||{},model=String(r.solver_status||job.solver_status||''),status=String(r.generation_outcome?.status||model||'UNKNOWN');
+  const r:Row=job.result||{},rawModel=String(r.solver_status||job.solver_status||''),
+    model=r.status==='model_invalid'&&(!rawModel||rawModel==='UNKNOWN')?'MODEL_INVALID':rawModel,
+    outcomeStatus=String(r.generation_outcome?.status||''),
+    status=outcomeStatus&&!(outcomeStatus==='UNKNOWN'&&model==='MODEL_INVALID'&&(r.generation_outcome?.candidate??'none')==='none')
+      ?outcomeStatus:(model||'UNKNOWN');
   // D-126: refused before the solver ran (cp_sat.py invalid_inputs): say so in words; no solver status, error or score.
   if(r.status==='invalid_inputs'){const n=Array.isArray(r.issues)?r.issues.length:0;
     return el('p',{class:'solver-receipt',role:'status'},`Not run: the draft has ${n?plural(n,'conflict'):'conflicts'} the run must keep`);}
@@ -105,7 +109,7 @@ export function solverReceipt(job:Row):HTMLElement|null{
   const changes=r.change_count??(Array.isArray(r.additions)?r.additions.length+(r.removals||[]).length:null);
   const score=value!=null?`score: ${value}`:r.score_completed===false&&String(r.status).startsWith('candidate_')?'score not calculated yet':changes===0?'no score: nothing placed':'';
   return el('div',{class:'solver-receipt',role:'status'},
-    el('p',{},el('span',{},'Solver status: '),badge(status,STATUS_TONES[status]||'neutral'),el('span',{},[stop&&` · Stop reason: ${stop}`,score&&` · ${score}`].filter(Boolean).join('')),
+    el('p',{},el('span',{},'Solver status: '),badge(status,STATUS_TONES[status]||'neutral','',{verbatim:true}),el('span',{},[stop&&` · Stop reason: ${stop}`,score&&` · ${score}`].filter(Boolean).join('')),
       ...(about?[el('span',{},' '),helpButton('About Solver status',about)]:[])),
     stageReceipt(r)||'');
 }
@@ -134,7 +138,7 @@ export function nothingWhy(r:Row|null|undefined,kept=false):string{
   return String(r?.message||'The run found no change to make.');
 }
 /** The overall badge says the status as CP-SAT names it; its tone (never the only signal) keeps FEASIBLE apart from OPTIMAL. */
-const STATUS_TONES:Record<string,Tone>={OPTIMAL:'ok',FEASIBLE:'warn',INFEASIBLE:'err',UNKNOWN:'neutral'};
+const STATUS_TONES:Record<string,Tone>={OPTIMAL:'ok',FEASIBLE:'warn',INFEASIBLE:'err',MODEL_INVALID:'err',UNKNOWN:'neutral'};
 /** A stage's name: the contract's (GENERATION_STAGE_LABELS); a fill stage ('fill:<group>:<order>[:<place>]' or 'fill:fixed:<group>') its group's label. */
 function stageName(name:string):string{
   const labels=GENERATION_STAGE_LABELS as Record<string,string>,[kind,group='',order,detail]=name.split(':');

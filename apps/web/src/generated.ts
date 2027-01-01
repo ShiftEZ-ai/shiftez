@@ -1866,6 +1866,53 @@ export type ContinuationPreviewInput = {
   "later_revision": number;
 };
 
+export type ContinuityIssue = {
+  "row": number | null;
+  "code": string;
+  "message": string;
+};
+
+export type ContinuityPreview = {
+  "source": ScheduleExportPublished;
+  "source_name": string;
+  "starts_on": string;
+  "ends_on": string;
+  "target": ScheduleExportPublished | null;
+  "timezone": string;
+  "unchanged": number;
+  "fingerprint": string;
+  "stage_blocker": "no_current_publication" | "pending_review" | "unsent_changes" | null;
+  "changed": Array<ContinuityRow>;
+  "recorded": Array<ContinuityRow>;
+  "held": Array<ContinuityRow>;
+  "issues": Array<ContinuityIssue>;
+};
+
+export type ContinuityRow = {
+  "row": number;
+  "reference": string;
+  "action": "replace" | "absent" | "extra";
+  "status": "ready" | "hold" | "correction" | "recorded" | "pending" | "duplicate" | "decision" | "blocked";
+  "required_decision": "absence_or_not_absent" | "absence_category" | null;
+  "code": string;
+  "message": string | null;
+  "timing": "future" | "in_progress" | "ended" | null;
+  "date": string;
+  "start": string;
+  "end": string;
+  "duty": string;
+  "location": string;
+  "services": string;
+  "before": string | null;
+  "after": string | null;
+  "changed": Array<string>;
+  "related_rows": Array<number>;
+};
+
+export type ContinuityUpload = {
+  "file": File;
+};
+
 export type CoverageAxes = {
   "rows"?: "type" | "service" | "location" | "time" | "person" | "rank" | "programme" | "tag" | "none" | null;
   "columns"?: "day" | "week" | "weekday" | "month" | "type" | "service" | "location" | "time" | "rank" | "programme" | "tag" | "person" | null;
@@ -10029,6 +10076,8 @@ export const EVENT_OCCURRENCE_RANGE_MAX_DAYS = 366 as const;
 export const SCHEDULE_SESSIONS_MAX_DAYS = 92 as const;
 export const AVAILABILITY_RANGE_MAX_DAYS = 366 as const;
 export const SCHEDULE_EXPORT_PATH = "/api/schedule/export" as const;
+export const CONTINUITY_DOWNLOAD_PATH = "/api/schedule/continuity/download" as const;
+export const CONTINUITY_PREVIEW_PATH = "/api/schedule/continuity/preview" as const;
 export const SCHEDULE_EXPORT_MAX_SHIFTS = 2000 as const;
 export const TAG_FIELDS: Readonly<Record<string, string>> = {"assignment_type_ids": "assignment_types", "eligible_service_ids": "services", "location_ids": "locations", "person_ids": "people", "programme_ids": "programmes", "service_ids": "services", "usual_assignee_ids": "people"};
 export const INDEPENDENT_ACTIONS = ["rota.approve", "rule.activate", "exception.approve", "request.decide", "route.decide", "skills.self"] as const;

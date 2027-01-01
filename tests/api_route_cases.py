@@ -590,6 +590,19 @@ def _(h, method, path):
         'rule': {'kind': 'balance_goal', 'metric': 'duties', 'period': 'month'}}})
 
 
+@route('POST /api/schedule/continuity/download', 'POST /api/schedule/continuity/preview')
+def _(h, method, path):
+    from .test_schedule_export import published_source
+    from .unit_seed import fast_publish, fast_shift, fast_workspace
+    published = fast_publish(h, fast_shift(h, fast_workspace(h))['workspace'])
+    source = published_source(h, published['publication_id'])
+    if path == s.CONTINUITY_DOWNLOAD_PATH:
+        return Send('coordinator', source)
+    download = h.client('coordinator').post(s.CONTINUITY_DOWNLOAD_PATH, json=source)
+    assert download.status_code == 200, download.text
+    return Send('coordinator', options={'files': {'file': ('rota.xlsx', download.content)}})
+
+
 @route('POST /api/schedule/export')
 def _(h, method, path):
     workspace, _ = draft(h)

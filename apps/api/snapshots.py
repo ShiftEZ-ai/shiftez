@@ -480,8 +480,13 @@ def full_shifts(db, workspace_id):
     return shift_records(db, rows)
 
 
-def shift_records(db, rows, *, include_participants=True) -> list[dict]:
-    """Attach clinics and optionally people in batches to ORM sessions or selected session fields."""
+def shift_records(db, rows, *, include_participants=True, draft_page=None) -> list[dict]:
+    """Attach clinics and optionally people in batches to ORM sessions or selected session fields.
+
+    For draft pages, retain the requested IDs and every possible reservation in original order.
+    """
+    if draft_page is not None and not include_participants:
+        raise ValueError('Draft pages require assignment links')
     rows = list(rows)
     if not rows:
         return []
@@ -510,6 +515,14 @@ def shift_records(db, rows, *, include_participants=True) -> list[dict]:
     jloads = json.loads
     result = []
     for row, sid in zip(rows, ids):
+        if draft_page is not None and not people[sid] and sid not in draft_page and sid not in with_closures:
+            # Only omit empty places. An assignment can extend past its duty, and the first duty
+            # of each person determines conflict order. Usual people also affect the absence read.
+            series = row['series_snapshot']
+            if type(series) is str:
+                series = jloads(series)
+            if (series or {}).get('definition', {}).get('default_person_ids', []) == []:
+                continue
         if isinstance(row, (Row, RowMapping)):
             # Selected columns already own their decoded values; format dates and any Text-cast JSON.
             shift = dict(row._mapping if isinstance(row, Row) else row)

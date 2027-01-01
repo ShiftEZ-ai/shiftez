@@ -4,7 +4,7 @@ import pytest
 from playwright.sync_api import expect
 
 from .heap_paths import detached_paths, snapshot
-from .test_browser import browser, live_server, navigate, reads_settled, reconnect, sign_in  # noqa: F401
+from .test_browser import browser, live_server, navigate, reads_settled, reconnect, sign_in, wait_until  # noqa: F401
 
 pytestmark = pytest.mark.browser
 
@@ -36,7 +36,9 @@ def drawn_again(page, step):
     """Runs `step` and waits for the drawing it causes (full toolbar redraw or in-place schedule patch)."""
     before = page.evaluate('() => [drawings.shown.length, document.querySelector("#schedule-view")?.__drawRev || 0]')
     step()
-    page.wait_for_function('([n, rev]) => drawings.shown.length > n || (document.querySelector("#schedule-view")?.__drawRev || 0) !== rev', arg=before)
+    drawn = '([n, rev]) => drawings.shown.length > n || (document.querySelector("#schedule-view")?.__drawRev || 0) !== rev'
+    # The app waits some seconds of the page's clock before it reads again: they pass here at once.
+    wait_until(page, lambda: page.evaluate(drawn, before) or page.clock.run_for(1000), 'nothing was drawn again')
     reads_settled(page)
 
 
@@ -48,7 +50,7 @@ WAYS = {'schedule': [*SCHEDULE, 'board', 'another page', 'signed in again'], 'ru
 
 
 # A part starts with the way the part before it ended with, so each way is still left for the next one in the list.
-@pytest.mark.parametrize('route, ways', [(route, ways[max(0, i - 1):i + 3]) for route, ways in WAYS.items() for i in range(0, len(ways), 3)],
+@pytest.mark.parametrize('route, ways', [(route, ways[max(0, i - 1):i + 4]) for route, ways in WAYS.items() for i in range(0, len(ways), 4)],
                          ids=lambda x: x if isinstance(x, str) else ', '.join(x))
 def test_an_earlier_drawing_is_let_go_however_it_is_left(browser, live_server, h, route, ways):
     from .test_browser_rule_catalogue import flag

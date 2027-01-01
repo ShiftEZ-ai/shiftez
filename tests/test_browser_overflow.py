@@ -7,10 +7,12 @@ OVERFLOW_REPORT=<file>: write every finding there and do not fail (to survey a c
 OVERFLOW_SHOTS=<folder>: a screenshot of each state at each width (to look at a fix)."""
 from .browser_seed import seeded
 from .conftest import sqlite_harness
+import itertools
 import json
 import os
 import re
 from pathlib import Path
+from typing import NamedTuple
 
 import pytest
 from playwright.sync_api import expect, TimeoutError as PlaywrightTimeout
@@ -275,12 +277,18 @@ def wait_for_checks(page):
     expect(page.locator('#main .fx-section[aria-busy=true]')).to_have_count(0, timeout=20000)
 
 
-def crawl(page, guard, address):
-    """A page, each of its tabs (or Configuration sections), and the first item of each list."""
+def crawl(page, guard, address, turn=(0, 1)):
+    """A page, each of its tabs (or Configuration sections), and the first item of each list. With `turn` (k, n) every one
+    of them is opened in the same order, and those whose number is k, counted in turns of n, are checked."""
+    stops = itertools.count()
+
+    def check(state):
+        if next(stops) % turn[1] == turn[0]:
+            guard.check(state)
+            open_first_row(page, guard, state)
     navigate(page, address)
     wait_for_checks(page)
-    guard.check(address)
-    open_first_row(page, guard, address)
+    check(address)
     tabs = page.locator('#main [role=tablist]').first.get_by_role('tab')
     sections = page.locator('#main nav.config-nav button')  # Configuration areas and sections, Programmes' lists
     for items in (tabs, sections):
@@ -290,8 +298,7 @@ def crawl(page, guard, address):
             state = f'{address} › {items.nth(k).inner_text().splitlines()[0]}'
             items.nth(k).click()
             wait_for_checks(page)
-            guard.check(state)
-            open_first_row(page, guard, state)
+            check(state)
 
 
 SCHEDULE = ('schedule/month', 'schedule/week', 'schedule/day', 'schedule/people', 'schedule/coverage', 'schedule/list', 'schedule/year')
@@ -309,6 +316,33 @@ def surfaces(page):
         else:
             out.append(r)
     return out + ['inbox']
+
+
+class Part(NamedTuple):
+    """One of the cases that share a role's pages between them: a part of the pages, or of Configuration's many sections."""
+    number: int
+    pages: int
+    configuration: int = 0  # how many parts Configuration has for itself; 0: it is a page like the others
+
+    def __str__(self):
+        k = self.number - self.pages
+        return f'pages {self.number + 1} of {self.pages}' if k < 0 else f'configuration {k + 1} of {self.configuration}'
+
+    def crawl(self, page, guard):
+        addresses, k = surfaces(page), self.number - self.pages
+        if k >= 0:
+            assert 'configuration' in addresses
+            crawl(page, guard, 'configuration', (k, self.configuration))
+            return
+        for address in [a for a in addresses if not (self.configuration and a == 'configuration')][self.number::self.pages]:
+            crawl(page, guard, address)
+
+
+def parts(pages, configuration=0):
+    return [Part(number, pages, configuration) for number in range(pages + configuration)]
+
+
+WHOLE = Part(0, 1)
 
 
 @pytest.fixture(scope='module')
@@ -337,42 +371,21 @@ def adversarial_server(browser, _adversarial_server):
     return origin, w, request_id
 
 
-@pytest.mark.parametrize('role', ROLES)
-def test_no_page_overflows_overlaps_or_clips(browser, adversarial_server, role):
+# As many parts as keep each case short: an administrator has the most pages and every section of Configuration.
+@pytest.mark.parametrize('role, part', [(role, part) for role, cut in zip(ROLES, (parts(5, 4), parts(5), parts(2)), strict=True) for part in cut], ids=str)
+def test_no_page_overflows_overlaps_or_clips(browser, adversarial_server, role, part):
     origin, w, request_id = adversarial_server
-    sweep(browser, origin, None, role, prepared=(w, request_id))
+    sweep(browser, origin, None, role, part, prepared=(w, request_id))
 
 
-def sweep(browser, live_server, h, role, *, prepared=None):
+def sweep(browser, live_server, h, role, part=WHOLE, *, prepared=None):
     w, request_id = prepared if prepared is not None else (adversarial(h), h.request['id'])
     context, page = sign_in(browser, live_server, role)
     guard = Guard(page, role)
     try:
-        for address in surfaces(page):
-            crawl(page, guard, address)
-        if role in ('admin', 'coordinator', 'approver', 'auditor'):
-            navigate(page, f'planner/{w["id"]}')
-            wait_for_checks(page)
-            guard.check('schedule draft')
-        if role == 'coordinator':
-            # L7: a docked panel narrows the page column; the Week's day heads and toolbar fit what is left.
-            from .test_browser_sticky import open_fix_list
-            navigate(page, f'schedule/week?draft={w["id"]}')
-            wait_for_checks(page)
-            open_fix_list(page)
-            # Add session lives outside the collection toolbar in the Schedule header bar (never stranded in the toolbar).
-            expect(page.locator('.planner-toolbar .add-session')).to_have_count(0)
-            expect(page.locator('.planner-bar .add-session')).to_be_visible()
-            guard.check('schedule week with the Fix list docked')
-            page.keyboard.press('Escape')
-        if role in ('admin', 'coordinator', 'approver', 'staff'):
-            page.evaluate("id => location.hash = 'requests?open=' + id", request_id)
-            expect(page.locator('.dock-panel')).to_be_visible()
-            guard.check('request panel')
-            page.keyboard.press('Escape')
-        page.get_by_role('button', name=re.compile(r'^Account menu, ')).click()
-        guard.check('account menu')
-        page.keyboard.press('Escape')
+        part.crawl(page, guard)
+        if part.number == 0:
+            sweep_open_items(page, guard, role, w, request_id)
     finally:
         context.close()
     lines = guard.lines()
@@ -381,6 +394,33 @@ def sweep(browser, live_server, h, role, *, prepared=None):
             out.write('\n'.join(lines) + '\n')
         return
     assert not lines, '\n'.join(lines)
+
+
+def sweep_open_items(page, guard, role, w, request_id):
+    """What no address of the sidebar shows: an open draft, a request opened by its address and the account menu."""
+    if role in ('admin', 'coordinator', 'approver', 'auditor'):
+        navigate(page, f'planner/{w["id"]}')
+        wait_for_checks(page)
+        guard.check('schedule draft')
+    if role == 'coordinator':
+        # L7: a docked panel narrows the page column; the Week's day heads and toolbar fit what is left.
+        from .test_browser_sticky import open_fix_list
+        navigate(page, f'schedule/week?draft={w["id"]}')
+        wait_for_checks(page)
+        open_fix_list(page)
+        # Add session lives outside the collection toolbar in the Schedule header bar (never stranded in the toolbar).
+        expect(page.locator('.planner-toolbar .add-session')).to_have_count(0)
+        expect(page.locator('.planner-bar .add-session')).to_be_visible()
+        guard.check('schedule week with the Fix list docked')
+        page.keyboard.press('Escape')
+    if role in ('admin', 'coordinator', 'approver', 'staff'):
+        page.evaluate("id => location.hash = 'requests?open=' + id", request_id)
+        expect(page.locator('.dock-panel')).to_be_visible()
+        guard.check('request panel')
+        page.keyboard.press('Escape')
+    page.get_by_role('button', name=re.compile(r'^Account menu, ')).click()
+    guard.check('account menu')
+    page.keyboard.press('Escape')
 
 
 def test_home_subtitle_fits_beside_the_greeting(browser, adversarial_server):

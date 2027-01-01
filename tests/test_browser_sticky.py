@@ -20,7 +20,7 @@ from apps.api.db import transaction
 from apps.api.serialization import record
 
 from .test_browser import browser, live_server, sign_in, navigate, open_app, open_rota, pick_view, pick_calendar_layout, new_context, planner_tool, retained_grid_scroll_listeners, SCHEDULE_VIEWS  # noqa: F401
-from .test_browser_overflow import adversarial, crawl, surfaces, settle, wait_for_checks
+from .test_browser_overflow import adversarial, crawl, parts, surfaces, settle, wait_for_checks
 
 pytestmark = pytest.mark.browser
 GUARD = Path(__file__).with_name('sticky_guard.js').read_text(encoding='utf-8')
@@ -1190,14 +1190,14 @@ def test_the_week_grid_is_no_wider_than_its_columns_on_a_phone(browser, live_ser
         context.close()
 
 
-def test_no_sticky_block_lets_content_through(browser, live_server, h):
+@pytest.mark.parametrize('part', parts(3, 2), ids=str)
+def test_no_sticky_block_lets_content_through(browser, live_server, h, part):
     """Every page, tab and first opened item of an administrator, who holds the coordinator's pages and more."""
     busy_draft(h)
     context, page = sign_in(browser, live_server, 'admin')
     guard = Sticky(page, 'admin')
     try:
-        for address in surfaces(page):
-            crawl(page, guard, address)
+        part.crawl(page, guard)
     finally:
         context.close()
     guard.done()

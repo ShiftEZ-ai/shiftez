@@ -1587,8 +1587,14 @@ def _redacted_change_summary(rows):
     return {"fields": [row["field"] for row in rows]} if rows else None
 
 
-def _new_record_event(db, actor, action, *, reason, target_id=None, target_label=None, changes=None, detail=None,
-                      correlation_id=None, target_type=None, outcome="success", impersonator_id=None):
+def support_attribution(actor):
+    """Authentication binds the support grant's requesting operator to the session identity."""
+    grant = getattr(actor, "support_grant_id", None)
+    return {"support_grant_id": grant, "impersonator_id": actor.identity_id if grant is not None else None}
+
+
+def _new_record_event(db, actor, action, *, reason, detail, target_id=None,
+                      correlation_id=None, target_type=None, outcome="success"):
     """Build one audit event without adding it to the session.
 
     The request context is the sole source for transport metadata. Envelope summaries intentionally contain field
@@ -1598,13 +1604,11 @@ def _new_record_event(db, actor, action, *, reason, target_id=None, target_label
         raise ValueError(f"Register {action!r} in packages/contracts/audit.py before recording it")
     if outcome not in {"success", "denied", "failure"}:
         raise ValueError("Audit outcome must be success, denied, or failure")
-    rows = change_list(changes or {})
     context = get_request_context()
     request_id = (context.request_id if context else None) or db.info.get("request_id")
     trace_id = (context.trace_id if context else None) or db.info.get("trace_id")
     ip_address = context.ip_address if context else db.info.get("ip_address")
     user_agent = context.user_agent if context else db.info.get("user_agent")
-    context_impersonator = context.impersonator_id if context else db.info.get("impersonator_id")
     legacy_correlation = correlation_id or db.info.get('correlation_id') or request_id or m.uid()
     department_id = getattr(actor, "department_id", None)
     organisation_id = getattr(actor, "organisation_id", None)
@@ -1614,26 +1618,27 @@ def _new_record_event(db, actor, action, *, reason, target_id=None, target_label
         with db.no_autoflush:
             department = db.get(m.Department, department_id)
         organisation_id = department.organisation_id if department is not None else None
-    event = m.AuditEvent(
+    # Both direct changes and command details (including closures) use validated change_list rows.
+    change_rows = detail.get('changes')
+    return m.AuditEvent(
         organisation_id=organisation_id, department_id=department_id,
-        actor_id=actor.identity_id, impersonator_id=impersonator_id or context_impersonator,
-        support_grant_id=getattr(actor, "support_grant_id", None), action=action,
+        actor_id=actor.identity_id, **support_attribution(actor), action=action,
         target_type=target_type or (action.split(".", 1)[0] if target_id else None), target_id=target_id,
         outcome=outcome, ip_address=ip_address, user_agent=user_agent,
         request_id=request_id or legacy_correlation, trace_id=trace_id or legacy_correlation,
-        schema_version=1, before_summary=_redacted_change_summary(rows),
-        after_summary=_redacted_change_summary(rows), reason=reason, correlation_id=legacy_correlation,
-        detail={**(detail or {}), **({'target_label': target_label} if target_label else {}),
-                **({'changes': rows} if rows else {})})
-    return event
+        schema_version=1, before_summary=_redacted_change_summary(change_rows),
+        after_summary=_redacted_change_summary(change_rows), reason=reason, correlation_id=legacy_correlation,
+        detail=detail)
 
 
 def record_event(db, actor, action, *, reason, target_id=None, target_label=None, changes=None, detail=None,
-                 correlation_id=None, target_type=None, outcome="success", impersonator_id=None):
+                 correlation_id=None, target_type=None, outcome="success"):
     """Record one audit event for a change made outside the command bus, in the caller's transaction."""
-    event = _new_record_event(db, actor, action, reason=reason, target_id=target_id, target_label=target_label,
-                              changes=changes, detail=detail, correlation_id=correlation_id,
-                              target_type=target_type, outcome=outcome, impersonator_id=impersonator_id)
+    rows = change_list(changes or {})
+    evidence = {**(detail or {}), **({'target_label': target_label} if target_label else {}),
+                **({'changes': rows} if rows else {})}
+    event = _new_record_event(db, actor, action, reason=reason, target_id=target_id, detail=evidence,
+                              correlation_id=correlation_id, target_type=target_type, outcome=outcome)
     db.add(event)
     return event
 
@@ -1660,16 +1665,7 @@ def name_departments(db, actor, events):
 
 
 def command_event(db, kind, result, *, department_id, actor_id, target_id, reason, correlation_id, detail):
-    # Existing command writers call this while their mutation graph is still pending. Never let standardized
-    # envelope enrichment trigger an early flush of that graph.
-    with db.no_autoflush:
-        department = db.get(m.Department, department_id)
-    actor = SimpleNamespace(
-        department_id=department_id,
-        organisation_id=department.organisation_id if department is not None else None,
-        identity_id=actor_id,
-        support_grant_id=None,
-    )
+    actor = SimpleNamespace(department_id=department_id, identity_id=actor_id)
     return _new_record_event(
         db, actor, event_action(kind, result), reason=reason, target_id=target_id,
         correlation_id=correlation_id, detail={**subject_detail(db, kind, result, department_id=department_id), **detail},

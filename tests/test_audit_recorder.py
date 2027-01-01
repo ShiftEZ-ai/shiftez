@@ -63,6 +63,12 @@ def test_a_command_handler_notes_the_values_its_event_carries(h, monkeypatch):
     events = {e['reason']: e for e in h.get('auditor', '/api/audit')['events'] if e['action'] == 'catalogue.create'}
     assert events['Fictional one']['detail']['changes'] == [{'field': 'limit', 'before': None, 'after': 4}]
     assert 'changes' not in events['Fictional two']['detail']  # never carried over to the next command
+    with transaction(h.app.state.engine) as db:
+        changed = db.get(m.AuditEvent, events['Fictional one']['id'])
+        unchanged = db.get(m.AuditEvent, events['Fictional two']['id'])
+        assert changed.before_summary == changed.after_summary == {'fields': ['limit']}
+        assert unchanged.before_summary is None and unchanged.after_summary is None
+        assert changed.impersonator_id is None and changed.support_grant_id is None
 
 
 def test_organisation_events_are_found_from_every_department_and_no_other_organisation(tenant):
@@ -192,6 +198,7 @@ def test_standard_audit_envelope_support_and_outcomes(h):
                 'feature_flag.update', reason='Denied synthetic action', outcome='denied', target_id='target-synthetic',
             )
             assert event.outcome == 'denied' and event.support_grant_id == grant.id
+            assert event.impersonator_id == grant.requested_by
             assert event.target_type == 'feature_flag'
             with pytest.raises(ValueError, match='outcome'):
                 audit_log.record_event(db, actor(h), 'feature_flag.update', reason='bad', outcome='unknown')

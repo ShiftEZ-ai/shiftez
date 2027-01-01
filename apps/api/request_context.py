@@ -20,7 +20,6 @@ class RequestContext:
     trace_id: str
     ip_address: str | None = None
     user_agent: str | None = None
-    impersonator_id: str | None = None
 
 
 _current: ContextVar[RequestContext | None] = ContextVar("rota_request_context", default=None)

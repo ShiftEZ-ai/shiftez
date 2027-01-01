@@ -1680,7 +1680,8 @@ def test_installation_admin_migration_preserves_rows_and_seeds_once(session_limi
 
         with transaction(engine) as db:
             grants = list(db.scalars(select(m.RoleBinding).where(m.RoleBinding.role == INSTALLATION_ADMIN_ROLE)))
-            audit = list(db.scalars(select(m.AuditEvent).where(m.AuditEvent.correlation_id == revision)))
+            events = Table('audit_events', MetaData(), autoload_with=db.connection())
+            audit = list(db.execute(select(events).where(events.c.correlation_id == revision)))
             assert list(db.execute(binding.select().where(binding.c.role != INSTALLATION_ADMIN_ROLE)
                                    .order_by(binding.c.id))) == original
             if populated:

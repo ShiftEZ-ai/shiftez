@@ -24,6 +24,7 @@ from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from apps.api import models as m
 from apps.api.db import liveness_write, record_fault
 from apps.api.request_context import get_request_context
+from apps.api.services.audit_log import support_attribution
 
 log = logging.getLogger(__name__)
 
@@ -61,8 +62,7 @@ def _event(actor, command, error, key, correlation_id):
     values = dict(id=ident, organisation_id=getattr(actor, 'organisation_id', None), department_id=actor.department_id,
                   actor_id=actor.identity_id, action=event_action, target_type=event_action.split('.', 1)[0],
                   target_id=target_id, outcome='denied',
-                  impersonator_id=getattr(actor, 'impersonator_id', None) or (context.impersonator_id if context else None),
-                  support_grant_id=getattr(actor, 'support_grant_id', None),
+                  **support_attribution(actor),
                   ip_address=context.ip_address if context else None,
                   user_agent=context.user_agent if context else None,
                   request_id=context.request_id if context else correlation_id,

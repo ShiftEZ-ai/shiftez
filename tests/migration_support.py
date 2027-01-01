@@ -56,6 +56,14 @@ def without_installation_admin_backfill(snapshot, columns=None):
     return retained
 
 
+def historical_audit(db, **values):
+    """Insert only columns present at the revision under test, before the audit envelope."""
+    audit = sa.Table('audit_events', sa.MetaData(), autoload_with=db.connection())
+    ident = str(uuid4())
+    db.execute(audit.insert().values(id=ident, revision=1, created_at=datetime(2026, 1, 1, tzinfo=timezone.utc), **values))
+    return ident
+
+
 def historical_seed(db):
     """Seed through a Session or a plain Connection; a Connection skips the current ORM's session hooks."""
     connection = db if isinstance(db, sa.engine.Connection) else db.connection()

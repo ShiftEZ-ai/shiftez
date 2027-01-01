@@ -20,6 +20,7 @@ from apps.api.auth import current_roles, roles_of
 from apps.api.db import DatabaseWriteTimeout, bind_organisation, organisation_engine, transaction
 from apps.api.errors import Problem
 from apps.api.services import pwa, announcements, audiences, email_audiences, email_messages, event_delivery, mailboxes, published_cover_alerts
+from apps.api.services.delivery_transport import delivery_resources
 from apps.api.services.email_settings import sender_allowed
 from apps.api.services.independence import today
 from apps.api.services.organisation_pause import not_paused
@@ -345,24 +346,22 @@ def send_smtp(db, delivery, message, config, settings):
         if not host or any(c.isspace() or c in '/\\@:' or ord(c) < 32 or ord(c) == 127 for c in host) or not 1 <= port <= 65535:
             raise DeliveryError("SMTP_UNCONFIGURED", draft=True)
         tls_context = ssl.create_default_context() if password or config.smtp_starttls else None
-        replied = False
         try:
-            with RestrictedSMTP(host, port, timeout=config.timeout_seconds,
-                                allowed_hosts=settings.smtp_private_host_allowlist) as client:
+            with delivery_resources(Provider.SMTP) as resources:
+                client = resources.enter_context(RestrictedSMTP(
+                    host, port, timeout=config.timeout_seconds, allowed_hosts=settings.smtp_private_host_allowlist))
                 if tls_context is not None:
                     client.starttls(context=tls_context)
                 if config.smtp_username:
                     client.login(config.smtp_username, password)
                 # send_message removes Bcc from the wire while preserving its envelope recipient.
                 refused = client.send_message(message, from_addr=config.sender_address, to_addrs=[delivery.address])
-                replied = True
-                if refused:
-                    Provider.SMTP.failed()
-                    raise DeliveryError("SMTP_RECIPIENT_REJECTED", retry=any(400 <= value[0] < 500 for value in refused.values()))
         except OSError:  # includes SMTPException and TLS failures, but not local policy refusals
-            if not replied:  # QUIT cannot change the send result
-                Provider.SMTP.failed()
+            Provider.SMTP.failed()
             raise
+        if refused:
+            Provider.SMTP.failed()
+            raise DeliveryError("SMTP_RECIPIENT_REJECTED", retry=any(400 <= value[0] < 500 for value in refused.values()))
     except smtplib.SMTPAuthenticationError:
         raise DeliveryError("SMTP_AUTH_FAILED", draft=True) from None
     except ssl.SSLError:
@@ -397,25 +396,29 @@ def send_microsoft(db, delivery, message, config, settings):
         raise DeliveryError("MAILBOX_UNAVAILABLE", draft=True) from None
     try:
         # MIME preserves the shared calendar attachment; sendMail saves to the signed-in mailbox's Sent Items.
-        with httpx.Client(timeout=config.timeout_seconds, follow_redirects=False, trust_env=False) as client:
+        with delivery_resources(Provider.MICROSOFT) as resources:
+            client = resources.enter_context(httpx.Client(
+                timeout=config.timeout_seconds, follow_redirects=False, trust_env=False))
             content = base64.b64encode(message.as_bytes(policy=policy.SMTP))
             try:
-                response = client.post(config.m365_graph_url.rstrip("/") + "/me/sendMail",
-                    headers={"Authorization": "Bearer " + token, "Content-Type": "text/plain"}, content=content)
+                # Only the status and Retry-After matter. Never wait for a body after acceptance.
+                response = resources.enter_context(client.stream(
+                    "POST", config.m365_graph_url.rstrip("/") + "/me/sendMail",
+                    headers={"Authorization": "Bearer " + token, "Content-Type": "text/plain"}, content=content))
             except (httpx.HTTPError, OSError) as exc:
                 Provider.MICROSOFT.http_error(exc)
                 raise
-            if response.status_code == 202:
+            status = response.status_code
+            if status == 202:
                 return
             Provider.MICROSOFT.failed()
+            if status in {401, 403}:
+                raise DeliveryError("MAILBOX_UNAVAILABLE", draft=True)
+            if status == 429:
+                raise DeliveryError("GRAPH_THROTTLED", retry=True, retry_after=retry_after(response.headers.get("Retry-After")))
+            raise DeliveryError("GRAPH_UNAVAILABLE" if status >= 500 else "GRAPH_REJECTED", retry=status >= 500)
     except httpx.HTTPError:
         raise DeliveryError("GRAPH_UNAVAILABLE", retry=True) from None
-    if response.status_code in {401, 403}:
-        raise DeliveryError("MAILBOX_UNAVAILABLE", draft=True)
-    if response.status_code == 429:
-        raise DeliveryError("GRAPH_THROTTLED", retry=True, retry_after=retry_after(response.headers.get("Retry-After")))
-    raise DeliveryError("GRAPH_UNAVAILABLE" if response.status_code >= 500 else "GRAPH_REJECTED",
-                        retry=response.status_code >= 500)
 
 
 def send(db, delivery, message, config, settings):

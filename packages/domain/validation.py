@@ -109,6 +109,7 @@ from .request_leave_provenance import effective_status
 # 129: weekly duty strength is anchored at the duty start (#5097).
 # 130: reserved engine tuple for PR #5372 after syncing origin/main.
 # 131: day pairing limits, weekday and slot rotation, conditional quota numbers and stepped supervision cadence.
+# 132: post-midnight hours stay counted on a dated quota line's last night (#4669).
 # 133: prorate fair-share expectations from eligibility start/sub-spans instead of full period (#4821).
 ENGINE_VERSION = "manual-core-133"
 STAFFING_RULE_KINDS = frozenset({'minimum_cover', 'maximum_participants'})
@@ -4996,10 +4997,13 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
     # source snapshot intact for fingerprints, review previews and evidence.
     # Time windows depend on scopes, dates and memberships only, never on who is on a session: shared within this
     # check, or across the checks of one scheduling run that passes its own cache.
-    # Immutable swap trials change participants only; their snapshot already projected recurring-session state.
+    # Immutable swap trials change participants only; their snapshot already projected recurring-session state,
+    # unless any session carries capacity-slot evidence whose projection depends on assigned participants.
     src_data = data
     has_active_policies = '_active_policies' in data
-    has_prepared_state = has_active_policies and ('_person_rows' in data or '_series_state_cache' in data)
+    series_cache = data.get('_series_state_cache')
+    has_prepared_state = (has_active_policies and ('_person_rows' in data or series_cache is not None)
+                          and not (series_cache is not None and series_cache.get('has_capacity_evidence')))
     incoming_token = data.fact_token if type(data) is EvaluationSnapshot and has_active_policies else None
     data = dict(data if has_prepared_state else with_series_state(data))
     raw_policies = data['policies']

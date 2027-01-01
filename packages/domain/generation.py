@@ -78,6 +78,7 @@ from .staffing_combinations import CODE as STAFFING_COMBINATION_TARGET
 # 98: reserved engine tuple for PR #5372 after syncing origin/main.
 # 99: day pairing limits, weekday and slot rotation, and quota numbers that other duties change.
 # 100: preserve unlocked bookings with typed reasons in Rebalance (#5344).
+# 101: post-midnight hours stay counted on a dated quota line's last night (#4669).
 # 102: prorate fair-share expectations from eligibility start/sub-spans instead of full period (#4821).
 ALGORITHM_VERSION = "bounded-greedy-102"
 # Person-level errors that only the person's own duties decide (overlap, rest, travel, transitions, hours and duty limits).

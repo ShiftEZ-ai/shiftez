@@ -289,8 +289,12 @@ def audit_envelope(db, command, result, event):
     """Minimize this private operation only; mixed batches retain unrelated governance evidence."""
     if private_operation(db, command, result):
         if command.kind == 'generation.sequence.start' or db.info.get('_private_sequence_apply'):
-            event.target_id = None
+            event.target_id = event.target_type = None
             event.correlation_id = m.uid()
+            if db.info.get('_private_sequence_apply'):
+                # The worker uses the private sequence ID as both transport fallbacks.
+                event.request_id = event.trace_id = event.correlation_id
+        event.before_summary = event.after_summary = None
         event.reason = 'Private draft operation'
         event.detail = {'private': True,
                         **({'assignment_override_blockers': event.detail['assignment_override_blockers']}

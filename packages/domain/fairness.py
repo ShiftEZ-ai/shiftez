@@ -1332,11 +1332,22 @@ def _goal_context_key(data, policy):
                  '_period_override', '_comparison_scope')},
                 [inputs(s) for s in source.get('_balance_sources', [])])
 
+    frozen_policy = None
+    if cache is not None:
+        pkey = ('policy_input_key', id(policy))
+        p_entry = cache.get(pkey)
+        if p_entry is not None and p_entry[0] is policy:
+            frozen_policy = p_entry[1]
+    if frozen_policy is None:
+        frozen_policy = freeze_key(inputs(policy))
+        if cache is not None:
+            cache[('policy_input_key', id(policy))] = (policy, frozen_policy)
+
     options = data['_score_options'] if '_score_options' in data else data.get('generation_options') or {}
     workspace, organisation = data['workspace'], data['organisation']
     return (repr(data.get('generation_scope')), repr(data.get('planning_population')),
             tuple(data['applied_planning_population']) if data.get('applied_planning_population') is not None else None,
-            freeze_key(inputs(policy)),
+            frozen_policy,
             workspace['department_id'], str(workspace['starts_on']), str(workspace['ends_on']),
             organisation['timezone'], week_start_of(data),
             options.get('balance_measure', 'reserved_hours'),
@@ -1769,18 +1780,28 @@ def planned(data, policy, who=None, partners=None):
                for start, end in [goal_period(data, policy, pid)]}
     partner_tree = rule.get('partners')
     values, pairs, days = defaultdict(float), defaultdict(float), defaultdict(set)
-    focus, partners = set(data['focus_ids']), set(partners or ())
-    closure_policies = active_absence_closure_policies(data)
+    focus, partners = frozenset(data['focus_ids']), set(partners or ())
+    dist_cache = data.get('_distribution_cache')
+    view = dist_cache.get('goal_shift_view') if dist_cache is not None else None
+    if view is not None and view[0] is data['shifts'] and view[1] == focus:
+        counted_shifts = view[2]
+        closure_policies = None
+    else:
+        closure_policies = active_absence_closure_policies(data)
+        counted_shifts = [shift for shift in data['shifts']
+                          if shift['id'] in focus and counts_in_workload_targets(data, shift, policies=closure_policies)]
     shared_leads = None
     if rule['metric'] == 'lead_turns':
         from . import leadership
+        if closure_policies is None:
+            closure_policies = active_absence_closure_policies(data)
         shared_leads = leadership.lead_turn_pairs(data, [
             shift for shift in data['shifts'] if counts_in_workload_targets(data, shift, policies=closure_policies)])
     metric = rule['metric']
-    for shift in data['shifts']:
-        data.get('_check_budget', lambda: None)()
-        if shift['id'] not in focus or not counts_in_workload_targets(data, shift, policies=closure_policies):
-            continue
+    check_budget = data.get('_check_budget')
+    for shift in counted_shifts:
+        if check_budget is not None:
+            check_budget()
         partner_ok = {}
         shift_window = None
         for p in metric_participants(metric, shift):

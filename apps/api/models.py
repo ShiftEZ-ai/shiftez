@@ -3,6 +3,13 @@
 No browser-owned operational state; no name-derived identifiers. Published snapshots
 are immutable projections, not write authorities. Every mutable command is audited.
 """
+from packages.contracts.schemas import (valid_timezone, COVER_ALERT_LEAD_TIMES, EVENT_HORIZON_MAX_DAYS, FEEDBACK_KINDS, FEEDBACK_LIMITS, FEEDBACK_STATUSES,
+                                        DRAFT_CONFIG_DEFAULTS, DraftSafetyChange, DraftSafetyUseDefault,
+                                        DraftConfigEditors, DraftConfigApproval, DraftConfigSource,
+                                        DraftDefaultChange, DraftConfigReason, DraftSettingsStatus,
+                                        MAX_APPROVALS_REQUIRED, MAX_WISH_POINTS, ROLE_NAMES, SWAP_KINDS, TAG_KINDS, WISH_KINDS,
+                                        AGENT_GRANT_LIMITS, SESSION_IDLE_MINUTES_MIN, SESSION_MAX_HOURS_MIN,
+                                        SESSION_IDLE_MINUTES_DEFAULT, SESSION_MAX_HOURS_DEFAULT)
 from packages.domain.time import DEFAULT_TIME_ZONE, now as clock_now
 from collections.abc import Mapping
 from datetime import date, datetime, timezone
@@ -12,7 +19,7 @@ from typing import get_args
 from sqlalchemy import (BigInteger, Boolean, CheckConstraint, Column, Date, DateTime, Enum, Float, ForeignKey, Index,
                         Integer, JSON, LargeBinary, String, Table, Text, ForeignKeyConstraint, UniqueConstraint, event, false, func, inspect, select, text, true, update)
 from sqlalchemy.ext.hybrid import hybrid_property
-from sqlalchemy.orm import DeclarativeBase, Mapped, Session as OrmSession, mapped_column, object_session, relationship
+from sqlalchemy.orm import DeclarativeBase, Mapped, Session as OrmSession, mapped_column, object_session, relationship, validates
 
 
 def now() -> datetime:
@@ -60,14 +67,6 @@ class InsertionOrdered:
             RecordInsertion.table_name == cls.__tablename__, RecordInsertion.record_id == cls.id)
             .correlate_except(RecordInsertion).scalar_subquery().label("seq"))
 
-
-from packages.contracts.schemas import (COVER_ALERT_LEAD_TIMES, EVENT_HORIZON_MAX_DAYS, FEEDBACK_KINDS, FEEDBACK_LIMITS, FEEDBACK_STATUSES,
-                                        DRAFT_CONFIG_DEFAULTS, DraftSafetyChange, DraftSafetyUseDefault,
-                                        DraftConfigEditors, DraftConfigApproval, DraftConfigSource,
-                                        DraftDefaultChange, DraftConfigReason, DraftSettingsStatus,
-                                        MAX_APPROVALS_REQUIRED, MAX_WISH_POINTS, ROLE_NAMES, SWAP_KINDS, TAG_KINDS, WISH_KINDS,
-                                        AGENT_GRANT_LIMITS, SESSION_IDLE_MINUTES_MIN, SESSION_MAX_HOURS_MIN,
-                                        SESSION_IDLE_MINUTES_DEFAULT, SESSION_MAX_HOURS_DEFAULT)
 
 class Record:
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
@@ -803,6 +802,53 @@ class OperatingCalendar(Record, Effective, DepartmentRecord, Base):
     description: Mapped[str] = mapped_column(Text, default="")
     definition: Mapped[dict] = mapped_column(JSON)
     __table_args__ = (CheckConstraint("ends_on IS NULL OR ends_on > starts_on"),)
+
+
+class AccountingCalendar(Record, Base):
+    """A local-date calendar in force on [effective_from, effective_to), optionally overriding an organisation default."""
+    __tablename__ = "accounting_calendars"
+    organisation_id: Mapped[str] = mapped_column(ForeignKey("organisations.id"))
+    department_id: Mapped[str | None] = mapped_column(String(36))
+    slug: Mapped[str] = mapped_column(String(80))
+    label: Mapped[str] = mapped_column(String(160))
+    kind: Mapped[str] = mapped_column(String(24))
+    timezone: Mapped[str] = mapped_column(String(80))
+    week_start: Mapped[int] = mapped_column(Integer)
+    planning_cadence: Mapped[str] = mapped_column(String(24))
+    cycle_days: Mapped[int | None] = mapped_column(Integer)
+    anchor_on: Mapped[date | None] = mapped_column(Date)
+    payroll_calendar_id: Mapped[str | None] = mapped_column(String(36))
+    effective_from: Mapped[date] = mapped_column(Date)
+    effective_to: Mapped[date | None] = mapped_column(Date)
+    revision: Mapped[int] = mapped_column(Integer, default=1, server_default="1")
+    created_by: Mapped[str] = mapped_column(ForeignKey("identities.id"))
+    updated_by: Mapped[str] = mapped_column(ForeignKey("identities.id"))
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now, onupdate=now)
+    __table_args__ = (
+        UniqueConstraint("organisation_id", "id", name="uq_accounting_calendars_org_id"),
+        ForeignKeyConstraint(["organisation_id", "department_id"],
+                             ["departments.organisation_id", "departments.id"],
+                             name="fk_accounting_calendars_department"),
+        ForeignKeyConstraint(["organisation_id", "payroll_calendar_id"],
+                             ["accounting_calendars.organisation_id", "accounting_calendars.id"],
+                             name="fk_accounting_calendars_payroll"),
+        CheckConstraint("length(trim(slug)) > 0 AND length(slug) <= 80", name="ck_accounting_calendars_slug"),
+        CheckConstraint("kind IN ('fixed_cycle','calendar_month','weekly')", name="ck_accounting_calendars_kind"),
+        CheckConstraint("week_start IN (0,1,2,3,4,5,6)", name="ck_accounting_calendars_week_start"),
+        CheckConstraint("planning_cadence IN ('calendar_month','28d_block','weekly','custom')",
+                        name="ck_accounting_calendars_cadence"),
+        CheckConstraint("kind <> 'fixed_cycle' OR (cycle_days IS NOT NULL AND cycle_days > 0 "
+                        "AND cycle_days = CAST(cycle_days AS INTEGER) AND anchor_on IS NOT NULL)",
+                        name="ck_accounting_calendars_cycle"),
+        CheckConstraint("effective_to IS NULL OR effective_to > effective_from",
+                        name="ck_accounting_calendars_interval"),
+        CheckConstraint("revision >= 1", name="ck_accounting_calendars_revision"),
+        Index("ix_accounting_calendars_lookup", "organisation_id", "department_id", "slug", "effective_from"),
+    )
+
+    @validates("timezone")
+    def _validate_timezone(self, key, value):
+        return valid_timezone(value)
 
 
 class DateSet(Record, DepartmentRecord, Base):
@@ -1997,14 +2043,30 @@ class BulkJob(InsertionOrdered, Record, DepartmentRecord, Base):
 
 class AuditEvent(InsertionOrdered, Record, DepartmentRecord, Base):
     __tablename__ = "audit_events"
+    # Standardized envelope. These fields are nullable during the expand/contract window so legacy writers and
+    # historical rows remain readable while all new record_event() writes populate them.
+    organisation_id: Mapped[str | None] = mapped_column(String(36))
     actor_id: Mapped[str] = mapped_column(ForeignKey("identities.id"))
+    impersonator_id: Mapped[str | None] = mapped_column(String(36))
+    support_grant_id: Mapped[str | None] = mapped_column(String(36))
     action: Mapped[str] = mapped_column(String(80))
+    target_type: Mapped[str | None] = mapped_column(String(80))
     target_id: Mapped[str | None] = mapped_column(String(36))
+    outcome: Mapped[str | None] = mapped_column(String(16))
+    ip_address: Mapped[str | None] = mapped_column(String(45))
+    user_agent: Mapped[str | None] = mapped_column(String(300))
+    request_id: Mapped[str | None] = mapped_column(String(64))
+    trace_id: Mapped[str | None] = mapped_column(String(64))
+    schema_version: Mapped[int | None] = mapped_column(Integer)
+    before_summary: Mapped[dict | None] = mapped_column(JSON)
+    after_summary: Mapped[dict | None] = mapped_column(JSON)
     reason: Mapped[str] = mapped_column(String(500))
     # Deliberately minimised: revision links and field names, never private leave text.
     detail: Mapped[dict] = mapped_column(JSON)
     correlation_id: Mapped[str] = mapped_column(String(64))
-    __table_args__ = (Index("ix_audit_events_target_action_at", "department_id", "target_id", "action", "created_at"),
+    __table_args__ = (Index("ix_audit_events_organisation_request", "organisation_id", "request_id"),
+                     Index("ix_audit_events_support_grant", "support_grant_id", "created_at"),
+                     Index("ix_audit_events_target_action_at", "department_id", "target_id", "action", "created_at"),
                      Index("ix_audit_events_department_at", "department_id", text("created_at DESC"), text("id DESC")),
                      Index("ix_audit_events_department_actor", "department_id", "actor_id"),
                      Index("ix_audit_events_department_action_at", "department_id", "action", "created_at", "target_id"))

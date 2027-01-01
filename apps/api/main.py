@@ -44,6 +44,7 @@ from packages.domain.reports import workload, report_csv, assignments_csv, calen
 from packages.domain.schedule_export import CSV_MEDIA, XLSX_MEDIA
 from packages.domain.conditions import active_rules, scope_matches_throughout
 from . import models as m
+from .request_context import request_context_from_request, reset_request_context, set_request_context
 from . import auth as auth_clock, oidc
 from .data_crypto import decrypt_secret, encrypt_secret
 from .auth import (authenticate, password_login, password_login_enabled, login_event, login_digest, purpose_key, digest, require_permission, require_role, current_roles, effective_roles, revoke_session, revoke_session_installations, require_catalogue_read,
@@ -374,6 +375,7 @@ def create_app(settings: Settings | None = None, engine=None):
     async def guard(request: Request, call_next):
         correlation = secrets.token_hex(12)
         request.state.correlation_id = correlation
+        request_context_token = set_request_context(request_context_from_request(request, correlation))
         refresh_correlation = request.headers.get("x-refresh-correlation-id", "")[:128]
         if refresh_correlation and not re.fullmatch(r"[A-Za-z0-9._:-]+", refresh_correlation):
             refresh_correlation = ""
@@ -502,6 +504,7 @@ def create_app(settings: Settings | None = None, engine=None):
             log.info("legacy_web_client", extra={"reason": reason, "method": request.method, "route": path})
         request_database.reset(db_token)
         notification_service.NOTICE_KINDS.reset(kinds_token)
+        reset_request_context(request_context_token)
         if after_response.tasks:
             # call_next's response runs this list serially after forwarding the final body.
             response.background = after_response
@@ -1120,6 +1123,7 @@ def create_app(settings: Settings | None = None, engine=None):
             org = db.get(m.Organisation, actor.organisation_id)
             department = db.get(m.Department, actor.department_id)
             features, published_releases = feature_flags.enabled_features_and_releases(db, actor.organisation_id)
+            build_info = build()
             return {"identity_id": actor.identity_id, "display_name": actor.display_name,
                     "department": {**record(department, exclude=("email_settings",)), "leave_reason_display": leave_setting(department, actor)},
                     "organisation": record(org),
@@ -1148,8 +1152,13 @@ def create_app(settings: Settings | None = None, engine=None):
                         .where(m.AssignmentType.department_id == actor.department_id))],
                     "support": support_access.current(db, actor),
                     "environment": settings.environment, "deployment": settings.deployment, "production_qualified": False,
-                    "version": __version__, "release": build()["release"],
-                    "latest_release_version": releases.latest_published_version_from(published_releases)}  # the web client compares its own build at start
+                    "version": __version__, "release": build_info["release"],
+                    "deployed_release_id": build_info["deployed_release_id"],
+                    "deployed_release_commit": build_info["deployed_release_commit"],
+                    "latest_release_version": releases.latest_published_version_from(
+                        published_releases,
+                        current_version=build_info["deployed_release_id"],
+                    )}  # the web client compares its own build at start
 
     @app.get("/api/about")
     def about(request: Request):
@@ -1415,13 +1424,18 @@ def create_app(settings: Settings | None = None, engine=None):
     def calendar_view(request: Request, start: s.date, end: s.date, workspace_id: str | None = None,
                       programme_id: str | None = None, category_id: str | None = None, person_id: str | None = None,
                       service_id: str | None = None, location_id: str | None = None, mode: str | None = None):
-        from .services.calendar import calendar
-        from .services.conditional_reads import conditional_json
+        from .services.calendar import prepare_calendar
+        from .services.conditional_reads import conditional_json, conditional_response
         with duty_reader() as db:
             actor = actor_for(request, db)
-            value = calendar(db, actor, start, end, workspace_id, programme_id, category_id, person_id,
-                             service_id, location_id, mode)
-            return conditional_json(request, value, actor)
+            tag, project = prepare_calendar(
+                db, actor, start, end, workspace_id, programme_id, category_id, person_id,
+                service_id, location_id, mode)
+            cached = conditional_response(request, tag)
+            if isinstance(cached, Response):
+                cached.headers["Vary"] = "Cookie, Accept-Encoding"
+                return cached
+            return conditional_json(request, project(), actor, tag=tag)
 
     @app.get("/api/schedule/overlaps")
     def schedule_overlaps(request: Request, starts_on: s.date | None = None, ends_on: s.date | None = None,
@@ -3569,7 +3583,8 @@ def create_app(settings: Settings | None = None, engine=None):
                                             limit: int = Query(100, ge=1, le=500),
                                             offset: int = Query(0, ge=0),
                                             source_family: str | None = Query(None, max_length=80),
-                                            mode: str | None = Query(None, max_length=40)):
+                                            mode: str | None = Query(None, max_length=40),
+                                            page_token: str | None = Query(None, max_length=128)):
         """Page the immutable row-level evidence for the draft's current baseline."""
         from .baseline_manifest import dependencies_page
         from .workspace_baselines import latest as latest_baseline
@@ -3581,7 +3596,8 @@ def create_app(settings: Settings | None = None, engine=None):
             baseline = latest_baseline(db, workspace.id, include_payload=False)
             require(baseline is not None, 'BASELINE_MISSING', 'This draft has no saved baseline', 404)
             return dependencies_page(db, actor, baseline.id, limit=limit, offset=offset,
-                                     source_family=source_family, mode=mode)
+                                     source_family=source_family, mode=mode,
+                                     page_token=page_token, settings=settings)
 
     @app.get('/api/workspaces/{workspace_id}/baseline/refresh-preview', response_model=s.BaselineRefreshPreview)
     def get_workspace_baseline_refresh_preview(workspace_id: str, request: Request):
@@ -5817,16 +5833,28 @@ def create_app(settings: Settings | None = None, engine=None):
         return retry_write(engine, lambda db: operation(db, actor_for(request, db, write=True)))
 
     @app.put("/api/releases/{version}", response_model=s.ReleaseNoteEntry)
-    def save_release_note(version: s.ReleaseVersion, data: s.ReleaseNoteInput, request: Request):
+    def save_release_note(
+        version: s.WritableReleaseVersion,
+        data: s.ReleaseNoteInput,
+        request: Request,
+    ):
         from .services import releases
         return save_release(request, lambda db, actor: releases.save_note(
             db, actor, version, data, request.state.correlation_id))
 
     @app.get("/api/feature-rollouts", response_model=s.FeatureRolloutList)
-    def feature_rollouts(request: Request):
+    def feature_rollouts(request: Request, search: str | None = Query(None, max_length=s.PLATFORM_ORGANISATION_LIMITS['max_search']),
+                        cursor: str | None = Query(None, max_length=1000),
+                        limit: int = Query(s.PLATFORM_ORGANISATION_LIMITS['page'], ge=1, le=s.PLATFORM_ORGANISATION_LIMITS['page']),
+                        organisation_search: str | None = Query(None, max_length=s.PLATFORM_ORGANISATION_LIMITS['max_search']),
+                        organisation_cursor: str | None = Query(None, max_length=1000),
+                        organisation_limit: int | None = Query(None, ge=1, le=s.PLATFORM_ORGANISATION_LIMITS['page'])):
         from .services import releases
         with transaction(engine) as db:
-            return releases.rollouts(db, actor_for(request, db))
+            return releases.rollouts(db, actor_for(request, db), settings,
+                                     search=organisation_search if organisation_search is not None else search,
+                                     cursor=organisation_cursor if organisation_cursor is not None else cursor,
+                                     limit=organisation_limit or limit)
 
     @app.put("/api/feature-rollouts/{flag_key}", response_model=s.FeatureRolloutEntry)
     def save_feature_rollout(flag_key: s.FeatureFlagKey, data: s.FeatureRolloutInput, request: Request):
@@ -5841,10 +5869,12 @@ def create_app(settings: Settings | None = None, engine=None):
             db, actor, flag_key, rollout_id, expected_revision, request.state.correlation_id))
 
     @app.get("/api/platform/organisations", response_model=s.PlatformOrganisationList)
-    def platform_organisation_list(request: Request):
+    def platform_organisation_list(request: Request, search: str | None = Query(None, max_length=s.PLATFORM_ORGANISATION_LIMITS['max_search']),
+                                   cursor: str | None = Query(None, max_length=1000),
+                                   limit: int = Query(s.PLATFORM_ORGANISATION_LIMITS['page'], ge=1, le=s.PLATFORM_ORGANISATION_LIMITS['page'])):
         from .services import platform_organisations
         with transaction(engine) as db:
-            return platform_organisations.listing(db, actor_for(request, db))
+            return platform_organisations.listing(db, actor_for(request, db), settings, search=search, cursor=cursor, limit=limit)
 
     @app.get("/api/platform/organisations/{organisation_id}", response_model=s.PlatformOrganisationDetail)
     def platform_organisation(organisation_id: s.ID, request: Request):
@@ -5898,14 +5928,19 @@ def create_app(settings: Settings | None = None, engine=None):
                                                          settings, request.state.correlation_id)
 
     @app.get("/api/platform/organisations/{organisation_id}/support", response_model=s.PlatformSupport)
-    def platform_support(organisation_id: s.ID, request: Request):
+    def platform_support(organisation_id: s.ID, request: Request,
+                         search: str | None = Query(None, max_length=s.PLATFORM_ORGANISATION_LIMITS['max_search']),
+                         cursor: str | None = Query(None, max_length=1000),
+                         department_cursor: str | None = Query(None, max_length=1000),
+                         limit: int = Query(s.SUPPORT_LIMITS['rows'], ge=1, le=s.SUPPORT_LIMITS['rows'])):
         from .services import platform_organisations, support_access
         with transaction(engine) as db:
             actor = actor_for(request, db)
             require_permission(actor, platform_organisations.PERMISSION)
         # A second transaction: this one is bound to the organisation it is about.
         with transaction(engine) as db:
-            return support_access.platform_view(db, actor, organisation_id)
+            return support_access.platform_view(db, actor, organisation_id, settings, search=search, cursor=cursor,
+                                                department_cursor=department_cursor, limit=limit)
 
     @app.post("/api/platform/organisations/{organisation_id}/support", response_model=s.SupportGrantList)
     def request_support(organisation_id: s.ID, data: s.SupportRequest, request: Request):
@@ -6161,7 +6196,7 @@ def create_app(settings: Settings | None = None, engine=None):
                 position = {ident: index for index, ident in enumerate(chosen)}
                 events = sorted(db.execute(query.add_columns(reason)), key=lambda row: position[row[0].id]) if chosen else []
                 last = events[limit - 1][0] if len(events) > limit else None
-                page = {"events": [{**record(e), "reason": visible_reason, "kind": e.action.split('.', 1)[0],
+                page = {"events": [{**audit_log.public_event(e), "reason": visible_reason, "kind": e.action.split('.', 1)[0],
                                     "actor_display_name": display_name, "actor_person_id": actor_pid}
                                    for e, display_name, actor_pid, visible_reason in events[:limit]], "has_more": len(events) > limit,
                         "next_cursor": {"before_at": json_value(last.created_at), "before_id": last.id} if last and ordered else None}
@@ -6330,7 +6365,7 @@ def create_app(settings: Settings | None = None, engine=None):
             rows = list(db.execute(query.add_columns(reason)))
             require(len(rows) == 1, "NOT_FOUND", "Audit event not found", 404)
             event, display_name, actor_pid, visible_reason = rows[0]
-            projected = [{**record(event), "reason": visible_reason, "kind": event.action.split('.', 1)[0],
+            projected = [{**audit_log.public_event(event), "reason": visible_reason, "kind": event.action.split('.', 1)[0],
                           "actor_display_name": display_name, "actor_person_id": actor_pid}]
             audit_log.mask_balance_details(db, actor, projected)
             audit_log.mask_absence_category(db, actor, projected)

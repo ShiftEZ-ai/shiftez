@@ -17,7 +17,7 @@ from apps.worker import main as worker
 from migrations import safety
 from packages.contracts.schemas import FEEDBACK_LIMITS
 from scripts import backup, manage, restore_drill
-from .migration_support import historical_seed
+from .migration_support import historical_audit, historical_seed
 
 
 IMAGE = b"\x89PNG\r\n\x1a\nprivate synthetic screenshot"
@@ -49,9 +49,9 @@ def test_feedback_migration_preserves_existing_data_and_requires_review(tmp_path
     engine = make_engine(url)
     with transaction(engine, write=True) as db:
         seed = historical_seed(db)
-        db.add(m.AuditEvent(department_id=seed["department_id"], actor_id=seed["identities"]["staff"],
+        historical_audit(db, department_id=seed["department_id"], actor_id=seed["identities"]["staff"],
                             action="test.evidence", reason="Synthetic existing evidence", detail={"revision": 1},
-                            correlation_id="synthetic-storage-test"))
+                            correlation_id="synthetic-storage-test")
     engine.dispose()
     before = snapshot(path)
     inspected = restore_drill.inspect(url)

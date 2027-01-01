@@ -1,6 +1,8 @@
 """Revalidation saves response bytes while always applying current access and row projection."""
 import json
+from datetime import date
 from types import SimpleNamespace
+from unittest.mock import patch
 
 import pytest
 from fastapi.testclient import TestClient
@@ -15,6 +17,7 @@ from apps.api.auth import authenticate
 from apps.api.db import transaction
 from apps.api.services import conditional_reads
 from apps.api.services import bulk_selection
+from apps.api.services import calendar as calendar_service
 from packages.contracts import schemas as s
 from .clock_support import freeze_clock
 from .test_backend_scale import measure, scale_department
@@ -118,27 +121,133 @@ def test_conditional_json_serializes_once_and_binds_current_reader_scope(monkeyp
     assert model_post.status_code == 412 and model_post.body == b""
 
 
-def test_calendar_revalidates_current_rows_and_checks_access_first(h):
+# PostgreSQL also binds the organisation for row security with SELECT set_config.
+@pytest.mark.parametrize("backend,tenant_selects", [
+    ("h", 0), pytest.param("pg", 1, marks=pytest.mark.postgres),
+])
+def test_calendar_revalidates_current_rows_and_checks_access_first(request, backend, tenant_selects, monkeypatch):
+    h = request.getfixturevalue(backend)
+    freeze_clock(monkeypatch)
     workspace = h.shift(h.workspace())["workspace"]
     params = {"start": "2026-10-04", "end": "2026-10-05", "workspace_id": workspace["id"]}
     client = h.client("coordinator")
-    first = client.get("/api/calendar", params=params)
+
+    def read(headers=None):
+        with patch.object(calendar_service, "_calendar_scope", wraps=calendar_service._calendar_scope) as scope:
+            response, metrics = measure(h, "calendar", lambda: client.get(
+                "/api/calendar", params=params, headers=headers))
+        scope.assert_called_once()
+        if response.status_code == 304:
+            assert metrics["sql"]["SELECT"] <= 9 + tenant_selects, metrics
+        else:
+            assert metrics["sql"]["SELECT"] <= 25 + tenant_selects, metrics
+        return response
+
+    first = read()
     assert first.status_code == 200 and first.json()["sessions"]
+    with transaction(h.app.state.engine) as db:
+        actor = authenticate(db, client.cookies["rota_session"], settings=h.settings)
+        expected = calendar_service.calendar(
+            db, actor, date.fromisoformat(params["start"]), date.fromisoformat(params["end"]), workspace["id"])
+    assert first.json() == jsonable_encoder(expected)
     identity = client.get("/api/calendar", params=params, headers={"accept-encoding": "identity"})
     assert identity.content == first.content and identity.headers["etag"] == first.headers["etag"]
     assert first.headers["etag"].startswith('W/"')
     headers = {"if-none-match": first.headers["etag"]}
-    repeat = client.get("/api/calendar", params=params, headers=headers)
+    repeat = read(headers)
     assert repeat.status_code == 304 and repeat.content == b""
+    assert repeat.headers["vary"] == "Cookie, Accept-Encoding"
     with transaction(h.app.state.engine, write=True) as db:
         db.get(m.Location, h.seed["locations"][0]).name = "Changed calendar place"
-    changed = client.get("/api/calendar", params=params, headers=headers)
+    changed = read(headers)
     assert changed.status_code == 200 and changed.headers["etag"] != first.headers["etag"]
     assert changed.json()["sessions"][0]["location_name"] == "Changed calendar place"
+    fresh = read()
+    assert changed.content == fresh.content and changed.headers["etag"] == fresh.headers["etag"]
+    repeat = read({"if-none-match": changed.headers["etag"]})
+    assert repeat.status_code == 304 and repeat.content == b""
     assert h.client("credentialer").get("/api/calendar", params=params, headers=headers).status_code == 403
     with transaction(h.app.state.engine, write=True) as db:
         db.get(m.Identity, h.seed["identities"]["coordinator"]).disabled = True
     assert client.get("/api/calendar", params=params, headers=headers).status_code == 401
+
+
+def test_calendar_304_validates_revisions_before_projecting(h, monkeypatch):
+    client = h.client("coordinator")
+    params = {"start": "2026-10-04", "end": "2026-10-05"}
+    first = client.get("/api/calendar", params=params)
+    assert first.status_code == 200 and first.headers["etag"].startswith("W/")
+
+    def projected(*args, **kwargs):
+        pytest.fail(
+            "unchanged calendar validators must not build the calendar projection")
+
+    monkeypatch.setattr(calendar_service, "_project_calendar", projected)
+    repeat = client.get(
+        "/api/calendar", params=params, headers={"if-none-match": first.headers["etag"]})
+    assert repeat.status_code == 304 and repeat.content == b""
+
+
+@pytest.mark.parametrize("role", ["coordinator", "staff"])
+def test_calendar_isolated_publication_invalidates_etag(h, role):
+    workspace = h.workspace(start="2026-10-04", end="2026-10-11")
+    h.shift(workspace)
+    workspace = h.detail(workspace)["workspace"]
+    client = h.client(role)
+    params = {"start": "2026-10-04", "end": "2026-10-11"}
+
+    before = client.get("/api/calendar", params=params)
+    assert before.status_code == 200 and before.headers["etag"].startswith("W/")
+
+    h.publish(workspace)
+
+    current = client.get(
+        "/api/calendar", params=params, headers={"if-none-match": before.headers["etag"]}
+    )
+    assert current.status_code == 200
+    assert current.headers["etag"] != before.headers["etag"]
+    assert any(
+        event["kind"] == "duty" and event["state"] == "published"
+        for event in current.json()["events"]
+    )
+
+
+def test_calendar_validator_rejects_invalid_scope_before_projection(h, monkeypatch):
+    workspace = h.shift(h.workspace())['workspace']
+    projection_calls = []
+
+    def projected(*args, **kwargs):
+        projection_calls.append(True)
+        pytest.fail("invalid calendar requests must fail before projection")
+
+    monkeypatch.setattr(calendar_service, "_project_calendar", projected)
+    coordinator = h.client("coordinator")
+    invalid_mode = coordinator.get("/api/calendar", params={
+        "start": "2026-10-04", "end": "2026-10-05", "mode": "unsupported",
+    })
+    assert (
+        invalid_mode.status_code == 422
+        and invalid_mode.json()["error"]["code"] == "CALENDAR_MODE")
+    bad_range = coordinator.get("/api/calendar", params={
+        "start": "2026-10-04", "end": "2026-11-05",
+    })
+    assert (
+        bad_range.status_code == 422
+        and bad_range.json()["error"]["code"] == "CALENDAR_RANGE")
+    unauthorized_invalid_mode = h.client("credentialer").get("/api/calendar", params={
+        "start": "2026-10-04",
+        "end": "2026-10-05",
+        "workspace_id": workspace['id'],
+        "mode": "unsupported",
+    })
+    assert unauthorized_invalid_mode.status_code == 403
+    assert unauthorized_invalid_mode.json()["error"]["code"] == "FORBIDDEN"
+    bad_range_invalid_mode = coordinator.get("/api/calendar", params={
+        "start": "2026-10-04", "end": "2026-11-05", "mode": "unsupported",
+    })
+    assert bad_range_invalid_mode.status_code == 422
+    assert bad_range_invalid_mode.json()["error"]["code"] == "CALENDAR_RANGE"
+    assert projection_calls == []
 
 
 def test_bulk_get_reuses_post_contract_and_keeps_conditional_methods_correct(h):

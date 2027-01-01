@@ -1,5 +1,7 @@
 import io
 import zipfile
+from datetime import date
+from unittest.mock import Mock
 from uuid import uuid4
 from xml.etree import ElementTree as ET
 
@@ -234,6 +236,58 @@ def test_duplicate_near_tied_and_inactive_matches_never_choose_an_arbitrary_reco
     assert parser.match_score_check_label('Ale Example', candidates)['suggested_id'] is None
     candidates[0]['active'] = False
     assert parser.match_score_check_label('Alex Example', candidates)['confidence'] < .9
+
+
+@pytest.mark.parametrize('length,other,ambiguous', [
+    (19, 'a' * 18 + 'b', False), (20, 'a' * 19 + 'b', True),
+    (9, 'a' * 10, False), (10, 'a' * 11, True),
+    (10, 'a' * 9, False), (11, 'a' * 10, True),
+])
+def test_exact_match_keeps_competitors_at_the_ambiguity_boundary(length, other, ambiguous):
+    label = 'a' * length
+    candidates = [{'id': 'other', 'aliases': [other]}, {'id': 'exact', 'name': label}]
+    match = parser.match_score_check_label(label, candidates)
+    if ambiguous:
+        assert match == {'suggested_id': None, 'confidence': .89,
+                         'reason': 'Several existing records match; choose one explicitly'}
+    else:
+        assert match == {'suggested_id': 'exact', 'confidence': 1.0,
+                         'reason': 'Unique normalized name, code or alias match'}
+
+
+def test_dated_aliases_use_the_latest_valid_day_per_label_in_file_order():
+    people = [
+        {'id': 'former', 'active': False, 'inactive_from': date(2026, 11, 2),
+         'rota_aliases': ['René', 'Jess', 'Alex']},
+        {'id': 'former', 'name': 'Other'},
+        {'id': 'current', 'name': 'Jess', 'staff_number': 'ABC'},
+        {'id': 'current', 'short_code': 'abc', 'aliases': ['Jess', 'Alexa']},
+        {'id': 'inactive', 'active': False, 'name': 'ABC'},
+    ]
+    result = extract('Person,Date,Code\nAlex,2026-11-01,AM\nRENE,2026-11-01,AM\n'
+                     'Jess,2026-11-01,AM\nABC,2026-11-02,AM\nAlex,2026-11-02,PM\n'
+                     'Jess,2026-11-03,AM;PM\nRENE,invalid,AM\n,2026-11-03,AM\n', people=people)
+    assert len(result['unparsed']) == 3
+    assert [(p['as_written'], p['suggested_person_id'], p['confidence']) for p in result['people']] == [
+        ('Alex', 'current', .889), ('RENE', 'former', 1.0), ('Jess', None, .89), ('ABC', 'current', 1.0)]
+    assert result['people'][0]['cell_refs'] == ['CSV!A2', 'CSV!A6']
+
+
+def test_exact_short_names_do_not_scan_the_roster_for_each_person_or_day(monkeypatch):
+    people = [{'id': str(i), 'display_name': f'Member {i:02}', 'short_code': f'P{i:02}'} for i in range(24)]
+    rows = [f"{p['display_name']},2026-11-{i:02},AM" for i, p in enumerate(people, 1)]
+    text = '\n'.join(['Person,Date,Code', *rows])
+    expected = extract(text)
+    for item, person in zip(expected['people'], people, strict=True):
+        item.update(suggested_person_id=person['id'], confidence=1.0, reason='Unique normalized name, code or alias match')
+
+    comparisons = Mock(wraps=parser.SequenceMatcher)
+    eligibility = Mock(wraps=parser.person_active_on)
+    monkeypatch.setattr(parser, 'SequenceMatcher', comparisons)
+    monkeypatch.setattr(parser, 'person_active_on', eligibility)
+    assert extract(text, people=people) == expected
+    comparisons.assert_not_called()
+    assert eligibility.call_count == len(people)
 
 
 @pytest.mark.parametrize('data,name', [(b'', 'a.csv'), (b'\xff', 'a.csv'), (b'Name\x00', 'a.csv'),

@@ -1,6 +1,6 @@
 """Regression coverage for period catalogue staffing-pool tag materialization."""
 import copy
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from itertools import combinations
 from random import Random
 from uuid import uuid4
@@ -149,6 +149,63 @@ def test_period_records_carries_rotation_service_grants_into_people_period(monke
     monkeypatch.setattr(people_service, 'records_many', records_many)
     period = people_service.period_records(None, 'dept-1', A.date(), B.date())
     assert period['rotation_type_service_grants'] == [grant]
+
+
+@pytest.mark.parametrize(('spans', 'first', 'last'), [
+    ([], '2027-01-01', '2027-01-02'),
+    ([('2026-01-01', None)], '2027-01-01', '2027-01-02'),
+    ([('2027-03-01', None)], '2027-03-01', '2027-03-02'),
+    ([('2026-01-01', '2027-02-01')], '2026-01-01', '2027-02-01'),
+    ([('2026-01-01', '2027-01-01')], '2026-01-01', '2027-01-01'),
+    ([(None, '2026-09-01')], '2026-08-31', '2026-09-01'),
+    ([('2026-01-01', None), ('2026-06-01', '2026-09-01')], '2026-06-01', '2027-01-02'),
+    ([('2026-01-01', None), ('2027-03-01', None)], '2027-01-01', '2027-03-02'),
+    ([(None, None), ('2026-06-01', '2026-09-01')], '2026-06-01', '2027-01-02'),
+])
+def test_check_window_covers_each_line(spans, first, last):
+    lines = [{**_line(str(i)), 'starts_on': start, 'ends_on': end} for i, (start, end) in enumerate(spans)]
+    rule = {'id': 'team_leads', 'catalogue_version': 2, 'lines': lines}
+    assert rule_catalogue._check_window(rule, A.date()) == (date.fromisoformat(first), date.fromisoformat(last))
+
+
+def test_check_window_stays_nonempty_when_the_quota_block_ends_before_the_line():
+    rule = {'id': 'duties_per_period', 'settings': {
+        'block_quota': {'starts_on': '2026-01-01', 'ends_on': '2026-02-01'},
+    }, 'lines': [{**_line(), 'starts_on': '2026-03-01'}]}
+    assert rule_catalogue._check_window(rule, A.date()) == (A.date(), B.date())
+
+
+@pytest.mark.parametrize(('eligibility', 'eligible'), [
+    ({'starts_on': '2027-01-01'}, 2),
+    ({'starts_on': '2026-01-01', 'ends_on': '2027-01-01'}, 0),
+], ids=['newly-eligible', 'expired'])
+def test_open_ended_team_leads_use_eligibility_on_the_requested_day(h, eligibility, eligible):
+    service = h.configure('services', {
+        'name': 'Synthetic dated clinic', 'short_code': 'DTC', 'starts_on': '2020-01-01',
+    })['record']['id']
+    for pid in h.seed['people'][:2]:
+        h.command('credentialer', 'eligibility.create', {'person_id': pid, 'service_id': service, **eligibility})
+    line = {**_line(str(uuid4())), 'starts_on': '2026-01-01', 'ends_on': None, 'where': _where([service])}
+    draft = {'catalogue_version': 2, 'lines': [line]}
+    proposal = h.command('coordinator', 'rule.propose', {
+        **draft, 'catalogue_id': 'team_leads', 'reason': 'Synthetic open-ended lead coverage',
+    })['record']
+    h.command('approver', 'policy.activate', {'reason': 'Independent synthetic review'},
+              proposal['id'], proposal['revision'])
+
+    root = '/api/rules/catalogue'
+    body = h.get('coordinator', root + '?day=2027-01-01')
+    shown = next(entry for entry in body['entries'] if entry['id'] == 'team_leads')
+    assert shown['reach'][line['id']] == eligible
+    detail = h.get('coordinator', root + '/team_leads/detail?version=2&day=2027-01-01')
+    response = h.client('coordinator').post(root + '/team_leads/check', json={**draft, 'day': '2027-01-01'})
+    assert response.status_code == 200, response.text
+    checked = response.json()
+    assert not checked['issues'] and not detail['check']['issues']
+    for result in (shown, detail['entry'], detail['check'], checked):
+        shortfalls = [(w['line_id'], w['required'], w['eligible_people'])
+                      for w in result['warnings'] if w['kind'] == 'pool_shortfall']
+        assert shortfalls == ([] if eligible else [(line['id'], 2, 0)])
 
 
 def test_catalogue_get_period_pool_uses_materialized_uuid_and_name_tiers(h):

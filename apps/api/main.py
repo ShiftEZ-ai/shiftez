@@ -59,7 +59,7 @@ from .errors import Problem, constraint_name, integrity_problem, problem_payload
 from .logging_setup import configure_logging
 from .serialization import record, job_record, json_value, progress_mapping, projection_json_value, response_model_value, without_round_evidence
 from . import agent_transport
-from .services import agent_oauth
+from .services import agent_oauth, scim
 from .services.job_slots import expired_validation, reported_job_status
 from .services.leave_disclosure import disclose_leave, leave_setting, with_leave_wording
 from .services.workspace_access import readable_changes, require_read
@@ -5719,6 +5719,28 @@ def create_app(settings: Settings | None = None, engine=None):
         from .services import organisation_settings
         with transaction(engine) as db:
             return organisation_settings.overview(db, actor_for(request, db))
+
+    @app.get("/api/organisation/scim-credential", response_model=s.ScimCredentialStatus)
+    def scim_credential(request: Request):
+        with transaction(engine) as db:
+            return scim.status(db, actor_for(request, db))
+
+    @app.post("/api/organisation/scim-credential", response_model=s.ScimCredentialResult)
+    def change_scim_credential(data: s.ScimCredentialChange, request: Request):
+        request.state.database.write_intent = True
+        enforce(engine, "commands", [session_identity(engine, request.cookies.get(cookie_name))],
+                settings.rate_commands_per_minute, 60, "Too many changes. Wait a minute and try again.")
+        admit_before_writer(request, csrf=True)
+        return retry_write(engine, lambda db: scim.change(
+            db, actor_for(request, db, write=True), data, request.state.correlation_id))
+
+    @app.get(scim.USERS, response_model=s.ScimUserList, response_class=scim.ScimResponse)
+    def scim_users(request: Request):
+        return scim.read(engine, request, settings.public_origin)
+
+    @app.get(scim.USERS + "/{object_id}", response_model=s.ScimUser, response_class=scim.ScimResponse)
+    def scim_user(object_id: str, request: Request):
+        return scim.read(engine, request, settings.public_origin, object_id)
 
     @app.get("/api/organisation/members", response_model=s.OrganisationMembers)
     def organisation_members(request: Request):

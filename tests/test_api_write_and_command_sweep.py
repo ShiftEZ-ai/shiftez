@@ -219,6 +219,7 @@ WRITE_ROUTE_EXPECTATIONS: dict[tuple[str, str], WriteRouteSpec] = {
     ("DELETE", "/api/feature-rollouts/{flag_key}"): WriteRouteSpec(OPERATOR, csrf=True, mutates=True),
     ("PUT", "/api/feature-rollouts/{flag_key}"): WriteRouteSpec(OPERATOR, csrf=True, mutates=True),
     ("PUT", "/api/releases/{version}"): WriteRouteSpec(OPERATOR, csrf=True, mutates=True),
+    ("POST", "/api/organisation/scim-credential"): WriteRouteSpec(ADMIN | {"installation_admin"}, csrf=True, mutates=True),
     ("PUT", "/api/organisation/feature-flags/{flag_key}"): WriteRouteSpec(ADMIN | {"installation_admin"}, csrf=True, mutates=True),
     **dict.fromkeys((
         ("POST", "/api/organisation/compliance-floors"),

@@ -339,9 +339,11 @@ def openapi_file() -> str:
                 for item in operation.get("parameters", [])
             ]
             responses = {
-                code: value.get("content", {})
-                .get("application/json", {})
-                .get("schema", {})
+                code: next(
+                    (media["schema"] for kind, media in value.get("content", {}).items()
+                     if (kind == "application/json" or kind.endswith("+json")) and "schema" in media),
+                    {},
+                )
                 for code, value in sorted(operation.get("responses", {}).items())
             }
             methods[method.upper()] = {

@@ -54,6 +54,8 @@ EXPECTED = {
     # The review stamp belongs to the reviewer's department, whose own preview does not know these people.
     ('POST', '/api/account-onboarding/apply'): {'neighbours': dict.fromkeys(NEIGHBOURS, (409, 'STALE_PREVIEW'))},
     # An organisation-wide switch needs an administrator who also holds the installation role there.
+    ('POST', '/api/organisation/scim-credential'): {'own_scope': {'sibling': (409, 'STALE_CREDENTIAL')},
+        'together': True, 'role_refusal': (403, 'ORGANISATION_ADMIN_REQUIRED')},
     ('PUT', '/api/organisation/feature-flags/{flag_key}'): {**ELSEWHERE, 'together': True,
         'role_refusal': (403, 'ORGANISATION_ADMIN_REQUIRED')},
     ('POST', '/api/organisation/compliance-floors'): ELSEWHERE,

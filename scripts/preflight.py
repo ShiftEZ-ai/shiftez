@@ -21,7 +21,7 @@ from apps.api.schema import supported_revision
 from apps.api.settings import COMMON_PASSWORDS_FILE, Settings
 
 ROOT = Path(__file__).resolve().parents[1]
-EVIDENCE = ('audit_events', 'auth_login_events', 'definition_history', 'approvals', 'command_receipts', 'review_decisions', 'swap_events', 'reference_imports', 'source_mappings')
+EVIDENCE = ('audit_events', 'auth_login_events', 'scim_events', 'definition_history', 'approvals', 'command_receipts', 'review_decisions', 'swap_events', 'reference_imports', 'source_mappings')
 RETIRED = ('review_routes', 'review_delegations', 'swap_requests')
 HISTORY_REDACTION_PRIVILEGE_SQL = "SELECT COALESCE(has_function_privilege(current_user, to_regprocedure('rota_redact_person_history(text)'), 'EXECUTE'), false)"
 HISTORY_REDACTION_REQUIRED = 'Runtime role cannot EXECUTE rota_redact_person_history(text); reapply infra/database-roles.sql using the migration owner'

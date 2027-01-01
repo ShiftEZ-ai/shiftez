@@ -28,6 +28,7 @@ _KINDS = {
     'organisation.compliance_floor': ('organisation compliance floor', 'organisation compliance floors', 'organisation', 'warn', 'propose activate retire restore'),
     'organisation.policy_blueprint': ('organisation policy blueprint', 'organisation policy blueprints', 'organisation', 'warn', 'create update publish archive adopt resync'),
     'support': ('support access', 'support access', 'organisation', 'warn', 'request approve decline end open leave'),
+    'scim_credential': ('SCIM credential', 'SCIM credentials', 'organisation', 'warn', 'create rotate revoke'),
     'feature_flag': ('feature flag', 'feature flags', 'organisation', 'warn', 'update'),
     'feature_rollout': ('feature rollout', 'feature rollouts', 'system', 'neutral', 'update delete'),
     'release_note': ('release note', 'release notes', 'system', 'neutral', 'update'),

@@ -99,6 +99,7 @@ class GetSpec:
 # Routes whose rightful role gets no 200 here, each with its reason. They still run through the sweep.
 UNEXERCISED_GET_ROUTES: dict[str, str] = {
     "/api/organisation": "Needs an organisation-wide grant beside the admin role, which no single role holds; test_organisation_settings.py reads it.",
+    "/api/organisation/scim-credential": "Requires both admin roles. test_scim.py exercises the combined grant.",
     "/api/organisation/members": "Needs an organisation-wide grant beside the admin role, which no single role holds; test_organisation_settings.py reads it.",
     "/api/email/microsoft/callback": "Consumes a one-use sign-in state from Microsoft; test_mailboxes.py covers it with one",
 }
@@ -223,6 +224,7 @@ GET_EXPECTATIONS: dict[str, GetSpec] = {
     "/api/releases": GetSpec(ALL, installation_scoped=True),
     # Needs both the Admin and the Installation admin role; tests/test_organisation_settings.py opens it with both.
     "/api/organisation": GetSpec(frozenset(), denied_codes=dict.fromkeys(ALL, "ORGANISATION_ADMIN_REQUIRED")),
+    "/api/organisation/scim-credential": GetSpec(frozenset(), denied_codes=dict.fromkeys(ALL, "ORGANISATION_ADMIN_REQUIRED")),
     "/api/organisation/members": GetSpec(frozenset(), denied_codes=dict.fromkeys(ALL, "ORGANISATION_ADMIN_REQUIRED")),
     "/api/organisation/compliance-floors": GetSpec(RULE_READ),
     "/api/organisation/policy-blueprints": GetSpec(RULE_READ),

@@ -150,6 +150,23 @@ That role does not show anyone's rotas. To look at a customer's department, open
 
 If no Developer can sign in to reactivate an organisation, `python scripts/manage.py reactivate-organisation --organisation "<id or name>" --reason "…"` does it on the host, and records it in that organisation's audit log.
 
+### Read-only SCIM 2.0 directory
+
+An administrator who also holds the Installation admin role in the same organisation can manage one read-only credential. Use the authenticated browser session, same-origin header and CSRF token for changes at `/api/organisation/scim-credential`.
+
+| Request | Result |
+| --- | --- |
+| `GET` | Returns the current `credential_id`, or `null` when access is off. |
+| `POST {"action":"issue"}` | Enables access and returns the credential ID and bearer token once. |
+| `POST {"action":"rotate","credential_id":"<current ID>"}` | Replaces the credential immediately and returns the new pair once. |
+| `POST {"action":"revoke","credential_id":"<current ID>"}` | Disables access immediately. |
+
+Keep the token in the directory client's secret store. Send it only in `Authorization: Bearer <token>` over HTTPS. If a change returns 409, reload the current ID. If a token is lost, rotate it. Pausing the organisation suspends reads.
+
+- `GET /scim/v2/Users` lists managed sign-ins belonging exclusively to the organisation. Use one-based `startIndex`, `count` (default and maximum 100), and equality filters such as `userName eq "example.user"` or `id eq "<account ID>"`. Each credential has its own per-minute budget set by `ROTA_RATE_EXPORTS_PER_MINUTE`.
+- `GET /scim/v2/Users/{id}` returns the managed account ID, username, display name, active flag and resource metadata. Active means the invitation was accepted and the sign-in is enabled. Department roles determine effective access separately.
+- Credential changes appear in the organisation audit log. Directory access records identify the credential and returned account or page size. This interface does not create, link, modify or deactivate accounts and does not serve Groups.
+
 ## Documentation & Contributing
 
 - [AGENTS.md](AGENTS.md) — Architecture, commands, invariants, and coding conventions

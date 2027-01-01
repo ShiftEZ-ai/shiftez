@@ -65,6 +65,8 @@ PUBLIC_ROUTES: dict[tuple[str, str], str] = {
     ("POST", "/auth/oidc/cancel"): "oidc_cancel",
     ("GET", "/api/account-links/{token}"): "link_invalid",
     ("POST", "/api/account-links/{token}"): "link_invalid",
+    ("GET", "/scim/v2/Users"): "scim_bearer",
+    ("GET", "/scim/v2/Users/{object_id}"): "scim_bearer",
     ("GET", "/calendar/{token}.ics"): "public_404",
     # Optional agent OAuth / MCP surface (disabled by default: 404 with no data)
     ("GET", SERVER_METADATA): "agent_disabled",
@@ -265,6 +267,9 @@ def test_every_registered_route_all_methods_signed_out(h, tmp_path, monkeypatch)
             elif kind == "branding":
                 assert response.status_code == 200
                 s.BrandingPublic.model_validate(response.json())
+            elif kind == "scim_bearer":
+                assert response.status_code == 401 and response.headers["www-authenticate"] == "Bearer", key
+                assert response.json()["status"] == "401" and "Resources" not in response.json(), key
             elif kind == "public_404":
                 assert response.status_code == 404, key
             elif kind == "oidc_unconfigured":

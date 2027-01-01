@@ -217,7 +217,7 @@ def db_digest(engine) -> dict[str, str]:
 
 def text_body(response) -> str:
     ctype = response.headers.get("content-type", "")
-    if ctype.startswith(("application/json", "application/x-ndjson", "text/", "application/manifest+json", "message/rfc822")):
+    if ctype.startswith(("application/json", "application/scim+json", "application/x-ndjson", "text/", "application/manifest+json", "message/rfc822")):
         return response.text
     return ""
 

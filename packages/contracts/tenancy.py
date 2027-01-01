@@ -191,6 +191,8 @@ TABLES = {
     "organisation_compliance_floors": Table(DIRECT, "definition"),
     "organisation_policy_blueprints": Table(DIRECT, "definition_json"),
     "organisation_settings": Table(DIRECT, "values"),
+    "scim_credentials": Table(DIRECT),
+    "scim_events": Table(DIRECT),
     "organisation_subscriptions": Table(DIRECT, "terms"),
     "organisations": Table(Owner("organisation", scope="id")),
     "outbox": Table(DEPARTMENT, "payload"),

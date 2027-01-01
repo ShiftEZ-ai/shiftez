@@ -145,6 +145,10 @@ def test_every_registered_get_has_a_public_contract_or_requires_sign_in(h, tmp_p
             response = client.get(path, params=queries.get(template))
             if template == AGENT_PATH:
                 assert response.status_code == 404 and not response.content and not response.cookies
+            elif template in {"/scim/v2/Users", "/scim/v2/Users/{object_id}"}:
+                assert response.status_code == 401 and response.headers["content-type"] == "application/scim+json"
+                assert response.json() == {"schemas": ["urn:ietf:params:scim:api:messages:2.0:Error"],
+                                           "status": "401", "detail": "A valid SCIM credential is required."}
             elif template in PUBLIC_V2_MISSING:
                 assert response.status_code == 404
                 assert response.json()['error']['code'] == 'WEB_V2_NOT_BUILT'

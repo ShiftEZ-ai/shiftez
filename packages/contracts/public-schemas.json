@@ -133228,6 +133228,265 @@
     "title": "AgentCallList",
     "type": "object"
   },
+  "ScimCredentialChange": {
+    "additionalProperties": false,
+    "properties": {
+      "action": {
+        "enum": [
+          "issue",
+          "rotate",
+          "revoke"
+        ],
+        "title": "Action",
+        "type": "string"
+      },
+      "credential_id": {
+        "anyOf": [
+          {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Credential Id"
+      }
+    },
+    "required": [
+      "action"
+    ],
+    "title": "ScimCredentialChange",
+    "type": "object"
+  },
+  "ScimCredentialStatus": {
+    "additionalProperties": false,
+    "properties": {
+      "credential_id": {
+        "anyOf": [
+          {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Credential Id"
+      }
+    },
+    "required": [
+      "credential_id"
+    ],
+    "title": "ScimCredentialStatus",
+    "type": "object"
+  },
+  "ScimCredentialResult": {
+    "additionalProperties": false,
+    "properties": {
+      "credential_id": {
+        "anyOf": [
+          {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Credential Id"
+      },
+      "token": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Token"
+      }
+    },
+    "required": [
+      "credential_id",
+      "token"
+    ],
+    "title": "ScimCredentialResult",
+    "type": "object"
+  },
+  "ScimUser": {
+    "$defs": {
+      "ScimUserMeta": {
+        "additionalProperties": false,
+        "properties": {
+          "resourceType": {
+            "const": "User",
+            "title": "Resourcetype",
+            "type": "string"
+          },
+          "location": {
+            "title": "Location",
+            "type": "string"
+          }
+        },
+        "required": [
+          "resourceType",
+          "location"
+        ],
+        "title": "ScimUserMeta",
+        "type": "object"
+      }
+    },
+    "additionalProperties": false,
+    "properties": {
+      "schemas": {
+        "items": {
+          "const": "urn:ietf:params:scim:schemas:core:2.0:User",
+          "type": "string"
+        },
+        "title": "Schemas",
+        "type": "array"
+      },
+      "id": {
+        "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+        "title": "Id",
+        "type": "string"
+      },
+      "userName": {
+        "title": "Username",
+        "type": "string"
+      },
+      "displayName": {
+        "title": "Displayname",
+        "type": "string"
+      },
+      "active": {
+        "title": "Active",
+        "type": "boolean"
+      },
+      "meta": {
+        "$ref": "#/$defs/ScimUserMeta"
+      }
+    },
+    "required": [
+      "schemas",
+      "id",
+      "userName",
+      "displayName",
+      "active",
+      "meta"
+    ],
+    "title": "ScimUser",
+    "type": "object"
+  },
+  "ScimUserList": {
+    "$defs": {
+      "ScimUser": {
+        "additionalProperties": false,
+        "properties": {
+          "schemas": {
+            "items": {
+              "const": "urn:ietf:params:scim:schemas:core:2.0:User",
+              "type": "string"
+            },
+            "title": "Schemas",
+            "type": "array"
+          },
+          "id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Id",
+            "type": "string"
+          },
+          "userName": {
+            "title": "Username",
+            "type": "string"
+          },
+          "displayName": {
+            "title": "Displayname",
+            "type": "string"
+          },
+          "active": {
+            "title": "Active",
+            "type": "boolean"
+          },
+          "meta": {
+            "$ref": "#/$defs/ScimUserMeta"
+          }
+        },
+        "required": [
+          "schemas",
+          "id",
+          "userName",
+          "displayName",
+          "active",
+          "meta"
+        ],
+        "title": "ScimUser",
+        "type": "object"
+      },
+      "ScimUserMeta": {
+        "additionalProperties": false,
+        "properties": {
+          "resourceType": {
+            "const": "User",
+            "title": "Resourcetype",
+            "type": "string"
+          },
+          "location": {
+            "title": "Location",
+            "type": "string"
+          }
+        },
+        "required": [
+          "resourceType",
+          "location"
+        ],
+        "title": "ScimUserMeta",
+        "type": "object"
+      }
+    },
+    "additionalProperties": false,
+    "properties": {
+      "schemas": {
+        "items": {
+          "const": "urn:ietf:params:scim:api:messages:2.0:ListResponse",
+          "type": "string"
+        },
+        "title": "Schemas",
+        "type": "array"
+      },
+      "totalResults": {
+        "title": "Totalresults",
+        "type": "integer"
+      },
+      "startIndex": {
+        "title": "Startindex",
+        "type": "integer"
+      },
+      "itemsPerPage": {
+        "title": "Itemsperpage",
+        "type": "integer"
+      },
+      "Resources": {
+        "items": {
+          "$ref": "#/$defs/ScimUser"
+        },
+        "title": "Resources",
+        "type": "array"
+      }
+    },
+    "required": [
+      "schemas",
+      "totalResults",
+      "startIndex",
+      "itemsPerPage",
+      "Resources"
+    ],
+    "title": "ScimUserList",
+    "type": "object"
+  },
   "OrganisationSettings": {
     "additionalProperties": false,
     "description": "What an organisation decides for all its departments, with the default of each. Only what differs from the\ndefault is stored (services/organisation_settings.py); a new organisation-wide setting is one more field here.\nA setting one department decides belongs in DepartmentSettingsInput, and no field may relax a safety rule.",

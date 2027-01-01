@@ -657,6 +657,9 @@ jobs:
       - name: Collect failed tests
         id: failed
         env:
+          GH_TOKEN: ${{ github.token }}
+          TESTS_SHARDS: ${{ needs.plan.outputs.tests }}
+          BROWSER_SHARDS: ${{ needs.plan.outputs.browser }}
           DOWNLOAD_OUTCOME: ${{ steps.download.outcome }}
           PLAN_RESULT: ${{ needs.plan.result }}
           STATIC_RESULT: ${{ needs.static.result }}
@@ -680,7 +683,14 @@ jobs:
           retry=false
           if [[ "$DOWNLOAD_OUTCOME" == success && "$PLAN_RESULT" == success && "$STATIC_RESULT" == success ]] &&
             (( outside == 0 && count >= 1 && count <= 25 )); then
-            retry=true
+            # An upload may be lost even when another failed shard in the same matrix supplied its list.
+            if timeout 25 gh api --paginate --slurp \
+              "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs?filter=latest&per_page=100" > "$RUNNER_TEMP/jobs.json" &&
+              python3 scripts/ci_retry.py; then
+              retry=true
+            else
+              echo "::warning::Could not verify a complete list of failed shards. No retry."
+            fi
           fi
           browser=false
           if [[ "$retry" == true ]] && grep -q '^[^:]*/test_browser' "$RUNNER_TEMP/failed_nodeids.txt"; then
@@ -728,7 +738,13 @@ jobs:
           mapfile -t nodeids < "$RUNNER_TEMP/failed_nodeids.txt"
           code=0
           # Stopping at the time limit exits with 124, which the engine does not take for a test failure.
-          timeout 480 python -m pytest -n 2 -m "not (cpu_budget or wall_benchmark)" -- "${nodeids[@]}" || code=$?
+          export CI_RETRY_PROOF="$RUNNER_TEMP/retry-passed"
+          rm -f "$CI_RETRY_PROOF"
+          timeout 480 python -m pytest -p scripts.ci_retry -n 2 -m "not (cpu_budget or wall_benchmark)" -- "${nodeids[@]}" || code=$?
+          if [[ "$code" == 0 && ! -f "$CI_RETRY_PROOF" ]]; then
+            echo "::warning::The retry did not prove every named test passed."
+            code=""
+          fi
           echo "exit_code=$code" >> "$GITHUB_OUTPUT"
 
       # The checkout pins origin/main to the failed commit. When main has moved on since, tests that failed again also
@@ -775,7 +791,13 @@ jobs:
         run: |
           mapfile -t nodeids < "$RUNNER_TEMP/failed_nodeids.txt"
           code=0
-          timeout --kill-after=15 240 python -m pytest -n 2 -m "not (cpu_budget or wall_benchmark)" -- "${nodeids[@]}" || code=$?
+          export CI_RETRY_PROOF="$RUNNER_TEMP/current-passed"
+          rm -f "$CI_RETRY_PROOF"
+          timeout --kill-after=15 240 python -m pytest -p scripts.ci_retry -n 2 -m "not (cpu_budget or wall_benchmark)" -- "${nodeids[@]}" || code=$?
+          if [[ "$code" == 0 && ! -f "$CI_RETRY_PROOF" ]]; then
+            echo "::warning::The retry did not prove every named test passed."
+            code=""
+          fi
           echo "exit_code=$code" >> "$GITHUB_OUTPUT"
 
       # From here on, a failed setup step still ends in an alert: without a retry result the engine opens an issue.

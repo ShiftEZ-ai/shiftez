@@ -2314,7 +2314,7 @@ def test_red_main_guard_runs_only_after_the_gate_fails_on_main():
     # The write token reaches only the steps that call GitHub, never the retried tests.
     assert guard["steps"][0]["with"] == {"fetch-depth": 0, "persist-credentials": False}
     assert [step["name"] for step in guard["steps"] if "GH_TOKEN" in step.get("env", {})] == [
-        "Fetch current main", "List open pull requests and issues", "Open the revert pull request or the alert"]
+        "Collect failed tests", "Fetch current main", "List open pull requests and issues", "Open the revert pull request or the alert"]
 
 
 def test_workflow_scripts_never_interpolate_expressions():

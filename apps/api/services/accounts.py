@@ -156,7 +156,12 @@ def account_command(db, actor, command, settings):
                 "ended": end_sessions(db, actor.identity_id, keep=actor.session_id, actor=actor)}
     require_role(actor, "admin")
     if kind == "account.invite":
-        return invite(db, actor, s.AccountInvite.model_validate(command.payload), settings)
+        value = s.AccountInvite.model_validate(command.payload)
+        try:
+            return invite(db, actor, value, settings)
+        except Problem as error:
+            error.audit_target_label = value.display_name
+            raise
     if kind == "account.test_classification":
         value = s.AccountTestClassification.model_validate(command.payload)
         identity, _ = managed(db, actor, command.target_id, need_account=False)

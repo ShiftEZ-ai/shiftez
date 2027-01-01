@@ -283,3 +283,39 @@ def test_weekend_commitment_uses_the_numeric_weekend_length(h, facts):  # noqa: 
     for copy in data['policies']:
         assert not holds_on_day(cached, copy, person, *bounds(data, THURSDAY))
         assert holds_on_day(cached, copy, person, *bounds(data, FRIDAY))
+
+
+def test_each_clinic_keeps_post_midnight_hours_only_while_group_membership_holds():
+    from packages.domain.conditions import bucket_atoms
+    from .test_dated_quota_last_night_hours import CLINIC, P0, WHO, _catalogue_quota, _rota, uid
+
+    other = uid('other-clinic')
+    policies = _catalogue_quota({
+        'comparison': 'maximum', 'metric': 'scheduled_hours',
+        'starts_on': '2026-10-05', 'ends_on': '2026-10-12',
+    }, [
+        {'max': 6, 'who': WHO['group']},
+        {'max': None, 'who': WHO['person'], 'starts_on': '2026-10-07', 'ends_on': '2026-10-10'},
+    ])
+    for line in policies[0]['definition']['rule']['lines']:
+        line['where'] = tree({**among('service_ids', CLINIC, other), 'count': 'each'})
+
+    # Friday's hours are exempt. Only the clinic worked can take Saturday's hours.
+    for until, counts in (('2026-10-10', False), ('2026-10-11', True)):
+        data = _rota(policies, group_dates=('2026-10-05', until))
+        data['policies'] = active_rules(policies, context=data)
+        data['_person_rows'] = index_person_rows(data)
+        [copy] = data['policies']
+        a, b = bounds(data, FRIDAY)
+        nights = night_duties(data, data['shifts'], FRIDAY, a, b)
+        [duty] = nights
+        start, end = duty['start'], duty['end']
+        for snap in (data, _cached_snapshot(data)):
+            assert not holds_on_day(snap, copy, P0, a, b)
+            assert night_duty(snap, copy, P0, nights) is (duty if counts else None)
+            periods = quotas.counted_periods(snap, copy, P0, start, end)
+            assert {
+                bucket_atoms(period['count_bucket'], 'service_ids'): quotas.session_contributes(
+                    snap, [period], P0, duty, start, end,
+                ) for period in periods
+            } == {(CLINIC,): counts, (other,): False}

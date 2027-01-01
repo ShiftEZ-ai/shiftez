@@ -621,7 +621,8 @@ def choice_routes(context, live_server, *, listed=None, redeemed=None, role="coo
 
 
 @pytest.mark.parametrize("viewport,scheme", VIEWPORTS, ids=IDS)
-def test_institutional_department_choice_offers_only_allowed_departments_and_signs_in(browser, live_server, viewport, scheme):
+@pytest.mark.parametrize("verify", [False, True])
+def test_institutional_department_choice_offers_only_allowed_departments_and_signs_in(browser, live_server, viewport, scheme, verify):
     """The continuation leaves the address at once and is never stored; only the server's allowed departments are offered;
     Continue sends exactly the continuation and the chosen department (with the page's Origin), then the app opens."""
     context = new_context(browser, viewport, color_scheme=scheme)
@@ -640,9 +641,20 @@ def test_institutional_department_choice_offers_only_allowed_departments_and_sig
         stored = page.evaluate("JSON.stringify({...localStorage}) + JSON.stringify({...sessionStorage})")
         assert CHOICE not in stored, stored
         department.select_option(DEPARTMENTS[1]["id"])
-        page.get_by_role("button", name="Continue", exact=True).click()
+        choice = {"continuation": CHOICE, "department_id": DEPARTMENTS[1]["id"]}
+        if verify:
+            challenge = {"code": "MFA_REQUIRED", "message": "Verification required", "details": {"challenge": "a" * 64}}
+            context.route("**/auth/oidc/department", lambda route: route.fulfill(status=401, json={"error": challenge}), times=1)
+        with page.expect_request("**/auth/oidc/department") as first:
+            page.get_by_role("button", name="Continue", exact=True).click()
+        assert first.value.post_data_json == choice
+        if verify:
+            expect(page.get_by_role("heading", name="Additional verification required")).to_be_visible()
+            page.get_by_label("Verification code", exact=True).fill("123456")
+            page.get_by_role("button", name="Verify and continue", exact=True).click()
+            choice.update(mfa_code="123456", mfa_challenge=challenge["details"]["challenge"])
         expect(page.get_by_role("button", name=re.compile(r"^Account menu, "))).to_be_visible(timeout=20000)
-        assert calls["choose"] == [({"continuation": CHOICE, "department_id": DEPARTMENTS[1]["id"]}, live_server)], calls
+        assert calls["choose"] == [(choice, live_server)] and not calls["cancel"] and not calls["start"]
         expect_loaded(page, "schedule")
         # A bare #schedule lands on the published schedule (#2987): ?edit=none.
         expect(page).to_have_url(re.compile(rf"^{re.escape(live_server)}/#schedule/week/[0-9]{{4}}-[0-9]{{2}}-[0-9]{{2}}\?edit=none$"))
@@ -1011,5 +1023,54 @@ def test_wrong_password_error_sits_between_password_field_and_remember_me(browse
         assert pw_box and err_box and rem_box
         assert pw_box["y"] + pw_box["height"] <= err_box["y"] + 1, (pw_box, err_box)
         assert err_box["y"] + err_box["height"] <= rem_box["y"] + 1, (err_box, rem_box)
+    finally:
+        context.close()
+
+
+@pytest.fixture
+def mfa_key(h):
+    h.server_env = {**getattr(h, "server_env", {}), "ROTA_DATA_KEY": "ab" * 32,
+                    "ROTA_PASSWORD_LOGIN_PROGRESSIVE_DELAY": "false"}
+
+
+def test_password_mfa_required_continues_without_restarting_signin(mfa_key, browser, live_server):
+    """Set up an authenticator, then complete a real password challenge with one of its recovery codes."""
+    from apps.api import models as m
+    from apps.api.services.mfa import _totp
+
+    context, page = sign_in_with_form(browser, live_server, "staff")
+    try:
+        menu = page.get_by_role("button", name=re.compile(r"^Account menu, "))
+        menu.click()
+        page.get_by_role("menuitem", name="Set up authenticator").click()
+        secret = page.get_by_label("Setup key", exact=True).input_value()
+        page.get_by_label("New authenticator code").fill(_totp(secret, int(m.now().timestamp()) // 30))
+        page.get_by_role("button", name="Verify authenticator").click()
+        dialog = page.get_by_role("dialog", name="Save your recovery codes")
+        expect(dialog.locator("code")).to_have_count(10)
+        recovery = dialog.locator("code").first.inner_text()
+        dialog.get_by_role("button", name="Done").click()
+        menu.click()
+        page.get_by_role("menuitem", name="Sign out", exact=True).click()
+        form = page.locator(".login-form")
+        form.get_by_role("button", name="Continue", exact=True).click()
+        form.get_by_label("Password", exact=True).fill(TEST_PASSWORD)
+        form.get_by_label("Remember me").check()
+        with page.expect_response("**/auth/login") as refused:
+            form.get_by_role("button", name="Sign in", exact=True).click()
+        challenge = refused.value.json()["error"]["details"]["challenge"]
+        expect(form.get_by_role("heading", name="Additional verification required")).to_be_visible()
+        verification = form.get_by_label("Verification code", exact=True)
+        verification.fill("INVALID")
+        form.get_by_role("button", name="Verify and continue").click()
+        expect(verification).to_have_attribute("aria-invalid", "true")
+        expect(verification).to_be_focused()
+        expect(form.get_by_label("Remember me")).to_be_checked()
+        verification.fill(recovery)
+        with page.expect_request("**/auth/login") as sent:
+            form.get_by_role("button", name="Verify and continue").click()
+        assert sent.value.post_data_json == {"username": "staff", "password": TEST_PASSWORD,
+                                             "remember_me": True, "mfa_code": recovery, "mfa_challenge": challenge}
+        expect(menu).to_be_visible()
     finally:
         context.close()

@@ -231,12 +231,14 @@ V2_CSP = (
 
 
 def create_app(settings: Settings | None = None, engine=None):
+    from .services import mfa
     settings = settings or Settings.from_env()
     settings.check(require_proxy=True)
     engine = engine or make_engine(settings.database_url, settings=settings)
     schema_revision = supported_revision()
     cookie_name = "__Host-rota" if settings.environment == "production" else "rota_session"
     secure = settings.environment == "production"
+    mfa_cookie = "__Host-rota_mfa" if secure else "rota_mfa"
     oidc_browser_cookie = "__Host-rota_oidc_browser" if secure else "rota_oidc_browser"
     oidc_reauth_cookie = "__Host-rota_oidc_reauthenticate" if secure else "rota_oidc_reauthenticate"
     oidc_logout_cookie = "__Host-rota_oidc_logout" if secure else "rota_oidc_logout"
@@ -843,18 +845,36 @@ def create_app(settings: Settings | None = None, engine=None):
         install_cookies(response, values)
         return response
 
+    def limit_proof(data, subject):
+        if data.mfa_code and data.mfa_challenge:
+            # Share a bounded proof budget across browsers and first-factor restarts.
+            bucket, _ = auth_clock.login_account_bucket_keys(subject, settings)
+            enforce(engine, "mfa-proof", [bucket], settings.password_login_account_limit,
+                    settings.password_login_window_seconds, "Too many verification attempts. Try again later.")
+
     @app.post("/auth/login")
     def login(data: s.LoginInput, request: Request):
         request.state.database.write_intent = True
+        limit_proof(data, data.username)
+        fresh = None if data.mfa_challenge or data.mfa_code else mfa.new_browser_token()
         values = password_login(engine, data, request.client.host if request.client else "unknown", settings,
                                 user_agent=request.headers.get('user-agent'),
-                                previous_token=request.cookies.get(cookie_name),
+                                previous_token=request.cookies.get(cookie_name), mfa_browser=fresh or request.cookies.get(mfa_cookie),
                                 correlation_id=request.state.correlation_id)
         request.state.password_login_audited = True
         if isinstance(values, Problem):
-            raise values
+            if values.code != "MFA_REQUIRED" or not values.details or not fresh:
+                raise values
+            request.state.error_code = values.code
+            response = JSONResponse({"error": problem_payload(values), "correlation_id": request.state.correlation_id},
+                                    status_code=values.status)
+            response.set_cookie(mfa_cookie, fresh, max_age=int(mfa.VALIDITY.total_seconds()), secure=secure,
+                                httponly=True, samesite="strict", path="/")
+            return response
         response = JSONResponse(s.LoginResponse(expires_at=values["expires_at"], display_name=values["display_name"]).model_dump(mode="json"))
         install_cookies(response, values)
+        if mfa_cookie in request.cookies:
+            response.delete_cookie(mfa_cookie, secure=secure, httponly=True, samesite="strict", path="/")
         return response
 
     @app.post("/auth/logout")
@@ -938,6 +958,23 @@ def create_app(settings: Settings | None = None, engine=None):
 
         liveness_write(engine, operation, context={"route": "auth.account_link"})
         return outcome
+
+    @app.post("/api/me/mfa/totp/enroll", response_model=s.MfaSetup)
+    def enroll_totp(request: Request, data: s.Schema | None = None):
+        return setup_authenticator(request)
+
+    @app.post("/api/me/mfa/totp/verify", response_model=s.MfaRecovery)
+    def confirm_totp(request: Request, data: s.MfaEnrollment):
+        return setup_authenticator(request, data)
+
+    def setup_authenticator(request, data=None):
+        request.state.database.write_intent = True
+        admit_before_writer(request, csrf=True)
+        identity_id = session_identity(engine, request.cookies.get(cookie_name))
+        enforce(engine, "mfa-setup", [identity_id or peer_key(request)], 10, 300,
+                "Too many setup attempts. Try again later.")
+        return liveness_write(engine, lambda db: mfa.enroll(db, actor_for(request, db, write=True), settings, data),
+                              context={"route": "auth.mfa_setup"})
 
     @app.post("/api/account/password")
     def change_password(data: s.PasswordChange, request: Request):
@@ -1092,12 +1129,13 @@ def create_app(settings: Settings | None = None, engine=None):
     @app.post("/auth/oidc/department", response_model=s.OIDCDepartmentSession)
     def oidc_department(data: s.OIDCDepartmentChoice, request: Request):
         limit_oidc_peer(request, "oidc-department")
+        limit_proof(data, data.continuation)
         request.state.database.write_intent = True
         def redeem(db):
             configured = auth_configuration.effective(db, settings)
             auth_configuration.require_institutional(configured)
             return oidc.choose_department(db, configured, data.continuation, request.cookies.get(oidc_browser_cookie),
-                data.department_id, reauthenticate=request.cookies.get(oidc_reauth_cookie) == "yes",
+                data.department_id, proof=data, reauthenticate=request.cookies.get(oidc_reauth_cookie) == "yes",
                 user_agent=request.headers.get('user-agent'), peer=peer(request),
                 correlation_id=request.state.correlation_id)
         values = liveness_write(engine, redeem, context={"route": "auth.oidc_department"})

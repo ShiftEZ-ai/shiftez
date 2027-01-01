@@ -251,7 +251,7 @@ def authentication_read_scope(actor):
         e = m.AuditEvent
         # Session events name their session's owner; a first sign-in's actor is the person signing in.
         owner = func.coalesce(e.detail['identity_id'].as_string(), e.actor_id)
-        auth_actions = (*SESSION_EVENT_REASONS, 'account.first_sign_in')
+        auth_actions = (*SESSION_EVENT_REASONS, 'account.first_sign_in', 'auth.mfa_enroll', 'auth.mfa_verify')
         session_scope = or_(
             ~e.action.in_((*auth_actions, 'session.revoke')),
             and_(e.action == 'session.revoke', _owns_revoked_session(actor.identity_id)),

@@ -54,6 +54,27 @@ def _(h, method, path):
     return Send('staff')
 
 
+@route('POST /api/me/mfa/totp/enroll', 'POST /api/me/mfa/totp/verify')
+def _(h, method, path):
+    from apps.api.services.mfa import _totp
+    from .api_command_world import LOCAL, SCOPES
+
+    object.__setattr__(h.settings, DATA_KEY_ATTR, '17' * 32)
+    # Reusable world sessions may predate the recent sign-in window.
+    for prefix in SCOPES.values():
+        h.client(prefix + 'staff')
+    if path.endswith('enroll'):
+        for role in s.ROLE_NAMES:
+            h.client(LOCAL + role)
+        h.client('staff')
+        return Send('staff', {})
+    reply = h.client('staff').post('/api/me/mfa/totp/enroll')
+    assert reply.status_code == 200
+    pending = reply.json()
+    code = _totp(pending['secret'], int(m.now().timestamp()) // 30)
+    return Send('staff', {'ticket': pending['ticket'], 'code': code})
+
+
 @route('POST /api/account/password')
 def _(h, method, path):
     from .test_accounts import PASSWORD, accepted, sign_in

@@ -36,6 +36,8 @@ export const SETTINGS={
       more:'For new and resent invitations. Links already sent keep their own end.'},
     password_reset_hours:{label:'Password reset links last',unit:'hours',group:'People and sign-in',words:'expire forgotten link',fallback:ORG.password_reset_hours,
       more:'For new reset links. Links already sent keep their own end.'},
+    mfa_required:{label:'Require two-step sign-in',group:'People and sign-in',words:'mfa totp authenticator recovery',fallback:ORG.mfa_required,
+      line:'Anyone without an authenticator will be locked out at next sign-in.',more:'Have everyone set up an authenticator in their Account menu first. Enrolled accounts always need a code, even when this is off.'},
     invitation_email_domains:{label:'Invite only these email domains',group:'People and sign-in',words:'allowed restrict invitation member company address',fallback:ORG.invitation_email_domains.join(', '),
       line:'Empty allows any address.',more:'Several are separated by a comma or a space. Each is matched exactly, so list subdomains too. People who already joined keep their access; an open invitation elsewhere cannot be sent again.'},
     clear_leaver_absence_notes:{label:'Clear absence notes with personal details',group:'When people leave',words:'leaver former staff remove privacy document reference certificate absence report keep retention',fallback:ORG.clear_leaver_absence_notes,

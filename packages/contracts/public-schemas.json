@@ -43251,9 +43251,115 @@
     "title": "AuthConnectionResult",
     "type": "object"
   },
+  "MfaSetup": {
+    "additionalProperties": false,
+    "properties": {
+      "secret": {
+        "title": "Secret",
+        "type": "string"
+      },
+      "ticket": {
+        "title": "Ticket",
+        "type": "string"
+      },
+      "replacing": {
+        "title": "Replacing",
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "secret",
+      "ticket",
+      "replacing"
+    ],
+    "title": "MfaSetup",
+    "type": "object"
+  },
+  "MfaRecovery": {
+    "additionalProperties": false,
+    "properties": {
+      "codes": {
+        "items": {
+          "type": "string"
+        },
+        "title": "Codes",
+        "type": "array"
+      }
+    },
+    "required": [
+      "codes"
+    ],
+    "title": "MfaRecovery",
+    "type": "object"
+  },
+  "MfaEnrollment": {
+    "additionalProperties": false,
+    "properties": {
+      "ticket": {
+        "maxLength": 512,
+        "minLength": 1,
+        "title": "Ticket",
+        "type": "string"
+      },
+      "code": {
+        "pattern": "^[0-9]{6}$",
+        "title": "Code",
+        "type": "string"
+      },
+      "current_code": {
+        "anyOf": [
+          {
+            "maxLength": 32,
+            "minLength": 6,
+            "pattern": "^[a-zA-Z0-9]+$",
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Current Code"
+      }
+    },
+    "required": [
+      "ticket",
+      "code"
+    ],
+    "title": "MfaEnrollment",
+    "type": "object"
+  },
   "LoginInput": {
     "additionalProperties": false,
     "properties": {
+      "mfa_code": {
+        "anyOf": [
+          {
+            "maxLength": 32,
+            "minLength": 6,
+            "pattern": "^[a-zA-Z0-9]+$",
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Mfa Code"
+      },
+      "mfa_challenge": {
+        "anyOf": [
+          {
+            "pattern": "^[a-f0-9]{64}$",
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Mfa Challenge"
+      },
       "username": {
         "maxLength": 255,
         "minLength": 1,
@@ -43338,6 +43444,34 @@
   "OIDCDepartmentChoice": {
     "additionalProperties": false,
     "properties": {
+      "mfa_code": {
+        "anyOf": [
+          {
+            "maxLength": 32,
+            "minLength": 6,
+            "pattern": "^[a-zA-Z0-9]+$",
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Mfa Code"
+      },
+      "mfa_challenge": {
+        "anyOf": [
+          {
+            "pattern": "^[a-f0-9]{64}$",
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Mfa Challenge"
+      },
       "continuation": {
         "maxLength": 500,
         "minLength": 1,
@@ -133244,6 +133378,11 @@
     "additionalProperties": false,
     "description": "What an organisation decides for all its departments, with the default of each. Only what differs from the\ndefault is stored (services/organisation_settings.py); a new organisation-wide setting is one more field here.\nA setting one department decides belongs in DepartmentSettingsInput, and no field may relax a safety rule.",
     "properties": {
+      "mfa_required": {
+        "default": false,
+        "title": "Mfa Required",
+        "type": "boolean"
+      },
       "invitation_days": {
         "default": 3,
         "maximum": 30,
@@ -133390,6 +133529,11 @@
         "additionalProperties": false,
         "description": "What an organisation decides for all its departments, with the default of each. Only what differs from the\ndefault is stored (services/organisation_settings.py); a new organisation-wide setting is one more field here.\nA setting one department decides belongs in DepartmentSettingsInput, and no field may relax a safety rule.",
         "properties": {
+          "mfa_required": {
+            "default": false,
+            "title": "Mfa Required",
+            "type": "boolean"
+          },
           "invitation_days": {
             "default": 3,
             "maximum": 30,

@@ -128,6 +128,17 @@ class OrganisationSettings(Record, Base):
     values: Mapped[dict] = mapped_column(JSON, default=dict, server_default="{}", nullable=False)
 
 
+class MfaFactor(Record, Base):
+    """One confirmed authenticator per organisation and identity."""
+    __tablename__ = "mfa_factors"
+    organisation_id: Mapped[str] = mapped_column(ForeignKey("organisations.id"))
+    identity_id: Mapped[str] = mapped_column(ForeignKey("identities.id"))
+    secret_encrypted: Mapped[str] = mapped_column(Text)
+    last_counter: Mapped[int] = mapped_column(BigInteger)
+    recovery_hashes: Mapped[list[str]] = mapped_column(JSON)
+    __table_args__ = (UniqueConstraint("organisation_id", "identity_id"),)
+
+
 class OrganisationComplianceFloor(Record, Base):
     """An organisation-owned mandatory rule that is projected into every department snapshot."""
     __tablename__ = "organisation_compliance_floors"
@@ -662,6 +673,7 @@ class OIDCFlow(Record, Base):
     force_login: Mapped[bool] = mapped_column(Boolean, default=False)
     completed_session_id: Mapped[str | None] = mapped_column(String(36))  # flows and expired sessions are pruned independently
     verified_identity_id: Mapped[str | None] = mapped_column(String(36))  # server-held result, never client claims
+    mfa_required: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
     nonce: Mapped[str] = mapped_column(String(128))
     verifier: Mapped[str] = mapped_column(String(128))
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))

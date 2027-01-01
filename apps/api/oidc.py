@@ -431,7 +431,14 @@ def finish_flow(db, settings, claims, *, user_agent=None, peer=None, correlation
     allowed = allowed_departments(db, identity)
     if flow is not None:
         flow.verified_identity_id = identity.id
-        if len(allowed) > 1:
+        # Defer tenant binding for cross-organisation grants until the verified choice.
+        organisations = set(db.scalars(select(m.Department.organisation_id).where(m.Department.id.in_(allowed))))
+        if len(organisations) == 1:
+            from .services import mfa, organisation_settings
+            organisation_id = organisations.pop()
+            factor = mfa.factor_for(db, organisation_id, identity.id)
+            flow.mfa_required = factor is not None or organisation_settings.effective(db, organisation_id).mfa_required
+        if len(allowed) > 1 or flow.mfa_required:
             # Exchange remains consumed; only this browser can redeem its verified result.
             return {"department_required": True}
     values = issue_session(db, identity, None, settings, user_agent=user_agent, peer=peer,
@@ -458,8 +465,9 @@ def pending_choice(db, settings, continuation, browser, *, lock=False):
 
 def department_choices(db, settings, continuation, browser):
     flow, _, allowed = pending_choice(db, settings, continuation, browser)
+    names = dict(db.execute(select(m.Department.id, m.Department.name).where(m.Department.id.in_(allowed))).all())
     return {"expires_at": aware(flow.expires_at).isoformat(),
-            "departments": [{"id": d, "name": db.get(m.Department, d).name} for d in allowed]}
+            "departments": [{"id": d, "name": names[d]} for d in allowed]}
 
 
 def choose_department(db, settings, continuation, browser, department_id, *, reauthenticate=False, **session_options):
@@ -467,6 +475,6 @@ def choose_department(db, settings, continuation, browser, department_id, *, rea
     flow, identity, _ = pending_choice(db, settings, continuation, browser, lock=True)
     require(not reauthenticate or flow.force_login, "OIDC_REAUTHENTICATION",
             "Fresh institutional authentication is required; restart sign-in", 401)
-    values = issue_session(db, identity, department_id, settings, remember_me=flow.remember_me, **session_options)
+    values = issue_session(db, identity, department_id, settings, remember_me=flow.remember_me, flow=flow, **session_options)
     flow.completed_session_id = values["session_id"]
     return {**values, "display_name": identity.display_name}

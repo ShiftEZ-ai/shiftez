@@ -29,7 +29,7 @@ def _keys(method: str, *paths: str) -> tuple[RouteKey, ...]:
 # These routes persist tenant or organisation business state through the shared writer.
 _COMMON_WRITER = (
     *_keys("POST", "/api/admin/branding/images", "/auth/refresh", "/auth/logout",
-           "/api/account-links/{token}", "/api/account/password", "/auth/oidc/department",
+           "/api/me/mfa/totp/verify", "/api/account-links/{token}", "/api/account/password", "/auth/oidc/department",
            "/auth/oidc/cancel", "/api/score-imports", "/api/score-imports/{import_id}/sources",
            "/api/billing/checkout", "/api/billing/checkout/refresh",
            "/api/billing/notices/{organisation_id}/{token}", "/api/organisation/compliance-floors",
@@ -82,7 +82,7 @@ _COMMAND_RECEIPT = (
 # protocol state but do not change business data.
 _NON_BUSINESS = (
     *_keys("POST", "/auth/identify", "/api/admin/auth-config/test-connection", "/auth/login",
-           "/api/ui-preference",
+           "/api/ui-preference", "/api/me/mfa/totp/enroll",
            "/api/time/resolve", "/api/schedule/export", "/api/people/properties",
            "/api/eligibilities/{credential_id}/published-impact", "/api/planner/staffing-suggestions",
            "/api/planner/fill-options", "/api/planner/issues/replace-preview", "/api/planner/why",

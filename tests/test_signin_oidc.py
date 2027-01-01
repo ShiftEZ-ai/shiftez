@@ -20,6 +20,7 @@ from apps.api.auth import current_roles, digest
 from apps.api.db import transaction
 from apps.api.errors import Problem
 from apps.api.settings import Settings
+from .test_postgres_roles import runtime  # noqa: F401
 
 
 @pytest.fixture(autouse=True)
@@ -328,14 +329,15 @@ def bind_staff(h, provider):
     return identity_id
 
 
-def pending_department_choice(h, provider, *, force_login=False):
+def pending_department_choice(h, provider, *, force_login=False, single=False):
     identity_id = bind_staff(h, provider)
     with transaction(h.app.state.engine, write=True) as db:
         second = m.Department(organisation_id=h.seed['organisation_id'], name='Other allowed department (test)')
         foreign = m.Department(organisation_id=h.seed['organisation_id'], name='Foreign department (test)')
         db.add_all([second, foreign])
         db.flush()
-        db.add(m.RoleBinding(identity_id=identity_id, department_id=second.id, role='staff', starts_on=datetime(2020, 1, 1).date()))
+        if not single:
+            db.add(m.RoleBinding(identity_id=identity_id, department_id=second.id, role='staff', starts_on=datetime(2020, 1, 1).date()))
         second_id, foreign_id = second.id, foreign.id
         location, browser = oidc.start_flow(db, provider.settings, provider.config, remember_me=True, force_login=force_login)
     state = parse_qs(urlparse(location).query)['state'][0]
@@ -347,7 +349,7 @@ def pending_department_choice(h, provider, *, force_login=False):
         saved = db.get(m.OIDCFlow, flow['id'])
         assert saved.used and saved.verified_identity_id == identity_id and saved.completed_session_id is None
         assert db.scalar(select(m.Session).where(m.Session.auth_method == 'oidc')) is None
-    return state, browser, flow['id'], second_id, foreign_id
+    return state, browser, flow['id'], h.seed["department_id"] if single else second_id, foreign_id
 
 
 @pytest.mark.parametrize('database', ['h', pytest.param('pg', marks=pytest.mark.postgres)])
@@ -541,3 +543,38 @@ def test_oidc_logout_identifies_client_without_sending_identity_claims(provider)
 def test_non_oidc_logout_does_not_contact_provider(provider, method):
     assert oidc.logout_url(provider.settings, method, "state") is None
     assert provider.requests == []
+
+
+@pytest.mark.parametrize("database", ["h", pytest.param("runtime", marks=pytest.mark.postgres)])
+@pytest.mark.parametrize("multiple", [False, True])
+def test_oidc_mfa_binds_tenant_before_callback_and_redemption(request, database, multiple, provider):
+    from packages.contracts.schemas import MfaProof
+    from .test_mfa import KEY, setup
+    from .test_password_login import client_for
+    from dataclasses import replace
+
+    h = request.getfixturevalue(database)
+    engine = h.app.state.engine
+    provider.settings.fmuc_data_key = KEY
+    with client_for(h, replace(h.settings, fmuc_data_key=KEY)) as client:
+        _, _, codes = setup(client)
+    state, browser, flow_id, selected, _ = pending_department_choice(h, provider, single=not multiple)
+    with transaction(engine) as db:
+        assert db.get(m.OIDCFlow, flow_id).mfa_required
+        assert db.scalar(select(m.Session).where(m.Session.auth_method == "oidc")) is None
+    with pytest.raises(Problem) as required, transaction(engine, write=True) as db:
+        oidc.choose_department(db, provider.settings, state, browser, selected)
+    assert required.value.code == "MFA_REQUIRED"
+    proof = MfaProof(mfa_code=codes[0], mfa_challenge=required.value.details["challenge"])
+    if multiple:
+        with pytest.raises(Problem) as wrong, transaction(engine, write=True) as db:
+            oidc.choose_department(db, provider.settings, state, browser, h.seed["department_id"], proof=proof)
+        assert wrong.value.code == "MFA_REQUIRED"
+    with transaction(engine, write=True) as db:
+        values = oidc.choose_department(db, provider.settings, state, browser, selected, proof=proof)
+        session = db.get(m.Session, values["session_id"])
+        assert session.department_id == selected and session.identity_id == h.seed["identities"]["staff"]
+        assert db.get(m.OIDCFlow, flow_id).completed_session_id == session.id
+    with pytest.raises(Problem) as duplicate, transaction(engine, write=True) as db:
+        oidc.choose_department(db, provider.settings, state, browser, selected, proof=proof)
+    assert duplicate.value.code == "OIDC_STATE"

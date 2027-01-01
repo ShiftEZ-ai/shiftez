@@ -1,6 +1,6 @@
 import type {Me,WorkspaceData} from './types.js';
 import {stored,store} from './storage_names.js';
-import type {BulkApply,BulkItem,BulkPreview,BulkPreviewItem,Command,IdentifierResponse,OIDCContinuation,OIDCDepartmentChoice,OIDCDepartmentChoices,OIDCDepartmentSession,LiveScope,LiveChange,CatalogueUpdating,WorkspaceDetailView,WorkspaceUndoInput,UndoEdit} from './generated.js';
+import type {BulkApply,BulkItem,BulkPreview,BulkPreviewItem,Command,IdentifierResponse,LoginInput,OIDCContinuation,OIDCDepartmentChoice,OIDCDepartmentChoices,OIDCDepartmentSession,LiveScope,LiveChange,CatalogueUpdating,WorkspaceDetailView,WorkspaceUndoInput,UndoEdit} from './generated.js';
 import {BULK_ACTION_KINDS,BULK_ITEM_KINDS,AUDIT_ACTION_CATALOGUE,WEB_KEPT_READS,UNAVAILABLE_OUTCOME,GENERATION_TIME_FIELDS,GENERATION_STOP_FIELDS,WISH_PRIORITY_FIELDS,DUTY_REMINDER_EVENT_ID,NOTICE_KINDS_HEADER} from './generated.js';
 import {CONFIG_KINDS} from './config_kinds.js';
 import {plainFindings,refusalText} from './findings.js';
@@ -591,7 +591,7 @@ async function sent<T>(path:string, options:RequestOptions, answered:(down:boole
       if(!unsure)window.dispatchEvent(new CustomEvent('session-expired',{detail:{code:error.code}}));
       throw new ApiError(error.code,question&&unsure?RENEWAL_UNAVAILABLE:question?'Your sign-in needs renewing. Sign in again to continue the check.'
         :'Your sign-in needs renewing. Sign in again to save; what you entered stays on the page.',response.status,error.details);}
-    if(!signingOut&&!unsure&&(response.status===401 || (response.status===403 && ['/api/me','/api/pulse'].includes(path))))window.dispatchEvent(new CustomEvent('session-expired',{detail:{code:error.code}}));
+    if(!signingOut&&!unsure&&((response.status===401&&!['MFA_REQUIRED','MFA_INVALID'].includes(error.code)) || (response.status===403 && ['/api/me','/api/pulse'].includes(path))))window.dispatchEvent(new CustomEvent('session-expired',{detail:{code:error.code}}));
     const ux=apiErrorUX(response.status,error.code);
     if(!quiet)apiStatus({status:response.status,code:error.code,ux,retryAfter:retryAfterMs(response.headers.get('Retry-After'))});
     throw new ApiError(error.code,(reading&&READ_PLAIN[error.code])||PLAIN[error.code]||`${refusalText(said,error.details)}${error.code==='INTERNAL_ERROR'&&payload.correlation_id?` Reference: ${payload.correlation_id}`:''}`,response.status,error.details,ux);
@@ -2069,13 +2069,14 @@ const forgetKept=()=>{for(const g of keptGroups.values()){g.entries.clear();g.ru
 const signedIn=<T>(reply:T):T=>{nextSession();sessionBinding=null;inflight.clear();kept.clear();keptChars=0;forgetKept();clearFeedbackContext();rotatedNow();return reply;};
 const startSession=<T>(path:string,body:string)=>sessionDeadline(path,signal=>
   sessionLock(()=>request<T>(path,{method:'POST',body,signal}).then(signedIn),signal));
-export const login=(username:string,password:string,departmentId?:string,rememberMe=false)=>startSession('/auth/login',JSON.stringify({username,password,department_id:departmentId,remember_me:rememberMe}));
+export type LoginMfa=Pick<LoginInput,'mfa_code'|'mfa_challenge'>;
+export const login=(username:string,password:string,departmentId?:string,rememberMe=false,mfa:LoginMfa={})=>startSession('/auth/login',JSON.stringify({username,password,department_id:departmentId,remember_me:rememberMe,...mfa} satisfies LoginInput));
 /** Which way this username or email signs in. Unknown names answer "password" (no account-exists signal). */
 export const identify=(identifier:string)=>request<IdentifierResponse>('/auth/identify',{method:'POST',question:true,body:JSON.stringify({identifier})});
 /** Institutional sign-in that needs a department (/auth/callback → ?signin_choice=…): the server holds the verified identity
  *  under the opaque continuation; these read its allowed departments, redeem one (cookies set then) or cancel it. */
 export const oidcDepartments=(continuation:string)=>request<OIDCDepartmentChoices>('/auth/oidc/departments?'+new URLSearchParams({continuation}));
-export const oidcChoose=(continuation:string,department_id:string)=>startSession<OIDCDepartmentSession>('/auth/oidc/department',JSON.stringify({continuation,department_id} satisfies OIDCDepartmentChoice));
+export const oidcChoose=(continuation:string,department_id:string,mfa:LoginMfa={})=>startSession<OIDCDepartmentSession>('/auth/oidc/department',JSON.stringify({continuation,department_id,...mfa} satisfies OIDCDepartmentChoice));
 export const oidcCancel=(continuation:string)=>request<{cancelled:boolean}>('/auth/oidc/cancel',{method:'POST',body:JSON.stringify({continuation} satisfies OIDCContinuation)});
 export const ROTATED='rota.rotated';
 const RENEWAL_UNAVAILABLE='Your sign-in could not be renewed just now. Try again in a moment.';

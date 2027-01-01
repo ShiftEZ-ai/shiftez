@@ -1439,6 +1439,7 @@ function accountMenu(anchor:HTMLElement){
           menuItem('My feedback','inbox',()=>{close();navigate('feedback');})]:[]),
         allowed('releases')?menuItem('What’s new','sparkle',()=>{close();navigate('releases');}):null,
         menuItem(`About ${brand().app_name}`,'help',()=>{close();aboutDialog();}),
+        menuItem('Set up authenticator','lock',()=>{close();void accountPages.load().then(m=>m.authenticatorDialog());}),
         me!.account?menuItem('Change password','lock',()=>{close();changePasswordDialog(me!.account!.username);}):null,
         el('hr',{class:'menu-sep'}),
         menuItem('Sign out','logout',()=>{close();void signOut();},{class:'danger'})));

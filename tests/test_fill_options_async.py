@@ -64,18 +64,21 @@ def test_queued_fingerprint_requires_a_matching_whole_check(monkeypatch):
     db = _CurrencyDB(department, organisation)
     db.get_bind = lambda: SimpleNamespace(dialect=SimpleNamespace(name='sqlite'))
     read_revisions = db.execute
-    token = 'b' * 64
-    manifest = {'format': input_manifest.FORMAT, 'token': token,
-                'components': {'toolchain': snapshots.current_toolchain_digest()},
+    components = {'content': input_manifest.digest('draft'), 'mandatory_inputs': input_manifest.digest('rules'),
+                  'objective_inputs': input_manifest.digest('preferences'),
+                  'toolchain': snapshots.current_toolchain_digest()}
+    token = input_manifest.digest({'format': input_manifest.FORMAT, **components})
+    manifest = {'format': input_manifest.FORMAT, 'token': token, 'components': components,
                 'dirty_hint': {'input_revision': 3, 'availability_revision': 7, 'content_revision': 2,
                                'department_revisions': [[department.id, 1, 1]], 'baseline': [None, None],
                                **snapshots.draft_policy_hint(draft), **input_manifest.advice_cache_hint('draft')}}
-    monkeypatch.setattr(staffing, 'fingerprints', lambda *args, **kwargs: {})
+    projections = {}
+    monkeypatch.setattr(staffing, 'fingerprints', lambda *args, **kwargs: projections)
 
-    def read(fingerprint=token, scope=None):
+    def read(fingerprint=token, scope=None, stored=manifest):
         def execute(query):
             if query.column_descriptions[0]['entity'] is m.Workspace:
-                return SimpleNamespace(one_or_none=lambda: (manifest, fingerprint, scope))
+                return SimpleNamespace(one_or_none=lambda: (stored, fingerprint, scope))
             return read_revisions(query)
 
         db.execute = execute
@@ -84,6 +87,21 @@ def test_queued_fingerprint_requires_a_matching_whole_check(monkeypatch):
     assert read() == token
     assert read(fingerprint='c' * 64) is None
     assert read(scope='command_changes') is None
+    assert read(stored=None) is None
+    assert read(stored={**manifest, 'format': input_manifest.FORMAT - 1}) is None
+    assert read(stored={**manifest, 'format': float(input_manifest.FORMAT)}) is None
+    for invalid in ('bad', 'c' * 64):
+        assert read(invalid, stored={**manifest, 'token': invalid}) is None
+    for broken in ({key: value for key, value in components.items() if key != 'objective_inputs'},
+                   {'toolchain': components['toolchain']}, {**components, 'content': 'bad'}):
+        # Even a self-consistent token cannot turn partial or damaged components into a full check.
+        partial = input_manifest.digest({'format': input_manifest.FORMAT, **broken})
+        assert read(partial, stored={**manifest, 'components': broken, 'token': partial}) is None
+    projections[draft.id] = token
+    assert read(stored=None) == token
+    projections[draft.id] = 'bad'
+    assert read(stored=None) is None
+    assert read() == token
     draft.content_revision += 1
     assert read() is None
 

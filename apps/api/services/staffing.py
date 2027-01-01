@@ -1314,10 +1314,11 @@ def _fill_options_scope(db, workspace, value):
 
 def _queued_fingerprint(db, workspace):
     """A cold projection can still have a current whole-rota check. Leave its findings deferred."""
-    from packages.domain.input_manifest import FORMAT
+    from packages.domain.input_manifest import is_digest, matches_check_manifest
 
     tokens = fingerprints(db, [workspace], checks={workspace.id: {}}, rebuild=lambda _: False, reload=False)
-    if token := tokens.get(workspace.id):
+    token = tokens.get(workspace.id)
+    if token is not None and is_digest(token):
         return token
     check = m.Workspace.validation
     row = db.execute(select(check['input_manifest'], check['fingerprint'].as_string(), check['scope'].as_string())
@@ -1326,8 +1327,7 @@ def _queued_fingerprint(db, workspace):
     if row is None:
         return None
     manifest, fingerprint, scope = row
-    if (scope or not isinstance(manifest, dict) or manifest.get('format') != FORMAT
-            or not isinstance(fingerprint, str) or fingerprint != manifest.get('token')):
+    if scope or not matches_check_manifest(manifest, fingerprint):
         return None
     return cheap_fingerprints(db, [workspace], checks={workspace.id: {'input_manifest': manifest}}).get(workspace.id)
 

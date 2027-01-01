@@ -338,6 +338,7 @@ export async function showLogin(reason='',resume='',again=false,typed=''){
         }
         if(verification.prompt(err))return;
         refused(err);
+        if(err instanceof ApiError&&err.code==='MFA_REQUIRED'){verification.reset();submit.focus();return;}
         if(verification.proof().mfa_challenge)return;
         if(err instanceof ApiError&&err.code==='FORBIDDEN'){department?.input.focus();return;}
         if(err instanceof ApiError&&err.code==='UNPROVISIONED_IDENTITY')return;

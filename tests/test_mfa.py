@@ -16,10 +16,11 @@ from .clock_support import freeze_clock
 from .conftest import TEST_PASSWORD, grant_branding_editor
 from .governance_support import identity
 from .test_organisation_settings import save
-from .test_password_login import client_for
+from .test_password_login import client_for, load_cookie
 from .test_postgres_roles import runtime  # noqa: F401
 
 KEY = "ab" * 32
+RFC_SECRET = base64.b32encode(b"12345678901234567890").decode()
 SETUP = "/api/me/mfa/totp/"
 DATABASES = ["h", pytest.param("runtime", marks=pytest.mark.postgres)]
 
@@ -42,23 +43,29 @@ def setup(client, role="staff"):
     return ticket["secret"], code, codes
 
 
+def test_browser_binding_expires_server_side(monkeypatch):
+    start = freeze_clock(monkeypatch, datetime.fromtimestamp(3000, UTC))
+    token = mfa.new_browser_token()
+    assert mfa.browser_binding(token) == digest(token)
+    freeze_clock(monkeypatch, start + mfa.VALIDITY)
+    assert mfa.browser_binding(token) is None
+
+
 def test_totp_rfc6238_six_digits():
-    secret = base64.b32encode(b"12345678901234567890").decode()
-    assert mfa._totp(secret, 59 // 30) == "287082"
-    assert mfa._totp(secret, 1111111109 // 30) == "081804"
+    assert mfa._totp(RFC_SECRET, 59 // 30) == "287082"
+    assert mfa._totp(RFC_SECRET, 1111111109 // 30) == "081804"
 
 
 def test_totp_drift_and_monotonic_counter(monkeypatch):
-    secret = base64.b32encode(b"12345678901234567890").decode()
     freeze_clock(monkeypatch, datetime.fromtimestamp(3000, UTC))
     for counter in (99, 100, 101):
-        code = mfa._totp(secret, counter)
-        assert mfa._counter(secret, code) == counter
+        code = mfa._totp(RFC_SECRET, counter)
+        assert mfa._counter(RFC_SECRET, code) == counter
         with pytest.raises(Problem, match=mfa.INVALID):
-            mfa._counter(secret, code, counter)
+            mfa._counter(RFC_SECRET, code, counter)
     for counter in (98, 102):
         with pytest.raises(Problem, match=mfa.INVALID):
-            mfa._counter(secret, mfa._totp(secret, counter))
+            mfa._counter(RFC_SECRET, mfa._totp(RFC_SECRET, counter))
 
 
 def test_billing_setup_replacement_and_fresh_signin(h, monkeypatch):
@@ -89,9 +96,8 @@ def test_repeating_first_factor_does_not_reset_mfa_budget(h, monkeypatch):
     with client_for(h, settings) as client:
         _, _, codes = setup(client)
         client.cookies.clear()
-        challenge = login(client).json()["error"]["details"]["challenge"]
         for _ in range(2):
-            assert login(client).json()["error"]["details"]["challenge"] == challenge
+            challenge = login(client).json()["error"]["details"]["challenge"]
             rejected = login(client, mfa_code="INVALID", mfa_challenge=challenge)
             assert rejected.json()["error"]["code"] == "MFA_INVALID"
         limited = login(client, mfa_code=codes[0], mfa_challenge=challenge)
@@ -119,14 +125,21 @@ def test_password_mfa_single_use_and_encrypted_storage(request, database, monkey
             factor = db.scalar(select(m.MfaFactor))
             assert secret not in factor.secret_encrypted and factor.recovery_hashes == list(map(digest, codes))
         client.cookies.clear()
+        preset = mfa.new_browser_token()
+        load_cookie(client, "rota_mfa", preset, "Path=/")
         first = login(client)
+        assert first.cookies["rota_mfa"] != preset
         assert first.status_code == 401 and first.json()["error"]["code"] == "MFA_REQUIRED"
         assert set(client.cookies) == {"rota_mfa"}
         challenge = first.json()["error"]["details"]["challenge"]
 
         with client_for(h, settings) as other:
-            foreign = login(other, mfa_code=codes[0], mfa_challenge=challenge)
-            assert foreign.json()["error"]["code"] == "MFA_REQUIRED" and "rota_session" not in other.cookies
+            for token in (None, preset):
+                if token:
+                    load_cookie(other, "rota_mfa", token, "Path=/")
+                foreign = login(other, mfa_code=codes[0], mfa_challenge=challenge)
+                assert foreign.json()["error"]["code"] == "MFA_REQUIRED" and not foreign.cookies
+                assert foreign.json()["error"]["details"] is None and "rota_session" not in other.cookies
 
         def attempt(value, token=None):
             return login(client, mfa_code=value, mfa_challenge=token or challenge)
@@ -156,15 +169,16 @@ def test_password_choice_binds_proof_and_preserves_remember_me(request, database
         _, _, codes = setup(client)
         client.cookies.clear()
         with transaction(h.app.state.engine, write=True) as db:
-            second = m.Department(organisation_id=h.seed["organisation_id"], name="Other department")
-            db.add(second)
+            selected = m.uid()
+            db.add(m.Department(id=selected, organisation_id=h.seed["organisation_id"], name="Other department"))
             db.flush()
-            selected = second.id
             db.add(m.RoleBinding(identity_id=h.seed["identities"]["staff"], department_id=selected,
                                  role="staff", starts_on=date(2020, 1, 1)))
         assert login(client).json()["error"]["code"] == "DEPARTMENT_REQUIRED"
-        required = login(client, department_id=selected).json()["error"]
-        proof = {"mfa_challenge": required["details"]["challenge"], "mfa_code": codes[0]}
+        stale = login(client, department_id=selected).json()["error"]["details"]["challenge"]
+        challenge = login(client, department_id=selected).json()["error"]["details"]["challenge"]
+        assert login(client, department_id=selected, mfa_challenge=stale, mfa_code=codes[0]).json()["error"]["code"] == "MFA_REQUIRED"
+        proof = {"mfa_challenge": challenge, "mfa_code": codes[0]}
         wrong = login(client, department_id=h.seed["department_id"], **proof)
         assert wrong.json()["error"]["code"] == "MFA_REQUIRED" and set(client.cookies) == {"rota_mfa"}
         assert login(client, department_id=selected, remember_me=True, **proof).status_code == 200

@@ -621,7 +621,8 @@ def choice_routes(context, live_server, *, listed=None, redeemed=None, role="coo
 
 
 @pytest.mark.parametrize("viewport,scheme", VIEWPORTS, ids=IDS)
-def test_institutional_department_choice_offers_only_allowed_departments_and_signs_in(browser, live_server, viewport, scheme):
+@pytest.mark.parametrize("verify", [False, True])
+def test_institutional_department_choice_offers_only_allowed_departments_and_signs_in(browser, live_server, viewport, scheme, verify):
     """The continuation leaves the address at once and is never stored; only the server's allowed departments are offered;
     Continue sends exactly the continuation and the chosen department (with the page's Origin), then the app opens."""
     context = new_context(browser, viewport, color_scheme=scheme)
@@ -640,9 +641,20 @@ def test_institutional_department_choice_offers_only_allowed_departments_and_sig
         stored = page.evaluate("JSON.stringify({...localStorage}) + JSON.stringify({...sessionStorage})")
         assert CHOICE not in stored, stored
         department.select_option(DEPARTMENTS[1]["id"])
-        page.get_by_role("button", name="Continue", exact=True).click()
+        choice = {"continuation": CHOICE, "department_id": DEPARTMENTS[1]["id"]}
+        if verify:
+            challenge = {"code": "MFA_REQUIRED", "message": "Verification required", "details": {"challenge": "a" * 64}}
+            context.route("**/auth/oidc/department", lambda route: route.fulfill(status=401, json={"error": challenge}), times=1)
+        with page.expect_request("**/auth/oidc/department") as first:
+            page.get_by_role("button", name="Continue", exact=True).click()
+        assert first.value.post_data_json == choice
+        if verify:
+            expect(page.get_by_role("heading", name="Additional verification required")).to_be_visible()
+            page.get_by_label("Verification code", exact=True).fill("123456")
+            page.get_by_role("button", name="Verify and continue", exact=True).click()
+            choice.update(mfa_code="123456", mfa_challenge=challenge["details"]["challenge"])
         expect(page.get_by_role("button", name=re.compile(r"^Account menu, "))).to_be_visible(timeout=20000)
-        assert calls["choose"] == [({"continuation": CHOICE, "department_id": DEPARTMENTS[1]["id"]}, live_server)], calls
+        assert calls["choose"] == [(choice, live_server)] and not calls["cancel"] and not calls["start"]
         expect_loaded(page, "schedule")
         # A bare #schedule lands on the published schedule (#2987): ?edit=none.
         expect(page).to_have_url(re.compile(rf"^{re.escape(live_server)}/#schedule/week/[0-9]{{4}}-[0-9]{{2}}-[0-9]{{2}}\?edit=none$"))
@@ -1060,34 +1072,5 @@ def test_password_mfa_required_continues_without_restarting_signin(mfa_key, brow
         assert sent.value.post_data_json == {"username": "staff", "password": TEST_PASSWORD,
                                              "remember_me": True, "mfa_code": recovery, "mfa_challenge": challenge}
         expect(menu).to_be_visible()
-    finally:
-        context.close()
-
-
-def test_oidc_mfa_required_redeems_the_same_department_continuation(browser, live_server):
-    context = new_context(browser)
-    routed(context)
-    calls = choice_routes(context, live_server)
-    challenge = "a" * 64
-
-    def challenge_once(route):
-        route.fulfill(status=401, json={"error": {"code": "MFA_REQUIRED", "message": "Verification required",
-                                                  "details": {"challenge": challenge}}})
-
-    context.route("**/auth/oidc/department", challenge_once, times=1)
-    try:
-        page = context.new_page()
-        page.goto(live_server + "/?signin_choice=" + CHOICE)
-        selected = DEPARTMENTS[1]["id"]
-        page.get_by_label("Department", exact=True).select_option(selected)
-        with page.expect_request("**/auth/oidc/department") as first:
-            page.get_by_role("button", name="Continue", exact=True).click()
-        assert first.value.post_data_json == {"continuation": CHOICE, "department_id": selected}
-        expect(page.get_by_role("heading", name="Additional verification required")).to_be_visible()
-        page.get_by_label("Verification code", exact=True).fill("123456")
-        page.get_by_role("button", name="Verify and continue", exact=True).click()
-        expect(page.get_by_role("button", name=re.compile(r"^Account menu, "))).to_be_visible(timeout=20000)
-        assert calls["choose"] == [({**first.value.post_data_json, "mfa_code": "123456", "mfa_challenge": challenge}, live_server)]
-        assert not calls["cancel"] and not calls["start"]
     finally:
         context.close()

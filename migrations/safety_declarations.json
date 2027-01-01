@@ -907,9 +907,14 @@
     "review": "Adds nullable expand-only standardized audit envelope columns and indexes without changing legacy fields or retained rows. New canonical writers populate tenant and request metadata during the contract window.",
     "sha256": "5ee19360c775da1ceb35b5b170973abe787957335c9d6161cb56ff83509af91f"
   },
-  "0208_organisation_mfa": {
+  "0199_hierarchical_settings": {
+    "class": "destructive",
+    "sha256": "7e136286fe541624e7b1629a6c38c250474e6e8ecad2cbaaf0637a6f9b1616e9",
+    "review": "Adds separate empty installation and tenant settings tables with forced row security. A unique index on organisation and floor id supports the composite tenant foreign key. Existing rows are unchanged. Forward recovery retains both tables and the index."
+  },
+  "0217_organisation_mfa": {
     "class": "additive",
-    "sha256": "da0464a7bfdf5a937e2096720d6b445cb7c5e5c3ffd93c05dc3cc12c850c9bc8",
+    "sha256": "1a70ac0d64d6518a14040a2dd13bd0f821c91e3a9db2ba7a221ad8f35deff583",
     "review": "Creates an empty tenant-owned authenticator table with forced row security and adds a defaulted MFA requirement flag to pending OIDC flows. Existing rows and columns remain intact."
   }
 }

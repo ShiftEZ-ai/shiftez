@@ -329,14 +329,15 @@ def bind_staff(h, provider):
     return identity_id
 
 
-def pending_department_choice(h, provider, *, force_login=False):
+def pending_department_choice(h, provider, *, force_login=False, single=False):
     identity_id = bind_staff(h, provider)
     with transaction(h.app.state.engine, write=True) as db:
         second = m.Department(organisation_id=h.seed['organisation_id'], name='Other allowed department (test)')
         foreign = m.Department(organisation_id=h.seed['organisation_id'], name='Foreign department (test)')
         db.add_all([second, foreign])
         db.flush()
-        db.add(m.RoleBinding(identity_id=identity_id, department_id=second.id, role='staff', starts_on=datetime(2020, 1, 1).date()))
+        if not single:
+            db.add(m.RoleBinding(identity_id=identity_id, department_id=second.id, role='staff', starts_on=datetime(2020, 1, 1).date()))
         second_id, foreign_id = second.id, foreign.id
         location, browser = oidc.start_flow(db, provider.settings, provider.config, remember_me=True, force_login=force_login)
     state = parse_qs(urlparse(location).query)['state'][0]
@@ -348,7 +349,7 @@ def pending_department_choice(h, provider, *, force_login=False):
         saved = db.get(m.OIDCFlow, flow['id'])
         assert saved.used and saved.verified_identity_id == identity_id and saved.completed_session_id is None
         assert db.scalar(select(m.Session).where(m.Session.auth_method == 'oidc')) is None
-    return state, browser, flow['id'], second_id, foreign_id
+    return state, browser, flow['id'], h.seed["department_id"] if single else second_id, foreign_id
 
 
 @pytest.mark.parametrize('database', ['h', pytest.param('pg', marks=pytest.mark.postgres)])
@@ -557,19 +558,7 @@ def test_oidc_mfa_binds_tenant_before_callback_and_redemption(request, database,
     provider.settings.fmuc_data_key = KEY
     with client_for(h, replace(h.settings, fmuc_data_key=KEY)) as client:
         _, _, codes = setup(client)
-    if multiple:
-        state, browser, flow_id, selected, _ = pending_department_choice(h, provider)
-    else:
-        bind_staff(h, provider)
-        selected = h.seed["department_id"]
-        with transaction(engine, write=True) as db:
-            location, browser = oidc.start_flow(db, provider.settings, provider.config)
-        state = parse_qs(urlparse(location).query)["state"][0]
-        with transaction(engine, write=True) as db:
-            flow_id = oidc.consume_flow(db, state, browser)["id"]
-        with transaction(engine, write=True) as db:
-            result = oidc.finish_flow(db, provider.settings, provider.claims, flow_id=flow_id)
-            assert result == {"department_required": True}
+    state, browser, flow_id, selected, _ = pending_department_choice(h, provider, single=not multiple)
     with transaction(engine) as db:
         assert db.get(m.OIDCFlow, flow_id).mfa_required
         assert db.scalar(select(m.Session).where(m.Session.auth_method == "oidc")) is None

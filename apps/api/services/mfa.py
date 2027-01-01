@@ -1,6 +1,7 @@
 """Organisation-scoped authenticator setup and the common session issuance gate."""
 import base64
 import hmac
+import re
 import secrets
 from datetime import timedelta
 from types import SimpleNamespace
@@ -52,16 +53,12 @@ def _context(organisation_id, identity_id):
     return f"totp:v1:{organisation_id}:{identity_id}"
 
 
-def _decrypt(envelope, context, settings):
-    try:
-        return decrypt_secret(envelope, context, settings)
-    except RuntimeError:
-        raise Problem(503, "MFA_UNAVAILABLE", "Authenticator data cannot be opened. Contact your administrator.") from None
-
-
 def _consume(db, factor, code, settings, department_id):
     if len(code) == 6:
-        secret = _decrypt(factor.secret_encrypted, _context(factor.organisation_id, factor.identity_id), settings)
+        try:
+            secret = decrypt_secret(factor.secret_encrypted, _context(factor.organisation_id, factor.identity_id), settings)
+        except RuntimeError:
+            raise Problem(503, "MFA_UNAVAILABLE", "Authenticator data cannot be opened. Contact your administrator.") from None
         changes = {"last_counter": _counter(secret, code, factor.last_counter)}
         method = "totp"
     else:
@@ -78,27 +75,33 @@ def _consume(db, factor, code, settings, department_id):
     _audit(db, department_id, factor.identity_id, "auth.mfa_verify", factor, method)
 
 
-def _challenge(factor, department_id, binding, settings, window):
-    context = f"{factor.organisation_id}:{department_id}:{factor.identity_id}:{factor.id}:{binding}:{window}"
-    return hmac.digest(purpose_key(settings, b"mfa-challenge:v1"), context.encode(), "sha256").hex()
+def new_browser_token():
+    return f"{int(m.now().timestamp()):08x}{secrets.token_hex(28)}"
 
 
-def verify_login(db, department, identity_id, settings, proof, flow, browser_hash):
+def browser_binding(token):
+    # The challenge authenticates the entire cookie, including the issue time.
+    if re.fullmatch(r"[a-f0-9]{64}", token) and 0 <= m.now().timestamp() - int(token[:8], 16) < VALIDITY.total_seconds():
+        return digest(token)
+
+
+def verify_login(db, department, identity_id, settings, proof, flow, browser):
     """Only called after checking the department grant. An enrolled account always requires proof."""
     factor = factor_for(db, department.organisation_id, identity_id)
-    required = organisation_settings.effective(db, department.organisation_id).mfa_required
+    retry = proof and (proof.mfa_challenge or proof.mfa_code)
     if factor is None:
-        require(not required and not (flow and flow.mfa_required), "MFA_NOT_ENROLLED",
+        required = organisation_settings.effective(db, department.organisation_id).mfa_required
+        require(not retry and not required and not (flow and flow.mfa_required), "MFA_NOT_ENROLLED",
                 "Your organisation requires an authenticator. Contact your administrator.", 403)
         return
-    binding = f"oidc:{flow.id}:{flow.browser_hash}" if flow else f"password:{browser_hash or secrets.token_hex(32)}"
-    window = int(m.now().timestamp() // VALIDITY.total_seconds())
-    challenge = _challenge(factor, department.id, binding, settings, window)
-    if not proof or not proof.mfa_code:
+    binding = f"oidc:{flow.id}:{flow.browser_hash}" if flow else browser_binding(browser or "")
+    require(binding, "MFA_REQUIRED", "Restart sign-in.", 401)
+    context = f"{factor.organisation_id}:{department.id}:{identity_id}:{factor.id}:{factor.revision}:{binding}"
+    challenge = hmac.digest(purpose_key(settings, b"mfa-challenge:v1"), context.encode(), "sha256").hex()
+    if not retry:
         raise Problem(401, "MFA_REQUIRED", "Enter an authenticator or recovery code.", {"challenge": challenge})
-    require(any(hmac.compare_digest(candidate, proof.mfa_challenge or "") for candidate in (
-        challenge, _challenge(factor, department.id, binding, settings, window - 1))),
-        "MFA_REQUIRED", "Request a new code.", 401, {"challenge": challenge})
+    require(proof.mfa_code and hmac.compare_digest(challenge, proof.mfa_challenge or ""),
+            "MFA_REQUIRED", "Restart sign-in.", 401)
     _consume(db, factor, proof.mfa_code, settings, department.id)
 
 

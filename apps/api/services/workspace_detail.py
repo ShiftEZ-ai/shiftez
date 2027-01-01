@@ -17,14 +17,19 @@ from .workspace_access import access_record
 from .workspace_reads import check_projection, stored_checks
 
 
-def reader_validation(db, actor, workspace, current_fingerprint=None):
-    from copy import deepcopy
-    from .rota_summary import workspace_validation
+def _validation_for_projection(db, actor, validation):
+    """Untouched branches still belong to the caller until the final JSON projection."""
     from .series_conflicts import finding_actions
     from .leave_disclosure import disclose_leave
-    # Leave presentation writes into the projection, never into the stored check.
-    return disclose_leave(db, actor, finding_actions(
-        db, actor, deepcopy(workspace_validation(db, workspace, current_fingerprint))))
+    return disclose_leave(db, actor, finding_actions(db, actor, validation))
+
+
+def reader_validation(db, actor, workspace, current_fingerprint=None):
+    """Direct callers may edit any part of the returned check."""
+    from copy import deepcopy
+    from .rota_summary import workspace_validation
+    validation = workspace_validation(db, workspace, current_fingerprint)
+    return _validation_for_projection(db, actor, deepcopy(validation))
 
 
 def approval_reply(db, actor, result, *, current_fingerprint=None):
@@ -35,7 +40,7 @@ def approval_reply(db, actor, result, *, current_fingerprint=None):
     from .common import scoped
     from .people import with_adjustment_names
     from .planning import health
-    from .rota_summary import current_check, saved_check_fresh
+    from .rota_summary import current_check, saved_check_fresh, workspace_validation
 
     saved = result['workspace']
     workspace = scoped(db, m.Workspace, saved['id'], actor)
@@ -69,7 +74,9 @@ def approval_reply(db, actor, result, *, current_fingerprint=None):
         'current_availability_revision': org.availability_revision,
         'approvals': [record(row) for row in db.scalars(select(m.Approval).where(m.Approval.workspace_id == workspace.id))],
         'validation_current': validation_current,
-        'validation': schedule_check(reader_validation(db, actor, workspace, current_fingerprint=current_fingerprint)) or None,
+        # projection_json_value below detaches the whole detail, including retained check fields.
+        'validation': schedule_check(_validation_for_projection(
+            db, actor, workspace_validation(db, workspace, current_fingerprint))) or None,
         'health': {**health(workspace), 'fresh': fresh},
     }
     if saved['purpose'] == 'integrated':

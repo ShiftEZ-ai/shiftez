@@ -6097,17 +6097,22 @@ def create_app(settings: Settings | None = None, engine=None):
         with transaction(engine) as db:
             return service_operations.auth_summary(db, actor_for(request, db))
 
-    def audit_filters(start: s.date | None = Query(None, alias="from"), end: s.date | None = Query(None, alias="to"),
+    def audit_filters(request: Request, envelope: Annotated[s.TenantAuditFilters, Depends()],
+                      start: Annotated[s.date | None, Query(alias="from")] = None,
+                      end: Annotated[s.date | None, Query(alias="to")] = None,
                       actor_id: str | None = Query(None, max_length=36), action: list[str] = Query([], max_length=40),
                       self_approved: bool = False, q: str | None = Query(None, max_length=200), person_id: s.ID | None = None,
                       target_id: s.ID | None = None, group: s.AuditGroup | None = None,
                       collection_filter: s.CollectionFilter = Depends(parse_collection_filter("audit"))):
-        """Decision-history filters shared by the page and its CSV; dates are department-local and inclusive.
+        """Decision-history filters shared by the page and both exports; dates are department-local and inclusive.
         `group=organisation` reads the events that change the whole organisation, from any of its departments."""
         from .services.audit_log import validate_dates
         validate_dates(start, end)
         require(all(re.fullmatch(r"[a-z_]{1,40}", a) for a in action), "INVALID_ACTION", "Unknown kind of change")
-        return {"start": start, "end": end, "actor_id": actor_id, "action": action, "self_approved": self_approved,
+        exact = envelope.model_dump(exclude_none=True)
+        require(all(len(request.query_params.getlist(key)) == 1 for key in exact),
+                "INVALID_FILTER", "Choose a single value for each audit reference")
+        return {**exact, "start": start, "end": end, "actor_id": actor_id, "action": action, "self_approved": self_approved,
                 "q": (q or "").strip(), "person_id": person_id, "target_id": target_id, "group": group, "collection_filter": collection_filter}
 
     def audit_events(actor, group):
@@ -6146,6 +6151,14 @@ def create_app(settings: Settings | None = None, engine=None):
         from datetime import datetime, time as clock, timedelta, timezone
         from zoneinfo import ZoneInfo
         from .services import audit_log
+        private = ('impersonator_id', 'support_grant_id', 'request_id')
+        protected = any(key in f for key in private)
+        if protected:
+            # Support sessions inherit auditor. Check direct access before resolving any other supplied IDs.
+            require_permission(actor, "audit.read")
+            require(actor.session_id and actor.agent_grant_id is None and actor.support_grant_id is None
+                    and actor.permits('admin', 'auditor'),
+                    "FORBIDDEN", "Your current role does not permit this action", 403)
         zone = ZoneInfo(db.get(m.Organisation, actor.organisation_id).timezone)
         e = m.AuditEvent
         person_acted = audit_log.system_role_grant_source(e).is_(None)
@@ -6161,6 +6174,12 @@ def create_app(settings: Settings | None = None, engine=None):
             query = query.where(e.actor_id == f["actor_id"], person_acted)
         if f['target_id']:
             query = query.where(e.target_id == f['target_id'])
+        if protected:
+            # An organisation-wide event does not confer access to a sibling's private metadata.
+            query = query.where(e.organisation_id == actor.organisation_id, e.department_id == actor.department_id, person_acted)
+        for key in ('outcome', 'target_type', 'department_id', *private):
+            if key in f:
+                query = query.where(getattr(e, key) == f[key])
         if f["action"]:
             query = query.where(or_(*(e.action.startswith(a + ".", autoescape=True) for a in f["action"])))
         if f["self_approved"]:
@@ -6247,7 +6266,7 @@ def create_app(settings: Settings | None = None, engine=None):
                     m.Identity.issuer != SWAP_AUTOMATION_ISSUER, select(m.AuditEvent.id).where(
                         audit_log.event_scope(actor, f["group"]),
                         audit_log.system_role_grant_source(m.AuditEvent).is_(None),
-                        m.AuditEvent.actor_id == m.Identity.id, audit_log.authentication_read_scope(actor)).exists())
+                        m.AuditEvent.actor_id == m.Identity.id, audit_log.read_scope(actor)).exists())
                 .order_by(actor_name, m.Identity.id).limit(2001))) if people else []
             audit_log.mask_balance_details(db, actor, page['events'])
             audit_log.mask_absence_category(db, actor, page['events'])

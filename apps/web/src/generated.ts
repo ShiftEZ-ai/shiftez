@@ -9019,6 +9019,15 @@ export type TeamLeadRequirement = {
   "selection_order"?: Array<Conditions>;
 };
 
+export type TenantAuditFilters = {
+  "outcome"?: "success" | "denied" | "failure" | null;
+  "target_type"?: string | null;
+  "department_id"?: string | null;
+  "impersonator_id"?: string | null;
+  "support_grant_id"?: string | null;
+  "request_id"?: string | null;
+};
+
 export type TierTolerance = {
   "targets"?: number;
   "preferences"?: number;

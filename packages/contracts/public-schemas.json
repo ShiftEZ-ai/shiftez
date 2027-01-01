@@ -89072,6 +89072,96 @@
     "title": "AuditPage",
     "type": "object"
   },
+  "TenantAuditFilters": {
+    "additionalProperties": false,
+    "description": "Exact matches across history and both exports. Private references require a direct department review.",
+    "properties": {
+      "outcome": {
+        "anyOf": [
+          {
+            "enum": [
+              "success",
+              "denied",
+              "failure"
+            ],
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Outcome"
+      },
+      "target_type": {
+        "anyOf": [
+          {
+            "pattern": "^[A-Za-z0-9_.:-]{1,80}$",
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Target Type"
+      },
+      "department_id": {
+        "anyOf": [
+          {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Department Id"
+      },
+      "impersonator_id": {
+        "anyOf": [
+          {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Impersonator Id"
+      },
+      "support_grant_id": {
+        "anyOf": [
+          {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Support Grant Id"
+      },
+      "request_id": {
+        "anyOf": [
+          {
+            "pattern": "^[A-Za-z0-9_.:-]{1,64}$",
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Request Id"
+      }
+    },
+    "title": "TenantAuditFilters",
+    "type": "object"
+  },
   "PublishedOperationalSummary": {
     "$defs": {
       "PublishedOperationalAction": {

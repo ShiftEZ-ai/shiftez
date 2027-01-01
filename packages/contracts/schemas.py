@@ -2396,6 +2396,8 @@ class NotificationReadResult(Schema):
 
 
 AuditGroup = Literal[tuple(AUDIT_GROUPS)]
+AuditOutcome = Literal["success", "denied", "failure"]
+AUDIT_OUTCOMES = get_args(AuditOutcome)
 
 
 class AuditRow(Schema):
@@ -2407,7 +2409,7 @@ class AuditRow(Schema):
     action: str
     target_type: str | None = None
     target_id: ID | None
-    outcome: Literal["success", "denied", "failure"] | None = None
+    outcome: AuditOutcome | None = None
     schema_version: int | None = None
     reason: str
     detail: dict[str, Any]
@@ -2426,6 +2428,17 @@ class AuditRow(Schema):
     first_id: ID | None = None
     last_id: ID | None = None
     run_id: str | None = None
+
+
+class TenantAuditFilters(Schema):
+    """Exact matches across history and both exports. Private references require a direct department review."""
+    model_config = ConfigDict(str_strip_whitespace=False)
+    outcome: AuditOutcome | None = None
+    target_type: Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9_.:-]{1,80}$")] | None = None
+    department_id: ID | None = None
+    impersonator_id: ID | None = None
+    support_grant_id: ID | None = None
+    request_id: Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9_.:-]{1,64}$")] | None = None
 
 
 class AuditActor(Schema):

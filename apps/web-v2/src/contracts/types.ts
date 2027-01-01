@@ -969,6 +969,7 @@ export type TagMembersInput = { "add"?: Array<TagMemberRef>; "reason": string; "
 export type TargetOverrideInput = { "amount"?: number | null; "person_id": string; "policy_id": string; "reason": string; };
 export type TeamLead = { "capability_ids"?: Array<string>; "category_ids"?: Array<string>; "conditions"?: Conditions | null; "maximum"?: number | null; "minimum"?: number; "most_turns"?: number | null; "most_turns_per"?: "week" | "month"; };
 export type TeamLeadRequirement = { "continuity"?: "whole_duty" | "continuous"; "count_scope"?: "duty" | "concurrent_duties"; "kind": "team_lead_requirement"; "maximum"?: number | null; "minimum"?: number; "selection_order"?: Array<Conditions>; };
+export type TenantAuditFilters = { "department_id"?: string | null; "impersonator_id"?: string | null; "outcome"?: "success" | "denied" | "failure" | null; "request_id"?: string | null; "support_grant_id"?: string | null; "target_type"?: string | null; };
 export type TierTolerance = { "balance"?: number; "changes"?: number; "preferences"?: number; "targets"?: number; };
 export type TimeOfDay = { "code": string; "colour": "teal" | "blue" | "violet" | "amber" | "slate" | "coral" | "indigo" | "pink"; "name": string; "start": string; };
 export type TimeResolveAmbiguous = { "choices": Array<TimeResolveOption>; "date": string; "kind": "ambiguous"; "time": string; };

@@ -537,6 +537,20 @@ def test_only_shards_that_need_postgres_or_the_web_build_ask_for_them():
     assert not plan({"tests/test_pg.py": "unit"}, files, needs=needs.get)["tests"][0]["postgres"]
 
 
+def test_v2_browser_slices_name_outcomes_and_fail_on_empty_collection(monkeypatch):
+    monkeypatch.delenv("CI_FAILED_NODEIDS", raising=False)
+    shard = {"full": ["tests/v2/test_browser_page.py::test_layout@1/2"], "unit": [],
+             "full_seconds": 60, "postgres": False, "web": True}
+    assert matrix([shard])[0]["needs_web_v2"] is True
+
+    def empty_run(arguments, env, cwd):
+        assert "-v" in arguments and "browser and not (cpu_budget or wall_benchmark)" in arguments
+        assert "tests/v2/test_browser_page.py::test_layout" in arguments
+        return NO_TESTS_COLLECTED
+
+    assert run_shard({"browser": [shard]}, "browser", 1, call=empty_run) == NO_TESTS_COLLECTED
+
+
 def test_short_runs_stay_in_one_process_and_unit_runs_never_see_postgres(monkeypatch):
     monkeypatch.setenv("TEST_POSTGRES_URL", "postgresql+psycopg://synthetic")
     monkeypatch.delenv("CI_HISTORY_DIR", raising=False)

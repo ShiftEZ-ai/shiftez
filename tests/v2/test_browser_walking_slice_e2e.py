@@ -1,8 +1,5 @@
 """A small live v2 journey against FastAPI and Chromium."""
 import re
-import shutil
-import subprocess
-from pathlib import Path
 
 import pytest
 from playwright.sync_api import expect
@@ -10,7 +7,6 @@ from playwright.sync_api import expect
 from tests.test_browser import new_context
 from tests.conftest import TEST_PASSWORD
 
-ROOT = Path(__file__).parents[2]
 pytest_plugins = ('tests.test_browser',)
 pytestmark = pytest.mark.browser
 
@@ -22,13 +18,6 @@ def _assert_clean(page):
 
 
 def test_live_fastapi_v2_walking_slice(browser, live_server):
-    v2 = ROOT / 'apps' / 'web-v2'
-    dist_index = v2 / 'dist' / 'index.html'
-    npm_bin = shutil.which('npm') or 'npm'
-    if not dist_index.exists():
-        if not (v2 / 'node_modules').exists():
-            subprocess.run([npm_bin, 'ci', '--ignore-scripts'], cwd=v2, check=True)
-        subprocess.run([npm_bin, 'run', 'build'], cwd=v2, check=True)
     context = new_context(browser)
     page = context.new_page()
     page.add_init_script(

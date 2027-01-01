@@ -38,7 +38,7 @@ from scripts import ci_test_history
 from scripts.ci_review_gate import CRITICAL_PATHS, names_on
 from scripts.ci_shard_tests import (
     MATRIX_LIMIT, STARTUP_SECONDS, WEB_BLAST_STARTUP_SECONDS, _make_postgres_audit_cache, durations, is_browser, matrix, plan_shards,
-    source_needs_postgres,
+    V2_TESTS, source_needs_postgres,
 )
 
 CODE = ("apps", "packages", "scripts", "tests")
@@ -46,9 +46,10 @@ CONFTEST = "tests/conftest.py"
 IMPORT = re.compile(r"^[ \t]*((?:from[ \t]+[.\w]+[ \t]+import[ \t]*(?:\([^)]*\)|(?:\\\n|[^\n])*))|import[ \t]+(?:\\\n|[^\n])+)", re.M)
 POSTGRES = re.compile(r"\bpg\b|postgres|\bscore_check_enabled\b", re.I)  # The last fixture adds a PostgreSQL case.
 WORD = re.compile(r"[A-Za-z_][A-Za-z0-9_]*(?:-[A-Za-z0-9_]+)*")  # Identifiers, CSS classes and words of labels.
-CODE_FILES = (".py", ".ts", ".css", ".html")
+CODE_FILES = (".py", ".ts", ".tsx", ".css", ".html")
 PRODUCT = ("apps/", "packages/", "migrations/")
 WEB = "apps/web/"
+WEB_V2 = "apps/web-v2/"
 WEB_WORKERS = 32  # Default of CI_PR_WEB_MAX_WORKERS.
 WEB_SOURCE, WEB_PUBLIC = f"{WEB}src/", f"{WEB}public/"
 WEB_APP = f"{WEB_SOURCE}app.ts"  # The page's script opens it with an import().
@@ -533,6 +534,9 @@ def select(changed, repository, history, budget, edited="", python_budget=None, 
         elif not is_browser(path):  # A browser file has no unit layer, and an empty shard would start a browser.
             chosen[path] = "unit"
     chosen.update((path, "full") for path in changed if path in repository.tests)
+    # The v1 import graph cannot see the separate Vite bundle or its lockfile.
+    if any(path.startswith(WEB_V2) for path in changed):
+        chosen.update((path, "full") for path in repository.tests if path.startswith(V2_TESTS))
     chosen.update((path, "full") for path in perf_counter_tests(changed, repository))
 
     cost = durations(history)  # What plan_shards() packs, or a plan would take longer than its budget says.
@@ -684,7 +688,7 @@ def is_backend_only_companion(path):
         return (path != CONFTEST
                 and not is_browser(path)
                 and not name.startswith(("browser_", CLIENT_TEST, "cross_browser_", "ui_coverage_")))
-    return path.endswith(".md") and not path.startswith((".github/", WEB, "packages/contracts/", "infra/"))
+    return path.endswith(".md") and not path.startswith((".github/", WEB, WEB_V2, "packages/contracts/", "infra/"))
 
 
 def is_backend_only_critical_escalation(changed, escalated=None):

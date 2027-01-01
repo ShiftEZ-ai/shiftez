@@ -1219,6 +1219,23 @@ def test_guard_retries_only_a_short_and_complete_list_of_failed_tests(tmp_path: 
     assert sorted((guard.temp / "failed_nodeids.txt").read_text(encoding="utf-8").splitlines()) == unique
 
 
+def test_nested_v2_browser_failure_installs_chromium_and_builds_each_checkout(tmp_path):
+    guard = GuardRun(tmp_path, "apps/sample.py")
+    guard.shard("browser-1", "tests/v2/test_browser_v2_verifier_suite.py::test_layout[dark]")
+    assert guard.step("Collect failed tests", TESTS_RESULT="success", BROWSER_RESULT="failure") == (
+        0, {"count": "1", "retry": "true", "browser": "true", "web_v2": "true"})
+    jobs = _workflow("ci.yml")["jobs"]
+    build, = [step["run"] for step in jobs["web-build"]["steps"] if step.get("name") == "Build the v2 client"]
+    steps = jobs["red-main-guard"]["steps"]
+    retry, current = [step for step in steps if step.get("run") == build]
+    assert retry["if"] == "steps.failed.outputs.web_v2 == 'true'" and "working-directory" not in retry
+    assert current["if"] == f"steps.current.outputs.sha != '' && {retry['if']}"
+    assert current["working-directory"] == "${{ runner.temp }}/current-main"
+    names = [step.get("name") for step in steps]
+    assert steps.index(retry) < names.index("Retry the failed tests once")
+    assert steps.index(current) < names.index("Run the failed tests on current main")
+
+
 @pytest.mark.parametrize("step", ["Retry the failed tests once", "Run the failed tests on current main"])
 def test_guard_retry_passes_failed_tests_only_as_arguments(tmp_path: Path, step: str):
     guard = GuardRun(tmp_path, "apps/sample.py")
@@ -1599,6 +1616,7 @@ def test_guard_checks_current_main_within_the_jobs_time_and_without_the_write_to
     limits = [int(re.search(r"timeout (?:--kill-after=15 )?(\d+) python", steps[name]["run"])[1])
               for name in ("Retry the failed tests once", "Run the failed tests on current main")]
     installs = steps["Install Chromium"]["timeout-minutes"] + sum(step.get("timeout-minutes", 0) for step in checks)
+    installs += sum(step["timeout-minutes"] for step in job["steps"] if "steps.failed.outputs.web_v2" in step.get("if", ""))
     assert sum(limits) / 60 + installs <= job["timeout-minutes"] - 5  # Leaves time for the setup and the alert
 
 

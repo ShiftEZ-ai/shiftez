@@ -3,16 +3,14 @@ from __future__ import annotations
 from functools import partial
 import http.server
 import logging
-import subprocess
 import threading
 from pathlib import Path
 import pytest
-try:
-    from playwright.sync_api import sync_playwright
-except ImportError:
-    sync_playwright = None
-ROOT = Path(__file__).parents[2]
-V2 = ROOT / 'apps' / 'web-v2'
+from playwright.sync_api import sync_playwright
+
+from packages.web_assets import WEB_V2, has_v2_bundle
+
+
 class Handler(http.server.SimpleHTTPRequestHandler):
     def translate_path(self, path):
         # The production mount prefixes immutable assets with /assets-v2, while
@@ -60,17 +58,12 @@ def _run_csp_browsers(server_port, ran):
                 ran.append(name)
             finally:
                 browser.close()
+
+
 @pytest.mark.browser
 def test_csp_spike_all_browsers():
-    if sync_playwright is None:
-        pytest.skip('Playwright is not installed')
-    if (V2 / 'dist' / 'index.html').exists():
-        pass
-    elif (V2 / 'node_modules').exists():
-        subprocess.run(['npm', 'run', 'build'], cwd=V2, check=True)
-    else:
-        pytest.skip('apps/web-v2 not built in this environment')
-    server = http.server.ThreadingHTTPServer(('127.0.0.1', 0), partial(Handler, directory=str(V2 / 'dist')))
+    assert has_v2_bundle(), 'Build apps/web-v2 before starting pytest'
+    server = http.server.ThreadingHTTPServer(('127.0.0.1', 0), partial(Handler, directory=str(WEB_V2)))
     server_thread = threading.Thread(target=server.serve_forever, daemon=True)
     server_thread.start()
     ran = []

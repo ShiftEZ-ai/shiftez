@@ -50,6 +50,7 @@ TIMED_OUT = 124  # As timeout(1) reports it. Pytest never uses this code.
 # Starlette marks its TestClient __test__ = False, so importing it adds nothing to what a file collects.
 NOT_COLLECTED = {(module, "TestClient") for module in ("fastapi.testclient", "starlette.testclient")}
 MARKER_AUDIT_TEST = "tests/test_postgres_markers.py"
+V2_TESTS = "tests/v2/"
 
 
 def _includes_marker_audit(arguments):
@@ -992,8 +993,14 @@ def plan_shards(selection, history, needs, *, max_workers, target, cores, read=N
     return plan
 
 
+def needs_web_v2(shard):
+    # A file may already have been split into functions or parametrized slices.
+    return any(arg.startswith(V2_TESTS) and is_browser(arg.partition("::")[0]) for arg in shard["full"])
+
+
 def matrix(shards):
-    return [{"shard": number, "postgres": shard["postgres"], "needs_web": shard["web"]}
+    return [{"shard": number, "postgres": shard["postgres"], "needs_web": shard["web"],
+             **({"needs_web_v2": True} if needs_web_v2(shard) else {})}
             for number, shard in enumerate(shards, 1)]
 
 
@@ -1070,7 +1077,8 @@ def commands(shard, bucket, record=False):
             parallel = ["-n", "auto", "--dist", "worksteal"] if shard[f"{depth}_seconds"] >= SERIAL_SECONDS else []
             names, slices = parse_slices(shard[depth])
             plugins = ["-p", "scripts.ci_shard_tests", *(["-p", "scripts.ci_test_history"] if record else [])]
-            runs.append((["-m", "pytest", *parallel, *plugins, "-m", marks, *names], slices,
+            verbose = ["-v"] if needs_web_v2(shard) else []
+            runs.append((["-m", "pytest", *verbose, *parallel, *plugins, "-m", marks, *names], slices,
                          depth == "full" and shard["postgres"]))
     return runs
 
@@ -1223,7 +1231,7 @@ def run_shard(plan, bucket, number, call=None):
         print(f"{bucket} shard {number}/{len(shards)}: python {' '.join(arguments)}", slices or "", flush=True)
         code = call([sys.executable, *arguments], env=environment, cwd=ROOT)
         # A file whose tests are all benchmarks collects nothing here. A missing test name is a different code.
-        status = status or (0 if code == NO_TESTS_COLLECTED else code)
+        status = status or (0 if code == NO_TESTS_COLLECTED and not needs_web_v2(shard) else code)
         if code == TIMED_OUT:
             status = TIMED_OUT
             break

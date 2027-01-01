@@ -1011,6 +1011,28 @@ def files_of(shards):
     return {(argument.partition("::")[0], depth) for shard in shards for depth in ("full", "unit") for argument in shard[depth]}
 
 
+@pytest.mark.parametrize("change", [None, "apps/web-v2/src/App.tsx", "apps/web-v2/package-lock.json"])
+def test_v2_browser_modules_reach_the_browser_runner(planned, small, tmp_path, change):
+    # Use the checkout's actual marked files, independently of the planner's filename convention.
+    sources = {path.relative_to(ROOT).as_posix(): path.read_text(encoding="utf-8")
+               for path in (ROOT / "tests/v2").glob("test_*.py")}
+    add(small, sources)
+    browser = {path for path, text in sources.items() if "pytest.mark.browser" in text}
+    assert len(browser) >= 3
+    if change:
+        _, _, plan = planned(tmp_path, [change], small, CI_PR_BROWSER_FLOOR="0")
+        assert plan["changed"] == [change]
+    else:
+        _, _, plan = planned(tmp_path, [], small, given=False, EVENT_NAME="push")
+    assert {(path, "full") for path in browser} <= files_of(plan["browser"])
+    assert not browser.intersection(path for path, _ in files_of(plan["tests"]))
+    assert {(path, "full") for path in sources.keys() - browser} <= files_of(plan["tests"])
+    for bucket in ("tests", "browser"):
+        for entry, shard in zip(matrix(plan[bucket]), plan[bucket], strict=True):
+            needs_v2 = any(path in browser for path, _ in files_of([shard]))
+            assert entry.get("needs_web_v2", False) is needs_v2
+
+
 SHARED = web("public/index.html", "public/assets/app.css", "public/assets/schedule_teams.css", "src/app.ts", "src/startup.ts",
              "src/loading_clock.ts", "src/dom.ts", "src/generated.ts", "src/api.ts", "src/types.ts")
 LEAVES = web("src/autoschedule_live.ts", "src/rules_pack.ts", "src/published_changes.ts", "src/schedule_export.ts",
@@ -2240,11 +2262,14 @@ def test_shards_wait_for_the_plan_and_the_web_build_but_not_for_static_checks():
 
 
 def test_static_checks_need_no_web_build_and_lose_no_check():
-    static = "\n".join(step.get("run", "") for step in yaml.safe_load(
-        (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))["jobs"]["static"]["steps"])
+    steps = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))["jobs"]["static"]["steps"]
+    static = "\n".join(step.get("run", "") for step in steps)
     # The cycle check reads the compiled modules, so it runs inside build_web.py (tests/test_build_web.py).
     assert not re.search(r"npm run build|build_web|compiled_client|check_web_import_cycles", static)
     assert "npm run typecheck" in static
+    v2, = [step for step in steps if step.get("working-directory") == "apps/web-v2"]
+    assert v2["run"].splitlines() == ["npm ci --ignore-scripts", "npm run typecheck", "npm run check:guards", "npm test"]
+    assert "continue-on-error" not in v2
     # Every file that generate_contracts.py writes is compared, as its --check in a local build does.
     written = re.findall(r'ROOT / "((?:apps|packages)/[^"]+\.(?:ts|json))"',
                          (ROOT / "scripts/generate_contracts.py").read_text(encoding="utf-8"))
@@ -2259,9 +2284,9 @@ def test_every_web_shard_uses_the_one_client_that_the_web_build_job_built():
     # Nothing else runs here, because every shard waits for it. The build needs no Python package, so none is installed.
     assert [step.get("name") or step["uses"].partition("@")[0] for step in steps] == [
         "actions/checkout", "actions/setup-python", "actions/setup-node", "actions/cache/restore",
-        "Build the web client", "actions/upload-artifact"]
+        "Build the web client", "actions/upload-artifact", "Build the v2 client", "actions/upload-artifact"]
     assert not [step for step in steps if {"if", "continue-on-error"} & step.keys()]
-    checkout, python, node, npm_cache, build, upload = steps
+    checkout, python, node, npm_cache, build, upload, build_v2, upload_v2 = steps
     assert checkout["with"] == {"persist-credentials": False} and "cache" not in python["with"]
     assert "cache" not in node["with"]
     assert npm_cache["with"] == {
@@ -2276,6 +2301,10 @@ def test_every_web_shard_uses_the_one_client_that_the_web_build_job_built():
     # Without the hidden .run folder the artifact would hold no compiled modules.
     assert upload["with"] == {"name": "web-client", "path": f"apps/web/dist\n{COMPILED}\n", "include-hidden-files": True,
                               "if-no-files-found": "error", "retention-days": 1, "overwrite": True}
+    assert build_v2["run"].splitlines()[:2] == [
+        "npm --prefix apps/web-v2 ci --ignore-scripts", "npm --prefix apps/web-v2 run build"]
+    assert upload_v2["with"] == {"name": "web-client-v2", "path": "apps/web-v2/dist",
+                                 "if-no-files-found": "error", "retention-days": 1, "overwrite": True}
     assert [name for name, job in jobs.items() for step in job.get("steps", [])
             if step.get("uses", "").startswith("actions/upload-artifact@") and step["with"]["name"] == "web-client"] == ["web-build"]
     for bucket in ("tests", "browser"):
@@ -2287,6 +2316,10 @@ def test_every_web_shard_uses_the_one_client_that_the_web_build_job_built():
         assert download["uses"].startswith("actions/download-artifact@") and download["with"] == {"name": "web-client"}
         assert check["run"].splitlines() == ["npm ci --ignore-scripts", "python scripts/compiled_client.py"]
         assert steps.index(download) < steps.index(check) < steps.index(run)
+        v2, = [step for step in steps if step.get("with", {}).get("name") == "web-client-v2"]
+        assert v2["uses"] == download["uses"] and v2["if"] == "matrix.needs_web_v2"
+        assert v2["with"]["path"] == "apps/web-v2/dist" and steps.index(v2) < steps.index(run)
+        assert "continue-on-error" not in v2
         assert not {"continue-on-error"} & (download.keys() | check.keys())
         assert not [step for step in steps if "build_web.py" in step.get("run", "")]
     # The red main guard also tests another commit, and the quality lane runs beside this job: both build their own.

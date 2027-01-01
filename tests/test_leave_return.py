@@ -105,12 +105,13 @@ def test_leave_return_rechecks_target_revision_and_duplicate_destination(h):
     h.command(ROLE, 'availability.record', {**values, 'leave_type_id': other['id']})
     refused = h.client(ROLE).post('/api/commands/preview', json={'kind': 'bulk.apply', 'payload': duplicate})
     assert refused.status_code == 409 and refused.json()['error']['code'] == 'LEAVE_CONFLICT'
-    change = resolve(h, line)
+    change = resolve(h, {**line, 'row': 3, 'leave_type': other['name']}, line)
     checked = preview(h, ROLE, change)
     h.command(ROLE, 'availability.update', {'end': '2027-04-04T00:00:00+02:00', 'reason': 'Another edit'},
               leave['id'], leave['revision'])
     stale = h.command(ROLE, 'bulk.apply', change, expected_fingerprint=checked['source_fingerprint'], status=409)
     assert stale['error']['code'] == 'STALE_PREVIEW'
+    assert stale['error']['details'] == {'failed_index': 1}
 
 
 def test_leave_return_offers_only_supported_actions_and_keeps_own_row_blocked(h):
@@ -294,12 +295,20 @@ const shell=document.createElement('div'),main=document.createElement('main');
 shell.className='shell';main.id='main';shell.append(main);document.body.append(shell);
 const items=['a','b'].map((target_id,index)=>({target_id,index,result:'ready',item_kind:'availability.update'}));
 const conflict={code:'LEAVE_CONFLICT',message:'Check dates.',details:{failed_index:1}};
-const replies=[conflict,null,conflict,{code:'STALE_PREVIEW',message:'Check again.'},conflict,null];
-globalThis.fetch=async path=>{
+const stale={code:'STALE_PREVIEW',message:'Check again.',details:{failed_index:0}};
+const blocked={...items[1],result:'problem',issues:[{code:'SELF_APPROVAL',message:'Unavailable',fixable_here:false}]};
+const replies=[conflict,null,conflict,stale,conflict,null];
+globalThis.fetch=async (path,init)=>{
   const reply=(data,status=200)=>new Response(JSON.stringify(data),{status,headers:{'Content-Type':'application/json'}});
   if(!path.startsWith('/api/commands'))return reply({settings:{bulk_direct_max:0},views:[],defaults:{}});
   const error=replies.shift();
-  return error?reply({error},409):reply({source_fingerprint:'checked',items});
+  if(error)return reply({error},409);
+  if(path.endsWith('/preview'))return reply({source_fingerprint:'checked',items:replies.length?items:[items[0],blocked]});
+  if(JSON.parse(init.body).payload.apply_ready_only){
+    document.querySelector('.dock-panel').remove();
+    return reply({items:[{...items[0],result:'changed'},{...blocked,result:'skipped'}],staged_count:0});
+  }
+  throw new Error('Expected only ready rows');
 };
 const review=()=>change.runBulk({collection:'availability',noun:['entry','entries'],review:true,
   body:{items,leave_return:true,reason:'Leave changes'},sheetRowOf:id=>id==='b'?7:2});
@@ -310,9 +319,12 @@ const again=()=>stage.querySelector('.bulk-stale button');
 const press=async b=>{b.click();await settle();};
 await press(apply());out.apply=stage.querySelector('[role=alert]').textContent;
 await press(apply());out.stale=apply().disabled;
+out.staleRow=stage.querySelector('[role=alert]').textContent;
 await press(again());out.again=stage.querySelector('[role=alert]').textContent;
 out.blocked=apply().disabled;
 if(again()){await press(again());out.recovered=!apply().disabled&&!again()&&!stage.querySelector('[role=alert]');}
+await press(apply());out.toast=document.querySelector('#toast-tray .toast').textContent;
 """)
     assert out == {'initial': 'Row 7: Check dates.', 'apply': 'Row 7: Check dates.', 'again': 'Row 7: Check dates.',
+                   'staleRow': 'Row 2: Check again.', 'toast': '1 entry changed · 1 skipped',
                    'stale': True, 'blocked': True, 'recovered': True}

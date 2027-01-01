@@ -237,7 +237,8 @@ def validate_changes(db, actor, change):
     for index, item in enumerate(change.items):
         row = records.get(item.target_id)
         require(row and _independent(row) and whole_days(row) and row.revision == item.expected_revision,
-                'STALE_PREVIEW', 'Leave has changed or cannot be edited here. Review the spreadsheet again.', 409)
+                'STALE_PREVIEW', 'Leave has changed or cannot be edited here. Review the spreadsheet again.',
+                409, {'failed_index': index})
         amend = item.item_kind == 'availability.update'
         require(not (item.kind or item.changes) and (
             amend and set(item.payload) == {'start', 'end', 'leave_type_id'}

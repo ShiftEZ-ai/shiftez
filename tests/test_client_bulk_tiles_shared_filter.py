@@ -145,7 +145,7 @@ globalThis.fetch = async (path, init) => {
       batch_id: 'batch-1',
       count: 5,
       items: resultsItems,
-      counts: {changed: 1, unchanged: 1, staged: 1, refused: 1, waiting: 1},
+      counts: {changed: 1, unchanged: 1, [resultsItems[2].result]: 1, refused: 1, waiting: 1},
       staged: {id: 'staged-1', expires_at: '2026-12-30T10:00:00Z'},
       staged_count: 1,
       ...(repeated ? {repeated_times: repeated} : {}),
@@ -270,6 +270,7 @@ const applyBtn = [...panel().querySelectorAll('.bulk-foot button')].find(b => b.
 applyBtn.click();
 await flush();
 out.resultsInitial = snapshot('bulk-results');
+out.stagedToast = document.querySelector('#toast-tray .toast').textContent;
 
 // 9. Results tiles: click Changed, switch to Skipped, remove chip, click Refused & toggle off, click Waiting & Clear all.
 clickTile('Changed');
@@ -308,9 +309,13 @@ await changeMod.runBulk({
 await flush();
 out.secondRunPreview = snapshot('bulk-preview');
 const applyBtn2 = [...panel().querySelectorAll('.bulk-foot button')].find(b => b.textContent.includes('Apply ready rows'));
+// An explicit Skip can also be kept for resolution.
+resultsItems[2].result = 'skipped';
+document.querySelector('#toast-tray').replaceChildren();
 applyBtn2.click();
 await flush();
 out.secondRunResults = snapshot('bulk-results');
+out.keptSkipToast = document.querySelector('#toast-tray .toast').textContent;
 
 // 11. After Apply the page reads its list again, once, whether or not the reply names a time that comes twice.
 out.applied = [];
@@ -405,6 +410,7 @@ for (const rows of [undefined, [{shift_id: 's1', workspace_id: 'w1', starts_on: 
 
     # Results step starts unfiltered with all 5 rows.
     assert sorted(out['resultsInitial']['rows']) == ['0', '1', '2', '3', '4']
+    assert out['stagedToast'] == out['keptSkipToast'] == '1 person changed · 1 waiting for approval · 1 kept to resolve'
     assert out['resultsInitial']['stripHidden'] is True
     assert out['resultsInitial']['sharedFilters'] == {}
     assert all(t['pressed'] == 'false' for t in out['resultsInitial']['tiles'])

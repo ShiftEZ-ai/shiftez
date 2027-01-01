@@ -295,8 +295,11 @@ async function applyNow(run:BulkRun,body:BulkBody,p:Preview){
 }
 const changedIds=(reply:Reply)=>reply.items.filter(r=>r.result==='changed'||r.result==='ready'||r.result==='fixed').map(r=>String(r.target_id||r.record?.id||'')).filter(Boolean);
 function said(run:BulkRun,reply:Reply){
-  const changed=reply.items.filter(r=>r.result==='changed'||r.result==='ready'||r.result==='fixed').length,waiting=reply.items.filter(r=>r.result==='waiting').length,kept=reply.staged_count||0;
-  return [changed?run.message?typeof run.message==='function'?run.message(changed):run.message.replace('{n}',String(changed)):`${plural(changed,run.noun[0],run.noun[1])} changed`:'',waiting?`${waiting} waiting for approval`:'',kept?`${kept} kept to resolve`:''].filter(Boolean).join(' · ')||'Nothing needed changing.';
+  const c=counted(reply.items),changed=c.changed+c.ready+c.fixed,kept=reply.staged_count||0;
+  // Explicit skips can also be kept for resolution. Count each row only once.
+  const skipped=c.skipped-(kept-c.staged);
+  return [changed?run.message?typeof run.message==='function'?run.message(changed):run.message.replace('{n}',String(changed)):`${plural(changed,run.noun[0],run.noun[1])} changed`:'',
+    c.waiting?`${c.waiting} waiting for approval`:'',skipped>0?`${skipped} skipped`:'',kept?`${kept} kept to resolve`:''].filter(Boolean).join(' · ')||'Nothing needed changing.';
 }
 function markChanged(run:BulkRun,reply:Reply){if(reply.staged_count)keepRows();const table=run.table||actingList;if(table)markRows(table,changedIds(reply),(reply.undo?.payload?.items as unknown[]|undefined)?.length?reply.undo:undefined);}
 

@@ -1,5 +1,5 @@
 from dataclasses import replace
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from multiprocessing import get_context
 
 import httpx
@@ -108,7 +108,7 @@ def test_metrics_endpoint_rejects_malformed_authorization_bytes_without_raising(
 
 @pytest.fixture
 def small_registry(monkeypatch):
-    registry = MetricsRegistry(max_series=2)
+    registry = MetricsRegistry(max_series=14)  # Two HTTP details plus all scope/status rollups.
     for name, (kind, labels, buckets) in REGISTRY._definitions.items():
         registry.register(name, kind, labels, buckets=buckets)
     monkeypatch.setattr(metrics, "REGISTRY", registry)
@@ -133,28 +133,62 @@ def test_http_method_metrics_use_other_bucket_without_suppressing_known_methods(
     assert output.count('http_requests_total{') == 2
 
 
+def test_http_saturation_preserves_api_errors_and_latency_by_status_and_scope(small_registry):
+    for index in range(50):
+        metrics.observe_request(method="POST", route=f"/api/resource{index}", status=405, duration=1)
+    for status in (100, 200, 300, 400, 503, 600):
+        for route in ("/api/jobs", "/health"):
+            metrics.observe_request(method="GET", route=route, status=status, duration=2)
+    metrics.observe_request(method="PATCH", route="/api/tasks", status=500, duration=3)
+    lines = small_registry.render().splitlines()
+    for name in ("http_requests_total", "http_request_duration_seconds_count"):
+        assert sum(line.startswith(name + "{") for line in lines) == small_registry._max_series
+    labels = 'method="OTHER",route="/api/__overflow__",status_class="5xx"'
+    assert f'http_requests_total{{{labels}}} 2' in lines
+    assert f'http_request_duration_seconds_bucket{{{labels},le="2.5"}} 1' in lines
+    assert f'http_request_duration_seconds_bucket{{{labels},le="+Inf"}} 2' in lines
+    assert f'http_request_duration_seconds_sum{{{labels}}} 5' in lines
+    assert 'http_requests_total{method="OTHER",route="/__overflow__",status_class="5xx"} 1' in lines
+    assert 'http_requests_total{method="OTHER",route="/api/__overflow__",status_class="4xx"} 49' in lines
+
+
+@pytest.mark.parametrize("sequence", [False, True])
+def test_worker_retry_excludes_prior_phases_and_orderly_handovers(sequence):
+    from apps.worker import main as worker
+
+    job = m.Job(kind=worker.generation_sequence.KIND if sequence else "generation", attempts=3,
+                result={"attempt_base": 3}, search_control={"attempts_before_requeue": 3}, read_metadata={})
+    assert not worker.is_retry(job)
+    job.attempts += 1
+    job.read_metadata = worker.with_hand_over(job, 3, worker_id="worker", release=None, at=datetime(2026, 1, 1, tzinfo=UTC))
+    assert not worker.is_retry(job)
+    job.attempts += 1
+    assert worker.is_retry(job)
+
+
 def test_tenant_saturation_preserves_first_http_error_and_worker_failure_retry(small_registry):
-    for index, status in enumerate((200, 200, 503), start=1):
+    limit = small_registry._max_series
+    for index, status in enumerate([200] * limit + [503], start=1):
         tenant = f"00000000-0000-4000-8000-{index:012d}"
         metrics.observe_request(method="GET", route="/api/jobs", status=status, duration=0.01, organisation_id=tenant)
-        record_worker_job("validation", 0.2, "failed" if status == 503 else "succeeded", tenant, attempts=2)
+        record_worker_job("validation", 0.2, "failed" if status == 503 else "succeeded", tenant, retry=True)
 
     output = small_registry.render().splitlines()
     assert 'http_requests_total{method="GET",route="/api/jobs",status_class="5xx"} 1' in output
-    assert 'http_requests_total{method="GET",route="/api/jobs",status_class="2xx"} 2' in output
+    assert 'http_requests_total{method="GET",route="/api/jobs",status_class="2xx"} ' + str(limit) in output
     assert 'worker_retry_events_total{kind="validation",outcome="failed"} 1' in output
-    assert 'worker_retry_events_total{kind="validation",outcome="succeeded"} 2' in output
+    assert 'worker_retry_events_total{kind="validation",outcome="succeeded"} ' + str(limit) in output
     assert [line for line in output if line.startswith("organisation_resource_requests_total{")] == [
         f'organisation_resource_requests_total{{organisation_id="00000000-0000-4000-8000-{index:012d}",route="/api/jobs"}} 1'
-        for index in (1, 2)
+        for index in range(1, limit + 1)
     ]
-    assert sum(line.startswith("worker_job_attempts_total{") for line in output) == 2
+    assert sum(line.startswith("worker_job_attempts_total{") for line in output) == limit
 
 
 def test_worker_metrics_use_only_kind_outcome_and_organisation_id_labels(small_registry):
     record_worker_queue(3, 4.5)
     record_worker_job("validation", 0.2, "succeeded", "00000000-0000-4000-8000-000000000001")
-    record_worker_job("validation", 0.2, "succeeded", "00000000-0000-4000-8000-000000000001", attempts=2)
+    record_worker_job("validation", 0.2, "succeeded", "00000000-0000-4000-8000-000000000001", retry=True)
     output = small_registry.render()
     assert 'worker_queue_depth{queue="jobs"} 3' in output
     assert 'worker_queue_age_seconds{queue="jobs"} 4.5' in output

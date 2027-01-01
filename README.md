@@ -85,7 +85,10 @@ that reset on restart. Queue depth and oldest queued age cover the same shared b
 the maximum across workers. The same applies to `worker_delivery_backlog`, which counts failed and retrying
 email and push deliveries by channel and state. Heartbeat age is per worker and reports `+Inf` until its first recorded heartbeat.
 Use `http_requests_total` and `worker_retry_events_total` for service alerts. They aggregate across organisations
-so a full per-organisation counter cannot hide new errors or retries. Restrict scrape access to trusted operators
+so a full per-organisation counter cannot hide new errors or retries. When route detail fills, HTTP counters and
+latency histograms retain each status class under method `OTHER` and route `/api/__overflow__` or `/__overflow__`.
+Worker retries exclude earlier scheduling steps, manual continuations and orderly handovers.
+Restrict scrape access to trusted operators
 because `organisation_resource_requests_total` and `worker_job_attempts_total` can include organisation IDs.
 
 ## Synthetic Departments

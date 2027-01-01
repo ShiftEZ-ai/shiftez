@@ -8,6 +8,9 @@ from threading import Lock
 
 _DEFAULT_BUCKETS = (0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10)
 _MAX_SERIES = 2048
+_HTTP_LABELS = ("method", "route", "status_class")
+_HTTP_CLASSES = {"1xx", "2xx", "3xx", "4xx", "5xx", "other"}
+_HTTP_RESERVED = 2 * len(_HTTP_CLASSES)  # API and non-API totals for each status class.
 _HTTP_METHOD_LABELS = frozenset({
     "GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS",
 })
@@ -30,6 +33,8 @@ class MetricsRegistry:
         if not name.replace("_", "").isalnum() or kind not in {"counter", "gauge", "histogram"}:
             raise ValueError("invalid metric definition")
         label_names = tuple(labels)
+        if label_names == _HTTP_LABELS and self._max_series < _HTTP_RESERVED:
+            raise ValueError("HTTP metrics need room for each scope and status class")
         if any(not label.replace("_", "").isalnum() for label in label_names):
             raise ValueError("invalid metric label")
         if name in self._definitions and self._definitions[name][:2] != (kind, label_names):
@@ -59,7 +64,15 @@ class MetricsRegistry:
                 value = "other"
             values.append((label, value))
         key = tuple(values)
-        if key not in self._values[name] and len(self._values[name]) >= self._max_series:
+        rows = self._values[name]
+        if names == _HTTP_LABELS and key not in rows:
+            _, (_, route), (_, status) = key
+            if len(rows) >= self._max_series - _HTTP_RESERVED or route == "other":
+                # Preserve scope even for templates too long for the route label.
+                api = str(supplied.get("route")).startswith("/api/")
+                key = (("method", "OTHER"), ("route", "/api/__overflow__" if api else "/__overflow__"),
+                       ("status_class", status if status in _HTTP_CLASSES else "other"))
+        if key not in rows and len(rows) >= self._max_series:
             values = [(label, "other" if label == "organisation_id" else value)
                       for label, value in values]
             key = tuple(values)
@@ -155,7 +168,6 @@ def metrics_token_matches(authorization: str, configured_token: str) -> bool:
     return secrets.compare_digest(presented, expected)
 
 
-_HTTP_LABELS = ("method", "route", "status_class")
 _JOB_LABELS = ("kind", "outcome")
 REGISTRY = MetricsRegistry()
 for _name, _kind, _labels in (
@@ -227,9 +239,9 @@ def record_worker_queue(depth: int, age_seconds: float | None, *, queue="jobs"):
     REGISTRY.set("worker_queue_age_seconds", max(0, age_seconds or 0) if depth > 0 else 0, {"queue": queue})
 
 
-def record_worker_job(kind: str, duration: float, outcome: str, organisation_id=None, *, attempts=1):
+def record_worker_job(kind: str, duration: float, outcome: str, organisation_id=None, *, retry=False):
     labels = {"kind": kind, "outcome": outcome}
     REGISTRY.observe("worker_job_duration_seconds", max(0, duration), {"kind": kind})
     REGISTRY.inc("worker_job_attempts", labels={**labels, "organisation_id": organisation_id or "none"})
-    if attempts > 1:
+    if retry:
         REGISTRY.inc("worker_retry_events", labels=labels)

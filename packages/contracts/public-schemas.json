@@ -12100,7 +12100,8 @@
               "OPTIMAL",
               "FEASIBLE",
               "INFEASIBLE",
-              "UNKNOWN"
+              "UNKNOWN",
+              "MODEL_INVALID"
             ],
             "title": "Status",
             "type": "string"
@@ -15269,7 +15270,8 @@
           "OPTIMAL",
           "FEASIBLE",
           "INFEASIBLE",
-          "UNKNOWN"
+          "UNKNOWN",
+          "MODEL_INVALID"
         ],
         "title": "Solver Status",
         "type": "string"
@@ -121631,7 +121633,8 @@
           "OPTIMAL",
           "FEASIBLE",
           "INFEASIBLE",
-          "UNKNOWN"
+          "UNKNOWN",
+          "MODEL_INVALID"
         ],
         "title": "Solver Status",
         "type": "string"

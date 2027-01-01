@@ -2415,6 +2415,27 @@ if [[ "$1" == "buildx" && "$2" == "imagetools" && "$3" == "inspect" ]]; then
       echo "ERROR: {REPO}:{release_tag}: not found" >&2
       exit 1
       ;;
+    descriptor_missing)
+      echo "ERROR: could not fetch content descriptor {PRIOR_DIGEST}" \\
+        "(application/vnd.oci.image.config.v1+json) from remote: not found" >&2
+      exit 1
+      ;;
+    other_tag)
+      echo "ERROR: {REPO}:{release_tag}-other: not found" >&2
+      exit 1
+      ;;
+    mixed_success)
+      echo "ERROR: unauthorized" >&2
+      echo '"{TARGET_DIGEST}"'
+      exit 0
+      ;;
+    mixed_error|mixed_output|wrong_exit)
+      echo "ERROR: {REPO}:{release_tag}: not found" >&2
+      if [[ "$mode" == mixed_error ]]; then echo "ERROR: unauthorized" >&2; fi
+      if [[ "$mode" == mixed_output ]]; then echo '"{PRIOR_DIGEST}"'; fi
+      if [[ "$mode" == wrong_exit ]]; then exit 2; fi
+      exit 1
+      ;;
     manifest_unknown)
       echo "ERROR: manifest unknown" >&2
       exit 1
@@ -2578,10 +2599,10 @@ exit 1
     assert f"**Commit:** `{COMMIT_SHA}`" in notes1
     assert "Maintenance and reliability updates." in notes1
 
-    # 2. Missing tag + manifest_unknown GHCR response + custom strict release_notes -> preserves notes with provenance.
+    # 2. Missing tag + missing GHCR tag + custom strict release_notes -> preserves notes with provenance.
     res2, _, events2, notes2 = run_case(
         ref_mode="missing",
-        docker_mode="manifest_unknown",
+        docker_mode="missing",
         release_notes="### New\n\n- Faster schedules.",
     )
     assert res2.returncode == 0, res2.stderr
@@ -2625,13 +2646,15 @@ exit 1
         assert not any(c[:2] == ["api", "--method"] for c in calls_diff)
         assert not any(c[:2] == ["release", "create"] for c in calls_diff)
 
-    # 7. Unexpected GHCR inspect failure (503/unauthorized) -> fail closed without mutating Git or GHCR.
-    for bad_docker in ("inspect_error", "unauthorized"):
-        res_err, calls_err, events_err, _ = run_case(ref_mode="missing", docker_mode=bad_docker)
+    # Formatted inspect can fail fetching config after resolving an existing tag.
+    # Only the exact missing target permits writes. All other cases stop after the two reads.
+    for bad_docker in (
+        "descriptor_missing", "other_tag", "manifest_unknown", "mixed_error", "mixed_output",
+        "mixed_success", "wrong_exit", "inspect_error", "unauthorized", "empty", "malformed",
+    ):
+        res_err, _, events_err, _ = run_case(ref_mode="missing", docker_mode=bad_docker)
         assert res_err.returncode != 0, bad_docker
-        assert not any(e[:4] == ["docker", "buildx", "imagetools", "create"] for e in events_err)
-        assert not any(c[:2] == ["api", "--method"] for c in calls_err)
-        assert not any(c[:2] == ["release", "create"] for c in calls_err)
+        assert events_err == [events1[idx_git_read], events1[idx_ghcr_read]], bad_docker
 
     # A successful write is insufficient until the exact tag can be verified.
     for mode in ("different_digest", "missing", "manifest_unknown", "empty", "malformed", "unauthorized"):

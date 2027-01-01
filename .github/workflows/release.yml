@@ -854,21 +854,22 @@ jobs:
 
           registry_tag="${IMAGE_NAME}:${RELEASE_TAG}"
           inspect_registry_tag() {
-            local phase="$1" img_err_file img_code=0 img_out img_err img_diag img_diag_lc
+            local phase="$1" img_err_file img_code=0 img_out img_err
             local digest_pattern='^"(sha256:[0-9a-f]{64})"$'
             img_err_file="$(mktemp)"
             img_out="$(docker buildx imagetools inspect "${registry_tag}" --format '{{json .Manifest.Digest}}' 2>"${img_err_file}")" || img_code=$?
             img_err="$(cat "${img_err_file}")"
             rm -f "${img_err_file}"
-            if (( img_code != 0 )); then
-              img_diag="${img_err}${img_out}"
-              img_diag_lc="${img_diag,,}"
-              if [[ "${phase}" == preflight && "${img_diag_lc}" != *"unauthorized"* && "${img_diag_lc}" != *"denied"* && ( "${img_diag_lc}" == *"not found"* || "${img_diag_lc}" == *"manifest unknown"* || "${img_diag_lc}" == *"manifest_unknown"* ) ]]; then
+            if (( img_code != 0 )) || [[ -n "${img_err}" ]]; then
+              # Formatted inspect also fetches content after resolution. Only the
+              # resolver's exact missing-reference error proves this tag is absent.
+              if [[ "${phase}" == preflight && "${img_code}" == 1 && -z "${img_out}" &&
+                    "${img_err}" == "ERROR: ${registry_tag}: not found" ]]; then
                 ghcr_tag_exists=false
                 return 0
               fi
               echo "::error::Could not inspect registry tag ${registry_tag} (docker exit ${img_code})." >&2
-              printf '%s\n' "${img_diag}" >&2
+              printf '%s\n' "${img_err}" "${img_out}" >&2
               exit 1
             fi
             if [[ ! "${img_out}" =~ ${digest_pattern} ]]; then

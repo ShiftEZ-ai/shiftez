@@ -1978,7 +1978,10 @@ def scheduling_rule_inputs(db, department_ids):
 def _snapshot_inputs(db, org, *, rotation_period=None):
     """Shared current records for a read-only batch of snapshots in one transaction."""
     department_ids = snapshot_department_ids(db, org.id)
+    from .services.organisation_settings import effective
     result = {"organisation": record(org)}
+    if mode := effective(db, org.id).open_window_min_mode:
+        result['organisation']['open_window_min_mode'] = mode
     keyed = [spec.key for spec in SNAPSHOT_INPUT_SOURCE_SPECS if spec.shape == 'keyed']
     listed = [spec.key for spec in SNAPSHOT_INPUT_SOURCE_SPECS if spec.shape == 'listed']
     sources = {spec.key: (spec.model, spec.model.department_id.in_(department_ids))
@@ -2435,6 +2438,9 @@ def _snapshot_context(db, workspace, *, operational=False, policy_overrides=None
         result["baseline"] = baseline_projection(baseline)
     elif current_goals:
         department_settings['generation_defaults'] = goal_defaults
+    mode = (department_settings.get('display_settings') or {}).get('open_window_min_mode')
+    if mode is not None:
+        department_settings['open_window_min_mode'] = mode
     if scope_interval_cache is not None:
         result['_scope_interval_cache'] = scope_interval_cache
     # A published rota keeps the rules it was approved under: rules activated, changed or retired later

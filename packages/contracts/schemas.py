@@ -2823,6 +2823,7 @@ DEFAULT_OPEN_WINDOW_MIN_MODE: OpenWindowMinMode = "open_window_carryover"
 
 
 class DepartmentSettingsInput(Schema):
+    open_window_min_mode: OpenWindowMinMode | None = None
     generation_controls: GenerationControls | None = None
     score_check_enabled: bool | None = Field(default=None, strict=True)
     agent_access_enabled: bool | None = Field(default=None, strict=True)
@@ -3859,10 +3860,20 @@ def _optional_setting(**bounds):
     return Field(default=None, exclude_if=lambda value: value is None, **bounds)
 
 
+class QuotaFtePeriod(Schema):
+    """Dated contractual fraction for the people selected by this quota."""
+    starts_on: date
+    ends_on: date
+    fte_ratio: float = Field(ge=0, le=1, strict=True, allow_inf_nan=False)
+
+
 class BlockQuota(Schema):
     """A department-owned block commitment or recurring calendar limit, never a payroll entitlement."""
     kind: Literal["block_quota"]
     accounting_calendar_id: ID | None = _optional_setting()
+    open_window_min_mode: OpenWindowMinMode | None = _optional_setting()
+    fte_periods: list[QuotaFtePeriod] = Field(default_factory=list, max_length=BLOCK_QUOTA_MAX_DAYS,
+                                              exclude_if=lambda value: not value)
     starts_on: date
     ends_on: date | None = None
     repeat: bool = False
@@ -3910,6 +3921,11 @@ class BlockQuota(Schema):
 
     @model_validator(mode="after")
     def bounded_meaning(self):
+        previous_end = None
+        for period in sorted(self.fte_periods, key=lambda item: item.starts_on):
+            if period.starts_on >= period.ends_on or previous_end and period.starts_on < previous_end:
+                raise ValueError(f'Invalid or overlapping FTE period starting {period.starts_on}')
+            previous_end = period.ends_on
         self.explicit_proration_errors()
         self.adjustment_errors()
         length = (self.ends_on - self.starts_on).days if self.ends_on else None
@@ -9940,6 +9956,7 @@ class OrganisationSettings(Schema):
     """What an organisation decides for all its departments, with the default of each. Only what differs from the
     default is stored (services/organisation_settings.py); a new organisation-wide setting is one more field here.
     A setting one department decides belongs in DepartmentSettingsInput, and no field may relax a safety rule."""
+    open_window_min_mode: OpenWindowMinMode | None = None
     invitation_days: int = Field(default=3, ge=1, le=30, strict=True)
     password_reset_hours: int = Field(default=24, ge=1, le=72, strict=True)
     # Whole addresses are matched by their exact domain; an empty list allows any.

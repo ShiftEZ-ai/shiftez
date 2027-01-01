@@ -8,10 +8,10 @@ from apps.api.db import transaction
 
 from packages.contracts.schemas import PersonFairness, PersonWorkload
 from packages.domain.validation import evaluate
-from .test_quota_proration_api import partial_quota, rows_for
+from .test_quota_proration_api import partial_quota, reconciled_minimum, rows_for
 
 
-def test_month_workload_prorates_once_when_the_quota_window_is_published(h):
+def test_month_workload_reconciles_the_full_published_quota_window(h):
     person = h.seed['people'][0]
     for first, last in (('2026-10-01', '2026-11-01'), ('2026-11-01', '2026-12-01'), ('2026-12-01', '2027-01-01')):
         rota = h.workspace('Published workload period', first, last)
@@ -26,9 +26,9 @@ def test_month_workload_prorates_once_when_the_quota_window_is_published(h):
     assert month['complete']
     [row] = [row for row in month['quotas'] if row['policy_id'] == quota['id']]
     assert month['totals']['duties'] == 1
-    assert (row['actual'], row['amount']) == (3, 4)
-    assert (row['proration']['working_days'], row['proration']['full_working_days']) == (1, 3)
-    assert row['proration'].get('planned_days') is None
+    assert (row['actual'], row['amount']) == (3, 12)
+    assert row['status'] == 'below_minimum'
+    assert not row.get('proration')
 
 
 def test_month_workload_includes_the_selected_draft_outside_the_displayed_period(h):
@@ -46,10 +46,10 @@ def test_month_workload_includes_the_selected_draft_outside_the_displayed_period
     [month] = [period for period in result['periods'] if period['key'] == 'this_month']
     assert month['complete']
     [row] = [row for row in month['quotas'] if row['policy_id'] == quota['id']]
-    assert row['amount'] == 4
+    assert row['amount'] == 12
     proration = row['proration']
     assert (proration['planned_days'], proration['window_days']) == (60, 90)
-    assert (proration['working_days'], proration['full_working_days']) == (1, 2)
+    assert (proration['working_days'], proration['full_working_days']) == (2, 2)
 
 
 @pytest.mark.parametrize('backend', ['h', pytest.param('pg', marks=pytest.mark.postgres)])
@@ -82,8 +82,8 @@ def test_person_workload_and_fairness_keep_shared_partial_week_amounts(request, 
     projection = lambda row: {key: row[key] for key in columns if key in row}
     assert {key: projection(row) for key, row in rows.items()} == {
         key: projection(row) for key, row in reference.items()}
-    assert rows['minimum']['proration'] == proration
-    assert rows['minimum']['display'] == '2 of 2 (prorated: 1 of 5 days)'
+    assert rows['minimum']['proration'] == reconciled_minimum(proration, 0)
+    assert rows['minimum']['display'] == '2 of 2 (prorated: 1 of 5 days) (2 required now)'
     assert not rows['maximum'].get('proration') and rows['maximum']['display'] == '2 of 6'
     workload_target = next(row for row in rota.quotas if row['policy_id'] == target['id'])
     assert projection(workload_target) == projection(target_row)

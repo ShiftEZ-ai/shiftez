@@ -235,14 +235,16 @@ def split_block(working_data):
     return data, pid, first
 
 
-def test_first_fragment_rounds_its_own_planned_days(working_data):
+def test_first_fragment_paces_only_the_minimum_and_preserves_the_cap(working_data):
     data, pid = working_data
     data['workspace'].update(starts_on='2026-09-27', ends_on='2026-09-29')
     data['shifts'], data['focus_ids'] = [], []
-    policy = quota(data, pid, rounding='up', **exact(7))
+    policy = quota(data, pid, rounding='up', open_window_min_mode='eager_proportional_pacing', **exact(7))
     _, rows = report(data)
-    proration = by_comparison(rows, policy)['minimum']['proration']
-    assert (proration['amount'], proration['working_days'], proration['full_working_days'], proration['unrounded_amount']) == (3, 2, 5, 2.8)
+    bounds = by_comparison(rows, policy)
+    assert bounds['minimum']['amount'] == bounds['maximum']['amount'] == 7
+    window = bounds['minimum']['proration']['window']
+    assert (window['planned_working_days'], window['full_window_working_days'], window['required_now']) == (2, 5, 3)
 
 
 @pytest.mark.parametrize('later,state', [(3, ('below_minimum', 'met')), (4, ('met', 'met')), (5, ('met', 'above_maximum'))])
@@ -273,8 +275,9 @@ def test_unpublished_first_fragment_is_neither_counted_nor_planned(split_block):
     duty(data, pid, '2026-09-27', workspace_id=first)
     _, rows = report(data)
     proration = by_comparison(rows, policy)['minimum']['proration']
-    assert (by_comparison(rows, policy)['minimum']['actual'], proration['amount'], proration['commitments']) == (0, 5, 0)
-    assert excluded(proration) == {'2026-09-27': 'outside_planned_period', '2026-09-28': 'outside_planned_period'}
+    assert (by_comparison(rows, policy)['minimum']['actual'], proration['amount'], proration['commitments']) == (0, 7, 0)
+    assert excluded(proration) == {}
+    assert (proration['window']['code'], proration['remaining']) == ('MIN_NOT_MET', 7)
 
 
 def test_fixed_one_day_weekly_requirement_across_holiday_leave_rotation_and_trailing_week(working_data):
@@ -301,7 +304,7 @@ def test_fixed_one_day_weekly_requirement_across_holiday_leave_rotation_and_trai
         '2026-10-04': (1, 0, 'met', 'zero', {'2026-10-07': 'calendar_closed'}),
         '2026-10-11': (0, 0, 'met', 'zero', {'2026-10-14': 'leave'}),
         '2026-10-18': (0, 0, 'met', 'zero', {'2026-10-21': 'rotation_away'}),
-        '2026-10-25': (0, 0, 'met', 'zero', {'2026-10-28': 'outside_planned_period'}),
+        '2026-10-25': (0, 1, 'met', 'full', {}),
     }
 
 
@@ -552,7 +555,7 @@ def test_a_mid_period_role_change_keeps_one_exact_amount_through_apply_and_reloa
 
 
 @pytest.mark.parametrize('context', ['unpublished_fragment', 'incomplete'])
-def test_missing_context_is_planned_away_or_unresolved_never_met_by_apply_and_reload(split_block, context):
+def test_unpublished_work_never_satisfies_the_minimum_and_incomplete_context_blocks_apply(split_block, context):
     data, pid, first = split_block
     data['quota_context'].update(publications=[], planned_publication_intervals=[])
     policy = quota(data, pid, rounding='up', **exact(5))
@@ -566,8 +569,9 @@ def test_missing_context_is_planned_away_or_unresolved_never_met_by_apply_and_re
         return
     open_sessions(data, ('2026-09-29', '08:00'), ('2026-09-30', '08:00'), ('2026-10-01', '13:00'), ('2026-10-01', '17:00'))
     result, mine, (complete, rows, codes) = proposed_applied_reloaded(data, policy)
-    # 5 × 3 / 5 planned working days = 3: the unpublished first fragment is neither counted nor planned.
-    assert complete and len(mine) == 3 and [row[1:5] for row in rows] == [('maximum', 3, 3, 'met'), ('minimum', 3, 3, 'met')]
+    # All five local duties are needed. The unpublished duty earns no credit.
+    assert result['status'] == 'candidate_feasible' and complete and not codes
+    assert len(mine) == 5 and [row[1:5] for row in rows] == [('maximum', 5, 5, 'met'), ('minimum', 5, 5, 'met')]
 
 
 @pytest.mark.parametrize('alignment', ['calendar_week', 'rolling'])
@@ -746,10 +750,10 @@ def test_fractional_hours_and_calendar_provenance_reach_fix_list_and_export(work
     data['policies'] = []
     quota(data, pid, metric='scheduled_hours', amount=5, proration_weekdays=[6, 0, 2])
     checked, [row] = report(data)
-    assert row['amount'] == 2
+    assert row['amount'] == 1.6667
     causes = fix_list(checked, {'places_filled': 0, 'places_needed': 1, 'places_open': 1},
                       context=fix_list_context(data))['causes']
-    assert any('rounded up to 2' in (e.get('explanation') or '') for c in causes for e in c['evidence'])
+    assert any('four decimal places 1.6667' in (e.get('explanation') or '') for c in causes for e in c['evidence'])
     [legacy] = csv_records(checked)
     assert not any(column.startswith('proration_') for column in legacy)
 

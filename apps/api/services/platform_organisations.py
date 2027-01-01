@@ -23,7 +23,7 @@ from packages.domain.time import aware
 from . import billing, invoices
 from .audit_log import command_event
 from .departments import is_test_deployment, possible_first_admins
-from .organisations import provision
+from .organisations import first_department as _first_department, provision
 from .platform_cursor import name_matches, name_page, opaque_reference
 
 PERMISSION = 'platform.organisations'
@@ -117,11 +117,6 @@ def _acting_in(actor, department):
                    roles=frozenset({'admin', s.INSTALLATION_ADMIN_ROLE, *s.SYSTEM_ROLES}))
 
 
-def _first_department(db, organisation_id):
-    return db.scalar(select(m.Department).where(m.Department.organisation_id == organisation_id)
-                     .order_by(m.Department.created_at, m.Department.id).limit(1))
-
-
 def _audit(db, actor_id, department, action, reason, correlation_id, target_id=None, **detail):
     db.add(m.AuditEvent(department_id=department.id, actor_id=actor_id, action=action,
                         target_id=target_id or department.organisation_id, reason=reason,
@@ -183,7 +178,8 @@ def change_state(db, actor_id, organisation_id, paused, reason, correlation_id, 
             'This organisation is already ' + ('paused' if paused else 'active'), 409)
     department = _first_department(db, organisation_id)
     if not paused:
-        billing.resume(db, SimpleNamespace(identity_id=actor_id, department_id=department.id), organisation, reason)
+        actor = SimpleNamespace(identity_id=actor_id, department_id=department.id, organisation_id=organisation.id)
+        billing.resume(db, actor, organisation, reason)
     organisation.paused_at, organisation.paused_reason, organisation.pause_billed = (
         (m.now(), reason, billed) if paused else (None, None, None))
     _audit(db, actor_id, department, PAUSED if paused else REACTIVATED, reason,

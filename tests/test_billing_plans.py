@@ -307,9 +307,11 @@ def test_every_change_is_audited(h):
     row = choose(h, plan)["subscription"]
     h.command("billing", "billing.subscription.end", {"reason": REASON}, row["id"], row["revision"])
     with transaction(h.app.state.engine) as db:
+        invoice = db.scalars(select(m.BillingInvoice.id)).one()
         found = [(event.action, event.target_id, event.reason) for event in db.scalars(select(m.AuditEvent).where(
-            m.AuditEvent.action.startswith("billing.")).order_by(m.AuditEvent.created_at, m.AuditEvent.id))]
-    assert found == [("billing.plan.save", plan["id"], REASON), ("billing.plan.choose", plan["id"], REASON),
+            m.AuditEvent.action.startswith("billing.")).order_by(m.AuditEvent.seq))]
+    assert found == [("billing.plan.save", plan["id"], REASON), ("billing.invoice.issue", invoice, "Invoice issued"),
+                     ("billing.plan.choose", plan["id"], REASON),
                      ("billing.subscription.end", row["id"], REASON)]
 
 

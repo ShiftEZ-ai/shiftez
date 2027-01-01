@@ -152,6 +152,7 @@ def test_what_the_organisation_wide_filter_covers():
     """An action added here is read by every department's audit readers: including its reason, so it must not be about one person."""
     assert set(AUDIT_GROUP_ACTIONS['organisation']) == {'auth.config.update', 'auth.config.undo', 'auth.config.reset',
         'billing.details.save', 'billing.plan.choose', 'billing.subscription.end', 'billing.subscription.resume',
+        'billing.invoice.issue', 'billing.credit.issue',
         'branding.update', 'branding.undo', 'branding.image_upload', 'department.create', 'feature_flag.update', 'organisation.settings',
         'organisation.create', 'organisation.payment.record', 'organisation.pause', 'organisation.reactivate',
         *('organisation.compliance_floor.' + verb for verb in ('propose', 'activate', 'retire', 'restore')),

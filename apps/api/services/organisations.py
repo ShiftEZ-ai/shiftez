@@ -1,4 +1,6 @@
 """One way to make an organisation, for the first one (scripts/manage.py) and every later one (platform_organisations.py)."""
+from sqlalchemy import select
+
 from apps.api import models as m
 from apps.api.db import bind_organisation
 from apps.api.settings import (
@@ -6,6 +8,12 @@ from apps.api.settings import (
     new_department_session_limits,
 )
 from packages.contracts import schemas as s
+
+
+def first_department(db, organisation_id):
+    """The home of organisation-wide history when there is no initiating department."""
+    return db.scalar(select(m.Department).where(m.Department.organisation_id == organisation_id)
+                     .order_by(m.Department.created_at, m.Department.id).limit(1))
 
 
 def new_department_defaults():

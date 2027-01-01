@@ -8,6 +8,7 @@ import {RANGE_NAMES} from './schedule_data.js';
 import type {SchedRange} from './schedule.js';
 import {PLANNER_TEAM_ROWS_DEFAULT,PLANNER_PERSON_DISPLAY_DEFAULT,type Conditions,type PersonLabel,type PlannerTotal,type PlannerViewSettings,type SearchOptions,type TableViewDefinition,type ViewProperty} from './generated.js';
 import {isWbIcon,type WbIcon} from './wb_icons.js';
+import {readyViews} from './ready_views.js';
 
 export const HUES=['teal','sky','violet','amber','slate','indigo','pink','green','brown','magenta'] as const;
 /** A tint a view may give a value: the class duty-<hue>. Coral is left out, because it means a problem. */
@@ -15,7 +16,7 @@ export type Hue=typeof HUES[number];
 /** `duty`: a duty type at one place and time, which is what today's Week draws as a row; only rows are that. */
 export type WbDim=Dim|'team'|'part'|'status'|'date'|'duty';
 export type WbColumn=TimeAxis|WbDim;
-export type WbStatus='breaks'|'open'|'improve'|'away'|'overtime'|'locked'|'staffed';
+export type WbStatus='breaks'|'open'|'improve'|'away'|'overtime'|'lead'|'locked'|'staffed';
 export type Dir='asc'|'desc';
 export type SortField='time'|'service'|'type'|'location'|'trouble'|'filled'|'name'|'rank'|'duties'|'hours'|'code'|'people';
 export type ColourRule={hue:Hue;when:Conditions};
@@ -215,10 +216,15 @@ export type BuiltIn<V>={id:string;name:string;icon:WbIcon;/** Needs draft planni
 const sched=(id:string,name:string,icon:WbIcon,part:Record<string,unknown>={},planner=false):BuiltIn<ScheduleView>=>({id,name,icon,planner,view:withDefaults(scheduleDefaults(),part)});
 const rule=(id:string,name:string,icon:WbIcon,part:Record<string,unknown>={}):BuiltIn<RulesView>=>({id,name,icon,view:withDefaults(rulesDefaults(),part)});
 const off={on:'off'},DUTIES_AND_HOURS:PlannerTotal[]=[{key:'duties',on:true},{key:'hours',on:true}];
-export const scheduleBuiltIns=(planner:boolean):BuiltIn<ScheduleView>[]=>[
+/** The views asked for by what the department has, as the exported page has them too (ready_views.ts). */
+const ready=(services:readonly {id:string;name:string}[],overtime:string)=>readyViews(services.map(s=>s.name),overtime).map(v=>sched(v.id,v.name,v.overtime?'clock-plus':'service',{...(v.overtime?{status:['overtime']}:{}),
+  ...(v.services?{filter:{match:'all',conditions:[{field:'service_ids',op:'any',values:services.filter(s=>v.services!.includes(s.name)).map(s=>s.id)}]}}:{}),
+  ...(v.rows==='people'?{layout:'people',rows:'person',group:'rank',range:'2weeks',cells:'codes',bench:off,sort:[{key:'name',dir:'asc'}],totals:DUTIES_AND_HOURS}:{})},v.rows==='people'));
+export const scheduleBuiltIns=(planner:boolean,services:readonly {id:string;name:string}[]=[],overtime='OT'):BuiltIn<ScheduleView>[]=>[
   sched('week','Week','calendar-days'),
   sched('cover','Needs cover','circle-alert',{status:['open','breaks']},true),
   sched('rank','People by rank','users',{layout:'people',rows:'person',group:'rank',range:'2weeks',cells:'codes',bench:off,hideEmpty:false,sort:[{key:'name',dir:'asc'}],totals:DUTIES_AND_HOURS},true),
+  ...ready(services,overtime),
   sched('wall','Weekly wall','monitor',{bench:off,size:{density:'compact'},rowHead:{time:false}}),
   sched('day','Day','chart-gantt',{layout:'hours',range:'day',bench:off}),
   sched('teams','Supervision','network',{layout:'people',rows:'person',group:'team',range:'2weeks',bench:off,sort:[{key:'hours',dir:'desc'}],totals:DUTIES_AND_HOURS},true),

@@ -232,7 +232,7 @@ export function peopleTimeline(ctx:Context,data:WorkspaceData,visible:Row[],hook
   const props=propertiesOf(weekView.props,'chip'),pairs=showPairs('chip');
   const today=departmentToday();
   const byPerson=new Map<string,{shift:Row;p:Row}[]>();
-  for(const s of visible)for(const p of s.participants){if(!byPerson.has(p.person_id))byPerson.set(p.person_id,[]);byPerson.get(p.person_id)!.push({shift:s,p});}
+  for(const s of visible)for(const p of s.participants){if(weekView.look?.leaves?.(s as unknown as Row,p as unknown as Row))continue;if(!byPerson.has(p.person_id))byPerson.set(p.person_id,[]);byPerson.get(p.person_id)!.push({shift:s,p});}
   // A person's must-fix findings on a session, as the one issue item (issue_marker.ts; UIUX-AUDIT L5: no "!" chip of its own).
   const issues=dutyIssues(w);
   // A breach of the person's own rule (a quota) with its cause: said on their row in words, the cause on hover and in

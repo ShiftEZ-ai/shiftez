@@ -5264,7 +5264,7 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
     else if(!memo&&!routeShift&&!routeShifts.length){const open=openingView('planner',initialViews.data);if(open!==undefined&&((open?.id||'')!==plannerViewId||!open&&!!plannerPreset)){applyPlannerView(open?.definition.planner,open?.definition.conditions,routeQuery);setTableColumns('planner-list',open?.definition);plannerViewId=open?.id||'';plannerPreset='';}}
   }
   // The new look's open view, over whatever today's saved views chose above.
-  const tabs=wb&&!weekView.forPrint?await wb.openSchedule({planner,asked:askedView,...tabsPage,address,visited,link:linked,cleared:searchCleared}):wb?.openPage()||null;
+  const tabs=wb&&!weekView.forPrint?await wb.openSchedule({planner,asked:askedView,services:rows('services').filter(s=>s.active!==false).map(s=>({id:String(s.id),name:String(s.name)})),...tabsPage,address,visited,link:linked,cleared:searchCleared}):wb?.openPage()||null;
   if(newLook&&mySerial!==renderSerial)return;if(tabs){scheduleLinked='';searchCleared=false;}openTabs=tabs;if(tabs)needDraft=schedView!=='year';  // as the tab just opened shows
   // An explicit publication is an exact version, including one outside the newest publications list.
   // Missing or forbidden versions show the normal read failure; never silently substitute a different rota.

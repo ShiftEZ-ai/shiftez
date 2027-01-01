@@ -283,5 +283,5 @@ let ended=-1;if(typeof window!=='undefined')window.addEventListener('session-exp
 /** Pages opened in this visit: a return shows the view that was left open, a first visit the default. */
 const visited=new Set<Page>();onSessionReset(()=>visited.clear());
 /** `asked`: the view the address names. `planner`: whether this person plans drafts (some built-in views need it). */
-export const scheduleStore=(o:{planner:boolean;asked?:string})=>new ViewStore<ScheduleView>('schedule',scheduleBuiltIns(o.planner),o.asked);
+export const scheduleStore=(o:{planner:boolean;asked?:string;services?:readonly {id:string;name:string}[];overtime?:string})=>new ViewStore<ScheduleView>('schedule',scheduleBuiltIns(o.planner,o.services,o.overtime),o.asked);
 export const rulesStore=(o:{asked?:string}={})=>new ViewStore<RulesView>('rules',rulesBuiltIns(),o.asked);

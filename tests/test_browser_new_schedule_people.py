@@ -272,3 +272,30 @@ def test_a_rank_hidden_in_the_view_comes_back_neither_on_screen_nor_on_paper(bro
         expect(preview).not_to_contain_text('Hidden Trainee')
     finally:
         context.close()
+
+
+def test_overtime_has_ready_views_and_leaves_out_whoever_works_none(browser, live_server, h):  # noqa: F811
+    """Where rows are people, a filter for a person keeps them alone, not whoever shares their duty; the mark stands after the code."""
+    a, b, _ = h.seed['people']
+    at = {'start': '2026-10-05T08:00:00+02:00', 'end': '2026-10-05T12:00:00+02:00'}
+    w = h.shift(h.workspace('Fictional overtime rota'), at['start'], at['end'], people=[{'person_id': a, 'overtime': True, **at}, {'person_id': b, 'team_lead': True, **at}])['workspace']
+    context, page = sign_in(browser, live_server, 'coordinator', {'width': 1440, 'height': 900})
+    rows = page.locator('#schedule-view .sg-grid [data-row-person]')
+    try:
+        show_new(page, f"schedule/week/2026-10-05?edit={w['id']}&look=new")
+        tab(page, 'OT People')
+        expect(rows).to_have_count(1)
+        expect(rows).to_have_attribute('data-row-person', a)
+        chip = rows.locator('.pg-chip')
+        expect(chip.locator('.wk-tag.ot')).to_have_text('OT')
+        assert chip.evaluate("n => {const at = s => n.querySelector(s).getBoundingClientRect(); return at('.pg-chip-head').right <= at('.wk-tag.ot').left && at('.wg-at').right <= at('.wk-tag.ot').left + 1;}")
+        page.evaluate(CHANGE, {'status': ['lead']})
+        expect(rows).to_have_attribute('data-row-person', b)
+        page.evaluate(CHANGE, {'status': ['lead', 'overtime']})
+        expect(rows).to_have_count(2)
+        tab(page, 'OT Grid')
+        pills = page.locator('#schedule-view .wk-grid .pchip')
+        expect(pills.locator('.wk-tag.ot')).to_have_count(1)
+        expect(pills.locator('.wk-tag.lead')).to_have_count(1)
+    finally:
+        context.close()

@@ -61,7 +61,7 @@ export function scheduleGrid(ctx:Context,data:WorkspaceData,visible:Row[],days:s
   const everyone=axes.rows==='person'&&weekView.look?.table?.everyone()&&(hits||!group||personDim(group))?ctx.catalogues.people.filter(p=>p.active!==false&&!p.archived_at&&(!hits||hits.has(p.id))):[];
   // The view's names: only people whose labels clash among those shown expand (paper strips honorifics via paperLabels).
   const named=(weekView.forPrint?paperLabels:distinctNames)([...shown.flatMap(s=>(s.participants as Row[]).map(p=>people.get(String(p.person_id)))),...everyone].filter(p=>!hits||!!p&&hits.has(p.id))),read=dimensionReader(ctx.catalogues,named);
-  const units:Unit[]=shown.flatMap(s=>{const day=dayOf(s);return byPerson?(s.participants as Row[]).filter(p=>!hits||hits.has(String(p.person_id))).map(p=>({s,pid:String(p.person_id),day})):[{s,pid:'',day}];});
+  const units:Unit[]=shown.flatMap(s=>{const day=dayOf(s);return byPerson?(s.participants as Row[]).filter(p=>(!hits||hits.has(String(p.person_id)))&&!weekView.look?.leaves?.(s,p)).map(p=>({s,pid:String(p.person_id),day})):[{s,pid:'',day}];});
   const values=(k:Dim,u:Unit)=>read(k,u.s,u.pid,u.day);
   const time=isTime(axes.columns)?bucketsOf(days,axes.columns,weekStart,zone,today):null;
   const colsOf=(u:Unit)=>time?[time.of(u.day)]:values(axes.columns as Dim,u);

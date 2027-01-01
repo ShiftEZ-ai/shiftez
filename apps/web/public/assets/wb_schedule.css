@@ -96,8 +96,10 @@
 .wb-schedule .wk-head .wk-day-top>.wg-fix{color:var(--err-text)}
 @container (width < 96px){.wb-schedule .sg-grid .wk-day .wk-day-top>span,.wb-schedule .sg-grid .wk-day .wk-day-top>strong{font-size:var(--text-xs)}.wb-schedule .sg-grid .wk-day .wk-bar{flex-basis:16px}.wb-schedule .sg-grid .wk-day .wk-day-top>*{margin-inline-end:calc(-1 * var(--space-0-5))}
   .wb-schedule .sg-grid .pg-cell .pg-chip{gap:var(--space-0-5);padding-inline:var(--space-1)}.wb-schedule .sg-grid .pg-cell .pg-chip{gap:var(--space-0-5);padding-inline:var(--space-0-5);letter-spacing:0}.wb-schedule .sg-grid .pg-cell .pg-chip.wg-long{gap:0;padding-inline:var(--space-px)}.wb-schedule .sg-grid .pg-chip.wg-long>*{letter-spacing:-.03em}.wb-schedule .sg-grid .pg-chip>svg{width:10px;height:10px}}
-/* Who leads the team is a dot here, as in the key: its letters have no room beside a code and a time. */
-.wb-schedule .sg-grid .pg-chip>.wk-tag.lead{width:6px;height:6px;min-width:0;padding:0;border:0;border-radius:var(--r-full);background:currentColor;font-size:0;flex:none}
+/* Overtime and team lead (raised_marks.css), at the end of a name and of a code. */
+.wb-schedule .wk-tag.lead:not([class*=duty-]){--duty:var(--indigo);--duty-ink:var(--indigo-ink)}.wb-schedule .wk-tag.ot:not([class*=duty-]){--duty:var(--amber);--duty-ink:var(--amber-ink)}
+.wb-schedule :is(.pchip,.pg-chip)>.wk-tag:is(.lead,.ot){align-self:flex-start}
+.wb-schedule .sg-grid .pg-cell .pg-chip.wg-two{flex-wrap:wrap}
 .wb-schedule .sg-grid .pg-row>.pg-hours{flex-flow:row wrap;align-content:center;justify-content:flex-end;gap:var(--space-0-5);white-space:pre}
 .wb-schedule .sg-grid .pg-hours>.pg-bar{flex:0 0 100%}
 .wg-tot.over{color:var(--warn-text);font-weight:600}

@@ -9,6 +9,15 @@ import type {Me} from './types.js';
 type Kind=typeof RELEASE_ITEM_KINDS[number];type Stage=typeof ROLLOUT_STAGES[number];
 const KINDS:Record<Kind,{label:string;tone:BadgeTone}>={new:{label:'New',tone:'ok'},improved:{label:'Improved',tone:'info'},fixed:{label:'Fixed',tone:'neutral'},security:{label:'Security',tone:'warn'}};
 const STAGES:Record<Stage,{label:string;tone:BadgeTone}>={off:{label:'Off',tone:'neutral'},gradual:{label:'Gradual',tone:'warn'},everyone:{label:'Everyone',tone:'ok'}};
+const ORGANISATION_PAGE_SIZE=50;
+async function allRolloutOrganisations():Promise<FeatureRolloutList>{
+  const organisations:FeatureRolloutList['organisations']=[];let cursor:string|undefined;let first:FeatureRolloutList|undefined;
+  do{
+    const query=new URLSearchParams({organisation_limit:String(ORGANISATION_PAGE_SIZE)});if(cursor)query.set('organisation_cursor',cursor);
+    const page=await request<FeatureRolloutList>(`/api/feature-rollouts?${query}`,{method:'GET',cache:'no-store'});first??=page;organisations.push(...page.organisations);cursor=page.organisations_next_cursor||undefined;
+  }while(cursor);
+  return {...first!,organisations,organisations_next_cursor:null};
+}
 
 export interface ReleasesHost {me:Me;zone:string;/** The page shows the managing controls (not on a phone). */editing:boolean;readsFeatures:boolean;refresh:()=>unknown;onSeen?:(version:string)=>void}
 
@@ -18,14 +27,14 @@ export async function releasesPage(target:HTMLElement,h:ReleasesHost){
   if(latest)h.onSeen?.(latest);
   const notes=el('div',{class:'rel-notes'},...page.releases.map(r=>noteCard(r,page.version,manage,h)));
   if(!page.releases.length)notes.append(empty('No release notes yet','',null,'sparkle'));
-  target.append(sectionHead('Release notes','',badge(`Running ${page.version}`,'neutral'),
+  target.append(sectionHead('Release notes','',badge(`Running v${page.version}`,'neutral'),
     manage?formButton('Write notes',()=>noteDialog(null,page,h),'primary'):null),notes);
   await Promise.all([
     h.readsFeatures?section(target,'Optional features',async box=>{
       const {offered,flags}=await get<FeatureFlagList>('/api/organisation/feature-flags');
       box.append(offered.length?el('ul',{class:'panel flush rel-list'},...offered.map(f=>featureRow(f,flags.find(x=>x.flag_key===f.flag_key)?.note??null,h))):emptyLine('No optional features are offered to your organisation yet.'));}):null,
     manage?section(target,'Feature rollouts',async(box,head)=>{
-      const all=await get<FeatureRolloutList>('/api/feature-rollouts');
+      const all=await allRolloutOrganisations();
       head.append(formButton('Add feature',()=>rolloutDialog(null,all,h),'secondary'));
       box.append(all.rollouts.length?el('ul',{class:'panel flush rel-list'},...all.rollouts.map(r=>rolloutRow(r,all,h))):emptyLine('No feature is being rolled out.'));}):null]);
 }

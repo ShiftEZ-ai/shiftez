@@ -1,10 +1,11 @@
 """Bounded assumption diagnosis on a copy of the already-built solver model."""
-from .time import now as clock_now
 import time
 
 from ortools.sat.python import cp_model
-from .solver_provenance import requirement, source_key
+
 from .solver_capacity import capacity_core, arithmetic
+from .solver_provenance import requirement, source_key
+from .time import now as clock_now
 
 
 def fair_share_search_notice(objective, seconds, status):
@@ -117,24 +118,39 @@ def explain_seniority_and_rotation_decisions(data, *, shifts=None, focus=None):
     }
 
 
-def explain_conflict(model, data, control, seconds):
+def explain_conflict(model, data, control, seconds, *, hard_deadline=None):
     started = time.monotonic()
     previous = control.diagnostic_deadline
-    control.diagnostic_deadline = started + seconds
+    effective_seconds = max(0, seconds)
+    if hard_deadline is not None:
+        remaining = hard_deadline - started
+        if remaining < effective_seconds:
+            effective_seconds = max(0, remaining)
+    deadline = started + effective_seconds
+    control.diagnostic_deadline = deadline
     try:
-        return _explain_conflict(model, data, control, seconds, started)
+        return _explain_conflict(model, data, control, effective_seconds, started, deadline)
     finally:
         control.diagnostic_deadline = previous
 
 
-def _explain_conflict(model, data, control, seconds, started):
-    deadline = started + seconds
-    control.check()
-    control.stage('explaining')
+def _explain_conflict(model, data, control, seconds, started, deadline):
+    timed_out = not control.explanation_open(deadline)
+    if timed_out:
+        status, keys, basis = cp_model.UNKNOWN, [], 'unresolved'
+        implementation_error = False
+    else:
+        status, keys, basis = cp_model.INFEASIBLE, [], 'full_model'
+    if not timed_out:
+        control.stage('explaining')
+    else:
+        # Do not call stage(), which intentionally raises Cancelled when the
+        # worker has already signalled the outer deadline.
+        control._stage = 'explaining'
     groups, references = {}, {}
     for index, constraint in enumerate(model.proto.constraints):
-        control.check()
-        if time.monotonic() >= deadline:
+        if not control.explanation_open(deadline):
+            timed_out = True
             break
         if constraint.name.startswith(('policy:', 'duty:')) and (constraint.has_linear() or constraint.has_bool_or()):
             ref = requirement(constraint.name, data)
@@ -145,13 +161,16 @@ def _explain_conflict(model, data, control, seconds, started):
             groups.setdefault(key, []).append(index)
     constant_conflicts = [references[i]['key'] for i in references if model.proto.constraints[i].has_bool_or()
         and not model.proto.constraints[i].bool_or.literals and not model.proto.constraints[i].enforcement_literal]
-    capacity = None if constant_conflicts else capacity_core(model, groups, references, control, deadline)
-    status, keys, basis = cp_model.INFEASIBLE, list(dict.fromkeys(constant_conflicts)), 'full_model'
+    if timed_out:
+        constant_conflicts = []
+    capacity = None if timed_out or constant_conflicts else capacity_core(model, groups, references, control, deadline)
+    if not timed_out:
+        status, keys, basis = cp_model.INFEASIBLE, list(dict.fromkeys(constant_conflicts)), 'full_model'
     selected_groups = groups
-    if capacity:
+    if capacity and not timed_out:
         keys, selected_groups = capacity
         basis = 'capacity_relaxation'
-    elif not constant_conflicts and time.monotonic() < deadline:
+    elif not timed_out and not constant_conflicts and time.monotonic() < deadline:
         diagnostic = model.clone()
         diagnostic.clear_objective()
         diagnostic.clear_hints()
@@ -164,14 +183,36 @@ def _explain_conflict(model, data, control, seconds, started):
         solver.parameters.num_workers = 1
         solver.parameters.max_time_in_seconds = max(0, deadline - time.monotonic())
         status = control.solve(solver, diagnostic, 'diagnostics')
+        timed_out = time.monotonic() >= deadline
         by_index = {flag.index: key for key, flag in guards.items()}
         keys = [by_index[i] for i in solver.sufficient_assumptions_for_infeasibility()] if status == cp_model.INFEASIBLE else []
     elif not constant_conflicts:
         status = cp_model.UNKNOWN
+        timed_out = True
+    if time.monotonic() >= deadline:
+        timed_out = True
+        if not keys:
+            status = cp_model.UNKNOWN
     implementation_error = status in (cp_model.MODEL_INVALID, cp_model.FEASIBLE, cp_model.OPTIMAL)
-    requirements = list({model.proto.constraints[i].name: {k: v for k, v in references[i].items() if k != 'key'}
-                         for key in keys for i in selected_groups[key]}.values())
-    evidence = arithmetic(model, {key: selected_groups[key] for key in keys}, references, data, control, deadline) if keys else None
+    requirements_by_constraint = {}
+    for key in keys:
+        if not control.explanation_open(deadline):
+            timed_out = True
+            break
+        for i in selected_groups[key]:
+            requirements_by_constraint[model.proto.constraints[i].name] = {
+                k: v for k, v in references[i].items() if k != 'key'}
+    requirements = list(requirements_by_constraint.values())
+    evidence = (arithmetic(model, {key: selected_groups[key] for key in keys}, references, data, control, deadline)
+                if keys and not timed_out else None)
+    if time.monotonic() >= deadline:
+        timed_out = True
+    if timed_out:
+        # A probe that crossed the wall-clock boundary is not a proof, even if
+        # it returned a sufficient set immediately before the deadline.
+        status, keys, basis = cp_model.UNKNOWN, [], 'unresolved'
+        implementation_error = False
+        requirements, evidence = [], None
     message = ('The conflict check disagreed with the scheduling model or could not validate it. No proposal can be applied.' if implementation_error else
                ('These requirements cannot all be met together with eligibility, availability and the other mandatory rules: ' +
                 ', '.join(dict.fromkeys(r['name'] + (f" (line {r['line'] + 1}, {r['slot']})" if r.get('line') is not None and r['line'] >= 0 else '')
@@ -181,6 +222,9 @@ def _explain_conflict(model, data, control, seconds, started):
     from .conditions import reported_rule_id
     policies = {}
     for p in data.get('policies', []):
+        if not control.explanation_open(deadline):
+            timed_out = True
+            break
         policies[p['id']] = p
         policies.setdefault(reported_rule_id(p), p)
     sessions_by_id = {s['id']: s for s in data.get('shifts', [])}
@@ -193,6 +237,9 @@ def _explain_conflict(model, data, control, seconds, started):
 
     decisions = []
     for ref in requirements:
+        if not control.explanation_open(deadline):
+            timed_out = True
+            break
         if ref['kind'] != 'policy':
             continue
         session_ids, service_ids = session_context(ref.get('session_ids', []))
@@ -237,6 +284,9 @@ def _explain_conflict(model, data, control, seconds, started):
     import json
     merged = {}
     for row in decisions:
+        if not control.explanation_open(deadline):
+            timed_out = True
+            break
         key = json.dumps({k: v for k, v in row.items() if k not in ('person_ids', 'session_ids')}, sort_keys=True)
         target = merged.setdefault(key, {**row, 'person_ids': set(), 'session_ids': set()})
         for field in ('person_ids', 'session_ids'):
@@ -275,4 +325,11 @@ def _explain_conflict(model, data, control, seconds, started):
                                   'no_named_set' if status == cp_model.INFEASIBLE else 'allowance_exhausted'},
         'boundary': 'The listed requirements are enough to conflict, given clinical permissions, availability and protected work. They may not be the only cause: fixing them may still leave another conflict.'}
     result['elapsed_seconds'] = result['timing']['elapsed_seconds'] = time.monotonic() - started
+    if timed_out:
+        result['timing'].update({'stop_reason': 'deadline', 'budget_reached': True})
+        result['explanation_status'] = 'UNKNOWN'
+        result['proven'] = False
+        result['minimal'] = result['exhaustive'] = False
+        result['message'] = ('The strict requirements cannot all be met. Explanation reached its wall-clock allowance '
+                             'before it could name all conflicting rules.')
     return result

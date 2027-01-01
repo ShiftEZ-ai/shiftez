@@ -7,8 +7,8 @@ recorded. The three new tables are empty and row-secured from the start.
 import sqlalchemy as sa
 from alembic import op
 
-revision = "0191_subscription_lifecycle"
-down_revision = "0190_org_policy_blueprints"
+revision = "0204_subscription_lifecycle"
+down_revision = "0197_accounting_calendars"
 branch_labels = depends_on = None
 SAFETY_CLASS = "additive"
 

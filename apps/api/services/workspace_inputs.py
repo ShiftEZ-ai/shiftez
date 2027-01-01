@@ -383,15 +383,109 @@ def _heirs(ident, policies, seen):
     return found
 
 
-def _successors(retired, values):
+def _fact_heirs(ident, facts, seen, *, department_id=None):
+    """Active scheduling facts carrying `ident` forward through approved retired facts."""
+    if ident in seen:
+        return []
+    seen.add(ident)
+    found = []
+    for fact in facts:
+        if department_id is not None and fact.get("department_id") != department_id:
+            continue
+        if fact.get("id") == ident and fact.get("status") == "active" and fact.get("on", True):
+            found.append(fact)
+        elif fact.get("replaces_id") == ident:
+            if fact.get("status") == "active" and fact.get("on", True):
+                found.append(fact)
+            elif fact.get("status") == "retired" and fact.get("approved_by"):
+                found += _fact_heirs(fact["id"], facts, seen, department_id=department_id)
+    return found
+
+
+def _policy_holders(ident, policies, retired_id):
+    holders = [policy for policy in policies if policy["id"] == ident and _active({"policy": policy})]
+    if holders:
+        return holders
+    retired_target = next((policy for policy in policies if policy["id"] == ident), None)
+    if (retired_target and retired_target.get("status") == "retired"
+            and retired_target.get("approved_by") and _safety_policy(retired_target)):
+        return _heirs(ident, policies, {retired_id})
+    return []
+
+
+def _binding_successors(retired, values, policies, facts):
+    """Active safety destinations of a v2 catalogue conversion that retired `retired`, or []."""
+    from packages.domain.rule_lines import fact_policy
+
+    entry = values.get(f"policies.{retired['id']}") or values.get(retired["id"])
+    bindings = [row for row in (entry.get("source_bindings") or ()) if isinstance(row, dict)
+                and _binding_policy(row) == retired["id"] and isinstance(row.get("destinations"), list)
+                and row["destinations"]] if isinstance(entry, dict) else []
+    if not bindings:
+        return []
+    latest_rev = max(row.get("source_revision", 0) for row in bindings)
+    latest = [row for row in bindings if row.get("source_revision", 0) == latest_rev]
+    carried = []
+    seen_ids = set()
+    for binding in latest:
+        for dest in binding["destinations"]:
+            if not isinstance(dest, dict) or not isinstance(dest.get("id"), str):
+                return []
+            kind = dest.get("kind")
+            if kind == "policy":
+                holders = _policy_holders(dest["id"], policies, retired["id"])
+            elif kind == "fact":
+                holders = [fact_policy(fact) for fact in _fact_heirs(
+                    dest["id"], facts, set(), department_id=retired.get("department_id"))]
+            else:
+                return []
+            if not holders or not all(_safety_policy(policy) for policy in holders):
+                return []
+            for holder in holders:
+                if holder["id"] not in seen_ids:
+                    seen_ids.add(holder["id"])
+                    carried.append(holder)
+    return carried
+
+
+def _undone_conversion_sources(retired, values, policies, previous):
+    """Active safety sources restored when a v2 conversion target `retired` is undone, or []."""
+    if not previous:
+        return []
+    source_ids = set()
+    for value in previous.values():
+        if not isinstance(value, dict) or not _safety_policy(value.get("policy")):
+            continue
+        for binding in value.get("source_bindings") or ():
+            if not isinstance(binding, dict) or not isinstance(binding.get("destinations"), list):
+                continue
+            if any(isinstance(dest, dict) and dest.get("kind") == "policy" and dest.get("id") == retired["id"]
+                   for dest in binding["destinations"]):
+                source_ids.add(value["policy"]["id"])
+    if not source_ids:
+        return []
+    carried = []
+    for ident in sorted(source_ids):
+        holders = _policy_holders(ident, policies, retired["id"])
+        if not holders or not all(_safety_policy(policy) for policy in holders):
+            return []
+        carried += holders
+    return carried
+
+
+def _successors(retired, values, *, facts=(), previous=None):
     """Active safety rules on the adopted side that carry every obligation of a retired safety rule, or [] when any
-    is dropped. A version that replaces it carries it (rule.propose, grouping). Otherwise its retirement restores
-    the rules it names (undoing a grouping or a replacement), and then every one of them must be active, or carried
-    by its own active replacement: one restored constituent never stands in for another that was retired."""
+    is dropped. A version that replaces it carries it (rule.propose, grouping, v2 conversion). Otherwise its
+    retirement restores the rules it names (undoing a grouping, conversion, or replacement), and then every one of
+    them must be active, or carried by its own active replacement: one restored constituent never stands in for
+    another that was retired."""
     policies = [value["policy"] for value in values.values()]
     forward = _heirs(retired["id"], policies, set())
     if forward:
         return forward if all(_safety_policy(policy) for policy in forward) else []
+    converted = _binding_successors(retired, values, policies, facts)
+    if converted:
+        return converted
     restored = _lineage(retired)
     carried = []
     for ident in sorted(restored):
@@ -400,7 +494,9 @@ def _successors(retired, values):
         if not holders or not all(_safety_policy(policy) for policy in holders):
             return []
         carried += holders
-    return carried
+    if carried:
+        return carried
+    return _undone_conversion_sources(retired, values, policies, previous)
 
 
 def _replacement_weakens(before, successors):
@@ -457,7 +553,8 @@ def safety_refusals(settings, before, after, department_id, included, *, live, a
                                                 for value in (draft, adopted)):
                 continue
             retired = _retired_safety(family, draft, adopted)
-            successors = _successors(draft["policy"], new) if retired and family == "policies" else None
+            successors = (_successors(draft["policy"], new, facts=after.get("scheduling_facts") or (), previous=old)
+                          if retired and family == "policies" else None)
             if successors:
                 # A versioned update (rule.propose + policy.activate, grouping, or its Undo) retires the rule and
                 # activates its successors: adopted together, the obligation moves to them. Under needs_approval

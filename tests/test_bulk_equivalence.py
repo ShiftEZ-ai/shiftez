@@ -14,6 +14,7 @@ from apps.api.commands import command_roles, dispatch
 from apps.api.db import transaction
 from apps.api.serialization import json_value
 from packages.contracts import schemas as s
+from .governance_support import identity as add_identity
 from .unit_seed import SqliteScenarioPool, restore_scenario
 
 
@@ -128,6 +129,27 @@ def case(h, kind):
                          row and row["id"], row and row["revision"])[key]
 
     person = h.seed["people"][0]
+    if kind.startswith("closure."):
+        value = {"location_id": h.seed["locations"][0], "start": "2026-11-10T08:00:00+00:00",
+                 "end": "2026-11-10T10:00:00+00:00", "reason": REASON}
+        if kind == "closure.create":
+            return "coordinator", command(kind, value)
+        row = h.command("coordinator", "closure.create", value)["record"]
+        return "coordinator", command(kind, value if kind == "closure.update" else {}, row=row)
+    if kind.startswith("planning_group."):
+        from .test_planning_groups_drafts import group
+        row = group(h)
+        target = {"id": row["group_id"], "revision": row["revision"]}
+        if kind == "planning_group.update":
+            payload = {"definition": {**row["definition"], "name": "Equivalence planning group"}}
+        else:
+            updated = h.command("admin", "planning_group.update",
+                                {"definition": {**row["definition"], "name": "Equivalence planning group"},
+                                 "reason": REASON},
+                                row["group_id"], row["revision"])["group"]
+            target = {"id": updated["group_id"], "revision": updated["revision"]}
+            payload = {"version_id": row["id"]}
+        return "admin", command(kind, payload, target)
     if kind == "job.cancel":
         workspace = h.workspace("Bulk equivalence job")
         with transaction(h.app.state.engine, write=True) as db:
@@ -273,6 +295,7 @@ def case(h, kind):
     if kind.startswith(("role.", "identity.")):
         identity = h.seed["identities"]["auditor"]
         if kind.startswith("identity."):
+            add_identity(h, "replacement_auditor", ["auditor"])
             with transaction(h.app.state.engine) as db:
                 row = {"id": identity, "revision": db.get(m.Identity, identity).revision}
             if kind == "identity.enable":

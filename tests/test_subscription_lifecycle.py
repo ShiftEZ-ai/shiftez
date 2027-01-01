@@ -217,8 +217,8 @@ def test_null_lifecycle_state_derives_trialing_or_active_without_backfill(h):
         assert lifecycle.state(db, h.seed["organisation_id"]) == "past_due"
 
 
-def test_migration_0191_is_additive_and_declared():
-    path = safety.VERSIONS / "0191_subscription_lifecycle.py"
+def test_migration_0204_is_additive_and_declared():
+    path = safety.VERSIONS / "0204_subscription_lifecycle.py"
     assert safety.classification(path) == "additive"
     assert safety.declaration_errors(path) == []
     assert not safety.needs_confirmation(path)

@@ -7,7 +7,7 @@ import {helpHeading,keptListFailed,withIcon,el,field,select,check,emptyLine,week
 import {readFailed,unavailableNote} from './dom.js';  // a failed read (DL-045)
 import {overflowMore} from './dom.js';  // the one "+N" (DESIGN D8); the day's name says every wish
 import {fullNameOf} from './person_label.js';
-import {MAX_WISH_POINTS,WISH_KINDS,PATTERN_WISH_KINDS,WISH_RANGE_MAX_DAYS,type WishTypeSettings} from './generated.js';
+import {MAX_WISH_POINTS,WISH_KINDS,PATTERN_WISH_KINDS,WISH_RANGE_MAX_DAYS,type WishRepeat,type WishTypeSettings} from './generated.js';
 import {dateRange,dateValue,setDateValue} from './date_picker.js';
 import {get,command,newest,ApiError,readOutcome,sessionChanged,type ReadOutcome} from './api.js';
 import {dataTable} from './table_view.js';
@@ -155,14 +155,21 @@ export function wishTypeSettingsFields(stored:Record<string,WishTypeSettings>|un
 const POINT_CHOICES=20;
 /** The wish list, budget and duty types around one day, for one person (theirs only, for staff). */
 export const wishData=(day:string,person:string)=>get<WishList>(`/api/wishes?start=${shift(day,-40)}&end=${shift(day,40)}${person?'&person_id='+person:''}`);
-async function everyRota():Promise<Row[]>{
-  const found:Row[]=[];
-  for(let more=true;more;){const page=await get<{workspaces:Row[];total:number}>(`/api/workspaces?limit=100&offset=${found.length}`,{fresh:true});found.push(...page.workspaces);more=!!page.workspaces.length&&found.length<page.total;}
-  return found;
+async function rotasForRepeat({starts_on,ends_on}:WishRepeat):Promise<Row[]>{
+  const query=new URLSearchParams({limit:'100',start:starts_on});
+  // A wish includes its last day. The workspace filter excludes its end, and the last possible date has no successor.
+  if(ends_on&&ends_on<'9999-12-31')query.set('end',shift(ends_on,1));
+  const rotas:Row[]=[];
+  for(let offset=0;;){
+    const {workspaces,total}=await get<{workspaces:Row[];total:number}>(`/api/workspaces?${query}&offset=${offset}`,{fresh:true});
+    // Older servers may ignore the date filters. Count every returned row towards the next offset.
+    for(const w of workspaces)if(w.status==='draft'&&!w.archived_at&&w.ends_on>starts_on&&(!ends_on||w.starts_on<=ends_on))rotas.push(w);
+    offset+=workspaces.length;
+    if(!workspaces.length||offset>=total)return rotas;
+  }
 }
 export async function wishForRota(ctx:Context,wish:Row,done:()=>Promise<void>){
-  const [data,list]=await Promise.all([get<WishList>(`/api/wishes?person_id=${encodeURIComponent(wish.person_id)}`,{fresh:true}),everyRota()]);
-  const until=wish.repeat.ends_on as string|null,rotas=list.filter(w=>w.status==='draft'&&!w.archived_at&&w.ends_on>wish.repeat.starts_on&&(!until||w.starts_on<=until));
+  const [data,rotas]=await Promise.all([get<WishList>(`/api/wishes?person_id=${encodeURIComponent(wish.person_id)}`,{fresh:true}),rotasForRepeat(wish.repeat)]);
   const now=data.wishes.find(w=>w.id===wish.id)||wish,most=Math.min(data.max_points,data.budget_points);
   if(!rotas.length){showDialog('Change for one rota','',(body,close)=>{body.append(emptyLine('No draft rota covers this wish.'),el('div',{class:'form-footer'},button('Close',close,'secondary')));});return;}
   formDialog('Change for one rota',`${fullNameOf((ctx.catalogues.people||[]).find(p=>p.id===wish.person_id))||'Their'} · ${wishKindLabel(wish.kind)} · ${wishWhenParts(wish).join(' ')}. Other rotas keep the wish as it is.`,form=>{

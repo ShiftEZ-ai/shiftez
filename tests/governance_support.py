@@ -115,6 +115,22 @@ def transition(h, row, action, role="staff", payload=None, status=200, key=None)
                      row["id"], row["revision"], status=status, key=key)
 
 
+def assert_neutral_offer_error(error):
+    assert error['code'] == 'SWAP_INELIGIBLE'
+    assert error['message'] == "Can't take this duty."
+    assert error['details']['findings'] == [{'code': 'COLLEAGUE_NOT_FREE', 'message': error['message']}]
+
+
+def swap_refusal(h, publication_id, assignment_id, recipient_id):
+    """Check the underlying reason before staff redaction."""
+    from apps.api.services.swaps import Eligibility
+
+    with transaction(h.app.state.engine) as db:
+        result = Eligibility(db, db.get(m.Publication, publication_id)).recipient(assignment_id, recipient_id)
+    assert result['eligible'] is False
+    return result
+
+
 def swap_automation(h, prepare, publish):
     """Switch the department's automatic swap preparation and publication (both on by default)."""
     me = h.get("admin", "/api/me")

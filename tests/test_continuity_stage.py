@@ -1,0 +1,198 @@
+"""The coordinator stages exactly the checked workbook rows, through the real command writer."""
+import json
+from uuid import uuid4
+
+from sqlalchemy import select
+
+from apps.api import models as m
+from apps.api.db import transaction
+from packages.contracts import schemas as s
+
+from . import test_continuity_api as api
+from .test_continuity_api import download, edited, preview
+from .test_schedule_export import published_source
+from .unit_seed import fast_publish, fast_shift, fast_workspace
+
+pool, issued = api.pool, api.issued
+PRIVATE = 'Synthetic private worksheet value'
+KIND = 'publication.changes.stage'
+
+
+def stage(h, data, review, rows, *, key=None, status=200, role='coordinator', **fields):
+    selection = {'fingerprint': review['fingerprint'], 'rows': rows, **fields}
+    response = h.client(role).post(s.CONTINUITY_STAGE_PATH, files={'file': (PRIVATE, data)},
+        data={'selection': json.dumps(selection)}, headers={'idempotency-key': key or str(uuid4())})
+    assert response.status_code == status, response.text
+    assert PRIVATE not in response.text
+    return response.json() if status == 200 else response.json()['error']
+
+
+def untouched(h, source, shifts):
+    assert h.get('coordinator', '/api/publications/' + source['id'])['snapshot']['shifts'] == shifts
+    with transaction(h.app.state.engine) as db:
+        assert not db.scalar(select(m.PublicationChangeList.id))
+        assert not db.scalar(select(m.Workspace.id).where(m.Workspace.base_publication_id == source['id']))
+        assert not db.scalar(select(m.CommandReceipt.id).where(m.CommandReceipt.command_kind == KIND))
+        assert not db.scalar(select(m.DefinitionHistory.id).where(m.DefinitionHistory.kind == 'publication_change_lists'))
+
+
+def test_draft_preserves_history_replays_once_and_undo_uses_the_same_list(issued, caplog):
+    h, source, shifts = issued
+    original = download(h, source)
+    data = edited(original, H2='Th', I2='Replace', H3='Th', I3='Replace')
+    review, key = preview(h, data), str(uuid4())
+    rows = [{'row': 3, 'decision': 'sick'}, {'row': 2, 'decision': 'not_absent'}]
+    result = stage(h, data, review, rows, key=key)
+    assert result['publication_id'] == source['id'] and result['staged_rows'] == [2, 3]
+    assert result['held_rows'] == result['issue_rows'] == result['unselected_rows'] == []
+    cover, absent = result['changes']
+    assert cover['kind'] == 'replace' and cover['person_id'] == h.seed['people'][2] and not cover['records_absence']
+    assert absent['kind'] == 'replace' and absent['records_absence']
+    assert result['workspace']['status'] == cover['status'] == absent['status'] == 'draft'
+    assert h.get('coordinator', '/api/publications/' + source['id'])['snapshot']['shifts'] == shifts
+    assert result == stage(h, data, review, rows, key=key)
+    assert h.get('coordinator', '/api/commands/' + key)['result'] == result
+    for file, choices in [(original, rows), (data, rows[:1])]:
+        assert stage(h, file, review, choices, key=key, status=409)['code'] == 'IDEMPOTENCY_CONFLICT'
+    assert stage(h, data, review, rows, status=409)['code'] == 'CONTINUITY_STALE'
+    with transaction(h.app.state.engine) as db:
+        receipt, = db.scalars(select(m.CommandReceipt).where(m.CommandReceipt.command_kind == KIND))
+        audit, = db.scalars(select(m.AuditEvent).where(m.AuditEvent.action == KIND))
+        assert audit.actor_id == receipt.actor_id == h.seed['identities']['coordinator']
+        assert audit.target_id == source['id'] and audit.detail['receipt_id'] == receipt.id == result['receipt_id']
+        assert PRIVATE not in str([receipt.result, audit.reason, audit.detail, [vars(record) for record in caplog.records]])
+        assert not db.scalar(select(m.Availability.id).where(m.Availability.kind == 'actual_absence'))
+    undone = h.command('coordinator', 'publication.change.undo', {'change_id': absent['id'], 'reason': 'Undo'},
+                       target=source['id'], revision=result['workspace']['revision'])
+    assert [c['status'] for c in undone['changes']] == ['draft', 'withdrawn']
+
+
+def test_empty_invalid_or_changed_selections_cannot_forge_duties_or_decisions(issued):
+    h, source, shifts = issued
+    original = download(h, source)
+    data = edited(original, H2='Th', I2='Replace', I3='Absent')
+    review = preview(h, data)
+    choice = {'row': 2, 'decision': 'other'}
+    blank = preview(h, original)
+    for file, seen, rows in [
+        (original, blank, [choice]), (data, review, []), (data, review, [choice, choice]),
+        (data, review, [choice, {'row': 7}]), (data, review, [{'row': 2}]), (data, review, [{'row': 3}]),
+        (data, review, [{'row': 3, 'decision': 'not_absent'}]), (data, review, [{**choice, 'decision': PRIVATE}]),
+        (data, review, [{**choice, 'row': '2'}]), (data, review, [{**choice, 'person_id': h.seed['people'][1]}]),
+    ]:
+        error = stage(h, file, seen, rows, status=422)
+        assert error['code'] in {'CONTINUITY_SELECTION', 'ABSENCE_DECISION_REQUIRED'}
+    assert stage(h, data, review, [choice], target_id=source['id'], status=422)['code'] == 'CONTINUITY_SELECTION'
+    for changed in (edited(original, H2='Third', I2='Replace', I3='Absent'), original):
+        assert stage(h, changed, review, [choice], status=409)['code'] == 'CONTINUITY_STALE'
+    untouched(h, source, shifts)
+
+
+def test_authorization_upload_and_command_guards_precede_any_staging(issued):
+    h, source, shifts = issued
+    data = edited(download(h, source), H2='Th', I2='Extra')
+    review = preview(h, data)
+    assert stage(h, data, review, [{'row': 2, 'decision': 'other'}], status=422)['code'] == 'ABSENCE_DECISION_REQUIRED'
+    assert stage(h, data, review, [{'row': 2}], status=403, role='staff')['code'] == 'FORBIDDEN'
+    client = h.client('coordinator')
+    files = {'file': (PRIVATE, data)}
+    form = {'selection': json.dumps({'fingerprint': review['fingerprint'], 'rows': [{'row': 2}]})}
+    for headers, status in [({}, 428), ({'x-csrf-token': ''}, 403),
+                            ({'content-length': str(2 * s.SCORE_CHECK_LIMITS['file_bytes'])}, 413)]:
+        assert client.post(s.CONTINUITY_STAGE_PATH, files=files, data=form, headers=headers).status_code == status
+    duplicate = form['selection'].replace('"row": 2', '"row": 3, "row": 2')
+    for fields in [{}, {'selection': PRIVATE}, {**form, 'person_id': PRIVATE}, {'selection': duplicate}]:
+        response = client.post(s.CONTINUITY_STAGE_PATH, files=files, data=fields)
+        assert response.status_code == 422 and PRIVATE not in response.text
+    assert h.command('coordinator', KIND, form, status=422)['error']['code'] == 'UPLOAD_MULTIPART'
+    untouched(h, source, shifts)
+    result = stage(h, data, review, [{'row': 2}])
+    assert result['changes'][0]['kind'] == 'add' and result['changes'][0]['person_id'] == h.seed['people'][2]
+
+
+def test_combined_mandatory_rest_failure_rolls_back_every_row(issued):
+    h, source, shifts = issued
+    rule = h.policy({'kind': 'min_rest', 'hours': 24}, {})
+    data = edited(download(h, source), H2='Th', I2='Replace', H3='Th', I3='Replace')
+    review = preview(h, data)
+    assert [r['row'] for r in review['changed']] == [2, 3]
+    error = stage(h, data, review, [{'row': n, 'decision': 'not_absent'} for n in (2, 3)], status=422)
+    assert error['code'] == 'VALIDATION_FAILED'
+    assert any(f['code'] == 'MIN_REST' and f['rule_id'] == rule['id'] for f in error['details']['findings'])
+    untouched(h, source, shifts)
+
+
+def test_changed_safety_and_held_rows_are_rechecked(issued):
+    h, source, shifts = issued
+    source_file = download(h, source)
+    data = edited(source_file, H2='Th', I2='Replace', I3='Absent')
+    early = preview(h, data)
+    first, second = [{'row': n, 'decision': 'other'} for n in (2, 3)]
+    h.command('coordinator', 'availability.record', {'person_id': h.seed['people'][2], 'start': shifts[0]['start'],
+        'end': shifts[0]['end'], 'kind': 'actual_absence', 'private_reason': 'Synthetic absence'})
+    assert stage(h, data, early, [second], status=409)['code'] == 'CONTINUITY_STALE'
+    current = preview(h, data)
+    assert current['held'][0]['row'] == 2
+    assert stage(h, data, current, [first, second], status=422)['code'] == 'CONTINUITY_SELECTION'
+    untouched(h, source, shifts)
+    assert stage(h, data, current, [second])['held_rows'] == [2]
+
+
+def test_only_selected_rows_and_no_private_file_data_in_receipts(issued, caplog):
+    h, source, _ = issued
+    data = edited(download(h, source), H2=PRIVATE, I2='Replace', I3='Absent')
+    current = preview(h, data)
+    result = stage(h, data, current, [{'row': 3, 'decision': 'emergency'}])
+    assert result['issue_rows'] == [2] and result['staged_rows'] == [3]
+    with transaction(h.app.state.engine) as db:
+        receipt = db.get(m.CommandReceipt, result['receipt_id'])
+        audit, = db.scalars(select(m.AuditEvent).where(m.AuditEvent.action == KIND))
+        assert PRIVATE not in str([receipt.result, audit.reason, audit.detail, [vars(record) for record in caplog.records]])
+
+
+def test_linked_rows_cannot_split_or_restage_unsent_work(h):
+    w = fast_shift(h, fast_workspace(h), people=h.seed['people'][:2])['workspace']
+    pub = fast_publish(h, w)['publication_id']
+    data = edited(download(h, published_source(h, pub)), I2='Absent', I3='Absent')
+    review = preview(h, data)
+    assert review['changed'][0]['related_rows'] == [2, 3]
+    rows = [{'row': n, 'decision': 'sick'} for n in (2, 3)]
+    assert stage(h, data, review, rows[:1], status=422)['code'] == 'CONTINUITY_RELATED'
+    assert not h.get('coordinator', f'/api/publications/{pub}/pending-changes')['workspace']
+    result = stage(h, data, review, rows)
+    assert result['staged_rows'] == [2, 3]
+    assert stage(h, data, preview(h, data), rows, status=409)['code'] == 'CONTINUITY_BLOCKED'
+
+
+def test_mixed_uncovered_draft_is_refused_and_other_pending_changes_stay_separate(issued):
+    h, source, shifts = issued
+    data = edited(download(h, source), H2='Th', I2='Replace', I3='Absent')
+    review = preview(h, data)
+    rows = [{'row': 2, 'decision': 'not_absent'}, {'row': 3, 'decision': 'sick'}]
+    error = stage(h, data, review, rows, status=422)
+    assert error['code'] == 'VALIDATION_FAILED'
+    assert any(f['code'] == 'COVERAGE_GAP' for f in error['details']['findings'])
+    untouched(h, source, shifts)
+    first = stage(h, data, review, rows[:1])
+    assert first['unselected_rows'] == [3]
+    refreshed = preview(h, data)
+    assert refreshed['stage_blocker'] == 'unsent_changes' and refreshed['changed'][0]['row'] == 3
+    assert stage(h, data, refreshed, rows[1:], status=409)['code'] == 'CONTINUITY_BLOCKED'
+    pending = h.get('coordinator', '/api/publications/' + source['id'] + '/pending-changes')
+    assert [c['id'] for c in pending['changes']] == [first['changes'][0]['id']]
+
+
+def test_overlapping_transfer_needs_both_rows_and_no_absence(h):
+    source, _ = api.issue(h, overlap=True)
+    pub = source['id']
+    first, _, third = h.seed['people']
+    data = edited(download(h, source), H2='Third', I2='Replace', H3='First', I3='Extra')
+    review = preview(h, data)
+    assert [r['related_rows'] for r in review['changed']] == [[2, 3], [2, 3]]
+    join = {'row': 3}
+    assert stage(h, data, review, [join], status=422)['code'] == 'CONTINUITY_RELATED'
+    error = stage(h, data, review, [{'row': 2, 'decision': 'sick'}, join], status=422)
+    assert error['code'] == 'VALIDATION_FAILED'
+    assert not h.get('coordinator', f'/api/publications/{pub}/pending-changes')['workspace']
+    result = stage(h, data, review, [{'row': 2, 'decision': 'not_absent'}, join])
+    assert [(c['kind'], c['person_id']) for c in result['changes']] == [('replace', third), ('add', first)]

@@ -90,6 +90,7 @@ export type ConflictingPlacement = { "addition_indexes": Array<number>; "bundle_
 export type ContactDialPart = { "dial_target"?: string | null; "value": string; };
 export type ContinuationPreview = { "earlier_revision": number; "later_revision": number; "solver_status": "OPTIMAL" | "FEASIBLE" | "INFEASIBLE" | "UNKNOWN" | "MODEL_INVALID"; "status": "feasible" | "requirements_conflict" | "inconclusive"; };
 export type ContinuationPreviewInput = { "earlier_revision": number; "later_revision": number; "later_workspace_id": string; "proposal": GenerationApply; };
+export type ContinuityStaged = { "absence_can_publish_uncovered": boolean; "absence_open_points": Array<{ [key: string]: unknown; }>; "activity"?: number | null; "changes": Array<{ [key: string]: unknown; }>; "held_rows": Array<number>; "inputs_moved"?: boolean | null; "issue_rows": Array<number | null>; "publication_id": string; "receipt_id"?: string | null; "staged_rows": Array<number>; "stopping": Array<{ [key: string]: unknown; }>; "unselected_rows": Array<number>; "urgent_route": { [key: string]: unknown; }; "workspace": { [key: string]: unknown; }; };
 export type DateSetEntry = { "first_day": string; "fixed_duration"?: boolean; "id"?: string; "last_day": string; "last_day_of_month"?: boolean; "name": string; "overrides"?: Array<DateSetOverride>; "repeat"?: "once" | "yearly_gregorian" | "yearly_hijri"; "start_year"?: number | null; };
 export type DateSetMarker = { "entry_id": string; "name": string; "set_id": string; "set_name": string; };
 export type DateSetOverride = { "first_day": string; "last_day": string; "year": number; };
@@ -1206,6 +1207,9 @@ export interface ApiPaths {
   };
   "/api/rules/duty-staffing-proposals": {
     GET: { parameters: Array<{ [key: string]: unknown; }>; request: undefined; response: HTTPValidationError; };
+  };
+  "/api/schedule/continuity/stage": {
+    POST: { parameters: Array<{ [key: string]: unknown; }>; request: undefined; response: ContinuityStaged; };
   };
   "/api/schedule/days": {
     GET: { parameters: Array<{ [key: string]: unknown; }>; request: undefined; response: HTTPValidationError; };

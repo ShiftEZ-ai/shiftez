@@ -18,6 +18,7 @@ import httpx
 from pydantic import BaseModel, ConfigDict
 
 from packages.contracts.media_limits import MEDIA_LIMITS
+from packages.domain.serialization import strict_json_loads
 from .. import data_crypto
 from . import score_check_isolation as isolation
 
@@ -395,21 +396,6 @@ def _request(profile, prompt, files, schema, key, repair):
     return body, headers, mode
 
 
-def _json_loads(value):
-    def pairs(items):
-        result = {}
-        for key, item in items:
-            if key in result:
-                raise ValueError
-            result[key] = item
-        return result
-
-    def invalid_constant(value):
-        raise ValueError
-
-    return json.loads(value, object_pairs_hook=pairs, parse_constant=invalid_constant)
-
-
 def _reply(payload, mode):
     if mode == "anthropic":
         tools = [block for block in payload["content"] if block.get("type") == "tool_use"]
@@ -424,14 +410,14 @@ def _reply(payload, mode):
         parts = [part for item in payload["output"] if item.get("type") == "message" for part in item["content"]]
         if len(parts) != 1 or parts[0].get("type") != "output_text":
             raise ValueError
-        return _json_loads(parts[0]["text"])
+        return strict_json_loads(parts[0]["text"])
     choices = payload["choices"]
     if len(choices) != 1 or choices[0].get("finish_reason") != "stop":
         raise ValueError
     message = choices[0]["message"]
     if message.get("refusal") or message.get("tool_calls"):
         raise ValueError
-    return _json_loads(message["content"])
+    return strict_json_loads(message["content"])
 
 
 def _usage(payload, mode):
@@ -513,7 +499,7 @@ def extract(profile, prompt, files, schema, *, settings, audit, validate=None, t
         try:
             data = _send(endpoint, headers, body, timeout, _value(profile, "allow_private_endpoint", False), transport)
             try:
-                payload = _json_loads(data)
+                payload = strict_json_loads(data)
                 usage = _usage(payload, mode)
                 result = _reply(payload, mode)
                 if not isinstance(result, dict):

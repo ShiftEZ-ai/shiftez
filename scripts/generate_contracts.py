@@ -81,6 +81,7 @@ CLASSES += [s.ScoreImport, s.ImportCheck, s.ImportMatch, s.ImportMatches, s.Benc
             s.AiSettings, s.AiEnabledInput, s.ScoreProviderChoice, s.ScoreProviderChoices]
 CLASSES += [s.PublicationChangeInput, s.PublicationChangeUndo, s.PublicationChangesSubmit, s.AbsenceReportInput, s.AbsenceReportSettingsInput, s.OwnAbsenceReportSummary]
 CLASSES += [s.PublicationAudiencePreview, s.PublicationChangeReach]
+CLASSES += [s.ContinuitySelection, s.ContinuityStageUpload, s.ContinuityStaged]
 CLASSES += [s.SelectionPreview, s.RankedTurnPage, s.ContinuationPreviewInput, s.ContinuationPreview]
 CLASSES += [s.SupervisorOptionsInput, s.SupervisorOptionsResult]
 CLASSES += [s.CalendarResponse, s.ScheduleWindow, s.ScheduleExportInput, s.DepartmentContentPage, s.RequestListPage,
@@ -406,6 +407,7 @@ def render():
     content += "export const EVENT_OCCURRENCE_RANGE_MAX_DAYS = " + str(s.EVENT_OCCURRENCE_RANGE_MAX_DAYS) + " as const;\n"
     content += "export const SCHEDULE_SESSIONS_MAX_DAYS = " + str(s.SCHEDULE_SESSIONS_MAX_DAYS) + " as const;\n"
     content += "export const AVAILABILITY_RANGE_MAX_DAYS = " + str(s.AVAILABILITY_RANGE_MAX_DAYS) + " as const;\n"
+    content += "export const CONTINUITY_STAGE_PATH = " + json.dumps(s.CONTINUITY_STAGE_PATH) + " as const;\n"
     content += "export const SCHEDULE_EXPORT_PATH = " + json.dumps(s.SCHEDULE_EXPORT_PATH) + " as const;\n"
     content += "export const SCHEDULE_EXPORT_MAX_SHIFTS = " + str(s.SCHEDULE_EXPORT_MAX_SHIFTS) + " as const;\n"
     # The condition fields a tag may stand in, and the kind of its members each reads (packages/domain/conditions.py).

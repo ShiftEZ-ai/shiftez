@@ -43,6 +43,8 @@ EXPECTED = {
     # A preview reports what each line would do; another revision and unknown people are findings, not refusals.
     ('POST', '/api/commands/preview'): {**LEFT_OUT, 'stale': (200, None), 'limited': ALL - roles('coordinator')},
     ('POST', '/api/account/password'): {'own_scope': dict.fromkeys(NEIGHBOURS, (409, 'ACCOUNT_NOT_MANAGED'))},
+    # The publication reference is inside the multipart file, invisible to named_records.
+    ('POST', '/api/schedule/continuity/stage'): {'own_scope': dict.fromkeys(NEIGHBOURS, (404, 'NOT_FOUND'))},
     ('POST', '/api/ui-preference'): ELSEWHERE,
     ('POST', '/api/v1/commands'): ELSEWHERE,
     ('POST', '/api/catalogue/preview'): {'allowed': ADMIN},  # a clinic; the route also previews records other roles edit

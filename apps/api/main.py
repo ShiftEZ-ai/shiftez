@@ -152,7 +152,7 @@ class BodyLimitMiddleware:
             elif path == "/api/score-imports" or (
                     path.startswith("/api/score-imports/") and path.endswith("/sources")):
                 maximum = s.SCORE_CHECK_LIMITS["upload_body_bytes"]
-            elif path == "/api/bulk/leave-file":
+            elif path in ("/api/bulk/leave-file", s.CONTINUITY_STAGE_PATH):
                 maximum = s.SCORE_CHECK_LIMITS["file_bytes"] + 64 * 1024
             elif path == "/api/system/monitor-events":
                 maximum = s.MONITOR_LIMITS["body_bytes"]
@@ -6467,10 +6467,33 @@ def create_app(settings: Settings | None = None, engine=None):
             enforce(engine, "account-commands", [subject], 60, 3600,
                     "Too many account changes in a short time; try again later", deadline=deadline)
 
+    @app.post(s.CONTINUITY_STAGE_PATH, response_model=s.ContinuityStaged,
+              openapi_extra={"requestBody": {"required": True, "content": {
+                  "multipart/form-data": {"schema": s.ContinuityStageUpload.model_json_schema()}}}})
+    async def continuity_stage(request: Request):
+        from .services import continuity, continuity_stage
+        request.state.database.write_intent = True
+        token = request.cookies.get(cookie_name)
+
+        def authorize():
+            limit_command_request(token)
+            with transaction(engine) as db:
+                require_permission(actor_for(request, db, write=True), "planning.draft")
+
+        def stage(data, selection):
+            command = continuity_stage.prepare(data, selection)
+            return execute(engine, settings, token, request.headers.get("x-csrf-token"),
+                           request.headers.get("idempotency-key"), command, request.state.correlation_id)
+
+        await run_in_threadpool(authorize)
+        require(not request.query_params, "SCHEMA_INVALID", "Send only the workbook and reviewed rows")
+        data, selection = await continuity.upload(request, selection=True)
+        return await run_in_threadpool(stage, data, selection)
+
     @app.post("/api/commands")
     async def command_endpoint(command: s.Command, request: Request):
         request.state.database.write_intent = True
-        require(command.kind not in {'score_import.upload', 'score_import.add_files', 'score_check.upload'},
+        require(command.kind not in {'publication.changes.stage', 'score_import.upload', 'score_import.add_files', 'score_check.upload'},
                 'UPLOAD_MULTIPART', 'Upload files through the multipart import endpoints')
         fields = {"correlation_id": request.state.correlation_id, "command_kind": logged_command_kind(command.kind)}
         queued = time.monotonic()

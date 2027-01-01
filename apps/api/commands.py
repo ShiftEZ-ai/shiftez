@@ -244,6 +244,9 @@ def dispatch(db, actor, command, settings, *, github_check=None, github_export=N
         if command.kind.endswith('.undo'):
             return pwa.rollback(db, actor, command)
         return pwa.queue_test(db, actor, command, settings)
+    if command.kind == "publication.changes.stage":
+        from .services import continuity_stage
+        return continuity_stage.stage(db, actor, command)
     if command.kind.startswith("publication.change") or command.kind == "absence_report.settings":
         from .services import published_changes
         return published_changes.command(db, actor, command, settings)
@@ -1509,6 +1512,8 @@ def _execute(engine, settings, token, csrf, idempotency_key, command, correlatio
             if (command.kind in {'account.invite', 'identity.bind', 'role.grant', 'policy.create', 'rule.propose'}
                     or command.kind == 'availability.record' and result['record'].get('self_approved')):
                 target_id = result['record']['id']
+            elif command.kind == 'publication.changes.stage':
+                target_id = result['publication_id']
             elif command.kind == 'date_set.copy_next_year' or command.kind.startswith(('planning_group.', 'planning.settings')):
                 target_id = made.get('id')
             else:

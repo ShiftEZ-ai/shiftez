@@ -70,7 +70,7 @@ _COMMON_WRITER = (
 
 # These boundaries use execute(), which creates the idempotent command receipt and its audit event.
 _COMMAND_RECEIPT = (
-    *_keys("POST", "/api/feedback", "/api/catalogue/preview",
+    *_keys("POST", "/api/feedback", "/api/catalogue/preview", "/api/schedule/continuity/stage",
            "/api/planner/supervisor-options", "/api/planner/selection-preview",
            "/api/planner/continuation-preview", "/api/workspaces/{workspace_id}/reconcile-closures",
            "/api/commands", "/api/v1/commands", "/api/account-onboarding/apply"),

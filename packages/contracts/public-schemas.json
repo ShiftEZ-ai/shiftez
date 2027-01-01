@@ -122634,6 +122634,228 @@
     "title": "PublicationChangeReach",
     "type": "object"
   },
+  "ContinuitySelection": {
+    "$defs": {
+      "ContinuityChoice": {
+        "additionalProperties": false,
+        "properties": {
+          "row": {
+            "minimum": 2,
+            "title": "Row",
+            "type": "integer"
+          },
+          "decision": {
+            "anyOf": [
+              {
+                "enum": [
+                  "sick",
+                  "leave",
+                  "emergency",
+                  "other"
+                ],
+                "type": "string"
+              },
+              {
+                "const": "not_absent",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Decision"
+          }
+        },
+        "required": [
+          "row"
+        ],
+        "title": "ContinuityChoice",
+        "type": "object"
+      }
+    },
+    "additionalProperties": false,
+    "properties": {
+      "fingerprint": {
+        "pattern": "^[a-f0-9]{64}$",
+        "title": "Fingerprint",
+        "type": "string"
+      },
+      "rows": {
+        "items": {
+          "$ref": "#/$defs/ContinuityChoice"
+        },
+        "maxItems": 500,
+        "minItems": 1,
+        "title": "Rows",
+        "type": "array"
+      }
+    },
+    "required": [
+      "fingerprint",
+      "rows"
+    ],
+    "title": "ContinuitySelection",
+    "type": "object"
+  },
+  "ContinuityStageUpload": {
+    "additionalProperties": false,
+    "properties": {
+      "file": {
+        "format": "binary",
+        "maxLength": 10485760,
+        "minLength": 1,
+        "title": "File",
+        "type": "string"
+      },
+      "selection": {
+        "description": "JSON-encoded ContinuitySelection",
+        "title": "Selection",
+        "type": "string"
+      }
+    },
+    "required": [
+      "file",
+      "selection"
+    ],
+    "title": "ContinuityStageUpload",
+    "type": "object"
+  },
+  "ContinuityStaged": {
+    "additionalProperties": false,
+    "properties": {
+      "publication_id": {
+        "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+        "title": "Publication Id",
+        "type": "string"
+      },
+      "staged_rows": {
+        "items": {
+          "type": "integer"
+        },
+        "title": "Staged Rows",
+        "type": "array"
+      },
+      "unselected_rows": {
+        "items": {
+          "type": "integer"
+        },
+        "title": "Unselected Rows",
+        "type": "array"
+      },
+      "held_rows": {
+        "items": {
+          "type": "integer"
+        },
+        "title": "Held Rows",
+        "type": "array"
+      },
+      "issue_rows": {
+        "items": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "title": "Issue Rows",
+        "type": "array"
+      },
+      "workspace": {
+        "additionalProperties": true,
+        "title": "Workspace",
+        "type": "object"
+      },
+      "changes": {
+        "items": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "title": "Changes",
+        "type": "array"
+      },
+      "urgent_route": {
+        "additionalProperties": true,
+        "title": "Urgent Route",
+        "type": "object"
+      },
+      "stopping": {
+        "items": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "title": "Stopping",
+        "type": "array"
+      },
+      "absence_open_points": {
+        "items": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "title": "Absence Open Points",
+        "type": "array"
+      },
+      "absence_can_publish_uncovered": {
+        "title": "Absence Can Publish Uncovered",
+        "type": "boolean"
+      },
+      "receipt_id": {
+        "anyOf": [
+          {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Receipt Id"
+      },
+      "activity": {
+        "anyOf": [
+          {
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Activity"
+      },
+      "inputs_moved": {
+        "anyOf": [
+          {
+            "type": "boolean"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Inputs Moved"
+      }
+    },
+    "required": [
+      "publication_id",
+      "staged_rows",
+      "unselected_rows",
+      "held_rows",
+      "issue_rows",
+      "workspace",
+      "changes",
+      "urgent_route",
+      "stopping",
+      "absence_open_points",
+      "absence_can_publish_uncovered"
+    ],
+    "title": "ContinuityStaged",
+    "type": "object"
+  },
   "SelectionPreview": {
     "$defs": {
       "RankedTurnDates": {

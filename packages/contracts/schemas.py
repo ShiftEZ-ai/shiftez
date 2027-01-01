@@ -8513,8 +8513,11 @@ class PublicationChangeUndo(Decision):
     change_id: ID
 
 
+PUBLICATION_CHANGE_LIMIT = 500
+
+
 class PublicationChangesSubmit(Decision):
-    change_ids: list[ID] | None = Field(default=None, min_length=1, max_length=500)
+    change_ids: list[ID] | None = Field(default=None, min_length=1, max_length=PUBLICATION_CHANGE_LIMIT)
     urgency: Literal['routine', 'urgent'] = 'routine'
 
 
@@ -16144,6 +16147,41 @@ class ScheduleExportPublished(Schema):
     sequence: int = Field(ge=1, strict=True)
     current: bool = Field(strict=True)
     in_force_until: date
+
+
+CONTINUITY_STAGE_PATH = "/api/schedule/continuity/stage"
+
+
+class ContinuityChoice(Schema):
+    row: int = Field(ge=2, strict=True)
+    decision: AbsenceCategory | Literal["not_absent"] | None = None
+
+
+class ContinuitySelection(Schema):
+    fingerprint: Sha256
+    rows: list[ContinuityChoice] = Field(min_length=1, max_length=PUBLICATION_CHANGE_LIMIT)
+
+
+class ContinuityStageUpload(Schema):
+    file: bytes = Field(min_length=1, max_length=SCORE_CHECK_LIMITS["file_bytes"], repr=False)
+    selection: str = Field(description="JSON-encoded ContinuitySelection", repr=False)
+
+
+class ContinuityStaged(Schema):
+    publication_id: ID
+    staged_rows: list[int]
+    unselected_rows: list[int]
+    held_rows: list[int]
+    issue_rows: list[int | None]
+    workspace: dict[str, Any]
+    changes: list[dict[str, Any]]
+    urgent_route: dict[str, Any]
+    stopping: list[dict[str, Any]]
+    absence_open_points: list[dict[str, Any]]
+    absence_can_publish_uncovered: bool
+    receipt_id: ID | None = None
+    activity: int | None = None
+    inputs_moved: bool | None = None
 
 
 class ScheduleExportRange(Schema):

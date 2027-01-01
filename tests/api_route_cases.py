@@ -672,6 +672,19 @@ def _(h, method, path):
                 path={'catalogue_id': 'workload_limit'})
 
 
+@route('POST /api/schedule/continuity/stage')
+def _(h, method, path):
+    from .test_continuity_api import download, edited, preview
+    from .test_schedule_export import published_source
+    from .unit_seed import fast_publish, fast_shift, fast_workspace
+    pub = fast_publish(h, fast_shift(h, fast_workspace(h))['workspace'])['publication_id']
+    data = edited(download(h, published_source(h, pub)), I2='Absent')
+    selection = s.ContinuitySelection(fingerprint=preview(h, data)['fingerprint'],
+                                      rows=[s.ContinuityChoice(row=2, decision='sick')])
+    return Send('coordinator', options={'files': {'file': ('rota.xlsx', data)},
+                                        'data': {'selection': selection.model_dump_json()}})
+
+
 # ---- Score imports: the multipart form of score_import.upload and score_import.add_files ----
 
 @route('POST /api/score-imports', 'POST /api/score-imports/{import_id}/sources')

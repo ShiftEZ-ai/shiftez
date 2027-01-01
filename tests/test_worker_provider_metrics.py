@@ -18,6 +18,7 @@ from apps.api.services import pwa_transport as transport
 from apps.api.settings import Settings
 from apps.worker import email_delivery as email, main as worker, metrics_server, push_delivery as push
 from packages.contracts.schemas import EmailSettings
+from .delivery_cleanup_support import http_cleanup_failure, smtp_quit_failure
 
 TOKEN = "synthetic-worker-metrics-bearer-value"
 SETTINGS = Settings(environment="test", metrics_token=TOKEN)
@@ -87,14 +88,46 @@ def test_smtp_counts_tls_handshake_but_not_local_setup_or_quit_after_acceptance(
     assert_counts(registry.render())
     client = relay.return_value.__enter__.return_value
     client.starttls.side_effect = [email.ssl.SSLError("private-handshake"), None]
+    relay.return_value.__exit__.side_effect = smtplib.SMTPResponseException(500, b"private-quit")
     with pytest.raises(email.DeliveryError, match="SMTP_TLS_FAILED"):
         email.send_smtp(None, RECIPIENT, EmailMessage(), config, SETTINGS)
     assert_counts(registry.render(), smtp=1)
     client.send_message.return_value = {}
-    relay.return_value.__exit__.side_effect = smtplib.SMTPResponseException(500, b"private-quit")
-    with pytest.raises(email.DeliveryError, match="SMTP_REJECTED"):
-        email.send_smtp(None, RECIPIENT, EmailMessage(), config, SETTINGS)
+    email.send_smtp(None, RECIPIENT, EmailMessage(), config, SETTINGS)
+    client.send_message.assert_called_once()
     assert_counts(registry.render(), smtp=1)
+
+
+def assert_cleanup(caplog, provider):
+    records = [r for r in caplog.records if r.getMessage() == "delivery_cleanup_failed"]
+    assert [r.provider for r in records] == [provider]
+    assert records[0].exc_info is None
+    assert "private" not in str(vars(records[0])) and TOKEN not in caplog.text
+
+
+@pytest.mark.parametrize("result, code, retry", [
+    ({}, None, False),
+    ({RECIPIENT.address: (450, b"private-refusal")}, "SMTP_RECIPIENT_REJECTED", True),
+    (smtplib.SMTPRecipientsRefused({RECIPIENT.address: (550, b"private")}), "SMTP_RECIPIENT_REJECTED", False),
+    (smtplib.SMTPServerDisconnected("private-socket"), "SMTP_UNAVAILABLE", True),
+    (smtplib.SMTPDataError(451, b"private-data"), "SMTP_REJECTED", True),
+])
+def test_signup_smtp_outcome_survives_failed_quit(registry, monkeypatch, caplog, result, code, retry):
+    relay = smtp_quit_failure(monkeypatch, result)
+    message = EmailMessage()
+    message.set_content("private-token")
+    recipient = SimpleNamespace(address=RECIPIENT.address)
+    if code:
+        with pytest.raises(email.DeliveryError) as caught:
+            email.send_smtp(None, recipient, message, MAIL, SETTINGS)
+        assert (str(caught.value), caught.value.retry) == (code, retry)
+    else:
+        email.send_smtp(None, recipient, message, MAIL, SETTINGS)
+    relay.send_message.assert_called_once_with(message, from_addr=MAIL.sender_address, to_addrs=[recipient.address])
+    relay.docmd.assert_called_once_with("QUIT")
+    relay.close.assert_called_once()
+    assert_counts(registry.render(), smtp=int(bool(code)))
+    assert_cleanup(caplog, "smtp")
 
 
 def test_graph_only_counts_failed_sendmail_calls(registry, monkeypatch):
@@ -119,22 +152,50 @@ def test_graph_only_counts_failed_sendmail_calls(registry, monkeypatch):
     assert_counts(registry.render(openmetrics=True), microsoft=3)
 
 
-@pytest.mark.parametrize("result, failures", [(429, 1), (202, 0), (httpx.ReadTimeout("private-timeout"), 1)])
-def test_graph_send_result_survives_client_cleanup_error(registry, monkeypatch, result, failures):
-    client = httpx.Client
-    send = Mock(side_effect=[httpx.Response(result) if isinstance(result, int) else result])
-    inner = httpx.MockTransport(send)
-    monkeypatch.setattr(inner, "close", Mock(side_effect=OSError("private-cleanup")))
-    monkeypatch.setattr(httpx, "Client", lambda **kw: client(transport=inner, **kw))
-    monkeypatch.setattr(email.mailboxes, "access_token", lambda *args: "private-token")
-    with pytest.raises(OSError, match="private-cleanup"):
+@pytest.mark.parametrize("result, code, retry, draft, fail_stream, fail_client", [
+    (202, None, False, False, False, True),
+    (202, None, False, False, True, False),
+    (202, None, False, False, True, True),
+    (429, "GRAPH_THROTTLED", True, False, True, True),
+    (403, "MAILBOX_UNAVAILABLE", False, True, True, False),
+    (400, "GRAPH_REJECTED", False, False, False, True),
+    (503, "GRAPH_UNAVAILABLE", True, False, True, True),
+    (httpx.ReadTimeout("private-timeout"), "GRAPH_UNAVAILABLE", True, False, False, True),
+])
+def test_graph_result_survives_cleanup(registry, monkeypatch, caplog, result, code, retry, draft,
+                                       fail_stream, fail_client):
+    send, stream, close = http_cleanup_failure(monkeypatch, "microsoft", result,
+                                              fail_stream=fail_stream, fail_client=fail_client)
+    if code:
+        with pytest.raises(email.DeliveryError) as caught:
+            email.send_microsoft(None, RECIPIENT, EmailMessage(), MAIL, SETTINGS)
+        error = caught.value
+        assert (str(error), error.retry, error.draft) == (code, retry, draft)
+        assert error.retry_after == (120 if result == 429 else 0)
+    else:
         email.send_microsoft(None, RECIPIENT, EmailMessage(), MAIL, SETTINGS)
     send.assert_called_once()
-    assert_counts(registry.render(), microsoft=failures)
+    close.assert_called_once()
+    assert stream.close.call_count == int(isinstance(result, int))
+    stream.__iter__.assert_not_called()
+    assert_counts(registry.render(), microsoft=int(bool(code)))
+    assert_cleanup(caplog, "microsoft")
+
+
+def test_graph_oserror_survives_a_second_oserror_during_close(registry, monkeypatch, caplog):
+    original = OSError("private-send")
+    send, _, close = http_cleanup_failure(monkeypatch, "microsoft", original)
+    with pytest.raises(OSError) as caught:
+        email.send_microsoft(None, RECIPIENT, EmailMessage(), MAIL, SETTINGS)
+    assert caught.value is original
+    send.assert_called_once()
+    close.assert_called_once()
+    assert_counts(registry.render(), microsoft=1)
+    assert_cleanup(caplog, "microsoft")
 
 
 def test_graph_mailbox_database_and_mime_failures_never_send(registry, monkeypatch):
-    monkeypatch.setattr(httpx.Client, "post", lambda *a, **kw: pytest.fail("unexpected send"))
+    monkeypatch.setattr(httpx.Client, "send", lambda *a, **kw: pytest.fail("unexpected send"))
     mailbox = Mock(side_effect=[DatabaseWriteDeferred(), ValueError("private-mailbox"), "private-token"])
     monkeypatch.setattr(email.mailboxes, "access_token", mailbox)
     message = Mock()
@@ -194,18 +255,9 @@ def test_push_local_transport_setup_error_never_sends(registry, monkeypatch):
     assert_counts(registry.render())
 
 
-@pytest.mark.parametrize("status, failures", [(201, 0), (503, 1), (None, 1)])
-def test_push_send_result_survives_cleanup_error(registry, monkeypatch, status, failures):
-    stream = Mock(spec=httpx.SyncByteStream)
-    # A non-network cleanup error must not hide a rejection or a connection failure.
-    stream.close.side_effect = OSError("private-stream-close") if status == 201 else RuntimeError("private-close")
-    send = Mock(side_effect=[httpx.Response(status, stream=stream) if status else httpx.ConnectError("private")])
-    inner = httpx.MockTransport(send)
-    close = Mock(side_effect=RuntimeError("private-client-close") if status is None else None)
-    monkeypatch.setattr(inner, "close", close)
-    monkeypatch.setattr(httpx, "HTTPTransport", lambda **kw: inner)
-    monkeypatch.setattr(socket, "getaddrinfo", lambda *a, **kw: [
-        (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", 443))])
+@pytest.mark.parametrize("status, failures", [(201, 0), (410, 1), (429, 1), (503, 1), (None, 1)])
+def test_push_send_result_survives_cleanup_error(registry, monkeypatch, caplog, status, failures):
+    send, stream, close = http_cleanup_failure(monkeypatch, "web_push", status or httpx.ConnectError("private"))
     monkeypatch.setattr(push, "retry_write", lambda engine, write: write(None))
     saved = Mock()
     monkeypatch.setattr(push, "finish", saved)
@@ -215,8 +267,21 @@ def test_push_send_result_survives_cleanup_error(registry, monkeypatch, status, 
     assert send.call_args.args[0].extensions["sni_hostname"] == "push.example.test"
     close.assert_called_once()
     assert stream.close.call_count == int(status is not None)
-    assert saved.call_args.args[2:4] == (None, None)
+    stream.__iter__.assert_not_called()
+    assert saved.call_args.args[2:4] == (status, "120" if status else None)
     assert_counts(registry.render(), web_push=failures)
+    assert_cleanup(caplog, "web_push")
+
+
+def test_push_transport_preserves_the_original_timeout(monkeypatch, caplog):
+    original = httpx.ReadTimeout("private-timeout")
+    send, _, close = http_cleanup_failure(monkeypatch, "web_push", original)
+    with pytest.raises(httpx.ReadTimeout) as caught:
+        transport.post(*PUSH)
+    assert caught.value is original
+    send.assert_called_once()
+    close.assert_called_once()
+    assert_cleanup(caplog, "web_push")
 
 
 def test_push_cooldown_releases_claim_without_a_provider_failure(registry, monkeypatch):

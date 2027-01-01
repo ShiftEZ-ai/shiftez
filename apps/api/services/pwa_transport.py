@@ -1,7 +1,6 @@
 """Small standards-library adapter; capabilities never enter logs or exception messages."""
 import base64
 import binascii
-from contextlib import ExitStack
 import ipaddress
 import json
 import re
@@ -21,6 +20,7 @@ from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 from apps.api.errors import Problem, require
+from .delivery_transport import delivery_resources
 
 # RFC 8291/8030 and Apple interoperability bounds, not tenant settings.
 MAX_WIRE_BYTES = 4096
@@ -155,28 +155,16 @@ class PinnedTransport(httpx.BaseTransport):
 
 
 class PushClientError(Exception):
-    """Local setup or cleanup failed. Keep only the provider status, if received."""
-    def __init__(self, status):
-        super().__init__('PUSH_CLIENT_ERROR')
-        self.status = status
+    """Local client setup failed before a provider attempt."""
 
 
 def post(endpoint, body, headers, timeout):
-    status = send_error = None
-    try:
-        with ExitStack() as stack:
-            client = stack.enter_context(httpx.Client(
+    with delivery_resources("web_push") as resources:
+        try:
+            client = resources.enter_context(httpx.Client(
                 timeout=timeout, transport=PinnedTransport(), follow_redirects=False, trust_env=False))
-            # Entering the stream sends the request without reading the untrusted body.
-            try:
-                response = stack.enter_context(client.stream('POST', endpoint, content=body, headers=headers))
-            except Exception as exc:
-                send_error = exc
-                raise
-            status = response.status_code
-            return status, response.headers.get('Retry-After')
-    except Exception:
-        # A second failure closing the client must not mask the send outcome.
-        if send_error is not None:
-            raise send_error from None
-        raise PushClientError(status) from None
+        except Exception:
+            raise PushClientError("PUSH_CLIENT_ERROR") from None
+        # Entering the stream sends the request without reading the untrusted body.
+        response = resources.enter_context(client.stream('POST', endpoint, content=body, headers=headers))
+        return response.status_code, response.headers.get('Retry-After')

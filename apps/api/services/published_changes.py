@@ -751,12 +751,12 @@ def review_payload(db, workspace, actor=None, *, projected_shifts=None, publicat
     for c in row.changes if row else []:
         if c.get('workspace_id') == workspace.id and active_change(c):
             disclosed = _disclosed_change(c, db, actor)
-            facts = {key: disclosed[key] for key in ('kind', 'records_absence', 'absence_reason') if key in disclosed}
-            if c.get('correction_kind'):
-                facts.update(id=c['id'], person_id=c['person_id'], correction_kind=c['correction_kind'])
+            facts = {key: disclosed[key] for key in ('kind', 'correction_kind', 'records_absence', 'absence_reason') if key in disclosed}
             # The issued assignment still identifies the person in "before" when submission copies the session.
             if c['kind'] == 'replace' and c.get('assignment_id'):
                 facts['assignment_id'] = c['assignment_id']
+            if c.get('correction_kind'):
+                facts.update(id=c['id'], person_id=c['person_id'])
             if c.get('session_changed'):
                 facts['session_changed'] = True
             for sid in {sh['id'] for sh in c['after']} | set(c.get('submitted_session_ids', {}).values()):

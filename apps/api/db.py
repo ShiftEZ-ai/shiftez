@@ -794,7 +794,7 @@ def stamp_snapshot_inputs(session, _flush_context, _instances):
                     or _unread_draft_archive_change(session, row, changed)):
                 continue
             if (isinstance(row, m.Workspace) and row.id == publishing_workspace
-                    and set(changed) <= {'status', 'validation'} and row.status == 'published'):
+                    and set(changed) <= {'status', 'validation', 'lane'} and row.status == 'published'):
                 continue
         if isinstance(row, m.Organisation) and row in session.new and row.id is None:
             row.id = m.uid()

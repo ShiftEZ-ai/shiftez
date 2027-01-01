@@ -581,7 +581,7 @@ def test_edit_check_alternates_with_aged_backlog_and_other_organisations(h, monk
         org_b_rotas = []
         for i in range(4):
             ws = m.Workspace(department_id=org_b_dep.id, name=f'Fair OrgB {i}',
-                             starts_on=tmpl.starts_on, ends_on=tmpl.ends_on,
+                             starts_on=tmpl.starts_on, ends_on=tmpl.ends_on, lane='what_if',
                              created_by=org_b_who, last_edited_by=org_b_who)
             db.add(ws)
             db.flush()
@@ -680,7 +680,7 @@ def test_unmarked_and_recovered_aged_checks_of_last_edit_org_are_not_starved(h, 
         org_b_rotas = []
         for i in range(3):
             ws = m.Workspace(department_id=org_b_dep.id, name=f'NullTrap OrgB {i}',
-                             starts_on=tmpl.starts_on, ends_on=tmpl.ends_on,
+                             starts_on=tmpl.starts_on, ends_on=tmpl.ends_on, lane='what_if',
                              created_by=org_b_who, last_edited_by=org_b_who)
             db.add(ws)
             db.flush()

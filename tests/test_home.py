@@ -671,7 +671,7 @@ def big_department(h, people=160, months=12, per_day=18, today_sessions=0):
                         for row in coverage_rows if row['status'] == 'gap']
             findings += [{'code': 'MIN_REST', 'severity': 'error', 'person_id': f'person-{n}'} for n in range(k)]
             db.add(m.Workspace(department_id=s['department_id'], name=f'Draft {k}', starts_on=start, ends_on=start + timedelta(days=28), status='draft',
-                               created_by=coordinator, last_edited_by=coordinator,
+                               lane='what_if', created_by=coordinator, last_edited_by=coordinator,
                                validation={'valid': False, 'error_count': len(findings), 'warning_count': 0,
                                            'coverage': coverage_rows, 'findings': findings}))
         db.execute(insert(m.RequestRecord), [{'department_id': s['department_id'], 'person_id': ids[n % people], 'kind': 'leave',

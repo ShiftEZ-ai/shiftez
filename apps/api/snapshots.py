@@ -146,7 +146,7 @@ SNAPSHOT_INPUT_SOURCE_SPECS = (
         'leave_reason_display',
         'swap_offer_window_days', 'swap_open_offer_cap', 'swap_kinds_allowed', 'swap_open_offers',
         'swap_review_route_id', 'swap_auto_prepare', 'swap_auto_publish',
-        'policy_retire_approvals_required',
+        'policy_retire_approvals_required', 'publish_order_policy',
         *(f'generation_defaults.{key}' for key in GENERATION_RUNTIME_OPTIONS),
         # Display keys are named one by one, so a key added to the column later is a scheduling input until
         # it is listed here. A run reads its animation from the frozen draft baseline, only to pace previews.
@@ -165,7 +165,8 @@ SNAPSHOT_INPUT_SOURCE_SPECS = (
                 'ai_enabled', 'score_check_enabled', 'agent_access_enabled', 'agent_idle_days', 'agent_max_days',
                 'bulk_settings', 'leave_reason_display', 'swap_offer_window_days',
                 'swap_open_offer_cap', 'swap_kinds_allowed', 'swap_open_offers', 'swap_review_route_id',
-                'swap_auto_prepare', 'swap_auto_publish', 'policy_retire_approvals_required', 'session_idle_minutes',
+                'swap_auto_prepare', 'swap_auto_publish', 'policy_retire_approvals_required', 'publish_order_policy',
+                'session_idle_minutes',
                 'session_max_hours', 'session_idle_unlimited', 'session_max_unlimited', 'announcement_send_time',
                 'announcement_auto_reminder_days', 'announcement_reminder_interval_hours', 'event_horizon_days',
                 'event_receipt_window_days', 'events_checked_on', 'email_settings', 'cover_alert_lead_hours',
@@ -184,6 +185,8 @@ SNAPSHOT_INPUT_SOURCE_SPECS = (
         'base_publication_id', 'context_draft_id', 'submitted_fingerprint', 'submitted_at', 'review_snapshot', 'urgency',
         'urgency_reason', 'target_overrides', 'rule_adjustments', 'input_entries', 'accepted_issues', 'archived_by',
         'archive_reason', 'archive_state', 'return_note', 'replaces_publication_id',
+        'lane', 'context_deps', 'context_stale', 'context_stale_reason',
+        'baseline_fingerprint', 'solver_contract_version', 'published_until',
         'id', 'revision', 'created_at', 'department_id', 'validation'}),
         SnapshotInputBaseline('live')),
     SnapshotInputSpec('planning_group_versions', m.PlanningGroupVersion, 'general', 'department', None, frozenset(),
@@ -3888,9 +3891,17 @@ def _publication_cover(data, department_id, shifts, person_ids, starts_on, ends_
 
 
 def publication_snapshot(db, workspace, evaluation: dict | None = None, *, own_shifts: list[dict] | None = None,
-                         data: dict | None = None) -> dict:
+                         data: dict | None = None, status: str | None = None, lane: str | None = None,
+                         published_until: date | None = None) -> dict:
     from .auth import department_person
-    result = {"workspace": record(workspace, exclude=("validation", "submitted_fingerprint")),
+    workspace_record = record(workspace, exclude=("validation", "submitted_fingerprint"))
+    if status is not None:
+        workspace_record["status"] = status
+    if lane is not None:
+        workspace_record["lane"] = lane
+    if published_until is not None:
+        workspace_record["published_until"] = published_until.isoformat()
+    result = {"workspace": workspace_record,
               "shifts": workspace_shifts(db, workspace.id) if own_shifts is None else own_shifts}
     org = db.get(m.Organisation, db.get(m.Department, workspace.department_id).organisation_id)
     result["timezone"] = org.timezone
@@ -3989,7 +4000,7 @@ def publication_snapshot(db, workspace, evaluation: dict | None = None, *, own_s
     if evaluation.get("quota_report"):
         import copy
         result["quota_report"] = copy.deepcopy(evaluation["quota_report"])
-        result["quota_report"]["source_state"] = workspace.status
+        result["quota_report"]["source_state"] = status if status is not None else workspace.status
     return result
 
 

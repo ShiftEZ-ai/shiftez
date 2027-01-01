@@ -658,7 +658,7 @@ def seed_security_world(h, owner, other, sibling) -> SecurityWorld:
     })["staged"]
     ids["staged_id"] = staged_row["id"]
     ids["organisation_id"] = h.seed["organisation_id"]
-    ids["endpoint_id"], ids["subscription_id"] = m.uid(), m.uid()
+    ids["endpoint_id"], ids["subscription_id"], ids["delivery_id"] = m.uid(), m.uid(), m.uid()
     ids["grant_id"], ids["decision"] = m.uid(), "approve"  # no support request exists: a known route, an unknown record
 
     return SecurityWorld(

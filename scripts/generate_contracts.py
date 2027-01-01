@@ -89,6 +89,7 @@ CLASSES += [s.AgentConsentDetails, s.AgentConsentDecision, s.AgentConsentResult,
 CLASSES += [s.OrganisationSettings, s.OrganisationSettingsInput, s.OrganisationOverview, s.OrganisationMembers]
 CLASSES += [s.WebhookEndpointInput, s.WebhookRevision, s.WebhookEndpointUpdate, s.WebhookRotationInput,
             s.WebhookSubscriptionInput, s.WebhookSubscriptionView, s.WebhookEndpointView, s.WebhookEndpointList,
+            s.WebhookDeliveryView, s.WebhookDeliveryList,
             s.WebhookSecretReply, s.WebhookPingReply, s.PublicEventCatalogItem, s.PublicEventCatalogList]
 CLASSES += [s.FeatureFlagUpdate, s.FeatureFlagEntry, s.OfferedFeature, s.FeatureFlagList]
 CLASSES += [s.ReleaseItem, s.ReleaseNoteInput, s.ReleaseNoteEntry, s.ReleaseList,

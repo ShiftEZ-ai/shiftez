@@ -673,3 +673,13 @@ def _(h, method, path):
             db.flush()
             params = {'subscription_id': sub.id}
     return Send('admin', body, path=params, patches=((webhooks, 'send', lambda *_: (204, 'delivered', 1)),))
+
+
+@route('POST /api/webhooks/deliveries/{delivery_id}/replay')
+def _(h, method, path):
+    from .webhook_support import dead_letters
+    scope = {key: h.seed[key] for key in ('organisation_id', 'department_id')}
+    with transaction(h.app.state.engine, write=True) as db:
+        bind_organisation(db, scope['organisation_id'])
+        row, = dead_letters(db, scope, 'sample')
+    return Send('admin', {'expected_revision': row.revision}, path={'delivery_id': row.id})

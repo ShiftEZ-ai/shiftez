@@ -16,7 +16,7 @@ from apps.api.rate_limit import enforce
 from packages.contracts import schemas as s
 from packages.domain.time import aware
 
-from . import audit_log, webhooks
+from . import audit_log, webhook_deliveries, webhooks
 from .common import expected
 from .webhooks import active_endpoint, scope, subscription_view
 
@@ -183,6 +183,21 @@ def register(app, actor_for, limit_command_request, cookie_name):
                               .order_by(catalog.event_type, catalog.version))
             return {"events": [{"event_type": row.event_type, "version": row.version, "schema": row.schema_json}
                                for row in rows]}
+
+    @app.get("/api/webhooks/deliveries", response_model=s.WebhookDeliveryList)
+    def webhook_history(request: Request, endpoint_id: s.ID | None = None, limit: int = Query(50, ge=1, le=100),
+                        cursor: str | None = Query(None, max_length=256)):
+        with transaction(engine) as db:
+            return webhook_deliveries.list_deliveries(db, authorised(request, db), settings, endpoint_id, limit, cursor)
+
+    @app.post("/api/webhooks/deliveries/{delivery_id}/replay", response_model=s.WebhookDeliveryView)
+    def replay_webhook_delivery(request: Request, delivery_id: s.ID, value: s.WebhookRevision):
+        def queue(db, actor, cid):
+            result = webhook_deliveries.replay(db, actor, delivery_id, cid, expected_revision=value.expected_revision)
+            require(result is not None, "NOT_FOUND", "Webhook delivery not found", 404)
+            return result
+
+        return change(request, queue)
 
     @app.get("/api/webhooks/endpoints", response_model=s.WebhookEndpointList)
     def webhook_endpoints(request: Request, offset: int = Query(0, ge=0, le=1_000_000),

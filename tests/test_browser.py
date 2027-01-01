@@ -20,6 +20,7 @@ from playwright._impl._sync_base import SyncBase
 from playwright.sync_api import expect, Error as PlaywrightError, TimeoutError as PlaywrightTimeoutError
 from .conftest import BROWSER_CLEANUP_SECONDS, TEST_PASSWORD, browser_cleanup_call
 from .governance_support import identity
+from . import two_api_processes
 from packages.contracts.schemas import ROLE_NAMES
 from packages.domain.time import now as clock_now
 
@@ -337,6 +338,7 @@ def _reusable_live_server_impl(tmp_path_factory):
 @pytest.fixture
 def live_server(h,monkeypatch,tmp_path,request):
     """The real API over HTTP, reusing one Uvicorn listener while isolating each test's app and process state.
+    API_PROCESSES=2 gives each test two independent listeners on one port instead.
     PW_API_DELAY_MS adds independent async API delays without blocking Playwright's dispatcher."""
     import logging
     import threading
@@ -364,6 +366,55 @@ def live_server(h,monkeypatch,tmp_path,request):
         logging.getLogger("uvicorn").removeHandler(handler)
         handler.close()
     request.addfinalizer(close_log)
+    backend = "process" if two_api_processes.wanted() else "thread"
+
+    def make_app():
+        _live_server_event(log_path, "before_create_app", backend=backend, pid=os.getpid())
+        app = create_app(Settings.from_env())
+
+        def without_job_worker(app):
+            async def serve(scope, receive, send):
+                # An individual job pass can leave a heartbeat, but there's no worker polling for the next job.
+                if scope["type"] == "http" and scope["path"] == "/health/service":
+                    await JSONResponse({"status": "unavailable"}, status_code=503)(scope, receive, send)
+                else:
+                    await app(scope, receive, send)
+            return serve
+
+        if not getattr(h, "live_worker", False):
+            app.add_middleware(without_job_worker)
+        _live_server_event(log_path, "app_constructed", backend=backend, pid=os.getpid())
+        if delay_ms := os.getenv("PW_API_DELAY_MS"):
+            import asyncio
+            import random
+            delay = int(delay_ms) / 1000
+
+            @app.middleware("http")
+            async def delay_api(request, call_next):
+                if request.url.path.startswith("/api/"):
+                    await asyncio.sleep(random.random() * delay)
+                return await call_next(request)
+        logging.getLogger("uvicorn").addHandler(handler)
+        logging.getLogger("rota.test_server").info("api_server_start", extra={"pid": os.getpid()})
+        return app
+
+    if backend == "process":
+        if h.app.state.engine.dialect.name != "postgresql":
+            raise RuntimeError("Two API processes need PostgreSQL")
+        with two_api_processes.ports(shared=True) as sockets:
+            origin = f"http://127.0.0.1:{sockets[0].getsockname()[1]}"
+            for key, value in _live_server_env(h, origin).items():
+                monkeypatch.setenv(key, value)
+            with two_api_processes.listeners(make_app, sockets) as processes:
+                def alive():
+                    return all(process.is_alive() for process in processes)
+
+                _wait_for_live_server(origin, alive, log_path, process=processes[0])
+                yield origin
+                with log_path.open(encoding="utf-8") as lines:
+                    two_api_processes.require_both(lines, {process.pid for process in processes})
+        return
+
     # Reuse the module-scoped Uvicorn listener for function-scoped tests (resolving dynamically preserves the
     # 4-argument signature for module-scoped direct live_server.__wrapped__ callers and avoids pytest skipping
     # default-valued fixture parameters).
@@ -408,35 +459,11 @@ def live_server(h,monkeypatch,tmp_path,request):
     if isolate_harness_live:
         sa_event.listen(SaSession, "after_commit", _drop_harness_sqlite_live_changes)
         live_updates.changed = _ignore_test_thread_live_changed
-    backend="thread"
     app=None
     context=None
     activation_started=False
     try:
-        _live_server_event(log_path,"before_create_app",backend=backend,pid=os.getpid())
-        app=create_app(Settings.from_env())
-        def without_job_worker(app):
-            async def serve(scope, receive, send):
-                # An individual job pass can leave a heartbeat, but there's no worker polling for the next job.
-                if scope["type"] == "http" and scope["path"] == "/health/service":
-                    await JSONResponse({"status": "unavailable"}, status_code=503)(scope, receive, send)
-                else:
-                    await app(scope, receive, send)
-            return serve
-        if not getattr(h, "live_worker", False):
-            app.add_middleware(without_job_worker)
-        _live_server_event(log_path,"app_constructed",backend=backend,pid=os.getpid())
-        if delay_ms:=os.getenv("PW_API_DELAY_MS"):
-            import asyncio
-            import random
-            delay=int(delay_ms)/1000
-            @app.middleware("http")
-            async def delay_api(request,call_next):
-                if request.url.path.startswith("/api/"):
-                    await asyncio.sleep(random.random()*delay)
-                return await call_next(request)
-        logging.getLogger("uvicorn").addHandler(handler)
-        logging.getLogger("rota.test_server").info("api_server_start",extra={"pid":os.getpid()})
+        app = make_app()
         activation_started=True
         context=proxy.activate(app)
         _live_server_event(log_path,"server_start",backend=backend,pid=os.getpid())

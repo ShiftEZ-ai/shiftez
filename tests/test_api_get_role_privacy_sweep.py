@@ -149,6 +149,7 @@ GET_EXPECTATIONS: dict[str, GetSpec] = {
     "/api/benchmarks": GetSpec(TEAM),
     "/api/benchmarks/{result_id}": GetSpec(TEAM, object_scoped=True),
     "/api/billing": GetSpec(BILLING),
+    "/api/billing/usage": GetSpec(BILLING),
     "/api/billing/account": GetSpec(BILLING),
     "/api/billing/plans": GetSpec(OPERATOR, installation_scoped=True),
     "/api/billing/settings": GetSpec(OPERATOR, installation_scoped=True),

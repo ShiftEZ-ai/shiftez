@@ -339,17 +339,22 @@ def worked_days(db, department_id):
             for pub in worked_publications(db, department_id)}
 
 
+def just_archived_cutoff(moment=None):
+    return (m.now() if moment is None else moment) - MAX_DUTY_DURATION - timedelta(hours=3)
+
+
 def _just_archived(moment):
     """An archived rota a duty of which can still run: a condition without the duties themselves, for every read asks it.
     The greatest length is one on the wall: a duty lasts longer by the time that comes twice when the clocks go back."""
-    return m.Workspace.archived_at > moment - MAX_DUTY_DURATION - timedelta(hours=3)
+    return m.Workspace.archived_at > just_archived_cutoff(moment)
 
 
-def any_just_archived(department_id):
+def any_just_archived(department_id, *, cutoff=None):
     """`_just_archived` as a column for a statement that is sent anyway."""
     P, W = m.Publication, m.Workspace
+    threshold = just_archived_cutoff() if cutoff is None else cutoff
     return select(literal(1)).select_from(P, W).where(P.department_id == department_id, P.current.is_(True),
-                                                      W.id == P.workspace_id, _just_archived(m.now())).correlate(None).exists()
+                                                      W.id == P.workspace_id, W.archived_at > threshold).correlate(None).exists()
 
 
 def _running_archived(department_id, moment):

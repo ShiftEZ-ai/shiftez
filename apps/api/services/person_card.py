@@ -1,12 +1,16 @@
 """The person hub overview, composed from existing person and schedule readers."""
+from collections import OrderedDict
+from copy import deepcopy
 from datetime import date, timedelta
+from functools import cache
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import and_, func, or_, select, true
+from sqlalchemy import and_, bindparam, or_, select
 
 from apps.api import live
 from apps.api import models as m
 from apps.api.auth import CATALOGUE_READ_ROLES, department_person
+from apps.api.db import engine_cache_refs
 from apps.api.serialization import record, records_many
 from apps.api.snapshots import DomainSnapshot, shift_records
 from packages.contracts import schemas as s
@@ -18,7 +22,9 @@ from packages.domain.time import aware, local_midnight, week_start_of
 from packages.domain.validation import person_active_on
 
 from . import schedule, schedule_view
-from .conditional_reads import revision_etag
+from .conditional_reads import revision_etag, row_revision_stamp
+from .contacts import _contact_people_and_removed
+from .fairness import _read_only, _single_flight
 from .people import current_people, visible_people
 from .person_record import require_person
 
@@ -28,35 +34,58 @@ _RULES_SHARED_KEYS = (
     'tags', 'date_sets', 'type_lead_ownership', 'scheduling_facts', 'policy_seed_lines', 'catalogue_conversions',
     'source_bindings',
 )
+_PERSON_CARD_CACHE, _PERSON_CARD_BUILDING = OrderedDict(), {}
+
+
+@cache
+def _card_stamp_query(dialect):
+    """Only query structure is shared. Bind the tenant, subject and archive threshold on each read."""
+    dept, org, person_id = bindparam('department_id'), bindparam('organisation_id'), bindparam('person_id')
+
+    def revisions(model, *where, revision=None):
+        column = model.revision if revision is None else revision
+        query = select(model.id, column.label('revision')).where(model.department_id == dept, *where)
+        return row_revision_stamp(None, query, dialect_name=dialect)
+
+    # The organisation counters cover snapshot inputs (including policies, people, memberships and
+    # availability). Contacts, leave labels and workspace content have independent revision histories.
+    return (select(
+        m.Organisation.timezone,
+        schedule.any_just_archived(dept, cutoff=bindparam('archived_cutoff')).label('recently_archived'),
+        m.Department.revision, m.Department.catalogue_revision, m.Department.leave_reason_display,
+        m.Organisation.revision, m.Organisation.input_revision, m.Organisation.availability_revision,
+        revisions(m.PersonContact, m.PersonContact.person_id == person_id), revisions(m.ContactType),
+        revisions(m.LeaveType), revisions(m.Publication), revisions(m.Workspace),
+        revisions(m.Workspace, revision=m.Workspace.content_revision),
+        revisions(m.RequestRecord, m.RequestRecord.person_id == person_id),
+    ).select_from(m.Department).join(m.Organisation, m.Organisation.id == m.Department.organisation_id)
+     .where(m.Department.id == dept, m.Organisation.id == org))
+
+
+def _card_stamp(db, actor, person, upcoming, partial):
+    dept = actor.department_id
+    now = m.now()
+    row = db.execute(_card_stamp_query(db.get_bind().dialect.name), {
+        'department_id': dept, 'organisation_id': actor.organisation_id, 'person_id': person.id,
+        'archived_cutoff': schedule.just_archived_cutoff(now),
+    }).one()
+    today = now.astimezone(ZoneInfo(row.timezone)).date()
+    # Team membership changes as each archived assignment ends, even without a database write.
+    running = ()
+    if row.recently_archived:
+        running = tuple(tuple(p.on_duty) for p in schedule.running_archived(
+            db, dept, today, zone=row.timezone, light=True, person_id=person.id))
+    return (actor.organisation_id, dept, actor.identity_id, actor.person_id, tuple(sorted(actor.roles)),
+            actor.is_test, actor.support_grant_id, actor.agent_grant_id, db.info.get('workspace_shared_only', False),
+            person.id, person.revision, upcoming, partial, today, running, *row)
 
 
 def card_etag(db, actor, person, upcoming=3, *, partial=False):
     """Build a bounded validator before workload, schedule and fairness projections."""
-    dept = actor.department_id
-    c_agg = select(func.count(m.PersonContact.id).label('cc'), func.coalesce(func.sum(m.PersonContact.revision), 0).label('cs'),
-                   func.max(m.PersonContact.revision).label('cm')).where(
-        m.PersonContact.department_id == dept, m.PersonContact.person_id == person.id).subquery()
-    p_agg = select(func.count(m.Publication.id).label('pc'), func.coalesce(func.sum(m.Publication.revision), 0).label('ps'),
-                   func.max(m.Publication.revision).label('pm'), func.max(m.Publication.created_at).label('pa')).where(
-        m.Publication.department_id == dept, m.Publication.current.is_(True)).subquery()
-    row = db.execute(select(
-        m.Department.revision, m.Department.catalogue_revision, m.Organisation.revision, m.Organisation.timezone,
-        m.Organisation.input_revision, m.Organisation.availability_revision,
-        c_agg.c.cc, c_agg.c.cs, c_agg.c.cm, p_agg.c.pc, p_agg.c.ps, p_agg.c.pm, p_agg.c.pa,
-        schedule.any_just_archived(dept),
-    ).select_from(m.Department).join(m.Organisation, m.Organisation.id == m.Department.organisation_id)
-     .join(c_agg, true()).join(p_agg, true()).where(m.Department.id == dept)).one()
-    today = m.now().astimezone(ZoneInfo(row[3])).date()
-    # Whoever is on duty in an archived rota leaves the card when their part ends, without a change to any record.
-    running = [p.on_duty for p in schedule.running_archived(db, dept, today, zone=row[3], light=True, person_id=person.id)] if row[13] else []
     team = actor.permits(*s.PERMISSIONS['schedule.read_team'])
-    # Raised when what the card says changes without a change to its records: v4, the rules of the day only, with
-    # their exceptions.
     representation = "person-card-v4" if schedule_view.can_read_duties(actor, team=team) else "person-card-without-duties"
-    return revision_etag(
-        representation + ("-partial" if partial else ""), person.id, actor.identity_id, actor.person_id, sorted(actor.roles), upcoming,
-        person.revision, (row[6], row[7], row[8]), (row[9], row[10], row[11], row[12]),
-        row[0], row[1], row[2], today, *running, row[4], row[5], live.activity(db, dept))
+    return revision_etag(representation, *_card_stamp(db, actor, person, upcoming, partial),
+                         live.activity(db, actor.department_id))
 
 
 def _participant_names(db, actor, person_ids):
@@ -100,6 +129,21 @@ def _rules_snapshot_from_shared(dept_data, period_rows, day, person_rec):
 
 def read(db, actor, person_id, upcoming=3, *, person=None, partial=False):
     person = person if person is not None else require_person(db, actor, person_id, s.DEPARTMENT_MEMBER_ROLES)
+
+    def build():
+        return _read_uncached(db, actor, person_id, upcoming, person, partial)
+
+    # Only a session with this reader's workspace visibility filter can populate their cache.
+    if db.info.get('workspace_actor') != actor or not _read_only(db):
+        return build()
+    stamp = _card_stamp(db, actor, person, upcoming, partial)
+    # Contact visibility also depends on audited erasure and affiliation in other departments.
+    visibility = _contact_people_and_removed(db, actor, [person_id])
+    key = (*engine_cache_refs(db), stamp, tuple(person_id in ids for ids in visibility))
+    return deepcopy(_single_flight(_PERSON_CARD_CACHE, _PERSON_CARD_BUILDING, key, build))
+
+
+def _read_uncached(db, actor, person_id, upcoming, person, partial):
     dept = actor.department_id
     # Keep department and organisation alive on the stack so downstream db.get() calls reuse the identity map.
     department, organisation = db.execute(select(m.Department, m.Organisation)

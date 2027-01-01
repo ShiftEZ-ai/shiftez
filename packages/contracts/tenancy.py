@@ -411,6 +411,8 @@ CACHES = {
     **_names("api/services/fairness", "_department_data_cache _eligibility_cache _goals_building "
              "_department_data_building _eligibility_building", scoped("departments")),
     "api/services/home:_HOME_CACHE": scoped("departments"),
+    **_names("api/services/person_card", "_PERSON_CARD_CACHE _PERSON_CARD_BUILDING", scoped("departments")),
+    "api/services/person_card:_card_stamp_query": platform("Query structure"),
     "api/services/people:_issued_roles_cache": scoped("publications"),
     "api/services/issues:PLANS": scoped("workspaces"),
     **_names("api/services/rule_catalogue", "_catalogue_cache _catalogue_building _baseline_catalogue_cache",

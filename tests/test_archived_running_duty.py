@@ -307,10 +307,16 @@ def test_an_open_page_changes_when_one_turn_ends_and_the_duty_goes_on(rotas, mon
     pages = ['/api/schedule/sessions?' + TODAY, '/api/schedule/days?' + TODAY, f'/api/people/{b}/card']
     before = [h.client('coordinator').get(page) for page in pages]
     assert {p['person_id'] for p in before[0].json()['shifts'][0]['participants']} == {a, b}
+    assert {p['person_id'] for p in before[2].json()['today'][0]['team']} == {a, b}
+    assert h.client('coordinator').get(pages[2]).content == before[2].content
     later(h, monkeypatch, 10)
     after = [h.client('coordinator').get(page, headers={'If-None-Match': was.headers['etag']}) for page, was in zip(pages, before)]
     assert [answer.status_code for answer in after] == [200, 200, 200]
     assert [p['person_id'] for p in after[0].json()['shifts'][0]['participants']] == [b]
+    assert [p['person_id'] for p in after[2].json()['today'][0]['team']] == [b]
+    later(h, monkeypatch, 14)
+    ended = h.client('coordinator').get(pages[2], headers={'If-None-Match': after[2].headers['etag']})
+    assert ended.status_code == 200 and ended.json()['today'] == []
 
 
 def test_calendar_etag_changes_when_a_paired_running_assignment_ends(

@@ -1,12 +1,11 @@
 """Person workload from effective departmental publications and shared scheduled metrics."""
 
-from contextvars import ContextVar
 from packages.domain.recurrence import active_absence_closure_policies, counts_in_workload_targets, inactive
 from collections import defaultdict
 from datetime import date, timedelta
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import JSON, Text, case, cast, func, literal, select
+from sqlalchemy import JSON, Text, and_, case, cast, func, literal, select
 from sqlalchemy.orm import defer
 
 from apps.api import models as m
@@ -16,6 +15,7 @@ from apps.api.snapshots import (
     domain_snapshot, frozen_series_states, holds_escaped_nul, inactive_series_shift_ids, project_series_shifts, scheduling_rule_inputs,
     shift_records, workspace_shifts,
 )
+from packages.contracts.rule_catalogue import CATALOGUE_REGISTRIES, entry_kinds
 from packages.contracts.schemas import ConsecutiveWeekends, TIGHT_TURNAROUND_DEFAULT_HOURS
 from packages.domain.conditions import (OWN_LINE, active_rules, change_points, freeze_key, read_once, replaced_people, scope_tree,
                                         selector_sources, with_tags, scope_matches_throughout)
@@ -42,15 +42,10 @@ from apps.api.services.common import neutral_rota_name
 
 
 TIGHT_TURNAROUND_MARGIN_HOURS = 2.0
-
-
-def _active_rules_cache():
-    """Return the request-local cache without exposing a process-wide tenant mapping."""
-    try:
-        return _active_rules_cache.value
-    except AttributeError:
-        _active_rules_cache.value = ContextVar('person_workload_active_rules_cache', default=None)
-        return _active_rules_cache.value
+_PRE_PERIOD_CATALOGUE_IDS = frozenset(
+    key for registry in CATALOGUE_REGISTRIES.values() for key, entry in registry.items()
+    if set(entry_kinds(entry)) & {'block_quota', 'absence_closure'}
+)
 TURNAROUND_CONTEXT_DAYS = 31
 
 
@@ -347,6 +342,10 @@ def _applies_during(data, policy, person_id, a, b):
                for lo, hi in zip(points, points[1:] + [b]))
 
 
+def _closure_policies(data):
+    return data['_closure_policies'] if '_closure_policies' in data else active_absence_closure_policies(data)
+
+
 def _totals(data, person_id, first, last, offers=None):
     zone = data['organisation']['timezone']
     a, b = local_midnight(first, zone), local_midnight(last, zone)
@@ -357,7 +356,7 @@ def _totals(data, person_id, first, last, offers=None):
     row = rows[0] if rows else {}
     policy = {'definition': {'scope': {}, 'rule': {'metric': 'session_units', 'assignment_type_ids': [],
                                                 'participation': [], 'overtime': 'include'}}}
-    closure_policies = active_absence_closure_policies(data)
+    closure_policies = _closure_policies(data)
     units = 0.0
     for shift in data['shifts']:
         if not counts_in_workload_targets(data, shift, policies=closure_policies):
@@ -390,7 +389,7 @@ def _weekends(data, person_id, first, last):
     # Without a rule that counts weekends, the department's own weekend, as the fairness screens count it.
     own = weekend_shape(data['department'].get('weekend_days'))
     definitions = definitions or {(own['weekend_start'], own['weekend_days'])}
-    closure_policies = active_absence_closure_policies(data)
+    closure_policies = _closure_policies(data)
     worked = [p for shift in data['shifts']
               if counts_in_workload_targets(data, shift, policies=closure_policies)
               for p in shift['participants'] if p['person_id'] == person_id and first <= local_day(p['start'], zone) < last]
@@ -526,28 +525,15 @@ def _limit_usage(data, policy, person_id, entries, a, b):
                 yield start, end, None, 0
 
 
-def _limits(data, person_id, first, last, *, active_rules_cache=None):
-    """Show the actual canonical limit windows; never scale a weekly ceiling to the displayed period.
-    `data` holds the active rules, already resolved."""
-    zone, result = data['organisation']['timezone'], []
-    a, b = local_midnight(first, zone), local_midnight(last, zone)
-    entries = [(s, p, aware(p['start']), aware(p['end'])) for s in data['shifts'] if not inactive(s)
-               for p in s['participants'] if p['person_id'] == person_id]
-    # Selector sources and rule adjustments can differ between periods.
-    usage = {}
-    # Callers that build a domain snapshot directly may provide stored rules,
-    # while the API path already supplies resolved copies. `active_rules` is
-    # idempotent for those copies and ensures replacement scopes are honored in
-    # both paths.
-    cache = active_rules_cache if active_rules_cache is not None else (_active_rules_cache().get() or {})
-    cache_key = (person_id, id(data['policies']))
-    resolved = cache.get(cache_key)
-    if resolved is None:
-        resolved = active_rules(data['policies'], context=data)
-        cache[cache_key] = resolved
-    # A session-side line must keep its own scope on the workload page. The
-    # broader counted scope belongs to quota accounting, while person-only
-    # dated lines retain it so their full-window limit is shown.
+def _limit_entries(shifts, person_id):
+    return [(s, p, aware(p['start']), aware(p['end'])) for s in shifts if not inactive(s)
+            for p in s['participants'] if p['person_id'] == person_id]
+
+
+def _prepare_limit_plan(resolved, person_id):
+    """Filter and key limit policies once per resolved rule set across all periods."""
+    # Session lines keep their own scope. Person-only dated lines retain the broader
+    # counted scope so the workload page shows the limit across the full window.
     policies = []
     person_specific_ids = {
         policy['id'] for policy in resolved
@@ -567,7 +553,7 @@ def _limits(data, person_id, first, last, *, active_rules_cache=None):
                             for identifier in _scope_field_values(scope, OWN_LINE)))):
             policy = {**policy, '_counted_scope': scope}
         policies.append(policy)
-    limit_data = data if resolved is data['policies'] else {**data, 'policies': resolved}
+    entries = []
     for policy in policies:
         rule = policy['definition']['rule']
         if rule['kind'] not in {'max_hours', 'max_duties'}:
@@ -577,8 +563,29 @@ def _limits(data, person_id, first, last, *, active_rules_cache=None):
             continue
         key = (_person_workload_scope_key(policy), rule['kind'], rule.get('window'), rule.get('window_days'),
                rule.get('group_by', 'all'), rule.get('include_overtime', True))
+        entries.append((policy, rule, key))
+    return policies, entries
+
+
+def _limits(data, person_id, first, last):
+    """Show the actual canonical limit windows; never scale a weekly ceiling to the displayed period."""
+    zone, result = data['organisation']['timezone'], []
+    a, b = local_midnight(first, zone), local_midnight(last, zone)
+    entries = data.get('_limit_entries')
+    if entries is None:
+        entries = _limit_entries(data['shifts'], person_id)
+    plan = data.get('_limit_plan')
+    if plan is None:
+        # Direct snapshot callers can supply stored rules. Resolve their replacements just as the API does.
+        resolved = active_rules(data['policies'], context=data)
+        data = {**data, 'policies': resolved}
+        plan = _prepare_limit_plan(resolved, person_id)
+    policies, planned_limits = plan
+    # Usage depends on the displayed period, even when the rule plan is shared.
+    usage = {}
+    for policy, rule, key in planned_limits:
         if key not in usage:
-            usage[key] = list(_limit_usage(limit_data, policy, person_id, entries, a, b))
+            usage[key] = list(_limit_usage(data, policy, person_id, entries, a, b))
         for start, end, group, actual in usage[key]:
             result.append({'policy_id': policy['id'], 'policy_revision': policy['revision'],
                            'policy_name': policy['name'], 'kind': rule['kind'],
@@ -681,10 +688,12 @@ def read(db, actor, person_id, on: date | None = None, workspace_id=None, *, per
     if rota is None:
         base = current_publications(db, [actor.department_id], light=True, as_query=True).add_columns(m.Workspace).options(
             defer(m.Workspace.validation), defer(m.Workspace.review_snapshot))
-        base = base.order_by(None).order_by(m.Publication.starts_on.desc()).limit(1)
-        context = db.execute(base.where(m.Publication.starts_on <= on,
-                                       func.coalesce(m.Publication.effective_until, m.Publication.ends_on) > on)).first()
-        context = context or db.execute(base).first()
+        covering_order = case((and_(
+            m.Publication.starts_on <= on,
+            func.coalesce(m.Publication.effective_until, m.Publication.ends_on) > on,
+        ), 0), else_=1)
+        context = db.execute(base.order_by(None).order_by(
+            covering_order, m.Publication.starts_on.desc()).limit(1)).first()
         rota, published_workspace = context if context else (None, None)
     workspace = chosen or published_workspace
     week = on - timedelta(days=(on.weekday() - organisation.week_start) % 7)
@@ -707,7 +716,8 @@ def read(db, actor, person_id, on: date | None = None, workspace_id=None, *, per
                                        for p in data['policies']) if q is not None]
     bounds = [(local_midnight(first - timedelta(days=32), organisation.timezone),
                local_midnight(last + timedelta(days=32), organisation.timezone))]
-    active = active_rules(current_policies, context={**data, 'policies': current_policies})
+    active = active_rules(current_policies, context={**data, 'policies': current_policies},
+                          catalogue_ids=_PRE_PERIOD_CATALOGUE_IDS)
     quota_windows = set()
     has_quotas = False
     for key, start, end in periods:
@@ -733,9 +743,10 @@ def read(db, actor, person_id, on: date | None = None, workspace_id=None, *, per
     counted = counted_with_archived(
         db, [actor.department_id], *overlap_dates(start, end, organisation.timezone), light=True,
     )
+    closure_data = {**data, '_active_policies': active} if data['policies'] is current_policies else data
     has_counted_closures = any(
         not p['definition']['rule'].get('exclude_from_workload_targets', True)
-        for p in active_absence_closure_policies(data)
+        for p in active_absence_closure_policies(closure_data)
     )
     if own_shifts_from_rows and not has_quotas and not chosen and not has_counted_closures:
         issued = _issued_publication_own_parts(db, counted, actor.department_id, organisation.id, person_id)
@@ -806,6 +817,7 @@ def read(db, actor, person_id, on: date | None = None, workspace_id=None, *, per
     # because session size and countable department days depend on peers too.
     own_sessions = [s for s in shifts if (not inactive(s) or has_counted_closures)
                     and any(p['person_id'] == person_id for p in s['participants'])]
+    own_limit_entries = _limit_entries(own_sessions, person_id)
     # Resolving reads facts and bindings, never a period's dates: once for the department's rules, once for the rota's.
     resolved = {}
     for name, policies in (('department', current_policies), ('rota', data['policies'])):
@@ -813,37 +825,34 @@ def read(db, actor, person_id, on: date | None = None, workspace_id=None, *, per
             resolved[name] = resolved['department']
             continue
         rules = active_rules(policies, context={**data, 'policies': policies})
-        resolved[name] = rules, offered_context({**data, 'policies': rules})
-    # Period snapshots are shallow copies. Seed their shared cache with the rules
-    # resolved above so each period reuses the page-level result.
-    active_rules_cache = {
-        (person_id, id(rules)): rules for rules, _ in resolved.values()
-    }
-    cache_token = _active_rules_cache().set(active_rules_cache)
+        context = {**data, 'policies': rules, '_active_policies': rules}
+        resolved[name] = (rules, offered_context({**data, 'policies': rules}),
+                          active_absence_closure_policies(context), _prepare_limit_plan(rules, person_id))
     result = []
-    try:
-        for key, first, last in periods:
-            period_data = _period_data(data, first, last)
-            if key != 'this_rota':
-                period_data['workspace']['target_overrides'] = []
-            period_data['policies'], offers = resolved['rota' if key == 'this_rota' else 'department']
-            if chosen and key == 'this_rota':
-                # The response exposes rule fingerprints on quota rows but no snapshot fingerprint.
-                draft = domain_snapshot(db, chosen, own_shifts=own_shifts, include_fairness=False,
-                                        include_objectives=False, include_manifest=False)
-                quota = evaluate({**draft, 'quota_subjects': {person_id}}, quota_only=True, explain_findings=False)['quota_report']
-            else:
-                period_data['_quota_policies'] = applicable_policies(period_data, active=period_data['policies'])
-                quota = evaluate_quotas(period_data, lambda *args, **kwargs: None, ancestor_ids, exception_for)
-            own_period_data = {**period_data, 'shifts': own_sessions}
-            result.append({'key': key, 'starts_on': first.isoformat(), 'ends_on': last.isoformat(),
-                           'totals': _totals(own_period_data, person_id, first, last, offers),
-                           'weekends': _weekends(own_period_data, person_id, first, last),
-                           'quotas': project_report(quota, person_id)['rows'] if quota else [],
-                           'limits': _limits(own_period_data, person_id, first, last),
-                           'complete': quota['complete'] if quota else True})
-    finally:
-        _active_rules_cache().reset(cache_token)
+    for key, first, last in periods:
+        period_data = _period_data(data, first, last)
+        if key != 'this_rota':
+            period_data['workspace']['target_overrides'] = []
+        period_data['policies'], offers, closure_policies, limit_plan = resolved['rota' if key == 'this_rota' else 'department']
+        period_data['_active_policies'] = period_data['policies']
+        if chosen and key == 'this_rota':
+            # The response exposes rule fingerprints on quota rows but no snapshot fingerprint.
+            draft = domain_snapshot(db, chosen, own_shifts=own_shifts, include_fairness=False,
+                                    include_objectives=False, include_manifest=False)
+            quota = evaluate({**draft, 'quota_subjects': {person_id}}, quota_only=True, explain_findings=False)['quota_report']
+        else:
+            period_data['_quota_policies'] = applicable_policies(period_data, active=period_data['policies'])
+            quota = evaluate_quotas(period_data, lambda *args, **kwargs: None, ancestor_ids, exception_for)
+        own_period_data = {**period_data, 'shifts': own_sessions,
+                           '_closure_policies': closure_policies,
+                           '_limit_plan': limit_plan,
+                           '_limit_entries': own_limit_entries}
+        result.append({'key': key, 'starts_on': first.isoformat(), 'ends_on': last.isoformat(),
+                       'totals': _totals(own_period_data, person_id, first, last, offers),
+                       'weekends': _weekends(own_period_data, person_id, first, last),
+                       'quotas': project_report(quota, person_id)['rows'] if quota else [],
+                       'limits': _limits(own_period_data, person_id, first, last),
+                       'complete': quota['complete'] if quota else True})
     return {'person_id': person_id, 'on': on.isoformat(), 'timezone': organisation.timezone,
             'basis': 'Planned departmental work only. Hours split at local boundaries; duties count at their start. '
                      'Current publications, and archived ones as far as they were worked; a selected draft replaces its acknowledged publication. '

@@ -1,20 +1,25 @@
 """Organisation copy-on-adopt policy blueprints: lifecycle, isolation, provenance, drift, resync & UI."""
-from datetime import date
+from contextlib import closing
+from datetime import date, datetime
 import json
 
 import pytest
+from fastapi.testclient import TestClient
 from pydantic import ValidationError
 from sqlalchemy import select
 
 from apps.api import models as m
 from apps.api.db import transaction
+from apps.api.main import create_app
 from apps.api.services.org_blueprints import content_hash
 from apps.api.snapshots import domain_snapshot
 from apps.api.workspace_baselines import latest
 from packages.contracts import schemas as s
-from .governance_support import identity
+from .clock_support import freeze_clock
+from .governance_support import identity, second_department
 from .test_client_app_fragments import node
 from .test_client_bidi import DOM_GLOBALS
+from .test_exports_inbox_notifications_sql_speed import capture_sql
 from .test_organisation_isolation import create_sibling_department, second_organisation
 
 
@@ -189,6 +194,90 @@ def test_org_admin_lifecycle_roles_and_cross_org_isolation(h):
     assert org_admin.put(f'/api/organisation/policy-blueprints/{bp_id}', headers=_headers(h, org_admin),
                          json=_blueprint_payload(hours=14)).status_code == 409
     assert coord.post(f'/api/organisation/policy-blueprints/{bp_id}/adopt', headers=_headers(h, coord), json={}).status_code == 409
+
+
+@pytest.mark.parametrize('h', ['sqlite', pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
+def test_blueprint_changes_refresh_only_adopters_policy_catalogues(h, monkeypatch):
+    freeze_clock(monkeypatch, datetime.fromisoformat('2026-10-01T09:00:00+00:00'))
+    sibling = create_sibling_department(h)
+    identity(h, 'sibling_coord', ['coordinator'], department=sibling['id'])
+    second_department(h)
+    with transaction(h.app.state.engine, write=True) as db:
+        other = second_organisation(db, db.get(m.Identity, h.seed['identities']['staff']).password_hash)
+    h.seed['identities'].update(other['identities'])
+    _grant_org_admin(h, 'admin')
+    admin = h.client('admin')
+    adopters = [h.client('coordinator'), h.client('sibling_coord')]
+    separate = h.client('separate-admin')
+    path = '/api/catalogues?include=policies'
+
+    def published(name):
+        base = '/api/organisation/policy-blueprints'
+        created = admin.post(base, json=_blueprint_payload(name=name))
+        assert created.status_code == 200, created.text
+        url = f"{base}/{created.json()['id']}"
+        assert admin.post(f'{url}/publish').status_code == 200
+        return url
+
+    url = published('Rest standard')
+    for client in adopters:
+        adopted = client.post(f'{url}/adopt', json={'starts_on': '2026-10-04'})
+        assert adopted.status_code == 200, adopted.text
+        if client is adopters[0]:
+            policy = adopted.json()['record']
+            h.command('approver', 'policy.activate', {'reason': 'Independent review'}, policy['id'], policy['revision'])
+    other_url = published('Other standard')
+    assert separate.post(f'{other_url}/adopt', json={}).status_code == 200
+    draft = h.workspace()
+    checked = h.command('coordinator', 'workspace.validate', {'reason': 'Check before blueprint changes'},
+                        draft['id'], draft['revision'], hydrate_validation=False)['validation']
+    before = h.snapshot(draft)['input_manifest']
+    unchanged = [(client, route, client.get(route).headers['etag']) for client, route in (
+        (separate, path), (h.client('b_coordinator'), path), (adopters[0], '/api/catalogues?include=services'))]
+    previous = [client.get(path) for client in adopters]
+    assert admin.post(f'{url}/publish').status_code == 409
+    for client, initial in zip(adopters, previous, strict=True):
+        assert client.get(path, headers={'If-None-Match': initial.headers['etag']}).status_code == 304
+
+    def check_change(response, status, drift, latest):
+        assert response.status_code == 200, response.text
+        fresh_app = create_app(h.settings, engine=h.app.state.engine)
+        for index, client in enumerate(adopters):
+            old = previous[index]
+            headers = {'If-None-Match': old.headers['etag']}
+            warm = client.get(path)
+            with capture_sql(h.app.state.engine) as queries:
+                conditional = client.get(path, headers=headers)
+            assert not any('policy_blueprint_adoptions' in query for query in queries)
+            with closing(TestClient(fresh_app, base_url=h.settings.public_origin, cookies=client.cookies)) as fresh:
+                cold_conditional = fresh.get(path, headers=headers)
+                cold = fresh.get(path)
+            assert (conditional.status_code, cold_conditional.status_code) == (200, 200)
+            body = warm.json()
+            assert body == cold.json() == conditional.json() == cold_conditional.json()
+            assert warm.headers['etag'] == cold.headers['etag'] != old.headers['etag']
+            version = old.json()['_versions']['policies']
+            assert body['_versions']['policies'] != version
+            assert client.get(f'{path}&known={version}').json() == body
+            row = next(p for p in body['policies'] if p.get('blueprint_id') == response.json()['id'])
+            assert row['status'] == ('active' if index == 0 else 'proposed')
+            assert row['definition']['rule']['hours'] == 11 and row['blueprint_revision'] == 1
+            info = row['blueprint_drift']
+            assert (info['blueprint_name'], info['blueprint_status'], info['status'], info['latest_revision']) == (
+                'Revised standard', status, drift, latest)
+            previous[index] = warm
+        for client, route, etag in unchanged:
+            assert client.get(route, headers={'If-None-Match': etag}).status_code == 304
+
+    with capture_sql(h.app.state.engine) as queries:
+        revised = admin.put(url, json={**_blueprint_payload(name='Revised standard', hours=13), 'expected_revision': 1})
+    check_change(revised, 'draft', 'in_sync', 1)
+    writes = [query for query in queries if 'policy_blueprint_adoptions' in query]
+    assert len(writes) == 1 and writes[0].startswith('UPDATE departments')
+    check_change(admin.post(f'{url}/publish'), 'published', 'update_available', 2)
+    check_change(admin.post(f'{url}/archive'), 'archived', 'blueprint_archived', 2)
+    assert h.snapshot(draft)['input_manifest'] == before
+    assert h.detail(draft)['current_fingerprint'] == checked['fingerprint']
 
 
 def test_copy_on_adopt_provenance_frozen_baseline_and_drift_transitions(h):

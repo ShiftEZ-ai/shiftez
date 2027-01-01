@@ -1979,11 +1979,14 @@ def create_app(settings: Settings | None = None, engine=None):
                 # badge asked for one different kind; they remain response-internal.
                 lists.update({kind: LISTS[kind] for kind in {'policies', 'tags', 'tag_members'} - lists.keys()})
             # Shared writes advance durable catalogue/input revisions; cache checks never scan catalogue history.
-            catalogue_revision, input_revision, organisation_revision, availability_revision, timezone = db.execute(select(
-                m.Department.catalogue_revision, m.Organisation.input_revision, m.Organisation.revision,
+            catalogue_revision, drift_revision, input_revision, organisation_revision, availability_revision, timezone = db.execute(select(
+                m.Department.catalogue_revision, m.Department.blueprint_drift_revision,
+                m.Organisation.input_revision, m.Organisation.revision,
                 m.Organisation.availability_revision, m.Organisation.timezone).join(m.Organisation, m.Organisation.id == m.Department.organisation_id)
                 .where(m.Department.id == actor.department_id)).one()
             stamp = (catalogue_revision, input_revision, organisation_revision)
+            if 'policies' not in lists or not reads_rules:
+                drift_revision = None
             from .services.catalogue import exception_identity_stamp
             need_exception_identities = reads_rules and 'exceptions' in lists and actor.permits('approver', 'coordinator')
             if need_exception_identities:
@@ -2016,7 +2019,7 @@ def create_app(settings: Settings | None = None, engine=None):
                                       catalogue_access, reads_rules, boot, sorted(include), active_only, counts_only,
                                       people_scope, versions.get('people'),
                                       (catalogue_revision, input_revision, organisation_revision, availability_revision,
-                                       timezone, today, restricted, content_stamp, receipt_stamp,
+                                       timezone, today, restricted, content_stamp, receipt_stamp, drift_revision,
                                        exception_identity_stamp(exception_identities)))
             if not counts_only:
                 cached = conditional_response(request, cheap_tag)
@@ -2029,6 +2032,8 @@ def create_app(settings: Settings | None = None, engine=None):
                 key = (actor.department_id, tuple(sorted(actor.roles)), can_read_catalogue(actor, kind), reads_rules,
                        (actor.identity_id, actor.person_id) if restricted or kind == 'people' else None, kind)
                 current_stamp = (*stamp, today) if restricted or kind in {'people', 'rotations'} else stamp
+                if kind == 'policies':
+                    current_stamp = (*current_stamp, drift_revision)
                 if kind == 'department_content':
                     current_stamp = (*current_stamp, content_stamp)
                 def cached():
@@ -2052,7 +2057,7 @@ def create_app(settings: Settings | None = None, engine=None):
                             if hit is not None:
                                 list_cache.move_to_end(key)
                         # Programme scope can change with the local day, even without a write.
-                        needs_current = restricted or kind in {'people', 'programme_memberships', 'department_content'}
+                        needs_current = restricted or kind in {'people', 'programme_memberships', 'department_content', 'policies'}
                         if hit is None or (needs_current and hit[1] != current_stamp):
                             raise Problem(503, "CATALOGUE_BUSY",
                                           "The catalogue is still updating; try again")

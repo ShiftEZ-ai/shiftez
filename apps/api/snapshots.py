@@ -140,7 +140,7 @@ SNAPSHOT_INPUT_SOURCE_SPECS = (
     SnapshotInputSpec('people', m.Person, 'general', 'organisation', 'people', frozenset(),
         SnapshotInputBaseline('live', ('people',))),
     SnapshotInputSpec('departments', m.Department, 'general', 'organisation', 'departments', frozenset({
-        'revision', 'catalogue_revision', 'events_checked_on', 'score_check_enabled',
+        'revision', 'catalogue_revision', 'blueprint_drift_revision', 'events_checked_on', 'score_check_enabled',
         'agent_access_enabled', 'agent_idle_days', 'agent_max_days',
         # Swap workflows, retirement approvals and presentation controls do not change scheduling inputs.
         'leave_reason_display',
@@ -161,7 +161,7 @@ SNAPSHOT_INPUT_SOURCE_SPECS = (
             'generation_defaults': ('score', 'auto'), 'wish_settings': ('score',), 'display_settings': ('display',),
             'weekend_days': ('calendars',), 'operating_calendar_id': ('calendars',),
             **dict.fromkeys((
-                'id', 'revision', 'created_at', 'organisation_id', 'name', 'catalogue_revision',
+                'id', 'revision', 'created_at', 'organisation_id', 'name', 'catalogue_revision', 'blueprint_drift_revision',
                 'ai_enabled', 'score_check_enabled', 'agent_access_enabled', 'agent_idle_days', 'agent_max_days',
                 'bulk_settings', 'leave_reason_display', 'swap_offer_window_days',
                 'swap_open_offer_cap', 'swap_kinds_allowed', 'swap_open_offers', 'swap_review_route_id',

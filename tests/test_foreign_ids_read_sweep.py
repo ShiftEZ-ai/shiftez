@@ -152,6 +152,8 @@ QUERY = {
 }
 UNPROBED = {
     ("/api/admin/branding/history", "before"): "A version of the installation's own branding, which no organisation owns",
+    ("/api/agent-calls", "cursor"): "Signed position, not a record lookup. Cross-scope replay tested in "
+                                     "test_audit_siem_dev_portal.py::test_agent_calls_scoping_filtering_pagination_and_rbac",
     ("/api/audit.jsonl", "cursor"): "Signed for its organisation and department; test_audit_siem_dev_portal.py",
     ("/api/department/display/versions", "cursor"): "A revision number of the reader's own department",
     ("/api/feature-rollouts", "cursor"): "Signed platform organisation-selector cursor; test_releases.py",

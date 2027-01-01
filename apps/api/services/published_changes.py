@@ -701,17 +701,20 @@ def urgent_route(db, workspace):
 
 
 def _disclosed_change(change, db, actor):
-    if 'absence_reason' not in change:
-        return change
-    if actor is None:
-        return {key: value for key, value in change.items() if key not in {'absence_reason', 'reason'}}
+    # An empty category on a handover is not an uncategorised absence. Only a real
+    # staged absence goes through leave_wording, which otherwise falls back to "other".
+    public = {key: value for key, value in change.items() if key not in {'absence_reason', 'reason'}}
+    if change['kind'] == 'replace':
+        public['records_absence'] = bool(change.get('absences'))
+    if actor is None or not change.get('absences'):
+        return public
     department = current_request_parent(db, m.Department, actor.department_id)
     row = SimpleNamespace(kind='absence_report', person_id=None, private_reason=change.get('absence_reason'),
                           details={'reporter_category': change.get('absence_reason')})
     wording = leave_wording(department, actor, row, own=False)
-    return {key: value for key, value in change.items()
-            if key not in {'absence_reason', 'reason'}} | (
-        {'absence_reason': wording['absence_reason']} if wording.get('absence_reason') else {})
+    if wording.get('absence_reason'):
+        public['absence_reason'] = wording['absence_reason']
+    return public
 
 
 def review_payload(db, workspace, actor=None, *, projected_shifts=None, publication=None, change_list_row=None,
@@ -740,11 +743,15 @@ def review_payload(db, workspace, actor=None, *, projected_shifts=None, publicat
     why = {}
     for c in row.changes if row else []:
         if c.get('workspace_id') == workspace.id and active_change(c):
+            disclosed = _disclosed_change(c, db, actor)
+            facts = {key: disclosed[key] for key in ('kind', 'records_absence', 'absence_reason') if key in disclosed}
+            # The issued assignment still identifies the person in "before" when submission copies the session.
+            if c['kind'] == 'replace' and c.get('assignment_id'):
+                facts['assignment_id'] = c['assignment_id']
+            if c.get('session_changed'):
+                facts['session_changed'] = True
             for sid in {sh['id'] for sh in c['after']} | set(c.get('submitted_session_ids', {}).values()):
-                disclosed = _disclosed_change(c, db, actor)
-                why.setdefault(sid, []).append({'kind': disclosed['kind'], **(
-                    {'absence_reason': disclosed['absence_reason']} if disclosed.get('absence_reason') else {}), **(
-                    {'session_changed': True} if c.get('session_changed') else {})})
+                why.setdefault(sid, []).append(facts)
     sessions = [{**r, 'changes': why.get((r['after'] or {}).get('id'), [])} for r in sessions]
     if archived:
         moment = worked_before(db, archived)
@@ -1091,9 +1098,11 @@ def public_changes(row, validation=None, *, db=None, actor=None, cache=None):
 
 
 def new_workspace(db, actor, publication, *, saved_rows=None, edit_sources_out=None):
+    from .common import neutral_rota_name
     from .rota_adjustments import inherited_adjustments
+    base_workspace = db.get(m.Workspace, publication.workspace_id)
     workspace = m.Workspace(created_at=command_time(db), department_id=actor.department_id, created_by=actor.identity_id,
-        last_edited_by=actor.identity_id, name=db.get(m.Workspace, publication.workspace_id).name,
+        last_edited_by=actor.identity_id, name=neutral_rota_name(db, base_workspace),
         starts_on=publication.starts_on, ends_on=publication.ends_on, base_publication_id=publication.id,
         target_overrides=inherited_adjustments(publication, 'target_overrides'),
         rule_adjustments=inherited_adjustments(publication, 'rule_adjustments'))

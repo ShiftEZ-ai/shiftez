@@ -190,6 +190,7 @@ WRITE_ROUTE_EXPECTATIONS: dict[tuple[str, str], WriteRouteSpec] = {
     ("PATCH", "/api/capacity-slot-absence-closures/{closure_id}"): WriteRouteSpec(COORD, csrf=True, mutates=True, path_id_map={"closure_id": "shift_id"}),
     ("DELETE", "/api/capacity-slot-absence-closures/{closure_id}"): WriteRouteSpec(COORD, csrf=True, mutates=True, path_id_map={"closure_id": "shift_id"}),
     ("POST", "/api/commands"): WriteRouteSpec(ALL, csrf=True, mutates=True),
+    ("POST", "/api/v1/commands"): WriteRouteSpec(ALL - {"billing"}, csrf=True, mutates=True),
     ("POST", "/api/commands/preview"): WriteRouteSpec(ALL - {"billing"}, csrf=True, mutates=False),
     ("POST", "/api/conditions/parse-date"): WriteRouteSpec(ALL - {"billing"}, csrf=True, mutates=False),
     ("POST", "/api/conditions/resolve-operand"): WriteRouteSpec(ALL - {"billing"}, csrf=True, mutates=False),

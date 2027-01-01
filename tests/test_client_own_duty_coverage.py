@@ -14,7 +14,7 @@ ROLE = {'shift_id': 's', 'status': 'gap', 'required': 1, 'available_eligible': 1
 
 def status_lines(source):
     """The List's own lines for a session's Status: what an error counts for, and from the check's state to the colour."""
-    return cut(source, r'\n( *const failed = [^\n]*\n)') + cut(source, r'\n( *const current = !!v && .*?\n *const toneOf = [^\n]*\n)')
+    return cut(source, r'\n( *const failed = [^\n]*\n *const facts = [^\n]*\n *const current = !!v && .*?\n *const toneOf = [^\n]*\n)')
 
 
 @pytest.mark.parametrize(('case', 'coverage', 'session', 'fresh', 'shown', 'tone'), [
@@ -32,7 +32,8 @@ def test_a_staff_member_sees_the_cover_the_server_sends(client_modules, case, co
     source = (client_modules / 'planner_tools.js').read_text(encoding='utf-8')
     got = node(f"const {{coverageProjection,coverageRowsOf,coverageText,ownDutyCoverage}}=await import({json.dumps((client_modules / 'planner_logic.js').as_uri())});"
                f"const v={json.dumps(None if coverage is None else {'coverage': coverage, 'findings': []})},week={json.dumps({'checks': False, 'fresh': fresh})};"
-               "const data={workspace:{id:'w',validation:v}},findingsOf=new Map(),sessionNow=()=>'',absentOf=()=>new Set(),facts={of:()=>({troubles:[]})},old=new Set(),WAITS=' · ',LEVEL_WORDS={must:'Must fix'};\n"
+               "const zone='UTC',scheduleFacts=()=>{throw Error('Staff status must not read planner facts')};"
+               "const data={workspace:{id:'w',validation:v}},findingsOf=new Map(),sessionNow=()=>'',absentOf=()=>new Set(),old=new Set(),WAITS=' · ',LEVEL_WORDS={must:'Must fix'};\n"
                + status_lines(source)
                + f"const s={json.dumps({'id': 's', **session})};console.log(JSON.stringify([state(s),toneOf(state(s))]));")
     assert got == [shown, tone], case
@@ -43,7 +44,9 @@ def test_a_planner_still_reads_the_rule_findings_and_staff_never_do(client_modul
     source = (client_modules / 'planner_tools.js').read_text(encoding='utf-8')
     got = node(f"const {{coverageProjection,coverageRowsOf,coverageText,ownDutyCoverage}}=await import({json.dumps((client_modules / 'planner_logic.js').as_uri())});"
                f"const v={json.dumps({'coverage': [FULL]})},out={{}};"
-               "const data={workspace:{id:'w',validation:v}},sessionNow=()=>'',absentOf=()=>new Set(),facts={of:()=>({troubles:[]})},old=new Set(),WAITS=' · ',LEVEL_WORDS={must:'Must fix'};"
+               f"const {{SESSION_STATE_LABELS}}=await import({json.dumps((client_modules / 'generated.js').as_uri())});"
+               "const zone='UTC',scheduleFacts=()=>({of:()=>({troubles:[{kind:'rule'}],away:new Set()})});"
+               "const data={workspace:{id:'w',validation:v}},sessionNow=()=>'',absentOf=()=>new Set(),old=new Set(),WAITS=' · ',LEVEL_WORDS={must:'Must fix'};"
                "const findingsOf=new Map([['s',[{code:'REST_GAP',severity:'error'}]]]);\n"
                "for(const checks of [true,false]){const week={checks,fresh:true};\n"
                + status_lines(source)

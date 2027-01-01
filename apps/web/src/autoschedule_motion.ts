@@ -18,8 +18,8 @@ const split=(k:string):LivePair=>{const i=k.indexOf('|');return {shift:k.slice(0
  *  Only changes on the same day pair. Keep insertion order throughout: the first available match wins. */
 export function diff(shown:ReadonlySet<string>,next:ReadonlySet<string>,day:(shift:string)=>string):Op[]{
   // Track matches on the fresh pairs from split(). A person can have several moves on one day.
-  type Pair=LivePair & {moves?:Moves;used?:boolean};
-  type Moves={adds:Pair[];removes?:Pair[]};
+  type Pair=LivePair & {moves?:Moves;nextMatch?:Pair;used?:boolean};
+  type Moves={adds:Pair;removes?:Pair};
   const adds:Pair[]=[...next].filter(k=>!shown.has(k)).map(split);
   if(!adds.length&&next.size===shown.size)return [];
   const removes:Pair[]=[...shown].filter(k=>!next.has(k)).map(split);
@@ -39,26 +39,32 @@ export function diff(shown:ReadonlySet<string>,next:ReadonlySet<string>,day:(shi
       let bucket=addsByShift.get(a.shift);
       if(!bucket){bucket=new Map();addsByShift.set(a.shift,bucket);}
       bucket.set(a.person,a);
+    }
+    // Prepend in reverse order so ties follow the input sets without allocating lists for single moves.
+    for(let i=adds.length-1;i>=0;i--){
+      const a=adds[i];
       if(!leaving.has(a.person))continue;
       let dates=byPerson.get(a.person);
       if(!dates){dates=new Map();byPerson.set(a.person,dates);}
       const d=localDay(a.shift);
       let moves=dates.get(d);
-      if(moves)moves.adds.push(a);else{moves={adds:[a]};dates.set(d,moves);}
+      if(moves){a.nextMatch=moves.adds;moves.adds=a;}else{moves={adds:a};dates.set(d,moves);}
       a.moves=moves;
     }
-    for(const r of removes){
+    for(let i=removes.length-1;i>=0;i--){
+      const r=removes[i];
       const moves=byPerson.get(r.person)?.get(localDay(r.shift));
       if(!moves)continue;
       r.moves=moves;
-      if(moves.removes)moves.removes.push(r);else moves.removes=[r];
+      if(moves.removes)r.nextMatch=moves.removes;
+      moves.removes=r;
     }
     // 1 · Swaps: try arrivals at s1 in next order, then their same-day departures in shown order.
     swaps: for(const r of removes){
       if(r.used||!r.moves)continue;
       for(const b of addsByShift.get(r.shift)?.values()||[]){
-        if(b.used||!b.moves?.removes)continue;
-        for(const r2 of b.moves.removes){
+        if(b.used)continue;
+        for(let r2=b.moves?.removes;r2;r2=r2.nextMatch){
           if(r2.used)continue;
           const a=addsByShift.get(r2.shift)?.get(r.person);
           if(!a||a.used)continue;
@@ -71,7 +77,7 @@ export function diff(shown:ReadonlySet<string>,next:ReadonlySet<string>,day:(shi
     // 2 · The same person on another session that day.
     for(const r of removes){
       if(r.used||!r.moves)continue;
-      for(const a of r.moves.adds){
+      for(let a:Pair|undefined=r.moves.adds;a;a=a.nextMatch){
         if(a.used)continue;
         r.used=a.used=true;
         ops.push({t:'shift',p:r.person,from:r.shift,to:a.shift});

@@ -74,6 +74,17 @@ def test_pairing_preserves_priority_and_insertion_order_for_ties(motion):
     ]
 
 
+def test_swap_search_keeps_skipped_and_later_same_day_departures(motion):
+    # The first departure of b fits c, so a must use the next two departures in shown order.
+    shown = ['left|a', 'middle|a', 'right|c', 'first|b', 'second|b', 'third|b']
+    nxt = ['left|b', 'middle|b', 'right|b', 'first|c', 'third|a', 'second|a']
+    assert ops(motion, shown, nxt) == [
+        {'t': 'swap', 's1': 'left', 's2': 'second', 'a': 'a', 'b': 'b'},
+        {'t': 'swap', 's1': 'middle', 's2': 'third', 'a': 'a', 'b': 'b'},
+        {'t': 'swap', 's1': 'right', 's2': 'first', 'a': 'c', 'b': 'b'},
+    ]
+
+
 def test_snapshot_catch_up_reads_each_moving_session_day_at_most_once(motion):
     # A dropped event and a truncated event force a snapshot. Three places rotate per session.
     result = motion("""const shown=new Set(['fixed|same','other|old']),pairs=[{shift:'other',person:'new'}];

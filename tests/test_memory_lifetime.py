@@ -2,7 +2,9 @@
 import asyncio
 from dataclasses import replace
 import json
+from threading import Event
 
+from anyio.to_thread import current_default_thread_limiter
 import pytest
 
 from apps.api import memory, snapshots
@@ -78,6 +80,101 @@ def test_a_large_steady_process_reclaims_on_growth_not_after_every_response(monk
     # Growth first reaches the threshold at 1536, then the floor falls to 1100. The unavailable
     # read after reclaiming at 1700 lets the next valid reading establish a new floor.
     assert reclaims == [1536, 1700]
+
+
+@pytest.mark.parametrize('interrupt', [None, 'cancel_first', 'cancel_waiter', 'failure'])
+def test_responses_share_only_one_queued_reclaim(monkeypatch, interrupt):
+    statuses, submissions, reclaims, probes = [], [], [], []
+    sent = asyncio.Event()
+    pool = memory.run_in_threadpool
+
+    async def app(scope, receive, send):
+        await send({'type': 'http.response.start', 'status': scope['status']})
+        await send({'type': 'http.response.body', 'body': b''})
+
+    async def send(message):
+        if message['type'] == 'http.response.start':
+            statuses.append(message['status'])
+        elif len(statuses) == 12:
+            sent.set()
+
+    async def submit(*args):
+        submissions.append(len(statuses))
+        await pool(*args)
+
+    def reclaim():
+        reclaims.append(len(statuses))
+        if interrupt == 'failure' and len(reclaims) == 1:
+            raise RuntimeError('Synthetic failure')
+
+    monkeypatch.setattr(memory, 'memory_probe', probes.append)
+    monkeypatch.setattr(memory, 'resident_bytes', lambda: 3 << 20)
+    monkeypatch.setattr(memory, 'run_in_threadpool', submit)
+    monkeypatch.setattr(memory, 'release_memory', reclaim)
+    middleware = memory.MemoryReclamationMiddleware(app, 2)
+    middleware.floor = 1 << 20
+
+    async def burst():
+        limiter = current_default_thread_limiter()
+        limiter.total_tokens = 1
+        async with limiter:
+            tasks = [asyncio.create_task(middleware(
+                {'type': 'http', 'path': '/api/home', 'status': status}, None, send,
+            )) for status in [200] + [304] * 11]
+            await asyncio.wait_for(sent.wait(), 5)
+            assert all(not task.done() for task in tasks)
+            if interrupt in ('cancel_first', 'cancel_waiter'):
+                cancelled = tasks.pop(0 if interrupt == 'cancel_first' else 1)
+                cancelled.cancel()
+                with pytest.raises(asyncio.CancelledError):
+                    await cancelled
+        if interrupt == 'failure':
+            with pytest.raises(RuntimeError, match='Synthetic failure'):
+                await tasks.pop(0)
+        await asyncio.wait_for(asyncio.gather(*tasks), 5)
+
+    asyncio.run(burst())
+    assert statuses == [200] + [304] * 11
+    assert submissions == ([1, 12] if interrupt in ('cancel_first', 'failure') else [1])
+    assert reclaims == ([12, 12] if interrupt == 'failure' else [12])
+    assert probes == ['after_response'] * 12 + ['after_reclaim']
+    assert middleware.floor == 3 << 20
+
+
+def test_growth_after_collection_starts_can_queue_another_reclaim(monkeypatch):
+    rss, reclaims = 2, []
+    started, finish = asyncio.Event(), Event()
+
+    async def app(scope, receive, send):
+        pass
+
+    async def scenario():
+        nonlocal rss
+        loop = asyncio.get_running_loop()
+        current_default_thread_limiter().total_tokens = 2
+
+        def reclaim():
+            reclaims.append(rss)
+            if len(reclaims) == 1:
+                loop.call_soon_threadsafe(started.set)
+                assert finish.wait(5)
+
+        monkeypatch.setattr(memory, 'resident_bytes', lambda: rss << 20)
+        monkeypatch.setattr(memory, 'release_memory', reclaim)
+        middleware = memory.MemoryReclamationMiddleware(app, 1)
+        middleware.floor = 1 << 20
+        scope = {'type': 'http', 'path': '/api/home'}
+        first = asyncio.create_task(middleware(scope, None, None))
+        try:
+            await asyncio.wait_for(started.wait(), 5)
+            rss = 3
+            await asyncio.wait_for(middleware(scope, None, None), 5)
+            assert reclaims == [2, 3]
+        finally:
+            finish.set()
+            await first
+
+    asyncio.run(scenario())
 
 
 def test_debug_probe_is_opt_in_and_contains_only_memory_and_job_identity(tmp_path, monkeypatch):

@@ -1,6 +1,23 @@
 """Reclaim after the complete ASGI response, including dependency/background cleanup."""
+from threading import Event as ThreadEvent
+
+from anyio import Event
+from anyio.lowlevel import RunVar
 from starlette.concurrency import run_in_threadpool
+
 from apps.process_memory import memory_probe, release_memory, resident_bytes
+
+
+class _QueuedReclaim:
+    def __init__(self):
+        self.started = ThreadEvent()
+        self.finished = Event()
+        self.succeeded = False
+
+    def run(self):
+        # A graph released after this point may miss this collection.
+        self.started.set()
+        release_memory()
 
 
 class MemoryReclamationMiddleware:
@@ -10,6 +27,27 @@ class MemoryReclamationMiddleware:
         # must not run a full collection (one uninterruptible GIL hold) after every response; uvicorn
         # kills a worker that cannot answer its health ping for 5 s.
         self.floor = None
+        self._queued: RunVar[_QueuedReclaim | None] = RunVar('queued_reclaim', default=None)
+
+    async def _reclaim(self):
+        # Share a submission only within this event loop and while it is queued.
+        # If the submitting request fails or is cancelled, a waiter takes its place.
+        while (queued := self._queued.get()) is not None and not queued.started.is_set():
+            await queued.finished.wait()
+            if queued.succeeded:
+                return
+
+        queued = _QueuedReclaim()
+        self._queued.set(queued)
+        try:
+            await run_in_threadpool(queued.run)
+            self.floor = resident_bytes() or None
+            memory_probe('after_reclaim')
+            queued.succeeded = True
+        finally:
+            if self._queued.get() is queued:
+                self._queued.set(None)
+            queued.finished.set()
 
     async def __call__(self, scope, receive, send):
         try:
@@ -21,6 +59,4 @@ class MemoryReclamationMiddleware:
                 if rss:  # Zero means the resident size was unavailable.
                     self.floor = rss if self.floor is None else min(self.floor, rss)
                     if self.threshold_bytes and rss >= self.floor + self.threshold_bytes:
-                        await run_in_threadpool(release_memory)
-                        self.floor = resident_bytes() or None
-                        memory_probe('after_reclaim')
+                        await self._reclaim()

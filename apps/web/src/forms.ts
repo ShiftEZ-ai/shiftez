@@ -894,8 +894,9 @@ export async function workspaceForm(ctx:Context,base?:Row,preset?:NewRotaPreset)
     urgency.input.addEventListener('change',updateUrgency);updateUrgency();
     // A start that cannot succeed is offered disabled with its reason (no recurring sessions, no rota to copy), never
     // as a choice that fails on Create (G-01, G-42).
-    const noSeries=!all(ctx,'recurring_series').some(r=>r.active),noRota=!previous.length;
-    const setup=select('Start from',[{value:'empty',label:'Empty rota'},{value:'patterns',label:'Recurring sessions',...(noSeries?{disabled:true,hint:'None set up yet · Configuration'}:{hint:`${all(ctx,'recurring_series').filter(r=>r.active).length} in use`})},
+    const activeTemplates=base?[]:all(ctx,'recurring_series').filter(r=>r.active);
+    const noSeries=!activeTemplates.length,noRota=!previous.length;
+    const setup=select('Start from',[{value:'empty',label:'Empty rota'},{value:'patterns',label:'Recurring sessions',...(noSeries?{disabled:true,hint:'None set up yet · Configuration'}:{hint:`${activeTemplates.length} in use`})},
       {value:'previous',label:'Copy a previous rota',...(noRota?{disabled:true,hint:'no rota to copy yet'}:{})}],'empty');
     // ME-05: newest first, each said with its state, so two rotas of one name and dates can be told apart.
     const STATE:Record<string,string>={draft:'draft',submitted:'in review',approved:'approved',published:'published'};
@@ -945,9 +946,10 @@ export async function workspaceForm(ctx:Context,base?:Row,preset?:NewRotaPreset)
     }
     const people=check('Include assigned people',false);
     const automate=check('Run auto-schedule after setup',false);
-    const activeTemplates=all(ctx,'recurring_series').filter(r=>r.active);
-    const allTemplates=check('Use all active recurring sessions',true);
-    const templates=multi('Recurring sessions',options(activeTemplates));
+    const templates=base?null:{
+      all:check('Use all active recurring sessions',true),
+      selected:multi('Recurring sessions',options(activeTemplates)),
+    };
     // Draft creation freezes the department's inputs: one coherent snapshot by default. A custom scope (controlled
     // sandboxes) waits under Advanced; the server adds what the chosen groups depend on and records what it left out.
     const customScope=check('Custom scope',false);
@@ -960,9 +962,17 @@ export async function workspaceForm(ctx:Context,base?:Row,preset?:NewRotaPreset)
       scopeGroups.hidden=!custom;
       scopeCount.textContent=n?`${plural(n,'group')}, plus what ${n===1?'it depends':'they depend'} on`:'Choose at least one group.';};
     for(const f of [customScope,...scopeChecks])f.input.addEventListener('change',syncBaseline);syncBaseline();
-    const updateSetup=()=>{source.input.disabled=setup.input.value!=='previous';source.wrap.hidden=people.wrap.hidden=setup.input.value!=='previous';allTemplates.wrap.hidden=setup.input.value!=='patterns';templates.wrap.hidden=setup.input.value!=='patterns'||allTemplates.input.checked;automate.wrap.hidden=setup.input.value==='empty';};
-    setup.input.addEventListener('change',()=>{updateSetup();fitSource();});allTemplates.input.addEventListener('change',updateSetup);updateSetup();
-    const templateIds=()=>allTemplates.input.checked?activeTemplates.map(r=>r.id):templates.values();
+    const updateSetup=()=>{
+      const mode=setup.input.value;
+      source.input.disabled=source.wrap.hidden=people.wrap.hidden=mode!=='previous';
+      if(templates){
+        templates.all.wrap.hidden=mode!=='patterns';
+        templates.selected.wrap.hidden=mode!=='patterns'||templates.all.input.checked;
+      }
+      automate.wrap.hidden=mode==='empty';
+    };
+    setup.input.addEventListener('change',()=>{updateSetup();fitSource();});templates?.all.input.addEventListener('change',updateSetup);updateSetup();
+    const templateIds=()=>templates?.all.input.checked?activeTemplates.map(r=>r.id):templates?.selected.values()??[];
     for(const w of [name.wrap,urgency.wrap,setup.wrap])w.classList.add('span-2');
     // Dates that touch a published rota: how the draft fits, right under the dates (they stay editable). The primary
     // button repeats the choice ("Create draft from 2 Nov"); "Change the published rota" opens its amendment instead.
@@ -1036,11 +1046,12 @@ export async function workspaceForm(ctx:Context,base?:Row,preset?:NewRotaPreset)
     start.input.addEventListener('change',()=>{if(sourceChosen)fitSource();else pickSource();});
     start.input.addEventListener('input',pickSource);
     queueMicrotask(()=>{checkDates();pickSource();});
-    form.append(name.wrap,dateRange('Dates',start,end),fit);if(base)form.append(urgency.wrap,urgentReason.wrap);
-    else form.append(setup.wrap,sourceNotice,source.wrap,people.wrap,allTemplates.wrap,templates.wrap,automate.wrap,context!.wrap);
+    form.append(name.wrap,dateRange('Dates',start,end),fit);
+    if(templates)form.append(setup.wrap,sourceNotice,source.wrap,people.wrap,templates.all.wrap,templates.selected.wrap,automate.wrap,context!.wrap);
+    else form.append(urgency.wrap,urgentReason.wrap);
     form.append(baseline);
     // "Use all" with none active is an empty rota, never a choice to make; only a hand-picked empty list asks for one.
-    return async()=>{if(!base&&setup.input.value==='patterns'&&!allTemplates.input.checked&&!templates.values().length)throw new Error('Choose at least one recurring session.');
+    return async()=>{if(templates&&setup.input.value==='patterns'&&!templates.all.input.checked&&!templates.selected.values().length)throw new Error('Choose at least one recurring session.');
       if(context?.input.disabled&&context.input.value)await context.loaded(form);
       const fits=choice?.value();
       if(fits?.choice==='amend'){const p=(await get<{publications:Row[]}>('/api/publications')).publications.find(x=>x.id===fits.publication_id);if(p){form.closest('dialog')?.remove();return workspaceForm(ctx,p);}}

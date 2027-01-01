@@ -8,7 +8,7 @@ WEB = Path(__file__).resolve().parents[1] / 'apps/web/src'
 def test_use_all_recurring_sessions_never_asks_for_a_choice():
     forms = (WEB / 'forms.ts').read_text(encoding='utf-8')
     # Only a hand-picked, empty list asks for a recurring session; "Use all" with none active creates an empty rota.
-    assert ("setup.input.value==='patterns'&&!allTemplates.input.checked&&!templates.values().length)"
+    assert ("templates&&setup.input.value==='patterns'&&!templates.all.input.checked&&!templates.selected.values().length)"
             "throw new Error('Choose at least one recurring session.')") in forms
     assert "&&!templateIds().length)throw" not in forms
 

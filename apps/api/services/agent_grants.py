@@ -136,6 +136,10 @@ def agent_calls(db, actor, settings, *, offset=0, limit=50, grant_id=None, tool=
             C.tool,
             C.outcome,
             C.correlation_id,
+            C.transport_status,
+            C.downstream_status,
+            C.elapsed_ms,
+            C.error_code,
             func.coalesce(P.display_name, I.display_name).label("identity_display_name"),
         )
         .join(G, (C.grant_id == G.id) & (C.organisation_id == G.organisation_id))
@@ -161,6 +165,10 @@ def agent_calls(db, actor, settings, *, offset=0, limit=50, grant_id=None, tool=
                 "tool": row.tool,
                 "outcome": row.outcome,
                 "correlation_id": row.correlation_id,
+                "transport_status": row.transport_status,
+                "downstream_status": row.downstream_status,
+                "elapsed_ms": row.elapsed_ms,
+                "error_code": row.error_code,
                 "identity_display_name": row.identity_display_name,
             }
             for row in page

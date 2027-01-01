@@ -51,6 +51,7 @@ def _seed_agent_call(
     tool: str = "list_my_duties",
     outcome: str = "OK",
     correlation_id: str | None = None,
+    elapsed_ms: int | None = None,
     created_at: datetime | None = None,
 ) -> tuple[str, str]:
     with transaction(engine, write=True) as db:
@@ -88,6 +89,10 @@ def _seed_agent_call(
             tool=tool,
             outcome=outcome,
             correlation_id=correlation_id or f"corr-{uuid4().hex[:12]}",
+            transport_status=200 if elapsed_ms is not None else None,
+            downstream_status=200 if elapsed_ms is not None and outcome == "OK" else None,
+            elapsed_ms=elapsed_ms,
+            error_code=outcome if elapsed_ms is not None and outcome != "OK" else None,
             created_at=created_at or m.now(),
         )
         db.add(call)
@@ -497,12 +502,12 @@ def test_agent_calls_scoping_filtering_pagination_and_rbac(h):
     )
     _, call_2 = _seed_agent_call(
         engine, organisation_id=org_id, department_id=dept_id, identity_id=staff_id, person_id=person_id,
-        tool="list_colleagues", outcome="INVALID_PARAMS", correlation_id="corr-call-2", created_at=t2,
+        tool="list_colleagues", outcome="INVALID_PARAMS", correlation_id="corr-call-2", elapsed_ms=0, created_at=t2,
     )
     grant_b, call_3 = _seed_agent_call(
         engine, organisation_id=org_id, department_id=dept_id, identity_id=staff_id, person_id=person_id,
         client_id="https://second.example.test/bot", client_name="Second Bot",
-        tool="list_my_duties", outcome="OK", correlation_id="corr-call-3", created_at=t3,
+        tool="list_my_duties", outcome="OK", correlation_id="corr-call-3", elapsed_ms=35, created_at=t3,
     )
 
     # Seed a call in a second organisation AND a call in a sibling department of the same org.
@@ -513,12 +518,12 @@ def test_agent_calls_scoping_filtering_pagination_and_rbac(h):
     foreign_grant, _ = _seed_agent_call(
         engine, organisation_id=other["organisation_id"], department_id=other["department_id"],
         identity_id=other["identities"][OTHER + "staff"], person_id=other["people"][0],
-        tool="list_my_duties", outcome="OK", correlation_id="corr-foreign-org-secret", created_at=t3,
+        tool="list_my_duties", outcome="OK", correlation_id="corr-foreign-org-secret", elapsed_ms=901, created_at=t3,
     )
     sibling_grant, _ = _seed_agent_call(
         engine, organisation_id=org_id, department_id=sibling_dept_id,
         identity_id=staff_id, person_id=person_id,
-        tool="list_my_duties", outcome="OK", correlation_id="corr-sibling-dept-secret", created_at=t3,
+        tool="list_my_duties", outcome="OK", correlation_id="corr-sibling-dept-secret", elapsed_ms=902, created_at=t3,
     )
 
     # RBAC: unauthenticated -> 401
@@ -533,6 +538,9 @@ def test_agent_calls_scoping_filtering_pagination_and_rbac(h):
         assert data["total"] == 3
         assert len(data["calls"]) == 3
         assert [c["id"] for c in data["calls"]] == [call_3, call_2, call_1]
+        assert [(c["transport_status"], c["downstream_status"], c["elapsed_ms"], c["error_code"])
+                for c in data["calls"]] == [(200, 200, 35, None), (200, None, 0, "INVALID_PARAMS"),
+                                           (None, None, None, None)]
         assert data["has_more"] is False
 
     # Metadata-only contract & strict tenant/department isolation
@@ -544,6 +552,7 @@ def test_agent_calls_scoping_filtering_pagination_and_rbac(h):
         assert set(row.keys()) == {
             "id", "created_at", "grant_id", "client_id", "client_name", "client_host",
             "tool", "outcome", "correlation_id", "identity_display_name",
+            "transport_status", "downstream_status", "elapsed_ms", "error_code",
         }
         assert "token" not in raw.lower()
         assert "secret" not in raw.lower()
@@ -571,6 +580,10 @@ def test_agent_calls_scoping_filtering_pagination_and_rbac(h):
     page1 = h.get("admin", "/api/agent-calls?offset=0&limit=2")
     assert [c["id"] for c in page1["calls"]] == [call_3, call_2]
     assert page1["total"] == 3 and page1["has_more"] is True
+    assert [row["elapsed_ms"] for row in page1["calls"]] == [35, 0]
+    continuation = h.get("auditor", "/api/agent-calls?limit=1&cursor=" + h.get(
+        "admin", "/api/agent-calls?limit=1")["next_cursor"])
+    assert continuation["calls"] == [page1["calls"][1]]
 
     page2 = h.get("admin", "/api/agent-calls?offset=2&limit=2")
     assert [c["id"] for c in page2["calls"]] == [call_1]

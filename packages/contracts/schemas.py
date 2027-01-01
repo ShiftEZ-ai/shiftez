@@ -10288,6 +10288,15 @@ class AgentGrantList(Schema):
     grants: list[AgentGrantRow]
 
 
+# Only server-defined classifications may cross the tool audit boundary.
+AGENT_CALL_ERROR_CODES = (
+    "INSUFFICIENT_SCOPE", "INVALID_PARAMS", "RATE_LIMITED", "FORBIDDEN", "NOT_FOUND",
+    "SCHEMA_INVALID", "VALUE_INVALID", "CALENDAR_RANGE", "CALENDAR_LIMIT", "CATALOGUE_LIMIT",
+    "PERSON_REQUIRED", "DATABASE_UNAVAILABLE", *DATABASE_TIMEOUT_MESSAGES,
+    "INTERNAL_ERROR", "DOWNSTREAM_ERROR", "TOOL_ERROR",
+)
+
+
 class AgentCallRow(Schema):
     id: ID
     created_at: datetime
@@ -10299,6 +10308,10 @@ class AgentCallRow(Schema):
     outcome: str
     correlation_id: str
     identity_display_name: str | None
+    transport_status: int | None = Field(default=None, ge=100, le=599)
+    downstream_status: int | None = Field(default=None, ge=100, le=599)
+    elapsed_ms: int | None = Field(default=None, ge=0)
+    error_code: Literal[*AGENT_CALL_ERROR_CODES] | None = None
 
 
 class AgentCallList(Schema):

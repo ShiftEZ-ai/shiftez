@@ -133096,6 +133096,79 @@
           }
         ],
         "title": "Identity Display Name"
+      },
+      "transport_status": {
+        "anyOf": [
+          {
+            "maximum": 599,
+            "minimum": 100,
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Transport Status"
+      },
+      "downstream_status": {
+        "anyOf": [
+          {
+            "maximum": 599,
+            "minimum": 100,
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Downstream Status"
+      },
+      "elapsed_ms": {
+        "anyOf": [
+          {
+            "minimum": 0,
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Elapsed Ms"
+      },
+      "error_code": {
+        "anyOf": [
+          {
+            "enum": [
+              "INSUFFICIENT_SCOPE",
+              "INVALID_PARAMS",
+              "RATE_LIMITED",
+              "FORBIDDEN",
+              "NOT_FOUND",
+              "SCHEMA_INVALID",
+              "VALUE_INVALID",
+              "CALENDAR_RANGE",
+              "CALENDAR_LIMIT",
+              "CATALOGUE_LIMIT",
+              "PERSON_REQUIRED",
+              "DATABASE_UNAVAILABLE",
+              "COMMAND_WRITE_TIMEOUT",
+              "DATABASE_READ_TIMEOUT",
+              "DATABASE_WRITER_BUSY",
+              "INTERNAL_ERROR",
+              "DOWNSTREAM_ERROR",
+              "TOOL_ERROR"
+            ],
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Error Code"
       }
     },
     "required": [
@@ -133174,6 +133247,79 @@
               }
             ],
             "title": "Identity Display Name"
+          },
+          "transport_status": {
+            "anyOf": [
+              {
+                "maximum": 599,
+                "minimum": 100,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Transport Status"
+          },
+          "downstream_status": {
+            "anyOf": [
+              {
+                "maximum": 599,
+                "minimum": 100,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Downstream Status"
+          },
+          "elapsed_ms": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Elapsed Ms"
+          },
+          "error_code": {
+            "anyOf": [
+              {
+                "enum": [
+                  "INSUFFICIENT_SCOPE",
+                  "INVALID_PARAMS",
+                  "RATE_LIMITED",
+                  "FORBIDDEN",
+                  "NOT_FOUND",
+                  "SCHEMA_INVALID",
+                  "VALUE_INVALID",
+                  "CALENDAR_RANGE",
+                  "CALENDAR_LIMIT",
+                  "CATALOGUE_LIMIT",
+                  "PERSON_REQUIRED",
+                  "DATABASE_UNAVAILABLE",
+                  "COMMAND_WRITE_TIMEOUT",
+                  "DATABASE_READ_TIMEOUT",
+                  "DATABASE_WRITER_BUSY",
+                  "INTERNAL_ERROR",
+                  "DOWNSTREAM_ERROR",
+                  "TOOL_ERROR"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Error Code"
           }
         },
         "required": [

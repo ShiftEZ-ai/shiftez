@@ -125,7 +125,8 @@ def test_agent_call_retention_preserves_recent_calls_and_grant_evidence(audit_st
     with transaction(engine, write=True) as db:
         grant = db.scalars(select(m.AgentGrant)).one()
         rows = [m.AgentCall(organisation_id=grant.organisation_id, grant_id=grant.id, client_id=grant.client_id,
-                            tool="my_schedule", outcome="OK", correlation_id="synthetic-retention",
+                            tool="my_schedule", outcome="DATABASE_READ_TIMEOUT", correlation_id="synthetic-retention",
+                            transport_status=200, downstream_status=503, elapsed_ms=12, error_code="DATABASE_READ_TIMEOUT",
                             created_at=m.now() - timedelta(days=age)) for age in (60, 50, 20)]
         db.add_all(rows)
         db.flush()
@@ -137,6 +138,7 @@ def test_agent_call_retention_preserves_recent_calls_and_grant_evidence(audit_st
     with transaction(engine) as db:
         assert db.get(m.AgentCall, oldest) is None
         assert set(db.scalars(select(m.AgentCall.id))) == {old, recent}
+        assert db.get(m.AgentCall, recent).error_code == "DATABASE_READ_TIMEOUT"
         assert db.get(m.AgentGrant, grant_id)
         assert set(db.scalars(select(m.AuditEvent.id).where(m.AuditEvent.target_id == grant_id))) == evidence
 

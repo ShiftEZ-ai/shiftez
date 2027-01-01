@@ -911,5 +911,10 @@
     "class": "destructive",
     "sha256": "7e136286fe541624e7b1629a6c38c250474e6e8ecad2cbaaf0637a6f9b1616e9",
     "review": "Adds separate empty installation and tenant settings tables with forced row security. A unique index on organisation and floor id supports the composite tenant foreign key. Existing rows are unchanged. Forward recovery retains both tables and the index."
+  },
+  "0220_agent_call_diagnostics": {
+    "class": "additive",
+    "sha256": "dbc15ac58b4cd2615ee1ad5074b72ec06dc10349495b594b47e9a4ee6e08a80e",
+    "review": "Adds only nullable response statuses, duration and error code to agent_calls. Existing rows and old inserts retain null diagnostics. Tenant policies, privileges and retention are unchanged."
   }
 }

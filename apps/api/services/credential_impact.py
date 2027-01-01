@@ -4,7 +4,7 @@ from zoneinfo import ZoneInfo
 from sqlalchemy import or_, select
 from apps.api import models as m
 from packages.domain.time import aware, local_midnight
-from .common import neutral_rota_name, outbox
+from .common import neutral_rota_names, outbox
 from . import schedule
 
 
@@ -158,6 +158,7 @@ def _impact_context(db, actor, context, *, drafts=False):
                 W.id.not_in(select(m.PublicationChangeList.workspace_id).where(
                     m.PublicationChangeList.department_id == actor.department_id))))
             by_workspace = {w.id: w for w in workspaces}
+            context['names'] = neutral_rota_names(db, {wid: w.name for wid, w in by_workspace.items()})
         else:
             pubs = schedule.current_publications(db, [actor.department_id], m.now().astimezone(ZoneInfo(zone)).date(), light=True)
             by_workspace = {p.workspace_id: p for p in pubs}
@@ -237,7 +238,7 @@ def affected(db, actor, credential, *, notify=False, proposed_dates=None, drafts
             covered = max(covered, end)
         if covered >= aware(assignment.end):
             continue
-        reference = ({'workspace_id': owner.id, 'rota_name': neutral_rota_name(owner.name), 'status': owner.status} if drafts else
+        reference = ({'workspace_id': owner.id, 'rota_name': context['names'][owner.id], 'status': owner.status} if drafts else
                      {'publication_id': owner.id})
         hits.append({**reference, 'shift_id': shift.id, 'assignment_id': assignment.id,
                      'person_id': assignment.person_id, 'person': person_name,

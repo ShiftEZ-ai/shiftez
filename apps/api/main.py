@@ -526,9 +526,14 @@ def create_app(settings: Settings | None = None, engine=None):
             # A person's browser opened this address: the sign-in page says why. Any other caller gets the answer itself.
             why = "busy" if exc.status == 429 else "config" if exc.code in SIGNIN_SETUP_ERRORS else "unavailable"
             return RedirectResponse("/?signin_error=" + why, status_code=303)
+        headers = {"Retry-After": str(retry)} if retry else {}
+        if request.url.path == "/api/v1" or request.url.path.startswith("/api/v1/"):
+            # Keep quota policy visible on refusals as well as successful replies.
+            from .public_api import quota_headers
+            headers.update(quota_headers(request))
         return JSONResponse({"error": problem_payload(exc),
                              "correlation_id": request.state.correlation_id}, status_code=exc.status,
-                            headers={"Retry-After": str(retry)} if retry else None)
+                            headers=headers or None)
 
     @app.exception_handler(RequestValidationError)
     @app.exception_handler(ValidationError)
@@ -2801,9 +2806,9 @@ def create_app(settings: Settings | None = None, engine=None):
                     W.department_id == actor.department_id, W.ends_on <= context_before,
                     *context_draft_clauses()).order_by(W.ends_on.desc(), W.created_at.desc(), W.id).offset(offset)
                     .limit(limit + 1)).mappings())
-                from .services.common import neutral_rota_name, rota_names
+                from .services.common import neutral_rota_names, rota_names
                 names = (rota_names(db, actor.roles, actor.person_id, {row['id']: row['name'] for row in choices[:limit]})
-                         if etag_meta.get('swap_count', 1) else {row['id']: neutral_rota_name(row['name']) for row in choices[:limit]})
+                         if etag_meta.get('swap_count', 1) else neutral_rota_names(db, {row['id']: row['name'] for row in choices[:limit]}))
                 payload = {"workspaces": [{**row, "name": names[row['id']]} for row in choices[:limit]],
                            "has_more": len(choices) > limit}
                 if use_byte_cache:
@@ -2918,9 +2923,9 @@ def create_app(settings: Settings | None = None, engine=None):
             previous = db.scalar(select(m.Workspace.id).where(m.Workspace.department_id == actor.department_id,
                 m.Workspace.archived_at.is_(None), m.Workspace.ends_on <= copy_starts_on).order_by(
                 m.Workspace.ends_on.desc(), m.Workspace.starts_on.desc(), m.Workspace.created_at.desc(), m.Workspace.seq.desc()).limit(1)) if copy_starts_on else None
-            from .services.common import neutral_rota_name, rota_names
+            from .services.common import neutral_rota_names, rota_names
             names = (rota_names(db, actor.roles, actor.person_id, {r.id: r.name for r in rows})
-                     if etag_meta.get('swap_count', 1) else {r.id: neutral_rota_name(r.name) for r in rows})
+                     if etag_meta.get('swap_count', 1) else neutral_rota_names(db, {r.id: r.name for r in rows}))
             from .services.duty_relative import rota_notices
             rule_notices = rota_notices(db, actor.department_id, rows, today=today)
             from .services.former_staff import return_notes
@@ -5630,12 +5635,13 @@ def create_app(settings: Settings | None = None, engine=None):
                                tool: str | None = Query(None, max_length=128),
                                outcome: str | None = Query(None, max_length=80),
                                start: s.date | None = Query(None, alias="from"),
-                               end: s.date | None = Query(None, alias="to")):
+                               end: Annotated[s.date | None, Query(alias="to")] = None,
+                               cursor: Annotated[str | None, Query(max_length=1000)] = None):
         from .services.agent_grants import agent_calls
         with transaction(engine) as db:
             actor = actor_for(request, db)
-            return agent_calls(db, actor, offset=offset, limit=limit, grant_id=grant_id,
-                               tool=tool, outcome=outcome, start=start, end=end)
+            return agent_calls(db, actor, app.state.settings, offset=offset, limit=limit, grant_id=grant_id,
+                               tool=tool, outcome=outcome, start=start, end=end, cursor=cursor)
 
     @app.get("/api/access")
     def access_list(request: Request):
@@ -6750,6 +6756,11 @@ def create_app(settings: Settings | None = None, engine=None):
         with transaction(engine) as db:
             actor_for(request, db)
         return app.openapi()
+
+    # The public contract is registered separately from the browser API.  Its
+    # module owns an explicit route allowlist and a separate discovery document.
+    from .public_api import register as register_public_api
+    register_public_api(app)
 
     web = WEB
     web_v2 = WEB_V2

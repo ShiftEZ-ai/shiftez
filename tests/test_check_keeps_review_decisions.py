@@ -55,7 +55,8 @@ def first_step(h, w, decisions):
 def test_approval_updates_match_each_reviewers_schedule_and_list(h, client_modules, monkeypatch, legacy):
     from tests.test_swap_name_privacy import SUFFIX
     freeze_clock(monkeypatch, datetime(2026, 10, 4, tzinfo=UTC))
-    w, decisions = submitted_with_review_items(h, name='Review (test)' + SUFFIX + 'Earlier label (test)')
+    rota_name = 'Review (test)' + SUFFIX + 'Earlier label (test)'
+    w, decisions = submitted_with_review_items(h, name=rota_name)
     if legacy:
         with transaction(h.app.state.engine, write=True) as db:
             workspace = db.get(m.Workspace, w['id'])
@@ -75,7 +76,7 @@ def test_approval_updates_match_each_reviewers_schedule_and_list(h, client_modul
                             w['id'], held['workspace']['revision'], key=key, hydrate_validation=False)
         fresh = h.get(role, detail_path)
         assert fresh['workspace']['status'] == status
-        assert receipt['workspace']['name'] == fresh['workspace']['name'] == 'Review (test)'
+        assert receipt['workspace']['name'] == fresh['workspace']['name'] == rota_name
         assert h.committed(role, key)['workspace'] == receipt['workspace']
         if role == 'programme':
             first_key, first_workspace = key, receipt['workspace']

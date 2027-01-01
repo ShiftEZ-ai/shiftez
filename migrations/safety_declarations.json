@@ -907,9 +907,14 @@
     "review": "Adds nullable expand-only standardized audit envelope columns and indexes without changing legacy fields or retained rows. New canonical writers populate tenant and request metadata during the contract window.",
     "sha256": "5ee19360c775da1ceb35b5b170973abe787957335c9d6161cb56ff83509af91f"
   },
+  "0199_hierarchical_settings": {
+    "class": "destructive",
+    "sha256": "7e136286fe541624e7b1629a6c38c250474e6e8ecad2cbaaf0637a6f9b1616e9",
+    "review": "Adds separate empty installation and tenant settings tables with forced row security. A unique index on organisation and floor id supports the composite tenant foreign key. Existing rows are unchanged. Forward recovery retains both tables and the index."
+  },
   "0214_cover_calls": {
     "class": "additive",
     "review": "Creates two empty organisation-owned cover reservation tables with forced PostgreSQL row-level security, composite tenant references and filtered uniqueness indexes. No existing rows or columns change.",
-    "sha256": "770a4e6308bdb6fe6f0f8213956072e0d80954efc25c8f6fe3b9e9331022b474"
+    "sha256": "9995935a4425b5de3704bb3534315cecfb03efc0884f4b933183ccb2fd8dd437"
   }
 }

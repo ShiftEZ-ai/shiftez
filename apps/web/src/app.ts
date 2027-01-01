@@ -188,7 +188,7 @@ import {readsRules,maySeeImpact,WHO_EDITS_RULES,ruleInForce,inForcePath,namer,co
 import {adoptPicker,awaitPickerAdoption,forgetRecent,openPicker,type PickerConfig} from './picker.js';
 import {AUTHORIZE_PATH,capturePreauthFromLocation,clearAuthorizeRequest,knownAdminAgentGrants,parseConsentHash,takeAuthorizeRequest} from './agent_link.js';
 import {awayOf} from './rota_availability.js';
-import {menu,menuSource,opens,formButton,opensForm,type MenuEntry as DomMenuEntry} from './dom.js';  // the shared menu (UX › controls S2b)
+import {menu,menuSource,refreshMenu,opens,formButton,opensForm,type MenuEntry as DomMenuEntry} from './dom.js';  // the shared menu (UX › controls S2b)
 import {popup,underHand} from './dom.js';  // what a button opens (UX › controls S4)
 import {byLabel} from './dom.js';  // the one name order of every list of people
 import {overflowMore,type MoreNoun} from './dom.js';  // the one "+N" (DESIGN D8)
@@ -5729,9 +5729,17 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
     if(draft&&!sideBySide)workflow.append(compact(formButton('Add session',()=>shiftForm(ctx(),draftData!,undefined,shownDay(draftData!)),'primary add-session',{'aria-label':'Add session','data-tip':sessionsHeld(draftData)?onlyRotaCoordinator('add'):'Add session',...(sessionsHeld(draftData)?{'aria-disabled':'true'}:{})}),'plus'));
     for(const b of [...workflow.children]){compact(b);if(b instanceof HTMLButtonElement)hold(b);}
     statusPill=(!w.archived_at&&sandboxPill(w,me!.identity_id))||rotaStatusPill(w,outdated);
-    // Make this the rota… is a configured Rota Coordinator's (planning settings): read before Rota tools opens.
-    // SW3-A-11: a private draft with no rota says whether Rota Coordinators exist; a list that changes redraws it.
-    if(permits(CAPABILITY.COORDINATOR))void rotaCoordinators().then(ids=>{const said=mergeBlocked();rotaCoordinatorIds=ids;if(mergeBlocked()!==said&&sandbox&&!rota)void redraw();},()=>{});
+    const canDesignate=()=>!w.archived_at&&w.status==='draft'&&w.visibility==='shared'&&w.purpose!=='integrated'&&!!rotaCoordinatorIds?.includes(me!.identity_id);
+    if(permits(CAPABILITY.COORDINATOR)){
+      // Rota tools can open before planning settings arrive. Several renders may share the same pending read.
+      const offered=canDesignate();
+      void rotaCoordinators().then(ids=>{
+        const said=mergeBlocked();rotaCoordinatorIds=ids;
+        if(tools?.isConnected&&offered!==canDesignate())refreshMenu(tools);
+        // SW3-A-11: a private draft with no rota says whether Rota Coordinators exist.
+        if(mergeBlocked()!==said&&sandbox&&!rota)void redraw();
+      },()=>{});
+    }
     // Owner decision: no "N rules" chip or Resolve button in the top bar (footer pills reach problems). Both live in
     // Rota tools: Rules in this rota (rules in context) and Resolve one by one (with the count).
     // Steps, not places or findings: each open session and each person on a session who breaks a mandatory rule.
@@ -5867,7 +5875,7 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
             :windowDraft&&fixSum?.must?[item('Prepare cover for recorded absences','people',onWhole(()=>{const d=held(w.id);if(d)coverAbsences(d,absencesOf(d));}))]:[]),
           item('Exchange two assignments','swap',withDraft(d=>swapDialog(d)))]:[]),...(permits(CAPABILITY.COORDINATOR)?[item('Change a published rota…','edit',()=>void changePublished())]:[])),
         ...section('Share',...(draft&&w.visibility==='private'?[item('Share with schedulers…','eye',()=>shareDraft(w,refresh))]:[]),
-          ...(!w.archived_at&&w.status==='draft'&&w.visibility==='shared'&&w.purpose!=='integrated'&&rotaCoordinatorIds?.includes(me!.identity_id)?[item('Make this the rota…','calendar',()=>designateDraft(w,refresh))]:[]),
+          ...(canDesignate()?[item('Make this the rota…','calendar',()=>designateDraft(w,refresh))]:[]),
           ...publishedTools(free,false)),
         // Archive or Delete draft comes last on its own: the rota's own read (whole or compact) names it in
         // allowed_actions, so a rota past the list's first page has it too (rota_lifecycle.ts).

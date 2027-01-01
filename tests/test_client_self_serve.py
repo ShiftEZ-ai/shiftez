@@ -3,6 +3,7 @@ import json
 from pathlib import Path
 import subprocess
 
+from packages.contracts.schemas import OrganisationSignupAccepted
 from .test_signup_policy import PUBLISHED
 
 CHECKS = Path(__file__).resolve().parents[1] / "apps/web/src/signup_policy.ts"
@@ -54,9 +55,19 @@ for(const link of [null,42,undefined,'',origin+'/reset/'+spent,'/invite/'+spent,
                    path+'#',path+'?',origin+'/bad/..'+path,origin+'\\'+path,path+'%2f',path.slice(0,-1)])
   assert.equal(invite(link),null,link);
 for(const bad of [{organisation_id:null},{department_id:'test'},{status:'pending'}])assert.equal(invite(path,bad),null);
-const accepted={signup_id:id,status:'pending',expires_at:'2027-01-01T00:00:00Z'};
-assert.equal(client.accepted(accepted),true);
-assert.equal(client.accepted({...accepted,status:'already_pending'}),true);
-for(const bad of [{signup_id:0},{status:['pending']},{expires_at:null},{expires_at:'not a date'}])
-  assert.equal(client.accepted({...accepted,...bad}),false);
+""")
+
+
+def test_only_the_public_signup_receipt_is_accepted():
+    receipt = OrganisationSignupAccepted(status="accepted").model_dump_json()
+    check(f"const receipt={receipt};" + r"""
+assert.deepEqual(receipt,{status:'accepted'});
+assert.equal(client.accepted(receipt),true);
+const reservation={signup_id:'00000000-0000-4000-8000-000000000001',expires_at:'2027-01-01T00:00:00Z'};
+for(const status of ['pending','already_pending'])
+  assert.equal(client.accepted({...reservation,status}),false);
+for(const bad of [null,undefined,{},'accepted',{status:['accepted']},{status:true},
+                  {...receipt,signup_id:reservation.signup_id},{...receipt,expires_at:reservation.expires_at},
+                  {...receipt,extra:null}])
+  assert.equal(client.accepted(bad),false);
 """)

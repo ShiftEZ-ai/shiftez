@@ -1,6 +1,6 @@
 import {ApiError,request} from './api.js';
 import {documentTitle} from './brand.js';
-import {check,el,field,note,plural,select,signedOutCard,timeZoneChoices,WEEKDAYS} from './dom.js';
+import {check,el,field,note,select,signedOutCard,timeZoneChoices,WEEKDAYS} from './dom.js';
 import type {OrganisationSignupAccepted,OrganisationSignupInput,OrganisationSignupVerification,OrganisationSignupVerificationInput} from './generated.js';
 import {busy,READ_TIMEOUT,skeleton} from './loading.js';
 import {accepted,adminInvitation} from './signup_policy.js';
@@ -99,8 +99,7 @@ export async function publicSelfServePage(token:string,previous?:OrganisationSig
     try{
       const reply=await request<OrganisationSignupAccepted>('/api/signup',post(payload));
       if(!accepted(reply))throw new Error();
-      show('Check your email',note(reply.status==='already_pending'?'Use the link we already sent to verify your address.':
-        `Verify your address within ${plural(policy.verification_hours,'hour')} to finish setting up your organisation.`,'success'));
+      show('Check your email',note('Open the verification link in your email to finish setting up your organisation.','success'));
     }catch(e){
       if(stale(e)){await publicSelfServePage('',payload);return;}
       if(disabled(e)){

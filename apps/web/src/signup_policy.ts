@@ -20,8 +20,7 @@ export function publishedPolicy(p:OrganisationSignupPolicy|null):p is Published{
 const uuid=(id:unknown)=>typeof id==='string'&&/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(id);
 
 export function accepted(reply:OrganisationSignupAccepted){
-  return uuid(reply?.signup_id)&&(reply.status==='pending'||reply.status==='already_pending')
-    &&typeof reply.expires_at==='string'&&Number.isFinite(Date.parse(reply.expires_at));
+  return reply?.status==='accepted'&&Object.keys(reply).length===1;
 }
 
 /** Accept only the exact credential path issued by the account invite service. Match the raw

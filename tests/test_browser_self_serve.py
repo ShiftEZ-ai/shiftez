@@ -242,21 +242,26 @@ def test_old_consent_needs_both_checks_and_a_new_link(enabled, browser, live_ser
         context.close()
 
 
-def test_already_pending_never_promises_another_message(enabled, browser, live_server):
+def test_first_and_repeat_signup_have_the_same_receipt_and_one_email(enabled, browser, live_server):
     context = new_context(browser)
     try:
         page = context.new_page()
         posts = signup_posts(page)
+        receipts = []
         for count in (1, 2):
             page.goto(live_server + "/signup")
             fill(page)
             agree(page)
             with page.expect_response(live_server + REQUEST) as response:
                 send(page)
-            assert response.value.json()["status"] == ("pending" if count == 1 else "already_pending")
-            expect(page.get_by_role("heading", name="Check your email")).to_be_visible()
+            assert response.value.status == 200 and response.value.json() == {"status": "accepted"}
+            expect(page.get_by_role("heading", name="Check your email", exact=True)).to_be_visible()
+            expect(page.get_by_role("note")).to_have_text(
+                "Open the verification link in your email to finish setting up your organisation.")
+            reads_settled(page)
+            receipts.append((response.value.body(), page.get_by_role("main").inner_text()))
             assert len(enabled) == 1 and len(posts) == count
-        expect(page.get_by_text("Use the link we already sent", exact=False)).to_be_visible()
+        assert receipts[0] == receipts[1]
     finally:
         context.close()
 

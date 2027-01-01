@@ -82,12 +82,14 @@ def test_many_orderly_stops_leave_the_run_all_its_tries_and_a_lost_worker_still_
     for number in range(1, worker.MAX_ATTEMPT_HISTORY + 4):
         claim = worker.claim_pending(engine)
         assert claim['attempt'] == number
+        assert not claim['retry']
         give_up(engine, claim)
     ends = []
     for _ in range(4):
         claim = worker.claim_pending(engine)
         if claim is None:
             break
+        assert claim['retry'] == bool(ends)
         with transaction(engine, write=True) as db:
             row = db.get(m.Job, job_id)
             ends.append(attempts_left(row))

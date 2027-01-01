@@ -19,7 +19,7 @@ export const CLOSE_AWAY_PUBLISHED='Closing published sessions is an amendment: o
 type Line={kind:string;rule_id:string|null;name:string;line:number|null;minimum:number;pooled:boolean};
 type Proposed=Pick<ScheduleSession,'start'|'end'|'service_ids'|'assignment_type_id'|'location_id'>&{
   shift_id:string;away:AwayPerson[];required_by:Line[];selected:boolean;
-  closure_allowed?:boolean;auto_close_eligible?:boolean;closure_policy_id?:string|null;closure_policy_name?:string|null;
+  closure_allowed?:boolean;auto_close_eligible?:boolean;auto_close_review?:string;closure_policy_id?:string|null;closure_policy_name?:string|null;
 };
 
 function lineWords(l:Line){
@@ -53,7 +53,7 @@ export function closureProposalPanel(ctx:Context,w:Row,focusBack:()=>HTMLElement
     body.append(dateRange('Period',from,until),status,list,foot);
     let rows:Proposed[]=[],filter:''|'ready'|'required'='',serial=0,applying=false,refused='';
     const ticked=new Set<string>();
-    const required=(r:Proposed)=>r.required_by.length>0;
+    const required=(r:Proposed)=>r.required_by.length>0||!!r.auto_close_review;
     function drawSelection(){
       const n=ticked.size,count=plural(n,'session'),kept=rows.filter(r=>ticked.has(r.shift_id)&&required(r));
       const lines=kept.flatMap(r=>r.required_by);
@@ -116,6 +116,7 @@ export function closureProposalPanel(ctx:Context,w:Row,focusBack:()=>HTMLElement
         ...r.away.map(a=>el('div',{},`${person(a.person_id)} — ${awayReason(a)}`)),
         ...(r.closure_allowed===false?[el('div',{},badge(`Closure disallowed by policy${r.closure_policy_name?' · '+r.closure_policy_name:''}`,'err'))]:[]),
         ...(r.auto_close_eligible===true?[el('div',{},badge(`Auto-close policy${r.closure_policy_name?' · '+r.closure_policy_name:''}`,'info'))]:[]),
+        ...(r.auto_close_review?[el('div',{},badge(r.auto_close_review,'warn'))]:[]),
         ...r.required_by.map(l=>el('div',{},badge(lineWords(l),'warn'))));
       const group=(title:string,items:Proposed[],all?:HTMLInputElement)=>{
         const boxes=items.map(box);

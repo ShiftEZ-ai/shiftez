@@ -41,7 +41,7 @@ def test_boundary_week_not_double_demanded(boundary_data, window):
     checked, row = checked_row(data)
     assert data == frozen
     assert (row['actual'], row['amount'], row['status']) == (1, 1, 'met')
-    assert (row['proration']['working_days'], row['proration']['full_working_days']) == (3, 5)
+    assert (row['proration']['working_days'], row['proration']['full_working_days']) == (5, 5)
     assert not any(f['code'] == 'QUOTA_BELOW_MINIMUM' for f in checked['findings'])
 
 
@@ -67,10 +67,10 @@ def test_calendar_month_minimum_counts_publication_across_split_rotas(boundary_d
     add_quota(data, pid, starts_on='2026-11-01', ends_on='2026-12-01', amount=1, window_alignment='calendar_month')
     _, row = checked_row(data)
     assert (row['actual'], row['amount'], row['status']) == (1, 1, 'met')
-    assert row['proration']['working_days'] == 1
+    assert row['proration']['working_days'] == row['proration']['full_working_days'] == 22
 
 
-def test_published_credit_reduces_the_locally_prorated_larger_minimum(boundary_data):
+def test_published_credit_reduces_the_balance_of_the_full_minimum(boundary_data):
     data, pid = boundary_data
     add_quota(data, pid, starts_on='2026-11-29', ends_on='2026-12-06', amount=6)
     previous = copy.deepcopy(data['shifts'][-1])
@@ -79,9 +79,9 @@ def test_published_credit_reduces_the_locally_prorated_larger_minimum(boundary_d
                                      start=previous['start'], end=previous['end'])
     data['shifts'].append(previous)
     _, row = checked_row(data)
-    assert (row['actual'], row['amount'], row['difference'], row['status']) == (2, 4, -2, 'below_minimum')
-    assert (row['proration']['working_days'], row['proration']['full_working_days']) == (3, 5)
-    for day in ('2026-12-01', '2026-12-02'):
+    assert (row['actual'], row['amount'], row['difference'], row['status']) == (2, 6, -4, 'below_minimum')
+    assert (row['proration']['working_days'], row['proration']['full_working_days']) == (5, 5)
+    for day in ('2026-12-01', '2026-12-02', '2026-12-03', '2026-12-04'):
         current = copy.deepcopy(data['shifts'][0])
         current.update(id=uid(day), start=day+'T08:00:00+02:00', end=day+'T12:00:00+02:00')
         current['participants'] = [{**previous['participants'][0], 'id': uid(day+'-assignment'),
@@ -89,14 +89,14 @@ def test_published_credit_reduces_the_locally_prorated_larger_minimum(boundary_d
         data['shifts'].append(current)
         data['focus_ids'].append(current['id'])
     _, row = checked_row(data)
-    assert (row['actual'], row['amount'], row['status']) == (4, 4, 'met')
+    assert (row['actual'], row['amount'], row['status']) == (6, 6, 'met')
 
 
-def test_neighbor_does_not_change_target_or_count_outside_rule_validity(boundary_data):
+def test_neighbor_counts_towards_target_but_not_outside_rule_validity(boundary_data):
     data, pid = boundary_data
     add_quota(data, pid, starts_on='2026-11-29', ends_on='2026-12-06', amount=1, comparison='target')
     _, row = checked_row(data)
-    assert (row['actual'], row['amount'], row['status']) == (0, 1, 'below_target')
+    assert (row['actual'], row['amount'], row['status']) == (1, 1, 'met')
     policy = add_quota(data, pid, starts_on='2026-11-29', ends_on='2026-12-06', amount=1)
     policy['starts_on'] = '2026-12-01'
     _, row = checked_row(data)
@@ -206,16 +206,16 @@ def test_session_day_proration_counts_a_context_draft_like_a_publication(h):
         [row] = [row for row in report['rows'] if row['policy_id'] == quota['id']]
         proration = row['proration']
         assert (proration['planned_days'], proration['window_days']) == (60, 90)
-        assert (proration['working_days'], proration['full_working_days']) == (4, 8)
+        assert (proration['working_days'], proration['full_working_days']) == (8, 8)
         return row['amount']
 
     linked = h.snapshot(later)
     assert linked['context_draft']['id'] == earlier['id']
-    assert amount(linked) == 4
+    assert amount(linked) == 12
     h.publish(earlier)
     published = h.snapshot(later)
     assert 'context_draft' not in published
-    assert amount(published) == 4
+    assert amount(published) == 12
 
 
 def test_selected_draft_replaces_only_its_days_in_published_context(h):

@@ -5082,6 +5082,22 @@
             "default": null,
             "title": "Accounting Calendar Id"
           },
+          "open_window_min_mode": {
+            "anyOf": [
+              {
+                "enum": [
+                  "open_window_carryover",
+                  "eager_proportional_pacing"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Open Window Min Mode"
+          },
           "starts_on": {
             "format": "date",
             "title": "Starts On",
@@ -23055,6 +23071,22 @@
             ],
             "default": null,
             "title": "Accounting Calendar Id"
+          },
+          "open_window_min_mode": {
+            "anyOf": [
+              {
+                "enum": [
+                  "open_window_carryover",
+                  "eager_proportional_pacing"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Open Window Min Mode"
           },
           "starts_on": {
             "format": "date",

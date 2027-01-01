@@ -3,14 +3,16 @@ from copy import deepcopy
 from datetime import date, timedelta
 
 import pytest
+from pydantic import ValidationError
 
 from packages.contracts.schemas import ALWAYS_MANDATORY_KINDS, OperatingCalendarInput, QuotaProration
 from packages.domain.quotas import (
-    MAX_SUBJECT_CONTEXTS, METRIC_VERSION, accounting_window_proration, applicable_policies,
-    required_quota_amount, window_proration,
+    MAX_SUBJECT_CONTEXTS, applicable_policies, required_quota_amount, window_proration,
 )
+from packages.domain import cp_sat
 from packages.domain.time import aware
 from packages.domain.validation import evaluate
+from packages.domain.validation_scope import assignment_scope, evaluate_assignments
 from tests.rota_strategies import policy, snapshot, uid
 
 FIRST = date(2027, 1, 31)  # Sunday
@@ -40,14 +42,17 @@ def rota(*, days=7, planned=3, duties=(), placed=(), leave=(), **settings):
 
 def report(data):
     before = deepcopy(data)
-    [item] = applicable_policies(data)
-    rule = item['definition']['rule']
-    earned = sum(len(duty['participants']) for duty in data['shifts'])
-    amount, detail = accounting_window_proration(data, item, uid('p0'), rule['amount'], {}, [MAX_SUBJECT_CONTEXTS], earned=earned)
+    checked = evaluate(data)
     assert data == before
+    assert (checked['contracts']['block_quota'], checked['quota_report']['metric_version']) == ('block-quota-v6', 'block-quota-v7')
+    assert checked['quota_report']['complete'], checked['findings']
+    [row] = checked['quota_report']['rows']
+    detail = row.get('proration')
     if detail is not None:
         QuotaProration.model_validate(detail)
-    return {'starts_on': rule['starts_on'], 'ends_on': rule['ends_on'], 'amount': amount, 'proration': detail}
+        if 'window' in detail:
+            assert row['status'] == ('below_minimum' if 'code' in detail['window'] else 'met')
+    return row
 
 
 @pytest.mark.parametrize('alignment,days', [('fixed', 28), ('calendar_week', 7)])
@@ -58,6 +63,7 @@ def test_calendar_month_does_not_cut_the_last_accounting_window(alignment, days,
     data['workspace']['starts_on'] = '2027-01-01'
     row = report(data)
     assert row['amount'] == 4
+    assert (row['starts_on'], row['ends_on']) == (on(0), on(days))
     if side == 'minimum':
         assert (row['proration']['starts_on'], row['proration']['ends_on']) == (on(0), on(days))
         assert 'code' not in row['proration']['window']
@@ -77,6 +83,7 @@ def test_headroom_uses_hard_daily_limit_and_does_not_invent_one_duty_per_day():
     row = report(data)
     assert row['proration']['window']['code'] == 'UNREACHABLE_MIN_HEADROOM'
     assert row['proration']['window']['shortfall'] == 1
+    assert 'Schedule 1 more now' in row['display']
     data['policies'][1]['definition']['rule']['maximum'] = 2
     assert 'code' not in report(data)['proration']['window']
 
@@ -115,6 +122,7 @@ def test_hierarchy_pacing_and_reconciliation_across_publications():
         decision = row['proration']['window']
         assert (decision['source'], decision['mode']) == (level, mode)
         assert decision['carryover_remaining'] == 2
+        assert row['status'] == ('below_minimum' if mode == EAGER else 'met')
     assert (decision['pacing_min'], decision['code']) == (3, 'PREFIX_PACING_NOT_MET')
     data['workspace'].update(starts_on=on(3), ends_on=on(7), id=uid('second'))
     data['focus_ids'] = []
@@ -123,9 +131,20 @@ def test_hierarchy_pacing_and_reconciliation_across_publications():
                                                 'sequence': 1}])
     row = report(data)
     assert (row['amount'], row['proration']['window']['shortfall']) == (4, 2)
+    assert (row['actual'], row['difference'], row['status']) == (2, -2, 'below_minimum')
     assert row['proration']['window']['code'] == 'MIN_NOT_MET'
     data['policies'][0]['definition']['rule']['amount'] = 2
     assert 'code' not in report(data)['proration']['window']
+
+
+@pytest.mark.parametrize('mode,count', [(CARRY, 0), (EAGER, 2)])
+def test_solver_compiles_the_same_required_prefix(mode, count):
+    data = rota(duties=[0, 1], planned=2, amount=4, open_window_min_mode=mode)
+    result = cp_sat.generate(data, time_budget_seconds=3, feasibility_only=True)
+    assert result['status'] == 'candidate_feasible', result
+    [row] = result['validation']['quota_report']['rows']
+    assert (row['amount'], required_quota_amount(row), row['status']) == (4, count, 'met')
+    assert row['actual'] >= count
 
 
 def test_open_window_does_not_relax_a_maximum_or_mandatory_rest():
@@ -135,6 +154,27 @@ def test_open_window_does_not_relax_a_maximum_or_mandatory_rest():
     checked = evaluate(data)
     errors = {item['code'] for item in checked['findings'] if item['severity'] == 'error'}
     assert {'QUOTA_ABOVE_MAXIMUM', 'MIN_REST'} <= errors
+
+
+def test_open_session_minimum_keeps_one_amount_in_the_fix_list_and_typed_report():
+    from packages.domain.rota_summary import fix_list, fix_list_context
+
+    data = rota(duties=[0, 1], planned=2, proration_basis='countable_session_days', open_window_min_mode=EAGER)
+    checked = evaluate(data)
+    [row] = checked['quota_report']['rows']
+    assert (row['amount'], required_quota_amount(row), row['status']) == (4, 2, 'below_minimum')
+    detail = row['proration']
+    assert (detail['planned_days'], detail['window_days'], detail['window']['remaining_tail_capacity']) == (2, 7, None)
+    assert QuotaProration.model_validate(detail).model_dump(mode='json') == detail
+    causes = fix_list(checked, {'places_filled': 0, 'places_needed': 0, 'places_open': 0},
+                      context=fix_list_context(data))['causes']
+    [text] = [e['explanation'] for c in causes for e in c['evidence'] if e.get('explanation')]
+    assert 'configured amount of 4 applies in full' in text and '× 2 / 7' not in text
+
+
+def test_invalid_rule_mode_fails_closed():
+    with pytest.raises(ValidationError):
+        rota(open_window_min_mode='invalid')
 
 
 def test_fractional_pacing_and_csv_keep_the_full_obligation():
@@ -147,14 +187,24 @@ def test_fractional_pacing_and_csv_keep_the_full_obligation():
     row = report(data)
     assert row['amount'] == 4.5
     assert required_quota_amount(row) == 3  # 4.5 × 3/5, rounded up to the next half
-    [record] = csv_records({'quota_report': {'metric_version': METRIC_VERSION, 'timezone': 'Etc/UTC',
-                                            'basis': '', 'complete': True, 'rows': [row]}})
+    [record] = csv_records(evaluate(data))
     assert float(record['amount']) == 4.5
     assert float(record['window_required_now']) == 3
     assert record['window_code'] == 'PREFIX_PACING_NOT_MET'
     data['policies'][0]['definition']['rule']['amount'] = 1.4
     data['workspace']['ends_on'] = on(4)
     assert report(data)['proration']['window']['pacing_min'] == 1
+
+
+def test_exact_session_unit_cap_remains_hard_on_the_first_day():
+    data = rota(duties=[0], placed=[0], planned=1, metric='session_units', comparison='range',
+                amount=1, maximum_amount=1, workload_mode='exact', proration_bounds='both', overtime='exclude')
+    data['types'][uid('day')]['definition']['session_units'] = 1.5
+    data['shifts'][0]['type_snapshot']['definition']['session_units'] = 1.5
+    checked = evaluate(data)
+    rows = {row['comparison']: row for row in checked['quota_report']['rows']}
+    assert rows['minimum']['amount'] == rows['maximum']['amount'] == 1
+    assert rows['maximum']['status'] == 'above_maximum' and not checked['valid']
 
 
 def test_no_tail_eligibility_requires_the_balance_immediately():
@@ -165,10 +215,20 @@ def test_no_tail_eligibility_requires_the_balance_immediately():
     assert row['proration']['window']['code'] == 'UNREACHABLE_MIN_HEADROOM'
 
 
+def check_tail(data, reachable):
+    row = report(data)
+    partial = evaluate_assignments(data, assignment_scope(data, [], data['shifts']), draft_assignment_save=True)
+    assert partial['quota_report']['rows'] == [row]
+    data['shifts'][0]['participants'] = []  # The solver must choose the duty, not just check a fixed assignment.
+    result = cp_sat.generate(data, time_budget_seconds=3, feasibility_only=True)
+    assert result['solver_status'] == ('FEASIBLE' if reachable else 'INFEASIBLE'), result
+    return row['proration']['window']
+
+
 def incremental_window(data, **work):
     [item] = applicable_policies(data)
     amount = item['definition']['rule']['amount']
-    _, detail = accounting_window_proration(data, item, uid('p0'), amount, {}, [MAX_SUBJECT_CONTEXTS], **work)
+    _, detail = window_proration(data, item, uid('p0'), amount, {}, [MAX_SUBJECT_CONTEXTS], **work)
     QuotaProration.model_validate(detail)
     return detail['window']
 
@@ -176,7 +236,7 @@ def incremental_window(data, **work):
 @pytest.mark.parametrize('friday,remaining', [(12, 0), (5, 1)])
 def test_saturday_can_only_add_a_distinct_weekend(friday, remaining):
     data = rota(days=14, planned=13, window_alignment='fixed', window_days=14, metric='weekends',
-                weekend_start=4, weekend_days=2, amount=2, proration_bounds='none')
+                weekend_start=4, weekend_days=2, amount=2, proration_bounds='none', duties=[friday], placed=[0])
     tail = {}
     decision = incremental_window(data, earned=1, weekends={FIRST + timedelta(days=friday)}, tail_out=tail)
     assert tail == {'weekends': {FIRST + timedelta(days=12)}}
@@ -184,18 +244,23 @@ def test_saturday_can_only_add_a_distinct_weekend(friday, remaining):
     assert decision['required_now'] == 2 - remaining
     assert decision.get('code') == (None if remaining else 'UNREACHABLE_MIN_HEADROOM')
     assert decision.get('shortfall', 0) == 1 - remaining
+    assert check_tail(data, remaining == 1) == decision
 
 
 @pytest.mark.parametrize('metric', ['scheduled_hours', 'reserved_hours'])
 @pytest.mark.parametrize('start,remaining', [(22, 18), (16, 24)])
 def test_overnight_work_cannot_be_earned_twice(metric, start, remaining):
-    data = rota(planned=6, metric=metric, amount=30, proration_bounds='none')
+    data = rota(planned=6, metric=metric, amount=30, proration_bounds='none', duties=[5], placed=[0])
     lo = aware(on(5) + f'T{start}:00:00Z')
     decision = incremental_window(data, earned=8, intervals=[(lo, lo + timedelta(hours=8))])
     assert decision['remaining_tail_capacity'] == remaining
     assert decision['required_now'] == 30 - remaining
     assert decision.get('code') == ('UNREACHABLE_MIN_HEADROOM' if start == 22 else None)
     assert decision.get('shortfall', 0) == (4 if start == 22 else 0)
+    [shift] = data['shifts']
+    for item in (shift, shift['participants'][0]):
+        item.update(start=lo.isoformat(), end=(lo + timedelta(hours=8)).isoformat())
+    assert check_tail(data, start == 16) == decision
 
 
 @pytest.mark.parametrize('day,midnight,hours', [(42, '05', 23), (280, '04', 25)])
@@ -243,6 +308,14 @@ def test_fractional_session_capacity_meets_the_exact_threshold(minimum, shortfal
     assert decision.get('shortfall', 0) == shortfall
 
 
+def test_three_fractional_duties_meet_the_minimum_exactly():
+    data = rota(planned=7, duties=range(3), placed=range(3), metric='session_units', amount=2.1, open_window_min_mode=CARRY)
+    for shift in data['shifts']:
+        shift['type_snapshot']['definition']['session_units'] = .7
+    row = report(data)
+    assert (row['actual'], row['amount'], row['status'], row['proration']['window'].get('code')) == (2.1, 2.1, 'met', None)
+
+
 @pytest.mark.parametrize('kind', ['approved_leave', 'off_duty'])
 def test_partial_absence_leaves_room_for_a_valid_later_duty(kind):
     data = rota(planned=6, amount=1, proration_bounds='none', leave=[(0, 6)])
@@ -264,11 +337,11 @@ def test_partial_absence_leaves_room_for_a_valid_later_duty(kind):
     assert row['actual'] == row['amount'] == 1
 
 
-@pytest.mark.parametrize('planned,legacy', [(1, 1), (7, 5)])
-def test_expanded_rate_target_uses_all_seven_days(planned, legacy):
+@pytest.mark.parametrize('planned', [1, 7])
+def test_expanded_rate_target_uses_all_seven_days(planned):
     data = rota(planned=planned, comparison='target', amount=5, prorate_department_days=True, reference_days=7)
     [item] = applicable_policies(data)
-    assert window_proration(data, item, uid('p0'), 5, {}, [MAX_SUBJECT_CONTEXTS])[0] == legacy
+    assert window_proration(data, item, uid('p0'), 5, {}, [MAX_SUBJECT_CONTEXTS])[0] == 5
     assert report(data)['amount'] == 5
     data['memberships'][0]['starts_on'] = on(1)
     assert report(data)['amount'] == 4

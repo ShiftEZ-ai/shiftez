@@ -22,6 +22,9 @@ def partial_quota(h, selected, severity='mandatory'):
         settings(h, operating_calendar_id=None, weekend_days=[4, 5])
         calendar_id = None
     person = h.seed['people'][0]
+    # Four days of recorded leave, independently of where the draft starts.
+    h.command('coordinator', 'availability.record', {'person_id': person, 'kind': 'recorded_leave',
+        'private_reason': 'Synthetic leave', 'start': '2026-09-27T00:00:00+02:00', 'end': '2026-10-01T00:00:00+02:00'})
     policy = h.policy({'kind': 'block_quota', 'starts_on': '2026-09-27', 'ends_on': '2026-10-04',
         'window_alignment': 'calendar_week', 'metric': 'duties', 'comparison': 'range',
         'amount': 6, 'maximum_amount': 6}, {'person_id': person}, severity=severity)
@@ -32,7 +35,7 @@ def partial_quota(h, selected, severity='mandatory'):
 
 def partial_rota(h, selected=True, severity='mandatory'):
     policy, person, proration = partial_quota(h, selected, severity)
-    workspace = h.workspace('Partial week quota API', '2026-10-01', proration['ends_on'])
+    workspace = h.workspace('Partial week quota API', proration['starts_on'], proration['ends_on'])
     return workspace, policy, person, proration
 
 
@@ -110,7 +113,7 @@ def test_empty_partial_rota_retains_proration_cause_in_typed_summary_and_never_s
 @pytest.mark.parametrize('backend', ['h', pytest.param('pg', marks=pytest.mark.postgres)])
 def test_explicit_rate_target_uses_original_block_when_the_rota_clips_it(request, backend):
     h = request.getfixturevalue(backend)
-    chosen = selected_calendar(h)
+    selected_calendar(h)
     who = h.seed['people'][0]
     policy = h.policy({'kind': 'block_quota', 'starts_on': '2026-09-27', 'ends_on': '2026-10-04',
         'metric': 'duties', 'comparison': 'target', 'amount': 6,
@@ -120,12 +123,11 @@ def test_explicit_rate_target_uses_original_block_when_the_rota_clips_it(request
     report = h.detail(workspace)['workspace']['validation']['quota_report']
     assert report['complete'], report
     [row] = [row for row in report['rows'] if row['policy_id'] == policy['id']]
-    assert row['amount'] == 2 and row['actual'] == 0
-    assert row['proration'] == {'configured_amount': 6, 'amount': 2, 'working_days': 1, 'full_working_days': 5,
-        'starts_on': '2026-09-27', 'ends_on': '2026-10-04', 'calendar_id': chosen['id'], 'rounding': 'up'}
+    assert (row['actual'], row['amount'], row['status']) == (0, 6, 'below_target')
+    assert 'proration' not in row
     assert row['target_calculation']['department_days'] == 7
     assert row['target_calculation']['calculated_amount'] == 6
-    assert row['display'] == '0 of 2 (prorated: 1 of 5 days)'
+    assert row['display'] == '0 of 6'
 
 
 @pytest.mark.parametrize('backend', ['h', pytest.param('pg', marks=pytest.mark.postgres)])
@@ -151,7 +153,12 @@ def test_catalogue_rolling_quota_keeps_each_complete_window_instead_of_the_rule_
 
 
 @pytest.mark.parametrize('backend', ['h', pytest.param('pg', marks=pytest.mark.postgres)])
-def test_neighbour_publication_satisfies_the_partial_rota_minimum_and_counts_towards_maximum(request, backend):
+@pytest.mark.parametrize('amount,low,high,code', [
+    (6, 'below_minimum', 'met', 'QUOTA_BELOW_MINIMUM'),
+    (2, 'met', 'met', None),
+    (1, 'met', 'above_maximum', 'QUOTA_ABOVE_MAXIMUM'),
+])
+def test_neighbour_publication_counts_once_towards_both_full_bounds(request, backend, amount, low, high, code):
     h = request.getfixturevalue(backend)
     selected_calendar(h)
     who = h.seed['people'][0]
@@ -162,14 +169,17 @@ def test_neighbour_publication_satisfies_the_partial_rota_minimum_and_counts_tow
     issued = h.publish(prior)
     policy = h.policy({'kind': 'block_quota', 'starts_on': '2026-09-27', 'ends_on': '2026-10-04',
         'window_alignment': 'calendar_week', 'metric': 'duties', 'comparison': 'range',
-        'amount': 6, 'maximum_amount': 6}, {'person_id': who})
+        'amount': amount, 'maximum_amount': amount}, {'person_id': who})
     workspace = h.lifecycle(h.workspace('Unfilled later part of the week', '2026-10-01', '2026-10-04'), 'validate')['workspace']
     check = h.detail(workspace)['workspace']['validation']
     assert issued['publication_id'] in {source['publication_id'] for source in check['quota_report']['source_publications']}
     rows = rows_for(check, policy)
-    assert (rows['minimum']['actual'], rows['minimum']['amount'], rows['minimum']['status']) == (2, 2, 'met')
-    assert (rows['maximum']['actual'], rows['maximum']['amount'], rows['maximum']['status']) == (2, 6, 'met')
-    assert not [row for row in check['findings'] if row['rule_id'] == policy['id']]
+    assert (rows['minimum']['actual'], rows['minimum']['amount'], rows['minimum']['status']) == (2, amount, low)
+    assert (rows['maximum']['actual'], rows['maximum']['amount'], rows['maximum']['status']) == (2, amount, high)
+    decision = rows['minimum']['proration']['window']
+    assert (decision['required_now'], decision['carryover_remaining']) == (amount, max(0, amount - 2))
+    findings = [(row['code'], row['severity']) for row in check['findings'] if row['rule_id'] == policy['id']]
+    assert findings == ([(code, 'error')] if code else [])
 
 
 @pytest.mark.parametrize('backend', ['h', pytest.param('pg', marks=pytest.mark.postgres)])

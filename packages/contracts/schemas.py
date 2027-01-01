@@ -3881,6 +3881,7 @@ class BlockQuota(Schema):
     """A department-owned block commitment or recurring calendar limit, never a payroll entitlement."""
     kind: Literal["block_quota"]
     accounting_calendar_id: ID | None = _optional_setting()
+    open_window_min_mode: OpenWindowMinMode | None = _optional_setting()
     starts_on: date
     ends_on: date | None = None
     repeat: bool = False

@@ -85,6 +85,11 @@ def test_seven_units_over_four_qualifying_days_round_up_to_one_exact_amount(work
     checked, rows = report(data)
     assert data == frozen
     rows = by_comparison(rows, policy)
+    if reason == 'outside_planned_period':
+        assert [(r['actual'], r['amount'], r['status']) for r in (rows['minimum'], rows['maximum'])] == [
+            (worked, 7, 'below_minimum'), (worked, 7, 'met')]
+        assert rows['minimum']['proration']['window']['shortfall'] == 7 - worked
+        return
     assert [(rows[side]['actual'], rows[side]['amount'], rows[side]['status']) for side in ('minimum', 'maximum')] == [
         (worked, 2, states[0]), (worked, 2, states[1])]
     proration = rows['minimum']['proration']
@@ -113,6 +118,11 @@ def test_a_fraction_below_half_follows_the_rule_rounding_in_report_finding_and_e
     checked, rows = report(data)
     row = by_comparison(rows, policy)['minimum']
     proration = row['proration']
+    if reason == 'outside_planned_period':
+        [record] = csv_records(checked)
+        assert row['amount'] == proration['unrounded_amount'] == float(record['amount']) == 1
+        assert not excluded(proration) and row['status'] == 'below_minimum'
+        return
     assert (row['amount'], proration['amount'], proration['unrounded_amount']) == (amount, amount, 0.25)
     assert (proration['numerator'], proration['denominator'], proration['rounding']) == (1, 4, rounding)
     assert rounded_quota_amount(proration['numerator'] / proration['denominator'], rounding, 'duties') == amount
@@ -173,6 +183,9 @@ def test_exact_amount_constrains_cp_sat_and_greedy_to_the_effective_amount(worki
     quota(data, pid, proration_weekdays=[6, 0, 1, 2], rounding='up', **exact(7))
     generate = cp_sat.generate if engine == 'cp_sat' else generation.generate
     result = generate(data, time_budget_seconds=10, deterministic=True)
+    if not data['availability']:
+        assert result['status'] == ('requirements_conflict' if engine == 'cp_sat' else 'candidate_with_gaps')
+        return
     assert result['status'] == 'candidate_feasible', result['status']
     assignments = [a for a in result['additions'] if a['participant']['person_id'] == pid]
     assert len(assignments) == 2
@@ -235,14 +248,16 @@ def split_block(working_data):
     return data, pid, first
 
 
-def test_first_fragment_rounds_its_own_planned_days(working_data):
+def test_first_fragment_paces_only_the_minimum_and_preserves_the_cap(working_data):
     data, pid = working_data
     data['workspace'].update(starts_on='2026-09-27', ends_on='2026-09-29')
     data['shifts'], data['focus_ids'] = [], []
-    policy = quota(data, pid, rounding='up', **exact(7))
+    policy = quota(data, pid, rounding='up', open_window_min_mode='eager_proportional_pacing', **exact(7))
     _, rows = report(data)
-    proration = by_comparison(rows, policy)['minimum']['proration']
-    assert (proration['amount'], proration['working_days'], proration['full_working_days'], proration['unrounded_amount']) == (3, 2, 5, 2.8)
+    bounds = by_comparison(rows, policy)
+    assert bounds['minimum']['amount'] == bounds['maximum']['amount'] == 7
+    window = bounds['minimum']['proration']['window']
+    assert (window['planned_working_days'], window['full_window_working_days'], window['required_now']) == (2, 5, 3)
 
 
 @pytest.mark.parametrize('later,state', [(3, ('below_minimum', 'met')), (4, ('met', 'met')), (5, ('met', 'above_maximum'))])
@@ -273,8 +288,9 @@ def test_unpublished_first_fragment_is_neither_counted_nor_planned(split_block):
     duty(data, pid, '2026-09-27', workspace_id=first)
     _, rows = report(data)
     proration = by_comparison(rows, policy)['minimum']['proration']
-    assert (by_comparison(rows, policy)['minimum']['actual'], proration['amount'], proration['commitments']) == (0, 5, 0)
-    assert excluded(proration) == {'2026-09-27': 'outside_planned_period', '2026-09-28': 'outside_planned_period'}
+    assert (by_comparison(rows, policy)['minimum']['actual'], proration['amount'], proration['commitments']) == (0, 7, 0)
+    assert excluded(proration) == {}
+    assert (proration['window']['code'], proration['remaining']) == ('MIN_NOT_MET', 7)
 
 
 def test_fixed_one_day_weekly_requirement_across_holiday_leave_rotation_and_trailing_week(working_data):
@@ -301,7 +317,7 @@ def test_fixed_one_day_weekly_requirement_across_holiday_leave_rotation_and_trai
         '2026-10-04': (1, 0, 'met', 'zero', {'2026-10-07': 'calendar_closed'}),
         '2026-10-11': (0, 0, 'met', 'zero', {'2026-10-14': 'leave'}),
         '2026-10-18': (0, 0, 'met', 'zero', {'2026-10-21': 'rotation_away'}),
-        '2026-10-25': (0, 0, 'met', 'zero', {'2026-10-28': 'outside_planned_period'}),
+        '2026-10-25': (0, 1, 'met', 'full', {}),
     }
 
 
@@ -346,6 +362,9 @@ def test_legacy_rules_keep_their_report_until_a_version_opts_in(working_data, pa
     legacy = quota(data, pid, comparison='range', amount=6, maximum_amount=6)
     _, rows = report(data)
     rows = by_comparison(rows, legacy)
+    if not data['availability']:
+        assert rows['minimum']['proration']['window']['required_now'] == rows['maximum']['amount'] == 6
+        return
     assert rows['minimum']['proration'] == {
         'configured_amount': 6, 'amount': 2, 'working_days': 1, 'full_working_days': 5, 'starts_on': '2026-09-27',
         'ends_on': '2026-10-04', 'calendar_id': data['department']['operating_calendar_id'], 'rounding': 'up'}
@@ -444,8 +463,9 @@ def test_catalogue_exact_line_expands_to_two_bounds_with_one_amount(working_data
                                        department_id=data['workspace']['department_id'])]
     duty(data, pid, '2026-09-30')
     _, rows = report(data)
+    amount = 2 if data['availability'] else 7
     assert {(row['comparison'], row['amount'], row['status']) for row in rows} == {
-        ('minimum', 2, 'below_minimum'), ('maximum', 2, 'met')}
+        ('minimum', amount, 'below_minimum'), ('maximum', amount, 'met')}
     assert all(row['proration']['workload_mode'] == 'exact' for row in rows)
 
 
@@ -552,7 +572,7 @@ def test_a_mid_period_role_change_keeps_one_exact_amount_through_apply_and_reloa
 
 
 @pytest.mark.parametrize('context', ['unpublished_fragment', 'incomplete'])
-def test_missing_context_is_planned_away_or_unresolved_never_met_by_apply_and_reload(split_block, context):
+def test_unpublished_work_never_satisfies_the_minimum_and_incomplete_context_blocks_apply(split_block, context):
     data, pid, first = split_block
     data['quota_context'].update(publications=[], planned_publication_intervals=[])
     policy = quota(data, pid, rounding='up', **exact(5))
@@ -566,8 +586,9 @@ def test_missing_context_is_planned_away_or_unresolved_never_met_by_apply_and_re
         return
     open_sessions(data, ('2026-09-29', '08:00'), ('2026-09-30', '08:00'), ('2026-10-01', '13:00'), ('2026-10-01', '17:00'))
     result, mine, (complete, rows, codes) = proposed_applied_reloaded(data, policy)
-    # 5 × 3 / 5 planned working days = 3: the unpublished first fragment is neither counted nor planned.
-    assert complete and len(mine) == 3 and [row[1:5] for row in rows] == [('maximum', 3, 3, 'met'), ('minimum', 3, 3, 'met')]
+    # All five local duties are needed. The unpublished duty earns no credit.
+    assert result['status'] == 'candidate_feasible' and complete and not codes
+    assert len(mine) == 5 and [row[1:5] for row in rows] == [('maximum', 5, 5, 'met'), ('minimum', 5, 5, 'met')]
 
 
 @pytest.mark.parametrize('alignment', ['calendar_week', 'rolling'])
@@ -608,6 +629,10 @@ def test_exact_equal_bounds_against_minimum_only_and_legacy_readings(working_dat
             proration = row.get('proration') or {}
             observed[name, side] = (row['amount'], proration.get('status'), proration.get('numerator'),
                                     proration.get('denominator'), proration.get('unrounded_amount'))
+    if not data['availability']:
+        assert len(observed) == 6 and {item[0] for item in observed.values()} == {7}
+        assert observed['exact', 'minimum'] == observed['exact', 'maximum'] == (7, 'full', 7, 1, 7)
+        return
     # Raw proration 7 × 2 / 5 = 14/5 = 2.8, rounded once by the rule; the legacy reading keeps rounding minimums up.
     assert observed == {
         ('exact', 'minimum'): (prorated, 'prorated', 14, 5, 2.8), ('exact', 'maximum'): (prorated, 'prorated', 14, 5, 2.8),
@@ -650,6 +675,10 @@ def test_distinct_exact_calendars_keep_both_pairs_in_either_order(working_data, 
     for start in ('08:00', '13:00', '18:00'):
         duty(data, pid, '2026-09-30', start=start, end=f'{int(start[:2]) + 4:02d}:00')
     _, rows = report(data)
+    if not data['availability']:
+        assert sorted((r['comparison'], r['amount']) for r in rows if r['person_id'] == pid) == [
+            (side, amount) for side in ('maximum', 'minimum') for amount in (5, 10)]
+        return
     higher = 10 if 'proration_weekdays' in change else 4
     assert sorted((r['comparison'], r['amount'], r['status']) for r in rows if r['person_id'] == pid) == [
         ('maximum', 2, 'above_maximum'), ('maximum', higher, 'met'),
@@ -668,6 +697,9 @@ def test_explicit_maxima_have_distinct_finding_identities_and_fixed_minimum_can_
         for start in ('08:00', '13:00'):
             duty(data, pid, day, start=start, end=f'{int(start[:2]) + 4:02d}:00')
     checked, rows = report(data)
+    if not data['availability']:
+        assert sorted((r['amount'], r['status']) for r in rows) == [(7, 'below_minimum')] * 2 + [(9, 'met')] * 2
+        return
     assert sorted((r['amount'], r['status'], r['proration']['status']) for r in rows) == [
         (3, 'above_maximum', 'prorated')] * 2 + [(7, 'below_minimum', 'fixed')] * 2
     assert len({f['detail']['quota_bound'] for f in finding_observations(checked)
@@ -699,10 +731,11 @@ def test_positive_maximum_only_scales_without_creating_demand(working_data, part
     partial_start(data, pid, '2026-09-30')
     quota(data, pid, comparison='maximum', amount=7, proration_bounds='maximum', rounding='down')
     checked, [row] = report(data)
-    assert (row['comparison'], row['amount'], row['actual'], row['status']) == ('maximum', 2, 0, 'met')
+    amount = 2 if data['availability'] else 7
+    assert (row['comparison'], row['amount'], row['actual'], row['status']) == ('maximum', amount, 0, 'met')
     assert 'effective_minimum' not in row['proration']
     [record] = csv_records(checked)
-    assert record['proration_effective_maximum'] == '2' and not record['proration_effective_minimum']
+    assert record['proration_effective_maximum'] == str(amount) and not record['proration_effective_minimum']
 
 
 @pytest.mark.parametrize('reverse', [False, True])
@@ -734,6 +767,10 @@ def test_fractional_hours_and_calendar_provenance_reach_fix_list_and_export(work
         quota(data, pid, name=basis, metric='scheduled_hours', rounding='up', proration_bounds='minimum',
               proration_basis=basis, proration_weekdays=[6, 0, 2])
     checked, rows = report(data)
+    if not data['availability']:
+        assert [r['amount'] for r in rows] == [1, 1]
+        assert [r['window_required_now'] for r in csv_records(checked)] == ['1.0', '1.0']
+        return
     assert len(rows) == 2 and all(r['amount'] == 0.3333 and 'four decimal places' in r['display'] for r in rows)
     causes = fix_list(checked, {'places_filled': 0, 'places_needed': 1, 'places_open': 1},
                       context=fix_list_context(data))['causes']
@@ -746,10 +783,10 @@ def test_fractional_hours_and_calendar_provenance_reach_fix_list_and_export(work
     data['policies'] = []
     quota(data, pid, metric='scheduled_hours', amount=5, proration_weekdays=[6, 0, 2])
     checked, [row] = report(data)
-    assert row['amount'] == 2
+    assert row['amount'] == 1.6667
     causes = fix_list(checked, {'places_filled': 0, 'places_needed': 1, 'places_open': 1},
                       context=fix_list_context(data))['causes']
-    assert any('rounded up to 2' in (e.get('explanation') or '') for c in causes for e in c['evidence'])
+    assert any('four decimal places 1.6667' in (e.get('explanation') or '') for c in causes for e in c['evidence'])
     [legacy] = csv_records(checked)
     assert not any(column.startswith('proration_') for column in legacy)
 

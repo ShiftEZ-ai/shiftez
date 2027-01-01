@@ -110,7 +110,8 @@ from .request_leave_provenance import UNAVAILABLE_SAFE_MESSAGE, UNRESOLVED_SAFE_
 # 130: reserved engine tuple for PR #5372 after syncing origin/main.
 # 131: day pairing limits, weekday and slot rotation, conditional quota numbers and stepped supervision cadence.
 # 132: post-midnight hours stay counted on a dated quota line's last night (#4669).
-ENGINE_VERSION = "manual-core-132"
+# 134: reconcile quotas over the full accounting window (#5969).
+ENGINE_VERSION = "manual-core-134"
 STAFFING_RULE_KINDS = frozenset({'minimum_cover', 'maximum_participants'})
 LEAVE_BUFFER_KINDS = frozenset({'approved_leave', 'recorded_leave'})
 OVER_MAXIMUM = {"MAXIMUM_PARTICIPANTS", "SCOPED_PARTICIPANT_LIMIT"}
@@ -6859,7 +6860,7 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
 
     from .quotas import (evaluate_quotas, global_quota_error, applicable_policies as _quota_applicable_policies,
                          period_bounds as _quota_period_bounds, QUOTA_DEVIATION_CODES as _QUOTA_DEV_CODES,
-                         METRIC_VERSION)
+                         REPORT_VERSION)
     if partial is not None and not complete_partial:
         if partial.get("include_resources"):
             from .resources import evaluate_resources
@@ -6965,7 +6966,7 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
             return True, None
         prev_qr = partial['previous'].get('quota_report')
         if (not isinstance(prev_qr, dict) or prev_qr.get('complete') is not True
-                or prev_qr.get('metric_version') != METRIC_VERSION
+                or prev_qr.get('metric_version') != REPORT_VERSION
                 or data.get('quota_context', {}).get('limit_exceeded')
                 or any(p.get('_apply_quality') for p in catalogue)
                 or (any(p['definition']['rule'].get('exclude_fixed_schedule') for p in catalogue)

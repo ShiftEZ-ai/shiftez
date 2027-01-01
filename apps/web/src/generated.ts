@@ -993,6 +993,7 @@ export type BillingPlanList = {
 export type BlockQuota = {
   "kind": "block_quota";
   "accounting_calendar_id"?: string | null;
+  "open_window_min_mode"?: "open_window_carryover" | "eager_proportional_pacing" | null;
   "starts_on": string;
   "ends_on"?: string | null;
   "repeat"?: boolean;

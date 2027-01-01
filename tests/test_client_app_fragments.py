@@ -54,7 +54,7 @@ def test_audit_feed_renders_rule_names_and_versions(client_modules):
     feed = cut(source, r'\n(function auditFeed\(.*?\n\})\n')
     setup = f"""
 const {{AUDIT_ACTION_CATALOGUE}}=await import({json.dumps((client_modules/'generated.js').as_uri())});
-const {{aOrAn,el,isolate,badge}}=await import({json.dumps((client_modules/'dom.js').as_uri())});
+const {{aOrAn,el,isolate,badge,dateFormatter}}=await import({json.dumps((client_modules/'dom.js').as_uri())});
 document.createDocumentFragment=()=>new N('fragment');
 const zone=()=> 'UTC', toLocal=value=>value, formatTime=value=>value.slice(11,16);
 const rovingList=()=>{{}}, iconButton=()=>el('button',{{}});
@@ -3041,7 +3041,7 @@ def test_audit_log_kind_chips_use_shared_badge_palette_only(client_modules):
     recent = cut(home_js, r'\n(function recentChanges\(.*?\n\})\n')
     setup = f"""
 const {{AUDIT_ACTION_CATALOGUE}}=await import({json.dumps((client_modules/'generated.js').as_uri())});
-const {{aOrAn,el,isolate,badge,formatDate,formatTime}}=await import({json.dumps((client_modules/'dom.js').as_uri())});
+const {{aOrAn,el,isolate,badge,dateFormatter,formatDate,formatTime}}=await import({json.dumps((client_modules/'dom.js').as_uri())});
 const {{personRef}}=await import({json.dumps((client_modules/'person_label.js').as_uri())});
 document.createDocumentFragment=()=>new N('fragment');
 const zone=()=> 'UTC', toLocal=value=>value;

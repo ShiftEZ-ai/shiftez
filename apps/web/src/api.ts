@@ -278,6 +278,8 @@ async function sessionDeadline<T>(path:string,run:(signal:AbortSignal)=>Promise<
  *  a restart or overload), else 'ok'. Event `server-health` on change. A slow answer is not an outage (maintenance): a read
  *  that waits says so on its page (loading.ts "Still loading · 0:18"), a save in the save state (savingWords). */
 let serverDown=false,health='ok',serverClockOffsetMs:number|null=null;
+// A late 304 must not undo a connection failure or status reported since its request was sent.
+let failureEpoch=0;
 /** Aligns a local `Date.now()` reading to the server's clock using the latest `X-Server-Time` response header. */
 export function noteServerTime(header:string|null|undefined,now=Date.now()){
   const ts=typeof header==='string'&&header?Date.parse(header):NaN;
@@ -311,7 +313,11 @@ function waitForSafeRead(ms:number,signal?:AbortSignal|null):Promise<void>{
     if(signal?.aborted){abort();return;}timer=setTimeout(done,ms);signal?.addEventListener('abort',abort,{once:true});
   });
 }
-function apiStatus(detail:Record<string,unknown>){if(typeof window!=='undefined'&&typeof window.dispatchEvent==='function')window.dispatchEvent(new CustomEvent('api-status',{detail}));}
+function clearApiStatus(){if(typeof window!=='undefined'&&typeof window.dispatchEvent==='function')window.dispatchEvent(new CustomEvent('api-status-clear'));}
+function apiStatus(detail:Record<string,unknown>){
+  failureEpoch++;
+  if(typeof window!=='undefined'&&typeof window.dispatchEvent==='function')window.dispatchEvent(new CustomEvent('api-status',{detail}));
+}
 /** `stop` ends with `own` (the page's, or a form's) until the request is over: a page's signal lives as long as the page,
  *  so a listener left on it would keep every finished request's options and reply path. */
 function endsWith(own:AbortSignal|null|undefined,stop:AbortController):()=>void{
@@ -326,7 +332,11 @@ function sendRequest<T>(path:string, options:RequestOptions = {}, onSession?:Ses
   // A 202 "updating" is an answer: maintenance's own wait (projectionReady) pauses the clock; each re-read gets a full limit.
   const stop=new AbortController(),own=options.signal,limit=readTimeout(path);let late=false,timer:ReturnType<typeof setTimeout>|undefined;
   const arm=(on:boolean)=>{clearTimeout(timer);timer=on?setTimeout(()=>{late=true;stop.abort();},limit):undefined;};
-  const health=(down:boolean|null,waiting?:boolean)=>{if(down!==null){serverDown=down;sayHealth();}if(waiting!==undefined)arm(!waiting);};
+  const health=(down:boolean|null,waiting?:boolean)=>{
+    if(down)failureEpoch++;
+    if(down!==null){serverDown=down;sayHealth();}
+    if(waiting!==undefined)arm(!waiting);
+  };
   if(!options.question&&!readMethod(options.method))return sent<T>(path,options,health,0,false,onSession);
   arm(true);
   const release=endsWith(own,stop);
@@ -461,7 +471,7 @@ export function hydrateShiftWire<T>(payload:T):T{
 }
 async function sent<T>(path:string, options:RequestOptions, answered:(down:boolean|null,waiting?:boolean)=>void, catalogueAttempt=0,replayed=false,onSession?:SessionProbe):Promise<T> {
   const {question,page,quiet,retryAttempt=0,...http}=options;
-  const generation=sessionGeneration,reading=question||readMethod(http.method),safeRead=readMethod(http.method);
+  const generation=sessionGeneration,failureAtSend=failureEpoch,reading=question||readMethod(http.method),safeRead=readMethod(http.method);
   const binding=path.startsWith('/api/')&&!onSession?sessionBinding:null;
   if((!options.method||options.method==='GET')&&path!=='/api/pulse')readsSent++;
   const headers=clientHeaders(options.headers);headers.set('Accept','application/json');
@@ -516,7 +526,14 @@ async function sent<T>(path:string, options:RequestOptions, answered:(down:boole
     response=new Response(text,{status:202,headers:response.headers});}
   // A page read that came back (fresh or revalidated): the page then shows current data (app.ts clears its stale banner).
   const came=()=>{if(((!options.method||options.method==='GET')&&response.ok||response.status===304)&&path!=='/api/pulse')readsOk++;};
-  if(response.status===304&&cached){came();cached.at=asked;cached.epoch=epoch;return cached.payload as T;}
+  if(response.status===304&&cached){
+    came();
+    if(failureAtSend===failureEpoch){
+      answered(false);
+      if(!quiet)clearApiStatus();
+    }
+    cached.at=asked;cached.epoch=epoch;return cached.payload as T;
+  }
   const text=await response.text().catch(()=>'');let payload:any,parsed=true;
   try{payload=hydrateShiftWire(JSON.parse(text));}catch{parsed=false;payload={error:{code:'UNEXPECTED_RESPONSE',message:'The service returned an unexpected response.'}};}
   requireSession(generation);left();
@@ -596,7 +613,7 @@ async function sent<T>(path:string, options:RequestOptions, answered:(down:boole
   const digest=tag?undefined:textDigest(text);
   if(!options.method&&cached&&!tag&&cached.digest===digest){cached.at=asked;cached.epoch=epoch;return cached.payload as T;}
   const result=plainFindings(payload);
-  if(response.ok&&typeof window!=='undefined'&&typeof window.dispatchEvent==='function')window.dispatchEvent(new CustomEvent('api-status-clear'));
+  if(response.ok)clearApiStatus();
   if(!options.method&&!onSession&&parsed&&path!=='/api/pulse')keep(path,{tag,digest,payload:result,size:text.length,at:asked,epoch});
   noteRevision(result);noteAnswer(path,options.body,result);
   return result as T;

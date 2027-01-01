@@ -40,24 +40,6 @@ def test_rebuilt_timelines_share_one_request_per_window_until_a_change(client_mo
                    'saved': 4, 'signedOut': 5}
 
 
-def test_works_in_redraws_only_when_its_answer_changes_what_the_list_says(client_modules):
-    """Before its read Works in says nothing for anyone: an answer naming no areas changes no cell, so the list is not
-    rebuilt under the reader (People, run 42863010208); an answer naming one does."""
-    api, timeline = ((client_modules/name).as_uri() for name in ('api.js', 'person_timeline.js'))
-    empty = {**LINE, 'people': [{'id': 'p1', 'areas': []}, {'id': 'p2'}]}
-    script = (
-        GLOBALS + "globalThis.localStorage={getItem:()=>null,setItem(){},removeItem(){}};"
-        "let line;globalThis.fetch=async()=>new Response(JSON.stringify(line),{status:200});"
-        f"const api=await import({json.dumps(api)}),pt=await import({json.dumps(timeline)});"
-        "const heard=async answer=>{line=answer;api.forgetReads(null);let n=0;const tl=pt.peopleTimeline({areasChanged:()=>{n++;}});"
-        "tl.worksIn('p1');for(let i=0;i<50;i++)await new Promise(r=>setTimeout(r,0));return [n,tl.worksIn('p1')];};"
-        f"const none=await heard({json.dumps(empty)}),named=await heard({json.dumps(LINE)});"
-        "console.log(JSON.stringify({none,named}));")
-    out = subprocess.run(['node', '--input-type=module', '-e', script], capture_output=True, text=True, timeout=30)
-    assert out.returncode == 0, out.stderr
-    assert json.loads(out.stdout.strip().splitlines()[-1]) == {'none': [0, []], 'named': [1, ['FM']]}
-
-
 def test_phone_agenda_only_builds_the_first_bar_per_section_until_the_full_timeline_opens(client_modules):
     from .client_clock import CLOCK
     from .test_client_toast_save import FAKE_DOM
@@ -116,3 +98,21 @@ def test_phone_agenda_only_builds_the_first_bar_per_section_until_the_full_timel
         'Alpha, External · 4 Nov – 19 Nov 2026 · 2 wk: rotation: External, 4 Nov – 19 Nov 2026',
         'Alpha, Day fourteen · 26 Nov – 26 Nov 2026 · 1 day: Protected time: Day fourteen, 26 Nov – 26 Nov 2026',
     ]
+
+
+def test_works_in_redraws_only_when_its_answer_changes_what_the_list_says(client_modules):
+    """Before its read Works in says nothing for anyone: an answer naming no areas changes no cell, so the list is not
+    rebuilt under the reader (People, run 42863010208); an answer naming one does."""
+    api, timeline = ((client_modules/name).as_uri() for name in ('api.js', 'person_timeline.js'))
+    empty = {**LINE, 'people': [{'id': 'p1', 'areas': []}, {'id': 'p2'}]}
+    script = (
+        GLOBALS + "globalThis.localStorage={getItem:()=>null,setItem(){},removeItem(){}};"
+        "let line;globalThis.fetch=async()=>new Response(JSON.stringify(line),{status:200});"
+        f"const api=await import({json.dumps(api)}),pt=await import({json.dumps(timeline)});"
+        "const heard=async answer=>{line=answer;api.forgetReads(null);let n=0;const tl=pt.peopleTimeline({areasChanged:()=>{n++;}});"
+        "tl.worksIn('p1');for(let i=0;i<50;i++)await new Promise(r=>setTimeout(r,0));return [n,tl.worksIn('p1')];};"
+        f"const none=await heard({json.dumps(empty)}),named=await heard({json.dumps(LINE)});"
+        "console.log(JSON.stringify({none,named}));")
+    out = subprocess.run(['node', '--input-type=module', '-e', script], capture_output=True, text=True, timeout=30)
+    assert out.returncode == 0, out.stderr
+    assert json.loads(out.stdout.strip().splitlines()[-1]) == {'none': [0, []], 'named': [1, ['FM']]}

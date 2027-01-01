@@ -4,6 +4,7 @@ import {REASON_LIMITS,type Command,type CatalogueConflictDetails,type TimelineCo
 import {routeHash} from './routes.js';
 import {busyAs} from './loading.js';
 import {CHECK_AGAIN} from './rule_check_api.js';
+import {completeDateEntries} from './date_set_entries.js';
 import {dockPanel} from './side_panel.js';
 import type {Row} from './types.js';
 
@@ -11,23 +12,51 @@ export type Impact={count?:number;sessions?:Row[]};
 export type Impacts={published_impact?:Impact;draft_impact?:Impact;cover_limited?:boolean};
 type SavedConfiguration=CatalogueConflictDetails & Row & Impacts & {staffing_proposal?:unknown;message?:string};
 type PreviewBinding={source_fingerprint:string};
+const INCOMPLETE_DATE_CHECK='The date check was incomplete. Check again before saving.';
+
+function completeFindingChanges(i:Row){
+  // finding_index expands grouped children, collapses duplicate outcomes and excludes re-citations
+  // from the change lists. Compare their own counts, never the difference of visible totals.
+  const indexed=i.introduced_count!==undefined||i.resolved_count!==undefined;
+  if(indexed&&(i.introduced_count!==i.introduced.length||i.resolved_count!==i.resolved.length))return false;
+  const report=i.proposed_validation;
+  if(report&&(report.error_count!==i.after_error_count||report.warning_count!==i.after_warning_count))return false;
+  const explained=(from:'before'|'after',to:'before'|'after',changes:Row[])=>{
+    const errors=i[from+'_error_count'],warnings=i[from+'_warning_count'];
+    const nextErrors=i[to+'_error_count'],nextWarnings=i[to+'_warning_count'];
+    const has=(severity:string)=>changes.some(f=>f.severity===severity);
+    if(!nextErrors&&(has('error')||!nextWarnings&&has('warning')))return false;
+    // A warning can be grouped under an existing mandatory conflict. Without indexed counts
+    // (older servers), require direct evidence of any increase in the corresponding list.
+    return (nextErrors<=errors||has('error')||indexed&&errors>0)&&
+      (nextWarnings<=warnings||has('warning')||indexed&&(errors>0||warnings>0));
+  };
+  return explained('before','after',i.introduced)&&explained('after','before',i.resolved);
+}
 
 function completeDatePreview(result:Row,c:Command){
   const count=(n:number)=>Number.isSafeInteger(n)&&n>=0;
-  const findings=(list:unknown)=>Array.isArray(list)&&list.every(f=>typeof f?.message==='string'&&
+  const findings=(list:unknown)=>Array.isArray(list)&&list.every(f=>typeof f?.message==='string'&&!!f.message.trim()&&
     (f.severity==='error'||f.severity==='warning'||f.severity==='info'));
   const proposed=result?.proposed;
+  const copying=c.kind==='date_set.copy_next_year';
+  if(copying){
+    const source=result?.copy_source;
+    if(!c.target_id||source?.id!==c.target_id||source.revision!==c.expected_revision||source.year!==c.payload?.year||
+       proposed?.id===c.target_id||proposed?.active!==true||typeof proposed.name!=='string'||!proposed.name||
+       (c.payload?.name&&proposed.name!==c.payload.name))return false;
+  }
   return result?.preview===true&&result.committed===false&&result.contract==='catalogue-impact-v1'&&
     typeof result.source_fingerprint==='string'&&/^[a-f0-9]{64}$/.test(result.source_fingerprint)&&
     result.partial===false&&count(result.workspace_count)&&count(result.session_count)&&
-    typeof proposed?.id==='string'&&!!proposed.id&&Array.isArray(proposed.entries)&&
-    (c.kind==='catalogue.create'?result.before===null&&proposed.revision===1:
+    typeof proposed?.id==='string'&&!!proposed.id&&completeDateEntries(proposed.entries,copying)&&
+    (copying||c.kind==='catalogue.create'?result.before===null&&proposed.revision===1:
       !!c.target_id&&result.before?.id===c.target_id&&result.before.revision===c.expected_revision&&
       proposed.id===c.target_id&&proposed.revision===result.before.revision+1)&&
     Array.isArray(result.impacts)&&result.impacts.length<=result.workspace_count&&result.impacts.every((i:Row)=>
       typeof i?.workspace_id==='string'&&typeof i.name==='string'&&typeof i.status==='string'&&
       [i.before_error_count,i.after_error_count,i.before_warning_count,i.after_warning_count].every(count)&&
-      findings(i.introduced)&&findings(i.resolved));
+      findings(i.introduced)&&findings(i.resolved)&&completeFindingChanges(i));
 }
 
 export function coverLines(r:Impacts, zone=departmentTimeZone(), committed=false){
@@ -209,7 +238,7 @@ export function configurationImpact(form:HTMLFormElement,read:()=>Command|Comman
         }
       }
       if(results.some((r,i)=>changesDates(values[i])&&!completeDatePreview(r,values[i]))){
-        output.replaceChildren(note('The date check was incomplete. Check again before saving.','warning'));setState('error',true);return;}
+        output.replaceChildren(note(INCOMPLETE_DATE_CHECK,'warning'));setState('error',true);return;}
       if(results.some(r=>r.cover_preview&&r.partial)){
         output.replaceChildren(note('The full duty impact could not be checked. Nothing has been saved.','warning'));setState('error',true);return;}
       output.replaceChildren();
@@ -225,7 +254,8 @@ export function configurationImpact(form:HTMLFormElement,read:()=>Command|Comman
         setState('clean',false);
       }
       // Publish the binding only once the entire comparison rendered successfully.
-      harmless=results.every(r=>!r.partial&&!r.cover_limited&&!r.published_impact?.count&&!r.draft_impact?.count
+      harmless=results.every((r,n)=>!r.partial&&!r.cover_limited&&!r.published_impact?.count&&!r.draft_impact?.count
+        &&(!changesDates(values[n])||r.impacts.every((i:Row)=>i.after_error_count<=i.before_error_count&&i.after_warning_count<=i.before_warning_count))
         &&(!r.impacts||r.impacts.every((i:any)=>!i.introduced.length)));
       previews=results.map(({source_fingerprint})=>({source_fingerprint}));
       captured=body;
@@ -277,7 +307,12 @@ export function configurationImpact(form:HTMLFormElement,read:()=>Command|Comman
     for(const [i,value] of values.entries()){
       // Each prior write changes the shared inputs of the next preview.
       try{
-        const preview=!required?undefined:i===0?previews[0]:await request<PreviewBinding>('/api/catalogue/preview',{method:'POST',body:JSON.stringify(value)});
+        let preview=required?previews[i]:undefined;
+        if(required&&i>0){
+          const refreshed=await request<Row&PreviewBinding>('/api/catalogue/preview',{method:'POST',body:JSON.stringify(value)});
+          if(changesDates(value)&&!completeDatePreview(refreshed,value))throw new Error(INCOMPLETE_DATE_CHECK);
+          preview=refreshed;
+        }
         const sent=finalize(value);
         const saved=await command<SavedConfiguration>(sent.kind,
           sent.payload,sent.target_id??undefined,sent.expected_revision??undefined,preview?.source_fingerprint);

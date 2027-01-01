@@ -669,6 +669,10 @@ def test_read_answered_before_a_lost_save_keeps_submit_held(browser, live_server
             held.append((route, answered))
 
         page.route(rota_read, hold_answer)
+        page.evaluate("""() => {
+            window.__rotaChecks = 0;
+            addEventListener('rota-unconfirmed-read', () => window.__rotaChecks++);
+        }""")
         way_out.focus()
         page.keyboard.press('Enter')
         wait_held(page, held)
@@ -680,16 +684,29 @@ def test_read_answered_before_a_lost_save_keeps_submit_held(browser, live_server
         delivering.append(True)
         for route, answered in held:
             route.fulfill(response=answered)
+        page.wait_for_function('() => window.__rotaChecks === 1')
         expect(page.locator('[data-__before-redraw]')).to_have_count(0, timeout=15000)
         expect(way_out).to_be_visible()
         expect(submit).to_have_attribute('aria-disabled', 'true')
 
-        way_out.focus()
-        page.keyboard.press('Enter')
-        expect(submit).not_to_have_attribute('aria-disabled', 'true', timeout=15000)
-        assert len(keys) == 1
-        assert page.evaluate(send, ['shift.action', {'workspace_id': w['id']}]) == 'INVALID'
-        expect(page.locator('#save-state')).to_contain_text('Not saved')
+        # The closure receipt can open Submit before the check's whole-rota read returns.
+        # Deliver that read after the next refusal and verify both sides of its completion.
+        whole = f"**/api/workspaces/{w['id']}?view=schedule"
+        footer = page.locator('#save-state')
+        with holding(page) as pending:
+            if lost.startswith('a closure'):
+                pending.hold(whole)
+            way_out.focus()
+            page.keyboard.press('Enter')
+            expect(submit).not_to_have_attribute('aria-disabled', 'true', timeout=15000)
+            assert len(keys) == 1
+            assert page.evaluate(send, ['shift.action', {'workspace_id': w['id']}]) == 'INVALID'
+            expect(footer).to_contain_text('Not saved')
+            if lost.startswith('a closure'):
+                wait_held(page, pending[whole])
+                pending.release(whole)
+                page.wait_for_function('() => window.__rotaChecks === 2')
+                expect(footer).to_contain_text('Not saved')
     finally:
         page.unroute_all(behavior='ignoreErrors')
         context.close()

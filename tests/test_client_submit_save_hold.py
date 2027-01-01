@@ -1000,14 +1000,16 @@ const wholeRota=async()=>{during();if(unreadable)throw new ApiError('NOT_FOUND',
 
 
 @pytest.mark.parametrize('where', ['rota', 'unreadable', 'home'])
-def test_a_check_overtaken_by_a_new_start_clears_nothing(client_modules, where):
+@pytest.mark.parametrize('renew', [False, True])
+def test_a_check_overtaken_by_a_new_start_clears_nothing(client_modules, where, renew):
     """The rota answered, was no longer readable, or (on a page without one) the refresh was the reading, after the page
     started again for other roles: the save stays unconfirmed, with its words and the hold, until the next check."""
     source = (client_modules / 'app.js').read_text(encoding='utf-8')
     got = run_api(client_modules, HELD_REPLIES + CHECK_STUBS.replace('releaseSteps=()=>{}', 'releaseSteps=()=>{released++;}') + "let saveErrorIn=null,released=0;\n" + cut(source, CHECK_FRAGMENT)
-                  + f"const where={json.dumps(where)};" + r"""
+                  + f"const where={json.dumps(where)},renew={json.dumps(renew)};" + r"""
 workspaceId=where==='home'?'':'X';unreadable=where==='unreadable';mark(where==='home'?[]:['X']);saveError='Couldn’t confirm';saveUnconfirmed=true;
-during=()=>{bootAttempt++;during=()=>{};};const now=()=>[kind('X'),saveError,saveUnconfirmed,released];
+const restart=renew?(await api.probeSession()).adopt:()=>bootAttempt++;
+during=()=>{restart();during=()=>{};};const now=()=>[kind('X'),saveError,saveUnconfirmed,released];
 await checkRotaAfterUnconfirmed(workspaceId||undefined);const overtaken=now();await checkRotaAfterUnconfirmed(workspaceId||undefined);
 console.log(JSON.stringify([overtaken,now()]));process.exit(0);""")
     assert got == [['unconfirmed', 'Couldn’t confirm', True, 0], [None, '', False, 1]]
@@ -1063,12 +1065,20 @@ const footer=()=>[saveUnconfirmed,saveError],refuse=()=>window.dispatchEvent(new
 const closed=()=>{const d=new EventTarget();dialogs=[d];return ()=>{dialogs=[];d.dispatchEvent(new Event('close'));};};
 mark([]);const marked=footer();let close=closed();refuse();const refused=footer();close();const again=footer();
 await checkRotaAfterUnconfirmed('X');const checked=footer();close=closed();refuse();const later=footer();close();
-console.log(JSON.stringify({marked,refused,again,checked,later,end:footer(),W:kind('W')}));
+const end=footer(),W=kind('W'),overlap=[];
+for(const where of ['rota','unreadable','home']){
+  workspaceId=where==='home'?'':'X';unreadable=where==='unreadable';
+  mark([]);close=closed();during=refuse;
+  await checkRotaAfterUnconfirmed(workspaceId||undefined);
+  const afterRead=footer();close();overlap.push([where,afterRead,footer()]);
+}
+console.log(JSON.stringify({marked,refused,again,checked,later,end,W,overlap}));
 """)
     assert got['marked'][0] is True and 'Couldn’t confirm' in got['marked'][1]
     assert got['refused'] == [False, 'Refused'] and got['again'] == got['marked']
     assert got['checked'] == [False, ''] and got['later'] == [False, 'Refused'] and got['end'] == [False, '']
     assert got['W'] == 'unconfirmed'
+    assert got['overlap'] == [[where, [False, 'Refused'], [False, '']] for where in ('rota', 'unreadable', 'home')]
 
 
 @pytest.mark.parametrize('late_ms', [0, 60])

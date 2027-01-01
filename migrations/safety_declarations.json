@@ -907,9 +907,14 @@
     "review": "Adds nullable expand-only standardized audit envelope columns and indexes without changing legacy fields or retained rows. New canonical writers populate tenant and request metadata during the contract window.",
     "sha256": "5ee19360c775da1ceb35b5b170973abe787957335c9d6161cb56ff83509af91f"
   },
+  "0199_hierarchical_settings": {
+    "class": "destructive",
+    "sha256": "7e136286fe541624e7b1629a6c38c250474e6e8ecad2cbaaf0637a6f9b1616e9",
+    "review": "Adds separate empty installation and tenant settings tables with forced row security. A unique index on organisation and floor id supports the composite tenant foreign key. Existing rows are unchanged. Forward recovery retains both tables and the index."
+  },
   "0210_organisation_closure": {
     "class": "destructive",
-    "sha256": "a0af505b8c90d05e785372d57c2594cd8f3dacc4d7ef12096a73ffcb4367a83a",
+    "sha256": "e775a664722c81a772552625f257da406a8bcb0facd404b4c1c3f2b2d5d07dd8",
     "review": "Adds forward-only organisation closure state, the nullable export artifact and append-only closure evidence. No existing rows are rewritten and no migration-time purge runs. Purge and retention expiry are disabled pending legal hold integration."
   }
 }

@@ -163,6 +163,8 @@ TABLES = {
     "feedback_reports": Table(DEPARTMENT,
         "recent_routes view_state role_names viewport recent_errors request_ids mark screenshot"),
     "identities": Table(platform("Sign-in identities")),
+    "hierarchical_settings": Table(DIRECT, "value"),
+    "installation_settings": Table(platform("Installation-wide setting defaults"), "value"),
     "import_batches": Table(DEPARTMENT, "rows"),
     "import_sources": Table(DEPARTMENT, "made_by extraction result content"),
     "integration_credentials": Table(DEPARTMENT, "token_ciphertext", secret_columns=("token_ciphertext", "token_hint")),

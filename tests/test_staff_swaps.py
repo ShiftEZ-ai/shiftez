@@ -119,10 +119,10 @@ def manual_swap_workflow(request):
     _disable_swap_automation(h)
 
 
-def _build_source_pair(h, third=False):
+def _build_source_pair(h, third=False, **workspace):
     identity(h, "staff_two", ["staff"], h.seed["people"][1])
     identity(h, "staff_three", ["staff"], h.seed["people"][2])
-    w = fast_shift(h, fast_workspace(h))["workspace"]
+    w = fast_shift(h, fast_workspace(h, **workspace))["workspace"]
     w = fast_shift(h, w, "2026-10-05T08:00:00+02:00", "2026-10-05T12:00:00+02:00", people=[h.seed["people"][1]])["workspace"]
     if third:
         w = fast_shift(h, w, "2026-10-06T08:00:00+02:00", "2026-10-06T12:00:00+02:00", people=[h.seed["people"][2]])["workspace"]

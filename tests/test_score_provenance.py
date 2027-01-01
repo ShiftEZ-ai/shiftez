@@ -49,6 +49,9 @@ def test_two_clinic_copies_keep_their_exact_strength_and_line(entry, slot, value
     assert {(row['line'], row['slot'], row['rule_severity'], row['rule_strength'], row['rule_weight'])
             for row in result['contributions']} == {(0, slot, 'advisory', 'low', 1), (1, slot, 'advisory', 'high', 10)}
     assert {row['rule_id'] for row in result['contributions']} == {rule['id']}
+    assert {(row['rule_source_id'], row['line'], row['line_id']) for row in result['contributions']} == {
+        (rule['id'], index, entry['id']) for index, entry in enumerate(rule['definition']['rule']['lines'])
+    }
     assert [row['points'] for row in result['contributions']] == [90.9, 9.1]
     assert result['why'][-1]['component'] == 'other' and result['why'][-1]['points'] == 9.1
     assert_complete(result)

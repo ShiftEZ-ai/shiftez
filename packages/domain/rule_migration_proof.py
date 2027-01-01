@@ -304,7 +304,7 @@ def leadership_proof(before, after, *, model=True, cancelled=None):
             for row in score.get(name, []):
                 if row.get('rule_id') in converted:
                     row['rule_id'] = None
-                    for field in ('line', 'slot', 'rule_severity', 'rule_strength', 'rule_weight', 'rule_source_id'):
+                    for field in ('line', 'line_id', 'slot', 'rule_severity', 'rule_strength', 'rule_weight', 'rule_source_id'):
                         if field in row:
                             row[field] = None
 

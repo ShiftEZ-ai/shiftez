@@ -356,6 +356,60 @@ def test_batched_candidate_redaction_uses_single_policy_query(h):
     assert policy_id not in json.dumps(projected)
 
 
+def test_score_uses_policy_ownership_when_a_local_line_id_matches_a_foreign_policy():
+    from copy import deepcopy
+    from unittest.mock import Mock
+
+    from apps.api.services.finding_privacy import redact_validation, seed_policy_cache
+    from packages.contracts.schemas import PolicyDefinition
+    from packages.domain.score import schedule_score
+    from tests.test_rule_catalogue_guard import catalogue, line
+    from tests.test_schedule_score import data, shift
+
+    local_line = line(numbers={'priority': {'value': -1, 'level': 'medium'}})
+    local = catalogue('preferences', local_line)
+    local['department_id'] = 'd'
+    local['definition'] = PolicyDefinition.model_validate(local['definition']).model_dump(mode='json')
+    source = data([shift('s1', 1, ['a'])], [local])
+    source['people'] = {'a': source['people']['a']}
+    original = deepcopy(source)
+    score = schedule_score(source, {'coverage': [], 'findings': []})
+    assert source == original
+    actor = SimpleNamespace(department_id='d')
+    db = SimpleNamespace(execute=Mock(return_value=[]))
+    cache = {}
+    seed_policy_cache(cache, source['policies'])
+    foreign_id = local_line['id']
+    assert foreign_id not in cache
+    stored = deepcopy(score)
+    projected = redact_validation(db, actor, {'score': score}, cache=cache)
+    db.execute.assert_not_called()
+    assert projected['score'] == stored
+    [row] = projected['score']['contributions']
+    assert (row['rule_id'], row['rule_source_id'], row['line_id']) == (local['id'], local['id'], foreign_id)
+    other = SimpleNamespace(department_id='other')
+    [masked] = redact_validation(db, other, {'score': score}, cache=cache)['score']['contributions']
+    assert all(masked[field] is None for field in ('rule_id', 'rule_source_id', 'line_id', 'line', 'slot'))
+    assert masked['points'] == row['points']
+    assert score == stored
+
+    # Only the real policy owns this finding, even when the local line has the same ID.
+    db.execute.return_value = [SimpleNamespace(
+        id=foreign_id, department_id=other.department_id, name=PRIVATE_RULE,
+        definition={'rule': {'kind': 'min_rest', 'hours': 11}},
+    )]
+    finding = {'code': 'MIN_REST', 'severity': 'error', 'message': PRIVATE_RULE, 'rule_id': foreign_id, 'detail': {}}
+    validation = {'findings': [finding], 'score': score}
+    original_validation = deepcopy(validation)
+    projected = redact_validation(db, actor, validation, cache=cache)
+    db.execute.assert_called_once()
+    [hidden] = projected['findings']
+    assert hidden['severity'] == 'error' and hidden['rule_id'] is None
+    assert PRIVATE_RULE not in hidden['message']
+    assert projected['score'] == stored
+    assert validation == original_validation
+
+
 def test_seeded_policy_cache_avoids_db_queries_and_supports_stub_db(h):
     from apps.api.services.finding_privacy import (
         redact_candidates,

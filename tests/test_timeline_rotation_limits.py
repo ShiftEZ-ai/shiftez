@@ -41,16 +41,27 @@ def test_only_timeline_conflicts_get_open_place_trials(monkeypatch, case):
     monkeypatch.setattr(timeline_commands.catalogue, "validate_references", lambda *args: None)
     monkeypatch.setattr(availability, "rotation_leave_conflicts", lambda *args, **kwargs: [])
     evaluate = validation.evaluate
-    trials, checks = [], []
+    assigned = {row["id"]: set(row["people"]) for row in shifts}
+    trials, controls, checks = [], [], []
 
     def count_trial(snapshot, **options):
-        trials.extend(options["session_focus"])
+        # A pooled trial can also evaluate the unchanged schedule with the same focus.
+        [sid] = options["session_focus"]
+        [shift] = [row for row in snapshot["shifts"] if row["id"] == sid]
+        people = {part["person_id"] for part in shift["participants"]}
+        assert assigned[sid] <= people
+        if people == assigned[sid]:
+            controls.append(sid)
+        else:
+            [candidate] = people - assigned[sid]
+            trials.append((sid, candidate))
         return evaluate(snapshot, **options)
 
     monkeypatch.setattr(validation, "evaluate", count_trial)
 
     def run(full):
         trials.clear()
+        controls.clear()
         checks.clear()
 
         def check(snapshot, **options):
@@ -62,14 +73,17 @@ def test_only_timeline_conflicts_get_open_place_trials(monkeypatch, case):
 
         monkeypatch.setattr(timeline_commands, "evaluate", check)
         conflicts = timeline_commands._conflicts(None, actor, value, [rotation], None)
-        return conflicts, list(checks), sorted(trials)
+        return conflicts, list(checks), sorted(trials), sorted(controls)
 
-    expected, baseline, all_trials = run(True)
-    actual, checked, selected_trials = run(False)
+    expected, baseline, all_trials, _ = run(True)
+    actual, checked, selected_trials, selected_controls = run(False)
     assert actual == expected
     assert checked == baseline and len(checked) == 2
-    assert set(unrelated.values()) <= set(all_trials)
+    assert set(unrelated.values()) <= {sid for sid, _ in all_trials}
     assert all(set(unrelated.values()) <= {sid for code, sid, _ in rows if code == "COVERAGE_GAP"} for rows in checked)
+    if selected_controls:
+        assert case == "pooled"
+        assert selected_controls == [representative, target]
     if case == "unassigned":
         assert actual == []
         assert selected_trials == []
@@ -83,6 +97,6 @@ def test_only_timeline_conflicts_get_open_place_trials(monkeypatch, case):
         assert pooled["shift_id"] == representative
         assert target in pooled["detail"]["affected_shift_ids"]
         assert pooled["cause"]["limit_blocks"] == gap["cause"]["limit_blocks"]
-        assert selected_trials == [representative, target]
+        assert selected_trials == [(representative, colleague), (target, colleague)]
     else:
-        assert selected_trials == [target]
+        assert selected_trials == [(target, colleague)]

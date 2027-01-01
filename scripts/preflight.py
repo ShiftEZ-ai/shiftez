@@ -18,7 +18,7 @@ from sqlalchemy.engine import make_url
 from apps.api import models as m
 from packages.web_assets import bundle_directory
 from apps.api.schema import supported_revision
-from apps.api.settings import COMMON_PASSWORDS_FILE, Settings
+from apps.api.settings import COMMON_PASSWORDS_FILE, Settings, secret_from_env
 
 ROOT = Path(__file__).resolve().parents[1]
 EVIDENCE = ('audit_events', 'auth_login_events', 'definition_history', 'approvals', 'command_receipts', 'review_decisions', 'swap_events', 'reference_imports', 'source_mappings')
@@ -27,18 +27,93 @@ HISTORY_REDACTION_PRIVILEGE_SQL = "SELECT COALESCE(has_function_privilege(curren
 HISTORY_REDACTION_REQUIRED = 'Runtime role cannot EXECUTE rota_redact_person_history(text); reapply infra/database-roles.sql using the migration owner'
 
 
-def runtime_privilege_findings(db) -> list[str]:
+# Reviewed identity contract of infra/database-roles.sql, independent of credential inputs.
+RUNTIME_LOGINS = ("rota_app", "rota_worker")
+
+
+def runtime_login_findings(db, *, worker: bool) -> list[str]:
+    """Check the authenticated login before any application schema or grants exist."""
+    findings = []
+    configured = (os.getenv("ROTA_API_DB_LOGIN"), os.getenv("ROTA_WORKER_DB_LOGIN"))
+    if configured != RUNTIME_LOGINS or db.scalar(text("SELECT session_user")) != configured[worker]:
+        findings.append("RUNTIME_LOGIN_IDENTITY")
+    if db.scalar(text("""SELECT current_user = session_user AND rolcanlogin
+                              AND NOT (rolsuper OR rolcreatedb OR rolcreaterole OR rolreplication
+                                       OR rolbypassrls OR rolinherit)
+                         FROM pg_catalog.pg_roles WHERE rolname = session_user""")) is not True:
+        findings.append('RUNTIME_ROLE_ATTRIBUTES')
+    if db.scalar(text("""SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_roles r
+                         WHERE pg_catalog.pg_has_role(session_user, r.oid, 'MEMBER')
+                           AND (r.rolsuper OR r.rolcreatedb OR r.rolcreaterole OR r.rolreplication OR r.rolbypassrls))""")):
+        findings.append('PRIVILEGED_ROLE_OR_MEMBERSHIP')
+    return findings
+
+
+def check_runtime_login(*, worker: bool = False) -> None:
+    """Use only this service's database input. Never print connection exceptions."""
+    try:
+        url = make_url(secret_from_env('DATABASE_URL'))
+        if url.drivername != 'postgresql+psycopg':
+            raise ValueError('PostgreSQL required')
+        engine = create_engine(url, connect_args={'connect_timeout': 5})
+        try:
+            with engine.connect() as db:
+                db.execute(text('SET TRANSACTION READ ONLY'))
+                db.execute(text("SET LOCAL statement_timeout='5000ms'"))
+                findings = runtime_login_findings(db, worker=worker)
+        finally:
+            engine.dispose()
+    except Exception:
+        raise SystemExit('RUNTIME_LOGIN_CHECK_FAILED') from None
+    if findings:
+        raise SystemExit(','.join(findings))
+
+
+# Require whole-table rights for ordinary work. For excess rights include individual
+# columns, grant options, PUBLIC, and roles reachable via SET ROLE despite NOINHERIT.
+SERVICE_GRANTS_SQL = text("""
+WITH reachable AS (
+    SELECT oid FROM pg_catalog.pg_roles
+    WHERE pg_catalog.pg_has_role(current_user, oid,
+        CASE WHEN current_setting('server_version_num')::int >= 160000 THEN 'SET' ELSE 'MEMBER' END)
+), rights AS (
+    SELECT to_regclass(tbl) AS obj, verb,
+           (verb = 'SELECT' OR (verb = 'DELETE' AND :worker)
+            OR (NOT :worker AND (verb = 'INSERT' OR (verb = 'UPDATE' AND tbl = 'session_activity')))) AS needed
+    FROM (VALUES ('agent_calls'), ('session_activity')) AS tables(tbl)
+    CROSS JOIN (VALUES ('SELECT'), ('INSERT'), ('UPDATE'), ('DELETE'), ('TRUNCATE'),
+                       ('TRIGGER'), ('REFERENCES'), ('MAINTAIN')) AS verbs(verb)
+    WHERE verb <> 'MAINTAIN' OR current_setting('server_version_num')::int >= 170000
+), prune AS (
+    SELECT to_regprocedure('prune_auth_login_events(integer,integer)') AS fn
+)
+SELECT (SELECT bool_and(obj IS NOT NULL AND
+    CASE WHEN needed THEN has_table_privilege(current_user, obj, verb)
+         ELSE NOT has_table_privilege(r.oid, obj, verb) END
+    AND NOT has_table_privilege(r.oid, obj, verb || ' WITH GRANT OPTION')
+    AND CASE WHEN verb IN ('SELECT','INSERT','UPDATE','REFERENCES') THEN
+        NOT has_any_column_privilege(r.oid, obj, CASE WHEN needed THEN verb || ' WITH GRANT OPTION' ELSE verb END)
+        ELSE true END)
+    FROM rights CROSS JOIN reachable r)
+AND (SELECT bool_and(fn IS NOT NULL AND has_function_privilege(current_user, fn, 'EXECUTE') = :worker
+    AND (:worker OR NOT has_function_privilege(r.oid, fn, 'EXECUTE'))
+    AND NOT has_function_privilege(r.oid, fn, 'EXECUTE WITH GRANT OPTION'))
+    FROM prune CROSS JOIN reachable r)
+""")
+
+
+def runtime_privilege_findings(db, *, worker: bool = False) -> list[str]:
     """Conservative PostgreSQL checks, including privileged role memberships.
 
     They do not prove absence of dangerous server extensions, SECURITY DEFINER
     functions, grants in other databases, network or operating-system access.
     Actual denied-write tests are a separate disposable-database qualification.
     """
-    findings = []
+    findings = runtime_login_findings(db, worker=worker)
+    if db.scalar(SERVICE_GRANTS_SQL, {"worker": worker}) is not True:
+        findings.append("RUNTIME_SERVICE_GRANTS")
     if not db.scalar(text(HISTORY_REDACTION_PRIVILEGE_SQL)):
         findings.append(HISTORY_REDACTION_REQUIRED)
-    if db.scalar(text("SELECT EXISTS (SELECT 1 FROM pg_roles r WHERE pg_has_role(current_user,r.oid,'MEMBER') AND (r.rolsuper OR r.rolcreatedb OR r.rolcreaterole OR r.rolreplication OR r.rolbypassrls))")):
-        findings.append('PRIVILEGED_ROLE_OR_MEMBERSHIP')
     if db.scalar(text("SELECT has_schema_privilege(current_schema(),'CREATE') OR EXISTS (SELECT 1 FROM pg_namespace n WHERE n.nspname=current_schema() AND pg_has_role(current_user,n.nspowner,'MEMBER'))")):
         findings.append('SCHEMA_OWNER_OR_CREATE')
     if db.scalar(text("SELECT EXISTS (SELECT 1 FROM pg_database d WHERE d.datname=current_database() AND pg_has_role(current_user,d.datdba,'MEMBER'))")):
@@ -132,7 +207,7 @@ def inspect(settings: Settings, *, connect: bool = False, require_production: bo
                 missing = sorted(set(m.Base.metadata.tables) - set(schema_inspect(db).get_table_names()))
                 add('database_tables', not missing, missing or 'Required runtime tables are present')
                 if engine.dialect.name == 'postgresql':
-                    findings = runtime_privilege_findings(db)
+                    findings = runtime_privilege_findings(db, worker=worker)
                     add('runtime_privileges', not findings, findings or 'Bounded read-only privilege checks passed; separate denied-write tests still required')
                 else:
                     checks.append({'check':'runtime_privileges','status':'not_applicable','detail':'SQLite development only; no production role isolation claimed'})
@@ -154,14 +229,20 @@ def inspect(settings: Settings, *, connect: bool = False, require_production: bo
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--connect', action='store_true', help='Read the explicitly configured database using runtime credentials')
+    parser.add_argument('--runtime-login-only', action='store_true', help='With --connect, check only PostgreSQL login eligibility before migration')
     parser.add_argument('--require-production', action='store_true')
     parser.add_argument('--worker', action='store_true', help='Use the worker startup configuration contract; never require API identity/key mounts')
-    parser.add_argument('--release-image', default=os.getenv('ROTA_IMAGE'))
+    parser.add_argument('--release-image')
     parser.add_argument('--output', type=Path, help='Write a new, non-overwriting private JSON report')
     args = parser.parse_args()
+    if args.runtime_login_only:
+        if not args.connect or args.require_production or args.release_image is not None or args.output:
+            parser.error('Use --connect --runtime-login-only with optional --worker')
+        return check_runtime_login(worker=args.worker)
     try:
         result = inspect(Settings.from_env(), connect=args.connect, require_production=args.require_production,
-                         release_image=args.release_image, worker=args.worker)
+                         release_image=args.release_image if args.release_image is not None else os.getenv('ROTA_IMAGE'),
+                         worker=args.worker)
     except Exception:
         result = {'passed':False,'production_ready':False,'checks':[{'check':'environment','status':'failed','detail':'Environment or secret-file loading failed; values and paths omitted'}]}
     encoded = json.dumps(result,indent=2) + '\n'

@@ -45,8 +45,9 @@ def test_deployment_grants_support_pre_privacy_schema_then_require_runtime_redac
             with runtime_engine.connect() as db:
                 assert tuple(db.execute(text('SELECT current_user, session_user')).one()) == (role, role)
                 assert db.scalar(text('SELECT count(*) FROM definition_history')) == 0
-                assert runtime_privilege_findings(db) == (
-                    [HISTORY_REDACTION_REQUIRED] if revision == '0093_bulk_changes' else [])
+                # Both historical schemas predate the service-specific tables and prune function.
+                expected = [HISTORY_REDACTION_REQUIRED] if revision == '0093_bulk_changes' else []
+                assert runtime_privilege_findings(db) == sorted([*expected, "RUNTIME_SERVICE_GRANTS"])
                 if revision == '0098_bulk_privacy':
                     assert db.scalar(text("SELECT rota_redact_person_history('nonexistent synthetic person')")) == 0
             with pytest.raises(DBAPIError) as refused, runtime_engine.begin() as db:

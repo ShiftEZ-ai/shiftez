@@ -1,6 +1,7 @@
 """Unit tests for scripts/deploy_digest.sh and .github/workflows/release.yml."""
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -47,6 +48,7 @@ def _setup_sandbox(
     rev_after: str | None = None,
     repo_digests_override: str | None = None,
     revision_label_override: str | None = None,
+    grants_label: str | None = None,
     consume_stdin_on_run: bool = False,
     prior_schema_check: str = "",
 ) -> tuple[Path, Path, Path, Path, dict[str, str]]:
@@ -97,6 +99,9 @@ if [[ "${cmd}" == "image" && "${2:-}" == "inspect" ]]; then
     *RepoDigests*)
       printf '%s\\n' "${MOCK_REPO_DIGESTS:-${target}}"
       ;;
+    *ai.shiftez.database-roles-sha256*)
+      echo "$MOCK_GRANTS_LABEL"
+      ;;
     *org.opencontainers.image.revision*)
       printf '%s\\n' "${MOCK_REVISION_LABEL}"
       ;;
@@ -132,6 +137,14 @@ fi
 
 if [[ "${cmd}" == "compose" ]]; then
   args="$*"
+  if [[ "${args}" == *"--runtime-login-only"* ]]; then
+    [[ "${args}" == *" --no-deps ${MOCK_FAIL_ON:-none} python scripts/preflight.py "* ]] && exit 1
+    exit 0
+  fi
+  if [[ "${args}" == *"scripts/preflight.py --connect --require-production"* ]]; then
+    [[ "${args}" == *" --no-deps ${MOCK_FAIL_ON#grants-} python scripts/preflight.py "* ]] && exit 1
+    exit 0
+  fi
   if [[ "${args}" == *"check-migrations"* ]]; then
     [[ "${MOCK_FAIL_ON:-}" == "check-migrations" ]] && exit 1
     exit 0
@@ -227,6 +240,7 @@ esac
         "CURL_BIN": str(curl_mock),
         "PYTHON_BIN": sys.executable,
         "MOCK_LOG": str(log_file),
+        "MOCK_GRANTS_LABEL": hashlib.sha256((ROOT / "infra/database-roles.sql").read_bytes()).hexdigest() if grants_label is None else grants_label,
         "MOCK_MIGRATED_FLAG": str(migrated_flag),
         "MOCK_FAIL_ON": fail_on,
         "MOCK_UNHEALTHY_SERVICE": unhealthy_service,
@@ -254,6 +268,23 @@ def test_deploy_digest_syntax_and_no_private_literals():
     text = SCRIPT.read_text(encoding="utf-8")
     assert "BEGIN " not in text and "PRIVATE KEY" not in text
     assert not re.search(r"\b\d{1,3}(?:\.\d{1,3}){3}\b", text), "No IPv4 literals belong in generic deploy script"
+
+
+@pytest.mark.skipif(not BASH, reason="bash is unavailable")
+@pytest.mark.parametrize("file_override", [True, False])
+def test_deploy_rejects_mixed_interpolation_sources_before_docker(tmp_path, file_override):
+    compose, state, _, log, env = _setup_sandbox(tmp_path)
+    env["ROTA_API_DB_LOGIN"] = "synthetic_override"
+    env.pop("ROTA_WORKER_DB_LOGIN", None)
+    args = [BASH, str(SCRIPT), "--digest", TARGET_REF, "--compose-file", str(compose), "--state-file", str(state)]
+    if file_override:
+        config = tmp_path / "protected.env"
+        config.write_text("ROTA_API_DB_LOGIN=synthetic_front\nROTA_WORKER_DB_LOGIN=synthetic_jobs\n")
+        env["ROTA_WORKER_DB_LOGIN"] = "synthetic_override"
+        args.extend(["--env-file", str(config)])
+    result = subprocess.run(args, env=env, capture_output=True, text=True)
+    assert result.returncode != 0 and "one protected Compose source" in result.stderr
+    assert not log.exists() and "synthetic_" not in result.stdout + result.stderr
 
 
 @pytest.mark.skipif(not BASH, reason="bash is unavailable")
@@ -300,6 +331,16 @@ def test_deploy_digest_happy_path_zero_downtime_swap_and_smoke(tmp_path):
     idx_curl = next(i for i, line in enumerate(calls) if line.startswith("curl "))
     idx_smoke = next(i for i, line in enumerate(calls) if line.startswith("smoke "))
 
+    logins = [line for line in calls[idx_pull:idx_check] if "--runtime-login-only" in line]
+    post = [line for line in calls[idx_migrate:idx_next_up] if "scripts/preflight.py" in line]
+    assert len(logins) == len(post) == 2
+    for line, check, service in zip(logins, post, ("api", "worker"), strict=True):
+        assert f"[APP={TARGET_HEX} SWAP={TARGET_HEX}]" in line
+        assert f"[APP={TARGET_HEX} SWAP={TARGET_HEX}]" in check
+        command = f"run --rm -T --no-deps {service} python scripts/preflight.py --connect"
+        suffix = " --worker" if service == "worker" else ""
+        assert line.endswith(f"{command} --runtime-login-only{suffix}")
+        assert check.endswith(f"{command} --require-production{suffix}")
     assert idx_pull < idx_check < idx_migrate < idx_next_up < idx_api_up < idx_next_stop < idx_next_rm < idx_worker_up < idx_curl < idx_smoke
     assert f"[APP={PRIOR_HEX} SWAP={TARGET_HEX}]" in calls[idx_next_up]
     assert f"[APP={TARGET_HEX} SWAP={TARGET_HEX}]" in calls[idx_api_up]
@@ -412,7 +453,7 @@ def test_deploy_digest_piped_via_bash_s_survives_docker_consuming_stdin(tmp_path
 
 
 @pytest.mark.skipif(not BASH, reason="bash is unavailable")
-@pytest.mark.parametrize("fail_step", ["check-migrations", "migrate"])
+@pytest.mark.parametrize("fail_step", ["api", "worker", "check-migrations", "migrate", "grants-api", "grants-worker"])
 def test_deploy_digest_pre_swap_migration_failure_leaves_running_services_untouched(tmp_path, fail_step):
     compose_file, state_file, _smoke_script, log_file, env = _setup_sandbox(tmp_path, fail_on=fail_step)
     res = subprocess.run(
@@ -434,6 +475,13 @@ def test_deploy_digest_pre_swap_migration_failure_leaves_running_services_untouc
     assert res.returncode != 0
     assert state_file.read_text(encoding="utf-8").strip() == f"{PRIOR_DIGEST} 0148_current"
     calls = log_file.read_text(encoding="utf-8")
+    if fail_step in {"api", "worker"}:
+        assert f"Runtime login check failed for {fail_step} before migration" in res.stderr
+        assert "scripts/manage.py" not in calls
+        assert "MigrationContext" not in calls
+    if fail_step.startswith("grants-"):
+        assert f"Runtime grant check failed for {fail_step[7:]}" in res.stderr
+        assert "scripts/manage.py migrate" in calls
     assert "api-next" not in calls
     assert " up -d " not in calls
 
@@ -692,6 +740,8 @@ def test_deploy_digest_preserves_healthy_api_next_when_primary_api_fails_after_m
 @pytest.mark.parametrize(
     ("sandbox_kwargs", "extra_args", "error_fragment"),
     [
+        ({"grants_label": ""}, ["--digest", TARGET_REF], "grant template"),
+        ({"grants_label": "d" * 64}, ["--digest", TARGET_REF], "grant template"),
         ({"repo_digests_override": f"{REPO}@sha256:{'9' * 64}"}, ["--digest", TARGET_REF], "RepoDigests"),
         (
             {"revision_label_override": "b" * 40},

@@ -911,5 +911,10 @@
     "class": "destructive",
     "sha256": "7e136286fe541624e7b1629a6c38c250474e6e8ecad2cbaaf0637a6f9b1616e9",
     "review": "Adds separate empty installation and tenant settings tables with forced row security. A unique index on organisation and floor id supports the composite tenant foreign key. Existing rows are unchanged. Forward recovery retains both tables and the index."
+  },
+  "0216_rota_department_links": {
+    "class": "additive",
+    "review": "Adds five PostgreSQL department foreign keys on indexed pairs. Existing rows stay untouched. New links are checked by commit, with historical validation and row security activation left to separate releases.",
+    "sha256": "05d3766b3e582812096cd950ff8eb34a5d84c7f6a65d5936abb1778225a8c957"
   }
 }

@@ -19,6 +19,7 @@ from apps.api.db import transaction
 from apps.api.settings import Settings, secret_from_env, MAX_SECRET_BYTES
 from packages.contracts.schemas import INSTALLATION_ADMIN_ROLE
 from scripts import backup, preflight
+from .test_postgres_roles import runtime_preflight_root  # noqa: F401
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -53,6 +54,104 @@ def production_env(monkeypatch, users, *, database_url='postgresql+psycopg://syn
         **extra,
     }.items():
         monkeypatch.setenv(name, value)
+
+
+def test_runtime_login_contract_matches_operator_grants():
+    sql = (ROOT / "infra/database-roles.sql").read_text()
+    api, worker = preflight.RUNTIME_LOGINS
+    assert f"GRANT SELECT, INSERT ON agent_calls TO {api};" in sql
+    assert f"GRANT SELECT, DELETE ON agent_calls TO {worker};" in sql
+    assert f"GRANT SELECT, INSERT, UPDATE ON session_activity TO {api};" in sql
+    assert f"GRANT SELECT, DELETE ON session_activity TO {worker};" in sql
+    assert f"GRANT EXECUTE ON FUNCTION prune_auth_login_events(integer, integer) TO {worker};" in sql
+
+
+def test_api_preflight_rejects_effective_grant_drift(monkeypatch):
+    monkeypatch.setenv("ROTA_API_DB_LOGIN", "rota_app")
+    monkeypatch.setenv("ROTA_WORKER_DB_LOGIN", "rota_worker")
+
+    def scalar(query, *args):
+        if "session_user" in str(query) and "pg_roles" not in str(query):
+            return "rota_app"
+        return "rolcanlogin" in str(query) or str(query) == preflight.HISTORY_REDACTION_PRIVILEGE_SQL
+
+    db = SimpleNamespace(scalar=scalar, scalars=lambda query: [])
+    assert preflight.runtime_privilege_findings(db) == ["RUNTIME_SERVICE_GRANTS"]
+
+
+@pytest.mark.parametrize("worker", [False, True])
+@pytest.mark.parametrize("case", ["healthy", "swapped", "duplicate", "missing", "blank", "equal", "unsafe", "arbitrary", "reversed"])
+def test_login_only_binds_catalogue_identity_to_service(monkeypatch, capsys, worker, case):
+    clean_env(monkeypatch)
+    api, job = "rota_app", "rota_worker"
+    if case == "arbitrary":
+        api, job = "synthetic_front", "synthetic_jobs"
+    if case == "reversed":
+        api, job = job, api
+    monkeypatch.setenv("ROTA_API_DB_LOGIN", api)
+    monkeypatch.setenv("ROTA_WORKER_DB_LOGIN", {"equal": api, "blank": " "}.get(case, job))
+    if case == "missing":
+        monkeypatch.delenv("ROTA_API_DB_LOGIN")
+    login = (api, job)[worker]
+    if case == "swapped":
+        login = (job, api)[worker]
+    elif case == "duplicate":
+        login = api
+    # A URL username is not proof of the identity authenticated by PostgreSQL.
+    monkeypatch.setenv("DATABASE_URL", f"postgresql+psycopg://{(api, job)[worker]}@db.invalid/fixture")
+
+    def scalar(query):
+        if "rolcanlogin" in str(query):
+            return case != "unsafe"
+        if "pg_has_role" in str(query):
+            return False
+        assert "session_user" in str(query)
+        return login
+
+    @contextmanager
+    def connect():
+        yield SimpleNamespace(scalar=scalar, execute=lambda query: None)
+
+    monkeypatch.setattr(preflight, "create_engine", lambda *a, **kw: SimpleNamespace(connect=connect, dispose=lambda: None))
+    args = ["preflight.py", "--connect", "--runtime-login-only"]
+    monkeypatch.setattr(sys, "argv", args + (["--worker"] if worker else []))
+    if case == "healthy" or (case == "duplicate" and not worker):
+        preflight.main()
+    else:
+        with pytest.raises(SystemExit) as failure:
+            preflight.main()
+        assert failure.value.code == ("RUNTIME_ROLE_ATTRIBUTES" if case == "unsafe" else "RUNTIME_LOGIN_IDENTITY")
+    assert capsys.readouterr() == ("", "")
+
+
+@pytest.mark.parametrize("url", ["", "sqlite:///synthetic.db", "postgresql+psycopg://runtime@db.invalid/synthetic"])
+def test_login_only_failure_is_closed_and_redacted(monkeypatch, tmp_path, capsys, url):
+    clean_env(monkeypatch)
+    source = tmp_path / "database-url"
+    source.write_text(url)
+    source.chmod(0o600)
+    monkeypatch.setenv("DATABASE_URL_FILE", str(source))
+    monkeypatch.setattr(sys, "argv", ["preflight.py", "--connect", "--runtime-login-only"])
+    attempts = []
+
+    def unavailable(target, **kwargs):
+        attempts.append(target.drivername)
+        raise RuntimeError("synthetic sensitive driver details")
+
+    monkeypatch.setattr(preflight, "create_engine", unavailable)
+    with pytest.raises(SystemExit) as failure:
+        preflight.main()
+    assert failure.value.code == "RUNTIME_LOGIN_CHECK_FAILED"
+    assert attempts == (["postgresql+psycopg"] if url.startswith("postgresql") else [])
+    assert capsys.readouterr() == ("", "")
+
+
+@pytest.mark.parametrize("args", [[], ["--connect", "--require-production"]])
+def test_login_only_requires_explicit_connect_and_cannot_replace_full_preflight(monkeypatch, args):
+    monkeypatch.setattr(sys, "argv", ["preflight.py", "--runtime-login-only", *args])
+    with pytest.raises(SystemExit) as failure:
+        preflight.main()
+    assert failure.value.code == 2
 
 
 def test_worker_preflight_uses_worker_startup_contract_without_api_secrets(monkeypatch):
@@ -228,15 +327,24 @@ def test_preflight_rejects_missing_evidence_even_with_the_current_revision(h):
     assert not result['passed']
 
 
-def test_configuration_only_does_not_connect_and_is_not_acceptance(h,monkeypatch):
-    def forbidden(*a,**kw):raise AssertionError('No database connections permitted for this check')
-    monkeypatch.setattr(preflight,'create_engine',forbidden)
-    result=preflight.inspect(h.settings,connect=False)
+def test_configuration_only_does_not_connect_and_is_not_acceptance(runtime_preflight_root, monkeypatch):  # noqa: F811
+    def forbidden(*args, **kwargs):
+        raise AssertionError('No database connections permitted for this check')
+
+    monkeypatch.setattr(preflight, 'create_engine', forbidden)
+    settings = Settings(environment="test", database_url="sqlite:///synthetic.db")
+
+    def inspect(**options):
+        return preflight.inspect(settings, root=runtime_preflight_root, connect=False, **options)
+
+    result = inspect()
     assert result['passed'] and not result['connection_requested'] and not result['production_ready']
     assert any(c['status']=='not_run' for c in result['checks'])
-    assert not preflight.inspect(h.settings,require_production=True)['passed']
-    assert not preflight.inspect(h.settings,release_image='repo/app:latest')['passed']
-    assert preflight.inspect(h.settings,release_image='registry.invalid/app@sha256:'+'a'*64)['passed']
+    assert not inspect(require_production=True)['passed']
+    assert not inspect(release_image='repo/app:latest')['passed']
+    assert inspect(release_image='registry.invalid/app@sha256:' + 'a' * 64)['passed']
+    (runtime_preflight_root / 'apps/web/dist/index.html').unlink()
+    assert [c['check'] for c in inspect()['checks'] if c['status'] == 'failed'] == ['web_assets']
 
 
 @pytest.mark.parametrize('key', ['', 'malformed-synthetic-key', 'ab' * 32], ids=['missing', 'invalid', 'valid'])

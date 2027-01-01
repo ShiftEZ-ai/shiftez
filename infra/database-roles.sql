@@ -4,7 +4,15 @@
 -- using approved credentials/IAM. No passwords are stored in this file.
 -- Migrations run as rota_migrator. API connects as rota_app; provision the worker's
 -- separate rota_worker login before applying these grants, never superuser.
+-- Provision both logins with NOINHERIT NOSUPERUSER NOBYPASSRLS. The
+-- schema owner applying these grants need not be able to alter login roles.
 BEGIN;
+DO $$ BEGIN
+    IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname IN ('rota_app', 'rota_worker')
+               AND (rolinherit OR rolsuper OR rolbypassrls OR rolcreatedb OR rolcreaterole OR rolreplication)) THEN
+        RAISE EXCEPTION 'unsafe runtime role attributes';
+    END IF;
+END $$;
 REVOKE CREATE ON SCHEMA public FROM PUBLIC;
 GRANT USAGE ON SCHEMA public TO rota_app, rota_worker;
 GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO rota_app, rota_worker;

@@ -113,13 +113,20 @@ PostgreSQL integration tests (`-m postgres`) create and drop databases, schemas 
 
 A hardened production Compose definition is provided in [infra/compose.yml](infra/compose.yml), running:
 
-- `db` — PostgreSQL. Create the roles `rota_migrator`, `rota_app` and `rota_worker` yourself, and apply the grants in `infra/database-roles.sql` after every migration
+- `db` — PostgreSQL. Create separate logins for `rota_migrator`, `rota_app` and `rota_worker`. Provision both runtime logins with `NOINHERIT NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE NOREPLICATION`. Apply `infra/database-roles.sql` after every migration.
 - `api` — FastAPI application (`apps.api.main:app`), plus optional `api-next` (`swap` profile) for rolling restarts
 - `worker` — Background scheduling and notification worker (`apps.worker.main`)
 - `migration` — One-shot migration runner (`ops` profile). By default it only checks (`check-migrations`); run it with `python scripts/manage.py migrate` to upgrade
 - `edge` — Reverse proxy and TLS termination, with your own Caddyfile. No service publishes a host port
 
 Container images are published on annotated release tags (`vX.Y.Z`) to `ghcr.io/shiftez-ai/shiftez-public` and pinned by SHA-256 digest in deployment configuration.
+
+Set `ROTA_API_DB_LOGIN=rota_app` and `ROTA_WORKER_DB_LOGIN=rota_worker` together in the protected Compose interpolation file. These names match the reviewed grants and must be independent of the two mounted database URLs. Keep shell overrides unset. A different login pair requires a separately reviewed grants contract and image.
+
+For manual upgrades, use the target image in both services. Append `--worker` to **each** worker command. Stop on any failure.
+
+1. Before checking or applying migrations, run `python scripts/preflight.py --connect --runtime-login-only`. This checks PostgreSQL login identity, attributes and privileged memberships even on an empty database.
+2. After migration and administrator application of the reviewed grants, run `python scripts/preflight.py --connect --require-production` before replacing services. See [deployment checks and limits](DELIVERY.md#deploy-tools-for-self-hosted-operators).
 
 All environment files, database URLs, encryption keys, TLS certificates, and backup schedules live outside this repository on the deployment host. Never commit secrets or real tenant data to git.
 

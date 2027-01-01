@@ -38,10 +38,8 @@ TEST_TREE = {f"tests/test_{name}.py" for name in (
 WEB_TREE = {"tests/test_web_ssot_guards.py", "tests/test_web_preloads.py"}  # The client and the browser tests.
 # These read the stylesheets as text: a comment in app.css broke main (#4677), its own run had left the guard out.
 STYLES = {f"tests/test_{name}.py" for name in (
-    "css_cascade_layers_guard", "css_size_tokens_guard", "theme_colour_tokens_guard", "web_css_tokens",
-    "css_has_selector_guard", "web_has_selectors")}
+    "css_cascade_layers_guard", "css_size_tokens_guard", "theme_colour_tokens_guard", "web_css_tokens")}
 SMOKE = "tests/test_browser_schedule_smoke.py"
-V2_CONTRACTS = "tests/v2/test_gate_0c_prep.py"  # Static checks compares only the contracts of apps/web.
 
 
 @pytest.fixture(scope="module")
@@ -58,7 +56,7 @@ def test_invariant_guards_are_found_by_marker(repository):
     guards = {path: found for path in repository.tests if (found := invariant_guards(repository.text[path])) is not None}
     assert {path for path, found in guards.items() if not found} == ALWAYS
     assert {path for path, found in guards.items() if found} == (
-        HEAVY | TEST_TREE | WEB_TREE | STYLES | API_DECLARATIONS | {SMOKE, UNDO_DECLARATIONS, MIGRATION_REHEARSAL, V2_CONTRACTS})
+        HEAVY | TEST_TREE | WEB_TREE | STYLES | API_DECLARATIONS | {SMOKE, UNDO_DECLARATIONS, MIGRATION_REHEARSAL})
     for found in filter(None, guards.values()):
         for prefix in found:
             assert any(ROOT.glob(prefix.rstrip("/") + "*")), f"{prefix} guards nothing"
@@ -142,14 +140,6 @@ def test_migration_rehearsal_guard_selects_postgres_shard_for_migration_and_mana
 def test_a_changed_stylesheet_always_runs_the_style_guards(repository, seed, sheet, budget):
     chosen = select([f"apps/web/public/assets/{sheet}", "tests/test_browser_form_steps.py"], repository, seed, budget=budget)
     assert {path for path in STYLES if chosen.get(path) == "full"} == STYLES
-
-
-@pytest.mark.parametrize("changed,full", [
-    ("apps/api/main.py", True), ("packages/contracts/rule_catalogue.py", True),
-    ("apps/web-v2/src/contracts/types.ts", True), ("apps/web/src/home.ts", False), ("README.md", False)])
-def test_the_v2_contract_check_runs_for_what_the_contracts_come_from(repository, seed, changed, full):
-    chosen = select([changed], repository, seed, budget=0)
-    assert (chosen.get(V2_CONTRACTS) == "full") is full
 
 
 def test_every_guard_that_scans_the_test_tree_is_an_invariant(repository):

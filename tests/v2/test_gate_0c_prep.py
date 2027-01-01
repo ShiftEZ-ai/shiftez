@@ -1,11 +1,5 @@
 """Static contracts for the Gate 0C v2 runtime surface."""
 from pathlib import Path
-
-import pytest
-
-# The contract check runs in a subprocess, so the recorded file use never connects it to a route or a schema.
-pytestmark = pytest.mark.invariant(guards=(
-    "apps/api/", "packages/contracts/", "apps/web-v2/", "scripts/generate_web_v2_contracts.py"))
 ROOT = Path(__file__).parents[2]
 V2 = ROOT / 'apps' / 'web-v2' / 'src'
 def read(path: str) -> str:

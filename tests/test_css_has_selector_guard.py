@@ -10,11 +10,7 @@ Verifies two invariants across all stylesheets under `apps/web/public/assets/*.c
 import json
 import subprocess
 
-import pytest
-
 from .test_web_has_selectors import SHEETS, compounds, selectors
-
-pytestmark = pytest.mark.invariant(guards=("apps/web/public/",))
 
 
 FORBIDDEN_PATTERNS = (

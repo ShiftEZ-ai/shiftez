@@ -662,9 +662,15 @@ export function keptReads<T>(open:()=>Promise<T>,after:(error?:unknown)=>void):P
   return open().finally(()=>{if(keptBatch===batch)keptBatch=null;
     if(batch.checks.length)void Promise.allSettled(batch.checks).then(()=>{if(batch.changed||batch.error)after(batch.error);});});
 }
+function currentKept(path:string){
+  const k=kept.get(path);
+  return k&&!('ref' in k)&&k.epoch===keptEpoch?k:null;
+}
+/** A second consumer of the same read may reuse it only while that exact reply is still current. */
+export const currentReply=(path:string,reply:object)=>currentKept(path)?.payload===reply;
 function keptReply<T>(path:string):Promise<T>|null{
-  const batch=keptBatch,k=batch&&kept.get(path);
-  if(!batch||!k||'ref' in k||k.epoch!==keptEpoch)return null;
+  const batch=keptBatch,k=batch&&currentKept(path);
+  if(!batch||!k)return null;
   if(Date.now()-k.at>=WEB_KEPT_READS.fresh_ms&&!batch.paths.has(path)){batch.paths.add(path);
     // An app read: leaving the page does not abort it, so the kept reply is brought up to date either way.
     batch.checks.push(read<T>(path,'app').then(r=>{if(r!==k.payload)batch.changed=true;},e=>{if(!sessionChanged(e)&&!notReadable(batch.error))batch.error=e;}));}  // a refusal is said whatever else fails

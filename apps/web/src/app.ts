@@ -80,7 +80,7 @@ import type {RepeatedTime} from './repeated_times.js';
 let rankCodeClashes:ReadOutcome<RankCodeClash[]>|null=null;
 let plannerViewsLast:SavedView<any>[]=[];
 import {lostQuestion,textFile} from './text_file.js';
-import {notReadable,notAnswered,knowRevision,UnavailableChange,keptReads,forgetReads,probeWorkers,workersKnown,reprobeWorkers,serverChecking,transientRead,serverRefused,get,rotaMeta,rotaWhole,forgetRotaRead,forgetInflight,request,newest,background,freshBackground,leavePage,pageReadSignal,readsAsked,onUndone,undoInPlace,applyUndone,type Undone,command,READ_ONLY_COMMANDS,takeUndo,login,logout,instant,download,clearSessionState,readAfresh,ApiError,sessionChanged,ownErrors,sessionKey,savingNow,signingOutNow,readsDone,WITHDRAWN,knownRevision,onSessionReset,awaitingApproval,withdrawApprovals,identify,rotateIfDue,ROTATED,sessionRecovery,probeSession,guardDraftEdits,awaitJob,ROTA_DECISIONS,redoDraft,undoLatestDraft,serverHealth,automatic,ownSavingNow,ownUnconfirmedNow,unconfirmedRotaIds,unconfirmedMark,unconfirmedReceipts,settleUnconfirmed,clearUnconfirmedSave,stepSaveBlock,isStepBlockingSave,confirmingNow,savingWords,updatingNow,UPDATING_WORDS,openingPage,applyWrote,APPLY_CONFIRMED,clientHeaders,readOutcome,outcomeData,type ReadOutcome,committedCommand,SAVE_OUTCOME} from './api.js';
+import {notReadable,notAnswered,knowRevision,UnavailableChange,keptReads,currentReply,forgetReads,probeWorkers,workersKnown,reprobeWorkers,serverChecking,transientRead,serverRefused,get,rotaMeta,rotaWhole,forgetRotaRead,forgetInflight,request,newest,background,freshBackground,leavePage,pageReadSignal,readsAsked,onUndone,undoInPlace,applyUndone,type Undone,command,READ_ONLY_COMMANDS,takeUndo,login,logout,instant,download,clearSessionState,readAfresh,ApiError,sessionChanged,ownErrors,sessionKey,savingNow,signingOutNow,readsDone,WITHDRAWN,knownRevision,onSessionReset,awaitingApproval,withdrawApprovals,identify,rotateIfDue,ROTATED,sessionRecovery,probeSession,guardDraftEdits,awaitJob,ROTA_DECISIONS,redoDraft,undoLatestDraft,serverHealth,automatic,ownSavingNow,ownUnconfirmedNow,unconfirmedRotaIds,unconfirmedMark,unconfirmedReceipts,settleUnconfirmed,clearUnconfirmedSave,stepSaveBlock,isStepBlockingSave,confirmingNow,savingWords,updatingNow,UPDATING_WORDS,openingPage,applyWrote,APPLY_CONFIRMED,clientHeaders,readOutcome,outcomeData,type ReadOutcome,committedCommand,SAVE_OUTCOME} from './api.js';
 import {brand,brandLogo,applyBranding,parseBranding,documentTitle} from './brand.js';
 import {bulkSelection,setBulkContext,registry,editRoles,collectionAction,commandConfirmation,type BulkAction,type SelectionValue} from './bulk.js';
 import {relatedPage,refreshRelated} from './bulk_children.js';
@@ -1393,8 +1393,19 @@ const canReadRotas=()=>permits(CAPABILITY.COORDINATOR,CAPABILITY.APPROVER,CAPABI
 const rotaCount=()=>canReadRotas()?rotaTotal:null;
 const requiredSteps=(counts?:Record<string,number>)=>setupSteps(ctx(),setupOpeners(),rotaCount(),counts).filter(x=>!x.optional);
 function setupComplete(){return requiredSteps().every(stepDone);}
-async function ensureRotaTotal(){
-  if(canReadRotas()&&rotaTotal===null)rotaTotal=(await get<{total:number}>('/api/workspaces?limit=1&offset=0').catch(()=>({total:null as number|null}))).total;
+const rotaTotalPath='/api/workspaces?limit=1&offset=0';
+const readRotaTotal=()=>get<{total:number}>(rotaTotalPath);
+type SetupRead={check:()=>void;reply?:{total:number}};
+const setupSavePending=()=>ownSavingNow()||savingNow();
+async function ensureRotaTotal(check:()=>void){
+  if(!canReadRotas()||rotaTotal!==null)return;
+  const pending=setupSavePending();
+  const reply=await readRotaTotal().catch(e=>{if(sessionChanged(e))throw e;return null;});
+  check();
+  if(!reply)return;
+  rotaTotal=reply.total;
+  // Only this draw's successful read can serve the guide. Sidebar and earlier totals only inform navigation.
+  if(!pending)return reply;
 }
 function syncSetupProgress(counts?:Record<string,number>){
   const steps=requiredSteps(counts),done=steps.filter(stepDone).length,complete=done===steps.length;
@@ -2267,7 +2278,10 @@ async function loadNavBadges(force=false,saved?:string[],scopes?:Set<LiveScope>|
     const jobs:Promise<void>[]=[];
     // A count that could not be read again stays as it was: its going would say that nothing waits.
     const keep=(badge:string)=>()=>{if(navBadges[badge])next[badge]=navBadges[badge];};
-    if(reads('schedule')&&permits(CAPABILITY.COORDINATOR,CAPABILITY.APPROVER))jobs.push((list||background<RotaList>('/api/workspaces?limit=50&offset=0')).then(r=>{rotaTotal=r.total;
+    const canList=()=>permits(CAPABILITY.COORDINATOR,CAPABILITY.APPROVER);
+    if(reads('schedule')&&canList())jobs.push((list||background<RotaList>('/api/workspaces?limit=50&offset=0')).then(r=>{
+      if(me!==account||run!==badgesRun||!canList())return;
+      rotaTotal=r.total;
       const b=scheduleBadge(r.workspaces);if(b)next.schedule=b;
     }).catch(keep('schedule')));
     if(view!=='home'&&reads('reviews')&&permits(CAPABILITY.APPROVER,CAPABILITY.PROGRAMME_LEAD))jobs.push(background<HomeData>('/api/home').then(r=>{
@@ -9518,22 +9532,40 @@ function openCatalogueSource(target:HTMLElement){
  * `mySerial`: the render drawing it (drawPage's serial, as for schedulePage), read when drawPage began: a section that
  * waited (for the lists, its reads) and was overtaken meanwhile stops at its checks and never takes leaveCheck over. */
 async function configurationPage(target:HTMLElement,mySerial:number){
+  const account=me,roles=me?.roles.join(),session=sessionKey(),page=pageReadSignal(),query=routeQuery;
+  const guide:SetupRead={check:()=>{
+    if(mySerial!==renderSerial||page.aborted||session!==sessionKey()||me!==account||me?.roles.join()!==roles||
+      view!=='configuration'||query!==routeQuery||location.hash!==routeSeen)throw new ApiError('PAGE_LEFT','',0);
+  }};
   if(permits(CAPABILITY.ADMIN)&&!agentAccessOn()&&knownAdminAgentGrants()===null&&sectionOf(routeParts[0]||'')!=='connected_agents'){
     await probeAdminAgentGrants();
-    if(mySerial!==renderSerial)return;
+    guide.check();
   }
   const sections=configSections();
   const visibleSections=permits(CAPABILITY.ADMIN)&&sectionOf(routeParts[0]||'')==='connected_agents'&&!sections.includes('connected_agents')?[...sections,'connected_agents']:sections;
-  if(visibleSections.includes('setup'))await ensureRotaTotal();
-  if(!routeParts.length&&!configPicked&&visibleSections.includes('setup')&&!setupComplete()){routeParts=['setup'];writeAddress(routeHash(view,routeParts));}
-  await renderCatalogue(target,visibleSections,mySerial);}
+  if(visibleSections.includes('setup')){
+    guide.reply=await ensureRotaTotal(guide.check);
+    guide.check();
+    if(!routeParts.length&&!configPicked&&!setupComplete()){routeParts=['setup'];writeAddress(routeHash(view,routeParts));}
+  }
+  await renderCatalogue(target,visibleSections,mySerial,guide);}
 /** Configuration › Setup guide: the steps to get the department ready to plan (coordinators see the ones they can do). */
-async function setupGuide(t:HTMLElement){const limits=readWorkLimits();if(canReadRotas())rotaTotal=(await get<{total:number}>('/api/workspaces?limit=1&offset=0')).total;const work=rotaCount(),open=setupOpeners();
+async function setupGuide(t:HTMLElement,{check,reply}:SetupRead){
+  const limits=readWorkLimits();
+  if(canReadRotas()&&(!reply||setupSavePending()||!currentReply(rotaTotalPath,reply)||rotaTotal!==reply.total)){
+    const {total}=await readRotaTotal();
+    check();rotaTotal=total;
+  }
+  const work=rotaCount(),open=setupOpeners();
   // SW3-D-11: ranks sharing a code, the server's own check (kept with explicit outcome so a failed read never reports healthy).
-  if(permits(CAPABILITY.ADMIN,CAPABILITY.COORDINATOR,CAPABILITY.AUDITOR))rankCodeClashes=await readOutcome(()=>get<{duplicates:RankCodeClash[]}>('/api/catalogues/categories/duplicate-codes').then(r=>r.duplicates),r=>r.length===0,outcomeData(rankCodeClashes));
+  const clashes=permits(CAPABILITY.ADMIN,CAPABILITY.COORDINATOR,CAPABILITY.AUDITOR)
+    ?await readOutcome(()=>get<{duplicates:RankCodeClash[]}>('/api/catalogues/categories/duplicate-codes').then(r=>r.duplicates),r=>r.length===0,outcomeData(rankCodeClashes))
+    :rankCodeClashes;
+  const coverage=await limits;
+  check();rankCodeClashes=clashes;
   syncSetupProgress();
   const unavailable=rankCodeClashes?.status==='unavailable'?{what:'the duplicate rank code check',error:rankCodeClashes.error,retry:()=>void renderPage(),hasLast:!!rankCodeClashes.last?.length}:null;
-  setupGuidePage(t,setupSteps(ctx(),open,work,{},await limits),dataHealth(ctx(),open,rankCodeClashes),allowed('system')&&tabsFor('system').some(x=>x.key==='imports')?()=>navigate('system/imports'):undefined,unavailable);}
+  setupGuidePage(t,setupSteps(ctx(),open,work,{},coverage),dataHealth(ctx(),open,rankCodeClashes),allowed('system')&&tabsFor('system').some(x=>x.key==='imports')?()=>navigate('system/imports'):undefined,unavailable);}
 /** A settings page's Discard: its values are drawn again from the server's (the unsaved guard is not asked). */
 const discardSettings=()=>{leaveCheck=null;return renderPage();};
 /** A settings save patches the session from the command's reply (the department and organisation it returns) and draws
@@ -9692,7 +9724,7 @@ function takeMailboxOutcome(){
   const outcome=routeQuery.get('mailbox');if(!outcome)return null;
   routeQuery.delete('mailbox');writeAddress(routeHash(view,routeParts,routeQuery));return outcome;
 }
-async function renderCatalogue(target:HTMLElement,kinds:string[],mySerial:number){
+async function renderCatalogue(target:HTMLElement,kinds:string[],mySerial:number,guide?:SetupRead){
   // Every section has its own address (#configuration/department, #configuration/setup), so a link, a reload or Back
   // opens that section; a bare #configuration opens the last section shown and writes its address.
   const page=view,asked=routeParts[0]||'';
@@ -9719,7 +9751,7 @@ async function renderCatalogue(target:HTMLElement,kinds:string[],mySerial:number
     const old=before.querySelector<HTMLElement>('.config-pane');
     if(old&&old.dataset.kind!==shown){old.setAttribute('aria-busy','true');delayed(()=>{if(!old.isConnected)return;const sk=skeleton(configSectionShape(shown),`Loading ${kindLabel(shown)}…`);sk.classList.remove('sk-wait');old.replaceChildren(sk);});}  // the wait has passed: shown at once
   }
-  if(kinds.includes('setup'))await ensureRotaTotal();
+  if(guide&&kinds.includes('setup')&&rotaTotal===null){await ensureRotaTotal(guide.check);guide.check();}
   // The current section's button opens it afresh (its data read again), never a dead click.
   // The pane waits (a skeleton, or what went wrong), the menu never does: a spinner beside a long name would push it out of
   // its box. A read that fails is said in the pane; any other fault is still reported here.
@@ -9744,10 +9776,11 @@ async function renderCatalogue(target:HTMLElement,kinds:string[],mySerial:number
   // A section that fails to read says so inside its pane: the nav stays usable (C-22).
   try{await drawSection();}
   catch(e){if(!(e instanceof ApiError)||sessionChanged(e))throw e;
+    if(setup)guide?.check();
     const failed=readFailed(kindLabel(shown).toLowerCase(),e,retryRefresh);
     pane.replaceChildren(sectionHead(kindLabel(shown),''),failed);}
   async function drawSection(){
-  if(setup){await setupGuide(target);return;}
+  if(setup&&guide){await setupGuide(target,guide);return;}
   if(catalogueKind==='names'){namesPage(target,mySerial);return;}
   if(catalogueKind==='times_of_day'){timesOfDayPage(target,{department:me!.department,saved:result=>settingsSaved(result),discard:discardSettings,setLeave:dirty=>setLeaveCheck(mySerial,dirty),
     reload:()=>{leaveCheck=null;return refresh();}});return;}

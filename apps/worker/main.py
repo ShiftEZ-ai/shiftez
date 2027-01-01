@@ -192,24 +192,22 @@ def describe(db, event, publication, identity, *, wishes=None, rota_label=None, 
             message += f" in {event.payload['resolved_in']}"
         return "Your feedback was updated", message + ". Open My feedback for the details."
     if publication:
+        name = rota_label
+        if name is None:
+            from apps.api.services.common import neutral_rota_name
+            workspace = db.get(m.Workspace, publication.workspace_id)
+            name = neutral_rota_name(db, workspace) if workspace else f"Version {publication.sequence}"
         changes = (event.payload.get('person_changes') or {}).get(identity.person_id)
         if changes:
             zone = publication.snapshot.get('timezone', 'UTC')
             goes_on = [('', duty_text(duty, zone)) for duty in changes.get('goes_on', ())]
             was, now = duty_changes_text(changes, zone)
             suffix = ' A newer rota has since replaced this version.' if not publication.current else ''
-            # SW3-B-08: the rota is named (a person can be on several).
-            from apps.api.services.common import neutral_rota_name
-            workspace = db.get(m.Workspace, publication.workspace_id)
-            name = rota_label or (neutral_rota_name(workspace.name) if workspace else f"Version {publication.sequence}")
             if goes_on and not changes['removed'] and not changes['added']:
                 return f'Your duty in {name} goes on', notification_summary('', goes_on,
                     ' The rota was archived. This duty stays yours, and in Schedule, until it ends.')
             return f'Your duties in {name} changed', notification_summary('', [('Was: ', was), ('Now: ', now), *(
                 ('Goes on until it ends: ', words) for _, words in goes_on)], suffix + ' Open Schedule for the full change.')
-        workspace = db.get(m.Workspace, publication.workspace_id)
-        from apps.api.services.common import neutral_rota_name
-        name = rota_label or (neutral_rota_name(workspace.name) if workspace else f"Version {publication.sequence}")
         if not publication.current:
             return f"{name} was replaced", "A newer version of this rota is published. Open Schedule for the current duties."
         return f"{name} published", "The rota is final. Open Schedule or Home to see your duties." + wish_line(db, publication, identity, wishes)
@@ -617,14 +615,17 @@ def recipients_of(db, event, publication, roles, identities=None):
 
 
 def publication_labels(db, publication):
-    """(swappers, label naming them, neutral label) for a swap amendment's publication; None for any other rota."""
+    """(swappers, label naming them, neutral label) for all recipients in one delivery batch."""
     from apps.api.services.common import SWAP_NAME_READERS, neutral_rota_name, rota_names
     swap = db.scalar(select(m.SwapRequest).where(m.SwapRequest.workspace_id == publication.workspace_id))
-    workspace = db.get(m.Workspace, publication.workspace_id) if swap else None
+    workspace = db.get(m.Workspace, publication.workspace_id)
     if workspace is None:
         return None
+    neutral = neutral_rota_name(db, workspace)
+    if swap is None:
+        return set(), neutral, neutral
     named = rota_names(db, SWAP_NAME_READERS, None, {workspace.id: workspace.name})[workspace.id]
-    return {swap.proposer_person_id, swap.recipient_person_id}, named, neutral_rota_name(workspace.name)
+    return {swap.proposer_person_id, swap.recipient_person_id}, named, neutral
 
 
 def deliver_notifications(db, event, *, roles=None, identities=None, cover_duty=None):
@@ -2042,6 +2043,14 @@ def claim_job(db, *, kinds=None, first=(), switched_off=()):
     department = db.get(m.Department, job.department_id)
     organisation_id = department.organisation_id
     bind_organisation(db, organisation_id)
+    from apps.api.services.organisation_usage import admit_job
+    admission = admit_job(db, organisation_id, job.kind, exclude_job_id=job.id)
+    if not admission.allowed:
+        job.status, job.error_code, job.completed_at = 'failed', admission.code, m.now()
+        job.progress = job_progress_record(job.progress)
+        job.revision += 1
+        live.signal(db, live.job_topic(job.department_id, job.id), scope='jobs', id=job.id)
+        return None
     if not department.score_check_enabled and benchmark_job(db, job.id):
         return None  # queued or switched off since switched_off_jobs looked; the next pass leaves it out
     if job.kind == 'generation' and (damaged_search_control(job, snapshot=job.input_snapshot)

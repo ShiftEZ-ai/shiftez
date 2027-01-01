@@ -15,6 +15,14 @@ def test_the_send_button_is_named_after_its_step(client_modules):
         ['Send for urgent approval', 'Send for approval', 'Send 3 changes for approval']
 
 
+def test_replacement_summary_distinguishes_hidden_reasons_from_handovers(client_modules):
+    assert run(client_modules, """[{}, {records_absence:false}, {records_absence:true},
+        {records_absence:true, absence_reason:'leave'}].map(c=>m.replacementSummary(c,'en'))""") == [
+        '', 'No new absence will be recorded', 'Absence will be recorded', 'Absence will be recorded · leave']
+    assert run(client_modules, "m.replacementSummary({records_absence:true, absence_reason:'leave'},'ar-SA')") == (
+        'سيُسجّل الغياب · إجازة')
+
+
 def test_a_change_names_the_new_persons_role_unless_they_are_staff(client_modules):
     assert run(client_modules, "['trainee','supervisor','staff',null].map(role=>m.roleWords({role},id=>id)).concat(m.roleWords(undefined,id=>id))") == \
         [' · Trainee', ' · Supervisor', '', '', '']
@@ -311,6 +319,8 @@ for(const [count,must,stops] of [[0,[],false],[1,[problem],true],[undefined,[pro
   root.querySelectorAll('button').find(b=>b.getAttribute('aria-label')==='Change Staff A on this session').click();await settle();
   document.body.querySelectorAll('[role="menuitem"]').find(n=>n.textContent==='Replace…').click();
   await until(()=>root.querySelectorAll('button').find(b=>b.getAttribute('aria-label')==='Assign Staff C'));
+  assert.equal(root.querySelectorAll('button').find(b=>b.getAttribute('aria-label')==='Assign Staff C').disabled,true);
+  root.querySelectorAll('button').find(b=>b.getAttribute('role')==='radio'&&b.textContent==='Not absent').click();
   root.querySelectorAll('button').find(b=>b.getAttribute('aria-label')==='Assign Staff C').click();await until(()=>sends(root));
   assert.match(root.textContent,/Rest is too short/);
   assert.equal(sends(root).disabled,stops,`the dialog with ${count}`);
@@ -341,6 +351,37 @@ assert.equal(panel.querySelectorAll('button').find(b=>/^Send/.test(b.textContent
 box.querySelector('button.iss-go').click();assert.deepEqual(opened,['sh-2']);
 stopping=[];m.forgetChanges('pub-1');m.openChanges('pub-1',hooks);await settle();
 assert.equal(document.querySelector('[aria-label="What must be fixed before sending"]'),null);
+""")
+
+
+def test_the_approver_reads_each_replacement_outcome_by_issued_assignment(client_modules):
+    from tests.test_client_read_recovery import run as run_with_dom
+    run_with_dom(client_modules, r"""
+const m=await mod('published_changes.js');
+const at={start:'2026-10-04T08:00:00Z',end:'2026-10-04T12:00:00Z'};
+const before={...at,id:'issued',participants:[{id:'one',person_id:'b'},{id:'two',person_id:'a'}]};
+const after={...at,id:'candidate',participants:[{id:'three',person_id:'c'},{id:'four',person_id:'d'}]};
+const sick={kind:'replace',assignment_id:'two',records_absence:true,absence_reason:'sick'};
+const handover={kind:'replace',assignment_id:'one',records_absence:false};
+const words=(changes,name=id=>id.toUpperCase())=>m.changedSessions({sessions:[{before,after,changes}]},
+  {zone:'UTC',name,place:()=>'Room'}).querySelector('li').textContent;
+const mixed=words([sick,handover]);
+assert.match(mixed,/A: Absence will be recorded · sick/);
+assert.match(mixed,/B: No new absence will be recorded/);
+const same=words([{...sick,assignment_id:'one'},sick]);
+assert.match(same,/A: Absence will be recorded · sick/);
+assert.match(same,/B: Absence will be recorded · sick/);
+const hidden=words([{...sick,absence_reason:undefined},handover]);
+assert.match(hidden,/A: Absence will be recorded/);
+assert.doesNotMatch(hidden,/sick|other/);
+const legacy=words([{...sick,assignment_id:undefined},{...handover,assignment_id:'stale'}]);
+assert.match(legacy,/Absence will be recorded · sick/);
+assert.doesNotMatch(legacy,/[AB]: /);
+document.documentElement.lang='ar';
+const tied=words([sick,handover],id=>id==='d'?'د':'نور');
+assert.match(tied,/نور · 1: سيُسجّل الغياب · مرض/);
+assert.match(tied,/نور · 2: لن يُسجّل غياب جديد/);
+assert.match(tied,/نور · 2, نور · 1 → نور · 3, د/);
 """)
 
 
@@ -411,7 +452,7 @@ globalThis.fetch=async(url,init)=>{
   const {kind,payload}=JSON.parse(init.body),urgent_route={active:false,approver_count:0};
   if(kind==='publication.changes.prepare')return reply({workspace:{id:'hidden',revision:2},changes:[],shifts:[duty],urgent_route});
   sent=payload;
-  const change={...payload,id:'c1',status:'draft',role:'trainee',overtime_left:true};
+  const change={...payload,id:'c1',status:'draft',role:'trainee',overtime_left:true,records_absence:false};
   return reply({change,changes:[change],workspace:{id:'hidden',revision:3},validation:{},urgent_route});};
 const panel=document.createElement('section'),root=document.createElement('div');panel.append(root);main.replaceChildren(panel);
 const open=()=>m.publishedSession({panel,body:root,setHead(){},clean(){}},duty,'pub-1',hooks,()=>document.createElement('div'));
@@ -424,11 +465,15 @@ root.querySelectorAll('button').find(b=>b.textContent==='Replace '+names.A+'…'
 const assign=()=>root.querySelectorAll('button').find(b=>b.getAttribute('aria-label')==='Assign '+names.C);
 await until(assign);assign().click();await until(()=>root.querySelector('.pc-told'));
 assert.equal(sent.reason,names.C+' replaces '+names.A);
+assert.equal(sent.absence_reason,undefined);
+const was=()=>root.querySelector('.change-summary').querySelector('p').textContent;
+assert.equal(was(),'Was'+names.A+' · No new absence will be recorded');
 assert.deepEqual(runs('.change-summary'),[names.A,names.C,names.B,names.T,names.B]);
 assert.ok(root.textContent.includes(names.C+' · Trainee · supervised by '+names.B+' · as ordinary work, it was overtime before'));
 assert.deepEqual(runs('.pc-told'),[names.C,names.A,names.B,names.T]);
 assert.equal(root.querySelector('.pc-told').textContent,names.C+', '+names.A+', '+names.B+' and '+names.T+' are told once it is approved.');
 open();
+assert.equal(was(),'Was'+names.A+' · No new absence will be recorded');
 assert.deepEqual(runs('.change-summary'),[names.A,names.C]);
 """)
 

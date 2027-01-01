@@ -912,6 +912,11 @@
     "sha256": "7e136286fe541624e7b1629a6c38c250474e6e8ecad2cbaaf0637a6f9b1616e9",
     "review": "Adds separate empty installation and tenant settings tables with forced row security. A unique index on organisation and floor id supports the composite tenant foreign key. Existing rows are unchanged. Forward recovery retains both tables and the index."
   },
+  "0200_training_years": {
+    "class": "additive",
+    "review": "Adds a display-only period list with an empty default for existing memberships and older writers. Previous readers ignore the new column.",
+    "sha256": "0d1f25133b5d1b4620b7c9c667415a11a76063ef5d3ec6a2a3afd3a29dce3965"
+  },
   "0228_series_selection": {
     "class": "additive",
     "sha256": "e08ac4492d9ed6c49b537096ba0c76ae85691f59c69b7e4833bc2dd5447fb17b",
@@ -919,7 +924,7 @@
   },
   "0227_checkout_reconciliation": {
     "class": "additive",
-    "sha256": "f028e49b42be67ef7f1b4d9b6dd22dcc418bdbac1f85f0aced6d48213b7a7182",
+    "sha256": "29262ec4007550f0ec4813a59a47345bee1ec79e5f823de104784d205c436f66",
     "review": "Adds nullable reconciliation metadata to the existing tenant-owned checkout table. No existing rows change. Retain the evidence on roll-forward."
   }
 }

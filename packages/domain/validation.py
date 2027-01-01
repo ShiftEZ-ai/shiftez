@@ -6,6 +6,7 @@ A supported shared duty is one shift with multiple services, not an overlap waiv
 from bisect import bisect_left, bisect_right, insort
 from collections import defaultdict
 from copy import deepcopy
+from dataclasses import dataclass
 from functools import lru_cache
 from itertools import chain
 import json
@@ -4524,6 +4525,43 @@ def _pair_base_policy(policy):
     return {**policy, 'definition': {**policy['definition'], 'scope': base}}
 
 
+@dataclass(frozen=True, slots=True)
+class _DirectionalSides:
+    policy: dict
+    base: dict
+    from_scope: dict | None
+    to_scope: dict | None
+
+    def source(self, data, pid, shift, start, end):
+        if self.from_scope is None:
+            return policy_applies(data, self.policy, pid, shift, start, end)
+        return (policy_applies(data, self.base, pid, shift, start, end)
+                and session_matches(data, self.from_scope, shift))
+
+    def target(self, data, pid, shift, start, end):
+        return self.to_scope is None or (
+            policy_applies(data, self.base, pid, shift, start, end)
+            and session_matches(data, self.to_scope, shift))
+
+
+def directional_pair_sides(data, policy):
+    """Share the two selectors only while policy_applies owns immutable policy facts."""
+    cache = data.get('_policy_applies_cache')
+    key = 'directional_sides', id(policy)
+    if cache is not None:
+        sides = cache.get(key)
+        if sides is not None and sides.policy is policy:
+            return sides
+    rule = policy['definition']['rule']
+    source, target = rule.get('from_where'), rule.get('to_where')
+    sides = _DirectionalSides(policy, _pair_base_policy(policy),
+                              None if source is None else {'conditions': source},
+                              None if target is None else {'conditions': target})
+    if cache is not None:
+        cache[key] = sides
+    return sides
+
+
 def pair_matches(data, policy, pid, prev_row, next_row):
     """Match one ordered duty pair against a rest or succession policy.
 
@@ -4541,21 +4579,9 @@ def pair_matches(data, policy, pid, prev_row, next_row):
         return (policy_applies(data, policy, pid, prev, prev_start, prev_end)
                 or policy_applies(data, policy, pid, nxt, next_start, next_end))
 
-    base_policy = _pair_base_policy(policy)
-
-    from_where = rule.get('from_where') if 'from_where' in rule else None
-    to_where = rule.get('to_where') if 'to_where' in rule else None
-    if from_where is None:
-        source_matches = policy_applies(data, policy, pid, prev, prev_start, prev_end)
-    else:
-        source_matches = (policy_applies(data, base_policy, pid, prev, prev_start, prev_end)
-                          and session_matches(data, {'conditions': from_where}, prev))
-    if not source_matches:
-        return False
-    if to_where is None:
-        return True
-    return (policy_applies(data, base_policy, pid, nxt, next_start, next_end)
-            and session_matches(data, {'conditions': to_where}, nxt))
+    sides = directional_pair_sides(data, policy)
+    return (sides.source(data, pid, prev, prev_start, prev_end)
+            and sides.target(data, pid, nxt, next_start, next_end))
 
 
 def pair_scope(data, policy, pid):

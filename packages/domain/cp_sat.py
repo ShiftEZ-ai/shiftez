@@ -26,7 +26,7 @@ from .assignment_override import booking_stays_allowed
 from .candidate_evidence import PrepareCandidateEvidence, candidate_evidence, direct_coverage_shortages, focused_candidate_people
 from . import leadership
 from .handover import handover_issue, handovers
-from .validation import (_authority_intervals, _midnight, answers_for_rest, chosen_role, effective_type_definition, forbidden_transition_pairs, is_open_extra_cover, pair_matches, pair_scope, role_on_duty,
+from .validation import (_authority_intervals, _midnight, answers_for_rest, chosen_role, directional_pair_sides, effective_type_definition, forbidden_transition_pairs, is_open_extra_cover, pair_matches, pair_scope, role_on_duty,
                          staffing_peers, staffing_policy_key)
 from .participation import is_valid_contiguous_participant, presence_intervals
 from .generation import (COVERAGE_CODES, allocation_index, allocation_overtime_allowed, duty_labels, assignment_fixed,
@@ -885,6 +885,46 @@ def kept_last(own, others):
     """Whether some of a number's own work (x, when) is kept, and none of the numbers beside it after that."""
     mine, theirs = ([when for x, when in rows if kept([x])] for rows in (own, others))
     return bool(mine) and max(mine) >= max(theirs, default=max(mine))
+
+
+def _directional_focal(data, policy, pid, rows):
+    """Find both endpoints of all ordered matches without enumerating their product."""
+    sides = directional_pair_sides(data, policy)
+    # by_person keeps these rows alive through run grouping. Different forms of a duty
+    # can occupy different positions or spans even when their session IDs agree.
+    sources, targets = {}, {}
+
+    def source(row):
+        key = id(row)
+        if key not in sources:
+            sources[key] = sides.source(data, pid, row[0], row[2], row[3])
+        return sources[key]
+
+    def target(row):
+        key = id(row)
+        if key not in targets:
+            targets[key] = sides.target(data, pid, row[0], row[2], row[3])
+        return targets[key]
+
+    def identity(row):
+        if row[0].get('id', '').startswith('external:'):
+            return False, False
+        return source(row), target(row)
+
+    # The first matching source sees every possible target. Only sources strictly
+    # before the last such target participate. Keep the nested loop's first-use order:
+    # no last-row source or early target until a run actually needs its identity.
+    focal = set()
+    starts = (i for i in range(len(rows) - 1) if source(rows[i]))
+    first = next(starts, None)
+    if first is not None:
+        last = first
+        for j in range(first + 1, len(rows)):
+            if target(rows[j]):
+                focal.add(rows[j][0]['id'])
+                last = j
+        focal.update(rows[i][0]['id'] for i in chain((first,), starts) if i < last)
+    return focal, identity
 
 
 def runs(rows, key):
@@ -2087,26 +2127,7 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
     # when the rule names either duty and either duty is in focus (validation.pair_scope).
     focal_of = {}
 
-    def directional_identity(policy, pid, row):
-        """Return the two directional-side matches used by validation for a duty row."""
-        rule = policy['definition']['rule']
-        if row[0].get('id', '').startswith('external:'):
-            return False, False
-        shift, _, start, end = row[:4]
-        base = {**policy, 'definition': {**policy['definition'],
-                                         'scope': {key: value for key, value in policy['definition'].get('scope', {}).items()
-                                                   if key not in {'service_id', 'service_ids', 'location_id',
-                                                                  'assignment_type_id', 'conditions'}}}}
-        from_where = rule.get('from_where')
-        to_where = rule.get('to_where')
-        source = policy if from_where is None else base
-        from_match = policy_applies(data, source, pid, shift, start, end)
-        if from_where is not None:
-            from_match = from_match and session_matches(data, {'conditions': from_where}, shift)
-        to_match = True if to_where is None else (
-            policy_applies(data, base, pid, shift, start, end)
-            and session_matches(data, {'conditions': to_where}, shift))
-        return from_match, to_match
+    identities_by_person = defaultdict(dict)
     for policy in pair_policies:
         control.check()
         rule, named = policy['definition']['rule'], named_people(policy['definition']['scope'])
@@ -2126,18 +2147,11 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
             else:
                 first = min(a for a, _ in spans).astimezone(local_tz).date() - timedelta(days=1)
                 last = max(a for a, _ in spans).astimezone(local_tz).date() + timedelta(days=1)
-            named_duties = {(s['id'], a, b): row for row in entries for s, _, a, b, _ in (row,)
-                            if s['id'] in focus or (lo < b and a < hi if rule['kind'] == 'min_rest' else
-                                                    first <= a.astimezone(local_tz).date() <= last)}
+            relevant = [row for row in entries if row[0]['id'] in focus or
+                        (lo < row[3] and row[2] < hi if rule['kind'] == 'min_rest' else
+                         first <= row[2].astimezone(local_tz).date() <= last)]
             if 'from_where' in rule or 'to_where' in rule:
-                relevant = [row for row in entries if row[0]['id'] in focus or
-                            (lo < row[3] and row[2] < hi if rule['kind'] == 'min_rest' else
-                             first <= row[2].astimezone(local_tz).date() <= last)]
-                focal = set()
-                for left_index, left in enumerate(relevant):
-                    for right in relevant[left_index + 1:]:
-                        if pair_matches(data, policy, pid, left, right):
-                            focal.update((left[0]['id'], right[0]['id']))
+                focal, identity = _directional_focal(data, policy, pid, relevant)
                 # External commitments are checked after focal selection below. Include a focused duty when it
                 # matches the directional side adjacent to an external commitment, even though the commitment is
                 # not an institutional duty and therefore cannot participate in the sweep above.
@@ -2149,7 +2163,10 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
                     # directional pair predicate and type/day checks before adding a constraint.
                     focal.update(row[0]['id'] for row in relevant if row[0]['id'] in focus)
                 focal_of[id(policy), pid] = focal
+                if focal:
+                    identities_by_person[pid][id(policy)] = identity
             else:
+                named_duties = {(s['id'], a, b): row for row in relevant for s, _, a, b, _ in (row,)}
                 names = pair_scope(data, policy, pid)
                 focal_of[id(policy), pid] = {key[0] for key, row in sorted(named_duties.items(), key=lambda item: item[0])
                                              if names(row)}
@@ -2166,9 +2183,9 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
         ordered = entries + [({'id': 'external:' + r['id']}, {}, aware(r['start']), aware(r['end']), model.new_constant(1))
             for r in person_rows(data, 'availability', pid) if r['person_id'] == pid and r['kind'] == 'external_commitment']
         ordered.sort(key=lambda row: (row[2], row[3]))
-        def run_key(row, pid=pid, flags=flags, focal_of=focal_of):
-            identities = tuple(directional_identity(policy, pid, row) if
-                               ('from_where' in policy['definition']['rule'] or 'to_where' in policy['definition']['rule'])
+        directional_ids = identities_by_person.pop(pid, {})
+        def run_key(row, pid=pid, flags=flags, focal_of=focal_of, directional_ids=directional_ids):
+            identities = tuple(directional_ids[id(policy)](row) if id(policy) in directional_ids
                                else (row[0]['id'] in focal_of[id(policy), pid],)
                                for policy in flags)
             return (row[2], row[3], row[0].get('assignment_type_id'), row[1].get('overtime', False), identities)

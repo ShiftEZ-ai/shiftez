@@ -4621,6 +4621,17 @@ export type OrganisationSettingsInput = {
   "reason": string;
 };
 
+export type OrganisationUsage = {
+  "jobs": number;
+  "by_kind_status": Record<string, Record<string, number>>;
+  "retries": number;
+  "queue_seconds": UsageMetric;
+  "preparation_seconds": UsageMetric;
+  "search_seconds": UsageMetric;
+  "period": Record<string, string>;
+  "pagination": Record<string, number | boolean>;
+};
+
 export type OverlapCancelAction = {
   "label": "Cancel this occurrence" | "Cancel the other occurrence";
   "side": "this" | "other";
@@ -5268,6 +5279,9 @@ export type PlanChoiceInput = {
 export type PlanLimitValues = {
   "people"?: number | null;
   "departments"?: number | null;
+  "solver_jobs"?: number | null;
+  "ai_jobs"?: number | null;
+  "api_jobs"?: number | null;
 };
 
 export type PlanTerms = {
@@ -9289,6 +9303,14 @@ export type UndoEdit = {
   "author": string | null;
   "label": string;
   "at": string;
+};
+
+export type UsageMetric = {
+  "measured": number;
+  "missing": number;
+  "estimated": number;
+  "total": number | null;
+  "estimated_total": number | null;
 };
 
 export type ValueLook = {

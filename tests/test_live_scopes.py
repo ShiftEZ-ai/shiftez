@@ -755,8 +755,11 @@ def test_score_worker_emits_jobs_scope(monkeypatch):
     from apps.worker import score_check
     calls = []
     monkeypatch.setattr(live, 'signal', lambda db, topic, **change: calls.append((topic, change)))
-    job = SimpleNamespace(kind='test', department_id='department', id='job-test', revision=1)
-    score_check._store(None, job, None, None)
+    job = SimpleNamespace(kind='test', department_id='department', id='job-test', revision=1, requested_by='requester')
+    events = []
+    db = SimpleNamespace(info={'rota_organisation_id': 'organisation'}, add=events.append)
+    score_check._store(db, job, None, None)
+    assert [event.target_id for event in events] == [job.id]
     assert calls == [(live.job_topic('department', 'job-test'), {'scope': 'jobs', 'id': 'job-test'})]
 
 

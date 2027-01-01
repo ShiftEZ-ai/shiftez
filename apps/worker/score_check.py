@@ -14,6 +14,7 @@ from apps.api.auth import Actor, current_roles
 from apps.api.db import DatabaseWriteDeferred, organisation_engine, retry_write, transaction
 from apps.api.errors import require
 from apps.api.settings import Settings
+from apps.api.services import audit_log
 from apps.api.services import score_check_provider as provider
 from apps.api.services.organisation_pause import not_paused
 from packages.contracts import schemas as s
@@ -69,6 +70,43 @@ def _current(db, claim):
     return job
 
 
+# Even a syntactically valid error code can come from outside the worker.
+_DENIAL_REASONS = {
+    'ACCESS_REVOKED': 'Access revoked',
+    'SCORE_CHECK_DISABLED': 'Score checking disabled',
+    'SCORE_AI_DISABLED': 'AI reading disabled',
+    'SCORE_PROVIDER_DISABLED': 'Provider disabled',
+    'SCORE_AI_CONSENT': 'Consent missing',
+    'STALE_REVISION': 'Provider settings changed',
+    'SCORE_SOURCE_CHANGED': 'Source changed',
+    'ENTITLEMENT_QUOTA_EXCEEDED': 'Job quota exceeded',
+    'ENTITLEMENT_INVALID': 'Job entitlement invalid',
+    'INCOMPATIBLE_DATA_REGION': 'Data region incompatible',
+}
+
+
+def _record_terminal(db, job):
+    # The persisted requester remains attributable even after revocation. The claim query scopes
+    # the department to the transaction's organisation, including when recovering expired leases.
+    requester = SimpleNamespace(identity_id=job.requested_by, department_id=job.department_id,
+                                organisation_id=db.info['rota_organisation_id'])
+    test = job.kind == 'test'
+    action, label = ('provider_test', 'Connection test') if test else ('score_extraction', 'File reading')
+    counts = {}
+    if job.state == 'completed':
+        status, outcome, reason = 'completed', 'success', f'{label} completed'
+        if not test:
+            counts = {key: job.result[key] for key in ('assignments', 'unparsed')}
+    elif job.error_code in _DENIAL_REASONS:
+        status, outcome, reason = 'denied', 'denied', _DENIAL_REASONS[job.error_code]
+    else:
+        status, outcome = 'failed', 'failure'
+        reason = ('Provider attempt interrupted' if job.error_code == 'SCORE_PROVIDER_INTERRUPTED'
+                  else f'{label} failed')
+    audit_log.record_event(db, requester, f'{action}.{status}', reason=reason, outcome=outcome,
+                           target_type='score_check_job', target_id=job.id, correlation_id=job.id, detail=counts)
+
+
 def _store(db, job, extraction, error):
     if error:
         for call in db.scalars(select(m.AiCall).where(m.AiCall.job_id == job.id, m.AiCall.result == 'pending')):
@@ -96,11 +134,15 @@ def _store(db, job, extraction, error):
         job.result = {} if error else {'assignments': len(extraction.get('assignments', [])),
                                       'unparsed': len(extraction.get('unparsed', []))}
     job.revision += 1
+    _record_terminal(db, job)
     live.signal(db, live.job_topic(job.department_id, job.id), scope="jobs", id=job.id)
 
 
 def claim_job(db, organisation_id):
     """End or requeue one organisation's lost readings and claim its oldest waiting one. The transaction names it."""
+    if db.info.get('rota_organisation_id') != organisation_id:
+        from apps.api.db import bind_organisation
+        bind_organisation(db, organisation_id)
     enabled = select(m.Department.id).where(m.Department.score_check_enabled.is_(True), not_paused(m.Department.id),
                                             m.Department.organisation_id == organisation_id)
     expired = db.scalars(select(m.ScoreCheckExtractionJob).where(m.ScoreCheckExtractionJob.department_id.in_(enabled),

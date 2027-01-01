@@ -54,6 +54,8 @@ _KINDS = {
     'score_check': ('rota comparison', 'rota comparisons', 'rotas', 'draft',
         'upload update check decide undo save auto benchmark'),
     'ai_provider': ('AI provider', 'AI providers', 'config', 'warn', 'enabled save key delete restore test'),
+    'score_extraction': ('rota file reading', 'rota file readings', 'rotas', 'draft', 'completed denied failed'),
+    'provider_test': ('provider connection test', 'provider connection tests', 'config', 'warn', 'completed denied failed'),
     'policy': ('rule', 'rules', 'rules', 'info', 'create activate activate_many decline retire retire_pending restore restore_pending restore_proposal group withdraw_approval'),
     'rule': ('rule', 'rules', 'rules', 'info', 'acknowledge unacknowledge migrate_to_catalogue catalogue.check propose catalogue.activate catalogue.decline catalogue.undo catalogue.retire'),
     'exception': ('rule exception', 'rule exceptions', 'rules', 'info', 'create create_many approve end undo'),
@@ -104,6 +106,7 @@ _KINDS = {
     'pwa': ('PWA setting', 'PWA settings', 'system', 'neutral', 'provider.resume system.update'),
 }
 _VERBS = {
+    'denied': 'was refused',
     'edit': 'changed', 'undo_edit': 'undid a change in',
     'export': 'exported',
     'import_reference': 'imported',
@@ -195,9 +198,11 @@ if _INVALID_AUDIT_TONES:
 NON_CHANGE_AUDIT_VERBS = frozenset({
     'signed in on', 'signed out on', 'read', 'read all', 'undid reading', 'previewed', 'tested', 'exported',
 })
-# Actions whose verb is shared with real state changes ('acknowledged' with rule.acknowledge; 'ended' with
-# membership.end) yet themselves record only a personal read acknowledgement or session revocation.
-_EXTRA_NON_CHANGE_AUDIT_ACTIONS = frozenset({'auth.session_revoke', 'notification.acknowledge'})
+# These share verbs with real state changes but only record personal activity or connection tests.
+_EXTRA_NON_CHANGE_AUDIT_ACTIONS = frozenset({
+    'auth.session_revoke', 'notification.acknowledge',
+    *(action for action in AUDIT_ACTION_CATALOGUE if action.startswith('provider_test.')),
+})
 NON_CHANGE_AUDIT_ACTIONS = tuple(sorted(
     {action for action, meta in AUDIT_ACTION_CATALOGUE.items() if meta['verb'] in NON_CHANGE_AUDIT_VERBS}
     | _EXTRA_NON_CHANGE_AUDIT_ACTIONS

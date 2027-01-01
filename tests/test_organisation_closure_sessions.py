@@ -12,7 +12,7 @@ from sqlalchemy.sql import visitors
 from apps.api import models as m, session_activity
 from apps.api.auth import digest
 from apps.api.db import transaction
-from apps.api.services import organisation_closure as closure
+from apps.api.services import jobs, organisation_closure as closure
 from packages.contracts import tenancy
 
 from .test_organisation_closure import writers_ready  # noqa: F401
@@ -24,7 +24,8 @@ def test_snapshot_skips_session_reads_but_scope_keeps_logical_and_cascade_keys(m
                   Column('owner_id', String, ForeignKey(m.Session.id, ondelete='CASCADE'), primary_key=True),
                   Column('item', String, primary_key=True))
     monkeypatch.setitem(tenancy.TABLES, child.name, tenancy.Table(tenancy.via('owner_id', 'sessions')))
-    tables = [m.Department.__table__, m.Session.__table__, m.SessionActivity, child]
+    tables = [m.Department.__table__, m.Session.__table__, m.SessionActivity, child,
+              m.PushInstallation.__table__, m.PushSubscriptionVersion.__table__, m.PushEnrollment.__table__]
     monkeypatch.setattr(m.Base, 'metadata', SimpleNamespace(tables={t.name: t for t in tables}))
     resolve = Mock(return_value=activity)
     monkeypatch.setattr(session_activity, 'table', resolve)
@@ -33,6 +34,9 @@ def test_snapshot_skips_session_reads_but_scope_keeps_logical_and_cascade_keys(m
         'sessions': {'id': 'login', 'department_id': 'dept', 'device_label': 'private device'},
         'session_activity': {'session_id': 'login', 'policy_revision': 17},
         child.name: {'owner_id': 'login', 'item': 'private item'},
+        'push_installations': {'id': 'install', 'department_id': 'dept', 'session_id': 'login'},
+        'push_subscription_versions': {'id': 'subscription', 'installation_id': 'install'},
+        'push_enrollments': {'id': 'enrolled', 'department_id': 'dept', 'installation_id': 'install'},
     }
     reads = []
 
@@ -46,15 +50,17 @@ def test_snapshot_skips_session_reads_but_scope_keeps_logical_and_cascade_keys(m
     db.execute.side_effect = execute
     org = 'synthetic'
     payload, encoded = closure._snapshot(db, org, datetime(2026, 1, 1, tzinfo=UTC))
-    assert {t.name for t in reads} == {'departments'}
+    assert {t.name for t in reads} == {'departments', 'push_enrollments'}
     resolve.assert_not_called()
     db.connection.assert_not_called()
     assert json.loads(encoded) == payload
-    assert payload['tables'] == {'departments': [rows['departments']]}
-    assert payload['inventory'] == [{'table': 'departments', 'rows': 1}]
+    assert payload['tables'] == {name: [rows[name]] for name in ('departments', 'push_enrollments')}
+    assert payload['inventory'] == [{'table': name, 'rows': 1} for name in ('departments', 'push_enrollments')]
     assert closure._scope(db, org) == {
         'departments': {('dept',)}, 'sessions': {('login',)}, 'session_activity': {('login',)},
         child.name: {('login', 'private item')},
+        'push_installations': {('install',)}, 'push_subscription_versions': {('subscription',)},
+        'push_enrollments': {('enrolled',)},
     }
     resolve.assert_called_once_with(db.connection.return_value)
     assert activity in reads
@@ -87,20 +93,55 @@ def test_mixed_ownership_exports_through_independent_parent_only(monkeypatch):
     assert paths[-1] == {mixed.name, 'departments', 'sessions'}
 
 
-def _sources(db, ids):
+def _consumers(session_id, identity_id):
+    return [{'token_hash': digest(f'consumer-{released}-{session_id}'), 'identity_id': identity_id,
+             'session_id': session_id, 'released': released} for released in (False, True)]
+
+
+def test_job_export_omits_whole_consumer_list_only_from_frozen_inputs(monkeypatch):
+    tables = [m.Department.__table__, m.Job.__table__]
+    monkeypatch.setattr(m.Base, 'metadata', SimpleNamespace(tables={t.name: t for t in tables}))
+    key = jobs._FILL_OPTIONS_CONSUMERS
+    schedule = {'sessions': [{'session_id': 'shift'}], 'fingerprint': 'original'}
+    result = {'session_id': 'shift', key: 'unrelated result field'}
+    row = {'id': 'job', 'input_snapshot': {**schedule, key: _consumers('login', 'consumer')}, 'result': result}
+    source = json.dumps(row)
+
+    def execute(query):
+        return SimpleNamespace(mappings=lambda: [row] if query.get_final_froms() == [m.Job.__table__] else [])
+
+    payload, encoded = closure._snapshot(SimpleNamespace(execute=execute), 'org', datetime(2026, 1, 1, tzinfo=UTC))
+    assert json.loads(encoded) == payload
+    assert payload['tables'] == {'jobs': [{'id': 'job', 'input_snapshot': schedule, 'result': result}]}
+    assert json.dumps(row) == source
+
+
+def _sources(db, ids, job_id, installation_id):
     sessions = m.Session.__table__
     activity = session_activity.table(db.connection())
     return (db.execute(select(sessions).where(sessions.c.id.in_(ids)).order_by(sessions.c.id)).all(),
-            db.execute(select(activity).where(activity.c.session_id.in_(ids)).order_by(activity.c.session_id)).all())
+            db.execute(select(activity).where(activity.c.session_id.in_(ids)).order_by(activity.c.session_id)).all(),
+            db.execute(select(m.Job.__table__).where(m.Job.id == job_id)).one(),
+            db.execute(select(m.PushInstallation.__table__).where(m.PushInstallation.id == installation_id)).one(),
+            db.execute(select(m.PushSubscriptionVersion.__table__).where(
+                m.PushSubscriptionVersion.installation_id == installation_id)).one())
 
 
 @pytest.mark.parametrize('h', ['sqlite', pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
 def test_closure_download_and_retained_bytes_omit_sessions(h, branding_editor, writers_ready):
+    workspace = h.workspace()
     client = h.client('admin')
     path = '/api/organisation/closure'
     client.post(path, json={'confirmation': True, 'reason': 'Synthetic archive test'}).raise_for_status()
     engine, org = h.app.state.engine, h.seed['organisation_id']
     own_id, other_id = m.uid(), m.uid()
+    shift_id = m.uid()
+    schedule = {'fill_options': {'workspace_id': workspace['id'], 'shift_id': shift_id,
+                                 'expected_revision': workspace['revision']},
+                'sessions': [{'session_id': shift_id}], 'fingerprint': 'synthetic-input'}
+    identity = h.seed['identities']['staff']
+    consumers = _consumers(own_id, identity)
+    snapshot = {**schedule, jobs._FILL_OPTIONS_CONSUMERS: consumers}
     with transaction(engine, write=True) as db:
         neighbour = m.Organisation(name='Synthetic neighbour')
         db.add(neighbour)
@@ -118,11 +159,27 @@ def test_closure_download_and_retained_bytes_omit_sessions(h, branding_editor, w
                              network_label='Network ' + key[:12]))
             db.flush()
             session_activity.publish(db.connection(), key, 17, active, expiry)
+        job = m.Job(department_id=h.seed['department_id'], workspace_id=workspace['id'], requested_by=identity,
+                    kind='fill_options', input_fingerprint=schedule['fingerprint'], input_snapshot=snapshot)
+        install = m.PushInstallation(identity_id=identity, department_id=h.seed['department_id'],
+                                     installation_hint=m.uid(), session_id=own_id)
+        db.add_all([job, install])
+        db.flush()
+        subscription = m.PushSubscriptionVersion(
+            installation_id=install.id, endpoint_digest=digest(install.id), endpoint_ciphertext='synthetic endpoint',
+            p256dh_ciphertext='synthetic key', auth_ciphertext='synthetic auth')
+        db.add(subscription)
+        db.flush()
 
+    sources = ([own_id, other_id], job.id, install.id)
     with transaction(engine) as db:
-        before = _sources(db, [own_id, other_id])
-        assert all(len(rows) == 2 for rows in before)
+        before = _sources(db, *sources)
+        assert all(len(rows) == 2 for rows in before[:2])
+        assert before[2].input_snapshot == snapshot
+        assert before[3].session_id == own_id and before[4].installation_id == install.id
         owned = closure._scope(db, org)
+        assert (install.id,) in owned['push_installations']
+        assert (subscription.id,) in owned['push_subscription_versions']
         for name in ('sessions', 'session_activity'):
             assert (own_id,) in owned[name] and (other_id,) not in owned[name]
 
@@ -134,15 +191,21 @@ def test_closure_download_and_retained_bytes_omit_sessions(h, branding_editor, w
     tables = payload['tables']
     assert h.seed['department_id'] in {row['id'] for row in tables['departments']}
     assert h.seed['people'][0] in {row['id'] for row in tables['people']}
-    assert {'sessions', 'session_activity'}.isdisjoint(tables)
+    assert {'sessions', 'session_activity', 'push_installations', 'push_subscription_versions'}.isdisjoint(tables)
+    exported, = [row for row in tables['jobs'] if row['id'] == job.id]
+    assert exported['input_snapshot'] == schedule
+    assert exported['kind'] == job.kind and exported['requested_by'] == identity
     assert payload['inventory'] == [{'table': name, 'rows': len(tables[name])} for name in sorted(tables)]
     for marker in (other.id, neighbour.id, other.name, own_id, other_id, 'synthetic-id-token-',
+                   jobs._FILL_OPTIONS_CONSUMERS, *(c['token_hash'] for c in consumers),
+                   install.installation_hint, subscription.id, subscription.endpoint_digest,
+                   subscription.endpoint_ciphertext, subscription.p256dh_ciphertext, subscription.auth_ciphertext,
                    'Network ' + own_id[:12], digest('token-' + own_id), digest('csrf-' + own_id)):
         assert marker.encode() not in response.content
     with transaction(engine) as db:
         retained = db.scalars(select(m.OrganisationClosure).filter_by(organisation_id=org)).one()
         assert retained.export_artifact == response.content
         assert retained.export_sha256 == hashlib.sha256(response.content).hexdigest()
-        assert _sources(db, [own_id, other_id]) == before
+        assert _sources(db, *sources) == before
         assert db.get(m.Department, other.id).name == other.name
         assert db.scalar(select(m.OrganisationClosure).filter_by(organisation_id=neighbour.id)) is None

@@ -224,7 +224,7 @@ TABLES = {
     "push_attempts": Table(via("delivery_id", "push_deliveries")),
     "push_deliveries": Table(DEPARTMENT),
     "push_enrollments": Table(DEPARTMENT),
-    "push_installations": Table(DEPARTMENT),
+    "push_installations": Table(DEPARTMENT, exclude_from_closure_export=True),
     "push_provider_states": Table(platform("Transport authorisation and backoff")),
     "push_subscription_versions": Table(via("installation_id", "push_installations"),
         secret_columns=("endpoint_ciphertext", "endpoint_digest", "p256dh_ciphertext", "auth_ciphertext")),

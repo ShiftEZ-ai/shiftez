@@ -22,6 +22,7 @@ from apps.api.settings import Settings
 from packages.contracts.tenancy import TABLES as TENANCY_TABLES
 from packages.domain.time import aware
 
+from . import jobs
 from .audit_log import secret_field
 from .organisation_settings import require_editor
 
@@ -222,10 +223,10 @@ def _scope(db, organisation_id):
     return owned
 
 
-def _export_value(value):
+def _export_value(value, *, omit=None):
     if isinstance(value, dict):
         return {key: _export_value(v) for key, v in value.items()
-                if not (secret_field(key) or _hold_metadata(key) or key in ('one_time_link', 'token_hint'))}
+                if key != omit and not (secret_field(key) or _hold_metadata(key) or key in ('one_time_link', 'token_hint'))}
     if isinstance(value, (list, tuple)):
         return [_export_value(v) for v in value]
     if isinstance(value, bytes):
@@ -241,7 +242,10 @@ def _snapshot(db, organisation_id, moment):
         columns = [col for col in table.c if col.name not in policy.secret_columns and not _hold_metadata(col.name)]
         predicate = _predicate(table, organisation_id, for_export=True)
         query = select(*columns).where(predicate).order_by(*table.primary_key)
-        records = [{k: _export_value(v) for k, v in row.items()} for row in db.execute(query).mappings()]
+        # Only the frozen job input carries login consumers. Other session IDs can refer to scheduled shifts.
+        omissions = {'input_snapshot': jobs._FILL_OPTIONS_CONSUMERS} if table is m.Job.__table__ else {}
+        records = [{k: _export_value(v, omit=omissions.get(k)) for k, v in row.items()}
+                   for row in db.execute(query).mappings()]
         if records:
             tables[table.name] = records
     inventory = [{'table': name, 'rows': len(rows)} for name, rows in sorted(tables.items())]

@@ -23,18 +23,14 @@ from packages.contracts.tenancy import TABLES as TENANCY_TABLES
 from packages.domain.time import aware
 
 from .audit_log import secret_field
+from .closure_protection import EVIDENCE_TABLES, PurgeIncomplete, purge_plan
 from .organisation_settings import require_editor
 
 CLOSURE_DELETE_BATCH = 500
-_CLOSURE_EVIDENCE_TABLES = {'organisations', 'organisation_closures', 'organisation_closure_events', 'record_insertions'}
 _EXPIRABLE = ('cancelled', 'blocked', 'purged')
 _scan_position = WeakKeyDictionary()
 _single_position = WeakKeyDictionary()
 log = logging.getLogger(__name__)
-
-
-class PurgeIncomplete(RuntimeError):
-    """The tenant could not be completely deleted, so closure must remain blocked."""
 
 
 class _Reason(StrEnum):
@@ -181,7 +177,7 @@ def _hold_metadata(name):
 def _tenant_tables(db):
     # Process children first, including logical links such as the separately stored session activity.
     for table in reversed(list(m.Base.metadata.tables.values())):
-        if (_hold_metadata(table.name) or table.name in _CLOSURE_EVIDENCE_TABLES
+        if (_hold_metadata(table.name) or table.name in EVIDENCE_TABLES
                 or TENANCY_TABLES[table.name].owner.kind != 'organisation'):
             continue
         yield session_activity.table(db.connection()) if table is m.SessionActivity else table
@@ -344,12 +340,17 @@ def purge_one(engine, *, organisation_id, now=None, deadline=None):
                 return _block(db, row, 'verified_export_missing')
             if hashlib.sha256(row.export_artifact).hexdigest() != row.export_sha256:
                 return _block(db, row, 'verified_export_hash_mismatch')
+            if m.Base.metadata.tables.keys() != TENANCY_TABLES.keys():
+                raise PurgeIncomplete()
             try:
                 _fence(db)
             except SQLAlchemyError as error:
                 raise _failure('purge', 'fence', error) from None
             if _snapshot(db, organisation_id, row.exported_at)[1] != row.export_artifact:
                 return _block(db, row, 'verified_export_stale')
+            plan = purge_plan(db, organisation_id, _tenant_tables(db), _predicate)
+            if plan.protected:
+                raise PurgeIncomplete()
             row.state = 'purging'
             organisation = db.get(m.Organisation, organisation_id)
             if organisation is None:
@@ -357,7 +358,7 @@ def purge_one(engine, *, organisation_id, now=None, deadline=None):
             organisation.closed_at, organisation.closed_reason = now, 'organisation_closed'
             organisation.paused_at, organisation.paused_reason = now, 'organisation_closed'
             db.flush()
-            counts = _delete_owned_rows(db, organisation_id, _scope(db, organisation_id))
+            counts = _delete_owned_rows(db, organisation_id, plan.owned)
             if _scope(db, organisation_id):
                 raise PurgeIncomplete()
             row.state, row.purged_at, row.deleted_counts = 'purged', now, counts

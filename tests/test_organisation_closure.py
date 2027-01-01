@@ -168,8 +168,7 @@ def test_closure_requires_export_can_be_cancelled_and_purges_only_one_tenant(h, 
     query = select(m.OrganisationClosure).filter_by(organisation_id=h.seed['organisation_id'])
     with transaction(h.app.state.engine) as db:
         db.scalar(query).purge_at = m.now() - timedelta(seconds=1)
-    # Immutable audit/history rows make this tenant ineligible for destructive completion. The worker must roll back
-    # the partial delete and leave an explicit blocked state instead of claiming the purge succeeded.
+    # Immutable audit/history rows make this tenant ineligible for destructive completion.
     assert not purge_one(h.app.state.engine, organisation_id=h.seed['organisation_id'])
     assert not purge_one(h.app.state.engine, organisation_id=h.seed['organisation_id'])
     with transaction(h.app.state.engine) as db:
@@ -186,28 +185,28 @@ def test_closure_requires_export_can_be_cancelled_and_purges_only_one_tenant(h, 
 
 @pytest.mark.parametrize('failure', [PurgeIncomplete('synthetic identity'), IntegrityError(
     'synthetic query', {'identity': 'private'}, ValueError('synthetic driver details'))])
-def test_closure_rolls_back_and_blocks_when_deletion_fails(h, monkeypatch, cleared, failure):
-    grant_branding_editor(h)
-    client = h.client('admin')
-    client.post('/api/organisation/closure', json={'confirmation': True, 'reason': 'Synthetic failure test'}).raise_for_status()
-    client.post('/api/organisation/closure/export').raise_for_status()
-    query = select(m.OrganisationClosure).filter_by(organisation_id=h.seed['organisation_id'])
-    with transaction(h.app.state.engine) as db:
-        db.scalar(query).purge_at = m.now() - timedelta(seconds=1)
+def test_closure_rolls_back_and_blocks_when_deletion_fails(isolated_closure, monkeypatch, cleared, failure):
+    # Use an eligible tenant so this reaches the DELETE path even with protected-row preflight.
+    engine, actor = isolated_closure
+    org = actor.organisation_id
+    delete_rows = organisation_closure._delete_owned_rows
+    attempts = []
 
-    def fail(*_args, **_kwargs):
+    def fail(db, organisation_id, owned):
+        attempts.append(delete_rows(db, organisation_id, owned))
         raise failure
 
     monkeypatch.setattr(organisation_closure, '_delete_owned_rows', fail)
-    assert not purge_one(h.app.state.engine, organisation_id=h.seed['organisation_id'])
-    with transaction(h.app.state.engine) as db:
-        closure = db.scalar(query)
+    assert not purge_one(engine, organisation_id=org)
+    assert attempts == [{'organisation_settings': 1}]
+    with transaction(organisation_engine(engine, org)) as db:
+        closure = db.scalar(organisation_closure._closure(org))
         assert db.scalar(select(m.OrganisationClosureEvent.detail).where(
+            m.OrganisationClosureEvent.organisation_id == org,
             m.OrganisationClosureEvent.action == 'blocked')) == {'reason': 'purge_rolled_back'}
-        assert db.get(m.Organisation, h.seed['organisation_id']).closed_at is None
+        assert db.get(m.Organisation, org).closed_at is None
         assert closure.state == 'blocked' and closure.purged_at is None
-        assert db.scalar(select(m.Person.id).where(
-            m.Person.organisation_id == h.seed['organisation_id'])) is not None
+        assert db.scalar(select(m.OrganisationSettings).filter_by(organisation_id=org)).values == {'example': 'initial'}
 
 
 def _composite_scope_rows(db, h):

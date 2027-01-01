@@ -12,6 +12,7 @@ from packages.domain.generation import MANIFEST as GENERATION_LIMITS
 from packages.domain.rota_summary import normalized_check
 from packages.domain.time import aware
 from .common import scoped, expected
+from .duty_types import visible_changes
 from . import table_views
 
 MAX_SHIFTS = GENERATION_LIMITS['max_sessions']
@@ -299,7 +300,8 @@ def compare(db, actor, workspace_id, other_id, limit=100, offset=0):
         # Each rota's score from its last check (None when never checked); the dialog shows the deltas.
         "scores": {"before": score_summary(db, before, current=before_token),
                    "after": score_summary(db, after, current=after_token), "detail": score_detail(db, before, after)},
-        "changes": result["changes"][offset:offset+limit], "total": total, "limit": limit, "offset": offset,
+        "changes": visible_changes(actor, result["changes"][offset:offset+limit]),
+        "total": total, "limit": limit, "offset": offset,
         "has_more": offset + limit < total})
     return result
 

@@ -111,6 +111,23 @@ def test_out_of_date_review_is_needs_resubmitting_only(browser, live_server, h, 
         context.close()
 
 
+def test_coordinator_opens_blocked_step_from_inbox_and_sees_current_choices(browser, live_server, h):
+    from .test_no_eligible_approver_warning import blocked_after_advancement, deliver
+
+    workspace, _, _ = blocked_after_advancement(h)
+    deliver(h, workspace)
+    context, page = sign_in(browser, live_server, 'coordinator', route='inbox')
+    try:
+        notice = page.locator('.note-main').filter(has_text='Approval needs another reviewer')
+        expect(notice).not_to_contain_text('Fictional other_staff')
+        notice.click()
+        warning = page.locator('.review-strip .notice.warning')
+        expect(warning).to_contain_text('Nobody can take the next approval step (Programme review)')
+        expect(warning).to_contain_text('Fictional other_staff')
+    finally:
+        context.close()
+
+
 def approved_rota(h, name):
     w = h.shift(h.workspace(name, '2026-10-04', '2026-10-11'))['workspace']
     w = h.lifecycle(w, 'submit')['workspace']

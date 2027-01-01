@@ -28,9 +28,9 @@ def omitted_by(data, series, day: date, set_id: str, *, calendar_id: str | None 
 def clear_omissions(workspace, series_id, days, *, manual=False):
     """Consume restored proof. A manual deletion must stay unproven on later calendar refreshes."""
     selection = workspace.series_selection or {}
-    if series_id not in selection:
+    if series_id not in selection and not manual:
         return
-    selected = selection[series_id]
+    selected = selection.get(series_id, {'revisions': {}, 'omissions': {}})
     omissions = dict(selected['omissions'])
     for day in days:
         if manual:
@@ -38,6 +38,29 @@ def clear_omissions(workspace, series_id, days, *, manual=False):
         else:
             omissions.pop(day.isoformat(), None)
     workspace.series_selection = {**selection, series_id: {**selected, 'omissions': omissions}}
+
+
+def reviewed_occurrences(data, series, previous, occurrences, omissions):
+    """Keep manual and unproven gaps out of a repeated expansion or following update."""
+    selection = data.get('_series_selection')
+    selected = (selection or {}).get(series.id, {})
+    evidence = selected.get('omissions', {})
+    existing = {row.occurrence_on for row in previous}
+    if not selected.get('revisions') and (previous or selected or selection is None):
+        # A legacy draft cannot attribute an already absent date to today's opening rules.
+        return ([row for row in occurrences if row['occurrence_on'] in existing],
+                {key: source for key, source in omissions.items() if date.fromisoformat(key) in existing})
+
+    def eligible(day):
+        key = day.isoformat()
+        if key in evidence and evidence[key] is None:
+            return False
+        # New weekdays in a reviewed template change are legitimate additions. Within
+        # the same revision an absent day can only return with recorded evidence.
+        return (selected_revision(data, series.id, day) != series.revision
+                or bool(evidence.get(key)) or day in existing)
+
+    return [row for row in occurrences if eligible(row['occurrence_on'])], omissions
 
 
 def select_following(selection, series, definition, from_on, ends_on, *, omissions, materialised, replacing=()):

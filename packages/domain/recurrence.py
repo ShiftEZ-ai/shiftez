@@ -829,7 +829,7 @@ def usable_occurrences(snapshot, location_id, assignment_type_id, definition, oc
                        *, omissions=None):
     """Filter resolved dates before materialisation and apply explicit opening overrides."""
     from .date_sets import prepare_date_sets
-    from .resources import closed_opening_days, explicit_override_intervals
+    from .resources import closed_intervals, closed_opening_days, explicit_override_intervals
     from .time import configured_duration_matches, within_duty_duration_limit
     from .validation import maximum_duration_minutes
 
@@ -837,7 +837,7 @@ def usable_occurrences(snapshot, location_id, assignment_type_id, definition, oc
     opening_calendars = snapshot.get('operating_calendars', {})
     calendars = [opening_calendars[cid] for cid in calendar_ids
                  if cid in opening_calendars and (
-                     opening_calendars[cid]['definition'].get('date_set_rules')
+                     omissions is not None or opening_calendars[cid]['definition'].get('date_set_rules')
                      or opening_calendars[cid]['definition'].get('overrides'))]
     type_definition = snapshot['types'][assignment_type_id]['definition']
 
@@ -860,7 +860,17 @@ def usable_occurrences(snapshot, location_id, assignment_type_id, definition, oc
                 return True
         if source is None:
             return False
-        omissions[occurrence['occurrence_on'].isoformat()] = source
+        # Re-evaluate every required interval without the proposed cause. This includes
+        # the source calendar's next winning rule or weekday and each resource's own hours.
+        for calendar, a, b in intervals:
+            if calendar.get('id') == source[1] and source[1] is not None:
+                rules = [r for r in calendar['definition']['date_set_rules'] if r['date_set_id'] != source[0]]
+                calendar = {**calendar, 'definition': {**calendar['definition'], 'date_set_rules': rules}}
+            if closed_intervals(calendar, a, b, data=snapshot):
+                return True
+        if (configured_duration_matches(type_definition, start, end, zone)
+                and within_duty_duration_limit(start, end, maximum, snapshot['organisation']['timezone'])):
+            omissions[occurrence['occurrence_on'].isoformat()] = source
         return True
 
     zone = snapshot['organisation']['timezone'] if type_definition.get('default_timing') else definition.timezone

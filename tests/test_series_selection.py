@@ -242,3 +242,83 @@ def test_group_editor_cannot_undo_a_selection_only_change(h):
     denied = h.command('coordinator', 'workspace.undo', {'reason': REASON}, w['id'], selected['revision'], status=403)
     assert denied['error']['code'] == 'ROTA_COORDINATOR_ONLY'
     assert set(snapshot(h, selected)['_series_selection']) == {series['id']}
+
+
+@pytest.mark.parametrize('legacy', [False, True])
+def test_expand_and_reconcile_keep_manual_gap_even_after_revision_change(h, legacy):
+    from .test_series_reconciliation import payload
+    series = template(h, days=(6, 0))
+    w = expand(h, h.workspace(), series)['workspace']
+    if legacy:
+        with transaction(h.app.state.engine, write=True) as db:
+            db.get(m.Workspace, w['id']).series_selection = None
+    removed, kept = h.detail(w)['shifts']
+    w = h.command('coordinator', 'shift.action', {'workspace_id': w['id'], 'shift_ids': [removed['id']],
+        'action': 'remove', 'reason': REASON}, revision=w['revision'])['workspace']
+    assert snapshot(h, w)['_series_selection'][series['id']]['omissions'] == {'2026-10-04': None}
+    other = template(h, days=(1,))
+    result = expand(h, h.refresh_draft_baseline(w), series, other)
+    assert result['created_count'] == 1
+    w = result['workspace']
+    assert [r['series_id'] for r in h.detail(w)['shifts']] == [series['id'], other['id']]
+    newer = amend_template(h, series, days=[{'weekday': d, 'start_time': '09:00', 'end_time': '13:00'}
+                                           for d in (6, 0, 2)])
+    w = h.refresh_draft_baseline(w)
+    trial = h.client('coordinator').post('/api/planner/preview', json={
+        'kind': 'series.reconcile', 'expected_revision': w['revision'],
+        'payload': payload(w, newer, from_on='2026-10-04')})
+    assert trial.status_code == 200, trial.text
+    applied = reconcile(h, w, newer, from_on='2026-10-04')
+    for counts in (trial.json()['counts'], applied):
+        assert (counts['created_count'], counts['updated_count']) == (1, 1)
+    after = h.detail(applied['workspace'])['shifts']
+    assert [r['occurrence_on'] for r in after] == ['2026-10-05', '2026-10-06', '2026-10-07']
+    assert after[0]['id'] == kept['id'] and after[0]['start'] != kept['start']
+
+
+def test_legacy_gap_cannot_gain_proof_from_a_new_holiday(h):
+    series = template(h, days=(6, 0))
+    w = expand(h, h.workspace(), series)['workspace']
+    removed, kept = h.detail(w)['shifts']
+    w = h.command('coordinator', 'shift.action', {'workspace_id': w['id'], 'shift_ids': [removed['id']],
+        'action': 'remove', 'reason': REASON}, revision=w['revision'])['workspace']
+    with transaction(h.app.state.engine, write=True) as db:
+        db.get(m.Workspace, w['id']).series_selection = None
+    holiday = date_set(h)
+    calendar = opening(h, holiday)
+    reviewed = reconcile(h, h.refresh_draft_baseline(w), series, from_on='2026-10-04')['workspace']
+    assert not omitted_by(snapshot(h, reviewed), series, date(2026, 10, 4), holiday['id'], calendar_id=calendar['id'])
+    update(h, 'date_sets', holiday, entries=[])
+    w = h.refresh_draft_baseline(reviewed)
+    assert expand(h, w, series, status=409)['error']['code'] == 'NO_NEW_OCCURRENCES'
+    result = reconcile(h, w, series, from_on='2026-10-04')
+    assert result['created_count'] == 0
+    assert [row['id'] for row in h.detail(result['workspace'])['shifts']] == [kept['id']]
+
+
+@pytest.mark.parametrize('other', ['service_week', 'resource_week', 'resource_override', 'partial_rule', 'same_calendar'])
+def test_only_credit_holiday_when_all_other_windows_fit(other):
+    data, series, definition = _opening_selection()
+    clinic = _opening_calendar('clinic')
+    clinic['definition']['date_set_rules'] = [{'date_set_id': 'holiday', 'windows': []}]
+    competitor = _opening_calendar('department')
+    if other.startswith('resource'):
+        data['department']['operating_calendar_id'] = None
+        data['resource_pools']['room'] = {'calendar_id': 'department'}
+        data['types'][series.assignment_type_id]['definition']['resources'] = [
+            {'resource_pool_id': 'room', 'units': 1, 'from_minute': 60, 'to_minute': 120}]
+    data['operating_calendars'] = {'clinic': clinic, 'department': competitor}
+    day = date(2026, 10, 4)
+    start = '09:00' if other.startswith('resource') else '08:00'
+    for opens, fits in [(start, True), ('10:00', False)]:
+        windows = [{'start_time': opens, 'end_time': '12:00'}]
+        if other == 'resource_override':
+            competitor['definition']['overrides'] = [{'on': day.isoformat(), 'windows': windows}]
+        elif other == 'partial_rule':
+            competitor['definition']['date_set_rules'] = [{'date_set_id': 'holiday', 'windows': windows}]
+        else:
+            target = clinic if other == 'same_calendar' else competitor
+            target['definition']['week'] = [{'weekday': 6, 'windows': windows}]
+        proof = {}
+        assert series_occurrences(data, series, definition, day, date(2026, 10, 5), omissions=proof) == []
+        assert proof == ({day.isoformat(): ['holiday', 'clinic']} if fits else {})

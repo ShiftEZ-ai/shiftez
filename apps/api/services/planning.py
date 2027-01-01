@@ -39,7 +39,7 @@ from . import reviews, swaps, schedule
 from .planning_preparation import command_compute, command_evaluate, command_id, command_time
 from .planning_groups import may_edit, require_change_authority
 from .rule_masks import rule_masks
-from .series_selection import clear_omissions, select_following
+from .series_selection import clear_omissions, reviewed_occurrences, select_following
 from .wishes import SETTLED, require_no_override_overlap
 
 MANUAL_PLACEMENT_BLOCKERS = frozenset({'PERSON_INACTIVE', 'UNAVAILABLE', 'EXTERNAL_ROTATION', 'RESTRICTION'})
@@ -4912,6 +4912,7 @@ def expand_series(db, actor, command):
         existing = {r.occurrence_on for r in previous}
         omissions = {}
         planned = series_occurrences(template_data, series, definition, start, end, omissions=omissions)
+        planned, omissions = reviewed_occurrences(template_data, series, previous, planned, omissions)
         occurrences = [row for row in planned if row['occurrence_on'] not in existing]
         if fault := series_left_out(db, actor, series, definition, occurrences):
             left_out.append(fault)
@@ -5004,6 +5005,7 @@ def reconcile_series(db, actor, command):
     omissions = {}
     occurrences = (series_occurrences(template_data, series, definition, start, end, omissions=omissions)
                    if series.active else [])
+    occurrences, omissions = reviewed_occurrences(template_data, series, previous, occurrences, omissions)
     planned = {row['occurrence_on']: row for row in occurrences}
     # Refuse ambiguity even if a future recurrence definition permits >1 per day.
     require(len(planned) == len(occurrences), "SERIES_AMBIGUOUS", "An occurrence date must have one unambiguous session", 409)

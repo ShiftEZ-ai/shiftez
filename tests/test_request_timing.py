@@ -10,7 +10,7 @@ import socket
 import sys
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 from fastapi import Request, Response
@@ -250,9 +250,13 @@ def test_open_failure_is_counted_without_exposing_destination(stream, collector,
 
 
 @pytest.fixture
-def guard(monkeypatch, collector):
-    """Exercise the real middleware and registered routes with an in-memory downstream reply."""
-    from apps.api import main
+def timing_app(monkeypatch, collector):
+    from apps.api import live, main
+
+    for name in ("configure", "attach", "listen", "detach"):
+        monkeypatch.setattr(live, name, Mock())
+    monkeypatch.setattr(main, "background_io", AsyncMock(return_value="done"))
+    monkeypatch.setattr(main, "signal", Mock(SIGTERM=15, SIGINT=2))
 
     senders = []
 
@@ -263,8 +267,23 @@ def guard(monkeypatch, collector):
 
     monkeypatch.setattr(main, "RequestTimings", capture_sender)
     monkeypatch.setenv("ROTA_REQUEST_TIMING_SOCKET", collector[0])
-    settings = Settings.from_env()
-    app = main.create_app(settings, engine=Mock())
+
+    def create():
+        app = main.create_app(Settings.from_env(), engine=Mock())
+        return app, senders[-1]
+
+    yield create
+    for sender in senders:
+        sender.close()
+
+
+@pytest.fixture
+def guard(monkeypatch, timing_app):
+    """Exercise the real middleware and registered routes with an in-memory downstream reply."""
+    from apps.api import main
+
+    app, _ = timing_app()
+    settings = app.state.settings
     dispatch, = (item.kwargs["dispatch"] for item in app.user_middleware if "dispatch" in item.kwargs)
 
     def request(path, *, method="GET", failure=None):
@@ -294,11 +313,7 @@ def guard(monkeypatch, collector):
 
         return asyncio.run(dispatch(Request(scope), downstream))
 
-    try:
-        yield request
-    finally:
-        for sender in senders:
-            sender.close()
+    return request
 
 
 @pytest.mark.parametrize(("path", "method", "failure", "message", "status", "route"), [
@@ -353,5 +368,121 @@ def test_disabled_by_default_does_not_create_sender(monkeypatch):
     monkeypatch.delenv("ROTA_REQUEST_TIMING_SOCKET", raising=False)
     settings = Settings.from_env()
     assert settings.request_timing_socket == ""
-    main.create_app(settings, engine=Mock())
+    app = main.create_app(settings, engine=Mock())
+    assert app.state.request_timing_receipt() is None
     factory.assert_not_called()
+
+
+async def run_lifespan(app, work=None, *, fail_ack=False):
+    async def receive():
+        if not sent:
+            return {"type": "lifespan.startup"}
+        if work:
+            await work()
+        return {"type": "lifespan.shutdown"}
+
+    async def send(message):
+        assert app.state.request_timing_receipt() is None
+        sent.append(message["type"])
+        if fail_ack and message["type"] == "lifespan.shutdown.complete":
+            raise RuntimeError("shutdown acknowledgement failed")
+
+    sent = []
+    await app({"type": "lifespan"}, receive, send)
+    assert sent == ["lifespan.startup.complete", "lifespan.shutdown.complete"]
+
+
+def test_clean_receipt_is_one_shot_and_per_sender(timing_app, collector):
+    app, stream = timing_app()
+    idle, _ = timing_app()
+    receipt = app.state.request_timing_receipt
+    assert receipt() is None
+
+    async def work():
+        stream.emit(**EVENT)
+        assert collector[1].recv(4096) == PACKET
+        assert receipt() is None
+
+    asyncio.run(run_lifespan(app, work))
+    asyncio.run(run_lifespan(idle))
+    assert idle.state.request_timing_receipt() == {"attempted": 0, "dropped": 0}
+    assert receipt() == {"attempted": 1, "dropped": 0}
+    assert receipt() is None
+    assert_empty(collector[1])
+
+
+def test_receipt_counts_invalid_failed_backoff_and_reconnected_sends(timing_app, monkeypatch, collector):
+    app, stream = timing_app()
+    sender = Mock()
+    sender.send.side_effect = [BlockingIOError(), 1, OSError()]
+
+    async def work():
+        stream.emit(**{**EVENT, "status": True})
+        stream.emit(**{**EVENT, "db_time_ms": -1})
+        with monkeypatch.context() as patch:
+            patch.setattr(request_timing, "socket", SimpleNamespace(
+                socket=lambda *_: sender, AF_UNIX=socket.AF_UNIX, SOCK_DGRAM=socket.SOCK_DGRAM))
+            stream.emit(**EVENT)  # backpressure
+            stream.emit(**EVENT)  # short send closes the socket
+            sender.close.assert_called_once_with()
+            assert app.state.request_timing_receipt() is None
+            stream.emit(**EVENT)  # backoff
+            patch.setattr(request_timing.time, "monotonic", lambda: 1)
+            stream.emit(**EVENT)  # failed send
+            assert sender.send.call_count == 3
+        monkeypatch.setattr(request_timing.time, "monotonic", lambda: 2)
+        stream.emit(**EVENT)  # reconnect
+        assert collector[1].recv(4096) == PACKET
+        assert_empty(collector[1])
+
+    asyncio.run(run_lifespan(app, work))
+    assert app.state.request_timing_receipt() == {"attempted": 7, "dropped": 6}
+
+
+def test_interrupted_or_failed_shutdown_never_certifies_counts(timing_app):
+    async def interrupt():
+        raise asyncio.CancelledError
+
+    app, _ = timing_app()
+    with pytest.raises(asyncio.CancelledError):
+        asyncio.run(run_lifespan(app, interrupt))
+    assert app.state.request_timing_receipt() is None
+    asyncio.run(run_lifespan(app))
+    assert app.state.request_timing_receipt() is None
+
+    app, _ = timing_app()
+    with pytest.raises(RuntimeError, match="acknowledgement failed"):
+        asyncio.run(run_lifespan(app, fail_ack=True))
+    assert app.state.request_timing_receipt() is None
+
+
+@pytest.mark.parametrize("in_flight", [False, True])
+def test_receipt_requires_request_drain_before_shutdown(timing_app, in_flight):
+    app, _ = timing_app()
+
+    async def scenario():
+        started, release = asyncio.Event(), asyncio.Event()
+
+        async def send(message):
+            if message["type"] == "http.response.start" and in_flight:
+                started.set()
+                await release.wait()
+
+        async def launch():
+            scope = {"type": "http", "method": "GET", "path": "/health/live",
+                     "headers": [(b"host", b"localhost")], "query_string": b""}
+            task = group.create_task(app(scope, AsyncMock(return_value={"type": "http.request"}), send))
+            if in_flight:
+                await started.wait()
+            else:
+                await task
+
+        async with asyncio.TaskGroup() as group:
+            await run_lifespan(app, launch)
+            if in_flight:
+                assert app.state.request_timing_receipt() is None
+                release.set()
+
+    asyncio.run(scenario())
+    expected = None if in_flight else {"attempted": 1, "dropped": 0}
+    assert app.state.request_timing_receipt() == expected

@@ -105,6 +105,18 @@ events. Invalid events, backpressure and collector failures increment a local co
 After connection errors the next request at least one second later can reconnect. A successful send
 does not confirm that the collector stored the event.
 
+For an instrumented synthetic run, use one fresh API process generation per phase. Stop admission,
+drain all work before ASGI shutdown, then call `app.state.request_timing_receipt()` in that process
+after the lifespan call returns and all work has stopped. A clean run yields two nonnegative integer
+counts once, for example `{"attempted": 7, "dropped": 1}`. Attempts include invalid events and
+reconnect backoff. Disabled, early, repeated or uncertain reads return `None`.
+
+The harness must track the process generation independently, capture its receipt before exit and
+verify a clean exit without restart. Reconcile independently counted expected completions with
+`attempted` and independently counted collector records with `attempted - dropped`. Reject missing
+or duplicate receipts, any mismatch or any loss for a lossless run. The receipt is in memory only
+and proves neither persistence nor live performance.
+
 ## Synthetic Departments
 
 Seed a fictional department of any size and shape into a fresh local instance (steps 3 and 4 above), for manual checks:

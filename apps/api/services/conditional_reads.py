@@ -41,17 +41,19 @@ def conditional_response(request, tag, *, cache_control="private, no-cache"):
     any large projection work.  The body hash helper below remains for projections whose
     stamp is not available until after their response has been built.
     """
-    return _conditional(request, {"ETag": tag, "Cache-Control": cache_control})
+    return conditional_headers(request, {"ETag": tag, "Cache-Control": cache_control})
 
 
 def json_cache_headers(tag, *, extra_vary=None, cache_control="private, no-cache"):
     """One semantic validator for gzip and identity, even before the body size is known."""
     vary = f"Cookie, Accept-Encoding, {extra_vary}" if extra_vary else "Cookie, Accept-Encoding"
+    if tag is None:
+        return {"Cache-Control": "no-store", "Vary": vary}
     return {"ETag": "W/" + tag.removeprefix("W/"), "Cache-Control": cache_control, "Vary": vary}
 
 
 def conditional_json_headers(request, tag, *, extra_vary=None):
-    return _conditional(request, json_cache_headers(tag, extra_vary=extra_vary))
+    return conditional_headers(request, json_cache_headers(tag, extra_vary=extra_vary))
 
 
 def if_none_match(request):
@@ -61,12 +63,18 @@ def if_none_match(request):
 def etag_matches(known, tag):
     if not known:
         return False
+    # A wildcard tests representation existence, even when no validator can be issued.
+    if known.strip() == "*":
+        return True
+    if tag is None:
+        return False
     opaque = tag.removeprefix("W/")
-    return known.strip() == "*" or any(part.strip().removeprefix("W/") == opaque for part in known.split(","))
+    return any(part.strip().removeprefix("W/") == opaque for part in known.split(","))
 
 
-def _conditional(request, headers):
-    if etag_matches(if_none_match(request), headers["ETag"]):
+def conditional_headers(request, headers):
+    """Apply If-None-Match to an authorized, existing representation."""
+    if etag_matches(if_none_match(request), headers.get("ETag")):
         return Response(status_code=304 if request.method in {"GET", "HEAD"} else 412, headers=headers)
     return headers
 

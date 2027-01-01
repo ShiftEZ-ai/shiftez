@@ -98,6 +98,7 @@ def test_revalidation_checks_current_access_scope_and_revision(client, reader, p
         assert response.status_code == 200 and response.headers["etag"] != tag
     reader.actor = replace(original, roles=frozenset())
     assert client.get(path, headers=headers).status_code == 403
+    assert client.get(path, headers={"If-None-Match": "*"}).status_code == 403
     reader.actor = original
     reader.revision += 1
     changed = client.get(path, headers=headers)
@@ -128,16 +129,21 @@ def test_query_scopes(client, reader, path, other):
     assert changed.status_code == 200 and changed.headers["etag"] != tag
 
 
-@pytest.mark.parametrize("path", [LISTS, COUNTS])
-def test_stale_rebuild_fallback_cannot_validate_a_new_revision(client, reader, path, monkeypatch):
-    first = client.get(path)
+def stall_category_rebuild(client, reader, monkeypatch):
     endpoint = next(route.endpoint for route in client.app.routes if getattr(route, "path", None) == "/api/catalogues")
     cache = getclosurevars(endpoint).nonlocals
     key, = (key for key in cache["list_cache"] if key[0] == reader.actor.department_id and key[-1] == "categories")
+    monkeypatch.setitem(cache["list_building"], key, SimpleNamespace(wait=lambda timeout: False))
+    return cache["list_cache"], key
+
+
+@pytest.mark.parametrize("path", [LISTS, COUNTS])
+def test_stale_rebuild_fallback_cannot_validate_a_new_revision(client, reader, path, monkeypatch):
+    first = client.get(path)
     reader.revision += 1
     reader.category.active = False
     with monkeypatch.context() as rebuild:
-        rebuild.setitem(cache["list_building"], key, SimpleNamespace(wait=lambda timeout: False))
+        stall_category_rebuild(client, reader, rebuild)
         stale = client.get(path, headers={"If-None-Match": first.headers["etag"]})
     assert stale.status_code == 200 and stale.content == first.content
     assert stale.headers["x-fmuc-stale"] == "1"
@@ -145,3 +151,35 @@ def test_stale_rebuild_fallback_cannot_validate_a_new_revision(client, reader, p
     current = client.get(path)
     assert current.status_code == 200 and current.content != first.content
     assert current.headers["etag"] != first.headers["etag"]
+
+
+def test_expired_counts_match_only_wildcard_without_a_validator(client, reader, monkeypatch):
+    first = client.get(COUNTS)
+    cache, key = stall_category_rebuild(client, reader, monkeypatch)
+    # Expire only the TTL, leaving the revision and the available rows unchanged.
+    monkeypatch.setitem(cache, key, (float("-inf"), *cache[key][1:]))
+    stale = client.get(COUNTS, headers={"If-None-Match": first.headers["etag"]})
+    assert stale.status_code == 200 and stale.content == first.content
+    projections = reader.projections
+    wildcard = client.get(COUNTS, headers={"If-None-Match": "*"})
+    assert wildcard.status_code == 304 and wildcard.content == b""
+    assert reader.projections == projections
+    for response in (stale, wildcard):
+        assert response.headers["x-fmuc-stale"] == "1" and "etag" not in response.headers
+        assert response.headers["cache-control"] == "no-store"
+        assert response.headers["vary"] == first.headers["vary"]
+
+
+def test_unavailable_work_limits_keep_stale_signal(client, reader, monkeypatch):
+    monkeypatch.setattr(rule_catalogue, "work_limits", lambda *args: None)
+    path = COUNTS + "&limits=true"
+    first = client.get(path)
+    assert first.status_code == 200 and first.json()["work_limits"] is None
+    assert "x-fmuc-stale" not in first.headers and "etag" not in first.headers
+    assert first.headers["cache-control"] == "no-store"
+    stall_category_rebuild(client, reader, monkeypatch)
+    reader.revision += 1
+    stale = client.get(path)
+    assert stale.status_code == 200 and stale.content == first.content
+    assert stale.headers.get("x-fmuc-stale") == "1"
+    assert stale.headers["cache-control"] == "no-store" and "etag" not in stale.headers

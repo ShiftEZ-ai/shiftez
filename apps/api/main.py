@@ -2015,7 +2015,7 @@ def create_app(settings: Settings | None = None, engine=None):
                 from .services import announcements
                 content_stamp, receipt_stamp = announcements.catalogue_stamp(
                     db, actor.department_id, catalogue_list_limit('department_content'))
-            from .services.conditional_reads import conditional_json_headers, revision_etag
+            from .services.conditional_reads import conditional_headers, conditional_json_headers, json_cache_headers, revision_etag
             if not counts_only:
                 # A partial reply omits the lists the caller already has, even at the same revision.
                 tag = revision_etag("catalogues-v6", actor.department_id, actor.identity_id, actor.person_id,
@@ -2064,7 +2064,7 @@ def create_app(settings: Settings | None = None, engine=None):
                             raise Problem(503, "CATALOGUE_BUSY",
                                           "The catalogue is still updating; try again")
                         # The prior fragment must never acquire the new revision's validator.
-                        stale_headers = {"X-FMUC-Stale": "1", "Cache-Control": "no-store"}
+                        stale_headers = {"X-FMUC-Stale": "1", **json_cache_headers(None)}
                 if hit is None:
                     try:
                         with shared_scope(db, actor):
@@ -2134,7 +2134,7 @@ def create_app(settings: Settings | None = None, engine=None):
                 tag = revision_etag("catalogue-counts", actor.department_id, actor.identity_id, actor.person_id,
                                     sorted(actor.roles), catalogue_access, reads_rules, sorted(requested_lists),
                                     active_only, versions.get('people'), dependency, counts, limits)
-                cached = stale_headers or conditional_json_headers(request, tag)
+                cached = conditional_headers(request, stale_headers or json_cache_headers(tag))
                 if isinstance(cached, Response):
                     return cached
                 projection = rule_catalogue.catalogue(db, actor, day=today, _stamp=dependency,
@@ -2146,7 +2146,7 @@ def create_app(settings: Settings | None = None, engine=None):
                 if limits and reads_rules:
                     answer['work_limits'] = rule_catalogue.work_limits(db, actor, today)
                     if answer['work_limits'] is None:  # it could not be counted: nobody keeps that, the next read asks again
-                        cached = {'Cache-Control': 'no-store'}
+                        cached = stale_headers or json_cache_headers(None)
                 return JSONResponse(answer, headers=cached)
             have = set((known or "").split(",")) if known is not None else set()
             sent = [kind for kind in lists if versions[kind] not in have]

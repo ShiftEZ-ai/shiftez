@@ -1,6 +1,6 @@
 // The Schedule's views, ranges and periods and what a session in them allows: known to the address, Home and the forms
 // without the views themselves (schedule.ts).
-import {grants,el,note,badge,formatDate,formatDay,plural,statusLabel} from './dom.js';
+import {reasonNote,grants,el,note,badge,formatDate,formatDay,plural,statusLabel} from './dom.js';
 import {keptAnswers,keptRead,pageReadSignal,request} from './api.js';
 import {addDays} from './planner_logic.js';
 import {AVAILABILITY_RANGE_MAX_DAYS} from './generated.js';
@@ -257,7 +257,7 @@ export function overlapChoice(o:Overlaps,zone:string,onChange:()=>void,legendTex
       date.addEventListener('input',()=>{chosen=true;input.checked=true;sync();draw();onChange();});draw();
       body.append(el('label',{class:'field sd-date'},el('span',{},'Takes over from'),dateInput(date)),words,track);
     }else if(d.mini)body.append(d.mini);
-    if(!x.available&&x.why)body.append(el('small',{class:'muted'},x.why));
+    if(!x.available&&x.why)body.append(reasonNote(x.why));
     const label=el('label',{class:'sd-option'+(x.available?'':' disabled')},input,body);
     input.addEventListener('change',()=>{sync();onChange();});
     return {x,input,label};

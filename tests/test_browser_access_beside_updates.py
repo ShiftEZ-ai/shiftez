@@ -17,7 +17,7 @@ from .test_browser_session_address import FRAMES
 pytestmark = pytest.mark.browser
 HOLDS = ['unconfirmed', 'saving', 'checking', 'manual-check', 'whole-loading', 'redraw', 'press']  # dom.ts STEP_HOLD_PRIORITY
 HOLD_STEP = """async reasons => {const {addStepHold} = await import(document.querySelector('script[type=module]').src.replace(/[^/]*$/, 'dom.js'));
-    for (const reason of reasons) addStepHold(document.querySelector('.rota-decisions [data-rota-step]'), reason, {why: 'Waits: ' + reason, shown: true});}"""
+    for (const reason of reasons) addStepHold(document.querySelector('.rota-decisions [data-rota-step]'), reason, {why: 'Waits: ' + reason});}"""
 
 
 def draft(h, page):

@@ -749,7 +749,7 @@ and a desktop window narrowed below it gets the same rule at once.
   click away. A choice with nothing to choose from yet says so under the field with its setup step (`missingSetup` in
   `setup_guide.ts`: the step's own button for someone who may set it up, "An admin sets these up" otherwise); an empty
   draft week names Add session (not the filters); a disabled Run says why before it is pressed (every disabled button
-  does: `button()` refuses `disabled` without `why`, and `disabledWhy` shows it as words after the button and its
+  does: `button()` refuses `disabled` without `why`, and `disabledWhy` shows it beside the button and as its
   description; a reason the control's place already says (first or last page, nothing changed, a run
   stopping) is its description for screen readers only, never shown twice); a list filtered to nothing
   offers Show all. An empty state is `empty()` (a page or section) or `emptyLine()` (a card, panel, popover or list):
@@ -757,6 +757,17 @@ and a desktop window narrowed below it gets the same rule at once.
   list with nothing in it shows its title and that one action; what the kind is for is behind the "?" beside the section's
   name, as above a full list. A line stays only where the name does not say what it is (`line` in `config_kinds.ts`:
   Resource pools, Scheduling groups, Contact types, Tags, Attachments) or for what the kind changes (`effect`).
+- **A reason is never loose text beside a control.** It has one of two forms, both from `dom.ts`:
+  - *Quiet*, in a toolbar (top bar, planner bar, Fix list bar), a table's row and any compact control: the held look, a
+    tip and the control's description. `notYet`, `addStepHold` and `roleAction` with `quiet` keep the control in place, so
+    the keyboard reaches its tip and a press or a tap says the words; `disabledWhy` with `quiet` disables it (hover and
+    description only), so use it only where the same words stand on the page too. The state itself is shown once, by its own mark (the footer's "Needs
+    a check" pill, its check clock, the failed-refresh banner). So Submit never moves the bar as a check starts and ends.
+  - *A contained note* (`reasonNote`, `.why-unavailable`: an icon, the words, a hairline edge on `--sub`), in a form's
+    footer, a dialog, a card, a panel, and where a control would be for someone who may use it. In a footer it leads and the
+    buttons keep the end.
+  - A toolbar shows the note for one thing only: a hold with its way out in it (Check the rota, Cancel merge, Open it).
+    `notYet` and `addStepHold` decide this from `more`, so a passive reason passed to them is never drawn.
 - A read that failed is never an empty state: "No … yet" is only what an answered read says. A read the server
   refuses (403) says "Not available for your role." as information, with no Retry; any other failure is an error with
   Retry inside the message. One builder: `readFailed()` in `dom.ts` (`tests/test_web_ssot_guards.py` keeps it so).

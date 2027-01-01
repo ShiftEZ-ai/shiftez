@@ -2,7 +2,7 @@
  *  a time; what else counts beside it; and what has to be settled. A rule about clinics and duties reads as a staffing
  *  table (wb_rules_sheet.ts). The rule's own table stays one press away. Nothing here works out which line wins: the
  *  server's answers are drawn (rule_catalogue.ts RuleLines). */
-import {el,button,badge,plural,keepFocus,popover,formatDate,type Child} from './dom.js';
+import {reasonNote,el,button,badge,plural,keepFocus,popover,formatDate,type Child} from './dom.js';
 import {lastIncludedDate} from './date_picker.js';
 import {markOpen,rowMark,type PanelPosition} from './side_panel.js';
 import {countsWhole,datesTip,tier,setsSafety,lineFacts,validText,numbersText,appliesWord,unitText,hasRunOut,endsIn,type Entry,type Issue,type LinesView,type RuleLines} from './rule_catalogue.js';
@@ -207,7 +207,7 @@ export function ruleLines(desk:RulesDesk,r:RuleLines,table:()=>LinesView):OpenLi
     keep.addEventListener('click',()=>desk.list().acknowledge(g));
     // A must can win over a wish, never the other way round: said where the choice is missing.
     const waits=r.editable?r.unsettled():'',held=r.editable&&(losesAMust(a,b)||losesAMust(b,a));
-    return [one(a,b,true),one(b,a,false),...(desk.list().canEdit?[keep]:[]),...(waits?[el('small',{class:'muted',role:'status'},waits)]:held?[el('small',{class:'muted'},'The mandatory number always counts.')]:[])];
+    return [one(a,b,true),one(b,a,false),...(desk.list().canEdit?[keep]:[]),...(waits?[reasonNote(waits,{role:'status'})]:held?[reasonNote('The mandatory number always counts.')]:[])];
   }
   function reveal(id:string){opened=id;const l=lineOf(id);if(!l||placeAt.get(e.id)===placeKey(l)&&(!held.has(id)||asTable.has(e.id)))return;placeAt.set(e.id,placeKey(l));refresh();}
   const setTable=(on:boolean)=>{on?asTable.add(e.id):asTable.delete(e.id);refresh();};

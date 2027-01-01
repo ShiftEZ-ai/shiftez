@@ -200,7 +200,7 @@ import {moreWords} from './dom.js';  // the one "+N" and its words (UX › contr
 import {MESSAGES_KEY} from './dom.js';  // the messages' key (issue 1408)
 import {panelSearch} from './dom.js';  // the one search box in a panel (UX › controls S10)
 import {couldntLoad,ROLE_REFUSED,showHoverOn,openCardTarget,typedWords,showTyped,closeDialog} from './dom.js';  // a failed read's words (DL-045)
-import {sessionBack,notYet,releaseHold,addStepHold,removeStepHold,hasStepHold,stepHoldEntry,configureStepHolds} from './dom.js';  // composable step holds (D59)
+import {sessionBack,reasonNote,sayReasonIn,notYet,releaseHold,addStepHold,removeStepHold,hasStepHold,stepHoldEntry,configureStepHolds} from './dom.js';  // composable step holds (D59)
 import {rotaOutdated} from './dom.js';  // one rota verdict
 import {ruleChangeLines} from './rule_changes.js';
 import {departmentDateTime} from './dom.js';  // a duty reminder's current start
@@ -328,7 +328,7 @@ const sendOnce=<T>(step:Parameters<typeof sending.get>[0],send:()=>Promise<T>):P
 const holdStep=(b:HTMLButtonElement,w:Row)=>{
   if(b.getAttribute('aria-disabled')==='true'&&!hasStepHold(b)){
     const tip=b.dataset.tip||'',since=Number(b.dataset.checkHold||0);
-    addStepHold(b,tip===WHOLE_LOADING?'whole-loading':'checking',{why:tip,shown:tip!==WHOLE_LOADING,checkSince:since,adopt:true});
+    addStepHold(b,tip===WHOLE_LOADING?'whole-loading':'checking',{why:tip,checkSince:since,adopt:true});
   }
   applyStepSaveHolds(b,String(w.id));
   if(!b.matches('[data-rota-step]')||hasStepHold(b))return b;
@@ -1890,7 +1890,7 @@ function sayFreshness(serial:number,changedPage:boolean,refreshed:boolean){
 /** A rota or its Fix list kept on screen after its refresh failed: the footer says so too, and no step (Submit, Approve,
  *  Publish) acts on it as current. The next draw that reads builds new ones. */
 function rotaMayBeOld(){
-  for(const b of document.querySelectorAll<HTMLElement>(STEP_BUTTONS))addStepHold(b,'stale',{why:'Couldn’t refresh this rota. Retry first.',shown:true});
+  for(const b of document.querySelectorAll<HTMLElement>(STEP_BUTTONS))addStepHold(b,'stale',{why:'Couldn’t refresh this rota. Retry first.'});
   // The footer of a rota has its pills; published days may have a count only.
   const old=()=>el('span',{class:'health-pill neutral','data-may-be-old':'',role:'status'},icon('clock'),'May be out of date');
   const footer=document.querySelector<HTMLElement>('.app-footer'),pills=footer?.querySelector<HTMLElement>('.health-pills');
@@ -1929,20 +1929,20 @@ function applyStepSaveHolds(b:HTMLElement,rotaId:string){
     const btn=button('Check the rota',act.run,'ghost small check-rota-btn');
     removeStepHold(b,'saving');
     if(stepHoldEntry(b,'checking')?.meta?.speculative)removeStepHold(b,'checking');
-    addStepHold(b,'unconfirmed',{why:'Couldn’t confirm whether your last change was saved.',shown:true,more:[' ',btn],action:act});
+    addStepHold(b,'unconfirmed',{why:'Couldn’t confirm whether your last change was saved.',more:[' ',btn],action:act});
     return;
   }
   removeStepHold(b,'unconfirmed');
   if(block?.kind==='saving'){
     // Drawn once per merge: a repaint must not take the focus from its Cancel.
     const way=block.way;
-    if(!way||stepHoldEntry(b,'saving')?.meta?.way!==way)addStepHold(b,'saving',{why:block.words,shown:true,
+    if(!way||stepHoldEntry(b,'saving')?.meta?.way!==way)addStepHold(b,'saving',{why:block.words,
       ...(way?{more:[' ',button(way.label,way.run,'ghost small')],action:{label:way.label,run:way.run},meta:{way}}:{})});
     if(b.matches('[data-step]')&&(deferringSaveCount.get(rotaId)||0)>0){
       const existing=stepHoldEntry(b,'checking');
       if(!existing||existing.meta?.speculative){
         const since=saveCheckClock.start(rotaId,Date.now());
-        addStepHold(b,'checking',{why:checkWait(since),shown:true,checkSince:since,meta:{speculative:true}});
+        addStepHold(b,'checking',{why:checkWait(since),checkSince:since,meta:{speculative:true}});
       }
     }
     return;
@@ -1955,7 +1955,7 @@ const holdCheckSteps=(rota=checkViewDraft()||workspaceId)=>{const since=saveChec
     if(rota&&id&&id!==rota)continue;
     if(hasStepHold(b,'checking'))continue;
     if(!hasStepHold(b))b.dataset.stepTip=b.dataset.tip||'';  // under another reason the tip is that reason's words
-    addStepHold(b,'checking',{why:checkWait(since),shown:true,checkSince:since});}};
+    addStepHold(b,'checking',{why:checkWait(since),checkSince:since});}};
 const holdSteps=()=>{
   const fallback=checkViewDraft()||workspaceId;
   for(const b of document.querySelectorAll<HTMLElement>(STEP_BUTTONS)){
@@ -3799,7 +3799,7 @@ const tickCheck=()=>{const held=document.querySelectorAll<HTMLElement>('[data-ch
   for(const b of held){
     const entry=stepHoldEntry(b,'checking');
     if(entry)addStepHold(b,'checking',{...entry,why:checkWait(Number(b.dataset.checkHold))});
-    else notYet(b,checkWait(Number(b.dataset.checkHold)),true);
+    else notYet(b,checkWait(Number(b.dataset.checkHold)));
   }};
 const startTick=()=>{if(!checkTicker)checkTicker=window.setInterval(tickCheck,1000);};
 /** Someone is mid-task (a dialog, a popover, a field, a session panel): a redraw would rebuild it under them. */
@@ -3916,11 +3916,11 @@ function sayCheckEnded(key:string,w:Row,job:Row|null|undefined,proof:ReturnType<
     if(waiting&&proof==='current'&&b.closest('.rota-decisions')){
       if(hasStepHold(b))removeStepHold(b,'checking');
       else if(!blocked)releaseHold(b,b.dataset.stepTip||'');
-      else notYet(b,blocked.words,true);
+      else notYet(b,blocked.words);
     }else if(hasStepHold(b)){
       // Scope #4137's ended check words strictly to the 'checking' reason (never overwriting 'saving'/'unconfirmed'/'redraw').
-      if(hadCheck||!waiting)addStepHold(b,'checking',{why:wait,shown:true});
-    }else notYet(b,blocked?.words||wait,true);}
+      if(hadCheck||!waiting)addStepHold(b,'checking',{why:wait});
+    }else notYet(b,blocked?.words||wait);}
   return true;
 }
 /** Set while an ended check's redraw waits for someone mid-task: asked at each mount (drawPage), before it is painted. */
@@ -5815,12 +5815,12 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
       press.footer=rotaHealth&&(kind==='counts'||kind==='checked')&&fresh&&w.validation_current===true&&!serverChecking(w.validation)&&
         (!fixSum||summaryMatchesCheck(fixSum,w))?{serial:mySerial,root:rotaHealth,workspace:w}:undefined;
     // #1436: a draft's Submit and Merge into rota… (data-step; Approve and Publish keep the stale-input path) wait while the latest revision has no
-    // complete check: held in place (D59 notYet), the reason beside them. A check under way "Waits for the rota check ·
+    // complete check: held in place (D59 notYet), the reason in their tip, description and press, never as words in the bar: the footer shows the state. A check under way "Waits for the rota check ·
     // m:ss" on the one clock; one that stopped, was cancelled or never ran "Needs a complete check".
     const pending=serverChecking(w.validation),since=saveCheckClock.since(String(w.id),w.validation?.stale_since,checkStarted);
     const waiting=['checking','provisional','waiting'].includes(kind)||kind!=='stalled'&&!cancelled&&!unfinished&&owned;
     const checkHold=reading||!draft||fresh&&!pending?'':waiting?checkWait(since):results?CHECK_RESULTS_WAIT:CHECK_INCOMPLETE;
-    if(checkHold){for(const b of workflow.querySelectorAll<HTMLElement>('[data-step]')){b.dataset.stepTip=b.dataset.tip||'';addStepHold(b,'checking',{why:checkHold,shown:true,checkSince:waiting?since:0});}}
+    if(checkHold){for(const b of workflow.querySelectorAll<HTMLElement>('[data-step]')){b.dataset.stepTip=b.dataset.tip||'';addStepHold(b,'checking',{why:checkHold,checkSince:waiting?since:0});}}
     // Overlaps: an archived published rota that keeps its days (nothing goes on until it is restored), an undecided
     // published rota on them, or competing drafts. All open the same overlap panel.
     const overlap=w.overlap||named?.overlap||work.find(r=>r.id===w.id)?.overlap;
@@ -8716,14 +8716,14 @@ function fixBar(data:WorkspaceData,openAuto?:(button:HTMLButtonElement)=>void){
   const submit=steps?compact(formButton('Submit for review…',()=>openStep(w,async open=>open(await knownDraft(data))),'secondary',{'data-busy':'Checking…','data-step':'','data-rota-step':'','data-step-rota':String(w.id)}),'send'):null;
   if(submit&&serverChecking(w.validation)){
     const running=autoChecking&&autoCheckKey.startsWith(`${w.id}:${w.revision}:`)&&!checkStalled(),since=saveCheckClock.since(String(w.id),w.validation?.stale_since,checkStarted);
-    notYet(submit,running?checkWait(since):CHECK_INCOMPLETE,true);
+    notYet(submit,running?checkWait(since):CHECK_INCOMPLETE);
     if(running){submit.dataset.checkHold=String(since);startTick();}}
   // #3846: a save checked in full whose results are still being read: Submit waits for them (it would check again).
-  else if(submit&&resultsLoading(w,true,w.validation_current===true))notYet(submit,CHECK_RESULTS_WAIT,true);
+  else if(submit&&resultsLoading(w,true,w.validation_current===true))notYet(submit,CHECK_RESULTS_WAIT);
   // A check of the draft already going without a partial stored check (the automatic check, a job the rota's list holds
   // or this page follows: checkObserved, such as another tab's whole-rota check): Submit waits for it, never asking for
   // a second one beside it (publishDialog).
-  else if(submit&&w.validation_current!==true&&checkObserved(String(w.id),Number(w.revision)))notYet(submit,checkWait(0),true);
+  else if(submit&&w.validation_current!==true&&checkObserved(String(w.id),Number(w.revision)))notYet(submit,checkWait(0));
   // A check of the draft on its way (Check again, or another Submit): Submit would ask for a second one.
   if(submit){const manual=manualRequests.get(w.id);if(manual)holdCheckButton(manual,submit);}
   const planning=planningOf(data);
@@ -10903,7 +10903,7 @@ function ruleSheet(policy:Row,title:string,{inForce=limitsInForce(),review,posit
         if(notifyWaiting([r],me?.identity_id,refresh)){await refresh();return;}
         // Said before the refresh, so its message carries the retirement's Undo (api.ts UNDO).
         notify(r.restored_ids?.length?`Rule retired. ${confirm.returned(r)}`:`Rule retired.${applies(policy)?' It no longer applies to rotas being planned.':''}`);await refresh();},'Retire rule',confirm.intro);},'ghost'),'trash'));
-    else if(policy.status==='active'&&permits(CAPABILITY.ADMIN,CAPABILITY.COORDINATOR))foot.append(el('span',{class:'hint'},'An approver retires rules.'));
+    else if(policy.status==='active'&&permits(CAPABILITY.ADMIN,CAPABILITY.COORDINATOR))foot.append(reasonNote('An approver retires rules.'));
     // A rule that was in force (not a declined proposal) can be restored; the server refuses when another rule replaced it.
     if(policy.status==='retired'&&policy.approved_by&&!policy._conversion_id&&may('policy.restore'))foot.append(compact(button('Restore…',async()=>{
       const confirm=await restoreConfirmation(policy,me?.identity_id,asks);
@@ -13529,11 +13529,11 @@ async function schedulingPanel(target:HTMLElement,data:WorkspaceData,editable:bo
   }
   const runnable=()=>editable&&!active&&!st().starting&&live.some(s=>!s.locked)&&typeof runScope()!=='string';
   const run=withIcon(button(TERMS.runAutoSchedule,()=>queue('generation'),'primary'),'play');
-  const runWhy=el('span',{class:'grow muted auto-why',role:'status'});
+  const runWhy=reasonNote('',{class:'auto-why',role:'status'});
   // Review maintenance: why Run (and Fill everything else) can't start, always in words; the scope's own words first.
   const runReason=()=>{if(runnable())return '';const w=editable&&!active?runScope():'',said=typeof w==='string'?w:st().scopeError;
     return said||(!editable?TERMS.cannotChangeRota:active||st().starting?TERMS.runGoing:live.length?'Every session is locked, so there is nothing to fill.':'This draft has no sessions, so there is nothing to fill.');};
-  const syncRun=()=>{const w=editable&&!active?runScope():'',said=typeof w==='string'?w:st().scopeError;disabledWhy(run,runReason(),[],runWhy);if(!run.disabled)runWhy.textContent=said;};
+  const syncRun=()=>{const w=editable&&!active?runScope():'',said=typeof w==='string'?w:st().scopeError;disabledWhy(run,runReason(),[],runWhy);if(!run.disabled)sayReasonIn(runWhy,said);};
   if(serial===renderSerial)autoRunSync=()=>{if(panel.isConnected)syncRun();else autoRunSync=null;};
   // Keep persistent setup controls (Search time, fairness, dates, footer actions) connected in place across refreshes
   // so a background load() never detaches and blurs an active field (issue 3781).
@@ -14055,7 +14055,7 @@ async function schedulingPanel(target:HTMLElement,data:WorkspaceData,editable:bo
           j.kind==='generation'&&full.status==='succeeded'&&nothingToApply(full)?el('small',{class:'run-why'},nothingWhy(full.result,keptExisting(full))):''),
         badge(state,tone),
         // The latest applied run whose Undo has gone says why (SR-27): a later edit is the draft's latest now.
-        full.status==='applied'&&editable&&full.id===lastApplied&&!undoable(full)&&!ahead(full)?el('small',{class:'muted run-no-undo','data-tip':'The draft changed after this run was applied'},'Undo not available'):'',
+        full.status==='applied'&&editable&&full.id===lastApplied&&!undoable(full)&&!ahead(full)?reasonNote('Undo not available',{class:'run-no-undo','data-tip':'The draft changed after this run was applied'}):'',
         undoable(full)?holdPress(button('Undo',async()=>{await sendOnce(`undo:${j.id}`,()=>command('workspace.undo',{reason:'Undo applied auto-schedule suggestions'},w.id,w.revision));await refresh();notify('Undone. The applied suggestions are off the draft.');},'secondary small',{'aria-label':`Undo ${what} of ${stamp(j.created_at)}`}),sending.get(`undo:${j.id}`),'Undoing…'):'',
         // A run still going shows where it is, not Review: Review is for a result reviewed.
         ['queued','running'].includes(j.status)?el('small',{class:'muted run-progress'},liveText)

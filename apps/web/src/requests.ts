@@ -1,7 +1,7 @@
 import {bidi,keptListFailed,hasAccess,CAPABILITY,capabilityForRole,roleForCapability,departmentToday} from './dom.js';
 import {availabilityEditForm,calendarProtectionPanel,leaveForms,runBulk,openChange,ruleReview} from './openers.js';
 import {lazy} from './lazy.js';
-import {readFailed,alive,unavailableNote,reportError} from './dom.js';  // a failed read: refused (403) or an error with Retry (maintenance)
+import {reasonNote,readFailed,alive,unavailableNote,reportError} from './dom.js';  // a failed read: refused (403) or an error with Retry (maintenance)
 /** Requests: leave, unavailability, weekly availability, wishes, swaps and other requests in one list with one status flow
  *. Staff see their own; coordinators and approvers review everyone's, waiting
  * first. The list reads GET /api/requests/all (paged and filtered on the server, with each request's schedule impact);
@@ -433,7 +433,7 @@ function newRequest(base:Context,kinds:KindChoice[],preset:string|undefined,duty
       }).catch(reportError);
     };
     void swaps?.then(o=>{if(o.assignments.length)return;
-      const input=group.querySelector<HTMLInputElement>('input[value=swap]'),why=el('small',{class:'muted',id:'request-kind-swap-why'},'No upcoming published duty to offer');
+      const input=group.querySelector<HTMLInputElement>('input[value=swap]'),why=reasonNote('No upcoming published duty to offer',{id:'request-kind-swap-why'});
       if(!input||input.checked)return;input.disabled=true;input.setAttribute('aria-describedby',why.id);input.closest('.request-kind')!.classList.add('disabled');input.closest('.request-kind')!.querySelector('.request-kind-text')!.append(why);},()=>{});
     const details=el('div',{class:'form-grid request-details'});
     let save:(()=>Promise<void>)|null=null,serial=0,label='Send request',submitting=false,why='Choose what you need first.';

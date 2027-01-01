@@ -112,7 +112,7 @@ export async function schedulingGroupsPage(target:HTMLElement,deps:GroupDeps){
       {key:'status',label:'Status',text:status,facet:status,cell:g=>el('span',{class:'ct-status '+(status(g)==='Active'?'on':'off')},status(g))}],
     defaults:{sort:['priority','asc']},
     // D-191 (DL-007): an owner or session editor sees Edit and Switch on/off, unavailable with the reason (planning.configure).
-    rowButtons:g=>{const edit=roleAction(formButton('Edit',()=>groupForm(g),'secondary small',{'aria-label':'Edit '+g.definition.name}),admin,hasStake(g),onlyHolders('planning.configure','change scheduling groups'));
+    rowButtons:g=>{const edit=roleAction(formButton('Edit',()=>groupForm(g),'secondary small',{'aria-label':'Edit '+g.definition.name}),admin,hasStake(g),onlyHolders('planning.configure','change scheduling groups'),[],undefined,true);
       return edit?[edit]:[];},
     rowActions:g=>{const toggle=roleMenuAction({label:g.definition.active===false?'Switch on':'Switch off',icon:(g.definition.active===false?'check':'close') as 'check'|'close',run:()=>switchGroup(g)},
         admin,hasStake(g),onlyHolders('planning.configure','change scheduling groups'));

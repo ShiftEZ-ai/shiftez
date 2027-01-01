@@ -1,4 +1,4 @@
-import {button,disabledWhy,el,iconButton,opens,plural,popover} from './dom.js';
+import {reasonNote,button,disabledWhy,el,iconButton,opens,plural,popover} from './dom.js';
 import {conditionBuilder,type ConditionField} from './conditions.js';
 import {STAFFING_COMBINATION_KIND as kind,STAFFING_COMBINATION_LIMITS as limits,type Conditions,type RuleLine,type StaffingCombinations} from './generated.js';
 
@@ -58,7 +58,7 @@ export function staffingCombinationEditor(line:RuleLine,fields:ConditionField[],
   const groupsBox=el('div',{class:'actions rc-combination-groups'});
   const region=el('div',{class:'rc-combination-scroll',role:'region','aria-label':'Most preferred first',tabindex:'0'});
   const status=el('span',{class:'sr-only',role:'status'});
-  const groupLimit=el('small',{class:'why-unavailable'}),rowLimit=el('small',{class:'why-unavailable'});
+  const groupLimit=reasonNote(''),rowLimit=reasonNote('');
   const incomplete=el('p',{class:'field-error',id:`staffing-incomplete-${line.id}`});
   const root=el('div',{class:'rc-combinations'},el('p',{class:'muted'},
     'Advisory. A session earns the score of the highest combination its people meet. The minimum and maximum above still bind.'),

@@ -49,9 +49,14 @@ def _objects(text):
 def test_button_refuses_a_disabled_state_without_a_reason():
     assert 'export type ButtonAttrs=Record<string,unknown>&({disabled?:undefined;why?:undefined}|{disabled:boolean;why:string});' in DOM
     assert "kind = 'secondary', attrs: ButtonAttrs = {}) {" in DOM
-    # The why is visible words right after the button and its description, shown only while it is disabled and not busy.
+    # The why is a contained note right after the button and its description, shown only while it is disabled and not busy.
     assert "attributeFilter:['disabled','aria-busy']" in DOM
-    assert "b.setAttribute('aria-describedby'" in DOM and "class:'why-unavailable'" in DOM
+    assert "b.setAttribute('aria-describedby'" in DOM and "class:`why-unavailable " in DOM
+
+
+def test_a_reason_is_built_only_by_the_shared_note():
+    # Loose words beside a control are how "Needs a complete check" came to float in the Schedule's bar.
+    assert not [p.name for p in sorted(SRC.glob('*.ts')) if p.name != 'dom.ts' and 'why-unavailable' in p.read_text(encoding='utf-8')]
 
 
 def test_no_button_is_built_disabled_without_its_reason():
@@ -73,7 +78,7 @@ def test_a_rule_waiting_for_approval_says_why_and_offers_open_it():
     assert "const add:HTMLButtonElement|null=editable?button('+ New line'" in CATALOGUE
     assert ":blocked?disabledWhy(button('+ New line'" not in CATALOGUE
     # The Rules list: Propose says why; the rule page keeps the DEV omission for "+ New line" while waiting.
-    assert 'disabledWhy(proposeBtn,n?\'\':TERMS.nothingToPropose)' in TREE
+    assert "syncPropose(proposeBtn,n,n?bench?.held():'');" in TREE and "syncPropose(proposeBtn,n,blocked||refusal(),openIt());" in CATALOGUE
     assert "`${e.name} already has a change waiting for approval`" in TREE and "button('Open it',()=>proposalPanel(" in TREE
 
 

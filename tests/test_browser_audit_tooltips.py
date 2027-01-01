@@ -579,3 +579,42 @@ def test_side_panel_escape_is_not_blocked_by_outside_or_passive_hover_help(brows
         expect(panel).to_have_count(0)
     finally:
         context.close()
+
+
+@pytest.mark.parametrize('width', [320, 390])
+def test_a_phone_reads_every_reason_by_tap_and_none_overflows(browser, live_server, width):
+    """A tap shows no tip: a held control says its reason when tapped and does nothing else, one with a way out draws both
+    beside it, and a disabled one draws its reason. Each note wraps inside the page."""
+    context, page = sign_in(browser, live_server, 'staff', {'width': width, 'height': 844}, has_touch=True, is_mobile=True)
+    try:
+        navigate(page, 'requests')
+        page.evaluate("""async () => {
+          const {el, button, notYet, addStepHold, disabledWhy} = await window.importBundle('dom.js');
+          window.pressed = [];
+          const act = name => button(name, () => {window.pressed.push(name);});
+          const waits = act('Waiting step'), stuck = act('Stuck step'), send = act('Send form');
+          document.querySelector('#main').prepend(el('div', {id: 'reason-fixture'}, el('div', {class: 'actions'}, waits), el('div', {class: 'actions'}, stuck),
+            el('div', {class: 'form-footer'}, act('Cancel form'), send)));
+          notYet(waits, 'Needs a complete check');
+          addStepHold(stuck, 'unconfirmed', {why: 'Couldn’t confirm whether your last change was saved.', more: [' ', act('Check the rota')]});
+          disabledWhy(send, 'Choose the person, the dates and the clinic this synthetic request is for before you send it.');
+        }""")
+        fixture = page.locator('#reason-fixture')
+        notes = fixture.locator('.why-unavailable:not(.sr-only)')
+        expect(notes).to_have_count(2)  # the passive hold draws none
+        for note in notes.all():
+            expect(note.locator('.icon').first).to_be_visible()
+            assert note.evaluate("""n => {const r = n.getBoundingClientRect();
+                return r.left >= 0 && r.right <= innerWidth && n.scrollWidth <= n.clientWidth + 1 && n.scrollHeight <= n.clientHeight + 1;}""")
+        assert page.evaluate('document.documentElement.scrollWidth <= innerWidth + 1')
+        waits = fixture.get_by_role('button', name='Waiting step', exact=True)
+        expect(waits).to_have_accessible_description('Needs a complete check')
+        waits.tap(force=True)  # Playwright otherwise waits for a held control to open
+        expect(page.locator('#toast-tray .toast').filter(has_text='Needs a complete check')).to_have_count(1)
+        assert page.evaluate('window.pressed') == []
+        way_out = notes.get_by_role('button', name='Check the rota', exact=True)
+        assert way_out.bounding_box()['height'] >= 24  # WCAG 2.2 target size
+        way_out.tap()
+        assert page.evaluate('window.pressed') == ['Check the rota']
+    finally:
+        context.close()

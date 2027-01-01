@@ -156,7 +156,8 @@ async function inspect(id,roles){{
     dom.closePopover();
   }}
   const res={{
-    edit:edit?{{present:true,disabled:!!edit.disabled,why:described(host,edit)}}:{{present:false,disabled:false,why:''}},
+    // A row's Edit is held in place (aria-disabled): its reason is a tip and a description, not words on every row.
+    edit:edit?{{present:true,held:edit.getAttribute('aria-disabled')==='true',tip:edit.dataset.tip||'',why:described(host,edit)}}:{{present:false,held:false,tip:'',why:''}},
     switchItem,
   }};
   host.remove();
@@ -173,12 +174,12 @@ process.exit(0);
     assert out.returncode == 0, out.stdout[-1000:] + out.stderr[-2000:]
     got = json.loads(out.stdout.strip().splitlines()[-1])
     expected_why = 'Only Admins change scheduling groups.'
-    assert got['admin']['edit'] == {'present': True, 'disabled': False, 'why': ''}
+    assert got['admin']['edit'] == {'present': True, 'held': False, 'tip': '', 'why': ''}
     assert got['admin']['switchItem'] is not None and got['admin']['switchItem']['disabled'] is False
     for stakeholder in ('owner', 'coEditor'):
-        assert got[stakeholder]['edit'] == {'present': True, 'disabled': True, 'why': expected_why}
+        assert got[stakeholder]['edit'] == {'present': True, 'held': True, 'tip': expected_why, 'why': expected_why}
         assert got[stakeholder]['switchItem'] is not None
         assert got[stakeholder]['switchItem']['disabled'] is True
         assert expected_why in got[stakeholder]['switchItem']['text']
-    assert got['bystander']['edit'] == {'present': False, 'disabled': False, 'why': ''}
+    assert got['bystander']['edit'] == {'present': False, 'held': False, 'tip': '', 'why': ''}
     assert got['bystander']['switchItem'] is None

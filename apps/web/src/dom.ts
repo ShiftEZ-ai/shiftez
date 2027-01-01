@@ -1640,16 +1640,22 @@ export function menuItem(label: string, name: IconName, action: () => unknown, a
 }
 /** The shared reason for a control that cannot be used now. */
 export const PAGE_WHY={first:'This is the first page.',last:'This is the last page.'} as const;
-const quietWhy=(why:string)=>why===PAGE_WHY.first||why===PAGE_WHY.last||why===TERMS.nothingChanged||why===TERMS.nothingToPropose||why===TERMS.keepBestStopped;
+const quietWhy=(why:string)=>why===PAGE_WHY.first||why===PAGE_WHY.last||why===TERMS.nothingChanged||why===TERMS.keepBestStopped;
+/** A reason that stays on the page, always as one contained mark (icon, words, then its way out), never bare words beside
+ *  a control: the one look for `disabledWhy`'s reason and for a line that stands where a control would be. */
+export const reasonNote=(why:string,attrs:Record<string,unknown>={})=>{const {class:cls,...rest}=attrs,n=el('small',{class:`why-unavailable ${cls||''}`.trim(),...rest});sayReasonIn(n,why);return n;};
+/** Says `why` in a reasonNote drawn before ('' empties it, and an empty one draws nothing). */
+export const sayReasonIn=(n:HTMLElement,why:string,more:Child[]=[])=>n.replaceChildren(...(why?[icon('notice'),why,...more]:[]).filter((x):x is Node|string=>x instanceof Node||typeof x==='string'&&!!x));
 const whyOf=new WeakMap<HTMLElement,HTMLElement>();
 type Disableable=HTMLButtonElement|HTMLInputElement;
 function sayWhy(b:HTMLElement,why:string,more:Child[]=[],at?:HTMLElement,quiet=false){
-  let hint=at||whyOf.get(b);if(!hint){hint=el('small',{class:'why-unavailable'});whyOf.set(b,hint);}
+  let hint=at||whyOf.get(b);if(!hint){hint=reasonNote('');whyOf.set(b,hint);}
   hint.id||=`why-${++fieldSequence}`;
   const ids=(b.getAttribute('aria-describedby')||'').split(' ').filter(x=>x&&x!==hint!.id);
-  hint.replaceChildren(...(why?[why,...more]:[]).filter((x):x is Node|string=>x instanceof Node||typeof x==='string'&&!!x));
+  quiet||=!at&&quietWhy(why);
+  if(quiet)hint.replaceChildren(why);else sayReasonIn(hint,why,more);
   // A reason anyone can see from the control itself (a pager's end, an untouched form) is its description only, never words beside it.
-  if(!at){hint.hidden=!why;hint.classList.toggle('sr-only',quiet||quietWhy(why));}
+  if(!at){hint.hidden=!why;hint.classList.toggle('sr-only',quiet);}
   if(why)ids.push(hint.id);if(ids.length)b.setAttribute('aria-describedby',ids.join(' '));else b.removeAttribute('aria-describedby');
   if(at)return;
   const place=()=>{if(!hint!.isConnected&&hint!.parentElement!==b.parentElement&&b.parentElement)b.after(hint!);};place();
@@ -1675,11 +1681,12 @@ function because<T extends Disableable>(b:T,why:string,more:Child[]=[],at?:HTMLE
 }
 /** Each held control's reason now: a press says the words it is described with at that moment. */
 const heldWhy=new WeakMap<HTMLElement,{why:string;more?:Child[];action?:{label:string;run:()=>unknown}}>();
-function applyNotYet<T extends HTMLElement>(n:T,why:string,shown=false,more:Child[]=[],action?:{label:string;run:()=>unknown}):T{
+function applyNotYet<T extends HTMLElement>(n:T,why:string,more:Child[]=[],action?:{label:string;run:()=>unknown}):T{
   n.setAttribute('aria-disabled','true');n.dataset.tip=why;if(n instanceof HTMLInputElement)n.readOnly=true;
-  // A menu item's reason is its tip and its press (a menu holds only items). `shown`: the reason is beside it in words
-  // (a rota step waiting for its check), never in a live region.
-  if(!n.matches('[role^=menuitem]')){sayWhy(n,why,more);whyOf.get(n)!.classList.toggle('sr-only',!shown);}
+  // A menu item's reason is its tip and its press (a menu holds only items). Beside the control it is drawn only with its
+  // way out (`more`: Check the rota, Cancel merge); one that only waits is its tip, its description and its press, and the
+  // footer shows the state itself. Never in a live region.
+  if(!n.matches('[role^=menuitem]'))sayWhy(n,why,more,undefined,!more.length);
   // Held again (its reason moved on, e.g. the check started): the words change, the one press listener stays.
   const held=heldWhy.has(n);heldWhy.set(n,{why,more,action});if(held)return n;
   // Capture, on the control itself: before its own click handler (and the footer's delegated one), which never runs.
@@ -1691,16 +1698,17 @@ function applyReleaseHold(n:HTMLElement,tip:string){
   if(tip)n.dataset.tip=tip;else delete n.dataset.tip;
 }
 /** A control in place but not usable yet (DL-007; D59: the whole rota still loading): aria-disabled, so it keeps its
- *  focus and its tip, with `why` as its description; a press only says why again and never runs later. A field is
- *  read-only meanwhile. A temporary button hold can be released in place. */
-export function notYet<T extends HTMLElement>(n:T,why:string,shown=false,more:Child[]=[],action?:{label:string;run:()=>unknown}):T{
+ *  focus and its tip, with `why` as its description; a press only says why again and never runs later. `more` (a button
+ *  that ends the wait) draws the reason beside it too. A field is read-only meanwhile. A temporary button hold can be
+ *  released in place. */
+export function notYet<T extends HTMLElement>(n:T,why:string,more:Child[]=[],action?:{label:string;run:()=>unknown}):T{
   const map=stepHoldsMap.get(n);
   if(map&&map.size){
-    map.set('existing',{why,shown,more,action,priority:100});
+    map.set('existing',{why,more,action,priority:100});
     syncStepHolds(n);
     return n;
   }
-  return applyNotYet(n,why,shown,more,action);
+  return applyNotYet(n,why,more,action);
 }
 /** Releases a temporary hold without replacing the control or its focus. */
 export function releaseHold(n:HTMLElement,tip:string){
@@ -1719,7 +1727,7 @@ export function holdPress(b:HTMLButtonElement,run:Promise<unknown>|undefined,wor
   if(!run||b.disabled||b.getAttribute('aria-disabled')==='true')return b;  // held for a reason of its own: that one is said
   const was=[...b.childNodes];
   b.classList.add('is-busy');b.setAttribute('aria-busy','true');b.replaceChildren(el('span',{class:'spinner','aria-hidden':'true'}),words);
-  addStepHold(b,'press',{why:words,shown:false,priority:80});
+  addStepHold(b,'press',{why:words,priority:80});
   const free=()=>{b.replaceChildren(...was);b.classList.remove('is-busy');b.removeAttribute('aria-busy');removeStepHold(b,'press');};
   void run.then(free,free);return b;
 }
@@ -1728,8 +1736,7 @@ export function holdPress(b:HTMLButtonElement,run:Promise<unknown>|undefined,wor
  *  and pressing while held always announces the active reason in words (never silently swallowed). */
 export type StepHoldEntry={
   why:string;
-  /** Whether the reason is shown visibly beside the control (`false` matches `notYet`: tip + click announcement only). */
-  shown?:boolean;
+  /** Its way out (a space, then a button): the reason is then drawn beside the control, else it is only its tip, description and press. */
   more?:Child[];
   action?:{label:string;run:()=>unknown};
   /** Lower number wins when multiple reasons are active (defaults: unconfirmed=10, saving=20, checking=30, manual-check=40, whole-loading=50, redraw=60, press=80). */
@@ -1775,7 +1782,7 @@ function syncStepHolds(b:HTMLElement){
   const entry=map.get(picked)!;
   // The reason on show stays as it is while another one comes or goes behind it: drawn again, its button beside this one
   // (Cancel merge) would lose the focus, or the press it is held with.
-  if(saidHold.get(b)!==entry){saidHold.set(b,entry);applyNotYet(b,entry.why,entry.shown??false,entry.more,entry.action);}
+  if(saidHold.get(b)!==entry){saidHold.set(b,entry);applyNotYet(b,entry.why,entry.more,entry.action);}
   stepHoldSyncHook?.(b,picked,entry);
 }
 export function addStepHold(b:HTMLElement,reason:string,entry:string|StepHoldEntry):void{
@@ -1787,8 +1794,7 @@ export function addStepHold(b:HTMLElement,reason:string,entry:string|StepHoldEnt
     // Preserve any pre-existing non-step-hold aria-disabled reason (e.g. sessionsHeld on .primary) unless adopting it.
     if(!normalized.adopt&&b.getAttribute('aria-disabled')==='true'&&b.getAttribute('aria-busy')!=='true'){
       const prev=heldWhy.get(b);
-      const shown=!!whyOf.get(b)&&!whyOf.get(b)!.classList.contains('sr-only');
-      map.set('existing',{why:prev?.why||b.dataset.tip||'',shown,more:prev?.more,action:prev?.action,priority:100});
+      map.set('existing',{why:prev?.why||b.dataset.tip||'',more:prev?.more,action:prev?.action,priority:100});
     }
   }
   map.set(reason,normalized);
@@ -1811,16 +1817,17 @@ export function stepHoldReasons(b:HTMLElement):string[]{
 export function stepHoldEntry(b:HTMLElement,reason:string):StepHoldEntry|undefined{
   return stepHoldsMap.get(b)?.get(reason);
 }
-/** A disabled control's reason is referenced by aria-describedby (visible beside it by default, or sr-only with a hover
- *  tip when `quiet` is set for compact controls such as row selection checkboxes). */
+/** A disabled control's reason is referenced by aria-describedby (a contained note beside it by default, or
+ *  sr-only with a hover tip when `quiet` is set: a toolbar, a table row, a compact control). */
 export function disabledWhy<T extends Disableable>(b:T,why:string,more:Child[]=[],at?:HTMLElement,quiet=false):T{
   b.disabled=!!why;return because(b,why,more,at,quiet);
 }
 /** An action a role can never take, decided here for every screen (DESIGN.md › Interaction contract): a reader who may
  *  take it gets it; one with a stake in the record (owner, co-editor or assignee) sees it disabled with `why` in words;
- *  anyone else does not see it. */
+ *  anyone else does not see it. `quiet` (a table's row): held in place instead, so the same words are not drawn on every
+ *  row, and the keyboard still reaches the button and its tip. */
 export function roleAction<T extends Disableable>(b:T,may:boolean,stake:boolean,why:string,more?:Child[],at?:HTMLElement,quiet?:boolean):T|null{
-  return may?b:stake?disabledWhy(b,why,more,at,quiet):null;
+  return may?b:!stake?null:quiet?notYet(b,why):disabledWhy(b,why,more,at);
 }
 /** Menu-item sibling of `roleAction`: keeps the item when `may`, returns it disabled with `why` as its hint when the
  *  reader has a stake, or `null` when they have none. */

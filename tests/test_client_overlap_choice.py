@@ -14,7 +14,7 @@ WHY = 'The published rota already covers every day of this one'
 def text(client_modules, options):
     o = {'starts_on': '2027-02-14', 'ends_on': '2027-02-21', 'publications': [PUB], 'drafts': [], 'conflict': True,
          'options': options}
-    script = (GLOBALS + FAKE_DOM + "N.prototype.addEventListener=function(){};Object.defineProperty(N.prototype,'style',{get(){return this._s||(this._s={setProperty(){}});}});"
+    script = (GLOBALS + FAKE_DOM + "document.createElementNS=(_,tag)=>document.createElement(tag);N.prototype.addEventListener=function(){};Object.defineProperty(N.prototype,'style',{get(){return this._s||(this._s={setProperty(){}});}});"
               "const cl=Object.getOwnPropertyDescriptor(N.prototype,'classList');Object.defineProperty(N.prototype,'classList',{get(){const c=cl.get.call(this);c.toggle=(k,on)=>{(on??!c.contains(k))?c.add(k):c.remove(k);};return c;}});"
               f"const m=await import({json.dumps((client_modules / 'schedule.js').as_uri())});"
               "const o=JSON.parse(process.argv[1]);console.log(JSON.stringify(m.overlapChoice(o,'UTC',()=>{}).root.textContent));")

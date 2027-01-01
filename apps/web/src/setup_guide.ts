@@ -1,4 +1,4 @@
-import {CAPABILITY,el,icon,button,closeDialog,grants,type Capability,type IconName,type Permission,emptyLine,unavailableNote,departmentToday,footerStatus,plural,namesWords,notify,weekOrder,weekdayNames,WEEKDAYS,WEEKEND_DAYS,helpButton} from './dom.js';import {openOnce} from './table_view.js';
+import {reasonNote,CAPABILITY,el,icon,button,closeDialog,grants,type Capability,type IconName,type Permission,emptyLine,unavailableNote,departmentToday,footerStatus,plural,namesWords,notify,weekOrder,weekdayNames,WEEKDAYS,WEEKEND_DAYS,helpButton} from './dom.js';import {openOnce} from './table_view.js';
 import {askFirst,closeDock,dockPanel} from './side_panel.js';
 import {closePicker,selectEmptyState} from './picker.js';
 import {TERMS} from './terms.js';
@@ -286,9 +286,7 @@ export function setupGuidePage(target:HTMLElement,steps:SetupStep[],health:Healt
           // The next step says what it is for; every other one says it behind "?".
           isCurrent?null:helpButton(`About ${s.title}`,s.why)),
         isCurrent?el('p',{},s.why):null,isDone?null:s.ask?.()||null,
-        !s.go?(isDone
-          ?el('div',{class:'actions'},el('small',{class:'muted setup-admin-only'},s.doneOwnerNote||s.ownerNote||'An admin manages this'))
-          :el('p',{class:'muted setup-admin-only'},s.ownerNote||'An admin sets this up.')):isCurrent||!isDone?el('div',{class:'actions'},button(s.goLabel,s.go,isCurrent?'primary':'secondary'),
+        !s.go?el('div',{class:'actions'},reasonNote(isDone?s.doneOwnerNote||s.ownerNote||'An admin manages this':s.ownerNote||'An admin sets this up.',{class:'setup-admin-only'})):isCurrent||!isDone?el('div',{class:'actions'},button(s.goLabel,s.go,isCurrent?'primary':'secondary'),
           // Bulk onboarding sits on the step it speeds up; once people exist, People has the same import button.
           s.id==='people'&&importStaff?button('Import spreadsheet',importStaff,'ghost'):null):el('div',{class:'actions'},button('Review',s.go,'ghost',{'aria-label':'Review '+s.title})))));
   });
@@ -303,7 +301,7 @@ export function setupGuidePage(target:HTMLElement,steps:SetupStep[],health:Healt
     el('div',{},el('div',{class:'setup-hero'},ring,el('h2',{},heroTitle)),list),
     el('aside',{class:'setup-aside'},el('section',{class:'panel setup-health'},el('h3',{},'Data health'),
       ...(healthNote?[healthNote]:[]),
-      fixes?el('ul',{class:'health-list'},...health.map(i=>el('li',{},el('div',{},el('strong',{},`${i.count} · ${i.title}`),i.detail?el('small',{class:'muted'},i.detail):null),i.fix?button(i.fixLabel,i.fix,'secondary small'):el('small',{class:'muted'},i.ownerNote||'An admin fixes this'))))
+      fixes?el('ul',{class:'health-list'},...health.map(i=>el('li',{},el('div',{},el('strong',{},`${i.count} · ${i.title}`),i.detail?el('small',{class:'muted'},i.detail):null),i.fix?button(i.fixLabel,i.fix,'secondary small'):reasonNote(i.ownerNote||'An admin fixes this'))))
         :healthNote?'':emptyLine(checked?'Nothing missing today: everyone has a rank and a clinic and no rule is waiting.'
           :'No rule is waiting. People without a rank or clinic show here once there are ranks, services and people.'))))
     ,footerStatus(el('span',{class:'muted'},setupFooterText(steps))));

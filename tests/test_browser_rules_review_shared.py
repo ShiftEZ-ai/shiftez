@@ -7,7 +7,7 @@ from datetime import date, timedelta
 import pytest
 from playwright.sync_api import expect
 
-from .test_browser import browser, live_server, navigate, sign_in  # noqa: F401
+from .test_browser import browser, live_server, keyboard_focus, navigate, sign_in  # noqa: F401
 from .test_browser_audit_attention_layout import view
 from .test_browser_rule_catalogue import catalogue_rule, flag, line
 
@@ -52,7 +52,13 @@ def test_a_disabled_propose_says_why_and_opens_the_waiting_change(browser, live_
         listed = page.locator('.topbar').get_by_role('button', name='Propose', exact=True)
         expect(listed).to_be_disabled()
         assert 'Nothing to propose yet' in _description(listed)
-        expect(page.locator('.topbar .why-unavailable').filter(has_text='Nothing to propose yet')).to_be_visible()
+        # Its words are not drawn in the bar, so the keyboard reaches them as its tip, and a press says them and opens nothing.
+        keyboard_focus(listed)
+        expect(listed).to_be_focused()
+        expect(page.get_by_role('tooltip')).to_have_text('Nothing to propose yet: change a line first.')
+        page.keyboard.press('Enter')
+        expect(page.locator('#toast-tray .toast').filter(has_text='Nothing to propose yet')).to_have_count(1)
+        expect(page.locator('dialog[open]')).to_have_count(0)
     finally:
         context.close()
 

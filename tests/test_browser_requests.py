@@ -1546,6 +1546,9 @@ def test_new_request_is_names_only_and_a_phone_keeps_the_fields_at_the_top(brows
         swap = dialog.get_by_role('radio', name='Swap a duty')
         expect(swap).to_be_disabled()
         expect(swap).to_have_accessible_description('No upcoming published duty to offer')
+        # Its reason is on the page (a tap shows no tip), whole and inside the dialog.
+        assert dialog.locator('#request-kind-swap-why').evaluate("""n => {const r = n.getBoundingClientRect(), d = n.closest('dialog').getBoundingClientRect();
+            return r.width > 0 && r.left >= d.left && r.right <= d.right && n.scrollWidth <= n.clientWidth + 1;}""")
         dialog.get_by_role('radio', name='Leave', exact=True).check()
         expect(dialog.get_by_label('Type', exact=True)).to_be_in_viewport()
         expect(dialog.get_by_role('radio', name='Wish')).to_be_hidden()  # the chooser keeps only the chosen kind

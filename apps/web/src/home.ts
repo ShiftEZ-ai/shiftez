@@ -1108,7 +1108,7 @@ function noticeBody(item:{id:string;name?:string;description?:unknown}):{text:HT
 
 /** "I acknowledge" on a notice that requires it; afterwards a quiet "Acknowledged". */
 function acknowledgeNotice(item:Row,after=()=>{}){
-  const done=()=>el('small',{class:'muted home-notice-ack'},'Acknowledged');
+  const done=()=>badge('Acknowledged','neutral','home-notice-ack',{icon:'check'});
   if(!item.acknowledgement_required)return null;
   if(item.receipt?.acknowledged_at)return done();
   const b=button('I acknowledge',async()=>{

@@ -1284,7 +1284,7 @@ const overlap=el('button',{class:'health-pill warn'},'1 overlap');overlap.datase
 const score=el('button',{class:'health-pill neutral'},'63 score');
 const footer=el('div',{class:'app-footer'},el('div',{class:'health-pills fix-pills'},old,score,line,overlap));
 const submit=el('button',{'data-tip':'Check it first'},'Submit for review…');submit.dataset.stepTip='Check it first';
-notYet(submit,'Waits for the rota check · 1:30',true);submit.dataset.checkHold='1';
+notYet(submit,'Waits for the rota check · 1:30');submit.dataset.checkHold='1';
 const field=el('input',{});
 document.body.append(footer,el('div',{class:'rota-decisions'},submit),field);mirror(document.body);field.focus();
 // `on(fingerprint, input revision)`: a copy of revision 5 as drawn or as held.
@@ -1337,7 +1337,7 @@ let health=status.endsWith('waiting')?(counts?pills():el('span',{class:'health-p
 if(counts&&status.endsWith('waiting'))health.append(el('span',{class:'muted fix-checking'},'Waiting to check'));
 resultsTarget(health);
 const footer=el('div',{class:'app-footer'},health),submit=el('button',{},'Submit for review…');
-submit.dataset.step='';submit.dataset.stepTip='Check it first';notYet(submit,'Needs a complete check',true);
+submit.dataset.step='';submit.dataset.stepTip='Check it first';notYet(submit,'Needs a complete check');
 document.body.append(footer,el('div',{class:'rota-decisions'},submit));mirror(document.body);
 sayCheckEnded(autoCheckKey,w,status==='stopped'?undefined:{id:'j',status:'succeeded'},proof,true);
 const count=footer.querySelector('.err');

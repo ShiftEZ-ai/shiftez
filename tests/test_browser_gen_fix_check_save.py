@@ -55,8 +55,8 @@ STOPPED_SAID = 'The rota check stopped. Check again.'
 
 
 def submit_holds(page: Page, width, tip):
-    """#1436: a draft's Submit is held in place (focusable, aria-disabled) with its reason beside it in words and as its
-    description. A phone planner has no Submit."""
+    """#1436: a draft's Submit is held in place (focusable, aria-disabled) with its reason as its tip and description,
+    never as words in the bar (the footer shows the state). A phone planner has no Submit."""
     submit = page.locator('.planner-bar').get_by_role('button', name='Submit for review…', exact=True)
     if width <= 400:
         expect(submit).to_have_count(0)
@@ -66,7 +66,7 @@ def submit_holds(page: Page, width, tip):
     why = submit.evaluate("b => (b.getAttribute('aria-describedby') || '').split(' ')"
                           ".map(id => document.getElementById(id)).find(n => n?.matches('.why-unavailable'))?.id || ''")
     assert why, "the reason is the held step's description"
-    expect(page.locator('#' + why)).to_be_visible()
+    expect(page.locator('#' + why)).to_have_class(re.compile(r'\bsr-only\b'))
     expect(page.locator('#' + why)).to_have_text(tip)
 
 

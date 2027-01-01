@@ -5,7 +5,7 @@
 import {alive,returnFocus,untilLeft} from './dom.js';
 import {ruleReview,openChange,runBulk} from './openers.js';
 import {probeValidity,bidi,departmentTimeZone,notifyWaiting,statusTone,disabledWhy,distinct,el,helpButton,icon,iconButton,menuItem,formatTime,area,badge,grants,ruleFacts,departmentToday,button,formButton,compact,check,confirmAction,multiPick,relabel,note,empty,field,footerStatus,legend,dateUnits,formatDate,formDialog,labelOf,notify,plural,popover,closePopover,sectionHead,select,showDialog,spanLabel,statusBadge,weekOrder,weekdayNames,armed,WEEKDAYS,type Child,type Choice,CAPABILITY,typeColour,whenPressEnds} from './dom.js';
-import {whenPageMounts,readFailed,refused,failedNote,couldntLoad,unavailableNote,roleLabel} from './dom.js';  // a failed read: refused (403) or an error with Retry (maintenance)
+import {reasonNote,notYet,releaseHold,whenPageMounts,readFailed,refused,failedNote,couldntLoad,unavailableNote,roleLabel} from './dom.js';  // a failed read: refused (403) or an error with Retry (maintenance)
 import {fullNameOf} from './person_label.js';
 import {dateValue,lastDayIncluded,lastIncludedDate} from './date_picker.js';
 import {SAFETY_RETIREMENT_NOTICE,LINE_ENDING_DAYS,TERMS,coveredBy} from './terms.js';
@@ -749,7 +749,7 @@ export function rulePage(ctx:Context,target:HTMLElement,data:Catalogue,e:Entry,o
   o.setLeave?.(()=>{const n=changes();return n>0&&`${plural(n,'change')} not yet proposed. Propose ${n===1?'it':'them'}, or leave again (the Rules page keeps ${n===1?'it':'them'} until you discard ${n===1?'it':'them'}).`;});
   const proposeBtn=proposeButton(()=>proposeDraft());
   const blocked=!canEdit||editable?'':sending?`A change to ${e.name} is being proposed`:`${e.name} already has a change waiting for approval`;
-  const openIt=()=>blocked&&!sending?[' · ',button('Open it',()=>decideProposal(),'',{class:'link-button'})]:[];
+  const openIt=()=>blocked&&!sending?[' ',button('Open it',()=>decideProposal(),'',{class:'link-button'})]:[];
   // Same-button confirm, as on the Rules list: the draft goes back to the version in force (shown while there are changes).
   const discardBtn=armed(button('Discard changes',()=>{cancelCheck();discardDraft(e.id);o.setLeave?.(null);void refresh();},'secondary'),'Discard all?');discardBtn.hidden=true;
   const status=el('span',{class:'footer-total'}),issues=el('div',{class:'rc-checkbar',role:'status'}),leaves=el('div',{class:'rc-leaving','aria-live':'polite'});
@@ -852,9 +852,7 @@ export function rulePage(ctx:Context,target:HTMLElement,data:Catalogue,e:Entry,o
   const refusal=()=>{const n=found?draft.lines.filter(l=>issuesOf(l.id).some(x=>x.kind==='refused')).length:0;return n?`${plural(n,'line')} refused: change or remove ${n===1?'it':'them'} first.`:'';};
   const paint=()=>{const n=changes();
     headFacts.textContent=[family,isOn(e)?`reaches ${plural(reach,'person','people')}`:''].filter(Boolean).join(' · ');
-    relabel(proposeBtn,n?`Propose ${plural(n,'change')}`:'Propose');proposeTip(proposeBtn,n);discardBtn.hidden=!n;
-    const refusedWhy=refusal();
-    if(blocked||refusedWhy)disabledWhy(proposeBtn,blocked||refusedWhy,openIt());else disabledWhy(proposeBtn,n?'':TERMS.nothingToPropose);
+    syncPropose(proposeBtn,n,blocked||refusal(),openIt());discardBtn.hidden=!n;
     status.textContent=[n?`${plural(n,'change')} not yet proposed`:''].filter(Boolean).join(' · ');};
   /** After any change: the draft is kept (it counts on the Rules page too), the table, the check and the panel follow. */
   const changed=(keep=true,notifyBench=true)=>{draftEdits++;
@@ -2767,11 +2765,15 @@ export function tickGates(box:HTMLInputElement){
   new MutationObserver(()=>{if(pending&&!submit.disabled){pending=false;sync();}}).observe(submit,{attributes:true,attributeFilter:['disabled']});
   box.addEventListener('change',sync);sync();
 }
-export const proposeTip=(b:HTMLButtonElement,n:number)=>{b.dataset.tip=n?`Send ${plural(n,'change')} to an approver. Nothing changes until someone else approves.`:TERMS.nothingToPropose;};
 /** Propose on the Rules list and a rule's page: no icon, since it sends for approval and adds nothing (its words
- *  sit in `.label`, so the header's compact() gives it none); disabled, its reason is its tip and description only. */
+ *  sit in `.label`, so the header's compact() gives it none). */
 export function proposeButton(run:()=>unknown):HTMLButtonElement{
-  const b=button('',run,'primary',{disabled:true,why:TERMS.nothingToPropose});b.append(el('span',{class:'label'},'Propose'));proposeTip(b,0);return b;}
+  const b=button('',run,'primary');b.append(el('span',{class:'label'},'Propose'));syncPropose(b,0);return b;}
+/** Its count and what holds it (`why`, with its way out in `more`). Held in place, never disabled: the keyboard reaches the
+ *  reason, and a press or a tap says it. */
+export function syncPropose(b:HTMLButtonElement,n:number,why='',more:Child[]=[]){
+  relabel(b,n?`Propose ${plural(n,'change')}`:'Propose');why||=n?'':TERMS.nothingToPropose;
+  if(why)notYet(b,why,more);else releaseHold(b,`Send ${plural(n,'change')} to an approver. Nothing changes until someone else approves.`);}
 /** A rule's unit in words for a line's number when the line itself names none ("people", "1 person"); '' with no number. */
 export const unitWords=(e:RuleCatalogueEntry,l:RuleLine,inh?:Inherited)=>{const n=l.numbers?.max?.value??l.numbers?.min?.value??l.numbers?.target?.value??inh?.max?.value??inh?.min?.value??inh?.target?.value;
   return n==null?'':n===1?ONE[e.unit||'']||e.unit||'':e.unit||'';};
@@ -2952,7 +2954,7 @@ export function proposalPanel(ctx:Context,e:Entry,names:Namer,refresh:()=>Promis
         return words.length?[el('li',{},el('b',{},whose+': '),goneNode(words))]:[];});
       const bare=(p.check as Check|undefined)?.warnings.find(w=>ABOUT_NUMBERS.has(String(w.kind)));
       const list=el('ul',{class:'rc-lp-list rc-effect'});
-      const approveWhy=el('small',{class:'why-unavailable'});
+      const approveWhy=reasonNote('');
       const protection=note(TERMS.reducesSafetyProtection,'warning');
       protection.id='rc-safety-protection-'+String(p.id);protection.hidden=true;
       const selfApproval=canApprove&&mine?badge('Self-approved','warn'):null;

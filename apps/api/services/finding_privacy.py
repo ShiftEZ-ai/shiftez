@@ -197,6 +197,12 @@ def seed_policy_cache(target, policies):
         store[pid] = meta
         if source_pid and source_pid != pid:
             store.setdefault(source_pid, meta)
+        definition = meta[2]
+        rule = definition.get("rule") if isinstance(definition, dict) else None
+        if isinstance(rule, dict):
+            for line in _seq(rule.get("lines")):
+                if isinstance(line, dict) and (lid := _str(line.get("id"))):
+                    store.setdefault(lid, meta)
     return store
 
 
@@ -242,30 +248,37 @@ def _lookup_policies(db, policy_ids, *, cache=None, policies=None):
         if isinstance(pid, str) and pid and not _is_synthetic_non_policy_id(pid) and pid not in store
     )
     if missing and db is not None and hasattr(db, "execute"):
-        for batch in _chunks(missing):
-            for row in db.execute(
-                select(m.Policy.id, m.Policy.department_id, m.Policy.name, m.Policy.definition)
-                .where(m.Policy.id.in_(batch))
-            ):
-                meta = (row.department_id, row.name, row.definition)
-                store[row.id] = meta
-                if session_store is not None and session_store is not store:
-                    session_store[row.id] = meta
-        still_missing = [pid for pid in missing if pid not in store]
-        if still_missing:
-            for batch in _chunks(still_missing):
+        no_autoflush = getattr(db, "no_autoflush", None)
+        if no_autoflush is not None:
+            ctx = no_autoflush
+        else:
+            from contextlib import nullcontext
+            ctx = nullcontext()
+        with ctx:
+            for batch in _chunks(missing):
                 for row in db.execute(
-                    select(m.SchedulingFact.id, m.SchedulingFact.department_id)
-                    .where(m.SchedulingFact.id.in_(batch))
+                    select(m.Policy.id, m.Policy.department_id, m.Policy.name, m.Policy.definition)
+                    .where(m.Policy.id.in_(batch))
                 ):
-                    meta = (row.department_id, None, None)
+                    meta = (row.department_id, row.name, row.definition)
                     store[row.id] = meta
                     if session_store is not None and session_store is not store:
                         session_store[row.id] = meta
-        for pid in missing:
-            store.setdefault(pid, None)
-            if session_store is not None and session_store is not store:
-                session_store.setdefault(pid, None)
+            still_missing = [pid for pid in missing if pid not in store]
+            if still_missing:
+                for batch in _chunks(still_missing):
+                    for row in db.execute(
+                        select(m.SchedulingFact.id, m.SchedulingFact.department_id)
+                        .where(m.SchedulingFact.id.in_(batch))
+                    ):
+                        meta = (row.department_id, None, None)
+                        store[row.id] = meta
+                        if session_store is not None and session_store is not store:
+                            session_store[row.id] = meta
+            for pid in missing:
+                store.setdefault(pid, None)
+                if session_store is not None and session_store is not store:
+                    session_store.setdefault(pid, None)
     return {pid: store[pid] for pid in policy_ids if isinstance(pid, str) and store.get(pid) is not None}
 
 

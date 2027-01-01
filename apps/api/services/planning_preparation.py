@@ -58,6 +58,7 @@ def bind(db, plan, *, replay=False):
                                        'input_tokens': plan.setdefault('input_tokens', {}),
                                        'validation_baselines': plan.setdefault('validation_baselines', {}),
                                        'prepared_snapshots': plan.setdefault('prepared_snapshots', {}),
+                                       'before_shifts': plan.setdefault('before_shifts', {}),
                                        'summary_cache': plan.setdefault('summary_cache', {}),
                                        'expansion': plan.setdefault('expansion', {}),
                                        'next_snapshot': 0,
@@ -68,9 +69,45 @@ def bind(db, plan, *, replay=False):
     event.listen(db, 'after_attach', assign_id)
 
 
+def remember_before_shifts(db, workspace, shifts):
+    """Capture a draft's pre-edit sessions during preparation so replay avoids re-reading them under the writer."""
+    state = db.info.get('_planning_preparation')
+    if (state is None or state['replay'] or state.get('kind') not in RESTORED_REPLAY_KINDS
+            or workspace.status != 'draft' or workspace.id is None):
+        return
+    key = (workspace.id, workspace.revision, workspace.content_revision)
+    if key not in state['before_shifts']:
+        within_budget(db)
+        data = deepcopy(shifts)
+        within_budget(db)
+        state['before_shifts'][key] = data
+
+
+def restored_before_shifts(db, workspace):
+    """Return pre-copied pre-edit sessions in replay if the rota's revision and content revision still match."""
+    state = db.info.get('_planning_preparation')
+    if (state is None or not state['replay'] or state.get('kind') not in RESTORED_REPLAY_KINDS
+            or workspace.status != 'draft'):
+        return None
+    from apps.api.snapshots import _has_pending_shift_edits
+    if _has_pending_shift_edits(db):
+        return None
+    key = (workspace.id, workspace.revision, workspace.content_revision)
+    restored = state.get('restored_before_shifts') or {}
+    if key in restored:
+        return restored.pop(key)
+    raw = (state.get('before_shifts') or {}).get(key)
+    if raw is None:
+        return None
+    within_budget(db)
+    value = deepcopy(raw)
+    within_budget(db)
+    return value
+
+
 def restore_replay(plan, within_deadline=lambda: None):
     # A replay attempt owns each restored graph. If the transaction retries,
-    # consumed entries fall back to the original detached bytes. No restoration
+    # consumed entries fall back to the original detached copies. No restoration
     # starts once ``within_deadline`` refuses.
     def restored(entries):
         values = {}
@@ -79,9 +116,18 @@ def restore_replay(plan, within_deadline=lambda: None):
             values[index] = pickle.loads(data)
         return values
 
+    def copied(entries):
+        values = {}
+        for key, data in entries:
+            within_deadline()
+            values[key] = deepcopy(data)
+        return values
+
     # A finished preview trial needs only its checks; should it have to replay, that pass restores the snapshots it reads.
     plan['restored_snapshots'] = {} if plan.get('trial') else restored(
         (index, entry[1]) for index, entry in plan.get('prepared_snapshots', {}).items())
+    plan['restored_before_shifts'] = {} if plan.get('trial') else copied(
+        (key, data) for key, data in plan.get('before_shifts', {}).items())
     plan['restored_checks'] = restored((index, result) for index, (_, result) in enumerate(plan['checks']))
 
 

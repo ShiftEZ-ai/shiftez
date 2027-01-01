@@ -596,6 +596,8 @@ def prepare_history_window(db, data, *, archived=False):
     else:
         earliest = db.scalar(query.with_only_columns(func.min(P.starts_on)))
     data['fairness_history_start'] = min(str(earliest or first), str(first), *(row['starts_on'] for row in worked.values()))
+    if earliest is None and not worked:
+        db.info.setdefault('_tx_no_history_pubs', set()).add((db.get_transaction(), department, first))
     if worked:
         data['fairness_history_archived'] = worked
 
@@ -673,10 +675,16 @@ def history(db, data, policies, alternations=None):
     start, end = min(a for a, _ in bounds), max(b for _, b in bounds)
     P = m.Publication
     archived = data.get('fairness_history_archived') or {}  # As the start of the history was found (prepare_history_window).
-    query = current_publications(db, [department], start, end, as_query=True, also=archived)
-    query = query.options(defer(P.validation)).execution_options(yield_per=1)
+    first_rota_day, _ = f.rota_dates(data)
+    if (not archived and end <= first_rota_day
+            and (db.get_transaction(), department, first_rota_day) in (db.info.get('_tx_no_history_pubs') or ())):
+        pub_iter = ()
+    else:
+        query = current_publications(db, [department], start, end, as_query=True, also=archived)
+        query = query.options(defer(P.validation)).execution_options(yield_per=1)
+        pub_iter = db.scalars(query)
     spans = []
-    for publication in db.scalars(query):
+    for publication in pub_iter:
         if row := archived.get(publication.id):
             last = date.fromisoformat(row['until'])
             if last <= max(publication.starts_on, start):

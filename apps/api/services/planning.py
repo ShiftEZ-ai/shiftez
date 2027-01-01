@@ -1,8 +1,9 @@
 import copy
-from collections import defaultdict
+from collections import OrderedDict, defaultdict
 from contextlib import nullcontext
 from datetime import date, datetime, timedelta
 from operator import itemgetter
+from threading import Lock as _ThreadLock
 from types import SimpleNamespace
 from zoneinfo import ZoneInfo
 from pydantic import ValidationError
@@ -429,6 +430,50 @@ def _capacity_notices_match(validation, data):
     return found == expected
 
 
+_PROCESS_SUMMARY_CACHE: OrderedDict = OrderedDict()
+_PROCESS_SUMMARY_CACHE_LOCK = _ThreadLock()
+_PROCESS_SUMMARY_CACHE_LIMIT = 16
+
+
+class _BoundedSummaryCache:
+    """Thread-safe tenant-scoped bounded LRU wrapper implementing the dict interface expected by rota_summary(cache=...)."""
+    def __init__(self, backing=None, *, tenant_scope=None):
+        self._local = backing if backing is not None else {}
+        self._scope = tenant_scope
+
+    def _global_key(self, key):
+        return (self._scope, key)
+
+    def __contains__(self, key):
+        if key in self._local:
+            return True
+        if self._scope is None:
+            return False
+        gkey = self._global_key(key)
+        with _PROCESS_SUMMARY_CACHE_LOCK:
+            return gkey in _PROCESS_SUMMARY_CACHE
+
+    def __getitem__(self, key):
+        if key in self._local:
+            return self._local[key]
+        gkey = self._global_key(key)
+        with _PROCESS_SUMMARY_CACHE_LOCK:
+            value = _PROCESS_SUMMARY_CACHE[gkey]
+            _PROCESS_SUMMARY_CACHE.move_to_end(gkey)
+            return value
+
+    def __setitem__(self, key, value):
+        self._local[key] = value
+        if self._scope is None:
+            return
+        gkey = self._global_key(key)
+        with _PROCESS_SUMMARY_CACHE_LOCK:
+            _PROCESS_SUMMARY_CACHE[gkey] = value
+            _PROCESS_SUMMARY_CACHE.move_to_end(gkey)
+            while len(_PROCESS_SUMMARY_CACHE) > _PROCESS_SUMMARY_CACHE_LIMIT:
+                _PROCESS_SUMMARY_CACHE.popitem(last=False)
+
+
 def revalidate(db, workspace, own=None, *, data_out=None, external_snapshot=None, shared_inputs=None, store=True, include_internal=False,
                _overlap_witness=None, _incremental=None, reuse=False, acquired_data=None, _overlap_before=None,
                _overlap_output=None, final_compute=False, creation_before=None, mandatory_rules=True,
@@ -439,7 +484,11 @@ def revalidate(db, workspace, own=None, *, data_out=None, external_snapshot=None
     With a preview ``trial``, a draft's check is left to compute after the trial has rolled back: this returns None."""
     if store:
         require_batch_written(db)
-    db.flush()
+    prep_for_flush = db.info.get('_planning_preparation')
+    if not (acquired_data is None and prep_for_flush is not None and (
+            (prep_for_flush['replay'] and prep_for_flush['next_snapshot'] in prep_for_flush['prepared_snapshots'])
+            or (not prep_for_flush['replay'] and db.info.get('_preview_base_for_edit') is not None))):
+        db.flush()
     data = acquired_data if acquired_data is not None else domain_snapshot(
         db, workspace, external_snapshot=external_snapshot, shared_inputs=shared_inputs, mandatory_rules=mandatory_rules,
         current_mandatory=current_mandatory, current_openings=current_openings,
@@ -482,12 +531,15 @@ def revalidate(db, workspace, own=None, *, data_out=None, external_snapshot=None
     preparation = db.info.get('_planning_preparation')
     amendment_scope = None
     scope_cache_key = None
-    if (preparation is not None and getattr(workspace, 'base_publication_id', None)
-            and not db.info.get('_cold_publication_workspace')):
+    if preparation is not None and getattr(workspace, 'base_publication_id', None):
         pub_row = db.get(m.Publication, workspace.base_publication_id)
         if pub_row is not None:
-            cl_rev = db.scalar(select(m.PublicationChangeList.revision).where(
-                m.PublicationChangeList.publication_id == pub_row.id))
+            cached_cl = (db.info.get('_published_change_cache') or {}).get(pub_row.id)
+            if cached_cl is not None and inspect(cached_cl).session is db:
+                cl_rev = cached_cl.revision
+            else:
+                cl_rev = db.scalar(select(m.PublicationChangeList.revision).where(
+                    m.PublicationChangeList.publication_id == pub_row.id))
             org_data = data.get('organisation') or {}
             scope_cache_key = (workspace.id, workspace.revision, workspace.content_revision,
                                data['fingerprint'], pub_row.id, pub_row.effective_until, cl_rev,
@@ -532,9 +584,12 @@ def revalidate(db, workspace, own=None, *, data_out=None, external_snapshot=None
     fix_context = None
     if amendment_scope:
         trial = None  # carrying forward issued checks reads the changed rota itself
-    summary_cache = (db.info.get('_planning_preparation') or db.info.get('_generation_plan') or {}).get('summary_cache')
+    summary_cache = _BoundedSummaryCache(
+        (db.info.get('_planning_preparation') or db.info.get('_generation_plan') or {}).get('summary_cache'),
+        tenant_scope=(workspace.department_id, workspace.id),
+    )
 
-    def complete(result, previous, accepted, context=None, *, reuse_fix_list=False):
+    def complete(result, previous, accepted, context=None, *, reuse_fix_list=False, reset_since=True):
         """The evidence every whole-rota check is stored and shown with."""
         from packages.domain.finding_causes import DIAGNOSTIC_VERSION
         from packages.domain.rota_summary import checked_at, fix_list_context, remember_fix_list
@@ -550,9 +605,10 @@ def revalidate(db, workspace, own=None, *, data_out=None, external_snapshot=None
             at = result['evaluated_at']
             tz = ZoneInfo((result.get('fix_list_context') or {}).get('timezone', DEFAULT_TIME_ZONE))
             day = aware(at).astimezone(tz).date().isoformat()
-            state = result['fix_list_state']
-            since = state['since']
-            result['fix_list_state'] = {**state, 'since': {**since, 'at': at, 'day': day}}
+            if reset_since:
+                state = result['fix_list_state']
+                since = state['since']
+                result['fix_list_state'] = {**state, 'since': {**since, 'at': at, 'day': day}}
             delta = result['fix_list_delta']
             summary = delta['summary']
             delta_since = summary.get('since')
@@ -561,7 +617,8 @@ def revalidate(db, workspace, own=None, *, data_out=None, external_snapshot=None
                 'summary': {
                     **summary,
                     'checked_at': checked_at(result),
-                    'since': {**delta_since, 'at': at} if isinstance(delta_since, dict) else delta_since,
+                    **({'since': {**delta_since, 'at': at} if isinstance(delta_since, dict) else delta_since}
+                       if reset_since else {}),
                 },
             }
             return result
@@ -581,8 +638,11 @@ def revalidate(db, workspace, own=None, *, data_out=None, external_snapshot=None
 
     def compute():
         nonlocal fix_context
+        from packages.domain.conditions import active_rules
         from packages.domain.rota_summary import fix_list_context
         from packages.domain.validation import incremental_edit_scope
+        if '_active_policies' not in checked:
+            checked['_active_policies'] = active_rules(checked['policies'], context=checked)
         if not amendment_scope and (preparation is not None or _incremental is not None):
             fix_context = fix_list_context(data)
         partial = (incremental_edit_scope(data, *_incremental, fix_context['sources'])
@@ -611,13 +671,30 @@ def revalidate(db, workspace, own=None, *, data_out=None, external_snapshot=None
                 from packages.domain.finding_causes import DIAGNOSTIC_VERSION
                 from packages.domain.score import score_dependencies
                 from packages.domain.rota_summary import remember_fix_list
+                from packages.domain.time import DEFAULT_TIME_ZONE
                 result.update(diagnostic_version=DIAGNOSTIC_VERSION, score_dependencies=score_dependencies(defaults),
                     input_manifest=_check_manifest(data['input_manifest']),
                     evaluated_at=evaluated_at, fix_list_context=fix_context)
                 preparation['inputs']['fix_list_context_stamp'] = _fix_list_context_stamp(data)
                 preparation['inputs']['fix_list_prepared_fresh'] = previous_check is None and not accepted_issues
+                tz = ZoneInfo((fix_context or {}).get('timezone', DEFAULT_TIME_ZONE))
+                prep_day = aware(evaluated_at).astimezone(tz).date().isoformat()
+                prev_since = ((previous_check or {}).get('fix_list_state') or {}).get('since')
+                preparation['inputs']['fix_list_meta'] = (
+                    prep_day,
+                    not prev_since or prev_since.get('day') != prep_day,
+                    copy.deepcopy(accepted_issues),
+                    None if previous_check is None else (
+                        previous_check.get('fingerprint'),
+                        previous_check.get('evaluated_at'),
+                        previous_check.get('scope'),
+                        previous_check.get('diagnostic_version'),
+                        len(previous_check.get('findings') or ()),
+                        previous_check.get('fix_list_state'),
+                    ),
+                )
                 remember_fix_list(previous_check, result, accepted_issues=accepted_issues,
-                                  summary_cache=preparation['summary_cache'])
+                                  summary_cache=summary_cache)
         if _overlap_before is None:
             return result
         from packages.domain.overlap import per_session_overlaps
@@ -687,17 +764,39 @@ def revalidate(db, workspace, own=None, *, data_out=None, external_snapshot=None
                          and (preparation.get('kind') == 'shift.update'
                               or (preparation.get('kind') in ('workspace.create', 'series.expand')
                                   and preparation['inputs'].get('fix_list_context_stamp') == _fix_list_context_stamp(data))))
-    reuse_fix_list = (reuse_fix_context
-                      and preparation['inputs'].get('fix_list_prepared_fresh') is True
-                      and workspace.validation is None
-                      and not (workspace.accepted_issues or [])
-                      and isinstance(result.get('fix_list_state'), dict)
-                      and isinstance(result['fix_list_state'].get('since'), dict)
-                      and isinstance(result.get('fix_list_delta'), dict)
-                      and isinstance(result['fix_list_delta'].get('summary'), dict))
+    reuse_fix_list = False
+    reuse_reset_since = True
+    if (reuse_fix_context
+            and isinstance(result.get('fix_list_state'), dict)
+            and isinstance(result['fix_list_state'].get('since'), dict)
+            and isinstance(result.get('fix_list_delta'), dict)
+            and isinstance(result['fix_list_delta'].get('summary'), dict)):
+        if (preparation['inputs'].get('fix_list_prepared_fresh') is True
+                and workspace.validation is None and not (workspace.accepted_issues or [])):
+            reuse_fix_list = True
+        elif (meta := preparation['inputs'].get('fix_list_meta')) is not None:
+            from packages.domain.time import DEFAULT_TIME_ZONE
+            prep_day, prep_reset, prep_accepted, prep_prev = meta
+            tz = ZoneInfo((result.get('fix_list_context') or {}).get('timezone', DEFAULT_TIME_ZONE))
+            cur_day = aware(m.now()).astimezone(tz).date().isoformat()
+            cur_val = workspace.validation
+            cur_prev = (None if cur_val is None else (
+                cur_val.get('fingerprint'),
+                cur_val.get('evaluated_at'),
+                cur_val.get('scope'),
+                cur_val.get('diagnostic_version'),
+                len(cur_val.get('findings') or ()),
+                cur_val.get('fix_list_state'),
+            ))
+            if (cur_day == prep_day
+                    and (workspace.accepted_issues or []) == prep_accepted
+                    and cur_prev == prep_prev
+                    and (cur_val is None or cur_val.get('evaluated_at') is not None)):
+                reuse_fix_list = True
+                reuse_reset_since = prep_reset
     complete(result, workspace.validation, workspace.accepted_issues or [],
              result['fix_list_context'] if reuse_fix_context else None,
-             reuse_fix_list=reuse_fix_list)
+             reuse_fix_list=reuse_fix_list, reset_since=reuse_reset_since)
     if reviewed_candidate and (workspace.validation or {}).get('review_item_decisions'):
         result['review_item_decisions'] = workspace.validation['review_item_decisions']
     if store:
@@ -721,8 +820,9 @@ def background_checks_available(db):
         return cached[1]
     from .operations import worker_heartbeat_cutoff
     cutoff = worker_heartbeat_cutoff(db, command_time(db))
-    available = db.scalar(select(1).select_from(m.WorkerHeartbeat)
-                          .where(m.WorkerHeartbeat.last_seen_at >= cutoff).limit(1)) is not None
+    with db.no_autoflush:
+        available = db.scalar(select(1).select_from(m.WorkerHeartbeat)
+                              .where(m.WorkerHeartbeat.last_seen_at >= cutoff).limit(1)) is not None
     db.info['_background_checks_available'] = (tx, available)
     return available
 
@@ -776,13 +876,14 @@ def assignment_reply_available(db, command, *, workspace=None, row=None, service
     if command.preview_job_id or command.expected_fingerprint and command.kind != 'shift.update':
         return False
     if command.kind in {'workspace.undo', 'workspace.redo'}:
+        if not background_checks_available(db):
+            return False
         workspace = workspace or db.scalar(
             select(m.Workspace)
             .options(defer(m.Workspace.validation), defer(m.Workspace.review_snapshot))
             .where(m.Workspace.id == command.target_id)
         )
-        if (workspace is None or workspace.status != 'draft' or workspace.base_publication_id
-                or not background_checks_available(db)):
+        if workspace is None or workspace.status != 'draft' or workspace.base_publication_id:
             return False
         if command.kind == 'workspace.undo':
             target = undo_target(db, workspace)
@@ -801,16 +902,18 @@ def assignment_reply_available(db, command, *, workspace=None, row=None, service
         return _participant_only_snapshot(target, current)
     if command.kind == 'draft.move':
         value = s.DraftMove.model_validate(command.payload)
+        if not background_checks_available(db):
+            return False
         if workspace is None:
             ws_row = db.execute(select(m.Workspace.status, m.Workspace.base_publication_id)
                                 .where(m.Workspace.id == value.workspace_id)).first()
-            return bool(ws_row and ws_row.status == 'draft' and not ws_row.base_publication_id
-                        and background_checks_available(db))
-        return bool(workspace.status == 'draft' and not workspace.base_publication_id
-                    and background_checks_available(db))
+            return bool(ws_row and ws_row.status == 'draft' and not ws_row.base_publication_id)
+        return bool(workspace.status == 'draft' and not workspace.base_publication_id)
     if command.kind != 'shift.update':
         return False
     value = s.ShiftEdit.model_validate(command.payload)
+    if not background_checks_available(db):
+        return False
     if row is None:
         row = db.execute(select(
             m.Shift.workspace_id, m.Shift.type_revision, m.Shift.assignment_type_id,
@@ -899,6 +1002,7 @@ def pending_assignment_check(db, workspace, before, *, admission=None):
 def assignment_check(db, workspace, before, *, shared_inputs=None):
     """Only assignment edits may defer the complete check; structural/configuration changes stay synchronous."""
     if (workspace.base_publication_id or db.info.get('bulk') is not None or db.info.get('_planner_preview')
+            or (db.info.get('_planning_preparation') or {}).get('kind') == 'shift.update'
             or not background_checks_available(db)):
         return None
     data = domain_snapshot(db, workspace, shared_inputs=shared_inputs)
@@ -1103,7 +1207,16 @@ def observation_neutral_edit(db, workspace, before):
     if known is not None and known[0] == workspace.department_id:
         has_offers = known[1]
     else:
-        has_offers = bool(overtime_offer_organisations(db, {workspace.department_id}))
+        preparation = db.info.get('_planning_preparation')
+        dept = db.get(m.Department, workspace.department_id) if preparation is not None else None
+        offer_key = (workspace.department_id, dept.revision, dept.catalogue_revision) if dept is not None else None
+        cached = preparation['inputs'].get('overtime_offers') if preparation is not None else None
+        if preparation is not None and preparation['replay'] and cached is not None and cached[0] == offer_key:
+            has_offers = cached[1]
+        else:
+            has_offers = bool(overtime_offer_organisations(db, {workspace.department_id}))
+            if preparation is not None and not preparation['replay'] and offer_key is not None:
+                preparation['inputs']['overtime_offers'] = (offer_key, has_offers)
     if not has_offers:
         # Nothing observes this department's drafts, so the flush that saves this edit need not ask again.
         # Edits a batch holds back from the query prove nothing: that flush asks for itself.
@@ -1362,7 +1475,7 @@ def changed(db, actor, workspace, before, reason, *, content_changed=True, undoa
             if 'double_booking_conflicts' in row and not row['double_booking_conflicts'] else row
             for row in now)
     was = {r['id']: r for r in before_rows}
-    live_types = (edit_sources.get('shared_inputs') or {}).get('types') if isinstance(edit_sources, dict) else None
+    live_types = ((edit_sources.get('shared_inputs') or {}).get('types') if isinstance(edit_sources, dict) else None) or data.get('types')
     changed_rows = snapshots.project_draft_type_labels(
         db, workspace, [row for row in now if was.get(row['id']) != row], live_types=live_types)
     changed_rows = session_actions(db, actor, changed_rows, disclose=False)
@@ -2095,13 +2208,21 @@ def assignment_override_people(db, workspace, value, previous, existing, typ, kn
         return set()
     if 'assignment_inputs' not in known:
         from packages.domain.conditions import active_rules
-        # Use the same draft snapshot as every other write path so live safety
-        # overlay inputs cannot be bypassed by the bounded placement check.
-        # Placement evidence needs neither objectives nor a manifest. A zero-limit trial binds its own manifest.
-        data = domain_snapshot(db, workspace, own_shifts=[], include_fairness=False,
-                               include_objectives=False, include_manifest=False,
-                               edit_sources=known.get('edit_sources'))
-        known['assignment_inputs'] = {**data, 'policies': active_rules(data['policies'], context=data)}
+        preview_ctx = db.info.get('_preview_base_for_edit')
+        if preview_ctx is not None and preview_ctx[0] == workspace.id:
+            entry = preview_ctx[1]
+            data = entry['base_snapshot']
+            if 'active_policies' not in entry:
+                entry['active_policies'] = active_rules(data['policies'], context=data)
+            known['assignment_inputs'] = {**data, 'policies': entry['active_policies']}
+        else:
+            # Use the same draft snapshot as every other write path so live safety
+            # overlay inputs cannot be bypassed by the bounded placement check.
+            # Placement evidence needs neither objectives nor a manifest. A zero-limit trial binds its own manifest.
+            data = domain_snapshot(db, workspace, own_shifts=[], include_fairness=False,
+                                   include_objectives=False, include_manifest=False,
+                                   edit_sources=known.get('edit_sources'))
+            known['assignment_inputs'] = {**data, 'policies': active_rules(data['policies'], context=data)}
     data = known['assignment_inputs']
     shift = {**(record(existing) if existing else {}),
              **value.model_dump(mode='json', exclude={'workspace_id', 'shift_id', 'override_reason'}),
@@ -2292,13 +2413,15 @@ def require_session_setup(typ, definition, start, end, zone, service_ids, attrib
 def write_shift(db, actor, workspace, value, existing=None, series_id=None, batch=None, *,
                 source: s.AssignmentSourceKind = 'manual', preserve_source=False, inputs=None, override_refusal=None,
                 override_blockers=MANUAL_PLACEMENT_BLOCKERS, source_people=(), existing_service_ids=None,
-                setup_checked=False):
+                existing_participants=None, setup_checked=False):
     if existing:
         require(existing.workspace_id == workspace.id, "NOT_FOUND", "Session not found", 404)
         require(not existing.locked, "ASSIGNMENT_LOCKED", "Explicitly unlock the session before editing", 409)
     known = inputs if inputs is not None else batch.setdefault('inputs', {}) if batch is not None else {}
     if existing and 'assignments' in known:
         previous = {p.person_id: p for p in known['assignments'].get(existing.id, ())}
+    elif existing and existing_participants == []:
+        previous = {}
     else:
         previous = {p.person_id: p for p in db.scalars(select(m.Assignment).where(
             m.Assignment.shift_id == existing.id))} if existing else {}
@@ -2306,51 +2429,76 @@ def write_shift(db, actor, workspace, value, existing=None, series_id=None, batc
     if any(p.override_reason for p in previous.values()):
         from .published_changes import carried_reasons
         carried = {seat.id for seat in carried_reasons(db, workspace)}
-    def checked(cls, object_id):
-        key = (cls, object_id)
-        if key not in known:
-            known[key] = person_access(db, actor, object_id) if cls is m.Person else scoped(db, cls, object_id, actor)
-        return known[key]
-    # Keep checked rows alive for this batch; reads must not flush one pending session at a time.
-    with db.no_autoflush:
-        typ = checked(m.AssignmentType, value.assignment_type_id)
-        checked(m.Location, value.location_id)
-        for service_id in value.service_ids:
-            checked(m.Service, service_id)
+    preparation = db.info.get('_planning_preparation') if batch is None else None
+    ref_key = None
+    reused_typ = None
+    if preparation is not None and existing is not None and source != 'import':
         if 'organisation' not in known:
             known['organisation'] = db.get(m.Organisation, actor.organisation_id)
-        if source != 'import' and value.participants:
-            from .people import picker_person_access
-            organisation = known['organisation']
-            day = value.start.astimezone(ZoneInfo(organisation.timezone)).date()
-            references = {p.person_id: p.person_id in previous for p in value.participants}
-            for p in value.participants:
-                if sid := p.supervisor_person_id:
-                    prior = previous.get(p.person_id)
-                    references[sid] = references.get(sid, True) and bool(prior and prior.supervisor_person_id == sid)
-            # Only local authority is cached across sessions. A new shared reference is checked on its own day.
-            local_people = known.setdefault('department_people', {})
-            missing_people = [pid for pid in references if (m.Person, pid) not in known and pid not in local_people]
-            if len(missing_people) > 1:
-                local_people.update({
-                    p_row.id: p_row for p_row in db.scalars(select(m.Person).where(
-                        m.Person.id.in_(missing_people),
-                        department_person(actor.organisation_id, actor.department_id)))
-                })
-            for person_id, saved in references.items():
-                if (m.Person, person_id) not in known:
-                    picker_person_access(db, actor, person_id, organisation, day,
-                                         saved=saved or person_id in source_people, local_people=local_people)
-        else:
-            for participant in value.participants:
-                checked(m.Person, participant.person_id)
-                if participant.supervisor_person_id:
-                    checked(m.Person, participant.supervisor_person_id)
+        org_row = known['organisation']
+        # Ensure department rows are loaded once via _org_department_revisions so db.get hits identity map.
+        dept_revs = snapshots._org_department_revisions(db, org_row.id)
+        ref_key = (
+            actor.department_id, actor.organisation_id, org_row.revision, org_row.input_revision,
+            dept_revs, value.assignment_type_id, value.location_id, tuple(value.service_ids),
+            value.start, tuple((p.person_id, p.supervisor_person_id, p.person_id in previous) for p in value.participants),
+        )
+        cached_refs = preparation['inputs'].get('write_refs')
+        if preparation['replay'] and cached_refs is not None and cached_refs[0] == ref_key:
+            typ_id, typ_rev, typ_snap, typ_def = cached_refs[1]
+            reused_typ = SimpleNamespace(**typ_snap)
+            known['definition', typ_id] = typ_def
+            known['snapshot', typ_id] = typ_snap
+    if reused_typ is not None:
+        typ = reused_typ
+    else:
+        def checked(cls, object_id):
+            key = (cls, object_id)
+            if key not in known:
+                known[key] = person_access(db, actor, object_id) if cls is m.Person else scoped(db, cls, object_id, actor)
+            return known[key]
+        # Keep checked rows alive for this batch; reads must not flush one pending session at a time.
+        with db.no_autoflush:
+            typ = checked(m.AssignmentType, value.assignment_type_id)
+            checked(m.Location, value.location_id)
+            for service_id in value.service_ids:
+                checked(m.Service, service_id)
+            if 'organisation' not in known:
+                known['organisation'] = db.get(m.Organisation, actor.organisation_id)
+            if source != 'import' and value.participants:
+                from .people import picker_person_access
+                organisation = known['organisation']
+                day = value.start.astimezone(ZoneInfo(organisation.timezone)).date()
+                references = {p.person_id: p.person_id in previous for p in value.participants}
+                for p in value.participants:
+                    if sid := p.supervisor_person_id:
+                        prior = previous.get(p.person_id)
+                        references[sid] = references.get(sid, True) and bool(prior and prior.supervisor_person_id == sid)
+                # Only local authority is cached across sessions. A new shared reference is checked on its own day.
+                local_people = known.setdefault('department_people', {})
+                missing_people = [pid for pid in references if (m.Person, pid) not in known and pid not in local_people]
+                if len(missing_people) > 1:
+                    local_people.update({
+                        p_row.id: p_row for p_row in db.scalars(select(m.Person).where(
+                            m.Person.id.in_(missing_people),
+                            department_person(actor.organisation_id, actor.department_id)))
+                    })
+                for person_id, saved in references.items():
+                    if (m.Person, person_id) not in known:
+                        picker_person_access(db, actor, person_id, organisation, day,
+                                             saved=saved or person_id in source_people, local_people=local_people)
+            else:
+                for participant in value.participants:
+                    checked(m.Person, participant.person_id)
+                    if participant.supervisor_person_id:
+                        checked(m.Person, participant.supervisor_person_id)
     zone = known['organisation'].timezone
     require(starts_in_rota(workspace, value.start, zone), "OUTSIDE_WORKSPACE", outside_rota(workspace))
     if ('definition', typ.id) not in known:
         known['definition', typ.id] = s.TypeDefinition.model_validate(typ.definition)
         known['snapshot', typ.id] = record(typ)
+    if ref_key is not None and reused_typ is None and not preparation['replay']:
+        preparation['inputs']['write_refs'] = (ref_key, (typ.id, typ.revision, known['snapshot', typ.id], known['definition', typ.id]))
     definition = known['definition', typ.id]
     require(all(p.start == value.start and p.end == value.end for p in value.participants),
             'FULL_ASSIGNMENT_REQUIRED', 'Every person must book the complete assignment; configure a separate shorter duty when needed')
@@ -2358,10 +2506,43 @@ def write_shift(db, actor, workspace, value, existing=None, series_id=None, batc
         require_session_setup(typ, definition, value.start, value.end, zone, value.service_ids, value.attributes)
     reason = getattr(value, 'override_reason', None)
     reason = reason.strip() if reason is not None else None
-    overridden = (assignment_override_people(db, workspace, value,
-                                             {pid: p for pid, p in previous.items() if p.id not in carried}, existing, typ, known,
-                                             blockers=override_blockers)
-                  if override_refusal else set())
+    override_cached = False
+    override_key = None
+    if override_refusal and ref_key is not None:
+        org_row = known['organisation']
+        override_key = (
+            ref_key, workspace.id, workspace.revision, workspace.content_revision,
+            org_row.availability_revision,
+            snapshots._baseline_hint(db, workspace),
+            tuple(sorted((pid, p.revision, aware(p.start).isoformat(), aware(p.end).isoformat(),
+                          p.participation, p.overtime, p.team_lead, p.supervisor_person_id, p.override_reason)
+                         for pid, p in previous.items())),
+            tuple((p.person_id, p.start.isoformat(), p.end.isoformat(), p.participation, p.overtime,
+                   p.team_lead, p.supervisor_person_id, tuple((sg.start.isoformat(), sg.end.isoformat()) for sg in p.segments))
+                  for p in value.participants),
+            reason,
+        )
+        cached_ov = preparation['inputs'].get('override_verdict')
+        if preparation['replay'] and cached_ov is not None and cached_ov[0] == override_key:
+            used_slot, cached_events = cached_ov[1], cached_ov[2]
+            if snapshots.prepared_event_currency_matches(db, cached_events):
+                if used_slot is not None:
+                    preparation['next_snapshot'] += 1
+                overridden = set()
+                override_cached = True
+    if not override_cached:
+        slot_before = preparation['next_snapshot'] if preparation is not None else None
+        overridden = (assignment_override_people(db, workspace, value,
+                                                 {pid: p for pid, p in previous.items() if p.id not in carried}, existing, typ, known,
+                                                 blockers=override_blockers)
+                      if override_refusal else set())
+        if override_key is not None and not preparation['replay'] and not overridden:
+            used_slot = slot_before if preparation['next_snapshot'] > slot_before else None
+            ev = (preparation['prepared_snapshots'][used_slot][2] if used_slot is not None
+                  and used_slot in preparation['prepared_snapshots']
+                  else list(db.info['_preview_base_for_edit'][1]['events'])
+                  if db.info.get('_preview_base_for_edit') is not None else [])
+            preparation['inputs']['override_verdict'] = (override_key, used_slot, ev)
     allowed = known.get('override_allowed_people', set())
     if overridden - allowed:
         from .staffing import exclusion_text
@@ -3819,13 +4000,40 @@ def save_shift(db, actor, command, update=False):
         prepared.snapshot.unmoved = snapshots.currency_match(snapshots.preparation_stamp(db, workspace), prepared.stamp)
         if prepared.snapshot.unmoved:
             db.info['_prepared_overtime_offers'] = (workspace.department_id, prepared.has_overtime_offers)
+    preview_base_entry = None
+    preparation_state = db.info.get('_planning_preparation')
+    if (batch is None and update and not assignment_reply and prepared is None
+            and preparation_state is not None and not preparation_state['replay']
+            and workspace.status == 'draft' and not workspace.base_publication_id
+            and (before is None or before['workspace']['revision'] != workspace.revision)):
+        stamp = snapshots.preparation_stamp(db, workspace)
+        preview_base_entry = snapshots.preview_edit_base(db, workspace, stamp)
+        if preview_base_entry is not None:
+            before = snapshots.workspace_content(db, workspace, shifts=list(preview_base_entry['raw_shifts']))
+            from .planning_preparation import remember_before_shifts
+            remember_before_shifts(db, workspace, before['shifts'])
+            db.info['_prepared_overtime_offers'] = (workspace.department_id, preview_base_entry['has_overtime_offers'])
+            dept_row = db.get(m.Department, workspace.department_id)
+            if dept_row is not None:
+                preparation_state['inputs']['overtime_offers'] = (
+                    (workspace.department_id, dept_row.revision, dept_row.catalogue_revision),
+                    preview_base_entry['has_overtime_offers'],
+                )
     if batch is None and (before is None or before['workspace']['revision'] != workspace.revision):
-        before = (snapshots.workspace_content(db, workspace, shifts=prepared.shifts) if prepared
-                  else workspace_content(db, workspace))
+        from .planning_preparation import remember_before_shifts, restored_before_shifts
+        if prepared:
+            before = snapshots.workspace_content(db, workspace, shifts=prepared.shifts)
+        else:
+            reused_shifts = restored_before_shifts(db, workspace)
+            before = snapshots.workspace_content(db, workspace, shifts=reused_shifts)
+            if reused_shifts is None:
+                remember_before_shifts(db, workspace, before['shifts'])
     if update:
         require(existing is not None and existing.workspace_id == workspace.id, "NOT_FOUND", "Session not found", 404)
     prior = (prepared_prior if prepared_prior is not None and prepared is not None
              else next((row for row in before['shifts'] if existing and row['id'] == existing.id), {}))
+    if preview_base_entry is not None and prior:
+        db.info['_preview_base_for_edit'] = [workspace.id, preview_base_entry, prior, None]
     if assignment_reply and (command.expected_fingerprint or '').startswith(s.ASSIGNMENT_STAMP_PREFIX):
         require(bool(prior), 'STALE_INPUTS', 'The session could not be captured; refresh before saving again',
                 409, {'recoverable': True})
@@ -3872,7 +4080,10 @@ def save_shift(db, actor, command, update=False):
     override_blockers = BULK_PLACEMENT_BLOCKERS if 'bulk' in db.info else MANUAL_PLACEMENT_BLOCKERS
     row = write_shift(db, actor, workspace, value, existing, inputs=inputs, batch=batch,
                       override_refusal=override_check, override_blockers=override_blockers,
-                      existing_service_ids=prior.get('service_ids') if existing and prior else None)
+                      existing_service_ids=prior.get('service_ids') if existing and prior else None,
+                      existing_participants=(prior.get('participants')
+                                             if existing and prior and existing.revision == prior.get('revision')
+                                             else None))
     edited_shift = (held_session(row, value, batch, inputs) if batch else
                     _retain_edited_shift(db, workspace, before, row,
                                          saved_assignments=inputs.get('saved_assignments'),
@@ -3883,12 +4094,28 @@ def save_shift(db, actor, command, update=False):
         explicit_clears = {p.person_id for p in value.participants
                            if 'supervisor_person_id' in p.model_fields_set and p.supervisor_person_id is None
                            and previous.get(p.person_id, {}).get('supervisor_person_id')}
-        named = name_attached_supervisors(
-            db, workspace, row,
-            shared_inputs=inputs.get('shared_inputs'),
-            assignment_inputs=inputs.get('assignment_inputs'),
-            explicit_clears=explicit_clears, edit_sources=edit_sources, current_shift=edited_shift,
-            held=batch is not None)
+        sup_key = None
+        skip_named = False
+        if preparation_state is not None and batch is None and existing is not None:
+            org_row = inputs.get('organisation') or db.get(m.Organisation, actor.organisation_id)
+            dept_revs = snapshots._org_department_revisions(db, org_row.id) if org_row is not None else None
+            sup_key = (workspace.id, workspace.revision, row.id,
+                       org_row.revision if org_row else None, org_row.input_revision if org_row else None,
+                       org_row.availability_revision if org_row else None, dept_revs,
+                       tuple(sorted(explicit_clears)),
+                       tuple((p.person_id, p.supervisor_person_id) for p in value.participants))
+            if (preparation_state['replay']
+                    and preparation_state['inputs'].get('no_attached_supervisors') == sup_key):
+                skip_named = True
+        if not skip_named:
+            named = name_attached_supervisors(
+                db, workspace, row,
+                shared_inputs=inputs.get('shared_inputs'),
+                assignment_inputs=inputs.get('assignment_inputs'),
+                explicit_clears=explicit_clears, edit_sources=edit_sources, current_shift=edited_shift,
+                held=batch is not None)
+            if sup_key is not None and not preparation_state['replay'] and not named:
+                preparation_state['inputs']['no_attached_supervisors'] = sup_key
     if named or any(p.supervisor_person_id for p in value.participants):
         # Every final pairing, chosen, kept or named automatically, needs authority on the session's local start day
         # before admission can report on it (preview, save and bulk all pass here or in bulk.create_session).
@@ -3899,7 +4126,11 @@ def save_shift(db, actor, command, update=False):
     preparation = db.info.get('_planning_preparation') or {}
     preparing_update = update and preparation.get('kind') == 'shift.update' and not preparation['replay']
     if (assignment_reply and named) or preparing_update:
-        _retain_edited_shift(db, workspace, before, row)
+        retained = _retain_edited_shift(db, workspace, before, row,
+                                        saved_assignments=None if named else inputs.get('saved_assignments'),
+                                        service_ids=value.service_ids)
+        if db.info.get('_preview_base_for_edit') is not None:
+            db.info['_preview_base_for_edit'][3] = retained
     admission = None
     if (reason_ask := inputs.get('reason_ask')) and not update:
         # As the fill panel would find them: the new session, saved without the people who need a reason.
@@ -3921,12 +4152,15 @@ def save_shift(db, actor, command, update=False):
     if batch:
         from .bulk import keep_session_edit
         return keep_session_edit(db, actor, batch, edited_shift, reason or 'Edit session')
-    result = changed(db, actor, workspace, before, reason or ("Edit session" if update else "Create session"),
-                     shared_inputs=inputs.get('shared_inputs'), defer_assignments=update,
-                     prepared=admission if assignment_reply else None,
-                     edit_sources=edit_sources,
-                     session_count=len(before['shifts']) + (0 if update else 1),
-                     staffed_creation=not update and bool(value.participants) and 'bulk' not in db.info)
+    try:
+        result = changed(db, actor, workspace, before, reason or ("Edit session" if update else "Create session"),
+                         shared_inputs=inputs.get('shared_inputs'), defer_assignments=update,
+                         prepared=admission if assignment_reply else None,
+                         edit_sources=edit_sources,
+                         session_count=len(before['shifts']) + (0 if update else 1),
+                         staffed_creation=not update and bool(value.participants) and 'bulk' not in db.info)
+    finally:
+        db.info.pop('_preview_base_for_edit', None)
     result["shift_id"] = row.id
     return result
 

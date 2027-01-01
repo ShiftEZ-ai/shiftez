@@ -18,19 +18,30 @@ def contract_cause_sentence(codes, family, fallback):
     return ' '.join(dict.fromkeys(messages)) if len(messages) == len(codes) and messages else fallback
 
 
+_QUOTA_DEVIATION_CODE_SET = frozenset(QUOTA_DEVIATION_CODES.values())
+
+
 def issue_key(finding):
     # A quota deviation belongs to its person and window. The session it cites, when only one duty counts, is evidence
     # that comes and goes as duties change, so it must not split or rename the issue.
-    session = None if finding.get('code') in QUOTA_DEVIATION_CODES.values() else finding.get('shift_id')
-    values = [str(value or '') for value in (finding.get('code'), finding.get('rule_id'), session,
-                                             finding.get('person_id'), finding.get('start'))]
-    if finding.get('code') == 'CATALOGUE_VALIDITY_CHANGED':
-        values.extend(str((finding.get('detail') or {}).get(k) or '') for k in ('catalogue', 'record_id'))
-    if finding.get('code') == 'PLACE_CAPACITY_INCREASED':
-        values.append(str((finding.get('detail') or {}).get('resource_id') or ''))
-    if transfer := (finding.get('detail') or {}).get('transfer_id'):
-        values.append(transfer)
-    return '|'.join(values)
+    code = finding.get('code')
+    session = '' if code in _QUOTA_DEVIATION_CODE_SET else (finding.get('shift_id') or '')
+    base = f"{code or ''}|{finding.get('rule_id') or ''}|{session}|{finding.get('person_id') or ''}|{finding.get('start') or ''}"
+    detail = finding.get('detail')
+    if not detail:
+        if code == 'CATALOGUE_VALIDITY_CHANGED':
+            return base + '||'
+        if code == 'PLACE_CAPACITY_INCREASED':
+            return base + '|'
+        return base
+    if code == 'CATALOGUE_VALIDITY_CHANGED':
+        base = f"{base}|{detail.get('catalogue') or ''}|{detail.get('record_id') or ''}"
+    elif code == 'PLACE_CAPACITY_INCREASED':
+        base = f"{base}|{detail.get('resource_id') or ''}"
+    transfer = detail.get('transfer_id')
+    if transfer:
+        return f"{base}|{transfer}"
+    return base
 
 
 def before_turn(finding):
@@ -278,17 +289,22 @@ def fix_list(check, places, accepted_issues=(), *, context=None):
     sources = raw_sources if isinstance(raw_sources, dict) else {}
     names = raw_names if isinstance(raw_names, dict) else {}
     policy_names_by_id = {}
+    sources_by_tuple = {}
     for source_key, src in sources.items():
-        if isinstance(src, dict) and src.get('source_kind') != 'fact' and src.get('name'):
-            try:
-                parsed_key = json.loads(source_key)
-            except (ValueError, TypeError):
-                continue
-            if not isinstance(parsed_key, list) or not parsed_key or not isinstance(parsed_key[0], str):
-                continue
-            source_rid = parsed_key[0]
-            if source_rid and source_rid not in policy_names_by_id:
-                policy_names_by_id[source_rid] = src['name']
+        if not isinstance(src, dict):
+            continue
+        try:
+            parsed_key = json.loads(source_key)
+        except (ValueError, TypeError):
+            continue
+        if (isinstance(parsed_key, list) and len(parsed_key) == 3
+                and all(not isinstance(part, (list, dict)) for part in parsed_key)):
+            sources_by_tuple[(parsed_key[0], parsed_key[1], parsed_key[2])] = src
+        if src.get('source_kind') != 'fact' and src.get('name'):
+            if isinstance(parsed_key, list) and parsed_key and isinstance(parsed_key[0], str):
+                source_rid = parsed_key[0]
+                if source_rid and source_rid not in policy_names_by_id:
+                    policy_names_by_id[source_rid] = src['name']
     raw_sessions = context.get('sessions')
     session_locks = {sid: row.get('locked', False) for sid, row in (raw_sessions if isinstance(raw_sessions, dict) else {}).items() if isinstance(row, dict)}
     session_locks.update({row['shift_id']: row['locked'] for row in places.get('sessions', []) if 'locked' in row})
@@ -305,7 +321,7 @@ def fix_list(check, places, accepted_issues=(), *, context=None):
         detail = row.get('detail') or {}
         key = row.get('rule_id'), detail.get('line'), detail.get('slot')
         if key not in found_sources:
-            found_sources[key] = sources.get(json.dumps(list(key)), no_source)
+            found_sources[key] = sources_by_tuple.get(key, no_source)
         return found_sources[key]
     def who_key(source):
         if id(source) not in who_keys:
@@ -1247,15 +1263,28 @@ def repair_task_identity(finding_key, observation):
 
 def repair_counts(findings):
     """Compact counts use the full links' task identities, without constructing references, causes or hints."""
+    from .finding_causes import COVERAGE_CODES
     from .validation import finding_observations
     blocking, advisory, observations = set(), set(), 0
     for finding in findings:
         key = issue_key(finding)
         for observation in finding_observations({'findings': [finding]}):
             observations += 1
-            if observation['severity'] in {'error', 'warning'}:
-                _, identity = repair_task_identity(key, observation)
-                (blocking if observation['severity'] == 'error' else advisory).add(identity)
+            sev = observation['severity']
+            if sev in {'error', 'warning'}:
+                detail = observation.get('detail') or {}
+                affected = detail.get('affected_shift_ids')
+                if affected:
+                    shifts = tuple(sorted(set(affected)))
+                elif (sid := observation.get('shift_id')):
+                    shifts = (sid,)
+                else:
+                    shifts = ()
+                if observation['code'] in COVERAGE_CODES and shifts and observation.get('start') and observation.get('end'):
+                    identity = ('coverage', shifts, observation['start'], observation['end'])
+                else:
+                    identity = ('issue', key)
+                (blocking if sev == 'error' else advisory).add(identity)
     return {'total_tasks': len(blocking | advisory), 'blocking_tasks': len(blocking),
             'advisory_tasks': len(advisory - blocking), 'observations': observations}
 
@@ -1359,7 +1388,6 @@ def rota_summary(validation, shifts=None, accepted_issues=(), *, compact=False, 
     """
     if cache is not None:
         import pickle
-        from .input_manifest import digest
         from .validation import INTERNAL_CHECK_KEYS
         value = {key: item for key, item in (validation or {}).items()
                  if key not in INTERNAL_CHECK_KEYS | {'fix_list_delta', '_command_scope', 'evaluated_at', 'input_manifest'}}
@@ -1372,7 +1400,9 @@ def rota_summary(validation, shifts=None, accepted_issues=(), *, compact=False, 
             else:
                 value.pop('fix_list_state', None)
         accepted = sorted(accepted_issues) if isinstance(accepted_issues, (set, frozenset)) else accepted_issues
-        key = digest([bool(validation), value, shifts, accepted, compact])
+        key = hashlib.sha256(
+            pickle.dumps((bool(validation), value, shifts, accepted, compact), protocol=pickle.HIGHEST_PROTOCOL)
+        ).hexdigest()
         if key not in cache:
             cache[key] = pickle.dumps(rota_summary(validation, shifts, accepted_issues, compact=compact),
                                       protocol=pickle.HIGHEST_PROTOCOL)

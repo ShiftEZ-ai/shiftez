@@ -378,11 +378,12 @@ CACHES = {
     **_names("session", """
         _activation_projection_cache _activation_shared_inputs
         _assignment_reply_inputs _baseline_hints
-        _baseline_meta_rows _baseline_rows _conversion_receipts _hint_blocking_event_dates _input_changes _live_safety_sources
-        _observation_neutral_content
+        _baseline_meta_rows _baseline_rows _conversion_receipts _hint_blocking_event_dates _input_changes _latest_baseline_cache
+        _live_safety_sources _observation_neutral_content
         _planning_group_authority_contexts _preparation_parents _prepared_external_schedule
         _request_authority _request_parents _request_workspace_criteria _snapshot_department_ids
-        _snapshot_input_revisions _verified_baselines _verified_baseline_state announcement_recipient_contexts anonymised_records
+        _snapshot_input_revisions _tx_dept_revisions _verified_baselines _verified_baseline_state
+        announcement_recipient_contexts anonymised_records
         bulk_department_people bulk_relationship_references bulk_staged_authorized bulk_settings_limits bulk_selection_organisation bulk_selection_today condition_contexts
         condition_viewer_facts former_staff default_rotas event_recipient_contexts read_projection_inputs read_snapshots
         write_domain_snapshots
@@ -412,6 +413,7 @@ CACHES = {
              "_department_data_building _eligibility_building", scoped("departments")),
     "api/services/home:_HOME_CACHE": scoped("departments"),
     "api/services/people:_issued_roles_cache": scoped("publications"),
+    "api/services/planning:_PROCESS_SUMMARY_CACHE": scoped("workspaces"),
     "api/services/issues:PLANS": scoped("workspaces"),
     **_names("api/services/rule_catalogue", "_catalogue_cache _catalogue_building _baseline_catalogue_cache",
              scoped("departments")),

@@ -732,12 +732,42 @@ def _read_series_states(db, publications, ids=None):
         inspect(row).info[_SERIES_STATES] = None if ids is None else frozenset(ids), found[row.id]
 
 
-def project_series_shifts(db, workspace, rows, *, external_out=None, shared_inputs=None, window=None):
+def project_series_shifts(db, workspace, rows, *, external_out=None, shared_inputs=None, window=None, overlap_data=None):
     if not rows:
         return rows
     from packages.domain.overlap import _conflict, evaluate_overlaps, per_session_overlaps
     # Recurrence closure and reservations need absence/rotation facts, never rules, wishes or fairness.
-    data = overlap_projection_inputs(db, workspace, rows, window=window)
+    data = None
+    if overlap_data is not None and window is not None and not overlap_data.get('quota_context', {}).get('limit_exceeded'):
+        org_info = overlap_data.get('organisation') or {}
+        zone = org_info.get('timezone')
+        if zone:
+            snap_lo, snap_hi = snapshot_window(workspace, zone)
+            lo_req = min(window[0], *(aware(r['start']) for r in rows))
+            hi_req = max(window[1], *(aware(r['end']) for r in rows))
+            if lo_req >= snap_lo and hi_req <= snap_hi:
+                external = [sh for sh in overlap_data.get('shifts', ()) if sh.get('workspace_id') != workspace.id]
+                availability = list(overlap_data.get('availability') or ())
+                if workspace.base_publication_id and workspace.status not in {'published', 'superseded'}:
+                    from .services.published_changes import staged_availability
+                    seen_ids = {a.get('id') for a in availability if a.get('id') is not None}
+                    for item in staged_availability(db, workspace):
+                        if item.get('id') is None or item.get('id') not in seen_ids:
+                            availability.append(item)
+                            if item.get('id') is not None:
+                                seen_ids.add(item['id'])
+                data = with_series_state({
+                    'organisation': {'timezone': zone, 'input_revision': org_info.get('input_revision'),
+                                     'availability_revision': org_info.get('availability_revision')},
+                    'shifts': [*rows, *external],
+                    'focus_ids': [row['id'] for row in rows],
+                    'availability': availability,
+                    'rotations': overlap_data.get('rotations') or [],
+                    'people': overlap_data.get('people') or {},
+                    'services': overlap_data.get('services') or {},
+                })
+    if data is None:
+        data = overlap_projection_inputs(db, workspace, rows, window=window)
     focus = set(data['focus_ids'])
     found = evaluate_overlaps(data, include_fixed=True)
     if found:
@@ -937,6 +967,12 @@ def workspace_content(db, workspace, *, shifts=None) -> dict:
     # Batch commands disable autoflush. The ORM read must see pending session changes.
     read_shifts = full_shifts if db.autoflush else workspace_shifts
     shifts = read_shifts(db, workspace.id) if shifts is None else shifts
+    if workspace.status == 'draft' and not _has_pending_shift_edits(db):
+        db.info['_workspace_draft_refs'] = (
+            db.get_transaction(), workspace.id, workspace.content_revision,
+            ({row['assignment_type_id'] for row in shifts}, {row['location_id'] for row in shifts},
+             {ident for row in shifts for ident in row['service_ids']}),
+        )
     # Undo of a deleted session brings its closures back, reasons included; the session records never hold those.
     reasons = closure_reasons(db, shifts)
     return {"workspace": workspace_snapshot_record(workspace), "shifts": shifts,
@@ -1021,7 +1057,13 @@ def _baseline_hint(db, workspace):
     # The baseline this transaction already verified for this revision answers the hint; a capture drops it.
     row = baseline_rows(db).get(key)
     if row is None or object_session(row) is not db:
-        row = latest(db, workspace.id, include_payload=False)
+        state = db.info.get('_planning_preparation')
+        if (state is not None and not state['replay']
+                and state.get('kind') in {'shift.update', 'publication.change'}
+                and workspace.status == 'draft'):
+            row, _ = _verified_baseline(db, workspace)
+        else:
+            row = latest(db, workspace.id, include_payload=False)
     return remember_baseline_hint(db, workspace, row.id if row else None, row.payload_hash if row else None)
 
 
@@ -1885,6 +1927,28 @@ def currency_hint(db, workspace, *, mandatory_rules=True):
     return current
 
 
+def _org_department_revisions(db, organisation_id):
+    """Per-transaction cache of (id, revision, catalogue_revision) for all departments in an organisation."""
+    pending_dept = any(isinstance(obj, m.Department) for obj in (*db.new, *db.dirty, *db.deleted))
+    tx = db.get_transaction()
+    cache = db.info.get('_tx_dept_revisions')
+    if not pending_dept and cache is not None and (tx, organisation_id) in cache:
+        return cache[(tx, organisation_id)]
+    # Load Department ORM rows in one query so subsequent db.get(m.Department, id) calls hit the identity map.
+    departments = list(db.scalars(
+        select(m.Department)
+        .where(m.Department.organisation_id == organisation_id)
+        .order_by(m.Department.id)
+    ))
+    parents = db.info.setdefault('_preparation_parents', {})
+    for dept in departments:
+        parents[dept.id] = dept
+    rows = tuple((dept.id, dept.revision, dept.catalogue_revision) for dept in departments)
+    if not pending_dept:
+        db.info.setdefault('_tx_dept_revisions', {})[(tx, organisation_id)] = rows
+    return rows
+
+
 def activation_shared_inputs(db, org):
     """Reuse one department input projection across activation read phases.
 
@@ -1897,9 +1961,7 @@ def activation_shared_inputs(db, org):
     if db.connection().info.get('rota_write'):
         return snapshot_inputs(db, org)
     memo = db.info.setdefault('_activation_shared_inputs', {})
-    department_revisions = tuple(db.execute(select(m.Department.id, m.Department.revision,
-        m.Department.catalogue_revision).where(m.Department.organisation_id == org.id)
-        .order_by(m.Department.id)).all())
+    department_revisions = _org_department_revisions(db, org.id)
     key = (org.id, org.revision, org.input_revision, org.availability_revision, department_revisions)
     if key not in memo:
         memo[key] = snapshot_inputs(db, org)
@@ -1917,9 +1979,7 @@ def prepared_snapshot_inputs(db, org):
     if state is None or state['replay']:
         return snapshot_inputs(db, org)
     token = (org.id, org.revision, org.input_revision, org.availability_revision,
-             tuple(db.execute(select(m.Department.id, m.Department.revision, m.Department.catalogue_revision)
-                              .where(m.Department.organisation_id == org.id)
-                              .order_by(m.Department.id)).all()))
+             _org_department_revisions(db, org.id))
     import pickle
     if state['input_tokens'].get(org.id) == token and org.id in state['inputs']:
         return pickle.loads(state['inputs'][org.id])
@@ -2095,7 +2155,13 @@ def _continuity_needs(data, lo, zone):
 def _continuity_history(db, workspace, department_ids, lo, zone, current, memo):
     """Published sessions wholly before `lo` that a supervision continuity window still counts: the named pairings of
     the people it judges, and what else their supervisors did meanwhile. Reads nothing unless such a rule needs it."""
-    needs = _continuity_needs(current, lo, zone)
+    needs_key = ('continuity_needs', lo, zone, id(current.get('policies')))
+    if memo is not None and needs_key in memo:
+        needs = memo[needs_key]
+    else:
+        needs = _continuity_needs(current, lo, zone)
+        if memo is not None:
+            memo[needs_key] = needs
     if not needs:
         return []
     context = current.get('context_draft')
@@ -2184,6 +2250,10 @@ def _draft_catalogue_refs(db, workspace, *, window=None, own_shifts=None):
     if window is None and own_shifts is not None:
         return ({row['assignment_type_id'] for row in own_shifts}, {row['location_id'] for row in own_shifts},
                 {ident for row in own_shifts for ident in row['service_ids']})
+    if window is None and own_shifts is None and not _has_pending_shift_edits(db):
+        cached = db.info.get('_workspace_draft_refs')
+        if cached is not None and cached[:3] == (db.get_transaction(), workspace.id, workspace.content_revision):
+            return cached[3]
     own = select(m.Shift.id).where(m.Shift.workspace_id == workspace.id)
     if window is not None:
         lo, hi = window
@@ -3030,7 +3100,16 @@ def _gather_snapshot(db, workspace, operational: bool = False, policy_overrides:
      live_inputs, _department, captured_locations) = context
     read_quality = result.read_quality
     base_read_quality = dict(read_quality) if can_cache_preview else None
-    lo, hi = coverage_window or snapshot_window(workspace, org.timezone, padding_days=context_padding(result))
+    if _edit_sources is not None:
+        pad_key = ('context_padding', id(result.get('policies')))
+        if pad_key in _edit_sources:
+            pad_days = _edit_sources[pad_key]
+        else:
+            pad_days = context_padding(result)
+            _edit_sources[pad_key] = pad_days
+    else:
+        pad_days = context_padding(result)
+    lo, hi = coverage_window or snapshot_window(workspace, org.timezone, padding_days=pad_days)
     from packages.domain.quotas import applicable_policies, MAX_SHIFTS, MAX_ROWS
     policy_limit = result["quota_policy_limit"]
     quota_policies = applicable_policies(result) if coverage_window is None else []
@@ -3478,22 +3557,30 @@ def _store_preview_edit_base_from_snapshot(db, workspace, snapshot, raw_shifts, 
     # Build an immutable ADMISSION_SNAPSHOT (include_fairness=False, include_objectives=False) copy
     # preserving exact key order of _gather_snapshot(..., include_fairness=False, include_objectives=False).
     base_dict = DomainSnapshot(read_quality=dict(base_read_quality or {}))
+    full_extras = {}
     had_wishes = bool(snapshot.get('wishes'))
     for k, v in snapshot.items():
-        if k in _FAIRNESS_OBJECTIVE_ONLY_KEYS or k in ('input_manifest', 'fingerprint'):
+        if k in _FAIRNESS_OBJECTIVE_ONLY_KEYS:
+            full_extras[k] = v
+            continue
+        if k in ('input_manifest', 'fingerprint'):
             continue
         if k == 'wishes':
             base_dict['wishes'] = []
+            full_extras['wishes'] = v
         elif k == '_person_rows' and had_wishes and isinstance(v, dict):
             base_dict['_person_rows'] = {**v, 'wishes': {}}
+            full_extras['_person_rows'] = v
         else:
             base_dict[k] = v
     base_manifest = None
+    full_manifest = None
     base_content_component = None
     base_selection_sig = None
     if manifest_components and snapshot.get('input_manifest') is not None:
         from packages.domain.input_manifest import admission_manifest_from_full, selected_population
-        derived = admission_manifest_from_full(snapshot['input_manifest'], manifest_components)
+        full_manifest = snapshot['input_manifest']
+        derived = admission_manifest_from_full(full_manifest, manifest_components)
         if derived is not None:
             base_manifest = derived
             base_content_component = dict(manifest_components['content'])
@@ -3507,6 +3594,8 @@ def _store_preview_edit_base_from_snapshot(db, workspace, snapshot, raw_shifts, 
         'raw_shifts': raw_shifts,
         'draft_refs': draft_refs,
         'base_snapshot': base_dict,
+        'full_extras': full_extras,
+        'full_read_quality': dict(snapshot.read_quality or {}) if hasattr(snapshot, 'read_quality') else dict(base_read_quality or {}),
         'projected_own_by_id': projected_own_by_id,
         'shared_inputs': shared_inputs,
         'window_derived': window_derived,
@@ -3516,6 +3605,7 @@ def _store_preview_edit_base_from_snapshot(db, workspace, snapshot, raw_shifts, 
         'has_recurring_blockers': has_recurring_blockers,
         'has_overtime_offers': has_overtime_offers,
         'base_manifest': base_manifest,
+        'full_manifest': full_manifest,
         'base_content_component': base_content_component,
         'base_selection_sig': base_selection_sig,
     }
@@ -3585,6 +3675,56 @@ def prepared_edit_snapshot_from_base(workspace, entry, prior, edited, own_shifts
     data['input_manifest'] = updated_manifest
     data['fingerprint'] = updated_manifest['token']
     return PreparedEdit(data, own_shifts, list(entry['events']))
+
+
+_PARTICIPANT_ONLY_IGNORE = frozenset({'participants', 'revision', 'series_modified', 'created_at', 'type_snapshot'})
+
+
+def full_edit_snapshot_from_base(workspace, entry, prior, edited, *, include_fairness=True, include_objectives=True,
+                                 include_manifest=True, include_manifest_sources=True):
+    """Build a fresh admission or full DomainSnapshot from an immutable cached preview base for a participant-only edit."""
+    if prior is None or edited is None or prior.get('id') != edited.get('id'):
+        return None
+    if any(prior.get(k) != edited.get(k) for k in set(prior) | set(edited) if k not in _PARTICIPANT_ONLY_IGNORE):
+        return None
+    projected_prior = entry['projected_own_by_id'].get(prior['id'])
+    if projected_prior is None or has_capacity_evidence(projected_prior):
+        return None
+    base = entry['base_snapshot']
+    projected_edited = {
+        **edited,
+        **{field: projected_prior[field] for field in SERIES_STATE_FIELDS if field in projected_prior},
+    }
+    full_mode = include_fairness and include_objectives
+    if full_mode:
+        if 'full_extras' not in entry:
+            return None
+        data = DomainSnapshot(base, read_quality=dict(entry.get('full_read_quality') or base.read_quality))
+        data.update(entry['full_extras'])
+    elif not include_fairness and not include_objectives:
+        data = DomainSnapshot(base, read_quality=dict(base.read_quality))
+    else:
+        return None
+    data['workspace'] = record(workspace, exclude=('validation', 'review_snapshot'))
+    data['shifts'] = [projected_edited if row['id'] == prior['id'] else row for row in base['shifts']]
+    if include_manifest:
+        from packages.domain.input_manifest import manifest, update_shift_manifest
+        src_manifest = entry.get('full_manifest') if full_mode else entry.get('base_manifest')
+        updated_manifest = None
+        if src_manifest is not None and entry.get('base_content_component') is not None:
+            aligned = src_manifest
+            if (src_manifest.get('dirty_hint') or {}).get('content_revision') != data['workspace'].get('content_revision'):
+                aligned = {**src_manifest, 'dirty_hint': {**(src_manifest.get('dirty_hint') or {}),
+                                                          'content_revision': data['workspace'].get('content_revision')}}
+            updated_manifest = update_shift_manifest(
+                aligned, entry['base_content_component'], data, projected_edited,
+                base_selection_sig=entry['base_selection_sig'], include_sources=include_manifest_sources,
+            )
+        if updated_manifest is None:
+            updated_manifest = manifest(data, include_sources=include_manifest_sources, include_review=False)
+        data['input_manifest'] = updated_manifest
+        data['fingerprint'] = updated_manifest['token']
+    return data
 
 
 def _domain_snapshot(db, workspace, *args, **kwargs):
@@ -3675,15 +3815,18 @@ def preparation_stamp(db, workspace):
     organisation = db.get(m.Organisation, department.organisation_id)
     # Retain weak-identity-map parents for the entire pass.
     db.info.setdefault('_preparation_parents', {}).update({department.id: department, organisation.id: organisation})
-    revisions = list(db.execute(select(m.Department.id, m.Department.revision, m.Department.catalogue_revision)
-                    .where(m.Department.organisation_id == organisation.id).order_by(m.Department.id)))
-    db.info.setdefault('_snapshot_department_ids', {}).setdefault(organisation.id, [row.id for row in revisions])
+    revisions = _org_department_revisions(db, organisation.id)
+    db.info.setdefault('_snapshot_department_ids', {}).setdefault(organisation.id, [row[0] for row in revisions])
     stamp = {**currency_hint(db, workspace), 'validation_stamp': validation_stamp(db, workspace),
              'department_revisions': [list(row) for row in revisions],
              'toolchain': digest(toolchain(quota_policy_limit()))}
     if workspace.base_publication_id:
-        stamp['change_list_revision'] = db.scalar(select(m.PublicationChangeList.revision).where(
-            m.PublicationChangeList.publication_id == workspace.base_publication_id))
+        cached_cl = (db.info.get('_published_change_cache') or {}).get(workspace.base_publication_id)
+        if cached_cl is not None and object_session(cached_cl) is db:
+            stamp['change_list_revision'] = cached_cl.revision
+        else:
+            stamp['change_list_revision'] = db.scalar(select(m.PublicationChangeList.revision).where(
+                m.PublicationChangeList.publication_id == workspace.base_publication_id))
     return stamp
 
 
@@ -3696,13 +3839,45 @@ def _edit_snapshot_sources(db, state, workspace, workspace_record, stamp, option
     local_fields = {'revision', 'content_revision', 'submitted_fingerprint', 'last_edited_by'}
     workspace_scope = {name: value for name, value in workspace_record.items() if name not in local_fields}
     # validation_stamp ends in the workspace revisions, status and archive time.
+    val_stamp = stamp['validation_stamp'][:-4]
+    dept_revisions = stamp['department_revisions']
+    input_rev = stamp.get('input_revision')
+    avail_rev = stamp.get('availability_revision')
+    if state['kind'] == 'publication.change':
+        if bumps := db.info.get('_pub_change_catalogue_bumps', 0):
+            # A publication.change history entry bumps own department.catalogue_revision in-tx without changing catalogues.
+            dept_revisions = [
+                [row[0], row[1], row[2] - bumps] if row[0] == workspace.department_id else row
+                for row in dept_revisions
+            ]
+            # validation_stamp[-5] is department.catalogue_revision (val_stamp[-1]).
+            val_stamp = (*val_stamp[:-1], val_stamp[-1] - bumps)
+        if in_bumps := db.info.get('_pub_change_input_bumps', 0):
+            # restore_rows/history bumps organisation.input_revision in-tx without changing shared catalogues.
+            if input_rev is not None:
+                input_rev = input_rev - in_bumps
+            # validation_stamp[3] is organisation.input_revision.
+            val_stamp = (*val_stamp[:3], val_stamp[3] - in_bumps, *val_stamp[4:])
+        if av_bumps := db.info.get('_pub_change_avail_bumps', 0):
+            # PublicationChangeList flush bumps organisation.availability_revision in-tx; staged availability is layered on top.
+            if avail_rev is not None:
+                avail_rev = avail_rev - av_bumps
+            # validation_stamp[4] is organisation.availability_revision.
+            val_stamp = (*val_stamp[:4], val_stamp[4] - av_bumps, *val_stamp[5:])
     source_stamp = {**stamp, 'content_revision': None,
+                    'input_revision': input_rev,
+                    'availability_revision': avail_rev,
+                    'department_revisions': dept_revisions,
                     **({'change_list_revision': None} if 'change_list_revision' in stamp else {}),
-                    'validation_stamp': stamp['validation_stamp'][:-4]}
+                    'validation_stamp': val_stamp}
     scope = (db.get_transaction(), db.get_nested_transaction(), state['seed'], workspace_scope, source_stamp)
     held = db.info.get('_edit_snapshot_sources')
     if held is None or held[0] != scope:
-        held = db.info['_edit_snapshot_sources'] = scope, {}
+        sources = {}
+        cold_shared = db.info.get('_cold_shared_inputs')
+        if cold_shared is not None and cold_shared[0] == workspace.id:
+            sources['shared_inputs'] = cold_shared[1]
+        held = db.info['_edit_snapshot_sources'] = scope, sources
     return held[1]
 
 
@@ -3734,15 +3909,15 @@ def _domain_snapshot_cached(db, workspace, *args, edit_sources=None, _known_own_
                                  for key, value in kwargs.items())
     prepared_kinds = {'shift.update', 'workspace.undo', 'workspace.redo', 'job.create',
                       'publication.change', 'publication.change.undo'}
-    if (supported and state and state.get('kind') in prepared_kinds
-            and not db.info.get('_cold_publication_workspace')):
-        db.flush()
+    if supported and state and state.get('kind') in prepared_kinds:
         index = state['next_snapshot']
         state['next_snapshot'] += 1
+        cached = state['prepared_snapshots'].get(index)
+        if not (state['replay'] and cached is not None):
+            db.flush()
         stamp = preparation_stamp(db, workspace)
         workspace_record = record(workspace, exclude=('validation', 'review_snapshot'))
         key = snapshot_hash({'workspace': workspace_record, 'options': kwargs, 'stamp': stamp})
-        cached = state['prepared_snapshots'].get(index)
         resolved = currency_match(stamp, stamp)
         if cached and cached[0] == key and resolved:
             # Recurring occurrences follow the clock; a prepared graph is current only if they still match.
@@ -3766,10 +3941,35 @@ def _domain_snapshot_cached(db, workspace, *args, edit_sources=None, _known_own_
                 'The rota or its scheduling inputs changed during preparation; refresh and apply the edit again',
                 409, {'recoverable': True})
         event_currency = []
-        sources = _edit_snapshot_sources(db, state, workspace, workspace_record, stamp, kwargs)
-        gather_kwargs = ({**kwargs, 'own_shifts': _known_own_shifts, 'complete_own_shifts': True}
-                         if _known_own_shifts is not None and 'own_shifts' not in kwargs else kwargs)
-        value = _domain_snapshot(db, workspace, *args, _event_currency=event_currency, _edit_sources=sources, **gather_kwargs)
+        value = None
+        preview_ctx = db.info.get('_preview_base_for_edit')
+        if (preview_ctx is not None and preview_ctx[0] == workspace.id
+                and workspace.status == 'draft' and not workspace.base_publication_id
+                and all(
+                    v is None
+                    or k in {'shared_inputs', 'include_fairness', 'include_objectives',
+                             'include_manifest', 'include_manifest_sources'}
+                    or (k == 'mandatory_rules' and v is True)
+                    or (k in {'current_mandatory', 'current_openings', 'current_place_capacity'} and v is False)
+                    for k, v in kwargs.items()
+                )
+                and kwargs.get('shared_inputs') is None):
+            _, p_entry, p_prior, p_edited = preview_ctx
+            if p_edited is not None:
+                value = full_edit_snapshot_from_base(
+                    workspace, p_entry, p_prior, p_edited,
+                    include_fairness=kwargs.get('include_fairness', True),
+                    include_objectives=kwargs.get('include_objectives', True),
+                    include_manifest=kwargs.get('include_manifest', True),
+                    include_manifest_sources=kwargs.get('include_manifest_sources', True),
+                )
+                if value is not None:
+                    event_currency = list(p_entry['events'])
+        if value is None:
+            sources = _edit_snapshot_sources(db, state, workspace, workspace_record, stamp, kwargs)
+            gather_kwargs = ({**kwargs, 'own_shifts': _known_own_shifts, 'complete_own_shifts': True}
+                             if _known_own_shifts is not None and 'own_shifts' not in kwargs else kwargs)
+            value = _domain_snapshot(db, workspace, *args, _event_currency=event_currency, _edit_sources=sources, **gather_kwargs)
         budget()
         serialized = pickle.dumps(value, protocol=pickle.HIGHEST_PROTOCOL)
         budget()  # a graph serialized past the deadline is not kept

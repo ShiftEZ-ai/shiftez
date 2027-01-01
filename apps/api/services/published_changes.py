@@ -1108,10 +1108,9 @@ def new_workspace(db, actor, publication, *, saved_rows=None, edit_sources_out=N
     prepared_baseline = None
     prepared_baseline_out = None
     if preparation is not None:
+        from apps.api.snapshots import _org_department_revisions
         organisation = db.get(m.Organisation, actor.organisation_id)
-        department_revisions = tuple(db.execute(select(
-            m.Department.id, m.Department.revision, m.Department.catalogue_revision
-        ).where(m.Department.organisation_id == organisation.id).order_by(m.Department.id)).all())
+        department_revisions = _org_department_revisions(db, organisation.id)
         baseline_stamp = (
             organisation.id,
             organisation.revision,
@@ -1144,6 +1143,8 @@ def new_workspace(db, actor, publication, *, saved_rows=None, edit_sources_out=N
         preparation['inputs']['prepared_baseline'] = prepared_baseline_out
     if edit_sources_out is not None and not baseline.omitted_sources:
         edit_sources_out['shared_inputs'] = baseline.canonical_payload
+    if preparation is not None and not baseline.omitted_sources:
+        db.info['_cold_shared_inputs'] = (workspace.id, baseline.canonical_payload)
     planning.copy_snapshot_into(db, actor, workspace, schedule.in_force_snapshot(db, publication), saved_rows=saved_rows)
     return workspace
 
@@ -1169,6 +1170,7 @@ def participant(rows, assignment):
 
 def restore_rows(db, actor, workspace, rows):
     """Restore only owned draft rows, retaining their IDs and the existing shift writer's provenance."""
+    saved_entries = []
     for data in rows:
         row = db.get(m.Shift, data['id'])
         require(row is not None and row.workspace_id == workspace.id, 'NOT_FOUND', 'Session not found', 404)
@@ -1181,12 +1183,28 @@ def restore_rows(db, actor, workspace, rows):
         row.series_modified = data.get('series_modified', False)
         row.series_snapshot = data.get('series_snapshot')
         row.revision += 1
+        added = []
         for p in data['participants']:
-            db.add(m.Assignment(**{key: val for key, val in p.items() if key in m.Assignment.__table__.columns
-                                  and key not in {'created_at', 'start', 'end', 'source_at'}},
-                                start=aware(p['start']), end=aware(p['end']), created_at=aware(p['created_at']),
-                                source_at=aware(p['source_at']) if p.get('source_at') else None))
+            assignment = m.Assignment(**{key: val for key, val in p.items() if key in m.Assignment.__table__.columns
+                                         and key not in {'created_at', 'start', 'end', 'source_at'}},
+                                      start=aware(p['start']), end=aware(p['end']), created_at=aware(p['created_at']),
+                                      source_at=aware(p['source_at']) if p.get('source_at') else None)
+            db.add(assignment)
+            added.append(assignment)
+        saved_entries.append((row, data, added))
     db.flush()
+    saved = []
+    for row, data, added in saved_entries:
+        item = {
+            **record(row),
+            'service_ids': sorted(data.get('service_ids') or ()),
+            'participants': sorted((record(a) for a in added), key=lambda p: p['person_id']),
+        }
+        if 'capacity_slot_closures' in data:
+            item['capacity_slot_closures'] = copy.deepcopy(data['capacity_slot_closures'])
+        saved.append(item)
+    saved.sort(key=lambda sh: (aware(sh['start']), sh['id']))
+    return saved
 
 
 def changed_sessions(db, change, kept, seats, data, origin):
@@ -1324,11 +1342,11 @@ def command(db, actor, command, settings):
             publication.department_id, publication.starts_on, publication.ends_on, publication.id))
         db.info['_cold_publication_workspace'] = True
         cold_rows = []
-        cold_edit_sources = {}
+        cold_edit_sources = {} if db.info.get('_planning_preparation') is None else None
         workspace = new_workspace(db, actor, publication, saved_rows=cold_rows, edit_sources_out=cold_edit_sources)
         cold_rows.sort(key=lambda r: (aware(r['start']), r['id']))
-        row = m.PublicationChangeList(department_id=actor.department_id, publication_id=publication.id,
-                                     workspace_id=workspace.id, changes=[])
+        row = m.PublicationChangeList(id=command_id(db), department_id=actor.department_id,
+                                     publication_id=publication.id, workspace_id=workspace.id, changes=[])
         db.add(row)
         db.flush()
         db.info.setdefault('_published_change_cache', {})[publication.id] = row
@@ -1369,7 +1387,14 @@ def command(db, actor, command, settings):
     issued_shifts = schedule.in_force_snapshot(db, publication)['shifts']
     issued = next((r for r in issued_shifts if r['id'] == value.shift_id), None)
     require(issued is not None and aware(issued['end']) > m.now(), 'NOT_FOUND', 'Choose a current published session', 404)
-    rows = cold_rows if cold_rows is not None else workspace_shifts(db, workspace.id)
+    from .planning_preparation import remember_before_shifts, restored_before_shifts
+    if cold_rows is not None:
+        rows = cold_rows
+    else:
+        rows = restored_before_shifts(db, workspace)
+        if rows is None:
+            rows = workspace_shifts(db, workspace.id)
+            remember_before_shifts(db, workspace, rows)
     source = mapped_shift(rows, issued)
     require(not source['locked'] and not source['cancelled'], 'ASSIGNMENT_LOCKED', 'This session cannot be changed', 409)
     target = None
@@ -1413,8 +1438,22 @@ def command(db, actor, command, settings):
                 'Nobody else on this duty may supervise this person', 422)
     elif value.kind in {'replace', 'add'}:
         require(value.person_id is not None, 'PERSON_REQUIRED', 'Choose a replacement')
-        from apps.api.auth import person_access
-        person_access(db, actor, value.person_id)
+        preparation = db.info.get('_planning_preparation')
+        person_ok = False
+        person_key = None
+        if preparation is not None:
+            dept = db.get(m.Department, actor.department_id)
+            org = db.get(m.Organisation, actor.organisation_id)
+            if dept is not None and org is not None:
+                person_key = (actor.department_id, actor.organisation_id, value.person_id,
+                              org.revision, org.input_revision, dept.revision, dept.catalogue_revision)
+                if preparation['replay'] and preparation['inputs'].get('pub_change_person_ok') == person_key:
+                    person_ok = True
+        if not person_ok:
+            from apps.api.auth import person_access
+            person_access(db, actor, value.person_id)
+            if person_key is not None and not preparation['replay']:
+                preparation['inputs']['pub_change_person_ok'] = person_key
     elif value.kind == 'swap':
         other = db.get(m.Assignment, value.target_assignment_id)
         require(other is not None and other.shift_id == destination['id'], 'NOT_FOUND', 'Choose a target assignment', 404)
@@ -1435,8 +1474,20 @@ def command(db, actor, command, settings):
         now = {sh['id']: sh for sh in changed}
         name_supervisors(db, actor, workspace, {**before, 'shifts': [now.get(sh['id'], sh) for sh in before['shifts']]},
                          comers(kept, changed), value.supervisors)
-    restore_rows(db, actor, workspace, changed)
-    saved_changed = workspace_shifts(db, workspace.id, shift_ids=ids)
+    org_for_bumps = db.get(m.Organisation, actor.organisation_id)
+    input_rev_before = org_for_bumps.input_revision if org_for_bumps is not None else None
+    avail_rev_before = org_for_bumps.availability_revision if org_for_bumps is not None else None
+    saved_changed = restore_rows(db, actor, workspace, changed)
+    if (org_for_bumps is not None and input_rev_before is not None
+            and org_for_bumps.input_revision > input_rev_before):
+        db.info['_pub_change_input_bumps'] = (
+            db.info.get('_pub_change_input_bumps', 0) + (org_for_bumps.input_revision - input_rev_before)
+        )
+    if (org_for_bumps is not None and avail_rev_before is not None
+            and org_for_bumps.availability_revision > avail_rev_before):
+        db.info['_pub_change_avail_bumps'] = (
+            db.info.get('_pub_change_avail_bumps', 0) + (org_for_bumps.availability_revision - avail_rev_before)
+        )
     if value.supervisor_person_id or value.kind in {'move', 'swap', 'supervise'} or value.handover and value.handover.supervisors:
         planning.require_pairing_authority(db, actor, workspace, saved_changed, planning.saved_sessions(before))
     absences = []
@@ -1454,12 +1505,26 @@ def command(db, actor, command, settings):
     intervals = [(aware(sh['start']), aware(sh['end'])) for sh in saved_changed]
     lo_edit, hi_edit = min(a for a, _ in intervals), max(b for _, b in intervals)
     window_shifts = [sh for sh in after_rows if any(aware(sh['start']) < b and aware(sh['end']) > a for a, b in intervals)]
-    states = {sh['id']: sh for sh in project_series_shifts(db, workspace, window_shifts, window=(lo_edit, hi_edit))}
+    states = {sh['id']: sh for sh in project_series_shifts(db, workspace, window_shifts, window=(lo_edit, hi_edit),
+                                                           overlap_data=data)}
     change['after'] = [states[sh['id']] for sh in saved_changed]
     row.changes = [*row.changes[:-1], change]
     row.revision += 1
     # Record the final change-list revision before the check captures catalogue currency.
+    input_rev_before_hist = org_for_bumps.input_revision if org_for_bumps is not None else None
+    avail_rev_before_hist = org_for_bumps.availability_revision if org_for_bumps is not None else None
     history(db, actor, 'publication_change_lists', row, value.reason)
+    db.info['_pub_change_catalogue_bumps'] = db.info.get('_pub_change_catalogue_bumps', 0) + 1
+    if (org_for_bumps is not None and input_rev_before_hist is not None
+            and org_for_bumps.input_revision > input_rev_before_hist):
+        db.info['_pub_change_input_bumps'] = (
+            db.info.get('_pub_change_input_bumps', 0) + (org_for_bumps.input_revision - input_rev_before_hist)
+        )
+    if (org_for_bumps is not None and avail_rev_before_hist is not None
+            and org_for_bumps.availability_revision > avail_rev_before_hist):
+        db.info['_pub_change_avail_bumps'] = (
+            db.info.get('_pub_change_avail_bumps', 0) + (org_for_bumps.availability_revision - avail_rev_before_hist)
+        )
     projected_shifts = []
     result = planning.changed(db, actor, workspace, before, value.reason,
                               edit_sources=cold_edit_sources, session_count=len(after_rows),
@@ -1500,8 +1565,7 @@ def undo(db, actor, row, workspace, command, undone):
         index = changes.index(change)
         require(not any(active_change(c) and ids & {r['id'] for r in c['after']} for c in changes[index + 1:]),
                 'CHANGE_HAS_DEPENDENTS', 'Undo the later change to this session first', 409)
-        restore_rows(db, actor, workspace, change['before'])
-        saved_by_id = {r['id']: r for r in workspace_shifts(db, workspace.id, shift_ids=ids)}
+        saved_by_id = {r['id']: r for r in restore_rows(db, actor, workspace, change['before'])}
         after_rows = [saved_by_id.get(r['id'], r) for r in rows]
         for aid in change['availability_ids']:
             absence = db.get(m.Availability, aid)

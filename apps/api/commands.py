@@ -199,6 +199,11 @@ def require_workspace_command(db, actor, command):
     targets = [v for v in (command.target_id, command.payload.get('workspace_id')) if isinstance(v, str)]
     if not targets:
         return
+    preparation = db.info.get('_planning_preparation')
+    targets_key = (actor.department_id, tuple(targets))
+    if (preparation is not None and preparation['replay']
+            and preparation['inputs'].get('not_change_list_workspace') == targets_key):
+        return
     if (bulk := db.info.get('bulk')) is not None:
         # One read per bulk change: change lists are created only on publish and by publication.change commands,
         # neither of which is a bulk item, so the set cannot change during the batch.
@@ -207,10 +212,22 @@ def require_workspace_command(db, actor, command):
                 m.PublicationChangeList.department_id == actor.department_id)))
         hidden = set(targets) & bulk['change_list_workspaces'] or None
     else:
-        hidden = db.scalar(select(m.PublicationChangeList.id).where(
+        # A change-list workspace always carries base_publication_id. Loading the target Workspace
+        # once also populates the session identity map for the handler's scoped() read right after.
+        check_targets = []
+        parents = db.info.setdefault('_request_parents', {})
+        for wid in dict.fromkeys(targets):
+            ws = db.get(m.Workspace, wid)
+            if ws is not None:
+                parents[(m.Workspace, wid)] = ws
+            if ws is None or ws.base_publication_id is not None:
+                check_targets.append(wid)
+        hidden = (db.scalar(select(m.PublicationChangeList.id).where(
             m.PublicationChangeList.department_id == actor.department_id,
-            m.PublicationChangeList.workspace_id.in_(targets)))
+            m.PublicationChangeList.workspace_id.in_(check_targets))) if check_targets else None)
     require(hidden is None, 'PUBLICATION_CHANGE_LIST', 'Edit published duties through their change list', 409)
+    if preparation is not None and not preparation['replay']:
+        preparation['inputs']['not_change_list_workspace'] = targets_key
 
 
 def dispatch(db, actor, command, settings, *, github_check=None, github_export=None):
@@ -1002,7 +1019,7 @@ def idempotency_hash_input(command):
 
 def _execute(engine, settings, token, csrf, idempotency_key, command, correlation_id, *,
              assignment_reply=False, prepared_edit=None, invite_guard=None, generation_step=None, deadline=None,
-             row_first_cancel=False):
+             row_first_cancel=False, pre_actor=None, actor_out=None):
     require(idempotency_key is not None and 16 <= len(idempotency_key) <= 128
             and idempotency_key.isascii() and idempotency_key.isprintable(),
             "IDEMPOTENCY_KEY_REQUIRED", "Every write requires a 16–128 character Idempotency-Key", 428)
@@ -1236,9 +1253,18 @@ def _execute(engine, settings, token, csrf, idempotency_key, command, correlatio
                     with database.waiting_for_writer(db):
                         db.execute(text('BEGIN IMMEDIATE'))
                 db.info['_request_parents'] = {}  # one snapshot, as the writer: its own writes still clear them
-                require_current_schema(db)
-                actor = authenticate(db, token, csrf, write=True, settings=settings)
-                require_role(actor, *command_roles(command))
+                if pre_actor is not None:
+                    from .services import workspace_access  # registers the shared graph visibility policy
+                    from .db import bind_organisation
+                    bind_organisation(db, pre_actor.organisation_id)
+                    db.info['workspace_actor'] = pre_actor
+                    actor = pre_actor
+                else:
+                    require_current_schema(db)
+                    actor = authenticate(db, token, csrf, write=True, settings=settings)
+                    if actor_out is not None:
+                        actor_out[:] = [actor]
+                    require_role(actor, *command_roles(command))
                 if not existing_receipt(db, actor):
                     planning_preparation.bind(db, plan)
                     db.info['_assignment_reply'] = assignment_reply
@@ -1294,6 +1320,8 @@ def _execute(engine, settings, token, csrf, idempotency_key, command, correlatio
             db.info['_activation_phase_timings'] = dict(activation_preparation.get('phase_timings') or {})
         actor = (generation_step.authorize(db) if generation_step is not None
                  else authenticate(db, token, csrf, write=True, settings=settings))
+        if actor_out is not None:
+            actor_out[:] = [actor]
         if github_export is not None:
             require((actor.identity_id, actor.department_id) == (github_export.identity_id, github_export.department_id),
                     "INTEGRATION_CONTEXT_CHANGED", "The signed-in department changed; export again", 409)
@@ -1667,42 +1695,55 @@ def execute(engine, settings, token, csrf, idempotency_key, command, correlation
     from .services import planning_preparation
     actor = None
     command_engine = engine
+    actor_out = []
     row_first_cancel = False
     if deadline is None and planning_preparation.may_stage(command):
         deadline = planning_preparation.write_deadline(engine)
     # A session edit is also read and evaluated here, before it queues for the writer: from one snapshot.
     editing, prepared_edit = command.kind == 'shift.update', None
+    # Staged commands that never use assignment_reply (or pre-auth org routing) authenticate directly in their
+    # rolled-back preparation pass (REPEATABLE READ on PostgreSQL, no department writer wait) and again under the writer.
+    skip_pre_auth = (
+        planning_preparation.may_stage(command)
+        and command.kind not in {
+            'shift.update', 'workspace.undo', 'workspace.redo',
+            'draft.move', 'workspace.approve', 'workspace.publish',
+        }
+    )
+    assignment_reply = False
+    automatic_check = False
     try:
-        # Refuse obvious forbidden roles before queuing for the department writer.
-        with transaction(engine, deadline=deadline, snapshot=editing) as db:
-            if editing:
-                db.info['_request_parents'] = {}  # one snapshot: the department and organisation are read once
-            require_current_schema(db)
-            actor = authenticate(db, token, csrf, write=True, settings=settings)
-            require_role(actor, *command_roles(command))
-            if command.kind == "job.cancel":
-                row_first_cancel = (db.scalar(select(m.Job.kind).where(
-                    m.Job.id == command.target_id,
-                    m.Job.department_id == actor.department_id,
-                )) == "generation")
-            if command.kind == 'workspace.baseline.refresh.preview':
-                from .workspace_baselines import refresh_preview
-                return refresh_preview(db, actor, command)
-            if command.kind == 'workspace.input.preview':
-                from .services.workspace_inputs import preview as input_preview
-                return input_preview(db, actor, command)
-            if command.kind == 'department.create':
-                from .services.departments import require_test_deployment
-                require_test_deployment(settings)
-            assignment_reply = planning.assignment_reply_available(db, command)
-            automatic_check = command.kind == 'workspace.validate' and command.payload.get('automatic') is True
-            if automatic_check:
-                planning.validation_workspace(db, actor, command)
-            if assignment_reply and editing:
-                try:
-                    prepared_edit = planning.prepare_assignment_edit(db, actor, command)
-                except (Problem, OperationalError):
-                    db.rollback()  # the save decides, and reports, on its own
+        if not skip_pre_auth:
+            # Refuse obvious forbidden roles before queuing for the department writer.
+            with transaction(engine, deadline=deadline, snapshot=editing) as db:
+                if editing:
+                    db.info['_request_parents'] = {}  # one snapshot: the department and organisation are read once
+                require_current_schema(db)
+                actor = authenticate(db, token, csrf, write=True, settings=settings)
+                require_role(actor, *command_roles(command))
+                if command.kind == "job.cancel":
+                    row_first_cancel = (db.scalar(select(m.Job.kind).where(
+                        m.Job.id == command.target_id,
+                        m.Job.department_id == actor.department_id,
+                    )) == "generation")
+                if command.kind == 'workspace.baseline.refresh.preview':
+                    from .workspace_baselines import refresh_preview
+                    return refresh_preview(db, actor, command)
+                if command.kind == 'workspace.input.preview':
+                    from .services.workspace_inputs import preview as input_preview
+                    return input_preview(db, actor, command)
+                if command.kind == 'department.create':
+                    from .services.departments import require_test_deployment
+                    require_test_deployment(settings)
+                assignment_reply = planning.assignment_reply_available(db, command)
+                automatic_check = command.kind == 'workspace.validate' and command.payload.get('automatic') is True
+                if automatic_check:
+                    planning.validation_workspace(db, actor, command)
+                if assignment_reply and editing:
+                    try:
+                        prepared_edit = planning.prepare_assignment_edit(db, actor, command)
+                    except (Problem, OperationalError):
+                        db.rollback()  # the save decides, and reports, on its own
         if automatic_check and engine.dialect.name == 'postgresql':
             # The workerless fallback shares CPU work across API processes too. Hold only this rota's lock;
             # the next reader starts its fresh snapshot after the first result has committed.
@@ -1722,8 +1763,10 @@ def execute(engine, settings, token, csrf, idempotency_key, command, correlation
             command_engine = publication_engine(engine, actor.organisation_id)
         return _execute(command_engine, settings, token, csrf, idempotency_key, command, correlation_id,
                         assignment_reply=assignment_reply, prepared_edit=prepared_edit, invite_guard=invite_guard,
-                        deadline=deadline, row_first_cancel=row_first_cancel)
+                        deadline=deadline, row_first_cancel=row_first_cancel, pre_actor=actor, actor_out=actor_out)
     except Problem as error:
+        if actor is None and actor_out:
+            actor = actor_out[0]
         if error.code == 'STALE_REVISION' and command.kind.startswith(('shift.', 'workspace.', 'generation.')):
             submitted = command.model_dump(mode='json')
             if command.expected_fingerprint is None:

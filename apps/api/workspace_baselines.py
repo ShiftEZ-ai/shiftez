@@ -1951,9 +1951,11 @@ def capture(db, workspace, actor_id, scope=None, *, payload=None, workspace_revi
     require(schema_version in BASELINE_READ_SCHEMA_VERSIONS, "BASELINE_CAPTURE_FAILED",
             "The draft baseline format is not supported", 409)
     if prepared is not None:
+        from .services.planning_preparation import command_id
         canonical_payload = pickle.loads(prepared["canonical_payload_bytes"])
         provenance = {**deepcopy(prepared["provenance"]), "captured_at": m.now().isoformat()}
         row = m.WorkspaceBaseline(
+            id=command_id(db),
             department_id=workspace.department_id,
             workspace_id=workspace.id,
             workspace_revision=workspace.revision if workspace_revision is None else workspace_revision,
@@ -2003,7 +2005,12 @@ def capture(db, workspace, actor_id, scope=None, *, payload=None, workspace_revi
             provenance["omitted_rules_workspace_scoped"] = True
     source_revisions = _source_revisions(payload, included)
     payload_hash = snapshot_hash(payload)
+    baseline_id = None
+    if prepared_out is not None:
+        from .services.planning_preparation import command_id
+        baseline_id = command_id(db)
     row = m.WorkspaceBaseline(
+        **({"id": baseline_id} if baseline_id is not None else {}),
         department_id=workspace.department_id,
         workspace_id=workspace.id,
         workspace_revision=workspace.revision if workspace_revision is None else workspace_revision,
@@ -2275,12 +2282,17 @@ def clear_baseline_rows(db, workspace_id=None, *, evicted_key=None):
     if workspace_id is None and evicted_key is None:
         db.info.pop('_baseline_rows', None)
         db.info.pop('_baseline_meta_rows', None)
+        db.info.pop('_latest_baseline_cache', None)
         db.info.pop('_verified_baselines', None)
         db.info.pop('_verified_baseline_keys', None)
         db.info.pop('_verified_baseline_state', None)
         return
     dropped_row_ids = set()
     if workspace_id is not None:
+        latest_cache = db.info.get('_latest_baseline_cache')
+        if latest_cache:
+            for key in [k for k in latest_cache if k[1] == workspace_id]:
+                latest_cache.pop(key, None)
         for name in ('_baseline_rows', '_baseline_meta_rows', '_baseline_hints'):
             rows = db.info.get(name, {})
             for key in [k for k in rows if k[0] == workspace_id]:
@@ -2324,11 +2336,50 @@ def _store_verified_baseline(db, row, payload, organisation_id):
             total_bytes -= _entry_bytes(evicted)
 
 
+def _has_pending_baseline_changes(db):
+    return any(isinstance(obj, m.WorkspaceBaseline) for obj in (*db.new, *db.dirty, *db.deleted))
+
+
+def _cached_latest_baseline(db, workspace_id, *, include_payload):
+    cache = db.info.get('_latest_baseline_cache')
+    if not cache or _has_pending_baseline_changes(db):
+        return ...
+    tx = db.get_transaction()
+    key = (tx, workspace_id, include_payload)
+    if key not in cache and not include_payload:
+        key = (tx, workspace_id, True)
+    if key not in cache:
+        return ...
+    row = cache[key]
+    if row is None:
+        return None
+    if object_session(row) is not db:
+        return ...
+    if include_payload and 'canonical_payload' not in row.__dict__:
+        return ...
+    return row
+
+
+def _store_latest_baseline(db, workspace_id, row, *, include_payload):
+    if _has_pending_baseline_changes(db):
+        return
+    tx = db.get_transaction()
+    cache = db.info.setdefault('_latest_baseline_cache', {})
+    cache[(tx, workspace_id, include_payload)] = row
+    if include_payload:
+        cache[(tx, workspace_id, False)] = row
+
+
 def latest(db, workspace_id, *, include_payload=True):
+    cached = _cached_latest_baseline(db, workspace_id, include_payload=include_payload)
+    if cached is not ...:
+        return cached
     query = select(m.WorkspaceBaseline).where(m.WorkspaceBaseline.workspace_id == workspace_id)
     if not include_payload:
         query = query.options(defer(m.WorkspaceBaseline.canonical_payload, raiseload=True))
-    return db.scalar(query.order_by(*_latest_ordering()).limit(1))
+    row = db.scalar(query.order_by(*_latest_ordering()).limit(1))
+    _store_latest_baseline(db, workspace_id, row, include_payload=include_payload)
+    return row
 
 
 def latest_metadata(db, workspace_id):
@@ -2360,6 +2411,9 @@ def captured_type(db, baseline, organisation_id, type_id):
 
 def latest_for_verified(db, workspace_id, organisation_id):
     """Read the latest baseline in one query, skipping TOAST payload transfer on a process-cache hit."""
+    cached = _cached_latest_baseline(db, workspace_id, include_payload=True)
+    if cached is not ...:
+        return cached
     engine_ref = ref(db.get_bind().engine)
     cached_key, cached_payload = (_cached_baseline_entry(engine_ref, organisation_id, workspace_id)
                                   if organisation_id else (None, None))
@@ -2382,6 +2436,7 @@ def latest_for_verified(db, workspace_id, organisation_id):
         .limit(1)
     ).first()
     if found is None:
+        _store_latest_baseline(db, workspace_id, None, include_payload=True)
         return None
     row, payload = found
     if (payload is None and row.id == cached_id and row.payload_hash == cached_hash
@@ -2393,6 +2448,7 @@ def latest_for_verified(db, workspace_id, organisation_id):
         _set_baseline_state(db, row, workspace_id, ('raw', organisation_id, payload))
     elif organisation_id:
         _set_baseline_state(db, row, workspace_id, ('org', organisation_id))
+    _store_latest_baseline(db, workspace_id, row, include_payload=True)
     return row
 
 

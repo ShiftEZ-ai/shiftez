@@ -984,9 +984,12 @@ def store_check(_mapper, connection, workspace):
     if (db is not None and db.info.get('_planner_preview')) or (preparation and not preparation['replay']):
         return  # Rolled-back preparation trials and previews never persist read projections.
     assignment_reply = db is not None and db.info.get('_assignment_reply')
-    if assignment_reply or (preparation and preparation.get('kind') == 'shift.update'):
+    if assignment_reply or (preparation and preparation.get('kind') in {'shift.update', 'publication.change', 'publication.change.undo'}):
         if not projection_changed:
             return  # The intermediate flush still holds the same display evidence.
+        if (preparation and preparation['replay'] and preparation.get('kind') == 'publication.change'
+                and workspace.__dict__.get('validation') is None):
+            return  # Cold change-list creation flushes its final validation in the same transaction.
     check = workspace.__dict__.get('validation', ...)
     if check is ...:
         workspace_table = m.Workspace.__table__

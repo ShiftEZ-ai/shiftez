@@ -18,6 +18,15 @@ from .workspace_access import access_record, append_access, require_edit, shared
 
 def load_groups(db, department_id, *, starts_on, ends_on):
     """One bounded-window acquisition; fully superseded historical versions stay in paginated history."""
+    preparation = db.info.get('_planning_preparation')
+    prep_key = None
+    if preparation is not None:
+        dept = db.get(m.Department, department_id)
+        if dept is not None:
+            prep_key = (department_id, dept.revision, dept.catalogue_revision, str(starts_on), str(ends_on))
+            cached = preparation['inputs'].get('planning_groups_loaded')
+            if preparation['replay'] and cached is not None and cached[0] == prep_key:
+                return [dict(row) for row in cached[1]]
     cls, newer = m.PlanningGroupVersion, aliased(m.PlanningGroupVersion)
     a, b = str(starts_on), str(ends_on)
     first, last = cls.definition['starts_on'].as_string(), cls.definition['ends_on'].as_string()
@@ -27,8 +36,11 @@ def load_groups(db, department_id, *, starts_on, ends_on):
         newer.department_id == department_id, newer.revision > cls.revision,
         newer.definition['starts_on'].as_string() <= lo,
         or_(newer.definition['ends_on'].as_string().is_(None), newer.definition['ends_on'].as_string() >= hi)))
-    return [record(row) for row in db.scalars(select(cls).where(cls.department_id == department_id,
+    rows = [record(row) for row in db.scalars(select(cls).where(cls.department_id == department_id,
         first < b, or_(last.is_(None), last > a), ~dominates).order_by(cls.group_id, cls.revision))]
+    if prep_key is not None and not preparation['replay']:
+        preparation['inputs']['planning_groups_loaded'] = (prep_key, rows)
+    return rows
 
 
 def _groups_use_roles(versions):
@@ -49,9 +61,29 @@ def _live_group_resolver(db, workspace, data, versions, *, prepared=None):
 def default_rota_id(db, workspace):
     key = workspace.department_id, workspace.starts_on, workspace.ends_on
     cache = db.info.setdefault('default_rotas', {})
-    if key not in cache:
-        cache[key] = _default_rota_id(db, workspace)
-    return cache[key]
+    if key in cache:
+        return cache[key]
+    preparation = db.info.get('_planning_preparation')
+    prep_key = None
+    if preparation is not None:
+        from apps.api import snapshots as _snapshots
+        actor = db.info.get('workspace_actor')
+        if actor is not None:
+            _snapshots._org_department_revisions(db, actor.organisation_id)
+        dept = db.get(m.Department, workspace.department_id)
+        org = db.get(m.Organisation, dept.organisation_id) if dept is not None else None
+        if dept is not None and org is not None:
+            prep_key = (key, dept.revision, dept.catalogue_revision, org.revision, org.input_revision,
+                        workspace.id, workspace.revision, workspace.status, workspace.archived_at)
+            cached = preparation['inputs'].get('default_rota_id')
+            if preparation['replay'] and cached is not None and cached[0] == prep_key:
+                cache[key] = cached[1]
+                return cached[1]
+    value = _default_rota_id(db, workspace)
+    cache[key] = value
+    if prep_key is not None and not preparation['replay']:
+        preparation['inputs']['default_rota_id'] = (prep_key, value)
+    return value
 
 
 def _default_rota_id(db, workspace):

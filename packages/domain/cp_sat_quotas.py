@@ -194,6 +194,11 @@ def add_quotas(model, data, by_person, penalise, *, diagnostic_proposal=False, l
         needs_staff = staffing_demand is not None and row['comparison'] in {'minimum', 'target'} and max(target, changed or 0) > 0
         for n, (shift, participant, _, _, x) in enumerate((*by_person.get(pid, ()), *closed_by_person.get(pid, ()))):
             check()
+            if (row['comparison'] == 'maximum' and (off := policy.get('_paired_off')) and not inactive(shift)
+                    and overlaps(aware(participant['start']), aware(participant['end']), *off)):
+                # Kept assignments with an availability override must still leave the whole window off.
+                model.add(x == 0)
+                continue
             if data['types'][shift['assignment_type_id']]['department_id'] != data['workspace']['department_id']:
                 continue
             if excused is not None and excused(shift['id'], participant, kept=(

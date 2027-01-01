@@ -1073,17 +1073,12 @@ def session_overlap_flags(db, actor, shifts, zone, *, team, people=None, service
         from .availability_patterns import expand
         lo, hi = min(aware(row['start']) for row in shifts), max(aware(row['end']) for row in shifts)
         departments = list(db.scalars(select(m.Department.id).where(m.Department.organisation_id == actor.organisation_id)))
-        A, R = m.Availability, m.RequestRecord
+        A = m.Availability
         query = select(A.id, A.person_id, A.start, A.end).where(
             A.person_id.in_(person_ids), A.start < hi, A.end > lo, A.retracted.is_(False), A.counts_as_unavailable.is_(True))
         if actor.person_id in person_ids and actor.permits('staff') and not actor.permits('coordinator', 'approver'):
-            # Read the decision with the blocking row: an edit may retain its ID and its original request link.
-            decision = select(R.id).where(R.id == A.request_id, R.status == 'approved', R.kind == 'leave',
-                R.department_id == A.department_id, A.department_id == actor.department_id,
-                R.person_id == A.person_id, A.person_id == actor.person_id, R.start == A.start, R.end == A.end,
-                R.leave_type_id.is_not_distinct_from(A.leave_type_id), R.counts_as_unavailable == A.counts_as_unavailable,
-                A.kind.in_(('approved_leave', 'recorded_leave')),
-                A.kind == func.coalesce(R.details['availability_kind'].as_string(), 'approved_leave')).exists()
+            from .leave_types import approved_leave_request
+            decision = approved_leave_request(actor.department_id).where(A.person_id == actor.person_id).exists()
             query = query.add_columns(decision.label('approved'))
         context['availability'] = [dict(row) for row in db.execute(query).mappings()]
         own_approved = {row['id'] for row in context['availability'] if row.get('approved')}

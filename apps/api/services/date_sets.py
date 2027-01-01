@@ -33,6 +33,8 @@ def date_conditions(definition):
     while pending:
         node = pending.pop()
         if isinstance(node, dict):
+            if node.get('paired_windows'):
+                yield {'field': 'date_set_ids', 'values': [node['paired_windows']['date_set_id']]}
             if node.get('field') == 'date_set_ids':
                 yield node
             pending.extend(node.values())

@@ -418,7 +418,7 @@ def fix_list(check, places, accepted_issues=(), *, context=None):
         return i
     signatures, linked, adjust_reasons = [], {}, []
     _non_adjustable_codes = {
-        'QUOTA_PRORATION_UNRESOLVED', 'QUOTA_CONTEXT_MISSING', 'QUOTA_SCOPE_LIMIT',
+        'QUOTA_PAIR_UNRESOLVED', 'QUOTA_PRORATION_UNRESOLVED', 'QUOTA_CONTEXT_MISSING', 'QUOTA_SCOPE_LIMIT',
         'QUOTA_TIME_AMBIGUOUS', 'QUOTA_PRESENCE_INVALID', 'TARGET_OVERRIDE_STALE',
     }
     for n, (identity, indices) in enumerate(candidates):

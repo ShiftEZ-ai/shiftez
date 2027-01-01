@@ -3831,6 +3831,12 @@ def _optional_setting(**bounds):
     return Field(default=None, exclude_if=lambda value: value is None, **bounds)
 
 
+class PairedWindows(Schema):
+    """The two occurrences in this block and the request type that designates the one off."""
+    date_set_id: ID
+    leave_type_id: ID
+
+
 class BlockQuota(Schema):
     """A department-owned block commitment or recurring calendar limit, never a payroll entitlement."""
     kind: Literal["block_quota"]
@@ -3852,6 +3858,7 @@ class BlockQuota(Schema):
     # rolling: every run of window_days in a row; fixed: back-to-back blocks of window_days from starts_on;
     # calendar_week / calendar_month: each week (from the department's first weekday) or month, cut at the rule's dates.
     window_alignment: Literal["rolling", "fixed", "calendar_week", "calendar_month"] = "rolling"
+    paired_windows: PairedWindows | None = _optional_setting()
     window_anchor_on: date | None = None
     prorate_partial_windows: bool = False
     prorate_department_days: bool = False
@@ -3883,6 +3890,14 @@ class BlockQuota(Schema):
     def bounded_meaning(self):
         self.explicit_proration_errors()
         self.adjustment_errors()
+        if self.paired_windows and (
+                self.metric != 'duties' or self.comparison != 'range' or self.amount <= 0
+                or self.amount != self.maximum_amount or self.target_amount is not None
+                or self.repeat or self.window_days or self.window_alignment != 'rolling'
+                or self.prorate_department_days or self.proration_bounds or self.workload_mode
+                or self.proration_weekdays or self.proration_basis != DEFAULT_QUOTA_PRORATION_BASIS
+                or self.adjust_mode):
+            raise ValueError('Paired windows need one positive exact duty range in a single block without proration or adjustments')
         length = (self.ends_on - self.starts_on).days if self.ends_on else None
         if not self.repeat and (length is None or not 0 < length <= BLOCK_QUOTA_MAX_DAYS):
             raise ValueError(f"A quota block must be an explicit 1–{BLOCK_QUOTA_MAX_DAYS}-day interval")
@@ -5916,6 +5931,9 @@ class PolicyDefinition(Schema):
             if not resolved_line and self.rule.distribution == 'people' and (self.scope.service_id or self.scope.service_ids or self.scope.location_id or self.scope.assignment_type_id
                     or len(self.scope.weekdays) != 7 or self.scope.start_time != '00:00' or self.scope.end_time != '24:00'):
                 raise ValueError('Choose the duties a balance goal counts on the goal itself, not in its scope')
+        if isinstance(self.rule, BlockQuota) and self.rule.paired_windows and (
+                self.severity != 'mandatory' or self.exception_allowed):
+            raise ValueError('Paired windows require mandatory bounds without exceptions')
         if isinstance(self.rule, BlockQuota) and self.rule.comparison == "target":
             if self.severity != "advisory" or self.exception_allowed:
                 raise ValueError("A quota target is advisory, with no exception mechanism; use an explicit minimum or maximum for a constraint")

@@ -454,6 +454,9 @@ def _line_settings(entry):
         taken = {s['field'] for s in slots} | {k for s in slots for k in s['fixed']}
         # Only Preferred people offers a lead number. It is never a settings fallback.
         taken.add('lead_priority')
+        # Catalogue slots emit independent bounds. A paired block must be authored as a single exact range.
+        if kind == 'block_quota':
+            taken.add('paired_windows')
         # Read-only opt-in quota fields stay out of the editor and catalogue only while writer activation is off.
         if not QUOTA_PRORATION_WRITES:
             taken.update(QUOTA_PRORATION_FIELDS)

@@ -434,6 +434,16 @@ def policy_references(db, actor, definition, *, reference_rows=None):
     if isinstance(definition.rule, (s.BlockQuota, s.DutyRun)):
         for type_id in definition.rule.assignment_type_ids:
             scoped(db, m.AssignmentType, type_id, actor)
+    if isinstance(definition.rule, s.BlockQuota) and (pair := definition.rule.paired_windows):
+        from . import leave_types
+        from packages.domain.quotas import paired_periods
+        dates = scoped(db, m.DateSet, pair.date_set_id, actor)
+        leave = leave_types.resolve(db, actor, pair.leave_type_id)
+        require(leave.counts_as_unavailable, 'PAIRED_LEAVE_TYPE', 'Choose a leave type that blocks duties')
+        try:
+            paired_periods({dates.id: record(dates)}, actor.department_id, definition.rule.model_dump(mode='json'))
+        except ValueError as error:
+            require(False, 'PAIRED_WINDOWS_INVALID', str(error))
     if isinstance(definition.rule, s.ShiftSuccession):
         for type_id in definition.rule.type_order + definition.rule.from_type_ids + definition.rule.to_type_ids:
             scoped(db, m.AssignmentType, type_id, actor)

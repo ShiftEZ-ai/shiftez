@@ -464,8 +464,17 @@ def authenticated_session_actor(db) -> Actor | None:
     return actor if transaction is not None and transaction is db.get_transaction() else None
 
 
+class ActorForbidden(Problem):
+    """Keep the verified actor for refusal audit without a second login check or activity update."""
+
+    def __init__(self, actor: Actor, code: str, message: str):
+        super().__init__(403, code, message)
+        self.actor = actor
+
+
 def refuse_support_change(actor):
-    require(actor.support_grant_id is None, "SUPPORT_READ_ONLY", "Support access is read only, so nothing was changed", 403)
+    if actor.support_grant_id is not None:
+        raise ActorForbidden(actor, "SUPPORT_READ_ONLY", "Support access is read only, so nothing was changed")
     return actor
 
 

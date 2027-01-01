@@ -50,7 +50,7 @@ from . import auth as auth_clock, oidc
 from .data_crypto import decrypt_secret, encrypt_secret
 from .auth import (authenticate, password_login, password_login_enabled, login_event, login_digest, purpose_key, digest, require_permission, require_role, current_roles, effective_roles, revoke_session, revoke_session_installations, require_catalogue_read,
                    session_event, session_cookie_max_age, identifier_method, rotate_session, department_person, ended_session,
-                   session_actor, refuse_support_change)
+                   session_actor, refuse_support_change, ActorForbidden)
 from .commands import execute, authorize_receipt, logged_command_kind, command_roles, receipt_result
 from .db import (DatabaseReadTimeout, DatabaseWriteTimeout, DatabaseWriterBusy, RequestDatabase, allow_long_idle,
                  liveness_write, make_engine, operational_faults, request_database, retry_write, transaction)
@@ -360,7 +360,7 @@ def create_app(settings: Settings | None = None, engine=None):
         route = request.scope.get("route")
         route_template = getattr(route, "path", request.url.path)
         if set(actor.roles) == {s.BILLING_ROLE} and (request.method, route_template) not in s.BILLING_ROUTE_ALLOWLIST:
-            raise Problem(403, "FORBIDDEN", "Your current role does not permit this action")
+            raise ActorForbidden(actor, "FORBIDDEN", "Your current role does not permit this action")
         db.info['workspace_shared_only'] = request.url.path == '/api/home' or request.url.path.startswith('/api/home/')
         request.state.identity_id, request.state.department_id = actor.identity_id, actor.department_id
         request.state.session_authenticated = True
@@ -5431,18 +5431,20 @@ def create_app(settings: Settings | None = None, engine=None):
         actor = None
         try:
             with transaction(engine) as db:
-                # Retain the checked support grant for the refusal, without permitting a support write.
-                actor = actor_for(request, db, write=True, support_too=True)
-                refuse_support_change(actor)
+                actor = actor_for(request, db, write=True)
                 require_enabled(db, actor.department_id)
                 require_role(actor, 'coordinator')
                 return actor
         except Problem as error:
+            if isinstance(error, ActorForbidden):
+                actor = error.actor
             if actor is not None and error.status in (403, 404):
                 score_upload_refusal(request, actor, kind, error)
             raise
 
     async def score_files(request):
+        # After authorisation, enforce the full envelope limit even if the parser would reject the first chunk.
+        await request.body()
         require(request.headers.get('content-type', '').partition(';')[0].strip().lower() == 'multipart/form-data',
                 'UPLOAD_MULTIPART', 'Upload files as multipart form data', 415)
         async with request.form(max_files=s.SCORE_CHECK_LIMITS['files'], max_fields=12,

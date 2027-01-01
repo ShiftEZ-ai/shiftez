@@ -1,7 +1,9 @@
 """Refusals at the multipart boundary must never store the submitted evidence."""
+import asyncio
 from contextlib import closing
 from uuid import uuid4
 
+import httpx
 import pytest
 from sqlalchemy import select
 
@@ -106,20 +108,37 @@ def test_no_upload_read_or_attribution_without_a_valid_write_session(h, path):
 
 
 @pytest.mark.usefixtures('score_check_enabled')
-def test_forbidden_upload_stops_before_the_body_and_keeps_the_authenticated_actor(h):
-    reply = h.client('staff').post(ADD, content=unread_body())
+@pytest.mark.parametrize('role', ['staff', s.BILLING_ROLE])
+def test_forbidden_upload_stops_before_the_body_and_keeps_the_authenticated_actor(h, role):
+    reply = h.client(role).post(ADD, content=unread_body())
     assert reply.status_code == 403 and reply.json()['error']['code'] == 'FORBIDDEN'
     with transaction(h.app.state.engine) as db:
         event, = db.scalars(select(m.AuditEvent).where(m.AuditEvent.action == 'command.refused'))
-        assert event.actor_id == h.seed['identities']['staff'] and event.outcome == 'denied'
+        assert event.actor_id == h.seed['identities'][role] and event.outcome == 'denied'
         assert event.detail['error_code'] == 'FORBIDDEN' and event.target_id is None
 
 
 @pytest.mark.usefixtures('score_check_enabled')
-def test_upload_body_limit_works_without_a_content_length(h, monkeypatch):
+@pytest.mark.parametrize(('path', 'media'), [
+    (START, 'multipart/form-data; boundary=example'),
+    (START, 'application/json'),
+    (ADD, 'multipart/form-data'),
+])
+def test_upload_body_limit_works_without_a_content_length(h, monkeypatch, path, media):
     monkeypatch.setitem(s.SCORE_CHECK_LIMITS, 'upload_body_bytes', 12)
-    headers = {'content-type': 'multipart/form-data; boundary=example'}
-    reply = h.client('coordinator').post(START, headers=headers, content=iter([b'--example\r\n', b'private-content']))
+    session = h.client('coordinator')
+
+    async def chunks():
+        yield b'--example\r\n'
+        yield b'private'
+
+    async def upload():
+        # TestClient joins request iterators. Use ASGI directly to cross the cap in a later receive.
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=h.app), base_url=h.settings.public_origin,
+                                     headers=dict(session.headers), cookies=dict(session.cookies)) as client:
+            return await client.post(path, headers={'content-type': media}, content=chunks())
+
+    reply = asyncio.run(upload())
     assert reply.status_code == 413
     assert reply.json() == {'error': {'code': 'BODY_TOO_LARGE', 'message': 'Request body exceeds the supported size'}}
     with transaction(h.app.state.engine) as db:

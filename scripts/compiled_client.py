@@ -48,6 +48,8 @@ def prepare(cache, root=ROOT):
                 modules.mkdir()
                 subprocess.run([node, str(compiler), '-p', str(root / 'apps/web/tsconfig.json'), '--outDir', str(modules)],
                                check=True, capture_output=True, text=True)
+            # Out-of-tree clients need the same locked packages as the in-tree build, for both Node ESM and esbuild.
+            (modules / 'node_modules').symlink_to(root / 'node_modules', target_is_directory=True)
             (modules / 'package.json').write_text('{"type":"module"}', encoding='utf-8')
             (modules / STAMP).write_text(key, encoding='utf-8')
             if folder.exists():

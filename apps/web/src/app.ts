@@ -2790,7 +2790,8 @@ async function boot(card?:HTMLElement|null,shown?:HTMLElement|null){
     if(!samplingDecided&&!account.support&&!billingAccount(account)){
       samplingDecided=true;
       const generation=sessionKey(),landing=view;
-      if(Math.random()*100<RUM_LIMITS.sample_rate)
+      // Synthetic browser traffic would skew both the timings and the failure rates.
+      if(!navigator.webdriver&&Math.random()*100<RUM_LIMITS.sample_rate)
         void rum.ahead().then(m=>{if(sessionKey()===generation)m.start(landing,()=>view);}).catch(()=>{/* optional measurement */});
     }
     if(stepOf()===null)writeAddress(undefined,{state:{step:0}});else if(scheduleLinked)scheduleLinked='kept';shownStep=stepOf()!;

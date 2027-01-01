@@ -40,6 +40,7 @@ def test_key_changes_for_source_tree_toolchain_or_builder_but_not_build_output(c
 
 
 def test_exact_stamped_artifact_is_shared_and_worker_mutations_stay_private(checkout, tmp_path, monkeypatch):
+    (checkout / 'node_modules').mkdir()
     bundle, modules = checkout / 'apps/web/dist', checkout / client.COMPILED
     bundle.mkdir(parents=True)
     modules.mkdir(parents=True)
@@ -55,6 +56,7 @@ def test_exact_stamped_artifact_is_shared_and_worker_mutations_stay_private(chec
     assert client.prepare(cache, checkout) == first
     monkeypatch.setenv('ROTA_CLIENT_MODULES', str(first))
     assert client.shared_modules(checkout) == first
+    assert (first / 'node_modules').samefile(checkout / 'node_modules')
     worker = tmp_path / 'worker'
     shutil.copytree(first, worker)
     (worker / 'a.js').write_text('private mutation')

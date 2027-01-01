@@ -74,7 +74,7 @@ WEB_POSSIBLE = re.compile(r"\bh\b|\bpg\b|harness|TestClient|create_app|\bclient\
 FULL_RUNS = ("merge_group", "push", "schedule", "workflow_dispatch")
 # A pull request that changes one of these runs every test file, as with the full-ci label: the paths that need a
 # review, and the parts of the worker, the data model, the job queue and the rules whose faults show far from the change.
-# A name ending in "/" covers the whole directory. tests/test_ci_select_tests.py checks that every path exists.
+# A name ending in "/" covers the whole directory. tests/test_ci_guard_lists.py checks that every path exists.
 FULL_CI_EXTRA_PATHS = (
     "apps/worker/",
     "tests/conftest.py",
@@ -137,7 +137,7 @@ COLD_AREAS = {
 # guarded subsystem changes: SQL query-count / N+1 / payload-byte caps, web cold-bundle isolation & work bounds, and
 # memory / listener-leak / O(1) DOM-patch ceilings. Wall-clock and CPU-seconds benchmarks remain strictly excluded by
 # ci_shard_tests.MARKS ("not (browser or cpu_budget or wall_benchmark)").
-# tests/test_ci_select_tests.py checks that every file and prefix exists, stays non-browser, and has core counter tests.
+# tests/test_ci_guard_lists.py checks that every file and prefix exists, stays non-browser, and has core counter tests.
 PERF_COUNTER_GUARDS = {
     # SQL query-count / N+1 / read-bound / payload-byte caps
     "tests/test_read_latency_guards.py": ("apps/api/", "packages/domain/"),
@@ -551,12 +551,19 @@ def select(changed, repository, history, budget, edited="", python_budget=None, 
     distances = repository.distances([path for path in sources if path.endswith(".py")])
     python_tests = [test for test in repository.tests if not is_browser(test)]
     scores = relevance(python_tests, sources, edited, repository, users, cost)
+    # When neither its record nor its imports name a product file, a test is not unrelated, but unknown: it is new, or runs
+    # the client in Node or the product in another process. It counts as a user when it shares words with the change.
+    recorded = {test for source, tests in history["sources"].items() if source.startswith(PRODUCT) for test in tests}
+    unknown = {test for test in python_tests if test not in recorded
+               and not any(target.startswith(PRODUCT) for target in repository.imports[test])}
+    if not recorded or not any(source.startswith(PRODUCT) for source in sources):
+        unknown = set()
     rank = {}
     for test in python_tests:
         text = repository.text[test]
         named = any(Path(test).stem == f"test_{Path(source).stem}" for source in sources)
         mentioned = any(source in text or source.endswith(".py") and repository.module(source) in text for source in sources)
-        used = any(test in tests for tests in users.values())
+        used = any(test in tests for tests in users.values()) or test in unknown and scores[test] > 0
         if named or mentioned or used or test in distances:
             direct = distances.get(test) == 1 or used  # However much a distant test shares, it comes after these.
             rank[test] = (not named, not direct, -scores[test], distances.get(test, math.inf), cost(test), test)

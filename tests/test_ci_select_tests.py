@@ -181,6 +181,27 @@ def test_recorded_use_selects_callers_that_no_import_shows(small):
     assert select(["apps/api/service.py"], small, known, budget=10)["tests/test_client.py"] == "full"
 
 
+@pytest.mark.parametrize("sources,chosen_now", [
+    ({"apps/api/app.py": ["tests/test_far.py"]}, True),  # Main recorded other tests, and nothing for this one.
+    ({"apps/api/app.py": ["tests/test_far.py", "tests/test_new.py"]}, False),  # Recorded, without the changed file.
+    ({"scripts/tool.py": ["tests/test_new.py"], "apps/api/app.py": ["tests/test_far.py"]}, True),  # No product file.
+    ({}, False),  # Without any recorded use this would say the same about every test.
+])
+def test_a_test_whose_product_use_is_unknown_is_not_taken_for_unrelated(small, sources, chosen_now):
+    """#4982, #5451 and #5959 broke tests that run the client in Node or read files at import: no use, so never chosen."""
+    small.modules["apps.api.late"] = "apps/api/late.py"
+    add(small, {"tests/test_new.py": "def test_a(): assert 'rotaledger'\n",
+                "tests/test_imports.py": "import apps.api.late\nNAME = 'rotaledger'\n",
+                **{f"tests/test_plain_{number}.py": "" for number in range(20)}})
+    known = history(sources, files=small.tests)
+    chosen = select(["apps/api/service.py"], small, known, 100, edited="rotaledger = 1")
+    assert ("tests/test_new.py" in chosen) is chosen_now
+    assert "tests/test_imports.py" not in chosen  # Its imports say what it uses, and the change is not among them.
+    assert "tests/test_new.py" not in select(["apps/api/service.py"], small, known, 100, edited="something_else = 1")
+    assert "tests/test_new.py" not in select(["scripts/tool.py"], small, history(
+        {"apps/api/app.py": ["tests/test_far.py"]}, files=small.tests), 100, edited="rotaledger = 1")
+
+
 def test_changed_tests_always_run_and_deleted_tests_never(small):
     chosen = select(["tests/test_unrelated.py", "tests/test_browser_page.py", "tests/test_deleted.py"], small, history(), budget=0)
     assert chosen["tests/test_unrelated.py"] == chosen["tests/test_browser_page.py"] == "full"

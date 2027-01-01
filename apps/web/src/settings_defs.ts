@@ -45,7 +45,7 @@ export const SETTINGS={
     department_name:{label:'Department name',group:'Names',words:'rename unit title'},
     weekend_days:{label:'Weekend days',group:'Time and week',line:'Shaded on calendars, and set in new weekend rules.',more:'Saved rules keep their own weekend.',words:'friday saturday sunday shaded',fallback:START.weekend_days.map(String)},
     operating_calendar_id:{label:'Working days for prorated targets',group:'Time and week',words:'prorate part period rotation minimum target opening hours',
-      line:'Used for availability and quota pacing.',more:'The full accounting period sets the target. Leave and other changes in availability can reduce it. A draft ending early does not.'},
+      line:'For rotas that cover part of a period.',more:'When only part of a rule’s period is in a rota, its minimum or target is prorated by the working days of these opening hours, holidays included. Days a person is away are not working days for them.'},
     leave_reason_display:{label:'Leave on planning issues',group:'Who sees what',words:'privacy absence reason sick hide leave type note',fallback:START.leave_reason_display,
       line:'Staff never see others’ leave reasons.',more:'For coordinators, approvers and auditors. Programme leads see only that someone is away. Staff never see others’ leave reasons.'},
     print_min_scale:{label:'Minimum print scale',unit:'%',group:'Print and phones',words:'printing paper pdf fit one page small text size',fallback:Math.round(PRINT_MIN_SCALE_DEFAULT*100),

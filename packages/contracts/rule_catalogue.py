@@ -662,7 +662,7 @@ _V2_ENTRIES['workload_limit'].update(
     measures=list(get_args(_MODELS['block_quota'].model_fields['metric'].annotation)),
     periods=list(get_args(WorkloadPeriod.model_fields['kind'].annotation)),
     modes=list(get_args(get_args(RuleLine.model_fields['mode'].annotation)[0])),
-    setting_labels={'open_window_min_mode': 'Minimum before the period ends', 'fte_periods': 'Contracted hours fractions',
+    setting_labels={'open_window_min_mode': 'Minimum before the period ends',
                     'workload_mode': 'Workload mode', 'proration_bounds': 'Adjust bounds for partial periods',
                     'rounding': 'Round a share', 'exclude_fixed_schedule': 'Exclude fixed-schedule staff',
                     'adjust_mode': 'When other duties fall in the period', 'adjust_by': 'Change the number by',

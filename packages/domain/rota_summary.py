@@ -5,7 +5,7 @@ from datetime import date, timedelta
 from zoneinfo import ZoneInfo
 import hashlib
 import json
-from .quotas import QUOTA_DEVIATION_CODES, fte_factor_text, rounding_words
+from .quotas import QUOTA_DEVIATION_CODES, rounding_words
 from .time import DEFAULT_TIME_ZONE, aware
 
 
@@ -626,7 +626,7 @@ def fix_list(check, places, accepted_issues=(), *, context=None):
                                  proration.get('window') and proration['amount'] == proration['configured_amount']) else
                              f"No {'days this rule counts are left' if kept else full_unit + ' are counted'} in this period; the amount is 0. "
                              if proration.get('status') == 'zero' else
-                             f"{proration['configured_amount']:g} × {' × '.join(filter(None, (days, kept)))}{fte_factor_text(proration)}, "
+                             f"{proration['configured_amount']:g} × {' × '.join(filter(None, (days, kept)))}, "
                              f"{rounding_words(proration, detail.get('metric'))} {proration['amount']:g}. "
                              if proration['full_working_days'] else
                              f"The window has no {full_unit}; prorated to {proration['amount']:g}. "

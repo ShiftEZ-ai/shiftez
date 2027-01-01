@@ -652,8 +652,40 @@ def new_candidate_findings(before, after):
         # These comparisons keep the session ID even when attendance splits an interval.
         shared_sessions = {row.get('shift_id') for row in shared_after}
         shared_before = list(shared_rows(row for row in before_rows if row.get('shift_id') in shared_sessions))
+        _GAP_CODES_IGNORE_SCHEDULED = frozenset({
+            'COVERAGE_GAP', 'SCOPED_COVERAGE_GAP', 'CAPABILITY_GAP',
+            'DISTINCT_PERSON_GAP', 'SUPERVISION_GAP',
+        })
+
+        def _shared_same(a, b):
+            if a == b:
+                return True
+            code = a.get('code')
+            if (code not in _GAP_CODES_IGNORE_SCHEDULED
+                    or code != b.get('code')
+                    or a.get('severity') != b.get('severity')
+                    or a.get('rule_id') != b.get('rule_id')
+                    or a.get('shift_id') != b.get('shift_id')
+                    or a.get('person_id') != b.get('person_id')
+                    or a.get('start') != b.get('start')
+                    or a.get('end') != b.get('end')):
+                return False
+            da, db = a.get('detail'), b.get('detail')
+            if not isinstance(da, dict) or not isinstance(db, dict):
+                return da == db
+            if 'maximum' in da or 'maximum' in db:
+                return da == db
+            if da.keys() != db.keys():
+                return False
+            return all(k == 'scheduled' or da[k] == db[k] for k in da)
+
         if (len(shared_after) == len(shared_before)
-                and all(a == b and not _has_missing_measure(a) for a, b in zip(shared_after, shared_before, strict=True))):
+                and all(not _has_missing_measure(a) and _shared_same(a, b)
+                        for a, b in zip(shared_after, shared_before, strict=True))):
+            shared = []
+        elif (len(shared_after) <= len(shared_before)
+                and all(not _has_missing_measure(a) and any(_shared_same(a, b) for b in shared_before)
+                        for a in shared_after)):
             shared = []
         else:
             # Coverage intervals may split or merge when a leave boundary disappears. Compare their measures over the

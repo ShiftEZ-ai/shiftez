@@ -910,7 +910,7 @@ function validOpeningResult(result:Record<string,unknown>,opening:Record<string,
   const text=(v:unknown):v is string=>typeof v==='string'&&v.trim().length>0;
   if(result.preview===true||result.committed===false)return false;
   if(!text(calendar_id)||!text(date_set_id)||!text(from_on)||!text(until_on)||!Array.isArray(result.opening_impact))return false;
-  const shifts=new Set<string>(),omitted=new Set<string>();
+  const shifts=new Set<string>(),omitted=new Set<string>(),persisted=new Set<string>();
   let closed=0,reopened=0,review=0;
   for(const row of result.opening_impact){
     if(row?.calendar_id!==calendar_id||row.date_set_id!==date_set_id)return false;
@@ -922,10 +922,9 @@ function validOpeningResult(result:Record<string,unknown>,opening:Record<string,
       ||!Array.isArray(row.reasons)||!row.reasons.every(text)||!Array.isArray(row.participants)
       ||!row.participants.every((p:Record<string,unknown>)=>text(p?.person_id)&&typeof p.fixed==='boolean'
         &&(p.source===null||typeof p.source==='string')&&(!changed||!p.fixed&&p.source==='recurring')))return false;
+    const occurrence=day&&row.series_id?day+'|'+row.series_id:null;
     if(row.shift_id===null){
-      if(row.action!=='review'||!day||!row.series_id)return false;
-      const occurrence=day+'|'+row.series_id;
-      if(omitted.has(occurrence))return false;
+      if(row.action!=='review'||!occurrence||omitted.has(occurrence))return false;
       omitted.add(occurrence);
     }else{
       if(!text(row.shift_id)||shifts.has(row.shift_id))return false;
@@ -935,7 +934,9 @@ function validOpeningResult(result:Record<string,unknown>,opening:Record<string,
       if(!row.reasons.length)return false;
       review++;continue;
     }
-    if(!day||!row.series_id)return false;
+    // A saved review may belong to an older series revision. Only non-review rows prove this occurrence exists.
+    if(!occurrence)return false;
+    persisted.add(occurrence);
     if(row.action==='unchanged'){
       if(row.reasons.length!==1||row.reasons[0]!=='CALENDAR_CLOSED')return false;
       continue;
@@ -945,6 +946,7 @@ function validOpeningResult(result:Record<string,unknown>,opening:Record<string,
     else if(row.action==='reopen')reopened++;
     else return false;
   }
+  for(const occurrence of omitted)if(persisted.has(occurrence))return false;
   return closed+reopened>0&&result.closed_count===closed&&result.reopened_count===reopened&&result.review_count===review;
 }
 /** A manual cancellation always advances the draft once. Policy reconciliation may find nothing to change.

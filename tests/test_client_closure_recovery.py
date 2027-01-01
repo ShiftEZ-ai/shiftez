@@ -349,13 +349,43 @@ console.log(JSON.stringify({outcomes,posts:sent.length,reads:read.length}));
     assert got == {'outcomes': [blocked, blocked, reviewed] * 4, 'posts': 12, 'reads': 8 if reply == 'ok' else 12}
 
 
+@pytest.mark.parametrize('reply', ['ok', 'lost'])
+@pytest.mark.parametrize('action', ['close', 'reopen', 'unchanged'])
+@pytest.mark.parametrize('omitted_first', [False, True])
+def test_omitted_review_cannot_also_be_a_saved_occurrence(client_modules, reply, action, omitted_first):
+    got = run_api(client_modules, "const method='opening';" + CLOSURE
+                  + f"reply='{reply}';const action='{action}',omittedFirst={int(omitted_first)};" + r"""
+opening.until_on='2026-10-06';receipt='committed';revision=8;
+const persisted={...row,action,reasons:action==='unchanged'?['CALENDAR_CLOSED']:[]};
+const missing={...omitted,series_id:row.series_id};
+const outcomes=[];
+for(const review of [missing,omitted,{...missing,occurrence_on:'2026-10-05',start:'2026-10-05T08:00:00Z',end:'2026-10-05T12:00:00Z'}]){
+  const rows=omittedFirst?[review,persisted]:[persisted,review];
+  if(action==='unchanged')rows.push({...row,shift_id:'s2',series_id:'another'});
+  result={workspace:good.workspace,closed_count:Number(action!=='reopen'),reopened_count:Number(action==='reopen'),
+    review_count:1,opening_impact:rows};
+  const first=await submit(),checked=await api.settleUnconfirmed();
+  outcomes.push([first,checked,held(),saved.splice(0).map(([,replayed,revision])=>[replayed,revision])]);
+  api.clearSessionState();
+}
+console.log(JSON.stringify({outcomes,posts:sent.length,reads:read.length,receipts:asked.length}));
+""")
+    blocked = ['SAVE_UNCONFIRMED', {'saved': 0, 'unsaved': 0}, 'unconfirmed', []]
+    valid = (['saved', {'saved': 0, 'unsaved': 0}, None, [[False, 8]]] if reply == 'ok' else
+             ['SAVE_UNCONFIRMED', {'saved': 1, 'unsaved': 0}, None, [[True, 8]]])
+    checks = 1 if reply == 'ok' else 3
+    assert got == {'outcomes': [blocked, valid, valid], 'posts': 3, 'reads': checks, 'receipts': checks}
+
+
 def test_restored_sessions_get_ids_while_each_protected_date_stays_in_review(client_modules):
     got = run_api(client_modules, "const method='opening';" + CLOSURE + r"""
 opening.until_on='2026-10-06';
-result={workspace:good.workspace,closed_count:0,reopened_count:2,review_count:2,
+result={workspace:good.workspace,closed_count:0,reopened_count:2,review_count:4,
   opening_impact:[opening.from_on,'2026-10-05'].flatMap(day=>{
     const span={occurrence_on:day,start:day+'T08:00:00Z',end:day+'T12:00:00Z'};
-    return [{...omitted,...span},{...row,...span,action:'reopen',shift_id:'created-'+day}];
+    return [{...omitted,...span,reasons:['SERIES_LINEAGE_UNKNOWN']},
+      {...omitted,...span,shift_id:'old-'+day,reasons:['SERIES_CHANGED']},
+      {...row,...span,action:'reopen',shift_id:'created-'+day}];
   })};
 const first=await submit();receipt='committed';revision=8;
 const checked=await api.settleUnconfirmed();

@@ -90,7 +90,7 @@ import {checkRuntimeMs,stoppedWords,causeOf,causeWords} from './job_state_api.js
 import {jobStop,jobStopWords,checkStopWords,offersReport,stopCode} from './job_stops.js';
 import {selectionBar,syncSelectionBars} from './selection_bar.js';
 import {openDetails,parseDetails,provideDetails,refreshDetails,setDetailsSource,detailsSource,type DetailsKind,type DetailsOptions} from './details.js';
-import {otherDays,sameOnOtherDays} from './session_tabs.js';
+import {otherDaysList,sameOnOtherDays} from './session_tabs.js';
 import type {DetailsHost} from './details_records.js';
 import {peopleGroupWords,setPeopleGroup} from './people_group.js';
 import {type DockOptions,sidePanel,panelResizeButton,forgetPanelWidths,dockPanel,closeDock,closeDockKey,dockKey,dockDirty,dockLeave,dockOutlived,dockRevision,keepDock,markOpen,rowMark,type Dock,type PanelPosition} from './side_panel.js';
@@ -6019,9 +6019,7 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
         build:dock=>{const {body,close}=dock;body.dataset.sessionDock=String(s.id);body.dataset.sessionDockSig=pSessionDockSig(s,!!acts);
           dockedSession={body,s,pub:String(s.publication_id||'')};if(acts)body.dataset.sessionDockActs='1';
           const dutyPerson=(id:string):Row|undefined=>{const c=layer?.colleague_people?.[id];return pPeople[id]??(c&&{...c,revision:0});};
-          const repeats=()=>{const all=detailsSource()?.shifts||[],n=sameOnOtherDays(all,s,zone()).length;
-            return n?el('details',{class:'st-other'},el('summary',{},`Other days · ${n}`),otherDays(sctx(),all,s,{name:id=>fullNameOf(dutyPerson(id))||'Someone',open:x=>{if(!openSession(x))readOnlySession(x);}})):null;};
-          const summary=(person?:(p:Row)=>Node|null)=>el('div',{class:'st-summary'},sessionSummary(sctx(),s,{rota:draftData.workspace.id,validation:s.context?null:draftData.workspace.validation as Row|undefined,checks:true,name:id=>fullNameOf(dutyPerson(id)),code:id=>displayName(dutyPerson(id)),refresh:async()=>{close();await refresh();},fresh,kept:reading,person}),repeats());
+          const summary=(person?:(p:Row)=>Node|null)=>el('div',{class:'st-summary'},sessionSummary(sctx(),s,{rota:draftData.workspace.id,validation:s.context?null:draftData.workspace.validation as Row|undefined,checks:true,name:id=>fullNameOf(dutyPerson(id)),code:id=>displayName(dutyPerson(id)),refresh:async()=>{close();await refresh();},fresh,kept:reading,person}),sessionRepeats(s,dutyPerson));
           const pub=String(s.publication_id||''),published=!acts&&s.context&&!!pub&&changeable(s);
           if(pubHooks&&published)publishedSession(dock,s,pub,pubHooks,summary);else body.append(summary());
           if(acts)body.append(el('div',{class:'actions'},acts.edit?button('Edit session',acts.edit,'primary'):'',...acts.more.map(m=>button(m.label,()=>{close();m.run();},'secondary'))));
@@ -6372,10 +6370,7 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
         const colleague=layer?.colleague_people?.[id];
         return people[id]??(colleague&&{...colleague,revision:0});
       };
-      const summary=(person?:(p:Row)=>Node|null)=>el('div',{class:'st-summary'},sessionSummary(sctx(),s,{rota:draftData?.workspace.id,validation:s.context?null:draftData?draftData.workspace.validation as Row|undefined:(live||stored),checks:!!draftData||publishedChecks,name:id=>fullNameOf(dutyPerson(id)),code:id=>displayName(dutyPerson(id)),refresh:async()=>{close();await refresh();},fresh:draftData?fresh:true,kept:reading,person}),repeats());
-      // The planner's panel has this as a tab; here it folds under the session.
-      const repeats=()=>{const all=detailsSource()?.shifts||[],n=sameOnOtherDays(all,s,zone()).length;
-        return n?el('details',{class:'st-other'},el('summary',{},`Other days · ${n}`),otherDays(sctx(),all,s,{name:id=>fullNameOf(dutyPerson(id))||'Someone',open:x=>{if(!openSession(x))readOnlySession(x);}})):null;};
+      const summary=(person?:(p:Row)=>Node|null)=>el('div',{class:'st-summary'},sessionSummary(sctx(),s,{rota:draftData?.workspace.id,validation:s.context?null:draftData?draftData.workspace.validation as Row|undefined:(live||stored),checks:!!draftData||publishedChecks,name:id=>fullNameOf(dutyPerson(id)),code:id=>displayName(dutyPerson(id)),refresh:async()=>{close();await refresh();},fresh:draftData?fresh:true,kept:reading,person}),sessionRepeats(s,dutyPerson));
       const pub=String(s.publication_id||source?.publication.id||'');
       const published=!acts&&(s.context||!draftData)&&!!pub&&changeable(s);
       if(s.leave_status_unknown&&leaveUnavailable)body.append(unavailableNote('your leave status',leaveUnavailable,{retry:()=>{close();void redraw();},what:'your leave status',after:'Whether this duty overlaps approved leave is unknown.',compact:true,stale:true}));
@@ -7003,6 +6998,13 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
   }
 }
 // ---- Schedule helpers ----
+/** The planner's Other days tab folds under the session in both Schedule drawers. */
+function sessionRepeats(s:Row,dutyPerson:(id:string)=>Row|undefined){
+  const tz=zone(),list=sameOnOtherDays(detailsSource()?.shifts||[],s,tz);
+  if(!list.length)return null;
+  return el('details',{class:'st-other'},el('summary',{},`Other days · ${list.length}`),
+    otherDaysList(list,tz,{name:id=>fullNameOf(dutyPerson(id))||'Someone',open:x=>{if(!openSession(x))readOnlySession(x);}}));
+}
 /** The Schedule's filter fields, in the Filter popover's order, with their choices (from the catalogues). */
 function scheduleFilterFields():{key:string;label:string;any:string;choices:Choice[]}[]{
   const tags=[...new Set(rows('people').flatMap(p=>(p.tags||[]) as string[]))].sort().map(t=>({value:t,label:t}));

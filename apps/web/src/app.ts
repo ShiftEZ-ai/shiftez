@@ -2665,14 +2665,14 @@ async function loadLists(full=false){
     if(mine>=catalogueApplied&&session===sessionKey()){catalogueApplied=mine;catalogues={people:[]};catalogueDirty++;}}throw e;};
   // Until the deferred lists are held, a refresh stays lean too (only what changed in the lean set).
   const lean=!full&&!hydrated()?'boot=true':'';
-  const peopleScope=may('membership.create')?'people_scope=department':'';
-  // The first read of the lists is of everybody, contacts too: asked for together, not one after the other. (Failed or
-  // refused, it says so below, where it is needed.)
-  const directory=held?null:background<DirectoryResponse>('/api/directory');directory?.catch(()=>undefined);
+  // Department rows already carry the directory section and all contacts visible to this reader.
+  // An absent phone is intentional. Only other scopes may need the directory alongside the first read.
+  const departmentPeople=may('membership.create'),peopleScope=departmentPeople?'people_scope=department':'';
+  const directory=held||departmentPeople?null:background<DirectoryResponse>('/api/directory');directory?.catch(()=>undefined);
   const reply=await background<Catalogues>('/api/catalogues?'+[held?'known='+Object.values(held).join(','):'',lean,peopleScope].filter(Boolean).join('&')).catch(refusedLists);
   // A role whose people catalogue withholds contacts reads them from the authorised directory, joined by id: the one
   // place every People consumer (list, panel, redraw, Ctrl K) reads. Never staff numbers, e-mail or the editable title.
-  if(reply.people?.some(p=>!('work_phone' in p))){
+  if(!departmentPeople&&reply.people?.some(p=>!('work_phone' in p))){
     // Unread contacts fail the whole reply (never an empty directory): its versions are not kept, so the next refresh
     // reads the people and their contacts again.
     const contacts=new Map((await (directory||background<DirectoryResponse>('/api/directory')).catch(refusedLists)).people.map(d=>[d.id,d]));

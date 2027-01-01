@@ -26,6 +26,7 @@ from packages.domain.time import now
 from .audit_log import record_event
 
 EXPORT_FORMAT = 1
+_canonical = json.JSONEncoder(sort_keys=True, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode
 
 # Keep empty inventory entries for credentials, deliveries and receipts (which may contain older exports).
 _NON_PORTABLE = {
@@ -45,10 +46,6 @@ class OrganisationExportError(ValueError):
     """Unsafe archive, ownership or destination."""
 
 
-def _canonical(value):
-    return json.dumps(value, sort_keys=True, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
-
-
 def _digest(value):
     return hashlib.sha256(_canonical(value).encode()).hexdigest()
 
@@ -56,9 +53,7 @@ def _digest(value):
 def _encode(value):
     if isinstance(value, bytes):
         return base64.b64encode(value).decode()
-    if isinstance(value, date):
-        return value.isoformat()
-    return value
+    return value.isoformat() if isinstance(value, date) else value
 
 
 def _decode(column, value):
@@ -66,10 +61,8 @@ def _decode(column, value):
     if value is not None:
         if isinstance(column.type, LargeBinary):
             return base64.b64decode(value, validate=True)
-        if isinstance(column.type, DateTime):
-            return datetime.fromisoformat(value)
-        if isinstance(column.type, Date):
-            return date.fromisoformat(value)
+        if isinstance(column.type, (DateTime, Date)):
+            return column.type.python_type.fromisoformat(value)
     return value
 
 
@@ -126,6 +119,12 @@ def _scope(tables, name, organisation_id):
 def _retarget(name, rows, source, target):
     key = "id" if name == "organisations" else "organisation_id"
     for row in rows:
+        if name == "hierarchical_settings" and row["scope_type"] == "organisation":
+            if row["scope_id"] != source or row["locked_by"] not in (None, f"organisation:{source}"):
+                raise OrganisationExportError("Mismatched organisation setting scope")
+            row["scope_id"] = target
+            if row["locked_by"] is not None:
+                row["locked_by"] = f"organisation:{target}"
         if row.get(key) == source:
             row[key] = target
 

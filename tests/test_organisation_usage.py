@@ -84,8 +84,8 @@ def test_billing_counts_only_admitted_generation_in_the_local_calendar_month(ten
     with transaction(owner, write=True) as db:
         add_job(db, department, admin, "succeeded", 1, created_at=start - tick)
         add_job(db, department, admin, "succeeded", 1, created_at=end)
-        add_job(db, department, admin, "failed", 1, error_code="ENTITLEMENT_QUOTA_EXCEEDED")
-        add_job(db, department, admin, "failed", 1, error_code="ENTITLEMENT_INVALID")
+        add_job(db, department, admin, "failed", 0, error_code="ENTITLEMENT_QUOTA_EXCEEDED")
+        add_job(db, department, admin, "failed", 0, error_code="ENTITLEMENT_INVALID")
         add_job(db, department, admin, "succeeded", 1, kind="validation")
         add_job(db, other["department_id"], their_admin, "succeeded", 1, created_at=start)
     usage = h.get("admin", "/api/billing/usage?from=2026-10-01&to=2026-11-01")

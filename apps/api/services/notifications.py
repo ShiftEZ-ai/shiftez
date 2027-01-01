@@ -13,6 +13,7 @@ from .common import expected
 
 
 def _scope(db, actor):
+    from .cover import notice_scope
     from .notification_audience import notice_sources, source_visibility, valid_notice_source
     content_id = m.Outbox.payload["content_id"].as_string()
     event_id = m.Outbox.payload["event_id"].as_string()
@@ -27,7 +28,7 @@ def _scope(db, actor):
                     if person and roles and 'staff' in roles else False)
     # Legacy announcement envelopes without a source ID must still fail closed.
     return (m.Notification.identity_id == actor.identity_id, m.Outbox.department_id == actor.department_id,
-        valid_notice_source(db, m.Notification, m.Outbox),
+        valid_notice_source(db, m.Notification, m.Outbox), notice_scope(db, actor),
         ((m.Outbox.kind != "announcement") & content_id.is_(None))
             | source_visibility(db, actor, m.DepartmentContent, content_id),
         ((m.Outbox.kind != "event") & event_id.is_(None))
@@ -196,7 +197,8 @@ def _rows(db, actor, *filters, limit=100, offset=0, scope=None):
             if kind == 'credential_impact' and actor.permits('coordinator', 'approver', 'credentialer') else None,
         "link": (reminder_duties[row.id].link() if row.id in reminder_duties else {}) if kind == duty_reminders.KIND
             else cover_links.get(published_cover_alerts.duty_reference(payload), {})
-            if about_duty(kind, payload) else {
+            if about_duty(kind, payload) else {"cover_call_id": payload["cover_call_id"]}
+            if kind in ("cover_offer", "cover_review") else {
                 **{key: (payload or {}).get(key) for key in links if (payload or {}).get(key)
                    and not (key == "swap_id" and (payload or {}).get("open_offer_step")
                        and not ((payload or {}).get("open_offer_step") == "taken" and actor.person_id is not None

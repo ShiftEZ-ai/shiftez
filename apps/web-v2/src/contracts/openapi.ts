@@ -733,6 +733,15 @@ export interface ApiPaths {
   "/api/contracts": {
     GET: { parameters: Array<{ [key: string]: unknown; }>; request: undefined; response: undefined; };
   };
+  "/api/cover/calls": {
+    GET: { parameters: Array<{ [key: string]: unknown; }>; request: undefined; response: HTTPValidationError; };
+  };
+  "/api/cover/calls/{call_id}": {
+    GET: { parameters: Array<{ [key: string]: unknown; }>; request: undefined; response: HTTPValidationError; };
+  };
+  "/api/cover/offers": {
+    GET: { parameters: Array<{ [key: string]: unknown; }>; request: undefined; response: undefined; };
+  };
   "/api/date-sets": {
     GET: { parameters: Array<{ [key: string]: unknown; }>; request: undefined; response: { [key: string]: Array<DateSetRecord>; } | HTTPValidationError; };
   };

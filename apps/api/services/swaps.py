@@ -647,7 +647,7 @@ def rule_neighbours(data, shifts, changed, people, rules):
 class Eligibility:
     """One current, in-memory amendment context per lookup; trials use the shared incremental validator."""
 
-    def __init__(self, db, publication, *, audience=False, absences=True, reader=None):
+    def __init__(self, db, publication, *, audience=False, absences=True, reader=None, overtime_assignment=None):
         """`absences=False`: as if nobody were away, for what may be said to staff (stands_without_absences). `reader`: see `for_reader`."""
         from .rota_adjustments import inherited_adjustments
         from .schedule import in_force_snapshot
@@ -686,6 +686,7 @@ class Eligibility:
         if not absences:  # Protected time and events that block duties are restrictions in the rules it read: away as well.
             fast = self.index['fast']
             fast['policies'] = fast['_active_policies'] = [p for p in fast['policies'] if p['definition']['rule']['kind'] != 'restriction']
+        self.overtime_assignment = overtime_assignment
         self.audience, self.reader = audience, reader  # `reader`: see `for_reader`
         self.without_absences = None if absences else self
         self.source = db, publication
@@ -797,7 +798,14 @@ class Eligibility:
         for sid in sorted(context):
             shift = self.shifts[sid]
             if sid in changed:
-                shift = {**shift, "participants": joined_participants(self.data, shift, replacements)}
+                participants = joined_participants(self.data, shift, replacements)
+                if self.overtime_assignment == first_id and sid == one["id"]:
+                    from packages.domain.generation import allocation_overtime_allowed
+                    participants = [{**p, "overtime": True} if p["id"] == first_id else p for p in participants]
+                    joining = next(p for p in participants if p["id"] == first_id)
+                    if not allocation_overtime_allowed(self.data, shift, recipient_id, participant=joining):
+                        return self.refused([{"code": "OVERTIME_NOT_ALLOWED", "message": "Overtime is not available."}])
+                shift = {**shift, "participants": participants}
             shifts.append(shift)
         unsupervised = [{"code": "SUPERVISION_PAIRING", "shift_id": shift["id"], "person_id": pid}
                         for shift in shifts if shift["id"] in changed for pid in left_without(self.shifts[shift["id"]], shift)]
@@ -1080,7 +1088,7 @@ def nobody_reason(failures):
     return max(reasons, key=lambda reason: (reasons[reason], reason != UNKNOWN_AUDIENCE_REASON, reason)) if reasons else NO_OTHER_STAFF
 
 
-def eligible_staff(db, publication, assignment_id, expires_at, kind, *, failures=None, stop_after_first=False):
+def eligible_staff(db, publication, assignment_id, expires_at, kind, *, failures=None, stop_after_first=False, preview=None):
     """Freeze the invitation audience once, sharing one validator context across all current staff."""
     department = db.get(m.Department, publication.department_id)
     roles, today = department_roles(db, department.id), _local_today(db, department.id)
@@ -1094,7 +1102,7 @@ def eligible_staff(db, publication, assignment_id, expires_at, kind, *, failures
     people = {p.id for i, p in pairs if p.id != proposer and staff_identity(db, i.id, p.id, department.id, cache)}
     if not people:
         return set()
-    preview = Eligibility(db, publication, audience=True, reader=proposer)
+    preview = preview or Eligibility(db, publication, audience=True, reader=proposer)
     eligible = set()
     for pid in sorted(people):
         result = preview.recipient(assignment_id, pid, expires_at, kind)

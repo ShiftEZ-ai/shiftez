@@ -163,6 +163,12 @@ def command_roles(command):
         return ["admin", "approver", "programme_lead"]
     if kind in {"swap.offer", "swap.accept", "swap.counteroffer", "swap.confirm", "swap.withdraw"}:
         return ["staff"]
+    if kind in {"cover.take", "cover.decline"}:
+        return ["staff"]
+    if kind in {"cover.start", "cover.stop"}:
+        return ["coordinator"]
+    if kind == "cover.approve":
+        return ["approver"]
     if kind == "swap.reject":
         return ["coordinator", "approver"]
     if kind == "swap.undo":  # whoever took the step being undone (checked in swaps.undo)
@@ -390,6 +396,24 @@ def dispatch(db, actor, command, settings, *, github_check=None, github_export=N
         return independence.permission_command(db, actor, command)
     if kind.startswith("swap."):
         return swaps.read_command_result(actor, swaps.swap_command(db, actor, command))
+    if kind.startswith("cover."):
+        from .services import cover
+        if kind == "cover.start":
+            require(command.target_id is None and command.expected_revision is None,
+                    "COVER_TARGET", "Start cover from a published duty.")
+            return cover.start(db, actor, s.CoverStartInput.model_validate(command.payload))
+        if kind in {"cover.take", "cover.decline", "cover.approve"}:
+            s.CoverTakeInput.model_validate(command.payload)
+        if kind == "cover.take":
+            return cover.take(db, actor, command.target_id, command.expected_revision)
+        if kind == "cover.decline":
+            return cover.decline(db, actor, command.target_id, command.expected_revision)
+        if kind == "cover.approve":
+            return cover.approve(db, actor, command.target_id, command.expected_revision)
+        if kind == "cover.stop":
+            s.Decision.model_validate(command.payload)
+            return cover.stop(db, actor, command.target_id, command.expected_revision)
+        require(False, "UNKNOWN_COMMAND", "The requested cover command is not supported")
     if kind in {"wish.create", "wish.update", "wish.restore"}:
         from .services import wishes
         return wishes.save(db, actor, command)
@@ -908,6 +932,9 @@ def _authorize_result(db, actor, kind, result, *, catalogue_kind=None):
             from .services.training import rotation_records_access
             rotation_records_access(db, actor, records, scope=(result.get("rotation_scope") or [])
                                     if kind in {"rotation.plan", "rotation.copy", "rotation.import_reference"} else None)
+    if kind in {"cover.take", "cover.decline"}:
+        require(result["cover_call"]["person_id"] == swaps.own_person(db, actor),
+                "NOT_FOUND", "Reservation not found", 404)
     if kind.startswith("swap."):
         source = result.get("undone") or result.get("swap", {})
         row = swaps.get_scoped(db, actor, source.get("id"))
@@ -1469,6 +1496,8 @@ def _execute(engine, settings, token, csrf, idempotency_key, command, correlatio
             made = result.get("view") or result.get("default") or {}
         if command.kind.startswith('planning_group.'):
             made = {'id': (result.get('group') or {}).get('group_id')}
+        if command.kind == 'cover.start':
+            made = result['cover_call']
         if command.kind == 'department.create':
             made = result['department']
         if command.kind.startswith('billing.'):

@@ -172,6 +172,10 @@ def describe(db, event, publication, identity, *, wishes=None, rota_label=None, 
         # Stored text names no time: a moved or lost duty never leaves a stale start in the Inbox. Current
         # clients show the live start from the Inbox link; predecessor tabs never receive this row.
         return 'Duty reminder', 'Your published duty starts soon. Open it for the current time and details.'
+    if event.kind == "cover_offer":
+        return "Cover available", "A published duty needs cover. A reservation still needs approval."
+    if event.kind == "cover_review":
+        return "Cover reservation needs approval", "A colleague reserved a duty. Review the reservation."
     if event.kind == published_cover_alerts.KIND:
         return published_cover_alerts.describe(cover_duty, event.payload.get('duties', 1))
     if event.kind == "generation_finished":
@@ -545,6 +549,9 @@ def recipients_of(db, event, publication, roles, identities=None):
         targets = next_review_audience(db, workspace)
         return targets if identities is None else targets.intersection(identities)
 
+    if event.kind in {"cover_offer", "cover_review"}:
+        from apps.api.services import cover
+        return cover.recipients(db, event, roles, identities)
     if event.kind == "announcement":
         from apps.api.services import audiences
         from apps.api.services.independence import today

@@ -142,7 +142,7 @@ def test_every_registered_route_all_methods_signed_out(h, tmp_path, monkeypatch)
 
     samples = {
         **dict.fromkeys((
-            "batch_id", "blueprint_id", "closure_id", "consent_id", "content_id", "conversion_id", "credential_id", "entry_id",
+            "batch_id", "blueprint_id", "call_id", "closure_id", "consent_id", "content_id", "conversion_id", "credential_id", "entry_id",
             "event_id", "exception_id", "fact_id", "floor_id", "grant_id", "image_id", "import_id", "job_id", "notification_id",
             "observation_id", "occurrence_id", "policy_id", "publication_id", "report_id", "request_id",
             "result_id", "sequence_id", "series_id", "staged_id", "swap_id", "tag_id",

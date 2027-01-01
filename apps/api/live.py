@@ -144,6 +144,7 @@ COMMAND_SCOPES = {
     'availability_pattern': ('availability', 'requests'), 'wish': ('availability', 'requests'),
     'rotation': ('catalogue', 'availability', 'requests'), 'timeline': ('catalogue', 'availability', 'requests'),
     'trainee_note': ('people',), 'request': ('requests', 'availability'),
+    'cover': ('inbox',),
     'swap': ('swaps', 'requests', 'workspace', 'publication'),
     'notification': ('inbox',), 'outbox': ('inbox',), 'push': ('inbox', 'settings'),
     'pwa': ('inbox', 'settings'), 'event': ('catalogue', 'availability', 'inbox'),

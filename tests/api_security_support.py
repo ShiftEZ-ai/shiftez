@@ -558,6 +558,14 @@ def seed_security_world(h, owner, other, sibling) -> SecurityWorld:
             db.add(swap)
             db.flush()
             swap_id = swap.id
+            call = m.CoverCall(
+                organisation_id=h.seed["organisation_id"], department_id=dept_id, publication_id=publication_id,
+                assignment_id=assignment.id, seat_person_id=assignment.person_id, seat_start=assignment.start,
+                seat_end=assignment.end, duty_lineage_id=assignment.shift_id, started_by=coord_id,
+                duty_day=assignment.start.date(), expected_content_hash="0" * 64,
+            )
+            db.add(call)
+            db.flush()
 
         # One agent call per department, each made by a client whose name only its own department may read.
         for organisation_id, department_id, username, holder, client_name in (
@@ -624,6 +632,7 @@ def seed_security_world(h, owner, other, sibling) -> SecurityWorld:
             "credential_id": elig.id,
             "request_id": req_rec.id,
             "staged_id": MISSING_ID,
+            "call_id": call.id,
             "swap_id": swap_id,
             "operation_key": op_key,
             "local_leave_id": local_leave["id"],

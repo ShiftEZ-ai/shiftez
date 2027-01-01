@@ -40,6 +40,8 @@ NOTIFICATION_AUDIENCES = {
         'People on the published rota (only changed duties for amendments), active coordinators and approvers, and people with a wish in the period',
     ),
     'review': NotificationAudienceDefinition('Current reviewers and people with the Coordinator role'),
+    'cover_offer': NotificationAudienceDefinition('Invited colleagues only'),
+    'cover_review': NotificationAudienceDefinition('Independent approvers'),
     'swap': NotificationAudienceDefinition('The people involved and current reviewers'),
     'request': NotificationAudienceDefinition('The requester and current decision makers'),
     'availability': NotificationAudienceDefinition('The affected person and people with the Coordinator role'),

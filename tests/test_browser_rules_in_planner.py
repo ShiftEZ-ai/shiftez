@@ -6,7 +6,8 @@ import re
 import pytest
 from playwright.sync_api import expect
 from .browser_seed import seeded
-from .test_browser import browser, holding, live_server, sign_in, navigate, pick_view, open_rota, planner_tool, press_escape, close_popover, reconnect, wait_held, drawn_people, cover_cells  # noqa: F401
+from .test_browser import browser, holding, live_server, sign_in, navigate, pause_clock, pick_view, open_rota, planner_tool, reads_settled_in_press, press_escape, close_popover, reconnect, wait_held, drawn_people, cover_cells  # noqa: F401
+from .test_browser_autoschedule_held_press import INPUTS, Press
 from .test_browser_session_address import escape_from_nowhere
 from .test_rule_templates import propose, activate
 from .rules_support import rule_action, rule_row
@@ -267,6 +268,36 @@ def test_a_rule_preview_ends_when_its_row_is_drawn_again(browser, live_server, h
         page.keyboard.press('Enter')
         expect(fold).to_have_attribute('aria-expanded', 'false')
         expect(page.locator('.rk-spot.locked')).to_contain_text('Review clinic hours')
+    finally:
+        context.close()
+
+
+@pytest.mark.parametrize('pointer', INPUTS)
+def test_a_press_on_a_rule_counts_when_its_sentences_arrive_during_it(browser, live_server, h, pointer):
+    """The rows can be used before the server's sentences are there. When those come while a row is held down, the press
+    still opens that rule, and the sentences are drawn once it is let go."""
+    w, _ = rota(h)
+    context, page = sign_in(browser, live_server, 'coordinator', has_touch=pointer == 'touch')
+    try:
+        with holding(page) as held:
+            held.hold(SENTENCES)
+            open_planner(page, w)
+            planner_tool(page, 'Rules in this rota')
+            panel = page.get_by_role('dialog', name='Rules in this rota')
+            head = rule_row(panel, 'Review clinic hours').locator('.rk-row-head')
+            expect(head).to_have_attribute('aria-expanded', 'false')
+            wait_held(page, held[SENTENCES])
+            press = Press(page, pointer, head)
+            pause_clock(page)  # the press never lasts as long as its limit, however slow the server is
+            held.release(SENTENCES)
+            reads_settled_in_press(page)
+            assert page.evaluate("!!document.querySelector('.rk-panel [data-test-held]')"), 'the held row was drawn again'
+            press.release()
+            page.clock.resume()
+        expect(panel).not_to_have_attribute('aria-busy', 'true')  # what waited is drawn
+        expect(head).to_have_attribute('aria-expanded', 'true')
+        expect(page.locator('.rk-spot.locked')).to_contain_text('Review clinic hours')
+        expect(page.locator('#toast-tray')).not_to_contain_text('nothing was done')
     finally:
         context.close()
 

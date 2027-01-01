@@ -29,6 +29,29 @@ def test_usage_keeps_zero_and_short_measurements_separate_from_estimates():
     }
 
 
+def test_usage_never_infers_cost_from_partial_or_zero_measurements():
+    from pydantic import ValidationError
+    from packages.contracts.schemas import UsageSummary
+
+    missing = JobUsage('a', 'generation', 'queued')
+    complete = JobUsage('b', 'generation', 'succeeded', 1, queue_seconds=0, preparation_seconds=0, search_seconds=0)
+    for jobs in ([], [missing], [complete], [missing, complete]):
+        summary = summarise_usage(jobs)
+        assert summary['rate_status'] == 'unavailable' and summary['estimated_cost'] is None
+        UsageSummary.model_validate(summary)
+        for invalid in ({'estimated_cost': 0}, {'rate_status': 'verified'}):
+            with pytest.raises(ValidationError):
+                UsageSummary.model_validate(summary | invalid)
+
+
+def test_reservations_follow_the_canonical_job_receipt_without_adding_retries():
+    reading = JobUsage('a', 'score_check', 'completed', 1, queue_seconds=3, ai_call_reservations=2)
+    summary = summarise_usage([reading, reading])
+    assert summary['ai_call_reservations'] == 2
+    assert summary['jobs'] == 1 and summary['retries'] == 0
+    assert summary['queue_seconds']['total'] == 3
+
+
 def test_usage_page_and_period_share_one_stream_of_job_measurements(monkeypatch):
     from sqlalchemy.dialects import postgresql
     from apps.api.services import organisation_usage
@@ -46,7 +69,7 @@ def test_usage_page_and_period_share_one_stream_of_job_measurements(monkeypatch)
             return nullcontext(SimpleNamespace(
                 id=str(i), ai=False, kind='generation', status='failed', attempts=2, created_at=now,
                 history=[{'attempt': 1, 'started_at': (now + timedelta(seconds=1)).isoformat()}],
-                preparation=0, search=i) for i in range(205))
+                preparation=0, search=i, ai_call_reservations=0) for i in range(205))
 
     monkeypatch.setattr(organisation_usage, '_organisation', lambda db, org: SimpleNamespace(id=org, timezone='UTC'))
     monkeypatch.setattr(organisation_usage.billing, '_subscription', lambda db, org: None)
@@ -57,6 +80,9 @@ def test_usage_page_and_period_share_one_stream_of_job_measurements(monkeypatch)
     assert usage.jobs == usage.retries == 5
     assert usage.search_seconds.total == sum(range(200, 205))
     totals = usage.period_totals
+    for summary in (usage, totals):
+        assert summary.ai_call_reservations == 0
+        assert summary.rate_status == 'unavailable' and summary.estimated_cost is None
     assert totals.jobs == totals.retries == usage.pagination['total'] == 205
     assert totals.search_seconds.total == sum(range(205))
     assert totals.queue_seconds.total == 205 and totals.preparation_seconds.total == 0

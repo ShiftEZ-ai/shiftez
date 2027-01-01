@@ -136110,6 +136110,21 @@
             "title": "Retries",
             "type": "integer"
           },
+          "ai_call_reservations": {
+            "description": "Reserved provider attempts, including pending calls.",
+            "minimum": 0,
+            "title": "Ai Call Reservations",
+            "type": "integer"
+          },
+          "rate_status": {
+            "const": "unavailable",
+            "title": "Rate Status",
+            "type": "string"
+          },
+          "estimated_cost": {
+            "title": "Estimated Cost",
+            "type": "null"
+          },
           "queue_seconds": {
             "$ref": "#/$defs/UsageMetric"
           },
@@ -136124,6 +136139,9 @@
           "jobs",
           "by_kind_status",
           "retries",
+          "ai_call_reservations",
+          "rate_status",
+          "estimated_cost",
           "queue_seconds",
           "preparation_seconds",
           "search_seconds"
@@ -136152,6 +136170,21 @@
       "retries": {
         "title": "Retries",
         "type": "integer"
+      },
+      "ai_call_reservations": {
+        "description": "Reserved provider attempts, including pending calls.",
+        "minimum": 0,
+        "title": "Ai Call Reservations",
+        "type": "integer"
+      },
+      "rate_status": {
+        "const": "unavailable",
+        "title": "Rate Status",
+        "type": "string"
+      },
+      "estimated_cost": {
+        "title": "Estimated Cost",
+        "type": "null"
       },
       "queue_seconds": {
         "$ref": "#/$defs/UsageMetric"
@@ -136191,6 +136224,9 @@
       "jobs",
       "by_kind_status",
       "retries",
+      "ai_call_reservations",
+      "rate_status",
+      "estimated_cost",
       "queue_seconds",
       "preparation_seconds",
       "search_seconds",

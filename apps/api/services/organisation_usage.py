@@ -76,10 +76,14 @@ def organisation_usage(db, organisation_id: str, *, starts: date | None = None, 
         job.id, job.kind, job.status, job.attempts, job.created_at, job.started_at,
         job.read_metadata['attempt_history'].label('history'),
         seconds_column(db, job.result, ('phase_timings', 'request_preparation_seconds')).label('preparation'),
-        seconds_column(db, job.result, ('search_elapsed_seconds',)).label('search'), literal(False).label('ai'))
+        seconds_column(db, job.result, ('search_elapsed_seconds',)).label('search'), literal(False).label('ai'),
+        literal(0).label('ai_call_reservations'))
+    # Each unique (job, attempt) row reserves a call. Count in place to keep one receipt per job.
+    reservations = select(func.count()).select_from(m.AiCall).where(
+        m.AiCall.job_id == ai.id, m.AiCall.department_id == ai.department_id).scalar_subquery()
     readings = _receipts(ai, organisation, starts, ends,
         ai.id, literal('score_check'), ai.state, literal(1), ai.created_at, ai.started_at,
-        null(), null(), null(), literal(True))
+        null(), null(), null(), literal(True), reservations)
     receipts = regular.union_all(readings).subquery()
     # Each source joins one department per primary key. Stream those unique jobs once
     # so even under READ COMMITTED the page and both totals see the same attempts.
@@ -89,7 +93,7 @@ def organisation_usage(db, organisation_id: str, *, starts: date | None = None, 
         for index, row in enumerate(rows):
             usage = JobUsage(job_id=f'{row.ai}:{row.id}', kind=row.kind, status=row.status, attempts=row.attempts,
                              queue_seconds=_queue_seconds(row), preparation_seconds=row.preparation,
-                             search_seconds=row.search)
+                             search_seconds=row.search, ai_call_reservations=row.ai_call_reservations)
             period.add(usage)
             if offset <= index < offset + limit:
                 page.add(usage)

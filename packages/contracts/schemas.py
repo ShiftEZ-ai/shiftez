@@ -5446,6 +5446,9 @@ class UsageSummary(Schema):
     jobs: int
     by_kind_status: dict[str, dict[str, int]]
     retries: int
+    ai_call_reservations: int = Field(ge=0, description="Reserved provider attempts, including pending calls.")
+    rate_status: Literal["unavailable"]
+    estimated_cost: None
     queue_seconds: UsageMetric
     preparation_seconds: UsageMetric
     search_seconds: UsageMetric

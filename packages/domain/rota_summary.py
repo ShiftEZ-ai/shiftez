@@ -1054,7 +1054,7 @@ def _generation_fix_lists(source, result):
     """Project a saved proposal in its complete rota context, outside any writer transaction."""
     from copy import deepcopy
     from .validation import evaluate
-    from .score import saved_rota_score
+    from .score import saved_draft, saved_rota_score, selected_audience
     from .time import now
     scoring = source.get('generation_defaults', source.get('generation_options'))
     before = deepcopy({**source, **source.get('score_context', {})})
@@ -1065,10 +1065,19 @@ def _generation_fix_lists(source, result):
         added.setdefault(row['shift_id'], []).append(row['participant'])
     for shift in after['shifts']:
         shift['participants'] = [p for p in shift['participants'] if (shift['id'], p.get('id')) not in removed] + added.get(shift['id'], [])
+    scoped = selected_audience(before)
+    if scoped:
+        # Match score_before: selecting people for a run doesn't add them to the saved draft.
+        before = saved_draft(before, applied=False)
     lists = []
     for data, saved in ((before, source.get('fix_list_before')), (after, None)):
         if saved is not None:
             lists.append(saved)
+            continue
+        if data is after and scoped and not (removed or added):
+            # Apply cannot record an empty pass. Like score_saved, retain the whole draft's
+            # findings even when the selected people alone met every minimum.
+            lists.append(deepcopy(lists[0]))
             continue
         check = dict(result['validation']) if data is after and result.get('validation') is not None else evaluate(data, _skip_rounds=True)
         score = (result.get('summary') or {}).get('score_saved' if data is after else 'score_before')

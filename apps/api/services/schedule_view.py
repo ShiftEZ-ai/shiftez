@@ -43,7 +43,7 @@ _schedule_etags: OrderedDict = OrderedDict()
 _operational_cache: OrderedDict = OrderedDict()
 _SCHEDULE_CACHE_LOCK = Lock()
 _DAYS_ETAG_VERSION = "days-v6"  # v6: a published day says who is away since
-_SESSIONS_ETAG_VERSION = "v11"  # v11: team lead mark follows the rota check rule for readers not shown the check
+_SESSIONS_ETAG_VERSION = "v12"  # v12: team lead marks use the attendee's booked overtime mode
 
 
 def _sessions_representation(planner: bool) -> str:

@@ -48,3 +48,48 @@ def test_remember_correct_and_forget_personal_paste_columns(browser, live_server
         expect(main.locator('td.is-staged')).to_have_count(1)
     finally:
         context.close()
+
+
+def test_department_columns_reopen_for_peer_only_after_explicit_share(browser, live_server, h):
+    from .test_paste_mapping import grant
+    _walk_in_staff_numbers(h)
+    grant(h, CRED, 'coordinator')
+    grant(h, 'coordinator', CRED)
+    for role in (CRED, 'coordinator'):
+        context, page = sign_in(browser, live_server, role, route=ROUTE)
+        try:
+            main, _ = open_sheet(page)
+            main.get_by_role('button', name='Paste from Excel').click()
+            dialog = page.get_by_role('dialog', name='Paste from Excel')
+            text = dialog.get_by_label('Pasted', exact=True)
+            destination = dialog.locator('select[name="Cutoff goes to"]')
+            remove = dialog.get_by_role('button', name='Remove department columns', exact=True)
+            if role == CRED:
+                text.fill('Staff number\tClinic\tCutoff\n10423\tWalk-in North\t31/12/2026')
+                expect(destination).to_have_value('')
+                destination.select_option('ends_on')
+                dialog.get_by_role('button', name='Share columns with department', exact=True).click()
+                expect(remove).to_have_count(0)
+                dialog.get_by_role('button', name='Share with department?').click()
+                expect(remove).to_be_visible()
+                expect(dialog.get_by_role('button', name='Forget columns')).to_have_count(0)
+            else:
+                text.fill('Cutoff\tStaff number\tClinic\n30/11/2026\t10431\tWalk-in North')
+                expect(remove).to_be_visible()
+                expect(destination).to_have_value('ends_on')
+                expect(dialog.get_by_role('button', name='Stage 1 change', exact=True)).to_be_enabled()
+                destination.select_option('starts_on')
+                dialog.get_by_role('button', name='Update department columns', exact=True).click()
+                dialog.get_by_role('button', name='Replace for department?').click()
+                expect(dialog.get_by_role('button', name='Update department columns')).to_have_count(0)
+                text.fill('Staff number\tClinic\tCutoff\n10423\tWalk-in North\t15/10/2026')
+                expect(destination).to_have_value('starts_on')
+                remove.click()
+                dialog.get_by_role('button', name='Confirm removal?').click()
+                expect(remove).to_have_count(0)
+                text.fill('Cutoff\tClinic\tStaff number\n15/10/2026\tWalk-in North\t10431')
+                expect(destination).to_have_value('')
+                expect(dialog.locator('button[type=submit]')).to_be_disabled()
+            expect(main.locator('td.is-staged')).to_have_count(0)
+        finally:
+            context.close()

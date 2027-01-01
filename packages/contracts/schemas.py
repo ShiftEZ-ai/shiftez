@@ -14341,7 +14341,9 @@ class PasteColumn(Schema):
 
 
 class PasteMapping(Schema):
-    roles: list[RoleName] = Field(min_length=1, max_length=len(ROLE_NAMES))
+    roles: list[RoleName] | None = Field(default=None, min_length=1, max_length=len(ROLE_NAMES),
+                                         exclude_if=lambda value: value is None)
+    layout: Sha256 | None = Field(default=None, exclude_if=lambda value: value is None)
     columns: list[PasteColumn | None] = Field(min_length=1, max_length=PASTE_COLUMN_LIMIT)
 
 
@@ -14432,10 +14434,12 @@ class TableViewInput(Schema):
         if paste or self.table_key.startswith("paste-"):
             mode, _, collection = self.table_key.removeprefix("paste-").partition("-")
             if (not self.table_key.startswith("paste-") or mode not in {"add", "change"}
-                    or collection not in BULK_COLLECTIONS or self.scope != "personal" or not paste
+                    or collection not in BULK_COLLECTIONS or not paste
+                    or (self.scope == "personal") != (paste.roles is not None)
+                    or (self.scope == "department") != (paste.layout is not None)
                     or not re.fullmatch("[0-9a-f]{64}", self.name)
                     or self.definition != TableViewDefinition(paste=paste)):
-                raise ValueError("Save only a personal column mapping for this list and layout")
+                raise ValueError("Save only a column mapping for this list, layout and scope")
             mapped = [column for column in paste.columns if column]
             uses = {column.use for column in mapped}
             if (len({column.field for column in mapped}) != len(mapped)

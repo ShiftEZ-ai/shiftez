@@ -1,8 +1,8 @@
-import {el,select,area,field,check,plural,button,notify,announce,formDialog,latestReading,formatDate,type Choice} from './dom.js';
+import {el,armed,select,area,field,check,plural,button,notify,announce,formDialog,latestReading,formatDate,type Choice} from './dom.js';
 import {asUtf8} from './text_file.js';
 import {parseDay} from './date_picker.js';
 import {ApiError,command,request,sessionChanged,sessionKey,requireSession} from './api.js';
-import {pasteLayout,type MappingView,type PasteScope,type Use} from './sheet_mapping.js';
+import {pasteLayout,type MappingScope,type MappingView,type PasteScope,type Use} from './sheet_mapping.js';
 import {BULK_LIMITS,SCORE_CHECK_LIMITS,TIME_RESOLVE_BATCH_MAX,type TimeResolveBatchResult} from './generated.js';
 import type {SheetField,SheetRow} from './sheet.js';
 
@@ -85,7 +85,7 @@ export type AddRows={fields:SheetField[];named?:string;resolve?:(names:string[])
  * Paste from Excel (artboard B3): a header row and data rows are read, each pasted column goes to a field (the shared
  * picker) and is either a key that finds the row ("Match rows", e.g. staff number + clinic) or the new value. Lines that
  * find no record, or two, are listed (two: choose which, with the shared picker); dates are read day first. "Stage N
- * changes" stages the values like typed edits. Remembering the columns saves only a personal mapping.
+ * changes" stages the values like typed edits. Remembering and sharing are separate from staging.
  */
 export function pasteDialog(o:{scope:PasteScope;noun:[string,string];fields:SheetField[];candidates:()=>Promise<SheetRow[]>;
   /** Columns that name the record or its person (name, staff number, short code): matched by the server's name
@@ -225,7 +225,7 @@ export function pasteDialog(o:{scope:PasteScope;noun:[string,string];fields:Shee
     file?.input.addEventListener('change',()=>{const selected=file.input.files?.[0];if(!selected)return;
       window.clearTimeout(timer);source=selected;pasted.input.value='';mappedCodes.clear();every.clear();every.set('private_reason','Leave spreadsheet import');
       fileStatus.replaceChildren(el('p',{class:'muted'},source.name));void loadFile();});
-    let layout:Awaited<ReturnType<typeof pasteLayout>>,saved:MappingView|undefined,unavailable=false,extraCells=false;
+    let layout:Awaited<ReturnType<typeof pasteLayout>>,saved:Partial<Record<MappingScope,MappingView>>={},unavailable=false,extraCells=false;
     async function readMapping(headings:string[],mine:number){
       const next=await pasteLayout(o.scope,adding,fieldsNow(),headings,fold,o.identity,named());
       if(!next||!reads.current(mine))return;
@@ -233,34 +233,53 @@ export function pasteDialog(o:{scope:PasteScope;noun:[string,string];fields:Shee
       const views=await o.scope.read(next.table_key);
       if(!reads.current(mine))return;
       requireSession(session);
-      const matches=views.filter(view=>view.name===next.name);
-      const proposal=matches.length===1&&next.restore(matches[0]);
-      if(matches.length&&!proposal)return {unavailable:true};
-      return {layout:next,saved:matches[0],proposal};
+      const suggestions=next.suggestions(views);
+      return suggestions?{layout:next,...suggestions}:{unavailable:true};
     }
     function showMemory(){
       memory.hidden=true;
       if(source||reading||!data.length)return;
       if(unavailable){memory.replaceChildren('Saved columns unavailable. Check each column.');memory.hidden=false;return;}
       if(!layout)return;
-      const current=layout,previous=saved,paste=current.encode(goes,uses);
-      const changed=previous&&(!paste||previous.definition.paste.columns.some((col,i)=>
-        col?.field!==paste.columns[i]?.field||col?.use!==paste.columns[i]?.use));
+      const current=layout;
       const actions:(HTMLElement|string)[]=[];
-      if(previous)actions.push(changed?'Saved columns edited · ':'Saved columns · ',button('Forget columns',async()=>{
-        requireSession(session);
-        await command('table_view.delete',{},previous.id,previous.revision);
-        if(layout===current){saved=undefined;showMemory();announce('Columns forgotten.');}
-      },'',{class:'link-button'}));
-      if(submit()?.disabled===false&&paste&&(!previous||changed)){
-        if(previous)actions.push(' · ');
-        actions.push(button(previous?'Update saved columns':'Remember columns',async()=>{
-          requireSession(session);
-          const {view}=await command<{view:MappingView}>(previous?'table_view.update':'table_view.create',
-            {scope:'personal',table_key:current.table_key,name:current.name,definition:{paste}},previous?.id,previous?.revision);
-          if(layout===current){saved=view;showMemory();}
-        },'',{class:'link-button'}));
+      const add=(item:HTMLElement|string)=>{if(actions.length)actions.push(' · ');actions.push(item);};
+      function controls(scope:MappingScope){
+        const shared=scope==='department',previous=saved[scope],paste=current.encode(goes,uses,scope);
+        const editable=!shared||(previous?previous.can_edit:o.scope.share);
+        const changed=previous&&(!paste||previous.definition.paste.columns.some((col,i)=>
+          col?.field!==paste.columns[i]?.field||col?.use!==paste.columns[i]?.use));
+        if(previous){
+          const label=shared?'Department columns':'Saved columns';
+          if(!changed)add(label);
+          else if(shared&&saved.personal)add(button('Preview department columns',()=>{
+            const proposal=current.restore(previous);
+            if(!proposal||layout!==current)return;
+            ({goes,uses}=proposal);picked.clear();reviewPage=0;drawMapping();void analyse();
+          },'',{class:'link-button'}));
+          else add(label+' edited');
+          if(editable){
+            const remove=button(shared?'Remove department columns':'Forget columns',async()=>{
+              requireSession(session);
+              await command('table_view.delete',{},previous.id,previous.revision);
+              if(layout===current){delete saved[scope];showMemory();announce(shared?'Department columns removed.':'Columns forgotten.');}
+            },'',{class:'link-button'});
+            add(shared?armed(remove,'Confirm removal?'):remove);
+          }
+        }
+        if(editable&&submit()?.disabled===false&&paste&&(!previous||changed)){
+          const label=shared?(previous?'Update department columns':'Share columns with department')
+            :(previous?'Update saved columns':'Remember columns');
+          const save=button(label,async()=>{
+            requireSession(session);
+            const {view}=await command<{view:MappingView}>(previous?'table_view.update':'table_view.create',
+              {scope,table_key:current.table_key,name:shared?current.sharedName:current.name,definition:{paste}},previous?.id,previous?.revision);
+            if(layout===current){saved[scope]=view;showMemory();}
+          },'',{class:'link-button'});
+          add(shared?armed(save,previous?'Replace for department?':'Share with department?'):save);
+        }
       }
+      controls('personal');controls('department');
       memory.replaceChildren(...actions);memory.hidden=!actions.length;
     }
     async function analyse(){
@@ -275,7 +294,7 @@ export function pasteDialog(o:{scope:PasteScope;noun:[string,string];fields:Shee
       const fresh=JSON.stringify(headings)!==JSON.stringify(header)||extra!==extraCells;
       if(!grid&&fresh){
         goes=headings.map(guessField);uses=goes.map(guessUse);picked.clear();reviewPage=0;
-        layout=saved=undefined;unavailable=false;memory.hidden=true;
+        layout=undefined;saved={};unavailable=false;memory.hidden=true;
         if(!source&&!extra&&headings.length){
           // Commit the heading identity only once this reading wins. An edit while waiting starts a new lookup.
           header=[];mapping.replaceChildren();hold();forget();summary.replaceChildren('Checking saved columns…');

@@ -310,3 +310,58 @@ assert.equal(stage().textContent,'Review 1 new row');assert.match(dialog.textCon
 assert.deepEqual(staged,[]);assert.deepEqual(reviewed,[]);
 await send();assert.deepEqual(reviewed,[{pager:'201'}]);assert.deepEqual(staged,[]);
 }""")
+
+
+def test_department_layout_is_anonymous_exact_and_subordinate_to_personal(client_modules):
+    run(client_modules, WINDOW + r"""
+const header=['Badge','Desk','Backup'];
+const read=(opts={})=>pasteLayout({...scope,...opts},!!opts.adding,opts.fields||fields,opts.header||header,fold);
+const first=await read(),roles=['match','value',''];
+const shared={scope:'department',name:first.sharedName,can_edit:true,
+  definition:{paste:first.encode(['staff_number','pager',''],roles,'department')}};
+const own={scope:'personal',name:first.name,
+  definition:{paste:first.encode(['staff_number','','pager'],['match','','value'])}};
+assert.deepEqual(Object.keys(shared.definition.paste).sort(),['columns','layout']);
+assert.match(shared.definition.paste.layout,/^[a-f0-9]{64}$/);
+assert.match(shared.name,/^[a-f0-9]{64}$/);
+const peer=await read({me:{...me,identity_id:'peer'},header:['Backup','Desk','Badge']});
+assert.deepEqual(peer.suggestions([own,shared]).proposal,{goes:['','pager','staff_number'],uses:['','value','match']});
+assert.deepEqual(first.suggestions([shared,own]).proposal,{goes:['staff_number','','pager'],uses:['match','','value']});
+assert.equal(first.suggestions([shared,shared]),undefined);
+assert.equal(first.suggestions([own,own,shared]),undefined);
+assert.equal(first.restore({...shared,definition:{paste:{...shared.definition.paste,roles:me.roles}}}),undefined);
+for(const opts of [{collection:'grants'},{adding:true},{header:['Badge','Desk','New']},{header:['Badge','Desk']},
+  {header:header.concat('New')},{fields:[fields[0],{...fields[1],editable:false}]},{fields:[fields[0],{...fields[1],label:'New'}]},
+  ...[{roles:['coordinator','auditor']},{department:{id:'other'}},{organisation:{id:'other'}}].map(change=>({me:{...me,...change}}))])
+  assert.equal((await read(opts)).restore(shared),undefined,JSON.stringify(opts));
+assert.equal(await read({header:['Desk','DESK']}),undefined);
+assert.equal(await read({fields:[fields[0],fields[0]]}),undefined);
+}""")
+
+
+def test_department_preview_is_editable_only_on_confirmation_and_never_stages_implicitly(client_modules):
+    run(client_modules, WINDOW + r"""
+const layout=await pasteLayout(scope,false,fields,['Badge','Desk','Backup'],fold);
+const view={scope:'department',name:layout.sharedName,can_edit:false,
+  definition:{paste:layout.encode(['staff_number','pager',''],['match','value',''],'department')}};
+const own={scope:'personal',name:layout.name,
+  definition:{paste:layout.encode(['staff_number','','pager'],['match','','value'])}};
+let views=[view,own];scope.read=async()=>views;
+await fill('Backup\tDesk\tBadge\n123\t456\t1');
+assert.equal(named(dialog,'Backup goes to').value,'pager');
+assert.match(dialog.textContent,/Preview department columns/);
+dialog.querySelectorAll('button').find(b=>b.textContent==='Preview department columns').click();await settle();
+assert.equal(named(dialog,'Desk goes to').value,'pager');
+assert.equal(named(dialog,'Backup goes to').value,'');
+assert.match(dialog.textContent,/Department columns/);
+assert.doesNotMatch(dialog.textContent,/Remove department|Share columns|Update department/);
+assert.deepEqual(staged,[]);assert.deepEqual(reviewed,[]);
+views=[view,view];
+await fill('Badge\tDesk\tBackup\n1\t456\t123');
+assert.match(dialog.textContent,/Saved columns unavailable/);
+assert.equal(named(dialog,'Desk goes to').value,'');assert.equal(stage().textContent,'Stage 0 changes');
+views=[view];
+await fill('Desk\tBadge\tBackup\n789\t1\t123');
+assert.equal(stage().textContent,'Stage 1 change');assert.deepEqual(staged,[]);
+await send();assert.deepEqual(staged,[['p1','789']]);
+}""")

@@ -919,8 +919,7 @@ def _authorize_result(db, actor, kind, result, *, catalogue_kind=None):
         person_accounts.session_access(db, actor, result["session"]["id"])
     if kind.startswith(("table_view.", "planner_view.")):
         for key in ("view", "previous_view"):
-            definition = (result.get(key) or {}).get("definition") or {}
-            require(table_views.current_paste_roles(definition, actor), "NOT_FOUND", "Saved view not found", 404)
+            table_views.require_current_paste(result.get(key) or {}, actor)
         if any((result.get(key) or {}).get("scope") == "department"
                for key in ("view", "previous_view", "default", "previous_default")):
             require_role(actor, "admin", "coordinator")

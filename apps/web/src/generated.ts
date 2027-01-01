@@ -4745,7 +4745,8 @@ export type PasteColumn = {
 };
 
 export type PasteMapping = {
-  "roles": Array<"staff" | "coordinator" | "approver" | "credentialer" | "admin" | "auditor" | "programme_lead" | "operator" | "installation_admin" | "billing">;
+  "roles"?: Array<"staff" | "coordinator" | "approver" | "credentialer" | "admin" | "auditor" | "programme_lead" | "operator" | "installation_admin" | "billing"> | null;
+  "layout"?: string | null;
   "columns": Array<PasteColumn | null>;
 };
 

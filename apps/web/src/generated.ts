@@ -4650,6 +4650,7 @@ export type OrganisationUsage = {
   "queue_seconds": UsageMetric;
   "preparation_seconds": UsageMetric;
   "search_seconds": UsageMetric;
+  "period_totals": UsageSummary;
   "period": Record<string, string>;
   "pagination": Record<string, number | boolean>;
 };
@@ -9343,6 +9344,15 @@ export type UsageMetric = {
   "estimated": number;
   "total": number | null;
   "estimated_total": number | null;
+};
+
+export type UsageSummary = {
+  "jobs": number;
+  "by_kind_status": Record<string, Record<string, number>>;
+  "retries": number;
+  "queue_seconds": UsageMetric;
+  "preparation_seconds": UsageMetric;
+  "search_seconds": UsageMetric;
 };
 
 export type ValueLook = {

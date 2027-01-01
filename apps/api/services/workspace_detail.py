@@ -167,7 +167,7 @@ def compact(db, actor, workspace, *, current=None, review_progress=None, etag_me
         from packages.domain.coverage import counted_sessions
         validation = {**validation, 'counted_shift_ids': counted_sessions(check, org.input_revision, org.availability_revision)}
     rota_name = (visible_rota_name(db, actor, workspace.id, workspace.name)
-                 if has_swaps else neutral_rota_name(workspace.name))
+                 if has_swaps else neutral_rota_name(db, workspace))
     delete_refused = ((workspace.archived_at is not None)
                       if baseline is not None and baseline.department_id == workspace.department_id else None)
     metadata.update(name=rota_name,

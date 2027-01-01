@@ -8,14 +8,18 @@ from sqlalchemy import select, text
 from sqlalchemy.orm import Session
 
 from apps.api import models as m
-from apps.api.auth import Actor
+from apps.api.auth import Actor, held_roles, operator_home
 from apps.api.db import OrganisationContextError, bind_organisation
 from apps.api.errors import Problem
 from apps.api.services import organisation_export as recovery
+from apps.api.services.platform_organisations import change_state
 from apps.api.settings import Settings, env_alias_names
+from apps.api.snapshots import domain_snapshot, publication_snapshot
+from apps.api.workspace_baselines import capture_draft_baseline
 from packages.contracts import tenancy
 from packages.contracts.schemas import INSTALLATION_ADMIN_ROLE
 from packages.domain.time import now
+from packages.domain.validation import check_contracts
 
 from .test_postgres_roles import runtime  # noqa: F401
 
@@ -35,7 +39,7 @@ def _actor(h, *, organisation=None, department=None, role="operator"):
                  organisation or h.seed["organisation_id"], "Synthetic", frozenset({role}), None, m.uid())
 
 
-def _source(engine, actor, settings, *, operator=None):
+def _source(engine, actor, settings, *, operator=None, published=False):
     # Model a lost tenant with a rollback. Its pre-existing platform identity
     # and the neighbouring organisation remain live throughout the drill.
     with Session(engine) as db:
@@ -46,8 +50,9 @@ def _source(engine, actor, settings, *, operator=None):
                             email_settings={"smtp_enabled": True, "m365_enabled": True}))
         db.flush()
         db.add(m.Person(organisation_id=actor.organisation_id, display_name="Synthetic member"))
-        db.add(m.RoleBinding(identity_id=actor.identity_id, department_id=actor.department_id,
-                             role=INSTALLATION_ADMIN_ROLE, starts_on=now().date()))
+        for role, days in ((INSTALLATION_ADMIN_ROLE, -1), ("operator", -1), ("auditor", 7)):
+            db.add(m.RoleBinding(identity_id=actor.identity_id, department_id=actor.department_id,
+                                 role=role, starts_on=now().date() + timedelta(days=days)))
         db.add(m.Session(department_id=actor.department_id, identity_id=actor.identity_id,
                          token_hash=m.uid(), csrf_hash=m.uid(), expires_at=now() + timedelta(days=1),
                          oidc_id_token="synthetic-private-id"))
@@ -77,13 +82,28 @@ def _source(engine, actor, settings, *, operator=None):
                                    kind="openai_chat", name="Test", model="test", base_url="https://example.invalid",
                                    enabled=True, key_ciphertext="synthetic-private-key", key_saved_at=now()))
         db.flush()
+        if published:
+            start = now().date()
+            rota = m.Workspace(department_id=actor.department_id, name="Issued", starts_on=start,
+                               ends_on=start + timedelta(days=7), created_by=actor.identity_id,
+                               last_edited_by=actor.identity_id)
+            db.add(rota)
+            db.flush()
+            capture_draft_baseline(db, rota, actor.identity_id)
+            data = domain_snapshot(db, rota)
+            db.add(m.Publication(workspace_id=rota.id, department_id=actor.department_id, sequence=1,
+                                 starts_on=start, ends_on=rota.ends_on, published_by=actor.identity_id,
+                                 validation={"contracts": check_contracts()}, fingerprint=data["fingerprint"],
+                                 snapshot=publication_snapshot(db, rota, data=data)))
+            rota.status = "published"
+            db.flush()
         path = actor.organisation_id + "/reports/one.csv"
         artifact = recovery.create_export_artifact(db, actor, settings, files=[(path, b"synthetic-file")])
         content = recovery.open_export_artifact(db, operator or actor, settings, artifact)
         assert set(content["tables"]) == {key for key, item in tenancy.TABLES.items()
                                           if item.owner.kind == "organisation"}
         assert content["tables"]["people"]["count"] == 1
-        assert content["tables"]["role_bindings"]["count"] == 1
+        assert content["tables"]["role_bindings"]["count"] == 3
         for name in ("sessions", "command_receipts", "support_grants", "integration_credentials",
                      "email_deliveries", "bulk_jobs"):
             assert content["tables"][name]["rows"] == []
@@ -104,7 +124,7 @@ def _source(engine, actor, settings, *, operator=None):
 def _neighbour(engine, actor):
     with Session(engine) as db:
         bind_organisation(db, actor.organisation_id)
-        snapshot = recovery._snapshot(db, actor.organisation_id, (), readback=True)
+        snapshot = recovery._snapshot(db, actor.organisation_id, (), readback_as=actor.organisation_id)
         assert snapshot["tables"]["people"]["count"] > 0
         return recovery._digest(snapshot)
 
@@ -148,7 +168,7 @@ def test_operator_restore_beside_active_tenant_under_runtime_role(runtime, setti
 def test_same_tenant_restore_refuses_overwrite_and_cross_tenant_access(h, settings):
     engine = h.app.state.engine
     actor = _actor(h, organisation=m.uid(), department=m.uid(), role=INSTALLATION_ADMIN_ROLE)
-    artifact, _ = _source(engine, actor, settings)
+    artifact, content = _source(engine, actor, settings)
     admin = _actor(h, role=INSTALLATION_ADMIN_ROLE)
     with Session(engine) as db:
         with pytest.raises(ValueError, match="another organisation"):
@@ -165,6 +185,49 @@ def test_same_tenant_restore_refuses_overwrite_and_cross_tenant_access(h, settin
         with pytest.raises(ValueError, match="already exists"):
             recovery.restore_organisation(db, actor, settings, artifact)
         assert db.get(m.Organisation, actor.organisation_id).name == "Recovered"
+        change_state(db, actor.identity_id, actor.organisation_id, False, "Verified", m.uid())
+        db.flush()
+        assert operator_home(db, actor.identity_id, now()) is None
+        assert held_roles(db, actor.identity_id, actor.department_id, day=now().date() + timedelta(days=8)) == {
+            INSTALLATION_ADMIN_ROLE}
+        assert {r["role"]: r["revoked"] for r in content["tables"]["role_bindings"]["rows"]} == {
+            "operator": True, "auditor": True, INSTALLATION_ADMIN_ROLE: False}
+
+
+def test_published_recovery_keeps_baseline_readable_and_refuses_remap(h, settings):
+    engine = h.app.state.engine
+    actor = _actor(h, organisation=m.uid(), department=m.uid())
+    artifact, content = _source(engine, actor, settings, published=True)
+    rota, = content["tables"]["workspaces"]["rows"]
+    target = m.uid()
+    with Session(engine) as db:
+        with pytest.raises(recovery.OrganisationExportError, match="remap"):
+            recovery.restore_organisation(db, actor, settings, artifact, target_organisation_id=target)
+        assert db.get(m.Organisation, target) is db.get(m.Workspace, rota["id"]) is None
+    with Session(engine) as db, db.begin():
+        recovery.restore_organisation(db, actor, settings, artifact)
+    with Session(engine) as db:
+        issued = db.get(m.Workspace, rota["id"])
+        assert issued.status == "published"
+        data = domain_snapshot(db, issued)
+        assert data["organisation"]["id"] == actor.organisation_id
+        assert data["baseline"]["snapshot_hash"] == content["tables"]["workspace_baselines"]["rows"][0]["payload_hash"]
+
+
+def test_outer_rollback_undoes_successful_restore_and_audit(h, settings):
+    engine = h.app.state.engine
+    actor = _actor(h, organisation=m.uid(), department=m.uid())
+    target = m.uid()
+    artifact, _ = _source(engine, actor, settings)
+    audit = select(m.AuditEvent.action).where(m.AuditEvent.department_id == actor.department_id)
+    with engine.connect() as connection, Session(connection) as db:
+        recovery.restore_organisation(db, actor, settings, artifact, target_organisation_id=target)
+        assert set(db.scalars(audit)) == {"organisation.pause", "organisation.restore"}
+        db.rollback()
+        with Session(engine) as other:
+            assert other.get(m.Organisation, target) is None
+            assert other.get(m.Department, actor.department_id) is None
+            assert other.scalar(audit) is None
 
 
 def test_encryption_access_audit_and_expiry(h, settings, monkeypatch):
@@ -245,14 +308,12 @@ def test_refuse_unsafe_declared_file_paths():
 
 def _sealed(settings, source, *, with_file=False, unsafe=None):
     """Authenticated synthetic input, independent of the exporter’s filters."""
-    tables = recovery._inventory()
     parts = {}
-    for name, table in tables.items():
-        rows = []
-        if name == "organisations":
-            rows.append({**dict.fromkeys(table.c.keys()), "id": source})
-        if unsafe and name == unsafe[0]:
-            rows.append({**dict.fromkeys(table.c.keys()), **unsafe[1]})
+    fixtures = {"organisations": {"id": source}}
+    if unsafe:
+        fixtures[unsafe[0]] = unsafe[1]
+    for name, table in recovery._inventory().items():
+        rows = [{**dict.fromkeys(table.c.keys()), **fixtures[name]}] if name in fixtures else []
         parts[name] = {"rows": rows, "count": len(rows), "sha256": recovery._digest(rows)}
     files = recovery._files(source, [(source + "/report", b"data")]) if with_file else {}
     content = {"organisation_id": source, "tables": parts, "files": files}
@@ -281,6 +342,8 @@ def test_invalid_prefixes_refused_before_database_access(settings):
 
 
 @pytest.mark.parametrize(("name", "fields"), [
+    ("role_bindings", {"role": "operator", "revoked": False}),
+    ("role_bindings", {"role": "auditor", "revoked": False}),
     ("support_grants", {}), ("agent_grants", {}), ("command_receipts", {}), ("sessions", {}),
     ("bulk_jobs", {}), ("email_deliveries", {}), ("integration_credentials", {}),
     ("ai_provider_profiles", {"enabled": False, "key_ciphertext": "private"}),

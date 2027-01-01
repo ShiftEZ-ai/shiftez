@@ -867,6 +867,12 @@ def _snapshot_update_targets(execution, query, mapper, parameter_rows):
     return [(by_key[key], params) for key, params in zip(keys, parameter_rows) if key in by_key]
 
 
+def ensure_savepoint_parent(connection):
+    """SQLite legacy mode can release a first SAVEPOINT as a commit after a read."""
+    if connection.dialect.name == 'sqlite' and not connection.connection.driver_connection.in_transaction:
+        connection.exec_driver_sql('BEGIN')
+
+
 @event.listens_for(Session, 'do_orm_execute', retval=True)
 def stamp_snapshot_input_statement(execution):
     """Session DML bypasses before_flush; direct Connection DML is guarded in CI.
@@ -921,8 +927,7 @@ def stamp_snapshot_input_statement(execution):
             # Session.begin_nested() flushes even under no_autoflush. Protect
             # only the SQL batch and apply its ORM effects once it succeeds.
             connection = session.connection()
-            if connection.dialect.name == 'sqlite' and not connection.connection.driver_connection.in_transaction:
-                session.execute(text('BEGIN'))
+            ensure_savepoint_parent(connection)
             with connection.begin_nested():
                 result = _snapshot_batch(execution, spec, ids, updated)
         else:

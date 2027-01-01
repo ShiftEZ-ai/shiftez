@@ -10,7 +10,6 @@ import json
 from collections import defaultdict
 from dataclasses import replace
 from datetime import date, datetime, timedelta
-from uuid import uuid4
 
 from sqlalchemy import Date, DateTime, LargeBinary, bindparam, literal, or_, select
 from sqlalchemy.exc import IntegrityError
@@ -18,10 +17,10 @@ from sqlalchemy.exc import IntegrityError
 from apps.api import models as m
 from apps.api.auth import require_role
 from apps.api.data_crypto import decrypt_secret, encrypt_secret
-from apps.api.db import bind_organisation, require_organisation_id
+from apps.api.db import bind_organisation, ensure_savepoint_parent, require_organisation_id
 from apps.api.errors import require
 from packages.contracts import tenancy
-from packages.contracts.schemas import INSTALLATION_ADMIN_ROLE, SYSTEM_ROLES
+from packages.contracts.schemas import INSTALLATION_ADMIN_ROLE, ROLE_GRANT_PERMISSIONS, SYSTEM_ROLES
 from packages.domain.time import now
 
 from .audit_log import record_event
@@ -89,6 +88,8 @@ def _files(organisation_id, files):
 
 
 def _disconnect(name, row):
+    if name == "role_bindings" and ROLE_GRANT_PERMISSIONS[row["role"]] == "access.system_roles":
+        return {**row, "revoked": True}
     # Announcements and notifications reference the outbox even after a send
     # has been cancelled. Keep the key, never a resumable delivery or payload.
     if name == "outbox" and row["state"] not in {"sent", "available_in_app", "superseded"}:
@@ -128,24 +129,36 @@ def _scope(tables, name, organisation_id):
                  for key, parent in owner.parents))
 
 
-def _snapshot(db, organisation_id, files, *, readback=False):
+def _retarget(name, rows, source, target):
+    key = "id" if name == "organisations" else "organisation_id"
+    for row in rows:
+        if row.get(key) == source:
+            row[key] = target
+
+
+def _snapshot(db, organisation_id, files, *, readback_as=None):
     tables = _inventory()
     parts = {}
     for name, table in tables.items():
         rows = []
-        if readback or name not in _NON_PORTABLE:
+        if readback_as or name not in _NON_PORTABLE:
             # Project replacements in SQL so the service never loads credentials.
-            reset = {} if readback else _DISCONNECTED.get(name, {})
+            reset = {} if readback_as else _DISCONNECTED.get(name, {})
             columns = [literal(reset[c.name]).label(c.name) if c.name in reset else c for c in table.c]
             result = db.execute(select(*columns).where(_scope(tables, name, organisation_id)))
             rows = [{c.name: _encode(value) for c, value in zip(table.c, row, strict=True)} for row in result]
-            if not readback:
+            if readback_as:
+                _retarget(name, rows, organisation_id, readback_as)
+            else:
                 rows = [_disconnect(name, row) for row in rows]
         rows.sort(key=_canonical)
         parts[name] = {"rows": rows, "count": len(rows), "sha256": _digest(rows)}
     if parts["organisations"]["count"] != 1:
         raise OrganisationExportError("Organisation not found")
-    return {"organisation_id": organisation_id, "tables": parts, "files": _files(organisation_id, files)}
+    file_parts = _files(organisation_id, files)
+    if readback_as:
+        file_parts = {readback_as + path[len(organisation_id):]: part for path, part in file_parts.items()}
+    return {"organisation_id": readback_as or organisation_id, "tables": parts, "files": file_parts}
 
 
 def _validated_rows(content, tables):
@@ -182,11 +195,7 @@ def _validated_rows(content, tables):
 
 
 def _dependencies(tables, rows):
-    """Require complete composite references, even if another tenant has a matching id.
-
-    Platform parents are deliberately absent. The target's live FK constraints
-    enforce their existence, without copying or altering any platform identity.
-    """
+    """Require complete tenant references. Destination FKs enforce existing platform identities."""
     references = defaultdict(list)
     for name, table in tables.items():
         if not rows[name]:
@@ -274,7 +283,7 @@ def create_export_artifact(db, actor, settings, *, files=(), expires_in=timedelt
     content = _snapshot(db, source, files)
     tables = _inventory()
     _dependencies(tables, _validated_rows(content, tables))
-    metadata = {"format": EXPORT_FORMAT, "artifact_id": str(uuid4()), "organisation_id": source,
+    metadata = {"format": EXPORT_FORMAT, "artifact_id": m.uid(), "organisation_id": source,
                 "created_at": created.isoformat(), "expires_at": (created + expires_in).isoformat(),
                 "content_sha256": _digest(content)}
     envelope = encrypt_secret(_canonical(content), "organisation-export:" + _canonical(metadata), settings)
@@ -339,17 +348,19 @@ def restore_organisation(db, actor, settings, artifact, *, target_organisation_i
     target = source if target_organisation_id is None else target_organisation_id
     if target != source:
         require_role(actor, *SYSTEM_ROLES)
+        # Baselines, job inputs and other stored snapshots may bind the source
+        # in hashed evidence. Refuse these archives before inserting any rows.
+        for name, data in rows.items():
+            stored = tenancy.TABLES[name].stored.split()
+            if any(source in _canonical(row[key]) for row in content["tables"][name]["rows"] for key in stored):
+                raise OrganisationExportError(f"Cannot remap stored organisation reference in {name}")
+            _retarget(name, data, source, target)
     bind_organisation(db, target)
     if db.scalar(select(m.Organisation.id).where(m.Organisation.id == target)):
         raise OrganisationExportError("Restore target already exists")
     staged = {target + path[len(source):]: data for path, data in files}
-    if target != source:
-        rows["organisations"][0]["id"] = target
-        for data in rows.values():
-            for row in data:
-                if "organisation_id" in row:
-                    row["organisation_id"] = target
     try:
+        ensure_savepoint_parent(db.connection())
         with db.begin_nested():
             _insert(db, tables, rows)
             # The normal session writers advance these stamps as scheduling
@@ -358,32 +369,19 @@ def restore_organisation(db, actor, settings, artifact, *, target_organisation_i
             organisation.input_revision = rows["organisations"][0]["input_revision"]
             organisation.availability_revision = rows["organisations"][0]["availability_revision"]
             db.flush()
-            readback = _snapshot(db, target, staged.items(), readback=True)
-            if target != source:
-                readback["organisation_id"] = source
-                readback["files"] = _files(source, files)
-                for name, part in readback["tables"].items():
-                    for row in part["rows"]:
-                        if name == "organisations":
-                            row["id"] = source
-                        if "organisation_id" in row:
-                            row["organisation_id"] = source
-                    part["rows"].sort(key=_canonical)
-                    part["sha256"] = _digest(part["rows"])
+            readback = _snapshot(db, target, staged.items(), readback_as=source)
             checksum = _digest(readback)
             if checksum != artifact["content_sha256"]:
                 changed = sorted(name for name, part in readback["tables"].items()
                                  if part != content["tables"][name])
                 raise OrganisationExportError(f"Restore readback checksum mismatch: {changed}")
-            # The audit belongs to the recovered organisation, never to a
-            # neighbouring operator department. Keep the real actor identity.
-            departments = sorted(row["id"] for row in rows["departments"])
-            if not departments:
+            department = min((row["id"] for row in rows["departments"]), default=None)
+            if department is None:
                 raise OrganisationExportError("Restore requires a department for audit")
             if organisation.paused_at is None:
                 from .platform_organisations import change_state
                 change_state(db, actor.identity_id, target, True, "Pending recovery verification", artifact["artifact_id"])
-            audit_actor = replace(actor, organisation_id=target, department_id=departments[0])
+            audit_actor = replace(actor, organisation_id=target, department_id=department, person_id=None)
             _audit(db, audit_actor, "organisation.restore", artifact, target)
     except IntegrityError as exc:
         raise OrganisationExportError("Restore conflicts with destination constraints") from exc

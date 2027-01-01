@@ -7,6 +7,7 @@ from sqlalchemy import select
 
 from apps.api import models as m
 from apps.api.db import transaction
+from apps.api.services import request_import
 from packages.contracts import schemas as s
 from . import once_a_minute
 from .test_bulk import preview
@@ -260,3 +261,67 @@ def test_portal_edit_retains_source_and_cannot_reopen_an_applied_file_row(h):
         assert all(row['item'] is None and 'already exists' in row['problem'] for row in reopened)
     assert h.command('staff', 'bulk.apply', body, expected_fingerprint=stamp,
                      status=409)['error']['code'] == 'STALE_PREVIEW'
+
+
+def test_import_replay_is_private_and_tracks_original_subject_after_reassignment(h):
+    original, other = h.seed['people'][:2]
+    with transaction(h.app.state.engine, write=True) as db:
+        db.get(m.Person, original).short_code = 'S1'
+        db.get(m.Person, other).short_code = 'S2'
+    lines = [line.replace('me,', 'S1,') for line in (WISH, MEETING)]
+    reviewed = upload(h, *lines, role='coordinator')['rows']
+    body = selected(reviewed)
+    check = preview(h, 'coordinator', body)
+    key = m.uid()
+    result = h.command('coordinator', 'bulk.apply', body, key=key, expected_fingerprint=check['expected_fingerprint'])
+    wish = result['rows'][0]['record']
+    replay_key = request_import.purpose_key(h.settings, request_import._REPLAY_PURPOSE)
+    refs = [request_import._entry_ref(replay_key, h.seed['department_id'],
+                                      s.RequestFileItem.model_validate(row['item']).payload).hex() for row in reviewed]
+    for response in (reviewed, check, result, h.committed('coordinator', key)):
+        assert 'request_file_entry' not in str(response)
+        assert all(ref not in str(response) for ref in refs)
+    with transaction(h.app.state.engine) as db:
+        events = list(db.scalars(select(m.AuditEvent).where(m.AuditEvent.action.in_(['wish.create', 'request.create']))))
+        assert {event.detail['import_row_no'] for event in events} == {2, 3}
+        assert all('request_file_entry' not in event.detail for event in events)
+    for path in ('/api/audit', '/api/audit.jsonl', '/api/audit.csv'):
+        reply = h.client('auditor').get(path)
+        assert reply.status_code == 200 and 'wish.create' in reply.text
+        assert 'request_file_entry' not in reply.text and PRIVATE not in reply.text
+        assert all(ref not in reply.text for ref in refs)
+    changed = h.command('coordinator', 'wish.update', {**{k: wish[k] for k in ('kind', 'first_day', 'last_day', 'points')},
+        'person_id': other}, wish['id'], wish['revision'])['wish']
+    assert changed['person_id'] == other
+    object.__setattr__(h.settings, 'fmuc_data_key', '17' * 32)
+    assert 'already exists' in upload(h, WISH)['rows'][0]['problem']
+    rows = upload(h, lines[0], WISH.replace('me,', 'S2,'), lines[0].replace('01-05', '01-06'), role='admin')['rows']
+    assert [bool(row['item']) for row in rows] == [False, False, True]
+
+
+def test_meeting_apply_batches_checks_writes_and_undo_targets(h):
+    def measured(count, month):
+        days = [date(2035, month, 1) + timedelta(days=i) for i in range(count)]
+        body = selected(upload(h, *(f'me,meeting,{day},{day},10:00,11:00,,' for day in days))['rows'])
+        stamp = preview(h, 'staff', body)['expected_fingerprint']
+        statements = []
+
+        def queried(conn, cursor, statement, parameters, context, executemany):
+            statements.append(statement)
+
+        once_a_minute.listen(h.app.state.engine, queried)
+        try:
+            result = h.command('staff', 'bulk.apply', body, expected_fingerprint=stamp)
+        finally:
+            once_a_minute.remove(h.app.state.engine, queried)
+        assert len(result['rows']) == count
+        ids = {row['record']['id'] for row in result['rows'] if row['record']['status'] == 'submitted'}
+        assert len(ids) == count
+        assert {item['target_id'] for item in result['undo']['payload']['items']} == ids
+        with transaction(h.app.state.engine) as db:
+            assert set(db.scalars(select(m.RequestRecord.id).where(m.RequestRecord.id.in_(ids)))) == ids
+            notices = db.scalars(select(m.Outbox.payload).where(m.Outbox.kind == 'request'))
+            assert ids <= {notice['request_id'] for notice in notices}
+        return len(statements)
+
+    assert measured(1, 1) == measured(20, 2) == measured(60, 3)

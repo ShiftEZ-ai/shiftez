@@ -14,7 +14,7 @@ from apps.api.db import current_request_parent
 from apps.api.errors import Problem, require
 from apps.api.serialization import TYPED_LEAVE_TEXT, bulk_result_rows, json_value, record
 from apps.api.snapshots import inactive_series_shift_ids
-from .common import scoped, expected, bump_inputs, history, history_version, outbox, supersede_outbox
+from .common import scoped, expected, bump_inputs, history, history_version, materialise_defaults, outbox, supersede_outbox
 from . import independence, scheduling_facts, leave_types, overtime_availability
 from packages.domain.request_leave_provenance import effective_status, provenance_values
 from .audit_log import (ABSENCE_WITHDRAWAL_REASON, AMBIGUOUS_DECISION_REASON, REQUEST_WITHDRAWAL_REASON, command_event,
@@ -607,7 +607,11 @@ def _ordinary_request_values(db, actor, value, original=None, *, undo_snapshot=N
         typ = leave_types.resolve(db, actor, value.leave_type_id, required=value.kind == 'leave')
         type_id, counts_as_unavailable = (typ.id, typ.counts_as_unavailable) if typ else (None, True)
     exclude = original.id if original is not None else None
-    require_no_duplicate_request(db, actor, value.person_id, value.kind, type_id, value.start, value.end, exclude=exclude)
+    if original is None and db.info.get('bulk', {}).get('request_import'):
+        from .request_import import require_checked_request
+        require_checked_request(db, value)
+    else:
+        require_no_duplicate_request(db, actor, value.person_id, value.kind, type_id, value.start, value.end, exclude=exclude)
     competing = _open_requests(actor, value.person_id, exclude)
     warnings = []
     findings = rotation_leave_conflicts(db, actor, absence=value) if value.kind == 'leave' else []
@@ -648,7 +652,13 @@ def create_request(db, actor, command):
     if row.unresolved:
         row.status = 'unresolved'
     db.add(row)
-    db.flush()
+    batch = db.info.get('bulk', {})
+    if batch.get('request_import'):
+        batch.setdefault('created_requests', []).append(row)  # Keep Undo targets in the identity map.
+    if batch.get('request_import') and row.kind != 'leave':
+        materialise_defaults(row)
+    else:
+        db.flush()  # Later leave overlap checks must see earlier leave requests.
     if row.source_ref is None:
         row.source_ref = f"request:{row.id}"
     outbox(db, actor, "request:" + row.id, "request", {"request_id": row.id, "person_id": row.person_id,

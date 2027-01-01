@@ -5,12 +5,13 @@ import hmac
 from typing import get_args
 
 from pydantic import TypeAdapter, ValidationError
-from sqlalchemy import or_, select
+from sqlalchemy import or_, select, true
 from sqlalchemy.orm import load_only
 
 from apps.api import models as m
 from apps.api.auth import department_person, purpose_key, require_permission
 from apps.api.errors import Problem, require
+from apps.api.serialization import json_array_rows
 from apps.api.snapshots import snapshot_hash
 from packages.contracts import schemas as s
 from packages.domain.serialization import json_value
@@ -21,6 +22,7 @@ from . import leave_types
 from .common import chunked_ids
 from .score_check_parser import ScoreCheckParseError, prepare_score_check_file, spreadsheet_table
 
+_REPLAY_PURPOSE = b'request-file-replay:v1'
 _CLOCK = TypeAdapter(s.Clock)
 _COLUMNS = TypeAdapter(list[s.RequestFileColumn])
 _SUBJECT = 'Use your own short code or ask a coordinator to check the person.'
@@ -102,7 +104,7 @@ def _item(row, cells, person, types, zone):
 
 
 def _key(value):
-    if isinstance(value, (s.RequestFileRequest, m.RequestRecord)):
+    if isinstance(value, (s.RequestFileRequest, s.LeaveInput, m.RequestRecord)):
         return value.person_id, value.kind, value.leave_type_id, aware(value.start), aware(value.end)
     if isinstance(value, (s.RequestFileWish, m.StaffWish)):
         return value.person_id, value.kind, value.first_day, value.last_day
@@ -110,14 +112,38 @@ def _key(value):
             value.start_time, value.end_time)
 
 
-def _entry_ref(entry):
-    # File order and submitter affect permission to apply, never the identity of a returned entry.
-    return snapshot_hash({'request_file_v1': json_value(_key(entry))})
+def _entry_ref(key, department_id, entry):
+    binding = snapshot_hash({'department': department_id, 'entry': json_value(_key(entry))})
+    return hmac.digest(key, binding.encode(), 'sha256')
 
 
-def _existing(db, actor, items):
+def _originals(db, actor, schema, model, batch):
+    """Read the original subject from the immutable creation receipt, even after reassignment."""
+    event, receipt = m.AuditEvent, m.CommandReceipt
+    action = 'request.create' if model is m.RequestRecord else 'wish.create'
+    edited = select(event.detail['receipt_id'].as_string()).select_from(model).join(
+        event, (event.target_id == model.id) & (event.department_id == model.department_id)
+    ).where(model.department_id == actor.department_id, model.revision > 1, event.action == action,
+            event.detail['source_kind'].as_string() == 'import')
+    # Expand each matching receipt once, projecting only the fields used for the comparison.
+    rows = json_array_rows(db, receipt.result['rows'], 'submitted')
+    saved = rows.c.value['record']
+    fields = [k for k in schema.model_fields if k not in ('import_row_no', 'points')]
+    query = select(*(saved[k].as_string().label(k) for k in fields)).select_from(receipt).join(rows, true()).where(
+        receipt.department_id == actor.department_id, receipt.command_kind == 'bulk.apply', receipt.id.in_(edited),
+        rows.c.value['results'][0]['authorization_command']['kind'].as_string() == action,
+        saved['person_id'].as_string().in_(batch))
+    for row in db.execute(query).mappings():
+        if model is m.StaffWish:
+            yield model(**{**row, 'first_day': _day(row['first_day']), 'last_day': _day(row['last_day'])})
+        else:
+            yield model(**row)
+
+
+def _existing(db, actor, items, settings):
     """Check all statuses, including declined/withdrawn rows. A re-upload cannot undo a decision."""
     keys = set()
+    key = purpose_key(settings, _REPLAY_PURPOSE)
     for schema, model, field in ((s.RequestFileRequest, m.RequestRecord, 'start'),
                                  (s.RequestFileWish, m.StaffWish, 'first_day'),
                                  (s.RequestFilePattern, m.AvailabilityPattern, 'starts_on')):
@@ -130,20 +156,16 @@ def _existing(db, actor, items):
             getattr(model, field).between(min(dates), max(dates)))
         if model is m.StaffWish:
             query = query.where(model.repeat.is_(None))
-        originals = {_entry_ref(entry): _key(entry) for entry in entries}
+        originals = {_entry_ref(key, actor.department_id, entry): _key(entry) for entry in entries
+                     if model is not m.AvailabilityPattern}
         for batch in chunked_ids({entry.person_id for entry in entries}, db=db):
             keys.update(_key(row) for row in db.scalars(query.where(model.person_id.in_(batch))))
-            if model is m.AvailabilityPattern:
-                continue  # Weekly proposals have no edit command.
-            # An edit can move an entry entirely outside the returned dates. Read only its creation
-            # evidence, joined by department and target, without loading any note or receipt.
-            event = m.AuditEvent
-            action = 'request.create' if model is m.RequestRecord else 'wish.create'
-            prior = select(event.detail['request_file_entry'].as_string()).select_from(model).join(
-                event, (event.target_id == model.id) & (event.department_id == model.department_id)
-            ).where(model.department_id == actor.department_id, model.person_id.in_(batch),
-                    model.revision > 1, event.action == action)
-            keys.update(originals[ref] for ref in db.scalars(prior) if ref in originals)
+            if model is not m.AvailabilityPattern:  # Weekly proposals have no edit command.
+                # Both sides use the current key. No comparison token is persisted or exported.
+                for row in _originals(db, actor, schema, model, batch):
+                    ref = _entry_ref(key, actor.department_id, row)
+                    if ref in originals:
+                        keys.add(originals[ref])
     return keys
 
 
@@ -194,7 +216,7 @@ def review(db, actor, rows, settings):
             row.person, row.item, row.leave_type = person.display_name, item, typ['name'] if typ else None
             row.fingerprint = _proof(key, actor, zone, person, item, typ)
     items = [row.item for row in result if row.item]
-    existing = _existing(db, actor, items)
+    existing = _existing(db, actor, items, settings)
     counts = Counter(_key(item.payload) for item in items)
     for row in result:
         if row.item:
@@ -236,11 +258,23 @@ def prepare(db, actor, value, settings):
                 and hmac.compare_digest(source.fingerprint, _proof(key, actor, zone, person, item, typ))
                 and _key(item.payload) not in seen, 'STALE_PREVIEW', _STALE, 409)
         seen.add(_key(item.payload))
-    require(not seen.intersection(_existing(db, actor, items)), 'STALE_PREVIEW', _STALE, 409)
+    require(not seen.intersection(_existing(db, actor, items, settings)), 'STALE_PREVIEW', _STALE, 409)
+    # The set check above includes all statuses and all selected rows. Dispatch can reuse
+    # this exact result in the same transaction, even before the new rows are flushed.
+    db.info['reviewed_request_keys'] = seen
     for raw, item, source in zip(value.items, items, sources, strict=True):
         payload = item.payload.model_dump(mode='json')
         if item.item_kind == 'request.create':
             payload.update(private_reason=raw.payload.get('private_reason'), source_kind='import',
                            source_ref=f'request-file:{source.fingerprint}')
             s.LeaveInput.model_validate(payload)
-        raw.payload = {**payload, '_request_file_entry': _entry_ref(item.payload)}
+        raw.payload = payload
+
+
+def require_checked_request(db, value):
+    batch = db.info['bulk']
+    if 'remaining_requests' not in batch:
+        batch['remaining_requests'] = db.info['reviewed_request_keys'].copy()
+    entry = _key(value)
+    require(entry in batch['remaining_requests'], 'STALE_PREVIEW', _STALE, 409)
+    batch['remaining_requests'].remove(entry)

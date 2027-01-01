@@ -152,7 +152,7 @@ def prepare(db, actor, settings, *, prepared=None) -> Prepared | str:
     require(_usable(row, settings) and row.enabled, 'PAYMENT_PROVIDER_OFF', 'Online payment is not set up', 409)
     owed = balance(db, organisation_id)
     require(subscription is not None and owed > 0, 'NOTHING_TO_PAY', 'Nothing is owed', 409)
-    require(owed <= s.MAX_DB_INT, 'CHECKOUT_AMOUNT_LIMIT',
+    require(owed <= s.SIGNED_BIGINT_MAX, 'CHECKOUT_AMOUNT_LIMIT',
             'This balance is too large for one online payment. Contact billing to arrange a partial payment.', 409)
     currency = db.scalar(select(m.BillingInvoice.currency).where(
         m.BillingInvoice.organisation_id == organisation_id).order_by(

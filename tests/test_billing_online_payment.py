@@ -103,26 +103,20 @@ def test_a_balance_is_paid_on_the_providers_page_and_recorded_once(h, provider):
     assert open_page(h, 409)["error"]["code"] == "NOTHING_TO_PAY"
 
 
-def test_large_balance_can_be_paid_online_after_a_partial_payment(h, provider):
+def test_hosted_payment_above_manual_limit_is_reused_and_settled_once(h, provider):
     set_up(h, tax_rate_bp=10_000)
     choose(h, save_plan(h, price_minor=MAX_DB_INT // 2 + 1, person_price_minor=0))
     connect(h)
-    error = open_page(h, 409)["error"]
-    assert error["code"] == "CHECKOUT_AMOUNT_LIMIT" and "partial payment" in error["message"]
-    assert provider.asked == []
-    seen = account(h)
-    assert seen["balance_minor"] == seen["invoices"][0]["total_minor"] == MAX_DB_INT + 1
-    assert not seen["checkout_open"] and not seen["payments"]
-
-    pay(h, 1)
-    open_page(h)
+    assert account(h)["balance_minor"] == MAX_DB_INT + 1
+    url = open_page(h)["url"]
+    assert open_page(h)["url"] == url
     page, = provider.pages.values()
-    assert page["amount"] == MAX_DB_INT
+    assert page["amount"] == MAX_DB_INT + 1
     provider.pay(page)
-    assert notify(h, page).status_code == 204
+    assert [notify(h, page).status_code for _ in range(2)] == [204, 204]
     seen = account(h)
     assert seen["balance_minor"] == 0 and seen["invoices"][0]["status"] == "paid"
-    assert sorted(p["amount_minor"] for p in seen["payments"]) == [1, MAX_DB_INT]
+    assert [p["amount_minor"] for p in seen["payments"]] == [MAX_DB_INT + 1]
 
 
 def test_oversized_payment_leaves_only_its_page_unsettled(h, provider):

@@ -305,6 +305,7 @@ Strength = Literal['low', 'medium', 'high', 'critical']
 # Numeric score inputs are bounded for solver arithmetic, rather than an administrative 100-point scale.
 MAX_SCORE_INPUT = 1_000_000
 MAX_DB_INT = 2_147_483_647  # PostgreSQL Integer ceiling, not a policy limit.
+SIGNED_BIGINT_MAX = 2 ** 63 - 1  # Largest SQLite or PostgreSQL bigint parameter.
 BalanceShareBy = Literal['available_days', 'equal', 'offered', 'supervisable_sessions']
 DEFAULT_FAIR_SHARE_WINDOW = {'period': 'rolling', 'period_months': 12, 'period_days': None}
 SchedulingFactKind = Literal['workload', 'target', 'overtime_offer', 'protected_time']

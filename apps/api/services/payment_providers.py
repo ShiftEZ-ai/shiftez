@@ -11,7 +11,7 @@ from uuid import UUID
 import httpx
 
 from apps.api.errors import Problem
-from packages.contracts.schemas import INVOICE_LIMITS, MAX_DB_INT
+from packages.contracts.schemas import INVOICE_LIMITS, SIGNED_BIGINT_MAX
 
 TIMEOUT = 15
 
@@ -138,7 +138,7 @@ class Moyasar:
         """A direct sale can report captured=0. A capture can settle less than the authorization."""
         amount = payment['amount']
         captured = payment.get('captured', 0)
-        if type(amount) is not int or not 0 < amount <= MAX_DB_INT or type(captured) is not int:
+        if type(amount) is not int or not 0 < amount <= SIGNED_BIGINT_MAX or type(captured) is not int:
             raise ValueError('Invalid payment amount')
         if payment['status'] == 'paid' and captured in (0, amount):
             return amount
@@ -158,7 +158,8 @@ class Moyasar:
         try:
             for row in attempts:
                 reference = row['id']
-                if not isinstance(reference, str) or not reference.strip() or len(reference) > INVOICE_LIMITS['reference']:
+                if (not isinstance(reference, str) or not 0 < len(reference) <= INVOICE_LIMITS['reference']
+                        or reference != reference.strip() or not reference.isprintable()):
                     raise unavailable()
                 if row['status'] in self.PAID:
                     paid = Received(reference, self.settled_amount(row), str(row['currency']))

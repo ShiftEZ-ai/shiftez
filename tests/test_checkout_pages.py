@@ -21,7 +21,8 @@ URL = "https://pay.example.test/invoice"
 PATH = "/api/billing/notices/organisation/synthetic"
 KEY = "sk_test_synthetic_same"
 OTHER = "sk_test_other_same"
-OVERSIZED = (MAX_DB_INT + 1, 2**63)
+BIGINT_MAX = 2**63 - 1
+OVERSIZED = (2**63, 2**64)
 
 
 @pytest.fixture
@@ -72,9 +73,9 @@ def test_checkout_limit_applies_before_creation_and_reuse(checkout, amount):
         checkouts.prepare(db, actor, settings)
     assert (error.value.status, error.value.code) == (409, "CHECKOUT_AMOUNT_LIMIT")
 
-    account.owed = MAX_DB_INT
+    account.owed = BIGINT_MAX
     prepared = checkouts.prepare(db, actor, settings)
-    assert prepared.page.amount_minor == MAX_DB_INT
+    assert prepared.page.amount_minor == BIGINT_MAX
     checkouts.keep(db, actor, prepared, providers.Page(REFERENCE, URL), settings)
     assert checkouts.prepare(db, actor, settings) == URL
     # A matching page issued before the limit must not be handed out again.
@@ -179,6 +180,9 @@ def test_each_payment_must_belong_to_the_invoice(monkeypatch, current, status):
     ({"status": "paid", "amount": MAX_DB_INT}, MAX_DB_INT),
     ({"status": "captured", "amount": MAX_DB_INT, "captured": MAX_DB_INT}, MAX_DB_INT),
     ({"status": "captured", "amount": MAX_DB_INT, "captured": 300}, 300),
+    *(({"status": "paid", "amount": n}, n) for n in (MAX_DB_INT + 1, BIGINT_MAX)),
+    *(({"status": "captured", "amount": n, "captured": n}, n) for n in (MAX_DB_INT + 1, BIGINT_MAX)),
+    ({"status": "captured", "amount": BIGINT_MAX, "captured": 300}, 300),
 ])
 def test_only_settled_amounts_are_received(monkeypatch, fields, expected):
     provider = providers.Moyasar(KEY)
@@ -218,7 +222,8 @@ def test_invalid_amount_prevents_payment_and_closure(monkeypatch, fields):
 
 @pytest.mark.parametrize("status", ["paid", "captured", "failed"])
 @pytest.mark.parametrize("fields", [
-    {}, *({"id": value} for value in (None, "", "  ", False, 5, [], {}, "x" * (INVOICE_LIMITS["reference"] + 1))),
+    {}, *({"id": value} for value in (None, "", "  ", " ref", "ref ", "ref\t", "a\x00b", False, 5, [], {},
+                                     "x" * (INVOICE_LIMITS["reference"] + 1))),
 ])
 def test_transaction_reference_is_required_before_credit_or_closure(monkeypatch, status, fields):
     provider = providers.Moyasar(KEY)

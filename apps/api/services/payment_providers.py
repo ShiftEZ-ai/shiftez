@@ -4,8 +4,9 @@
 page and never reach this server. To add a provider: write its class, add it to PROVIDERS and to PAYMENT_PROVIDERS in
 the contract.
 """
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from urllib.parse import urlsplit
+from uuid import UUID
 
 import httpx
 
@@ -21,7 +22,7 @@ class PageRequest:
     description: str
     success_url: str
     back_url: str
-    notice_url: str
+    notice_url: str = field(repr=False)
     expires_at: str  # ISO 8601, in UTC
 
 
@@ -29,6 +30,17 @@ class PageRequest:
 class Page:
     reference: str
     url: str
+
+
+@dataclass(frozen=True)
+class Invoice:
+    """The local page a provider lookup must identify, including across settings changes."""
+    reference: str
+    url: str
+    amount_minor: int
+    currency: str
+    notice_path: str = field(repr=False)
+    current_generation: bool
 
 
 @dataclass(frozen=True)
@@ -77,15 +89,53 @@ class Moyasar:
             'description': page.description, 'success_url': page.success_url, 'back_url': page.back_url,
             'callback_url': page.notice_url, 'expired_at': page.expires_at})
         reference, url = data.get('id'), data.get('url')
-        if not (isinstance(reference, str) and reference.replace('-', '').isalnum() and isinstance(url, str)
-                and urlsplit(url).scheme == 'https'):
+        if not (isinstance(reference, str) and reference.replace('-', '').isalnum() and isinstance(url, str)):
+            raise unavailable()
+        try:
+            parsed = urlsplit(url)
+        except ValueError:
+            raise unavailable() from None
+        if (parsed.scheme != 'https' or not parsed.hostname or data.get('callback_url') not in (None, page.notice_url)
+                or not self._matches(data, Invoice(reference, url, page.amount_minor, page.currency,
+                                                   urlsplit(page.notice_url).path, True))):
             raise unavailable()
         return Page(reference, url)
 
-    def look_up(self, reference) -> Outcome:
-        data = self._call('GET', f'/invoices/{reference}')
-        if data.get('id') != reference:
-            raise unavailable()
+    @staticmethod
+    def _matches(data, invoice):
+        if data.get('id') != invoice.reference:
+            return False
+        amount = data.get('amount')
+        if (amount is not None and (type(amount) is not int or amount != invoice.amount_minor)
+                or data.get('currency') not in (None, invoice.currency)
+                or data.get('url') not in (None, invoice.url)):
+            return False
+        # Only the top-level invoice callback identifies this page. Its origin may have moved.
+        callback = data.get('callback_url')
+        if callback is not None:
+            if not isinstance(callback, str):
+                return False
+            try:
+                parsed = urlsplit(callback)
+            except ValueError:
+                return False
+            return (parsed.scheme in {'http', 'https'} and bool(parsed.hostname) and not parsed.query
+                    and not parsed.fragment and parsed.path == invoice.notice_path)
+        if invoice.current_generation:
+            return True
+        # Older invoices may omit the callback. Require the complete original hosted invoice
+        # from this authenticated lookup before accepting a payment or a terminal status.
+        try:
+            return (str(UUID(invoice.reference)) == invoice.reference and amount == invoice.amount_minor
+                    and data.get('currency') == invoice.currency and data.get('url') == invoice.url
+                    and invoice.url.startswith('https://') and bool(urlsplit(invoice.url).hostname))
+        except ValueError:
+            return False
+
+    def look_up(self, invoice: Invoice) -> Outcome:
+        data = self._call('GET', f'/invoices/{invoice.reference}')
+        if not self._matches(data, invoice):
+            raise Problem(502, 'PAYMENT_PAGE_UNCONFIRMED', 'The provider could not confirm this payment page. Try again later.')
         try:
             payments = tuple(Received(str(row['id']), int(row['amount']), str(row['currency']))
                              for row in data.get('payments') or [] if row['status'] in self.PAID)

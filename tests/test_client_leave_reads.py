@@ -5,6 +5,8 @@ served from a reply read under the wider setting, even before (or without) the l
 import json
 import subprocess
 
+import pytest
+
 from .test_client_autoschedule_live import CLICKS, FAKE_DOM, GLOBALS, TOTALS_DOM
 
 
@@ -116,6 +118,10 @@ def _available(client_modules, body):
             people,offset,has_more,rota_eligibility:{sessions}
         }));
         const person=(name,eligible=true)=>({id:name,display_name:name,rota_eligible:eligible,items:[],segments:[]});
+        const away=type=>({...person('P2'),segments:[{kind:'leave',starts_on:workspace.starts_on,
+            ends_on:workspace.ends_on,label:'On leave',leave_type:type}]});
+        const leaveLabel=root=>root.querySelectorAll('.ra-strip:not(.ra-ticks)')
+            .map(n=>n.getAttribute('aria-label')).find(label=>label.startsWith('P2:'));
         """ + body)
     out = subprocess.run(['node', '--input-type=module', '-e', script], capture_output=True, text=True, timeout=15)
     assert out.returncode == 0, out.stderr
@@ -138,16 +144,64 @@ def test_whos_available_reads_again_when_the_leave_display_setting_changes(clien
 def test_availability_does_not_finish_an_old_read_under_a_new_leave_setting(client_modules):
     _available(client_modules, """
         const delayed=Promise.withResolvers();
-        const away=type=>({...person('P1'),segments:[{kind:'leave',starts_on:workspace.starts_on,
-            ends_on:workspace.ends_on,label:'On leave',leave_type:type}]});
         const answer=()=>sent.length===1?delayed.promise:page([away(null)]);
         f.setLeaveDisplay('details','p1');const wide=show();
         f.setLeaveDisplay('none','p1');const narrow=show();await flush();
         delayed.resolve(page([away('Synthetic type')],0,true));await flush();
-        const label=narrow.querySelector('.ra-strip:not(.ra-ticks)').getAttribute('aria-label');
-        assert.match(label,/On leave/);assert.doesNotMatch(label,/Synthetic type/);
-        assert.deepEqual(names(narrow),['P1']);assert.deepEqual(names(wide),[]);
+        assert.match(leaveLabel(narrow),/On leave/);assert.doesNotMatch(leaveLabel(narrow),/Synthetic type/);
+        assert.deepEqual(names(narrow),['P2']);assert.deepEqual(names(wide),[]);
         assert.deepEqual(sent.map(x=>x[2]),['details','none']);
+    """)
+
+
+@pytest.mark.parametrize('scenario', ['pagination', 'replacement', 'without_panel'])
+def test_availability_does_not_cache_a_wider_reply_for_a_restricted_rota(client_modules, scenario):
+    _available(client_modules, f"const scenario={json.dumps(scenario)};" + """
+        const delayed=Promise.withResolvers();
+        const answer=offset=>sent.length===1?delayed.promise:
+            page([away(f.leaveShown()==='none'?null:'Synthetic type')],offset);
+        f.setLeaveDisplay('none','p1');const old=show();
+        if(scenario!=='pagination')api.forgetReads(new Set(['settings']));
+        f.setLeaveDisplay('details','p1');
+        if(scenario!=='without_panel'){
+            const wide=show('w2');await flush();assert.match(leaveLabel(wide),/Synthetic type/);
+        }
+        delayed.resolve(scenario==='pagination'
+            ?page(Array.from({length:200},(_,i)=>person('A'+i)),0,true):page([away(null)]));
+        await flush();f.setLeaveDisplay('none','p1');
+        const back=show();await flush();
+        assert.equal(leaveLabel(back),'P2: On leave 1 Feb 2027 – 6 Feb 2027',JSON.stringify(sent));
+        assert.deepEqual(names(old),[]);
+        const restricted=['w1',0,'none'];
+        assert.deepEqual(sent,scenario==='without_panel'?[restricted,restricted]:[restricted,['w2',0,'details'],restricted]);
+    """)
+
+
+def test_availability_restarts_if_the_display_changes_back_before_the_reply(client_modules):
+    _available(client_modules, """
+        const delayed=Promise.withResolvers();
+        const answer=()=>sent.length===1?delayed.promise:page([away(null)]);
+        f.setLeaveDisplay('none','p1');const old=show();
+        f.setLeaveDisplay('details','p1');f.setLeaveDisplay('none','p1');
+        const back=show();await flush();
+        delayed.resolve(page([away('Synthetic type')]));await flush();
+        assert.equal(leaveLabel(back),'P2: On leave 1 Feb 2027 – 6 Feb 2027');
+        assert.deepEqual(names(old),[]);assert.deepEqual(sent,[['w1',0,'none'],['w1',0,'none']]);
+    """)
+
+
+def test_availability_replaces_an_invalidated_read_for_an_unchanged_display(client_modules):
+    _available(client_modules, """
+        const delayed=Promise.withResolvers();
+        const answer=()=>sent.length===1?delayed.promise:page([away(null)]);
+        f.setLeaveDisplay('none','p1');const a=show();
+        f.setLeaveDisplay('none','p1');const b=show();
+        api.forgetReads(new Set(['settings']));
+        const other=show('w2');await flush();
+        delayed.resolve(page([person('old')]));await flush();
+        const back=show();await flush();
+        for(const root of [a,b,other,back])assert.match(leaveLabel(root),/On leave/);
+        assert.deepEqual(sent,[['w1',0,'none'],['w2',0,'none'],['w1',0,'none']]);
     """)
 
 

@@ -2,9 +2,9 @@
  * The server decides each day (GET /api/timeline, its whereabouts projection: outside › leave › academic › protected
  * › away rotation); work is hidden on purpose, the duties are on the schedule beside it. This file only draws the days. */
 import {el,hoverCard,plural,formatDate,note,legend,emptyLine} from './dom.js';
-import {forgetRead,keptAnswers,keptRead,notReadable,pageReadSignal,request,sessionChanged,sessionKey} from './api.js';
+import {ApiError,forgetRead,keptAnswers,keptRead,notReadable,pageReadSignal,request,sessionChanged,sessionKey} from './api.js';
 import type {WorkspaceData} from './types.js';
-import {leaveShown} from './findings.js';
+import {leaveDisplaySignal,leaveShown} from './findings.js';
 import {collectionToolbar,builtinViewItems} from './table_view.js';
 import {working} from './loading.js';
 import {personLink} from './person_label.js';
@@ -73,12 +73,20 @@ const keep:{view:View;q:string}={view:'eligible',q:''};
 type Read={people:TimelinePerson[];eligibility:boolean};
 // Like the rules beside it, keep a few rotas for Back. Draft edits are distinguished by content revision below.
 const READS={cap:4,byId:['workspace'],scopes:['availability','people','catalogue','settings','access'],pastDraftEdits:true} as const;
-async function readAll(start:string,end:string,rota:string,stop:AbortSignal):Promise<Read>{
+let pendingDisplay:AbortSignal|undefined;
+async function readAll(start:string,end:string,rota:string,stop:AbortSignal,display:AbortSignal):Promise<Read>{
   // The URL carries neither revision nor disclosure. Share the whole read by key, never individual pages by URL.
-  const signal=AbortSignal.any([stop,pageReadSignal()]);
+  const signal=AbortSignal.any([stop,pageReadSignal(),display]);
+  const check=()=>{if(signal.aborted)throw new ApiError('PAGE_LEFT','The read was cancelled.',0);};
   const q=`/api/timeline?start=${start}&end=${end}&bucket=day&hide=work&layers=rank&group_by=rank&limit=200&eligible_workspace_id=${encodeURIComponent(rota)}`;
+  check(); // A live invalidation may restart this factory after the display changed.
   let page=await request<TimelineResponse>(q,{signal});const people=[...page.people],first=page;
-  while(page.has_more){page=await request<TimelineResponse>(`${q}&offset=${page.offset+page.people.length}`,{signal});people.push(...page.people);}
+  while(page.has_more){
+    check();
+    page=await request<TimelineResponse>(`${q}&offset=${page.offset+page.people.length}`,{signal});
+    people.push(...page.people);
+  }
+  check();
   return {people,eligibility:!!first.rota_eligibility&&first.rota_eligibility.sessions>0};
 }
 
@@ -89,15 +97,16 @@ export function availabilityPanel({workspace:w,current_input_revision,current_av
   const root=el('div',{class:'ra'},working('Reading who is away…'));
   // The server qualifies people against the rota's active sessions and general inputs, even on unchanged dates.
   const version=[w.id,start,end,w.content_revision??w.revision,current_input_revision,current_availability_revision].join('|')+'|';
-  const display=leaveShown(),key=version+display,session=sessionKey();
+  const display=leaveDisplaySignal(),key=version+leaveShown(),session=sessionKey();
   for(const [other,entry] of keptAnswers(READS)){
-    if(!other.startsWith(w.id+'|'))continue;
-    // A completed answer can be reused under its own setting. Never finish a partial one under another.
-    if(!other.startsWith(version)||!entry.done&&(other!==key||entry.page.aborted))forgetRead(other,READS);
+    // A changed setting cancels pending reads across rotas. Don't rejoin one before its rejection arrives.
+    if(!entry.done&&(pendingDisplay!==display||entry.page.aborted))forgetRead(other,READS);
+    else if(other.startsWith(w.id+'|')&&!other.startsWith(version))forgetRead(other,READS);
   }
-  const read=keptRead(key,stop=>readAll(start,end,w.id,stop),READS);
+  pendingDisplay=display;
+  const read=keptRead(key,stop=>readAll(start,end,w.id,stop,display),READS);
   read.p.then(r=>{
-    if(session===sessionKey()&&display===leaveShown()&&!read.stop.signal.aborted)draw(root,r.people.map(p=>summarise(p,days)),days,code,r.eligibility);
+    if(session===sessionKey()&&!display.aborted&&!read.stop.signal.aborted)draw(root,r.people.map(p=>summarise(p,days)),days,code,r.eligibility);
   }).catch(e=>{
     if(sessionChanged(e))return;
     root.replaceChildren(notReadable(e)?note('Your role can’t see other people’s availability.','info'):note(`Who’s available can’t be shown: ${(e as Error).message}`,'error',e));});

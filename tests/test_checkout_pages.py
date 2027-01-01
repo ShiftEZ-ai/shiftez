@@ -131,6 +131,7 @@ def test_page_is_saved_only_for_current_terms(checkout, change, code):
     {"callback_url": "https://past.example.test" + PATH.replace("organisation", "other")},
     {"callback_url": 1}, {"callback_url": ""}, {"callback_url": "https://["},
     {"amount": 499}, {"amount": "500"}, {"currency": "USD"}, {"id": "different"},
+    {"id": "different", "callback_url": "https://past.example.test" + PATH},
     {"url": URL + "-other"}, {"amount": None}, {"currency": None}, {"url": None},
 ])
 def test_unconfirmed_invoice_cannot_report_a_payment_or_closure(monkeypatch, changes):
@@ -143,6 +144,7 @@ def test_unconfirmed_invoice_cannot_report_a_payment_or_closure(monkeypatch, cha
     with pytest.raises(Problem) as error:
         provider.look_up(invoice)
     assert error.value.code == "PAYMENT_PAGE_UNCONFIRMED"
+    assert not isinstance(error.value, providers.UnconfirmedPayment)
     assert PATH not in str(error.value) and URL not in str(error.value)
 
 
@@ -358,6 +360,43 @@ def test_disputed_report_requires_every_settlement(checkout, refresh, dispute, c
     response["payments"] = [corrected, another]
     assert checkouts.sync(None, actor.organisation_id, settings) == 0 and page.closed
     audit.assert_not_called()
+
+
+@pytest.mark.parametrize("prior_hold", [False, True])
+@pytest.mark.parametrize("wrong", [{"amount": 499}, {"currency": "USD"}, {"url": URL + "-other"}])
+def test_revised_settings_keep_attempts_from_identified_invoice_with_wrong_terms(
+        checkout, refresh, monkeypatch, wrong, prior_hold):
+    db, actor, settings, account = checkout
+    page, stored, audit, response = refresh
+    if prior_hold:
+        assert_refresh_held(checkout)
+    account.row.revision += 1
+    account.owed = 200
+    ledger = {stored.reference: stored}
+
+    def record(db, organisation, provider, reference, amount, day):
+        if reference in ledger:
+            return ledger[reference], False
+        account.owed -= amount
+        ledger[reference] = m.BillingPayment(reference=reference, amount_minor=amount)
+        return ledger[reference], True
+
+    monkeypatch.setattr(checkouts, "add_payment", record)
+    callback = settings.public_origin + checkouts._notice_path(actor.organisation_id, page.token)
+    paid = {**response["payments"][0], "captured": 300}
+    extra = {**paid, "id": "another", "captured": 100}
+    declined = {"id": "card", "status": "failed"}
+    response.update(callback_url=callback, payments=[paid, extra, {"id": "card", "status": "authorized"}], **wrong)
+    assert_refresh_held(checkout)
+    for incomplete in ([paid, declined], [paid, extra], [extra, declined]):
+        response.update(amount=500, currency="SAR", url=URL, payments=incomplete)
+        assert_refresh_held(checkout)
+        assert not page.closed and account.owed == 200
+    audit.assert_not_called()
+    response.update(payments=[paid, extra, declined])
+    assert checkouts.sync(None, actor.organisation_id, settings) == 1 and page.closed
+    assert checkouts.prepare(db, actor, settings).page.amount_minor == 100
+    audit.assert_called_once_with(db, page)
 
 
 @pytest.mark.parametrize("invalid", [False, True])

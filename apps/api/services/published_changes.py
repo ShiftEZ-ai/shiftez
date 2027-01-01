@@ -511,6 +511,7 @@ def validation_scope(db, workspace, data, *, own=None, evidence=None):
     from packages.domain.recurrence import inactive
     from packages.domain.validation import (
         _effective_type_definition_view,
+        booked_duty,
         cover_role_changed,
         cover_role_context,
         coverage_eligible,
@@ -554,10 +555,10 @@ def validation_scope(db, workspace, data, *, own=None, evidence=None):
             affected_people = set()
             for p in sh['participants']:
                 pid, start, end = p['person_id'], aware(p['start']), aware(p['end'])
-                if (not coverage_eligible(inputs, sh, definition, pid, start, end)
+                if (not coverage_eligible(inputs, booked_duty(sh, p), definition, pid, start, end)
                         or drift and frozen and (
                             cover_role_changed(inputs, previous, sh, p, definition, previous_shift=old)
-                            or not coverage_eligible(previous, old, issued_definition, pid, start, end))):
+                            or not coverage_eligible(previous, booked_duty(old, p), issued_definition, pid, start, end))):
                     affected_people.add(pid)
             if lines and sh['id'] not in line_reach:
                 line_reach[sh['id']] = _duty_rule_changed(sh, definition, lines)
@@ -1681,7 +1682,7 @@ def require_own_roles(db, workspace, data):
                         409, {'change_ids': [change['id']]})
 
 
-def on_reviewed(db, actor, workspace, reason, *, fresh=False):
+def on_reviewed(db, actor, workspace, reason, *, fresh=False, notify_reviewers=True):
     if workspace.status == 'draft':
         drop_carried_reasons(db, workspace)
     row = change_list(db, workspace.base_publication_id) if workspace.base_publication_id else None
@@ -1717,6 +1718,7 @@ def on_reviewed(db, actor, workspace, reason, *, fresh=False):
         pending = next((step for step in (workspace.review_snapshot or {}).get('steps', ())
                         if sum(decision.step_key == step['key'] for decision in decisions) < step['approvals_required']), None)
         if pending is not None:
+            warning = reviews.review_approver_warning(db, workspace, actor=actor, fresh=fresh, decisions_so_far=decisions)
             action = 'submitted' if not decisions else 'step'
             if not fresh:
                 active = db.scalar(select(m.Outbox).where(
@@ -1728,15 +1730,23 @@ def on_reviewed(db, actor, workspace, reason, *, fresh=False):
                     or_(m.Outbox.payload["decision_count"].as_integer().is_(None),
                         m.Outbox.payload["decision_count"].as_integer() == len(decisions))))
                 if active is not None:
-                    return
+                    return warning
             # A different step, or a newly restored/resubmitted review, replaces
             # the old queued notice before opening the current seat.
             supersede_outbox(db, actor, [], prefixes=(f'review:{workspace.id}:',),
                              states=("queued", "retry", "available_in_app"))
             key = f'review:{workspace.id}:{workspace.revision}:{pending["key"]}:{len(decisions)}'
-            outbox(db, actor, key, 'review',
-                   {'workspace_id': workspace.id, 'action': action, 'step_key': pending['key'],
-                    'content_revision': workspace.content_revision, 'decision_count': len(decisions)})
+            # A carried swap can skip a repeat invitation but still need a coordinator's help.
+            if notify_reviewers:
+                outbox(db, actor, key, 'review',
+                       {'workspace_id': workspace.id, 'action': action, 'step_key': pending['key'],
+                        'content_revision': workspace.content_revision, 'decision_count': len(decisions)})
+            if warning:
+                outbox(db, actor, key + ':blocked', 'review',
+                       {'workspace_id': workspace.id, 'action': 'no_eligible_approver',
+                        'blocked_step': warning['step_key'], 'role': warning['role'],
+                        'content_revision': workspace.content_revision, 'decision_count': len(decisions)})
+            return warning
 
 
 

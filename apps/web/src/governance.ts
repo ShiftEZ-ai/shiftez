@@ -16,7 +16,7 @@ import {turnaroundNode} from './agenda.js';
 import type {DutyTurnaround,ReviewStep,ReviewRouteInput,ReviewDelegationInput,SelfApprovalInput} from './generated.js';
 import {mayDecide} from './independence.js';
 import {DEPARTMENT_MEMBER_ROLES,SWAP_LIMITS,SWAP_KINDS,MAX_APPROVALS_REQUIRED} from './generated.js';
-import {APPROVER_ROLE,PROGRAMME_LEAD_ROLE,decidesStep,notDecider} from './review_facts.js';
+import {APPROVER_ROLE,PROGRAMME_LEAD_ROLE,decidesStep,notDecider,notifyReview,reviewWarningText} from './review_facts.js';
 import {assignmentLabel,declineSwap,swapChoices,swapOptions,type SwapOptions} from './swap_actions.js';
 export {swapDeclinedBy,notDecider,decidesStep} from './review_facts.js';
 export {swapActions,swapNext,swapOptions,type SwapHistoryEvent,type SwapOptions} from './swap_actions.js';
@@ -340,9 +340,10 @@ export function reviewPanel(ctx:Context,data:WorkspaceData):HTMLElement{
   help.addEventListener('click',e=>e.preventDefault());  // in a multi-step strip's <summary>: opens its help, never toggles the table
   const head=(tag:'div'|'summary')=>el(tag,{class:'review-head'},el('strong',{},'Review'),help,facts);
   const swap=progress.stale_inputs&&data.swap_id?outdatedSwap(ctx,String(data.swap_id)):'';
+  const warning=progress.approval_warning?note(reviewWarningText(progress.approval_warning),'warning'):'';
   // One step: one line. Several steps: their table opens on demand (open while a step waits for review).
-  if(progress.steps.length===1)return el('div',{class:'panel review-strip'},head('div'),swap,rules||'');
-  return el('details',{class:'panel review-strip',open:!!progress.pending_step},head('summary'),swap,rules||'',
+  if(progress.steps.length===1)return el('div',{class:'panel review-strip'},head('div'),warning,swap,rules||'');
+  return el('details',{class:'panel review-strip',open:!!progress.pending_step},head('summary'),warning,swap,rules||'',
     table(['Step','Reviewed by','Approvals','Deadline','State'],progress.steps.map((step:Row)=>[
       step.label,roleLabel(String(step.role)),`${step.approved_count} of ${step.approvals_required}${selfApproved(step)?' · Self-approved':''}`,step.due_at?dateUnits([formatDate(step.due_at,zone(ctx)),formatTime(step.due_at,zone(ctx))]):'After previous step',
       step.complete?'Complete':step.escalated?`Escalated to ${step.escalation_role}`:progress.pending_step?.key===step.key?(progress.stale_inputs?'On hold · needs resubmitting':statusLabel('submitted')):'Not yet open'])));
@@ -390,7 +391,8 @@ export function approvalDialog(ctx:Context,data:WorkspaceData,summary:(form:HTML
         const result=await command('workspace.approve',{...decided?.payload(),...(self?{reason:reason.input.value}:{note:reason.input.value.trim()||null}),delegation_id:delegation.input.value==='self'||!delegation.input.value?null:delegation.input.value},w.id,w.revision);
         // An approved swap amendment may publish itself (Configuration › Swaps); otherwise publishing is a separate step.
         // Said before the page reads again (SW3-B-03): the approval is saved whatever that read does.
-        notify(result.publication_id?'Approved · the swap is published':result.workspace.status==='approved'?'Approved · ready to publish':result.workspace.status==='draft'?'Returned to the coordinator with your decisions':'Review step saved · another review is required');
+        if(result.approval_warning)notifyReview(result.approval_warning,'Review step saved.');
+        else notify(result.publication_id?'Approved · the swap is published':result.workspace.status==='approved'?'Approved · ready to publish':result.workspace.status==='draft'?'Returned to the coordinator with your decisions':'Review step saved · another review is required');
         await ctx.refresh();};
     },noun);
 }

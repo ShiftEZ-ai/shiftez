@@ -65,6 +65,11 @@ def notices(h, role):
     return h.get(role, '/api/notifications?kind=swap')['notifications']
 
 
+def review_notices(h, role, swap):
+    return [item for item in h.get(role, '/api/notifications?kind=review')['notifications']
+            if item['link'].get('workspace_id') == swap['workspace_id']]
+
+
 def all_hear(h, reason, *, about=None, roles=READERS):
     """One notice each about the end. A reason about a person (`about`: their sign-in) is read by that person and by whoever
     plans or decides; the other one gets the common sentence, in the notice and in the history alike."""
@@ -103,12 +108,40 @@ def test_a_swap_in_review_stays_in_review_and_is_published_after_another_change(
     assert old['archived_at'] and new['status'] == 'submitted' and new['archived_at'] is None
     # The change waits for the approver as before: nobody is asked or told again.
     assert {role: len(notices(h, role)) for role in READERS} == told
+    for role in ('approver', 'coordinator', 'admin'):
+        assert review_notices(h, role, swap) == []
     approve(h, swap)
     done = h.get('staff', '/api/swaps/' + swap['id'])['swap']
     assert done['status'] == 'published'
     owners = {shift['start']: shift['participants'][0]['person_id'] for shift in published_shifts(h, done['result_publication_id'])}
     people = h.seed['people']
     assert [owners[key] for key in sorted(owners)] == [people[1], people[0] if kind == 'exchange' else people[1], people[0]]
+
+
+def test_carried_swap_warns_once_when_its_only_independent_reviewer_loses_access(both):  # noqa: F811
+    from .test_swap_approval_settings import settings, swap_route
+
+    h = both  # noqa: F811
+    publication, first, second, _ = _base_source_pair(h)
+    dedicated = swap_route(h, [{'key': 'programme', 'label': 'Programme review', 'role': 'programme_lead'}])
+    settings(h, swap_review_route_id=dedicated['id'], swap_auto_prepare=False, swap_auto_publish=False)
+    lead = identity(h, 'independent_lead', ['programme_lead'])
+    # The admin also holds the role, but prepared the original change.
+    row = transition(h, agree(h, publication, first, second), 'prepare', 'admin')['swap']
+    sent = h.lifecycle(h.detail(row['workspace_id'])['workspace'], 'submit', 'coordinator')
+    assert 'approval_warning' not in sent
+    audience_ready(h)
+    assert len(review_notices(h, 'independent_lead', row)) == 1
+    with transaction(h.app.state.engine, write=True) as db:
+        db.scalar(select(m.RoleBinding).where(m.RoleBinding.identity_id == lead,
+                                              m.RoleBinding.role == 'programme_lead')).revoked = True
+    unrelated_change(h, publication)
+    audience_ready(h)
+    swap = newest(h, row['id'])
+    assert swap['id'] != row['id'] and swap['status'] == 'reviewing'
+    notice, = review_notices(h, 'coordinator', swap)
+    assert notice['title'] == 'Approval needs another reviewer' and 'Programme lead role' in notice['message']
+    assert review_notices(h, 'approver', swap) == []
 
 
 def test_two_agreed_swaps_of_one_rota_are_both_published(both):  # noqa: F811

@@ -430,7 +430,7 @@ def _linked_decision(event, receipt, target):
         event.c.detail['receipt_id'].as_string() == receipt.c.id)
 
 
-def _next_decision_revision(db, request, approved):
+def _next_decision_revision(db, request, approved, request_source):
     """Find the next executed decision, across ordinary receipts and bulk result aliases."""
     receipt = m.CommandReceipt.__table__.alias('later_decision_receipt')
     event = m.AuditEvent.__table__.alias('later_decision_event')
@@ -450,7 +450,18 @@ def _next_decision_revision(db, request, approved):
         or_(and_(bulk, aliases.c.value != 'single'), and_(receipt.c.command_kind.in_(('request.decide', 'request.decide_many')),
                                                         aliases.c.value == 'single')),
         executed, _request_state_matches(state, request), state['status'].as_string().in_(('approved', 'rejected')),
-        after > approved['revision'].as_integer()).correlate(request, approved.table).scalar_subquery()
+        after > approved['revision'].as_integer()).correlate(request_source, approved.table).scalar_subquery()
+
+
+def erasure_departments(person):
+    """Scope the already authorised leaver's records across their organisation."""
+    return select(m.Department.id).where(m.Department.organisation_id == person.organisation_id)
+
+
+def _decision_request(erased_subject):
+    # Only erasure follows copied wording into another planner's draft. Normal
+    # projections must still use the mapped request and its visibility criteria.
+    return m.RequestRecord if erased_subject is None else m.RequestRecord.__table__.c
 
 
 def shared_decision_evidence(db, *, lifecycle=False, erased_subject=None):
@@ -460,7 +471,8 @@ def shared_decision_evidence(db, *, lifecycle=False, erased_subject=None):
     approving = m.AuditEvent.__table__.alias('shared_approval_event')
     withdrawing = m.AuditEvent.__table__.alias('shared_withdrawal_event')
     subject = m.RequestRecord.__table__.alias('shared_withdrawal_subject')
-    request = m.RequestRecord
+    request = _decision_request(erased_subject)
+    request_source = m.RequestRecord if erased_subject is None else m.RequestRecord.__table__
     aliases, items = _bulk_arrays(db, receipt.c.result, 'shared_approval_items')
     replies = json_array_rows(db, items.c.value['results'], 'shared_approval_replies')
     source, approved, executed = _decision_states(db, receipt.join(aliases, true()).join(items, true()).join(replies, true()),
@@ -473,27 +485,28 @@ def shared_decision_evidence(db, *, lifecycle=False, erased_subject=None):
     aliases, items = _bulk_arrays(db, receipt.c.result, 'shared_withdrawal_items')
     replies = json_array_rows(db, items.c.value['results'], 'shared_withdrawal_replies')
     withdrawn = replies.c.value['record']
-    subject_scope = (true() if erased_subject is None else
-                     or_(request.person_id == erased_subject, subject.c.person_id == erased_subject))
+    subject_scope = (true() if erased_subject is None else and_(
+        request.department_id.in_(erasure_departments(erased_subject)),
+        or_(request.person_id == erased_subject.id, subject.c.person_id == erased_subject.id)))
     withdrawal = select(withdrawing.c.id).select_from(aliases.join(items, true()).join(replies, true())
         .join(subject, and_(subject.c.id == withdrawn['id'].as_string(), subject.c.department_id == receipt.c.department_id))
         .join(withdrawing, _linked_decision(withdrawing, receipt, subject.c.id))).where(
             _request_state_matches(withdrawn, subject.c), _withdrawal_transition(items.c.value, replies.c.value, true()),
             withdrawing.c.reason == outer.c.reason, withdrawing.c.id != approving.c.id, subject_scope,
             or_(subject.c.id != approved['id'].as_string(), withdrawn['revision'].as_integer() > revision)
-        ).correlate(receipt, outer, approving, approved.table, request).exists()
+        ).correlate(receipt, outer, approving, approved.table, request_source).exists()
     status = approved['status'].as_string()
     columns = [request.id.label('target_id'), revision.label('decision_revision'), outer.c.reason,
                receipt.c.id.label('receipt_id'), status.label('decision_status')]
     if lifecycle:
-        columns.append(_next_decision_revision(db, request, approved).label('next_decision_revision'))
-    return select(*columns).select_from(source, request).where(
+        columns.append(_next_decision_revision(db, request, approved, request_source).label('next_decision_revision'))
+    return select(*columns).select_from(source, request_source).where(
         receipt.c.command_kind == 'bulk.apply', receipt.c.department_id == request.department_id,
         executed, _request_state_matches(approved, request), status.in_(('approved', 'rejected')),
         approved['decision_reason'].as_string() == outer.c.reason, approving.c.reason == outer.c.reason,
         outer.c.reason.not_in((ABSENCE_WITHDRAWAL_REASON, REQUEST_WITHDRAWAL_REASON,
                               BULK_WITHDRAWAL_REASON, BULK_MIXED_WITHDRAWAL_REASON)),
-        withdrawal).correlate(request)
+        withdrawal).correlate(request_source)
 
 
 def shared_overtime_fact(db, fact, *, erased_subject=None):
@@ -509,7 +522,7 @@ def shared_overtime_fact(db, fact, *, erased_subject=None):
         origin.c.snapshot['request_id'].as_string() == fact.request_id,
         origin.c.snapshot['person_id'].as_string() == fact.person_id
     ).correlate(fact, receipt_id.element.table).exists()
-    request = m.RequestRecord
+    request = _decision_request(erased_subject)
     return and_(fact.kind == 'overtime_offer', fact.request_id.is_not(None),
         evidence.with_only_columns(literal(1), maintain_column_froms=True).where(
             request.id == fact.request_id, request.person_id == fact.person_id, request.department_id == fact.department_id,
@@ -522,7 +535,7 @@ def shared_decision_narratives(db, targets=None, *, erased_subject=None):
         return {}
     query = shared_decision_evidence(db, lifecycle=True, erased_subject=erased_subject)
     if targets is not None:
-        query = query.where(m.RequestRecord.id.in_(targets))
+        query = query.where(_decision_request(erased_subject).id.in_(targets))
     proof = {}
     for target, revision, wording, _, status, end in db.execute(query.distinct()):
         proof.setdefault(target, set()).add((revision, wording, end, status))

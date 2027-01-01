@@ -915,6 +915,11 @@
   "0214_cover_calls": {
     "class": "additive",
     "review": "Creates two empty organisation-owned cover reservation tables with forced PostgreSQL row-level security, composite tenant references and filtered uniqueness indexes. No existing rows or columns change.",
-    "sha256": "9995935a4425b5de3704bb3534315cecfb03efc0884f4b933183ccb2fd8dd437"
+    "sha256": "0fbe3377e2cc21f5b6ae2e5f9ad5477649bc389d74228e9c693803c187c7c818"
+  },
+  "0228_series_selection": {
+    "class": "additive",
+    "sha256": "e08ac4492d9ed6c49b537096ba0c76ae85691f59c69b7e4833bc2dd5447fb17b",
+    "review": "Adds a nullable JSON field to workspaces. Existing drafts retain unknown selection history and previous writers can omit the field."
   }
 }

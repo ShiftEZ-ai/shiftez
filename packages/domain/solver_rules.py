@@ -135,14 +135,16 @@ def definition_issues(definition, *, historical=False, expanded=False, stored_qu
             # A converted goal may keep every amount on its bound personal facts.
             # Its carrier must pass the schema here and the assembled goal below.
             return []
-        from .rule_lines import expand, issues
-        found = issues(raw)
+        from .rule_lines import expand, issues_and_copies
+        found, copies = issues_and_copies(raw)
         if found:
             return found
+        if copies is None:
+            # Only the combined check failed. Keep the stored-goal retry when each line passed alone.
+            copies = expand({'id': '', 'definition': {**raw, 'rule': {**raw['rule'], 'on': True}}}, outrank=False)
         # Each copy was built through the old schemas: only the solver's precision is left to check.
         return [{**issue, 'field': f"definition.rule.lines.{c['template_line']['line']}" + issue['field'].removeprefix('definition')}
-                for c in expand({'id': '', 'definition': {**raw, 'rule': {**raw['rule'], 'on': True}}}, outrank=False)
-                for issue in _precision(c['definition']['rule'])]
+                for c in copies for issue in _precision(c['definition']['rule'])]
     return _precision(raw['rule'])
 
 

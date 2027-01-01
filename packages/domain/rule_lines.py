@@ -4358,7 +4358,11 @@ def limits_running_out(row, day, until):
 
 def issues(definition):
     """Why a catalogue rule's lines cannot be checked (each line through the old schemas), as solver issues."""
-    from pydantic import ValidationError
+    return issues_and_copies(definition)[0]
+
+
+def issues_and_copies(definition):
+    """Return line issues and strict copies for precision checks. None means no combined expansion succeeded."""
     found, lines = [], definition['rule'].get('lines') or []
     rule = definition['rule']
     for n, line in enumerate(lines):
@@ -4371,10 +4375,10 @@ def issues(definition):
             found.append({'field': f'definition.rule.lines.{n}.numbers', 'code': 'INVALID_RULE_DEFINITION',
                           'message': f'Line {n + 1}: minimum must not exceed target or maximum of the same measure'})
     if found:
-        return found
+        return found, None
     try:  # usually every line is fine: one expansion; otherwise line by line, to name each
-        expand({'id': '', 'definition': {**definition, 'rule': {**definition['rule'], 'on': True}}}, outrank=False, stored_goal=False)
-        return []
+        policy = {'id': '', 'definition': {**definition, 'rule': {**rule, 'on': True}}}
+        return [], expand(policy, outrank=False, stored_goal=False)
     except (ValidationError, ValueError):
         pass
     for n, line in enumerate(lines):
@@ -4392,4 +4396,4 @@ def issues(definition):
                         field += '.settings.' + '.'.join(map(str, detail['loc'][1:]))
             found.append({'field': field, 'code': 'INVALID_RULE_DEFINITION',
                           'message': f"Line {n + 1}: {message.removeprefix('Value error, ')}"})
-    return found
+    return found, None

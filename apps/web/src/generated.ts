@@ -5511,17 +5511,6 @@ export type ProposalReconciliation = {
   "population_people"?: Array<string> | null;
 };
 
-export type PublicEventCatalogItem = {
-  "event_type": string;
-  "version": number;
-  "schema": Record<string, unknown>;
-  "status": "active" | "retired";
-};
-
-export type PublicEventCatalogList = {
-  "events": Array<PublicEventCatalogItem>;
-};
-
 export type PublicationAudiencePreview = {
   "workspace_id": string;
   "kind"?: "publication";
@@ -9108,44 +9097,6 @@ export type VisibleContact = {
   "dial_parts"?: Array<ContactDialPart> | null;
   "can_edit": boolean;
   "legacy_field"?: string | null;
-};
-
-export type WebhookEndpointInput = {
-  "name": string;
-  "url": string;
-  "secret"?: string | null;
-};
-
-export type WebhookEndpointList = {
-  "endpoints": Array<WebhookEndpointView>;
-};
-
-export type WebhookEndpointView = {
-  "id": string;
-  "name": string;
-  "url": string;
-  "state": "active" | "disabled";
-  "revision": number;
-  "subscriptions"?: Array<string>;
-};
-
-export type WebhookPingReply = {
-  "status": "delivered" | "failed";
-  "http_status"?: number | null;
-  "delivery_id"?: string | null;
-};
-
-export type WebhookSubscriptionInput = {
-  "event_type": string;
-  "catalog_version"?: number;
-};
-
-export type WebhookSubscriptionView = {
-  "id": string;
-  "endpoint_id": string;
-  "event_type": string;
-  "catalog_version": number;
-  "state": "active" | "disabled";
 };
 
 export type WeekendShape = {

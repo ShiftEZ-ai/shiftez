@@ -119,6 +119,7 @@ def read_side_write(connection):
 
 # Security/integrity primitive, not a departmental operational setting.
 WRITE_LOCK_KEY = 704391602
+ORGANISATION_WRITE_LOCK_SCOPE = "organisation"
 log = logging.getLogger("rota.db")
 
 @dataclass
@@ -1770,16 +1771,20 @@ def _describe_blockers(db, settings, source, parameters, diagnostic):
             savepoint.rollback()  # Restore the caller's timeout before its remaining writes.
 
 
-def _advisory_blockers(db, settings=None):
+def _advisory_blockers(db, settings=None, key=None):
+    # pg_locks splits a bigint advisory key into two unsigned OIDs (objsubid = 1).
+    if key is None:
+        key = WRITE_LOCK_KEY
     # Never select raw query text: even pg_stat_activity can contain private literal values.
     settings = _diagnostic_settings(db, settings)
     return _describe_blockers(db, settings, """
         SELECT l.pid, NULL::oid AS relation
         FROM pg_locks l
-        WHERE l.locktype = 'advisory' AND l.granted AND l.classid = 0
-          AND l.objid = :key AND l.objsubid = 1
+        WHERE l.locktype = 'advisory' AND l.granted AND l.classid = :high
+          AND l.objid = :low AND l.objsubid = 1
           AND {current_database}
-    """.format(current_database=_CURRENT_DATABASE_LOCK), {"key": WRITE_LOCK_KEY}, "advisory")
+    """.format(current_database=_CURRENT_DATABASE_LOCK),
+       {"high": key >> 32, "low": key & 0xffffffff}, "advisory")
 
 
 def _row_lock_blockers(db, settings=None, relations=()):
@@ -2140,6 +2145,29 @@ def organisation_engine(engine, organisation_id):
     return engine.execution_options(rota_organisation_id=organisation_id)
 
 
+def organisation_write_lock_key(organisation_id):
+    """Return a stable positive PostgreSQL advisory key for one organisation's publications."""
+    return int(sha256(f"shiftez:publication:{organisation_id}".encode()).hexdigest()[:15], 16)
+
+
+def publication_engine(engine, organisation_id):
+    """Bind publication transactions to one organisation's advisory lock scope."""
+    return organisation_engine(engine, organisation_id).execution_options(
+        rota_write_lock_scope=ORGANISATION_WRITE_LOCK_SCOPE)
+
+
+def _writer_locks(options):
+    # Ordinary writers can change publication inputs. Take the installation lock first,
+    # shared only between publishers, then serialize publishers in the same organisation.
+    publishing = options.get("rota_write_lock_scope") == ORGANISATION_WRITE_LOCK_SCOPE
+    yield "installation", WRITE_LOCK_KEY, publishing
+    if publishing:
+        organisation_id = options.get("rota_organisation_id")
+        if not organisation_id:
+            raise OrganisationContextError("Organisation-scoped writes require an organisation context")
+        yield ORGANISATION_WRITE_LOCK_SCOPE, organisation_write_lock_key(organisation_id), False
+
+
 _DRIVER_CONNECTION = "_rota_driver_connection"
 
 
@@ -2335,13 +2363,17 @@ def transaction(engine, write: bool = False, *, deadline=None, context=None, ser
                 # Liveness writes use row locks only; they never join the global queue.
                 pass
             else:
-                acquired, state["backend_pid"] = session.execute(
-                    text("SELECT pg_try_advisory_xact_lock(:key), pg_backend_pid()"), {"key": WRITE_LOCK_KEY}).one()
-                if not acquired and engine.get_execution_options().get('rota_defer_busy_writer'):
-                    raise DatabaseWriteDeferred()
-                if not acquired:
+                for scope, key, shared in _writer_locks(engine.get_execution_options()):
+                    suffix = "_shared" if shared else ""
+                    attempt = f"pg_try_advisory_xact_lock{suffix}(:key)"
+                    acquired, state["backend_pid"] = session.execute(
+                        text(f"SELECT {attempt}, pg_backend_pid()"), {"key": key}).one()
+                    if acquired:
+                        continue
+                    if engine.get_execution_options().get('rota_defer_busy_writer'):
+                        raise DatabaseWriteDeferred()
                     log.warning("write_lock_wait", extra={**state["context"], "backend_pid": state["backend_pid"],
-                                "blockers": _advisory_blockers(session, settings)})
+                                "lock_scope": scope, "blockers": _advisory_blockers(session, settings, key)})
                     waiting = engine.get_execution_options().get('rota_write_wait_callback')
                     if waiting:
                         # A worker retaining a completed result can report liveness only
@@ -2350,9 +2382,9 @@ def transaction(engine, write: bool = False, *, deadline=None, context=None, ser
                             waiting()
                             time.sleep(min(settings.worker_poll_seconds,
                                            _remaining(deadline or state['lock_deadline']) / 1000))
-                            acquired = session.scalar(text("SELECT pg_try_advisory_xact_lock(:key)"), {"key": WRITE_LOCK_KEY})
+                            acquired = session.scalar(text(f"SELECT {attempt}"), {"key": key})
                     else:
-                        session.execute(text("SELECT pg_advisory_xact_lock(:key)"), {"key": WRITE_LOCK_KEY})
+                        session.execute(text(f"SELECT pg_advisory_xact_lock{suffix}(:key)"), {"key": key})
             if writer_slot is not None:
                 writer_slot.acquired()
             state["serializing"] = False

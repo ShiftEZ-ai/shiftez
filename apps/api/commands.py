@@ -12,7 +12,8 @@ from sqlalchemy.orm import Session as DatabaseSession
 from packages.contracts import schemas as s
 from . import models as m
 from .auth import authenticate, person_access, require_permission, require_role
-from .db import DatabaseWriteTimeout, DatabaseWriterBusy, inputs_moved, request_database, retry_write, transaction
+from .db import (DatabaseWriteTimeout, DatabaseWriterBusy, inputs_moved, publication_engine,
+                 request_database, retry_write, transaction)
 from . import live
 from .schema import require_current_schema
 from .errors import Problem, require
@@ -1504,6 +1505,9 @@ def _execute(engine, settings, token, csrf, idempotency_key, command, correlatio
                                                           and command.payload.get('kind') == 'absence_report'
                                                           and command.payload.get('category') is not None else {}),
                                                        **({"person_id": note["person_id"]} if note else {}),
+                                                       **({"identity_id": result["session"]["identity_id"]}
+                                                          if command.kind == "session.revoke" and result.get("session", {}).get("identity_id")
+                                                          else {}),
                                                        **({'person_id': result['record']['person_id'],
                                                            'contact_type_id': result['record']['contact_type_id'],
                                                            'contact_id': result['record']['id']}
@@ -1666,6 +1670,7 @@ def execute(engine, settings, token, csrf, idempotency_key, command, correlation
     ``deadline`` when the route started it earlier (before its session lookup and rate limit), or one from now."""
     from .services import planning_preparation
     actor = None
+    command_engine = engine
     row_first_cancel = False
     if deadline is None and planning_preparation.may_stage(command):
         deadline = planning_preparation.write_deadline(engine)
@@ -1717,7 +1722,9 @@ def execute(engine, settings, token, csrf, idempotency_key, command, correlation
                 if getattr(error.orig, 'sqlstate', None) == '55P03':
                     raise Problem(409, 'CHECK_IN_PROGRESS', 'This rota is already being checked; its result will refresh here') from error
                 raise
-        return _execute(engine, settings, token, csrf, idempotency_key, command, correlation_id,
+        if command.kind == 'workspace.publish':
+            command_engine = publication_engine(engine, actor.organisation_id)
+        return _execute(command_engine, settings, token, csrf, idempotency_key, command, correlation_id,
                         assignment_reply=assignment_reply, prepared_edit=prepared_edit, invite_guard=invite_guard,
                         deadline=deadline, row_first_cancel=row_first_cancel)
     except Problem as error:
@@ -1738,5 +1745,5 @@ def execute(engine, settings, token, csrf, idempotency_key, command, correlation
             from .services.command_refusals import record_refusal
             # Appended and settled by its event id within the request's deadline, never after it; the refusal stays
             # the reply (services/command_refusals.py).
-            record_refusal(engine, actor, command, error, idempotency_key, correlation_id, deadline=deadline)
+            record_refusal(command_engine, actor, command, error, idempotency_key, correlation_id, deadline=deadline)
         raise

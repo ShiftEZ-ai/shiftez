@@ -29,10 +29,12 @@ def _slots(shift: Mapping) -> tuple[dict, ...]:
         # Durable closure rows are evidence on top of the configured capacity slots.
         return tuple(result)
     people = []
+    seen = set()
     definition = (shift.get("series_snapshot") or {}).get("definition") or {}
-    for pid in (*definition.get("default_person_ids", ()),
-                *(row.get("person_id") for row in shift.get("participants", ()) if row.get("person_id"))):
-        if pid not in {row.get("person_id") for row in people}:
+    participant_ids = sorted({row["person_id"] for row in shift.get("participants", ()) if row.get("person_id")})
+    for pid in (*definition.get("default_person_ids", ()), *participant_ids):
+        if pid not in seen:
+            seen.add(pid)
             people.append({"capacity_slot_key": pid, "person_id": pid, "required": True})
     return tuple(people)
 

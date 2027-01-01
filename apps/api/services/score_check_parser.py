@@ -395,23 +395,58 @@ def day_grid_ranges(header, rows, person_column):
     return ranges, [{'code': code, 'days': days} for code, days in codes.items()], findings
 
 
-def match_score_check_label(value, candidates):
-    """Suggest an existing record; duplicates/ties never select an arbitrary ID."""
-    key = match_key(value)
-    scores = {}
+_TIE_MARGIN = .05
+
+
+def _alias_index(candidates):
+    """Keep candidate rows, since even two rows for one ID can have different cutovers."""
+    by_length = {}
     for item in candidates:
-        if not item.get('id') or item.get('active') is False:
+        if not item.get('id'):
             continue
         aliases = [item.get(k, '') for k in ('display_name', 'name', 'short_code', 'code', 'staff_number', 'rota_name')]
         aliases += list(item.get('rota_aliases') or []) + list(item.get('aliases') or [])
-        keys = [match_key(alias) for alias in aliases if isinstance(alias, str) and alias.strip()]
-        score = max((SequenceMatcher(None, key, alias, autojunk=False).ratio() for alias in keys), default=0)
-        scores[str(item['id'])] = max(scores.get(str(item['id']), 0), score)
+        for alias in aliases:
+            if isinstance(alias, str) and (key := match_key(alias)):
+                by_length.setdefault(len(key), {}).setdefault(key, []).append(item)
+    return by_length
+
+
+def match_score_check_label(value, candidates):
+    """Suggest an existing record; duplicates/ties never select an arbitrary ID."""
+    return _match_label(value, _alias_index(c for c in candidates if c.get('active') is not False))
+
+
+def _match_label(value, by_length, day=None):
+    def eligible_ids(items):
+        return [str(item['id']) for item in items if day is None or
+                person_active_on(item.get('active', True), item.get('inactive_from'), day)]
+
+    key = match_key(value)
+    n = len(key)
+    exact = eligible_ids(by_length.get(n, {}).get(key, ()))
+    scores = dict.fromkeys(exact, 1.0)
+    for length, aliases in by_length.items():
+        if exact:
+            # SequenceMatcher scores 2 * matching characters / total length.
+            # Distinct strings of equal length must miss at least one character.
+            most_matches = n - 1 if n == length else min(n, length)
+            if 2 * most_matches / (n + length) < 1 - _TIE_MARGIN:
+                continue
+        for alias, items in aliases.items():
+            if alias == key:
+                continue
+            ids = eligible_ids(items)
+            if not ids:
+                continue
+            score = SequenceMatcher(None, key, alias, autojunk=False).ratio()
+            for ident in ids:
+                scores[ident] = max(scores.get(ident, 0), score)
     ranked = sorted(scores.items(), key=lambda entry: (-entry[1], entry[0]))
     if not key or not ranked or ranked[0][1] < .6:
         return {'suggested_id': None, 'confidence': 0.0, 'reason': 'No sufficiently similar existing record'}
     ident, score = ranked[0]
-    if len(ranked) > 1 and ranked[1][1] >= score - .05:
+    if len(ranked) > 1 and ranked[1][1] >= score - _TIE_MARGIN:
         return {'suggested_id': None, 'confidence': min(round(score, 3), .89),
                 'reason': 'Several existing records match; choose one explicitly'}
     return {'suggested_id': ident, 'confidence': 1.0 if score == 1 else min(round(score, 3), .89),
@@ -684,14 +719,10 @@ def parse_score_check_file(data, filename=None, *, file_ref=None, people=(), dut
             else:
                 file_groups.add(inferred_group)
     match_days = person_match_days(result['assignments'])
-    candidates_by_day = {}
+    people_index = _alias_index(people) if match_days else {}
     for item in result['people']:
         label = item['as_written']
-        day = match_days[label]
-        if day not in candidates_by_day:
-            candidates_by_day[day] = [{**p, 'active': True} for p in people
-                                      if person_active_on(p.get('active', True), p.get('inactive_from'), day)]
-        match = match_score_check_label(label, candidates_by_day[day])
+        match = _match_label(label, people_index, match_days[label])
         item.update(suggested_person_id=match['suggested_id'], confidence=match['confidence'], reason=match['reason'])
     if len(file_groups) > 1:
         result['warnings'].append({'file_ref': prepared.file_ref, 'message': 'Sheets contain different groups; choose a group explicitly'})

@@ -35,6 +35,7 @@ _KINDS = {
     'billing.plan': ('plan', 'plans', 'organisation', 'warn', 'save choose'),
     'billing.settings': ('invoice setting', 'invoice settings', 'system', 'warn', 'save'),
     'billing.details': ('billing detail', 'billing details', 'organisation', 'warn', 'save'),
+    'billing.checkout': ('payment page', 'payment pages', 'organisation', 'warn', 'open'),
     'organisation.payment': ('payment', 'payments', 'organisation', 'warn', 'record'),
     'billing.provider': ('payment provider', 'payment providers', 'system', 'warn', 'save'),
     'billing.subscription': ('subscription', 'subscriptions', 'organisation', 'warn', 'end resume'),

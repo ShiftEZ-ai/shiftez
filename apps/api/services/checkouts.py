@@ -4,10 +4,11 @@ A person opens the page and types the card there; nothing is ever charged by its
 notice only makes the server ask the provider, so a forged, repeated or late one records nothing that was not paid,
 and nothing twice.
 """
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import timedelta, timezone
 import secrets
 import time
+from types import SimpleNamespace
 import uuid
 from zoneinfo import ZoneInfo
 
@@ -18,7 +19,9 @@ from apps.api.auth import require_permission
 from apps.api.data_crypto import configured_data_key, decrypt_secret, encrypt_secret
 from apps.api.db import bind_organisation, retry_write, transaction
 from apps.api.errors import Problem, require
+from apps.api.request_context import get_request_context, reset_request_context, set_request_context
 from packages.contracts import schemas as s
+from .audit_log import record_event
 from .departments import is_test_deployment
 from .invoices import _invoices, _settings, add_payment, balance
 from .payment_providers import PROVIDERS, Page, PageRequest
@@ -131,9 +134,12 @@ def open_page(prepared) -> Page:
 def keep(db, actor, prepared, page):
     require_permission(actor, 'billing.manage')
     require(actor.organisation_id == prepared.organisation_id, 'FORBIDDEN', 'The signed-in department changed; try again', 403)
-    db.add(m.BillingCheckout(organisation_id=prepared.organisation_id, provider=prepared.provider, live=prepared.live,
+    checkout = m.BillingCheckout(id=m.uid(), organisation_id=prepared.organisation_id, provider=prepared.provider, live=prepared.live,
         token=prepared.token, reference=page.reference, url=page.url, amount_minor=prepared.page.amount_minor, currency=prepared.page.currency,
-        expires_at=prepared.expires_at, opened_by=actor.identity_id))
+        expires_at=prepared.expires_at, opened_by=actor.identity_id)
+    db.add(checkout)
+    record_event(db, actor, 'billing.checkout.open', reason='Opened an online payment page',
+                 target_type='billing_checkout', target_id=checkout.id, correlation_id=checkout.id)
     return page.url
 
 
@@ -141,9 +147,11 @@ def _audit(db, page):
     """In the name of the person who opened the page. Administrators read it, so it names no amount."""
     department = db.scalar(select(m.Department).where(m.Department.organisation_id == page.organisation_id).order_by(
         m.Department.created_at, m.Department.id).limit(1))
-    db.add(m.AuditEvent(department_id=department.id, actor_id=page.opened_by, action='organisation.payment.record',
-                        target_id=page.organisation_id, reason=f'Paid online with {s.PAYMENT_PROVIDERS[page.provider]}',
-                        detail={'provider': page.provider}, correlation_id=page.id))
+    # The notice, a refresh by another biller and the worker all reconcile the same opener's payment.
+    opener = SimpleNamespace(organisation_id=page.organisation_id, department_id=department.id, identity_id=page.opened_by)
+    record_event(db, opener, 'organisation.payment.record', target_id=page.organisation_id,
+                 reason=f'Paid online with {s.PAYMENT_PROVIDERS[page.provider]}',
+                 detail={'provider': page.provider}, correlation_id=page.id)
 
 
 def sync(engine, organisation_id, settings, token=None, until=None):
@@ -199,4 +207,11 @@ def notice(engine, organisation_id, token, settings):
         page = db.scalar(select(m.BillingCheckout).where(m.BillingCheckout.organisation_id == organisation_id,
                                                          m.BillingCheckout.token == token))
         require(page is not None, 'NOT_FOUND', 'Not found', 404)
-    sync(engine, organisation_id, settings, token)
+    # Public notices may echo the callback URL or token in arbitrary headers. Keep only server-sourced context.
+    context = get_request_context()
+    previous = set_request_context(replace(context, trace_id=context.request_id, user_agent=None)) if context else None
+    try:
+        sync(engine, organisation_id, settings, token)
+    finally:
+        if previous is not None:
+            reset_request_context(previous)

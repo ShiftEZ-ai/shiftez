@@ -120,7 +120,7 @@ UNTOUCHED = {
     'score_check_enabled': False, 'agent_access_enabled': False, 'event_horizon_days': 365, 'event_receipt_window_days': 14,
     'cover_alert_lead_hours': [24, 2], 'policy_retire_approvals_required': 1}
 # Sent only when changed, as before.
-WHEN_CHANGED = {'operating_calendar_id', 'swap_review_route_id', 'share_people_between_departments', 'print_min_scale',
+WHEN_CHANGED = {'open_window_min_mode', 'operating_calendar_id', 'swap_review_route_id', 'share_people_between_departments', 'print_min_scale',
                 'offline_duties_ttl_hours', 'bulk_settings', 'older_problems_stop', 'absence_can_publish_uncovered'}
 
 
@@ -220,6 +220,7 @@ out.untouched = defs.settingsPayload(saved, saved, 7, 'x');
 
 @pytest.mark.parametrize('kind,key,value,sent', [
     ('department', 'department_name', 'Renamed Unit', {'department_name': 'Renamed Unit'}),
+    ('department', 'open_window_min_mode', 'open_window_carryover', {'open_window_min_mode': 'open_window_carryover'}),
     ('department', 'print_min_scale', 85, {'print_min_scale': 0.85}),
     ('department', 'offline_duties_ttl_hours', 0, {'offline_duties_ttl_hours': 0}),
     ('swaps', 'swap_offer_window_days', 10, {'swap_offer_window_days': 10}),
@@ -508,3 +509,21 @@ out.lines = Object.entries(defs.SETTINGS).flatMap(([kind, list]) => Object.entri
 """)['lines']
     assert len(lines) > 80
     assert [line for line in lines if len(line[1].split()) > 9] == []
+
+
+def test_quota_settings_save_only_overrides_and_clear_to_inherit(client_modules):
+    result = run_section(client_modules, 'department', """
+out.start = control('open_window_min_mode').value;
+put('open_window_min_mode', '');
+await save('Inherit the organisation choice');
+out.payload = commands[0].payload;
+""", department={'display_settings': {'open_window_min_mode': 'eager_proportional_pacing'}})
+    assert result['start'] == 'eager_proportional_pacing'
+    assert result['payload'] == {**UNTOUCHED, 'open_window_min_mode': None, 'reason': 'Inherit the organisation choice'}
+    result = run_section(client_modules, 'organisation', """
+put('open_window_min_mode', 'eager_proportional_pacing');
+await save('Use proportional pacing');
+out.payload = commands[0].payload;
+""")
+    assert result['payload'] == {'settings': {'open_window_min_mode': 'eager_proportional_pacing'},
+                                 'reason': 'Use proportional pacing'}

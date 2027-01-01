@@ -994,6 +994,7 @@ export type BlockQuota = {
   "kind": "block_quota";
   "accounting_calendar_id"?: string | null;
   "open_window_min_mode"?: "open_window_carryover" | "eager_proportional_pacing" | null;
+  "fte_periods"?: Array<QuotaFtePeriod>;
   "starts_on": string;
   "ends_on"?: string | null;
   "repeat"?: boolean;
@@ -2182,6 +2183,7 @@ export type DepartmentRulesExplainedResponse = {
 };
 
 export type DepartmentSettingsInput = {
+  "open_window_min_mode"?: "open_window_carryover" | "eager_proportional_pacing" | null;
   "generation_controls"?: GenerationControls | null;
   "score_check_enabled"?: boolean | null;
   "agent_access_enabled"?: boolean | null;
@@ -4651,6 +4653,7 @@ export type OrganisationPolicyBlueprintDrift = {
 };
 
 export type OrganisationSettings = {
+  "open_window_min_mode"?: "open_window_carryover" | "eager_proportional_pacing" | null;
   "invitation_days"?: number;
   "password_reset_hours"?: number;
   "invitation_email_domains"?: Array<string>;
@@ -6108,6 +6111,12 @@ export type QuotaExcludedDate = {
   "reason": "outside_planned_period" | "not_a_member" | "out_of_scope" | "rotation_away" | "off_duty" | "leave" | "rotation_calendar_closed" | "calendar_closed";
 };
 
+export type QuotaFtePeriod = {
+  "starts_on": string;
+  "ends_on": string;
+  "fte_ratio": number;
+};
+
 export type QuotaProration = {
   "window"?: QuotaWindowDecision | null;
   "configured_amount": number;
@@ -6128,6 +6137,7 @@ export type QuotaProration = {
   "status"?: "full" | "prorated" | "zero" | "fixed" | null;
   "bounds"?: "none" | "minimum" | "maximum" | "both" | null;
   "workload_mode"?: "exact" | null;
+  "fte_factor"?: string | null;
   "numerator"?: number | null;
   "denominator"?: number | null;
   "unrounded_amount"?: number | null;
@@ -10053,7 +10063,7 @@ export const BULK_ACTION_KINDS: Readonly<Record<string, Readonly<Record<string, 
 export const PERSON_CODE_MAX = 6 as const;
 export const EVENT_HORIZON_MAX_DAYS = 3660 as const;
 export const DEPARTMENT_SETTING_DEFAULTS = {"score_check_enabled": false, "agent_access_enabled": false, "swap_auto_prepare": true, "swap_auto_publish": true, "policy_retire_approvals_required": 1, "week_start": 6, "share_people_between_departments": false, "weekend_days": [4, 5], "leave_reason_display": "type", "swap_offer_window_days": 7, "swap_open_offer_cap": 25, "swap_kinds_allowed": ["exchange", "give"], "swap_open_offers": true, "announcement_send_time": "07:00", "announcement_reminder_interval_hours": 24, "event_horizon_days": 365, "event_receipt_window_days": 14, "cover_alert_lead_hours": [24, 2]} as const;
-export const ORGANISATION_SETTING_DEFAULTS = {"invitation_days": 3, "password_reset_hours": 24, "invitation_email_domains": [], "clear_leaver_absence_notes": true} as const;
+export const ORGANISATION_SETTING_DEFAULTS = {"open_window_min_mode": null, "invitation_days": 3, "password_reset_hours": 24, "invitation_email_domains": [], "clear_leaver_absence_notes": true} as const;
 export const ORGANISATION_SETTING_LIMITS = {"invitation_days": {"min": 1, "max": 30}, "password_reset_hours": {"min": 1, "max": 72}} as const;
 export const COVER_ALERT_LEAD_TIMES = {"default": [24, 2], "min_hours": 1, "max_hours": 168, "max_count": 8} as const;
 export const DUTY_REMINDER_EVENT_ID = "duty_reminder" as const;
@@ -10132,6 +10142,8 @@ export const LINE_SETTINGS: Readonly<Record<string, readonly string[]>> = {"allo
 export const ANY_LINE_SETTINGS: readonly string[] = ["block_quota"];
 export const QUOTA_AMOUNT_MAX = 100000 as const;
 export const RULE_NUMBERS: Readonly<Record<string, readonly [string, string | null, string | null]>> = {"block_quota": ["amount", null, null], "day_pairing_limit": ["maximum", "days", "lower"], "handover_overlap": ["minutes", "minutes", "higher"], "max_consecutive_days": ["maximum", "days", "lower"], "max_consecutive_duty_days": ["maximum", "days", "lower"], "max_consecutive_weekends": ["maximum", "weekends", "lower"], "max_duties": ["maximum", "duties", "lower"], "max_hours": ["hours", "hours", "lower"], "maximum_participants": ["maximum", "people", "lower"], "min_rest": ["hours", "hours", "higher"], "minimum_cover": ["minimum", "people", "higher"], "rest_after_duty_run": ["hours", "hours", "higher"], "spread_evenly": ["maximum_gap", "gap", "lower"], "supervision_continuity": ["minimum_pairings", "pairings", "higher"], "travel_buffer": ["minutes", "minutes", "higher"]};
+export const QUOTA_FTE = {"label": "Contracted FTE by date", "help": "Enter a fraction of full-time hours for each period. Unlisted dates count as full time.", "min": 0, "max": 1, "limit": 366} as const;
+export const OPEN_WINDOW_MINIMUM = {"label": "Minimum before the period ends", "choices": {"open_window_carryover": "Carry forward", "eager_proportional_pacing": "Pace proportionally"}, "default": "open_window_carryover"} as const;
 export const RULE_FAMILIES: readonly (readonly [string, string])[] = [["staffing", "Staffing on a session"], ["workload", "Workload over time"], ["pattern", "Work pattern"], ["gaps", "Gaps between duties"], ["together", "Who works together"], ["protected", "Protected time"], ["preferences", "Preferences & fairness"]];
 export const CATALOGUE_VERSION = 2 as const;
 export const CATALOGUE_MAPPING: Readonly<Record<string, string | null>> = {"team_leads": "team_leads", "people_per_session": "people_per_session", "kind_per_session": "people_per_session", "supervision": "supervision", "duties_per_week": "workload_limit", "duties_per_month": "workload_limit", "duties_per_period": "workload_limit", "hours_per_week": "workload_limit", "hours_per_period": "workload_limit", "session_units_per_week": "workload_limit", "other_counts_per_period": "workload_limit", "days_in_a_row": "days_in_a_row", "days_off_together": "days_off_together", "weekends_in_a_row": "weekends_in_a_row", "weekend_shape": "weekend_shape", "shift_order": "shift_order", "rest_between_duties": "duty_spacing", "not_after": "duty_spacing", "consecutive_duty_days": "consecutive_duty_days", "rest_after_duty_run": "rest_after_duty_run", "rest_after_series": "rest_after_series", "travel_between_places": "travel_between_places", "together_apart": "together_apart", "companion_cover": "companion_cover", "protected_time": "workload_limit", "keep_off": "workload_limit", "allocation_order": "allocation_order", "preferences": "preferences", "overtime_offers": null, "fair_share": "fair_share"};

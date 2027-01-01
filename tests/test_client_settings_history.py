@@ -40,6 +40,8 @@ def change(section, field, was, now):
     ('swaps', 'swap_offer_window_days', 7, 5, ('7 days', '5 days')),
     ('reminders', 'announcement_auto_reminder_days', None, 3, ('No reminders', '3 days')),
     ('reminders', 'cover_alert_lead_hours', [48], [48, 24], None),
+    ('department', 'open_window_min_mode', None, 'open_window_carryover', ('Default', 'Carry forward')),
+    ('organisation', 'open_window_min_mode', 'eager_proportional_pacing', None, ('Pace proportionally', 'Default')),
     ('department', 'week_start', 0, 6, ('Monday', 'Sunday')),
     ('sign_in_sessions', 'max_hours', None, 12, ('Server default', '12 hours')),
     ('notifications', 'lock_screen_detail', 'event', 'generic', ('Event', 'Generic')),

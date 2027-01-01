@@ -12,7 +12,7 @@ import {GENERATION_TIME_FIELDS,PWA_NOTIFICATION_EVENTS,SCORE_WEIGHT_LABELS,STREN
 import {kindLabel} from './config_kinds.js';
 import {LEAVE_DISPLAY_CHOICES} from './findings.js';
 import {GENERATION_CHOICES} from './generation_options.js';
-import {LOCK_SCREEN_CHOICES,NAME_MODES,SETTINGS,SWAP_KIND_WORDS,WISH_KIND_WORDS,type SettingDef} from './settings_defs.js';
+import {WINDOW_CHOICES,LOCK_SCREEN_CHOICES,NAME_MODES,SETTINGS,SWAP_KIND_WORDS,WISH_KIND_WORDS,type SettingDef} from './settings_defs.js';
 import {hoursShort} from './settings_visuals.js';
 import type {Row} from './types.js';
 
@@ -21,10 +21,10 @@ export interface Said{setting:string;part?:string;was?:string;now?:string;said?:
 type Words=Record<string,string>;
 const words=(list:readonly {value:string;label:string}[]):Words=>Object.fromEntries(list.map(c=>[c.value,c.label]));
 /** A choice's name, by the field that stores it. */
-const CHOICES:Record<string,Words>={leave_reason_display:words(LEAVE_DISPLAY_CHOICES),names_default:NAME_MODES,lock_screen_detail:words(LOCK_SCREEN_CHOICES),swap_kinds_allowed:SWAP_KIND_WORDS,
+const CHOICES:Record<string,Words>={open_window_min_mode:words(WINDOW_CHOICES),leave_reason_display:words(LEAVE_DISPLAY_CHOICES),names_default:NAME_MODES,lock_screen_detail:words(LOCK_SCREEN_CHOICES),swap_kinds_allowed:SWAP_KIND_WORDS,
   group_lookahead:{coupled:'Together',none:'Separately'},...Object.fromEntries(Object.entries(GENERATION_CHOICES).map(([k,list])=>[k,words(list)]))};
 /** What an empty value means, where it means something. */
-const EMPTY:Words={announcement_auto_reminder_days:'No reminders',operating_calendar_id:'Department weekend days',swap_review_route_id:'The rota review route',active_private_drafts_per_owner:'No limit',
+const EMPTY:Words={open_window_min_mode:'Default',announcement_auto_reminder_days:'No reminders',operating_calendar_id:'Department weekend days',swap_review_route_id:'The rota review route',active_private_drafts_per_owner:'No limit',
   archive_after_days:'Never',swap_kinds_allowed:'No new swaps',invitation_email_domains:'Any domain',weekend_days:'No weekend',target_gap_percent:'Off',target_score:'Off',
   ...Object.fromEntries(['idle_minutes','max_hours','agent_idle_days','agent_max_days'].map(k=>[k,'Server default']))};
 /** Names for what the settings pages do not list as a setting of their own. */

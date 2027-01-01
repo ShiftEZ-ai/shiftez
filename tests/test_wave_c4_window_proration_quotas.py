@@ -3,7 +3,7 @@ from copy import deepcopy
 from datetime import date, timedelta
 
 import pytest
-from pydantic import ValidationError
+from pydantic import TypeAdapter, ValidationError
 
 from packages.contracts.schemas import ALWAYS_MANDATORY_KINDS, OperatingCalendarInput, QuotaProration
 from packages.domain.quotas import (
@@ -13,6 +13,7 @@ from packages.domain import cp_sat
 from packages.domain.time import aware
 from packages.domain.validation import evaluate
 from packages.domain.validation_scope import assignment_scope, evaluate_assignments
+from packages.domain.window_proration import resolve_open_window_min_mode
 from tests.rota_strategies import policy, snapshot, uid
 
 FIRST = date(2027, 1, 31)  # Sunday
@@ -157,8 +158,6 @@ def test_open_window_does_not_relax_a_maximum_or_mandatory_rest():
 
 
 def test_open_session_minimum_keeps_one_amount_in_the_fix_list_and_typed_report():
-    from packages.domain.rota_summary import fix_list, fix_list_context
-
     data = rota(duties=[0, 1], planned=2, proration_basis='countable_session_days', open_window_min_mode=EAGER)
     checked = evaluate(data)
     [row] = checked['quota_report']['rows']
@@ -166,15 +165,153 @@ def test_open_session_minimum_keeps_one_amount_in_the_fix_list_and_typed_report(
     detail = row['proration']
     assert (detail['planned_days'], detail['window_days'], detail['window']['remaining_tail_capacity']) == (2, 7, None)
     assert QuotaProration.model_validate(detail).model_dump(mode='json') == detail
-    causes = fix_list(checked, {'places_filled': 0, 'places_needed': 0, 'places_open': 0},
-                      context=fix_list_context(data))['causes']
-    [text] = [e['explanation'] for c in causes for e in c['evidence'] if e.get('explanation')]
+    text = explanation(data, checked)
     assert 'configured amount of 4 applies in full' in text and '× 2 / 7' not in text
 
 
-def test_invalid_rule_mode_fails_closed():
+def explanation(data, checked):
+    from packages.domain.rota_summary import fix_list, fix_list_context
+
+    causes = fix_list(checked, {'places_filled': 0, 'places_needed': 0, 'places_open': 0},
+                      context=fix_list_context(data))['causes']
+    [text] = [e['explanation'] for c in causes for e in c['evidence'] if e.get('explanation')]
+    return text
+
+
+@pytest.mark.parametrize('bounds', [None, 'minimum'])
+def test_fix_list_includes_the_contract_fraction(bounds):
+    data = rota(planned=2, amount=10, open_window_min_mode=EAGER, proration_bounds=bounds,
+                fte_periods=[{'starts_on': on(0), 'ends_on': on(7), 'fte_ratio': .5}])
+    assert '10 × 5 / 5 working days × 1/2 FTE' in explanation(data, evaluate(data))
+    row = report(data)
+    assert '10 × 5 / 5 × 1/2 FTE = 5' in row['display']
+    assert row['proration']['fte_factor'] == '1/2'
+
+
+@pytest.mark.parametrize('amount,raw', [(10, '5.0'), (9, '4.5')])
+def test_duty_offset_follows_fte_rounding_on_the_row_and_fix_list(amount, raw):
+    from tests.test_exact_workload_proration import csv_records
+
+    data = rota(planned=7, duties=[0], placed=[0], amount=amount, adjust_mode='offset',
+                adjust_by=-1, adjust_weekdays=[6],
+                fte_periods=[{'starts_on': on(0), 'ends_on': on(7), 'fte_ratio': .5}])
+    checked = evaluate(data)
+    [row] = checked['quota_report']['rows']
+    assert row['adjustment'] == {'mode': 'offset', 'amount_before': 5}
+    assert row['amount'] == row['proration']['effective_minimum'] == required_quota_amount(row) == 4
+    result = 'rounded up to 5, then adjusted to 4 for other duties'
+    assert f'{amount} × 5 / 5 × 1/2 FTE = {raw}, {result}' in row['display']
+    assert f'{amount} × 5 / 5 working days × 1/2 FTE, {result}.' in explanation(data, checked)
+    [record] = csv_records(checked)
+    assert record['proration_fte_factor'] == '1/2'
+    assert float(record['proration_amount']) == float(record['amount']) == 4
+
+
+def test_offset_restoring_the_configured_minimum_keeps_the_proration_steps():
+    settings = dict(duties=[0], placed=[0], amount=5, open_window_min_mode=EAGER,
+                    fte_periods=[{'starts_on': on(0), 'ends_on': on(7), 'fte_ratio': 1}])
+    assert report(rota(**settings))['display'] == '1 of 5 (3 required now)'
+    data = rota(**settings, leave=[(0, 1)], adjust_mode='offset', adjust_by=1, adjust_weekdays=[6])
+    checked = evaluate(data)
+    [row] = checked['quota_report']['rows']
+    steps = 'rounded up to 4, then adjusted to 5 for other duties'
+    assert f'5 × 4 / 5 working days, {steps}.' in explanation(data, checked)
+    assert row['display'] == f'1 of 5 (prorated: 4 of 5 days, 5 × 4 / 5 = 4.0, {steps}) (3 required now)'
+
+
+def test_capped_offset_keeps_the_actual_rounded_amount_before_the_zero_floor():
+    data = rota(planned=7, duties=[0], placed=[0], amount=9, comparison='maximum', proration_bounds='maximum',
+                rounding='up', adjust_mode='offset', adjust_by=-6, adjust_weekdays=[6],
+                fte_periods=[{'starts_on': on(0), 'ends_on': on(7), 'fte_ratio': .5}])
+    checked = evaluate(data)
+    [row] = checked['quota_report']['rows']
+    assert row['amount'] == row['proration']['effective_maximum'] == 0
+    assert row['status'] == 'above_maximum'
+    for text in (row['display'], explanation(data, checked)):
+        assert 'rounded up to 5, then adjusted to 0 for other duties' in text
+
+
+def test_fte_rounding_to_the_configured_minimum_still_explains_the_change():
+    data = rota(amount=1, open_window_min_mode=EAGER,
+                fte_periods=[{'starts_on': on(0), 'ends_on': on(2), 'fte_ratio': .5}])
+    row = report(data)
+    assert row['amount'] == 1
+    assert '× 4/5 FTE' in row['display']
+    assert '× 4/5 FTE' in explanation(data, evaluate(data))
+
+
+def test_adjacent_contracts_only_scale_eligible_days_and_keep_unlisted_days_full():
+    periods = [{'starts_on': on(0), 'ends_on': on(2), 'fte_ratio': .5},
+               {'starts_on': on(2), 'ends_on': on(4), 'fte_ratio': .25}]
+    data = rota(amount=10, planned=7, leave=[(0, 0)], fte_periods=periods[::-1])
+    assert data['policies'][0]['definition']['rule']['fte_periods'] == periods
+    row = report(data)
+    assert row['amount'] == 4
+    assert '10 × 4 / 5 × 1/2 FTE' in row['display']
+    assert '10 × 4 / 5 working days × 1/2 FTE' in explanation(data, evaluate(data))
+
+
+@pytest.mark.parametrize('ratio,amount,factor', [(0, 0, '0'), (1, 4, None)])
+def test_extreme_contract_ratios(ratio, amount, factor):
+    row = report(rota(fte_periods=[{'starts_on': on(0), 'ends_on': on(7), 'fte_ratio': ratio}]))
+    assert row['amount'] == amount
+    assert row['proration'].get('fte_factor') == factor
+    assert ('× 0 FTE' in row['display']) == (ratio == 0)
+
+
+@pytest.mark.parametrize('start,end,ratio', [(1, 1, .5), (2, 1, .5), (0, 1, True), (0, 1, '0.5'),
+                                             (0, 1, -.1), (0, 1, 1.1), (0, 1, float('nan'))])
+def test_bad_contracts_are_refused_at_authoring(start, end, ratio):
+    with pytest.raises(ValidationError):
+        rota(fte_periods=[{'starts_on': on(start), 'ends_on': on(end), 'fte_ratio': ratio}])
+
+
+def test_historical_quota_and_proration_round_trip_without_opt_in_fields():
+    from packages.contracts.schemas import BlockQuota
+
+    data = rota()
+    rule = data['policies'][0]['definition']['rule']
+    assert not {'open_window_min_mode', 'fte_periods'} & rule.keys()
+    assert BlockQuota.model_validate(rule).model_dump(mode='json') == rule
+    legacy = report(data)['proration']
+    window = legacy.pop('window')
+    assert (window['mode'], window['source']) == (CARRY, 'system')
+    assert 'fte_factor' not in legacy
+    assert QuotaProration.model_validate(legacy).model_dump(mode='json') == legacy
+
+
+def test_explicit_inherit_falls_back_one_level_at_a_time():
+    rule = {'open_window_min_mode': EAGER}
+    department = {'open_window_min_mode': CARRY}
+    organisation = {'open_window_min_mode': EAGER}
+    for level, mode, source in ((rule, EAGER, 'rule'), (department, CARRY, 'department'),
+                                (organisation, EAGER, 'organisation')):
+        assert resolve_open_window_min_mode(organisation, department, rule) == (mode, source)
+        level['open_window_min_mode'] = None
+    assert resolve_open_window_min_mode(organisation, department, rule) == (CARRY, 'system')
+
+
+def test_invalid_modes_and_conflicting_contracts_fail_closed():
+    from packages.contracts.schemas import DepartmentSettingsInput, OrganisationSettingsInput
+
+    with pytest.raises(ValueError, match='organisation'):
+        resolve_open_window_min_mode({'open_window_min_mode': 'invalid'}, {}, {'open_window_min_mode': CARRY})
+    with pytest.raises(ValidationError):
+        OrganisationSettingsInput(settings={'open_window_min_mode': 'unknown'}, reason='Synthetic test')
+    with pytest.raises(ValidationError):
+        TypeAdapter(DepartmentSettingsInput.model_fields['open_window_min_mode'].annotation).validate_python('unknown')
     with pytest.raises(ValidationError):
         rota(open_window_min_mode='invalid')
+    with pytest.raises(ValidationError, match='overlapping FTE'):
+        rota(fte_periods=[{'starts_on': on(0), 'ends_on': on(3), 'fte_ratio': .5}] * 2)
+
+
+def test_invalid_stored_mode_makes_the_report_incomplete():
+    data = rota()
+    data['department']['open_window_min_mode'] = 'invalid'
+    checked = evaluate(data)
+    assert not checked['valid'] and not checked['quota_report']['complete']
+    assert any(item['code'] == 'QUOTA_PRORATION_UNRESOLVED' for item in checked['findings'])
 
 
 def test_fractional_pacing_and_csv_keep_the_full_obligation():
@@ -205,6 +342,20 @@ def test_exact_session_unit_cap_remains_hard_on_the_first_day():
     rows = {row['comparison']: row for row in checked['quota_report']['rows']}
     assert rows['minimum']['amount'] == rows['maximum']['amount'] == 1
     assert rows['maximum']['status'] == 'above_maximum' and not checked['valid']
+
+
+def test_catalogue_line_passes_dated_contract_and_policy_to_validator():
+    data = rota(planned=2)
+    settings = {'metric': 'duties', 'open_window_min_mode': EAGER,
+                'fte_periods': [{'starts_on': on(0), 'ends_on': on(7), 'fte_ratio': .5}]}
+    data['policies'] = [policy('catalogue', {
+        'kind': 'catalogue', 'id': 'workload_limit', 'catalogue_version': 2, 'on': True,
+        'lines': [{'id': uid('line'), 'starts_on': on(0), 'ends_on': on(7),
+                   'measure': 'duties', 'period': {'kind': 'block', 'starts_on': on(0), 'ends_on': on(7)},
+                   'settings': {'block_quota': settings},
+                   'numbers': {'min': {'value': 10, 'level': 'mandatory'}}}]})]
+    row = report(data)
+    assert (row['amount'], required_quota_amount(row), row['proration']['window']['source']) == (5, 2, 'rule')
 
 
 def test_no_tail_eligibility_requires_the_balance_immediately():

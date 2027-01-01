@@ -66,7 +66,7 @@ DEFINITION = frozenset('''
     to_type_id to_type_ids token tolerance_percent tolerance_units trainee_category_ids trainee_place turn_period
     type_id type_order type_revision unit value values volunteer_required weekdays weekend_days weekend_start weight
     when_conditions when_person_ids where who window window_alignment window_anchor_on window_days within within_days
-    workload_mode workspace_id from_where to_where
+    workload_mode workspace_id from_where to_where open_window_min_mode fte_periods fte_ratio
     adjust_by adjust_end_time adjust_mode adjust_start_time adjust_weekdays adjust_when avoid_consecutive_weeks
     fallback_minimum_pairings fallback_period_days first_end_time first_start_time first_where primary_miss_percent
     second_end_time second_start_time second_where window_weeks'''.split())

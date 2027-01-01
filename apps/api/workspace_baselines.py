@@ -3152,6 +3152,7 @@ _SETTING_FIELDS["display_settings"] = {**_SETTING_FIELDS["display_settings"],
     "autoschedule_animation": s.DepartmentSettingsInput.model_fields["autoschedule_animation"],
     "print_min_scale": s.DepartmentSettingsInput.model_fields["print_min_scale"],
     "offline_duties_ttl_hours": s.DepartmentSettingsInput.model_fields["offline_duties_ttl_hours"],
+    "open_window_min_mode": s.DepartmentSettingsInput.model_fields["open_window_min_mode"],
     "older_problems_stop": s.DepartmentSettingsInput.model_fields["older_problems_stop"],
     "absence_can_publish_uncovered": s.DepartmentSettingsInput.model_fields["absence_can_publish_uncovered"]}
 _MISSING = object()

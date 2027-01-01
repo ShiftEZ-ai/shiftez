@@ -487,3 +487,40 @@ def test_handover_duty_pickers_keep_the_approved_pair(browser, live_server, h):
         expect(panel.locator('.rc-lp-settings')).to_contain_text('11:45')
     finally:
         context.close()
+
+
+def test_workload_contract_dates_and_pacing_survive_approval_and_reopen(browser, live_server, h):
+    flag(h, legacy=False)
+    row = line({'min': {'value': 4, 'level': 'mandatory'}}, measure='duties',
+               period={'kind': 'calendar_week', 'starts_on': '2026-10-04', 'ends_on': '2026-10-11'})
+    v2_rule(h, 'workload_limit', [row])
+    route = f"rules/workload_limit/{row['id']}"
+    context, page = themed(browser, live_server, 'coordinator', 1440, 'light')
+    try:
+        navigate(page, route)
+        panel = page.locator('.rc-line-panel')
+        panel.get_by_role('button', name='Edit…', exact=True).click()
+        pop = page.locator('.rc-settings')
+        own_choice(pop, 'Minimum before the period ends', 'Pace proportionally')
+        choice = pop.get_by_role('radiogroup', name='Contracted FTE by date', exact=True)
+        choice.get_by_role('radio', name='Own value', exact=True).click()
+        pop.get_by_role('button', name='Add FTE period').click()
+        dates = pop.get_by_role('group', name='Contract dates', exact=True)
+        dates.get_by_label('First day', exact=True).fill('2026-10-04')
+        dates.get_by_label('Last day', exact=True).fill('2026-10-06')
+        pop.get_by_role('spinbutton', name='FTE', exact=True).fill('0.5')
+        pop.get_by_role('button', name='Keep', exact=True).click()
+        expect(panel.locator('.rc-lp-settings')).to_contain_text('0.5 FTE')
+        panel.get_by_role('button', name='Keep change', exact=True).click()
+        panel.get_by_role('button', name='Close panel', exact=True).click()
+        rule = propose_and_approve(page, h, 'workload_limit', 'Adjust for contracted hours', version=2)
+        saved = rule['lines'][0]['settings']['block_quota']
+        assert saved['open_window_min_mode'] == 'eager_proportional_pacing'
+        assert saved['fte_periods'] == [{'starts_on': '2026-10-04', 'ends_on': '2026-10-07', 'fte_ratio': .5}]
+        page.reload()
+        navigate(page, route)
+        panel.get_by_role('button', name='Edit…', exact=True).click()
+        expect(pop.get_by_role('spinbutton', name='FTE', exact=True)).to_have_value('0.5')
+        expect(dates.get_by_label('Last day', exact=True)).to_have_value(re.compile(r'\b6 Oct 2026'))
+    finally:
+        context.close()

@@ -1,7 +1,7 @@
 /** Every setting's words, once: the name shown on its row, the one line where the effect is not obvious, its unit, its
  *  group on the page and the default it can go back to. The settings pages draw from these and the settings search reads
  *  them, so a setting cannot be on a page without being found, or found under other words. No DOM here (Node tests). */
-import {SWAP_KINDS,WISH_KINDS,BULK_SETTING_FIELDS,COVER_ALERT_LEAD_TIMES,DEPARTMENT_SETTING_DEFAULTS as START,EMAIL_SETTINGS_DEFAULTS as EMAIL,GENERATION_FILL_FIELDS as FILL,GENERATION_STOP_FIELDS as STOP,GENERATION_TIME_FIELDS as TIME,OFFLINE_DUTIES_TTL_HOURS_DEFAULT,PUBLISHED_CHANGE_DEFAULTS,ORGANISATION_SETTING_DEFAULTS as ORG,PRINT_MIN_SCALE_DEFAULT,WHEREABOUTS_DEFAULTS,WISH_PRIORITY_FIELDS as WISH} from './generated.js';
+import {OPEN_WINDOW_MINIMUM,SWAP_KINDS,WISH_KINDS,BULK_SETTING_FIELDS,COVER_ALERT_LEAD_TIMES,DEPARTMENT_SETTING_DEFAULTS as START,EMAIL_SETTINGS_DEFAULTS as EMAIL,GENERATION_FILL_FIELDS as FILL,GENERATION_STOP_FIELDS as STOP,GENERATION_TIME_FIELDS as TIME,OFFLINE_DUTIES_TTL_HOURS_DEFAULT,PUBLISHED_CHANGE_DEFAULTS,ORGANISATION_SETTING_DEFAULTS as ORG,PRINT_MIN_SCALE_DEFAULT,WHEREABOUTS_DEFAULTS,WISH_PRIORITY_FIELDS as WISH} from './generated.js';
 import {SAFETY_RETIREMENT_NOTICE,TERMS} from './terms.js';
 import type {Row} from './types.js';
 
@@ -23,10 +23,14 @@ const run=(f:{title:string;help:string},group:string,tab:string,words:string,mor
 /** Auto-schedule's three decisions; everything else is a number behind them. */
 export const AUTO_GROUPS={most:'What matters most',change:'What it may change',time:'How long it may take',stop:'When a run stops',places:'Places and overtime',score:'How the score is measured',search:'Search effort',wishes:'Wish points',catchup:'Declined wishes'} as const;
 const G=AUTO_GROUPS;
+export const WINDOW_CHOICES=Object.entries(OPEN_WINDOW_MINIMUM.choices).map(([value,label])=>({value,label}));
+const windowMinimum={label:OPEN_WINDOW_MINIMUM.label,group:'Time and week',fallback:'',words:'quota carry forward pacing',
+  more:'Carry forward leaves work for later if there is room. Proportional pacing also requires a share now. A rule can set its own minimum policy.'};
 
 /** Settings by Configuration section, in page order, keyed by the name the command sends. */
 export const SETTINGS={
   organisation:{
+    open_window_min_mode:windowMinimum,
     organisation_name:{label:'Organisation name',group:'Organisation',words:'rename company trust title'},
     timezone:{label:'Scheduling timezone',group:'Time and week',words:'time zone clock city local time'},
     week_start:{label:'First day of week',group:'Time and week',words:'week starts monday sunday saturday calendar',fallback:String(START.week_start)},
@@ -42,10 +46,11 @@ export const SETTINGS={
       line:'Off keeps leavers’ notes and document references.',more:'When an admin removes the personal details of someone who left, the notes and document references on their absence reports are cleared too. Off, both are kept. The dates and kinds of absence stay either way. A change applies to later removals.'},
   },
   department:{
+    open_window_min_mode:windowMinimum,
     department_name:{label:'Department name',group:'Names',words:'rename unit title'},
     weekend_days:{label:'Weekend days',group:'Time and week',line:'Shaded on calendars, and set in new weekend rules.',more:'Saved rules keep their own weekend.',words:'friday saturday sunday shaded',fallback:START.weekend_days.map(String)},
     operating_calendar_id:{label:'Working days for prorated targets',group:'Time and week',words:'prorate part period rotation minimum target opening hours',
-      line:'For rotas that cover part of a period.',more:'When only part of a rule’s period is in a rota, its minimum or target is prorated by the working days of these opening hours, holidays included. Days a person is away are not working days for them.'},
+      line:'Used for availability and quota pacing.',more:'The full accounting period sets the target. Leave and other changes in availability can reduce it. A draft ending early does not.'},
     leave_reason_display:{label:'Leave on planning issues',group:'Who sees what',words:'privacy absence reason sick hide leave type note',fallback:START.leave_reason_display,
       line:'Staff never see others’ leave reasons.',more:'For coordinators, approvers and auditors. Programme leads see only that someone is away. Staff never see others’ leave reasons.'},
     print_min_scale:{label:'Minimum print scale',unit:'%',group:'Print and phones',words:'printing paper pdf fit one page small text size',fallback:Math.round(PRINT_MIN_SCALE_DEFAULT*100),
@@ -245,6 +250,7 @@ export const DEPARTMENT_SECTIONS=['department','swaps','changes','reminders','ai
 export function savedSettings(dept:Row,org:Row,limits:Record<string,number>|null):Values{
   const scale=typeof dept.print_min_scale==='number'?dept.print_min_scale:dept.display_settings?.print_min_scale;
   return {
+    open_window_min_mode:dept.display_settings?.open_window_min_mode??'',
     department_name:dept.name,organisation_name:org.name,timezone:org.timezone,week_start:String(org.week_start),
     weekend_days:(dept.weekend_days||START.weekend_days).map(String),operating_calendar_id:dept.operating_calendar_id?String(dept.operating_calendar_id):'',
     leave_reason_display:String(dept.leave_reason_display||START.leave_reason_display),share_people_between_departments:org.share_people_between_departments===true,
@@ -272,6 +278,7 @@ export function settingsPayload(was:Values,now:Values,revision:number,reason:str
   return {
     department_name:now.department_name,department_revision:revision,organisation_name:now.organisation_name,timezone:now.timezone,week_start:n('week_start'),
     weekend_days:numbers(now.weekend_days),leave_reason_display:now.leave_reason_display,
+    ...(changed('open_window_min_mode')?{open_window_min_mode:now.open_window_min_mode||null}:{}),
     ...(changed('operating_calendar_id')?{operating_calendar_id:now.operating_calendar_id||null}:{}),
     ...(changed('swap_review_route_id')?{swap_review_route_id:now.swap_review_route_id||null}:{}),
     swap_auto_prepare:now.swap_auto_prepare,swap_auto_publish:now.swap_auto_publish,swap_kinds_allowed:now.swap_kinds_allowed,swap_open_offers:now.swap_open_offers,

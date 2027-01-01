@@ -2,6 +2,7 @@
  *  one rule per catalogue entry, its lines saying who, where, when and the numbers. The Rules list is one database
  *  (rules_tree.ts: families › rules › lines, and Needs attention); a rule's own page (#rules/<id>) is a lines database
  *  with a line editor docked beside it. Every change goes into one local draft per rule, proposed together. */
+import {contractPeriods} from './quota_contract.js';
 import {alive,returnFocus,untilLeft} from './dom.js';
 import {ruleReview,openChange,runBulk} from './openers.js';
 import {probeValidity,bidi,departmentTimeZone,notifyWaiting,statusTone,disabledWhy,distinct,el,helpButton,icon,iconButton,menuItem,formatTime,area,badge,grants,ruleFacts,departmentToday,button,formButton,compact,check,confirmAction,multiPick,relabel,note,empty,field,footerStatus,legend,dateUnits,formatDate,formDialog,labelOf,notify,plural,popover,closePopover,sectionHead,select,showDialog,spanLabel,statusBadge,weekOrder,weekdayNames,armed,WEEKDAYS,type Child,type Choice,CAPABILITY,typeColour,whenPressEnds} from './dom.js';
@@ -49,7 +50,7 @@ import {staffingCombinationEditor} from './staffing_combinations.js';
 import {leaversNode,type LineWords} from './rule_leavers.js';
 import type {RuleLeavers} from './generated.js';
 import {returnedWords,versionDay,versionApprover,applies,shown,whoWins,fallbackLevel,mandatoryNumber,settingsOf,ruleSettingsOf,startingWeekend,linesOf,catalogueVersion,amountWords,ONE,periodText,windowText,words,measureWords,numberLabel,NUMBER_LABELS,LONG_LABELS,allowedRanksApply,combinationSlot,goalOf,numbersText,numberParts,appliedLevel,displayedStrength,strengthChangeWords,onThisLine,noLimitWords,noNumberText,strengthOf,newLine,countingEndText,measureText,validText,validParts,dateKey,appDates,convertedLimitNotice,hasConvertedLimits,treeText,valueText,settingWords,safetyRetirement,changeList,delta,combinationChangeList,lineScopeWords,changeWords,applyLimitWords,lineWords,unitText,modeText,appliesWord,daysText,daysOf,capped,lineChanges,countWords,KIND_NOUN,valuesOf,namer,WHO_EDITS_RULES,maySeeImpact,readsRules,type Num,type LineNumbers,type StrengthChange,type StrengthChangesLine,type StrengthChanges} from './rule_words.js';
-import {retireConfirmation,balanceWords,settingsChange,settingValue,choiceWords,ALL_WHEN_EMPTY,shareWords,idWords,listFor,singleWeekdayName,isSingleWeekdaySetting} from './rule_versions.js';
+import {contractPeriodWords,retireConfirmation,balanceWords,settingsChange,settingValue,choiceWords,ALL_WHEN_EMPTY,shareWords,idWords,listFor,singleWeekdayName,isSingleWeekdaySetting} from './rule_versions.js';
 import {countingWindowEditor,SETTING_HELP,validEditor} from './counting_window.js';
 import {wholeWords} from './replacing_rule.js';
 export {countingWindowEditor,validEditor} from './counting_window.js';
@@ -2627,6 +2628,13 @@ export async function settingsPopover(ctx:Context,e:Entry,anchor:HTMLElement,cur
         return el('div',{class:'field rc-tree-field rc-line-setting'},el('span',{class:'rc-tree-label',id},label),
           choice,wrap);};
       const withHelp=(wrap:HTMLElement)=>{if(help)wrap.append(el('small',{class:'hint'},help));return [own(wrap)];};
+      if(f==='fte_periods'){
+        if(!editable)return [el('div',{class:'rc-setting-fact'},el('span',{class:'muted'},label),
+          el('b',{},lineFact??(value?.length?contractPeriodWords(value):'Full time')))];
+        const periods=contractPeriods(value);
+        read.push(()=>{const v=periods.read();return [kind,f,v.length?v:cleared];});
+        return [own(periods.wrap)];
+      }
       // Condition trees: the shared builder (read-only roles read its facts).
       if(isTree(p)||isTreeList(p)){
         const fields=treeFields(ctx,f,p),trees=(isTreeList(p)?value||[]:value?[value]:[]) as Conditions[];

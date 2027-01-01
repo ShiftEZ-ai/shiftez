@@ -1,3 +1,5 @@
+import {contractPeriods} from './quota_contract.js';
+import {OPEN_WINDOW_MINIMUM} from './generated.js';
 import {runBulk,ruleReview} from './openers.js';
 import {skeleton,working} from './loading.js';
 import {sessionChanges} from './session_tabs.js';
@@ -2319,6 +2321,9 @@ export async function policyForm(ctx:Context,rotationTypeId='',scope:RuleScope={
         const referenceDays=field('Target is for this many days','number',given.reference_days||28,{required:true,min:1,max:366});
         const workloadMode=select('Workload mode',[{value:'',label:'Standard (limits or target)'},{value:'exact',label:'Exact regular workload'}],given.workload_mode||'',false);
         const prorationBounds=select('Adjust bounds for partial periods',[{value:'',label:'Default (minimums and targets scale up; maximums fixed)'},{value:'none',label:'Neither bound (keep whole)'},{value:'minimum',label:'Minimum only'},{value:'maximum',label:'Maximum only'},{value:'both',label:'Both minimum and maximum'}],given.proration_bounds||'',false);
+        const pacing=select(OPEN_WINDOW_MINIMUM.label,Object.entries(OPEN_WINDOW_MINIMUM.choices).map(([value,label])=>({value,label})),
+          given.open_window_min_mode??'',false,'Use department setting');
+        const periods=contractPeriods(given.fte_periods);
         const prorationBasis=select('Days counted for partial periods',[{value:'',label:'Default (department days)'},{value:'department_days',label:'Department days'},{value:'rotation_weekdays',label:'Rotation weekdays'},{value:'countable_session_days',label:'Countable session days'},{value:'eligible_duty_days',label:'Eligible duty days'}],given.proration_basis||'',false);
         const prorationWeekdays=multi('Working days for partial periods',weekdayOptions(),(given.proration_weekdays||[]).map(String),'Every working day');
         prorationWeekdays.wrap.classList.add('span-2');
@@ -2345,13 +2350,15 @@ export async function policyForm(ctx:Context,rotationTypeId='',scope:RuleScope={
         syncQuota();
         for(const w of [types.wrap,participation.wrap])w.classList.add('span-2');
         config.append(limits.wrap,metric.wrap,weekendStart.wrap,weekendDays.wrap,overtime.wrap,types.wrap,participation.wrap,
-          el('fieldset',{class:'span-2 form-grid quota-period'},el('legend',{},'Period'),dateRange('Dates',blockStart,blockEnd),repeat.wrap,windowDays.wrap,prorate.wrap,referenceDays.wrap,workloadMode.wrap,prorationBounds.wrap,prorationBasis.wrap,prorationWeekdays.wrap,rounding.wrap,
+          el('fieldset',{class:'span-2 form-grid quota-period'},el('legend',{},'Period'),dateRange('Dates',blockStart,blockEnd),repeat.wrap,windowDays.wrap,prorate.wrap,referenceDays.wrap,workloadMode.wrap,prorationBounds.wrap,prorationBasis.wrap,prorationWeekdays.wrap,rounding.wrap,pacing.wrap,periods.wrap,
             el('p',{class:'hint span-2'},'Weeks start on the department’s first day of the week. Duties count on the day they start.')));
         readRule=()=>{
-          const basisVal=prorationBasis.input.value;
+          const basisVal=prorationBasis.input.value,contracts=periods.read();
           const basisDays=prorationWeekdays.values().map(Number).sort((a,b)=>a-b);
           // What other duties change about the number is set on the Rules page; this form keeps it.
           return {kind:value,...Object.fromEntries(Object.entries(given).filter(([key])=>key.startsWith('adjust_'))),...limits.read(),
+            ...(pacing.input.value?{open_window_min_mode:pacing.input.value}:{}),
+            ...(contracts.length?{fte_periods:contracts}:{}),
             ...(basisVal?{proration_basis:basisVal}:{}),
             ...(basisDays.length?{proration_weekdays:basisDays}:{}),
             ...(workloadMode.input.value?{workload_mode:workloadMode.input.value}:{}),

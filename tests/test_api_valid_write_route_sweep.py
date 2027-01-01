@@ -45,6 +45,7 @@ EXPECTED = {
     ('POST', '/api/account/password'): {'own_scope': dict.fromkeys(NEIGHBOURS, (409, 'ACCOUNT_NOT_MANAGED'))},
     ('POST', '/api/telemetry/rum'): ELSEWHERE,
     ('POST', '/api/ui-preference'): ELSEWHERE,
+    ('POST', '/api/v1/commands'): ELSEWHERE,
     ('POST', '/api/catalogue/preview'): {'allowed': ADMIN},  # a clinic; the route also previews records other roles edit
     ('POST', '/api/schedule/export'): {'limited': frozenset({'staff'})},  # a draft; staff download published rotas
     ('POST', '/api/timeline/preview'): {'limited': frozenset({'staff', 'programme_lead'})},  # not their own rotation or programme

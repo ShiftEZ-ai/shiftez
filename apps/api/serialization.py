@@ -314,7 +314,13 @@ def compact_reply(result):
     return result
 
 
+# Home, personal sign-in activity and bulk history share these projections. The durable
+# envelope is private unless the audit view explicitly selects a public field.
+AUDIT_ENVELOPE_FIELDS = ('organisation_id', 'impersonator_id', 'support_grant_id', 'target_type', 'outcome',
+                         'ip_address', 'user_agent', 'request_id', 'trace_id', 'schema_version',
+                         'before_summary', 'after_summary')
 _RECORD_EXCLUSIONS = {
+    'audit_events': AUDIT_ENVELOPE_FIELDS,
     'publications': ('calendar_lineage',),
     'push_subscription_versions': ('endpoint_ciphertext', 'endpoint_digest', 'p256dh_ciphertext', 'auth_ciphertext'),
     'organisations': ('paused_at', 'paused_reason', 'pause_billed'),
@@ -332,7 +338,7 @@ _RECORD_EXCLUSIONS = {
     'feedback_reports': ('screenshot', 'screenshot_media_type'),
     # Draft configuration entries hold department values outside any catalogue's read scope; the item read is
     # the one scoped reader (issue 195).
-    'workspaces': ('input_entries',),
+    'workspaces': ('input_entries', 'series_selection'),
 }
 
 

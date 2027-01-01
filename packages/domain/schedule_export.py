@@ -13,6 +13,7 @@ from packages.contracts.schemas import ABSENT_WORD, SESSION_STATE_LABELS, Schedu
 from .participation import ABSENT_MARK, absent_people, double_booked_people, presence_intervals
 from .recurrence import active_absence_closure_policies, counts_in_workload_targets, inactive
 from .reports import clean_unit_number, csv_text
+from .request_leave_provenance import UNAVAILABLE_SAFE_MESSAGE
 from .schedule_facts import shift_state
 from .session_units import participant_session_units, shift_session_units
 from .supervision_teams import own_and_paired, session_supervision_summary, shown_role
@@ -40,7 +41,6 @@ DIAGNOSTICS_COLUMNS = (
     "Rule ID", "Rule", "Rule version", "Remediation type", "Action", "Person",
     "Effective start", "Effective end", "Scope", "Explanation", "Session IDs",
 )
-UNAVAILABLE_SAFE_MESSAGE = "Known unavailability overlaps the scheduled participation; no private reason is disclosed"
 
 _HEADCOUNT_GAPS = frozenset({"COVERAGE_GAP", "SCOPED_COVERAGE_GAP"})
 _QUALIFICATION_GAPS = frozenset({"CAPABILITY_GAP", "DISTINCT_PERSON_GAP", "LEAD_GAP", "LEAD_NOT_QUALIFIED", "SUPERVISION_GAP",
@@ -696,6 +696,11 @@ def schedule_xlsx(rows, *, findings=None, timezone="UTC", note="", dated=True, f
         sheets.append(("Filtered", [["Filtered"], [filtered]]))
     if findings is not None:
         sheets.append(("Findings (not current)" if note and dated else "Findings", _finding_rows(findings, timezone, _people_shown(rows))))
+    return tabular_xlsx(sheets)
+
+
+def tabular_xlsx(sheets):
+    """Workbook of named tables with frozen headers and sized columns."""
     return _xlsx_workbook(sheets, tables=True)
 
 

@@ -7,9 +7,9 @@
   "scripts": {
     "build": "python scripts/build_web.py",
     "typecheck": "node ./node_modules/typescript/bin/tsc --noEmit -p apps/web/tsconfig.json",
-    "contracts": "python scripts/generate_contracts.py",
+    "contracts": "python scripts/generate_contracts.py && python scripts/generate_web_v2_contracts.py",
     "test": "python -m pytest tests -m 'not browser and not postgres'",
-    "check": "npm run typecheck && python scripts/generate_contracts.py --check"
+    "check": "npm run typecheck && python scripts/generate_contracts.py --check && python scripts/generate_web_v2_contracts.py --check"
   },
   "devDependencies": {"axe-core": "4.14.1", "esbuild": "0.28.2", "typescript": "5.9.3", "web-vitals": "6.2.3"}
 }

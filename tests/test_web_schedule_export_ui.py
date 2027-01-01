@@ -263,3 +263,47 @@ def test_schedule_ts_uses_generated_published_schedule_source():
     text = (ROOT / 'apps/web/src/schedule.ts').read_text(encoding='utf-8')
     assert 'PublishedScheduleSource' in text
     assert 'type Source=PublishedScheduleSource|DraftScheduleSource;' in text
+
+
+def test_png_page_choices_default_to_all_pages_zip_when_multipage(run):
+    out = run('''
+        const px = {width: 1123, height: 794};
+        return {
+            choices0: exp.pngPageChoices(0),
+            choices1: exp.pngPageChoices(1),
+            choices3: exp.pngPageChoices(3),
+            savesZip: [
+                exp.pngSavesZip(0, 'all'),
+                exp.pngSavesZip(1, 'all'),
+                exp.pngSavesZip(2, 'all'),
+                exp.pngSavesZip(2, 1),
+            ],
+            onePage: exp.pngSaveCopy(1, 'all', px, false, ''),
+            multiAllDesktop: exp.pngSaveCopy(3, 'all', px, false, ' · Leave may be incomplete'),
+            multiAllPhone: exp.pngSaveCopy(3, 'all', px, true, ''),
+            multiSingleDesktop: exp.pngSaveCopy(3, 2, px, false, ''),
+            multiSinglePhone: exp.pngSaveCopy(3, 1, px, true, ''),
+            emptyDraw: exp.pngSaveCopy(0, 'all', px, false, ''),
+        };
+    ''')
+    assert out['choices0'] == []
+    assert out['choices1'] == []
+    assert out['choices3'] == [
+        {'value': 'all', 'label': 'All pages (.zip)'},
+        {'value': '1', 'label': 'Page 1 of 3'},
+        {'value': '2', 'label': 'Page 2 of 3'},
+        {'value': '3', 'label': 'Page 3 of 3'},
+    ]
+    assert out['savesZip'] == [False, False, True, False]
+    assert out['onePage'] == {'button': 'Save PNG', 'summary': '1 page · 1123 × 794 px'}
+    assert out['multiAllDesktop'] == {
+        'button': 'Save images (.zip)',
+        'summary': '3 pages (.zip) · 1123 × 794 px · Leave may be incomplete',
+    }
+    assert out['multiAllPhone'] == {
+        'button': 'Save (.zip)',
+        'summary': '3 pages (.zip) · 1123 × 794 px',
+    }
+    assert out['multiSingleDesktop'] == {'button': 'Save PNG', 'summary': 'Page 2 of 3 · 1123 × 794 px'}
+    assert out['multiSinglePhone'] == {'button': 'Save PNG', 'summary': 'Page 1 of 3 · 1123 × 794 px'}
+    assert out['emptyDraw']['button'] == 'Save PNG'

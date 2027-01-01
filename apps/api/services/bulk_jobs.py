@@ -152,6 +152,7 @@ def _finish(db, job, actor, status, *, error_code=None):
     job.revision += 1
     if actor is not None:
         record_event(db, actor, f'bulk.job.{status}', reason='Asynchronous bulk job finished', target_id=job.id,
+                     outcome='failure' if status in {'failed', 'partial'} else 'success',
                      detail={'bulk_job_id': job.id, 'status': status, 'processed_items': job.processed_items,
                              'changed_items': job.changed_items, 'unchanged_items': job.unchanged_items,
                              'failed_items': job.failed_items})

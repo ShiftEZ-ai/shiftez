@@ -1,6 +1,6 @@
 """Compiled-client tests proving every unavailable Rules selection checkbox exposes an accessible reason through the
 shared disabledWhy helper (aria-describedby target text + sr-only .why-unavailable + data-tip on the input and
-.dt-check-hit label), while enabled checkboxes carry neither disabled nor any disabled reason."""
+.dt-check-hit target), while enabled checkboxes carry neither disabled nor any disabled reason."""
 import json
 import subprocess
 from pathlib import Path
@@ -129,6 +129,8 @@ def test_rules_tree_checkboxes_expose_disabled_why_and_never_use_aria_descriptio
             descHidden: descNodes.some(n => Boolean(n?.hidden)),
             whyCount: whyNodes.length,
             inputTip: input.getAttribute('data-tip'),
+            wrapTag: wrap?.tagName,
+            labelledButtons: wrap?.closest('label') ? wrap.querySelectorAll('button').length : 0,
             wrapClass: wrap?.className || '',
             wrapTip: wrap?.getAttribute('data-tip') ?? null,
           };
@@ -246,6 +248,7 @@ def test_rules_tree_checkboxes_expose_disabled_why_and_never_use_aria_descriptio
         assert box['whyCount'] == 0, box
         assert box['inputTip'] is None, box
         assert box['wrapTip'] is None, box
+        assert (box['wrapTag'], box['wrapClass']) == ('LABEL', 'dt-check-hit'), box  # its native 24 px / 44 px target
 
     def assert_disabled_with(box, expected):
         assert box['disabled'] is True, box
@@ -257,6 +260,7 @@ def test_rules_tree_checkboxes_expose_disabled_why_and_never_use_aria_descriptio
         assert box['whyCount'] == 1, box
         assert box['inputTip'] == expected, box
         assert 'dt-check-hit' in box['wrapClass'], box
+        assert (box['wrapTag'], box['labelledButtons']) == ('SPAN', 0), box  # HTML: a label holds no second control
         assert box['wrapTip'] == expected, box
 
     for key in ('mixed', 'allWaiting', 'proposing', 'mixedPending', 'emptyOnly'):
@@ -303,13 +307,12 @@ def test_rules_tree_checkboxes_expose_disabled_why_and_never_use_aria_descriptio
 
 def test_disabled_why_toggles_quiet_checkbox_description_and_tooltip_cleanly(client_modules):
     """Shared disabledWhy helper on a checkbox inside checkTarget sets and clears disabled, aria-describedby,
-    sr-only .why-unavailable, and data-tip on both the input and its .dt-check-hit label."""
+    sr-only .why-unavailable, and data-tip on both the input and its .dt-check-hit target."""
     got = _run_node(
         client_modules,
         r"""
         const input = ui.el('input', { type: 'checkbox', class: 'bulk-check', 'aria-label': 'Select rule' });
-        const wrap = ui.checkTarget(input);
-        body.append(wrap);
+        body.append(ui.checkTarget(input));
 
         ui.disabledWhy(input, 'A change is waiting for approval.', [], undefined, true);
         const hintId = input.getAttribute('aria-describedby');
@@ -321,7 +324,7 @@ def test_disabled_why_toggles_quiet_checkbox_description_and_tooltip_cleanly(cli
           hintSrOnly: Boolean(hint?.classList.contains('sr-only')),
           hintHidden: Boolean(hint?.hidden),
           inputTip: input.getAttribute('data-tip'),
-          wrapTip: wrap.getAttribute('data-tip'),
+          wrapTip: input.parentElement.getAttribute('data-tip'),
         };
 
         ui.disabledWhy(input, '', [], undefined, true);
@@ -331,7 +334,7 @@ def test_disabled_why_toggles_quiet_checkbox_description_and_tooltip_cleanly(cli
           hintText: hint?.textContent || '',
           hintHidden: Boolean(hint?.hidden),
           inputTip: input.getAttribute('data-tip'),
-          wrapTip: wrap.getAttribute('data-tip'),
+          wrapTip: input.parentElement.getAttribute('data-tip'),
         };
 
         console.log(JSON.stringify({ whileDisabled, afterEnabled }));
@@ -368,31 +371,40 @@ def test_rules_tree_checkbox_helper_uses_shared_disabled_why():
 
 def test_a_disabled_selection_box_is_covered_by_one_help_button_while_it_has_a_reason(client_modules):
     """The disabled input takes no focus and no tap: one real help button (the shared data-help tap and focus) over its
-    target says the reason. A new reason changes its words, the end of it removes it and hands its focus to the box."""
+    target says the reason. A new reason changes its words, the end of it removes it and hands its focus to the box.
+    The button never stands in a label (HTML: a label holds no labelable element but its own control): the target is a span
+    while the box is held, in the same place with the same class, and the box's own native label otherwise."""
     got = _run_node(
         client_modules,
         r"""
         const input = ui.el('input', { type: 'checkbox', class: 'bulk-check', 'aria-label': 'Select rule' });
-        const wrap = ui.checkTarget(input);
-        body.append(wrap);
-        const snap = () => wrap.querySelectorAll('button').map(b => ({
+        const list = ui.el('div', {}, ui.el('i'), ui.checkTarget(input), ui.el('b'));
+        body.append(list);
+        const shape = () => ({ tags: list.children.map(n => n.tagName), cls: input.parentElement.className,
+          inLabel: input.parentElement.querySelectorAll('button').filter(b => b.closest('label')).length,
+          hints: list.querySelectorAll('.why-unavailable').length, boxes: list.querySelectorAll('input').length });
+        const shapes = [shape()];
+        const snap = () => input.parentElement.querySelectorAll('button').map(b => ({
           name: b.getAttribute('aria-label'), type: b.getAttribute('type'), help: b.hasAttribute('data-help'),
-          tip: b.getAttribute('data-tip'), text: b.textContent, last: wrap.lastElementChild === b,
+          tip: b.getAttribute('data-tip'), text: b.textContent, last: input.parentElement.children.at(-1) === b,
           described: document.getElementById(b.getAttribute('aria-describedby'))?.textContent,
         }));
         const before = snap();
         ui.disabledWhy(input, 'A change is being proposed.', [], undefined, true);
-        const first = snap(), ask = wrap.querySelector('button');
+        const first = snap(), ask = input.parentElement.querySelector('button'), held = input.parentElement;
+        shapes.push(shape());
         ui.disabledWhy(input, 'A change is waiting for approval.', [], undefined, true);
-        const second = snap(), same = wrap.querySelector('button') === ask;
+        const second = snap(), same = input.parentElement === held && held.querySelector('button') === ask;
+        shapes.push(shape());
         ask?.focus();
         ui.disabledWhy(input, '', [], undefined, true);
         const after = snap(), focused = document.activeElement === input;
+        shapes.push(shape());
         // Any other quiet control (a button) has no target of its own to cover: it gains no second button.
         const plain = ui.el('button', { type: 'button' }, 'Calculate'), row = ui.el('div', {}, plain);
         body.append(row);
         ui.disabledWhy(plain, 'Already calculating.', [], undefined, true);
-        console.log(JSON.stringify({ before, first, second, same, after, focused, buttons: row.querySelectorAll('button').length }));
+        console.log(JSON.stringify({ before, first, second, same, after, focused, shapes, buttons: row.querySelectorAll('button').length }));
         """,
     )
     ask = {'name': 'Why unavailable', 'type': 'button', 'help': True, 'text': '', 'last': True}
@@ -400,3 +412,6 @@ def test_a_disabled_selection_box_is_covered_by_one_help_button_while_it_has_a_r
     assert got['first'] == [{**ask, 'tip': 'A change is being proposed.', 'described': 'A change is being proposed.'}]
     assert got['second'] == [{**ask, 'tip': 'A change is waiting for approval.', 'described': 'A change is waiting for approval.'}]
     assert got['same'] is True and got['focused'] is True and got['buttons'] == 1
+    label = {'tags': ['I', 'LABEL', 'B'], 'cls': 'dt-check-hit', 'inLabel': 0, 'boxes': 1}
+    span = {**label, 'tags': ['I', 'SPAN', 'B'], 'hints': 1}
+    assert got['shapes'] == [{**label, 'hints': 0}, span, span, {**label, 'hints': 1}]

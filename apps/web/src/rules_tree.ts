@@ -629,9 +629,9 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
     b.addEventListener('click',ev=>{if(ev.shiftKey)tickRange(b);lastTicked=rowOfBox(b);});
     b.addEventListener('change',()=>{for(const k of keys)b.checked?selected.add(k):selected.delete(k);syncSelection();});
     boxes.push([b,keys]);
-    const wrap=checkTarget(b);
+    checkTarget(b);
     if(why)disabledWhy(b,why,[],undefined,true);
-    return wrap;
+    return b.parentElement!;
   }
   /** The selection changed: each box's tri-state, each rule's "N of M selected" and the bar, without a redraw. */
   function syncSelection(){

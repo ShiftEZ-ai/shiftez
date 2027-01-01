@@ -28,6 +28,17 @@ def _waiting(h):
                                               'reason': 'Waiting fixture', 'acknowledged_overlaps': []})
 
 
+def _in_force_and_waiting(h):
+    """Duties per week in force with one line, and a change to that line waiting for another person's approval: the Rules
+    list draws the lines in force, so the rule opens to one."""
+    flag(h)
+    rule = catalogue_rule(h, 'duties_per_week', [line({'max': {'value': 5, 'level': 'mandatory'}})])
+    kept = rule['definition']['rule']['lines'][0]
+    h.command('coordinator', 'rule.propose', {'catalogue_id': 'duties_per_week', 'expected_policy_id': rule['id'], 'expected_revision': rule['revision'],
+                                              'lines': [{'id': kept['id'], 'numbers': {'max': {'value': 4, 'level': 'mandatory'}}}],
+                                              'reason': 'Waiting fixture', 'acknowledged_overlaps': []})
+
+
 def _description(locator):
     return locator.evaluate("b => (b.getAttribute('aria-describedby')||'').split(' ').map(id => document.getElementById(id)?.textContent||'').join(' ')")
 
@@ -127,7 +138,7 @@ def test_a_rank_wears_one_tint_and_the_rule_page_key_covers_its_marks(browser, l
 def test_a_rule_that_cannot_be_selected_says_why_without_a_mouse(browser, live_server, h, touch):
     """A waiting rule's box stays natively disabled. Tab then Enter, or a tap anywhere on its target, shows the same reason as
     hover does, and ticks, opens and selects nothing, also as the far end of a Shift+click."""
-    _waiting(h)
+    _in_force_and_waiting(h)
     catalogue_rule(h, 'rest_between_duties', [line({'min': {'value': 11, 'level': 'mandatory'}})])
     context, page = sign_in(browser, live_server, 'coordinator', viewport={'width': 1440, 'height': 900}, has_touch=touch)
     try:
@@ -183,7 +194,8 @@ def test_a_rule_that_cannot_be_selected_says_why_without_a_mouse(browser, live_s
             expect(tip).to_have_text(f'{WAITING}.')
         # A range never starts, ends or moves at a held box: the one ticked rule stays the whole selection.
         free = main.locator('li.rt-item[data-rule=rest_between_duties] .rt-row .bulk-check')
-        free.check()
+        main.locator('li.rt-item[data-rule=rest_between_duties] .rt-row > label.dt-check-hit').click(position={'x': 1, 'y': 1})
+        expect(free).to_be_checked()  # a free box keeps its native label: the target's corner, outside the box, ticks it
         ticked = main.locator('.rt-item .rt-row .bulk-check:checked')
         expect(ticked).to_have_count(1)
         ask.click(modifiers=['Shift'])
@@ -193,6 +205,7 @@ def test_a_rule_that_cannot_be_selected_says_why_without_a_mouse(browser, live_s
         opener.click()
         lines = row.locator('.rt-ln .check-why')
         expect(lines).to_have_count(1)
+        expect(main.locator('label button')).to_have_count(0)  # HTML: a label holds no control but its own
         expect(lines).to_have_js_property('tabIndex', -1)
         expect(ask).to_have_js_property('tabIndex', 0)
         (lines.tap if touch else lines.click)()

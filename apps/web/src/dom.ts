@@ -1671,18 +1671,23 @@ const sayReason=(b:Disableable)=>{
   const r=reasons.get(b)!,shown=b.disabled&&b.getAttribute('aria-busy')!=='true'?r.why:'';
   sayWhy(b,shown,r.more,r.at,!!r.quiet);
   if(r.quiet){
-    const hit=b.parentElement?.classList.contains('dt-check-hit')?b.parentElement:null;
+    const hit=b.parentElement?.classList.contains('dt-check-hit')?askWhy(b,b.parentElement,shown):null;
     for(const n of hit?[b,hit]:[b]){if(shown)n.dataset.tip=shown;else delete n.dataset.tip;}
-    if(hit)askWhy(b,hit,shown);
   }
 };
 /** A disabled selection box takes no focus and no press, so while it has a reason a clear help button covers its whole
- *  target (`checkTarget`): the keyboard and a tap read the reason as they read any "?", and nothing is ticked or opened. */
-function askWhy(b:Disableable,hit:HTMLElement,why:string){
+ *  target (`checkTarget`): the keyboard and a tap read the reason as they read any "?", and nothing is ticked or opened.
+ *  A label may hold no control but its own, so the target is a span while the button is in it. Returns the target now. */
+function askWhy(b:Disableable,hit:HTMLElement,why:string):HTMLElement{
   let ask=hit.querySelector<HTMLButtonElement>('.check-why');
-  if(!why){const had=!!ask&&ask===document.activeElement;ask?.remove();if(had)focusQuietly(b);return;}
+  const had=!why&&!!ask&&ask===document.activeElement;
+  if(!why)ask?.remove();
+  const tag=why?'span':'label';
+  if(!hit.matches(tag)){const was=hit;hit=el(tag,{class:was.className},...was.childNodes);was.replaceWith(hit);}
+  if(had)focusQuietly(b);
+  if(!why)return hit;
   if(!ask)hit.append(ask=el('button',{type:'button',class:'check-why','aria-label':'Why unavailable','aria-describedby':whyOf.get(b)?.id,'data-help':'','data-focus-key':`why:${b.getAttribute('aria-label')||''}`}) as HTMLButtonElement);
-  ask.dataset.tip=why;
+  ask.dataset.tip=why;return hit;
 }
 function because<T extends Disableable>(b:T,why:string,more:Child[]=[],at?:HTMLElement,quiet=false):T{
   ensureReasonObserver();
@@ -3638,7 +3643,8 @@ export function check(label: string, checked=false, hint=''): Field {
   return {wrap:el('label',{class:'checkbox'},input,el('span',{class:'check-text'},el('span',{},label),hint?el('span',{class:'hint',id},hint):'')),input};
 }
 /** A selection box with no visible label of its own (a row's, a group's, select-all): a native label around it is its
- *  target, at least 24 px (WCAG 2.2 SC 2.5.8) and 44 px on a phone (DESIGN.md Touch targets). */
+ *  target, at least 24 px (WCAG 2.2 SC 2.5.8) and 44 px on a phone (DESIGN.md Touch targets). `disabledWhy` swaps it for
+ *  a span while the box is held (askWhy): read it from `input.parentElement` after that. */
 export const checkTarget=(input:HTMLInputElement)=>el('label',{class:'dt-check-hit'},input);
 /** One option of any dropdown: `hint` shows beside it, `keywords` are searched but not shown. */
 export type Choice={value:string;label:string;group?:string;hint?:string;keywords?:string;disabled?:boolean;

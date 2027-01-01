@@ -34,6 +34,7 @@ import type {ParticipantInput,RotaCoverageGap,CustomField,TypeDefinition,Require
 import {CONTACT_KINDS,CONTACT_VISIBILITY,contactAutocomplete,legacyContactLabel,type ContactTypeLabelSource} from './contacts.js';
 import {SPREAD_GAP_LIMITS,TAG_LIMITS,DEPARTMENT_MEMBER_ROLES,ROLE_LABELS,CONDITION_FIELD_DEFINITIONS,MAX_SCORE_INPUT,USUAL_ASSIGNEES_FIXED_DEFAULT,WEEKDAY_SHORT_LABELS,RULE_HELP as GEN_RULE_HELP,STAFFING_COMBINATION_KIND,LINE_KINDS,PER_PERSON_KINDS,LINE_SETTINGS,ANY_LINE_SETTINGS} from './generated.js';
 import {WEEKEND_START_DEFAULT,WEEKEND_DAYS_DEFAULT,DUTY_RUN_MAX_DAYS,DUTY_RUN_MAX_REST_HOURS} from './generated.js';
+import {TRAINING_YEAR_LIMITS,type TrainingYearPeriod} from './generated.js';
 import {BULK_COLLECTIONS} from './generated_tables.js';
 import type {Conditions,PersonAmount,LineSettings,RuleLine} from './generated.js';
 import {tagChoices,tagLabel} from './tags.js';
@@ -280,6 +281,26 @@ export function rotationBlocks(ctx:Context,initial:RotationBlock[]=[]){
     read:()=>rows.map(r=>r.read())};
 }
 
+/** Each year has its own dates. Advancing or repeating a year leaves the enrolment intact. */
+function trainingYears(initial:TrainingYearPeriod[],start:HTMLInputElement,end:HTMLInputElement){
+  const wrap=el('div',{class:'span-2 form-grid'}),rows=new Map<HTMLElement,()=>TrainingYearPeriod>();
+  const more=button('Add training year',()=>add(),'ghost small');
+  const changed=()=>{more.disabled=rows.size>=TRAINING_YEAR_LIMITS.max_periods;wrap.dispatchEvent(new Event('change',{bubbles:true}));};
+  function add(period?:TrainingYearPeriod){
+    const year=field('Training year','number',period?.year??'',{required:true,min:1,max:TRAINING_YEAR_LIMITS.max_year,step:1});
+    const from=field('Year starts','date',period?.starts_on??(rows.size?'':dateValue(start)),{required:true});
+    const until=field('Year ends (included)','date',period?.ends_on??(rows.size?'':dateValue(end)),{required:true});
+    lastDayIncluded(until.input);
+    const node=el('div',{class:'span-2 training-period'},year.wrap,dateRange('Training dates',from,until),
+      button('Remove year',()=>{rows.delete(node);node.remove();changed();more.focus();},'ghost small'));
+    rows.set(node,()=>({year:Number(year.input.value),starts_on:dateValue(from.input),ends_on:dateValue(until.input)}));
+    wrap.insertBefore(node,more);changed();
+    if(!period)year.input.focus();
+  }
+  wrap.append(more);initial.forEach(add);
+  return {wrap,read:()=>Array.from(rows.values(),read=>read())};
+}
+
 /** `preset`: values a new record starts from (a recurring session made from an empty slot of the week grid, or from a
  *  breach's fix); its dates and Active also change an edited record (a recurring session extended or switched on).
  *  `then`: what saving leads to next (said on the form), run after the save. */
@@ -374,15 +395,19 @@ export function catalogueForm(ctx:Context,kind:string,row?:Row,preset?:Record<st
       value=()=>({person_id:person.get(),mentor_id:mentor.input.value,programme_id:programme.input.value||null,starts_on:dateValue(start.input),ends_on:dateValue(end.input)||null,
         assignment_type_ids:types.values(),service_ids:clinics.values(),strength:strength.input.value});
     }else if(kind==='programme_memberships'){
-      const person=personField(row?.person_id||preset?.person_id||''),programme=select('Programme',options(all(ctx,'programmes')),row?.programme_id||preset?.programme_id||'');
+      // A trainee without a rank may be named only by the scoped membership.
+      const people=all(ctx,'people');
+      const choices=row?.person_name&&!people.some(p=>p.id===row.person_id)?[...people,...programmePeople([row],people)]:people;
+      const person=personField(row?.person_id||preset?.person_id||'',choices),programme=select('Programme',options(all(ctx,'programmes')),row?.programme_id||preset?.programme_id||'');
       attachEmptySetup(ctx,programme,'programmes','',false);
       // An external rotator: a trainee of another programme placed here, managed by this department's programme lead.
       const external=check('External rotator',row?.external===true,'A trainee from another programme, placed here for these dates.');
       const home=field('Home programme','text',row?.home_programme||'',{maxlength:160,placeholder:'e.g. Visiting clinical programme'});
       const syncExternal=()=>{home.wrap.hidden=!external.input.checked;};external.input.addEventListener('change',syncExternal);syncExternal();
-      programme.wrap.classList.add('span-2');end.input.required=true;form.append(person.wrap,programme.wrap,dates,external.wrap,home.wrap);
+      const years=trainingYears(row?.training_years||[],start.input,end.input);
+      programme.wrap.classList.add('span-2');end.input.required=true;form.append(person.wrap,programme.wrap,dates,years.wrap,external.wrap,home.wrap);
       value=()=>({person_id:person.get(),programme_id:programme.input.value,starts_on:dateValue(start.input),ends_on:dateValue(end.input),
-        external:external.input.checked,home_programme:external.input.checked?home.input.value:''});
+        training_years:years.read(),external:external.input.checked,home_programme:external.input.checked?home.input.value:''});
     }else if(kind==='rotations'){
       const trainees=programmePeople(all(ctx,'programme_memberships'),all(ctx,'people'));
       const person=personField(row?.person_id||'',trainees),cohort=select('Cohort',options(all(ctx,'cohorts')),row?.cohort_id||'');

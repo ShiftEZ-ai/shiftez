@@ -324,6 +324,12 @@ def test_release_keeps_original_exception_and_linked_quota(h, editor, effect, ap
     assert impacts[late['id']]['date_effects'] == [] and impacts[late['id']]['date_effect_count'] == 0
 
 
+def third_week(h, middle):
+    return h.command('coordinator', 'workspace.create', {'name': 'Third period',
+        'starts_on': '2026-10-18', 'ends_on': '2026-10-25', 'context_draft_id': middle['id']},
+        hydrate_validation=False)['workspace']
+
+
 @pytest.mark.parametrize('insert', [False, True])
 def test_projected_predecessor_replaces_only_still_matching_publications(h, editor, insert):
     from .unit_seed import fast_publish, fast_shift, fast_workspace
@@ -333,17 +339,24 @@ def test_projected_predecessor_replaces_only_still_matching_publications(h, edit
     day = '2026-10-04' if insert else '2026-10-30'
     dates = date_set(h, day, day)
     rule = h.policy({'kind': 'block_quota', 'metric': 'duties', 'comparison': 'maximum', 'amount': 1,
-                     'starts_on': '2026-10-04', 'ends_on': '2026-10-18', 'proration_bounds': 'none'},
+                     'starts_on': '2026-10-04', 'ends_on': '2026-10-25', 'proration_bounds': 'none'},
                     {'person_id': published_person})
     early = materialise(h, pattern(h, usual_assignees_fixed=False, excluded_date_set_ids=[dates['id']]))
     late = linked(h, early)
+    third = third_week(h, late)
     with read_only_preview(h):
         result = preview(h, move(dates, '2026-10-30' if insert else '2026-10-04'), editor)
     impacts = {r['workspace_id']: r for r in result['impacts']}
     effect, = impacts[early['id']]['date_effects']
     assert effect['action'] == ('restore' if insert else 'omit')
-    assert quota(impacts[late['id']], rule, before=True)[0] == int(insert)
-    assert quota(impacts[late['id']], rule)[0] == int(not insert)
+    for w in (late, third):
+        impact = impacts[w['id']]
+        assert impact['date_effects'] == []
+        assert quota(impact, rule, before=True)[0] == int(insert)
+        assert quota(impact, rule)[0] == int(not insert)
+    sources = impacts[third['id']]['proposed_validation']['quota_report']['source_drafts']
+    assert [(r['workspace_id'], r.get('proposed', False)) for r in sources] == [
+        (late['id'], False), (early['id'], True)]
 
 
 def test_restricted_quota_and_linked_history_return_only_aggregate_changes(h, editor):
@@ -352,12 +365,13 @@ def test_restricted_quota_and_linked_history_return_only_aggregate_changes(h, ed
     dates = date_set(h, '2026-10-30', '2026-10-30')
     person = h.seed['people'][0]
     rule = h.policy({'kind': 'block_quota', 'metric': 'duties', 'comparison': 'minimum', 'amount': 7,
-                     'starts_on': '2026-10-04', 'ends_on': '2026-10-18', 'proration_bounds': 'none'},
+                     'starts_on': '2026-10-04', 'ends_on': '2026-10-25', 'proration_bounds': 'none'},
                     {'person_id': person})
     series = pattern(h, usual_assignees_fixed=False, suspend_default_date_set_ids=[dates['id']])
     draft = private(h, role=editor, series_ids=[series['id']])
     early = h.command(editor, 'workspace.share', {'reason': 'Share'}, draft['id'], draft['revision'])['workspace']
     late = linked(h, early)
+    third = third_week(h, late)
     cmd = move(dates, '2026-10-04')
     with read_only_preview(h):
         full = preview(h, cmd, editor)
@@ -365,9 +379,14 @@ def test_restricted_quota_and_linked_history_return_only_aggregate_changes(h, ed
     detailed = next(r for r in full['impacts'] if r['workspace_id'] == late['id'])
     assert quota(detailed, rule) == (6, -1, 'below_minimum')
     assert 'contributing_assignments' in str(detailed['introduced'])
+    last = next(r for r in full['impacts'] if r['workspace_id'] == third['id'])
+    assert quota(last, rule, before=True) == (7, 0, 'met')
+    assert quota(last, rule) == (6, -1, 'below_minimum')
     hidden = {r['workspace_id']: r for r in restricted['impacts']}
     assert hidden[early['id']]['date_effect_counts'] == {'suspend': 1}
     assert hidden[late['id']]['date_effect_counts'] == {}
+    assert hidden[third['id']]['date_effect_counts'] == {}
+    assert hidden[third['id']]['introduced_count'] == len(hidden[third['id']]['introduced']) == 1
     assert [hidden[w['id']]['date_effect_count'] for w in (early, late)] == [1, 0]
     assert [f['severity'] for f in hidden[late['id']]['introduced']] == [f['severity'] for f in detailed['introduced']]
     assert all(set(f) == {'severity', 'message'} for r in hidden.values() for f in r['introduced'] + r['resolved'])
@@ -400,3 +419,59 @@ def test_omitted_series_checks_current_department_hours_before_restoring(h, edit
     held, = impact['date_effects']
     assert held['action'] == 'review' and 'OTHER_CLOSURE' in held['reasons']
     assert not impact['proposed_validation']['coverage'] and not h.detail(w)['shifts']
+
+
+def test_restored_overnight_duty_enters_third_week_without_saved_history(h, editor):
+    from .test_department_quota_calendar import settings
+    from .test_resources_calendars import calendar
+
+    hours = calendar(h, week=[{'weekday': d, 'windows': [{'start_time': '00:00', 'end_time': '24:00'}]}
+                              for d in range(7)])
+    settings(h, operating_calendar_id=hours['id'])
+    dates = date_set(h, '2026-10-10', '2026-10-10')
+    rule = h.policy({'kind': 'block_quota', 'metric': 'scheduled_hours', 'comparison': 'minimum', 'amount': 3,
+                     'starts_on': '2026-10-11', 'ends_on': '2026-10-25', 'proration_bounds': 'none'},
+                    {'person_id': h.seed['people'][0]})
+    series = template(h, definition={'timezone': 'Etc/GMT-2', 'anchor': '2026-10-04',
+        'days': [{'weekday': 5, 'start_time': '23:00', 'end_time': '03:00'}],
+        'service_ids': [h.seed['services'][0]], 'default_person_ids': [h.seed['people'][0]],
+        'usual_assignees_fixed': False, 'excluded_date_set_ids': [dates['id']]})
+    early = h.command('coordinator', 'workspace.create', {'name': 'Night before quota',
+        'starts_on': '2026-10-04', 'ends_on': '2026-10-11', 'series_ids': [series['id']]})['workspace']
+    late = linked(h, early)
+    third = third_week(h, late)
+    assert not h.detail(early)['shifts']
+    with read_only_preview(h):
+        result = preview(h, move(dates, entries=[]), editor)
+    impacts = {r['workspace_id']: r for r in result['impacts']}
+    restored, = impacts[early['id']]['date_effects']
+    assert (restored['action'], restored['reasons']) == ('restore', [])
+    last = impacts[third['id']]
+    assert 'source_drafts' not in last['before_quota_report']
+    assert quota(last, rule, before=True) == (0, -3, 'below_minimum')
+    assert quota(last, rule) == (3, 0, 'met')
+    assert not h.detail(early)['shifts']
+
+
+def test_past_ancestor_baseline_change_invalidates_third_week_review(h):
+    from apps.api.workspace_baselines import capture_draft_baseline
+    from .test_catalogue_preview import apply
+    from .unit_seed import fast_shift, fast_workspace
+
+    cmd = move(date_set(h))
+    h.policy({'kind': 'block_quota', 'metric': 'duties', 'comparison': 'maximum', 'amount': 3,
+              'starts_on': '2026-09-13', 'ends_on': '2026-10-18'}, {'person_id': h.seed['people'][0]})
+    early = fast_workspace(h, 'Past ancestor', '2026-09-13', '2026-09-20')
+    early = fast_shift(h, early, '2026-09-14T08:00:00+02:00', '2026-09-14T12:00:00+02:00')['workspace']
+    middle = h.command('coordinator', 'workspace.create', {'name': 'Past direct context',
+        'starts_on': '2026-09-20', 'ends_on': '2026-09-27', 'context_draft_id': early['id']},
+        hydrate_validation=False)['workspace']
+    late = linked(h, middle)
+    result = preview(h, cmd)
+    impact, = result['impacts']
+    assert impact['workspace_id'] == late['id'] and 'date_effect_counts' in impact
+    with transaction(h.app.state.engine, write=True) as db:
+        workspace = db.get(m.Workspace, early['id'])
+        capture_draft_baseline(db, workspace, h.seed['identities']['coordinator'])
+        assert workspace.revision == early['revision']
+    assert apply(h, cmd, result['source_fingerprint'], 409)['error']['code'] == 'STALE_PREVIEW'

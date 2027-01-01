@@ -13,7 +13,7 @@ from apps.api.catalogue_snapshot_sources import (
 from apps.api.errors import Problem, require
 from apps.api.serialization import json_value, record
 from apps.api.snapshots import (
-    context_draft_hints, current_toolchain_digest, domain_snapshot, prepared_event_currency_matches, snapshot_hash,
+    context_draft_hints, context_drafts, current_toolchain_digest, domain_snapshot, prepared_event_currency_matches, snapshot_hash,
     scheduling_rule_inputs, snapshot_inputs, tag_data,
 )
 from apps.api.workspace_baselines import baseline_rows, latest_baseline_id, latest_many, verified_baseline_keys
@@ -189,7 +189,7 @@ def _fingerprint_rows(db, actor, day, *, linked=False):
     context = context_draft_hints(db, rows)
     require(all(not w.context_draft_id or w.status not in LIVE or w.id in context for w in rows),
             'PREVIEW_INPUTS_INCOMPLETE', 'A linked draft is unavailable. Check the planning context.', 409)
-    ids = {w.id for w in rows} | {hint['context_draft']['id'] for hint in context.values()}
+    ids = {w.id for w in rows} | {draft['id'] for hint in context.values() for draft in context_drafts(hint)}
     # An initial baseline capture can happen without a workspace revision change.
     baselines = latest_many(db, ids) if ids else {}
     return {'rows': [json_value(dict(row._mapping)) for row in rows], 'context': context,
@@ -226,7 +226,8 @@ def _fingerprint_and_scope(db, actor, command, day):
             source = scoped(db, m.DateSet, command.target_id, actor)
             rows['date_set_revision'] = source.revision
         with shared_scope(db, actor):
-            checks_drafts = command.kind != 'catalogue.create' or _uses_new_set(db, actor, day)
+            creates_set = command.kind in ('catalogue.create', date_sets.COPY_NEXT_YEAR)
+            checks_drafts = not creates_set or _uses_new_set(db, actor, day)
             if checks_drafts:
                 require_permission(actor, 'planning.read')
                 rows.update(_fingerprint_rows(db, actor, day, linked=True))
@@ -342,13 +343,12 @@ def _date_workspaces(db, actor, rows, before, proposed, captured_at):
         m.Approval.content_revision == m.Workspace.content_revision))) if before else set()
     calendar_id = current['departments'][actor.department_id]['operating_calendar_id']
     live_series = [s for s in current['recurring_series'] if s['department_id'] == actor.department_id]
-    contexts = {w.context_draft_id for w in rows if w.context_draft_id}
     changes, visible = {}, set()
     # A valid link always points to an earlier, non-overlapping period.
     for w in sorted(rows, key=lambda w: (w.starts_on, w.id)):
         previous = domain_snapshot(db, w, shared_inputs=current, preview_date_set_id=ident if before else None, **options)
         after = domain_snapshot(db, w, shared_inputs=changed, preview_date_set_id=ident,
-                                preview_context_delta=changes.get(w.context_draft_id), **options)
+                                preview_changes=changes, **options)
         was_in_scope = before is not None and _date_window(previous, before)
         if not _date_window(after, proposed) and not was_in_scope:
             continue
@@ -356,13 +356,13 @@ def _date_workspaces(db, actor, rows, before, proposed, captured_at):
         if before is not None:
             after, delta, effects = project_dates(after, previous['date_sets'], ident, live_series,
                                                   calendar_id=calendar_id, approved=w.id in approved)
-            if delta and w.id in contexts:
+            if delta:
                 changes[w.id] = delta
         # Saving a set leaves the baseline in place. Show the actual mandatory
         # recheck separately from the targeted refresh above.
         saved = domain_snapshot(db, w, shared_inputs=changed, include_manifest=False, _event_now=captured_at)
-        date_impact = visible_effects(db, actor, w, effects, people, after,
-                                      not w.context_draft_id or w.context_draft_id in visible)
+        sources = {draft['id'] for data in (previous, after, saved) for draft in context_drafts(data)}
+        date_impact = visible_effects(db, actor, w, effects, people, after, sources <= visible)
         if 'date_effects' in date_impact:
             visible.add(w.id)
         yield {'workspace_id': w.id, 'name': names[w.id], 'status': w.status,
@@ -381,7 +381,10 @@ def preview_dates(db, actor, command):
         return redact_validation(db, actor, check)
 
     with shared_scope(db, actor):
-        _, before = _preview_source(db, actor, command)
+        _, source = _preview_source(db, actor, command)
+        # A copy reads the original but adds a new ID. The original stays on both sides.
+        copying = command.kind == date_sets.COPY_NEXT_YEAR
+        before = None if copying else source
         captured_at = m.now()
         day = operational_day(db, actor, now=captured_at)
         proposal = (date_sets.command(db, actor, command, preview_only=True) if command.kind in date_sets.EDIT_SCHEMAS
@@ -390,6 +393,8 @@ def preview_dates(db, actor, command):
         token, checks_drafts = _preview_token(db, actor, command, day)
         output = {'preview': True, 'committed': False, 'contract': 'catalogue-impact-v1',
                   'source_fingerprint': token, 'before': before, 'proposed': proposed, 'scope_starts_on': day.isoformat()}
+        if copying:
+            output['copy_source'] = {'id': source['id'], 'revision': source['revision'], 'year': command.payload['year']}
         if not checks_drafts:
             return {**output, 'workspace_count': 0, 'session_count': 0, 'partial': False,
                     'inventory_only': True, 'impacts': [], 'scope': 'New date set in this department.',
@@ -643,7 +648,7 @@ def evaluate_preview(prepared, *, project_validation=None):
             "introduced": [f for key, f in new_findings.items() if key in introduced],
             "resolved": [f for key, f in old_findings.items() if key in resolved]}
         if project_validation:
-            impact.update(w["date_impact"])
+            impact.update(w["date_impact"], introduced_count=len(introduced), resolved_count=len(resolved))
         if restricted:
             # A quota can name people and contributing assignments anywhere in the evidence.
             for key in ('introduced', 'resolved'):

@@ -7,6 +7,7 @@ import subprocess
 from pathlib import Path
 from urllib.parse import urlparse
 from packages.contracts import schemas as s
+from .test_web_loading import startup_script
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -119,8 +120,8 @@ def test_start_up_and_sign_in_never_wait_for_the_branding_read():
 
 
 STARTUP = r"""
-const {runInNewContext}=await import('node:vm');const {readFileSync}=await import('node:fs');
-const source=readFileSync(process.argv[1],'utf8').replace(/^import .*$/m,'const loadingClock=()=>"";');
+const {runInNewContext}=await import('node:vm');
+const source=process.argv[1];
 const tick=()=>new Promise(r=>setImmediate(r));
 async function start(answer,failing=[],waits=[]){
   const logo={src:'',alt:'',cls:'',classList:{toggle(c,on){if(c==='brand-wordmark')logo.cls=on?c:'';else logo.own=on;}}},name={textContent:'Rota'},timers=[],drawn=[],ready=[];
@@ -145,7 +146,7 @@ console.log(JSON.stringify({bundled:await start({...own,wordmark_url:'',emblem_u
 
 
 def test_start_up_draws_the_organisations_one_logo_and_never_the_bundled_one_first(client_modules):
-    out = json.loads(subprocess.run(['node', '--input-type=module', '-e', STARTUP, str(client_modules / 'startup.js')],
+    out = json.loads(subprocess.run(['node', '--input-type=module', '-e', STARTUP, startup_script(client_modules)],
                                     capture_output=True, text=True, check=True, timeout=15).stdout)
     assert all(case['before'] == [] for case in out.values())  # the page's body is not here yet
     # One logo, the organisation's own: the wordmark when there is one, else the emblem. Nothing else is drawn before it.

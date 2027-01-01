@@ -31,6 +31,30 @@ def opened_before(page, address, name):
     page.wait_for_function(KNOWN)
 
 
+def test_first_home_uses_the_department_lists_asked_for_before_the_app(browser, live_server, h):
+    context, page = sign_in(browser, live_server, 'coordinator', route='home')
+    scripts, asked = [], []
+    path = '/api/catalogues?boot=true&people_scope=department'
+    try:
+        page.wait_for_function(KNOWN)
+        page.evaluate("() => localStorage.removeItem('rota.first-reads')")
+        page.route(bundle_file('app.js'), lambda route: scripts.append(route))
+        page.on('request', lambda r: asked.append(r.url.removeprefix(live_server)) if '/api/catalogues?boot=' in r.url else None)
+        page.reload(wait_until='commit')
+        wait_until(page, lambda: scripts and page.evaluate(LEFT).get(path), lambda: str(page.evaluate(LEFT)))
+        assert asked == [path]
+        for route in scripts:
+            route.continue_()
+        page.unroute(bundle_file('app.js'))
+        expect_loaded(page, 'home')
+        reads_settled(page)
+        assert asked == [path]
+        assert page.evaluate(LEFT) == {}
+    finally:
+        page.unroute_all(behavior='ignoreErrors')
+        context.close()
+
+
 def test_retry_after_a_failed_start_asks_again(browser, live_server, h):
     """The lists fail, a rota is published, then Retry: the week shows it, not what was read before."""
     day = local_today() + timedelta(days=1)

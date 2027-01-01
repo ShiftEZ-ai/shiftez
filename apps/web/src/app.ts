@@ -166,6 +166,7 @@ import {upcoming} from './agenda.js';
 import {reloadFor,justUpdated,serverBuild,noticeServerBuild,staleHooks,updateAfter,afterSaves} from './stale_bundle.js';
 import {readAgainAfter} from './read_again.js';
 import {readPageAhead,endEarlyReads,beginFirstReads,endFirstReads} from './api.js';
+import {cataloguePath} from './boot_reads.js';
 import {openSaveNow,unsentSaves,dropEarlierReads,SAVE_UNDER_WAY} from './api.js';  // own saves a reload or a new start would drop
 import {closeKeeping,giveBack} from './kept_answers.js';  // what Submit, Approve and Publish hold while they open something else
 import {guardedDirty} from './dom.js';  // unsaved changes in a dialog, popover or side panel
@@ -2664,12 +2665,11 @@ async function loadLists(full=false){
     // It counts as applied: a read asked for before it and answered after it is dropped below, never drawn again.
     if(mine>=catalogueApplied&&session===sessionKey()){catalogueApplied=mine;catalogues={people:[]};catalogueDirty++;}}throw e;};
   // Until the deferred lists are held, a refresh stays lean too (only what changed in the lean set).
-  const lean=!full&&!hydrated()?'boot=true':'';
-  const peopleScope=may('membership.create')?'people_scope=department':'';
+  const path=cataloguePath(held,!full&&!hydrated(),may('membership.create'));
   // The first read of the lists is of everybody, contacts too: asked for together, not one after the other. (Failed or
   // refused, it says so below, where it is needed.)
   const directory=held?null:background<DirectoryResponse>('/api/directory');directory?.catch(()=>undefined);
-  const reply=await background<Catalogues>('/api/catalogues?'+[held?'known='+Object.values(held).join(','):'',lean,peopleScope].filter(Boolean).join('&')).catch(refusedLists);
+  const reply=await background<Catalogues>(path).catch(refusedLists);
   // A role whose people catalogue withholds contacts reads them from the authorised directory, joined by id: the one
   // place every People consumer (list, panel, redraw, Ctrl K) reads. Never staff numbers, e-mail or the editable title.
   if(reply.people?.some(p=>!('work_phone' in p))){

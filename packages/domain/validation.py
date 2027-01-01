@@ -111,8 +111,9 @@ from .request_leave_provenance import UNAVAILABLE_SAFE_MESSAGE, UNRESOLVED_SAFE_
 # 131: day pairing limits, weekday and slot rotation, conditional quota numbers and stepped supervision cadence.
 # 132: post-midnight hours stay counted on a dated quota line's last night (#4669).
 # 138: remembered qualifications distinguish regular and extra-cover duty revisions (#6243).
-# 143: explicit eligible-duty quotas use the planned dates across linked rotas (#6248).
-ENGINE_VERSION = "manual-core-143"
+# 150: check lead nominations and handovers in each attendee's booked mode (#6256).
+# 155: explicit eligible-duty quotas use the planned dates across linked rotas (#6248).
+ENGINE_VERSION = "manual-core-155"
 STAFFING_RULE_KINDS = frozenset({'minimum_cover', 'maximum_participants'})
 LEAVE_BUFFER_KINDS = frozenset({'approved_leave', 'recorded_leave'})
 OVER_MAXIMUM = {"MAXIMUM_PARTICIPANTS", "SCOPED_PARTICIPANT_LIMIT"}
@@ -6026,7 +6027,9 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
                     for participant in shift_participants)
         )
         if simple_full_duty:
-            bounds.update((start, end))
+            # Staffing trials still need the cuts where a different lead tier becomes eligible.
+            if has_lead_shift:
+                bounds.update(leadership.lead_order_boundaries(data, shift, boundary_inputs=boundary_inputs))
         else:
             bounds.update(coverage_boundaries(data, shift, start, end, presence=presence, inputs=boundary_inputs,
                                               restriction_cuts=participant_restriction_cuts, definition=definition))
@@ -6289,8 +6292,9 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
                         # makes it a must, whichever of them reports it.
                         optional = all(is_open_extra_cover(definitions[duty['id']]) and not duty['participants']
                                        for duty, _ in group['duties'])
+                        # A protected gap keeps its identity when generation orders the same duties by ID.
                         extra = {'lead_sources': [leadership.source(requirement)],
-                                 'affected_shift_ids': [duty['id'] for duty, _ in group['duties']]}
+                                 'affected_shift_ids': sorted(duty['id'] for duty, _ in group['duties'])}
                     else:
                         scheduled_count = lead['scheduled']
                         extra = {'lead_sources': [leadership.source(requirement)]}

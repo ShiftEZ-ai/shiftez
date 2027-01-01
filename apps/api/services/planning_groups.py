@@ -475,7 +475,7 @@ class GenerationAdmissionChanged(Exception):
 
 
 def guard_generation(db, actor, workspace, snapshot, value, *, frozen=False, require_population=False,
-                     retained_population=None):
+                     retained_population=None, after_reconciliation=False):
     from packages.domain.generation_scope import has_population, population_candidates, selected_session_ids
 
     selected_group, versions, metadata, default_scope = _generation_group_context(db, actor, workspace, value)
@@ -497,7 +497,9 @@ def guard_generation(db, actor, workspace, snapshot, value, *, frozen=False, req
     scope = scope.model_dump(mode='json') if scope else None
 
     capture = db.info.get('_generation_admission_capture') if enqueue else None
-    replay = db.info.get('_generation_admission_replay') if enqueue else None
+    # The writer already verified admission on the original draft. A closure can change
+    # the remaining population and requires a fresh check in that same transaction.
+    replay = db.info.get('_generation_admission_replay') if enqueue and not after_reconciliation else None
     event_currency = []
     if capture is not None or replay is not None:
         from apps.api.snapshots import currency_match, preparation_stamp, prepared_event_currency_matches

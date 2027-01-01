@@ -5,6 +5,7 @@ import pytest
 
 from packages.domain.entitlements import evaluate_admission, quota_value, resource_for_job
 from packages.domain.usage import JobUsage, summarise_usage
+from .test_effective_entitlements import CURRENT, ORG, OTHER, OVERRIDE, SUB, TRIAL_OVERRIDE
 
 
 def test_usage_receipts_are_idempotent_and_missing_measurements_are_explicit():
@@ -40,25 +41,46 @@ def test_job_resource_mapping_and_invalid_rows_fail_closed():
     assert not evaluate_admission('unknown', 0, None).allowed
 
 
-def test_admission_locks_the_tenant_before_counting(monkeypatch):
+@pytest.mark.parametrize(('override', 'limit', 'code'), [
+    (None, 2, 'OK'),
+    ({**OVERRIDE, 'choices': {'solver_jobs': 1}}, 1, 'ENTITLEMENT_QUOTA_EXCEEDED'),
+    ({**OVERRIDE, 'choices': {'solver_jobs': None}}, None, 'OK'),
+    ({**OVERRIDE, 'subscription_id': OTHER, 'choices': {'solver_jobs': 1}}, 2, 'OK'),
+    ({**TRIAL_OVERRIDE, 'agreement': CURRENT['agreement'], 'choices': {'solver_jobs': 1}}, 2, 'OK'),
+    ({**OVERRIDE, 'organisation_id': OTHER}, None, 'ENTITLEMENT_INVALID'),
+    ({**OVERRIDE, 'choices': {'solver_jobs': False}}, None, 'ENTITLEMENT_INVALID'),
+])
+def test_admission_locks_the_tenant_before_counting(monkeypatch, override, limit, code):
     from apps.api.services import organisation_usage
 
     calls = []
 
     class FakeDB:
+        info = {'rota_organisation_id': ORG}
+
+        def get_bind(self):
+            return SimpleNamespace(dialect=SimpleNamespace(name='sqlite'))
+
         def scalar(self, statement):
-            if statement.column_descriptions[0]['entity'] == organisation_usage.m.Organisation:
+            entity = statement.column_descriptions[0]['entity']
+            if entity == organisation_usage.m.Organisation:
                 calls.append(('organisation', 'FOR UPDATE' in str(statement)))
                 return SimpleNamespace(timezone='UTC')
-            return SimpleNamespace(terms={'limits': {'solver_jobs': 2}})
+            assert entity == organisation_usage.m.OrganisationSubscription
+            return SimpleNamespace(**CURRENT, id=SUB, terms={'limits': {'solver_jobs': 2}})
+
+        def execute(self, statement):
+            assert statement.column_descriptions[0]['entity'] == organisation_usage.m.HierarchicalSetting
+            calls.append('setting')
+            row = SimpleNamespace(state='override', value=override, locked_by=None, compliance_floor_id=None)
+            return SimpleNamespace(one_or_none=lambda: row if override is not None else None)
 
     monkeypatch.setattr(organisation_usage, 'bind_organisation', lambda _db, _org: calls.append('bind'))
     monkeypatch.setattr(organisation_usage, '_period',
                         lambda _db, _org, _starts, _ends, when=None: (date(2026, 1, 1), date(2026, 2, 1)))
     monkeypatch.setattr(organisation_usage, '_job_count',
-                        lambda *_args, **_kwargs: calls.append('count') or 0)
+                        lambda *_args, **_kwargs: calls.append('count') or 1)
 
-    decision = organisation_usage.admit_job(FakeDB(), 'org-1', 'generation')
-    assert decision.allowed
-    assert calls[:2] == ['bind', ('organisation', True)]
-    assert calls.index(('organisation', True)) < calls.index('count')
+    decision = organisation_usage.admit_job(FakeDB(), ORG, 'generation')
+    assert (decision.allowed, decision.limit, decision.code) == (code == 'OK', limit, code)
+    assert calls == ['bind', ('organisation', True), 'setting'] + (['count'] if limit is not None else [])

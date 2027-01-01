@@ -5,12 +5,13 @@ from zoneinfo import ZoneInfo
 
 from sqlalchemy import func, literal, null, select
 
-from packages.domain.entitlements import JOB_RESOURCES, evaluate_admission, quota_value, resource_for_job
+from packages.domain.entitlements import JOB_RESOURCES, evaluate_admission, resource_for_job
 from packages.domain.time import aware, local_midnight
 from packages.domain.usage import JobUsage, summarise_usage
 
 from .. import models as m
 from ..db import bind_organisation
+from ..errors import Problem
 from . import billing
 
 
@@ -112,11 +113,15 @@ def admit_job(db, organisation_id: str, kind: str, *, when: datetime | None = No
     subscription = billing._subscription(db, organisation_id)
     starts, ends = _period(organisation, subscription, None, None, when=when)
     resource = resource_for_job(kind)
-    limits = subscription.terms.get('limits') if subscription else {}
-    try:
-        limit = quota_value(limits, resource)
-    except ValueError:
+    if resource is None:
         return evaluate_admission(None, 0, None, period_start=starts, period_end=ends)
+    try:
+        limits = billing.effective_limits(db, organisation_id, subscription)
+    except Problem as error:
+        if error.code != 'ENTITLEMENT_INVALID':
+            raise
+        return evaluate_admission(None, 0, None, period_start=starts, period_end=ends)
+    limit = getattr(limits, resource)
     used = (_job_count(db, organisation, resource, starts, ends, exclude_job_id=exclude_job_id)
-            if resource and limit is not None else 0)
+            if limit is not None else 0)
     return evaluate_admission(resource, used, limit, period_start=starts, period_end=ends)

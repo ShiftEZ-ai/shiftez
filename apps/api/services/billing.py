@@ -16,16 +16,20 @@ from sqlalchemy.orm import object_session
 
 from apps.api import models as m
 from apps.api.auth import require_permission
-from apps.api.errors import require
+from apps.api.errors import Problem, require
 from packages.contracts import schemas as s
+from packages.domain.entitlements import resolve_entitlements
 from packages.domain.time import aware
 from packages.domain.validation import person_active_on
 from .common import expected, history
+from .hierarchical_settings import _require_tenant_context
 from .independence import today as local_today
 from .people import active_people_on
 
 INTERVAL_MONTHS = {'month': 1, 'year': 12}
 CURRENT = frozenset({'trial', 'active'})
+# Reserved for operator decisions. Never register this key for generic settings or inheritance.
+ENTITLEMENT_SETTING = 'billing.entitlements'
 
 
 def _add_months(day, months):
@@ -59,6 +63,34 @@ def _subscription(db, organisation_id, *, lock=False):
     return db.scalar(query.with_for_update().execution_options(populate_existing=True) if lock else query)
 
 
+def effective_limits(db, organisation_id, subscription) -> s.PlanLimitValues:
+    """Read only the organisation's exact override, using the caller's subscription and locks."""
+    _require_tenant_context(db, organisation_id)
+    model = m.HierarchicalSetting
+    setting = db.execute(select(model.state, model.value, model.locked_by, model.compliance_floor_id).filter_by(
+        organisation_id=organisation_id, scope_type='organisation', scope_id=organisation_id,
+        setting_key=ENTITLEMENT_SETTING)).one_or_none()
+    override = None
+    try:
+        if setting is not None:
+            if setting.locked_by is not None or setting.compliance_floor_id is not None:
+                raise ValueError('Unexpected lock')
+            if setting.state == 'override' and setting.value is not None:
+                override = setting.value
+            elif setting.state != 'inherit' or setting.value is not None:
+                raise ValueError('Invalid entitlement setting')
+        current = None if subscription is None else {
+            'organisation_id': subscription.organisation_id, 'subscription_id': subscription.id,
+            'agreement': subscription.agreement, 'activated_on': subscription.activated_on,
+            'revision': subscription.revision, 'limits': subscription.terms['limits'],
+        }
+        resolved = resolve_entitlements(organisation_id, current, override)
+    except (KeyError, TypeError, ValueError):
+        # Validation errors can include the stored payload, including another organisation's IDs.
+        raise Problem(409, 'ENTITLEMENT_INVALID', 'The organisation usage limits are invalid') from None
+    return resolved.limits if resolved.limits is not None else s.PlanLimitValues()
+
+
 def _count(db, organisation_id, resource, day):
     if resource == 'people':
         return db.scalar(select(func.count()).select_from(m.Person).where(
@@ -86,7 +118,7 @@ def overview(db, actor):
     require_permission(actor, 'billing.manage')
     day = local_today(db, actor.department_id)
     row = _subscription(db, actor.organisation_id)
-    limits = row.terms['limits'] if row is not None else {}
+    limits = effective_limits(db, actor.organisation_id, row)
     zone = ZoneInfo(db.get(m.Organisation, actor.organisation_id).timezone)
     runs = db.scalar(select(func.count()).select_from(m.Job).join(m.Department, m.Department.id == m.Job.department_id).where(
         m.Department.organisation_id == actor.organisation_id, m.Job.kind == 'generation',
@@ -94,7 +126,7 @@ def overview(db, actor):
     plans = db.scalars(select(m.BillingPlan).where(m.BillingPlan.available.is_(True)).order_by(
         m.BillingPlan.currency, m.BillingPlan.price_minor, m.BillingPlan.name, m.BillingPlan.id))
     return {'status': status(row, day), 'subscription': _view(row, day), 'today': day, 'auto_schedule_runs': runs,
-            'usage': {key: {'used': _count(db, actor.organisation_id, key, day), 'limit': limits.get(key)}
+            'usage': {key: {'used': _count(db, actor.organisation_id, key, day), 'limit': getattr(limits, key)}
                       for key in s.PLAN_LIMITS},
             'trial_available': row is None, 'plans': [_plan(plan) for plan in plans]}
 
@@ -261,7 +293,11 @@ def require_room(db, actor, *, new_departments=0):
     """Refuse a change that adds people or departments past the plan. Run once, after the change and before commit, with the change flushed.
     A preview, which writes nothing, passes the departments it would add."""
     touched = {'people': {}, 'departments': True} if new_departments else db.info.pop('plan_growth', None)
-    if not touched or (row := _subscription(db, actor.organisation_id, lock=True)) is None:
+    if not touched:
+        return
+    row = _subscription(db, actor.organisation_id, lock=True)
+    limits = effective_limits(db, actor.organisation_id, row)
+    if row is None:
         return
     day = local_today(db, actor.department_id)
     people = _added_people(db, touched['people'], day)
@@ -274,7 +310,7 @@ def require_room(db, actor, *, new_departments=0):
         # After the plan has ended, someone switched off today can still be put back: a slip is not growth.
         require(current or key == 'people' and people <= _left_today(db, actor, people, day), 'PLAN_ENDED',
                 f"The organisation's {'trial' if row.activated_on is None else 'plan'} has ended, so no {noun} can be added. {who}.", 409)
-        limit = row.terms['limits'].get(key)
+        limit = getattr(limits, key)
         if limit is not None:
             used = _count(db, actor.organisation_id, key, day) + (new_departments if key == 'departments' else 0)
             require(used <= limit, 'PLAN_LIMIT_REACHED',

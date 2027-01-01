@@ -4315,10 +4315,15 @@ def _check_people(source, shift, replaced, candidates, best=False, index=None, *
         pol_key = tuple(id(policy) for policy in reduced['policies'])
         policy_views = index.setdefault('replacement_policy_views', {})
         if pol_key not in policy_views:
-            policy_views[pol_key] = (counting_views(index['fast'], reduced['policies']),
-                                     policy_group_tiers(reduced['policies']))
-        counted_pols, group_tiers = policy_views[pol_key]
-        reduced.update(_active_policies=reduced['policies'], _counted_policies=counted_pols,
+            # The validator binds line indexes and ranked-turn probes to the list object.
+            # Keep that object with the other facts for this exact ordered subset.
+            from packages.domain.ranked_turns import asks_for_ranked_turns
+            policies = reduced['policies']
+            ranked = index['has_ranked_turns'] and any(map(asks_for_ranked_turns, policies))
+            policy_views[pol_key] = policies, counting_views(index['fast'], policies), policy_group_tiers(policies), ranked
+        policies, counted_pols, group_tiers, ranked = policy_views[pol_key]
+        reduced.update(policies=policies, _active_policies=policies, _counted_policies=counted_pols,
+                       _has_ranked_turns=(policies, ranked),
                        _person_rows=index_person_rows(reduced), _policy_group_tiers=group_tiers,
                        _workload_normalization_cache={}, _distribution_cache={}, _allocation_match_cache={}, _policy_applies_cache=policy_applies_cache,
                        _participation_cache={}, _series_candidate_cache={}, _categories_cache={}, _capabilities_cache={},

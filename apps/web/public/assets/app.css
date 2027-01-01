@@ -477,8 +477,6 @@ button.is-open,.pick-button.is-open,.dt-tool.is-open{background:var(--accent-sof
 .hero{background:var(--accent-soft);border:1px solid var(--accent-ring);border-radius:var(--r-lg);padding:var(--space-6) calc(var(--space-6) + var(--space-0-5));display:flex;justify-content:space-between;gap:var(--space-8);margin-bottom:var(--space-5)}
 .hero h2{font-size:var(--text-3xl);max-width:520px;line-height:1.3;letter-spacing:-.4px}
 .hero p{max-width:540px;font-size:var(--text-base);color:var(--ink-2);margin:var(--space-2-5) 0 var(--space-4)}
-.hero-note{font-size:var(--text-sm);max-width:200px;align-self:center;border-left:1px solid var(--line);padding-left:var(--space-6);color:var(--accent-text);line-height:1.6}
-.hero-note strong{font-size:calc(var(--text-md) * 2);display:block;font-weight:600}
 .overview-actions{margin-bottom:var(--space-5)}
 .stats{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:var(--space-3);margin-bottom:var(--space-5)}
 .stat{background:var(--surface);border:1px solid var(--line);border-radius:var(--r-lg);padding:var(--space-4) var(--space-4-5)}
@@ -1344,7 +1342,6 @@ button.cov-cell:is(.short,.advisory):hover{border-color:var(--warn-text)}
 @media(max-width:1050px){
   .stats{grid-template-columns:repeat(2,1fr)}
   .two-column{grid-template-columns:1fr}
-  .hero-note{display:none}
   .topbar{padding:0 var(--space-4)}
   .page{--pt:20px;--pb:32px;--px:20px;padding:var(--space-5) var(--space-5) var(--space-8)}
   .scheduling-result{border-left:0;border-top:1px solid var(--line);padding:var(--space-3-5) 0 0}
@@ -2803,7 +2800,6 @@ th .bulk-check,td>.bulk-check,.dt-check-hit>.bulk-check{margin:0}
 .hbar{flex:0 0 120px;height:6px;border-radius:var(--r-full);background:var(--sub);overflow:hidden}
 .hbar>span{display:block;height:100%;border-radius:inherit;background:var(--accent)}
 .hbar-cell>.num{min-width:5ch;text-align:right}  /* one width: every bar starts on the same line, so lengths compare */
-.report-note{margin:var(--space-1) 0 var(--space-4)}
 
 /* Phone-narrow page column (a phone, or beside a docked panel): row 1 = menu, rota, account; row 2 = status, warnings and actions */
 @container work (max-width:720px){

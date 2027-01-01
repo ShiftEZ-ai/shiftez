@@ -1,0 +1,102 @@
+/** One selection for the entire preview. Only the current page needs controls. */
+import {bidi,button,check,el,plural,select} from './dom.js';
+import {ABSENCE_CATEGORIES,PUBLICATION_CHANGE_LIMIT,type ContinuityChoice,type ContinuityRow} from './generated.js';
+import {replacementWords} from './replacement_words.js';
+import {renderPager} from './table_view.js';
+
+const PAGE=20;
+type Decision=NonNullable<ContinuityChoice['decision']>;
+type Render=(row:ContinuityRow,zone:string)=>HTMLLIElement;
+
+export function chooseCover(rows:ContinuityRow[],zone:string,change:Render,stage:(choices:ContinuityChoice[])=>Promise<void>){
+  const words=replacementWords(),categories=ABSENCE_CATEGORIES.map(value=>({value,label:words.categories[value]}));
+  const byRow=new Map(rows.map(r=>[r.row,r]));
+  const selected=new Set<number>(),decisions=new Map<number,Decision>();
+  const group=(r:ContinuityRow)=>new Set([r.row,...r.related_rows]);
+  const available=(r:ContinuityRow|undefined)=>r?.status==='ready'&&r.timing==='future';
+  const eligible=rows.filter(r=>[...group(r)].every(n=>available(byRow.get(n)))&&group(r).size<=PUBLICATION_CHANGE_LIMIT);
+  const ready=new Set(eligible.map(r=>r.row));
+  const list=el('ul',{class:'excel-rows'}),pager=el('div');
+  const count=el('strong',{role:'status',dir:'auto'}),warning=el('div',{role:'alert',dir:'auto'});
+  const fields=new Map<number,{box:HTMLInputElement;decision?:HTMLSelectElement}>();
+  let start=0;
+  const page=()=>rows.slice(start,start+PAGE);
+  const missing=()=>[...selected].filter(n=>byRow.get(n)?.required_decision&&!decisions.has(n));
+  const next=button('Next decision',()=>{
+    const n=missing()[0];if(n===undefined)return;
+    show(Math.floor(rows.findIndex(r=>r.row===n)/PAGE)*PAGE);
+    fields.get(n)?.decision?.focus();
+  },'secondary small');
+  const submit=button('Stage selected',async()=>{
+    if(!selected.size||missing().length||selected.size>PUBLICATION_CHANGE_LIMIT)return;
+    // Stable workbook order, independent of the order choices were made in.
+    await stage(rows.filter(r=>selected.has(r.row)).map(({row})=>({row,decision:decisions.get(row)??null})));
+  },'primary');
+  const selectAll=eligible.length<=PUBLICATION_CHANGE_LIMIT;
+  const bulk=button(selectAll?`Select all ${eligible.length}`:'Select page and linked rows',()=>{
+    const targets=selectAll?eligible:page().filter(r=>ready.has(r.row));
+    toggle(new Set(targets.flatMap(r=>[r.row,...r.related_rows])),true);
+  },'secondary small');
+  const clear=button('Clear selection',()=>toggle(selected,false),'ghost small');
+  function refresh(){
+    for(const [n,{box,decision}] of fields){
+      box.checked=selected.has(n);
+      if(decision)decision.disabled=!box.checked;
+    }
+    const left=missing().length,away=selected.size-page().filter(r=>selected.has(r.row)).length;
+    count.textContent=[`${selected.size} of ${rows.length} selected`,away?`${away} off page`:'',
+      left?`${plural(left,'decision')} needed`:''].filter(Boolean).join(' · ');
+    warning.hidden=!warning.textContent;next.hidden=!left;clear.disabled=!selected.size;submit.disabled=!selected.size||!!left;
+    bulk.disabled=selectAll?selected.size===eligible.length:!page().some(r=>ready.has(r.row)&&!selected.has(r.row));
+  }
+  function toggle(numbers:Set<number>,on:boolean){
+    warning.replaceChildren();
+    if(on&&new Set([...selected,...numbers]).size>PUBLICATION_CHANGE_LIMIT){
+      warning.textContent=`Select up to ${PUBLICATION_CHANGE_LIMIT} rows. Clear some rows first. Linked rows stay together.`;
+    }else for(const n of numbers){
+      if(on)selected.add(n);
+      else selected.delete(n);
+    }
+    refresh();
+  }
+  function item(r:ContinuityRow){
+    const li=change(r,zone);
+    if(!ready.has(r.row)){
+      li.append(el('strong',{},group(r).size>PUBLICATION_CHANGE_LIMIT?
+        `This linked group exceeds the limit of ${PUBLICATION_CHANGE_LIMIT} rows.`:'Check this duty and all linked rows before staging.'));
+      return li;
+    }
+    const linked=group(r),label=linked.size===1?`Select row ${r.row}`:`Select row ${r.row} and ${plural(linked.size-1,'linked row')}`;
+    const box=check(label);
+    box.input.addEventListener('change',()=>toggle(linked,box.input.checked));
+    li.append(box.wrap);
+    const controls:{box:HTMLInputElement;decision?:HTMLSelectElement}={box:box.input};
+    if(r.required_decision){
+      const options=r.required_decision==='absence_or_not_absent'?[{value:'not_absent' as const,label:words.none},...categories]:categories;
+      const field=select(`Absence · Row ${r.row}`,options,decisions.get(r.row),true,'',false);
+      field.input.addEventListener('change',()=>{
+        const answer=options.find(o=>o.value===field.input.value);
+        if(answer)decisions.set(r.row,answer.value);else decisions.delete(r.row);
+        refresh();
+      });
+      controls.decision=field.input;
+      li.append(field.wrap);
+    }
+    fields.set(r.row,controls);
+    return li;
+  }
+  function show(offset:number,focus=false){
+    start=offset;fields.clear();
+    const visible=page();
+    list.replaceChildren(...visible.map(item));
+    renderPager(pager,{status:`${start+1}–${start+visible.length} of ${rows.length}`,statusRole:true,
+      hasPrevious:start>0,hasNext:start+PAGE<rows.length,onPrevious:()=>show(start-PAGE,true),onNext:()=>show(start+PAGE,true)});
+    refresh();
+    if(focus){const first=list.firstElementChild as HTMLElement;first.tabIndex=-1;first.focus();}
+  }
+  show(0);
+  return el('section',{class:'excel-review','aria-label':'Changed rows','data-lookup':''},
+    el('div',{class:'pc-state-line'},el('strong',{},'Changed'),eligible.length?bulk:null,eligible.length?clear:null),
+    rows.length>PUBLICATION_CHANGE_LIMIT?el('span',{class:'muted'},bidi(`Up to ${PUBLICATION_CHANGE_LIMIT} rows per change list.`)):null,
+    list,rows.length>PAGE?pager:null,eligible.length?el('footer',{class:'form-footer pc-state-line'},warning,count,next,submit):null);
+}

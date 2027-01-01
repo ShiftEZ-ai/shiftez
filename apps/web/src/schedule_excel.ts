@@ -1,13 +1,15 @@
 /** A working copy of one publication. The server identifies a returned file, even when the grid has moved on.
- * The only writes here are the browser's download and the server's export audit. */
-import {ApiError,downloadBlob,onSessionReset,request,sessionChanged} from './api.js';
+ * Only an explicit selection can enter the publication's unsent change list. */
+import {ApiError,downloadBlob,onSessionReset,request,sessionChanged,stageWorkbook,UnconfirmedSave} from './api.js';
 import {lastIncludedDate} from './date_picker.js';
 import {agree,announce,badge,bidi,button,dayRange,download,el,errorWords,formatDutySpan,note,refused,ROLE_REFUSED,withIcon} from './dom.js';
 import {CONTINUITY_DOWNLOAD_PATH,CONTINUITY_PREVIEW_PATH,type ContinuityIssue,type ContinuityPreview,type ContinuityRow,
-  type ContinuityUpload,type LiveChange,type ScheduleExportPublished} from './generated.js';
+  type ContinuityChoice,type ContinuityStaged,type ContinuityUpload,type LiveChange,type ScheduleExportPublished} from './generated.js';
+import {excelReturnPicker} from './excel_return.js';
 import {focusShown} from './issue_marker.js';
 import {readTimeout,settle,skeleton,timedOutWords} from './loading.js';
 import type {ServerExportRota} from './schedule_export.js';
+import {chooseCover} from './schedule_excel_selection.js';
 import {dockPanel} from './side_panel.js';
 import {renderMorePager} from './table_view.js';
 import {TERMS} from './terms.js';
@@ -18,10 +20,6 @@ const BLOCKER={
   pending_review:'Changes are awaiting review. Wait for the decision, then check the file again.',
   unsent_changes:'Open the unsent changes in Schedule and finish that list first.',
 } satisfies Record<NonNullable<ContinuityPreview['stage_blocker']>,string>;
-const DECISION={
-  absence_or_not_absent:'Decide whether to record an absence.',
-  absence_category:'Choose an absence category in Schedule.',
-} satisfies Record<NonNullable<ContinuityRow['required_decision']>,string>;
 const scope=(name:string,start:string,source:ScheduleExportPublished,end=source.in_force_until)=>el('div',{class:'excel-scope'},
   el('strong',{},bidi(name)),el('span',{},bidi(dayRange(start,lastIncludedDate(end))),' · ',`Version ${source.sequence}`));
 
@@ -36,7 +34,6 @@ function change(row:ContinuityRow,zone:string){
     el('span',{},bidi(when)),el('span',{class:'muted'},bidi(where)),
     el('dl',{},el('dt',{},'Before'),el('dd',{},bidi(row.before??(row.action==='extra'?'Existing team':'Unknown'))),
       el('dt',{},'After'),el('dd',{},bidi(row.after??(row.action==='absent'?'Absent':'Unknown')))),
-    row.required_decision?el('span',{},bidi(DECISION[row.required_decision])):null,
     row.changed.length?el('span',{},'Changed since download · ',bidi(row.changed.map(field=>field.replaceAll('_',' ')).join(', '))):null,
     linked.length?el('span',{},'Linked rows · ',bidi(linked.join(', '))):null);
 }
@@ -61,7 +58,8 @@ function group(title:string,rows:(ContinuityIssue|ContinuityRow)[],zone:string,o
   return section;
 }
 
-function review(data:ContinuityPreview){
+type OpenChanges=(publication:string,day:string)=>void;
+function review(data:ContinuityPreview,stage:(rows:ContinuityChoice[])=>Promise<void>,open:OpenChanges){
   const {source,source_name,starts_on,target,timezone,issues,held,changed,recorded,unchanged,stage_blocker}=data;
   const attention=issues.length+held.length;
   const counts=[`${attention} ${agree(attention)} attention`,`${changed.length} changed`,`${recorded.length} already recorded`];
@@ -69,30 +67,42 @@ function review(data:ContinuityPreview){
     el('div',{class:'muted'},target?`Current version ${target.sequence} · `:'',bidi(timezone)),
     el('div',{class:'pc-state-line'},...counts.map((label,i)=>badge(label,i===0&&attention?'warn':'neutral','',{dir:'auto'}))),
     stage_blocker?note(BLOCKER[stage_blocker],'warning'):null,
+    stage_blocker&&target?el('div',{},button('Review published changes',()=>open(target.id,starts_on))):null,
     group('Needs attention',[...issues,...held],timezone,true),
-    changed.length?el('span',{},bidi('Screened for review only. Proposed changes still need to be checked together.')):null,
-    group('Changed',changed,timezone,true),
+    changed.length&&target&&!stage_blocker?chooseCover(changed,timezone,change,stage):group('Changed',changed,timezone,true),
     !attention&&!changed.length?el('strong',{},recorded.length?'No new changes':'No changes in this workbook'):null,
     group('Already recorded',recorded,timezone,false),
     unchanged?el('details',{},el('summary',{},`Unchanged · ${unchanged}`),el('p',{},'Rows without edits stay as published.')):null);
   return {result,summary:counts.join(' · ')};
 }
 
+function staged(data:ContinuityPreview,saved:ContinuityStaged,open:OpenChanges){
+  const {staged_rows,unselected_rows,held_rows,issue_rows,publication_id}=saved;
+  const rows=(title:string,numbers:(number|null)[])=>numbers.length?el('details',{},
+    el('summary',{},bidi(`${title} · ${numbers.length}`)),
+    el('div',{},'Workbook rows · ',bidi(numbers.map(n=>n??'Workbook').join(', ')))):null;
+  const day=data.changed.find(r=>r.row===staged_rows[0])?.date??data.starts_on;
+  return el('div',{class:'excel-review'},scope(data.source_name,data.starts_on,data.source,data.ends_on),
+    el('strong',{role:'status'},bidi(`${staged_rows.length} staged · Nothing sent for approval`)),
+    el('div',{},button('Review changes or undo',()=>open(publication_id,day),'primary')),
+    rows('Staged',staged_rows),rows('Not selected',unselected_rows),rows('Held',held_rows),rows('Needs attention',issue_rows),
+    group('Already recorded',data.recorded,data.timezone,false));
+}
+
 const WRONG_FILE=`Choose the .xlsx file from ${TERMS.workInExcel}. Report exports can’t be brought back.`;
 const MOVED=`Check the current published rota and reopen ${TERMS.workInExcel}.`;
 const STALE='The schedule changed. Choose the file again to check it against the latest rota.';
-const SAVE_IN_SCHEDULE='Enter changes in Schedule to save them.';
 type Current=()=>ServerExportRota|null;
-export function excelPanel(mode:'download'|'preview',permitted:()=>boolean,current:Current){
+export function excelPanel(mode:'download'|'preview',permitted:()=>boolean,current:Current,open:OpenChanges,showDraft?:()=>void){
   if(!permitted())return;
   let dispose:()=>void;
   const returning=mode==='preview';
   dockPanel({key:'schedule-excel',className:'excel-panel',title:returning?TERMS.bringChangesBack:TERMS.workInExcel,
-    sub:returning?'Preview only · No changes saved':'Whole published rota · Filters don’t apply',
+    sub:returning?'Review edits before staging':'Whole published rota · Filters don’t apply',
     onClose:()=>dispose?.(),build:({body})=>{
       body.dataset.feedbackSkip='';
       const life=new AbortController();
-      let active:AbortController|undefined;
+      let active:AbortController|undefined,staging=false,moved=false;
       const cancel=()=>{active?.abort();active=undefined;};
       const reset=onSessionReset(()=>{dispose();body.replaceChildren();});
       dispose=()=>{cancel();life.abort();reset();};
@@ -114,6 +124,7 @@ export function excelPanel(mode:'download'|'preview',permitted:()=>boolean,curre
         const changes=(event as CustomEvent<LiveChange[]|null>).detail;
         if(returning){
           if(active&&(!changes||changes.some(c=>!['inbox','feedback','jobs'].includes(c.scope)))){
+            if(staging){moved=true;return;}
             const hadFocus=result.contains(document.activeElement);
             cancel();result.replaceChildren(note(STALE,'warning'));announce(STALE);
             if(hadFocus)choose.focus();
@@ -148,12 +159,14 @@ export function excelPanel(mode:'download'|'preview',permitted:()=>boolean,curre
           }
         };
         body.append(scope(rota.name,rota.starts_on,source),
-          el('span',{},bidi(`Edit Covering and Action in Excel. “${TERMS.bringChangesBack}” only shows a preview. ${SAVE_IN_SCHEDULE}`)),
+          el('span',{},bidi(`Edit Covering and Action in Excel. Keep absence reasons out of the file. Choose them in “${TERMS.bringChangesBack}”.`)),
           el('div',{},withIcon(button('Download working copy (.xlsx)',save,'primary'),'download')),result);
         return;
       }
+      const switchMode=showDraft?excelReturnPicker('published',showDraft):null;
+      if(switchMode)body.append(switchMode);
       const picker=el('input',{type:'file',accept:'.xlsx',autocomplete:'off','aria-label':'Working copy (.xlsx)'});
-      const check=async(file:ContinuityUpload['file'])=>{
+      const check=async(file:ContinuityUpload['file'],again=false)=>{
         cancel();
         if(!allowed())return;
         if(!file.size||!file.name.toLowerCase().endsWith('.xlsx')){
@@ -170,8 +183,44 @@ export function excelPanel(mode:'download'|'preview',permitted:()=>boolean,curre
           const data=await request<ContinuityPreview>(CONTINUITY_PREVIEW_PATH,{method:'POST',body:form,question:true,signal});
           await settle(loading);
           if(!fresh())return;
-          const shown=review(data);
-          result.replaceChildren(el('div',{class:'excel-filename muted'},bidi(file.name)),shown.result);
+          const status=el('div');
+          const stage=async(rows:ContinuityChoice[])=>{
+            if(staging||!fresh()||!data.target||data.stage_blocker)return;
+            if(switchMode)switchMode.inert=true;
+            staging=true;moved=false;choose.disabled=true;shown.result.inert=true;
+            const saving=el('div',{role:'status',tabindex:-1},'Checking selected changes together…');
+            status.replaceChildren(saving);saving.focus();
+            try{
+              const saved=await stageWorkbook(file,{fingerprint:data.fingerprint,rows},()=>fresh()&&!moved);
+              if(!fresh())return;
+              cancel();
+              result.replaceChildren(staged(data,saved,open));
+              result.querySelector('button')?.focus();
+            }catch(e){
+              if(!fresh())return;
+              if(refused(e)){stop(ROLE_REFUSED);return;}
+              if(e instanceof UnconfirmedSave||e instanceof ApiError&&e.status>=500){
+                cancel();
+                result.replaceChildren(note(errorWords(e),'warning'),button('Review published changes',()=>open(data.target!.id,data.starts_on)));
+                result.querySelector('button')?.focus();return;
+              }
+              if(moved||e instanceof ApiError&&[404,409,428].includes(e.status)){
+                void check(file,true);return;
+              }
+              if(sessionChanged(e))return;
+              const message=note(errorWords(e)||'Couldn’t stage these rows. Check your selection.','error');
+              message.tabIndex=-1;saving.replaceWith(message);message.focus();
+            }finally{
+              if(switchMode)switchMode.inert=false;
+              staging=false;choose.disabled=false;shown.result.inert=false;saving.remove();
+            }
+          };
+          const shown=review(data,stage,open);
+          result.replaceChildren(status,el('div',{class:'excel-filename muted'},bidi(file.name)),shown.result);
+          if(again){
+            const message=note('The schedule changed. Review the updated rows and select again.','warning');
+            message.tabIndex=-1;status.append(message);message.focus();
+          }
           announce(shown.summary,true);
         }catch(e){
           if(!fresh()||sessionChanged(e))return;
@@ -179,6 +228,7 @@ export function excelPanel(mode:'download'|'preview',permitted:()=>boolean,curre
           if(refused(e)){stop(ROLE_REFUSED);return;}
           const wrong=e instanceof ApiError&&(e.code==='INVALID_WORKBOOK'||e.status===404||e.status===409);
           result.replaceChildren(note(wrong?WRONG_FILE:errorWords(e)||'Couldn’t check the workbook. Choose the file again.','error'));
+          if(wrong&&showDraft)result.append(button('Switch to draft grid',showDraft));
         }
       };
       picker.addEventListener('change',()=>{
@@ -186,7 +236,7 @@ export function excelPanel(mode:'download'|'preview',permitted:()=>boolean,curre
         picker.value='';
         if(file)void check(file);
       });
-      const choose=withIcon(button('Choose Excel file',()=>picker.click(),'primary'),'upload');
-      body.append(el('span',{},bidi(`Choose a file from ${TERMS.workInExcel}. ${SAVE_IN_SCHEDULE}`)),el('div',{},choose),result);
+      const choose=withIcon(button('Choose Excel file',()=>picker.click()),'upload');
+      body.append(el('span',{},bidi(`Choose a file from ${TERMS.workInExcel}. Edits in rows hidden by Excel filters count too.`)),el('div',{},choose),result);
     }});
 }

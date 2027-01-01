@@ -1,5 +1,5 @@
 """An amended subscription reuses only its issued duties, before any live filters."""
-from collections import namedtuple
+from collections import Counter, OrderedDict, namedtuple
 from copy import deepcopy
 from datetime import date
 from types import SimpleNamespace
@@ -104,6 +104,77 @@ def test_unstable_or_oversized_duties_always_use_the_frozen_reader(reason, monke
         db.rows[0] = ('v0', 'v7', True, 'v7', *db.rows[0][4:])
     assert db.project() == db.project()
     assert db.history_reads == 2
+
+
+def test_only_complete_oversized_histories_skip_repeat_encoding(monkeypatch):
+    db = IssuedRows()
+    batches, encodings = [], Counter()
+    encode = publication_facts._calendar_payload
+
+    def counted(shifts, ids):
+        encodings[shifts[0]['id']] += 1
+        return encode(shifts, ids)
+
+    def read(db, pubs, person_id, zone):
+        batches.append([p.id for p in pubs])
+        rows = {p.id: ([{'id': p.id, 'note': 'x' * 100 if p.id == 'large' else ''}], {}) for p in pubs}
+        complete = set(rows)
+        if len(batches) <= 2:
+            complete.remove('partial')
+        return rows, complete
+
+    monkeypatch.setattr(publication_facts, '_calendar_payload', counted)
+    monkeypatch.setattr(publication_facts, '_CALENDAR_BYTES', 64)
+    pubs = [SimpleNamespace(**{**vars(db.pub), 'id': pid}) for pid in ('small', 'large', 'partial')]
+    for _ in range(4):
+        result = publication_facts.calendar_duties(db, pubs, 'me', 'UTC', read)
+        assert result['large'] == ([{'id': 'large', 'note': 'x' * 100}], {})
+        assert result['small'] == ([{'id': 'small', 'note': ''}], {})
+        assert result['partial'] == ([{'id': 'partial', 'note': ''}], {})
+        result['large'][0].clear()
+    assert batches == [['small', 'large', 'partial'], ['large', 'partial'], ['large', 'partial'], ['large']]
+    assert encodings == {'small': 1, 'large': 1, 'partial': 1}
+
+
+def test_oversize_markers_share_the_limit_and_yield_to_reusable_facts(monkeypatch):
+    db = IssuedRows()
+    cache = OrderedDict()
+    monkeypatch.setattr(publication_facts, '_publication_facts', cache)
+    monkeypatch.setattr(publication_facts, '_LIMIT', 2)
+    db.project()
+    monkeypatch.setattr(publication_facts, '_CALENDAR_BYTES', 8)
+    db.project(person='other')
+    db.project(person='other')
+    assert len(cache) == 2 and db.history_reads == 3
+    assert publication_facts._one(db, db.pub, 'issued_score', lambda: 10) == 10
+    assert len(cache) == 2
+    db.project()
+    assert db.history_reads == 3
+    db.project(person='other')
+    assert len(cache) == 2 and db.history_reads == 4
+    db.project()
+    assert db.history_reads == 4
+    assert publication_facts._one(db, db.pub, 'issued_score', lambda: 0) == 10
+
+
+def test_oversize_hint_can_be_replaced_and_relearned(monkeypatch):
+    db = IssuedRows()
+    monkeypatch.setattr(publication_facts, '_publication_facts', OrderedDict())
+    monkeypatch.setattr(publication_facts, '_LIMIT', 1)
+    monkeypatch.setattr(publication_facts, '_CALENDAR_BYTES', 8)
+    encode = publication_facts._calendar_payload
+    attempts = []
+
+    def counted(shifts, ids):
+        attempts.append(tuple(ids))
+        return encode(shifts, ids)
+
+    monkeypatch.setattr(publication_facts, '_calendar_payload', counted)
+    for person, count in [('me', 1), ('other', 2), ('other', 2), ('me', 3), ('me', 3)]:
+        db.project(person=person)
+        assert len(attempts) == count
+    assert db.history_reads == 5
+    assert attempts == [('s7',)] * 3
 
 
 def test_mixed_publications_batch_only_misses_and_never_reuse_live_lead_marks(monkeypatch):

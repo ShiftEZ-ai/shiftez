@@ -11,6 +11,7 @@ from weakref import ref
 _LIMIT = 4096
 _publication_facts: OrderedDict = OrderedDict()
 _LOCK = Lock()
+_OVERSIZE = object()
 
 
 def _held(db, publications, fact):
@@ -20,8 +21,9 @@ def _held(db, publications, fact):
     with _LOCK:
         for pid, key in keys.items():
             if key in _publication_facts:
-                _publication_facts.move_to_end(key)
                 found[pid] = _publication_facts[key]
+                if found[pid] is not _OVERSIZE:
+                    _publication_facts.move_to_end(key)
     return keys, found
 
 
@@ -30,7 +32,17 @@ def _keep(keys, values):
         for key in [key for key in _publication_facts if key[0]() is None]:
             del _publication_facts[key]
         for pid, value in values.items():
-            _publication_facts[keys[pid]] = value
+            key = keys[pid]
+            if value is _OVERSIZE:
+                # A hint saves encoding only. Use spare space or replace another hint.
+                if len(_publication_facts) >= _LIMIT:
+                    if next(iter(_publication_facts.values())) is not _OVERSIZE:
+                        continue
+                    _publication_facts.popitem(last=False)
+                _publication_facts[key] = value
+                _publication_facts.move_to_end(key, last=False)
+            else:
+                _publication_facts[key] = value
         while len(_publication_facts) > _LIMIT:
             _publication_facts.popitem(last=False)
 
@@ -199,16 +211,17 @@ def calendar_duties(db, publications, person_id, zone, read):
     # Bytes bound memory and give each reader fresh rows, including nested participants.
     result = {}
     for pid, payload in held.items():
+        if payload is _OVERSIZE:
+            continue
         shifts, ids = json.loads(payload)
         result[pid] = shifts, {key: UUID(value) for key, value in ids.items()}
-    missing = [p for p in publications if p.id not in held]
+    missing = [p for p in publications if p.id not in result]
     if missing:
         issued, complete = read(db, missing, person_id, zone)
         result.update(issued)
-        keep = {}
-        for pid in complete.intersection(keys):
-            if payload := _calendar_payload(*issued[pid]):
-                keep[pid] = payload
+        # Only a complete, immutable history can be known to stay over budget.
+        keep = {pid: _calendar_payload(*issued[pid]) or _OVERSIZE
+                for pid in complete.intersection(keys) if pid not in held}
         if keep:
             _keep(keys, keep)
     return result

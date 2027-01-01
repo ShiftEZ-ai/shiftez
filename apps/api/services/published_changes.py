@@ -511,6 +511,7 @@ def validation_scope(db, workspace, data, *, own=None, evidence=None):
     from packages.domain.recurrence import inactive
     from packages.domain.validation import (
         _effective_type_definition_view,
+        booked_duty,
         cover_role_changed,
         cover_role_context,
         coverage_eligible,
@@ -554,10 +555,10 @@ def validation_scope(db, workspace, data, *, own=None, evidence=None):
             affected_people = set()
             for p in sh['participants']:
                 pid, start, end = p['person_id'], aware(p['start']), aware(p['end'])
-                if (not coverage_eligible(inputs, sh, definition, pid, start, end)
+                if (not coverage_eligible(inputs, booked_duty(sh, p), definition, pid, start, end)
                         or drift and frozen and (
                             cover_role_changed(inputs, previous, sh, p, definition, previous_shift=old)
-                            or not coverage_eligible(previous, old, issued_definition, pid, start, end))):
+                            or not coverage_eligible(previous, booked_duty(old, p), issued_definition, pid, start, end))):
                     affected_people.add(pid)
             if lines and sh['id'] not in line_reach:
                 line_reach[sh['id']] = _duty_rule_changed(sh, definition, lines)

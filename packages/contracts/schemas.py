@@ -9958,6 +9958,50 @@ class OrganisationSettingsInput(Schema):
         return {key: valid.get(key) for key in values}
 
 
+HierarchyScope = Literal['system', 'organisation', 'site', 'location', 'department', 'team', 'user']
+HierarchyState = Literal['inherit', 'override', 'locked']
+
+
+class HierarchicalSettingInput(Schema):
+    """A validated value at one node of the system configuration hierarchy."""
+    scope_type: HierarchyScope
+    scope_id: ID | Literal['system'] | None = None
+    setting_key: Annotated[str, StringConstraints(min_length=1, max_length=120, pattern=r'^[a-z][a-z0-9_.-]*$')]
+    value: Any | None = None
+    state: HierarchyState = 'override'
+    compliance_floor_id: ID | None = None
+    reason: Reason
+
+    @model_validator(mode='after')
+    def valid_scope(self):
+        if self.scope_type == 'system':
+            if self.scope_id not in (None, 'system'):
+                raise ValueError('System settings use the system scope')
+        elif self.scope_id is None:
+            raise ValueError('A tenant setting needs a scope id')
+        if self.state != 'inherit' and self.value is None:
+            raise ValueError('Override and locked settings need a value')
+        if self.state == 'inherit' and self.value is not None:
+            raise ValueError('Inherited settings cannot carry a value')
+        if self.state == 'locked' and self.scope_type != 'system' and self.compliance_floor_id is None:
+            raise ValueError('Tenant locks require an active compliance floor')
+        if self.state != 'locked' and self.compliance_floor_id is not None:
+            raise ValueError('A compliance floor is only valid for a locked setting')
+        return self
+
+
+class EffectiveHierarchicalSetting(Schema):
+    """A resolved value plus the source and compliance-floor provenance."""
+    setting_key: str
+    value: Any | None = None
+    state: HierarchyState = 'inherit'
+    scope_type: str = 'system'
+    scope_id: str = 'system'
+    inherited_from: str | None = None
+    locked_by: Annotated[str, StringConstraints(max_length=120, pattern=r"^[a-z]+:[^:]{1,100}$")] | None = None
+    overridden_at: datetime | None = None
+
+
 class OrganisationDepartment(Schema):
     id: ID
     name: str

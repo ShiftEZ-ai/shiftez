@@ -276,6 +276,10 @@ def validate_references(db, actor, kind, value, existing_id=None, *, rotation_co
         definition = value.definition
         require(definition.session_unit_basis == 'fixed', 'FIXED_SESSION_UNITS_REQUIRED',
                 'Session units count per complete assignment; configure a separate weight for shorter duties')
+        if contract := definition.mandatory_compensation:
+            dates = scoped(db, m.DateSet, contract.date_set_id, actor)
+            require(dates.active and dates.entries, 'COMPENSATION_DATES_REQUIRED',
+                    'Choose an active date set with at least one entry for mandatory compensation')
         for demand in definition.resources:
             scoped(db, m.ResourcePool, demand.resource_pool_id, actor)
         for category_id in definition.allowed_category_ids:
@@ -415,12 +419,12 @@ def _check_active_short_code(db, actor, kind, value, row):
     require(not clash, error, f"{label} short code {code} is already used by an active {noun} in this department", 422)
 
 
-# Who may work a duty type. Its form has no field for these, so a save there leaves them out: that never lifts them.
-PROGRAMME_LIMITS_OFF = {'programme_required': False, 'required_programme_ids': []}
+# Older forms omit these settings. Only an explicit clear (including Undo) may remove them.
+TYPE_DEFAULTS = {'programme_required': False, 'required_programme_ids': [], 'mandatory_compensation': None}
 
 
-def with_programme_limits(definition, limits, supervised):
-    """A duty type's definition; the programme limits it leaves out are taken from `limits` and `supervised`."""
+def with_type_defaults(definition, limits, supervised):
+    """A duty type's definition; the settings it leaves out are taken from `limits` and `supervised`."""
     supervision = definition.get('supervision')
     return {**limits, **definition, **({'supervision': {'programme_required': supervised, **supervision}}
                                        if isinstance(supervision, dict) else {})}
@@ -457,8 +461,8 @@ def write_catalogue(db, actor, command, update=False, *, preview_only=False, res
         definition = payload.value['definition']
         payload.value = {**payload.value, 'definition': {**series_edit_defaults(row.definition), **definition}}
     if kind == 'assignment_types' and row and isinstance(payload.value.get('definition'), dict):
-        payload.value = {**payload.value, 'definition': with_programme_limits(
-            payload.value['definition'], {key: row.definition.get(key, off) for key, off in PROGRAMME_LIMITS_OFF.items()},
+        payload.value = {**payload.value, 'definition': with_type_defaults(
+            payload.value['definition'], {key: row.definition.get(key, off) for key, off in TYPE_DEFAULTS.items()},
             (row.definition.get('supervision') or {}).get('programme_required', False))}
     raw_value = dict(payload.value)
     if kind == 'rotations' and row is not None:
@@ -557,8 +561,8 @@ def write_catalogue(db, actor, command, update=False, *, preview_only=False, res
             if value.definition.time_overrides:
                 previous['definition'].setdefault('time_overrides', {})
         if kind == 'assignment_types':
-            # Undo must say "no limit": left out, it would keep the limit it takes back.
-            previous['definition'] = with_programme_limits(previous['definition'], PROGRAMME_LIMITS_OFF, False)
+            # Undo must explicitly clear any setting introduced by this edit.
+            previous['definition'] = with_type_defaults(previous['definition'], TYPE_DEFAULTS, False)
         if kind == 'date_sets':
             # Undo must distinguish clearing metadata from an older client omitting it.
             previous['entries'] = [{'start_year': None, 'fixed_duration': False, **entry}

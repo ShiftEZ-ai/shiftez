@@ -994,7 +994,8 @@ def staff_capacity(state, person_ids):
 def staff_shift(shift, person_id):
     """Project one published session through the same staff privacy boundary for every reader."""
     participants = own_and_paired(staff_places([shift])[0]['participants'], person_id)
-    definition = shift['type_snapshot']['definition']
+    definition = dict(shift['type_snapshot']['definition'])
+    definition.pop('mandatory_compensation', None)
     fields = [field for field in definition.get('fields', []) if field['visibility'] == 'staff']
     allowed = {field['key'] for field in fields}
     result = {**shift, 'participants': participants,

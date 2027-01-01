@@ -2,7 +2,13 @@
 from copy import deepcopy
 from datetime import datetime
 
-from packages.domain.validation import QualifiedPeople, has_eligibility_for_shift, qualification_failures
+import pytest
+
+from packages.domain.candidate_evidence import candidate_evidence, direct_coverage_shortages
+from packages.domain.conditions import conditions_match
+from packages.domain.validation import (
+    QualifiedPeople, has_eligibility_for_shift, qualification_failures, record_completeness_issues,
+)
 from tests.test_schedule_score import data, shift
 
 
@@ -80,3 +86,142 @@ def test_person_level_eligibility_remains_backward_compatible_and_snapshot_is_im
     a, b = _window(duties[1])
     assert has_eligibility_for_shift(snapshot, "person", duties[1], definition, a, b)
     assert snapshot == before
+
+
+def _placement():
+    snapshot, duties = _scenario()
+    snapshot["people"]["person"]["tag_ids"] = ["group"]
+    snapshot["rotation_types"] = {"rotation-a": {"active": True}}
+    snapshot["cohorts"] = {"intake": {"programme_id": "one", "starts_on": "2026-01-01", "ends_on": "2027-01-01"}}
+    snapshot["programmes"] = {"one": {"active": True}, "two": {"active": True}}
+    snapshot["programme_memberships"] = [
+        {"id": pid, "programme_id": pid, "department_id": "d", "person_id": "person", "starts_on": "2026-01-01"}
+        for pid in ("one", "two")]
+    for rotation in snapshot["rotations"]:
+        rotation["cohort_id"] = "intake"
+    snapshot["rotation_type_service_grants"][0]["programme_id"] = "one"
+    return snapshot, duties[0]
+
+
+@pytest.mark.parametrize("change", ["other_programme", "withdrawn", "other_department", "expired_cohort",
+                                    "inactive_programme", "inactive_type", "missing_cohort"])
+def test_only_the_current_placement_can_authorise_a_service(change):
+    snapshot, duty = _placement()
+    definition = duty["type_snapshot"]["definition"]
+    a, b = _window(duty)
+    assert QualifiedPeople(snapshot)(duty, definition, a, b) == {"person"}
+    if change == "other_programme":
+        snapshot["cohorts"]["intake"]["programme_id"] = "two"
+    elif change == "withdrawn":
+        snapshot["programme_memberships"][0]["withdrawn"] = True
+    elif change == "other_department":
+        snapshot["rotations"][0]["department_id"] = "elsewhere"
+    elif change == "expired_cohort":
+        snapshot["cohorts"]["intake"]["ends_on"] = "2026-10-01"
+    elif change == "inactive_programme":
+        snapshot["programmes"]["one"]["active"] = False
+    elif change == "inactive_type":
+        snapshot["rotation_types"]["rotation-a"]["active"] = False
+    else:
+        snapshot["cohorts"].clear()
+    assert not has_eligibility_for_shift(snapshot, "person", duty, definition, a, b)
+    assert QualifiedPeople(snapshot)(duty, definition, a, b) == set()
+    assert [item["code"] for item in candidate_evidence(snapshot, "person", duty)["exclusions"]] == ["ELIGIBILITY_MISSING"]
+
+
+def test_dated_rotation_grants_match_person_conditions_without_creating_credentials():
+    snapshot, duty = _placement()
+    snapshot["capabilities"] = {"skill": {"active": True}}
+    snapshot["grants"] = [{"person_id": "person", "department_id": "d", "capability_id": "skill", "service_id": None}]
+    tree = {"match": "all", "conditions": [{"field": field, "values": [value]} for field, value in (
+        ("tags", "group"), ("category_ids", "rank"), ("programme_ids", "one"), ("cohort_ids", "intake"),
+        ("rotation_type_ids", "rotation-a"), ("capability_ids", "skill"), ("eligible_service_ids", "service-a"))]}
+    before = deepcopy(snapshot)
+    for context in (None, duty):
+        assert conditions_match(snapshot, tree, "person", context, *_window(duty))
+        assert not conditions_match(snapshot, tree, "person", context, *_window(snapshot["shifts"][1]))
+    assert snapshot == before
+
+
+@pytest.mark.parametrize("table,ident", [("cohorts", "intake"), ("rotation_types", "rotation-a")])
+def test_completeness_keeps_grant_definition_boundaries_in_either_order(table, ident):
+    snapshot, duty = _placement()
+    snapshot[table][ident]["starts_on"] = "2026-10-02"
+    second = {**shift("second", 2, []), "service_ids": duty["service_ids"]}
+    for pair in ([duty, second], [second, duty]):
+        [issue] = record_completeness_issues(snapshot, pair)
+        assert (issue["code"], issue["service_id"], issue["sample_person_ids"]) == (
+            "ELIGIBILITY_MISSING", "service-a", ["person"])
+    assert record_completeness_issues(snapshot, [second]) == []
+
+
+def test_approved_absence_still_proves_shortage_during_authorised_rotation():
+    snapshot, duty = _placement()
+    snapshot.update(shifts=[duty], focus_ids=[duty["id"]], grants=[], fingerprint="test")
+    snapshot["workspace"]["id"] = "draft"
+    duty.update(locked=False, type_revision=1)
+    duty["type_snapshot"]["definition"]["requirements"][0].update(from_minute=0, capabilities=[])
+    assert direct_coverage_shortages(snapshot, [], {duty["id"]}) == []
+    snapshot["availability"] = [{"id": "leave", "kind": "approved_leave", "person_id": "person",
+                                 "start": duty["start"], "end": duty["end"]}]
+    [gap] = direct_coverage_shortages(snapshot, [], {duty["id"]})
+    assert (gap["code"], gap["required"], gap["available_upper_bound"]) == (
+        "INSUFFICIENT_WHOLE_DUTY_CANDIDATES", 1, 0)
+    assert [reason["code"] for reason in gap["candidates"][0]["exclusions"]] == ["UNAVAILABLE"]
+
+
+def _dual_enrolment():
+    from tests.rota_strategies import CLINIC, DEPARTMENT, snapshot, uid
+
+    view = snapshot({"first": "2027-06-14", "zone": "UTC", "people": 1,
+                     "duties": [[0, "day"], [1, "day"]], "cover": {"day": [1, 1]},
+                     "placed": [], "leave": [], "rules": []})
+    pid, kind = uid("p0"), uid("placement")
+    view["eligibilities"] = []
+    view["rotation_types"][kind] = {"id": kind, "department_id": DEPARTMENT, "name": "Placement"}
+    for i, program in enumerate(("one", "two")):
+        key = uid(program)
+        view["programmes"][key] = {"id": key, "department_id": DEPARTMENT, "name": program, "active": True}
+        view["programme_memberships"].append({"id": uid("member-" + program), "programme_id": key,
+            "person_id": pid, "department_id": DEPARTMENT, "starts_on": "2027-06-01", "ends_on": "2027-07-01"})
+        cohort = uid("intake-" + program)
+        view["cohorts"][cohort] = {"id": cohort, "department_id": DEPARTMENT, "programme_id": key}
+        view["rotations"].append({"id": uid("rotation-" + program), "rotation_type_id": kind, "cohort_id": cohort,
+            "person_id": pid, "department_id": DEPARTMENT, "department_available": True,
+            "starts_on": f"2027-06-{14+i}", "ends_on": f"2027-06-{15+i}"})
+    view["rotation_type_service_grants"] = [{"id": uid("grant"), "department_id": DEPARTMENT,
+        "rotation_type_id": kind, "programme_id": uid("one"), "service_id": CLINIC, "duty_mode": "any"}]
+    return view
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("overtime", [False, True])
+def test_booked_mode_keeps_the_direct_grant_separate_from_the_other_programme(reverse, overtime):
+    from packages.domain.validation import evaluate
+    from tests.rota_strategies import CLINIC, uid, with_places
+
+    view = with_places(_dual_enrolment(), {(uid("d0"), uid("p0")), (uid("d1"), uid("p0"))})
+    view["eligibilities"] = [{"id": uid("direct"), "person_id": uid("p0"), "service_id": CLINIC,
+                              "starts_on": "2027-06-15", "ends_on": "2027-06-16", "duty_mode": "regular"}]
+    for duty in view["shifts"]:
+        duty["participants"][0]["overtime"] = overtime
+    if reverse:
+        view["shifts"].reverse()
+    failures = {row["shift_id"] for row in evaluate(view)["findings"] if row["code"] == "NOT_ELIGIBLE"}
+    assert failures == ({uid("d1")} if overtime else set())
+
+
+def test_scheduler_and_saved_checks_observe_the_placement_programme():
+    from packages.domain import cp_sat, generation, input_manifest
+    from tests.rota_strategies import uid
+
+    view = _dual_enrolment()
+    view["_duty_programmes"] = deepcopy(view["programmes"])
+    view["_duty_programmes"][uid("one")]["active"] = False
+    assert uid("one") in input_manifest.duty_authority_changes(view)["programmes"]
+    assert not candidate_evidence(view, uid("p0"), view["shifts"][0])["eligible_and_available"]
+    view["_duty_programmes"][uid("one")]["active"] = True
+    for duty in view["shifts"]:
+        duty["type_snapshot"]["definition"]["requirements"][0].update(minimum=0, target=1)
+    for result in (cp_sat.generate(deepcopy(view), 5, 1, deterministic=True), generation.generate(deepcopy(view), 5)):
+        assert {row["shift_id"] for row in result["additions"]} == {uid("d0")}

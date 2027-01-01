@@ -37,7 +37,7 @@ _KNOWN_SCOPE_KEYS = frozenset({
 })
 _SNAPSHOT_FACT_KEYS = (
     'organisation', 'workspace', 'people', 'memberships', 'grants', 'rotations',
-    'programme_memberships', 'eligibilities', 'availability', 'categories', 'capabilities',
+    'programme_memberships', 'eligibilities', 'rotation_type_service_grants', 'availability', 'categories', 'capabilities',
     'programmes', 'cohorts', 'rotation_types',
     'locations', 'types', 'services', 'date_sets', 'tags', 'mentorships', 'policies',
     '_duty_categories', '_duty_capabilities', '_duty_programmes', '_duty_places', '_current_safety_scope_inputs',
@@ -1393,7 +1393,7 @@ def rule_holds(data, person_id, shift, a, b, *, rotation_at=None, at_start=NOTHI
                 and valid_dates(data.get(definitions, {}).get(r[key], {'active': False}), held_a, held_b, zone)}
 
     def current_rotation(row):
-        cohort = data.get('cohorts', {}).get(row['cohort_id'], {'active': False})
+        cohort = data.get('cohorts', {}).get(row.get('cohort_id'), {'active': False})
         programme = data.get('programmes', {}).get(cohort.get('programme_id'), {'active': False})
         return (valid_dates(row, start_a, start_b, zone) and valid_dates(cohort, start_a, start_b, zone)
                 and (not cohort.get('programme_id') or valid_dates(programme, start_a, start_b, zone)))
@@ -1508,7 +1508,10 @@ def rule_holds(data, person_id, shift, a, b, *, rotation_at=None, at_start=NOTHI
         if field == 'programme_ids':
             return dated('programme_memberships', 'programme_id', 'programmes')
         if field == 'eligible_service_ids':  # clinics the person may work throughout [a, b)
-            return {r['service_id'] for r in person_rows(data, 'eligibilities', person_id) if valid_dates(r, held_a, held_b, zone)}
+            services = {r['service_id'] for r in person_rows(data, 'eligibilities', person_id)
+                        if valid_dates(r, held_a, held_b, zone)}
+            services.update(v.rotation_grant_services(data, person_id, held_a, held_b, rotation_at=rotation_at))
+            return services
         if field == 'rotation_type_ids':
             return {r['rotation_type_id'] for r in person_rows(data, 'rotations', person_id)
                     if r.get('rotation_type_id') and current_rotation(r)
@@ -4124,6 +4127,7 @@ def _duty_reading(data, scopes, department_id):
                'override_setup': override_setup,
                # Precedence between lines, roles and live safety records are looked up for the person who is asked about.
                'shared': (not relative and fields <= _WITNESS_ROWS.keys() | {'person_ids', 'tags', 'capability_ids'}
+                          and not ('eligible_service_ids' in fields and data.get('rotation_type_service_grants'))
                           and not any(item.get('_current_safety_scope') for item in scopes)),
                'choices': None}
     if key is not None:

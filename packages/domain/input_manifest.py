@@ -489,7 +489,15 @@ def required_programmes(data, shifts, people=None):
     from .validation import _effective_type_definition_view
     if not (held := {row['programme_id'] for row in data.get('programme_memberships', ()) if people is None or row['person_id'] in people}):
         return set()
-    named, department = set(), data.get('department') or {}
+    # A rotation can require a live programme even when the duty does not.
+    grants = data.get('rotation_type_service_grants') or ()
+    named = {grant.get('programme_id') for grant in grants}
+    if grants:
+        types = {grant['rotation_type_id'] for grant in grants}
+        cohorts = data.get('cohorts') or {}
+        named.update(cohorts.get(row.get('cohort_id'), {}).get('programme_id')
+                     for row in data.get('rotations', ()) if row.get('rotation_type_id') in types)
+    department = data.get('department') or {}
     wide = any((department.get(key) or {}).get('programme_required_category_ids') for key in ('generation_defaults', 'display_settings'))
     if wide or department.get('programme_required_category_ids'):
         return held

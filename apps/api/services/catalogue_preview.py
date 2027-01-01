@@ -613,6 +613,8 @@ def evaluate_preview(prepared, *, project_validation=None):
             "before_warning_count": previous["warning_count"], "after_warning_count": proposed["warning_count"],
             "introduced": [f for key, f in new_findings.items() if key in introduced],
             "resolved": [f for key, f in old_findings.items() if key in resolved],
+            # Visible totals group issues, but these lists compare distinct outcomes, excluding re-citations.
+            **({"introduced_count": len(introduced), "resolved_count": len(resolved)} if project_validation else {}),
             "recited": [*recited_findings(old, new), *recited_findings(equivalent, new)],
             **({"proposed_validation": proposed, "before_quota_report": previous.get("quota_report")}
                if project_validation else {}),

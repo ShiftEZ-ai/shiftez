@@ -130,6 +130,8 @@ def test_new_set_changes_all_set_restrictions_and_binds_linked_drafts(h, op, cha
         result = preview(h, cmd)
     assert result['before'] is None and not result['partial']
     impact = next(i for i in result['impacts'] if i['workspace_id'] == duty['workspace']['id'])
+    assert impact['introduced_count'] == (2 if changes == 'introduced' else 0)
+    assert impact['resolved_count'] == (2 if changes == 'resolved' else 0)
     assert {(f['code'], f['shift_id']) for f in impact[changes]} == {
         ('RESTRICTION', duty['shift_id']), ('COVERAGE_GAP', duty['shift_id'])}
     assert result['source_fingerprint'] == preview(h, cmd)['source_fingerprint']

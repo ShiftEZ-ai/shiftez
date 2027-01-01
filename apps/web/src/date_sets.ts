@@ -1,4 +1,5 @@
 import {formButton,isolate,el,badge,field,select,check,button,inlineCheck,note,notify,table,dateUnits,plural,labelOf,statusBadge,reportError,departmentToday,type Choice,CAPABILITY,attachHelp,helpButton,helpHeading} from './dom.js';
+import {REPEATS,HIJRI_PATTERN,type Repeat} from './date_set_entries.js';
 import {textFile} from './text_file.js';
 import {coverConfirmation} from './openers.js';
 import {couldntLoad,readFailed} from './dom.js';  // a failed read: refused (403) or an error with Retry (maintenance)
@@ -13,14 +14,11 @@ import {DATE_SET_IMPORT_CHARACTERS,type DateSetEntry,type ResolvedDateSetEntry} 
 
 /** Department date sets (Configuration › Holidays & dates off). Dates are worked out by the
  *  server's one resolver (packages/domain/date_sets.py, GET /api/date-sets/resolved): nothing here converts calendars. */
-type Repeat=NonNullable<DateSetEntry['repeat']>;
-const REPEATS:Record<Repeat,string>={once:'Once',yearly_gregorian:'Every year (Gregorian)',yearly_hijri:'Every year (Hijri, Umm al-Qura)'};
 /** The same, short, where the entry's name is beside it (Dates). */
 const SHORT:Record<Repeat,string>={once:'Once',yearly_gregorian:'Every year',yearly_hijri:'Every Hijri year'};
 const REPEAT_CHOICES:Choice[]=(Object.keys(REPEATS) as Repeat[]).map(value=>({value,label:REPEATS[value]}));
 /** Month names of the Hijri calendar, only to read a typed Hijri date back in words ("1 Shawwal"). */
 const HIJRI_MONTHS=['Muharram','Safar','Rabi al-Awwal','Rabi al-Thani','Jumada al-Ula','Jumada al-Akhirah','Rajab','Shaban','Ramadan','Shawwal','Dhu al-Qadah','Dhu al-Hijjah'];
-const HIJRI_PATTERN='\\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|30)';
 const hijriWords=(d:string)=>{const m=/^(\d{4})-(\d{2})-(\d{2})$/.exec(d);return m&&HIJRI_MONTHS[Number(m[2])-1]?`${Number(m[3])} ${HIJRI_MONTHS[Number(m[2])-1]}`:'';};
 const addDays=(day:string,n:number)=>{const x=new Date(day+'T12:00:00Z');x.setUTCDate(x.getUTCDate()+n);return x.toISOString().slice(0,10);};
 const dayCount=(a:string,b:string)=>Math.round((Date.parse(b)-Date.parse(a))/864e5)+1;

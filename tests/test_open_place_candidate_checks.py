@@ -10,6 +10,7 @@ from packages.domain.validation import evaluate, finding_observations
 from .test_fix_list_open_place_limits import _policy, _snapshot, _uid
 
 OPEN = _uid('open')
+PEER = _uid('peer')
 TYPE = _uid('type-sat-clinic')
 SERVICE = _uid('service-sat-clinic')
 OTHER = _uid('other-service')
@@ -53,7 +54,7 @@ def test_assignment_ceiling_cannot_bind_no_candidate_trial(cap, monkeypatch):
     assert not trials
 
 
-def _shared(kind):
+def _shared(kind, *, peer_id=PEER, peer_start=START):
     # One person can cover the morning but has protected time in the afternoon.
     # Their existing duty counts by override until the trial double-books them.
     lead = kind == 'lead'
@@ -64,9 +65,9 @@ def _shared(kind):
         })
     else:
         policy = _policy('Pooled cover', {'kind': 'minimum_cover', 'minimum': 1, 'aggregation': 'service_group'},
-                         scope={'service_ids': [SERVICE, OTHER]})
+                         scope={'service_ids': [OTHER] if kind == 'peer-only' else [SERVICE, OTHER]})
     data = _snapshot(
-        shifts=[{**DUTY, 'id': _uid('peer'), 'service_ids': [OTHER], 'people': [PERSON]}, DUTY],
+        shifts=[{**DUTY, 'id': peer_id, 'start': peer_start, 'service_ids': [OTHER], 'people': [PERSON]}, DUTY],
         policies=[policy],
         extra_services=[(OTHER, 'Other')],
         availability=[{'id': _uid('away'), 'person_id': PERSON, 'kind': 'protected_time',
@@ -83,11 +84,8 @@ def _shared(kind):
     return data
 
 
-@pytest.mark.parametrize('kind', ['lead', 'pooled'])
-def test_concurrent_duty_loses_credit_on_double_booking(kind):
-    data = _shared(kind)
-    blocks = _cause(data)['limit_blocks']
-    assert blocks == {
+def _shared_blocks(kind):
+    return {
         'eligible_people': 1,
         'limits': [
             {'name': 'Another duty at this time', 'rule_id': None, 'personal': False, 'count': 1},
@@ -95,6 +93,50 @@ def test_concurrent_duty_loses_credit_on_double_booking(kind):
             {'name': 'Unavailability', 'rule_id': None, 'personal': False, 'count': 1},
         ],
     }
+
+
+@pytest.mark.parametrize('kind', ['lead', 'pooled'])
+def test_concurrent_duty_loses_credit_on_double_booking(kind):
+    assert _cause(_shared(kind))['limit_blocks'] == _shared_blocks(kind)
+
+
+@pytest.mark.parametrize('peer_id', ['00000000-0000-4000-8000-000000000001', 'ffffffff-ffff-4fff-8fff-ffffffffffff'])
+@pytest.mark.parametrize('kind', ['lead', 'pooled', 'peer-only'])
+def test_staggered_override_loss_follows_the_shared_finding_anchor(kind, peer_id):
+    data = _shared(kind, peer_id=peer_id, peer_start='2026-10-17T07:00:00+02:00')
+    _assert_shared_loss(data, kind, peer_id if kind == 'peer-only' else min(peer_id, OPEN))
+
+
+def test_selected_third_duty_reports_lost_cover_without_its_existing_shortfall():
+    data = _shared('pooled', peer_start='2026-10-17T07:00:00+02:00')
+    anchor = _uid('selected')
+    data['shifts'].append(dict(data['shifts'][1], id=anchor, service_ids=[OTHER]))
+    data['focus_ids'].append(anchor)
+    data['generation_session_ids'] = [anchor]
+    assert any(row['code'] == 'COVERAGE_GAP' and row['shift_id'] == anchor
+               for row in finding_observations(evaluate(data, explain_findings=False)))
+    _assert_shared_loss(data, 'pooled', anchor)
+
+
+def _assert_shared_loss(data, kind, anchor):
+    before = deepcopy(data)
+    trial = deepcopy(data)
+    trial['shifts'][1]['participants'] = [
+        dict(data['shifts'][0]['participants'][0], id=_uid('candidate'), shift_id=OPEN, start=START,
+             team_lead=False, override_reason=None),
+    ]
+    changes = candidate_evidence.new_candidate_findings(
+        evaluate(data, explain_findings=False), evaluate(trial, explain_findings=False),
+    )
+    code = 'LEAD_GAP' if kind == 'lead' else 'SCOPED_COVERAGE_GAP'
+    assert {row['shift_id'] for row in changes if row['code'] == code and row['severity'] == 'error'} == {anchor}
+    gaps = [row for row in finding_observations(evaluate(data))
+            if row['code'] == 'COVERAGE_GAP' and row['shift_id'] == OPEN]
+    assert gaps
+    for gap in gaps:
+        assert gap['cause']['code'] == 'unfilled'
+        assert gap['cause']['limit_blocks'] == _shared_blocks(kind)
+    assert data == before
 
 
 def _worked(day, *people):
@@ -183,7 +225,7 @@ def test_revoked_grant_lets_one_of_two_otherwise_identical_people_cover():
 
 def test_service_cap_includes_overlapping_peer():
     data = _snapshot(
-        ('A', 'B'), shifts=[DUTY, {**DUTY, 'id': _uid('peer'), 'people': [PERSON]}],
+        ('A', 'B'), shifts=[DUTY, {**DUTY, 'id': PEER, 'people': [PERSON]}],
         policies=[_cap(), _policy('Service capacity', {
             'kind': 'maximum_participants', 'aggregation': 'service', 'maximum': 1,
         })],

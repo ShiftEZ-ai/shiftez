@@ -1151,6 +1151,7 @@ class FindingCauses:
         if not has_unfilled:
             return findings
 
+        from .assignment_override import has_override_reason
         from .candidate_evidence import (
             candidate_evidence,
             new_candidate_findings,
@@ -1181,6 +1182,7 @@ class FindingCauses:
             supervision_commitments,
             within_dates,
         )
+        from .validation_scope import affected_sessions
 
         check = self.data.get('_check_budget', lambda: None)
         check()
@@ -1798,10 +1800,16 @@ class FindingCauses:
                 return keys
             mine = duties.get(pid, ())
             start, end = live_times[sid]
-            # Keep full session validation on fallback. A double booking can invalidate
-            # an existing override on a peer and reduce pooled cover.
+            # A double booking voids a reason for the whole other duty. Any duty
+            # overlapping that one may report its shared gap, even outside the target's pool.
+            reasoned = [row for row, part, a, b in mine if a < end and start < b and has_override_reason(part)]
+            session_focus = {sid}
+            if reasoned:
+                session_focus.update(affected_sessions(
+                    live, reasoned, spans=((a, b, other_id) for other_id, (a, b) in live_times.items()),
+                ))
             needs_session_check = (
-                bool(assignment_caps) or (pooled_for is not None and bool(pooled_for(shift)))
+                bool(reasoned) or bool(assignment_caps) or (pooled_for is not None and bool(pooled_for(shift)))
                 or _needs_session_check(shift, definition, pid)
             )
 
@@ -1810,7 +1818,8 @@ class FindingCauses:
             quota_facts = state['quota_facts']
             quota_cache = state['quota_cache']
             trial_cache = state['trial_cache']
-            session_cache = state['session_cache']
+            # An unchanged anchor can read a peer's changed override outside the target's hours.
+            session_cache = None if reasoned else state['session_cache']
             policy_applies_cache = state['policy_applies_cache']
             setup_cache = state['setup_cache']
 
@@ -1830,8 +1839,10 @@ class FindingCauses:
                 if rel_order_groups else ()
             )
             keep = [row for row in live
-                    if row['id'] in near or row['id'] in own or row['id'] == sid or row['id'] in order_sids]
+                    if row['id'] in near or row['id'] in own or row['id'] in session_focus or row['id'] in order_sids]
             trial_focus = [sid, *before, *after]
+            if reasoned:
+                trial_focus.extend(sorted(session_focus.difference(trial_focus)))
             trial_keep_ids = {row['id'] for row in keep}
             cached_order_override = (
                 {'_mandatory_order_groups': (set(trial_focus), trial_keep_ids, rel_order_groups)}
@@ -1839,7 +1850,7 @@ class FindingCauses:
             )
             quota_lo = (start.astimezone(zone) - timedelta(days=1)).date().isoformat()
             quota_hi = (end.astimezone(zone) + timedelta(days=1)).date().isoformat()
-            base_check = _baseline_for(sid, pid)
+            base_check = None if reasoned else _baseline_for(sid, pid)
 
             def _run_trial(cand):
                 participants = [*shift['participants'], cand]
@@ -1881,13 +1892,19 @@ class FindingCauses:
                     session_cache=session_cache,
                     trial_cache=trial_cache,
                     include_fairness_goals=has_mandatory_balance_goals,
-                    session_focus={sid},
+                    session_focus=session_focus,
                     _skip_rounds=True,
                 )
-                new = with_unresolved_quotas(new_candidate_findings(base_check, trial), trial, base_check)
-                errors = [row for row in new if row.get('severity') == 'error']
-                if errors and (
-                    has_amendment_scope
+                # The target/person baseline omits peer findings. Compare those trials
+                # directly with the unchanged schedule using exactly the same focus.
+                errors = []
+                if base_check is not None:
+                    new = with_unresolved_quotas(new_candidate_findings(base_check, trial), trial, base_check)
+                    errors = [row for row in new if row.get('severity') == 'error']
+                    if not errors:
+                        return []
+                if (
+                    base_check is None or has_amendment_scope
                     or any(other_sid not in data_focus_set for other_sid in (*before, *after))
                     or any(row.get('person_id') != pid and row.get('shift_id') != sid for row in errors)
                 ):
@@ -1922,7 +1939,7 @@ class FindingCauses:
                         session_cache=session_cache,
                         trial_cache=trial_cache,
                         include_fairness_goals=has_mandatory_balance_goals,
-                        session_focus={sid},
+                        session_focus=session_focus,
                         _skip_rounds=True,
                     )
                     errors = [

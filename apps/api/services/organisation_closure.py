@@ -23,7 +23,7 @@ from packages.contracts.tenancy import TABLES as TENANCY_TABLES
 from packages.domain.time import aware
 
 from .audit_log import secret_field
-from .closure_protection import EVIDENCE_TABLES, PurgeIncomplete, purge_plan
+from .closure_protection import EVIDENCE_TABLES, InaccessibleScope, PurgeIncomplete, postgres_privileges, purge_plan
 from .organisation_settings import require_editor
 
 CLOSURE_DELETE_BATCH = 500
@@ -43,7 +43,7 @@ def _reason(error):
     # Never derive codes from statement text, parameters, driver messages or diagnostics.
     original = getattr(error, 'orig', error)
     state = getattr(original, 'sqlstate', None)
-    if type(state) is str and state == '42501':
+    if isinstance(error, InaccessibleScope) or (type(state) is str and state == '42501'):
         return _Reason.DENIED
     if type(state) is str and state == '55P03':
         return _Reason.BUSY
@@ -273,6 +273,7 @@ def _fence(db):
     """Cover non-serialized job writers too. Never wait on a live writer or use a partial fence."""
     connection = db.connection()
     if connection.dialect.name == 'postgresql':
+        postgres_privileges(db)
         quote = connection.dialect.identifier_preparer.format_table
         names = sorted(quote(t) for t in m.Base.metadata.tables.values() if TENANCY_TABLES[t.name].owner.kind == 'organisation')
         connection.exec_driver_sql('LOCK TABLE ' + ', '.join(names) + ' IN SHARE ROW EXCLUSIVE MODE NOWAIT')
@@ -344,7 +345,7 @@ def purge_one(engine, *, organisation_id, now=None, deadline=None):
                 raise PurgeIncomplete()
             try:
                 _fence(db)
-            except SQLAlchemyError as error:
+            except (InaccessibleScope, SQLAlchemyError) as error:
                 raise _failure('purge', 'fence', error) from None
             if _snapshot(db, organisation_id, row.exported_at)[1] != row.export_artifact:
                 return _block(db, row, 'verified_export_stale')
@@ -412,7 +413,7 @@ def _artifact_cleared(db, row, organisation_id, *, replacing=False):
     try:
         with db.begin_nested():
             _fence(db)
-    except SQLAlchemyError as error:
+    except (InaccessibleScope, SQLAlchemyError) as error:
         failure = _failure('replacement' if replacing else 'retention_expiry', 'fence', error)
         if failure.reason in (_Reason.DENIED, _Reason.BUSY):
             return False
@@ -440,6 +441,13 @@ def _require_replacement(db, actor, row, action):
     org = actor.organisation_id
     allowed = _consistent(db, row, org) and (
         _already_expired(db, row) if row.export_artifact is None else _artifact_cleared(db, row, org, replacing=True))
+    # Without a retained blob there is no artifact fence before the next snapshot.
+    if allowed and row.export_artifact is None and db.connection().dialect.name == 'postgresql':
+        try:
+            postgres_privileges(db)
+        except InaccessibleScope as error:
+            _failure('replacement', 'preflight', error)
+            allowed = False
     require(allowed, 'CLOSURE_EXPORT_PROTECTED', 'The previous export cannot be replaced', 409)
     if row.export_artifact is not None:
         _event(db, row, 'export_replaced', actor.identity_id, replacement=action, **_artifact_evidence(row))

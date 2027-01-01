@@ -555,6 +555,83 @@ def test_closure_runtime_fence_denial_preserves_even_an_empty_tenant(runtime, mo
             assert [(e.action, e.detail) for e in events] == [('blocked', {'reason': 'purge_privilege_denied'})]
 
 
+@pytest.mark.postgres_fresh
+@pytest.mark.parametrize('runtime', ['api', 'worker'], indirect=True)
+def test_closure_never_touches_an_unreadable_cascading_child(pg, runtime, monkeypatch, caplog):
+    from datetime import timedelta
+    from hashlib import sha256
+    from types import SimpleNamespace
+
+    from sqlalchemy import Column, ForeignKey, Table, event, select
+
+    from apps.api import models as m
+    from apps.api.db import organisation_engine, transaction
+    from apps.api.errors import Problem
+    from apps.api.services import organisation_closure as closure
+    from packages.contracts import tenancy
+
+    monkeypatch.setattr(closure, '_writers_ready', lambda: True)
+    monkeypatch.setattr(closure, 'require_editor', lambda *_: None)
+    monkeypatch.setattr(closure, '_hold_guard', lambda: lambda *_: True)
+    monkeypatch.setattr(closure, '_retained_guard', lambda: lambda *_: True)
+    org, department = pg.seed['organisation_id'], pg.seed['department_id']
+    actor = SimpleNamespace(organisation_id=org, identity_id=pg.seed['identities']['admin'])
+    engine = runtime.app.state.engine
+    bound = organisation_engine(engine, org)
+    now, artifact = m.now(), b'synthetic retained export'
+    due = now + timedelta(days=1)
+    with transaction(bound, write=True) as db:
+        closure.postgres_privileges(db)
+        db.add(m.OrganisationClosure(organisation_id=org, requested_by=actor.identity_id, reason='Synthetic',
+                                     purge_at=now, retention_until=due))
+
+    # Create after role provisioning in the disposable clone. Only the fixture owner has access.
+    child = Table('synthetic_child', m.Base.metadata,
+                  Column('department_id', ForeignKey('departments.id', ondelete='CASCADE'), primary_key=True))
+    monkeypatch.setitem(tenancy.TABLES, child.name, tenancy.Table(tenancy.DEPARTMENT))
+    statements = []
+
+    def capture(_conn, _cursor, statement, *_):
+        statements.append(statement.lower().strip())
+
+    event.listen(engine, 'before_cursor_execute', capture)
+    try:
+        with pg.app.state.engine.begin() as owner:
+            child.create(owner)
+            owner.execute(child.insert().values(department_id=department))
+        with transaction(bound) as db:
+            assert db.scalar(text("SELECT has_table_privilege(:table, 'SELECT')"), {'table': child.name}) is False
+            with pytest.raises(closure.InaccessibleScope):
+                closure.purge_plan(db, org, closure._tenant_tables(db), closure._predicate)
+        caplog.clear()
+        with pytest.raises(Problem) as refused, closure.write_transaction(bound) as db:
+            closure.export(db, actor)
+        assert refused.value.code == 'CLOSURE_EXPORT_PROTECTED'
+        with transaction(bound, write=True) as db:
+            row = db.scalar(closure._closure(org))
+            row.exported_at, row.export_sha256, row.export_artifact = now, sha256(artifact).hexdigest(), artifact
+        assert not closure.purge_one(engine, organisation_id=org, now=now)
+        assert not closure._expire_retained(engine, org, now=due)
+        with pytest.raises(Problem) as refused, closure.write_transaction(bound) as db:
+            closure.export(db, actor)
+        assert refused.value.code == 'CLOSURE_EXPORT_PROTECTED'
+        assert [(r.operation, r.phase, r.reason) for r in caplog.records if r.name == closure.__name__] == [
+            ('replacement', 'preflight', 'privilege_denied'), ('purge', 'fence', 'privilege_denied'),
+            ('retention_expiry', 'fence', 'privilege_denied'), ('replacement', 'fence', 'privilege_denied')]
+        assert sum('pg_catalog.pg_class' in sql and 'has_table_privilege' in sql for sql in statements) == 5
+        assert not any(child.name in sql or sql.startswith(('lock table', 'delete ')) for sql in statements)
+        with transaction(bound) as db:
+            row = db.scalar(closure._closure(org))
+            assert (row.state, row.revision, row.export_artifact, row.deleted_counts) == ('blocked', 2, artifact, None)
+            assert db.scalar(select(m.OrganisationClosureEvent.detail).filter_by(organisation_id=org)) == {
+                'reason': 'purge_privilege_denied'}
+        with pg.app.state.engine.connect() as owner:
+            assert owner.scalar(select(child.c.department_id)) == department
+    finally:
+        event.remove(engine, 'before_cursor_execute', capture)
+        m.Base.metadata.remove(child)
+
+
 def test_closure_runtime_delete_denied_without_review_decisions_or_swap_events(runtime, monkeypatch, caplog):
     """Exercise the separate DELETE boundary directly. The full fence already refuses both logins."""
     from datetime import timedelta

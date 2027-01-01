@@ -174,8 +174,57 @@ def test_unknown_installed_table_cannot_be_silently_excluded(monkeypatch):
     tables = m.Base.metadata.tables
     inspector = SimpleNamespace(get_table_names=lambda: [*tables, 'alembic_version', 'unexpected'])
     monkeypatch.setattr(protection, 'inspect', lambda _: inspector)
-    db = SimpleNamespace(connection=lambda: None)
+    db = SimpleNamespace(connection=lambda: SimpleNamespace(dialect=SimpleNamespace(name='sqlite')))
     scoped = {name: t for name, t in tables.items()
               if protection.TABLES[name].owner.kind == 'organisation' and name not in protection.EVIDENCE_TABLES}
     with pytest.raises(closure.PurgeIncomplete):
         protection._check_guards(db, scoped)
+
+
+def _catalog(privileges):
+    from sqlalchemy.dialects.postgresql import dialect
+
+    statements = []
+    connection = SimpleNamespace(dialect=dialect(), exec_driver_sql=statements.append)
+
+    def execute(query):
+        statements.append(str(query))
+        assert 'has_table_privilege' in statements[-1]
+        return [(name, *rights) for name, rights in privileges.items()]
+
+    return SimpleNamespace(info={'rota_organisation_id': 'org'}, connection=lambda: connection,
+                           execute=execute), statements
+
+
+@pytest.mark.parametrize('change', ['unreadable', 'unknown', 'missing', 'extra', 'unknown_delete'])
+def test_unproven_scope_stops_before_lock_or_key_read_even_for_ownership_cascade(change):
+    child = m.ShiftService.__table__
+    assert protection.TABLES[child.name].owner.parents == (('shift_id', 'shifts'),)
+    assert any(fk.ondelete == 'CASCADE' and fk.referred_table.name == 'shifts' for fk in child.foreign_key_constraints)
+    rights = dict.fromkeys(protection.TABLES, (True, True))
+    if change == 'extra':
+        rights['unexpected'] = (True, True)
+    elif change == 'missing':
+        del rights[child.name]
+    else:
+        rights[child.name] = {'unreadable': (False, True), 'unknown': (None, False),
+                              'unknown_delete': (True, None)}[change]
+    db, statements = _catalog(rights)
+    with pytest.raises(closure.PurgeIncomplete) as failure:
+        closure._fence(db)
+    assert closure._reason(failure.value) == 'privilege_denied'
+    assert len(statements) == 1
+    with pytest.raises(closure.PurgeIncomplete) as failure:
+        protection.purge_plan(db, 'org', closure._tenant_tables(db), closure._predicate)
+    assert closure._reason(failure.value) == 'privilege_denied'
+    assert len(statements) == 2
+
+
+def test_readable_evidence_stays_in_the_complete_postgres_fence():
+    rights = dict.fromkeys(protection.TABLES, (True, True))
+    rights['audit_events'] = (True, False)
+    db, statements = _catalog(rights)
+    closure._fence(db)
+    _, lock = statements
+    names = sorted(name for name, policy in protection.TABLES.items() if policy.owner.kind == 'organisation')
+    assert lock == 'LOCK TABLE ' + ', '.join(names) + ' IN SHARE ROW EXCLUSIVE MODE NOWAIT'

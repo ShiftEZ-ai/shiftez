@@ -15,6 +15,10 @@ class PurgeIncomplete(RuntimeError):
     """The tenant could not be completely deleted, so closure must remain blocked."""
 
 
+class InaccessibleScope(PurgeIncomplete):
+    """The installed role cannot prove access to the complete tenant scope."""
+
+
 class Plan(NamedTuple):
     owned: dict[str, set[tuple]]
     protected: dict[str, set[tuple]]
@@ -47,28 +51,49 @@ def _sqlite_guards(db, activity):
                 yield table, name
 
 
+def postgres_privileges(db):
+    """Check the same relations unqualified SQL will reach. Ownership cascades cannot prove access."""
+    installed, denied = set(), set()
+    for name, readable, deletable in db.execute(text("""
+        SELECT relname, pg_table_is_visible(oid) AND has_table_privilege(oid, 'SELECT'),
+               has_table_privilege(oid, 'DELETE')
+        FROM pg_catalog.pg_class WHERE relnamespace=current_schema()::regnamespace
+          AND relkind IN ('r','p','f') AND relname <> 'alembic_version'
+    """)):
+        installed.add(name)
+        policy = TABLES.get(name)
+        if policy is None or policy.owner.kind not in ('platform', 'organisation'):
+            raise InaccessibleScope()
+        if policy.owner.kind == 'platform' and name != m.Identity.__tablename__:
+            continue
+        if readable is not True or type(deletable) is not bool:
+            raise InaccessibleScope()
+        if not deletable:
+            denied.add(name)
+    if installed != TABLES.keys() or m.Base.metadata.tables.keys() != TABLES.keys():
+        raise InaccessibleScope()
+    return denied
+
+
 def _check_guards(db, tables):
     connection = db.connection()
-    installed = set(inspect(connection).get_table_names()) - {'alembic_version'}
     expected = {name for name, policy in TABLES.items() if policy.owner.kind == 'organisation'} - EVIDENCE_TABLES
-    if (installed != TABLES.keys() or tables.keys() != expected
-            or any(policy.owner.kind not in ('platform', 'organisation') for policy in TABLES.values())):
+    if tables.keys() != expected or any(policy.owner.kind not in ('platform', 'organisation') for policy in TABLES.values()):
         raise PurgeIncomplete()
     if connection.dialect.name == 'sqlite':
+        if set(inspect(connection).get_table_names()) - {'alembic_version'} != TABLES.keys():
+            raise PurgeIncomplete()
         guards = _sqlite_guards(db, tables['session_activity'])
         suffix = '_delete_guard'
         denied = set()
     elif connection.dialect.name == 'postgresql':
+        denied = postgres_privileges(db)
         guards = db.execute(text("""
             SELECT c.relname, t.tgname FROM pg_trigger t JOIN pg_class c ON c.oid=t.tgrelid
             WHERE c.relnamespace=current_schema()::regnamespace AND NOT t.tgisinternal
               AND t.tgenabled IN ('O', 'A') AND (t.tgtype & 8) <> 0
         """))
         suffix = '_guard'
-        denied = set(db.scalars(text("""
-            SELECT relname FROM pg_class WHERE relnamespace=current_schema()::regnamespace
-              AND relkind IN ('r','p') AND NOT has_table_privilege(oid, 'DELETE')
-        """)))
     else:
         raise PurgeIncomplete()
     found = Counter()

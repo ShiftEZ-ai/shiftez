@@ -420,6 +420,33 @@ def test_linked_work_is_allocated_once_and_releases_the_flexible_minimum(swap):
             'First': (1, 0, 0), 'Second': (1, 1, 1)}
 
 
+@pytest.mark.parametrize('independent', [True, False])
+@pytest.mark.parametrize('issued', [False, True])
+def test_earlier_draft_stays_tentative_until_issued_for_each_credited_minimum(independent, issued):
+    data = overlapping([4, 6, 8], independent=independent)
+    # Only First can use day 4. Both minima can use the direct predecessor's duty on day 6.
+    data['date_sets'][uid('second')]['entries'] = [span(5, 10)]
+    data['workspace']['starts_on'] = on(7)
+    oldest, direct, current = data['shifts']
+    oldest['workspace_id'], direct['workspace_id'] = uid('oldest'), uid('direct')
+    current['participants'] = []
+    data['focus_ids'] = [current['id']]
+    data['context_draft'] = {'id': direct['workspace_id'], 'content_revision': 2, 'starts_on': on(5), 'ends_on': on(7)}
+    if issued:
+        data['quota_context']['publications'] = [
+            {'workspace_id': oldest['workspace_id'], 'publication_id': uid('issued'), 'sequence': 1}]
+    else:
+        data['context_draft']['history'] = [
+            {'id': oldest['workspace_id'], 'content_revision': 1, 'starts_on': on(0), 'ends_on': on(5)}]
+
+    report = evaluate(data)['quota_report']
+    assert report['complete'] and len(report['rows']) == 2
+    first = 1 if independent else 2
+    assert {r['policy_name']: (r['actual'], r['proration']['commitments'],
+            r['proration'].get('tentative_commitments', 0)) for r in report['rows']} == {
+        'First': (first, first, first - int(issued)), 'Second': (1, 1, 1)}
+
+
 def test_solve_only_the_balance_after_linked_draft_commitments():
     data = rota([4, 5, 8, 9, 10])
     data['workspace']['starts_on'] = on(7)

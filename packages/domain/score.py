@@ -25,7 +25,8 @@ from .staffing_combinations import CODE as STAFFING_COMBINATION_TARGET
 
 # v10: bind weighted score parity, Fair share adjustments and scoped preference changes.
 # v15: weight overtime shares by locally observable, eligible offer hours that a live offer still holds (v14 is retired).
-VERSION = 'score-v15'
+# v16: count trainee places using the booked modes of both participants (#6254).
+VERSION = 'score-v16'
 CAP = 59
 COMPONENTS = ('coverage', 'rules', 'fairness', 'preferences', 'stability')
 SESSION_KINDS = {'minimum_cover', 'maximum_participants', 'staffing_combinations'}
@@ -844,7 +845,11 @@ def placement_effects(data, validation, shift_id, person_ids, options=None, *, b
     has_wishes = bool(wishes)
     out = {}
     session_cache, trial_cache = {}, {} if trial_cache is None else trial_cache
-    for pid in dict.fromkeys(person_ids):
+    candidates = dict.fromkeys(person_ids)
+    # Unlike trial_cache, these groups belong to just this check and its fixed rule tiers.
+    # In single-line batches, key verification paid off from the fifth distinct trial.
+    gap_keys = {} if len(candidates) >= 5 and (data.get('_partial') or {}).get('complete') else None
+    for pid in candidates:
         on = any(p['person_id'] == pid for p in shift['participants'])
         added = None if on else {
             'id': 'why-' + pid, 'shift_id': shift_id, 'person_id': pid, 'start': shift['start'], 'end': shift['end'],
@@ -860,7 +865,8 @@ def placement_effects(data, validation, shift_id, person_ids, options=None, *, b
             trial['_partial'] = {**data['_partial'], **edit_scope(data, [shift], [trial_shifts[shift_idx]], {pid})}
         moved_out = {}
         after = schedule_score(trial, evaluate(trial, session_cache=session_cache, trial_cache=trial_cache,
-                                               explain_findings=False), options, baseline=baseline, limit=0,
+                                               explain_findings=False, _placement_gap_keys=gap_keys),
+                               options, baseline=baseline, limit=0,
                                _wish_outcomes=moved_out if has_wishes else None)
         moved = moved_out if not has_wishes or moved_out else wish_outcomes(trial)
         out[pid] = {**(score_effect(base, after) if on else score_effect(after, base)),

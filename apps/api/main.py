@@ -5028,7 +5028,10 @@ def create_app(settings: Settings | None = None, engine=None):
                     db, actor, job_status, workspace_id=workspace_id, status=status, offset=offset, limit=limit)
                 return {"jobs": jobs, "limit": limit, "offset": offset, "has_more": has_more,
                         "generation_capability": generation_manifest() if settings.generation_engine == "cp_sat" else MANIFEST}
-            found = db.execute(select(m.Job, superseded_flag(db, m.Job), expired_validation(db, now),
+            # Only succeeded generations need the correlated searches for newer runs.
+            succeeded_run = and_(m.Job.kind == 'generation', m.Job.status == 'succeeded')
+            is_superseded = case((succeeded_run, superseded_flag(db, m.Job)), else_=False)
+            found = db.execute(select(m.Job, is_superseded, expired_validation(db, now),
                                       result_state_column(db), reconciliation_column(), *([] if conditional else history_versions(db)))
                 .options(load_only(*history_fields)).where(*history_filters)
                 .order_by(m.Job.created_at.desc(), m.Job.seq.desc()).offset(offset).limit(limit + 1)).all()
@@ -5042,8 +5045,7 @@ def create_app(settings: Settings | None = None, engine=None):
             rows = [item[0] for item in found]
             expired = {row.id for row, _, timed_out, *_ in found if timed_out}
             projections = projected_job_metadata(db, [(row, state, receipt) for row, _, _, state, receipt, *_ in found[:limit]])
-            superseded = {row.id for row, flag, *_ in found
-                          if flag and row.kind == 'generation' and row.status == 'succeeded'}
+            superseded = {row.id for row, flag, *_ in found if flag}
             deferred = {row.id: True if row.read_metadata is None and row.status in {'queued', 'running'} else None
                         for row in rows}
             workspaces = {w.id: w for w in db.scalars(select(m.Workspace).where(

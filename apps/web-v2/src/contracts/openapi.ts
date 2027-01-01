@@ -89,11 +89,15 @@ export type Conditions_Output = { "conditions": Array<Condition | Conditions_Out
 export type ConflictingPlacement = { "addition_indexes": Array<number>; "bundle_id": string; "code": string; "current"?: { [key: string]: unknown; } | null; "findings"?: Array<{ [key: string]: unknown; }>; "launch"?: { [key: string]: unknown; } | null; "person_ids"?: Array<string>; "removal_indexes": Array<number>; "shift_id": string; };
 export type ConsoleBuild = { "commit": string | null; "deployed_release_id": string; "image_digest": string | null; "version": string; };
 export type ConsoleDelivery = { "due": number; "failed_enqueued_24h": number; "lag_seconds": number | null; "retrying": number; };
+export type ConsoleJob = { "attempts": number; "created_at": string; "elapsed_seconds": number | null; "id": string; "kind": "validation" | "generation" | "feasibility" | "fill_options"; "status": "queued" | "running" | "succeeded" | "failed" | "cancelled" | "applied" | "unknown"; };
+export type ConsoleJobPage = { "jobs": Array<ConsoleJob>; "next_cursor": string | null; };
+export type ConsoleJobTrace = { "job": ConsoleJob; "preceding_revisions": Array<ConsoleRevision>; "preparation_seconds": number | null; "queue_delay_seconds": number | null; "request_preparation_seconds": number | null; "revisions_truncated": boolean; "search_seconds": number | null; "window_hours": number; "worker_release": string | null; };
 export type ConsoleJobs = { "expired_running_job_leases": number; "failed_jobs_24h": number; "jobs_waiting_for_recovery": number; "oldest_queued_job_age_seconds": number | null; "queued": number; "running": number; "running_jobs_without_lease_start": number; };
 export type ConsoleOrganisation = { "delivery": ConsoleDelivery; "id": string; "jobs": ConsoleJobs; "paused": boolean; "plan": ConsolePlan | null; };
 export type ConsoleOverview = { "build": ConsoleBuild; "database_backend": "sqlite" | "postgresql"; "environment": "development" | "test" | "production"; "next_after_id": string | null; "observed_at": string; "operational_faults": { [key: string]: number; }; "organisations": Array<ConsoleOrganisation>; "rate_limits": ConsoleRateLimits; "worker_state": ConsoleWorkerState; };
 export type ConsolePlan = { "plan_id": string | null; "status": "none" | "trial" | "trial_ended" | "active" | "ended"; "usage": PlanUsages; };
 export type ConsoleRateLimits = { "active_counters": number; "peak_hits": number; };
+export type ConsoleRevision = { "action": "policy.activate" | "policy.retire" | "policy.restore" | "rule.catalogue.activate" | "rule.catalogue.retire" | "department.settings" | "planning.settings" | "planning.settings.rollback" | "score.settings" | "score.settings.rollback" | "catalogue.create" | "catalogue.update" | "catalogue.bulk_update" | "catalogue.undo_create"; "created_at": string; "department_revision": number | null; "event_id": string; };
 export type ConsoleWorkerState = { "worker_health": "healthy" | "unknown"; "worker_health_reason": "never_seen" | "stale" | "unreported_version" | null; "worker_last_seen_age_seconds": number | null; "worker_liveness": "running" | "not_responding" | "never_seen"; "workers_running": number; };
 export type ContactDialPart = { "dial_target"?: string | null; "value": string; };
 export type ContinuationPreview = { "earlier_revision": number; "later_revision": number; "solver_status": "OPTIMAL" | "FEASIBLE" | "INFEASIBLE" | "UNKNOWN" | "MODEL_INVALID"; "status": "feasible" | "requirements_conflict" | "inconclusive"; };
@@ -722,6 +726,12 @@ export interface ApiPaths {
   };
   "/api/conditions/resolve-operands": {
     POST: { parameters: Array<{ [key: string]: unknown; }>; request: ConditionResolveBatchInput; response: ConditionResolveBatchResult | HTTPValidationError; };
+  };
+  "/api/console/organisations/{organisation_id}/jobs": {
+    GET: { parameters: Array<{ [key: string]: unknown; }>; request: undefined; response: ConsoleJobPage | HTTPValidationError; };
+  };
+  "/api/console/organisations/{organisation_id}/jobs/{job_id}": {
+    GET: { parameters: Array<{ [key: string]: unknown; }>; request: undefined; response: ConsoleJobTrace | HTTPValidationError; };
   };
   "/api/console/overview": {
     GET: { parameters: Array<{ [key: string]: unknown; }>; request: undefined; response: ConsoleOverview | HTTPValidationError; };

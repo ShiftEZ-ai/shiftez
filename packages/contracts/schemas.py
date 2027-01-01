@@ -20,7 +20,7 @@ from .release_version import (
     validate_write_release_version,
 )
 from packages.domain.time import DEFAULT_TIME_ZONE
-from packages.domain.worker_contract import OUTBOX_STATES
+from packages.domain.worker_contract import JOB_STATES, OUTBOX_STATES
 
 ID = Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")]
 Sha256 = Annotated[str, StringConstraints(pattern=r'^[a-f0-9]{64}$')]
@@ -5399,7 +5399,48 @@ class PlanUsages(Schema):
 
 
 # One page bounds the number of separately RLS-bound organisation transactions per request.
-CONSOLE_LIMITS = {"organisations": 20}
+CONSOLE_LIMITS = {"organisations": 20, "jobs": 50, "trace_hours": 24, "trace_revisions": 20}
+WorkspaceJobKind = Literal["validation", "generation", "feasibility", "fill_options"]
+ConsoleJobOrder = Literal["newest", "slowest"]
+
+
+class ConsoleJob(Schema):
+    id: ID
+    kind: WorkspaceJobKind
+    status: Literal[*JOB_STATES, "unknown"]
+    created_at: AwareDatetime
+    attempts: int
+    elapsed_seconds: float | None
+
+
+class ConsoleJobPage(Schema):
+    jobs: list[ConsoleJob]
+    next_cursor: str | None
+
+
+CONSOLE_RULE_ACTIONS = ("policy.activate", "policy.retire", "policy.restore", "rule.catalogue.activate", "rule.catalogue.retire")
+CONSOLE_REVISION_ACTIONS = (*CONSOLE_RULE_ACTIONS, "department.settings", "planning.settings", "planning.settings.rollback",
+                            "score.settings", "score.settings.rollback", "catalogue.create", "catalogue.update",
+                            "catalogue.bulk_update", "catalogue.undo_create")
+
+
+class ConsoleRevision(Schema):
+    event_id: ID
+    action: Literal[*CONSOLE_REVISION_ACTIONS]
+    department_revision: int | None
+    created_at: AwareDatetime
+
+
+class ConsoleJobTrace(Schema):
+    job: ConsoleJob
+    queue_delay_seconds: float | None
+    request_preparation_seconds: float | None
+    preparation_seconds: float | None
+    search_seconds: float | None
+    worker_release: str | None
+    window_hours: int
+    preceding_revisions: list[ConsoleRevision]
+    revisions_truncated: bool
 
 
 class ConsoleBuild(Schema):
@@ -12093,7 +12134,7 @@ class JobInput(Schema):
     generation_options: GenerationOptions | None = None
     generation_scope: GenerationScope | None = Field(default=None, exclude_if=lambda value: value is None)
     workspace_id: ID
-    kind: Literal["validation", "generation", "feasibility", "fill_options"]
+    kind: WorkspaceJobKind
     session_ids: list[ID] = Field(default_factory=list, max_length=GENERATION_SESSION_LIMIT)
     repair_unavailable: bool = False
     repair_conflicts: bool = False

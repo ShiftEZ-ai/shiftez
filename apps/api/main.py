@@ -6007,6 +6007,19 @@ def create_app(settings: Settings | None = None, engine=None):
         from .services import operator_console
         return operator_console.overview(engine, lambda db: actor_for(request, db), settings, after_id=after_id, limit=limit)
 
+    @app.get("/api/console/organisations/{organisation_id}/jobs", response_model=s.ConsoleJobPage)
+    def console_jobs(request: Request, organisation_id: s.ID, sort: s.ConsoleJobOrder = "newest",
+                     cursor: str | None = Query(None, max_length=1000),
+                     limit: int = Query(s.CONSOLE_LIMITS["jobs"], ge=1, le=s.CONSOLE_LIMITS["jobs"])):
+        from .services import operator_console
+        return operator_console.jobs(engine, lambda db: actor_for(request, db), settings, organisation_id,
+                                     sort=sort, cursor=cursor, limit=limit)
+
+    @app.get("/api/console/organisations/{organisation_id}/jobs/{job_id}", response_model=s.ConsoleJobTrace)
+    def console_job_trace(request: Request, organisation_id: s.ID, job_id: s.ID):
+        from .services import operator_console
+        return operator_console.job_trace(engine, lambda db: actor_for(request, db), organisation_id, job_id)
+
     @app.get("/api/operations")
     def operations(request: Request, offset: int = 0, state: str | None = Query(None, max_length=200),
                    kind: str | None = Query(None, max_length=2000), q: str | None = Query(None, max_length=200),

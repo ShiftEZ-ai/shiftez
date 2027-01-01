@@ -1753,6 +1753,32 @@ export type ConsoleDelivery = {
   "failed_enqueued_24h": number;
 };
 
+export type ConsoleJob = {
+  "id": string;
+  "kind": "validation" | "generation" | "feasibility" | "fill_options";
+  "status": "queued" | "running" | "succeeded" | "failed" | "cancelled" | "applied" | "unknown";
+  "created_at": string;
+  "attempts": number;
+  "elapsed_seconds": number | null;
+};
+
+export type ConsoleJobPage = {
+  "jobs": Array<ConsoleJob>;
+  "next_cursor": string | null;
+};
+
+export type ConsoleJobTrace = {
+  "job": ConsoleJob;
+  "queue_delay_seconds": number | null;
+  "request_preparation_seconds": number | null;
+  "preparation_seconds": number | null;
+  "search_seconds": number | null;
+  "worker_release": string | null;
+  "window_hours": number;
+  "preceding_revisions": Array<ConsoleRevision>;
+  "revisions_truncated": boolean;
+};
+
 export type ConsoleJobs = {
   "queued": number;
   "oldest_queued_job_age_seconds": number | null;
@@ -1792,6 +1818,13 @@ export type ConsolePlan = {
 export type ConsoleRateLimits = {
   "active_counters": number;
   "peak_hits": number;
+};
+
+export type ConsoleRevision = {
+  "event_id": string;
+  "action": "policy.activate" | "policy.retire" | "policy.restore" | "rule.catalogue.activate" | "rule.catalogue.retire" | "department.settings" | "planning.settings" | "planning.settings.rollback" | "score.settings" | "score.settings.rollback" | "catalogue.create" | "catalogue.update" | "catalogue.bulk_update" | "catalogue.undo_create";
+  "department_revision": number | null;
+  "created_at": string;
 };
 
 export type ConsoleWorkerState = {
@@ -9738,7 +9771,7 @@ export const RUN_SUPERSEDED = "RUN_SUPERSEDED" as const;
 export const RULES_NOT_KNOWN = "Some rules this rota was checked with are not known." as const;
 export const LIVE_RECHECK_BASIS = "today's availability and safety rules" as const;
 export const DRAFT_CONFIG_DEFAULTS = {"safety_change": "stricter_only", "safety_use_default": "allowed", "editors": "department_roles", "non_safety_approval": "free", "rules_source": "own_snapshot", "duties_source": "own_snapshot", "score_source": "own_snapshot", "auto_source": "own_snapshot", "display_source": "own_snapshot", "default_change": "notify", "reason_required": "safety_only"} as const;
-export const CONSOLE_LIMITS = {"organisations": 20} as const;
+export const CONSOLE_LIMITS = {"organisations": 20, "jobs": 50, "trace_hours": 24, "trace_revisions": 20} as const;
 export const DRAFT_CONFIG_LIMITS = {"items": 200, "entries": 2000} as const;
 export const ABSENCE_CATEGORIES = ["sick", "leave", "emergency", "other"] as const;
 export const ABSENCE_REPORT_LABEL = "Can\u2019t make it";

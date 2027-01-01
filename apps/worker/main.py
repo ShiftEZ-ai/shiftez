@@ -1745,7 +1745,8 @@ def tries_base(job):
 MAX_ATTEMPT_HISTORY = 10
 
 
-def _record_attempt(job, *, worker_id=None, release=..., started_at=..., completed_at=..., status=None, error_code=...):
+def _record_attempt(job, *, worker_id=None, release=..., started_at=..., completed_at=..., status=None, error_code=...,
+                    finished_by_claimant=False):
     resolved_worker = job.worker_id if worker_id is None else worker_id
     resolved_release = build()["release"] if release is ... else release
     resolved_started = job.started_at if started_at is ... else started_at
@@ -1761,6 +1762,10 @@ def _record_attempt(job, *, worker_id=None, release=..., started_at=..., complet
         "status": resolved_status,
         "error_code": resolved_error,
     }
+    # Only finish paths guarded by owns_running_attempt can attest the executing build.
+    # Recovery and pre-claim refusals can share the attempt number and start time.
+    if finished_by_claimant:
+        entry["finished_by_claimant"] = True
     metadata = job.read_metadata
     if not isinstance(metadata, Mapping):
         metadata = job_read_metadata(job.input_snapshot, job.result)
@@ -2364,7 +2369,7 @@ def prepare_generation_finish(engine, claim, result, error, *, progress, error_d
         values = prepared[0]
         # Encode the attempt outside the writer even when there is no manifest.
         completed_at_token = f'__pending_completed_at_{m.uid()}__'
-        _record_attempt(job, completed_at=completed_at_token)
+        _record_attempt(job, completed_at=completed_at_token, finished_by_claimant=True)
         values['read_metadata'] = job.read_metadata
         encoded_values = dict(values)
         if 'input_snapshot' in encoded_values:
@@ -2445,7 +2450,7 @@ def finish_job(db, claim, result, error, *, progress=None, error_detail=None, fe
             completed_at_iso = aware(completed_at).isoformat()
             job.completed_at = completed_at
             if prepared is None:
-                _record_attempt(job)
+                _record_attempt(job, finished_by_claimant=True)
                 if 'input_snapshot' in values:
                     job.input_snapshot, job.read_metadata = _completed_generation_evidence(
                         job.input_snapshot, job.read_metadata, completed_at_iso)
@@ -2555,7 +2560,7 @@ def finish_job(db, claim, result, error, *, progress=None, error_detail=None, fe
     else:
         job.result = result
     job.error_code = error
-    _record_attempt(job)
+    _record_attempt(job, finished_by_claimant=True)
     job.progress = job_progress_record(progress if progress is not None else job.progress)
     job.revision += 1
     live.signal(db, live.job_topic(job.department_id, job.id), scope="jobs", id=job.id)
@@ -2602,7 +2607,7 @@ def end_unstored_job(db, claim, error):
         job.error_code, job.completed_at = error, m.now()
         job.result = {**job.result, 'outcome': 'failed', 'reason': 'The active scheduling step did not finish'}
         job.revision += 1
-        _record_attempt(job)
+        _record_attempt(job, finished_by_claimant=True)
         return True
     if job.kind != 'generation':
         job.result = None
@@ -2611,7 +2616,7 @@ def end_unstored_job(db, claim, error):
         clear_candidate_evidence(db, job)
     job.status, job.error_code, job.completed_at = 'failed', error, m.now()
     job.progress = job_progress_record(job.progress)
-    _record_attempt(job)
+    _record_attempt(job, finished_by_claimant=True)
     job.revision += 1
     db.flush()
     try:  # who waits for this job hears of its end, unless that is what cannot be stored

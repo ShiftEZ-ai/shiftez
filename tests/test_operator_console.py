@@ -1,10 +1,13 @@
 """The platform operator sees bounded health measures and never customer content."""
 from datetime import UTC, date, datetime, timedelta
+import json
 import re
+from types import SimpleNamespace
 
 from fastapi.testclient import TestClient
 import pytest
 from sqlalchemy import event, func, select
+from sqlalchemy.dialects import postgresql, sqlite
 
 from apps.api import models as m
 from apps.api.auth import Actor
@@ -12,6 +15,7 @@ from apps.api.db import CONNECTION_QUARANTINED, bind_organisation, record_fault,
 from apps.api.errors import Problem
 from apps.api.services import operator_console
 from apps.api.services.command_refusals import UNCONFIRMED
+from apps.api.services.generation_resume import requeue_conflicted_generation
 from apps.api.version import build
 from packages.contracts import schemas as s
 from packages.domain.worker_contract import JOB_LEASE_SECONDS
@@ -211,6 +215,9 @@ def test_private_columns_are_never_selected_and_health_is_read_only(world):
 
 def test_a_job_on_a_private_draft_stays_with_its_owner(world):
     h = world
+    path = jobs_path(h.second)
+    before = h.get("operator", path)["jobs"]
+    assert before
     with transaction(h.app.state.engine, write=True) as db:
         workspace = db.get(m.Workspace, h.second["workspace"])
         access = m.WorkspaceAccessVersion(workspace_id=workspace.id, visibility="private", purpose="sandbox",
@@ -218,6 +225,8 @@ def test_a_job_on_a_private_draft_stays_with_its_owner(world):
         db.add(access)
         db.flush()
         workspace.access_version_id = access.id
+    assert h.get("operator", path) == {"jobs": [], "next_cursor": None}
+    assert h.get("operator", f"{path}/{before[0]['id']}", status=404)["error"]["code"] == "NOT_FOUND"
     rows = h.get("operator", PATH)["organisations"]
     row = next(row for row in rows if row["id"] == h.second["organisation_id"])
     assert row["jobs"] == {"queued": 0, "running": 0, "expired_running_job_leases": 0,
@@ -246,6 +255,8 @@ def enforce(owner, *tables):
         for table in tables:
             if table in ("departments", "people"):
                 db.exec_driver_sql(f"CREATE POLICY synthetic_owner ON {table} USING (organisation_id = {CONTEXT})")
+            elif table == "audit_events":
+                db.exec_driver_sql(f"CREATE POLICY synthetic_owner ON audit_events USING (organisation_id = {CONTEXT})")
             elif table == "jobs":
                 db.exec_driver_sql("""CREATE POLICY synthetic_owner ON jobs USING (EXISTS (SELECT 1 FROM departments d
                     WHERE d.id = jobs.department_id AND d.organisation_id = current_setting('rota.organisation_id', true)))""")
@@ -261,7 +272,9 @@ def test_enforced_row_security_still_shows_the_operator_every_organisation(runti
     h = build_world(runtime, pg.app.state.engine, monkeypatch)
     engine, seen = h.app.state.engine, {}
     h.client("operator")
-    enforce(pg.app.state.engine, *SLICE.TABLES, "jobs", "outbox", "people")
+    evidence = slow_run(h, pg.app.state.engine)
+    enforce(pg.app.state.engine, *SLICE.TABLES, "jobs", "outbox", "people", "audit_events")
+    check_slow_run(h, *evidence)
     for name, context in (("none", None), ("first", h.seed), ("second", h.second)):
         with transaction(engine) as db:
             if context:
@@ -329,6 +342,11 @@ def test_console_contracts_hold_exactly_the_reviewed_fields():
         "ConsoleOverview": "observed_at build environment database_backend operational_faults worker_state rate_limits organisations next_after_id",
         "ConsoleBuild": "version deployed_release_id commit image_digest",
         "ConsoleWorkerState": "worker_liveness worker_health worker_health_reason worker_last_seen_age_seconds workers_running",
+        "ConsoleJob": "id kind status created_at attempts elapsed_seconds",
+        "ConsoleJobPage": "jobs next_cursor",
+        "ConsoleJobTrace": "job queue_delay_seconds request_preparation_seconds preparation_seconds search_seconds "
+                           "worker_release window_hours preceding_revisions revisions_truncated",
+        "ConsoleRevision": "event_id action department_revision created_at",
         "ConsoleJobs": "queued oldest_queued_job_age_seconds running expired_running_job_leases running_jobs_without_lease_start jobs_waiting_for_recovery failed_jobs_24h",
         "ConsoleDelivery": "due lag_seconds retrying failed_enqueued_24h",
         "ConsoleOrganisation": "id paused jobs delivery plan",
@@ -338,6 +356,210 @@ def test_console_contracts_hold_exactly_the_reviewed_fields():
     models = {name: value for name, value in vars(s).items() if name.startswith("Console") and isinstance(value, type)}
     assert {name: set(model.model_fields) for name, model in models.items()} == {
         name: set(fields.split()) for name, fields in allowed.items()}
+    assert set(s.CONSOLE_REVISION_ACTIONS) <= s.AUDIT_ACTION_CATALOGUE.keys()
     assert set(s.PlanUsages.model_fields) == {"people", "departments"}
     assert set(s.PlanUsage.model_fields) == {"used", "limit"}
     assert all(model.model_config["extra"] == "forbid" for model in models.values())
+
+
+def jobs_path(scope):
+    return f"/api/console/organisations/{scope['organisation_id']}/jobs"
+
+
+def slow_run(h, owner):
+    # Predate every other event, including setup. The fixture's old failed job took almost three days.
+    created = m.now() - timedelta(days=7)
+    start, end = created + timedelta(seconds=17.25), created + timedelta(days=4)
+    scope = h.second
+    with transaction(owner, write=True) as db:
+        job = m.Job(id=m.uid(), department_id=scope["department_id"], workspace_id=scope["workspace"],
+                    requested_by=scope["identities"]["b_coordinator"], kind="generation", status="succeeded",
+                    created_at=created, started_at=start, completed_at=end, attempts=1, worker_id=PRIVATE["worker"],
+                    input_fingerprint=KEY, input_snapshot=PRIVATE, read_metadata={
+                        "worker_release": "9.8.7+1234567", "attempt_history": [
+                            {"attempt": 1, "started_at": start.isoformat(), "completed_at": end.isoformat(),
+                             "status": "succeeded", "worker_id": PRIVATE["worker"], "release": "0.1.2+abcdef0",
+                             "finished_by_claimant": True,
+                             "error_code": PRIVATE["reason"]}]},
+                    result={"note": PRIVATE["result"], "phase_timings": {
+                        "preparation_seconds": 23.75, "search_seconds": 321.5, "secret": PRIVATE["reason"]}},
+                    progress={"note": PRIVATE["progress"], "phase_timings": {
+                        "request_preparation_seconds": 4.25, "search_seconds": 0}})
+        db.add(job)
+
+        def audit(action, age, *, tenant=scope, outcome="success", private=False):
+            detail = {"changes": PRIVATE}
+            if action == "planning.settings.rollback":
+                # A string containing a serialized reference is still a string on both databases.
+                detail["input_changes"] = ["not-json", json.dumps({
+                    "kind": "department", "id": scope["department_id"], "revision": 999})]
+            if action == "score.settings":
+                detail["input_changes"] = [
+                    {"kind": "department", "id": h.seed["department_id"], "revision": 911},
+                    {"kind": "department", "id": scope["department_id"], "revision": 42}]
+            item = m.AuditEvent(id=m.uid(), department_id=tenant["department_id"], organisation_id=tenant["organisation_id"],
+                                actor_id=scope["identities"]["b_coordinator"], action=action, outcome=outcome,
+                                created_at=created - age, reason=PRIVATE["reason"], correlation_id=PRIVATE["worker"],
+                                detail={"private": True} if private else detail)
+            db.add(item)
+            return item.id
+
+        one = timedelta(seconds=1)
+        before = audit("planning.settings.rollback", one)
+        boundary = audit("score.settings", timedelta(hours=s.CONSOLE_LIMITS["trace_hours"]))
+        audit("score.settings", timedelta(hours=s.CONSOLE_LIMITS["trace_hours"]) + one)
+        audit("department.settings", -one)
+        audit("department.settings", timedelta(0))
+        audit("catalogue.update", one, private=True)
+        audit("catalogue.update", one, outcome="denied")
+        audit("catalogue.update", one, tenant=h.seed)
+        audit("catalogue." + PRIVATE["reason"], one)
+        audit("auth.sign_in", one)
+        audit("policy.activate", one)  # No department-wide policy as evidence.
+        ident = job.id
+    return ident, [before, boundary]
+
+
+def check_slow_run(h, ident, events):
+    path = jobs_path(h.second)
+    client = h.client("operator")
+    slowest = client.get(path, params={"sort": "slowest", "limit": 1})
+    assert slowest.status_code == 200 and slowest.headers["cache-control"] == "no-store"
+    page = slowest.json()
+    assert page["next_cursor"] and len(page["jobs"]) == 1
+    job, = page["jobs"]
+    assert job["id"] == ident and job["elapsed_seconds"] == 345600
+    trace = client.get(f"{path}/{ident}")
+    assert trace.status_code == 200 and trace.headers["cache-control"] == "no-store"
+    detail = trace.json()
+    assert detail["job"] == job
+    assert detail["queue_delay_seconds"] == 17.25
+    assert detail["request_preparation_seconds"] == 4.25
+    assert detail["preparation_seconds"] == 23.75
+    assert detail["search_seconds"] == 321.5
+    assert detail["worker_release"] == "0.1.2+abcdef0"
+    assert detail["window_hours"] == s.CONSOLE_LIMITS["trace_hours"] and not detail["revisions_truncated"]
+    assert [(item["event_id"], item["action"], item["department_revision"]) for item in detail["preceding_revisions"]] == [
+        (events[0], "planning.settings.rollback", None), (events[1], "score.settings", 42)]
+    for text in (*PRIVATE.values(), KEY, h.second["workspace"], h.second["department_id"], h.second["identities"]["b_coordinator"]):
+        assert text not in trace.text + slowest.text
+    other = jobs_path(h.seed)
+    assert ident not in client.get(other).text
+    for key in (ident, m.uid()):
+        assert h.get("operator", f"{other}/{key}", status=404)["error"]["code"] == "NOT_FOUND"
+    for url, sort in ((other, "slowest"), (path, "newest")):
+        assert client.get(url, params={"cursor": page["next_cursor"], "sort": sort}).status_code == 422
+
+
+def test_operator_finds_slow_job_and_traces_only_its_own_evidence(world):
+    evidence = slow_run(world, world.app.state.engine)
+    check_slow_run(world, *evidence)
+
+
+def test_job_paging_is_bounded_exclusive_and_stable_across_equal_keys(world):
+    h = world
+    url = jobs_path(h.second)
+    now = m.now()
+    with transaction(h.app.state.engine, write=True) as db:
+        for duration in (0, 0, 1):
+            db.add(m.Job(department_id=h.second["department_id"], workspace_id=h.second["workspace"],
+                         requested_by=h.second["identities"]["b_coordinator"], kind="validation", status="succeeded",
+                         created_at=now - timedelta(seconds=5), completed_at=now - timedelta(seconds=4, microseconds=-duration),
+                         attempts=1, input_fingerprint=KEY, input_snapshot={}))
+    client = h.client("operator")
+    for sort, order in (("newest", "created_at"), ("slowest", "elapsed_seconds")):
+        all_rows = h.get("operator", f"{url}?sort={sort}")["jobs"]
+        keys = [(item[order], item["id"]) for item in all_rows]
+        assert len(keys) >= 5 and keys == sorted(keys, reverse=True)
+        params = {"sort": sort, "limit": 2}
+        listed = []
+        for _ in range((len(keys) + 1) // 2):
+            page = client.get(url, params=params).json()
+            listed.extend(page["jobs"])
+            if page["next_cursor"] is None:
+                break
+            params["cursor"] = page["next_cursor"]
+        assert listed == all_rows and page["next_cursor"] is None
+    for params in ({"sort": "invalid"}, {"cursor": "invalid"}, {"limit": 0}, {"limit": s.CONSOLE_LIMITS["jobs"] + 1}):
+        assert client.get(url, params=params).status_code == 422
+
+
+def test_trace_revisions_are_bounded_with_a_stable_tiebreak(world):
+    h = world
+    limit = s.CONSOLE_LIMITS["trace_revisions"]
+    scope = h.second
+    ids = sorted([m.uid() for _ in range(limit + 1)], reverse=True)
+    with transaction(h.app.state.engine, write=True) as db:
+        db.add_all(m.AuditEvent(id=ident, department_id=scope["department_id"], organisation_id=scope["organisation_id"],
+                   actor_id=scope["identities"]["b_coordinator"], action="planning.settings", outcome="success",
+                   created_at=m.now() - timedelta(seconds=40), reason=PRIVATE["reason"], correlation_id=m.uid(), detail={})
+                   for ident in ids)
+    path = jobs_path(scope)
+    queued = next(row for row in h.get("operator", path)["jobs"] if row["status"] == "queued")
+    data = h.get("operator", f"{path}/{queued['id']}")
+    assert data["revisions_truncated"] and [row["event_id"] for row in data["preceding_revisions"]] == ids[:limit]
+    assert all(data[key] is None for key in ("queue_delay_seconds", "preparation_seconds", "search_seconds", "worker_release"))
+
+
+def test_trace_retains_only_recorded_measures_and_the_matching_attempt():
+    created = datetime(2026, 10, 4, tzinfo=UTC)
+    first, last = created + timedelta(seconds=5), created + timedelta(minutes=30)
+    row = SimpleNamespace(status="succeeded", worker_lost=False, attempts=2, created_at=created, started_at=last,
+                          first_attempt=1, first_started_at=first.isoformat(), last_attempt=2, last_finished_by_claimant=True,
+                          last_started_at=last.isoformat(), last_status="succeeded", last_release="1.0.1+f09cafe",
+                          result_request_preparation_seconds=None, result_preparation_seconds=0, result_search_seconds=12.5,
+                          progress_request_preparation_seconds=0.25, progress_preparation_seconds=12, progress_search_seconds=2)
+    assert operator_console._recorded_release(row) == "1.0.1+f09cafe"
+    assert operator_console._recorded_release(SimpleNamespace(**(vars(row) | {"status": "applied"}))) == "1.0.1+f09cafe"
+    assert operator_console._timings(row) == {"queue_delay_seconds": 5, "request_preparation_seconds": 0.25,
+                                              "preparation_seconds": 0, "search_seconds": 12.5}
+    for changes in ({"last_release": "person@example.test"}, {"last_release": "1.0.1+PRIVATE"},
+                    {"last_finished_by_claimant": None}, {"last_finished_by_claimant": 1}, {"last_finished_by_claimant": "true"},
+                    {"last_attempt": 1}, {"last_started_at": first.isoformat()}, {"last_status": "lease_expired"},
+                    {"last_release": None}, {"worker_lost": True}, {"status": "running"}, {"last_started_at": "invalid"}):
+        assert operator_console._recorded_release(SimpleNamespace(**(vars(row) | changes))) is None
+    row.first_attempt = 2
+    row.status = "running"
+    assert operator_console._timings(row)["queue_delay_seconds"] is None
+    assert operator_console._timings(row)["search_seconds"] == 2
+    for invalid in (-1, True, "1", {}, None, float("nan"), float("inf")):
+        row.progress_search_seconds = invalid
+        assert operator_console._timings(row)["search_seconds"] is None
+    assert operator_console._seconds(created, created - timedelta(seconds=1)) is None
+
+
+def test_requeued_first_attempt_keeps_only_a_valid_initial_queue_delay(monkeypatch):
+    created = datetime(2026, 10, 4, tzinfo=UTC)
+    freeze_clock(monkeypatch, created + timedelta(minutes=3))
+    first = created + timedelta(seconds=5)
+    row = SimpleNamespace(attempts=1, revision=1, created_at=created, started_at=first,
+                          first_attempt=1, first_started_at=first.isoformat())
+    requeue_conflicted_generation(row, {}, {}, prepared=None, checkpoint=None)
+    assert row.status == "queued" and row.started_at is None and row.attempts == 1
+    assert operator_console._timings(row)["queue_delay_seconds"] == 5
+    for changes in ({"first_attempt": True}, {"first_attempt": 2}, {"first_started_at": "invalid"},
+                    {"first_started_at": first.replace(tzinfo=None).isoformat()}, {"attempts": 0}):
+        assert operator_console._timings(SimpleNamespace(**(vars(row) | changes)))["queue_delay_seconds"] is None
+
+
+@pytest.mark.parametrize("dialect", [sqlite.dialect(), postgresql.dialect()])
+def test_trace_queries_project_only_scalars_and_keep_payloads_off_the_list(dialect):
+    bind = SimpleNamespace(dialect=dialect, get_execution_options=lambda: {})
+    db = SimpleNamespace(get_bind=lambda: bind, bind=bind)
+    query = operator_console._job_query(db, m.uid())
+    listing = str(query.add_columns(operator_console._elapsed_us(db)).compile(dialect=dialect))
+    assert "departments.organisation_id =" in listing and "workspaces.department_id = jobs.department_id" in listing
+    assert not any(key in listing for key in ("jobs.result", "jobs.progress", "jobs.read_metadata", "jobs.input_snapshot"))
+    detail = operator_console._evidence(db, query.where(m.Job.id == m.uid()))
+    sql = str(detail.compile(dialect=dialect))
+    assert "job_feasibility_results.attempt = jobs.attempts" in sql
+    assert not any(key in sql for key in ("jobs.input_snapshot", "jobs.requested_by", "jobs.resume_state", "worker_heartbeats"))
+    assert set(detail.selected_columns.keys()) == {
+        "id", "department_id", "kind", "status", "created_at", "started_at", "completed_at", "attempts",
+        "first_attempt", "first_started_at", "last_attempt", "last_started_at", "last_status", "last_release",
+        "last_finished_by_claimant", "worker_lost",
+        "result_request_preparation_seconds", "result_preparation_seconds", "result_search_seconds",
+        "progress_request_preparation_seconds", "progress_preparation_seconds", "progress_search_seconds"}
+    revision = select(m.AuditEvent.id, operator_console._department_revision(db))
+    query = str(revision.compile(dialect=dialect))
+    assert "audit_events.department_id" in query and "audit_events.reason" not in query

@@ -59253,6 +59253,310 @@
     "title": "ConsoleOverview",
     "type": "object"
   },
+  "ConsoleJobPage": {
+    "$defs": {
+      "ConsoleJob": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Id",
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "validation",
+              "generation",
+              "feasibility",
+              "fill_options"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "queued",
+              "running",
+              "succeeded",
+              "failed",
+              "cancelled",
+              "applied",
+              "unknown"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "attempts": {
+            "title": "Attempts",
+            "type": "integer"
+          },
+          "elapsed_seconds": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Elapsed Seconds"
+          }
+        },
+        "required": [
+          "id",
+          "kind",
+          "status",
+          "created_at",
+          "attempts",
+          "elapsed_seconds"
+        ],
+        "title": "ConsoleJob",
+        "type": "object"
+      }
+    },
+    "additionalProperties": false,
+    "properties": {
+      "jobs": {
+        "items": {
+          "$ref": "#/$defs/ConsoleJob"
+        },
+        "title": "Jobs",
+        "type": "array"
+      },
+      "next_cursor": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Next Cursor"
+      }
+    },
+    "required": [
+      "jobs",
+      "next_cursor"
+    ],
+    "title": "ConsoleJobPage",
+    "type": "object"
+  },
+  "ConsoleJobTrace": {
+    "$defs": {
+      "ConsoleJob": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Id",
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "validation",
+              "generation",
+              "feasibility",
+              "fill_options"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "queued",
+              "running",
+              "succeeded",
+              "failed",
+              "cancelled",
+              "applied",
+              "unknown"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "attempts": {
+            "title": "Attempts",
+            "type": "integer"
+          },
+          "elapsed_seconds": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Elapsed Seconds"
+          }
+        },
+        "required": [
+          "id",
+          "kind",
+          "status",
+          "created_at",
+          "attempts",
+          "elapsed_seconds"
+        ],
+        "title": "ConsoleJob",
+        "type": "object"
+      },
+      "ConsoleRevision": {
+        "additionalProperties": false,
+        "properties": {
+          "event_id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Event Id",
+            "type": "string"
+          },
+          "action": {
+            "enum": [
+              "policy.activate",
+              "policy.retire",
+              "policy.restore",
+              "rule.catalogue.activate",
+              "rule.catalogue.retire",
+              "department.settings",
+              "planning.settings",
+              "planning.settings.rollback",
+              "score.settings",
+              "score.settings.rollback",
+              "catalogue.create",
+              "catalogue.update",
+              "catalogue.bulk_update",
+              "catalogue.undo_create"
+            ],
+            "title": "Action",
+            "type": "string"
+          },
+          "department_revision": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Department Revision"
+          },
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          }
+        },
+        "required": [
+          "event_id",
+          "action",
+          "department_revision",
+          "created_at"
+        ],
+        "title": "ConsoleRevision",
+        "type": "object"
+      }
+    },
+    "additionalProperties": false,
+    "properties": {
+      "job": {
+        "$ref": "#/$defs/ConsoleJob"
+      },
+      "queue_delay_seconds": {
+        "anyOf": [
+          {
+            "type": "number"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Queue Delay Seconds"
+      },
+      "request_preparation_seconds": {
+        "anyOf": [
+          {
+            "type": "number"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Request Preparation Seconds"
+      },
+      "preparation_seconds": {
+        "anyOf": [
+          {
+            "type": "number"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Preparation Seconds"
+      },
+      "search_seconds": {
+        "anyOf": [
+          {
+            "type": "number"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Search Seconds"
+      },
+      "worker_release": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Worker Release"
+      },
+      "window_hours": {
+        "title": "Window Hours",
+        "type": "integer"
+      },
+      "preceding_revisions": {
+        "items": {
+          "$ref": "#/$defs/ConsoleRevision"
+        },
+        "title": "Preceding Revisions",
+        "type": "array"
+      },
+      "revisions_truncated": {
+        "title": "Revisions Truncated",
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "job",
+      "queue_delay_seconds",
+      "request_preparation_seconds",
+      "preparation_seconds",
+      "search_seconds",
+      "worker_release",
+      "window_hours",
+      "preceding_revisions",
+      "revisions_truncated"
+    ],
+    "title": "ConsoleJobTrace",
+    "type": "object"
+  },
   "AvailabilityUpdate": {
     "additionalProperties": false,
     "properties": {

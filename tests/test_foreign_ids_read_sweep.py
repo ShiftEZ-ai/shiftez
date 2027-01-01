@@ -147,6 +147,7 @@ QUERY = {
         ("assignment_type_ids", "assignment_type_id"), ("service_ids", "service_id"), ("location_ids", "location_id"))},
 }
 UNPROBED = {
+    ("/api/console/organisations/{organisation_id}/jobs", "cursor"): "Signed for one organisation and sort order; test_operator_console.py",
     ("/api/console/overview", "after_id"): "Exclusive lower bound on the operator's organisation page; test_operator_console.py",
     ("/api/admin/branding/history", "before"): "A version of the installation's own branding, which no organisation owns",
     ("/api/audit.jsonl", "cursor"): "Signed for its organisation and department; test_audit_siem_dev_portal.py",
@@ -280,7 +281,8 @@ def scopes(tenants):  # noqa: F811
                     for prefix, rule in rules.items()}
         ids = {"": {**records(db, h.seed["department_id"]), **world.ids, **shared, **made[""],
                     "assignment": assignment(m.Shift.id == world.ids["shift_id"])},
-               OTHER: {**records(db, other["department_id"]), **shared, **made[OTHER], "person_id": other["people"][0], "peer_id": other["people"][1],
+               OTHER: {**records(db, other["department_id"]), **shared, **made[OTHER], "organisation_id": other["organisation_id"],
+                       "person_id": other["people"][0], "peer_id": other["people"][1],
                        "assignment": assignment(m.Shift.workspace_id == draft["id"])},
                SIBLING: {**records(db, sibling["id"]), **shared, "person_id": world.sibling_ids["person_id"]}}
     return h, ids

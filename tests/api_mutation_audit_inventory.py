@@ -60,8 +60,7 @@ _COMMON_WRITER = (
     *_keys("DELETE", "/api/admin/auth-config", "/api/feature-rollouts/{flag_key}",
            "/api/capacity-slot-absence-closures/{closure_id}"),
     *_keys("POST", "/api/admin/auth-config/undo", "/auth/oidc/department"),
-    *_keys("GET", "/auth/start", "/auth/callback", "/api/email/microsoft",
-           "/api/email/microsoft/callback", "/api/feedback/{report_id}/screenshot",
+    *_keys("GET", "/auth/start", "/auth/callback", "/api/email/microsoft", "/api/feedback/{report_id}/screenshot",
            "/api/catalogues", "/api/workspaces/{workspace_id}/fix-list/export",
            "/api/reports/{publication_id}", "/calendar/{token}.ics",
            "/api/score-imports/{import_id}/check", "/api/bulk/staged", "/oauth/authorize",
@@ -131,6 +130,9 @@ def _reason(key: RouteKey) -> str:
 
 
 ROUTE_CLASSIFICATIONS: dict[RouteKey, MutationClassification] = {
+    ("GET", "/api/email/microsoft/callback"): MutationClassification(
+        "common_writer", "The authenticated callback records email.microsoft.callback with the grant outcome "
+        "in the same transaction as flow consumption, separately from the connect and disconnect commands."),
     **{key: MutationClassification("common_writer", "The endpoint enters the shared audited writer.")
        for key in _COMMON_WRITER},
     **{key: MutationClassification("command_receipt", "The endpoint delegates to execute(), which stores the command receipt and audit event.")

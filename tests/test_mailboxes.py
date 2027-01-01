@@ -8,6 +8,7 @@ from urllib.parse import parse_qs, urlsplit
 
 import httpx
 import pytest
+from fastapi.testclient import TestClient
 from sqlalchemy import event, select
 from sqlalchemy.exc import TimeoutError as PoolTimeout
 
@@ -29,6 +30,8 @@ ACCESS = "synthetic-private-access-token"
 CLIENT_SECRET = "synthetic-client-secret"
 TENANT = "11111111-1111-4111-8111-111111111111"
 CLIENT = "22222222-2222-4222-8222-222222222222"
+CALLBACK = "/api/email/microsoft/callback"
+CALLBACK_ACTION = "email.microsoft.callback"
 
 
 @pytest.mark.parametrize('cloud, authority, graph', [
@@ -357,6 +360,28 @@ def test_mailbox_http_access_is_editor_only(h, mailbox, role):
         assert secret not in str(result)
 
 
+def callback_event(h, response, actor, outcome, *secrets):
+    with transaction(h.app.state.engine) as db:
+        row = db.scalars(select(m.AuditEvent).where(
+            m.AuditEvent.request_id == response.headers["x-correlation-id"])).one()
+        assert row.action == CALLBACK_ACTION and row.outcome == outcome
+        assert (row.organisation_id, row.department_id, row.actor_id) == (
+            actor.organisation_id, actor.department_id, actor.identity_id)
+        assert row.target_id == (actor.identity_id if outcome == "success" else None)
+        assert row.reason == {
+            "success": "Microsoft mailbox connected", "denied": "Microsoft mailbox connection denied",
+            "failure": "Microsoft mailbox connection failed",
+        }[outcome]
+        assert row.detail == {"session_id": actor.session_id}
+        assert row.impersonator_id is row.support_grant_id is None
+        assert row.correlation_id == row.request_id and row.trace_id
+        assert row.before_summary is row.after_summary is None
+        stored = repr({column.name: getattr(row, column.name) for column in m.AuditEvent.__table__.columns})
+        for secret in (REFRESH, ACCESS, CLIENT_SECRET, "synthetic-code", *secrets):
+            assert secret not in stored
+        return row.id
+
+
 def test_mailbox_http_round_trip_has_no_tokens_and_disconnects(h, mailbox, monkeypatch, caplog):
     started = h.command("coordinator", "email.microsoft.connect", {"reason": "Connect own synthetic mailbox"})
     state = parse_qs(urlsplit(started["authorization_url"]).query)["state"][0]
@@ -364,14 +389,84 @@ def test_mailbox_http_round_trip_has_no_tokens_and_disconnects(h, mailbox, monke
     response = h.client("coordinator").get("/api/email/microsoft/callback", params={"state": state, "code": "synthetic-code"})
     assert response.status_code == 200 and response.json() == {"connected": True}
     assert response.headers["cache-control"] == "no-store"
+    callback_event(h, response, mailbox, "success", state)
     assert h.get("coordinator", "/api/email/microsoft") == {"connected": True}
     repeated = h.client("coordinator").get("/api/email/microsoft/callback", params={"state": state, "code": "synthetic-code"})
     assert repeated.status_code == 401 and repeated.json()["error"]["code"] == "MAILBOX_STATE"
+    callback_event(h, repeated, mailbox, "denied", state)
     result = h.command("coordinator", "email.microsoft.disconnect", {"reason": "Disconnect own synthetic mailbox"})
     assert result["connected"] is False
     assert h.get("coordinator", "/api/email/microsoft") == {"connected": False}
+    with transaction(h.app.state.engine) as db:
+        assert list(db.scalars(select(m.AuditEvent.action).where(
+            m.AuditEvent.action.startswith("email.microsoft.")).order_by(m.AuditEvent.seq))) == [
+                "email.microsoft.connect", CALLBACK_ACTION, CALLBACK_ACTION, "email.microsoft.disconnect"]
     for secret in (REFRESH, ACCESS, CLIENT_SECRET):
         assert secret not in str(response.json()) + str(result) + caplog.text
+
+
+def test_mailbox_callback_reconnect_and_browser_redirect_audit(h, mailbox, monkeypatch):
+    connect(h, mailbox, monkeypatch)
+    with transaction(h.app.state.engine) as db:
+        connection_id = db.scalar(select(m.MailboxConnection.id))
+    state = begin(h, mailbox)["state"][0]
+    rotated = "synthetic-reconnect-refresh"
+    tokens(monkeypatch, {"access_token": ACCESS, "refresh_token": rotated})
+    response = h.client("coordinator").get(CALLBACK, params={"state": state, "code": "synthetic-code"},
+        headers={"accept": "text/html", "x-trace-id": "mailbox-trace", "user-agent": "SyntheticBrowser",
+                 "x-impersonator-id": "untrusted", "x-support-grant-id": "untrusted"}, follow_redirects=False)
+    assert response.status_code == 303 and response.headers["location"] == "/#configuration/email?mailbox=connected"
+    event_id = callback_event(h, response, mailbox, "success", state, rotated)
+    with transaction(h.app.state.engine) as db:
+        row = db.get(m.AuditEvent, event_id)
+        assert row.trace_id == "mailbox-trace" and row.user_agent == "SyntheticBrowser"
+        connection = db.scalars(select(m.MailboxConnection)).one()
+        assert connection.id == connection_id
+        assert data_crypto.decrypt_secret(connection.encrypted_refresh_token,
+            mailboxes._context("mailbox", mailbox.identity_id, mailbox.department_id), h.settings) == rotated
+    shown = h.get("auditor", "/api/audit?group=system")["events"]
+    assert [item["id"] for item in shown if item["action"] == CALLBACK_ACTION] == [event_id]
+    assert "SyntheticBrowser" not in str(shown) and "mailbox-trace" not in str(shown)
+    h.get("staff", f"/api/audit/{event_id}", status=403)
+    h.get("operator", f"/api/audit/{event_id}", status=404)
+
+
+def test_mailbox_exchange_failure_is_audited_without_provider_data(h, mailbox, monkeypatch):
+    state = begin(h, mailbox)["state"][0]
+    address = "synthetic-private@example.test"
+    tokens(monkeypatch, {"error": "invalid_grant", "error_description": address + REFRESH}, status=400)
+    response = h.client("coordinator").get(CALLBACK,
+        params={"state": state, "code": "synthetic-code", "login_hint": address},
+        headers={"accept": "text/html"}, follow_redirects=False)
+    assert response.status_code == 303 and response.headers["location"] == "/#configuration/email?mailbox=failed"
+    callback_event(h, response, mailbox, "failure", state, address, "invalid_grant")
+    with transaction(h.app.state.engine) as db:
+        assert db.scalar(select(m.MailboxOAuthFlow.used))
+        assert db.scalar(select(m.MailboxConnection)) is None
+
+
+@pytest.mark.parametrize("refused", [False, True])
+def test_mailbox_audit_insert_failure_rolls_back_callback(h, mailbox, monkeypatch, refused):
+    state = begin(h, mailbox)["state"][0]
+    tokens(monkeypatch)
+    engine = h.app.state.engine
+
+    def timeout(_connection, _cursor, statement, *_args):
+        if statement.startswith("INSERT INTO audit_events"):
+            raise PoolTimeout("Synthetic audit insert timeout")
+
+    event.listen(engine, "before_cursor_execute", timeout)
+    try:
+        params = {"error": "access_denied"} if refused else {"code": "synthetic-code"}
+        response = h.client("coordinator").get(CALLBACK, params={"state": state, **params})
+    finally:
+        event.remove(engine, "before_cursor_execute", timeout)
+    assert response.status_code == 503 and response.json()["error"]["code"] == s.COMMAND_WRITE_TIMEOUT
+    with transaction(engine) as db:
+        flow = db.scalars(select(m.MailboxOAuthFlow)).one()
+        assert not flow.used and flow.encrypted_verifier
+        assert db.scalar(select(m.MailboxConnection)) is None
+        assert db.scalar(select(m.AuditEvent).where(m.AuditEvent.action == CALLBACK_ACTION)) is None
 
 
 def test_mailbox_callback_timeout_after_exchange_is_a_save_timeout(h, mailbox, monkeypatch):
@@ -399,17 +494,21 @@ def test_mailbox_callback_timeout_after_exchange_is_a_save_timeout(h, mailbox, m
     with transaction(engine) as db:
         assert db.scalar(select(m.MailboxConnection)) is None
         assert not db.scalar(select(m.MailboxOAuthFlow.used))
+        assert db.scalar(select(m.AuditEvent).where(m.AuditEvent.action == CALLBACK_ACTION)) is None
 
 
-def test_mailbox_http_denied_consent_consumes_state_without_remote_exchange(h, mailbox, monkeypatch):
+@pytest.mark.parametrize("error,outcome", [("access_denied", "denied"), ("invalid_scope", "failure")])
+def test_mailbox_http_denied_consent_consumes_state_without_remote_exchange(h, mailbox, monkeypatch, error, outcome):
     started = h.command("coordinator", "email.microsoft.connect", {"reason": "Connect own synthetic mailbox"})
     state = parse_qs(urlsplit(started["authorization_url"]).query)["state"][0]
     def forbidden(*args, **kwargs):
         pytest.fail("Denied Microsoft consent must not exchange an authorization code")
     monkeypatch.setattr(mailboxes.httpx, "post", forbidden)
-    response = h.client("coordinator").get("/api/email/microsoft/callback", params={"state": state, "error": "access_denied"})
+    response = h.client("coordinator").get(CALLBACK, params={"state": state, "error": error,
+        "error_description": "private-refusal", "code": "synthetic-code"})
     assert response.status_code == 422 and response.json()["draft_available"] is True
     assert response.json()["error"]["code"] == "MAILBOX_UNAVAILABLE"
+    callback_event(h, response, mailbox, outcome, state, error, "private-refusal")
     with transaction(h.app.state.engine) as db:
         flow = db.scalar(select(m.MailboxOAuthFlow))
         assert flow.used and flow.encrypted_verifier == ""
@@ -424,7 +523,22 @@ def test_mailbox_http_callback_cannot_connect_in_another_authenticated_session(h
     response = h.client("admin").get("/api/email/microsoft/callback",
         params={"state": query["state"][0], "code": "synthetic-code"})
     assert response.status_code == 401 and response.json()["error"]["code"] == "MAILBOX_STATE"
+    with transaction(h.app.state.engine) as db:
+        admin = authenticate(db, h.client("admin").cookies["rota_session"])
+        assert not db.scalar(select(m.MailboxOAuthFlow.used))
+    callback_event(h, response, admin, "denied", query["state"][0], mailbox.session_id, mailbox.identity_id)
     assert h.get("coordinator", "/api/email/microsoft") == {"connected": False}
+
+
+def test_mailbox_callback_without_actor_cannot_inherit_flow_attribution(h, mailbox, monkeypatch):
+    state = begin(h, mailbox)["state"][0]
+    monkeypatch.setattr(mailboxes.httpx, "post", lambda *args, **kwargs: pytest.fail("No authenticated actor"))
+    with TestClient(h.app, base_url=h.settings.public_origin) as client:
+        response = client.get(CALLBACK, params={"state": state, "code": "synthetic-code"})
+    assert response.status_code == 401
+    with transaction(h.app.state.engine) as db:
+        assert not db.scalar(select(m.MailboxOAuthFlow.used))
+        assert db.scalar(select(m.AuditEvent).where(m.AuditEvent.action == CALLBACK_ACTION)) is None
 
 
 def test_raw_record_serialization_excludes_mailbox_credential_fields(h, mailbox, monkeypatch):

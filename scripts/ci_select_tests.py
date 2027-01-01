@@ -82,6 +82,7 @@ FULL_CI_EXTRA_PATHS = (
     "tests/test_browser.py",
     "tests/browser_seed.py",
     "apps/api/snapshots.py",
+    "apps/api/services/availability.py",
     "apps/api/services/bulk_rule_lines.py",
     "apps/api/services/job_recovery.py",
     "apps/api/services/job_slots.py",

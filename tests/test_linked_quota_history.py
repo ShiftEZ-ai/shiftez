@@ -24,7 +24,7 @@ def week(day, ident, previous, revision=1):
     return SimpleNamespace(id=ident, department_id=DEPARTMENT, status='draft',
                            starts_on=date(2026, 10, day), ends_on=date(2026, 10, day + 7),
                            context_draft_id=previous, content_revision=revision,
-                           last_end=None, base_publication_id=None, replaces_publication_id=None)
+                           last_end=None, issued_end=None, base_publication_id=None, replaces_publication_id=None)
 
 
 def third(monkeypatch, *, days=21, added=(), comparison='maximum', missing=False, published=False):
@@ -164,3 +164,117 @@ def test_publication_matching_never_certifies_a_truncated_prefix(monkeypatch):
     check = evaluate(data)
     assert not check['quota_report']['complete'] and not check['valid']
     assert 'QUOTA_SCOPE_LIMIT' in {f['code'] for f in check['findings']}
+
+
+@pytest.mark.parametrize('matched,other_night', [(True, False), (True, True), (False, False)])
+def test_shortened_replacement_cannot_leave_issued_hours_in_the_minimum(monkeypatch, matched, other_night):
+    from tests.rota_strategies import participant
+
+    data, _ = third(monkeypatch)
+    data['policies'] = [policy('Hours', {'kind': 'block_quota', 'starts_on': '2026-10-11',
+        'ends_on': '2026-10-25', 'metric': 'scheduled_hours', 'comparison': 'minimum', 'amount': 21, 'proration_bounds': 'none'},
+        {'person_id': uid('p0')})]
+    own, template, middle = data['shifts']
+    a, b, c = week(4, A, None), week(11, B, A), week(18, C, B)
+    issued = SimpleNamespace(id=uid('published'), workspace_id=uid('official'), department_id=DEPARTMENT,
+                             starts_on=a.starts_on, ends_on=a.ends_on, effective_until=None)
+    start = '2026-10-10T22:00:00+00:00'
+
+    def night(name, workspace, end):
+        stop = f'2026-10-11T{end}:00:00+00:00'
+        return dict(template, id=uid(name), workspace_id=workspace, start=start, end=stop,
+                    participants=[participant(uid(name), uid('p0'), start, stop)])
+
+    old = night('issued', issued.workspace_id, '06')
+    replacement = night('short', A, '00')
+    if matched:
+        replacement['lineage_id'] = old['id']
+    candidates = [old, replacement]
+    if other_night:
+        candidates.append(dict(night('other', A, '02'), participants=[]))
+    a.last_end = max(datetime.fromisoformat(s['end']) for s in candidates[1:])
+    a.issued_end = datetime.fromisoformat(old['end'])
+    db = SimpleNamespace(execute=lambda _: [b, a], scalars=lambda _: candidates)
+    monkeypatch.setattr(schedule, 'counted_publications', lambda *args, **kwargs: [issued])
+    monkeypatch.setattr(snapshots, 'shift_records', lambda db, rows: rows)
+    policies = applicable_policies(data)
+    lo, hi = snapshots._quota_window(*snapshots.snapshot_window(c, ZONE), policies, ZONE)
+    snapshots._attach_draft_context(db, c, data, policies, True)
+    _, query = snapshots.external_schedule(db, c, [DEPARTMENT], lo, hi, ZONE, context_draft=data['context_draft'],
+                                           quota_context=data['quota_context'])
+    selected = _EvaluatorCompiler(m.Shift).process(query.whereclause)
+    data['shifts'] = [own] + [s for s in [middle, *candidates] if selected(m.Shift(
+        id=s['id'], workspace_id=s['workspace_id'], start=datetime.fromisoformat(s['start']),
+        end=datetime.fromisoformat(s['end'])))]
+    data['quota_context']['planned_publication_intervals'] = [('2026-10-11', '2026-10-18')]
+    if old in data['shifts']:
+        data['quota_context']['publications'] = [{'workspace_id': issued.workspace_id, 'publication_id': issued.id, 'sequence': 1}]
+    data['input_manifest'] = manifest(data)
+    data['fingerprint'] = data['input_manifest']['token']
+    check = evaluate(data)
+    assert [r['actual'] for r in check['quota_report']['rows']] == [16 if matched else 22]
+    assert check['quota_report']['complete'] and check['valid'] is (not matched)
+    assert ('QUOTA_BELOW_MINIMUM' in {f['code'] for f in check['findings']}) is matched
+    dirty = data['input_manifest']['dirty_hint']
+    a.content_revision += 1
+    hint = snapshots.context_draft_hint(db, c)
+    assert snapshots.checked_context_hint(hint, dirty)['context_draft'] != dirty['context_draft']
+    assert 'history' not in snapshots._quota_context_hint(hint, '2026-10-12T00:00:00+00:00')['context_draft']
+
+
+@pytest.mark.parametrize('link', ['context', 'workspace', None, 'deferred', 'no_quota'])
+def test_frozen_legacy_quota_currency_matches_apply_for_current_and_changed_inputs(monkeypatch, link):
+    from apps.api.serialization import job_read_metadata
+    from apps.api.services.job_reads import generation_currency, result_stale
+
+    data, _ = third(monkeypatch)
+    data.pop('input_manifest')
+    data.update(generation_engine='cp_sat', compiler_version=COMPILER_VERSION, quota_policy_limit=quota_policy_limit())
+    if link in ('workspace', None):
+        data.pop('context_draft')
+    if link in ('context', None):
+        data['workspace'].pop('context_draft_id')
+    if link == 'deferred':
+        data['_deferred_generation'] = True
+    if link == 'no_quota':
+        data.pop('quota_context')
+    result = {'status': 'candidate_feasible', 'algorithm_version': COMPILER_VERSION}
+    job = SimpleNamespace(input_snapshot=data, result=result)
+    projection = job_read_metadata(data, result)
+    inputs = projection['input_snapshot']
+    assert not {'workspace', 'context_draft', 'quota_context'} & inputs.keys()
+    blocked = link in ('context', 'workspace')
+    assert jobs.application_toolchain_current(job) is (not blocked)
+    for current in (data['fingerprint'], 'changed'):
+        stale = result_stale(job, projection, current, None, input_fingerprint=data['fingerprint'])
+        recheck = jobs.application_recheckable(inputs, projection['result'])
+        currency = generation_currency(job, projection, stale=stale, can_recheck=recheck)
+        if blocked:
+            assert (stale, recheck, currency) == (True, False, 'unknown')
+        elif link == 'deferred':
+            assert stale is None and currency == 'preparing'
+        else:
+            assert recheck and currency == ('revalidation_required' if current == 'changed' else 'current')
+
+
+def test_legacy_link_recovery_batches_only_missing_evidence_and_refuses_a_changed_attempt():
+    from apps.api.services.job_reads import recover_quota_links
+
+    inputs = {'generation_engine': 'cp_sat', 'compiler_version': COMPILER_VERSION}
+    rows = [(name, 2, 1, 'generation', {**inputs, **fields}) for name, fields in (
+        ('linked', {}), ('unlinked', {}), ('replaced', {}), ('already_known', {'_linked_quota': False}),
+        ('deferred', {'_deferred_generation': True}), ('old_compiler', {'compiler_version': 'obsolete'}),
+        ('prepared', {'input_manifest': {}}))]
+    calls = []
+
+    def execute(query):
+        calls.append(query)
+        assert len(query.selected_columns) == 2
+        return SimpleNamespace(all=lambda: [('linked', True), ('unlinked', False)])
+
+    db = SimpleNamespace(execute=execute, get_bind=lambda: SimpleNamespace(dialect=SimpleNamespace(name='sqlite')))
+    recover_quota_links(db, rows)
+    assert len(calls) == 1
+    assert [snapshot.get('_linked_quota') for *_, snapshot in rows] == [True, False, True, False, None, None, None]
+    recover_quota_links(db, rows)
+    assert len(calls) == 1

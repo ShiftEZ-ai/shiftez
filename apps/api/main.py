@@ -5182,7 +5182,7 @@ def create_app(settings: Settings | None = None, engine=None):
             actor = actor_for(request, db)
             from .services.job_reads import (current_source_digest, full_job_result, generation_currency,
                                               checkpoint_result, legacy_run_context, private_results, result_state_column,
-                                              metadata, result_stale, reconciliation_column, retained_reconciliations)
+                                              metadata, recover_quota_links, result_stale, reconciliation_column, retained_reconciliations)
             from .services.jobs import superseded_flag
             from .serialization import (JOB_RESULT_VISIBILITY, effective_input_fingerprint, job_detail_result,
                                         job_result_with_reconciliation, public_generation_result,
@@ -5209,6 +5209,7 @@ def create_app(settings: Settings | None = None, engine=None):
             workspace = scoped(db, m.Workspace, job.workspace_id, actor)
             legacy = private_results(db, [(job, found[3])], detail=True)
             retained = metadata(job, load_legacy=False, legacy_results=legacy)
+            recover_quota_links(db, [(job.id, job.revision, job.attempts, job.kind, retained['input_snapshot'])])
             snapshot = metadata(job)['input_snapshot'] if full and job.read_metadata is None else retained['input_snapshot']
             if job.id in legacy:
                 result = legacy[job.id]

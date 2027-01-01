@@ -1130,12 +1130,22 @@ def _context_sources(linked):
     chain = chain.union(select(*columns, literal(True)).join_from(chain, W, W.id == c.context_draft_id)
         .where(c.status.in_(UNPUBLISHED_ROTA_STATES), W.department_id == c.department_id,
                W.ends_on <= c.starts_on, eligible, c.starts_on >= oldest))
-    # A duty may finish after its rota. Keep the latest end for window selection
-    # without pulling duties or assignment data into a revision-only read.
-    latest = (select(m.Shift.workspace_id, func.max(m.Shift.end).label('last_end'))
-              .where(m.Shift.workspace_id.in_(select(chain.c.id).where(chain.c.ancestor)))
-              .group_by(m.Shift.workspace_id).subquery())
-    return select(chain, latest.c.last_end).outerjoin(latest, latest.c.workspace_id == chain.c.id)
+    # An issued night can be shortened or moved entirely before the quota.
+    # Either side can require pairing. Aggregate once per competing rota, even
+    # when one publication spans several drafts in the batch.
+    P, S, c = m.Publication, m.Shift, chain.c
+    competing = (select(c.id, P.workspace_id).join_from(chain, P, and_(
+        P.department_id == c.department_id, P.current.is_(True), P.starts_on < c.ends_on,
+        func.coalesce(P.effective_until, P.ends_on) > c.starts_on))
+        .where(c.ancestor, c.status.in_(UNPUBLISHED_ROTA_STATES)).cte())
+    ids = select(c.id).where(c.ancestor).union(select(competing.c.workspace_id))
+    latest = (select(S.workspace_id, func.max(S.end).label('last_end'))
+              .where(S.workspace_id.in_(ids)).group_by(S.workspace_id).cte())
+    issued = (select(competing.c.id, func.max(latest.c.last_end).label('issued_end'))
+              .join_from(competing, latest, latest.c.workspace_id == competing.c.workspace_id)
+              .group_by(competing.c.id).subquery())
+    return (select(chain, latest.c.last_end, issued.c.issued_end)
+            .outerjoin(latest, latest.c.workspace_id == c.id).outerjoin(issued, issued.c.id == c.id))
 
 
 def context_draft_hints(db, workspaces, *, missing=None):
@@ -1161,6 +1171,8 @@ def context_draft_hints(db, workspaces, *, missing=None):
                      'starts_on': source.starts_on.isoformat(), 'ends_on': source.ends_on.isoformat()}
             if drafts and source.last_end:
                 draft['last_end'] = aware(source.last_end).isoformat()
+            if drafts and source.issued_end:
+                draft['issued_end'] = aware(source.issued_end).isoformat()
             drafts.append(draft)
             source_id, before = source.context_draft_id, source.starts_on
         if source_id and not drafts and missing is not None:
@@ -1185,13 +1197,22 @@ def _quota_context_hint(hint, since):
     context.pop('quota_since', None)
     if since is not None:
         context['quota_since'] = since
-        needed = [{k: v for k, v in row.items() if k != 'last_end'} for row in history
-                  if row['ends_on'] > since[:10] or row.get('last_end') and aware(row['last_end']) > aware(since)]
+        start = aware(since)
+        # A longer publication may extend beyond the draft. Only its possible
+        # overnight tail can still supply a match from that draft's dates.
+        first = date.fromisoformat(since[:10])
+
+        def could_overlap(end):
+            return (first - date.fromisoformat(end)).days <= MAX_DUTY_DURATION.days + 1
+
+        needed = [{k: v for k, v in row.items() if k not in ('last_end', 'issued_end')} for row in history
+                  if row['ends_on'] > since[:10] or (row.get('last_end') and aware(row['last_end']) > start)
+                  or (row.get('issued_end') and could_overlap(row['ends_on']) and aware(row['issued_end']) > start)]
         if needed:
             context['history'] = needed
         # An unavailable predecessor could contain an overnight duty. Without
         # its actual end, only a gap beyond the duty duration proves exclusion.
-        if unresolved and (date.fromisoformat(since[:10]) - date.fromisoformat(unresolved)).days <= MAX_DUTY_DURATION.days + 1:
+        if unresolved and could_overlap(unresolved):
             context['unresolved_before'] = unresolved
     return {'context_draft': context}
 

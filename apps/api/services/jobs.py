@@ -12,7 +12,7 @@ from apps.api.auth import digest, require_role
 from apps.api.errors import Problem, require, unique_violation
 from apps.api.serialization import (VALIDATION_PRIORITY_KEY, record, job_record, job_progress_record, json_value,
                                     generation_defaults_record, progress_stage)
-from apps.api.serialization import (damaged_generation_context, job_result_with_reconciliation,
+from apps.api.serialization import (damaged_generation_context, job_result_with_reconciliation, linked_quota,
                                     retain_job_reconciliation, valid_proposal_edits, valid_run_selection)
 from apps.api.snapshots import (currency_hint, currency_match, domain_snapshot, fingerprint,
                                 preparation_stamp, prepared_event_currency_matches,
@@ -1065,9 +1065,7 @@ def frozen_toolchain_stale(snapshot, *, result=None, captured_limit_only=False):
     if not saved:
         # A deferred request acquires current sources on lease. A frozen legacy
         # linked quota has no proof that it included the complete history.
-        workspace = snapshot.get('workspace')
-        linked = snapshot.get('context_draft') or isinstance(workspace, Mapping) and workspace.get('context_draft_id')
-        return bool(linked and 'quota_context' in snapshot and not snapshot.get('_deferred_generation'))
+        return bool((snapshot.get('_linked_quota') or linked_quota(snapshot)) and not snapshot.get('_deferred_generation'))
     limit = snapshot.get('quota_policy_limit')
     if limit is None and not captured_limit_only:
         limit = quota_policy_limit()

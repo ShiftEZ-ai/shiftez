@@ -200,3 +200,79 @@ def test_completed_proposal_requires_revalidation_after_a_quota_ancestor_changes
     assert [runs.read('rota'), runs.read('rota')] == [(200, 'current'), (304, 'current')]
     add_session(h, first, '2026-10-06')
     assert runs.read('rota') == (200, 'revalidation_required')
+
+
+@pytest.mark.parametrize('database', DATABASES)
+def test_shortened_issued_night_blocks_the_minimum_and_tracks_the_amendment(database, request):
+    from packages.domain.validation import evaluate
+    from tests.test_planning_groups_drafts import edit
+
+    h = request.getfixturevalue(database)
+    start = '2026-10-10T22:00:00+02:00'
+    issued = h.publish(h.shift(h.workspace(), start, '2026-10-11T06:00:00+02:00')['workspace'])
+    person = h.seed['people'][0]
+    h.policy({'kind': 'block_quota', 'starts_on': '2026-10-11', 'ends_on': '2026-10-25',
+              'metric': 'scheduled_hours', 'comparison': 'minimum', 'amount': 5, 'proration_bounds': 'none'},
+             {'person_id': person})
+    first = h.workspace('Shortened night', base=issued['publication_id'])
+    [night] = h.detail(first)['shifts']
+
+    def shorten(draft, stop):
+        return edit(h, draft, night, [{'person_id': person, 'start': start, 'end': stop}], end=stop)['workspace']
+
+    first = shorten(first, '2026-10-11T00:00:00+02:00')
+    previous = first
+    for day in (11, 18):
+        previous = h.command('coordinator', 'workspace.create', {
+            'name': f'Week {day}', 'starts_on': f'2026-10-{day}', 'ends_on': f'2026-10-{day + 7}',
+            'context_draft_id': previous['id']})['workspace']
+    third = h.shift(previous, '2026-10-18T08:00:00+02:00', '2026-10-18T12:00:00+02:00')['workspace']
+    balance = Balance(h, [third])
+    saved = h.detail(third)['workspace']['validation']
+    assert [row['actual'] for row in saved['quota_report']['rows']] == [4]
+    assert saved['quota_report']['complete'] and not saved['valid']
+    assert 'QUOTA_BELOW_MINIMUM' in {f['code'] for f in saved['findings']}
+    assert saved['quota_report']['source_drafts'][-1]['workspace_id'] == first['id']
+
+    shorten(first, '2026-10-11T01:00:00+02:00')
+    assert balance.read(third) == (200, False)
+    after = evaluate(h.snapshot(third))
+    assert after['valid'] and [r['actual'] for r in after['quota_report']['rows']] == [5]
+
+
+@pytest.mark.parametrize('backend', DATABASES)
+def test_frozen_quota_without_manifests_is_never_offered_for_apply(cp_sat_engine, backend):
+    from sqlalchemy import update
+    from apps.api.serialization import job_read_metadata, job_result_projection
+    from tests.test_autoschedule_unknown_continue import apply
+
+    h = cp_sat_engine
+    first, _, third = quota_weeks(h, 21)
+    third = h.shift(third, '2026-10-20T08:00:00+02:00', '2026-10-20T12:00:00+02:00', people=[])['workspace']
+    job = h.command('coordinator', 'job.create', {'workspace_id': third['id'], 'kind': 'generation'},
+                    revision=third['revision'])['job']
+    work(h)
+    path = '/api/jobs/' + job['id']
+    assert h.get('coordinator', path)['job']['currency'] == 'current'
+    with transaction(h.app.state.engine) as db:
+        row = db.get(m.Job, job['id'])
+        frozen = {k: v for k, v in row.input_snapshot.items() if k not in ('input_manifest', 'generation_manifest')}
+        result = {k: v for k, v in row.result.items() if k != 'generation_manifest'}
+        assert frozen['quota_context'] and frozen['context_draft']
+        fingerprint = row.input_fingerprint
+    for old_projection in (True, False):
+        indexed = job_read_metadata(frozen, result)
+        if old_projection:
+            assert indexed['input_snapshot'].pop('_linked_quota') is True
+        with transaction(h.app.state.engine, write=True) as db:
+            db.execute(update(m.Job.__table__).where(m.Job.id == job['id']).values(
+                input_snapshot=frozen, result=result, read_metadata=indexed,
+                result_summary=job_result_projection('generation', result)))
+        assert (h.snapshot(third)['fingerprint'] == fingerprint) is old_projection
+        history = h.get('coordinator', '/api/jobs?workspace_id=' + third['id'])['jobs']
+        [listed] = [entry for entry in history if entry['id'] == job['id']]
+        for view in [listed, *(h.get('coordinator', path + suffix)['job'] for suffix in ('/status', '', '?full=true'))]:
+            assert view['result_stale'] is True and view['currency'] == 'unknown'
+        assert apply(h, third, job, status=409)['error']['code'] == 'STALE_SCHEDULER'
+        if old_projection:
+            add_session(h, first, '2026-10-06')

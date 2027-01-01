@@ -2,7 +2,7 @@
 import {runBulk} from './openers.js';
 import {fullNameOf} from './person_label.js';
 import {button,dayRange,CAPABILITY,departmentToday,el,field,area,select,check,multi,formDialog,note,notify,toLocal,spanLabel,alive,unavailableNote,plural,announce,reportError,startsDay,readFailed} from './dom.js';
-import {readOutcome,command,get,instant,request,sessionChanged} from './api.js';
+import {readOutcome,command,get,instant,previewLeave,sessionChanged} from './api.js';
 import {plainCode,leaveTypes,leaveTypeName,leaveTypesUnread,setLeaveTypes} from './findings.js';
 import {allRows,issueList} from './issue_marker.js';
 import {ISSUE_LIST_LIMIT,MAX_DUTY_DURATION_MINUTES,type LeaveSimulationInput,type LeaveSimulation,type LeaveQuotaValue} from './generated.js';
@@ -196,7 +196,7 @@ function leavePreview(ctx:Context,form:HTMLElement,read:()=>RequestDates&{people
     }
     if(!rota.value){rota.focus();return;}
     const body:LeaveSimulationInput={...range,person_ids:input.people,leave_type_id:input.leaveType,kind:input.kind as LeaveSimulationInput['kind']};
-    const impact=await request<LeaveSimulation>(`/api/workspaces/${rota.value}/leave-preview`,{method:'POST',question:true,body:JSON.stringify(body)});
+    const impact=await previewLeave(rota.value,body);
     if(current())results.replaceChildren(...impactRows(ctx,impact));
   },'secondary small');
   const box=el('div',{class:'form-grid'},choice,preview,results);

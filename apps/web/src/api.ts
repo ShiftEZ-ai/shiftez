@@ -1,4 +1,5 @@
 import type {Me,WorkspaceData} from './types.js';
+import type {LeaveSimulation,LeaveSimulationInput} from './generated.js';
 import {stored,store} from './storage_names.js';
 import type {BulkApply,BulkItem,BulkPreview,BulkPreviewItem,Command,IdentifierResponse,OIDCContinuation,OIDCDepartmentChoice,OIDCDepartmentChoices,OIDCDepartmentSession,LiveScope,LiveChange,CatalogueUpdating,WorkspaceDetailView,WorkspaceUndoInput,UndoEdit} from './generated.js';
 import {BULK_ACTION_KINDS,BULK_ITEM_KINDS,AUDIT_ACTION_CATALOGUE,WEB_KEPT_READS,UNAVAILABLE_OUTCOME,GENERATION_TIME_FIELDS,GENERATION_STOP_FIELDS,WISH_PRIORITY_FIELDS,DUTY_REMINDER_EVENT_ID,NOTICE_KINDS_HEADER} from './generated.js';
@@ -340,6 +341,8 @@ export function request<T>(path:string, options:RequestOptions = {}):Promise<T> 
   return sendRequest<T>(path,options);
 }
 export const reconcileClosures=(rotaId:string,query:URLSearchParams)=>request(`/api/workspaces/${encodeURIComponent(rotaId)}/reconcile-closures?${query.toString()}`,{method:'POST'});
+export const previewLeave=(rotaId:string,input:LeaveSimulationInput)=>request<LeaveSimulation>(
+  `/api/workspaces/${encodeURIComponent(rotaId)}/leave-preview`,{method:'POST',question:true,body:JSON.stringify(input)});
 /** How long a read waits for a rebuilding projection (projectionReady): the server's Retry-After, with bounded backoff. */
 const catalogueRetryDelay=(header:string|null,attempt:number)=>{
   const seconds=header===null?NaN:Number(header);

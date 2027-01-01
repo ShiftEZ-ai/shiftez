@@ -2,17 +2,45 @@
 from datetime import UTC, date, datetime, timedelta
 from types import SimpleNamespace
 
+import pytest
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 
 from apps.api import models as m
-from apps.api.db import transaction
+from apps.api.db import organisation_engine, transaction
 from apps.api.services import organisation_closure
 from apps.api.services.organisation_closure import PurgeIncomplete, purge_one
 
 from .conftest import grant_branding_editor
 
 
-def test_closure_requires_export_can_be_cancelled_and_purges_only_one_tenant(h):
+@pytest.fixture
+def cleared(monkeypatch):
+    def guard(db, organisation_id):
+        assert db.info['rota_organisation_id'] == organisation_id
+        return True
+
+    monkeypatch.setattr(organisation_closure, '_hold_guard', lambda: guard)
+
+
+def test_export_omits_nested_credentials_and_hold_metadata():
+    data = {'people': [{'id': 'synthetic', 'legalHoldReason': 'private', 'access_token': 'private',
+                        'legal_hold': {'set_by': 'private'}, 'one_time_link': 'private', 'clientSecret': 'private'}]}
+    assert organisation_closure._export_value(data) == {'people': [{'id': 'synthetic'}]}
+
+
+def test_disabled_closure_does_no_io_even_from_direct_helpers():
+    engine, now, org = object(), m.now(), m.uid()
+    assert not organisation_closure.purge_due(engine)
+    assert not purge_one(engine)
+    assert not purge_one(engine, organisation_id=org)
+    assert not organisation_closure._purge_bound(engine, org, now=now)
+    assert not organisation_closure._expire_retained(engine, org, now=now)
+    with pytest.raises(PurgeIncomplete):
+        organisation_closure._delete_owned_rows(object(), org, {'people': {('synthetic',)}})
+
+
+def test_closure_requires_export_can_be_cancelled_and_purges_only_one_tenant(h, cleared):
     grant_branding_editor(h)
     client = h.client('admin')
     requested = client.post('/api/organisation/closure', json={
@@ -23,6 +51,7 @@ def test_closure_requires_export_can_be_cancelled_and_purges_only_one_tenant(h):
 
     exported = client.post('/api/organisation/closure/export')
     assert exported.status_code == 200
+    assert 'no-store' in exported.headers['cache-control']
     assert exported.headers['content-type'].startswith('application/json')
     assert exported.json()['organisation_id'] == h.seed['organisation_id']
     assert exported.json()['tables']
@@ -55,7 +84,9 @@ def test_closure_requires_export_can_be_cancelled_and_purges_only_one_tenant(h):
             m.Person.organisation_id == h.seed['organisation_id'])) is not None
 
 
-def test_closure_rolls_back_and_blocks_when_deletion_fails(h, monkeypatch):
+@pytest.mark.parametrize('failure', [PurgeIncomplete('synthetic identity'), IntegrityError(
+    'synthetic query', {'identity': 'private'}, ValueError('synthetic driver details'))])
+def test_closure_rolls_back_and_blocks_when_deletion_fails(h, monkeypatch, cleared, failure):
     grant_branding_editor(h)
     client = h.client('admin')
     client.post('/api/organisation/closure', json={'confirmation': True, 'reason': 'Synthetic failure test'}).raise_for_status()
@@ -66,13 +97,16 @@ def test_closure_rolls_back_and_blocks_when_deletion_fails(h, monkeypatch):
         closure.purge_at = m.now() - timedelta(seconds=1)
 
     def fail(*_args, **_kwargs):
-        raise PurgeIncomplete('synthetic_delete_failure')
+        raise failure
 
     monkeypatch.setattr(organisation_closure, '_delete_owned_rows', fail)
     assert not purge_one(h.app.state.engine)
     with transaction(h.app.state.engine) as db:
         closure = db.scalar(select(m.OrganisationClosure).where(
             m.OrganisationClosure.organisation_id == h.seed['organisation_id']))
+        assert db.scalar(select(m.OrganisationClosureEvent.detail).where(
+            m.OrganisationClosureEvent.action == 'blocked')) == {'reason': 'purge_rolled_back'}
+        assert db.get(m.Organisation, h.seed['organisation_id']).closed_at is None
         assert closure.state == 'blocked' and closure.purged_at is None
         assert db.scalar(select(m.Person.id).where(
             m.Person.organisation_id == h.seed['organisation_id'])) is not None
@@ -116,12 +150,8 @@ def _composite_scope_rows(db, h):
     return workspace, job, shift, contact_type, person_contact
 
 
-def test_closure_exports_deletes_and_detects_composite_key_rows(h, monkeypatch):
-    """Composite-key children follow their tenant parent through all three closure phases.
-
-    Including ``contact_types`` makes ``_owned_ids`` traverse its composite FK to
-    ``person_contacts`` instead of relying on the child's direct department predicate.
-    """
+def test_closure_exports_deletes_and_detects_composite_key_rows(h, monkeypatch, cleared):
+    """Composite-key children follow their tenant parent through all three closure phases."""
     organisation_id = h.seed['organisation_id']
     identity_id = h.seed['identities']['admin']
     with transaction(h.app.state.engine, write=True) as db:
@@ -131,11 +161,12 @@ def test_closure_exports_deletes_and_detects_composite_key_rows(h, monkeypatch):
                                      purge_at=m.now(), retention_until=m.now() + timedelta(days=30)))
         db.flush()
         actor = SimpleNamespace(identity_id=identity_id, organisation_id=organisation_id)
-        tables = dict(m.Base.metadata.tables)
         scoped_names = ('workspaces', 'jobs', 'shifts', 'job_candidate_evidence',
                         'job_feasibility_results', 'shift_services', 'workspace_read_projections',
                         'integration_credentials', 'contact_types', 'person_contacts')
-        monkeypatch.setattr(m.Base.metadata, 'tables', {name: tables[name] for name in scoped_names})
+        tenant_tables = organisation_closure._tenant_tables
+        monkeypatch.setattr(organisation_closure, '_tenant_tables',
+                            lambda db: [t for t in tenant_tables(db) if t.name in scoped_names])
         monkeypatch.setattr(organisation_closure, 'require_editor', lambda *_args: None)
 
         payload, _ = organisation_closure.export(db, actor)
@@ -143,23 +174,23 @@ def test_closure_exports_deletes_and_detects_composite_key_rows(h, monkeypatch):
                                   'workspace_read_projections', 'contact_types', 'person_contacts') if name in payload['tables']} == {
                                       'job_candidate_evidence', 'job_feasibility_results', 'shift_services',
                                       'workspace_read_projections', 'contact_types', 'person_contacts'}
-        assert 'token_ciphertext' not in payload['tables']['integration_credentials'][0]
+        assert not {'token_ciphertext', 'token_hint'}.intersection(payload['tables']['integration_credentials'][0])
 
-        departments, people, identities, _shared, owned = organisation_closure._scope(db, organisation_id)
+        owned = organisation_closure._scope(db, organisation_id)
         assert (h.seed['department_id'], contact_type.id) in owned['contact_types']
-        assert person_contact.id in owned['person_contacts']
-        before = organisation_closure._remaining_rows(db, organisation_id, departments, people, identities, owned)
+        assert (person_contact.id,) in owned['person_contacts']
+        before = {name: len(keys) for name, keys in organisation_closure._scope(db, organisation_id).items()}
         assert before['contact_types'] == len(owned['contact_types'])
         assert all(before.get(name) == 1 for name in (
             'job_candidate_evidence', 'job_feasibility_results', 'shift_services', 'workspace_read_projections',
             'person_contacts'))
 
-        organisation_closure._delete_owned_rows(db, organisation_id, departments, people, identities, owned)
-        after = organisation_closure._remaining_rows(db, organisation_id, departments, people, identities, owned)
+        organisation_closure._delete_owned_rows(db, organisation_id, owned)
+        after = organisation_closure._scope(db, organisation_id)
         assert not after
 
 
-def test_closure_preserves_platform_rows_for_shared_identity(h, monkeypatch):
+def test_closure_preserves_platform_rows_for_shared_identity(h, monkeypatch, cleared):
     """Tenant identity rows are removed while platform classifications and leases survive."""
     organisation_id = h.seed['organisation_id']
     identity_id = h.seed['identities']['admin']
@@ -178,15 +209,122 @@ def test_closure_preserves_platform_rows_for_shared_identity(h, monkeypatch):
         db.flush()
         classification_id = db.scalar(select(m.TestClassification.id).where(
             m.TestClassification.identity_id == identity_id))
-        departments, people, identities, shared, owned = organisation_closure._scope(db, organisation_id)
-        assert identity_id in shared and identity_id not in identities
+        owned = organisation_closure._scope(db, organisation_id)
+        assert 'identities' not in owned
+        other_binding = db.scalar(select(m.RoleBinding.id).where(m.RoleBinding.department_id == other_department.id))
+        assert other_binding and (other_binding,) not in owned['role_bindings']
 
-        tables = dict(m.Base.metadata.tables)
         scoped_names = ('role_bindings', 'event_stream_leases', 'test_classifications')
-        monkeypatch.setattr(m.Base.metadata, 'tables', {name: tables[name] for name in scoped_names})
-        organisation_closure._delete_owned_rows(db, organisation_id, departments, people, identities, owned)
+        tenant_tables = organisation_closure._tenant_tables
+        monkeypatch.setattr(organisation_closure, '_tenant_tables',
+                            lambda db: [t for t in tenant_tables(db) if t.name in scoped_names])
+        organisation_closure._delete_owned_rows(db, organisation_id, owned)
 
         assert db.get(m.RoleBinding, next(iter(owned['role_bindings']))) is None
+        assert db.get(m.RoleBinding, other_binding).identity_id == identity_id
         assert db.get(m.Identity, identity_id) is not None
         assert db.get(m.EventStreamLease, lease.id) is not None
         assert db.get(m.TestClassification, classification_id) is not None
+
+
+@pytest.fixture
+def isolated_closure(h, monkeypatch):
+    """A tenant without immutable history, beside the migrated synthetic tenant."""
+    engine, org = h.app.state.engine, m.uid()
+    actor = SimpleNamespace(identity_id=m.uid(), organisation_id=org)
+    monkeypatch.setattr(organisation_closure, 'require_editor', lambda *_args: None)
+    with transaction(organisation_engine(engine, org), write=True) as db:
+        db.add(m.Organisation(id=org, name='Synthetic empty organisation'))
+        db.flush()
+        db.add(m.OrganisationSettings(organisation_id=org, values={'example': 'initial'}))
+        db.add(m.OrganisationClosure(organisation_id=org, requested_by=actor.identity_id, reason='Synthetic',
+                                     state='pending', purge_at=m.now(), retention_until=m.now() + timedelta(days=30)))
+        db.flush()
+        payload, _ = organisation_closure.export(db, actor)
+        assert set(payload['tables']) == {'organisation_settings'}
+    return engine, actor
+
+
+@pytest.mark.parametrize('h', ['sqlite', pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
+def test_stale_export_refresh_then_purge_and_expiry(h, isolated_closure, cleared, monkeypatch):
+    engine, actor = isolated_closure
+    org = actor.organisation_id
+    bound = organisation_engine(engine, org)
+    settings = select(m.OrganisationSettings).where(m.OrganisationSettings.organisation_id == org)
+    closure = select(m.OrganisationClosure).where(m.OrganisationClosure.organisation_id == org)
+    with transaction(bound, write=True) as db:
+        db.scalar(settings).values = {'example': 'changed'}
+    with monkeypatch.context() as mixed:
+        mixed.setattr(organisation_closure, 'supported_revision', lambda: 'earlier_release')
+        assert not purge_one(engine, organisation_id=org)
+        with transaction(bound) as db:
+            assert db.scalar(closure).state == 'pending'
+    assert not purge_one(engine, organisation_id=org)
+    with transaction(bound, write=True) as db:
+        assert db.scalar(closure).state == 'blocked'
+        assert db.get(m.Organisation, org).closed_at is None
+        assert db.scalar(settings).values == {'example': 'changed'}
+        assert db.scalar(select(m.OrganisationClosureEvent.detail).where(
+            m.OrganisationClosureEvent.organisation_id == org,
+            m.OrganisationClosureEvent.action == 'blocked')) == {'reason': 'verified_export_stale'}
+        _, refreshed = organisation_closure.export(db, actor)
+        assert b'changed' in refreshed
+    assert purge_one(engine, organisation_id=org)
+    later = m.now() + timedelta(days=31)
+    with monkeypatch.context() as held:
+        held.setattr(organisation_closure, '_hold_guard', lambda: lambda db, org: False)
+        assert not organisation_closure._expire_retained(engine, org, now=later)
+    with transaction(bound) as db:
+        row = db.scalar(closure)
+        assert row.state == 'purged' and row.deleted_counts == {'organisation_settings': 1}
+        assert row.export_artifact == refreshed and db.scalar(settings) is None
+    assert organisation_closure._expire_retained(engine, org, now=later)
+    with transaction(bound) as db:
+        assert db.scalar(closure).export_artifact is None
+    with transaction(organisation_engine(engine, h.seed['organisation_id'])) as db:
+        assert db.get(m.Person, h.seed['people'][0]) is not None
+
+
+@pytest.mark.postgres
+@pytest.mark.parametrize('h', ['postgresql'], indirect=True)
+def test_unserialized_writer_refuses_purge(h, isolated_closure, cleared):
+    engine, actor = isolated_closure
+    org = actor.organisation_id
+    bound = organisation_engine(engine, org)
+    with transaction(bound, write=True, serialize=False) as writer:
+        settings = writer.scalar(select(m.OrganisationSettings).where(m.OrganisationSettings.organisation_id == org))
+        settings.values = {'example': 'in flight'}
+        writer.flush()
+        assert not purge_one(engine, organisation_id=org)
+    with transaction(bound) as db:
+        assert db.get(m.OrganisationSettings, settings.id).values == {'example': 'in flight'}
+        assert db.get(m.Organisation, org).closed_at is None
+        assert db.scalar(select(m.OrganisationClosure.state).where(m.OrganisationClosure.organisation_id == org)) == 'blocked'
+
+
+def test_housekeeping_resumes_after_budget_and_cools_down(h, cleared, monkeypatch):
+    engine, visited = h.app.state.engine, []
+    with transaction(engine, write=True) as db:
+        db.add_all(m.Organisation(name='Synthetic') for _ in range(3))
+        db.flush()
+        expected = list(db.scalars(select(m.Organisation.id).order_by(m.Organisation.id)))
+    clock = [0]
+    monkeypatch.setattr(organisation_closure, 'time', SimpleNamespace(monotonic=lambda: clock[0]))
+
+    def visit(_engine, org, *, now):
+        visited.append(org)
+        clock[0] += 1
+        return False
+
+    monkeypatch.setattr(organisation_closure, '_purge_bound', visit)
+    monkeypatch.setattr(organisation_closure, '_expire_retained', lambda *a, **kw: False)
+    organisation_closure.purge_due(engine, budget_seconds=1)
+    assert visited == expected[:1]
+    organisation_closure.purge_due(engine, limit=2, budget_seconds=10)
+    assert visited == expected[:3]
+    organisation_closure.purge_due(engine, budget_seconds=10)
+    organisation_closure.purge_due(engine)
+    assert visited == expected
+    clock[0] += 600
+    organisation_closure.purge_due(engine, limit=1)
+    assert visited == expected + expected[:1]

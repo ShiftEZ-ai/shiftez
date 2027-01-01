@@ -5730,24 +5730,25 @@ def create_app(settings: Settings | None = None, engine=None):
     def request_organisation_closure(value: s.OrganisationClosureRequest, request: Request):
         from .services import organisation_closure
         request.state.database.write_intent = True
-        with transaction(engine) as db:
+        with transaction(engine, write=True) as db:
             return organisation_closure.request(db, actor_for(request, db, write=True), value, settings)
 
     @app.post("/api/organisation/closure/cancel", response_model=s.OrganisationClosureStatus)
     def cancel_organisation_closure(request: Request):
         from .services import organisation_closure
         request.state.database.write_intent = True
-        with transaction(engine) as db:
+        with transaction(engine, write=True) as db:
             return organisation_closure.cancel(db, actor_for(request, db, write=True))
 
     @app.post("/api/organisation/closure/export", response_class=Response)
     def export_organisation_before_closure(request: Request):
         from .services import organisation_closure
         request.state.database.write_intent = True
-        with transaction(engine) as db:
+        with transaction(engine, write=True) as db:
             _payload, encoded = organisation_closure.export(db, actor_for(request, db, write=True))
         return Response(encoded, media_type="application/json",
-                        headers={"Content-Disposition": 'attachment; filename="organisation-export.json"'})
+                        headers={"Cache-Control": "private, no-store",
+                                 "Content-Disposition": 'attachment; filename="organisation-export.json"'})
 
     @app.get("/api/organisation/members", response_model=s.OrganisationMembers)
     def organisation_members(request: Request):

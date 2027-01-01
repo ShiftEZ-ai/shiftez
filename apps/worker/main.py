@@ -3480,7 +3480,7 @@ def issue_invoices(engine, settings=None):
     return issued
 
 
-def housekeeping(engine, settings):
+def housekeeping(engine, settings, *, stop=None, recover_owned=False):
     healthy = True
     try:
         issue_invoices(engine, settings)
@@ -3535,6 +3535,15 @@ def housekeeping(engine, settings):
         fill_supersessions(engine, settings=settings)
     except Exception as exc:  # housekeeping must never stop the work itself
         log.warning("supersession_fill_failed", extra={"error_code": type(exc).__name__})
+    if not recover_owned and not (stop and stop.asked.is_set()):
+        from apps.api.services import organisation_closure
+        try:
+            organisation_closure.purge_due(engine, stop=stop)
+        except DatabaseWriteDeferred:
+            raise
+        except Exception:
+            healthy = False
+            log.warning("organisation_closure_pass_failed")
     # Clear the notification backlog in one pass (bounded), rather than one event every two seconds.
     try:
         departments = sent_or_later('outbox_pass_failed', lambda: dispatch_pending(engine))
@@ -3576,7 +3585,7 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
     departments, healthy = set(), True
     if not check_first:
         if not claim_first:
-            departments, healthy = housekeeping(engine, settings)
+            departments, healthy = housekeeping(engine, settings, stop=stop, recover_owned=recover_owned)
         claim_engine = engine.execution_options(rota_defer_busy_writer=False) if claim_first else engine
         claim = claim_pending(claim_engine, recovering_worker=WORKER_ID if recover_owned else None, kinds=kinds)
     held = (stop.hold(claim['id'], claim['attempt'], organisation_id=claim['organisation_id'], brief=claim['kind'] != 'generation')
@@ -4582,7 +4591,7 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
         engine = pass_writer  # what follows serves every organisation again
     if claim_first or check_first:
         # Maintenance cannot consume the newly claimed job's lease before its heartbeat starts.
-        maintenance, maintenance_healthy = housekeeping(pass_engine, settings)
+        maintenance, maintenance_healthy = housekeeping(pass_engine, settings, stop=stop, recover_owned=recover_owned)
         departments |= maintenance
         healthy &= maintenance_healthy
     if not claim:
@@ -4850,7 +4859,7 @@ def main():
                 if args.push_only:
                     worked = process_push_one(engine, settings, record_worker_heartbeat=False)
                 else:
-                    from apps.api.services import bulk_jobs, organisation_closure
+                    from apps.api.services import bulk_jobs
                     # Startup recovery owns the first pass.  It must finish and start short lanes before any
                     # bulk claim can consume the worker's turn.
                     if recover_owned:
@@ -4863,8 +4872,7 @@ def main():
                         worked = process_one(engine, solver_workers=solver_workers, settings=settings,
                                              recover_owned=False, recovered=recovered, stop=stop)
                         bulk_worked = bulk_jobs.process_one(engine, settings, WORKER_ID, stop=stop)
-                        closure_worked = not stop.asked.is_set() and organisation_closure.purge_due(engine)
-                        worked = worked or bulk_worked or closure_worked
+                        worked = worked or bulk_worked
             except DatabaseWriteDeferred:
                 queued = {'job_id': None, 'queued_seconds': 0}
                 if not args.push_only:

@@ -82,23 +82,30 @@ def test_main_recovers_owned_work_once_per_successful_start(monkeypatch):
     monkeypatch.setattr(worker, 'make_engine', lambda *a, **k: object())
     monkeypatch.setattr('apps.worker.score_check.run_loop', lambda *args: None)
     calls, maintenance = [], []
+    for name in ('issue_invoices', 'prune_security_state', 'prune_feedback_screenshots', 'prune_bulk_staged',
+                 'resume_refused_offers', 'watch_agreed_swaps', 'tell_swaps_ended_earlier',
+                 'tell_published_limit_notices', 'fill_supersessions', 'dispatch_pending'):
+        monkeypatch.setattr(worker, name, lambda *a, **kw: set())
+    monkeypatch.setattr('apps.worker.push_delivery.dispatch_pending', lambda *a: set())
 
     def run(_engine, **kwargs):
         calls.append(kwargs)
         assert len(calls) <= 3
+        worker.housekeeping(_engine, kwargs['settings'], stop=kwargs['stop'], recover_owned=kwargs['recover_owned'])
         return True
 
     def bulk(_engine, _settings, _worker_id, *, stop):
         maintenance.append(('bulk', len(calls)))
         if len(calls) == 3:
             stop.ask()
+            worker.housekeeping(_engine, _settings, stop=stop)
         return True
 
     monkeypatch.setattr(worker, 'process_one', run)
     monkeypatch.setattr(bulk_jobs, 'process_one', bulk)
-    monkeypatch.setattr(organisation_closure, 'purge_due', lambda _engine: maintenance.append(('closure', len(calls))))
+    monkeypatch.setattr(organisation_closure, 'purge_due', lambda _engine, *, stop: maintenance.append(('closure', len(calls))))
     monkeypatch.setattr(worker.time, 'sleep', lambda _seconds: None)
     worker.main()
     assert [call['recover_owned'] for call in calls] == [True, False, False]
     assert [call['solver_workers'] for call in calls] == [1, 1, 1]
-    assert maintenance == [('bulk', 2), ('closure', 2), ('bulk', 3)]
+    assert maintenance == [('closure', 2), ('bulk', 2), ('closure', 3), ('bulk', 3)]

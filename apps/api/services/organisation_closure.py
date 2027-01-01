@@ -2,21 +2,28 @@
 import base64
 import hashlib
 import json
+import time
 from datetime import timedelta
+from weakref import WeakKeyDictionary
 
-from sqlalchemy import and_, delete, func, or_, select
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy import delete, or_, select, text, tuple_
+from sqlalchemy.exc import DBAPIError, IntegrityError
 
-from apps.api import models as m
+from apps.api import models as m, session_activity
 from apps.api.db import bind_organisation, organisation_engine, transaction
 from apps.api.errors import require
+from apps.api.schema import supported_revision
 from apps.api.serialization import json_value
 from packages.contracts.tenancy import TABLES as TENANCY_TABLES
 
+from .audit_log import secret_field
 from .organisation_settings import require_editor
 
 CLOSURE_DELETE_BATCH = 500
 _CLOSURE_EVIDENCE_TABLES = {'organisations', 'organisation_closures', 'organisation_closure_events', 'record_insertions'}
+_scan_position = WeakKeyDictionary()
+
+
 class PurgeIncomplete(RuntimeError):
     """The tenant could not be completely deleted, so closure must remain blocked."""
 
@@ -41,7 +48,7 @@ def request(db, actor, value, settings):
     require(value.confirmation is True, 'CONFIRMATION_REQUIRED', 'Confirm organisation closure to continue', 409)
     existing = db.scalar(select(m.OrganisationClosure).where(
         m.OrganisationClosure.organisation_id == actor.organisation_id).with_for_update())
-    if existing is not None and existing.state in {'pending', 'purging', 'purged'}:
+    if existing is not None and existing.state != 'cancelled':
         return _status(existing)
     moment = m.now()
     grace = settings.organisation_closure_grace_days
@@ -73,318 +80,250 @@ def cancel(db, actor):
     row = db.scalar(select(m.OrganisationClosure).where(
         m.OrganisationClosure.organisation_id == actor.organisation_id).with_for_update())
     require(row is not None, 'CLOSURE_NOT_FOUND', 'No closure is scheduled for this organisation', 404)
-    require(row.state == 'pending', 'CLOSURE_NOT_CANCELLABLE', 'This closure can no longer be cancelled', 409)
+    require(row.state in {'pending', 'blocked'}, 'CLOSURE_NOT_CANCELLABLE', 'This closure can no longer be cancelled', 409)
     row.state = 'cancelled'
     row.revision += 1
     _event(db, row, 'cancelled', actor.identity_id)
     return _status(row)
 
 
-def _owned_ids(db, organisation_id, department_ids, person_ids, identity_ids):
-    """Expand direct tenant ownership through foreign keys, matching the purge graph."""
-    owned = {
-        'organisations': {organisation_id},
-        'departments': set(department_ids),
-        'people': set(person_ids),
-        'identities': set(identity_ids),
-    }
-    tables = m.Base.metadata.tables.values()
-    for _ in range(len(owned) + len(list(tables)) + 1):
-        changed = False
-        for table in tables:
-            # Platform rows can reference an identity, but that reference does not make the
-            # platform row tenant-owned.  The ownership contract is the source of truth here.
-            if TENANCY_TABLES[table.name].owner.kind != 'organisation':
-                continue
-            primary_key = list(table.primary_key.columns)
-            for foreign_key in table.foreign_key_constraints:
-                elements = list(foreign_key.elements)
-                parent_table = elements[0].column.table
-                if any(element.column.table is not parent_table for element in elements):
-                    continue
-                parent_values = owned.get(parent_table.name)
-                if not parent_values:
-                    continue
-                parent_primary_key = list(parent_table.primary_key.columns)
-                parent_keys = parent_values if len(parent_primary_key) == 1 else {
-                    tuple(value) for value in parent_values
-                }
-                parent_filter = _key_predicate(parent_primary_key, parent_keys)
-                referenced = db.execute(select(*(element.column for element in elements)).where(
-                    parent_filter)).all()
-                referenced = {row[0] for row in referenced} if len(elements) == 1 else {
-                    tuple(row) for row in referenced
-                }
-                if not referenced:
-                    continue
-                found = db.execute(select(*primary_key).where(
-                    _key_predicate([element.parent for element in elements], referenced))).all()
-                if len(primary_key) == 1:
-                    found = {row[0] for row in found}
-                else:
-                    found = {tuple(row) for row in found}
-                target = owned.setdefault(table.name, set())
-                before = len(target)
-                target.update(found)
-                changed |= len(target) != before
-        if not changed:
-            break
-    # session_activity deliberately has no foreign key to sessions. It is still tenant-owned by session id.
-    session_ids = set(db.scalars(select(m.Session.id).where(m.Session.department_id.in_(department_ids)))) if department_ids else set()
-    if session_ids:
-        owned['session_activity'] = session_ids
-    return owned
+def _hold_metadata(name):
+    return 'legalhold' in name.lower().replace('_', '').replace('-', '')
 
 
-def _key_predicate(columns, values):
-    """Match scalar or composite keys without binding tuples to scalar IN expressions."""
-    if len(columns) == 1:
-        return columns[0].in_(values)
-    return or_(*(and_(*(column == value for column, value in zip(
-        columns, key, strict=False)))
-                 for key in values))
+def _tenant_tables(db):
+    # Process children first, including logical links such as the separately stored session activity.
+    for table in reversed(list(m.Base.metadata.tables.values())):
+        if (_hold_metadata(table.name) or table.name in _CLOSURE_EVIDENCE_TABLES
+                or TENANCY_TABLES[table.name].owner.kind != 'organisation'):
+            continue
+        yield session_activity.table(db.connection()) if table is m.SessionActivity else table
+
+
+def _predicate(table, organisation_id):
+    """Only declared ownership paths confer scope. References to a shared principal never do."""
+    owner = TENANCY_TABLES[table.name].owner
+    if owner.scope:
+        return table.c[owner.scope] == organisation_id
+    paths = []
+    for key, name in owner.parents:
+        parent = m.Base.metadata.tables[name]
+        paths.append(table.c[key].in_(select(parent.c.id).where(_predicate(parent, organisation_id))))
+    return or_(*paths)
 
 
 def _scope(db, organisation_id):
-    departments = list(db.scalars(select(m.Department.id).where(m.Department.organisation_id == organisation_id)))
-    people = list(db.scalars(select(m.Person.id).where(m.Person.organisation_id == organisation_id)))
-    candidates = set(db.scalars(select(m.RoleBinding.identity_id).where(
-        m.RoleBinding.department_id.in_(departments)))) if departments else set()
-    if people:
-        candidates.update(db.scalars(select(m.Identity.id).where(m.Identity.person_id.in_(people))))
-    # An identity may be a member of several organisations. Such an identity and its global account survive this
-    # purge, while the target organisation's role binding and tenant rows are still deleted.
-    bound = db.execute(select(m.RoleBinding.identity_id, m.Department.organisation_id)
-                       .join(m.Department, m.Department.id == m.RoleBinding.department_id)
-                       .where(m.RoleBinding.identity_id.in_(candidates))).all() if candidates else []
-    shared = {identity_id for identity_id, bound_org in bound if bound_org != organisation_id}
-    deletable = candidates - shared
-    owned = _owned_ids(db, organisation_id, departments, people, deletable)
-    # Tenant-scoped rows keyed only by identity (notifications, delivery state, etc.) still belong to this tenant
-    # when the identity is shared. Keep the identity and account records themselves protected below.
-    owned['_all_identity_ids'] = candidates
-    owned['identities'] = set(deletable)
-    return departments, people, deletable, shared, owned
-
-
-def _tenant_predicates(table, organisation_id, department_ids, person_ids, identity_ids, owned):
-    if TENANCY_TABLES[table.name].owner.kind != 'organisation':
-        return []
-    columns = {column.name for column in table.columns}
-    predicates = []
-    if 'organisation_id' in columns:
-        predicates.append(table.c.organisation_id == organisation_id)
-    if 'department_id' in columns and department_ids:
-        predicates.append(table.c.department_id.in_(department_ids))
-    if 'person_id' in columns and person_ids:
-        predicates.append(table.c.person_id.in_(person_ids))
-    if 'identity_id' in columns:
-        scoped_identity_ids = identity_ids
-        if table.name not in {'identities', 'accounts'}:
-            scoped_identity_ids = owned.get('_all_identity_ids', identity_ids)
-        if scoped_identity_ids:
-            predicates.append(table.c.identity_id.in_(scoped_identity_ids))
-    primary_key = list(table.primary_key.columns)
-    keys = owned.get(table.name)
-    if keys:
-        predicates.append(_key_predicate(primary_key, keys))
-    return predicates
+    """Remember composite keys too, so removing a parent cannot hide a surviving child."""
+    owned = {}
+    for table in _tenant_tables(db):
+        keys = db.execute(select(*table.primary_key).where(_predicate(table, organisation_id))).all()
+        if keys:
+            owned[table.name] = {tuple(key) for key in keys}
+    return owned
 
 
 def _export_value(value):
+    if isinstance(value, dict):
+        return {key: _export_value(v) for key, v in value.items()
+                if not (secret_field(key) or _hold_metadata(key) or key in ('one_time_link', 'token_hint'))}
+    if isinstance(value, (list, tuple)):
+        return [_export_value(v) for v in value]
     if isinstance(value, bytes):
         return {'encoding': 'base64', 'sha256': hashlib.sha256(value).hexdigest(),
                 'value': base64.b64encode(value).decode('ascii')}
     return json_value(value)
 
 
+def _snapshot(db, organisation_id, moment):
+    tables = {}
+    for table in _tenant_tables(db):
+        secret = TENANCY_TABLES[table.name].secret_columns
+        columns = [col for col in table.c if col.name not in secret and not _hold_metadata(col.name)]
+        query = select(*columns).where(_predicate(table, organisation_id)).order_by(*table.primary_key)
+        records = [{k: _export_value(v) for k, v in row.items()} for row in db.execute(query).mappings()]
+        if records:
+            tables[table.name] = records
+    inventory = [{'table': name, 'rows': len(rows)} for name, rows in sorted(tables.items())]
+    payload = {'version': 2, 'organisation_id': organisation_id, 'exported_at': json_value(moment),
+               'inventory': inventory, 'tables': tables}
+    return payload, json.dumps(payload, sort_keys=True, separators=(',', ':'), default=str).encode()
+
+
 def export(db, actor):
     require_editor(db, actor)
     row = db.scalar(select(m.OrganisationClosure).where(
         m.OrganisationClosure.organisation_id == actor.organisation_id).with_for_update())
-    require(row is not None and row.state == 'pending', 'CLOSURE_NOT_PENDING',
+    require(row is not None and row.state in {'pending', 'blocked'}, 'CLOSURE_NOT_PENDING',
             'Schedule closure before requesting the final export', 409)
-    departments, people, identities, _shared, owned = _scope(db, actor.organisation_id)
-    department_ids = list(departments)
-    tables = {}
-    for table in m.Base.metadata.tables.values():
-        if table.name in _CLOSURE_EVIDENCE_TABLES:
-            continue
-        predicates = _tenant_predicates(table, actor.organisation_id, department_ids, people, identities, owned)
-        if not predicates:
-            continue
-        records = []
-        for values in db.execute(select(table).where(*predicates)).mappings():
-            secret_columns = TENANCY_TABLES[table.name].secret_columns
-            records.append({key: _export_value(value) for key, value in values.items()
-                            if key not in secret_columns})
-        if records:
-            tables[table.name] = records
-    inventory = [{'table': name, 'rows': len(rows)} for name, rows in sorted(tables.items())]
     moment = m.now()
-    payload = {'version': 2, 'organisation_id': actor.organisation_id, 'exported_at': moment.isoformat(),
-               'inventory': inventory, 'tables': tables}
-    encoded = json.dumps(payload, sort_keys=True, separators=(',', ':'), default=str).encode()
+    payload, encoded = _snapshot(db, actor.organisation_id, moment)
     row.exported_at, row.export_sha256, row.export_artifact = moment, hashlib.sha256(encoded).hexdigest(), encoded
-    row.revision += 1
-    _event(db, row, 'exported', actor.identity_id, sha256=row.export_sha256, tables=len(inventory), bytes=len(encoded))
+    row.state, row.revision = 'pending', row.revision + 1
+    _event(db, row, 'exported', actor.identity_id, sha256=row.export_sha256, tables=len(payload['tables']), bytes=len(encoded))
     return payload, encoded
 
 
-def _delete_owned_rows(db, organisation_id, department_ids, person_ids, identity_ids, owned):
-    excluded = _CLOSURE_EVIDENCE_TABLES
-    tables = [table for table in m.Base.metadata.tables.values() if table.name not in excluded]
-    counts, errors = {}, []
-    for _ in range(len(tables) + 1):
+def _hold_guard():
+    """#4073 must supply a transaction-bound legal hold check before any destructive work can run."""
+    return None
+
+
+def _cleared(db, organisation_id):
+    guard = _hold_guard()
+    if guard is None:
+        return False
+    bind_organisation(db, organisation_id)
+    # Rolling compatibility is sufficient for normal traffic, never for erasure.
+    return (list(db.scalars(text('SELECT version_num FROM alembic_version'))) == [supported_revision()]
+            and guard(db, organisation_id) is True)
+
+
+def _fence(db):
+    """Cover non-serialized job writers too. Never wait on a live writer or use a partial fence."""
+    connection = db.connection()
+    if connection.dialect.name == 'postgresql':
+        quote = connection.dialect.identifier_preparer.format_table
+        names = sorted(quote(t) for t in m.Base.metadata.tables.values() if TENANCY_TABLES[t.name].owner.kind == 'organisation')
+        connection.exec_driver_sql('LOCK TABLE ' + ', '.join(names) + ' IN SHARE ROW EXCLUSIVE MODE NOWAIT')
+    elif connection.dialect.name == 'sqlite':
+        # BEGIN IMMEDIATE reserves the primary, but activity may live in an attached database.
+        session_activity.lock_policy(connection, None, changing=True)
+    else:
+        raise PurgeIncomplete()
+
+
+def _delete_owned_rows(db, organisation_id, owned):
+    if not _cleared(db, organisation_id):
+        raise PurgeIncomplete()
+    counts = {}
+    pending = {table: list(owned[table.name]) for table in _tenant_tables(db) if table.name in owned}
+    while pending:
         progress = False
-        errors = []
-        for table in tables:
-            predicates = _tenant_predicates(table, organisation_id, department_ids, person_ids, identity_ids, owned)
-            if not predicates:
-                continue
-            primary_key = list(table.primary_key.columns)
-            if not primary_key:
-                continue
-            selected = list(db.execute(select(*primary_key).where(*predicates).limit(CLOSURE_DELETE_BATCH)))
-            if not selected:
-                continue
-            identity_filters = []
-            for values in selected:
-                identity_filters.append(and_(*(key == value for key, value in zip(
-                    primary_key, values, strict=False))))
+        for table, keys in list(pending.items()):
+            batch = keys[-CLOSURE_DELETE_BATCH:]
             try:
                 with db.begin_nested():
-                    result = db.execute(delete(table).where(or_(*identity_filters)))
-            except IntegrityError:
-                errors.append(table.name)
+                    result = db.execute(delete(table).where(_predicate(table, organisation_id),
+                                                           tuple_(*table.primary_key).in_(batch)))
+            except IntegrityError:  # retry after the child tables have been cleared
                 continue
-            deleted = result.rowcount or 0
-            if deleted:
-                counts[table.name] = counts.get(table.name, 0) + deleted
-                progress = True
+            if result.rowcount != len(batch):
+                raise PurgeIncomplete()
+            counts[table.name] = counts.get(table.name, 0) + result.rowcount
+            del keys[-len(batch):]
+            if not keys:
+                del pending[table]
+            progress = True
         if not progress:
-            break
-    if errors:
-        raise PurgeIncomplete(json.dumps({'integrity_errors': sorted(set(errors))}, sort_keys=True))
+            raise PurgeIncomplete()
     return counts
 
 
-def _remaining_rows(db, organisation_id, department_ids, person_ids, identity_ids, owned):
-    remaining = {}
-    for table in m.Base.metadata.tables.values():
-        if table.name in _CLOSURE_EVIDENCE_TABLES:
-            continue
-        predicates = _tenant_predicates(table, organisation_id, department_ids, person_ids, identity_ids, owned)
-        if not predicates:
-            continue
-        count = db.scalar(select(func.count()).select_from(table).where(*predicates)) or 0
-        if count:
-            remaining[table.name] = count
-    return remaining
-
-
-def _mark_blocked(engine, organisation_id, reason):
-    bound_engine = organisation_engine(engine, organisation_id)
-    with transaction(bound_engine, write=True, context={'operation': 'organisation_closure.blocked'}) as db:
-        bind_organisation(db, organisation_id)
-        row = db.scalar(select(m.OrganisationClosure).where(
-            m.OrganisationClosure.organisation_id == organisation_id).with_for_update())
-        if row is not None and row.state in {'pending', 'purging'}:
-            row.state, row.revision = 'blocked', row.revision + 1
-            _event(db, row, 'blocked', None, reason=reason)
+def _block(db, row, reason):
+    if reason not in ('verified_export_missing', 'verified_export_hash_mismatch', 'verified_export_stale', 'purge_rolled_back'):
+        raise ValueError('Unknown closure reason')
+    row.state, row.revision = 'blocked', row.revision + 1
+    _event(db, row, 'blocked', reason=reason)
+    return False
 
 
 def _purge_bound(engine, organisation_id, *, now):
-    bound_engine = organisation_engine(engine, organisation_id)
+    if _hold_guard() is None:
+        return False
+    bound = organisation_engine(engine, organisation_id)
+    revision = None
     try:
-        with transaction(bound_engine, write=True, context={'operation': 'organisation_closure.purge'}) as db:
-            # FORCE RLS applies to the closure row itself. Bind before the first closure query.
-            bind_organisation(db, organisation_id)
+        with transaction(bound, write=True, context={'operation': 'organisation_closure.purge'}) as db:
             row = db.scalar(select(m.OrganisationClosure).where(
                 m.OrganisationClosure.organisation_id == organisation_id,
                 m.OrganisationClosure.state == 'pending',
                 m.OrganisationClosure.purge_at <= now).with_for_update(skip_locked=True))
-            if row is None:
+            if row is None or not _cleared(db, organisation_id):
                 return False
-            if not row.export_artifact or not row.export_sha256:
-                row.state, row.revision = 'blocked', row.revision + 1
-                _event(db, row, 'blocked', None, reason='verified_export_missing')
-                return False
+            revision = row.revision
+            if not row.export_artifact or not row.exported_at or not row.export_sha256:
+                return _block(db, row, 'verified_export_missing')
             if hashlib.sha256(row.export_artifact).hexdigest() != row.export_sha256:
-                row.state, row.revision = 'blocked', row.revision + 1
-                _event(db, row, 'blocked', None, reason='verified_export_hash_mismatch')
-                return False
-            try:
-                artifact = json.loads(row.export_artifact)
-            except (UnicodeDecodeError, json.JSONDecodeError):
-                row.state, row.revision = 'blocked', row.revision + 1
-                _event(db, row, 'blocked', None, reason='verified_export_invalid')
-                return False
-            if artifact.get('organisation_id') != organisation_id or not isinstance(artifact.get('tables'), dict):
-                row.state, row.revision = 'blocked', row.revision + 1
-                _event(db, row, 'blocked', None, reason='verified_export_scope_mismatch')
-                return False
-
-            row.state, row.revision = 'purging', row.revision + 1
-            db.flush()
-            departments, people, identities, shared, owned = _scope(db, organisation_id)
+                return _block(db, row, 'verified_export_hash_mismatch')
+            _fence(db)
+            if _snapshot(db, organisation_id, row.exported_at)[1] != row.export_artifact:
+                return _block(db, row, 'verified_export_stale')
+            row.state = 'purging'
             organisation = db.get(m.Organisation, organisation_id)
             if organisation is None:
-                raise PurgeIncomplete('organisation_missing')
-            moment = now
-            organisation.closed_at, organisation.closed_reason = moment, 'organisation_closed'
-            organisation.paused_at, organisation.paused_reason = moment, 'organisation_closed'
+                raise PurgeIncomplete()
+            organisation.closed_at, organisation.closed_reason = now, 'organisation_closed'
+            organisation.paused_at, organisation.paused_reason = now, 'organisation_closed'
             db.flush()
-            counts = _delete_owned_rows(db, organisation_id, departments, people, identities, owned)
-            remaining = _remaining_rows(db, organisation_id, departments, people, identities, owned)
-            if remaining:
-                raise PurgeIncomplete(json.dumps({'remaining': remaining, 'shared_identities': len(shared)}, sort_keys=True))
-            row.state, row.purged_at, row.deleted_counts = 'purged', moment, counts
+            counts = _delete_owned_rows(db, organisation_id, _scope(db, organisation_id))
+            if _scope(db, organisation_id):
+                raise PurgeIncomplete()
+            row.state, row.purged_at, row.deleted_counts = 'purged', now, counts
             row.revision += 1
-            _event(db, row, 'purged', None, deleted_counts=counts, shared_identities=len(shared),
-                   retention_until=row.retention_until.isoformat())
+            _event(db, row, 'purged', deleted_counts=counts, retention_until=row.retention_until.isoformat())
             return True
-    except (PurgeIncomplete, IntegrityError) as exc:
-        _mark_blocked(engine, organisation_id, str(exc) or type(exc).__name__)
+    except (PurgeIncomplete, DBAPIError):
+        # The failed transaction is gone. Never block a concurrently refreshed or re-requested export.
+        if revision is None:
+            raise
+        with transaction(bound, write=True, context={'operation': 'organisation_closure.blocked'}) as db:
+            row = db.scalar(select(m.OrganisationClosure).where(
+                m.OrganisationClosure.organisation_id == organisation_id,
+                m.OrganisationClosure.state == 'pending',
+                m.OrganisationClosure.revision == revision).with_for_update())
+            if row is not None:
+                _block(db, row, 'purge_rolled_back')
         return False
 
 
-def _organisation_ids(engine):
-    # organisations is the platform index and is not tenant-scoped. Every closure query itself is bound below.
-    with transaction(engine) as db:
-        return list(db.scalars(select(m.Organisation.id).order_by(m.Organisation.id)))
-
-
 def _expire_retained(engine, organisation_id, *, now):
-    bound_engine = organisation_engine(engine, organisation_id)
-    with transaction(bound_engine, write=True, context={'operation': 'organisation_closure.retention_expiry'}) as db:
-        bind_organisation(db, organisation_id)
+    if _hold_guard() is None:
+        return False
+    bound = organisation_engine(engine, organisation_id)
+    with transaction(bound, write=True, context={'operation': 'organisation_closure.retention_expiry'}) as db:
         row = db.scalar(select(m.OrganisationClosure).where(
             m.OrganisationClosure.organisation_id == organisation_id,
             m.OrganisationClosure.state == 'purged',
             m.OrganisationClosure.retention_until <= now,
-            m.OrganisationClosure.export_artifact.is_not(None)).with_for_update())
-        if row is None:
+            m.OrganisationClosure.export_artifact.is_not(None)).with_for_update(skip_locked=True))
+        if row is None or not _cleared(db, organisation_id):
             return False
         row.export_artifact = None
         row.revision += 1
-        _event(db, row, 'export_expired', None, retention_until=row.retention_until.isoformat())
+        _event(db, row, 'export_expired', retention_until=row.retention_until.isoformat())
         return True
 
 
 def purge_one(engine, *, organisation_id=None, now=None):
-    moment = now or m.now()
-    ids = [organisation_id] if organisation_id is not None else _organisation_ids(engine)
-    for current in ids:
-        if _purge_bound(engine, current, now=moment):
-            return True
-    return False
+    if organisation_id is None:
+        return purge_due(engine, now=now, one=True)
+    return _purge_bound(engine, organisation_id, now=now or m.now())
 
 
-def purge_due(engine):
-    moment = m.now()
+def purge_due(engine, *, stop=None, now=None, one=False, limit=20, budget_seconds=2):
+    if _hold_guard() is None or limit <= 0 or budget_seconds <= 0 or (stop and stop.asked.is_set()):
+        return False
+    after, due = _scan_position.get(engine, (None, 0))
+    if not one and time.monotonic() < due:
+        return False
+    deadline, moment = time.monotonic() + budget_seconds, now or m.now()
+    query = select(m.Organisation.id).order_by(m.Organisation.id).limit(limit)
+    if after:
+        query = query.where(m.Organisation.id > after)
+    with transaction(engine) as db:
+        ids = list(db.scalars(query))
     worked = False
-    for organisation_id in _organisation_ids(engine):
-        worked = _purge_bound(engine, organisation_id, now=moment) or worked
-        worked = _expire_retained(engine, organisation_id, now=moment) or worked
+    for organisation_id in ids:
+        if time.monotonic() >= deadline or (stop and stop.asked.is_set()):
+            break
+        _scan_position[engine] = (organisation_id, 0)
+        if _purge_bound(engine, organisation_id, now=moment):
+            if one:
+                return True
+            worked = True
+        elif not one and time.monotonic() < deadline and not (stop and stop.asked.is_set()):
+            worked = _expire_retained(engine, organisation_id, now=moment) or worked
+    else:
+        if len(ids) < limit:
+            _scan_position[engine] = (None, time.monotonic() + 600)
     return worked

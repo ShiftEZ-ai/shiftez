@@ -10307,6 +10307,7 @@ class AgentCallList(Schema):
     limit: int
     total: int
     has_more: bool
+    next_cursor: str | None = None
 
 
 class PasswordSet(Schema):

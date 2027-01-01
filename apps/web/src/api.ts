@@ -900,7 +900,23 @@ export const unconfirmedMark=()=>unconfirmedMarks;
 const unconfirmedWildcardRead=new Set<string>();
 /** Idempotency keys of saves that became unconfirmed, so confirming that exact save (same key / receipt) clears it.
  *  `sentAt`: when it was last sent; `confirm`: tells the page of it, as of any save, with its receipt's result. */
-type ClosureCheck={rota:string;revision?:number};
+type ClosureCheck={rota:string;revision?:number;policy:boolean};
+/** A manual cancellation always advances the draft once. Policy reconciliation may find nothing to change.
+ *  The direct answer and a recovered receipt must both describe that same operation. */
+function validClosureResult(value:unknown,check:ClosureCheck):value is {workspace:Row}{
+  const result=value as {workspace?:Row;applied_count?:number;closed_shift_ids?:unknown;
+    reopened_shift_ids?:unknown;closure_review_shift_ids?:unknown};
+  const workspace=result?.workspace;
+  if(!workspace||'error' in result||workspace.id!==check.rota||!Number.isSafeInteger(workspace.revision)||workspace.revision<0)return false;
+  let changed=true;
+  if(check.policy){
+    const {closed_shift_ids:closed,reopened_shift_ids:reopened=[],closure_review_shift_ids:review=[]}=result;
+    const ids=(v:unknown):v is string[]=>Array.isArray(v)&&v.every(id=>typeof id==='string'&&id.length>0);
+    if(!ids(closed)||!ids(reopened)||!ids(review)||result.applied_count!==closed.length+reopened.length)return false;
+    changed=result.applied_count>0;
+  }
+  return check.revision===undefined||workspace.revision===check.revision+Number(changed);
+}
 type UnconfirmedKey={rotas:string[];mark:number;sentAt:number;confirm:(result:unknown)=>void;closure?:ClosureCheck};
 const unconfirmedKeys=new Map<string,UnconfirmedKey>();
 /** The exact save under this key is in doubt no more. A newer mark on its rotas stands. Was the newest its own, the rota
@@ -924,10 +940,9 @@ async function closureOutcome<T>(key:string,check:ClosureCheck,sentAt:number):Pr
   if(generation!==sessionGeneration||workspace?.id!==check.rota||!Number.isInteger(workspace.revision))return;
   const moved=check.revision!==undefined&&workspace.revision>check.revision;
   const expired=Date.now()-sentAt>=SAVE_TIMEOUT_MS;
-  const receipt=await committedReceipt<T&{workspace:Row}>(key);
+  const receipt=await committedReceipt<T>(key);
   if(receipt===null)return moved||expired&&(check.revision===undefined||workspace.revision===check.revision)?null:undefined;
-  const saved=receipt?.result?.workspace;
-  return saved?.id===check.rota&&Number.isInteger(saved.revision)&&workspace.revision>=saved.revision?receipt:undefined;
+  return receipt&&validClosureResult(receipt.result,check)&&workspace.revision>=receipt.result.workspace.revision?receipt:undefined;
 }
 /** Asks the server for the receipt of every save still in doubt, by its key, and sends nothing. One that names no rota (a
  *  rule proposal) holds every rota, and no reading of a rota can answer for it. A receipt settles it as saved. No receipt
@@ -1215,7 +1230,8 @@ async function sendCommand<T>(kind:string,payload:Record<string,unknown>,target_
   // URL parameter order and the REST shortcut must not give the same operation a new key.
   const id=await bodyId(kind==='workspace.reconcile_closures'
     ?JSON.stringify({...value,payload:Object.fromEntries(Object.entries(payload).sort(([a],[b])=>a.localeCompare(b)))}):body);
-  const closure=closesSessions(kind,payload)?{rota:String(payload.workspace_id??target_id),revision:expected_revision}:undefined;
+  const closure=closesSessions(kind,payload)?{rota:String(payload.workspace_id??target_id),revision:expected_revision,
+    policy:kind==='workspace.reconcile_closures'}:undefined;
   requireSession(generation);
   if(current&&!current())throw new ApiError('PAGE_LEFT','The draft changed. Check the details and save again.',0);
   // A key still kept: an earlier press of this very change has no answer yet, or none that settled it.
@@ -1224,7 +1240,7 @@ async function sendCommand<T>(kind:string,payload:Record<string,unknown>,target_
     // A panel left open on the old revision is asking for the change already announced by its receipt.
     const receipt=await committedReceipt<T>(key);
     requireSession(generation);
-    if(receipt)return receipt.result;
+    if(receipt&&validClosureResult(receipt.result,closure))return receipt.result;
     throw new ApiError('ALREADY_SAVED',SAVED_AFTER_ALL,0);
   }
   pending.set(id,key);storePending();const release=()=>{if(pending.get(id)===key){pending.delete(id);storePending();}};
@@ -1248,7 +1264,9 @@ async function sendCommand<T>(kind:string,payload:Record<string,unknown>,target_
   };
   // Bound to a revision that has moved on, the same command can only be this save again: it keeps its key, and the server
   // answers it with the receipt. Any other may be meant once more, so its key is spent (foundMeanwhile tells its open form).
-  const found=(reply:unknown)=>confirm(reply,expected_revision===undefined);
+  // Eligibility can change without a draft edit. A confirmed no-op must not answer the next Apply.
+  const found=(reply:unknown)=>confirm(reply,expected_revision===undefined
+    ||!!closure?.policy&&(reply as {applied_count:number}).applied_count===0);
   let sentAt=0;
   inFlight++;
   // The person's save may change what any page shows: no reply kept from before it is shown as current (keptReads).
@@ -1290,6 +1308,8 @@ async function sendCommand<T>(kind:string,payload:Record<string,unknown>,target_
         await untilReconnected(wait);requireSession(generation);}  // never sent as another account
       finally{clearTimeout(timer);releaseSignal();}
     }
+    requireSession(generation);
+    if(closure&&!validClosureResult(result,closure))throw unconfirmed();
     if(kind==='bulk.apply')result=bulkSessionOutcomes(result,payload,false);
     if(checking){checking=false;if(own&&generation===sessionGeneration)confirming--;replayed=true;}release();if(!endpoint)rememberUndo(kind,payload,result);}
   catch(caught) {if(own)endedUnsaved(key);sentSaves.delete(wire);ownKeys.delete(key);  // a held pulse must be read if no reply could update the page
@@ -1307,21 +1327,20 @@ async function sendCommand<T>(kind:string,payload:Record<string,unknown>,target_
       window.dispatchEvent(new CustomEvent('rota-save-settled',{detail:{kind,payload,target_id,rotas}}));
     }else{
       // A re-authentication changes the request generation, but the old request still owns its hold until it ends.
-      // Do not unlock Submit while that request is on the wire. Once it ends, its outcome is unconfirmed and can be
-      // reconciled by reading the rota under the new session. Sign-out has already removed the token, so it must not
-      // resurrect an old account's hold.
+      // A sign-out discarded the key and token. Only the outcome can outlive it, never the payload
+      // or a change to the next account's counters. Renewal keeps the original receipt check intact.
       const retained=!!token&&pendingSaves.has(token);
-      if(endpoint&&!retained){saveOutlived(caught);throw caught;}
+      if(!retained&&pending.get(id)!==key){if(own)saveOutlived(caught);throw caught;}
       if(retained&&blocks){
-        markUnconfirmed(rotas,{key,sentAt,confirm:found});
-        if(endpoint)window.dispatchEvent(new CustomEvent('rota-save-failed',{detail:{kind,payload,target_id,rotas,code:'SAVE_UNCONFIRMED',message:UNCONFIRMED_CHANGE_MESSAGE}}));
+        markUnconfirmed(rotas,{key,sentAt,confirm:found,closure});
+        if(closure)window.dispatchEvent(new CustomEvent('rota-save-failed',{detail:{kind,payload,target_id,rotas,code:'SAVE_UNCONFIRMED',message:UNCONFIRMED_CHANGE_MESSAGE}}));
       }
       inFlight=Math.max(0,inFlight-1);
       if(own)ownInFlight=Math.max(0,ownInFlight-1);
       if(token)pendingSaves.delete(token);
       if(typeof window!=='undefined')window.dispatchEvent(new CustomEvent('rota-save-settled',{detail:{kind,payload,target_id,rotas}}));
       if(own)saveOutlived(caught);
-      if(endpoint)throw new ApiError('SAVE_UNCONFIRMED',UNCONFIRMED_MESSAGE,0);
+      if(closure)throw new ApiError('SAVE_UNCONFIRMED',UNCONFIRMED_MESSAGE,0);
     }
     let e=sessionRefusal(caught,kind,payload,false,!!current);
     // A real refusal releases the key; an unconfirmed outcome (or a server fault) keeps it for the same command again. So a

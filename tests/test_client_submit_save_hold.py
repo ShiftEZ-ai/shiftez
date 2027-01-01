@@ -706,7 +706,7 @@ def test_reconcile_closures_direct_request_is_a_save_hold(client_modules):
 const J=o=>new Response(JSON.stringify(o),{headers:{'Content-Type':'application/json','X-Session-Id':'s1'}});
 let held=[];
 globalThis.fetch=async(p,o)=>String(p).includes('reconcile-closures')
-  ? new Promise(r=>held.push(()=>r(J({workspace:{id:'A',revision:2}}))))
+  ? new Promise(r=>held.push(()=>r(J({workspace:{id:'A',revision:2},applied_count:1,closed_shift_ids:['s1']}))))
   : J({identity_id:'me'});
 const save=api.request('/api/workspaces/A/reconcile-closures?expected_revision=1',{method:'POST',body:'{}'});
 const blocked=api.command('workspace.submit',{reason:'x'},'A',1).catch(e=>e.code);
@@ -789,7 +789,8 @@ HELD_REPLIES = r"""
 const J=(o,s=200)=>new Response(JSON.stringify(o),{status:s,headers:{'Content-Type':'application/json','X-Session-Id':'s1'}});
 const held=[];
 globalThis.fetch=(p,o)=>o?.method==='POST'?new Promise((ok,no)=>{
-  held.push({ok:()=>ok(J({workspace:{id:'A',revision:2}})),answer:body=>ok(J(body)),lose:()=>no(new TypeError('connection lost')),
+  held.push({ok:()=>ok(J({workspace:{id:'A',revision:2},
+    ...(p.includes('reconcile-closures')?{applied_count:1,closed_shift_ids:['s1']}:{})})),answer:body=>ok(J(body)),lose:()=>no(new TypeError('connection lost')),
     refuse:(status=422)=>ok(J({error:{code:'SYNTHETIC',message:'Refused'}},status))});
   o.signal?.addEventListener('abort',()=>no(new DOMException('aborted','AbortError')));}):Promise.resolve(J({identity_id:'me'}));
 const signInAgain=async()=>(await api.probeSession()).adopt();await signInAgain();
@@ -813,6 +814,7 @@ for(const [name,send] of [['command',()=>api.command('shift.update',{workspace_i
     events.length=0;held[0][how]();const code=await save;
     got.push({name,how,during,code,after:[kind('A'),kind('B')],saving:api.ownSavingNow(),failed:events.filter(e=>e.startsWith('rota-save-failed'))});
     api.clearUnconfirmedSave();
+    if(name==='closure'){api.clearSessionState();await signInAgain();}
   }
 console.log(JSON.stringify(got));
 """)
@@ -1057,7 +1059,7 @@ def test_closure_sends_its_key_and_is_known_as_an_own_save(client_modules):
     got = run_api(client_modules, r"""
 const seen=[];let sent,answer;
 globalThis.fetch=(p,o)=>{sent=o.headers.get('Idempotency-Key');return new Promise(r=>{answer=()=>r(new Response(JSON.stringify(
-  {workspace:{id:'A',revision:2},activity:7,inputs_moved:true}),{headers:{'Content-Type':'application/json'}}));});};
+  {workspace:{id:'A',revision:2},applied_count:1,closed_shift_ids:['s1'],activity:7,inputs_moved:true}),{headers:{'Content-Type':'application/json'}}));});};
 window.addEventListener('rota-saved',e=>{const d=e.detail;
   seen.push([d.key===sent,d.activity,d.result.inputs_moved,d.rotas,d.replayed,api.ownChange({command:d.key})]);});
 const save=api.reconcileClosures('A',new URLSearchParams({expected_revision:'1'}));

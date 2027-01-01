@@ -159,7 +159,7 @@ globalThis.fetch=async(path,opts={})=>{
   }
   if(url.startsWith('/api/workspaces/w1/reconcile-closures')){
     posts.push({url,method:opts.method||'GET'});
-    return json({ok:true,closed_count:1});
+    return json({workspace:{id:'w1',revision:8},applied_count:1,closed_shift_ids:['s1']});
   }
   throw new Error('Unexpected fetch: '+url);
 };

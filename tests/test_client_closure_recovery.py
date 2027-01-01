@@ -8,8 +8,9 @@ CLOSURE = r"""
 const J=(o,s=200)=>new Response(JSON.stringify(o),{status:s,headers:{'Content-Type':'application/json'}});
 const sent=[],asked=[],read=[],saved=[];
 let reply='lost',revision=7,receipt='missing',down=false;
-window.addEventListener('rota-saved',e=>saved.push([e.detail.key===sent[0],e.detail.replayed,e.detail.result.workspace.revision]));
-const result={workspace:{id:'A',revision:8},closed_shift_ids:['s1']};
+window.addEventListener('rota-saved',e=>saved.push([e.detail.key===sent[0],e.detail.replayed,e.detail.result?.workspace?.revision]));
+const good={workspace:{id:'A',revision:8},...(method==='manual'?{}:{applied_count:1,closed_shift_ids:['s1']})};
+let result=good;
 globalThis.fetch=async(path,o)=>{
   if(o.method==='POST'){
     sent.push(o.headers.get('Idempotency-Key'));
@@ -96,17 +97,22 @@ globalThis.fetch=async(path,o)=>{
   }
   reads.push(path);
   if(reads.length===1)return new Response(JSON.stringify({error:{code:'DATABASE_READ_TIMEOUT',message:'Busy'}}),{status:503});
-  return json({ends_on:'2026-10-10',sessions:[{
+  const session={
     shift_id:'s1',start:'2026-10-04T08:00:00Z',end:'2026-10-04T12:00:00Z',
     service_ids:[],assignment_type_id:'ty1',location_id:'loc1',away:[],
     required_by:[],selected:true,closure_allowed:true,auto_close_eligible:true,
-  }]});
+  };
+  return json({ends_on:'2026-10-10',sessions:[session,
+    {...session,shift_id:'s2',auto_close_eligible:false,auto_close_review:'Check supervision before closing.'}]});
 };
 cp.closureProposalPanel(ctx,{id:'w1',revision:7,status:'draft',starts_on:'2026-10-04',ends_on:'2026-10-10'},()=>null);
 await settle();
 assert.equal(reads.length,1);assert.ok(!find('Apply policy closures'));
 find('Retry').click();await settle();
 assert.equal(reads.length,2);assert.equal(reads[0],reads[1]);assert.deepEqual(writes,[]);
+assert.match(document.body.textContent,/Rules apply \(1\)/);
+assert.match(document.body.textContent,/Check supervision before closing/);
+assert.ok(find('Close 1 session'));
 const apply=find('Apply policy closures');
 apply.click();apply.click();
 await until(()=>find('Check the rota'));
@@ -163,7 +169,7 @@ const preview={ends_on:'2026-10-10',sessions:[],closure_review_shift_ids:['s2']}
 globalThis.fetch=async(path,o)=>{
   if(o.method!=='POST')return json(preview);
   writes.push(path);
-  return json({workspace:{id:'w1',revision:8},reopened_shift_ids:['s1'],closure_review_shift_ids:['s2']});
+  return json({workspace:{id:'w1',revision:8},applied_count:1,closed_shift_ids:[],reopened_shift_ids:['s1'],closure_review_shift_ids:['s2']});
 };
 const open=async()=>{
   cp.closureProposalPanel(ctx,{id:'w1',revision:7,status:'draft',starts_on:'2026-10-04',ends_on:'2026-10-10'},()=>null);
@@ -202,3 +208,90 @@ console.log(JSON.stringify({repeated,older,still,later,after:held(),posts:sent.l
 """)
     assert got == {'repeated': 'SAVE_UNCONFIRMED', 'older': {'saved': 0, 'unsaved': 0}, 'still': 'unconfirmed',
                    'later': {'saved': 0, 'unsaved': 1}, 'after': None, 'posts': 1}
+
+
+RENEW = r"""
+virtualClock=false;
+let who='first',finish;
+const serve=fetch;
+globalThis.fetch=(path,o)=>{
+  if(path==='/api/me')return J({identity_id:who,department:{id:'d'}});
+  if(o.method!=='POST')return serve(path,o);
+  return new Promise(resolve=>{finish=()=>resolve(serve(path,o));});
+};
+const renew=async()=>(await api.probeSession()).adopt();
+await renew();
+const write=submit();await until('closure sent',()=>finish);
+"""
+
+
+@pytest.mark.parametrize('method', ['policy', 'manual', 'command'])
+def test_renewal_preserves_the_closure_key_and_readback_requirement(client_modules, method):
+    got = run_api(client_modules, f"const method='{method}';" + CLOSURE + RENEW + r"""
+await renew();finish();const first=await write;
+globalThis.fetch=serve;
+const missing=await api.settleUnconfirmed();api.clearUnconfirmedSave('A');
+const still=held(),again=await submit();
+receipt='committed';const stale=await api.settleUnconfirmed();
+revision=8;const done=await api.settleUnconfirmed();
+console.log(JSON.stringify({first,missing,still,again,stale,done,after:held(),asked,reads:read.length,posts:sent.length,saved}));
+""")
+    assert got['still'] == 'unconfirmed' and got['again'] == got['first'] == 'SAVE_UNCONFIRMED'
+    assert got['missing'] == got['stale'] == {'saved': 0, 'unsaved': 0}
+    assert got['done'] == {'saved': 1, 'unsaved': 0} and got['after'] is None
+    assert got['asked'] == [True] * 3 and got['reads'] == 3
+    assert got['posts'] == 1 and got['saved'] == [[True, True, 8]]
+
+
+@pytest.mark.parametrize('method', ['policy', 'manual', 'command'])
+def test_old_account_cannot_deliver_a_closure_payload_after_sign_out(client_modules, method):
+    got = run_api(client_modules, f"const method='{method}';" + CLOSURE + RENEW + r"""
+api.clearSessionState();who='second';await renew();
+const events=[];
+for(const type of ['rota-save-settled','rota-save-failed','rota-save-unsent','rota-saved'])
+  window.addEventListener(type,e=>events.push([type,e.detail]));
+reply='ok';finish();const outcome=await write;
+console.log(JSON.stringify({outcome,events,after:held(),pending:api.unconfirmedReceipts(),saved}));
+""")
+    assert got == {'outcome': 'SESSION_CHANGED', 'events': [], 'after': None, 'pending': False, 'saved': []}
+
+
+@pytest.mark.parametrize('method', ['policy', 'command'])
+def test_zero_change_receipt_allows_new_policy_eligibility_at_the_same_revision(client_modules, method):
+    got = run_api(client_modules, f"const method='{method}';" + CLOSURE + r"""
+const first=await submit();receipt='committed';
+result={workspace:{id:'A',revision:7},applied_count:0,closed_shift_ids:[],reopened_shift_ids:[]};
+const checked=await api.settleUnconfirmed(),before=sent.length;
+const serve=fetch;
+globalThis.fetch=(path,o)=>{
+  if(o.method==='POST'){
+    reply='ok';
+    result={...result,workspace:good.workspace,applied_count:1,reopened_shift_ids:['s1']};
+  }
+  return serve(path,o);
+};
+const next=await submit();
+console.log(JSON.stringify({first,checked,before,next,keys:new Set(sent).size,saved,after:held()}));
+""")
+    assert got == {'first': 'SAVE_UNCONFIRMED', 'checked': {'saved': 1, 'unsaved': 0}, 'before': 1,
+                   'next': 'saved', 'keys': 2, 'saved': [[True, True, 7], [False, False, 8]], 'after': None}
+
+
+@pytest.mark.parametrize('method', ['policy', 'manual', 'command'])
+def test_malformed_success_and_receipt_cannot_confirm_a_closure(client_modules, method):
+    got = run_api(client_modules, f"const method='{method}';" + CLOSURE + r"""
+reply='ok';receipt='committed';revision=9;
+const cases=[{},null,{error:{code:'TIMEOUT'}},{...good,error:{code:'TIMEOUT'}},
+  ...[{id:'B',revision:8},{id:'A',revision:'8'},{id:'A',revision:7},{id:'A',revision:9}].map(workspace=>({...good,workspace}))];
+if(method!=='manual')cases.push({workspace:good.workspace},{...good,applied_count:0},{...good,closed_shift_ids:'s1'});
+const outcomes=[];
+for(result of cases){
+  const first=await submit(),checked=await api.settleUnconfirmed();api.clearUnconfirmedSave('A');
+  outcomes.push([first,checked.saved,held(),await submit()]);
+  api.clearSessionState();
+}
+console.log(JSON.stringify({outcomes,saved,posts:sent.length}));
+""")
+    count = 8 if method == 'manual' else 11
+    assert got == {'outcomes': [['SAVE_UNCONFIRMED', 0, 'unconfirmed', 'SAVE_UNCONFIRMED']] * count,
+                   'saved': [], 'posts': count}

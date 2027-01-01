@@ -33,7 +33,7 @@ export function closureNotice(result:ClosureResult){
 type Line={kind:string;rule_id:string|null;name:string;line:number|null;minimum:number;pooled:boolean};
 type Proposed=Pick<ScheduleSession,'start'|'end'|'service_ids'|'assignment_type_id'|'location_id'>&{
   shift_id:string;away:AwayPerson[];required_by:Line[];selected:boolean;
-  closure_allowed?:boolean;auto_close_eligible?:boolean;closure_policy_id?:string|null;closure_policy_name?:string|null;
+  closure_allowed?:boolean;auto_close_eligible?:boolean;auto_close_review?:string;closure_policy_id?:string|null;closure_policy_name?:string|null;
 };
 
 function lineWords(l:Line){
@@ -68,22 +68,11 @@ export function closureProposalPanel(ctx:Context,w:Row,focusBack:()=>HTMLElement
     body.append(dateRange('Period',from,until),status,policy,list,foot);
     const isDraft=w.status==null||w.status==='draft';
     let reopen=0,review=0;
-    let rows:Proposed[]=[],filter:''|'ready'|'required'='',serial=0,applying=false,refused='';
-    const ticked=new Set<string>();
-    const required=(r:Proposed)=>r.required_by.length>0;
     // Keep a lost answer out of the write path, including after a date or selection change.
     let uncertain=ownUnconfirmedNow(w.id);
-    async function apply(save:()=>Promise<unknown>){
-      if(applying||uncertain||refused)return;
-      applying=true;drawSelection();
-      try{await save();}
-      catch(e){
-        if(e instanceof ApiError&&e.code==='SAVE_UNCONFIRMED'){uncertain=true;return;}
-        if(e instanceof UnavailableChange)refused=e.message;
-        throw e;
-      }finally{applying=false;drawSelection();}
-      close();await ctx.refresh();focusBack()?.focus();
-    }
+    let rows:Proposed[]=[],filter:''|'ready'|'required'='',serial=0,applying=false,refused='';
+    const ticked=new Set<string>();
+    const required=(r:Proposed)=>r.required_by.length>0||!!r.auto_close_review;
     function drawSelection(){
       if(uncertain){
         status.textContent=UNCONFIRMED_MESSAGE;
@@ -128,6 +117,17 @@ export function closureProposalPanel(ctx:Context,w:Row,focusBack:()=>HTMLElement
       foot.hidden=!rows.length&&!reconcile;
       actions.replaceChildren(...(rows.length?[go]:[]),...(reconcile?[reconcile]:[]));
     }
+    async function apply(save:()=>Promise<unknown>){
+      if(applying||uncertain||refused)return;
+      applying=true;drawSelection();
+      try{await save();}
+      catch(e){
+        if(e instanceof ApiError&&e.code==='SAVE_UNCONFIRMED'){uncertain=true;return;}
+        if(e instanceof UnavailableChange)refused=e.message;
+        throw e;
+      }finally{applying=false;drawSelection();}
+      close();await ctx.refresh();focusBack()?.focus();
+    }
     function draw(){
       if(!rows.length){status.textContent=reopen||review?'':'No session in this period has every usual person away.';list.replaceChildren();drawSelection();return;}
       const ready=rows.filter(r=>!required(r)),kept=rows.filter(required);
@@ -143,6 +143,7 @@ export function closureProposalPanel(ctx:Context,w:Row,focusBack:()=>HTMLElement
         ...r.away.map(a=>el('div',{},`${person(a.person_id)} — ${awayReason(a)}`)),
         ...(r.closure_allowed===false?[el('div',{},badge(`Closure disallowed by policy${r.closure_policy_name?' · '+r.closure_policy_name:''}`,'err'))]:[]),
         ...(r.auto_close_eligible===true?[el('div',{},badge(`Auto-close policy${r.closure_policy_name?' · '+r.closure_policy_name:''}`,'info'))]:[]),
+        ...(r.auto_close_review?[el('div',{},badge(r.auto_close_review,'warn'))]:[]),
         ...r.required_by.map(l=>el('div',{},badge(lineWords(l),'warn'))));
       const group=(title:string,items:Proposed[],all?:HTMLInputElement)=>{
         const boxes=items.map(box);

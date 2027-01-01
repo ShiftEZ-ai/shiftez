@@ -25,6 +25,7 @@ from packages.domain.rota_summary import fix_list_context, normalized_check
 from packages.domain.time import aware, local_midnight, overlaps
 from packages.domain.validation import workload_selected
 from . import archive_effect, independence, reviews, schedule
+from .audit_log import record_event
 from .common import neutral_rota_name
 from .planning_preparation import command_compute
 
@@ -286,14 +287,17 @@ def require_solved(db, actor, workspace, publication, reasons):
                 ' Take the person off the duty and put them on again with the reason, or give it to somebody else.'
                 if any(row['put_on_again'] for row in second) else '') if second
             else 'Give a reason for each in Archived rotas › Restore.'), found)
+    if not asked:
+        return found
+    approval_context = {'permissions': independence.active_permissions(db, workspace.department_id)}
     for n, row in enumerate(asked):
         # Their own decision, as at Approve: a real reason, one mark in the audit and one notice to approvers and auditors.
-        independence.ensure(db, actor, 'rota.approve', False, 'A second person has to approve this', reasons[row['key']],
-                            workspace.id, record_decision=n == 0)
-        db.add(m.AuditEvent(department_id=workspace.department_id, actor_id=actor.identity_id, target_id=workspace.id,
-            action='workspace.restore', reason=reasons[row['key']], correlation_id=db.info.get('correlation_id', 'restore'),
-            detail={'excused': row['code'], 'person_id': row['person_id'], 'rule_id': row['rule_id'],
-                    'shift_ids': [d['shift_id'] for d in row['duties'] if 'shift_id' in d]}))
+        reason = reasons[row['key']]
+        independence.ensure(db, actor, 'rota.approve', False, 'A second person has to approve this', reason,
+                            workspace.id, context=approval_context, record_decision=n == 0)
+        record_event(db, actor, 'workspace.restore', reason=reason, target_id=workspace.id,
+                     detail={'excused': row['code'], 'person_id': row['person_id'], 'rule_id': row['rule_id'],
+                             'shift_ids': [d['shift_id'] for d in row['duties'] if 'shift_id' in d]})
     return found
 
 

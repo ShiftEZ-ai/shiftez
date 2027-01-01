@@ -225,9 +225,9 @@ def test_every_registered_route_all_methods_signed_out(h, tmp_path, monkeypatch)
             elif kind == "health_live":
                 assert response.status_code == 200 and response.json()["status"] == "alive", key
             elif kind == "health_ready":
-                assert response.status_code == 200 and response.json()["status"] == "ready" and set(response.json()) == {"status", "dependencies"}, key
+                assert response.status_code == 200 and response.json() == {"status": "ready"}, key
             elif kind == "health_service":
-                assert response.status_code == 503 and response.json()["status"] == "unavailable" and set(response.json()) == {"status", "dependencies"}, key
+                assert response.status_code == 503 and response.json() == {"status": "unavailable"}, key
             elif kind == "auth_config":
                 assert response.status_code == 200
                 s.AuthConfig.model_validate(response.json())

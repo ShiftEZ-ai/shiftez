@@ -20,7 +20,7 @@ from apps.api.auth import current_roles, roles_of
 from apps.api.db import DatabaseWriteTimeout, bind_organisation, organisation_engine, transaction
 from apps.api.errors import Problem
 from apps.api.services import pwa, announcements, audiences, email_audiences, email_messages, event_delivery, mailboxes, published_cover_alerts
-from apps.api.services.email_settings import sender_allowed, valid_relay
+from apps.api.services.email_settings import sender_allowed
 from apps.api.services.independence import today
 from apps.api.services.organisation_pause import not_paused
 from apps.api.settings import env_alias, int_env_alias, secret_from_env_alias
@@ -335,7 +335,7 @@ def send_smtp(db, delivery, message, config, settings):
         # Deployment credentials must never follow an administrator's relay destination.
         host = env_alias("SMTP_HOST", "") if password else config.smtp_host
         port = int_env_alias("SMTP_PORT", 587) if password else config.smtp_port
-        if not valid_relay(host, port):
+        if not host or any(c.isspace() or c in '/\\@:' or ord(c) < 32 or ord(c) == 127 for c in host) or not 1 <= port <= 65535:
             raise DeliveryError("SMTP_UNCONFIGURED", draft=True)
         with RestrictedSMTP(host, port, timeout=config.timeout_seconds, allowed_hosts=settings.smtp_private_host_allowlist) as client:
             if password or config.smtp_starttls:

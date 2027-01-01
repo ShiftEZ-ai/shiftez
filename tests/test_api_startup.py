@@ -69,7 +69,7 @@ def test_readiness_waits_for_warmup(h, monkeypatch):
                 assert (await client.get('/health/live')).status_code == 200
                 release.set()
                 await asyncio.wait_for(started.wait(), 60)
-                assert (await client.get('/health/ready')).json()['status'] == 'ready'
+                assert (await client.get('/health/ready')).json() == {'status': 'ready'}
             finally:
                 release.set()
                 finish.set()
@@ -88,7 +88,7 @@ def test_failed_warmup_is_logged_then_serves_cold(h, monkeypatch, caplog):
     with TestClient(h.app, base_url=h.settings.public_origin, cookies=cookies) as client:
         ready = client.get('/health/ready')
         assert ready.status_code == 200
-        assert ready.json()['status'] == 'ready' and ready.json()['warm'] == 'failed'
+        assert ready.json() == {'status': 'ready', 'warm': 'failed'}
         assert client.get('/health/live').status_code == 200
         assert client.get('/api/home').status_code == 200
     failures = [entry for entry in caplog.records if entry.message == 'api_process_warmup_failed']

@@ -3,28 +3,9 @@ from apps.api import models as m
 from apps.api.auth import require_role
 from apps.api.errors import require
 from apps.api.serialization import record
-from apps.api.settings import env_alias, int_env_alias, secret_from_env_alias
+from apps.api.settings import secret_from_env_alias
 from packages.contracts import schemas as s
 from .common import expected
-
-
-def valid_relay(host, port):
-    return bool(host) and not any(c.isspace() or c in '/\\@:' or ord(c) < 32 or ord(c) == 127 for c in host) and 1 <= port <= 65535
-
-
-def deployment_status(settings):
-    """Only shared credentials are visible here. Departments can also use their own relay."""
-    from apps.api.data_crypto import configured_data_key
-    try:
-        smtp = bool(secret_from_env_alias('SMTP_PASSWORD', optional=True))
-        microsoft = bool(secret_from_env_alias('M365_CLIENT_SECRET', optional=True))
-        if smtp and not valid_relay(env_alias('SMTP_HOST', ''), int_env_alias('SMTP_PORT', 587)):
-            return 'degraded'
-        if microsoft and not configured_data_key(settings):
-            return 'degraded'
-        return 'configured' if smtp or microsoft else 'tenant_scoped'
-    except (RuntimeError, ValueError):
-        return 'degraded'
 
 
 def sender_allowed(config, settings):

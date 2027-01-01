@@ -59,7 +59,7 @@ def test_an_app_in_another_process_leaves_its_collections_alone(h):
     app = create_app(h.settings)
     try:
         with TestClient(app, base_url=h.settings.public_origin) as client:
-            assert client.get('/health/ready').json()['status'] == 'ready'  # its start has run to the end
+            assert client.get('/health/ready').json() == {'status': 'ready'}  # its start has run to the end
             # Not equal: the number falls when an object frozen earlier (tests/conftest.py) is released.
             assert gc.get_threshold() == threshold and gc.get_freeze_count() <= frozen
     finally:

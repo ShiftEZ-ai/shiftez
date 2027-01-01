@@ -559,45 +559,18 @@ def create_app(settings: Settings | None = None, engine=None):
             return JSONResponse(body, status_code=status_code)
 
         if app.state.process_warmed is None:
-            return answer({"status": "unavailable", "dependencies": {"process": {"status": "warming"}}}, 503)
-        dependencies = {}
-        stage = "database"
+            return answer({"status": "unavailable"}, 503)
         try:
             with transaction(engine) as db:
-                db.execute(text("SELECT 1"))
-                dependencies[stage] = {"status": "ready"}
-                stage = "migrations"
-                if not accepts_schema(db):
-                    dependencies[stage] = {"status": "unavailable", "reason": "SCHEMA_NOT_CURRENT"}
-                else:
-                    dependencies[stage] = {"status": "ready"}
-                    stage = "queue"
-                    # Check both queue projections and privileges without reading a tenant row.
-                    db.execute(select(m.Job.status, m.Job.dead_lettered_at).union_all(
-                        select(m.Outbox.state, m.Outbox.dead_lettered_at)).limit(0))
-                    dependencies[stage] = {"status": "ready", "scope": "storage"}
-                    stage = "worker"
-                    last = db.scalar(select(func.max(m.WorkerHeartbeat.last_seen_at)))
-                    from packages.domain.time import aware
-                    fresh = last is not None and aware(last) >= service_operations.worker_heartbeat_cutoff(db, m.now())
-                    dependencies[stage] = {"fresh": fresh, "optional": not service,
-                        "status": "ready" if fresh else "unavailable" if service else "degraded",
-                        "reason": None if fresh else "never_seen" if last is None else "stale"}
-                    from .services import email_settings, checkouts
-                    dependencies["mail"] = {"status": email_settings.deployment_status(settings),
-                                            "optional": True, "scope": "configuration"}
-                    stage = "payment"
-                    dependencies[stage] = {"status": checkouts.provider_status(db, settings),
-                                           "optional": True, "scope": "configuration"}
+                if not schema_ready(db):
+                    return answer({"status": "unavailable"}, 503)
+                if service:
+                    from .services.operations import worker_state
+                    if worker_state(db, m.now())["worker_liveness"] != "running":
+                        return answer({"status": "unavailable"}, 503)
         except SQLAlchemyError:
-            optional = stage == "payment" or (stage == "worker" and not service)
-            dependencies[stage] = {"status": "degraded" if optional else "unavailable",
-                                   "reason": stage.upper() + "_UNAVAILABLE", "optional": optional}
-        blocked = any(item["status"] == "unavailable" for item in dependencies.values())
-        body = {"status": "unavailable" if blocked else "ready", "dependencies": dependencies}
-        if app.state.process_warmed == "failed":
-            body["warm"] = "failed"
-        return answer(body, 503 if blocked else 200)
+            return answer({"status": "unavailable"}, 503)
+        return answer({"status": "ready", "warm": "failed"} if app.state.process_warmed == "failed" else {"status": "ready"})
 
     @app.get("/health/ready")
     async def ready():

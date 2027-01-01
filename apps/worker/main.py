@@ -70,6 +70,8 @@ from packages.domain.worker_contract import JOB_LEASE_SECONDS
 from packages.contracts import schemas as s
 from packages.contracts.schemas import AutoscheduleBestScore, FEEDBACK_LIMITS, REQUEST_STAGE_LABELS, RecoveryWait
 from apps.process_memory import memory_probe as _memory_probe, release_memory
+from apps.api import metrics
+from .metrics_server import worker_metrics_server
 from . import organisation_faults
 from .failure_logging import database_was_away, failure_code, job_exception_fields, preparation_input_fields
 from .orderly_stop import HandedOver, OrderlyStop
@@ -1743,6 +1745,12 @@ def tries_base(job):
     return (job.search_control or {}).get('attempts_before_requeue', 0) if job.kind == 'generation' else 0
 
 
+def is_retry(job):
+    """Before claiming, count only failed tries of the current continuation or sequence step."""
+    base = tries_base(job)
+    return job.attempts - base - handed_over_since(handed_over_entry(job), base) > 0
+
+
 MAX_ATTEMPT_HISTORY = 10
 
 
@@ -2100,6 +2108,7 @@ def claim_job(db, *, kinds=None, first=(), switched_off=()):
     if job.kind == 'validation' and expire_validation(db, m.Job.id == job.id, started_at):
         live.signal(db, live.job_topic(job.department_id, job.id), scope='jobs', id=job.id)
         return None
+    retry = is_retry(job)
     attempt = db.scalar(update(m.Job).where(
         m.Job.id == job.id, m.Job.status == 'queued', m.Job.attempts == job.attempts,
         m.Job.worker_id.is_not_distinct_from(job.worker_id),
@@ -2133,7 +2142,7 @@ def claim_job(db, *, kinds=None, first=(), switched_off=()):
         # preparation begins; the persisted row remains the source of truth.
         live.signal(db, live.job_topic(job.department_id, job.id), scope="jobs", id=job.id)
     return {"id": job.id, "kind": job.kind, "input": job.input_snapshot, "input_fingerprint": job.input_fingerprint,
-            "attempt": attempt,
+            "attempt": attempt, "retry": retry,
             "department_id": job.department_id, "requested_by": job.requested_by, "lease_started": lease_started,
             "organisation_id": organisation_id,
             "queued_at": job.created_at,
@@ -2416,7 +2425,7 @@ def finish_job(db, claim, result, error, *, progress=None, error_detail=None, fe
             'stale' if error and error.startswith('STALE_') else 'failed',
             error or 'ACCESS_REVOKED', 'The active scheduling step did not finish')
         generation_sequence.finish(db, job, outcome)
-        return True
+        return job.status, job.error_code
     if job.kind == 'generation':
         from .generation_evidence import persist_completed_candidate_evidence
 
@@ -2466,7 +2475,7 @@ def finish_job(db, claim, result, error, *, progress=None, error_detail=None, fe
                         value = _encoded_json_literal(dialect, value.replace(completed_at_token, completed_at_iso))
                     setattr(job, key, value)
             live.signal(db, live.job_topic(job.department_id, job.id), scope="jobs", id=job.id)
-        return True
+        return job.status, job.error_code
     if job.kind == 'feasibility' and result is not None and not error:
         raise ValueError('Feasibility proof must be staged before completion')
     if feasibility_projection is not None:
@@ -2574,7 +2583,7 @@ def finish_job(db, claim, result, error, *, progress=None, error_detail=None, fe
     if job.kind in {'validation', 'merge_apply'} and not error:
         live.signal(db, job.department_id, scope="workspace", id=job.workspace_id,
                     job_id=job.id if job.kind == 'validation' else None)
-    return True
+    return job.status, job.error_code
 
 
 # The database has another schema than this build's, or none it can read: no job's fault.
@@ -2612,7 +2621,7 @@ def end_unstored_job(db, claim, error):
         job.result = {**job.result, 'outcome': 'failed', 'reason': 'The active scheduling step did not finish'}
         job.revision += 1
         _record_attempt(job)
-        return True
+        return job.status, job.error_code
     if job.kind != 'generation':
         job.result = None
     elif not validated_saved_proposal(job):
@@ -2634,7 +2643,7 @@ def end_unstored_job(db, claim, error):
     except Exception as exc:
         log.warning('job_end_not_told', extra={'job_id': job.id, 'kind': job.kind, 'error_code': failure_code(exc)})
     # The durable end is committed by the caller before reader invalidations are attempted.
-    return True
+    return job.status, job.error_code
 
 
 def lease_job(db, job_id):
@@ -4562,15 +4571,14 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
             completed = time.monotonic()
             settle_timing = ({'settle_ms': round(max(0, (m.now() - aware(claim['queued_at'])).total_seconds()) * 1000)}
                              if claim['kind'] == 'validation' and claim.get('queued_at') else {})
-            final_error = finish_exception['error_code'] if finish_exception else error
-            if '_generation_finish' in claim:
-                final_error = claim['_generation_finish'][2][0]['error_code']
+            outcome, final_error = stored
             log.log(logging.WARNING if final_error else logging.INFO, "job_finished",
-                    extra={"job_id": claim["id"], "kind": claim["kind"], "status": "failed" if final_error else "succeeded",
+                    extra={**(finish_exception if finish_exception and error is None else {}),
+                           "job_id": claim["id"], "kind": claim["kind"], "status": outcome,
                            "error_code": final_error, "lane": lane, "duration_ms": round((completed - started) * 1000, 2),
-                           **(finish_exception if finish_exception and error is None else {}),
                            **settle_timing,
                            **({'result_persistence_seconds': completed - computed} if generation_timings else {})})
+            metrics.record_worker_job(claim["kind"], completed - started, outcome, claim["organisation_id"], retry=claim["retry"])
         finally:
             # Release both Python graphs and native CP-SAT arenas on success, failure, cancellation, or write timeout.
             stop.drop(held)
@@ -4806,6 +4814,12 @@ def main():
     engine = make_engine(settings.database_url, settings=settings)
     if engine is not None and hasattr(engine, 'execution_options'):
         engine = engine.execution_options(rota_defer_busy_writer=True, rota_write_wait_callback=_touch_alive_file)
+    port = None if args.once or args.push_only else settings.worker_metrics_port or None
+    with worker_metrics_server(settings.metrics_token, engine, WORKER_ID, port=port):
+        run_worker(args, settings, engine, solver_workers)
+
+
+def run_worker(args, settings, engine, solver_workers):
     from .score_check import run_loop
     stopped = threading.Event()
     extraction = threading.Thread(target=run_loop, args=(engine, settings, stopped),

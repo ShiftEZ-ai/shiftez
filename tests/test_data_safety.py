@@ -248,6 +248,25 @@ def test_oidc_department_choice_migration_preserves_existing_flows_and_all_data(
         engine.dispose()
 
 
+def test_oidc_step_up_migration_leaves_existing_sessions_and_flows_unassured(monkeypatch):
+    from alembic.config import Config
+    from alembic.script import ScriptDirectory
+
+    scripts = ScriptDirectory.from_config(Config(str(ROOT / 'alembic.ini')))
+    migration = scripts.get_revision('0205_oidc_step_up')
+    columns = {}
+
+    def add_column(table, column):
+        columns[table, column.name] = column
+
+    monkeypatch.setattr(migration.module.op, 'add_column', add_column)
+    migration.module.upgrade()
+    assert set(columns) == {(table, field) for table in ('sessions', 'oidc_flows')
+                            for field in ('auth_assurance', 'auth_assurance_at')}
+    for column in columns.values():
+        assert column.nullable and column.server_default is None and column.default is None
+
+
 def test_insertion_order_migration_preserves_rows_guards_and_legacy_ties(session_limits_database):
     """Backfill only new metadata, including with the immutable audit guards enabled."""
     from sqlalchemy import select
@@ -262,7 +281,7 @@ def test_insertion_order_migration_preserves_rows_guards_and_legacy_ties(session
             seed = historical_seed(db)
             ids = [str(uuid.UUID(int=i, version=4)) for i in (900, 100)]
             db.execute(m.AuditEvent.__table__.insert(), [dict(id=ident, department_id=seed['department_id'],
-                actor_id=seed['identities']['admin'], action='test.retained', target_id=seed['people'][0],
+                actor_id=seed['identities']['admin'], action='command.refused', target_id=seed['people'][0],
                 created_at=datetime(2026, 10, 3, tzinfo=timezone.utc),
                 reason='Preserved evidence', detail={}, correlation_id='historical-tie') for ident in ids])
         old = MetaData()
@@ -294,12 +313,15 @@ def test_insertion_order_migration_preserves_rows_guards_and_legacy_ties(session
         with transaction(engine, write=True) as db:
             rows = list(db.scalars(select(m.AuditEvent).order_by(m.AuditEvent.seq)))
             assert [row.id for row in rows if row.id in ids] == sorted(ids)
+            assert [(row.action, row.outcome, row.schema_version) for row in rows if row.id in ids] == [
+                ('command.refused', None, None), ('command.refused', None, None)]
             last = db.scalar(select(m.RecordInsertion.seq).order_by(m.RecordInsertion.seq.desc()).limit(1))
             fresh = m.AuditEvent(department_id=seed['department_id'], actor_id=seed['identities']['admin'],
                 action='test.new', reason='New event after backfill', detail={}, correlation_id='after-migration')
             db.add(fresh)
             db.flush()
             assert fresh.seq > last
+            assert fresh.outcome is None and fresh.schema_version is None
         with pytest.raises(DBAPIError, match='immutable evidence'):
             with engine.begin() as db:
                 db.execute(text("UPDATE audit_events SET reason='changed'"))
@@ -1679,7 +1701,8 @@ def test_installation_admin_migration_preserves_rows_and_seeds_once(session_limi
 
         with transaction(engine) as db:
             grants = list(db.scalars(select(m.RoleBinding).where(m.RoleBinding.role == INSTALLATION_ADMIN_ROLE)))
-            audit = list(db.scalars(select(m.AuditEvent).where(m.AuditEvent.correlation_id == revision)))
+            events = Table('audit_events', MetaData(), autoload_with=db.connection())
+            audit = list(db.execute(select(events).where(events.c.correlation_id == revision)))
             assert list(db.execute(binding.select().where(binding.c.role != INSTALLATION_ADMIN_ROLE)
                                    .order_by(binding.c.id))) == original
             if populated:

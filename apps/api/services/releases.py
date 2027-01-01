@@ -15,8 +15,13 @@ from apps.api.auth import require_role
 from apps.api.db import transaction
 from apps.api.errors import require
 from apps.api.serialization import json_value, record
-from apps.api.version import __version__
+from apps.api.version import __version__, deployed_release_id
 from packages.contracts import schemas as s
+from packages.contracts.release_version import (
+    release_version_order,
+    validate_commit_sha,
+    validate_write_release_version,
+)
 
 from .audit_log import record_event
 from .auth_assurance import require_recent_phishing_resistant_step_up
@@ -29,7 +34,13 @@ BUNDLE_PATH = Path(__file__).resolve().parents[3] / "packages/contracts/release_
 
 
 def _order(version):
-    return tuple(map(int, version.split(".")))
+    return release_version_order(version)
+
+
+def _current_version(current_version=None):
+    if current_version is not None:
+        return current_version
+    return deployed_release_id(fallback=__version__)
 
 
 def _utc(value):
@@ -53,7 +64,7 @@ def load_bundled_notes(bundle_path=None):
 
 def latest_published_version_from(versions, *, current_version=None):
     """Highest published release note version that runs here (<= current_version), or None."""
-    running = _order(current_version or __version__)
+    running = _order(_current_version(current_version))
     eligible = [v for v in versions if _order(v) <= running]
     return max(eligible, key=_order, default=None)
 
@@ -70,7 +81,7 @@ def _entry_matches_row(row, entry, items):
 
 
 def _partition_bundle(current_version, bundle_path):
-    running = _order(current_version or __version__)
+    running = _order(_current_version(current_version))
     all_entries = load_bundled_notes(bundle_path)
     eligible = [entry for entry in all_entries if _order(entry.version) <= running]
     return eligible, len(all_entries) - len(eligible)
@@ -135,6 +146,167 @@ def sync_bundled_notes_for_engine(engine, *, current_version=None, bundle_path=N
                 raise
 
 
+def _prepare_published_release(
+    release_id, commit_sha, title, summary, items, published_at
+):
+    version = validate_write_release_version(release_id)
+    sha = validate_commit_sha(commit_sha)
+    if not isinstance(items, list):
+        raise ValueError("Release items must be a JSON list")
+    if not items:
+        return version, sha, None, None
+    stamp = published_at if published_at is not None else m.now()
+    entry = s.BundledReleaseNote.model_validate({
+        "version": version,
+        "title": title,
+        "summary": summary,
+        "published_at": stamp,
+        "items": items,
+    })
+    return version, sha, entry, [item.model_dump() for item in entry.items]
+
+
+def _published_row_matches(row, entry, dumped_items, *, check_published_at):
+    if (
+        row.title != entry.title
+        or row.summary != entry.summary
+        or row.items != dumped_items
+        or bool(row.published) is not True
+    ):
+        return False
+    return not check_published_at or _utc(row.published_at) == _utc(entry.published_at)
+
+
+def publish_release_notes(
+    db, *, release_id, commit_sha, title, summary="", items=(), published_at=None
+):
+    """Idempotently publish one runtime release note row.
+
+    Skips 0-item internal deploys and preserves Developer-edited rows.
+    """
+    version, sha, entry, dumped_items = _prepare_published_release(
+        release_id, commit_sha, title, summary, list(items), published_at
+    )
+    if entry is None:
+        return {
+            "status": "skipped_empty",
+            "version": version,
+            "commit_sha": sha,
+            "items": 0,
+        }
+    row = db.scalar(
+        select(m.ReleaseNote)
+        .where(m.ReleaseNote.version == version)
+        .with_for_update()
+    )
+    now = m.now()
+    if row is None:
+        row = m.ReleaseNote(
+            version=version,
+            title=entry.title,
+            summary=entry.summary,
+            items=dumped_items,
+            published=True,
+            published_at=entry.published_at,
+            updated_by=None,
+            updated_at=now,
+        )
+        db.add(row)
+        db.flush()
+        return {
+            "status": "created",
+            "version": version,
+            "commit_sha": sha,
+            "revision": row.revision,
+            "items": len(dumped_items),
+        }
+    if row.updated_by is not None:
+        return {
+            "status": "preserved",
+            "version": version,
+            "commit_sha": sha,
+            "revision": row.revision,
+            "items": len(row.items),
+        }
+    if _published_row_matches(
+        row, entry, dumped_items, check_published_at=published_at is not None
+    ):
+        return {
+            "status": "unchanged",
+            "version": version,
+            "commit_sha": sha,
+            "revision": row.revision,
+            "items": len(dumped_items),
+        }
+    row.title, row.summary, row.items = entry.title, entry.summary, dumped_items
+    row.published = True
+    row.published_at = (
+        entry.published_at if published_at is not None else (row.published_at or now)
+    )
+    row.updated_at = now
+    row.revision += 1
+    db.flush()
+    return {
+        "status": "updated",
+        "version": version,
+        "commit_sha": sha,
+        "revision": row.revision,
+        "items": len(dumped_items),
+    }
+
+
+def publish_release_notes_for_engine(
+    engine, *, release_id, commit_sha, title, summary="", items=(), published_at=None
+):
+    """Engine wrapper: read-only check when unchanged, preserved, or empty."""
+    version, sha, entry, dumped_items = _prepare_published_release(
+        release_id, commit_sha, title, summary, list(items), published_at
+    )
+    if entry is None:
+        return {
+            "status": "skipped_empty",
+            "version": version,
+            "commit_sha": sha,
+            "items": 0,
+        }
+    with transaction(engine) as db:
+        row = db.scalar(select(m.ReleaseNote).where(m.ReleaseNote.version == version))
+        if row is not None:
+            if row.updated_by is not None:
+                return {
+                    "status": "preserved",
+                    "version": version,
+                    "commit_sha": sha,
+                    "revision": row.revision,
+                    "items": len(row.items),
+                }
+            if _published_row_matches(
+                row, entry, dumped_items, check_published_at=published_at is not None
+            ):
+                return {
+                    "status": "unchanged",
+                    "version": version,
+                    "commit_sha": sha,
+                    "revision": row.revision,
+                    "items": len(dumped_items),
+                }
+    for attempt in range(2):
+        try:
+            with transaction(engine, write=True) as db:
+                return publish_release_notes(
+                    db,
+                    release_id=release_id,
+                    commit_sha=commit_sha,
+                    title=title,
+                    summary=summary,
+                    items=dumped_items,
+                    published_at=published_at,
+                )
+        except IntegrityError:
+            if attempt == 1:
+                raise
+
+
 def _can_manage(actor):
     return actor.agent_grant_id is None and actor.permits(*s.PERMISSIONS["releases.manage"])
 
@@ -144,21 +316,32 @@ def _require_manager(actor):
     require_role(actor, *s.PERMISSIONS["releases.manage"])
 
 
-def _note(row):
-    return {**record(row, exclude=("created_at", "updated_by", "published")),
-            "published_at": json_value(row.published_at) if row.published else None,
-            "upcoming": _order(row.version) > _order(__version__)}
+def _note(row, *, current_version=None):
+    current = _current_version(current_version)
+    return {
+        **record(row, exclude=("created_at", "updated_by", "published")),
+        "published_at": json_value(row.published_at) if row.published else None,
+        "upcoming": _order(row.version) > _order(current),
+    }
 
 
 def listing(db, actor):
-    """Newest version first. Notes written ahead of an update stay with their writers until that version runs here."""
+    """Newest version first. Upcoming notes stay with managers until running."""
     manager = _can_manage(actor)
+    current = _current_version()
     query = select(m.ReleaseNote)
     if not manager:
         query = query.where(m.ReleaseNote.published)
-    notes = sorted(map(_note, db.scalars(query)), key=lambda note: _order(note["version"]), reverse=True)
-    return {"version": __version__, "can_manage": manager,
-            "releases": [note for note in notes if manager or not note["upcoming"]]}
+    notes = sorted(
+        (_note(row, current_version=current) for row in db.scalars(query)),
+        key=lambda note: _order(note["version"]),
+        reverse=True,
+    )
+    return {
+        "version": current,
+        "can_manage": manager,
+        "releases": [note for note in notes if manager or not note["upcoming"]],
+    }
 
 
 def _save(db, actor, model, key, ident, value, values):
@@ -182,6 +365,7 @@ def _save(db, actor, model, key, ident, value, values):
 
 def save_note(db, actor, version, value, correlation_id):
     _require_manager(actor)
+    validate_write_release_version(version)
     stored = db.scalar(select(m.ReleaseNote.published_at).where(m.ReleaseNote.version == version))
     row, previous = _save(db, actor, m.ReleaseNote, "version", version, value, {
         "title": value.title, "summary": value.summary, "items": [item.model_dump() for item in value.items],

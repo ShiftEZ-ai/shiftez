@@ -271,6 +271,29 @@ def test_a_read_only_role_opens_on_people_and_empty_types_offer_no_paste(browser
         context.close()
 
 
+def test_typing_a_letter_over_a_number_does_not_stage_a_clear(browser, live_server, h):
+    """The first key seeds the editor. A native number input would silently turn that letter into an empty value."""
+    context, page = sign_in(browser, live_server, 'admin', route=ROUTE)
+    try:
+        main, grid = open_sheet(page, 'People')
+        target = cell(grid, 'Directory order', 'Staff 01(test)')
+        target.click()
+        page.keyboard.press('x')
+        page.keyboard.press('Enter')
+        box = main.get_by_label('Directory order for Staff 01(test)')
+        expect(box).to_be_focused()
+        expect(box).to_have_value('x')
+        expect(stage_bar(main)).to_be_hidden()
+        target.dblclick()
+        expect(box).to_be_focused()
+        expect(box).to_have_value('x')
+        box.press('Escape')
+        expect(target).to_be_focused()
+        expect(stage_bar(main)).to_be_hidden()
+    finally:
+        context.close()
+
+
 def test_discard_is_a_same_button_confirm(browser, live_server, h):
     walk_in(h)
     context, page = sign_in(browser, live_server, CRED, route=ROUTE)

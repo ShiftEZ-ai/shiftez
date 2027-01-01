@@ -3961,6 +3961,30 @@
         "title": "Release",
         "type": "string"
       },
+      "deployed_release_id": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Deployed Release Id"
+      },
+      "deployed_release_commit": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Deployed Release Commit"
+      },
       "latest_release_version": {
         "anyOf": [
           {
@@ -12076,7 +12100,8 @@
               "OPTIMAL",
               "FEASIBLE",
               "INFEASIBLE",
-              "UNKNOWN"
+              "UNKNOWN",
+              "MODEL_INVALID"
             ],
             "title": "Status",
             "type": "string"
@@ -15245,7 +15270,8 @@
           "OPTIMAL",
           "FEASIBLE",
           "INFEASIBLE",
-          "UNKNOWN"
+          "UNKNOWN",
+          "MODEL_INVALID"
         ],
         "title": "Solver Status",
         "type": "string"
@@ -37496,6 +37522,18 @@
         ],
         "default": null,
         "title": "Manifest State"
+      },
+      "page_token": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Page Token"
       }
     },
     "required": [
@@ -88712,6 +88750,18 @@
             "title": "Action",
             "type": "string"
           },
+          "target_type": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Target Type"
+          },
           "target_id": {
             "anyOf": [
               {
@@ -88723,6 +88773,35 @@
               }
             ],
             "title": "Target Id"
+          },
+          "outcome": {
+            "anyOf": [
+              {
+                "enum": [
+                  "success",
+                  "denied",
+                  "failure"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Outcome"
+          },
+          "schema_version": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Schema Version"
           },
           "reason": {
             "title": "Reason",
@@ -121607,7 +121686,8 @@
           "OPTIMAL",
           "FEASIBLE",
           "INFEASIBLE",
-          "UNKNOWN"
+          "UNKNOWN",
+          "MODEL_INVALID"
         ],
         "title": "Solver Status",
         "type": "string"

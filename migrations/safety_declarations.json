@@ -902,9 +902,14 @@
     "review": "Creates only the empty accounting calendars table, its indexes, range guards and forced tenant policies. No existing rows change. Forward-only recovery retains all calendar revisions.",
     "sha256": "ebc4ab10f6747b72fddcef072b2dfca695b7668a25f38de91f64ba89a4a34f2b"
   },
-  "pending_oidc_step_up": {
+  "0198_audit_envelope": {
     "class": "additive",
-    "sha256": "9432c947963d2ef7d0d31334806766871aef3cfa1bbe6ab4e984f7365cb0a866",
+    "review": "Adds nullable expand-only standardized audit envelope columns and indexes without changing legacy fields or retained rows. New canonical writers populate tenant and request metadata during the contract window.",
+    "sha256": "5ee19360c775da1ceb35b5b170973abe787957335c9d6161cb56ff83509af91f"
+  },
+  "0205_oidc_step_up": {
+    "class": "additive",
+    "sha256": "5080968e695a36a6409fc882884d5bc8646e070831d665cfe0ec37bffa247fa5",
     "review": "Adds nullable authentication assurance and authentication time to sessions and pending OIDC flows. Existing rows remain unassured."
   }
 }

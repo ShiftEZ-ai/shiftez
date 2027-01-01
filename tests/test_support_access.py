@@ -5,9 +5,10 @@ import pytest
 from sqlalchemy import select, text, update
 
 from apps.api import models as m
-from apps.api.db import transaction
+from apps.api.db import bind_organisation, transaction
 from apps.api.auth import digest
 from packages.contracts import schemas as s
+from packages.domain.time import aware
 from .test_accounts import PASSWORD, sign_in
 from .test_platform_organisations import PATH, REASON, harbour, listed, platform, post, runtime  # noqa: F401 (fixtures)
 
@@ -123,6 +124,28 @@ def test_opening_support_requires_recent_step_up(harbour):
     assert code(client.post(f"{PATH}/{organisation}/support/{grant['id']}/open"), 403) == "PRIVILEGED_STEP_UP_REQUIRED"
 
 
+def test_entering_and_leaving_support_keeps_the_original_authentication_time(harbour):
+    h, organisation, admin = harbour
+    grant = ask(h, organisation)
+    decide(admin, grant)
+    client = h.client("operator")
+    original = m.now() - timedelta(seconds=30)
+    with transaction(h.app.state.engine, write=True) as db:
+        db.execute(update(m.Session).where(m.Session.token_hash == digest(client.cookies["rota_session"])).values(
+            auth_assurance_at=original))
+
+    def check_assurance():
+        with transaction(h.app.state.engine) as db:
+            session = db.scalars(select(m.Session).where(m.Session.token_hash == digest(client.cookies["rota_session"]))).one()
+            assert session.auth_assurance == "phishing_resistant"
+            assert aware(session.auth_assurance_at) == original
+
+    enter(h, organisation, grant)
+    check_assurance()
+    assert client.post(OURS + "/leave").status_code == 200
+    check_assurance()
+
+
 def test_an_approval_opens_one_department_to_read_and_nothing_to_change(inside):
     h, organisation, admin, grant, client = inside
     me = client.get("/api/me").json()
@@ -138,6 +161,44 @@ def test_an_approval_opens_one_department_to_read_and_nothing_to_change(inside):
                client.post("/api/commands", json={"kind": "catalogue.create", "payload": {"catalogue": "people", "value": {"display_name": "Synthetic"}, "reason": REASON}}, headers={"idempotency-key": "x" * 20}),
                client.post("/api/feedback", json={"kind": "problem", "message": "Synthetic", "route": "#home"})]
     assert [row.json()["error"]["code"] for row in refused] == ["SUPPORT_READ_ONLY"] * len(refused), [row.text for row in refused]
+
+
+@pytest.mark.parametrize("role_fields", [
+    {"roles": ["Synthetic private role", {"role": "Synthetic private object"}]},
+    {"role": "Synthetic private role"},
+])
+def test_a_refused_command_from_support_records_the_grant(inside, role_fields):
+    h, organisation, _, grant, client = inside
+    response = client.post(
+        "/api/commands",
+        json={"kind": "catalogue.create", "payload": {
+            "catalogue": "people", "value": {"display_name": "Synthetic private nested name"},
+            "display_name": "Synthetic private name", "reason": REASON, **role_fields}},
+        headers={"idempotency-key": "support-refusal-regression", "user-agent": "SyntheticSupportAgent",
+                 "x-impersonator-id": "untrusted-identity"},
+    )
+    assert response.status_code == 403 and response.json()["error"]["code"] == "SUPPORT_READ_ONLY"
+    correlation_id = response.json()["correlation_id"]
+    with transaction(h.app.state.engine) as db:
+        bind_organisation(db, organisation)
+        event = db.scalar(select(m.AuditEvent).where(
+            m.AuditEvent.correlation_id == correlation_id, m.AuditEvent.action == "command.refused"))
+        assert event is not None
+        assert event.organisation_id == organisation and event.support_grant_id == grant["id"]
+        assert event.impersonator_id == event.actor_id == h.seed["identities"]["operator"]
+        assert event.outcome == "denied" and event.user_agent == "SyntheticSupportAgent"
+        assert event.detail["error_code"] == "SUPPORT_READ_ONLY"
+        assert "Synthetic private" not in repr(event.detail)
+        assert "target_label" not in event.detail and event.detail["roles"] == []
+        event_id = event.id
+    projected = client.get(f"/api/audit/{event_id}")
+    assert projected.status_code == 200 and projected.json()["outcome"] == "denied"
+    private = {"impersonator_id", "support_grant_id", "ip_address", "user_agent", "trace_id", "request_id"}
+    assert private.isdisjoint(projected.json())
+    assert "Synthetic private" not in projected.text
+    listed = client.get("/api/audit")
+    assert listed.status_code == 200 and event_id in listed.text
+    assert "Synthetic private" not in listed.text
 
 
 def test_leaving_returns_to_the_operators_own_organisation(inside):
@@ -231,6 +292,17 @@ def test_every_step_is_audited_in_the_organisation_it_is_about(inside):
     assert h.client("operator").post(f"{PATH}/{organisation}/support/{grant['id']}/end", json={"reason": REASON}).status_code == 200
     events = [row for row in admin.get("/api/audit?group=organisation").json()["events"] if row["action"].startswith("support.")]
     assert sorted(row["action"] for row in events) == ["support." + verb for verb in ("approve", "end", "leave", "open", "request")]
+    assert all({"impersonator_id", "support_grant_id"}.isdisjoint(row) for row in events)
+    with transaction(h.app.state.engine) as db:
+        bind_organisation(db, organisation)
+        stored = db.scalars(select(m.AuditEvent).where(m.AuditEvent.id.in_([row["id"] for row in events]))).all()
+        assert len(stored) == len(events)
+        for event in stored:
+            if event.action in {"support.open", "support.leave"}:
+                assert event.support_grant_id == grant["id"]
+                assert event.impersonator_id == event.actor_id == h.seed["identities"]["operator"]
+            else:
+                assert event.impersonator_id is None and event.support_grant_id is None
     assert not [row for row in h.get("auditor", "/api/audit?group=organisation")["events"] if row["action"].startswith("support.")]
 
 

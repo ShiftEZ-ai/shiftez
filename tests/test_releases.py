@@ -78,9 +78,31 @@ def test_an_edit_needs_the_revision_it_read_and_keeps_the_publication_date(h):
     assert note(h, "0.9.0", expected_revision=draft["revision"])["published_at"] == first["published_at"]
 
 
-@pytest.mark.parametrize("version", ["1.2", "v1.2.3", "1.2.3-rc.1", "01.2.3", "1.2.3\n"])
+@pytest.mark.parametrize(
+    "version",
+    [
+        "1.2",
+        "v1.2.3",
+        "1.2.3-rc.1",
+        "01.2.3",
+        "1.2.3\n",
+        "2026.02.31.1",
+        "2026.12.30.0",
+    ],
+)
 def test_a_version_is_three_numbers(h, version):
     note(h, version.replace("\n", "%0A"), 422)
+
+
+def test_calver_notes_sort_above_semver_and_honor_runtime_release_id(h, monkeypatch):
+    monkeypatch.setenv("SHIFTEZ_RELEASE_ID", "2026.12.30.1")
+    note(h, "0.9.0")
+    note(h, "2026.12.30.1")
+    note(h, "2026.12.30.2")
+    assert versions(h, "staff") == ["2026.12.30.1", "0.9.0"]
+    assert versions(h, "operator") == ["2026.12.30.2", "2026.12.30.1", "0.9.0"]
+    flags = [row["upcoming"] for row in h.get("operator", NOTES)["releases"]]
+    assert flags == [True, False, False]
 
 
 def test_empty_notes_are_not_published(h):

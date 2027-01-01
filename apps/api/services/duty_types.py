@@ -34,3 +34,10 @@ def visible_changes(actor, changes):
         return changes
     return [{**change, 'before': _without_shift_compensation(change['before']),
              'after': _without_shift_compensation(change['after'])} for change in changes]
+
+
+def visible_amendment_reply(actor, result):
+    """A saved diff or an automated swap can carry a different reader's permissions."""
+    if not (diff := result.get('change_diff')):
+        return result
+    return {**result, 'change_diff': {**diff, 'sessions': visible_changes(actor, diff['sessions'])}}

@@ -83,7 +83,8 @@ def test_named_duties_hide_terms_without_team_publication_access(h):
     h.get('programme_lead', f'/api/reports/{pub}?format=compensation', status=403)
 
 
-def test_approval_receipt_uses_current_reader_permissions(h):
+@pytest.mark.parametrize('kind', ['workspace.approve', 'workspace.reopen'])
+def test_amendment_receipt_uses_current_reader_permissions(h, kind):
     reviewer = identity(h, 'reviewer', ['approver', 'programme_lead'])
     terms = contract(date_set(h), 15000)
     typ = h.configure('assignment_types', duty(mandatory_compensation=terms))['record']
@@ -92,15 +93,20 @@ def test_approval_receipt_uses_current_reader_permissions(h):
     draft = h.shift(draft, '2026-10-05T08:00:00+02:00', '2026-10-05T12:00:00+02:00', typ=typ['id'])['workspace']
     submitted = fast_lifecycle(h, draft, 'submit')['workspace']
     key = str(uuid4())
-    h.command('reviewer', 'workspace.approve', {'reason': 'Independent review'}, submitted['id'],
-              submitted['revision'], key=key, hydrate_validation=False)
 
-    def approved_definition():
-        change, = h.committed('reviewer', key)['change_diff']['sessions']
+    def send():
+        return h.command('reviewer', kind, {'reason': 'Independent review'}, submitted['id'],
+                         submitted['revision'], key=key, hydrate_validation=False)
+
+    def definition(reply):
+        change, = reply['change_diff']['sessions']
+        assert change['after']['type_snapshot']['name'] == typ['name']
         return change['after']['type_snapshot']['definition']
 
-    assert approved_definition()['mandatory_compensation'] == terms
+    assert definition(send())['mandatory_compensation'] == terms
+    assert definition(h.committed('reviewer', key))['mandatory_compensation'] == terms
     with transaction(h.app.state.engine, write=True) as db:
         db.scalar(select(m.RoleBinding).where(m.RoleBinding.identity_id == reviewer,
                   m.RoleBinding.role == 'approver')).revoked = True
-    assert 'mandatory_compensation' not in approved_definition()
+    assert 'mandatory_compensation' not in definition(h.committed('reviewer', key))
+    assert 'mandatory_compensation' not in definition(send())

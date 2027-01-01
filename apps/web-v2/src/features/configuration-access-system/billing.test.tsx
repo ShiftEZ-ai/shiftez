@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import '@testing-library/jest-dom/vitest'
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { QueryClientProvider } from '@tanstack/react-query'
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { App } from '../../App'
@@ -183,22 +183,58 @@ it('prevents blind resubmission after a stale revision and rereads both customer
   expect(requests.mock.calls.slice(-3).map(([path]) => path)).toEqual(['/api/commands', '/api/billing', '/api/billing/account'])
 })
 
-it('reads and submits seller settings only through the operator route', async () => {
-  const settings = { id: 'seller', revision: 2, name: 'Seller', tax_name: 'Tax', tax_rate_bp: 1200,
-    address: 'Office', number_prefix: 'INV-', tax_number: 'TEST', due_days: 14, bill_paused: false }
+const settings = { id: 'seller', revision: 2, name: 'Seller', tax_name: 'Tax', tax_rate_bp: 1200,
+  address: 'Office', number_prefix: 'INV-', tax_number: 'TEST', due_days: 14, bill_paused: false }
+
+async function openEditor(operator: boolean) {
+  const roles = operator ? CAPABILITY['billing.plans'] : [...CAPABILITY['ui.staff'], ...CAPABILITY['ui.billing']]
   const network = vi.spyOn(globalThis, 'fetch').mockImplementation(async url => {
-    if (url === '/api/me') return Response.json({ identity_id: 'operator', org_id: 'org',
-      roles: CAPABILITY['billing.plans'], permissions: ['billing.plans'] }, { headers: { 'X-Session-Id': 'operator-session' } })
+    if (url === '/api/me') return Response.json({ identity_id: 'user', org_id: 'org',
+      roles, permissions: [operator ? 'billing.plans' : 'billing.manage'] }, { headers: { 'X-Session-Id': 'authenticated' } })
+    if (url === '/api/billing') return Response.json(overview)
+    if (url === '/api/billing/account') return Response.json(account)
     if (url === '/api/billing/plans') return Response.json({ plans: [plan] })
     if (url === '/api/billing/settings') return Response.json({ settings })
     if (url === '/api/commands') return Response.json({ error: { message: 'Settings changed' } }, { status: 409 })
     throw new Error(String(url))
   })
-  const operator = await bootstrapSession()
-  render(<QueryClientProvider client={new QueryClient()}>
-    <Lane2Route path="/configuration/billing-plans" session={operator} />
+  const session = await bootstrapSession()
+  render(<QueryClientProvider client={queryClient}>
+    <Lane2Route path={operator ? '/configuration/billing-plans' : '/configuration/billing'} session={session} />
   </QueryClientProvider>)
-  fireEvent.click(await screen.findByRole('button', { name: 'Invoice settings' }))
+  fireEvent.click(await screen.findByRole('button', { name: operator ? 'Invoice settings' : 'Billing details' }))
+  return network
+}
+
+it.each([[true, 401], [true, 403], [false, 401], [false, 403]] as const)(
+  'clears billing on the first refused receipt (operator=%s, status=%s)', async (operator, status) => {
+    const network = await openEditor(operator)
+    const stale = operator ? 'Example' : /INV-001/
+    expect(screen.getByText(stale)).toBeVisible()
+    const cached = () => queryClient.getQueriesData({}).map(([, data]) => data).filter(Boolean)
+    expect(cached()).toEqual([operator ? [{ plans: [plan] }, { settings }] : [overview, account]])
+    fireEvent.change(screen.getByLabelText('Reason'), { target: { value: 'Private edit' } })
+    network.mockRejectedValueOnce(new TypeError('Connection lost'))
+      .mockResolvedValueOnce(Response.json({ error: { message: 'Access revoked' } }, { status }))
+    const start = network.mock.calls.length
+    vi.useFakeTimers()
+    try {
+      fireEvent.click(screen.getByRole('button', { name: operator ? 'Save settings' : 'Save details' }))
+      await act(async () => { await vi.advanceTimersByTimeAsync(1000) })
+      expect(screen.getByRole('alert')).toHaveTextContent('Access revoked')
+      expect(screen.queryByRole('dialog')).toBeNull()
+      expect(screen.queryByDisplayValue('Private edit')).toBeNull()
+      expect(screen.queryByText(stale)).toBeNull()
+      expect(screen.queryByRole('button', { name: /Save|Invoice settings|Billing details|Choose Example/ })).toBeNull()
+      expect(cached()).toEqual([])
+      await act(async () => { await vi.runAllTimersAsync() })
+      const key = new Headers(network.mock.calls[start][1]?.headers).get('Idempotency-Key')
+      expect(network.mock.calls.slice(start).map(([url]) => url)).toEqual(['/api/commands', `/api/commands/${key}`])
+    } finally { vi.useRealTimers() }
+  })
+
+it('reads and submits seller settings only through the operator route', async () => {
+  const network = await openEditor(true)
   fireEvent.change(screen.getByLabelText('Days to pay'), { target: { value: '20' } })
   fireEvent.change(screen.getByLabelText('Reason'), { target: { value: 'New terms' } })
   fireEvent.click(screen.getByRole('button', { name: 'Save settings' }))

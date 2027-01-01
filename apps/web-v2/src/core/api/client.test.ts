@@ -1,5 +1,5 @@
 import { describe, expect, it, vi, beforeEach } from 'vitest'
-import { ApiError, clearSession, command, configureApi, getSessionGeneration, UnconfirmedSave } from './client'
+import { ApiError, clearSession, command, configureApi, getSessionGeneration, switchSession, UnconfirmedSave } from './client'
 describe('v2 API client', () => {
   beforeEach(() => { vi.restoreAllMocks(); configureApi({ baseUrl: '' }) })
   it('adds required client and idempotency headers', async () => {
@@ -18,6 +18,23 @@ describe('v2 API client', () => {
     expect(await observed).toBeInstanceOf(UnconfirmedSave)
     vi.useRealTimers()
   })
+  it.each([[true, 404], [true, 503], [false, 401], [false, 403]] as const)(
+    'recovers from a pending receipt without resubmitting (scoped=%s, status=%s)', async (scoped, status) => {
+      vi.useFakeTimers()
+      vi.stubGlobal('document', { cookie: 'rota_csrf=test' })
+      try {
+        switchSession('test')
+        const scope = scoped ? { generation: getSessionGeneration(), receipts: true } : undefined
+        const network = vi.spyOn(globalThis, 'fetch').mockRejectedValueOnce(new TypeError('network'))
+          .mockResolvedValueOnce(new Response(null, { status }))
+          .mockResolvedValueOnce(Response.json({ status: 'committed', result: { saved: true } }))
+        const pending = command('/api/commands', {}, [], undefined, scope)
+        const result = expect(pending).resolves.toEqual({ saved: true })
+        await vi.runAllTimersAsync()
+        await result
+        expect(network.mock.calls.map(([, init]) => init?.method ?? 'GET')).toEqual(['POST', 'GET', 'GET'])
+      } finally { clearSession(); vi.unstubAllGlobals(); vi.useRealTimers() }
+    })
   it('clears scoped state on session clearing', () => { const before = getSessionGeneration(); clearSession(); expect(getSessionGeneration()).toBe(before + 1) })
   it('maps structured refusal errors', async () => { vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(JSON.stringify({ error: { code: 'STALE_REVISION', message: 'Reload' } }), { status: 409 })); await expect(command('/api/commands', {})).rejects.toMatchObject({ refusal: { code: 'STALE_REVISION' } }) })
 })

@@ -74,6 +74,9 @@ export async function requestWithSession<T>(path: string, init: RequestInit = {}
     return sessionGeneration
   } }
 }
+export function isAccessDenied(error: unknown): error is ApiError {
+  return error instanceof ApiError && (error.status === 401 || error.status === 403)
+}
 const uncertain = (error: unknown) => error instanceof TypeError || error instanceof DOMException && error.name === 'AbortError' || error instanceof ApiError && (error.status >= 500 || error.status === 0)
 const delays = [1000, 2000, 4000, 8000, 15000]
 export async function command<TInput, TOutput>(path: string, input: TInput, invalidate: readonly unknown[][] = [], signal?: AbortSignal, scope?: CommandScope) {
@@ -91,7 +94,13 @@ export async function command<TInput, TOutput>(path: string, input: TInput, inva
     if (scope && !scope.receipts) throw new UnconfirmedSave(key, async () => undefined)
     const checkReceipt = async () => {
       if (generation !== sessionGeneration) return undefined
-      try { return await request<{ status?: string; result?: unknown }>(`/api/commands/${encodeURIComponent(key)}`, { cache: 'no-store', signal }).then(receipt => receipt?.status === 'committed' ? receipt.result : undefined) } catch { return undefined }
+      try {
+        const receipt = await request<{ status?: string; result?: unknown }>(`/api/commands/${encodeURIComponent(key)}`, { cache: 'no-store', signal })
+        return receipt?.status === 'committed' ? receipt.result : undefined
+      } catch (error) {
+        if (scope && isAccessDenied(error)) throw error
+        return undefined
+      }
     }
     for (const delay of delays) {
       await new Promise(resolve => setTimeout(resolve, delay))

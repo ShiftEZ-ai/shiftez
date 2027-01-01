@@ -5,7 +5,7 @@ import type {
   Command, CommandName, Decision, InvoiceSettings, InvoiceSettingsInput, InvoiceSettingsReply,
   PlanChoiceInput, PlanTerms, Subscription,
 } from '../../contracts/types'
-import { ApiError, command, request, requireSession, UnconfirmedSave } from '../../core/api/client'
+import { ApiError, command, isAccessDenied, request, requireSession, UnconfirmedSave } from '../../core/api/client'
 import type { Session } from '../../core/auth/session'
 import { pushToast } from '../../core/ui/toast'
 import { scopedKey } from '../../core/query/client'
@@ -73,7 +73,7 @@ function ConfirmChange({ action, close, reload, deny, session }: Confirmation) {
       })
       requireSession(session.generation)
     },
-    onError: error => { if (error instanceof ApiError && [401, 403].includes(error.status)) deny(error) },
+    onError: error => { if (isAccessDenied(error)) deny(error) },
     onSuccess: () => { reload(); pushToast('Billing updated.') },
   })
   const submit = (event: FormEvent<HTMLFormElement>) => {

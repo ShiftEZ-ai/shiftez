@@ -20,9 +20,13 @@ from packages.domain.candidate_evidence import candidate_evidence
 from packages.domain.continuity import WAITING, Proposal, reconcile
 from packages.domain.overlap import evaluate_overlaps
 from packages.domain.schedule_export import XLSX_MEDIA
+from packages.domain.time import overlaps
 
-from . import continuity_workbook as book, schedule, schedule_export as export, schedule_view, swaps
-from .common import neutral_rota_name, scoped
+from . import (
+    continuity_workbook as book, people as roster, published_changes, schedule, schedule_export as export,
+    schedule_view, swaps,
+)
+from .common import chunked_ids, neutral_rota_name, scoped
 from .staff_import import distinct_person_labels
 
 
@@ -122,12 +126,36 @@ def prepare(data: bytes) -> book.PreparedWorkbook:
         raise Problem(422, 'INVALID_WORKBOOK', 'Choose the original Excel workbook with its publication reference.') from exc
 
 
+def _change_evidence(db, actor, changes):
+    """Published absence evidence follows the materialised record, even after a retraction.
+
+    A pending change has only staged evidence. Neither needs the private reason.
+    """
+    absence = m.Availability
+    ids = {a['id'] for c in changes if c['status'] == 'published' for a in c.get('absences', ())}
+    active = {}
+    for batch in chunked_ids(ids, db=db):
+        query = select(absence.id, absence.person_id, absence.start, absence.end).where(
+            absence.department_id == actor.department_id, absence.id.in_(batch),
+            absence.kind == 'actual_absence', absence.retracted.is_(False))
+        active.update((key, {'person_id': pid, 'start': start, 'end': end})
+                      for key, pid, start, end in db.execute(query))
+    for change in changes:
+        evidence = []
+        for entry in change.get('absences', ()):
+            staged = {key: entry[key] for key in ('person_id', 'start', 'end')}
+            evidence.append(active.get(entry['id'], {**staged, 'retracted': True})
+                            if change['status'] == 'published' else staged)
+        yield {key: change[key] for key in ('id', 'kind', 'status', 'before', 'after')} | {'absences': evidence}
+
+
 def _history(db, actor, source):
     """Follow only issued amendments. Never infer a successor from dates or similar duties."""
     pub, listing = m.Publication, m.PublicationChangeList
     chain = select(pub.id, pub.sequence).where(
         pub.department_id == actor.department_id, pub.id == source.id).cte(recursive=True)
-    chain = chain.union_all(select(pub.id, pub.sequence).join(chain, pub.supersedes_id == chain.c.id).where(
+    # Taking over an archived period also sets supersedes_id, but is not an amendment.
+    chain = chain.union_all(select(pub.id, pub.sequence).join(chain, published_changes._changed_by(pub, chain.c.id)).where(
         pub.department_id == actor.department_id, pub.sequence > chain.c.sequence))
     ids = select(chain.c.id)
     targets = list(db.scalars(schedule.current_publications(db, [actor.department_id], light=True, as_query=True)
@@ -138,7 +166,8 @@ def _history(db, actor, source):
         listing.department_id == actor.department_id).order_by(chain.c.sequence)
     for row in db.scalars(query):
         revisions.append((row.id, row.revision))
-        changes.extend(row.changes)
+        changes.extend(c for c in row.changes if c['status'] == 'published'
+                       or target and row.publication_id == target.id and c['status'] in WAITING)
         if target and row.publication_id == target.id:
             waiting.update(change['status'] for change in row.changes if change['status'] in WAITING)
     if not target:
@@ -147,17 +176,58 @@ def _history(db, actor, source):
         blocker = 'pending_review'
     else:
         blocker = 'unsent_changes' if waiting else None
-    return target, changes, revisions, blocker
+    return target, _change_evidence(db, actor, changes), revisions, blocker
 
 
 def _candidates(db, actor, publication):
-    person, membership = m.Person, m.Membership
-    members = select(membership.person_id).where(
-        membership.department_id == actor.department_id, membership.starts_on < publication.ends_on,
-        membership.ends_on.is_(None) | (membership.ends_on > publication.starts_on))
+    person = m.Person
+    membership, in_period = roster.period_sources(actor.department_id, publication.starts_on, publication.ends_on)['memberships']
+    members = select(membership.person_id).where(in_period)
     query = select(person.id, person.display_name, person.short_code).where(
         person.organisation_id == actor.organisation_id, person.id.in_(members))
     return {pid: (name, code) for pid, name, code in db.execute(query)}
+
+
+def _link_transfers(proposals, current):
+    """A replacement can free someone for an overlapping duty only if both rows go together."""
+    parent = {p.row: p.related_rows[0] for p in proposals}
+
+    def root(row):
+        while row != parent[row]:
+            parent[row] = parent[parent[row]]
+            row = parent[row]
+        return row
+
+    hours = {s['id']: (s['start'], s['end']) for s in current}
+    releases = defaultdict(list)
+    for p in proposals:
+        if p.status == 'ready' and p.action == 'replace':
+            releases[p.person_id].append(p)
+    for p in proposals:
+        if p.status == 'ready' and p.covering_id:
+            for release in releases.get(p.covering_id, ()):
+                if overlaps(*hours[p.shift_id], *hours[release.shift_id]):
+                    parent[root(p.row)] = root(release.row)
+    groups = defaultdict(list)
+    for p in proposals:
+        groups[root(p.row)].append(p.row)
+    require(sum(len(rows) ** 2 for rows in groups.values()) <= s.SCORE_CHECK_LIMITS['cells'],
+            'UPLOAD_LIMIT', 'Review fewer linked changes at a time.', 413)
+    linked = {key: tuple(rows) for key, rows in groups.items()}
+    return tuple(replace(p, related_rows=linked[root(p.row)]) for p in proposals)
+
+
+def _cover_problem(data, shift, proposal, leads):
+    if not candidate_evidence(data, proposal.covering_id, shift)['eligible_and_available']:
+        return 'cover_ineligible'
+    if proposal.assignment_id in leads:
+        try:
+            published_changes.replaced_by(data, shift, leads[proposal.assignment_id], proposal.covering_id, None)
+        except Problem as exc:
+            if exc.code != 'HANDOVER_REQUIRED':
+                raise
+            return 'handover_required'
+    return None
 
 
 def _safety(db, actor, target, workspace, current, proposals, now):
@@ -180,21 +250,31 @@ def _safety(db, actor, target, workspace, current, proposals, now):
                                include_fairness=False, include_objectives=False, include_manifest=False, _event_now=now)
         trial, checked = [], set()
         for shift in data['shifts']:
-            places = []
+            places, released = [], set()
+            leads = {p['id']: p for p in shift['participants'] if p.get('team_lead')}
             for p in joins.get(shift['id'], ()):
                 checked.add(p.row)
-                if not candidate_evidence(data, p.covering_id, shift)['eligible_and_available']:
-                    problems[p.row] = 'cover_ineligible'
+                if problem := _cover_problem(data, shift, p, leads):
+                    problems[p.row] = problem
                 else:
                     places.append({'person_id': p.covering_id, 'start': shift['start'], 'end': shift['end']})
-            trial.append({**shift, 'participants': shift['participants'] + places} if places else shift)
-        overlaps = set(evaluate_overlaps({**data, 'shifts': trial}, focus_ids=joins, include_fixed=True,
-                                         include_unavailability=False, pairs_only=True))
+                    if p.action == 'replace':
+                        released.add(p.person_id)
+            if places:
+                stay = [p for p in shift['participants'] if p['person_id'] not in released]
+                shift = {**shift, 'participants': stay + places}
+            trial.append(shift)
+        conflicts = set(evaluate_overlaps({**data, 'shifts': trial}, focus_ids=joins, include_fixed=True,
+                                          include_unavailability=False, pairs_only=True))
         for p in ready:
             if p.covering_id and p.row not in checked:
                 problems.setdefault(p.row, 'session_missing')
-            elif (p.shift_id, p.covering_id) in overlaps:
+            elif (p.shift_id, p.covering_id) in conflicts:
                 problems[p.row] = 'cover_overlap'
+    held = {p.row for p in proposals if p.status != 'ready'} | problems.keys()
+    for p in ready:
+        if not held.isdisjoint(p.related_rows):
+            problems.setdefault(p.row, 'linked_hold')
     return tuple(replace(p, status='blocked', code=problems[p.row]) if p.row in problems else p for p in proposals)
 
 
@@ -205,11 +285,13 @@ _MESSAGES = {
     'duplicate_row': 'Keep only one copy of this change.',
     'contradictory_rows': 'Review the linked rows and choose one change for each place.',
     'pending_change': 'Review the pending change to this duty first.',
+    'published_change': 'A previous change no longer fully matches this row. Review the published history.',
     'swap_unconfirmed': 'Use the swap workflow to obtain both confirmations.',
     'swap_pending': 'Review the open swap for this assignment first.',
     'handover_required': 'Arrange a handover in the published changes first.',
     'cover_ineligible': 'Choose someone eligible and available for this duty.',
     'cover_overlap': 'Choose someone without an overlapping duty.',
+    'linked_hold': 'Resolve the other rows in this group first.',
     'covering_already_assigned': 'Choose someone who is not already on this duty.',
     'partial_duty': 'Review the exact handover hours in the schedule.',
     'session_missing': 'This duty is no longer in force. Check the current schedule.',
@@ -256,16 +338,16 @@ def review(db, actor, prepared: book.PreparedWorkbook, *, now: datetime) -> Revi
             edits.append(edit)
     target, changes, revisions, blocker = _history(db, actor, publication)
     current = []
-    stamp = export._live_tag(db, actor, publication, workspace)
+    stamps = [export._live_tag(db, actor, publication, workspace)]
     if target:
         current = (schedule.in_force_shifts(target, issued, zone) if target.id == publication.id
                    else _sessions(db, target, zone))
         live = export._workspace(db, actor, target.workspace_id)
-        stamp = export._live_tag(db, actor, target, live)
+        if target.id != publication.id:
+            stamps.append(export._live_tag(db, actor, target, live))
     proposals = reconcile(issued, current, edits, changes, now=now)
     # A linked group can contain the entire file. Bound its expanded JSON before materialising it.
-    require(sum(len(p.related_rows) for p in proposals) <= s.SCORE_CHECK_LIMITS['cells'],
-            'UPLOAD_LIMIT', 'Review fewer linked changes at a time.', 413)
+    proposals = _link_transfers(proposals, current)
     if target:
         proposals = _safety(db, actor, target, live, current, proposals, now)
     rows = {r.reference: r for r in source.rows}
@@ -276,7 +358,7 @@ def review(db, actor, prepared: book.PreparedWorkbook, *, now: datetime) -> Revi
         groups[group].append(_display(p, rows[p.reference], labels, local))
     # Include resolved IDs, effective timing, authority and safety revisions. Neither wall-clock
     # ticks nor private cell text should become a receipt or a reason to invalidate a review.
-    fingerprint = snapshot_hash([actor.organisation_id, actor.department_id, stamp, publication.fingerprint,
+    fingerprint = snapshot_hash([actor.organisation_id, actor.department_id, stamps, publication.fingerprint,
         target.fingerprint if target else None, snapshot_hash(prepared.rows), revisions, blocker, [asdict(p) for p in proposals],
         [issue.model_dump() for issue in issues], [(labels.get(p.person_id), labels.get(p.covering_id)) for p in proposals]])
     preview = s.ContinuityPreview(source=version(publication), source_name=neutral_rota_name(db, workspace),

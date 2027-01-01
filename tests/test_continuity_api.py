@@ -26,7 +26,7 @@ def pool(tmp_path_factory, database_template):
         pool.close()
 
 
-def issue(h):
+def issue(h, *, overlap=False):
     with transaction(h.app.state.engine, write=True) as db:
         for pid, name in zip(h.seed['people'], ['First', 'Second', 'Third'], strict=True):
             person = db.get(m.Person, pid)
@@ -34,7 +34,8 @@ def issue(h):
             person.work_phone = 'Private contact'
             person.short_code = name[:2]
     w = fast_shift(h, fast_workspace(h, 'Published example'))['workspace']
-    w = fast_shift(h, w, '2026-10-05T08:00:00+02:00', '2026-10-05T12:00:00+02:00',
+    day = '2026-10-04' if overlap else '2026-10-05'
+    w = fast_shift(h, w, f'{day}T09:00:00+02:00', f'{day}T12:00:00+02:00',
                    people=[h.seed['people'][1]])['workspace']
     published = fast_publish(h, w)['publication_id']
     source = published_source(h, published)
@@ -167,12 +168,16 @@ def test_preview_rechecks_clock_and_safety_revisions(issued, monkeypatch):
 
 def test_uploaded_absence_remains_recorded_through_intermediate_publications(issued):
     h, source, shifts = issued
-    data = edited(download(h, source), I2='Absent')
+    content = download(h, source)
+    data = edited(content, I2='Absent')
+    replacement = edited(content, H2='Third', I2='Replace')
     publication = source['id']
     for index in range(2):
         shift = shifts[index]
         changed = h.command('coordinator', 'publication.change', {
-            'kind': 'absence', 'shift_id': shift['id'], 'assignment_id': shift['participants'][0]['id'],
+            **({'kind': 'absence'} if index else {'kind': 'replace', 'person_id': h.seed['people'][2],
+                                                'absence_reason': 'Synthetic private absence detail'}),
+            'shift_id': shift['id'], 'assignment_id': shift['participants'][0]['id'],
             'reason': 'Synthetic private absence detail'}, target=publication, hydrate_validation=False)
         pending = preview(h, data)
         assert pending['stage_blocker'] == 'unsent_changes' and not pending['changed']
@@ -194,3 +199,81 @@ def test_uploaded_absence_remains_recorded_through_intermediate_publications(iss
     assert final['stage_blocker'] is None and not final['changed']
     assert final['recorded'][0]['code'] == 'already_recorded'
     assert h.client('coordinator').post(s.CONTINUITY_DOWNLOAD_PATH, json=source).status_code == 409
+    assert preview(h, replacement)['recorded'][0]['code'] == 'already_recorded'
+    with transaction(h.app.state.engine, write=True) as db:
+        absence = db.scalar(select(m.Availability).where(m.Availability.person_id == h.seed['people'][0],
+                                                        m.Availability.kind == 'actual_absence'))
+        absence.retracted = True
+    revoked = preview(h, data)
+    assert not revoked['recorded'] and revoked['held'][0]['code'] == 'published_change'
+    shift = shifts[0]
+    changed = h.command('coordinator', 'publication.change', {
+        'kind': 'replace', 'person_id': h.seed['people'][0], 'shift_id': shift['id'],
+        'assignment_id': shift['participants'][0]['id'], 'reason': 'Restore original assignment'},
+        target=publication, hydrate_validation=False)
+    sent = h.command('coordinator', 'publication.changes.submit', {'reason': 'Review the reversal'},
+                     target=publication, revision=changed['workspace']['revision'], hydrate_validation=False)
+    approved = fast_lifecycle(h, sent['workspace'], 'approve', 'approver')
+    fast_lifecycle(h, approved['workspace'], 'publish')
+    reversed_change = preview(h, replacement)
+    assert not reversed_change['changed'] and reversed_change['held'][0]['code'] == 'published_change'
+
+
+def test_namesakes_are_distinct_on_both_sides_and_only_unique_codes_resolve(issued):
+    h, source, _ = issued
+    with transaction(h.app.state.engine, write=True) as db:
+        db.get(m.Person, h.seed['people'][2]).display_name = 'First'
+    content = download(h, source)
+    assert cells(content)['G2'] == 'Fi · First'
+    ambiguous = preview(h, edited(content, H2='First', I2='Replace'))
+    assert ambiguous['issues'][0]['code'] == 'ambiguous_person' and not ambiguous['changed']
+    cover, = preview(h, edited(content, H2='Th', I2='Replace'))['changed']
+    assert (cover['before'], cover['after']) == ('Fi · First', 'Th · First')
+
+
+def test_screen_releases_only_linked_replacements_and_holds_open_swaps(pool):
+    h = pool.prepare_test()
+    source, shifts = issue(h, overlap=True)
+    content = download(h, source)
+    join = {'I3': 'Extra', 'H3': 'First'}
+    transfer = edited(content, I2='Replace', H2='Third', **join)
+    single = preview(h, edited(content, **join))
+    assert single['held'][0]['code'] == 'cover_overlap'
+    both = preview(h, transfer)
+    assert [row['related_rows'] for row in both['changed']] == [[2, 3], [2, 3]]
+    with transaction(h.app.state.engine, write=True) as db:
+        db.add(m.SwapRequest(department_id=h.seed['department_id'], publication_id=source['id'],
+            kind='give', open_offer=True, proposer_id=h.seed['identities']['staff'], proposer_person_id=h.seed['people'][0],
+            first_assignment_id=shifts[0]['participants'][0]['id'], reason='Private swap reason',
+            expires_at=datetime.fromisoformat(shifts[0]['start']) - timedelta(minutes=10)))
+    guarded = preview(h, transfer)
+    assert not guarded['changed'] and guarded['held'][0]['code'] == 'swap_pending'
+    assert guarded['held'][1]['code'] in ('linked_hold', 'cover_overlap')
+    assert 'Private swap reason' not in str(guarded)
+
+
+def test_live_absence_excludes_cover_without_disclosing_why(issued):
+    h, source, shifts = issued
+    content = download(h, source)
+    with transaction(h.app.state.engine, write=True) as db:
+        db.add(m.Availability(department_id=h.seed['department_id'], person_id=h.seed['people'][2],
+            start=datetime.fromisoformat(shifts[0]['start']), end=datetime.fromisoformat(shifts[0]['end']),
+            kind='actual_absence', private_reason='Private medical detail', recorded_by=h.seed['identities']['coordinator']))
+        db.get(m.Organisation, h.seed['organisation_id']).availability_revision += 1
+    checked = preview(h, edited(content, H2='Third', I2='Replace', H3='Third', I3='Extra'))
+    assert [(r['row'], r['code']) for r in checked['held']] == [(2, 'cover_ineligible')]
+    assert [r['row'] for r in checked['changed']] == [3]
+    assert 'Private medical detail' not in str(checked)
+
+
+def test_trimmed_publication_keeps_the_original_rows_but_never_offers_replaced_days(issued):
+    h, source, shifts = issued
+    data = edited(download(h, source), I2='Absent', I3='Absent')
+    with transaction(h.app.state.engine, write=True) as db:
+        db.get(m.Publication, source['id']).effective_until = datetime.fromisoformat(shifts[1]['start']).date()
+    checked = preview(h, data)
+    assert checked['ends_on'] == source['in_force_until']
+    assert checked['target']['in_force_until'] == '2026-10-05'
+    assert [r['row'] for r in checked['changed']] == [2]
+    assert [(r['row'], r['code']) for r in checked['held']] == [(3, 'session_missing')]
+    assert 'G3' not in cells(download(h, checked['target']))

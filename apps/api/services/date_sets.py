@@ -14,7 +14,9 @@ from packages.domain.date_sets import copy_set_to_next_year, parse_import, resol
 from .common import expected, scoped
 
 
+COPY_NEXT_YEAR = 'date_set.copy_next_year'
 EDIT_SCHEMAS = {
+    COPY_NEXT_YEAR: s.DateSetCopyInput,
     'date_set.delete': s.DateSetDeleteInput,
     'date_set.entry.create': s.DateSetEntryWriteInput,
     'date_set.entry.update': s.DateSetEntryWriteInput,
@@ -178,9 +180,8 @@ def command(db, actor, command, *, preview_only=False):
     from .catalogue import write_catalogue
 
     require_role(actor, 'admin')
-    schemas = {**EDIT_SCHEMAS, 'date_set.copy_next_year': s.DateSetCopyInput}
-    require(command.kind in schemas, 'UNKNOWN_COMMAND', 'The requested date set command is not supported')
-    payload = schemas[command.kind].model_validate(command.payload)
+    require(command.kind in EDIT_SCHEMAS, 'UNKNOWN_COMMAND', 'The requested date set command is not supported')
+    payload = EDIT_SCHEMAS[command.kind].model_validate(command.payload)
     row = scoped(db, m.DateSet, command.target_id, actor)
     expected(row, command.expected_revision)
     current = record(row)
@@ -218,7 +219,7 @@ def command(db, actor, command, *, preview_only=False):
             value = copy_set_to_next_year(current, payload.year, payload.name)
         except ValueError as exc:
             require(False, 'DATE_SET_COPY', str(exc))
-    copy = command.kind == 'date_set.copy_next_year'
+    copy = command.kind == COPY_NEXT_YEAR
     single = SimpleNamespace(payload={'catalogue': 'date_sets', 'value': value, 'reason': payload.reason},
                              target_id=None if copy else row.id,
                              expected_revision=None if copy else command.expected_revision)

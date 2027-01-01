@@ -1,5 +1,6 @@
 import { useQuery, type QueryKey } from "@tanstack/react-query";
-import { command, request, type ApiError } from "../../core/api/client";
+import type { ExportRecordInput } from "../../contracts/types";
+import { command, request, getSessionGeneration, type ApiError } from "../../core/api/client";
 import { bootstrapSession, type Session } from "../../core/auth/session";
 import { scopedKey } from "../../core/query/client";
 import type {
@@ -218,6 +219,24 @@ export function normalizeWindow(value: unknown): ScheduleSnapshot {
           )
         : 0,
   };
+}
+
+export async function recordSchedulePrint(snapshot: ScheduleSnapshot, view: string, workspace_id?: string) {
+  const generation = getSessionGeneration();
+  const definition = { view, workspace_id, revision: snapshot.revision, sessions: snapshot.sessions.map(s => s.id) };
+  const bytes = new TextEncoder().encode(JSON.stringify(definition));
+  const hash = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
+  const receipt: ExportRecordInput = {
+    collection: "schedule", format: "pdf", workspace_id, team: true,
+    view_hash: Array.from(hash, b => b.toString(16).padStart(2, "0")).join(""),
+    row_count: snapshot.sessions.length, truncated: false,
+  };
+  if (generation !== getSessionGeneration()) return false;
+  await request<void>("/api/exports/record", {
+    method: "POST", redirect: "error", body: JSON.stringify(receipt),
+    headers: { "Content-Type": "application/json", "X-Export-Idempotency-Key": crypto.randomUUID() },
+  }, 204);
+  return generation === getSessionGeneration();
 }
 
 export function loadScheduleWindow(

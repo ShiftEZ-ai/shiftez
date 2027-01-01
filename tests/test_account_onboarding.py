@@ -69,12 +69,17 @@ def test_batch_interruption_keeps_issued_links_only_with_authority(h, tmp_path, 
     monkeypatch.setattr(account_onboarding, 'execute', stop_after_first)
     response = post(h, APPLY, value, status=403 if failure_status == 403 else 200)
     result = response.json()
+    with transaction(h.app.state.engine) as db:
+        receipts = list(db.scalars(select(m.AuditEvent.detail).where(m.AuditEvent.action == "account_invitations.export")))
     if failure_status == 403:
+        assert receipts == []
         assert result['error']['code'] == 'ONBOARDING_SCOPE_CHANGED'
         assert 'invitations' not in result
     else:
         assert response.headers['cache-control'] == 'private, no-store'
         assert [item['person_id'] for item in result['invitations']] == [first]
+        [receipt] = receipts
+        assert receipt['row_count'] == 1 and receipt['truncated'] is True
         assert result['ledger'][first]['status'] == 'created'
         assert result['ledger'][second]['status'] == ('conflict' if failure_status == 409 else 'stopped')
         assert result['ledger'][second]['code'] == 'SYNTHETIC_ONBOARDING_STOP'

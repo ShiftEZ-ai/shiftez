@@ -2420,6 +2420,33 @@ class AuditRow(Schema):
     run_id: str | None = None
 
 
+class ExportRecordInput(Schema):
+    collection: Literal["schedule", "people", "rule", "account_invitations", "rota_check"]
+    view_hash: Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{64}$")]
+    format: Literal["pdf", "png", "csv", "zip", "text", "html"]
+    row_count: int = Field(ge=0, le=9_007_199_254_740_991, strict=True)
+    truncated: bool = Field(strict=True)
+    team: bool = Field(default=False, strict=True)
+    workspace_id: ID | None = None
+    baseline_id: ID | None = None
+
+    @model_validator(mode="after")
+    def export_scope(self):
+        formats = {"schedule": ("pdf", "png", "csv", "zip", "html"), "people": ("pdf", "png", "csv", "zip"),
+                   "rule": ("pdf", "text"), "account_invitations": ("csv",), "rota_check": ("csv",)}
+        if self.format not in formats[self.collection]:
+            raise ValueError("Unsupported format for this export")
+        if self.team and self.collection not in {"schedule", "people"}:
+            raise ValueError("This export does not use a team view")
+        if self.workspace_id and self.collection == "account_invitations":
+            raise ValueError("Invitations do not use a draft")
+        if self.collection == "rota_check" and not self.workspace_id:
+            raise ValueError("Choose the rota that was checked")
+        if self.baseline_id and (self.collection != "rule" or not self.workspace_id):
+            raise ValueError("Choose a draft for the captured rules")
+        return self
+
+
 class AuditActor(Schema):
     id: ID
     display_name: str | None

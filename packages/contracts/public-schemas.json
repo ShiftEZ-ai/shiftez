@@ -71633,6 +71633,89 @@
     "title": "BulkStagedList",
     "type": "object"
   },
+  "ExportRecordInput": {
+    "additionalProperties": false,
+    "properties": {
+      "collection": {
+        "enum": [
+          "schedule",
+          "people",
+          "rule",
+          "account_invitations",
+          "rota_check"
+        ],
+        "title": "Collection",
+        "type": "string"
+      },
+      "view_hash": {
+        "pattern": "^[0-9a-f]{64}$",
+        "title": "View Hash",
+        "type": "string"
+      },
+      "format": {
+        "enum": [
+          "pdf",
+          "png",
+          "csv",
+          "zip",
+          "text",
+          "html"
+        ],
+        "title": "Format",
+        "type": "string"
+      },
+      "row_count": {
+        "maximum": 9007199254740991,
+        "minimum": 0,
+        "title": "Row Count",
+        "type": "integer"
+      },
+      "truncated": {
+        "title": "Truncated",
+        "type": "boolean"
+      },
+      "team": {
+        "default": false,
+        "title": "Team",
+        "type": "boolean"
+      },
+      "workspace_id": {
+        "anyOf": [
+          {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Workspace Id"
+      },
+      "baseline_id": {
+        "anyOf": [
+          {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Baseline Id"
+      }
+    },
+    "required": [
+      "collection",
+      "view_hash",
+      "format",
+      "row_count",
+      "truncated"
+    ],
+    "title": "ExportRecordInput",
+    "type": "object"
+  },
   "BulkRuleLine": {
     "$defs": {
       "AbsoluteOperand": {

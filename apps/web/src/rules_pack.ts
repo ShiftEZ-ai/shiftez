@@ -160,6 +160,7 @@ export function rulesPackHost(o:{ctx:Context;data:Catalogue;names:Namer;byQuesti
     const pack=packOf(d,scope,policies,ctx,names,captured),inc=(k:Include)=>s.include.includes(k);
     const day=formatDate(d.at,'UTC'),fp=ruleSet(d.fingerprint),n=pack.printed.length;
     // Approved person exceptions in force on the day are part of the rule set; none, and the wording stays as it was.
+    const audit={count:n,definition:{day:d.at,fingerprint:d.fingerprint,ids},workspace:data.source?.kind==='snapshot'?data.source:undefined};
     const rules=`${plural(n,'rule')}${d.person_exception_count>0?` · ${plural(d.person_exception_count,'person exception')}`:''}`;
     const status=captured?`${o.sourceLabel||'Draft'} · not in force`:'Live rules',set=`${rules} · Rule set ${fp}`;
     const notes=(pack.left?` · ${plural(pack.left,'rule')} in this view ${pack.left===1?'is':'are'} not in force and ${pack.left===1?'is':'are'} left out`:'')
@@ -175,7 +176,7 @@ export function rulesPackHost(o:{ctx:Context;data:Catalogue;names:Namer;byQuesti
           `Decision: ${DECISIONS.map(x=>`[ ] ${x}`).join('  ')}`,'Comments: ________________________________','________________________________',signed,'']:[]),
         ...(inc('printed_by')?[`Printed ${printedAt} by ${by}`]:[])];
       const byRule=new Map(pack.printed.map(p=>[p.r,p]));
-      return {text:rulesText(d,r=>byRule.get(r)!.name,r=>byRule.get(r)!.words,{head,tail,level:r=>byRule.get(r)!.level}),name,summary:`${plural(n,'rule')} · ${name}`+notes};
+      return {audit,text:rulesText(d,r=>byRule.get(r)!.name,r=>byRule.get(r)!.words,{head,tail,level:r=>byRule.get(r)!.level}),name,summary:`${plural(n,'rule')} · ${name}`+notes};
     }
     // ---- Paper: blocks that never split, packed onto sheets ----
     const keep=(heading:HTMLElement,items:HTMLElement[])=>items.length?[el('div',{class:'rp-keep'},heading,items[0]),...items.slice(1)]:[];
@@ -217,7 +218,7 @@ export function rulesPackHost(o:{ctx:Context;data:Catalogue;names:Namer;byQuesti
     pagesOut.forEach((items,i)=>{const foot=el('footer',{class:'export-foot'},el('span',{},[i>0&&inc('title')?`${scope.name} · Rules on ${day}`:'',inc('printed_by')?`Printed ${printedAt} by ${by}`:''].filter(Boolean).join(' · ')));
       if(inc('page_numbers'))foot.append(el('span',{class:'grow'}),el('span',{},`Page ${i+1} of ${pagesOut.length}`));
       doc.append(sheet(i===0?head():'',body(...items),foot));});
-    return {doc,name:scope.name,summary:`${plural(pagesOut.length,'page')} · ${s.paper.toUpperCase()} ${s.orientation}`+notes};
+    return {audit,doc,name:scope.name,summary:`${plural(pagesOut.length,'page')} · ${s.paper.toUpperCase()} ${s.orientation}`+notes};
   }
   return {views:o.views,days:[o.data.day,o.data.day],rota:false,draw:async()=>[],restore:()=>{},canShare:false,
     paged:{formats:FORMATS,presets:RULE_PRESETS,includes:RULE_INCLUDES,session:rulesSession,pages}};

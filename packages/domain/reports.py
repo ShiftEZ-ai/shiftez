@@ -319,7 +319,7 @@ def _print_findings_section(snapshot, findings, visible_shift_ids, lo, hi, zone,
     )
 
 
-def schedule_print(snapshot, sequence, current, layout='week', on=None, person_id=None, service_id=None, service_ids=None, score=None, *, stylesheet_url, findings=None):
+def schedule_print(snapshot, sequence, current, layout='week', on=None, person_id=None, service_id=None, service_ids=None, score=None, *, stylesheet_url, findings=None, with_count=False):
     """An escaped print projection of the authorised immutable publication."""
     if layout not in {'day', 'week', 'month'}:
         raise ValueError('Choose day, week or month')
@@ -411,7 +411,7 @@ def schedule_print(snapshot, sequence, current, layout='week', on=None, person_i
     day = lambda d: f'{d.day} {d:%b %Y}'
     period = day(start) if end - start == timedelta(days=1) else f'{day(start)} – {day(end - timedelta(days=1))}'
     findings_html = _print_findings_section(snapshot, findings, visible_shift_ids, lo, hi, zone, person_id)
-    return ('<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="light">'
+    body = ('<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="light">'
         '<title>' + escape(title) + '</title><link rel="stylesheet" href="' + escape(stylesheet_url, quote=True) + '"></head><body>'
         '<nav><a href="/#published">Back to schedule</a><p>Use your browser’s Print command to print or save as PDF.</p></nav>'
         '<h1>' + escape(title) + '</h1><p><span class="print-period">' + escape(period) + '</span>'
@@ -423,6 +423,7 @@ def schedule_print(snapshot, sequence, current, layout='week', on=None, person_i
         '<table><thead><tr><th class="duty-time" scope="col">Duty time</th><th scope="col">Duty</th><th scope="col">Session units</th><th scope="col">Clinic / service</th><th scope="col">Location</th><th scope="col">People and assigned times</th></tr></thead><tbody>'
         + (''.join(rows) or '<tr><td colspan="6">No published duties match this selection.</td></tr>') + '</tbody></table></div>'
         + units_html + findings_html + '</body></html>')
+    return (body, len(rows)) if with_count else body
 
 
 def _needs_guard(text: str) -> bool:
@@ -513,7 +514,7 @@ def report_csv(report: dict, publication_id: str, sequence: int) -> str:
     return csv_text(rows)
 
 
-def assignments_csv(snapshot, publication_id, sequence, person_id=None):
+def assignments_csv(snapshot, publication_id, sequence, person_id=None, *, with_count=False):
     version = metric_version(snapshot)
     zone = timezone_of(snapshot)
     segmented = version != "scheduled-v1"
@@ -526,6 +527,7 @@ def assignments_csv(snapshot, publication_id, sequence, person_id=None):
     columns += ['participation', 'team_lead', 'supervisor', 'team', 'supervisor_count', 'trainee_count', 'pairing_credit', 'session_units', 'absent']
     writer = CsvWriter()
     writer.row(columns)
+    count = 0
     for shift in snapshot["shifts"]:
         if not counts_in_workload_targets(snapshot, shift, policies=closure_policies):
             continue
@@ -554,7 +556,9 @@ def assignments_csv(snapshot, publication_id, sequence, person_id=None):
                         sup_summary['supervisor_count'], sup_summary['trainee_count'], sup_summary['pairing_credit'], units,
                         str(p.get('absent', False)).lower()]
                 writer.row(row)
-    return writer.take()
+                count += 1
+    body = writer.take()
+    return (body, count) if with_count else body
 
 
 def ics_escape(value: str) -> str:

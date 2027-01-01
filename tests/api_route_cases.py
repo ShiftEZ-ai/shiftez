@@ -582,6 +582,13 @@ def _(h, method, path):
         'rule': {'kind': 'balance_goal', 'metric': 'duties', 'period': 'month'}}})
 
 
+@route('POST /api/exports/record')
+def _(h, method, path):
+    workspace, _ = draft(h)
+    return Send('coordinator', {'collection': 'rota_check', 'format': 'csv', 'workspace_id': workspace['id'],
+                                'row_count': 3, 'truncated': False, 'view_hash': 'a' * 64})
+
+
 @route('POST /api/schedule/export')
 def _(h, method, path):
     workspace, _ = draft(h)

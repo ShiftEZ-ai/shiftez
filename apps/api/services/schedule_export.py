@@ -10,7 +10,7 @@ from sqlalchemy.orm import defer
 from apps.api import models as m
 from apps.api.auth import department_person, require_permission, require_role
 from apps.api.errors import require
-from apps.api.snapshots import project_draft_type_labels, workspace_shifts
+from apps.api.snapshots import project_draft_type_labels, snapshot_hash, workspace_shifts
 from packages.contracts import schemas as s
 from packages.domain import schedule_export as files
 from packages.domain.time import aware, local_midnight
@@ -389,22 +389,17 @@ def download(db, actor, value: s.ScheduleExportInput, correlation_id, *, live=No
     }
     _record_export_audit(
         db, actor, target_id=source.id, private=private, reason="Schedule download",
-        detail=detail, correlation_id=correlation_id,
+        detail=detail, view=value.model_dump(mode="json"), correlation_id=correlation_id,
     )
     return response
 
 
-def _record_export_audit(db, actor, *, target_id, private, reason, detail, correlation_id):
-    """Record one schedule.export audit event with safe metadata only (target omitted for private drafts)."""
-    db.add(m.AuditEvent(
-        department_id=actor.department_id,
-        actor_id=actor.identity_id,
-        action="schedule.export",
-        target_id=None if private else target_id,
-        reason="Private draft operation" if private else reason,
-        detail={"private": True} if private else detail,
-        correlation_id=correlation_id,
-    ))
+def _record_export_audit(db, actor, *, target_id, private, reason, detail, view, correlation_id):
+    from .audit_log import record_export
+    personal = detail.get("personal") or detail.get("person_filtered")
+    record_export(db, actor, correlation_id, "schedule", snapshot_hash(view), detail["format"], detail["row_count"],
+                  target_scope="personal" if personal else "department", private=private,
+                  target_id=target_id, reason=reason, schedule_detail=detail)
 
 
 def _diagnostics_audit_filters(*, group_version_id=None, level=None, remediation_type=None, sort="priority"):
@@ -441,7 +436,7 @@ def _diagnostics_response(causes, *, title, file_label, kind, first, last, expor
         "X-Diagnostics-Merged-Findings": str(summary["merged_finding_count"]),
         "X-Diagnostics-Deduplicated": "true" if summary["deduplicated"] else "false",
     }
-    return Response(body, media_type=media_type, headers=headers)
+    return Response(body, media_type=media_type, headers=headers), len(projected["rows"])
 
 
 def fix_list_export(db, actor, workspace_id, *, export_format="csv", group_version_id=None, level=None,
@@ -464,7 +459,7 @@ def fix_list_export(db, actor, workspace_id, *, export_format="csv", group_versi
         "revision": result.get("revision"),
         "fingerprint": result.get("fingerprint"),
     }
-    response = _diagnostics_response(
+    response, count = _diagnostics_response(
         result["causes"],
         title=f"{safe_name} — Reconciled diagnostics",
         file_label=safe_name,
@@ -484,11 +479,12 @@ def fix_list_export(db, actor, workspace_id, *, export_format="csv", group_versi
         db, actor,
         target_id=workspace.id,
         private=access_record(db, workspace)["visibility"] == "private",
-        reason="Diagnostics download",
+        reason="Diagnostics download", view={**metadata, "filters": filters},
         detail={
             "source": "draft",
             "kind": "diagnostics",
             "format": export_format,
+            "row_count": count,
             "personal": False,
             **({"filters": filters} if filters else {}),
         },
@@ -528,7 +524,7 @@ def publication_diagnostics_export(db, actor, pub, projection, *, export_format=
         file_label = f"{safe_name}-v{pub.sequence}"
         title = f"{safe_name} (v{pub.sequence}) — Reconciled diagnostics"
         metadata = {"publication_id": pub.id, "sequence": pub.sequence}
-    response = _diagnostics_response(
+    response, count = _diagnostics_response(
         causes,
         title=title,
         file_label=file_label,
@@ -547,12 +543,13 @@ def publication_diagnostics_export(db, actor, pub, projection, *, export_format=
         db, actor,
         target_id=pub.id,
         private=False,
-        reason="Diagnostics download",
+        reason="Diagnostics download", view={**metadata, "filters": filters, "person": person_id},
         detail={
             "source": "published",
             "kind": "diagnostics",
             "sequence": pub.sequence,
             "format": export_format,
+            "row_count": count,
             "personal": personal,
             **({"filters": filters} if filters else {}),
         },

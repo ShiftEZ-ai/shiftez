@@ -24,7 +24,7 @@ import {
 } from "./interactions";
 import { changeDraft } from "./workflows/draftLifecycle";
 import { startAutoSchedule, type SolverStatus } from "./workflows/autoSchedule";
-import { isStaleRevision, sendScheduleCommand, useScheduleData } from "./api";
+import { isStaleRevision, recordSchedulePrint, sendScheduleCommand, useScheduleData } from "./api";
 
 interface ScheduleWorkbenchProps {
   session?: Session;
@@ -58,6 +58,7 @@ export default function ScheduleWorkbench({
   const [selected, setSelected] = useState<string>();
   const [solverStatus, setSolverStatus] = useState<SolverStatus>();
   const [editSignal, setEditSignal] = useState(0);
+  const [printError, setPrintError] = useState(false);
   const [staleMessage, setStaleMessage] = useState<string>();
   const phone = usePhoneViewport(data.session?.billingOnly);
   const snapshot = data.snapshot ?? emptySnapshot();
@@ -257,7 +258,15 @@ export default function ScheduleWorkbench({
               >
                 Publish
               </Button>
-              <Button variant="secondary" onClick={() => window.print()}>
+              {printError && <p role="alert">Could not record this export. Try again.</p>}
+              <Button variant="secondary" onClick={async () => {
+                setPrintError(false);
+                try {
+                  if (await recordSchedulePrint(snapshot, store.active, rota ?? data.workspaces[0]?.id)) window.print();
+                } catch {
+                  setPrintError(true);
+                }
+              }}>
                 Print / export
               </Button>
             </div>

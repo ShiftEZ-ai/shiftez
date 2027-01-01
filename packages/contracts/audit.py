@@ -163,6 +163,27 @@ AUDIT_ACTION_CATALOGUE = {
         'verb': 'started' if head == 'job' and action == 'create' else _VERBS[action.split('.')[-1]]}
     for head, (noun, plural, group, colour, actions) in _KINDS.items() for action in actions.split()
 }
+# Exports describe a collection; the audit detail holds only its hash, format and counts.
+for collection, (noun, group, colour) in {
+    'rota_check': ('rota check', 'rotas', 'draft'),
+    'people': ('people view', 'people', 'info'),
+    'rule': ('rule pack', 'rules', 'info'),
+    'workload_report': ('workload report', 'rotas', 'draft'),
+    'quota_report': ('quota report', 'rotas', 'draft'),
+    'publication': ('published schedule', 'rotas', 'ok'),
+    'calendar': ('personal calendar', 'rotas', 'ok'),
+    'calendar_feed': ('calendar subscription', 'access', 'neutral'),
+    'audit': ('decision history file', 'system', 'neutral'),
+    'staff_import': ('staff import template', 'config', 'warn'),
+    'department_content': ('notice email draft', 'people', 'info'),
+    'event': ('event email draft', 'people', 'info'),
+    'feedback': ('feedback report', 'system', 'neutral'),
+    'account_invitations': ('account invitation file', 'access', 'neutral'),
+}.items():
+    AUDIT_ACTION_CATALOGUE[f'{collection}.export'] = {
+        'noun': noun, 'plural': noun + 's', 'group': group, 'colour': colour, 'verb': 'exported',
+    }
+
 AUDIT_ACTION_CATALOGUE['department.score_check_refused'] = {
     'noun': 'score-check enablement', 'plural': 'score-check enablement',
     'group': 'access', 'colour': 'err', 'verb': 'was refused',

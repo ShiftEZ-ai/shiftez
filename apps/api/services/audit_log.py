@@ -18,7 +18,8 @@ from sqlalchemy.dialects.postgresql import JSONB, JSONPATH
 from sqlalchemy.orm import aliased
 
 from apps.api import models as m
-from apps.api.auth import SESSION_EVENT_REASONS, can_read_rules, department_person
+from apps.api.auth import (SESSION_EVENT_REASONS, can_read_rules, department_person, require_catalogue_read,
+                           require_permission, require_role)
 from apps.api.request_context import get_request_context
 from apps.api.data_crypto import configured_data_key
 from apps.api.errors import require
@@ -45,6 +46,71 @@ _PERSON_NAME_DETAIL_KEYS = (
     'person_name', 'display_name', 'invitee_name', 'recipient_name',
     'proposer_name', 'actor_display_name', 'recipient_display_name', 'identity_display_name',
 )
+
+
+def record_export(db, actor, correlation_id, collection, view_hash, format, row_count, *,
+                  truncated=False, privacy_mode="standard", target_scope="department",
+                  private=False, target_id=None, reason="Exported collection", schedule_detail=None):
+    """Keep private drafts opaque. Correlation and actor belong to the event, never its detail."""
+    if private:
+        return record_event(db, actor, f"{collection}.export", reason="Private draft operation",
+                            detail={"private": True}, correlation_id=correlation_id)
+    return record_event(db, actor, f"{collection}.export", target_type=collection, target_id=target_id, reason=reason,
+                        correlation_id=correlation_id, detail={
+                            **(schedule_detail or {}), "collection": collection, "view_hash": view_hash,
+                            "format": format, "row_count": row_count, "truncated": truncated,
+                            "privacy_mode": privacy_mode, "target_scope": target_scope,
+                        })
+
+
+def record_client_export(db, actor, correlation_id, value, *, idempotency_key=None):
+    """Reauthorize retries too. Only an opaque, actor-scoped event ID survives the retry key."""
+    from apps.api.snapshots import snapshot_hash
+    from .common import scoped
+    from .workspace_access import access_record
+
+    collection = value.collection
+    if collection == "people":
+        require_catalogue_read(actor, "people")
+    elif collection == "schedule":
+        require_role(actor, "staff", *s.PERMISSIONS["schedule.read_team"])
+    elif collection == "rota_check":
+        require_permission(actor, "planning.read")
+    elif collection == "rule":
+        require_permission(actor, "rules.read")
+        if value.workspace_id:
+            from .rule_catalogue import rules_source
+            rules_source(db, actor, value.workspace_id, baseline_id=value.baseline_id)
+    else:
+        require_role(actor, "admin")
+    if value.team:
+        require_permission(actor, "schedule.read_team")
+    private = False
+    if value.workspace_id:
+        require_permission(actor, "planning.read")
+        workspace = scoped(db, m.Workspace, value.workspace_id, actor)
+        private = access_record(db, workspace)["visibility"] == "private"
+    scope = "team" if value.team else "personal" if collection == "schedule" and not value.workspace_id else "department"
+    event_id = None
+    if idempotency_key:
+        # BEGIN IMMEDIATE on SQLite. On Postgres lock only this identity before checking the PK.
+        if db.get_bind().dialect.name == "postgresql":
+            db.execute(select(m.Identity.id).where(m.Identity.id == actor.identity_id).with_for_update())
+        digest = snapshot_hash({"export": idempotency_key, "department": actor.department_id,
+                                "actor": actor.identity_id, "organisation": actor.organisation_id})
+        event_id = str(UUID(digest[:32], version=5))
+        prior = db.scalar(select(m.AuditEvent).where(m.AuditEvent.id == event_id,
+                          m.AuditEvent.department_id == actor.department_id, m.AuditEvent.actor_id == actor.identity_id))
+        if prior:
+            require(prior.action == f"{collection}.export" and (prior.detail == {"private": True} if private else
+                    all(prior.detail.get(k) == v for k, v in {"format": value.format, "view_hash": value.view_hash,
+                        "row_count": value.row_count, "truncated": value.truncated, "target_scope": scope}.items())),
+                    "IDEMPOTENCY_CONFLICT", "This key already recorded a different export", 409)
+            return
+    event = record_export(db, actor, correlation_id, collection, value.view_hash, value.format, value.row_count,
+                          truncated=value.truncated, privacy_mode="client", target_scope=scope, private=private)
+    if event_id:
+        event.id = event_id
 
 
 @dataclass(frozen=True)

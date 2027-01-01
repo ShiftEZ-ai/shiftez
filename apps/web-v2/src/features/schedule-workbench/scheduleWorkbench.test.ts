@@ -1,5 +1,5 @@
-import { describe, expect, it } from "vitest";
-import { normalizeWindow } from "./api";
+import { describe, expect, it, vi } from "vitest";
+import { normalizeWindow, recordSchedulePrint } from "./api";
 import { ScheduleGrid } from "./views/ScheduleGrid";
 import { FreshnessBadge, SolverReceipt } from "./workflows/WorkflowPanel";
 import { beginRecheck, canShowGreenBadge, fresh } from "./model/freshnessGuard";
@@ -58,6 +58,27 @@ describe("schedule workbench live contracts", () => {
       },
     ],
   };
+  it("requires a redacted receipt before printing the current view", async () => {
+    const send = vi.fn().mockResolvedValueOnce(new Response(null, { status: 204 }))
+      .mockResolvedValueOnce(new Response(null, { status: 403 }))
+      .mockResolvedValueOnce(new Response("<html>Sign in</html>", { headers: { "Content-Type": "text/html" } }))
+      .mockResolvedValueOnce(Object.defineProperty(new Response(null, { status: 204 }), "redirected", { value: true }));
+    vi.stubGlobal("fetch", send);
+    try {
+      const snapshot = normalizeWindow(window);
+      expect(await recordSchedulePrint(snapshot, "week", "draft")).toBe(true);
+      const [path, init] = send.mock.calls[0];
+      expect(path).toBe("/api/exports/record");
+      expect(JSON.parse(init.body)).toEqual({ collection: "schedule", format: "pdf", workspace_id: "draft",
+        team: true, row_count: 4, truncated: false, view_hash: expect.stringMatching(/^[a-f0-9]{64}$/) });
+      await expect(recordSchedulePrint(snapshot, "week", "draft")).rejects.toMatchObject({status: 403});
+      for (const status of [200, 204]) {
+        await expect(recordSchedulePrint(snapshot, "week", "draft")).rejects.toMatchObject({status, code: "UNEXPECTED_RESPONSE"});
+      }
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
   it("normalizes live schedule payloads without demo people", () => {
     const snapshot = normalizeWindow(window);
     expect(snapshot.revision).toBe(7);

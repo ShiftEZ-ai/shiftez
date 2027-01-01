@@ -45,6 +45,7 @@ EXPECTED = {
     ('POST', '/api/account/password'): {'own_scope': dict.fromkeys(NEIGHBOURS, (409, 'ACCOUNT_NOT_MANAGED'))},
     ('POST', '/api/ui-preference'): ELSEWHERE,
     ('POST', '/api/catalogue/preview'): {'allowed': ADMIN},  # a clinic; the route also previews records other roles edit
+    ('POST', '/api/exports/record'): {'allowed': roles('coordinator', 'approver', 'programme_lead', 'auditor')},  # rota check
     ('POST', '/api/schedule/export'): {'limited': frozenset({'staff'})},  # a draft; staff download published rotas
     ('POST', '/api/timeline/preview'): {'limited': frozenset({'staff', 'programme_lead'})},  # not their own rotation or programme
     # A staged change is its author's.

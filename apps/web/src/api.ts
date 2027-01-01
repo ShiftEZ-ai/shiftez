@@ -1,6 +1,6 @@
 import type {Me,WorkspaceData} from './types.js';
 import {stored,store} from './storage_names.js';
-import type {BulkApply,BulkItem,BulkPreview,BulkPreviewItem,Command,IdentifierResponse,OIDCContinuation,OIDCDepartmentChoice,OIDCDepartmentChoices,OIDCDepartmentSession,LiveScope,LiveChange,CatalogueUpdating,WorkspaceDetailView,WorkspaceUndoInput,UndoEdit} from './generated.js';
+import type {ExportRecordInput,BulkApply,BulkItem,BulkPreview,BulkPreviewItem,Command,IdentifierResponse,OIDCContinuation,OIDCDepartmentChoice,OIDCDepartmentChoices,OIDCDepartmentSession,LiveScope,LiveChange,CatalogueUpdating,WorkspaceDetailView,WorkspaceUndoInput,UndoEdit} from './generated.js';
 import {BULK_ACTION_KINDS,BULK_ITEM_KINDS,AUDIT_ACTION_CATALOGUE,WEB_KEPT_READS,UNAVAILABLE_OUTCOME,GENERATION_TIME_FIELDS,GENERATION_STOP_FIELDS,WISH_PRIORITY_FIELDS,DUTY_REMINDER_EVENT_ID,NOTICE_KINDS_HEADER} from './generated.js';
 import {CONFIG_KINDS} from './config_kinds.js';
 import {plainFindings,refusalText} from './findings.js';
@@ -64,7 +64,8 @@ export const SESSION_GUIDANCE:Record<RotaCommand|'import.preview'|'import.refere
     'workspace.input.use_all_defaults'),
   // Published rotas and exports.
   ...keepsRefusal('publication.publish','publication.change','publication.change.undo','publication.changes.prepare',
-    'publication.changes.submit','publication.changes.withdraw','swap.prepare','schedule.export'),
+    'publication.changes.submit','publication.changes.withdraw','swap.prepare','schedule.export',
+    'workload_report.export','quota_report.export','publication.export','calendar.export','rota_check.export'),
   // Runs and checks: only generation.apply writes a result.
   ...keepsRefusal('job.create','job.cancel','job.add_time','job.continue','job.stop_keep_best','job.dismiss','job.attach','job.release',
     'generation.sequence.start','scheduling.create'),
@@ -278,7 +279,7 @@ export const serverNow=(now=Date.now())=>serverClockOffsetMs===null?now:now+serv
 // The request path also runs without a page (Node checks of api.ts): the event only where a window is.
 function sayHealth(){const now=serverDown?'down':'ok';if(now!==health){health=now;if(typeof window!=='undefined')window.dispatchEvent(new CustomEvent('server-health',{detail:now}));}}
 export const serverHealth=()=>health;
-type RequestOptions=RequestInit & {question?:true;page?:boolean;quiet?:boolean;retryAttempt?:number};
+type RequestOptions=RequestInit & {bindSession?:true;expectedStatus?:number;question?:true;page?:boolean;quiet?:boolean;retryAttempt?:number};
 /** The write budget shared by ordinary saves and the counted closure write. */
 export const SAVE_TIMEOUT_MS=150_000;
 type SessionProbe=(binding:SessionBinding|null)=>void;
@@ -458,13 +459,14 @@ export function hydrateShiftWire<T>(payload:T):T{
   return payload;
 }
 async function sent<T>(path:string, options:RequestOptions, answered:(down:boolean|null,waiting?:boolean)=>void, catalogueAttempt=0,replayed=false,onSession?:SessionProbe):Promise<T> {
-  const {question,page,quiet,retryAttempt=0,...http}=options;
+  const {bindSession,expectedStatus,question,page,quiet,retryAttempt=0,...http}=options;
   const generation=sessionGeneration,failureAtSend=failureEpoch,reading=question||readMethod(http.method),safeRead=readMethod(http.method);
   const binding=path.startsWith('/api/')&&!onSession?sessionBinding:null;
   if((!options.method||options.method==='GET')&&path!=='/api/pulse')readsSent++;
   const headers=clientHeaders(options.headers);headers.set('Accept','application/json');
   if((!http.method||http.method==='GET')&&!headers.has('X-Shift-Wire')&&COMPACT_SHIFT_WIRE_PATH.test(path)&&!/[?&]wire=/.test(path))headers.set('X-Shift-Wire','compact');
-  if(reading&&binding)headers.set(SESSION_HEADER,binding.id);
+  if(bindSession&&!binding)throw new ApiError('SESSION_CHANGED',SESSION_CHANGED_MESSAGE,0);
+  if((reading||bindSession)&&binding)headers.set(SESSION_HEADER,binding.id);
   // A JSON command or form; a FormData body sets its own multipart boundary and a File its own type (branding images).
   if(typeof options.body==='string'&&!headers.has('Content-Type'))headers.set('Content-Type','application/json');
   if(!readMethod(http.method)){headers.set('X-CSRF-Token',csrf());if(!question)inflight.clear();}
@@ -503,6 +505,9 @@ async function sent<T>(path:string, options:RequestOptions, answered:(down:boole
   try{requireSession(generation,reading?undefined:response.ok?SAVE_OUTCOME.saved:response.status<500?SAVE_OUTCOME.refused:SAVE_OUTCOME.unknown);left();}
   catch(e){unread(response);throw e;}
   recordRequest(response.headers.get('X-Correlation-ID'));noteServerTime(response.headers.get('X-Server-Time'),early?.answered||undefined);
+  if(expectedStatus&&response.ok&&(response.redirected||response.status!==expectedStatus)){
+    unread(response);answered(false);throw new ApiError('UNEXPECTED_RESPONSE','The service returned an unexpected response.',response.status);
+  }
   // maintenance: a projection being rebuilt (the rule catalogue after an approval) answers 202 {state:'updating'}: never data.
   if(response.status===202){const text=await response.text().catch(()=>'');let busy:CatalogueUpdating|null=null;
     try{const p=JSON.parse(text);if(p?.state==='updating')busy=p;}catch{/* not the envelope: read below as any 202 */}
@@ -2195,6 +2200,19 @@ export function contentDispositionFilename(header:string|null):string{
 }
 export type BinaryDownloadOptions={method?:'GET'|'POST';body?:unknown;signal?:AbortSignal};
 export type BinaryDownloadResult={blob:Blob;filename:string;contentType:string};
+/** Generate once per action. The request layer reuses these headers on transport replay. */
+export async function recordExport(value:Omit<ExportRecordInput,'view_hash'>,definition:unknown):Promise<void>{
+  const binding=sessionBinding;
+  const generation=sessionGeneration,key=crypto.randomUUID(),bytes=new TextEncoder().encode(JSON.stringify(definition));
+  const digest=await crypto.subtle.digest('SHA-256',bytes);
+  const view_hash=[...new Uint8Array(digest)].map(x=>x.toString(16).padStart(2,'0')).join('');
+  requireSession(generation);
+  if(!binding||sessionBinding?.id!==binding.id)throw new ApiError('SESSION_CHANGED',SESSION_CHANGED_MESSAGE,0);
+  // A keyed receipt can use the same session proof and one rotation replay as a read-only POST.
+  await request<void>('/api/exports/record',{method:'POST',question:true,redirect:'error',expectedStatus:204,body:JSON.stringify({...value,view_hash}),
+    headers:{'X-Export-Idempotency-Key':key}});
+  requireSession(generation);
+}
 /** Request a binary/file download (GET or JSON POST with CSRF and session rotation recovery). */
 export async function downloadBlob(path:string,options:BinaryDownloadOptions={},replayed=false):Promise<BinaryDownloadResult>{
   const generation=sessionGeneration,method=options.method||'GET',binding=path.startsWith('/api/')?sessionBinding:null;

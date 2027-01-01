@@ -131,6 +131,7 @@ export type ExplainedPeopleTable = { "columns"?: Array<ExplainedPeopleColumn>; "
 export type ExplainedPersonBinding = { "line_ids": Array<string>; "line_refs": Array<number>; "number": string; "reason": string; "sentence": string; "winning_line_id": string; };
 export type ExplainedQuestionGroup = { "key": string; "label": string; "letter": string; "order": number; };
 export type ExplainedRule = { "catalogue_id"?: string | null; "finding_counts"?: { [key: string]: number; }; "level": "mandatory" | "advisory"; "line_ids"?: Array<string>; "person_bindings"?: { [key: string]: unknown; }; "question_group": string; "remediation_type"?: "data" | "configuration" | "override" | "schedule" | "code" | null; "rule_id": string; "rule_version"?: number | null; "safety": boolean; "sentences": Array<RuleExplainedSentence>; "summary_sentence"?: string | null; "summary_short"?: string | null; "title": string; "unexplained"?: boolean; };
+export type ExportRecordInput = { "baseline_id"?: string | null; "collection": "schedule" | "people" | "rule" | "account_invitations" | "rota_check"; "format": "pdf" | "png" | "csv" | "zip" | "text" | "html"; "row_count": number; "team"?: boolean; "truncated": boolean; "view_hash": string; "workspace_id"?: string | null; };
 export type FairnessExposure = { "cells": Array<Array<number>>; "cols": Array<FairnessExposurePerson>; "ends_on": string; "pairing": "present" | "supervised"; "row_totals": Array<number>; "rows": Array<FairnessExposurePerson>; "starts_on": string; "total_cols": number; "total_rows": number; };
 export type FairnessExposurePerson = { "name": string; "person_id": string; };
 export type FeatureFlagEntry = { "created_at": string; "enabled": boolean; "flag_key": string; "id": string; "note": string | null; "updated_at": string; "updated_by": string | null; };
@@ -783,6 +784,9 @@ export interface ApiPaths {
   };
   "/api/exceptions/{exception_id}/approval": {
     GET: { parameters: Array<{ [key: string]: unknown; }>; request: undefined; response: ExceptionApproval | HTTPValidationError; };
+  };
+  "/api/exports/record": {
+    POST: { parameters: Array<{ [key: string]: unknown; }>; request: ExportRecordInput; response: HTTPValidationError; };
   };
   "/api/fairness/distribution": {
     GET: { parameters: Array<{ [key: string]: unknown; }>; request: undefined; response: HTTPValidationError; };

@@ -6,12 +6,12 @@ from sqlalchemy import and_, or_, select
 from apps.api import models as m
 from apps.api.auth import authenticate, require_role
 from apps.api.commands import execute
-from apps.api.db import transaction
+from apps.api.db import organisation_engine, retry_write, transaction
 from apps.api.errors import Problem, require
 from apps.api.identity_store import pending_owner
 from apps.api.snapshots import snapshot_hash
 from packages.contracts import schemas as s
-from . import accounts, auth_configuration, organisation_settings
+from . import accounts, audit_log, auth_configuration, organisation_settings
 from .independence import today
 from .people import current_department_member
 
@@ -114,9 +114,9 @@ def preview(db, actor, value, settings):
             "ledger": ledger, "counts": counts(ledger)}
 
 
-def apply(engine, settings, token, csrf, value, correlation_id):
+def apply(engine, settings, token, csrf, value, correlation_id, download_format, session_id):
     with transaction(engine) as db:
-        actor = authenticate(db, token, csrf, write=True, settings=settings)
+        actor = authenticate(db, token, csrf, write=True, settings=settings, expected_session_id=session_id)
         labels, ledger = plan(db, actor, value.rows, settings)
     require(value.expected_fingerprint == fingerprint(actor, value, labels, ledger), "STALE_PREVIEW",
             "The selection or its account checks changed. Preview staff onboarding again.", 409,
@@ -163,4 +163,19 @@ def apply(engine, settings, token, csrf, value, correlation_id):
         else:
             ledger[person_id] = {"status": "conflict", "code": "INVITATION_RECEIPT_STALE"}
             break
-    return {"ledger": ledger, "counts": counts(ledger), "invitations": invitations}
+    totals = counts(ledger)
+    result = {"ledger": ledger, "counts": totals, "invitations": invitations}
+    if not invitations:
+        return result
+
+    def release(db):
+        current = authenticate(db, token, csrf, write=True, settings=settings, expected_session_id=actor.session_id)
+        require_role(current, "admin")
+        require(current.department_id == actor.department_id, "ONBOARDING_SCOPE_CHANGED",
+                "The signed-in department changed. Preview again.", 403)
+        audit_log.record_export(db, current, correlation_id, 'account_invitations', value.expected_fingerprint,
+                                download_format, len(invitations), privacy_mode='restricted',
+                                truncated=bool(totals['ready'] or totals['stopped'] or totals['conflict']))
+        return result
+
+    return retry_write(organisation_engine(engine, actor.organisation_id), release, serialize=False)

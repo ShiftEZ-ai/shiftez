@@ -149,3 +149,34 @@ def test_group_files_lead_with_the_group(client_modules):
                             '02 Everyone else · People · 7–13 Dec 2026 · page 1 of 1.png']
     rows = list(csv.reader(io.StringIO(out['contents'][1:])))
     assert [r[1:3] for r in rows[1:]] == [['People', 'Team one'], ['People', 'Everyone else']]
+
+def test_csv_count_uses_records_even_when_a_cell_spans_lines(client_modules):
+    result = node(client_modules, 'schedule_export.js', r'm.countedCsv([["Duty"],["First\r\nsecond"],["Third"]])')
+    assert result["count"] == 2
+    assert list(csv.reader(io.StringIO(result["text"]))) == [["Duty"], ["First\r\nsecond"], ["Third"]]
+
+
+def test_archived_draft_and_partial_leave_follow_the_rendered_pages(client_modules):
+    got = node(client_modules, 'schedule_export.js', """(()=>{
+      for(const pages of [[{draft:true}],[{draft:true,workspace_id:'a'},{draft:true,workspace_id:'b'}]]){
+        let refused=false;try{m.scheduleScope(pages);}catch{refused=true;}
+        if(!refused)throw new Error('Missing or conflicting workspace accepted');
+      }
+      const archived={draft:true,workspace_id:'private',archived_at:'2026-12-07'},published={draft:false};
+      return [m.scheduleScope([archived]),m.scheduleScope([{...archived,leavePartial:true}]),
+        m.scheduleScope([published,{...published,leavePartial:true}]),m.scheduleScope([published])];
+    })()""")
+    assert got == [{'workspace_id': 'private', 'truncated': False}, {'workspace_id': 'private', 'truncated': True},
+                   {'workspace_id': None, 'truncated': True}, {'workspace_id': None, 'truncated': False}]
+
+
+def test_weekly_grid_headers_are_in_the_file_but_not_the_count(client_modules):
+    from .export_layout_support import days, people, run, schedule, session
+
+    weeks = [days(start, 7) for start in ['2026-12-07', '2026-12-14']]
+    data = [schedule([session(i, week[0], ['p018'])], people(20), week) for i, week in enumerate(weeks, 1)]
+    result = run(client_modules, """const sources=input.map(schedule=>({schedule,layout:layout('services')}));
+        return layoutFile(sources,[]);""", data, layoutFile='schedule_export')
+    rows = list(csv.reader(io.StringIO(result['text'])))
+    assert sum(row[0] == rows[0][0] for row in rows) == 2
+    assert result['count'] == len(rows) - 2 > 0

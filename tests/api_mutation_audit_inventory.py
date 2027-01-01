@@ -28,6 +28,7 @@ def _keys(method: str, *paths: str) -> tuple[RouteKey, ...]:
 
 # These routes persist tenant or organisation business state through the shared writer.
 _COMMON_WRITER = (
+    *_keys("POST", "/api/exports/record", "/api/schedule/export"),
     *_keys("POST", "/api/admin/branding/images", "/auth/refresh", "/auth/logout",
            "/api/account-links/{token}", "/api/account/password", "/auth/oidc/department",
            "/auth/oidc/cancel", "/api/score-imports", "/api/score-imports/{import_id}/sources",
@@ -60,6 +61,8 @@ _COMMON_WRITER = (
     *_keys("DELETE", "/api/admin/auth-config", "/api/feature-rollouts/{flag_key}",
            "/api/capacity-slot-absence-closures/{closure_id}"),
     *_keys("POST", "/api/admin/auth-config/undo", "/auth/oidc/department"),
+    *_keys("GET", "/api/audit.csv", "/api/audit.jsonl", "/api/workspaces/{workspace_id}/quotas",
+           "/api/staff-imports/template.csv", "/api/content/{content_id}/draft.eml", "/api/events/{event_id}/draft.eml"),
     *_keys("GET", "/auth/start", "/auth/callback", "/api/email/microsoft",
            "/api/email/microsoft/callback", "/api/feedback/{report_id}/screenshot",
            "/api/catalogues", "/api/workspaces/{workspace_id}/fix-list/export",
@@ -83,7 +86,7 @@ _COMMAND_RECEIPT = (
 _NON_BUSINESS = (
     *_keys("POST", "/auth/identify", "/api/admin/auth-config/test-connection", "/auth/login",
            "/api/ui-preference",
-           "/api/time/resolve", "/api/schedule/export", "/api/people/properties",
+           "/api/time/resolve", "/api/people/properties",
            "/api/eligibilities/{credential_id}/published-impact", "/api/planner/staffing-suggestions",
            "/api/planner/fill-options", "/api/planner/issues/replace-preview", "/api/planner/why",
            "/api/planner/preview", "/api/workspaces/{workspace_id}/lead-context",

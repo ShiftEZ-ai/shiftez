@@ -18,6 +18,12 @@ from tests.api_security_support import enumerate_routes
 # cannot hide a state-changing GET from the inventory check.
 _MUTATING_METHODS = {"POST", "PUT", "PATCH", "DELETE"}
 _MUTATING_GETS = frozenset({
+    ("GET", "/api/audit.csv"),
+    ("GET", "/api/audit.jsonl"),
+    ("GET", "/api/workspaces/{workspace_id}/quotas"),
+    ("GET", "/api/staff-imports/template.csv"),
+    ("GET", "/api/content/{content_id}/draft.eml"),
+    ("GET", "/api/events/{event_id}/draft.eml"),
     ("GET", "/api/events"),
     ("GET", "/api/agent-consents/{consent_id}"),
     ("GET", "/api/bulk/staged"),

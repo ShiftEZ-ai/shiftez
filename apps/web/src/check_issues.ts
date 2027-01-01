@@ -2,6 +2,7 @@ import {el,button,note,sectionHead,badge,segmented,select,table,spanLabel,downlo
 import {LEVEL_WORDS,SEVERITY_WORDS} from './issue_marker.js';
 import {causeText,issueKey} from './findings.js';
 import {renderPager} from './table_view.js';
+import {recordExport} from './api.js';
 import {csvText} from './export_data.js';
 import {quotaPanel} from './quotas.js';
 import {currency} from './planning_context.js';
@@ -17,7 +18,7 @@ export type CheckLevel='all'|'must'|'could'|'note';
 export interface CheckHooks{person:(id:string)=>string;rule:(id:string)=>string|undefined;code:(f:Finding)=>string;zone:()=>string}
 /** What the file says it is of: the rota, its revision where the check names one, and the check's own fingerprint.
  *  `age`: said when the check is not known to be of the rota as it stands (checkAge). */
-export interface CheckSource{age?:string;rota?:string;revision?:number|null;fingerprint?:string|null;checkedAt?:string|null}
+export interface CheckSource{workspaceId?:string;age?:string;rota?:string;revision?:number|null;fingerprint?:string|null;checkedAt?:string|null}
 
 const levelOf=(f:Finding):Exclude<CheckLevel,'all'>=>f.severity==='error'?'must':f.severity==='warning'?'could':'note';
 const LEVELS=['must','could','note'] as const,LEVEL_NAMES={must:LEVEL_WORDS.must,could:LEVEL_WORDS.could,note:'Note'};
@@ -80,8 +81,13 @@ export function checkIssues(findings:readonly Finding[],h:CheckHooks,source:Chec
       pick.input.addEventListener('change',()=>{only=pick.input.value;refine();});tools.push(pick.wrap);}
   }
   const root=el('div',{class:'check-issues'},tools.length?el('div',{class:'check-issues-tools','data-list-filters':''},...tools):'',body,pager);
-  const exportButton=button('Export',()=>download(new Blob([checkCsv(all,h,source,words()?{words:words(),shows}:null)],{type:'text/csv'}),
-    ['rota-check',source.rota,source.revision==null?'':`r${source.revision}`].filter(Boolean).join('-')+'.csv'),'secondary small',{'data-tip':`Every issue of this check (${all.length}), as a CSV file`}) as HTMLButtonElement;
+  const exportButton=button('Export',async()=>{
+    const filter=words(),csv=checkCsv(all,h,source,filter?{words:filter,shows}:null);
+    await recordExport({collection:'rota_check',workspace_id:source.workspaceId,format:'csv',row_count:all.length,truncated:false},
+      {workspace:source.workspaceId,revision:source.revision,check:source.fingerprint,checkedAt:source.checkedAt,filter});
+    download(new Blob([csv],{type:'text/csv'}),
+      ['rota-check',source.rota,source.revision==null?'':`r${source.revision}`].filter(Boolean).join('-')+'.csv');
+  },'secondary small',{'data-tip':`Every issue of this check (${all.length}), as a CSV file`}) as HTMLButtonElement;
   draw();
   return {root,exportButton};
 }

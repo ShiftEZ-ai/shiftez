@@ -694,6 +694,9 @@ export async function fairnessPage(ctx:Context,target:HTMLElement,links:Fairness
     return ids.length?{match:'all',conditions:[{field:'capability_ids',op:'any',values:ids}]}:null;};
   const audience=()=>view.who??(view.metric==='supervision'?supervisors():null);
   const savedOutcome=saved===null?await readViews<Saved>('fairness'):{status:saved.length?'loaded':'empty',data:saved} as const;
+  // A live refresh can replace this build while it waits for publications or views. Its draw would cancel
+  // the visible page's shared goals read before the rota list tells it which goals to keep.
+  if(!alive(target))return;
   let viewsError:unknown=savedOutcome.status==='unavailable'?savedOutcome.error:null;
   if(savedOutcome.status!=='unavailable'){
     saved=savedOutcome.data;
@@ -768,7 +771,7 @@ export async function fairnessPage(ctx:Context,target:HTMLElement,links:Fairness
     const serial=++drawSerial;let pending=SECTIONS.filter(([k])=>show(k)).length+(hasSections?1:0),renderMs=0;
     delete root.dataset.ready;delete root.dataset.renderMs;
     let unpublished=false;
-    const live=()=>serial===drawSerial&&!unpublished;
+    const live=()=>serial===drawSerial&&!unpublished&&alive(root);
     const settle=()=>{if(live()&&--pending===0){root.dataset.renderMs=String(Math.round(renderMs));root.dataset.ready='true';}};
     // A section that did not load keeps its heading and offers Retry (answers that failed are not kept, so it asks again).
     const fail=(k:Section)=>(e:Error)=>{if(!live())return;slots[k].removeAttribute('aria-busy');slots[k].classList.remove('folded');
@@ -898,7 +901,7 @@ export async function fairnessPage(ctx:Context,target:HTMLElement,links:Fairness
         root.dataset.ready='true';
       }
     };
-    const apply=()=>{clearTimeout(timer);if(view.period!=='custom')return;checkDates();const a=dateValue(from.input),b=dateValue(until.input);
+    const apply=()=>{clearTimeout(timer);if(!alive(from.input)||view.period!=='custom')return;checkDates();const a=dateValue(from.input),b=dateValue(until.input);
       if(a&&b&&a>=b){showInvalidRange(a);return;}
       if(a&&b&&a<b&&(invalidDates||a!==view.starts_on||b!==view.ends_on)){invalidDates=false;periodChosen=true;rotaMonth='';links.onPeriodChange?.();view={...view,starts_on:a,ends_on:b};draw(true);}};
     for(const f of [from,until]){for(const e of ['input','change'])f.input.addEventListener(e,()=>{if(f===from)checkDates();clearTimeout(timer);timer=window.setTimeout(apply,400);});f.input.addEventListener('blur',apply);}

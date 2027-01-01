@@ -6,7 +6,7 @@ import {publishedPaper,nameOnce,ofTeam,timelineItems,notChecked,proofSaid,schedu
 import {calendarProtectionPanel,catalogueForm,workspaceForm,draftContextForm,shiftForm,relationshipForm,programmeEligibilityForm,policyForm,exceptionForm,availabilityForm,runBulk,openChange,openStaged,ruleReview,forms,bulkChanges,provideSheet,announcementReceipts,emailPanel,blueprintsPanel} from './openers.js';
 import {blueprintDriftBadge} from './blueprint_drift.js';
 import {lazy,preload,warm} from './lazy.js';
-import {noLimitNote,releasesCode,dimsCode,layoutsCode,yearCode,twoCode,billingCode,aiProviderCode,integrationsCode,signInConfigCode,organisationsCode} from './page_code.js';
+import {noLimitNote,releasesCode,dimsCode,layoutsCode,yearCode,twoCode,billingCode,aiProviderCode,integrationsCode,signInConfigCode,organisationsCode,healthCode} from './page_code.js';
 import {RANKED_OFF,RANKED_TURNS} from './balance_goal.js';
 import {watchJob,watchedJobs,ownChange,serverNow,checkSessionOnReturn,sessionHolds,sessionInDoubt,SIGN_IN_UNCHECKED} from './api.js';
 import {SIGNED_OUT_AT,LEGACY_SIGNED_OUT_AT,SIGNED_OUT_KEYS,SESSION_CHANNELS,stored,store} from './storage_names.js';
@@ -3271,7 +3271,10 @@ async function drawPage(live=false,readsBefore?:number,denied?:unknown){
         support:async t=>(await supportCode.load()).supportAccessPage(t,zone(),refresh)},
         data?()=>data.then(a=>({people:a.identities.length,history:a.bindings.length})).catch(()=>({})):undefined);},
     system:t=>pageTabs(t,{imports:dataPage,bulk:async t=>bulkEditorPage(t,ctx()),operations:operationsPage,delivery:t=>systemDeliveryPage(t,dirty=>setLeaveCheck(serial,dirty)),audit:auditPage,feedback:t=>feedbackPage(t,{mine:false,query:routeQuery,triage:may('feedback.triage'),github:may('feedback.export_github')})}),
-    console:t=>pageTabs(t,{organisations:async t=>(await organisationsCode.load()).platformOrganisationsPage(t,{zone:zone(),refresh:()=>refresh(),moved:movedSession})}),
+    console:t=>pageTabs(t,{
+      organisations:async t=>(await organisationsCode.load()).platformOrganisationsPage(t,{zone:zone(),refresh:()=>refresh(),moved:movedSession}),
+      overview:async t=>(await healthCode.load()).platformHealthPage(t,zone()),
+    }),
     inbox:inboxPage,
     feedback:t=>feedbackPage(t,{mine:true,query:routeQuery,triage:false,github:false}),
     releases:async t=>{markSeenRelease(me?.latest_release_version);return (await releasesCode.load()).releasesPage(t,{me:me!,zone:zone(),editing:!phoneQuery.matches,readsFeatures:may('feature_flags.read'),refresh,onSeen:v=>markSeenRelease(v)});},

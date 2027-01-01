@@ -87,9 +87,10 @@ export const PAGE_TABS:Record<string,{key:string;label:string;roles:string[];pho
     {key:'audit',label:'Audit log',roles:[CAPABILITY.AUDIT_READ]},
     {key:'feedback',label:'Feedback',roles:[CAPABILITY.FEEDBACK_READ_ALL]},
   ],
-  // The platform operator's pages about every organisation on this deployment (platform_organisations.ts).
+  // Desktop only. Organisations stays the default for #console.
   console:[
     {key:'organisations',label:'Organisations',roles:[CAPABILITY.OPERATOR]},
+    {key:'overview',label:'Health',roles:[CAPABILITY.OPERATOR]},
   ],
 });
 

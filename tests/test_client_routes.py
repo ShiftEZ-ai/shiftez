@@ -35,7 +35,7 @@ console.log(JSON.stringify({
         'insights': ['fairness', 'workload', 'exports'],
         'access': ['people', 'routes', 'history', 'support'],
         'system': ['imports', 'bulk', 'operations', 'delivery', 'audit', 'feedback'],
-        'console': ['organisations'],
+        'console': ['organisations', 'overview'],
     }
 
 

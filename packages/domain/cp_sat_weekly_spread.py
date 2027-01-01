@@ -142,78 +142,67 @@ def add_weekly_spread(model, data, policy, sessions, opportunities, loads, start
             totals[pid] = _load(model, loads.get(pid, {}).values())
         return totals[pid]
 
-    # Round-robin is a hard global band over the eligible supervisors in the
-    # selected week or rota.  Keep this before signature packing because unlike
-    # ordinary levelled spread it must not split different trainee profiles into
-    # independent buckets.
+    # Round-robin compares all active supervisors, even across different trainee profiles.
     if policy['definition']['rule'].get('mode') == 'round_robin':
-        supervisors = sorted({pid for opportunity in opportunities
-                              for pid in _opportunity_parts(opportunity)[1]})
         members_by_key = {}
+        attendance = defaultdict(list)
         for index, opportunity in enumerate(opportunities):
-            member, _, occurrence = _opportunity_parts(opportunity)
-            members_by_key.setdefault(occurrence if occurrence is not None else index, member)  # noqa: E501
+            check()
+            member, holders, occurrence = _opportunity_parts(opportunity)
+            members_by_key.setdefault(occurrence if occurrence is not None else index, member)
+            for pid, (_, present) in holders.items():
+                # max(0, member + present - 1) requires both on the same eligible duty.
+                attendance[pid].append(member + present - 1)
+
+        supervisors = sorted(attendance)
         members_total = sum(members_by_key.values())
-        if not supervisors:
-            if advisory:
-                return 1 if isinstance(members_total, int) and members_total else None
-            model.add(members_total == 0).with_name(policy_name(
-                policy, data=data, person_ids=(), session_ids=sessions, start=start, end=end))  # noqa: E501
-            return None
-        if supervisors:
-            paired_total = sum(load(pid)[0] for pid in supervisors)
-            if advisory:
-                if isinstance(members_total, int) and isinstance(paired_total, int):
-                    if members_total != paired_total:
-                        breaches.append(1)
-                else:
-                    missing = model.new_bool_var('advisory_round_robin_unpaired')
-                    model.add(paired_total < members_total).only_enforce_if(missing)
-                    model.add(paired_total >= members_total).only_enforce_if(missing.Not())  # noqa: E501
-                    breaches.append(missing)
-            else:
-                model.add(paired_total == members_total).with_name(policy_name(
-                    policy, data=data, person_ids=supervisors, session_ids=sessions, start=start, end=end))  # noqa: E501
-            active = {}
-            for pid in supervisors:
-                attendance = [holders[pid][1] for opportunity in opportunities
-                              for holders in (_opportunity_parts(opportunity)[1],) if pid in holders]  # noqa: E501
-                active[pid] = model.new_bool_var('round_robin_supervisor_active')
-                if attendance and all(isinstance(value, int) for value in attendance):
-                    model.add(active[pid] == int(any(attendance)))
-                elif attendance:
-                    model.add_max_equality(active[pid], attendance)
-                else:
-                    model.add(active[pid] == 0)
-            for index, left in enumerate(supervisors):
-                for right in supervisors[index + 1:]:
-                    lhs, rhs = load(left)[0], load(right)[0]
-                    if advisory:
-                        breach = model.new_bool_var('advisory_round_robin_imbalance')
-                        guards = [active[left], active[right]]
-                        model.add(lhs - rhs > 1).only_enforce_if([*guards, breach])
-                        model.add(rhs - lhs > 1).only_enforce_if([*guards, breach])
-                        model.add(lhs - rhs <= 1).only_enforce_if([*guards, breach.Not()])  # noqa: E501
-                        model.add(rhs - lhs <= 1).only_enforce_if([*guards, breach.Not()])  # noqa: E501
-                        model.add(breach == 0).only_enforce_if(active[left].Not())
-                        model.add(breach == 0).only_enforce_if(active[right].Not())
-                        breaches.append(breach)
-                    else:
-                        name = policy_name(policy, data=data, person_ids=[left, right], session_ids=sessions,  # noqa: E501
-                                           start=start, end=end)
-                        model.add(lhs - rhs <= 1).only_enforce_if([active[left], active[right]]).with_name(name)  # noqa: E501
-                        model.add(rhs - lhs <= 1).only_enforce_if([active[left], active[right]]).with_name(name)  # noqa: E501
-            if advisory:
-                if any(isinstance(b, int) and b == 1 for b in breaches):
+        paired_total = sum(load(pid)[0] for pid in supervisors)
+        if advisory:
+            if isinstance(members_total, int) and isinstance(paired_total, int):
+                if paired_total != members_total:
                     return 1
-                if not breaches:
-                    return None
-                if len(breaches) == 1:
-                    return breaches[0]
-                combined = model.new_bool_var('advisory_round_robin_breach')
-                model.add_max_equality(combined, breaches)
-                return combined
+            else:
+                unpaired = model.new_bool_var('advisory_round_robin_unpaired')
+                model.add(paired_total != members_total).only_enforce_if(unpaired)
+                model.add(paired_total == members_total).only_enforce_if(unpaired.Not())
+                breaches.append(unpaired)
+        else:
+            model.add(paired_total == members_total).with_name(policy_name(
+                policy, data=data, person_ids=supervisors, session_ids=sessions, start=start, end=end))
+
+        if len(supervisors) < 2:
+            return breaches[0] if breaches else None
+
+        active = {}
+        for pid in supervisors:
+            active[pid] = model.new_bool_var('round_robin_supervisor_active')
+            model.add_max_equality(active[pid], [0, *attendance[pid]])
+
+        within = cp_model.Domain(-gap, gap)
+        outside = within.complement()
+        for index, left in enumerate(supervisors):
+            check()
+            for right in supervisors[index + 1:]:
+                difference = load(left)[0] - load(right)[0]
+                guards = [active[left], active[right]]
+                band = model.add_linear_expression_in_domain(difference, within)
+                if advisory:
+                    breach = model.new_bool_var('advisory_round_robin_imbalance')
+                    band.only_enforce_if([*guards, breach.Not()])
+                    model.add_bool_and(guards).only_enforce_if(breach)
+                    model.add_linear_expression_in_domain(difference, outside).only_enforce_if(breach)
+                    breaches.append(breach)
+                else:
+                    band.only_enforce_if(guards)
+                    band.with_name(policy_name(
+                        policy, data=data, person_ids=[left, right], session_ids=sessions, start=start, end=end))
+        if not breaches:
             return None
+        if len(breaches) == 1:
+            return breaches[0]
+        combined = model.new_bool_var('advisory_round_robin_breach')
+        model.add_max_equality(combined, breaches)
+        return combined
 
     packed, fixed_group, peer_sets = _signatures(model, opportunities, check)
 

@@ -330,8 +330,9 @@ _RECORD_EXCLUSIONS = {
     'mailbox_connections': ('encrypted_refresh_token', 'encrypted_verifier', 'state_hash'),
     'mailbox_oauth_flows': ('encrypted_refresh_token', 'encrypted_verifier', 'state_hash'),
     'integration_credentials': ('token_ciphertext',),
-    'auth_configuration': ('secret_ciphertext', 'previous'),
-    'organisation_auth_configurations': ('secret_ciphertext', 'previous'),
+    'payment_provider_settings': ('secret_ciphertext',),
+    'auth_configuration': ('data', 'secret_ciphertext', 'previous'),
+    'organisation_auth_configurations': ('data', 'secret_ciphertext', 'previous'),
     'accounts': ('username_normalized', 'email_normalized'),
     'identities': ('subject_normalized',),
     'ai_provider_profiles': ('key_ciphertext',),
@@ -349,6 +350,8 @@ _SHIFT_LINK_PLAN = {}
 
 
 def _record_fields(mapper, exclude):
+    if mapper.local_table.name == 'organisation_auth_domains':
+        raise ValueError("Operator-verified sign-in domains cannot be serialized as tenant records")
     if private := _RECORD_EXCLUSIONS.get(mapper.local_table.name):
         exclude = (*exclude, *private)
     return [field for field in mapper.column_attrs if field.key not in exclude]

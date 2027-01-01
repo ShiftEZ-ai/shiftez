@@ -10,6 +10,7 @@ from sqlalchemy.exc import DBAPIError
 from apps.api import models as m, oidc
 from apps.api.db import bind_organisation, transaction
 from apps.api.data_crypto import decrypt_secret, encrypt_secret
+from apps.api.errors import Problem
 from apps.api.serialization import record
 from apps.api.services import auth_configuration, email_messages
 from packages.contracts import schemas as s
@@ -22,16 +23,26 @@ from .test_signin_config import PATH, SECRET, payload, provider
 FIRST, SECOND = "https://first.example", "https://second.example"
 
 
-def test_secrets_are_scoped_and_excluded_from_generic_records():
+def test_secrets_are_scoped_and_excluded_from_generic_records(monkeypatch):
     from types import SimpleNamespace
-    settings = SimpleNamespace(fmuc_data_key="00" * 32)
+    settings = SimpleNamespace(public_origin=FIRST, fmuc_data_key="00" * 32)
     row = m.OrganisationAuthConfiguration(organisation_id="first", previous={"secret_ciphertext": "old"})
     other = m.OrganisationAuthConfiguration(organisation_id="second")
     row.secret_ciphertext = encrypt_secret(SECRET, auth_configuration._context(row), settings)
     assert decrypt_secret(row.secret_ciphertext, auth_configuration._context(row), settings) == SECRET
     with pytest.raises(RuntimeError, match="cannot be decrypted"):
         decrypt_secret(row.secret_ciphertext, auth_configuration._context(other), settings)
-    assert {"previous", "secret_ciphertext"}.isdisjoint(record(row))
+    for config in (row, m.AuthConfiguration(previous=row.previous, secret_ciphertext=row.secret_ciphertext)):
+        assert {"data", "previous", "secret_ciphertext"}.isdisjoint(record(config))
+    assert "secret_ciphertext" not in record(m.PaymentProviderSettings(secret_ciphertext="encrypted"))
+    with pytest.raises(ValueError, match="verified"):
+        record(m.OrganisationAuthDomain(hostname="first.example"))
+    with pytest.raises(Problem, match="verified sign-in"):
+        auth_configuration.login_host(SimpleNamespace(scalar=lambda _: ""), "first")
+    row.secret_ciphertext, row.data = "", {}
+    monkeypatch.setattr(auth_configuration, "configuration", lambda db: row)
+    with pytest.raises(Problem, match="data key"):
+        auth_configuration.effective(SimpleNamespace(info={}), settings, secret=True)
 
 
 @pytest.fixture
@@ -62,6 +73,9 @@ def test_scoped_admin_test_reset_undo_and_runtime_rls(routed, monkeypatch):
     assert a.put(PATH, json=provider(h, login_hosts=["second.example"])).status_code == 422
     saved = a.put(PATH, json=provider(h, client_secret=SECRET))
     assert saved.status_code == 200 and SECRET not in saved.text and saved.json()["client_secret_set"]
+    redirected = provider(h, expected_revision=1, discovery_url="https://other.test/discovery",
+                          allowed_hosts=["idp.test", "other.test"])
+    assert a.put(PATH, json=redirected).json()["error"]["code"] == "AUTH_SECRET_REPLACE"
     assert b.get(PATH).json() == initial
     assert b.put(PATH, json=provider(h)).status_code == 404
     assert b.post(PATH + "/undo", json=payload()).status_code == 409
@@ -71,12 +85,19 @@ def test_scoped_admin_test_reset_undo_and_runtime_rls(routed, monkeypatch):
     assert a.post(PATH + "/test-connection", json={"expected_revision": 1}).json()["ok"]
     assert seen == [FIRST + "/auth/callback"]
     assert a.request("DELETE", PATH, json=payload(expected_revision=1)).status_code == 200
+    with transaction(h.app.state.engine) as db:
+        bind_organisation(db, h.seed["organisation_id"])
+        ciphertext = auth_configuration.configuration(db).previous["secret_ciphertext"]
+    for suffix in ("csv", "jsonl"):
+        audit = a.get(f"/api/audit.{suffix}?action=auth")
+        assert audit.status_code == 200 and "auth.config.reset" in audit.text
+        assert all(v not in audit.text for v in (SECRET, ciphertext, "secret_ciphertext", "hospital-staff-subject", "first.example"))
     assert a.post(PATH + "/undo", json=payload(expected_revision=2)).json()["client_secret_set"]
     assert b.get(PATH).json() == initial
     with transaction(h.app.state.engine) as db:
         bind_organisation(db, h.seed["organisation_id"])
         row = auth_configuration.configuration(db)
-        assert SECRET not in row.secret_ciphertext and row.secret_ciphertext != "unreadable"
+        assert row.secret_ciphertext == ciphertext and SECRET not in ciphertext and ciphertext != "unreadable"
         assert auth_configuration.effective(db, h.settings, secret=True).oidc_client_secret == SECRET
     if h.app.state.engine.dialect.name == "postgresql":
         with transaction(h.app.state.engine) as db:

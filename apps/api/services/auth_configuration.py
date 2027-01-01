@@ -174,7 +174,7 @@ def effective(db, settings, *, secret=False):
     config = _settings(row)
     origin = public_origin(db, settings)
     client_secret = ""
-    if secret and row and row.secret_ciphertext:
+    if secret and row and row.secret_ciphertext is not None:
         try:
             client_secret = decrypt_secret(row.secret_ciphertext, _context(row), settings)
         except RuntimeError:
@@ -226,6 +226,11 @@ def change(db, actor, value, settings, *, action="update"):
     else:
         data = s.AuthSettings.model_validate(value.model_dump(include=set(s.AuthSettings.model_fields)))
         encrypted = previous["secret_ciphertext"]
+        if encrypted is not None and value.client_secret is None:
+            # A changed discovery endpoint must never be able to collect a write-only secret.
+            fields = {"issuer", "discovery_url", "allowed_hosts", "client_id"}
+            require(data.model_dump(include=fields) == _settings(row).model_dump(include=fields),
+                    "AUTH_SECRET_REPLACE", "Replace or clear the client secret when changing provider settings", 409)
         if value.client_secret is not None:
             try:
                 encrypted = encrypt_secret(value.client_secret, _context(row), settings) if value.client_secret else None
@@ -233,7 +238,8 @@ def change(db, actor, value, settings, *, action="update"):
                 raise Problem(409, "AUTH_KEY_UNAVAILABLE", "Configure the deployment FMUC_DATA_KEY before storing a client secret") from None
     require_break_glass(db, settings)
     if data.institutional_enabled:
-        if encrypted:
+        require(owner == "legacy" or login_host(db, owner), "INVALID_LOGIN_HOST", "Verify the sign-in address first", 409)
+        if encrypted is not None:
             try:
                 decrypt_secret(encrypted, _context(row), settings)
             except RuntimeError:

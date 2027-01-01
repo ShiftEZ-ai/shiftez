@@ -85,8 +85,8 @@ def date_placements(data, plans):
     return by_series
 
 
-def project_series_dates(data, previous_date_sets, set_id):
-    """Only project represented series and changed dates in this draft. Never infer a series from a shared site."""
+def project_series_dates(data, previous_date_sets, set_id, *, can_restore=None):
+    """Project changed draft dates. Each restoration needs proof of omission by this set and series revision."""
     from .planning import series_occurrences
 
     workspace = data['workspace']
@@ -115,18 +115,22 @@ def project_series_dates(data, previous_date_sets, set_id):
         last = min(workspace['ends_on'], series['ends_on'] or workspace['ends_on'])
         rows = series_occurrences(data, SimpleNamespace(**series), definition, date.fromisoformat(first), date.fromisoformat(last))
         planned = {o['occurrence_on']: o for o in rows}
-        if not saved:
-            # A baseline includes unselected templates, too. When no date could have been saved, only
-            # explicit selection in Update recurring sessions can establish intent to restore this series.
-            if planned and all(series_date_effect(old, series['definition'], day) == 'omit' for day in planned):
-                conflicts.append({'series_id': series['id'], 'shift_id': None,
-                                  'occurrence_on': min(planned).isoformat(), 'code': 'SERIES_LINEAGE_UNKNOWN'})
-            continue
-        affected = {day for day in saved.keys() | planned.keys()
-                    if series_date_effect(old, series['definition'], day) != series_date_effect(current, series['definition'], day)}
+        affected = set()
+        for day in sorted(saved.keys() | planned.keys()):
+            prior = series_date_effect(old, series['definition'], day)
+            if prior == series_date_effect(current, series['definition'], day):
+                continue
+            if day not in saved:
+                # Other saved dates do not prove this day was selected or rule-omitted.
+                if prior != 'omit':
+                    continue
+                if can_restore is None or can_restore(data, series, day, set_id) is not True:
+                    conflicts.append({'series_id': series['id'], 'shift_id': None,
+                                      'occurrence_on': day.isoformat(), 'code': 'SERIES_LINEAGE_UNKNOWN'})
+                    continue
+            affected.add(day)
         saved = {day: row for day, row in saved.items() if day in affected}
-        planned = {day: row for day, row in planned.items() if day in affected and (
-            day in saved or series_date_effect(old, series['definition'], day) == 'omit')}
+        planned = {day: row for day, row in planned.items() if day in affected}
         changed, held = changed_dates(series, saved, planned)
         conflicts.extend(held)
         if changed:

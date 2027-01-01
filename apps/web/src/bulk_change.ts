@@ -46,6 +46,8 @@ export type BulkRun={
   collection:string;noun:[string,string];
   /** The records: ids (with revisions, when the list knows them) or a server selection. */
   ids?:string[];revision?:(id:string)=>number|undefined;selection?:SelectionValue;
+  /** Share the source table's row lookups for one synchronous read or draw only. */
+  withRows?:<R>(read:()=>R)=>R;
   /** A change already chosen (a shortcut, a form of its own): straight to Preview. */body?:BulkBody;
   /** Rows of the universal form to start with (e.g. the field a shortcut changes). */preset?:BulkChange[];
   title?:string;reviewNote?:string;destructive?:boolean;governed?:boolean;
@@ -61,6 +63,8 @@ export type BulkRun={
   /** Always opens Preview, however small and clean the change (rows added from a paste are checked before they are saved). */review?:boolean;
   /** Optional product warning rendered from the server's checked row before Apply. */
   previewNotice?:(rows:readonly Row[])=>Child|null};
+
+const withRows=<R>(run:BulkRun,read:()=>R)=>run.withRows?run.withRows(read):read();
 
 // ---- Words and tones (one each) ----
 const PREVIEW:Record<Outcome,[string,Tone]>={ready:['Ready','draft'],fixed:['Fixed','ok'],problem:['Problem','err'],waiting:['Waiting for approval','info'],skipped:['Skipped','neutral'],unchanged:['No change','neutral'],
@@ -159,7 +163,7 @@ function choicesOf(collection:string,key:string,f:FieldSpec):Choice[]{
 function rulesOf(run:BulkRun,body:BulkBody|null|undefined=run.body){
   const ids=new Set<string>();if(run.collection!=='policy_lines'&&run.collection!=='policies')return ids;
   const add=(x:unknown)=>{if(typeof x==='string'&&x)ids.add(x);};
-  for(const id of run.ids||[])add(run.collection==='policies'?id:run.rowOf?.(id)?.policy_id);
+  withRows(run,()=>{for(const id of run.ids||[])add(run.collection==='policies'?id:run.rowOf?.(id)?.policy_id);});
   for(const sel of [run.selection,body?.selection])for(const p of sel?.where?.filters?.policy_id||[])add(p);
   // A first version (a rule not in use yet) has no policy: it is named by its catalogue entry (bulk.ts ruleKey).
   for(const i of body?.items||[])if((i.item_kind||body?.item_kind)==='rule.propose'){add(i.target_id);
@@ -328,7 +332,7 @@ function openFlow(run:BulkRun,s:State){
         return {title:t,state:k===s.step?'current' as const:k<s.step?'done' as const:undefined,go:()=>go(k),disabled:k>s.step||k===1&&!form||s.step===3&&k<3};}),
         {cls:'stepper bulk-steps'});
       rail.replaceWith(next);rail=next;
-      stage.replaceChildren(...(s.step===1?[form!.root]:s.step===2?previewStep():resultsStep()).filter(Boolean) as (Node|string)[]);
+      stage.replaceChildren(...(s.step===1?[form!.root]:withRows(run,s.step===2?previewStep:resultsStep)).filter(Boolean) as (Node|string)[]);
       if(s.step===3&&s.reply?.async_job&&s.reply.job&&!s.jobPoll)void pollBulkJob(s.reply.job.id);
       // Preview replaces the pressed control. Only take back focus if the user has not moved elsewhere.
       if(s.step===2&&s.cause instanceof UnavailableChange&&stage.isConnected){
@@ -644,11 +648,19 @@ function changeForm(run:BulkRun,close:()=>void){
     out.confirmation=confirm;
     if(confirm.requireReason&&reason.input.value.trim().length<REASON_LIMITS.min)
       throw new Error(confirm.withdrawal?'Give a reason for withdrawing these records.':'Give a reason: this change ends or removes records.');
-    // Saved rule lines propose one version per rule: chosen lines go as these lines of their rule versions.
-    const chosenLines=run.collection==='policy_lines'&&edit?.kind==='rule.propose'&&run.ids?lineSelection(run.ids.map(id=>String(run.rowOf?.(id)?.policy_id||'')).filter(Boolean),run.ids):null;
-    const fieldChanges=changes.filter(c=>c.field),items=chosenLines?undefined:run.ids?.map(id=>({target_id:id,...(run.revision?.(id)!==undefined?{expected_revision:run.revision(id)}:{})}));
-    return {...(fieldChanges.length&&edit?{item_kind:edit.kind}:{}),...(spec.catalogue?{common:{catalogue:spec.catalogue}}:{}),
-      ...(items?{items}:{selection:chosenLines||run.selection}),changes,reason:routineReason(reason.input.value,!confirm.requireReason)};}};
+    const targets=withRows(run,()=>{
+      const ids=run.ids;
+      if(!ids)return {selection:run.selection};
+      // Saved rule lines propose one version per rule: chosen lines go as these lines of their rule versions.
+      if(run.collection==='policy_lines'&&edit?.kind==='rule.propose')
+        return {selection:lineSelection(ids.map(id=>String(run.rowOf?.(id)?.policy_id||'')).filter(Boolean),ids)};
+      return {items:ids.map(id=>{
+        const revision=run.revision?.(id);
+        return {target_id:id,...(revision!==undefined?{expected_revision:revision}:{})};
+      })};
+    });
+    return {...(changes.some(c=>c.field)&&edit?{item_kind:edit.kind}:{}),...(spec.catalogue?{common:{catalogue:spec.catalogue}}:{}),
+      ...targets,changes,reason:routineReason(reason.input.value,!confirm.requireReason)};}};
   function line(start?:BulkChange){
     const what=select('What to change',choices,start?.field?'f:'+start.field:start?.item_kind?'a:'+(acts.find(([,a])=>a.kind===start.item_kind)?.[0]||''):'');
     const how=el('span',{class:'bulk-how'}),value=el('span',{class:'bulk-value cond-rest'});
@@ -662,7 +674,7 @@ function changeForm(run:BulkRun,close:()=>void){
       const [type,key]=what.input.value.split(/:(.*)/s);me.what=what.input.value;
       // Nothing chosen yet (a new line starts empty): the select's own "Choose…" asks for it.
       if(!key){how.replaceChildren();value.replaceChildren();now.hidden=true;read=async()=>null;confirm=()=>commandConfirmation(null);return;}
-      const spread=type==='f'?nowValues(run,key):[];now.hidden=!spread.length;
+      const spread=type==='f'?withRows(run,()=>nowValues(run,key)):[];now.hidden=!spread.length;
       now.replaceChildren(el('span',{class:'muted'},'Now'),...spread.map(([v,n])=>el('span',{class:'now-chip'},v,el('span',{class:'sr-only'},': '),el('b',{},String(n)))));
       if(type==='a'){const a=spec.actions[key],c=commandConfirmation(a,actionLabel(key,a));how.replaceChildren();
         confirm=()=>c;

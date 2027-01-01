@@ -1451,9 +1451,27 @@ export function dataTable<T>(spec:TableSpec<T>){
   // A list in the bulk registry offers the one universal Change… (any field or action, preview, one Undo); others keep
   // Edit field… (one value for every selected row). Operator bulk is desktop only.
   const universal=()=>!!spec.collection&&canChange(spec.collection)&&!narrowQuery.matches;
-  const revisionOf=(id:string)=>(spec.rows.find(r=>spec.rowId(r)===id) as {revision?:number}|undefined)?.revision;
-  const editAction=(ids:string[]):BulkAction[]=>universal()?[{label:'Change…',icon:'edit',primary:true,run:(chosen,_,all)=>openChange({collection:spec.collection!,noun:spec.noun,...(all?{selection:all}:{ids:chosen}),revision:revisionOf,table:spec.id,labelOf:id=>{const r=spec.rows.find(x=>spec.rowId(x)===id);return r?label(r):'';},
-      rowOf:id=>spec.rows.find(x=>spec.rowId(x)===id) as Record<string,unknown>|undefined,
+  function changeLookups(){
+    // A panel can outlive edits, reordering and replacement of spec.rows. Only share work within a synchronous pass.
+    let pass:{byId:Map<string,T>;next:number}|undefined;
+    const find=(id:string)=>{
+      if(!pass)return spec.rows.find(r=>spec.rowId(r)===id);
+      // Stop at the first match even for a single pick. Later lookups resume where this one stopped.
+      while(!pass.byId.has(id)&&pass.next<spec.rows.length){
+        const row=spec.rows[pass.next++],key=spec.rowId(row);
+        if(!pass.byId.has(key))pass.byId.set(key,row);
+      }
+      return pass.byId.get(id);
+    };
+    return {
+      withRows<R>(read:()=>R){const previous=pass;pass={byId:new Map(),next:0};
+        try{return read();}finally{pass=previous;}},
+      revision:(id:string)=>(find(id) as {revision?:number}|undefined)?.revision,
+      labelOf:(id:string)=>{const row=find(id);return row?label(row):'';},
+      rowOf:(id:string)=>find(id) as Record<string,unknown>|undefined,
+    };
+  }
+  const editAction=(ids:string[]):BulkAction[]=>universal()?[{label:'Change…',icon:'edit',primary:true,run:(chosen,_,all)=>openChange({collection:spec.collection!,noun:spec.noun,...(all?{selection:all}:{ids:chosen}),...changeLookups(),table:spec.id,
       onDone:async()=>{await spec.afterChange?.();}})}]
     :fieldEditable.length&&ids.length>1?[{label:'Edit field…',icon:'edit',run:(chosen,done)=>editDialog(rowsById(chosen),done)}]:[];
   // "Show their…": the child records of the selected ones (a list of its own; level 2 has no Show their… again).

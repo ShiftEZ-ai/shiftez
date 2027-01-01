@@ -15978,6 +15978,26 @@ class CalendarResponse(ReadProjection):
     availability_revision: int
 
 
+class PublicationSummary(DepartmentReadRecord):
+    workspace_id: str
+    sequence: int
+    starts_on: str
+    ends_on: str
+    current: bool
+    supersedes_id: str | None
+    published_by: str
+    fingerprint: str
+    effective_until: str | None
+    name: str
+    has_quota_report: bool
+    archived: bool
+
+
+class PublicationPage(ReadProjection):
+    publications: list[PublicationSummary]
+    next_before_sequence: int | None = None
+
+
 class PublishedScheduleSource(ReadProjection):
     id: str
     kind: Literal['published']

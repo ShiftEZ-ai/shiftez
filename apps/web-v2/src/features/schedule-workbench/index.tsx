@@ -1,6 +1,6 @@
 import { useMemo, useState } from "react";
-import { Button, Dialog, StatusBadge } from "../../ui/primitives";
-import { RotaReport, canExportRota } from "./RotaReport";
+import { Button, StatusBadge } from "../../ui/primitives";
+import { ExcelTools } from "./ExcelTools";
 import { t } from "../../core/i18n";
 import { can, usePhoneViewport, useSession, type Session } from "../../core/auth/session";
 import { actionForRevisionRefusal } from "./model/editReducer";
@@ -55,7 +55,6 @@ export default function ScheduleWorkbench({
   const rota = query.get("rota") ?? undefined;
   const { session } = useSession();
   const data = useScheduleData(sessionProp ?? session, rota);
-  const [exportOpen, setExportOpen] = useState(false);
   const [store, setStore] = useState(() =>
     createViewStore({ active: viewFromUrl(query.toString()) ?? "week" }),
   );
@@ -150,6 +149,7 @@ export default function ScheduleWorkbench({
       return <p role="status">No published schedule is available.</p>;
     return null;
   }, [data.error, data.isLoading, data.snapshot, data.session, readAllowed]);
+  const excel = !phone && data.session && <ExcelTools session={data.session} />;
   if (content)
     return (
       <section aria-labelledby="v2-schedule-title" className="space-y-3">
@@ -157,6 +157,7 @@ export default function ScheduleWorkbench({
           Schedule workbench
         </h1>
         {content}
+        {!data.isLoading && excel}
       </section>
     );
   return (
@@ -264,17 +265,7 @@ export default function ScheduleWorkbench({
               <Button variant="secondary" onClick={() => window.print()}>
                 {t("rotaPrint")}
               </Button>
-              {canExportRota(data.session) && (
-                <Button variant="secondary" aria-haspopup="dialog" onClick={() => setExportOpen(true)}>
-                  {t("rotaExport")}
-                </Button>
-              )}
-              <Dialog open={exportOpen} onOpenChange={setExportOpen} title={t("rotaExport")}>
-                <RotaReport session={data.session} />
-                <Button variant="secondary" onClick={() => setExportOpen(false)}>
-                  {t("rotaClose")}
-                </Button>
-              </Dialog>
+              {excel}
             </div>
           </>
         )}

@@ -21,3 +21,9 @@
 .v2-floating-positioner { z-index: var(--z-popover); }
 .v2-select-wrap { position: relative; display: inline-flex; }
 .v2-tooltip { pointer-events: none; }
+.v2-dialog.v2-excel { width: min(44rem, 92vw); color: var(--ink); overflow-wrap: anywhere; }
+.v2-excel h2 { font-size: var(--text-xl); font-weight: 600; }
+.v2-excel :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.v2-excel .v2-button-primary:not(:disabled) { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); }
+.v2-excel .v2-button-primary:not(:disabled):hover { background: var(--accent-hover); }
+.v2-excel .v2-file:focus-within { outline: 2px solid var(--accent); outline-offset: 2px; }

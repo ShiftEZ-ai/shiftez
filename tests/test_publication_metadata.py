@@ -42,6 +42,17 @@ def test_publication_metadata_matches_issued_reports_without_loading_snapshots(b
             assert all(type(p["has_quota_report"]) is bool for p in rows)
             assert {p["name"] for p in rows} == {"Before commitments", "With commitments"}
             assert all(not {"snapshot", "validation", "quota_report"}.intersection(p) for p in rows)
+        staff_rows = h.get("staff", "/api/publications")["publications"]
+        first = h.get("coordinator", "/api/publications?limit=1")
+        newest, = first["publications"]
+        assert newest["id"] == issued
+        cursor = first["next_before_sequence"]
+        assert cursor == newest["sequence"]
+        older = f"/api/publications?limit=1&before_sequence={cursor}"
+        assert h.get("coordinator", older) == {"publications": [staff_rows[1]]}
+        assert staff_rows[1]["id"] == legacy
+        h.get("credentialer", older, status=403)
+        h.get("coordinator", "/api/publications?before_sequence=0", status=422)
         h.get("credentialer", "/api/publications", status=403)
     finally:
         event.remove(m.Publication, "load", assert_deferred)
@@ -63,5 +74,10 @@ def test_publication_metadata_matches_issued_reports_without_loading_snapshots(b
         legacy: False, issued: True}
     assert {p["id"]: p["has_quota_report"] for p in h.get("coordinator", "/api/publications")["publications"]} == {
         legacy: False, issued: True, other: False}
+    # A new publication between pages neither moves the cursor nor escapes the staff membership filter.
+    assert h.get("coordinator", older)["publications"][0]["id"] == legacy
+    staff_page = h.get("staff", "/api/publications?limit=1")
+    assert staff_page == {"publications": [staff_rows[0]], "next_before_sequence": cursor}
+    assert h.get("staff", older) == {"publications": [staff_rows[1]]}
     with transaction(h.app.state.engine) as db:
         assert {p.id: p.snapshot for p in db.scalars(select(m.Publication).where(m.Publication.id.in_(original)))} == original

@@ -8,6 +8,7 @@ import {observeSize,working} from './loading.js';
 import {dateRange,dateValue,lastDayIncluded,setDateValue,lastIncludedDate} from './date_picker.js';
 import {get,command,instant,sessionChanged,ApiError,stepSaveBlock} from './api.js';
 import {TERMS} from './terms.js';
+import {replacementWords} from './replacement_words.js';
 import type {Context} from './forms.js';
 import {dataTable,renderPager,type RowAction} from './table_view.js';
 import {pillList} from './table_menu.js';
@@ -394,7 +395,8 @@ export function approvalDialog(ctx:Context,data:WorkspaceData,summary:(form:HTML
         if(result.approval_warning)notifyReview(result.approval_warning,'Review step saved.');
         else notify(result.publication_id?'Approved · the swap is published':result.workspace.status==='approved'?'Approved · ready to publish':result.workspace.status==='draft'?'Returned to the coordinator with your decisions':'Review step saved · another review is required');
         await ctx.refresh();};
-    },noun);
+    },noun,(error,close)=>error instanceof ApiError&&error.code==='WORKED_DUTY_REVIEW_REQUIRED'
+      ?button(replacementWords().reload,async()=>{close();await ctx.refresh();},'secondary small'):undefined);
 }
 
 let dutyRuler:CanvasRenderingContext2D|null=null;

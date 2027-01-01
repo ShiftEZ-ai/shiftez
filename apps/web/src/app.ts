@@ -18,7 +18,8 @@ import {forgetActiveChoices} from './rule_check_api.js';
 import {recordError} from './feedback_context.js';
 import {homePage,homeReads,patchHome,homeStays,holdPlace,restoreHomeSubscription,seeNotices,dutyButtons,reviewAttention,type HomeData,type HomeSubscription} from './home.js';
 import type {DutyCalendar} from './agenda.js';
-import {openAbsenceReplacement,supervisorQuestions,slot as sessionSlot} from './published_changes_api.js';
+import {replacementWords} from './replacement_words.js';
+import {workedDutyReview,openAbsenceReplacement,supervisorQuestions,slot as sessionSlot} from './published_changes_api.js';
 import {endRotaVisit} from './rota_visit.js';
 import {quotaPanel,quotaUnits,type QuotaRow} from './quotas.js';
 import {sendOnceMore} from './duty_now.js';
@@ -182,7 +183,7 @@ import {grantRefusal} from './role_grants.js';
 import type {RoleName} from './dom.js';
 import type {BaselineRefreshPreview,WorkspaceBaselineDependenciesPage} from './generated.js';
 import {readinessRegion,requirementEvidence,currency,notCompared,SHORTFALL_WORDS,SUPERSEDED,type Currency} from './planning_context.js';
-import {type ChangeDiff,type PublishedHooks} from './published_changes.js';
+import type {PublishedHooks} from './published_changes.js';
 import {forgetChanges,holdsChanges,changeable} from './change_sets.js';
 import {readsRules,maySeeImpact,WHO_EDITS_RULES,ruleInForce,inForcePath,namer,countWords,numbersText,daysText,lineWords,changeList,ruleSettingsOf,safetyRetirement,restoredWords,returnedWords,applies} from './rule_words.js';
 import {adoptPicker,awaitPickerAdoption,forgetRecent,openPicker,type PickerConfig} from './picker.js';
@@ -5458,7 +5459,7 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
     if(s){const day=toLocal(s.start,zoneNow).slice(0,10);if(linkMoved(planDay,day,ws,routeQuery.get('panel')!=='session'))notify(SESSION_MOVED(formatDay(s.start,zoneNow)),'info');planDay=linkedDay=day;}
     else{notify(SESSION_REMOVED,'warning');routeShift='';shiftLink=null;routeQuery.delete('shift');routeQuery.delete('panel');}}
   // F4 (maintenance): an amendment opens on the week of its first change (review_week_start), not on its first day.
-  const changedWeek=String((draftData as {change_diff?:{review_week_start?:string|null}|null}|null)?.change_diff?.review_week_start||'');
+  const changedWeek=String(draftData?.change_diff?.review_week_start||'');
   // ME-26: picking an amendment always opens its change's week, even when the day in view is already inside it.
   const anchor=planDay||today,amends=!!changedWeek&&!!w?.base_publication_id;
   if(w&&jumpToDraft&&!planDayFromRoute&&(amends||!(anchor>=w.starts_on&&anchor<w.ends_on)))planDay=amends?changedWeek:String(w.starts_on);
@@ -5610,12 +5611,12 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
   // the findings: the stored check stays for every surface instead (issue 2091). An admin holds it by inheritance.
   if(readsLive)void loadLiveCoverage(layer!);
   // Changes to a published rota (B1, B2): a coordinator changes a current publication's sessions from their panel; the
-  // top bar's chip opens its change list. Only publications still running are read.
+  // top bar's chip opens its change list. Completed periods can still have worked duties to correct.
   const changing=permits(CAPABILITY.COORDINATOR)&&!!layer&&(!source||(!!source.publication.current&&!source.publication.archived));
   const pubHooks:PublishedHooks|null=changing?{zone:zoneNow,name:id=>fullNameOf(sctx().catalogues.people.find(p=>p.id===id)),place:s=>shiftPlace(sctx(),s),
     sessions:()=>source?layer!.shifts.map(s=>({...s,publication_id:source!.publication.id})):layer!.shifts,sources:()=>layer!.sources,redraw:()=>void redraw(),open:s=>readOnly(s)}:null;
   // An archived rota with a duty still running is in the layer without a day of its own: its changes can't be sent any more.
-  const changePubs=changing?layer!.sources.filter(x=>x.kind!=='draft'&&String(x.ends_on)>today&&String(x.in_force_until)>String(x.starts_on)).map(x=>String(x.id)):[];
+  const changePubs=changing?layer!.sources.filter(x=>x.kind!=='draft'&&String(x.in_force_until)>String(x.starts_on)).map(x=>String(x.id)):[];
   if(pubHooks)loadChanges(changePubs,()=>void redraw());
   const scope=scheduleScope(w?.id||'');
   const changeChip=pubHooks&&!scope.hidePlanningBadges?changesChip(changePubs,pubHooks,w?.id):null;  // L11: not for the amendment on screen (its badge says its state)
@@ -6161,7 +6162,7 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
           pRefs.board=pBoard;pRefs.unfiltered=pUnfiltered;pRefs.visibleData=pVisibleData;pRefs.seeksPeople=pSeeksPeople;
           if(!run())return false;
           if(pubHooks)markChanges(pView,pubHooks);
-          markDiff(pView,(draftData as {change_diff?:ChangeDiff|null}).change_diff);
+          markDiff(pView,draftData.change_diff);
           (pView as HTMLElement&{__drawRev?:number}).__drawRev=++scheduleDrawRev;
           const pDrew=weekView.kept?new Set(weekView.kept):null,pOn=new Set(period.days),pHidden=askedDays(planDay,ws).filter(d=>!pOn.has(d));
           exportBefore=()=>{const {names=[],rows}=pLeftNow().left||{},drawn=rows&&new Set(rows.drawn),whom=whomShown('',sctx().catalogues.people,pHooks.code,pBoard?wb!.hidesPeople(pBoard):null);
@@ -6673,7 +6674,7 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
     if(mySerial!==renderSerial)return;
   }
   if(pubHooks)markChanges(viewPanel,pubHooks);
-  if(draftData)markDiff(viewPanel,(draftData as {change_diff?:ChangeDiff|null}).change_diff);
+  if(draftData)markDiff(viewPanel,draftData.change_diff);
   const calendarGrid=['week','day','month'].includes(schedView)&&(!phone||weekLayoutNow()==='grid');
   if(!sideBySide&&!(newLayout&&weekView.forPrint)&&!useGrid()&&!(failed&&!draftData)&&calendarGrid&&(schedView==='week'||schedView==='month')){
     const printCtx=sctx(),printVisible=visibleData,printFilters=filters,printProposal=draftData?proposal:null,printLabel=labelNow(),
@@ -7643,11 +7644,11 @@ async function readRotaReview(data:WorkspaceData,current=false){
  *  coordinator's note (ME-25, `noted` false while submitting), rules changed since its review or not in its check (named
  *  first: those a new warning of `fix` cites) and, for an amendment, what it changes session by session, was → now with
  *  the reason (F4 / ME-26). */
-function submittedFacts(data:WorkspaceData,noted=true,fix?:FixList):HTMLElement[]{
+function submittedFacts(data:WorkspaceData,noted=true,fix?:FixList,confirm?:(id:string,checked:boolean)=>void):HTMLElement[]{
   const warns=new Set((fix?.causes||[]).filter(c=>c.new).flatMap(c=>c.rule_lines.map(l=>String(l.rule_id))));
   const rules=ruleChangeLines(data.rule_changes,String(data.workspace.status),{warns,reopens:permits(CAPABILITY.COORDINATOR)}).map(line=>note(line,'info'));
   const sent=noted?(data.review_progress as {submission?:{note?:string|null}|null}|undefined)?.submission?.note:null;
-  const diff=changedSessions((data as {change_diff?:ChangeDiff|null}).change_diff,{zone:zone(),name:id=>name('people',id),place:x=>name('locations',x.location_id)});
+  const diff=changedSessions(data.change_diff,{zone:zone(),name:id=>name('people',id),place:x=>name('locations',x.location_id),confirm});
   return [...(sent?[el('section',{class:'span-2 submitted-note','aria-label':'Submitted with this note'},el('h3',{},'Submitted with this note'),el('blockquote',{class:'fix-quote'},`“${sent}”`))]:[]),...rules,...(diff?[diff]:[])];
 }
 /** Recorded closes in the whole effective period, including an overnight session starting on its last day. */
@@ -7701,8 +7702,11 @@ function rotaReviewSummary(form:HTMLElement,data:WorkspaceData,{o,fix,now}:Await
   // Said before the press: what an archived rota loses for good when this one is published.
   if(o.takes?.length)form.append(...archivedTaken(o.takes));
   // Then what was submitted and which rules changed since (submittedFacts).
+  const worked=workedDutyReview(mode==='approve'?data.change_diff:null);
+  let syncWorked:()=>void;
+  const confirm=mode==='approve'?(id:string,checked:boolean)=>{worked.confirm(id,checked);syncWorked();}:undefined;
   form.append(...notices(false),
-    ...submittedFacts(now?.rule_changes!==undefined?{...data,rule_changes:now.rule_changes}:data,mode!=='submit',fix),...closedSessionReview(data,o.starts_on,o.ends_on));
+    ...submittedFacts(now?.rule_changes!==undefined?{...data,rule_changes:now.rule_changes}:data,mode!=='submit',fix,confirm),...closedSessionReview(data,o.starts_on,o.ends_on));
   // maintenance/maintenance (P2-BE): with scheduling groups, the review reads in one section per group, each with its fill and state.
   const planning=planningOf(fix,data),groups=planning?.groups;
   if(mode==='submit'){
@@ -7724,11 +7728,14 @@ function rotaReviewSummary(form:HTMLElement,data:WorkspaceData,{o,fix,now}:Await
     const sync=()=>{const b=dialog()?.querySelector<HTMLButtonElement>('button[type=submit]'),rejected=review.rejected();
       const undecided=!!review.total&&!review.decisions();
       // L11: a disabled primary says why (its description): every item needs a decision, a reject its reason.
-      count.replaceChildren(review.total?factLine([!undecided?'':review.decided()<review.total?'Decide each item to approve':'A reject needs its reason',`${review.decided()} of ${review.total} decided`,rejected?`${rejected} rejected`:'']):'');
-      // Rejecting an item returns the rota, which needs no free days.
-      const waits=undecided?count.id:kept&&!rejected?kept.id:'';
+      const pending=rejected?'':worked.pending();
+      count.replaceChildren(pending||review.total?factLine([pending,!undecided?'':review.decided()<review.total?'Decide each item to approve':'A reject needs its reason',
+        review.total?`${review.decided()} of ${review.total} decided`:'',rejected?`${rejected} rejected`:'']):'');
+      // A return needs neither free days nor confirmation of who worked.
+      const waits=undecided||pending?count.id:kept&&!rejected?kept.id:'';
       if(b){b.textContent=state.label();b.disabled=!!waits||damaged&&!rejected;if(waits)b.setAttribute('aria-describedby',waits);else b.removeAttribute('aria-describedby');}
       if(!count.isConnected)dialog()?.querySelector('.form-footer')?.prepend(count);};
+    syncWorked=sync;
     const review=reviewedWithRota(items,fix.causes,reviewHooks,{decide:true,changed:sync,groups});
     // maintenance: the rules that bind groups together hold (or not), said once before the sections.
     const linked=(data as {linked_summary?:{count:number}|null}).linked_summary||planning?.held,coupled=planning?.counts?.coupling||0;
@@ -7744,7 +7751,7 @@ function rotaReviewSummary(form:HTMLElement,data:WorkspaceData,{o,fix,now}:Await
     state.label=()=>review.rejected()?TERMS.returnToCoordinator:data.workspace.base_publication_id?'Approve changes':'Approve rota';
     // maintenance: every current review item decided exactly once (accepted items carry the overall review reason).
     state.payload=()=>{const d=review.decisions();if(review.total&&!d)throw new Error('Decide every item: accept it, or reject it with a reason.');
-      return d?.length?{decisions:d}:{};};
+      return {...worked.payload(review.rejected()),...(d?.length?{decisions:d}:{})};};
     queueMicrotask(sync);
     return state;
   }
@@ -14909,6 +14916,7 @@ function auditFeed(events:Row[],opts:{group?:string;hidden?:string[];preserveGro
     const r=runs.at(-1);
     if(r&&!(e.target_label&&(e.kind==='policy'||e.kind==='rule'))&&r.e.action===e.action&&r.e.actor_id===e.actor_id&&r.e.reason===e.reason&&
       (e.action!=='role.grant'||r.e.detail?.source===e.detail?.source)&&
+      !e.detail?.worked_duty_ids?.length&&!r.e.detail?.worked_duty_ids?.length&&
       !e.detail?.leave_allowance_changes&&!r.e.detail?.leave_allowance_changes&&!e.detail?.changes&&!r.e.detail?.changes&&
       r.e.detail?.catalogue===e.detail?.catalogue&&(r.e.target_label||'')===(e.target_label||'')&&
       toLocal(r.e.created_at,zone()).slice(0,10)===toLocal(e.created_at,zone()).slice(0,10)){
@@ -14952,6 +14960,7 @@ function auditFeed(events:Row[],opts:{group?:string;hidden?:string[];preserveGro
       hidden.has('time')?null:el('span',{class:'audit-time mono'},timeLabel),
       hidden.has('kind')?null:badge(chip,colour,'audit-kind truncate',{'data-ctip':chip}),
       el('div',{class:'audit-text'},el('span',{},whoNode,` ${verb}${what?` ${what===e.target_label?isolate(what):what}`:''}${verb==='submitted'?' for review':''}`,selfApproved(e)?badge('Self-approved','warn','audit-self',{tip:'Their own work, allowed by a self-approval permission'}):''),said?el('small',{title:said},'“'+said+'”'):null,
+        e.detail?.worked_duty_ids?.length?el('small',{},replacementWords().corrections(e.detail.worked_duty_ids.length)):null,
         allowances.map(line=>el('span',{},`${line.leave_type_name||'Leave'}${line.effective_year_start?' from '+formatDate(line.effective_year_start):''} · ${days(line.before_days)} → ${days(line.after_days)}`)),e.detail?.changes?auditValueLines(e):null),
       open?el('span',{class:'audit-acts'},open,copyRef):copyRef));
   };

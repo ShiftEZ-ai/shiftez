@@ -21,21 +21,27 @@ def _check_status(db):
     return case((missed, 'not_started'), else_=m.Job.status)
 
 
-def _latest_validation_id(scope, created_at):
-    # seq lives in record_insertions. Look it up only for attempts at the newest timestamp.
-    return (select(m.Job.id).where(scope, m.Job.kind == 'validation', m.Job.created_at == created_at)
-            .order_by(m.Job.seq.desc()).limit(1))
+def _latest_validation_id(scope, latest):
+    # Keep the time comparison a filter. With bare equality SQLite can search the global
+    # status/time index for the same popular timestamp once per workspace.
+    at_latest = (m.Job.created_at == latest.c.created_at).is_(True)
+    return (select(m.Job.id).where(scope, m.Job.kind == 'validation', at_latest)
+            .order_by(m.Job.seq.desc()).limit(1).correlate(latest).scalar_subquery())
 
 
 def validation_job_stamp(db, *, department_id=None, workspace_id=None):
     """Bounded validation-only stamp; the general job stamp is job_reads.job_stamp."""
     scope = m.Job.department_id == department_id if department_id is not None else m.Job.workspace_id == workspace_id
+    # Expose the fixed predicate of uq_jobs_live_validation to the planner. Scope stays bound.
+    live = [literal(state, literal_execute=True) for state in ('queued', 'running')]
     in_flight_q = select(
         literal(0).label('part'), m.Job.id.label('job_id'), _check_status(db).label('status'),
-    ).where(scope, m.Job.kind == 'validation', m.Job.status.in_(('queued', 'running')))
-    latest = select(func.max(m.Job.created_at)).where(scope, m.Job.kind == 'validation').scalar_subquery()
-    newest_sub = _latest_validation_id(scope, latest).subquery()
-    combined = union_all(in_flight_q, select(literal(1), newest_sub.c.id, literal(None))).subquery()
+    ).where(scope, m.Job.kind == literal('validation', literal_execute=True), m.Job.status.in_(live))
+    latest = (select(func.max(m.Job.created_at).label('created_at'))
+              .where(scope, m.Job.kind == 'validation').subquery())
+    newest_q = (select(literal(1), _latest_validation_id(scope, latest), literal(None))
+                .select_from(latest).where(latest.c.created_at.is_not(None)))
+    combined = union_all(in_flight_q, newest_q).subquery()
     rows = db.execute(select(combined.c.part, combined.c.job_id, combined.c.status)
                       .order_by(combined.c.part, combined.c.job_id)).all()
     in_flight = tuple((job_id, status) for part, job_id, status in rows if part == 0)
@@ -52,10 +58,10 @@ def checking_workspaces(db, workspace_ids):
     latest = (select(m.Job.workspace_id, func.max(m.Job.created_at).label('created_at'))
               .where(m.Job.workspace_id.in_(workspace_ids), m.Job.kind == 'validation')
               .group_by(m.Job.workspace_id).subquery())
-    winner = _latest_validation_id(m.Job.workspace_id == latest.c.workspace_id, latest.c.created_at)
+    winner = _latest_validation_id(m.Job.workspace_id == latest.c.workspace_id, latest)
     rows = db.execute(select(m.Job.workspace_id, _check_status(db).label('status'), m.Job.created_at,
                              m.Job.started_at, m.Job.completed_at)
-                      .select_from(latest).join(m.Job, m.Job.id == winner.correlate(latest).scalar_subquery()))
+                      .select_from(latest).join(m.Job, m.Job.id == winner))
     # Keep all instants on the same attempt. A refusal can have a finish without a start.
     return {row.workspace_id: dict(checking=row.status in {'queued', 'running'}, check_status=row.status,
                                    check_queued_at=json_value(row.created_at), check_started_at=json_value(row.started_at),

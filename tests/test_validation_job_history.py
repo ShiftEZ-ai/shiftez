@@ -2,23 +2,29 @@
 from datetime import UTC, datetime, timedelta
 
 import pytest
-from sqlalchemy import create_engine, event, insert
+from sqlalchemy import create_engine, event, insert, select
 from sqlalchemy.orm import Session
 
 from apps.api import models as m
-from apps.api.db import transaction
+from apps.api.db import bind_organisation, transaction
 from apps.api.services.rota_summary import checking_workspaces, validation_job_stamp
 from tests.clock_support import freeze_clock
 
 
-def test_validation_history_work(monkeypatch):
+@pytest.mark.parametrize('skewed', [False, True])
+def test_validation_history_work(monkeypatch, skewed):
     now = freeze_clock(monkeypatch, datetime(2026, 10, 4, tzinfo=UTC))
     engine = create_engine('sqlite://')
     ids = ['first', 'second', 'third', 'fourth']
     history = [dict(id=f'{wid}-{i}', workspace_id=wid, department_id='dept', requested_by='user',
                     kind='validation', status='succeeded', input_fingerprint='test', input_snapshot={},
                     created_at=now - timedelta(seconds=i))
-               for wid in ids for i in range(256)]
+               for wid in ids for i in range(64 if skewed else 256)]
+    if skewed:
+        # Most attempts in other departments share the requested rotas' newest timestamp.
+        history.extend(dict(history[0], id=f'other-{d}-{i}', department_id=f'd-{d}', workspace_id=f'w-{d}',
+                            created_at=now - timedelta(seconds=max(0, i - 384)))
+                       for d in range(8) for i in range(512))
     with engine.begin() as conn:
         m.Job.__table__.create(conn)
         m.RecordInsertion.__table__.create(conn)
@@ -44,7 +50,7 @@ def test_validation_history_work(monkeypatch):
         # SQLite VM instructions, independent of host speed. Ranking all attempts took 111k,
         # and resolving insertion order for every job in the department stamp took 32k.
         assert batch_steps < 50_000, batch_steps
-        assert len(steps) * 100 < 25_000, len(steps) * 100
+        assert len(steps) * 100 < (15_000 if skewed else 25_000), len(steps) * 100
     engine.dispose()
 
 
@@ -59,6 +65,8 @@ def test_latest_validation_and_in_flight_stamp(h, monkeypatch):
     dept, user = h.seed['department_id'], h.seed['identities']['coordinator']
     actor = Actor(user, dept, h.seed['organisation_id'], 'Coordinator', frozenset({'coordinator'}), None, 's')
     with transaction(h.app.state.engine, write=True) as db:
+        bind_organisation(db, actor.organisation_id)
+
         def workspace(name, department=dept):
             row = m.Workspace(name=name, department_id=department, created_by=user, last_edited_by=user,
                               starts_on=old.date(), ends_on=now.date())
@@ -77,6 +85,9 @@ def test_latest_validation_and_in_flight_stamp(h, monkeypatch):
         db.flush()
         attempt(first, 'z', 'running', now, started_at=now)
         attempt(first, 'a', 'failed', now, error_code='CHECK_NOT_STARTED', completed_at=finish)
+        # Exercise the migrated insert trigger before relying on its tie-breaker.
+        order = dict(db.execute(select(m.Job.id, m.Job.seq).where(m.Job.workspace_id == first.id)).all())
+        assert order['z'] < order['a']
         attempt(first, 'b', 'queued', old, attempts=1)
         attempt(first, 'generation', 'succeeded', finish, kind='generation')
         attempt(second, 'c', 'queued', old)

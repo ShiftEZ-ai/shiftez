@@ -20,7 +20,7 @@ from apps.api.services import auth_configuration, platform_organisations
 from apps.worker.main import oldest_queued_job
 from packages.contracts import schemas as s
 from packages.domain.time import aware
-from scripts import manage
+from scripts import manage, system_command
 from .test_accounts import PASSWORD, anonymous, sign_in, token_of
 from .test_agent_oauth import enable, swap_token, tokens_for
 from .test_agent_transport import call
@@ -168,6 +168,57 @@ def test_every_step_is_audited_where_its_own_auditor_reads_it(harbour):
     detail = h.get("operator", f"{PATH}/{organisation}")
     assert [row["action"] for row in detail["events"]] == [
         "organisation.reactivate", "organisation.pause", "organisation.create"]
+
+
+def test_platform_audit_keeps_the_operator_and_the_destination_department(platform, owner_engine):
+    h, request = platform, value()
+    org = request["id"]
+    operator = h.client("operator")
+    headers = {"user-agent": "SyntheticOperator", "x-forwarded-for": "192.0.2.5", "x-request-id": "forged"}
+
+    def change(path, body, trace):
+        reply = operator.post(PATH + path, json=body, headers={**headers, "x-trace-id": trace})
+        assert reply.status_code == 200, reply.text
+        return reply
+
+    created = change("", request, "create")
+    assert post(h, body=request)["one_time_link"] is None
+    resent = change(f"/{org}/invitation", {"reason": REASON}, "resend")
+    paused = change(f"/{org}/pause", {"reason": REASON, "billed": True}, "pause")
+    assert refusal(h, f"/{org}/pause", status=409) == "ORGANISATION_STATE"
+    resumed = change(f"/{org}/reactivate", {"reason": REASON}, "reactivate")
+    with transaction(owner_engine) as db:
+        department = db.scalars(select(m.Department.id).where(m.Department.organisation_id == org)).one()
+        link = db.scalars(select(m.AccountLink).where(
+            m.AccountLink.token_hash == digest(token_of(resent.json())))).one()
+        expected = {
+            "organisation.create": (created, "create", "organisation", org),
+            "account.invite": (created, "create", "account", link.identity_id),
+            "account.resend": (resent, "resend", "account", link.identity_id),
+            "organisation.pause": (paused, "pause", "organisation", org),
+            "organisation.reactivate": (resumed, "reactivate", "organisation", org),
+        }
+        events = db.scalars(select(m.AuditEvent).where(m.AuditEvent.action.in_(list(expected)))).all()
+        assert sorted(event.action for event in events) == sorted(expected)
+        for event in events:
+            reply, trace, kind, target = expected[event.action]
+            assert (event.organisation_id, event.department_id, event.actor_id) == (
+                org, department, h.seed["identities"]["operator"])
+            assert (event.target_type, event.target_id, event.reason) == (kind, target, REASON)
+            assert (event.outcome, event.schema_version) == ("success", 1)
+            assert event.request_id == event.correlation_id == reply.headers["x-correlation-id"] != "forged"
+            assert (event.trace_id, event.ip_address, event.user_agent) == (trace, "testclient", "SyntheticOperator")
+            assert event.support_grant_id is event.impersonator_id is None
+            assert event.before_summary is event.after_summary is None
+            assert event.detail["platform"] is True
+        details = {event.action: event.detail for event in events}
+        label = {"platform": True, "target_label": request["name"]}
+        assert details["organisation.create"] == {**label, "first_admin_identity_id": link.identity_id}
+        assert details["organisation.pause"] == details["organisation.reactivate"] == label
+        assert details["account.resend"] == {"platform": True, "link_id": link.id}
+        evidence = json.dumps(details)
+        assert all(token_of(reply.json()) not in evidence for reply in (created, resent))
+        assert request["first_admin"]["email"] not in evidence
 
 
 def test_a_repeated_request_makes_one_organisation_and_no_second_link(platform):
@@ -350,7 +401,7 @@ def test_a_change_waiting_its_turn_stops_when_the_operator_role_has_gone(harbour
     assert state() == before
 
 
-def test_the_host_reactivates_an_organisation_nobody_can_sign_in_to(harbour, monkeypatch, capsys):
+def test_the_host_reactivates_an_organisation_nobody_can_sign_in_to(harbour, owner_engine, monkeypatch, capsys):
     h, organisation, client = harbour
     post(h, f"/{organisation}/pause")
     url = h.settings.database_url
@@ -372,6 +423,20 @@ def test_the_host_reactivates_an_organisation_nobody_can_sign_in_to(harbour, mon
     with pytest.raises(SystemExit):
         run("--organisation", organisation, "--reason", REASON)
     assert "already active" in capsys.readouterr().err
+    department = client.get("/api/me").json()["department"]["id"]
+    with transaction(owner_engine) as db:
+        event = db.scalars(select(m.AuditEvent).where(m.AuditEvent.action == "organisation.reactivate")).one()
+        actor = db.get(m.Identity, event.actor_id)
+        assert actor.disabled and (actor.issuer, actor.subject) == (
+            system_command.MAINTENANCE_ISSUER, system_command.MAINTENANCE_SUBJECT)
+        assert (event.organisation_id, event.department_id) == (organisation, department)
+        assert (event.target_type, event.target_id, event.reason) == ("organisation", organisation, REASON)
+        assert (event.outcome, event.schema_version) == ("success", 1)
+        assert event.detail == {"platform": True, "maintenance": True,
+                                "target_label": db.get(m.Organisation, organisation).name}
+        assert event.detail["maintenance"] is event.detail["platform"] is True
+        assert event.correlation_id and event.request_id == event.trace_id == event.correlation_id
+        assert event.ip_address is event.user_agent is event.impersonator_id is event.support_grant_id is None
 
 
 def test_only_the_right_password_learns_that_an_organisation_is_paused(harbour):

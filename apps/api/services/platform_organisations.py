@@ -21,7 +21,7 @@ from packages.contracts import schemas as s
 from packages.domain.time import aware
 
 from . import billing, invoices
-from .audit_log import command_event
+from .audit_log import command_event, record_event
 from .departments import is_test_deployment, possible_first_admins
 from .organisations import provision
 from .platform_cursor import name_matches, name_page, opaque_reference
@@ -123,9 +123,10 @@ def _first_department(db, organisation_id):
 
 
 def _audit(db, actor_id, department, action, reason, correlation_id, target_id=None, **detail):
-    db.add(m.AuditEvent(department_id=department.id, actor_id=actor_id, action=action,
-                        target_id=target_id or department.organisation_id, reason=reason,
-                        detail={'platform': True, **detail}, correlation_id=correlation_id))
+    # The affected department owns the event even when the operator signs in elsewhere.
+    actor = SimpleNamespace(identity_id=actor_id, department_id=department.id, organisation_id=department.organisation_id)
+    record_event(db, actor, action, reason=reason, target_id=target_id or department.organisation_id,
+                 detail={**detail, 'platform': True}, correlation_id=correlation_id)
 
 
 def _write(engine, authorise, organisation_id, operation, correlation_id):

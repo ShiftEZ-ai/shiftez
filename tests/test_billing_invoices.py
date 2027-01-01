@@ -224,6 +224,30 @@ def test_the_audit_log_shows_an_admin_no_amount_or_bank_reference(h):
     assert not any(text in page for page in listed for text in ("7654321", "SYNTHETIC-BANK-REFERENCE"))
 
 
+def test_manual_payment_audits_only_the_destination_and_no_financial_details(tenants):
+    h, owner, other, _ = tenants
+    org, department = other["organisation_id"], other["department_id"]
+    with transaction(owner, write=True) as db:
+        db.add(m.RoleBinding(identity_id=other["identities"][OTHER + "admin"], department_id=department,
+                             role=s.BILLING_ROLE, starts_on=date(2020, 1, 1)))
+    choose(h, save_plan(h), role=OTHER + "admin")
+    body = payment(h, 12345, "SYNTHETIC-PRIVATE-REFERENCE", org)
+    path = platform_path(h, org) + "/payments"
+    reply = h.client("operator").post(path, json=body, headers={"x-trace-id": "manual-payment"})
+    assert reply.status_code == 200, reply.text
+    assert h.client("operator").post(path, json=body).json()["error"]["code"] == "PAYMENT_RECORDED"
+    with transaction(owner) as db:
+        event = db.scalars(select(m.AuditEvent).where(m.AuditEvent.action == "organisation.payment.record")).one()
+        assert (event.organisation_id, event.department_id, event.actor_id) == (
+            org, department, h.seed["identities"]["operator"])
+        assert (event.target_type, event.target_id, event.reason) == ("organisation", org, REASON)
+        assert (event.outcome, event.schema_version, event.trace_id) == ("success", 1, "manual-payment")
+        assert event.request_id == event.correlation_id == reply.headers["x-correlation-id"]
+        assert event.detail == {"platform": True, "target_label": db.get(m.Organisation, org).name}
+        assert event.detail["platform"] is True
+        assert event.before_summary is event.after_summary is event.support_grant_id is event.impersonator_id is None
+
+
 def test_an_issued_invoice_keeps_what_it_said(h):
     first = set_up(h)
     choose(h, save_plan(h))

@@ -183,7 +183,7 @@ export type HomeRotaList = { "has_more": boolean; "limit": number; "offset": num
 export type HomeRotaRow = { "base_publication_id"?: string | null; "ends_on": string; "health": { [key: string]: unknown; }; "id": string; "name": string; "outdated": boolean; "proposal"?: HomeProposal | null; "starts_on": string; "status": string; };
 export type IdentifierInput = { "identifier": string; };
 export type IdentifierResponse = { "method": "password" | "institutional"; };
-export type ImportMatch = { "as_written": string; "cell_refs": Array<string>; "confidence": number; "file_name": string; "file_ref": string; "id": string; "kind": "person" | "duty_code" | "clinic"; "location_id"?: string | null; "matched": CheckSuggested; "source_id": string; };
+export type ImportMatch = { "as_written": string; "cell_refs": Array<string>; "confidence": number; "file_name": string; "file_ref": string; "id": string; "kind": "person" | "duty_code" | "clinic" | "location"; "location_id"?: string | null; "location_required"?: boolean; "matched": CheckSuggested; "source_id": string; };
 export type ImportMatches = { "has_more": boolean; "import_id": string; "items": Array<ImportMatch>; "limit": number; "offset": number; "revision": number; "total": number; };
 export type InputChangeActor = { "display_name"?: string | null; "id": string; };
 export type InstantInterval = { "end": string; "start": string; };
@@ -496,7 +496,7 @@ export type WhyWishEffect = { "granted": boolean; "text": string; };
 export type WishRequestItem = { "assignment_type_id": string | null; "created_at": string; "created_by": string; "decided_at": string | null; "department_id": string; "duty_type": string; "first_day": string; "id": string; "kind": string; "last_day": string; "limit": number | null; "locked"?: boolean | null; "note": string; "outcome": string | null; "outcome_reasons": Array<{ [key: string]: unknown; }> | null; "person_id": string; "person_name": string; "points": number; "publication_id": string | null; "repeat": { [key: string]: unknown; } | null; "revision": number; "self_approved"?: boolean; "source": "wish"; "stage": "waiting" | "reply" | "accepted" | "open" | "approved" | "declined" | "withdrawn" | "expired" | "unresolved"; "status": string; "type": "wish"; "weekend_days": number | null; "weekend_start": number | null; };
 export type WorkerSummary = { "checking"?: boolean; "revision": number; "worker_heartbeat_max_age_seconds": number; "worker_liveness": "running" | "not_responding" | "never_seen"; "workspace_id": string; };
 export type WorkloadPeriod = { "anchor_on"?: string | null; "days"?: number | null; "ends_on"?: string | null; "kind": "day" | "calendar_week" | "calendar_month" | "rolling" | "fixed" | "block"; "prorate_partial_windows"?: boolean; "repeat"?: boolean; "starts_on"?: string | null; };
-export type WorkspaceBaselineDependenciesPage = { "has_more": boolean; "items"?: Array<BaselineDependency>; "limit": number; "manifest"?: WorkspaceBaselineManifest | null; "manifest_state"?: string | null; "offset": number; "total": number; };
+export type WorkspaceBaselineDependenciesPage = { "has_more": boolean; "items"?: Array<BaselineDependency>; "limit": number; "manifest"?: WorkspaceBaselineManifest | null; "manifest_state"?: string | null; "offset": number; "page_token"?: string | null; "total": number; };
 export type WorkspaceBaselineManifest = { "baseline_id": string; "captured_count"?: number; "dependencies"?: Array<BaselineDependency>; "dependency_count"?: number; "derived_count"?: number; "id"?: string | null; "live_count"?: number; "manifest_hash"?: string | null; "safety_overlay_count"?: number; "workspace_id": string; [key: string]: unknown; };
 export type WorkspaceBaselineProjection = { "baseline_hash"?: string | null; "created_at"?: string | null; "dependency_closure"?: { [key: string]: unknown; }; "hash"?: string | null; "id": string; "included_sources"?: Array<string>; "omitted_sources"?: Array<string>; "provenance"?: { [key: string]: unknown; }; "requested_sources"?: Array<string>; "schema_version"?: number | null; "scope"?: string | null; "snapshot_hash"?: string | null; "source_revisions"?: { [key: string]: unknown; }; "workspace_id"?: string | null; "workspace_revision"?: number | null; };
 export type WorkspaceBaselineResponse = { "baseline": WorkspaceBaselineProjection; "revision": number; "snapshot_hash": string; "workspace_id": string; };
@@ -1238,6 +1238,9 @@ export interface ApiPaths {
   };
   "/api/score-imports/providers": {
     GET: { parameters: Array<{ [key: string]: unknown; }>; request: undefined; response: undefined; };
+  };
+  "/api/score-imports/template.xlsx": {
+    GET: { parameters: Array<{ [key: string]: unknown; }>; request: undefined; response: HTTPValidationError; };
   };
   "/api/score-imports/{import_id}": {
     GET: { parameters: Array<{ [key: string]: unknown; }>; request: undefined; response: HTTPValidationError; };

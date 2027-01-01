@@ -305,6 +305,7 @@ GET_EXPECTATIONS: dict[str, GetSpec] = {
     "/api/score-checks/{batch_id}": GetSpec(COORD, path_id_map={"batch_id": "score_import_id"}, object_scoped=True),
     "/api/score-extraction-jobs/{job_id}": GetSpec(COORD | OPERATOR, path_id_map={"job_id": "extraction_job_id"}, object_scoped=True),
     "/api/score-imports/providers": GetSpec(COORD),
+    "/api/score-imports/template.xlsx": GetSpec(COORD, params={"starts_on": START, "ends_on": END}),
     "/api/score-imports/{import_id}": GetSpec(COORD, path_id_map={"import_id": "score_import_id"}, object_scoped=True),
     "/api/score-imports/{import_id}/check": GetSpec(COORD, path_id_map={"import_id": "score_import_id"}, object_scoped=True),
     "/api/score-imports/{import_id}/matches": GetSpec(COORD, path_id_map={"import_id": "score_import_id"}, object_scoped=True),

@@ -325,7 +325,7 @@ def _date_workspaces(db, actor, rows, before, proposed, captured_at):
     if not rows:
         return
     from apps.api.baseline_manifest import _visible_people
-    from .date_set_projection import linked_projection, project_dates, visible_effects
+    from .date_set_projection import project_dates, visible_effects
 
     @cache
     def people():
@@ -343,12 +343,12 @@ def _date_workspaces(db, actor, rows, before, proposed, captured_at):
     calendar_id = current['departments'][actor.department_id]['operating_calendar_id']
     live_series = [s for s in current['recurring_series'] if s['department_id'] == actor.department_id]
     contexts = {w.context_draft_id for w in rows if w.context_draft_id}
-    changes = {}
+    changes, visible = {}, set()
     # A valid link always points to an earlier, non-overlapping period.
     for w in sorted(rows, key=lambda w: (w.starts_on, w.id)):
         previous = domain_snapshot(db, w, shared_inputs=current, preview_date_set_id=ident if before else None, **options)
-        after = domain_snapshot(db, w, shared_inputs=changed, preview_date_set_id=ident, **options)
-        after = linked_projection(after, w, changes)
+        after = domain_snapshot(db, w, shared_inputs=changed, preview_date_set_id=ident,
+                                preview_context_delta=changes.get(w.context_draft_id), **options)
         was_in_scope = before is not None and _date_window(previous, before)
         if not _date_window(after, proposed) and not was_in_scope:
             continue
@@ -361,9 +361,13 @@ def _date_workspaces(db, actor, rows, before, proposed, captured_at):
         # Saving a set leaves the baseline in place. Show the actual mandatory
         # recheck separately from the targeted refresh above.
         saved = domain_snapshot(db, w, shared_inputs=changed, include_manifest=False, _event_now=captured_at)
+        date_impact = visible_effects(db, actor, w, effects, people, after,
+                                      not w.context_draft_id or w.context_draft_id in visible)
+        if 'date_effects' in date_impact:
+            visible.add(w.id)
         yield {'workspace_id': w.id, 'name': names[w.id], 'status': w.status,
                'before': previous, 'after': after, 'saved': saved,
-               'date_impact': visible_effects(db, actor, w, effects, people, after['people'])}
+               'date_impact': date_impact}
 
 
 def preview_dates(db, actor, command):
@@ -602,6 +606,7 @@ def evaluate_preview(prepared, *, project_validation=None):
     person_id, rank = prepared.get('cover_person_id'), prepared.get('rank_preview', False)
     own_only = prepared.get('cover_limited', response.get('cover_limited', False))
     impacts, published, drafts = [], [], []
+    limited_cover = 0
     for w in prepared["workspaces"]:
         hours = {}
         def check(data, explain=False):
@@ -616,27 +621,44 @@ def evaluate_preview(prepared, *, project_validation=None):
         introduced = new.keys() - old.keys() - equivalent.keys()
         resolved = old.keys() - new.keys() - matching_supervision_sources(new, old).keys()
         visible = not own_only or (person_id is not None and w['status'] == 'published')
+        restricted = 'date_effect_counts' in w.get('date_impact', {})
         if at is not None and visible:
             target = published if w['status'] == 'published' else drafts
             focus = set(w['after']['focus_ids'])
-            target.extend(duty for duty in lost_cover(w, new, introduced, at, person_id=person_id, rank=rank)
-                          if duty['shift_id'] in focus)
+            losses = [duty for duty in lost_cover(w, new, introduced, at, person_id=person_id, rank=rank)
+                      if duty['shift_id'] in focus]
+            if restricted:
+                limited_cover += len(losses)
+            else:
+                target.extend(losses)
         if cover_only:
             continue
         # Decorate only changed observations; re-citations need no extra evaluation.
         new_findings = new if project_validation or not introduced else finding_index(check(w["after"], explain=True))
         old_findings = old if project_validation or not resolved else finding_index(check(w["before"], explain=True))
-        impacts.append({"workspace_id": w["workspace_id"], "name": w["name"], "status": w["status"],
+        saved = check(w["saved"], explain=True) if w["saved"] is not None else None
+        impact = {"workspace_id": w["workspace_id"], "name": w["name"], "status": w["status"],
             "before_error_count": previous["error_count"], "after_error_count": proposed["error_count"],
             "before_warning_count": previous["warning_count"], "after_warning_count": proposed["warning_count"],
             "introduced": [f for key, f in new_findings.items() if key in introduced],
-            "resolved": [f for key, f in old_findings.items() if key in resolved],
-            "recited": [*recited_findings(old, new), *recited_findings(equivalent, new)],
-            **({"proposed_validation": proposed, "before_quota_report": previous.get("quota_report"), **w["date_impact"]}
-               if project_validation else {}),
-            "saved_draft_validation": check(w["saved"], explain=True) if w["saved"] is not None else None})
+            "resolved": [f for key, f in old_findings.items() if key in resolved]}
+        if project_validation:
+            impact.update(w["date_impact"])
+        if restricted:
+            # A quota can name people and contributing assignments anywhere in the evidence.
+            for key in ('introduced', 'resolved'):
+                impact[key] = [{'severity': f['severity'], 'message': 'Details limited to rota editors'}
+                               for f in impact[key]]
+        else:
+            impact.update(recited=[*recited_findings(old, new), *recited_findings(equivalent, new)],
+                          saved_draft_validation=saved)
+            if project_validation:
+                impact.update(proposed_validation=proposed, before_quota_report=previous.get("quota_report"))
+        impacts.append(impact)
     if at is not None and 'published_impact' not in response:
         result = coverage(published, drafts)
+        if limited_cover:
+            result['draft_impact'] = {'count': len(drafts) + limited_cover}
         response = {**response, **result}
         if rank:
             response['rank_cover'] = {key: {**group, 'sessions': [

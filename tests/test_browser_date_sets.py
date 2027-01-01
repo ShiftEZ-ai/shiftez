@@ -748,6 +748,8 @@ def test_holidays_screens_fit_the_width(browser, live_server, h, width, theme):
 
 
 def test_calendar_preview_shows_draft_sources_and_holds_before_saving(browser, live_server, h):
+    from functools import partial
+
     from .test_date_set_calendars import date_set as single_day
     from .test_series_date_effects import pattern
     from .test_series_reconciliation import materialise
@@ -767,15 +769,26 @@ def test_calendar_preview_shows_draft_sources_and_holds_before_saving(browser, l
             dialog.locator('.ds-entry').first.get_by_label(label, exact=True).fill('2026-10-04')
         dialog.get_by_label('Change reason', exact=True).fill('Review recurring staff')
 
-        def incomplete(route):
+        def incomplete(route, *, missing):
             result = route_fetch(route).json()
-            del result['impacts'][0]['date_effects'][0]['before_participants']
+            impact, = result['impacts']
+            if missing == 'counts':
+                # Simulate a held-only, aggregate response with its sole counts field lost.
+                del impact['date_effects'], impact['date_people']
+            elif missing == 'date':
+                impact['date_effects'][0]['occurrence_on'] = '2026-02-30'
+            elif missing == 'rows':
+                impact['date_effects'] = []
+            else:
+                del impact['date_effects'][0]['before_participants']
             route.fulfill(json=result)
 
-        page.route('**/api/catalogue/preview', incomplete, times=1)
         save = dialog.get_by_role('button', name='Save version', exact=True)
-        save.click()
-        expect(dialog.get_by_text('The date check was incomplete.', exact=False)).to_be_visible()
+        for missing in ('counts', 'date', 'rows', 'participants'):
+            page.route('**/api/catalogue/preview', partial(incomplete, missing=missing), times=1)
+            with page.expect_response(lambda r: r.url.endswith('/api/catalogue/preview')):
+                save.click()
+            expect(dialog.get_by_text('The date check was incomplete.', exact=False)).to_be_visible()
         save.click()
         summary = dialog.locator('.configuration-impact-comparison summary')
         expect(summary).to_contain_text('1 held for review')

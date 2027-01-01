@@ -297,3 +297,106 @@ def test_optional_session_stays_omitted_when_usual_people_are_unavailable(h, edi
         assert held['action'] == 'review' and expected in held['reasons']
         assert held['skipped'] == ['UNAVAILABLE'] and PRIVATE not in str(impact)
         assert not impact['proposed_validation']['coverage'] and not h.detail(w)['shifts']
+
+
+@pytest.mark.parametrize(('effect', 'approved'), [('excluded_date_set_ids', False), ('suspend_default_date_set_ids', True)])
+def test_release_keeps_original_exception_and_linked_quota(h, editor, effect, approved):
+    dates = date_set(h, '2026-10-30', '2026-10-30')
+    person = h.seed['people'][0]
+    policy = h.policy({'kind': 'max_hours', 'hours': 24, 'window': 'day'}, exception=True)
+    quota_rule = h.policy({'kind': 'block_quota', 'metric': 'duties', 'comparison': 'minimum', 'amount': 7,
+                           'starts_on': '2026-10-04', 'ends_on': '2026-10-18', 'proration_bounds': 'none'},
+                          {'person_id': person})
+    early = materialise(h, pattern(h, usual_assignees_fixed=False, **{effect: [dates['id']]}))
+    late = linked(h, early)
+    exc = h.command('coordinator', 'exception.create', {'policy_id': policy['id'], 'person_id': person,
+                    'starts_on': '2026-10-04', 'ends_on': '2026-10-05', 'reason': 'One protected day'})['record']
+    if approved:
+        h.command('approver', 'exception.approve', {'reason': 'Independent decision'}, exc['id'], exc['revision'])
+    with read_only_preview(h):
+        result = preview(h, move(dates, '2026-10-04'), editor)
+    impacts = {r['workspace_id']: r for r in result['impacts']}
+    held, = impacts[early['id']]['date_effects']
+    assert held['action'] == 'review' and ('APPROVAL' if approved else 'EXCEPTION') in held['reasons']
+    assert held['before_participants'] == held['after_participants'] == [
+        {'person_id': person, 'source': 'recurring', 'fixed': False}]
+    assert quota(impacts[late['id']], quota_rule) == (7, 0, 'met')
+    assert impacts[late['id']]['date_effects'] == [] and impacts[late['id']]['date_effect_count'] == 0
+
+
+@pytest.mark.parametrize('insert', [False, True])
+def test_projected_predecessor_replaces_only_still_matching_publications(h, editor, insert):
+    from .unit_seed import fast_publish, fast_shift, fast_workspace
+
+    published_person = h.seed['people'][1]
+    fast_publish(h, fast_shift(h, fast_workspace(h), people=[published_person])['workspace'])
+    day = '2026-10-04' if insert else '2026-10-30'
+    dates = date_set(h, day, day)
+    rule = h.policy({'kind': 'block_quota', 'metric': 'duties', 'comparison': 'maximum', 'amount': 1,
+                     'starts_on': '2026-10-04', 'ends_on': '2026-10-18', 'proration_bounds': 'none'},
+                    {'person_id': published_person})
+    early = materialise(h, pattern(h, usual_assignees_fixed=False, excluded_date_set_ids=[dates['id']]))
+    late = linked(h, early)
+    with read_only_preview(h):
+        result = preview(h, move(dates, '2026-10-30' if insert else '2026-10-04'), editor)
+    impacts = {r['workspace_id']: r for r in result['impacts']}
+    effect, = impacts[early['id']]['date_effects']
+    assert effect['action'] == ('restore' if insert else 'omit')
+    assert quota(impacts[late['id']], rule, before=True)[0] == int(insert)
+    assert quota(impacts[late['id']], rule)[0] == int(not insert)
+
+
+def test_restricted_quota_and_linked_history_return_only_aggregate_changes(h, editor):
+    from .test_planning_groups_drafts import private
+
+    dates = date_set(h, '2026-10-30', '2026-10-30')
+    person = h.seed['people'][0]
+    rule = h.policy({'kind': 'block_quota', 'metric': 'duties', 'comparison': 'minimum', 'amount': 7,
+                     'starts_on': '2026-10-04', 'ends_on': '2026-10-18', 'proration_bounds': 'none'},
+                    {'person_id': person})
+    series = pattern(h, usual_assignees_fixed=False, suspend_default_date_set_ids=[dates['id']])
+    draft = private(h, role=editor, series_ids=[series['id']])
+    early = h.command(editor, 'workspace.share', {'reason': 'Share'}, draft['id'], draft['revision'])['workspace']
+    late = linked(h, early)
+    cmd = move(dates, '2026-10-04')
+    with read_only_preview(h):
+        full = preview(h, cmd, editor)
+        restricted = preview(h, cmd)
+    detailed = next(r for r in full['impacts'] if r['workspace_id'] == late['id'])
+    assert quota(detailed, rule) == (6, -1, 'below_minimum')
+    assert 'contributing_assignments' in str(detailed['introduced'])
+    hidden = {r['workspace_id']: r for r in restricted['impacts']}
+    assert hidden[early['id']]['date_effect_counts'] == {'suspend': 1}
+    assert hidden[late['id']]['date_effect_counts'] == {}
+    assert [hidden[w['id']]['date_effect_count'] for w in (early, late)] == [1, 0]
+    assert [f['severity'] for f in hidden[late['id']]['introduced']] == [f['severity'] for f in detailed['introduced']]
+    assert all(set(f) == {'severity', 'message'} for r in hidden.values() for f in r['introduced'] + r['resolved'])
+    for key in ('proposed_validation', 'before_quota_report', 'saved_draft_validation', 'recited', 'date_people'):
+        assert all(key not in r for r in hidden.values())
+    names = next(r['date_people'] for r in full['impacts'] if r['workspace_id'] == early['id'])
+    shifts = h.detail(early)['shifts']
+    for value in [person, names[person], rule['id'], *[s['id'] for s in shifts],
+                  *[p['id'] for s in shifts for p in s['participants']]]:
+        assert value not in str(restricted)
+
+
+def test_omitted_series_checks_current_department_hours_before_restoring(h, editor):
+    from .test_department_quota_calendar import settings
+    from .test_resources_calendars import calendar, update
+
+    dates = date_set(h)
+    hours = calendar(h)
+    settings(h, operating_calendar_id=hours['id'])
+    series = pattern(h, usual_assignees_fixed=False, excluded_date_set_ids=[dates['id']])
+    w = h.command('coordinator', 'workspace.create', {'name': 'Earlier opening', 'starts_on': '2026-10-04',
+        'ends_on': '2026-10-05', 'series_ids': [series['id']]})['workspace']
+    with transaction(h.app.state.engine) as db:
+        proof = db.get(m.Workspace, w['id']).series_selection[series['id']]['omissions']
+        assert proof == {'2026-10-04': [dates['id'], None]}
+    update(h, 'operating_calendars', hours, definition={**hours['definition'], 'week': [
+        {'weekday': 6, 'windows': [{'start_time': '10:00', 'end_time': '12:00'}]}]})
+    with read_only_preview(h):
+        impact, = preview(h, move(dates, entries=[]), editor)['impacts']
+    held, = impact['date_effects']
+    assert held['action'] == 'review' and 'OTHER_CLOSURE' in held['reasons']
+    assert not impact['proposed_validation']['coverage'] and not h.detail(w)['shifts']

@@ -3,34 +3,14 @@ from collections import Counter
 
 from apps.api.auth import can_read_catalogue
 from apps.api.errors import Problem, require
-from apps.api.snapshots import DomainSnapshot, snapshot_window
+from apps.api.snapshots import DomainSnapshot
 from packages.contracts.schemas import PERMISSIONS
-from packages.domain.duty_runs import context_padding
-from packages.domain.time import aware
 from .opening_dates import (department_calendar_matches, impact_participants, project_opening_dates,
                             restoration_holds, safe_restoration)
 from .planning import project_series_dates
 from .planning_groups import unrestricted
 from .series_selection import omitted_by
 from .workspace_access import require_edit
-
-
-def linked_projection(data, workspace, changes):
-    """Use the predecessor's own baseline and projected bookings, including insertions and removals."""
-    context = data.get('context_draft')
-    if not context or not (delta := changes.get(context['id'])):
-        return data
-    if window := data.get('quota_context'):
-        lo, hi = aware(window['start']), aware(window['end'])
-    else:
-        lo, hi = snapshot_window(workspace, data['organisation']['timezone'], padding_days=context_padding(data))
-    rows = [r for r in data['shifts'] if r['id'] not in delta]
-    rows.extend(r for r in delta.values() if r and aware(r['start']) < hi and aware(r['end']) > lo)
-    projected = DomainSnapshot(data, read_quality=getattr(data, 'read_quality', None))
-    projected.update(shifts=sorted(rows, key=lambda r: (r['start'], r['id'])), context_draft={**context, 'proposed': True})
-    if history := data.get('continuity_history'):
-        projected['continuity_history'] = [delta.get(r['id'], r) for r in history if delta.get(r['id'], r)]
-    return projected
 
 
 def _focused(data):
@@ -54,7 +34,9 @@ def _check_restores(proposed, before):
                                        if r['id'] not in ids or r['id'] in before],
                 'focus_ids': [sid for sid in proposed['focus_ids'] if sid not in ids or sid in before]}
 
-    held = restoration_holds(proposed, set(restored))
+    # Opening hours and calendar attachments can change without a draft refresh.
+    current = {**proposed, **proposed.get('_preview_openings', {})}
+    held = restoration_holds(current, set(restored))
     checked = without(held)
     if len(held) < len(restored):
         baseline = without(restored)
@@ -85,6 +67,7 @@ def project_dates(data, previous_date_sets, set_id, live_series, *, calendar_id,
     source = {**data, 'recurring_series': series, '_opening_approved': approved}
     protected = approved or workspace.get('base_publication_id') or workspace.get('accepted_issues')
     try:
+        # The series planner reserves protected original seats before placing any restorations.
         proposed, conflicts = project_series_dates(source, previous_date_sets, set_id, can_restore=omitted_by)
         proposed, held = _check_restores(proposed, before)
         proposed, openings = project_opening_dates(proposed, set_id, previous_date_sets=previous_date_sets,
@@ -140,10 +123,8 @@ def _effects(series, before, after, delta, conflicts, openings, protected):
     return rows
 
 
-def visible_effects(db, actor, workspace, rows, visible_people, directory):
-    if not rows:
-        return {}
-    allowed = actor.permits(*PERMISSIONS['planning.draft']) and can_read_catalogue(actor, 'people')
+def visible_effects(db, actor, workspace, rows, visible_people, data, visible_context):
+    allowed = visible_context and actor.permits(*PERMISSIONS['planning.draft']) and can_read_catalogue(actor, 'people')
     try:
         allowed = allowed and unrestricted(db, actor, require_edit(db, actor, workspace))
     except Problem as error:
@@ -151,7 +132,10 @@ def visible_effects(db, actor, workspace, rows, visible_people, directory):
             raise
         allowed = False
     people = {p['person_id'] for r in rows for key in ('before_participants', 'after_participants') for p in r[key]}
-    if allowed and people <= visible_people():
-        return {'date_effects': rows,
+    visible = visible_people() if allowed else set()
+    if allowed and people <= visible and all(
+            p['person_id'] in visible for r in data['shifts'] for p in r['participants']):
+        directory = data['people']
+        return {'date_effect_count': len(rows), 'date_effects': rows,
                 'date_people': {pid: directory[pid]['display_name'] for pid in sorted(people) if pid in directory}}
-    return {'date_effect_counts': dict(Counter(r['action'] for r in rows))}
+    return {'date_effect_count': len(rows), 'date_effect_counts': dict(Counter(r['action'] for r in rows))}

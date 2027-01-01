@@ -99,7 +99,8 @@ def compact(db, actor, workspace, *, current=None, review_progress=None, etag_me
         if current is None:
             current = review_inputs.get(workspace.id) or fingerprints(
                 db, [workspace], checks={workspace.id: check}, reload=False)[workspace.id]
-        review_progress = reviews.viewer_progress(db, actor, workspace, stale_inputs=workspace.id in outdated)
+        review_progress = reviews.viewer_progress(db, actor, workspace, stale_inputs=workspace.id in outdated,
+                                                  include_warning=True)
     elif current is None:
         current = fingerprints(db, [workspace], checks={workspace.id: check}, reload=False)[workspace.id]
     org = db.get(m.Organisation, actor.organisation_id)

@@ -1364,11 +1364,15 @@ def fingerprints(db, workspaces, *, checks=None, rebuild=None, reload=True, revi
             return currency(existing['input_manifest'])
         department = _department(workspace.department_id)
         org = _organisation(department.organisation_id)
+        acquisition_revision = org.input_revision
         if org.id not in shared:
             shared[org.id] = _fingerprint_shared_inputs(db, workspace)
         data = domain_snapshot(db, workspace, shared_inputs=shared[org.id])
         # Only a single-rota check can reuse this payload; lists must release each full snapshot.
         if len(workspaces) == 1:
+            # The organisation inside a published snapshot can belong to its frozen baseline.
+            data = _detached(data)
+            data.acquisition_revision = acquisition_revision
             db.info.setdefault('read_snapshots', {})[wid] = data
         return currency(data['input_manifest']) if review else data['fingerprint']
     result.update(cached_reads(db, pending, kind,

@@ -107,7 +107,7 @@ def _home_stamp(db, actor, now):
                 G.revoked.is_(False), or_(G.delegate_id == actor.identity_id, G.id.in_(used)))).one()
     stamp = (*row, latest_audit, acknowledgement_stamp, rota_stamp, swap_stamp, today, delegation_edge, review_refresh_at,
              validation_job_stamp(db, department_id=actor.department_id))
-    return stamp, review_refresh_at, acknowledgement_stamp != EMPTY_ROW_REVISION_STAMP
+    return stamp, row.input_revision, review_refresh_at, acknowledgement_stamp != EMPTY_ROW_REVISION_STAMP
 
 
 def rota_strip(db, actor, start, end, limit, offset):
@@ -556,7 +556,7 @@ def home(db, actor, *, settings=None):
     now = m.now()
     settings = settings or Settings()
     max_days = settings.workspace_read_max_days
-    revisions, review_refresh_at, has_pending_acknowledgements = _home_stamp(db, actor, now)
+    revisions, source_revision, review_refresh_at, has_pending_acknowledgements = _home_stamp(db, actor, now)
     stamp = (_HOME_PROJECTION_VERSION, revisions, settings.publish_test_people_only, actor.is_test)
 
     def build():
@@ -575,7 +575,7 @@ def home(db, actor, *, settings=None):
     audience = department_audience(db, actor, ('home', max_days))
     if (anchor := department_anchor(db, actor.department_id)) is not None:
         return response(cached_department(db, actor, 'home', digest([stamp, max_days]), build,
-                                          anchor=anchor, audience=audience))
+                                          anchor=anchor, audience=audience, source_revision=source_revision))
     key = (actor.department_id, audience, stamp)
     with _HOME_CACHE_LOCK:
         cached = _HOME_CACHE.get(key)

@@ -439,6 +439,12 @@ def shown_names_stamp(db, organisation_id):
     return db.scalar(select(row_revision_stamp(db, union_all(*labels))))
 
 
+def _prepared_snapshot(db, workspace, current_fingerprint):
+    data = db.info.get('read_snapshots', {}).get(workspace.id)
+    if data is not None and (current_fingerprint is None or data['fingerprint'] == current_fingerprint):
+        return data
+
+
 def summary_check(db, workspace, *, include_shifts=True, current_fingerprint=None):
     # Hold the parent rows for the fingerprint and snapshot reads in this session.
     department, organisation, defaults = workspace_generation_context(db, workspace)
@@ -481,10 +487,9 @@ def summary_check(db, workspace, *, include_shifts=True, current_fingerprint=Non
         base_until = db.scalar(select(m.Publication.effective_until).where(
             m.Publication.id == workspace.base_publication_id,
             m.Publication.department_id == workspace.department_id)) if workspace.base_publication_id else None
+        prepared = _prepared_snapshot(db, workspace, current_fingerprint)
         def build(_wid):
-            data = db.info.get('read_snapshots', {}).get(workspace.id)
-            if data is not None and data['fingerprint'] != current_fingerprint:
-                data = None
+            data = prepared
             if workspace.base_publication_id:
                 # The same amendment scope as the command gates, including current availability.
                 from .planning import revalidate
@@ -512,7 +517,9 @@ def summary_check(db, workspace, *, include_shifts=True, current_fingerprint=Non
             stamp.extend((display_contract(), organisation.input_revision, organisation.availability_revision))
         # Not the rows of the version before, `summary_check`: while both versions run during an update, each finds the
         # row it wrote. In one row they would take turns to work the same check out again.
-        value = cached(db, {workspace.id: workspace}, 'summary_check_v2', {workspace.id: digest(stamp)}, build)[workspace.id]
+        revision = prepared.acquisition_revision if prepared is not None else organisation.input_revision
+        value = cached(db, {workspace.id: workspace}, 'summary_check_v2', {workspace.id: digest(stamp)}, build,
+                       source_revision=revision)[workspace.id]
         validation, shifts = value['validation'], value['shifts']
         checked_at = validation['evaluated_at']
     from .former_staff import published_check
@@ -550,9 +557,14 @@ def workspace_validation(db, workspace, current_fingerprint=None):
     score = validation.get('score')
     if (validation.get('scope') != 'command_changes' or isinstance(score, dict) or not validation.get('evaluated_at')):
         return validation
-    data = db.info.get('read_snapshots', {}).get(workspace.id)
+    data = _prepared_snapshot(db, workspace, current_fingerprint)
     if data is None:
+        department = db.get(m.Department, workspace.department_id)
+        organisation = db.get(m.Organisation, department.organisation_id)
+        revision = organisation.input_revision
         data = domain_snapshot(db, workspace)
+    else:
+        revision = data.acquisition_revision
     defaults = data['department'].get('generation_defaults')
     def build(_wid):
         complete = evaluate(data, _skip_rounds=True)
@@ -561,7 +573,7 @@ def workspace_validation(db, workspace, current_fingerprint=None):
     # This actor-independent score has one replaceable row per workspace, never one row per stamp/reader.
     score = cached(db, [workspace.id], 'workspace_score', {workspace.id:
         digest([_score_fingerprint(data), workspace.validation, defaults, toolchain(quota_policy_limit())])}, build,
-        audience=CANONICAL_AUDIENCE)[workspace.id]
+        audience=CANONICAL_AUDIENCE, source_revision=revision)[workspace.id]
     return {**validation, 'score': deepcopy(score)}
 
 

@@ -145,6 +145,14 @@ def _statements(tokens):
     return [statement for statement in statements if statement]
 
 
+def transaction_control(sql):
+    """Reject explicit transaction endings, including those in a batch, outside routine bodies."""
+    if not re.search(r'\b(COMMIT|END|ABORT|ROLLBACK|PREPARE)\b', sql, re.IGNORECASE):
+        return False
+    return any(tokens[0] in {'COMMIT', 'END', 'ABORT', 'ROLLBACK'} or tokens[:2] == ['PREPARE', 'TRANSACTION']
+               for tokens in _statements(_tokens(sql)))
+
+
 def _identifier(token):
     return token[1:-1].replace('""', '"') if token.startswith('"') else token.lower()
 

@@ -1,9 +1,9 @@
 from alembic import context
-from sqlalchemy import MetaData, Table, create_engine
+from sqlalchemy import MetaData, Table
 from sqlalchemy.schema import SetTableComment
 from apps.api.models import Base
 from apps.api.schema import compatibility_note
-from migrations import safety
+from migrations import safety, writer
 
 config = context.config
 target_metadata = Base.metadata
@@ -39,6 +39,11 @@ else:
             context.configure(connection=connection, target_metadata=target_metadata, compare_type=True,
                               on_version_apply=record_compatibility)
             with context.begin_transaction():
-                context.run_migrations()
+                if connection.dialect.name == 'postgresql':
+                    writer.exclude_writers(connection)
+                if guard := config.attributes.get('migration_guard'):
+                    guard(context.get_context(), context.run_migrations)
+                else:
+                    context.run_migrations()
     finally:
         engine.dispose()

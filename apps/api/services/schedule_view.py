@@ -33,6 +33,7 @@ from packages.domain.reports import shift_session_units
 from packages.domain.supervision_teams import own_and_paired, session_supervision_summary, staff_places
 from packages.domain.overlap import evaluate_overlaps, overlap_dates, per_session_overlaps
 from apps.api.services.common import NAMED_PER_READ, rota_names
+from .conditional_reads import etag_matches
 from .duty_types import visible_shifts, without_compensation
 
 # shortcut: per-process memo of lightweight source facts, 64 source versions, oldest dropped first; a shared cache if the API
@@ -175,15 +176,6 @@ def _revision_stamp_query():
                cast(func.max(Sw.created_at), String).label('t'))
         .where(Sw.department_id == department_id),
     )
-
-
-def _etag_matches(header_value, tag):
-    if not header_value:
-        return False
-    if header_value.strip() == '*':
-        return True
-    target = tag.removeprefix('W/')
-    return any(part.strip().removeprefix('W/') == target for part in header_value.split(','))
 
 
 def _schedule_revision_stamp(db, actor, zone, start, end, organisation, department, rows=None):
@@ -778,7 +770,7 @@ def days(db, actor, start, end, if_none_match=None, collection_filter=None, *, i
                 cached_tag, created_at_now, next_expiry = entry
                 if created_at_now <= now and (next_expiry is None or now < next_expiry):
                     _schedule_etags.move_to_end(etag_key)
-                    if if_none_match == cached_tag:
+                    if etag_matches(if_none_match, cached_tag):
                         return cached_tag, None
     cached_ops, away = None, {}
     if reusable:
@@ -835,7 +827,7 @@ def days(db, actor, start, end, if_none_match=None, collection_filter=None, *, i
             _schedule_etags.move_to_end(etag_key)
             while len(_schedule_etags) > 256:
                 _schedule_etags.popitem(last=False)
-    if if_none_match == tag:
+    if etag_matches(if_none_match, tag):
         return tag, None
     first, last = start.isoformat(), end.isoformat()
     result, allowed_by_source = {}, None
@@ -1378,7 +1370,7 @@ def sessions(db, actor, start, end, exclude=(), if_none_match=None, collection_f
                 cached_tag, created_at_now, next_expiry = entry
                 if created_at_now <= now and (next_expiry is None or now < next_expiry):
                     _schedule_etags.move_to_end(etag_key)
-                    if _etag_matches(if_none_match, cached_tag):
+                    if etag_matches(if_none_match, cached_tag):
                         return cached_tag, None
     zone, rows = sources(db, actor, start, end, drafts=False, exclude=exclude, include_colleagues=include_colleagues,
                          running=True, zone=zone, org=organisation)
@@ -1456,7 +1448,7 @@ def sessions(db, actor, start, end, exclude=(), if_none_match=None, collection_f
             _schedule_etags.move_to_end(etag_key)
             while len(_schedule_etags) > 256:
                 _schedule_etags.popitem(last=False)
-    if _etag_matches(if_none_match, tag):
+    if etag_matches(if_none_match, tag):
         return tag, None
     if include_colleagues:
         shifts = staff_department_shifts(db, actor, shifts, scheduled_participants)

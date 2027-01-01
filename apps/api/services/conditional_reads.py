@@ -44,17 +44,29 @@ def conditional_response(request, tag, *, cache_control="private, no-cache"):
     return _conditional(request, {"ETag": tag, "Cache-Control": cache_control})
 
 
-def conditional_json_headers(request, tag, *, extra_vary=None):
+def json_cache_headers(tag, *, extra_vary=None, cache_control="private, no-cache"):
     """One semantic validator for gzip and identity, even before the body size is known."""
     vary = f"Cookie, Accept-Encoding, {extra_vary}" if extra_vary else "Cookie, Accept-Encoding"
-    return _conditional(request, {"ETag": "W/" + tag.removeprefix("W/"),
-                                  "Cache-Control": "private, no-cache", "Vary": vary})
+    return {"ETag": "W/" + tag.removeprefix("W/"), "Cache-Control": cache_control, "Vary": vary}
+
+
+def conditional_json_headers(request, tag, *, extra_vary=None):
+    return _conditional(request, json_cache_headers(tag, extra_vary=extra_vary))
+
+
+def if_none_match(request):
+    return ",".join(request.headers.getlist("if-none-match"))
+
+
+def etag_matches(known, tag):
+    if not known:
+        return False
+    opaque = tag.removeprefix("W/")
+    return known.strip() == "*" or any(part.strip().removeprefix("W/") == opaque for part in known.split(","))
 
 
 def _conditional(request, headers):
-    opaque = headers["ETag"].removeprefix("W/")
-    known = ",".join(request.headers.getlist("if-none-match"))
-    if known.strip() == "*" or any(part.strip().removeprefix("W/") == opaque for part in known.split(",")):
+    if etag_matches(if_none_match(request), headers["ETag"]):
         return Response(status_code=304 if request.method in {"GET", "HEAD"} else 412, headers=headers)
     return headers
 

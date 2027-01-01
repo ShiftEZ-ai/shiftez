@@ -22,6 +22,8 @@ def test_native_validation_is_only_reported_when_asked(browser, live_server, h):
     try:
         navigate(page, 'requests')
         dialog = new_request(page, 'Leave')
+        # Choosing Leave starts loading its fields. Send becomes available once they are in the form.
+        expect(form_submit(dialog)).to_be_enabled()
         probe = dialog.locator('form').evaluate("""async form => {
             const {probeValidity} = await window.importBundle('dom.js');
             const native = [HTMLFormElement, HTMLInputElement, HTMLSelectElement, HTMLTextAreaElement, HTMLFieldSetElement]

@@ -3910,8 +3910,8 @@ def create_app(settings: Settings | None = None, engine=None):
                 from .services.leadership import qualified_lead_marks
                 data['shifts'] = qualified_lead_marks(db, actor.department_id, data['shifts'],
                                                       publications=[publication], workspace_id=publication.workspace_id)
-            from apps.api.services.schedule_view import staff_shift
-            data['shifts'] = [staff_shift(shift, actor.person_id) for shift in data['shifts']]
+            from apps.api.services.schedule_view import staff_duties
+            data['shifts'] = staff_duties(db, actor, data['shifts'])
             shown = {p["person_id"] for sh in data["shifts"] for p in sh["participants"]}
             data["people"] = {pid: row for pid, row in data["people"].items() if pid in shown}
             visible_locations = {sh["location_id"] for sh in data["shifts"]}

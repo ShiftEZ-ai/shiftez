@@ -51,8 +51,7 @@ def card_etag(db, actor, person, upcoming=3, *, partial=False):
     # Whoever is on duty in an archived rota leaves the card when their part ends, without a change to any record.
     running = [p.on_duty for p in schedule.running_archived(db, dept, today, zone=row[3], light=True, person_id=person.id)] if row[13] else []
     team = actor.permits(*s.PERMISSIONS['schedule.read_team'])
-    # Raised when what the card says changes without a change to its records: v4, the rules of the day only, with
-    # their exceptions.
+    # v5 omits identifiers for duty partners outside the reader's department.
     representation = "person-card-v5" if schedule_view.can_read_duties(actor, team=team) else "person-card-without-duties"
     return revision_etag(
         representation + ("-partial" if partial else ""), person.id, actor.identity_id, actor.person_id, sorted(actor.roles), upcoming,

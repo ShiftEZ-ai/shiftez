@@ -11,7 +11,7 @@ import {registry} from './bulk.js';
 import {columnHeader,wrapAllColumns,columnGrip,headerReorder,trackWidths,sized,sizeColumn} from './table_menu.js';
 import {setTriState,triStateOf} from './check_tree.js';
 import {markOpen,rowMark,type PanelPosition} from './side_panel.js';
-import {skeleton,observeSize,delayed,say,unsay,WAIT_WORDS} from './loading.js';
+import {skeleton,observeSize,sizeMounted,delayed,say,unsay,WAIT_WORDS} from './loading.js';
 import {filteredWords,findReferences,kindLabel,normalSearch,ownKind,recordMatcher,searchCollection,searchWords,serverCapability,type SearchCapability,type SearchEntityKind,type SearchOptions,type SearchScope} from './search.js';
 import {SEARCH_MODES,SEARCH_SCOPES,WEB_KEPT_READS} from './generated.js';
 import {openPicker} from './picker.js';
@@ -155,6 +155,9 @@ export interface TableSpec<T>{
   print?:boolean;
   /** The page loads the rows in server pages (its own Show more / Previous · Next): every loaded row is drawn, no local pages. */
   serverPaged?:true;
+  /** Immutable server rows only. A stable group's cards depend solely on those records and this context.
+   *  A null context or an ordinary refresh always redraws. */
+  keepCardGroups?:{by:string;context:()=>string|null;stable:(key:string,rows:T[])=>boolean};
   /** Server filters changed: return the read's promise to keep the rows busy until the read settles. */
   onFilter?:(filters:Record<string,string[]>)=>void|Promise<unknown>;
   /** Called after every draw with the active filter state (plain filters and condition tree), so external shortcuts stay in sync. */
@@ -2055,16 +2058,20 @@ export function dataTable<T>(spec:TableSpec<T>){
     if(!req||!root.isConnected||account!==tableAccount)return;
     draw(req.resetScroll);
   };
-  const refresh=(resetScroll=false)=>{
+  type CardGroup={items:T[];nodes:HTMLElement[]};
+  let lastCards:{signature:string;groups:Map<string,CardGroup>}|undefined;
+  const refresh=(resetScroll=false,change?:'keep-card-groups')=>{
     if(root.isConnected&&pressing(root)){
+      lastCards=undefined;  // a deferred refresh can combine unrelated changes
       deferredRefresh={resetScroll:(deferredRefresh?.resetScroll??false)||resetScroll};
       whenPressEnds(root,flushRefresh);
       return;
     }
     deferredRefresh=null;
-    draw(resetScroll);
+    draw(resetScroll,change);
   };
-  function draw(resetScroll=false){
+  function draw(resetScroll=false,change?:'keep-card-groups'){
+    const previous=change==='keep-card-groups'?lastCards:undefined;lastCards=undefined;
     deferredRefresh=null;
     // Taken first: a page called back below may draw the list itself.
     const byView=viewChange;viewChange=false;
@@ -2196,7 +2203,21 @@ export function dataTable<T>(spec:TableSpec<T>){
       const cardGroup=(k:string,items:T[],name:string,key:string,sub:boolean):HTMLElement[]=>{const closed=v.collapsed.includes(key);
         return [el('div',{class:'dt-card-group'+(sub?' dt-subgroup':'')},...groupHead(k,items,name,closed,key)),
           ...(closed?[]:!sub&&then?grouped(items,then).flatMap(([k2,rows,subName])=>cardGroup(k2,rows,subName,key+' › '+k2,true)):((few,more)=>[el('div',{class:'dt-cards'},...few.map(cardOf)),...(more?[more]:[])])(...limited(key,items,name)))];};
-      body.replaceChildren(...(groupKey?grouped(shown,groupKey).flatMap(([k,items,name])=>cardGroup(k,items,name,k,false)):[el('div',{class:'dt-cards'},...shown.map(cardOf))]));}
+      const policy=spec.keepCardGroups;
+      const context=policy&&spec.serverPaged&&groupKey===policy.by&&!then&&!bulk&&!spec.groupLimit&&!changed?.size?policy.context():null;
+      if(!policy||context===null){
+        body.replaceChildren(...(groupKey?grouped(shown,groupKey).flatMap(([k,items,name])=>cardGroup(k,items,name,k,false)):[el('div',{class:'dt-cards'},...shown.map(cardOf))]));
+        return;}
+      const signature=JSON.stringify([sig,sk,v.group_sort,v.viewId,context]),groups=new Map<string,CardGroup>();
+      const kept=previous?.signature===signature?previous.groups:undefined;
+      const content=grouped(shown,groupKey).flatMap(([k,items,name])=>{
+        if(!policy.stable(k,items))return cardGroup(k,items,name,k,false);
+        const was=kept?.get(k);
+        const nodes=was&&was.items.length===items.length&&items.every((r,i)=>r===was.items[i])&&was.nodes.every(n=>n.isConnected&&n.parentElement===body)
+          ?was.nodes:cardGroup(k,items,name,k,false);
+        groups.set(k,{items,nodes});return nodes;});
+      if(kept?.size){arrange(body,content);sizeMounted(true);}else body.replaceChildren(...content);
+      lastCards={signature,groups};}
     else if(layout==='calendar'){const cal=spec.calendar!;
       body.replaceChildren(...(groupKey?grouped(shown,groupKey).flatMap(([k,items,name])=>{const closed=v.collapsed.includes(k);
         return [el('div',{class:'dt-card-group'},...groupHead(k,items,name,closed,k)),...(closed?[]:[cal(items)])];}):[cal(shown)]));}

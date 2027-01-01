@@ -14264,8 +14264,8 @@ async function inboxPage(target:HTMLElement){
   // Announcements are written here too: to everyone, or to roles, ranks, clinics, programmes, tags, skills or named people.
   target.append(sectionHead('Inbox','',permits(CAPABILITY.ADMIN,CAPABILITY.COORDINATOR)?withIcon(formButton('New announcement',()=>catalogueForm(ctx(),'department_content'),'primary'),'plus'):null,
     unread?(phoneQuery.matches?(label:string,name:IconName,run:()=>unknown)=>iconButton(label,name,run,{once:true}):(label:string,_:IconName,run:()=>unknown)=>button(label,run,'secondary'))('Mark all as read','check',async()=>{await ackAll();await refresh();notify('All notifications marked as read.');}):null));
-  const today=departmentToday(),yesterday=toLocal(new Date(Date.now()-864e5).toISOString(),zone()).slice(0,10);
-  const day=(n:Row)=>{const d=toLocal(n.created_at,zone()).slice(0,10);return d===today?'Today':d===yesterday?'Yesterday':formatDate(d,zone());};
+  const today=departmentToday(),todayLabel='Today',openedZone=zone(),yesterday=toLocal(new Date(Date.now()-864e5).toISOString(),openedZone).slice(0,10);
+  const day=(n:Row)=>{const d=toLocal(n.created_at,zone()).slice(0,10);return d===today?todayLabel:d===yesterday?'Yesterday':formatDate(d,zone());};
   // maintenance/maintenance: the list says how many of the server's total it shows, and reads the next page on request.
   const more=el('div',{class:'dt-pager inbox-more'});
   const sayMore=()=>renderMorePager(more,{show:!!totals.has_more,
@@ -14285,7 +14285,7 @@ async function inboxPage(target:HTMLElement){
       const fillingFirst=messages.length<firstSize;
       const have=new Set(messages.map(n=>n.id));messages.push(...r.notifications.filter(n=>!have.has(n.id)));totals=r;
       if(fillingFirst)inboxSnapshot=inboxSig(totals,messages.slice(0,firstSize));
-      rememberTotals(unreadOnly,r,q);sayMore();table.refresh(true);}
+      rememberTotals(unreadOnly,r,q);sayMore();table.refresh(true,'keep-card-groups');}
     catch(e){if(current()&&!sessionChanged(e)&&!pageListFailed(e,target))reportError(e,couldntLoad('more notifications')+' ');}
     finally{loadingMore=false;}};
   // Changing Unread/All or search reads from the server and refills this list in place; an older answer is dropped.
@@ -14315,6 +14315,11 @@ async function inboxPage(target:HTMLElement){
     empty:['Your inbox is clear',''],
     // Cards grouped by day, newest first.
     defaults:{layout:'cards',group:'day',sort:['day','desc']},
+    // Paging appends records and marking replaces or removes one. Today's ages, rule names and Replace
+    // rights can change independently of those records. Never retain a group across a change of day or zone.
+    keepCardGroups:{by:'day',context:()=>today===departmentToday()&&openedZone===zone()
+      ?JSON.stringify([me?.identity_id,me?.roles,document.documentElement?.lang,globalThis.navigator?.language]):null,
+      stable:(key,items)=>key!==todayLabel&&items.every(n=>n.kind!=='rule'&&!n.replace_action)},
     // The server's counts for both views (without capping either at one page of rows).
     views:()=>[{label:'All notifications',filters:{} as Record<string,string[]>,count:viewCount(false)},{label:'Unread',filters:{read:['Unread']},count:viewCount(true)}],
     columns:[
@@ -14333,7 +14338,7 @@ async function inboxPage(target:HTMLElement){
     totals={...totals,unread_total:left,total:totals.total===undefined?undefined:totals.total-(gone?1:0)};
     inboxSnapshot=inboxSig(totals,messages.slice(0,firstSize));
     for(const key of [...countCache.keys()])if(key.startsWith('true:'))countCache.delete(key);
-    rememberTotals(unreadOnly,totals);showUnread(left);sayMore();table.refresh();
+    rememberTotals(unreadOnly,totals);showUnread(left);sayMore();table.refresh(false,'keep-card-groups');
     if(!document.activeElement||document.activeElement===document.body){
       const items=target.querySelectorAll<HTMLElement>('.note-main');items[Math.min(at,items.length-1)]?.focus({preventScroll:true});}
   }

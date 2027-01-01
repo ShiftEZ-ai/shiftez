@@ -1,4 +1,5 @@
 """A plan change quote previews the next invoice without performing any part of the change."""
+from contextlib import contextmanager
 from datetime import UTC, date, datetime, timedelta
 from types import SimpleNamespace
 
@@ -7,6 +8,7 @@ from sqlalchemy import event, select
 
 from apps.api import models as m
 from apps.api.db import transaction
+from apps.api.errors import Problem
 from apps.api.services import invoices
 from packages.contracts import schemas as s
 from .clock_support import freeze_clock
@@ -66,6 +68,41 @@ def test_credit_rounds_half_up_before_tax_grouping(rate, expected_tax):
     totals = invoices._totals(lines)
     assert totals["tax_minor"] == expected_tax
     assert totals["total_minor"] == -7 + expected_tax
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("price, per_person, people, previous, pending", [
+    (0, 0, 3, 0, False),
+    (0, 100, 0, 0, False),
+    (0, 100, 1, 0, True),
+    (0, 0, 3, 3100, True),  # credit alone, even though the old invoice has since expired
+    (100, 0, 3, 3100, True),  # zero total, but both the charge and the credit must be issued
+    (0, 0, 3, 1, False),  # one unused day rounds to zero
+])
+def test_only_periods_with_invoice_lines_block_quotes(monkeypatch, price, per_person, people, previous, pending):
+    activated = date(2026, 1, 31)
+    terms = {"name": "Current", "interval": "month", "price_minor": price, "person_price_minor": per_person}
+    row = SimpleNamespace(organisation_id="synthetic", agreement=2, activated_on=activated, ends_on=None,
+                          invoiced_until=None, terms=terms)
+
+    def prior_charge(db, organisation_id, agreement, starts):
+        if previous and agreement == 1 and starts == activated:
+            return SimpleNamespace(number="SYN-1", period_starts_on=date(2026, 1, 1), period_ends_on=date(2026, 2, 1),
+                                   lines=[{"amount_minor": previous, "tax_rate_bp": 1500}])
+
+    monkeypatch.setattr(invoices, "_previous_charge", prior_charge)
+    target = {"name": "Next", "price_minor": 0, "person_price_minor": 0}
+    rate = 1500 if price or per_person else None
+    args = (None, row, target, people, date(2027, 1, 1), date(2027, 2, 1), rate)
+    if pending:
+        with pytest.raises(Problem) as refused:
+            invoices.quote_amounts(*args)
+        assert (refused.value.status, refused.value.code) == (409, "INVOICES_PENDING")
+    else:
+        assert invoices.quote_amounts(*args) == {
+            "charges_minor": 0, "unused_credit_minor": 0, "tax_minor": 0, "amount_minor": 0,
+        }
+    assert row.invoiced_until is None
 
 
 def test_mid_period_downgrade_quotes_the_full_new_year_less_unused_old_month(h, monkeypatch):
@@ -144,6 +181,49 @@ def test_unissued_periods_block_the_quote_until_the_worker_catches_up(h, monkeyp
     compare_choice(h, plan, row, shown)
 
 
+@contextmanager
+def assert_no_writes(engine):
+    writes = []
+
+    def capture(_connection, _cursor, statement, _parameters, _context, _many):
+        if statement.lstrip().split()[0].upper() in {"INSERT", "UPDATE", "DELETE", "REPLACE"} or "FOR UPDATE" in statement:
+            writes.append(statement)
+
+    event.listen(engine, "before_cursor_execute", capture)
+    try:
+        yield
+    finally:
+        event.remove(engine, "before_cursor_execute", capture)
+    assert writes == []
+
+
+def test_free_plan_change_needs_no_invoice_settings_or_worker(h, monkeypatch):
+    freeze_clock(monkeypatch)
+    first = save_plan(h, price_minor=0, person_price_minor=0)
+    plan = save_plan(h, name="Another free plan", price_minor=0, person_price_minor=0)
+    payload = {"trial": False, "subscription_revision": None, "reason": REASON}
+    row = h.command("billing", "billing.plan.choose", payload, first["id"], first["revision"])["subscription"]
+    assert h.get("operator", "/api/billing/settings")["settings"] is None
+    before = account(h)
+    with assert_no_writes(h.app.state.engine):
+        shown = quote(h, plan, row)
+    assert shown["charges_minor"] == shown["unused_credit_minor"] == shown["tax_minor"] == shown["amount_minor"] == 0
+    assert account(h) == before
+    assert h.get("billing", "/api/billing")["subscription"] == row
+    chosen = h.command("billing", "billing.plan.choose", {**payload, "subscription_revision": row["revision"]},
+                       plan["id"], plan["revision"])["subscription"]
+    assert chosen["plan_id"] == shown["plan_id"] == plan["id"]
+    assert account(h)["invoices"] == []
+    assert h.get("operator", "/api/billing/settings")["settings"] is None
+
+    # The same empty period must not block a priced quote once invoicing is configured.
+    priced = save_plan(h, name="Paid plan", price_minor=1000, person_price_minor=0)
+    assert quote(h, priced, chosen, 409) == "INVOICES_NOT_SET_UP"
+    set_up(h, tax_rate_bp=500)
+    shown = quote(h, priced, chosen)
+    assert (shown["charges_minor"], shown["tax_minor"], shown["amount_minor"]) == (1000, 50, 1050)
+
+
 def test_quote_never_writes_even_when_session_activity_is_due(h, monkeypatch):
     instant = freeze_clock(monkeypatch)
     row = choose(h, save_plan(h))["subscription"]
@@ -153,19 +233,9 @@ def test_quote_never_writes_even_when_session_activity_is_due(h, monkeypatch):
     with transaction(engine, write=True) as db:
         session = db.scalar(select(m.Session).where(m.Session.identity_id == h.seed["identities"]["billing"]))
         session.last_active_at = instant - timedelta(minutes=2)
-    writes = []
-
-    def capture(_connection, _cursor, statement, _parameters, _context, _many):
-        if statement.lstrip().split()[0].upper() in {"INSERT", "UPDATE", "DELETE", "REPLACE"} or "FOR UPDATE" in statement:
-            writes.append(statement)
-
-    event.listen(engine, "before_cursor_execute", capture)
-    try:
+    with assert_no_writes(engine):
         assert quote(h, plan, row) == quote(h, plan, row)
         assert quote(h, plan, row, 409, subscription_revision=row["revision"] + 1) == "STALE_REVISION"
-    finally:
-        event.remove(engine, "before_cursor_execute", capture)
-    assert writes == []
     assert account(h) == before
     assert h.get("billing", "/api/billing")["subscription"] == row
 

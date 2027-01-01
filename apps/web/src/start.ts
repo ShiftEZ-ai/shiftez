@@ -13,7 +13,14 @@ import {SIGNED_OUT,runProviderRecoveryTab,showLogin,signInFor} from './sign_in.j
 import {lazy,warm} from './lazy.js';
 
 const app=lazy(()=>import('./app.js'));
-const publicSelfServe=lazy(()=>import('./self_serve.js'));
+function signup(){
+  endEarlyReads();
+  let token='';
+  if(location.pathname==='/verify-email'){
+    document.dispatchEvent(new CustomEvent('signup-verification',{detail:(value:string)=>{token=value;}}));
+  }
+  void lazy(()=>import('./self_serve.js')).load().then(m=>m.publicSelfServePage(token)).catch(appFailed);
+}
 /** The deployment's branding, read once per page load and never waited for: sign-in and start-up draw at once with what
  *  is shown (the generated names and the logo's empty place until it answers; unread or unreadable, the bundled ones). */
 const readBranding=()=>{
@@ -59,6 +66,8 @@ async function signIn(){
   await open(undefined,appInTime);
 }
 
+// If the classic script did not run, discard the secret and fail closed.
+if(location.pathname==='/verify-email'&&(location.hash||location.search))history.replaceState(null,'',location.pathname);
 applyTheme();
 // Every dropdown in the app opens the one searchable picker (picker.ts).
 enhanceSelects();
@@ -68,8 +77,7 @@ readBranding();
 // answers ends (READ_TIMEOUT) in the start-up failure screen with Retry.
 // Links that open their own page (an invitation, a password reset, an agent's request) are the app's, signed in or not.
 const ownPage=/^\/(?:invite|reset)\//.test(location.pathname)||!!parseConsentHash(location.hash)||new URLSearchParams(location.search).has(PREAUTH_QUERY);
-const publicPage=/^\/(?:signup|verify-email(?:\/|$)|onboarding(?:\/|$))/.test(location.pathname);
-if(publicPage)void publicSelfServe.load().then(m=>{endEarlyReads();m.publicSelfServePage();},appFailed);
+if(location.pathname==='/signup'||location.pathname==='/verify-email')signup();
 else if(ownPage)void open();
 else if(runProviderRecoveryTab())endEarlyReads();
 else void (hasSessionCookie()?open():signIn());

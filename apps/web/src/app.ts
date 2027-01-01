@@ -6,7 +6,7 @@ import {publishedPaper,nameOnce,ofTeam,timelineItems,notChecked,proofSaid,schedu
 import {calendarProtectionPanel,catalogueForm,workspaceForm,draftContextForm,shiftForm,relationshipForm,programmeEligibilityForm,policyForm,exceptionForm,availabilityForm,runBulk,openChange,openStaged,ruleReview,forms,bulkChanges,provideSheet,announcementReceipts,emailPanel,blueprintsPanel} from './openers.js';
 import {blueprintDriftBadge} from './blueprint_drift.js';
 import {lazy,preload,warm} from './lazy.js';
-import {noLimitNote,releasesCode,dimsCode,layoutsCode,yearCode,twoCode,billingCode,aiProviderCode,integrationsCode,signInConfigCode,organisationsCode,contextSwitcher} from './page_code.js';
+import {noLimitNote,releasesCode,dimsCode,layoutsCode,yearCode,twoCode,billingCode,aiProviderCode,integrationsCode,signInConfigCode,organisationsCode} from './page_code.js';
 import {RANKED_OFF,RANKED_TURNS} from './balance_goal.js';
 import {watchJob,watchedJobs,ownChange,serverNow,checkSessionOnReturn,sessionHolds,sessionInDoubt,SIGN_IN_UNCHECKED} from './api.js';
 import {SIGNED_OUT_AT,LEGACY_SIGNED_OUT_AT,SIGNED_OUT_KEYS,SESSION_CHANNELS,stored,store} from './storage_names.js';
@@ -1438,7 +1438,6 @@ function accountMenu(anchor:HTMLElement){
         ...(allowed('feedback')?[menuItem('Send feedback','message',()=>{close();openFeedback();},{},phoneQuery.matches?'':FEEDBACK_KEY),
           menuItem('My feedback','inbox',()=>{close();navigate('feedback');})]:[]),
         allowed('releases')?menuItem('What’s new','sparkle',()=>{close();navigate('releases');}):null,
-        menuItem('Switch organisation or department','layers',()=>{close();void contextSwitcher(anchor);}),
         menuItem(`About ${brand().app_name}`,'help',()=>{close();aboutDialog();}),
         me!.account?menuItem('Change password','lock',()=>{close();changePasswordDialog(me!.account!.username);}):null,
         el('hr',{class:'menu-sep'}),

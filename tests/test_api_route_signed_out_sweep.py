@@ -41,8 +41,6 @@ PUBLIC_ROUTES: dict[tuple[str, str], str] = {
     ("GET", "/"): "shell",
     ("GET", "/signup"): "shell",
     ("GET", "/verify-email"): "shell",
-    ("GET", "/verify-email/{token}"): "shell",
-    ("GET", "/onboarding"): "shell",
     ("GET", "/n/{token}"): "shell",
     ("GET", "/invite/{token}"): "shell",
     ("GET", "/reset/{token}"): "shell",

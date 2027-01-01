@@ -1,5 +1,17 @@
 import {loadingClock} from './loading_clock.js';
 
+// Run before any fetch or module (including route diagnostics). Only the exact mail fragment
+// is handed to start.ts, once. A query string can never supply or accompany a credential.
+const verifying = location.pathname === '/verify-email';
+if (verifying) {
+  const fragment = location.search ? '' : location.hash;
+  history.replaceState(null, '', location.pathname);
+  const token = /^#token=[^&]+$/.test(fragment) ? new URLSearchParams(fragment.slice(1)).get('token') : null;
+  if (token && /^[A-Za-z0-9_-]{20,256}$/.test(token)) document.addEventListener('signup-verification', event => {
+    (event as CustomEvent<(token: string) => void>).detail(token);
+  }, {once: true});
+}
+
 // The words and the line of the start-up screen wait 300 ms (loading.ts SHOW_AFTER), so a quick start never flashes them;
 // the logo does not wait (below). This script runs before the page's body and before the styles, which it would
 // otherwise wait for: without it nothing is marked and the screen shows at once.
@@ -10,7 +22,7 @@ setTimeout(() => document.documentElement.classList.remove('starting'), 300);
 // the account and the ways to sign in. The app takes each answer over once (api.ts earlyReply), only while the browser
 // still holds the cookies it was asked with. A link that opens its own page (app.ts accountLink) asks for neither. The
 // notice header is the contract's (api.ts clientHeaders), pinned by tests/test_web_loading.py.
-if (!/^\/(?:invite|reset)\//.test(location.pathname)) {
+if (!verifying && location.pathname !== '/signup' && !/^\/(?:invite|reset)\//.test(location.pathname)) {
   type Early = {reply: Promise<Response>, at: number, answered: number, stop: AbortController};
   const cookies = document.cookie, signedIn = /(?:^|[ -])rota_csrf=/.test(cookies);
   const client = /\/assets\/([^/]+)\/[^/]*$/.exec((document.currentScript as HTMLScriptElement | null)?.src ?? '')?.[1] ?? '';

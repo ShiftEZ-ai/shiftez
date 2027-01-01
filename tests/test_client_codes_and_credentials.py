@@ -29,10 +29,13 @@ def test_credential_links_are_redacted_before_they_are_remembered(client_modules
     expression = ("(m.recordError('GET /api/account-links/SENTINEL-A · no response','network'),"
                   "m.recordError(new Error('Failed https://example.test/calendar/SENTINEL-B.ics'),'console'),"
                   "m.recordRoute('#people'),"
+                  "globalThis.location={pathname:'/verify-email',hash:'#token=SENTINEL-D'},m.recordCurrentRoute(),"
+                  "m.recordRoute('#schedule'),"
                   "{errors:m.recentErrors().map(e=>e.message),routes:m.recentRoutes(),"
                   "text:m.redactCredentials('/invite/SENTINEL-C /reset/SENTINEL-D?x /api/calendar-feed')})")
     got = run(client_modules, 'feedback_context.js', expression)
     assert 'SENTINEL' not in json.dumps(got)
+    assert got['routes'] == ['#people']
     assert got['errors'] == ['GET /api/account-links/[redacted] · no response',
                              'Failed https://example.test/calendar/[redacted]']
     assert got['text'] == '/invite/[redacted] /reset/[redacted]?x /api/calendar-feed'

@@ -32,7 +32,9 @@ export function recordRoute(route:string){
   if(routes.at(-1)?.split('?')[0]===route.split('?')[0])routes.pop();
   routes.push(route);if(routes.length>FEEDBACK_LIMITS.recent_routes+1)routes.shift();
 }
-export const recordCurrentRoute=()=>recordRoute(location.hash.length>1?location.hash:'#home');
+// If startup.js failed or someone pasted a new fragment into an open verification page,
+// that fragment is still a credential and must never enter route diagnostics.
+export const recordCurrentRoute=()=>{if(location.pathname!=='/verify-email')recordRoute(location.hash.length>1?location.hash:'#home');};
 export const recentRoutes=():string[]=>[...routes];
 export function clearFeedbackContext(){errors.length=0;requests.length=0;routes.length=0;}
 

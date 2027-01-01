@@ -1,64 +1,62 @@
-"""Self-serve SaaS client contracts stay typed, lazy, and fail closed."""
-
+"""Run the public input guards against synthetic replies without starting the app."""
+import json
 from pathlib import Path
+import subprocess
+
+from .test_signup_policy import PUBLISHED
+
+CHECKS = Path(__file__).resolve().parents[1] / "apps/web/src/signup_policy.ts"
 
 
-ROOT = Path(__file__).resolve().parents[1]
-WEB = ROOT / "apps/web/src"
+def check(script):
+    code = (f"import * as client from {json.dumps(CHECKS.as_uri())};"
+            "import assert from 'node:assert/strict';" + script)
+    result = subprocess.run(["node", "--experimental-strip-types", "--input-type=module", "-e", code],
+                            capture_output=True, text=True, timeout=10)
+    assert result.returncode == 0, result.stderr
 
 
-def test_public_self_serve_routes_and_endpoint_gap_contract_are_explicit():
-    source = (WEB / "self_serve.ts").read_text(encoding="utf-8")
-    assert "SELF_SERVE_ENDPOINTS" in source
-    for endpoint in (
-        "/api/signup",
-        "/api/signup/verify",
-        "/auth/onboarding/complete",
-        "/api/context",
-        "/api/context/switch",
-    ):
-        assert endpoint in source
-    assert "endpointGap" in source
-    assert "publicSelfServePage" in source
-    assert "clearSessionState()" in source
-    assert "request<unknown>(SELF_SERVE_ENDPOINTS.signup" in source
-    assert "request<unknown>(SELF_SERVE_ENDPOINTS.verify" in source
-    assert "parseSignupAccepted" in source
-    assert "parseSignupVerification" in source
-    assert "admin_name" not in source.split("const payload:SignupPayload", 1)[1].split("const result", 1)[0]
-    assert "password" not in source.split("function signupPage", 1)[1].split("function tokenPage", 1)[0]
+def test_only_a_complete_published_policy_is_usable():
+    check(f"const policy={json.dumps(PUBLISHED)};" + r"""
+const valid=client.publishedPolicy;
+assert.equal(valid(policy),true);
+assert.equal(valid({...policy,week_start:6,verification_hours:168}),true);
+assert.equal(valid({...policy,verification_hours:1}),true);
+for(const key of Object.keys(policy)){
+  const copy={...policy};delete copy[key];
+  assert.equal(valid(copy),false,key);
+  assert.equal(valid({...policy,[key]:null}),false,key);
+}
+for(const value of [null,{},false,{available:false},{...policy,available:'true'},{...policy,available:1}])
+  assert.equal(valid(value),false);
+for(const key of ['terms','privacy']){
+  for(const item of [false,4,'','new version','x'.repeat(81),'bad\x00'])
+    assert.equal(valid({...policy,[key+'_version']:item}),false);
+  for(const item of [false,4,'','/relative','http://a.test','https:///x','https://a.test:0','https://a.test:65536',
+                     'https://a.test?q','https://x@y.test','https://a.test/#a','javascript:alert(1)','https://a.test/a b'])
+    assert.equal(valid({...policy,[key+'_url']:item}),false,item);
+}
+for(const week_start of [-1,7,1.5,'0',false])assert.equal(valid({...policy,week_start}),false);
+for(const verification_hours of [0,169,0.5,'12',true])assert.equal(valid({...policy,verification_hours}),false);
+""")
 
 
-def test_signup_shell_routes_are_explicit_and_share_the_csp_shell():
-    main = (ROOT / "apps/api/main.py").read_text(encoding="utf-8")
-    assert '@app.get("/signup")' in main
-    assert '@app.get("/verify-email")' in main
-    assert '@app.get("/verify-email/{token}")' in main
-    assert '@app.get("/onboarding")' in main
-    assert "return await index()" in main
-
-
-def test_public_routes_bypass_authenticated_app_and_context_switcher_is_lazy():
-    start = (WEB / "start.ts").read_text(encoding="utf-8")
-    page_code = (WEB / "page_code.ts").read_text(encoding="utf-8")
-    app = (WEB / "app.ts").read_text(encoding="utf-8")
-    assert "const publicPage=/^\\/(?:signup|verify-email(?:\\/|$)|onboarding(?:\\/|$))/" in start
-    assert "publicSelfServe.load()" in start
-    assert "selfServeCode=lazy(()=>import('./self_serve.js'))" in page_code
-    assert "selfServeCode.opens('contextSwitcher')" in page_code
-    assert "Switch organisation or department" in app
-    assert "href:'/signup'" in (WEB / "sign_in.ts").read_text(encoding="utf-8")
-
-
-def test_context_normalisation_drops_inaccessible_or_malformed_rows():
-    source = (WEB / "self_serve.ts").read_text(encoding="utf-8")
-    # The implementation only accepts server rows with both ids and display names.
-    assert "if(!id||!name||!Array.isArray(departments))continue;" in source
-    assert "if(departmentId&&departmentName)safeDepartments.push" in source
-
-
-def test_security_essentials_are_phone_capable_and_context_is_not_a_name_fallback():
-    source = (WEB / "self_serve.ts").read_text(encoding="utf-8")
-    assert "'data-route-scope':'phone'" in source
-    assert "me.department.name" not in source
-    assert "me.organisation.name" not in source
+def test_only_exact_local_invites_can_follow_promotion():
+    check(r"""
+const origin='https://local.test',spent='s'.repeat(43),path='/invite/'+'a'.repeat(43);
+const id='00000000-0000-4000-8000-000000000001';
+const result={status:'promoted',organisation_id:id,department_id:id};
+const invite=(admin_invite_link,extra)=>client.adminInvitation({...result,admin_invite_link,...extra},origin,spent);
+assert.equal(invite(origin+path),path);
+assert.equal(invite(path),path);
+for(const link of [null,42,undefined,'',origin+'/reset/'+spent,'/invite/'+spent,origin+'.evil.test'+path,
+                   origin+'@evil.test'+path,'//local.test'+path,'http://local.test'+path,origin+path+'/',
+                   path+'#',path+'?',origin+'/bad/..'+path,origin+'\\'+path,path+'%2f',path.slice(0,-1)])
+  assert.equal(invite(link),null,link);
+for(const bad of [{organisation_id:null},{department_id:'test'},{status:'pending'}])assert.equal(invite(path,bad),null);
+const accepted={signup_id:id,status:'pending',expires_at:'2027-01-01T00:00:00Z'};
+assert.equal(client.accepted(accepted),true);
+assert.equal(client.accepted({...accepted,status:'already_pending'}),true);
+for(const bad of [{signup_id:0},{status:['pending']},{expires_at:null},{expires_at:'not a date'}])
+  assert.equal(client.accepted({...accepted,...bad}),false);
+""")

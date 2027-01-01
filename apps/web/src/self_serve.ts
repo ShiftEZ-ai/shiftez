@@ -1,159 +1,116 @@
-import {ApiError,clearSessionState,get,request} from './api.js';
-import {brand,documentTitle} from './brand.js';
-import {button,el,note,popover,signedOutCard} from './dom.js';
+import {ApiError,request} from './api.js';
+import {documentTitle} from './brand.js';
+import {check,el,field,note,plural,select,signedOutCard,timeZoneChoices,WEEKDAYS} from './dom.js';
+import type {OrganisationSignupAccepted,OrganisationSignupInput,OrganisationSignupVerification,OrganisationSignupVerificationInput} from './generated.js';
+import {busy,READ_TIMEOUT,skeleton} from './loading.js';
+import {accepted,adminInvitation} from './signup_policy.js';
+import {signupPolicy} from './sign_in.js';
 
-/** Public self-serve endpoints are backed by the platform-owned signup contract.
- * The server remains authoritative for uniqueness, abuse limits, tenant ownership, and verification state. */
-export const SELF_SERVE_ENDPOINTS=Object.freeze({
-  signup:'/api/signup',
-  verify:'/api/signup/verify',
-  onboarding:'/auth/onboarding/complete',
-  contexts:'/api/context',
-  switchContext:'/api/context/switch',
+const stale=(e:unknown)=>e instanceof ApiError&&e.code==='SIGNUP_CONSENT_STALE';
+const disabled=(e:unknown)=>e instanceof ApiError&&['SIGNUP_DISABLED','TRIAL_UNAVAILABLE'].includes(e.code);
+const changed='The terms or privacy policy changed. Review and accept both again to get a new link.';
+const post=(body:OrganisationSignupInput|OrganisationSignupVerificationInput):RequestInit=>({
+  method:'POST',body:JSON.stringify(body),redirect:'error',signal:AbortSignal.timeout(READ_TIMEOUT),
 });
 
-type SignupPayload={
-  email:string;
-  display_name:string;
-  organisation_name:string;
-  department_name:string;
-  timezone:string;
-  week_start:6;
-  terms_version:string;
-  privacy_version:string;
-};
-type SignupAccepted={signup_id:string;status:'pending'|'already_pending';expires_at:string};
-type SignupVerification={organisation_id:string;department_id:string;status:'promoted'};
-type PublicResult={next?:unknown};
-type ContextDepartment={id:string;name:string};
-type ContextOrganisation={id:string;name:string;departments:ContextDepartment[]};
-export type AccessibleContexts={organisations:ContextOrganisation[];current?:{organisation_id?:unknown;department_id?:unknown}};
+const heading=el('h1',{tabindex:-1});
+const panel=el('div');
 
-const objectOf=(value:unknown):Record<string,unknown>|null=>value&&typeof value==='object'&&!Array.isArray(value)?value as Record<string,unknown>:null;
-const textOf=(value:unknown)=>typeof value==='string'&&value.trim()?value.trim():'';
-const uuid=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const invalidResponse=(name:string)=>new ApiError('SCHEMA_INVALID',`The service returned an invalid ${name} response.`,502);
-const parseSignupAccepted=(value:unknown):SignupAccepted=>{
-  const body=objectOf(value),id=textOf(body?.signup_id),status=body?.status,expires=textOf(body?.expires_at);
-  if(!uuid.test(id)||!['pending','already_pending'].includes(String(status))||!expires||Number.isNaN(Date.parse(expires)))throw invalidResponse('signup');
-  return {signup_id:id,status:status as SignupAccepted['status'],expires_at:expires};
-};
-const parseSignupVerification=(value:unknown):SignupVerification=>{
-  const body=objectOf(value),organisationId=textOf(body?.organisation_id),departmentId=textOf(body?.department_id);
-  if(!uuid.test(organisationId)||!uuid.test(departmentId)||body?.status!=='promoted')throw invalidResponse('verification');
-  return {organisation_id:organisationId,department_id:departmentId,status:'promoted'};
-};
-const sameOriginPath=(value:unknown)=>{const path=textOf(value);return path.startsWith('/')&&!path.startsWith('//')&&/^\/(?:onboarding|signup)(?:[/?]|$)/.test(path)?path:'';};
-
-/** Only server-provided accessible rows are shown. Malformed or absent rows fail closed. */
-export function normaliseContexts(value:unknown):AccessibleContexts|null{
-  const body=objectOf(value),rows=body?.organisations;
-  if(!Array.isArray(rows))return null;
-  const organisations:ContextOrganisation[]=[];
-  for(const raw of rows){
-    const row=objectOf(raw),id=textOf(row?.id),name=textOf(row?.name),departments=row?.departments;
-    if(!id||!name||!Array.isArray(departments))continue;
-    const safeDepartments:ContextDepartment[]=[];
-    for(const rawDepartment of departments){
-      const department=objectOf(rawDepartment),departmentId=textOf(department?.id),departmentName=textOf(department?.name);
-      if(departmentId&&departmentName)safeDepartments.push({id:departmentId,name:departmentName});
-    }
-    organisations.push({id,name,departments:safeDepartments});
-  }
-  if(!organisations.length)return null;
-  const current=objectOf(body?.current);
-  return {organisations,current:current?{organisation_id:current.organisation_id,department_id:current.department_id}:undefined};
+function show(title:string,...content:HTMLElement[]){
+  documentTitle(title);
+  heading.textContent=title;
+  panel.replaceChildren(...content);
+  heading.focus();
 }
 
-const endpointGap=(path:string,error:unknown)=>error instanceof ApiError&&[404,405,501].includes(error.status)
-  ?note(`This feature is not enabled on this deployment yet (${path}). Contact an administrator.`, 'warning')
-  :null;
-const failure=(action:string,error:unknown)=>{
-  const gap=endpointGap(action,error);if(gap)return gap;
-  return note(error instanceof ApiError&&error.status===429?'Too many attempts. Try again later.':`Couldn’t ${action}. Check the form and try again.`,'error');
-};
-const input=(label:string,type:'text'|'email'|'password',autocomplete:string,required=true)=>{
-  const id=`self-serve-${label.toLowerCase().replace(/[^a-z0-9]+/g,'-')}`;
-  const field=el('div',{class:'field'},el('label',{for:id},label));
-  const control=el('input',{id,type,autocomplete,required}) as HTMLInputElement;field.append(control);
-  return {field,control};
-};
-const card=(heading:string,...children:Node[])=>signedOutCard(undefined,el('h1',{},heading),...children);
-const publicFrame=(heading:string,content:HTMLElement)=>{
-  documentTitle(heading);
-  const root=document.getElementById('app');if(!root)return null;
-  const main=el('main',{id:'main',class:'login-layout','data-route-scope':'phone'},el('section',{class:'login-form-wrap'},content));root.replaceChildren(main);return main;
-};
-const submitState=(submit:HTMLButtonElement,on:boolean,words='Working…')=>{submit.disabled=on;submit.setAttribute('aria-busy',String(on));if(on)submit.dataset.before=submit.textContent||'';submit.textContent=on?words:(submit.dataset.before||submit.textContent||'');};
-const safeRedirect=(value:unknown)=>{const path=sameOriginPath(value);if(path)location.assign(path);};
-
-function signupPage(){
-  const organisation=input('Organisation name','text','organization',true),department=input('First department name','text','organization',true),admin=input('Your name','text','name',true),email=input('Email','email','email',true);
-  const status=el('div',{'aria-live':'polite'}),submit=el('button',{type:'submit',class:'button primary'},'Create organisation') as HTMLButtonElement;
-  const form=el('form',{},organisation.field,department.field,admin.field,email.field,status,submit);
-  form.addEventListener('submit',async event=>{event.preventDefault();status.replaceChildren();submitState(submit,true,'Creating…');
+function verification(token:string){
+  const failed=(message:string)=>show('Email verification',note(message,'error'));
+  const renew=(message:string)=>show('Email verification',note(message,'warning'),
+    el('a',{class:'button primary',href:'/signup'},'Request a new link'));
+  if(!token){renew('This link is incomplete. Open the full link in your email.');return;}
+  const verify=el('button',{type:'button',class:'button primary'},'Verify email');
+  show('Verify your email',verify);
+  // A lost response can mean the organisation already exists. Never replay this submission.
+  verify.addEventListener('click',async()=>{
+    const end=busy(verify,'Verifying…');
     try{
-      const timezone=Intl.DateTimeFormat().resolvedOptions().timeZone||'UTC';
-      const payload:SignupPayload={organisation_name:organisation.control.value.trim(),department_name:department.control.value.trim(),display_name:admin.control.value.trim(),email:email.control.value.trim(),timezone,week_start:6,terms_version:'terms-v1',privacy_version:'privacy-v1'};
-      parseSignupAccepted(await request<unknown>(SELF_SERVE_ENDPOINTS.signup,{method:'POST',body:JSON.stringify(payload)}));
-      status.replaceChildren(note('Signup request accepted. Check your email to verify the address.','success'));
-    }catch(error){status.replaceChildren(failure(SELF_SERVE_ENDPOINTS.signup,error));}finally{submitState(submit,false);}
-  });
-  return card('Create your organisation',el('p',{},'Set up a secure workspace and become its first administrator.'),form);
+      const result=await request<OrganisationSignupVerification>('/api/signup/verify',post({token}));
+      const path=adminInvitation(result,location.origin,token);
+      if(path)location.replace(path);
+      else failed('The account invitation is missing or invalid. Contact support for a new invitation.');
+    }catch(e){
+      if(stale(e))renew(changed);
+      else if(disabled(e))unavailable();
+      else if(e instanceof ApiError&&e.code==='SIGNUP_TOKEN_USED')failed('This link has already been used. Sign in or contact support.');
+      else if(e instanceof ApiError&&['SIGNUP_TOKEN_EXPIRED','SIGNUP_TOKEN_INVALID'].includes(e.code))renew('This link has expired or is invalid.');
+      else failed('We couldn’t confirm verification. Contact support before trying again.');
+    }finally{await end();}
+  },{once:true});
 }
 
-function tokenPage(token:string){
-  const status=el('div',{'aria-live':'polite'}),submit=el('button',{type:'submit',class:'button primary'},'Verify email') as HTMLButtonElement;
-  const form=el('form',{},status,submit);
-  form.addEventListener('submit',async event=>{event.preventDefault();status.replaceChildren();submitState(submit,true,'Verifying…');
-    try{parseSignupVerification(await request<unknown>(SELF_SERVE_ENDPOINTS.verify,{method:'POST',body:JSON.stringify({token})}));status.replaceChildren(note('Email verified. Continue with first-admin onboarding.','success'));safeRedirect(`/onboarding?token=${encodeURIComponent(token)}`);}
-    catch(error){status.replaceChildren(failure(SELF_SERVE_ENDPOINTS.verify,error));}finally{submitState(submit,false);}
-  });
-  return card('Verify your email',el('p',{},'Verify the address for this organisation before creating its first-admin workspace.'),form);
+function consent(label:string,url:string){
+  const box=check('I accept the '+label);
+  box.input.required=true;
+  box.input.autocomplete='off';
+  const link=el('a',{href:url,target:'_blank',rel:'noopener noreferrer'},'Read '+label);
+  return {input:box.input,wrap:el('div',{},link,box.wrap)};
 }
 
-function onboardingPage(token:string){
-  const admin=input('Admin display name','text','name',true),department=input('First department name','text','organization',true),status=el('div',{'aria-live':'polite'}),submit=el('button',{type:'submit',class:'button primary'},'Complete onboarding') as HTMLButtonElement;
-  const form=el('form',{},admin.field,department.field,status,submit);
-  form.addEventListener('submit',async event=>{event.preventDefault();status.replaceChildren();submitState(submit,true,'Saving…');
-    try{const result=await request<PublicResult>(SELF_SERVE_ENDPOINTS.onboarding,{method:'POST',body:JSON.stringify({token,admin_name:admin.control.value.trim(),department_name:department.control.value.trim()})});status.replaceChildren(note('Onboarding is complete. You can now sign in.','success'));safeRedirect(result.next||'/');}
-    catch(error){status.replaceChildren(failure(SELF_SERVE_ENDPOINTS.onboarding,error));}finally{submitState(submit,false);}
-  });
-  return card('Finish first-admin onboarding',el('p',{},'Choose the first department and the name colleagues will see.'),form);
+function unavailable(){
+  show('Signup unavailable',note('Organisation signup is unavailable. Try again later.','warning'));
 }
 
-/** Entry used by start.ts for signed-out public routes. */
-export function publicSelfServePage(){
-  const path=location.pathname.replace(/\/+$/,'')||'/',parts=path.split('/').filter(Boolean),query=new URLSearchParams(location.search);
-  const content=parts[0]==='signup'?signupPage():parts[0]==='verify-email'?tokenPage(parts[1]||query.get('token')||''):parts[0]==='onboarding'?onboardingPage(query.get('token')||''):card('Page unavailable',note('That self-serve link is missing or no longer valid.','warning'));
-  publicFrame(parts[0]==='signup'?'Create your organisation':parts[0]==='verify-email'?'Verify your email':parts[0]==='onboarding'?'Finish onboarding':'Page unavailable',content);
-}
+export async function publicSelfServePage(token:string,previous?:OrganisationSignupInput){
+  if(!previous){
+    const card=signedOutCard(undefined,heading,panel,el('a',{class:'button secondary',href:'/'},'Go to sign-in'));
+    document.querySelector('#app')!.replaceChildren(el('main',{id:'main',class:'login-layout'},
+      el('section',{class:'login-form-wrap'},card)));
+  }
+  const verifying=location.pathname==='/verify-email';
+  const title=verifying?'Verify your email':'Create your organisation';
+  show(title,skeleton('lines','Loading signup…'));
+  const policy=await signupPolicy();
+  if(!policy){unavailable();return;}
+  if(verifying){verification(token);return;}
 
-const contextButton=(organisation:ContextOrganisation,department:ContextDepartment,selected:boolean,close:()=>void,status:HTMLElement)=>{
-  const b=el('button',{type:'button',class:'context-choice',role:'option','aria-selected':String(selected)},el('strong',{},organisation.name),el('small',{},department.name)) as HTMLButtonElement;
-  b.addEventListener('click',async()=>{b.disabled=true;status.replaceChildren(note('Switching context…','info'));
-    try{await request(SELF_SERVE_ENDPOINTS.switchContext,{method:'POST',body:JSON.stringify({organisation_id:organisation.id,department_id:department.id})});
-      // A context switch changes every tenant-scoped read, cache, and live binding. Reload only after the server confirms it.
-      clearSessionState();close();location.reload();
-    }catch(error){b.disabled=false;status.replaceChildren(endpointGap(SELF_SERVE_ENDPOINTS.switchContext,error)||failure(SELF_SERVE_ENDPOINTS.switchContext,error));}
-  });
-  return b;
-};
-
-/** Account-menu opener. It renders only contexts returned by the server and never falls back to the current org/dept names. */
-export function contextSwitcher(anchor:HTMLElement){
-  popover(anchor,(panel,close)=>{
-    const status=el('div',{'aria-live':'polite'},note('Loading accessible contexts…','info'));
-    panel.append(el('div',{class:'popover-head'},el('strong',{},'Switch organisation or department')),status);
-    void get<unknown>(SELF_SERVE_ENDPOINTS.contexts).then(raw=>{
-      const data=normaliseContexts(raw);if(!data){status.replaceChildren(note('No accessible organisation or department contexts were returned.','warning'));return;}
-      const list=el('div',{class:'context-choices',role:'listbox','aria-label':'Accessible organisation and department contexts'});
-      let count=0;for(const organisation of data.organisations)for(const department of organisation.departments){
-        const selected=String(data.current?.organisation_id||'')===organisation.id&&String(data.current?.department_id||'')===department.id;
-        list.append(contextButton(organisation,department,selected,close,status));count++;
+  const organisation=field('Organisation name','text',previous?.organisation_name,{required:true,autocomplete:'organization'});
+  const department=field('First department name','text',previous?.department_name,{required:true,autocomplete:'off'});
+  const admin=field('Your name','text',previous?.display_name,{required:true,autocomplete:'name'});
+  const email=field('Email','email',previous?.email,{required:true,autocomplete:'email'});
+  const local=previous?.timezone||Intl.DateTimeFormat().resolvedOptions().timeZone||'UTC';
+  const timezone=select('Time zone',timeZoneChoices(local),local);
+  const terms=consent('terms of use',policy.terms_url),privacy=consent('privacy policy',policy.privacy_url);
+  const error=el('div',{id:'login-error','aria-live':'assertive'});
+  const submit=el('button',{type:'submit',class:'button primary'},'Send verification email');
+  const form=el('form',{},previous?note(changed,'warning'):null,organisation.wrap,department.wrap,admin.wrap,email.wrap,
+    timezone.wrap,el('span',{class:'hint'},'Week starts on '+WEEKDAYS[policy.week_start]),terms.wrap,privacy.wrap,error,submit);
+  show(title,form);
+  form.addEventListener('submit',async event=>{
+    event.preventDefault();
+    if(submit.disabled||!form.reportValidity()||!terms.input.checked||!privacy.input.checked)return;
+    const payload:OrganisationSignupInput={
+      organisation_name:organisation.input.value.trim(),department_name:department.input.value.trim(),
+      display_name:admin.input.value.trim(),email:email.input.value.trim(),timezone:timezone.input.value,
+      week_start:policy.week_start,terms_version:policy.terms_version,privacy_version:policy.privacy_version,
+      accepted_terms:true,accepted_privacy:true,
+    };
+    error.replaceChildren();
+    const end=busy(submit,'Sending…');
+    try{
+      const reply=await request<OrganisationSignupAccepted>('/api/signup',post(payload));
+      if(!accepted(reply))throw new Error();
+      show('Check your email',note(reply.status==='already_pending'?'Use the link we already sent to verify your address.':
+        `Verify your address within ${plural(policy.verification_hours,'hour')} to finish setting up your organisation.`,'success'));
+    }catch(e){
+      if(stale(e)){await publicSelfServePage('',payload);return;}
+      if(disabled(e)){
+        unavailable();return;
       }
-      if(!count)status.replaceChildren(note('No accessible organisation or department contexts were returned.','warning'));else{status.replaceChildren();panel.append(list);}
-    }).catch(error=>status.replaceChildren(endpointGap(SELF_SERVE_ENDPOINTS.contexts,error)||failure(SELF_SERVE_ENDPOINTS.contexts,error)));
-  },{label:'Switch organisation or department',placement:'above-start'});
+      error.replaceChildren(note(e instanceof ApiError&&e.code==='SIGNUP_DELIVERY_UNAVAILABLE'?
+        'We couldn’t confirm email delivery. Check your inbox before requesting another link.':
+        e instanceof ApiError&&e.status===503?'The service is unavailable. Try again later.':
+        e instanceof ApiError&&e.status===429?'Too many attempts. Try again later.':
+        e instanceof ApiError&&e.status===422?'Check the names, email address and time zone.':'We couldn’t confirm delivery. Check your inbox before trying again.','error'));
+    }finally{await end();}
+  });
 }
-

@@ -4,11 +4,19 @@
 import {signedOutCard,el,field,select,check,button,note,iconButton,type Field,readFailed,avatar} from './dom.js';
 import {rememberedAccount,forgetAccount,signingInAs} from './account_memory.js';
 import {providerRecoveryLink,providerRecoveryStart,providerRecoveryTab,rememberProviderRecovery,providerRecoveryChannel,finishProviderRecovery,type ProviderRecoveryResult} from './signin_recovery.js';
-import {oidcDepartments,oidcChoose,oidcCancel,get,login,ApiError,sessionKey,identify,SIGN_IN_UNCHECKED} from './api.js';
+import {oidcDepartments,oidcChoose,oidcCancel,request,get,login,ApiError,sessionKey,identify,SIGN_IN_UNCHECKED} from './api.js';
 import {brand,documentTitle} from './brand.js';
 import {busy,stillLoading,working} from './loading.js';
 import {coverPage} from './signin_cover.js';
+import {publishedPolicy} from './signup_policy.js';
+import type {OrganisationSignupPolicy} from './generated.js';
 import {writeAddress} from './routes.js';
+/** A missing endpoint, unreadable reply or disabled deployment must never advertise signup. */
+export async function signupPolicy(){
+  const policy=await request<OrganisationSignupPolicy>('/api/signup/policy',{quiet:true,redirect:'error'}).catch(()=>null);
+  return publishedPolicy(policy)?policy:null;
+}
+
 export interface SignInHost{
   /** Signed in: start the app over the card. */boot:(card?:HTMLElement|null)=>Promise<void>;
   bootFailure:(error:unknown,retry:()=>void)=>void;
@@ -325,7 +333,9 @@ export async function showLogin(reason='',resume='',again=false,typed=''){
   // The session waits for the organisation to be active again; on a shared computer its holder can end it now.
   if(reason===SIGNED_OUT.ORGANISATION_PAUSED)formWrap.append(button('Sign out',()=>host.signOut(),'secondary'));
   if(!config.institutional_login&&!passwords)formWrap.append(note('Identity integration is not configured. Contact the institutional operator.','error'));
-  if(!resume)formWrap.append(el('p',{class:'login-signup'},el('a',{href:'/signup'},'Create an organisation')));
+  if(!resume)void signupPolicy().then(policy=>{
+    if(policy&&formWrap.isConnected)formWrap.append(el('a',{class:'button secondary',href:'/signup'},'Create an organisation'));
+  });
 
   if(resume)showResumeDialog(formWrap,resume);
   else root.replaceChildren(el('main',{id:'main',class:'login-layout'},el('section',{class:'login-form-wrap'},formWrap)));

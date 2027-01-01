@@ -53,8 +53,11 @@ def install_grant(h, role="staff", *, enabled=True, scopes=frozenset({EMPLOYEE_R
         require(enabled, "AGENT_ACCESS_OFF", "Agent access is off for this department", 403)
         return grant
 
+    def record(holder, evidence):
+        audit.append((holder, evidence.tool, evidence.outcome, evidence.correlation_id, evidence))
+
     h.app.state.settings = replace(h.app.state.settings, agent_access_enabled=True)
-    h.app.state.agent_backend = transport.AgentBackend(resolve, lambda *row: audit.append(row))
+    h.app.state.agent_backend = transport.AgentBackend(resolve, record)
     return grant, audit
 
 
@@ -109,16 +112,21 @@ def failure(result):
     return json.loads(result["content"][0]["text"])
 
 
-def test_live_grant_uses_the_bound_route_and_records_call_metadata(h, tmp_path):
+def test_live_grant_uses_the_bound_route_and_records_call_metadata(h, tmp_path, monkeypatch):
     enable(h, tmp_path)
     access = tokens_for(h)["access_token"]
     response = call(h, "find_colleague", headers={"Authorization": f"Bearer {access}", "Origin": ""})
     assert response.status_code == 403
     client = TestClient(h.app, base_url=h.settings.public_origin)
+    ticks = iter((1_000_000, 25_500_000))
+    monkeypatch.setattr(transport, "monotonic_ns", lambda: next(ticks))
     response = client.post(AGENT_PATH, headers={
+        "X-Correlation-Id": "1" * 24, "X-Trace-Id": "private@example.test",
+        "traceparent": f"00-{'2' * 32}-{'3' * 16}-01",
         "Authorization": f"Bearer {access}", "Accept": "application/json, text/event-stream",
         "MCP-Protocol-Version": LEGACY_PROTOCOL_VERSION,
-    }, json={"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "find_colleague"}})
+    }, json={"jsonrpc": "2.0", "id": "private@example.test", "method": "tools/call",
+             "params": {"name": "find_colleague"}})
     assert response.status_code == 200
     assert response.json()["result"]["structuredContent"] == h.get("staff", "/api/directory")
     with transaction(h.app.state.engine) as db:
@@ -127,6 +135,44 @@ def test_live_grant_uses_the_bound_route_and_records_call_metadata(h, tmp_path):
         assert (audit.organisation_id, audit.client_id) == (grant.organisation_id, grant.client_id)
         assert (audit.tool, audit.outcome, audit.correlation_id) == (
             "find_colleague", "OK", response.headers["x-correlation-id"])
+        assert audit.correlation_id != "1" * 24
+        assert (audit.transport_status, audit.downstream_status, audit.elapsed_ms, audit.error_code) == (
+            200, 200, 24, None)
+    row, = h.get("auditor", "/api/agent-calls")["calls"]
+    assert (row["transport_status"], row["downstream_status"], row["elapsed_ms"], row["error_code"]) == (
+        200, 200, 24, None)
+    assert row["correlation_id"] == response.headers["x-correlation-id"]
+    for private in (access, "private@example.test", "2" * 32):
+        assert private not in json.dumps(row)
+
+
+def test_live_error_diagnostics_use_server_classification_only(h, tmp_path, monkeypatch):
+    enable(h, tmp_path)
+    access = tokens_for(h)["access_token"]
+    route = tool_routes(h.app.routes)["find_colleague"].route
+
+    async def refuse(scope, receive, send):
+        raise transport.Problem(503, "PRIVATE_CODE", "private@example.test", {"token": "private detail"})
+
+    monkeypatch.setattr(route, "app", refuse)
+    headers = {"Authorization": f"Bearer {access}"}
+    refused = call(h, "find_colleague", headers=headers)
+    assert failure(refused.json()["result"])["code"] == "PRIVATE_CODE"
+    invalid = call(h, "find_colleague", {"code": "PRIVATE_ARGUMENT"}, headers=headers)
+    assert invalid.json()["error"]["code"] == -32602
+    expected = {
+        refused.headers["x-correlation-id"]: (200, 503, "DOWNSTREAM_ERROR"),
+        invalid.headers["x-correlation-id"]: (200, None, "INVALID_PARAMS"),
+    }
+    with transaction(h.app.state.engine) as db:
+        assert {row.correlation_id: (row.transport_status, row.downstream_status, row.error_code)
+                for row in db.scalars(select(m.AgentCall))} == expected
+    rows = h.get("admin", "/api/agent-calls")["calls"]
+    assert {row["correlation_id"]: (row["transport_status"], row["downstream_status"], row["error_code"])
+            for row in rows} == expected
+    assert all(row["outcome"] == row["error_code"] and row["elapsed_ms"] >= 0 for row in rows)
+    for private in (access, "PRIVATE_CODE", "private@example.test", "private detail", "PRIVATE_ARGUMENT"):
+        assert private not in json.dumps(rows)
 
 
 def test_available_methods_and_both_stateless_protocol_revisions(h):
@@ -275,11 +321,14 @@ def test_off_or_unlinked_grant_and_scope_refusal(h):
     challenge = rpc(h, "ping").headers["www-authenticate"]
     assert 'error="invalid_token"' in challenge
     assert f'scope="{EMPLOYEE_READ}"' in challenge
-    install_grant(h, scopes=frozenset())
+    _, audit = install_grant(h, scopes=frozenset())
     assert rpc(h, "tools/list").json()["result"]["tools"] == []
     denied = call(h, "find_colleague")
     assert denied.status_code == 403 and 'error="insufficient_scope"' in denied.headers["www-authenticate"]
     assert f'scope="{EMPLOYEE_READ}"' in denied.headers["www-authenticate"]
+    evidence = audit[0][4]
+    assert (evidence.transport_status, evidence.downstream_status, evidence.error_code) == (
+        403, None, "INSUFFICIENT_SCOPE")
 
 
 def test_tool_schema_file_matches_routes_and_rejects_missing_model(h, monkeypatch):
@@ -360,7 +409,10 @@ def test_tool_read_timeout_matches_the_screen_and_is_audited(h, monkeypatch):
     assert response.status_code == 200
     result = response.json()["result"]
     assert failure(result) == expected
-    assert [row[1:] for row in audit] == [
+    assert audit[0][4].transport_status == 200
+    assert audit[0][4].downstream_status == 503
+    assert audit[0][4].error_code == s.DATABASE_READ_TIMEOUT
+    assert [row[1:4] for row in audit] == [
         ("find_colleague", s.DATABASE_READ_TIMEOUT, response.headers["x-correlation-id"])]
 
 
@@ -556,3 +608,5 @@ def test_invalid_tool_arguments_still_count_toward_the_call_limit(h, monkeypatch
     denied = call(h, "find_colleague").json()["result"]
     assert failure(denied)["code"] == "RATE_LIMITED"
     assert [row[2] for row in audit] == ["INVALID_PARAMS", "RATE_LIMITED"]
+    assert [(row.transport_status, row.downstream_status, row.error_code) for *_, row in audit] == [
+        (200, None, "INVALID_PARAMS"), (200, None, "RATE_LIMITED")]

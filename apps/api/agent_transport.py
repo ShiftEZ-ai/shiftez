@@ -4,6 +4,8 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from functools import cache
 import json
+import re
+from time import monotonic_ns
 from urllib.parse import urlencode, urlsplit
 
 from fastapi import Request
@@ -16,7 +18,7 @@ from starlette.routing import Match
 
 from packages.contracts.agent_access import AGENT_PATH, EMPLOYEE_READ
 from packages.contracts.agent_tools import INSTRUCTIONS, LEGACY_PROTOCOL_VERSION, PROTOCOL_VERSION, PROTOCOL_VERSIONS, TOOLS
-from packages.contracts.schemas import BRANDING_DEFAULTS, DATABASE_WRITER_BUSY
+from packages.contracts.schemas import AGENT_CALL_ERROR_CODES, BRANDING_DEFAULTS, DATABASE_WRITER_BUSY
 from . import models as m
 from .agent_tools import ToolRoute, tool_routes
 from .db import bind_organisation, transaction
@@ -34,11 +36,25 @@ ACCEPTED = {"application/json", "text/event-stream"}
 SERVER_INFO = {"name": BRANDING_DEFAULTS["app_name"], "version": __version__}
 
 
+@dataclass
+class CallAudit:
+    tool: str
+    correlation_id: str
+    transport_status: int | None = None
+    downstream_status: int | None = None
+    elapsed_ms: int | None = None
+    error_code: str | None = "INTERNAL_ERROR"
+
+    @property
+    def outcome(self):
+        return self.error_code or "OK"
+
+
 @dataclass(frozen=True)
 class AgentBackend:
     """The live token and audit interfaces also accept synthetic grants in tests."""
     authenticate: Callable[[Request], AgentGrant]
-    audit_call: Callable[[AgentGrant, str, str, str], None]
+    audit_call: Callable[[AgentGrant, CallAudit], None]
 
 
 def read_actor(request, write):
@@ -140,7 +156,7 @@ def _transport_error(request, request_id, method, params):
     return False, None
 
 
-async def _dispatch(request, dispatcher, tool: ToolRoute, grant: AgentGrant, path, query):
+async def _dispatch(request, dispatcher, tool: ToolRoute, grant: AgentGrant, path, query, audit):
     origin = urlsplit(request.app.state.settings.public_origin)
     scope = {
         "type": "http", "asgi": {"version": "3.0", "spec_version": "2.4"},
@@ -149,26 +165,27 @@ async def _dispatch(request, dispatcher, tool: ToolRoute, grant: AgentGrant, pat
         "query_string": urlencode(query).encode("ascii"),
         "headers": [(b"host", origin.netloc.encode("ascii"))],
         "app": request.app,
-        "state": {"correlation_id": request.state.correlation_id, "database": request.state.database},
+        "state": {"correlation_id": audit.correlation_id, "database": request.state.database},
         GRANT_CONTEXT: (grant, tool.route),
     }
     matched = next((route for route in request.app.routes if route.matches(scope)[0] == Match.FULL), None)
     require(matched is tool.route, "FORBIDDEN", "The tool has no matching read route", 403)
     chunks = []
-    status = None
 
     async def receive():
         return {"type": "http.request", "body": b"", "more_body": False}
 
     async def send(message):
-        nonlocal status
         if message["type"] == "http.response.start":
             status = message["status"]
+            if isinstance(status, int) and 100 <= status <= 599:
+                audit.downstream_status = status
         elif message["type"] == "http.response.body":
             chunks.append(message.get("body", b""))
 
     await dispatcher(scope, receive, send)
-    return status, json.loads(b"".join(chunks))
+    # Only the internal exception handler's classification is evidence. A response body can echo input.
+    return scope["state"].get("error_code"), json.loads(b"".join(chunks))
 
 
 def _tool_result(payload, *, failed=False):
@@ -190,49 +207,66 @@ def _limits(app, actor):
             60, "Too many agent requests for this department")
 
 
+async def _invoke(request, dispatcher, tool, grant, request_id, params, modern, audit):
+    await run_in_threadpool(_limits, request.app, grant.actor)
+    if tool.spec.scope not in grant.scopes:
+        problem = Problem(403, "INSUFFICIENT_SCOPE", "The grant does not include this tool's scope")
+        return _bearer_problem(request.app.state.settings.public_origin, problem, scope=tool.spec.scope), problem.code
+    try:
+        arguments = tool.input.model_validate_json(json.dumps(params.get("arguments", {}), allow_nan=False), strict=True)
+        path, query = tool.location(arguments, grant.actor.person_id)
+    except (ValidationError, ValueError, OverflowError, RecursionError):
+        return _error(request_id, -32602, "Arguments do not match the tool schema"), "INVALID_PARAMS"
+    code, body = await _dispatch(request, dispatcher, tool, grant, path, query, audit)
+    failed = audit.downstream_status != 200
+    if failed:
+        payload = body["error"]
+        code = code if code in AGENT_CALL_ERROR_CODES else "DOWNSTREAM_ERROR"
+    else:
+        payload = {"items": body} if tool.wraps_list else body
+        code = None
+    return _reply(request_id, _tool_result(payload, failed=failed), modern=modern), code
+
+
 async def _call(request, dispatcher, tools, backend, grant, request_id, params, modern):
     name = params.get("name")
     tool = tools.get(name) if isinstance(name, str) else None
     if tool is None:
         return _error(request_id, -32602, "Unknown tool")
-    outcome = "INTERNAL_ERROR"
+    started = monotonic_ns()
+    # guard generates this request ID. Neither the JSON-RPC id nor inbound trace headers are trusted.
+    reference = request.state.correlation_id
+    if not isinstance(reference, str) or not re.fullmatch("[0-9a-f]{24}", reference):
+        reference = ""
+    audit = CallAudit(tool.spec.name, reference)
     try:
-        await run_in_threadpool(_limits, request.app, grant.actor)
-        if tool.spec.scope not in grant.scopes:
-            outcome = "INSUFFICIENT_SCOPE"
-            return _bearer_problem(request.app.state.settings.public_origin,
-                                   Problem(403, outcome, "The grant does not include this tool's scope"),
-                                   scope=tool.spec.scope)
         try:
-            arguments = tool.input.model_validate_json(json.dumps(params.get("arguments", {}), allow_nan=False), strict=True)
-            path, query = tool.location(arguments, grant.actor.person_id)
-        except (ValidationError, ValueError, OverflowError, RecursionError):
-            outcome = "INVALID_PARAMS"
-            return _error(request_id, -32602, "Arguments do not match the tool schema")
-        status, body = await _dispatch(request, dispatcher, tool, grant, path, query)
-        if status == 200:
-            outcome = "OK"
-            payload = {"items": body} if tool.wraps_list else body
-        else:
-            payload = body["error"]
-            outcome = payload["code"]
-        return _reply(request_id, _tool_result(payload, failed=status != 200), modern=modern)
-    except Problem as problem:
-        outcome = problem.code
-        return _reply(request_id, _tool_result(problem_payload(problem), failed=True), modern=modern)
+            response, code = await _invoke(request, dispatcher, tool, grant, request_id, params, modern, audit)
+        except Problem as problem:
+            response = _reply(request_id, _tool_result(problem_payload(problem), failed=True), modern=modern)
+            code = problem.code if problem.code in AGENT_CALL_ERROR_CODES else "TOOL_ERROR"
+        audit.transport_status = response.status_code
+        audit.error_code = code
+        return response
     finally:
-        await run_in_threadpool(backend.audit_call, grant, tool.spec.name, outcome, request.state.correlation_id)
+        # An exception handled outside the transport has no observed transport response here.
+        audit.elapsed_ms = (monotonic_ns() - started) // 1_000_000
+        await run_in_threadpool(backend.audit_call, grant, audit)
 
 
 def register(app):
     # FastAPI requires a separate dependency exit stack for each dispatched request.
     dispatcher = ExceptionMiddleware(AsyncExitStackMiddleware(app.router), handlers=app.exception_handlers)
 
-    def audit_call(grant, tool, outcome, correlation_id):
+    def audit_call(grant, audit):
         with transaction(app.state.engine, write=True, serialize=False) as db:
             bind_organisation(db, grant.actor.organisation_id)
-            db.add(m.AgentCall(organisation_id=grant.actor.organisation_id, grant_id=grant.id,
-                              client_id=grant.client_id, tool=tool, outcome=outcome, correlation_id=correlation_id))
+            db.add(m.AgentCall(
+                organisation_id=grant.actor.organisation_id, grant_id=grant.id, client_id=grant.client_id,
+                tool=audit.tool, outcome=audit.outcome, correlation_id=audit.correlation_id,
+                transport_status=audit.transport_status, downstream_status=audit.downstream_status,
+                elapsed_ms=audit.elapsed_ms, error_code=audit.error_code,
+            ))
 
     app.state.agent_backend = AgentBackend(authenticate_request, audit_call)
 

@@ -97,6 +97,10 @@ export type AgentCallRow = {
   "outcome": string;
   "correlation_id": string;
   "identity_display_name": string | null;
+  "transport_status"?: number | null;
+  "downstream_status"?: number | null;
+  "elapsed_ms"?: number | null;
+  "error_code"?: "INSUFFICIENT_SCOPE" | "INVALID_PARAMS" | "RATE_LIMITED" | "FORBIDDEN" | "NOT_FOUND" | "SCHEMA_INVALID" | "VALUE_INVALID" | "CALENDAR_RANGE" | "CALENDAR_LIMIT" | "CATALOGUE_LIMIT" | "PERSON_REQUIRED" | "DATABASE_UNAVAILABLE" | "COMMAND_WRITE_TIMEOUT" | "DATABASE_READ_TIMEOUT" | "DATABASE_WRITER_BUSY" | "INTERNAL_ERROR" | "DOWNSTREAM_ERROR" | "TOOL_ERROR" | null;
 };
 
 export type AgentConsentDecision = {

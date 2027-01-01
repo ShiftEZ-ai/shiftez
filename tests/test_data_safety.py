@@ -1726,6 +1726,37 @@ def test_agent_access_upgrade_preserves_department_data_and_defaults_off(session
         engine.dispose()
 
 
+def test_agent_call_diagnostics_preserve_existing_rows_and_old_inserts(migration_upgrade_url):
+    from importlib import import_module
+    from alembic.operations import Operations
+    from alembic.runtime.migration import MigrationContext
+
+    revision = import_module("migrations.versions.0220_agent_call_diagnostics")
+    engine = make_engine(migration_upgrade_url)
+    try:
+        with engine.begin() as db:
+            db.exec_driver_sql("""
+                CREATE TABLE agent_calls (
+                    id VARCHAR(36) PRIMARY KEY, created_at TIMESTAMP NOT NULL, organisation_id VARCHAR(36) NOT NULL,
+                    grant_id VARCHAR(36) NOT NULL, client_id VARCHAR(2048) NOT NULL, tool VARCHAR(128) NOT NULL,
+                    outcome VARCHAR(80) NOT NULL, correlation_id VARCHAR(64) NOT NULL
+                )
+            """)
+            legacy = Table("agent_calls", MetaData(), autoload_with=db)
+            previous = dict(created_at=datetime(2026, 10, 1), organisation_id=m.uid(), grant_id=m.uid(),
+                            client_id="synthetic", tool="my_schedule", outcome="OK", correlation_id="original")
+            db.execute(legacy.insert().values(id="before", **previous))
+            with Operations.context(MigrationContext.configure(db)):
+                revision.upgrade()
+            db.execute(legacy.insert().values(id="after", **previous))
+            current = Table("agent_calls", MetaData(), autoload_with=db)
+            unknown = dict(transport_status=None, downstream_status=None, elapsed_ms=None, error_code=None)
+            assert list(db.execute(current.select().order_by(current.c.id)).mappings()) == [
+                {"id": key, **previous, **unknown} for key in ("after", "before")]
+    finally:
+        engine.dispose()
+
+
 def test_installation_admin_upgrade_waits_for_pending_admin_to_accept(session_limits_database):
     from sqlalchemy import select
     from .migration_support import historical_seed

@@ -4,7 +4,7 @@ import io
 import re
 from concurrent.futures import ThreadPoolExecutor
 from threading import Barrier
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from email import message_from_bytes, policy
 
 import pytest
@@ -95,7 +95,7 @@ def test_publication_files_record_rows_and_the_used_view(h, monkeypatch):
 
 
 def test_calendar_subscription_records_delivery_under_link_holder(h, monkeypatch):
-    freeze_clock(monkeypatch, datetime(2026, 10, 4, 12, tzinfo=timezone.utc))
+    freeze_clock(monkeypatch, datetime(2026, 10, 4, 12, tzinfo=UTC))
     me = h.get('staff', '/api/me')['person_id']
     h.publish(h.shift(h.workspace(), people=[me])['workspace'])
     path = h.command('staff', 'calendar_feed.create')['path']

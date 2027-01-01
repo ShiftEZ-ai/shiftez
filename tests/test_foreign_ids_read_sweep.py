@@ -161,6 +161,9 @@ UNPROBED = {
     ("/api/platform/organisations", "cursor"): "Signed platform organisation-selector cursor; test_platform_organisations.py",
     ("/api/platform/organisations/{organisation_id}/support", "cursor"): "Signed platform support cursor; test_support_access.py",
     ("/api/platform/organisations/{organisation_id}/support", "department_cursor"): "Signed support department cursor; test_support_access.py",
+    ("/api/workspaces/{workspace_id}/baseline/dependencies", "page_token"):
+        "HMAC sealed for this baseline's own manifest and department; any other or unknown token triggers full manifest verification: "
+        "test_baseline_manifest_jobs.py::test_a_list_of_rows_is_checked_when_it_is_opened_not_on_every_page",
 }
 # What a probed parameter needs beside it before its id is looked at.
 BESIDE = {

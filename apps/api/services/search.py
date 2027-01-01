@@ -217,6 +217,9 @@ def _models():
 
 def _build_text_fields(cls):
     from .bulk_selection import PRIVATE
+    if cls is m.Workspace:
+        # Adding period or solver metadata must not silently expand rota search.
+        return ('name', 'status', 'origin', 'submitted_fingerprint', 'urgency', 'urgency_reason', 'archive_reason')
     return tuple(column.key for column in cls.__table__.columns
         if isinstance(column.type, String) and not column.foreign_keys and column.key not in {
             *PRIVATE, 'id', 'department_id', 'organisation_id', 'subject', 'subject_normalized', 'issuer',

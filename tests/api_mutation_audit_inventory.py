@@ -52,7 +52,7 @@ _COMMON_WRITER = (
            "/api/support-access/leave", "/api/support-access/{grant_id}/{decision}",
            "/api/bulk/jobs/{job_id}/cancel", "/api/capacity-slot-absence-closures",
            "/api/agent-consents/{consent_id}", "/oauth/token",
-           "/api/bulk/staged/{staged_id}/reopen"),
+           "/api/bulk/staged/{staged_id}/reopen", "/api/system/monitor-events"),
     *_keys("PUT", "/api/admin/auth-config", "/api/organisation/feature-flags/{flag_key}",
            "/api/feature-rollouts/{flag_key}", "/api/organisation/policy-blueprints/{blueprint_id}",
            "/api/releases/{version}", "/api/system/monitor-integration"),
@@ -95,7 +95,7 @@ _NON_BUSINESS = (
            "/api/workspaces/{workspace_id}/adjustment-effect", "/api/policies/{policy_id}/review",
            "/api/policies/{policy_id}/relax", "/api/policies/{policy_id}/promote-adjustment",
            "/api/tags/{tag_id}/preview", "/api/series/preview", "/api/organisation/policy-blueprints/{blueprint_id}/preview-adopt",
-           "/api/system/monitor-events", "/api/commands/preview", "/api/account-onboarding/preview",
+           "/api/commands/preview", "/api/account-onboarding/preview",
            "/api/bulk/resolve", "/api/bulk/leave-file", "/api/bulk/leave-file/check",
            "/api/conditions/resolve-operand", "/api/conditions/resolve-operands",
            "/api/conditions/parse-date", "/api/bulk/rows", "/mcp"),
@@ -106,7 +106,6 @@ _NON_BUSINESS = (
 _NON_BUSINESS_REASON = {
     "auth": "Authentication and session protocol state is operational identity data, not tenant business data.",
     "preview": "This is a read, validation, or ephemeral preparation boundary and does not commit a business change.",
-    "monitor": "Monitor ingestion stores operational telemetry and has no tenant business mutation or audit subject.",
     "transport": "The agent transport records protocol telemetry and tool-call provenance outside tenant business data.",
 }
 
@@ -115,8 +114,6 @@ def _reason(key: RouteKey) -> str:
     _method, path = key
     if path in {"/auth/identify", "/auth/login", "/api/admin/auth-config/test-connection"}:
         return _NON_BUSINESS_REASON["auth"]
-    if path == "/api/system/monitor-events":
-        return _NON_BUSINESS_REASON["monitor"]
     if path == "/api/events":
         return ("The SSE stream acquires, renews, and releases per-identity protocol "
                 "leases; it does not mutate tenant business data.")

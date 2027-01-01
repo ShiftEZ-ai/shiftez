@@ -11,7 +11,7 @@ import secrets
 from alembic import command
 from fastapi.testclient import TestClient
 import pytest
-from sqlalchemy import select
+from sqlalchemy import event, select
 
 from apps.api import models as m
 from apps.api.auth import authenticate, digest
@@ -22,6 +22,7 @@ from apps.api.settings import Settings
 from migrations import safety
 from packages.contracts import schemas as s
 from scripts import manage
+from scripts.system_command import MAINTENANCE_ISSUER, MAINTENANCE_SUBJECT
 from .clock_support import freeze_clock
 from .migration_support import historical_audit, historical_seed
 from .test_feedback_storage import snapshot
@@ -31,6 +32,7 @@ INTEGRATION = '/api/system/monitor-integration'
 EVENTS = '/api/system/monitor-events'
 STATUS = '/api/system/status-files'
 EVENT = {'source': 'synthetic', 'state': 'down', 'event_id': 'synthetic-event-1', 'message': 'Test evidence'}
+INCIDENT_ACTION = 'monitor_incident.record'
 
 
 def configure(h):
@@ -137,7 +139,8 @@ def test_monitor_token_is_generated_once_stored_only_as_a_digest_and_rotated_or_
     with external(h) as client:
         assert post(client, token).status_code == 403
         assert post(client, new_token).status_code == 200
-        response = h.client('operator').put(INTEGRATION, json={'token': None, 'reason': REASON})
+        response = h.client('operator').put(INTEGRATION, json={'token': None, 'reason': f'Disable {new_token}'},
+                                            headers={'user-agent': 'private-agent ' + token, 'x-trace-id': new_token})
         assert response.status_code == 200 and response.json() == {'configured': False}
         assert h.get('operator', INTEGRATION) == {'configured': False}
         assert post(client, new_token).status_code == 403
@@ -148,7 +151,15 @@ def test_monitor_token_is_generated_once_stored_only_as_a_digest_and_rotated_or_
         assert len(changes) == 3
         assert sum(change.detail == {'configured': True} for change in changes) == 2
         assert sum(change.detail == {'configured': False} for change in changes) == 1
-        assert all(change.reason == REASON and change.actor_id == h.seed['identities']['operator'] for change in changes)
+        for change in changes:
+            assert change.reason == ('Monitor token rotated' if change.detail['configured'] else 'Monitor token disabled')
+            assert change.actor_id == h.seed['identities']['operator']
+            assert change.organisation_id == h.seed['organisation_id']
+            assert change.department_id == change.target_id == h.seed['department_id']
+            assert change.target_type == 'monitor_integration'
+            assert change.outcome == 'success' and change.schema_version == 1
+            assert change.request_id == change.correlation_id and change.trace_id
+            assert change.user_agent is None and change.trace_id != new_token
         audit = json.dumps([{'reason': change.reason, 'detail': change.detail} for change in changes])
         assert token not in audit and new_token not in audit
 
@@ -201,6 +212,123 @@ def test_receipt_is_idempotent_and_incident_preserves_provider_evidence(h):
     with transaction(h.app.state.engine) as db:
         db_row = db.get(m.MonitorIncident, stored['id'])
         assert db_row.raw_payload == EVENT
+        receipts = db.scalars(select(m.AuditEvent.target_id).where(m.AuditEvent.action == INCIDENT_ACTION))
+        assert sorted(receipts) == sorted(row['id'] for row in rows)
+
+
+def test_monitor_audit_uses_server_identity_target_and_request_context_without_provider_fields(h):
+    token = configure(h)
+    payload = {**EVENT, 'source': 'private-source', 'token': token, 'actor_id': h.seed['identities']['staff'],
+               'organisation_id': 'unverified-organisation', 'department_id': 'unverified-department'}
+    trace = '1234567890abcdef' * 2
+    with external(h) as client:
+        response = client.post(EVENTS, json=payload, headers={
+            'authorization': 'Bearer ' + token, 'traceparent': f'00-{trace}-1234567890abcdef-01',
+            'user-agent': 'private-agent ' + token,
+        })
+        assert response.json() == {'accepted': True, 'duplicate': False}
+    [incident] = h.get('operator', EVENTS)['incidents']
+    with transaction(h.app.state.engine) as db:
+        receipt = db.scalars(select(m.AuditEvent).where(m.AuditEvent.action == INCIDENT_ACTION)).one()
+        principal = db.get(m.Identity, receipt.actor_id)
+        assert (principal.issuer, principal.subject) == (MAINTENANCE_ISSUER, MAINTENANCE_SUBJECT)
+        assert principal.disabled and principal.person_id is None and principal.password_hash is None
+        assert receipt.support_grant_id is None and receipt.impersonator_id is None
+        assert receipt.organisation_id == h.seed['organisation_id'] and receipt.department_id == h.seed['department_id']
+        assert receipt.request_id == receipt.correlation_id == response.headers['x-correlation-id']
+        assert receipt.trace_id == trace and receipt.ip_address and receipt.user_agent is None
+        assert receipt.schema_version == 1 and receipt.outcome == 'success'
+        assert receipt.target_type == 'monitor_incident' and receipt.target_id == incident['id']
+        assert receipt.reason == 'External monitor incident received' and receipt.detail == {}
+        assert receipt.before_summary is None and receipt.after_summary is None
+        assert db.get(m.MonitorIncident, receipt.target_id).raw_payload == payload
+
+    for path in ('/api/audit', '/api/audit?fold=true', f'/api/audit/{receipt.id}', '/api/audit.csv', '/api/audit.jsonl'):
+        result = h.client('auditor').get(path)
+        assert result.status_code == 200 and receipt.correlation_id in result.text, path
+        for private in (token, digest(token), REASON, payload['source'], EVENT['event_id'], EVENT['message'],
+                        'private-agent', 'unverified-organisation', 'unverified-department', trace):
+            assert private not in result.text, path
+    for role in ('admin', 'operator', 'auditor'):
+        assert INCIDENT_ACTION not in {e['action'] for e in h.get(role, '/api/home')['recent_changes']}
+
+
+def test_incident_audit_follows_operations_permission_before_filtering_and_export(h, monkeypatch):
+    token = configure(h)
+    with external(h) as client:
+        assert post(client, token).status_code == 200
+    page = h.get('operator', '/api/audit?group=system')
+    [receipt] = [e for e in page['events'] if e['action'] == INCIDENT_ACTION]
+    assert receipt['summary'] == 'recorded a monitor incident'
+    for path in ('/api/audit', '/api/audit?fold=true', '/api/audit.csv', '/api/audit.jsonl'):
+        response = h.client('admin').get(path)
+        assert response.status_code == 200 and receipt['correlation_id'] not in response.text
+        assert receipt['target_id'] not in response.text
+    assert receipt['actor_id'] not in {p['id'] for p in h.get('admin', '/api/audit?group=system')['people']}
+    detail = '/api/audit/' + receipt['id']
+    h.get('admin', detail, status=404)
+    h.get('staff', detail, status=403)
+    monkeypatch.setitem(s.PERMISSIONS, 'system.operations', ('admin',))
+    assert h.get('admin', detail)['id'] == receipt['id']
+    h.get('operator', detail, status=404)
+
+
+@pytest.mark.parametrize('action', [INCIDENT_ACTION, 'monitor.token_changed'])
+def test_audit_write_failure_rolls_back_monitor_change(h, action):
+    token = configure(h)
+
+    def refuse_audit(_mapper, _connection, row):
+        if row.action == action:
+            raise RuntimeError('Synthetic audit failure')
+
+    event.listen(m.AuditEvent, 'after_insert', refuse_audit)
+    try:
+        if action == INCIDENT_ACTION:
+            with external(h) as client:
+                response = post(client, token)
+        else:
+            response = h.client('operator').put(INTEGRATION, json={'rotate': True, 'reason': REASON})
+        assert response.status_code == 500
+    finally:
+        event.remove(m.AuditEvent, 'after_insert', refuse_audit)
+    with transaction(h.app.state.engine) as db:
+        assert db.get(m.MonitorIntegration, h.seed['department_id']).token_hash == digest(token)
+        assert db.scalar(select(m.MonitorIncident)) is None
+        assert list(db.scalars(select(m.AuditEvent.action).where(
+            m.AuditEvent.action.in_([INCIDENT_ACTION, 'monitor.token_changed'])))) == ['monitor.token_changed']
+    with external(h) as client:
+        assert post(client, token).json() == {'accepted': True, 'duplicate': False}
+
+
+def test_monitor_revoked_after_admission_cannot_record_an_incident(h, monkeypatch):
+    token = configure(h)
+    parse = monitors.parse_payload
+
+    def revoke_after_admission(raw):
+        parsed = parse(raw)
+        assert h.client('operator').put(INTEGRATION, json={'token': None, 'reason': REASON}).status_code == 200
+        return parsed
+
+    monkeypatch.setattr(monitors, 'parse_payload', revoke_after_admission)
+    with external(h) as client:
+        response = post(client, token)
+        assert response.status_code == 403 and response.json()['error']['code'] == 'MONITOR_TOKEN_INVALID'
+    with transaction(h.app.state.engine) as db:
+        assert db.scalar(select(m.MonitorIncident)) is None
+        assert db.scalar(select(m.AuditEvent).where(m.AuditEvent.action == INCIDENT_ACTION)) is None
+
+
+def test_monitor_rejects_an_enabled_maintenance_principal(h):
+    from scripts.system_command import maintenance_identity
+    token = configure(h)
+    with transaction(h.app.state.engine, write=True) as db:
+        maintenance_identity(db, m, select).disabled = False
+    with external(h) as client:
+        refused = post(client, token)
+        assert refused.status_code == 503 and refused.json()['error']['code'] == 'MONITOR_ACTOR_UNAVAILABLE'
+    with transaction(h.app.state.engine) as db:
+        assert db.scalar(select(m.MonitorIncident)) is None
+        assert db.scalar(select(m.AuditEvent).where(m.AuditEvent.action == INCIDENT_ACTION)) is None
 
 
 @pytest.mark.parametrize('status,state', [('offline', 'down'), ('online', 'up')])
@@ -333,7 +461,10 @@ def test_concurrent_postgres_retries_store_one_incident(pg):
         responses = list(pool.map(lambda _: post(client, token), range(2)))
     assert all(response.status_code == 200 for response in responses), [response.text for response in responses]
     assert sorted(response.json()['duplicate'] for response in responses) == [False, True]
-    assert len(pg.get('operator', EVENTS)['incidents']) == 1
+    [incident] = pg.get('operator', EVENTS)['incidents']
+    with transaction(pg.app.state.engine) as db:
+        assert db.scalars(select(m.AuditEvent.target_id).where(
+            m.AuditEvent.action == INCIDENT_ACTION)).one() == incident['id']
 
 
 def test_monitor_tokens_and_incidents_are_department_scoped(h):
@@ -353,11 +484,42 @@ def test_monitor_tokens_and_incidents_are_department_scoped(h):
     with external(h) as client:
         assert post(client, token).status_code == 200
         assert post(client, other_token).status_code == 200
-    assert len(h.get('operator', EVENTS)['incidents']) == 1
+    [ours] = h.get('operator', EVENTS)['incidents']
     with transaction(h.app.state.engine) as db:
         other_actor = replace(authenticate(db, session_token), department_id=other_id)
-        assert len(monitors.incidents(db, other_actor, 0)['incidents']) == 1
+        [theirs] = monitors.incidents(db, other_actor, 0)['incidents']
         assert {row.department_id for row in db.scalars(select(m.MonitorIncident))} == {other_id, h.seed['department_id']}
+        receipts = list(db.scalars(select(m.AuditEvent).where(m.AuditEvent.action == INCIDENT_ACTION)))
+        assert len(receipts) == 2
+        assert {(e.department_id, e.target_id) for e in receipts} == {
+            (other_id, theirs['id']), (h.seed['department_id'], ours['id'])}
+        assert {e.organisation_id for e in receipts} == {h.seed['organisation_id']}
+    page = h.get('auditor', '/api/audit?group=system')
+    assert [e['target_id'] for e in page['events'] if e['action'] == INCIDENT_ACTION] == [ours['id']]
+    foreign = next(e for e in receipts if e.department_id == other_id)
+    h.get('operator', f'/api/audit/{foreign.id}', status=404)
+
+
+def test_monitor_bearer_selects_organisation_even_with_an_unrelated_session(h):
+    token = secrets.token_urlsafe(32)
+    with transaction(h.app.state.engine, write=True) as db:
+        other = m.Organisation(name='Other synthetic organisation')
+        db.add(other)
+        db.flush()
+        department = m.Department(organisation_id=other.id, name='Other synthetic department')
+        db.add(department)
+        db.flush()
+        db.add(m.MonitorIntegration(department_id=department.id, token_hash=digest(token)))
+    payload = {**EVENT, 'organisation_id': h.seed['organisation_id'], 'department_id': h.seed['department_id']}
+    response = post(h.client('operator'), token, payload)
+    assert response.json() == {'accepted': True, 'duplicate': False}
+    with transaction(h.app.state.engine) as db:
+        receipt = db.scalars(select(m.AuditEvent).where(m.AuditEvent.action == INCIDENT_ACTION)).one()
+        assert receipt.organisation_id == other.id and receipt.department_id == department.id
+        assert db.get(m.MonitorIncident, receipt.target_id).department_id == department.id
+        assert receipt.actor_id != h.seed['identities']['operator']
+    assert h.get('operator', EVENTS)['incidents'] == []
+    h.get('operator', f'/api/audit/{receipt.id}', status=404)
 
 
 def test_incidents_are_paged_without_cross_department_or_extra_evidence(h):

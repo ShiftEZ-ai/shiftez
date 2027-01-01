@@ -52,13 +52,14 @@ def trace_id_from_headers(headers) -> str:
     return _header_token(headers.get("x-trace-id"), limit=64) or secrets.token_hex(16)
 
 
-def request_context_from_request(request, request_id: str) -> RequestContext:
+def request_context_from_request(request, request_id: str, *, traceparent_only: bool = False) -> RequestContext:
     """Capture only bounded, non-body request metadata at the HTTP boundary."""
     peer = request.client.host if request.client is not None else None
-    user_agent = request.headers.get("user-agent")
+    headers = {"traceparent": request.headers.get("traceparent", "")} if traceparent_only else request.headers
+    user_agent = headers.get("user-agent")
     return RequestContext(
         request_id=_header_token(request_id, limit=64) or secrets.token_hex(12),
-        trace_id=trace_id_from_headers(request.headers),
+        trace_id=trace_id_from_headers(headers),
         ip_address=peer[:45] if isinstance(peer, str) else None,
         user_agent=user_agent[:300] if isinstance(user_agent, str) else None,
     )

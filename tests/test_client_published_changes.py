@@ -571,6 +571,84 @@ assert.equal(m.SWAP_BEING_PREPARED,%s);
 """ % __import__('json').dumps(BEING_PREPARED))
 
 
+def test_move_destinations_share_one_fresh_schedule_context(client_modules):
+    """Exercise Schedule's actual hooks and Move action up to picker handoff and command arguments."""
+    from tests.test_client_app_fragments import cut, node
+
+    app = (client_modules / 'app.js').read_text(encoding='utf-8')
+    pc = (client_modules / 'published_changes.js').read_text(encoding='utf-8')
+    api = (client_modules / 'published_changes_api.js').read_text(encoding='utf-8')
+    hooks = '\n'.join([
+        cut(app, r'\n(const merged = .*?\n\};)\n'),
+        cut(app, r'\n\s*(const sctx = [^\n]+;)\n'),
+        cut(app, r'\n\s*((?:const publishedName = [^\n]+;\s*)?const pubHooks = .*? : null;)\n'),
+    ])
+    action = '\n'.join([
+        cut(pc, r'\n\s*(const others = \(\) => hooks.sessions\(\)[^\n]+;)\n'),
+        cut(pc, r'\n\s*(function move\(p, anchor\).*?)(?=\n\s*const undo = async)'),
+        cut(api, r'\n(const revisionOf = [^\n]+;)\n'),
+        cut(api, r'\nexport (const makeChange = [^\n]+;)\n'),
+    ])
+    assert node(f"const base={json.dumps(client_modules.as_uri() + '/')};" + r"""
+import assert from 'node:assert/strict';
+const {formatDay,formatTime}=await import(base+'dom.js'),{shiftPlace}=await import(base+'schedule_item.js');
+const {fullNameOf}=await import(base+'person_label.js'),{changeable}=await import(base+'change_sets.js');
+Date.now=()=>Date.parse('2026-01-01T00:00Z');
+const pub='issued',changing=true,s={id:'source',publication_id:pub},p={id:'assignment',person_id:'a'};
+const duty=(id,extra={})=>({id,publication_id:pub,type_snapshot:{name:'Duty'},location_id:'l',service_ids:['v','v'],
+  start:'2026-03-08T06:30Z',end:'2026-03-08T07:30Z',...extra});
+const catalogues={people:[{id:'a',display_name:'First'},{id:'a',name:'Second'}],
+  services:[{id:'v',name:'Earlier'},{id:'v',name:'Clinic'}],locations:[{id:'l',name:'Earlier'},{id:'l',name:'Room · Clinic'}]};
+const layer={people:{a:{id:'a',name:'Layer'}},services:{v:{id:'v',name:'Layer clinic'}},
+  locations:{l:{id:'l',name:'Layer room'}},shifts:[]};
+let contexts,reads,opened,notice,sent,workspace=null;
+const ctx=()=>{contexts++;return {};},rows=k=>{reads.push(k);return catalogues[k];};
+function panel(source=null){
+  const zoneNow='America/New_York';
+""" + hooks + r"""
+  const hooks=pubHooks,zone=hooks.zone,openPicker=(a,b,opts)=>{opened=opts;},notify=(...args)=>{notice=args;};
+  const command=(...args)=>{sent=args;},press=cmd=>makeChange(pub,cmd,{workspace});
+""" + action + r"""
+  return ()=>{contexts=0;reads=[];opened=notice=sent=undefined;move(p,{parentElement:{}});};
+}
+const open=panel();
+const spring={label:'Duty · Clinic · Room',group:'Sun 8 Mar',hint:'01:30–03:30'};
+const foreign=duty('away',{publication_id:'other'});
+for(const shifts of [[],[duty('source'),foreign,duty('gone',{cancelled:true}),duty('old',{rota_archived:true}),
+  duty('ended',{end:'2026-01-01T00:00Z'})]]){
+  layer.shifts=shifts;open();
+  assert.equal(opened,undefined);assert.deepEqual(notice,['No other session in view to move to.','warning']);
+}
+panel({publication:{id:pub}})();
+assert.deepEqual(opened.choices,[{value:'away',...spring}]);
+layer.shifts=[duty('z'),duty('a',{publication_id:null,service_ids:['unknown'],location_id:'unknown',
+  start:'2026-11-01T05:30Z',end:'2026-11-01T06:30Z'}),duty('b')];
+open();
+assert.equal(opened.label,'Move First to');
+assert.deepEqual(opened.choices,[{value:'z',...spring},
+  {value:'a',label:'Duty · Unavailable record',group:'Sun 1 Nov',hint:'01:30–01:30'},{value:'b',...spring}]);
+for(workspace of [null,{revision:17}]){
+  opened.onPick('a');
+  assert.deepEqual(sent,['publication.change',{kind:'move',shift_id:'source',assignment_id:'assignment',
+    target_shift_id:'a',reason:'First moved'},pub,workspace?.revision]);
+}
+catalogues.people=[];catalogues.services=[];catalogues.locations=[];
+layer.shifts=[duty('night',{start:'2027-01-01T04:00Z',end:'2027-01-01T06:00Z'})];open();
+assert.equal(opened.label,'Move Layer to');
+assert.deepEqual(opened.choices,[{value:'night',label:'Duty · Layer clinic · Layer room',group:'Thu 31 Dec',hint:'23:00–01:00'}]);
+layer.people={};catalogues.services=[{id:'v',name:'Updated'}];catalogues.locations=[{id:'l',name:'Updated'}];
+layer.shifts=Array.from({length:201},(_,i)=>duty(String(i)));
+for(let i=0;i<2;i++){
+  open();
+  assert.equal(opened.label,'Move Unavailable record to');
+  assert.deepEqual(opened.choices,layer.shifts.map(({id})=>({value:id,...spring,label:'Duty · Updated'})));
+  assert.equal(contexts,1);
+  assert.deepEqual(reads.sort(),['locations','people','services']);
+}
+console.log(true);
+""") is True
+
+
 def test_an_ended_swap_shows_the_reason_it_was_recorded_with(client_modules):
     """Also one that ended because its first duty began: why nobody could approve it, if there is a reason."""
     from apps.api.services.swaps import NOT_READY, PERSON_UNAVAILABLE

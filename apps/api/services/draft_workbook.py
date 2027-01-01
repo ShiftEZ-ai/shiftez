@@ -11,6 +11,7 @@ from typing import Literal
 from zoneinfo import ZoneInfo
 
 from apps.api.snapshots import snapshot_hash
+from packages.contracts.draft_grid import DRAFT_GRID_MAX_DAYS, DRAFT_GRID_REMOVE as REMOVE
 from packages.contracts.schemas import (
     MAX_DB_INT, MAX_SHIFT_PARTICIPANTS, SCHEDULE_EXPORT_MAX_SHIFTS, ScheduleExportDraft, valid_timezone,
 )
@@ -35,7 +36,6 @@ INFO = 'Draft'
 SHEETS = frozenset((GRID, STAFF, INFO))
 WRONG_SHEETS = 'Keep only the original draft workbook sheets.'
 OPEN = '[OPEN]'
-REMOVE = '[REMOVE]'
 HEAD = ('Duty', 'Location', 'Services', 'Local hours', 'Session', 'Place', 'Details', 'Reference')
 INFO_FIELDS = ('Draft ID', 'Revision', 'Time zone', 'First date', 'Last date', 'Staff reference')
 
@@ -225,8 +225,8 @@ def _grid(source, shifts, labels, locations, services, zone, dates, scope_ref):
 
 def _dates(starts_on, ends_on):
     span = (ends_on - starts_on).days
-    if not 1 <= span <= 31:
-        raise ValueError('Choose a draft and up to 31 days')
+    if not 1 <= span <= DRAFT_GRID_MAX_DAYS:
+        raise ValueError(f'Choose a draft and up to {DRAFT_GRID_MAX_DAYS} days')
     return tuple((starts_on + timedelta(days=i)).isoformat() for i in range(span))
 
 

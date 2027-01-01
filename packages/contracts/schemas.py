@@ -4962,11 +4962,13 @@ class CatalogueRule(Schema):
                 raise ValueError(f"Line {n}: {entry['name']} has no settings for {', '.join(sorted(set(line.settings) - kinds))}")
             if STAFFING_COMBINATION_KIND in line.settings and 'apply' not in line.numbers:
                 raise ValueError(f'Line {n}: turn on staffing combinations to set their groups and counts')
+            # Choosing a slot can depend on every other number on the line.
+            for key in line.numbers:
+                if key not in entry['numbers']:
+                    raise ValueError(f"Line {n}: {entry['name']} has no {key.replace('_', ' ')} number")
             measured_slots = []
             for key, number in line.numbers.items():
-                slots = entry['numbers'].get(key)
-                if slots is None:
-                    raise ValueError(f"Line {n}: {entry['name']} has no {key.replace('_', ' ')} number")
+                slots = entry['numbers'][key]
                 if key == 'apply' and number.value is not None:
                     raise ValueError(f'Line {n}: this rule has no number')
                 chosen = slot_for_number(entry, key, {'settings': self.settings},

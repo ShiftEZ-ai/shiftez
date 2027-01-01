@@ -83,7 +83,14 @@ def test_schedule_leave_uses_the_shared_cache_cleared_on_session_reset():
     assert "forgetKept()" in reset
     forget = api.split("const forgetKept=", 1)[1].splitlines()[0]
     assert "keptGroups.values()" in forget
-    assert all(f"g.{name}.clear()" in forget for name in ("entries", "running", "queued"))
+    assert "g.entries.clear()" in forget and "g.running.clear()" in forget
+    # A queued read now lives on the entry itself. Reset must discard that entry and its predecessor.
+    group = api.split("type KeptGroup=", 1)[1].splitlines()[0]
+    assert "entries:Map<string,KeptEntry<" in group and "queued" not in group
+    keep = api.split("function keepAnswer<T>(", 1)[1].split("\n}", 1)[0]
+    assert "ahead=o.queueBehindInFlight?g.running.get(key)" in keep
+    assert re.search(r"const entry:KeptEntry<T>=\{[^}]*queued:!!ahead", keep)
+    assert "g.entries.set(key,entry)" in keep
 
 
 def test_sign_in_screen_clears_the_session():

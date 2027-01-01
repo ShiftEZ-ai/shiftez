@@ -32,7 +32,7 @@ Every pull request and every push to `main` or a `release/*` hotfix branch runs 
 
 A browser shard restores Chromium and its system packages from the cache. When the packages install and the cached browser is complete, it skips `playwright install`; otherwise it downloads the browser again.
 
-An invariant module with no unit cases declares `pytest.mark.integration` in its module-level `pytestmark`. When only its unit layer is requested, Plan lists the module in the summary and leaves it out of the matrix. A changed module, a matching guard or a full selection still runs it in full.
+An invariant module with no unit cases declares `pytest.mark.integration` in its module-level `pytestmark`. When only its unit layer is requested, Plan lists the module in its log and leaves it out of the matrix. A changed module, a matching guard or a full selection still runs it in full.
 
 Each shard checks the SHA-256 of the downloaded `ci-plan` against the Plan job's output and checks its bucket size against the matrix. A failed-job rerun can reuse the same plan. If the plan has expired or changed, re-run the whole workflow. A missing or empty shard fails. Pytest may collect no runnable tests only when it excluded benchmarks alone or when a second, unit-only pass finds no matches after a successful full pass.
 

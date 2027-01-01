@@ -985,7 +985,7 @@ def test_a_docs_or_ci_change_starts_no_browser(planned, tmp_path, source):
     assert workers == 16 and plan["browser"] == []
 
 
-def test_the_plan_omits_only_proven_empty_unit_layers(planned, small, tmp_path):
+def test_the_plan_omits_only_proven_empty_unit_layers(planned, small, tmp_path, capsys):
     integration = "tests/test_integration.py"
     mixed = "tests/test_mixed.py"
     guard = "pytest.mark.invariant(guards=('apps/api/service.py',))"
@@ -997,8 +997,8 @@ def test_the_plan_omits_only_proven_empty_unit_layers(planned, small, tmp_path):
     _, _, docs = planned(tmp_path, ["README.md"], small, tmp_path, GITHUB_STEP_SUMMARY=str(summary))
     assert (mixed, "unit") in files_of(docs["tests"])
     assert integration not in {path for path, _ in files_of(docs["tests"])}
-    note = summary.read_text(encoding="utf-8")
-    assert integration in note and mixed not in note
+    assert f"No unit tests in these integration modules: {integration}" in capsys.readouterr().out.splitlines()
+    assert not summary.exists()
     for changed in ([integration], ["apps/api/service.py"]):
         _, _, plan = planned(tmp_path, changed, small, tmp_path)
         assert (integration, "full") in files_of(plan["tests"])

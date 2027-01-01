@@ -624,9 +624,7 @@ def without_empty_unit_layers(selection, repository):
                if depth == "unit" and integration_module(repository.text[path])}
     if not omitted:
         return selection
-    note = "No unit tests in these integration modules: " + ", ".join(sorted(omitted))
-    print(note)
-    write_summary("Integration guards outside this change", note)
+    print("No unit tests in these integration modules: " + ", ".join(sorted(omitted)))
     return {path: depth for path, depth in selection.items() if path not in omitted}
 
 

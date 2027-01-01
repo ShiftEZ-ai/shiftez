@@ -10,6 +10,7 @@ import json
 import re
 import uuid
 from collections import defaultdict
+from collections.abc import Mapping
 from dataclasses import replace
 from datetime import date, datetime, timedelta
 
@@ -42,7 +43,7 @@ _NON_PORTABLE = {
     "integration_credentials", "mailbox_connections", "mailbox_oauth_flows", "monitor_integrations",
     "organisation_closures",
     "push_installations", "push_enrollments", "push_subscription_versions", "push_deliveries",
-    "push_attempts", "push_transport_leases", "sessions", "session_activity", "support_grants",
+    "push_attempts", "push_transport_leases", "support_grants",
 }
 _DISCONNECTED = {
     "ai_provider_profiles": {"key_ciphertext": None, "key_saved_at": None, "enabled": False},
@@ -54,10 +55,66 @@ _DELIVERY_HISTORY = {
     "outbox": {"sent", "available_in_app", "superseded"},
     "subscription_dunning_outbox": {"sent", "superseded"},
 }
+_SUPPORT_ATTRIBUTION = ("support_grant_id", "impersonator_id")
 
 
 class OrganisationExportError(ValueError):
     """Unsafe archive, ownership or destination."""
+
+
+def _non_portable_tables():
+    # Follow ownership, not foreign keys. A second independent path to a tenant
+    # means this could be durable evidence and must still be checked.
+    sessions = {"sessions"}
+    while children := {
+        name for name, item in tenancy.TABLES.items()
+        if name not in sessions and not item.owner.scope and item.owner.parents
+        and all(parent in sessions for _, parent in item.owner.parents)
+    }:
+        sessions.update(children)
+    return _NON_PORTABLE | sessions
+
+
+def _restricted_action(action):
+    # The actor can be the revoker, and even consistent owner IDs cannot prove
+    # a pruned session was not delegated. Sign-in does not open support access.
+    return isinstance(action, str) and (
+        action.startswith("support.") or action in ("auth.sign_out", "auth.session_revoke", "session.revoke")
+    )
+
+
+def restricted_export_evidence(name: str, row: Mapping[str, object]) -> bool:
+    """Classify the original row before removing private fields or projecting JSON.
+
+    This supplements whole-table exclusions. It cannot grant permission to
+    transfer credentials, sessions, receipts or their dependent rows.
+    """
+    if name in ("support_grants", "support_audit_events"):
+        return True
+    if any(row.get(key) is not None for key in _SUPPORT_ATTRIBUTION):
+        return True
+    if name == "definition_history":
+        return row.get("kind") == "session"
+    if name == "command_receipts":
+        return _restricted_action(row.get("command_kind"))
+    if name != "audit_events":
+        return False
+    if any(key not in row for key in _SUPPORT_ATTRIBUTION):
+        # A projected event has already lost the evidence needed for this decision.
+        return True
+    detail = row.get("detail")
+    return (
+        _restricted_action(row.get("action")) or row.get("target_type") == "support"
+        or isinstance(detail, Mapping) and (
+            detail.get("error_code") == "SUPPORT_READ_ONLY" or _restricted_action(detail.get("command_kind"))
+        )
+    )
+
+
+def _require_portable_evidence(name, row):
+    # Recovery must preserve immutable history exactly or refuse the archive.
+    if restricted_export_evidence(name, row):
+        raise OrganisationExportError(f"Non-portable data in {name}")
 
 
 def _digest(value):
@@ -131,8 +188,9 @@ def _inventory():
     if tables.keys() != tenancy.TABLES.keys():
         raise OrganisationExportError("Ownership inventory does not match storage")
     owned = {name: tables[name] for name, item in tenancy.TABLES.items() if item.owner.kind == "organisation"}
+    excluded = _non_portable_tables()
     for name, table in owned.items():
-        if name in _NON_PORTABLE:
+        if name in excluded:
             continue
         secrets = set(getattr(tenancy.TABLES[name], "secret_columns", ()))
         secrets.update(c.name for c in table.c if sensitive_export_field(c.name)
@@ -194,6 +252,8 @@ def sensitive_export_entry(parent, record, key):
         field = record["field"]
     else:
         field = key
+    if field in _SUPPORT_ATTRIBUTION and record[key] is not None:
+        return True
     return not isinstance(field, str) or (sensitive_export_field(field) and not _safe_evidence(parent, record, field, record[key]))
 
 
@@ -240,20 +300,22 @@ def _retarget(name, rows, source, target):
 
 def _snapshot(db, organisation_id, files, *, readback_as=None):
     tables = _inventory()
+    excluded = _non_portable_tables()
     parts = {}
     for name, table in tables.items():
         rows = []
-        if readback_as or name not in _NON_PORTABLE:
+        if readback_as or name not in excluded:
             # Project replacements in SQL so the service never loads credentials.
             reset = {} if readback_as else _DISCONNECTED.get(name, {})
             fields = _archive_columns(table)
             columns = [literal(reset[c.name]).label(c.name) if c.name in reset else c for c in fields]
             result = db.execute(select(*columns).where(_scope(tables, name, organisation_id)))
-            rows = [{c.name: _encode(value) for c, value in zip(fields, row, strict=True)} for row in result]
+            for values in result:
+                row = {c.name: _encode(value) for c, value in zip(fields, values, strict=True)}
+                _require_portable_evidence(name, row)
+                rows.append(row if readback_as else _disconnect(name, row))
             if readback_as:
                 _retarget(name, rows, organisation_id, readback_as)
-            else:
-                rows = [_disconnect(name, row) for row in rows]
         rows.sort(key=_canonical)
         parts[name] = {"rows": rows, "count": len(rows), "sha256": _digest(rows)}
     if parts["organisations"]["count"] != 1:
@@ -276,6 +338,7 @@ def _validated_rows(content, tables):
         raise OrganisationExportError("Invalid file structure")
     if content["tables"].keys() != tables.keys():
         raise OrganisationExportError("Export ownership inventory mismatch")
+    excluded = _non_portable_tables()
     rows = {}
     for name, table in tables.items():
         part = content["tables"][name]
@@ -290,10 +353,11 @@ def _validated_rows(content, tables):
         if any(not isinstance(row, dict) or row.keys() != names for row in data):
             raise OrganisationExportError(f"Column inventory mismatch for table {name}")
         reset = _DISCONNECTED.get(name, {})
-        if data and name in _NON_PORTABLE:
+        if data and name in excluded:
             raise OrganisationExportError(f"Non-portable data in {name}")
         rows[name] = []
         for row in data:
+            _require_portable_evidence(name, row)
             parents = tenancy.TABLES[name].owner.parents
             if parents and all(row[key] is None for key, _ in parents):
                 raise OrganisationExportError(f"Missing organisation parent in {name}")
@@ -390,7 +454,7 @@ def _insert(db, tables, rows):
 
 def _authorise(actor):
     require_role(actor, *SYSTEM_ROLES, INSTALLATION_ADMIN_ROLE)
-    require(not actor.agent_grant_id and not actor.support_grant_id, "FORBIDDEN",
+    require(actor.agent_grant_id is None and actor.support_grant_id is None, "FORBIDDEN",
             "Delegated access cannot transfer an organisation", 403)
 
 
@@ -485,11 +549,11 @@ def open_export_artifact(db, actor, settings, artifact):
 
 def restore_organisation(db, actor, settings, artifact, *, target_organisation_id=None):
     """Recover paused into an empty tenant slot. Promote verified files after commit, before reactivation."""
+    if target_organisation_id is not None and target_organisation_id != actor.organisation_id:
+        require_role(actor, *SYSTEM_ROLES)
     content, tables, rows, files = _verified_artifact(actor, settings, artifact)
     source = content["organisation_id"]
     target = source if target_organisation_id is None else target_organisation_id
-    if target != source:
-        require_role(actor, *SYSTEM_ROLES)
     # Neither a redacted source nor a legacy archive predating a new hold
     # establishes current clearance, regardless of the destination model.
     if rows["people"] and (artifact["format"] != EXPORT_FORMAT or "legal_hold" in tables["people"].c):

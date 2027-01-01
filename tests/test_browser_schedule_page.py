@@ -14,7 +14,7 @@ from packages.web_assets import WEB, bundle_directory
 
 from .export_layout_support import days, people, run, schedule, session
 from .governance_support import identity
-from .test_browser import browser, live_server, navigate, sign_in  # noqa: F401
+from .test_browser import browser, holding, live_server, navigate, pause_clock, sign_in, wait_held  # noqa: F401
 from .test_browser_export_layouts import choose, open_dialog, save
 from .test_browser_qa_planner import checked_rota, settled
 from .test_browser_schedule_export_xlsx_csv import _published_two_session_rota
@@ -136,10 +136,26 @@ def test_each_role_is_offered_and_given_only_what_its_schedule_shows(browser, li
         parts = dialog.get_by_role('region', name='In the page', exact=True).get_by_role('checkbox')
         expect(parts.first).to_be_visible()
         assert set(parts.evaluate_all('ns => ns.map(n => n.name)')) == {s.PRINT_PAGE_PARTS[k] for k in offered}
-        for key in offered & set(s.PRINT_PAGE_ASKED):
+        # Leave the network-backed choice until last, then save the page it draws.
+        for key in sorted(offered.intersection(s.PRINT_PAGE_ASKED), key=lambda k: (k == 'rotations', k)):
             box = dialog.get_by_role('checkbox', name=s.PRINT_PAGE_PARTS[key], exact=True)
-            expect(box).not_to_be_checked(); box.check(); expect(box).to_be_checked()
+            expect(box).not_to_be_checked()
+            if key == 'rotations':
+                action = dialog.get_by_role('button', name='Save HTML', exact=True)
+                expect(action).to_be_enabled()
+                with holding(page) as held:
+                    timeline = re.compile(r'/api/timeline\?')
+                    held.hold(timeline)
+                    pause_clock(page)  # The delayed progress message cannot disable Save for us.
+                    box.check()
+                    wait_held(page, held[timeline])
+                    expect(action).to_be_disabled()
+                    page.clock.resume()
+            else:
+                box.check()
+            expect(box).to_be_checked()
         web = save(page, dialog, 'Save HTML', tmp_path).read_text(encoding='utf-8')
+        expect(dialog).to_have_count(0)
     finally:
         context.close()
     data = json.loads(re.search(r'id="page-data">(.*?)</script>', web, re.S)[1])

@@ -1431,7 +1431,7 @@ export function exportDialog(host:ExportHost){
   let made:{key:string;src:ExportSource;page:PageData}|null=null;
   const pageOf=async(src:ExportSource,p:Print)=>{const on=partsOf(p),key=JSON.stringify([...on].sort());if(made?.src===src&&made.key===key)return made;
     const page=pageData({schedule:src.schedule!,title:src.title,department:src.department,period:sheetPeriod(src),draft:src.draft,status:src.status,plan:src.draft_name,check:src.check,by:src.by,left:src.left,filters:src.filters,made:stamp(),revision:src.revision??null,name:pageNames(src.schedule!),...await host.page!.read(on,src)},on,host.layouts?.people===true);
-    return made={key,src,page};};
+    return {key,src,page};};
   const webFile=async(srcs:ExportSource[],p:Print,stop:()=>boolean):Promise<string|null>=>{if(!interactive(p)||!srcs[0]?.schedule)return htmlOf(srcs,p,stop);
     const {page}=await pageOf(srcs[0],p);if(stop())return null;const assets=await pageAssets();return stop()?null:pageFile(page,fileTitle(srcs[0],p,' · '),assets,host.page!.scope);};
   const wantOf=(x:ExportSet,p:Print)=>{const table=p.format==='csv'&&!p.layout;
@@ -1955,7 +1955,9 @@ export function exportDialog(host:ExportHost){
     async function draw(){
       if(closed||bundling)return;waitSays();
       if(serverMode()){serial++;stage.removeAttribute('aria-busy');ready=!!serverCtx?.rota;renderServerPreview();sync();return;}
-      if(paged){const mine=++serial;ready=false;able();
+      // The previous preview stops being savable as soon as a setting changes. Only the progress message waits.
+      ready=false;able();
+      if(paged){const mine=++serial;
         try{const out=await paged.pages({...s});if(mine!==serial||closed)return;
           if(out.doc){out.doc.setAttribute('aria-hidden','true');out.doc.inert=true;stage.replaceChildren(out.doc);
             // Fitted to one page's width: on a phone the pages sit side by side and scroll sideways.
@@ -1969,7 +1971,7 @@ export function exportDialog(host:ExportHost){
       const want=wantOf(x,s),stale=()=>closed||bundling||mine!==serial,since=Date.now();drawFailed='';
       if(x.group===''){stage.removeAttribute('aria-busy');groupDocs=new Map();groupPages=null;nobody=false;pickGroupPage();showGroupPage();ready=false;paintGroups();sync();return;}
       // A large sheet takes a moment to lay out: until it is ready the last one is dimmed, never shown as what will be saved.
-      const working=()=>{if(stale()||saving)return;stage.setAttribute('aria-busy','true');ready=false;able();summary.textContent='Laying out the pages…';},waiting=setTimeout(working,200);
+      const working=()=>{if(stale()||saving)return;stage.setAttribute('aria-busy','true');summary.textContent='Laying out the pages…';},waiting=setTimeout(working,200);
       // Cancel leaves the settings and the last drawing as they are; nothing can be saved until it is drawn again.
       const cancel=()=>{serial++;stage.removeAttribute('aria-busy');stage.replaceChildren();drawn='';ready=false;pages=0;notes='';drawFailed='cancelled';pickPage();sync();
         const again=button('Draw again',()=>void draw(),'secondary');waitSays(again);again.focus();};
@@ -1981,7 +1983,7 @@ export function exportDialog(host:ExportHost){
         // behind is drawn again once that draw ends, or it shows the other set until the dialog closes (issue 2244).
         if(want===drawn&&behind!==want)void hostDraw(ask,active,want).catch(()=>{});
         if(want!==drawn){
-          stage.replaceChildren(el('p',{class:'muted export-wait'},'Drawing…'));ready=false;able();
+          stage.replaceChildren(el('p',{class:'muted export-wait'},'Drawing…'));
           const next=await hostDraw(ask,active,want);
           if(!next||!next.length||stale())return;sources=next;drawn=want;paintHours();if(!paged&&!!host.month?.shown()!==monthAsked)rebuild();
           if(sets.some((y,j)=>info[j]?.state==='failed'&&wantOf(y,s)===want)){
@@ -2002,7 +2004,9 @@ export function exportDialog(host:ExportHost){
         }
         const srcs=withLayout(sources,s.layout,views.length>1);
         if(interactive(s)&&srcs[0].schedule){
-          const {page}=await pageOf(srcs[0],s);if(stale())return;const h=pageHolds(page);
+          // A late read for an earlier choice must not replace the page Save will use.
+          const current=await pageOf(srcs[0],s);if(stale())return;made=current;
+          const {page}=current,h=pageHolds(page);
           stage.replaceChildren(pageCard(page,h));fitted=null;pages=1;notes='';ready=page.sessions.length>0;info[i]={...info[i],images:1,days:daysIn(sources)};paintSets();
           // The card says it already: here for a screen reader alone, to which the preview is one picture.
           if(!saving)repeat([...h.counts,page.draft?'Draft, not published':''].filter(Boolean).join(' · '));sync();return;

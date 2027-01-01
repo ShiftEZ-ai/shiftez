@@ -1,7 +1,7 @@
 /** The rules on a week: at one clinic, the people each duty asks for on each day at its usual hours; for one person, the
  *  same week with what is theirs marked. Beside it, every rule that reaches that clinic or person. */
 import {el,formatDate,segmented,WEEKDAYS,weekOrder,weekdayNames,typeColour,labelOf,plural,emptyLine,select,readFailed,type Child} from './dom.js';
-import {get,sessionChanged} from './api.js';
+import {get,sessionChanged,sessionKey} from './api.js';
 import {personName} from './person_label.js';
 import {openRulesWords} from './rule_view.js';
 import {shiftDay} from './date_picker.js';
@@ -44,11 +44,20 @@ export function weekMap(ctx:Context,desk:RulesDesk,shown:readonly ShownRule[]):H
   /** The weekdays on which each line holds for the person in the week shown, by the server's own answer for each day. */
   let holding:ReadonlyMap<string,ReadonlySet<number>>|null=null,olderHolding:ReadonlyMap<string,ReadonlySet<number>>|null=null,asked='',unsettled='';
   const today=desk.list().data.day,weekday=(day:string)=>(new Date(day+'T00:00:00Z').getUTCDay()+6)%7,first=shiftDay(today,-((weekday(today)-weekOrder()[0]+7)%7));
+  let request=0;
   function ask(){const person=week.person;if(asked===person)return;asked=person;holding=null;olderHolding=null;unsettled='';
-    void get<{days:{day:string;lines:{line_id:string|null;policy_id?:string;state:string;lifted?:boolean}[];incomplete:{name:string}[]}[]}>(`/api/policies/applies?person_id=${encodeURIComponent(person)}&day=${first}&days=7`).then(r=>{if(week.person!==person)return;
+    // A return to the same person can have a newer read, even on this same map.
+    const id=++request,session=sessionKey();
+    const current=()=>request===id&&session===sessionKey()&&root.isConnected&&week.lens==='person'&&week.person===person;
+    void get<{days:{day:string;lines:{line_id:string|null;policy_id?:string;state:string;lifted?:boolean}[];incomplete:{name:string}[]}[]}>(`/api/policies/applies?person_id=${encodeURIComponent(person)}&day=${first}&days=7`).then(r=>{if(!current())return;
       // A line that an approved exception lifts does not hold for them on that day.
       const held=new Map<string,Set<number>>(),older=new Map<string,Set<number>>();for(const d of r.days)for(const l of d.lines)if(l.state!=='replaced'&&!l.lifted){const id=l.line_id||l.policy_id;if(id){const map=l.line_id?held:older;let days=map.get(id);if(!days)map.set(id,days=new Set());days.add(weekday(d.day));}}
-      holding=held;olderHolding=older;unsettled=openRulesWords([...new Set(r.days.flatMap(d=>d.incomplete.map(x=>x.name)))]);draw();}).catch(err=>{if(!sessionChanged(err)&&week.person===person)root.querySelector('.wr-week-side')?.replaceChildren(readFailed('the rules',err,()=>{asked='';ask();}));});}
+      holding=held;olderHolding=older;unsettled=openRulesWords([...new Set(r.days.flatMap(d=>d.incomplete.map(x=>x.name)))]);draw();
+    }).catch(err=>{
+      if(!current())return;
+      asked='';
+      if(!sessionChanged(err))root.querySelector('.wr-week-side')?.replaceChildren(readFailed('the rules',err,()=>{if(current())draw();}));
+    });}
   /** The lines that reach the clinic, or that hold for the person on a day of the week: one that begins or ends in it too. */
   const reaching=():{e:Entry;lines:RuleLine[]}[]=>week.lens==='clinic'?rows().map(x=>({e:x.e,lines:x.lines.filter(l=>holdsAt(l.where,{service_ids:week.clinic}))})).filter(x=>x.lines.length)
     :desk.list().all.map(e=>{const matched=desk.matched(e),lines=linesOf(e).filter(l=>holding?.has(l.id)&&(!matched||matched.has(l.id)));return {e,lines};}).filter(x=>x.lines.length);
@@ -58,7 +67,9 @@ export function weekMap(ctx:Context,desk:RulesDesk,shown:readonly ShownRule[]):H
   const daysLabel=(days:ReadonlySet<number>)=>week.lens==='person'&&days.size<7?weekdayNames([...days],true):'';
 
   function main():HTMLElement{
-    const lens=segmented<'clinic'|'person'>('Read the week of',[['clinic','A clinic'],['person','A person']],week.lens,v=>{week.lens=v;draw();});
+    const lens=segmented<'clinic'|'person'>('Read the week of',[['clinic','A clinic'],['person','A person']],week.lens,v=>{
+      if(v==='clinic'&&!holding)asked='';
+      week.lens=v;draw();});
     let choose:Child;
     if(week.lens==='clinic')choose=el('div',{class:'wr-places',role:'group','aria-label':'Clinic'},...clinics.map(c=>{const b=el('button',{type:'button',class:'wr-place','aria-pressed':String(c.id===week.clinic),'data-key':'clinic:'+c.id},labelOf(c));b.addEventListener('click',()=>{week.clinic=c.id;draw();});return b;}));
     else{const s=select('Person',peopleChoices(ctx),week.person);s.wrap.dataset.lookup='';s.input.addEventListener('change',()=>{week.person=s.input.value;draw();});choose=s.wrap;}

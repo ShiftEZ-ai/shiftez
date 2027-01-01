@@ -2,8 +2,8 @@
 from alembic import op
 import sqlalchemy as sa
 
-revision = "0210_scoped_custom_roles"
-down_revision = "0198_audit_envelope"
+revision = "0220_scoped_custom_roles"
+down_revision = "0199_hierarchical_settings"
 branch_labels = depends_on = None
 SAFETY_CLASS = "additive"
 

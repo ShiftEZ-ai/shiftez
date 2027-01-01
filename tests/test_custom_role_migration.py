@@ -11,7 +11,7 @@ from .test_data_safety import session_limits_database  # noqa: F401
 
 def test_upgrade_preserves_staff_and_grants_nothing(session_limits_database):  # noqa: F811
     config = alembic_config(session_limits_database)
-    command.upgrade(config, "0198_audit_envelope")
+    command.upgrade(config, "0199_hierarchical_settings")
     engine = make_engine(session_limits_database)
     try:
         query = select(m.RoleBinding.__table__).order_by(m.RoleBinding.id)
@@ -19,7 +19,7 @@ def test_upgrade_preserves_staff_and_grants_nothing(session_limits_database):  #
             historical_seed(db)
             before = db.execute(query).all()
             assert any(row.role == "staff" for row in before)
-        command.upgrade(config, "0210_scoped_custom_roles")
+        command.upgrade(config, "0220_scoped_custom_roles")
         schema = inspect(engine)
         with engine.connect() as db:
             assert db.execute(query).all() == before

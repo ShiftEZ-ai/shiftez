@@ -46,6 +46,7 @@ BILLING_ROLE: RoleName = "billing"
 BILLING_ROUTE_ALLOWLIST: frozenset[tuple[str, str]] = frozenset({
     ("GET", "/api/about"),
     ("GET", "/api/billing"),
+    ("GET", "/api/billing/usage"),
     ("GET", "/api/billing/account"),
     ("GET", "/api/conditions/catalogue"),
     ("GET", "/api/contracts"),
@@ -53,6 +54,13 @@ BILLING_ROUTE_ALLOWLIST: frozenset[tuple[str, str]] = frozenset({
     ("GET", "/api/me/profile"),
     ("GET", "/api/openapi.json"),
     ("GET", "/api/time/resolve"),
+    ("GET", "/api/v1"),
+    ("GET", "/api/v1/health"),
+    ("GET", "/api/v1/branding"),
+    ("GET", "/api/v1/branding/images/{image_id}"),
+    ("GET", "/api/v1/openapi.json"),
+    ("GET", "/api/v1/schemas.json"),
+    ("POST", "/api/v1/commands"),
     ("HEAD", "/auth/session"),
     ("POST", "/auth/logout"),
     ("POST", "/auth/refresh"),
@@ -5351,6 +5359,10 @@ class PlanLimitValues(Schema):
     """The most of each that a plan allows; null is no limit."""
     people: PlanCount | None = None
     departments: PlanCount | None = None
+    # Period quotas are stored with the subscription terms, so changing a plan never rewrites an agreement.
+    solver_jobs: PlanCount | None = None
+    ai_jobs: PlanCount | None = None
+    api_jobs: PlanCount | None = None
 
 
 class PlanTerms(Schema):
@@ -5421,6 +5433,25 @@ class BillingOverview(Schema):
     trial_available: bool
     today: date
     plans: list[BillingPlan]
+
+
+class UsageMetric(Schema):
+    measured: int
+    missing: int
+    estimated: int
+    total: float | None
+    estimated_total: float | None
+
+
+class OrganisationUsage(Schema):
+    jobs: int
+    by_kind_status: dict[str, dict[str, int]]
+    retries: int
+    queue_seconds: UsageMetric
+    preparation_seconds: UsageMetric
+    search_seconds: UsageMetric
+    period: dict[str, str]
+    pagination: dict[str, int | bool]
 
 
 INVOICE_LIMITS = {'address': 500, 'tax_number': 40, 'tax_name': 20, 'number_prefix': 12, 'due_days': 365,
@@ -9977,6 +10008,50 @@ class OrganisationSettingsInput(Schema):
         return {key: valid.get(key) for key in values}
 
 
+HierarchyScope = Literal['system', 'organisation', 'site', 'location', 'department', 'team', 'user']
+HierarchyState = Literal['inherit', 'override', 'locked']
+
+
+class HierarchicalSettingInput(Schema):
+    """A validated value at one node of the system configuration hierarchy."""
+    scope_type: HierarchyScope
+    scope_id: ID | Literal['system'] | None = None
+    setting_key: Annotated[str, StringConstraints(min_length=1, max_length=120, pattern=r'^[a-z][a-z0-9_.-]*$')]
+    value: Any | None = None
+    state: HierarchyState = 'override'
+    compliance_floor_id: ID | None = None
+    reason: Reason
+
+    @model_validator(mode='after')
+    def valid_scope(self):
+        if self.scope_type == 'system':
+            if self.scope_id not in (None, 'system'):
+                raise ValueError('System settings use the system scope')
+        elif self.scope_id is None:
+            raise ValueError('A tenant setting needs a scope id')
+        if self.state != 'inherit' and self.value is None:
+            raise ValueError('Override and locked settings need a value')
+        if self.state == 'inherit' and self.value is not None:
+            raise ValueError('Inherited settings cannot carry a value')
+        if self.state == 'locked' and self.scope_type != 'system' and self.compliance_floor_id is None:
+            raise ValueError('Tenant locks require an active compliance floor')
+        if self.state != 'locked' and self.compliance_floor_id is not None:
+            raise ValueError('A compliance floor is only valid for a locked setting')
+        return self
+
+
+class EffectiveHierarchicalSetting(Schema):
+    """A resolved value plus the source and compliance-floor provenance."""
+    setting_key: str
+    value: Any | None = None
+    state: HierarchyState = 'inherit'
+    scope_type: str = 'system'
+    scope_id: str = 'system'
+    inherited_from: str | None = None
+    locked_by: Annotated[str, StringConstraints(max_length=120, pattern=r"^[a-z]+:[^:]{1,100}$")] | None = None
+    overridden_at: datetime | None = None
+
+
 class OrganisationDepartment(Schema):
     id: ID
     name: str
@@ -10275,6 +10350,7 @@ class AgentCallList(Schema):
     limit: int
     total: int
     has_more: bool
+    next_cursor: str | None = None
 
 
 class PasswordSet(Schema):

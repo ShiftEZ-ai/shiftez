@@ -1272,6 +1272,25 @@ def test_shared_test_harnesses_escalate_to_full_ci(planned, recorded, tmp_path, 
     assert plan["full_ci_escalation"]["files"] == [path]
 
 
+def test_ready_availability_change_runs_all_regressions(planned, repository, tmp_path, api_calls):
+    target = "apps/api/services/availability.py"
+    output = tmp_path / "output"
+    _, _, plan = planned(tmp_path, [target], given=False, **UNLABELLED, GITHUB_OUTPUT=str(output))
+    selected = files_of(plan["tests"]) | files_of(plan["browser"])
+    assert {
+        ("tests/test_bulk_availability_inverse_chain.py", "full"),
+        ("tests/test_published_operational.py", "full"),
+        ("tests/test_person_availability.py", "full"),
+        ("tests/test_snapshot_availability_writers.py", "full"),
+        ("tests/test_absence_closure_automation.py", "full"),
+    } <= selected
+    assert selected == {(path, "full") for path in repository.tests}
+    escalation = plan["full_ci_escalation"]
+    assert escalation["triggered"] is True and escalation["scope"] == "full"
+    assert escalation["files"] == [target]
+    assert outputs(output)["full_ci"] == "true" and api_calls == []
+
+
 def test_the_paths_that_escalate_are_sorted_and_named_once():
     assert ci_select_tests.full_ci_escalation(["migrations/env.py", "README.md", "apps/worker/main.py", "migrations/env.py"]) == [
         "apps/worker/main.py", "migrations/env.py"]
@@ -1624,6 +1643,7 @@ def test_an_ordinary_pull_request_keeps_its_selection_and_size(planned, tmp_path
 
 
 @pytest.mark.parametrize("changed,label", [
+    (["apps/api/services/availability.py"], False),
     ([".github/workflows/ci.yml", "apps/worker/main.py"], False), (web("src/api.ts"), False),
     (["packages/domain/cp_sat.py", *web("src/app.ts")], True), (["README.md"], True)])
 def test_a_draft_stays_small_whatever_it_changes_and_a_ready_one_does_not(
@@ -1799,6 +1819,7 @@ def test_postgres_service_images_use_gcr_mirror():
         "quality": expected,
         "quality-load": expected,
         "quality-engines": expected,
+        "quality-two-api": expected,
     }
     # Keep tests/test_postgres_backup_restore.py's accepted Docker images in sync with ci.yml without importing it.
     import ast
@@ -1903,7 +1924,7 @@ def test_a_rebuilt_chromium_cache_replaces_the_restored_one():
     prefix = ("${{ runner.os }}-${{ runner.arch }}-${{ steps.playwright.outputs.version }}"
               "-${{ steps.playwright.outputs.image }}")
     users = {name for name, job in jobs.items() for step in job.get("steps", []) if "playwright-debs" in str(step.get("with"))}
-    assert users == {"tests", "browser", "quality", "quality-screens", "quality-walk"}  # The shards of tests and browser share their steps.
+    assert users == {"tests", "browser", "quality", "quality-screens", "quality-walk", "quality-two-api"}
     for name in users:
         restore, install, save = [step for step in jobs[name]["steps"] if step.get("name") == "Install Chromium"
                                   or "playwright-debs" in str(step.get("with"))]
@@ -1915,8 +1936,7 @@ def test_a_rebuilt_chromium_cache_replaces_the_restored_one():
         only = "github.job == 'browser' && " if name in ("tests", "browser") else ""
         branch = "github.ref == 'refs/heads/main' && matrix.shard == 1 && "
         expected_save = f"{only}{branch}steps.install_chromium.outputs.save_cache == 'true'"
-        if name in ("tests", "browser", "quality", "quality-screens", "quality-walk"):
-            expected_save += " && steps.chromium_cache.outputs.cache-hit != 'true'"
+        expected_save += " && steps.chromium_cache.outputs.cache-hit != 'true'"
         assert save["if"] == expected_save
         assert save["uses"].startswith("actions/cache/save@") and save["continue-on-error"] is True
         assert save["with"] == {key: restore["with"][key] for key in ("path", "key")}

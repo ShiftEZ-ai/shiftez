@@ -1417,18 +1417,40 @@ def _quota_quantum(data, rule):
     return Fraction(1, 10000)  # Hours and credits use the report's four decimal places.
 
 
-def _tail_capacity(data, policy, pid, days, cache):
+def _exact_hours(spans):
+    elapsed = sum((hi - lo for lo, hi in spans), timedelta())
+    return Fraction(elapsed // timedelta(microseconds=1), 3_600_000_000)
+
+
+def _quota_headroom(data, policy, pid, days, cache, earned, weekends, intervals, tail_out):
+    """Count the union of credited work and possible work, never crediting the same time twice."""
+    rule = policy['definition']['rule']
+    if rule['metric'] in ('scheduled_hours', 'reserved_hours'):
+        zone = data['organisation']['timezone']
+        future = merge_intervals((local_midnight(day, zone), local_midnight(day + timedelta(days=1), zone))
+                                 for day in days)
+        if tail_out is not None:
+            tail_out['intervals'] = future
+        if intervals:
+            occupied = merge_intervals(intervals)
+            earned = _exact_hours(occupied)
+            if future and occupied and occupied[-1][1] > future[0][0]:
+                return earned, _exact_hours(merge_intervals([*future, *occupied])) - earned
+        return earned, _exact_hours(future)
+    if rule['metric'] == 'weekends':
+        possible = {start for day in days if (start := weekend_of(day, rule)) is not None}
+        if tail_out is not None:
+            tail_out['weekends'] = possible
+        return earned, len(possible.difference(weekends))
+    return earned, _duty_tail_capacity(data, policy, pid, days, cache)
+
+
+def _duty_tail_capacity(data, policy, pid, days, cache):
     """A provable ceiling. Unplanned days have no roster yet, so missing shifts cannot prove zero."""
     if not days:
         return 0
     rule = policy['definition']['rule']
     metric = rule['metric']
-    if metric in ('scheduled_hours', 'reserved_hours'):
-        zone = data['organisation']['timezone']
-        return sum(duration_hours(local_midnight(day, zone), local_midnight(day + timedelta(days=1), zone))
-                   for day in days)
-    if metric == 'weekends':
-        return len({start for day in days if (start := weekend_of(day, rule)) is not None})
     if metric not in ('duties', 'lead_turns', 'session_units'):
         return None
     # Only universally applicable, non-exceptable daily caps can bound a future duty without
@@ -1464,7 +1486,7 @@ def _tail_capacity(data, policy, pid, days, cache):
     return sum(ceilings)
 
 
-def _decision(data, policy, pid, amount, earned, working, available, cache, mode, source):
+def _decision(data, policy, pid, amount, earned, working, available, cache, mode, source, *, weekends, intervals, tail_out):
     rule = policy['definition']['rule']
     first, last = rule['starts_on'], rule['ends_on']
     spans = planned_spans(data, first, last)
@@ -1478,14 +1500,14 @@ def _decision(data, policy, pid, amount, earned, working, available, cache, mode
     plan = WindowRange(account.starts_on, date.fromisoformat(end))
     tail = {day for day in available if day >= plan.ends_on
             and not any(a <= str(day) < b for a, b in spans)}
-    capacity = _tail_capacity(data, policy, pid, tail, cache) if tail else 0
+    earned, capacity = _quota_headroom(data, policy, pid, tail, cache, earned, weekends, intervals, tail_out)
     planned = sum(day < plan.ends_on or any(a <= str(day) < b for a, b in spans) for day in working)
     full = len(working)
     decision = {'mode': mode, 'source': source, 'remaining_tail_capacity': capacity,
                 'planned_through': end,
                 'planned_working_days': planned, 'full_window_working_days': full}
     evaluation = _evaluate_requirement(amount, earned, decision, _quota_quantum(data, rule), account, plan)
-    if isinstance(capacity, Decimal):
+    if isinstance(capacity, Decimal | Fraction):
         decision['remaining_tail_capacity'] = float(capacity)
     decision.update(required_now=float(evaluation.required_now),
                     carryover_remaining=float(evaluation.carryover_remaining))
@@ -1519,8 +1541,13 @@ def required_quota_amount(row, *, adjusted=None, data=None, policy=None):
     return _evaluate_requirement(adjusted, 0, decision, quantum, account, plan).required_now
 
 
-def accounting_window_proration(data, policy, pid, amount, cache, budget, *, earned=0, adjust=False):
-    """Resolve one accounting obligation. Only pacing and headroom read the planning horizon."""
+def accounting_window_proration(data, policy, pid, amount, cache, budget, *, earned=0, adjust=False,
+                                weekends=(), intervals=(), tail_out=None):
+    """Resolve one accounting obligation. Only pacing and headroom read the planning horizon.
+
+    Pass counted weekend starts or all counted intervals alongside earned work for union metrics.
+    An optional solver dictionary receives the eligible tail before assignment choices, outside the report.
+    """
     if '_quota_target_period' in policy:
         start, end = policy['_quota_target_period']
         policy = dated(policy, starts_on=start, ends_on=end)
@@ -1578,7 +1605,8 @@ def accounting_window_proration(data, policy, pid, amount, cache, budget, *, ear
             # The unplanned tail has no sessions yet. Pace by the operating calendar.
             paced_days = proration_dates(data, policy, lo, hi, cache, allow_empty=True)[0]
         decision = _decision(data, policy, pid, adjusted_amount(rule, effective) if adjust else effective,
-                             earned, paced_days, available, cache, mode, source)
+                             earned, paced_days, available, cache, mode, source,
+                             weekends=weekends, intervals=intervals, tail_out=tail_out)
     if (not explicit and status == 'full' and rule.get('proration_weekdays') is None and not decision and not horizon
             and basis != 'eligible_duty_days' and full):
         return amount, None

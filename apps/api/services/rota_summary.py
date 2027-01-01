@@ -526,8 +526,8 @@ def _score_fingerprint(data):
     return manifest({**data, '_live_safety_staleness': None})['token']
 
 
-def workspace_validation(db, workspace, current_fingerprint=None):
-    """Read the current amendment check or the stored draft check and its current score."""
+def workspace_validation(db, workspace, current_fingerprint=None, *, include_score=True):
+    """Read the current amendment or stored draft check, optionally computing a missing draft score."""
     from copy import deepcopy
     from apps.api.settings import quota_policy_limit
     from packages.domain.input_manifest import digest, toolchain
@@ -546,6 +546,8 @@ def workspace_validation(db, workspace, current_fingerprint=None):
             validation['coverage'] = replace_session_coverage(validation.get('coverage', []), coverage)
         organisation = db.get(m.Organisation, db.get(m.Department, workspace.department_id).organisation_id)
         validation['counted_shift_ids'] = counted_sessions(check, organisation.input_revision, organisation.availability_revision)
+        return validation
+    if not include_score:
         return validation
     score = validation.get('score')
     if (validation.get('scope') != 'command_changes' or isinstance(score, dict) or not validation.get('evaluated_at')):

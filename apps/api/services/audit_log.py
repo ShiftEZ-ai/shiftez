@@ -1586,9 +1586,12 @@ def record_event(db, actor, action, *, reason, target_id=None, target_label=None
     if action not in AUDIT_ACTION_CATALOGUE:
         raise ValueError(f"Register {action!r} in packages/contracts/audit.py before recording it")
     rows = change_list(changes or {})
+    detail = {**(detail or {}), **({'target_type': action.split('.', 1)[0]} if 'target_type' not in (detail or {}) else {}),
+              **({'support_grant_id': actor.support_grant_id, 'impersonator_id': actor.identity_id}
+                 if getattr(actor, 'support_grant_id', None) else {})}
     event = m.AuditEvent(department_id=actor.department_id, actor_id=actor.identity_id, action=action,
         target_id=target_id, reason=reason, correlation_id=correlation_id or db.info.get('correlation_id') or m.uid(),
-        detail={**(detail or {}), **({'target_label': target_label} if target_label else {}),
+        detail={**detail, **({'target_label': target_label} if target_label else {}),
                 **({'changes': rows} if rows else {})})
     db.add(event)
     return event
@@ -1616,6 +1619,9 @@ def name_departments(db, actor, events):
 
 
 def command_event(db, kind, result, *, department_id, actor_id, target_id, reason, correlation_id, detail):
+    actor = db.info.get('audit_actor')
+    if actor is not None and actor.support_grant_id:
+        detail = {**detail, 'support_grant_id': actor.support_grant_id, 'impersonator_id': actor.identity_id}
     return m.AuditEvent(department_id=department_id, actor_id=actor_id, action=event_action(kind, result),
         target_id=target_id, reason=reason, correlation_id=correlation_id,
         detail={**subject_detail(db, kind, result, department_id=department_id), **detail})

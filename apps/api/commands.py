@@ -1294,6 +1294,7 @@ def _execute(engine, settings, token, csrf, idempotency_key, command, correlatio
             db.info['_activation_phase_timings'] = dict(activation_preparation.get('phase_timings') or {})
         actor = (generation_step.authorize(db) if generation_step is not None
                  else authenticate(db, token, csrf, write=True, settings=settings))
+        db.info['audit_actor'] = actor
         if github_export is not None:
             require((actor.identity_id, actor.department_id) == (github_export.identity_id, github_export.department_id),
                     "INTEGRATION_CONTEXT_CHANGED", "The signed-in department changed; export again", 409)

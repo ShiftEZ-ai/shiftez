@@ -336,6 +336,9 @@ export type AuditRow = {
   "first_id"?: string | null;
   "last_id"?: string | null;
   "run_id"?: string | null;
+  "impersonator_id"?: string | null;
+  "support_grant_id"?: string | null;
+  "outcome"?: string | null;
 };
 
 export type AuthConfig = {

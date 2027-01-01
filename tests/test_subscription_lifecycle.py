@@ -83,7 +83,7 @@ def test_repeated_past_due_transitions_keep_one_occurrence_but_reentry_starts_on
         assert lifecycle.enqueue_due(db, h.seed["organisation_id"], now=m.now()) == 1
         items = list(db.scalars(select(m.SubscriptionDunningOutbox).order_by(m.SubscriptionDunningOutbox.created_at)))
         assert len(items) == 2 and items[0].dedupe_key != items[1].dedupe_key
-        assert lifecycle.process_outbox(db) == 1
+        assert lifecycle.process_outbox(db, organisation_id=h.seed["organisation_id"]) == 1
         assert [item.state for item in items] == ["superseded", "sent"]
 
 
@@ -94,7 +94,7 @@ def test_dunning_hands_off_to_notification_outbox(h):
         row.lifecycle_changed_at = m.now() - timedelta(hours=1)
         lifecycle.configure_schedule(db, h.seed["organisation_id"], name="hour", delay_seconds=3600)
         lifecycle.enqueue_due(db, h.seed["organisation_id"], now=m.now())
-        assert lifecycle.process_outbox(db, now=m.now()) == 1
+        assert lifecycle.process_outbox(db, organisation_id=h.seed["organisation_id"], now=m.now()) == 1
         item = db.scalar(select(m.SubscriptionDunningOutbox))
         assert item.state == "sent"
         event = db.scalar(select(m.Outbox).where(m.Outbox.kind == "subscription_dunning"))
@@ -122,7 +122,7 @@ def test_dunning_outbox_creates_billing_notification(h):
         row.lifecycle_changed_at = m.now() - timedelta(hours=1)
         lifecycle.configure_schedule(db, h.seed["organisation_id"], name="hour", delay_seconds=3600)
         lifecycle.enqueue_due(db, h.seed["organisation_id"], now=m.now())
-        lifecycle.process_outbox(db, now=m.now())
+        lifecycle.process_outbox(db, organisation_id=h.seed["organisation_id"], now=m.now())
         event = db.scalar(select(m.Outbox).where(m.Outbox.kind == "subscription_dunning"))
         from apps.worker.main import deliver_notifications
         deliver_notifications(db, event)
@@ -152,7 +152,7 @@ def test_email_dunning_uses_configured_provider_handoff(h, monkeypatch, recovere
         lifecycle.configure_schedule(db, h.seed["organisation_id"], name="hour", delay_seconds=3600,
                                      channel="email")
         lifecycle.enqueue_due(db, h.seed["organisation_id"], now=m.now())
-        lifecycle.process_outbox(db, now=m.now())
+        lifecycle.process_outbox(db, organisation_id=h.seed["organisation_id"], now=m.now())
         from apps.worker import email_delivery, main as worker
         worker.dispatch_batch(db)
         child = db.scalar(select(m.Outbox).where(m.Outbox.kind == "email"))
@@ -182,7 +182,7 @@ def test_in_app_dunning_never_crosses_into_email_delivery(h):
         lifecycle.configure_schedule(db, h.seed["organisation_id"], name="hour", delay_seconds=3600,
                                      channel="in_app")
         lifecycle.enqueue_due(db, h.seed["organisation_id"], now=m.now())
-        lifecycle.process_outbox(db, now=m.now())
+        lifecycle.process_outbox(db, organisation_id=h.seed["organisation_id"], now=m.now())
         from apps.worker import main as worker
         worker.dispatch_batch(db)
         assert db.scalar(select(m.Outbox).where(m.Outbox.kind == "email")) is None
@@ -197,7 +197,7 @@ def test_dunning_handoff_failure_remains_retryable(h, monkeypatch):
         lifecycle.enqueue_due(db, h.seed["organisation_id"], now=m.now())
         monkeypatch.setattr(lifecycle, "_enqueue_dunning_delivery",
                             lambda *_args: (_ for _ in ()).throw(RuntimeError("adapter unavailable")))
-        assert lifecycle.process_outbox(db, now=m.now()) == 1
+        assert lifecycle.process_outbox(db, organisation_id=h.seed["organisation_id"], now=m.now()) == 1
         item = db.scalar(select(m.SubscriptionDunningOutbox))
         assert item.state == "failed"
         assert item.attempts == 1
@@ -273,10 +273,10 @@ def test_migration_0208_is_additive_and_declared():
     assert not safety.needs_confirmation(path)
 
 
-def test_global_due_processing_expires_legacy_trial_rows(h):
+def test_scoped_due_processing_expires_legacy_trial_rows(h):
     seeded_subscription(h, state=None, activated=False, trial_ends_on=m.now().date() - timedelta(days=1))
     with transaction(h.app.state.engine, write=True) as db:
-        assert lifecycle.process_due(db, now=m.now()) == 0
+        assert lifecycle.process_due(db, organisation_id=h.seed["organisation_id"], now=m.now()) == 0
         row = lifecycle.subscription(db, h.seed["organisation_id"])
         assert lifecycle.effective_state(row) == "trial_ended" and row.dunning_sequence is None
         assert row.lifecycle_sequence == 1

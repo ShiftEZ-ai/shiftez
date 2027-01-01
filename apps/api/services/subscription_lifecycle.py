@@ -5,6 +5,7 @@ from zoneinfo import ZoneInfo
 from sqlalchemy import or_, select
 
 from apps.api import models as m
+from apps.api.db import bind_organisation
 from apps.api.errors import require
 from packages.contracts.schemas import BILLING_ROLE
 from packages.domain.time import aware
@@ -148,38 +149,50 @@ def configure_schedule(db, organisation_id: str, *, name: str, delay_seconds: in
     return row
 
 
-def enqueue_due(db, organisation_id: str, *, now=None):
+DUNNING_BATCH = 100
+
+
+def _dunning_timezone(db, organisation_id, limit):
+    bind_organisation(db, organisation_id)
+    if not isinstance(limit, int) or isinstance(limit, bool) or limit < 1:
+        raise ValueError("Dunning requires a positive batch size")
+    # Recheck a pause after discovery, holding it stable through the handoff.
+    return db.scalar(select(m.Organisation.timezone).where(
+        m.Organisation.id == organisation_id, m.Organisation.paused_at.is_(None)).with_for_update(read=True))
+
+
+def enqueue_due(db, organisation_id: str, *, now=None, limit=DUNNING_BATCH):
     """Create due reminder rows and advance scheduled restriction states atomically."""
-    current_time = now or m.now()
-    row = subscription(db, organisation_id, lock=True)
+    if _dunning_timezone(db, organisation_id, limit) is None:
+        return 0
+    return _enqueue_due(db, subscription(db, organisation_id, lock=True), now or m.now(), limit)
+
+
+def _enqueue_due(db, row, current_time, limit):
     if row is None or effective_state(row) not in DUNNING_STATES:
         return 0
     if row.lifecycle_state == "past_due" and row.dunning_sequence is None:
         row.dunning_sequence = 0  # initial state, before any transition
     if row.dunning_sequence is None:
         return 0
+    organisation_id = row.organisation_id
     entered = aware(db.scalar(select(m.SubscriptionTransition.occurred_at).where(
+        m.SubscriptionTransition.organisation_id == organisation_id,
         m.SubscriptionTransition.subscription_id == row.id,
         m.SubscriptionTransition.sequence == row.dunning_sequence)) or row.lifecycle_changed_at or row.created_at)
-    schedules = db.scalars(select(m.SubscriptionDunningSchedule).where(
-        m.SubscriptionDunningSchedule.organisation_id == organisation_id,
-        m.SubscriptionDunningSchedule.enabled.is_(True)).order_by(
-            m.SubscriptionDunningSchedule.delay_seconds, m.SubscriptionDunningSchedule.id)).all()
-    if not schedules:
-        return 0
     prefix = f"{row.id}:{row.dunning_sequence or entered.isoformat()}:"
-    outbox = m.SubscriptionDunningOutbox
-    existing = set(db.scalars(select(outbox.dedupe_key).where(
-        outbox.organisation_id == organisation_id, outbox.dedupe_key.startswith(prefix))))
+    schedule_row, outbox = m.SubscriptionDunningSchedule, m.SubscriptionDunningOutbox
+    # Exclude prior occurrences before LIMIT. Already-issued reminders must never crowd out later overdue ones.
+    issued = select(outbox.id).where(
+        outbox.organisation_id == organisation_id, outbox.dedupe_key == prefix + schedule_row.id).exists()
+    schedules = db.scalars(select(schedule_row).where(
+        schedule_row.organisation_id == organisation_id, schedule_row.enabled.is_(True),
+        schedule_row.delay_seconds <= (current_time - entered) // timedelta(seconds=1), ~issued
+    ).order_by(schedule_row.delay_seconds, schedule_row.id).limit(limit)).all()
     created = 0
     for schedule in schedules:
-        due = entered + timedelta(seconds=schedule.delay_seconds)
-        if due > current_time:
-            continue
         current = effective_state(row)
         key = prefix + schedule.id
-        if key in existing:
-            continue
         db.add(outbox(organisation_id=organisation_id, subscription_id=row.id, schedule_id=schedule.id,
                       dedupe_key=key, next_attempt_at=current_time,
                       payload={"state": current, "target_state": schedule.target_state, "channel": schedule.channel,
@@ -214,7 +227,8 @@ def _enqueue_dunning_delivery(db, item):
             roles.starts_on <= day, or_(roles.ends_on.is_(None), roles.ends_on > day), m.Identity.disabled.is_(False))):
         recipients[department].append(identity)
     prefix = f"subscription-dunning:{item.dedupe_key}:"
-    sent = set(db.scalars(select(m.Outbox.event_key).where(m.Outbox.event_key.in_([prefix + d for d in departments]))))
+    sent = set(db.scalars(select(m.Outbox.event_key).where(
+        m.Outbox.department_id.in_(departments), m.Outbox.event_key.in_([prefix + d for d in departments]))))
     for department, targets in recipients.items():
         key = prefix + department
         if key not in sent:
@@ -224,14 +238,21 @@ def _enqueue_dunning_delivery(db, item):
     db.flush()
 
 
-def process_outbox(db, *, now=None, limit=100, organisation_id=None):
+def process_outbox(db, *, organisation_id: str, now=None, limit=DUNNING_BATCH):
     """Mark sent only after the durable notification handoff succeeds."""
-    current_time = now or m.now()
+    if _dunning_timezone(db, organisation_id, limit) is None:
+        return 0
+    return _process_outbox(db, organisation_id, now or m.now(), limit)
+
+
+def _process_outbox(db, organisation_id, current_time, limit):
     item = m.SubscriptionDunningOutbox
-    query = select(item, current_occurrence(item.subscription_id, item.payload["dunning_sequence"].as_integer())).where(
-        item.state.in_(("queued", "failed")), item.next_attempt_at <= current_time)
-    if organisation_id is not None:
-        query = query.where(item.organisation_id == organisation_id)
+    occurrence = current_occurrence(item.subscription_id, item.payload["dunning_sequence"].as_integer()).where(
+        m.OrganisationSubscription.organisation_id == organisation_id)
+    schedule = m.SubscriptionDunningSchedule
+    owned = select(schedule.id).where(schedule.organisation_id == organisation_id, schedule.id == item.schedule_id).exists()
+    query = select(item, occurrence & owned).where(
+        item.organisation_id == organisation_id, item.state.in_(("queued", "failed")), item.next_attempt_at <= current_time)
     rows = db.execute(query.order_by(item.next_attempt_at, item.id).limit(limit).with_for_update()).all()
     processed = 0
     for row, current in rows:
@@ -251,23 +272,22 @@ def process_outbox(db, *, now=None, limit=100, organisation_id=None):
     return processed
 
 
-def process_due(db, *, now=None, limit=100, organisation_id=None):
+def process_due(db, *, organisation_id: str, now=None, limit=DUNNING_BATCH):
+    """Process one organisation in its own transaction, including legacy date-derived states."""
+    timezone = _dunning_timezone(db, organisation_id, limit)
+    if timezone is None:
+        return 0
+    row = subscription(db, organisation_id, lock=True)
+    if row is None:
+        return 0
     current_time = now or m.now()
-    if organisation_id is not None:
-        row = subscription(db, organisation_id, lock=True)
-        organisation = db.get(m.Organisation, organisation_id)
-        local_day = current_time.astimezone(ZoneInfo(organisation.timezone)).date() if organisation else current_time.date()
-        current = effective_state(row)
-        if row is not None and current == "trialing" and row.trial_ends_on and local_day >= row.trial_ends_on:
-            target = "trial_ended" if trial_without_debt(db, row) else "past_due"
-            transition(db, organisation_id, target, f"trial-expired:{row.trial_ends_on.isoformat()}", reason="Trial ended")
-        elif row is not None and current == "active" and row.ends_on and local_day >= row.ends_on:
-            transition(db, organisation_id, "closed", f"subscription-ended:{row.ends_on.isoformat()}",
-                       reason="Subscription ended")
-        created = enqueue_due(db, organisation_id, now=current_time)
-        return created + process_outbox(db, now=current_time, limit=limit, organisation_id=organisation_id)
-    query = select(m.Organisation.id).join(
-        m.OrganisationSubscription, m.OrganisationSubscription.organisation_id == m.Organisation.id
-    ).order_by(m.Organisation.id)
-    organisations = db.scalars(query.limit(limit)).all()
-    return sum(process_due(db, now=current_time, limit=limit, organisation_id=ident) for ident in organisations)
+    local_day = current_time.astimezone(ZoneInfo(timezone)).date()
+    current = effective_state(row)
+    if current == "trialing" and row.trial_ends_on and local_day >= row.trial_ends_on:
+        target = "trial_ended" if trial_without_debt(db, row) else "past_due"
+        transition(db, organisation_id, target, f"trial-expired:{row.trial_ends_on.isoformat()}", reason="Trial ended")
+    elif current == "active" and row.ends_on and local_day >= row.ends_on:
+        transition(db, organisation_id, "closed", f"subscription-ended:{row.ends_on.isoformat()}",
+                   reason="Subscription ended")
+    created = _enqueue_due(db, row, current_time, limit)
+    return created + _process_outbox(db, organisation_id, current_time, limit)

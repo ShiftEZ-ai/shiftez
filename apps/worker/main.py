@@ -786,31 +786,99 @@ def _catch_up_failed(engine, exc):
 
 
 def dispatch_pending(engine):
-    process_subscription_dunning(engine)
     departments = dispatch_due(engine)
     if catch_up_dropped_alerts(engine):
         departments |= dispatch_due(engine)
     return departments
 
 
-def process_subscription_dunning(engine):
-    """Run bounded lifecycle reminders in each tenant transaction."""
-    with transaction(engine) as db:
-        organisation_ids = list(db.scalars(
-            select(m.Organisation.id).where(m.Organisation.paused_at.is_(None)).order_by(m.Organisation.id)
-        ))
+DUNNING_ORGANISATIONS = 16
+DUNNING_PASS_SECONDS = 2
+DUNNING_INTERVAL_SECONDS = 60
+_DUNNING_CURSOR = "subscription_dunning"
+_dunning_due = WeakKeyDictionary()
+_dunning_resume = WeakKeyDictionary()  # local progress if the pass ran out of time before checkpointing
+
+
+def process_subscription_dunning(engine, *, stop=None, limit=DUNNING_ORGANISATIONS,
+                                 budget_seconds=DUNNING_PASS_SECONDS, settings=None):
+    """One main-loop slice. Only the organisation directory and scan position are read outside tenant scope.
+
+    Resume after the last attempt, never after a prefetched page. The cursor is a hint: a crash can replay a
+    slice, and paused, failed or newly inserted organisations are reconsidered on the next circuit.
+    """
+    started = time.monotonic()
+    deadline = started + budget_seconds
+
+    def finished():
+        return (stop is not None and stop.asked.is_set()) or time.monotonic() >= deadline
+
+    if limit <= 0 or started < _dunning_due.get(engine, 0) or finished():
+        return set()
+    settings = settings or engine.get_execution_options().get("rota_write_settings") or Settings()
+    limit = min(limit, settings.worker_batch_size)
+    cursor = m.ReadProjectionWarmCursor
+    with transaction(engine, deadline=deadline) as db:
+        saved = db.scalar(select(cursor.after_id).where(cursor.key == _DUNNING_CURSOR))
+        previous, local = _dunning_resume.get(engine, (saved, saved))
+        initial = after = local if previous == saved else saved
+        query = select(m.Organisation.id).where(m.Organisation.paused_at.is_(None))
+        if after:
+            query = query.where(m.Organisation.id > after)
+        organisations = db.scalars(query.order_by(m.Organisation.id).limit(limit + 1)).all()
+
     changed = set()
-    for organisation_id in organisation_ids:
-        bound = organisation_engine(engine, organisation_id)
-        try:
-            count = retry_write(bound, lambda db, own=organisation_id: subscription_lifecycle.process_due(
-                db, organisation_id=own, limit=100))
-        except Exception as exc:
-            log.warning("subscription_dunning_failed", extra={"organisation_id": organisation_id,
-                                                               "error_code": type(exc).__name__})
+    resting = set(organisation_faults.resting(engine, _DUNNING_CURSOR))
+    # Bound both schedules and handoffs across the slice, even for a tenant with a long backlog.
+    tenants = max(1, min(len(organisations), limit))
+    batch = min(subscription_lifecycle.DUNNING_BATCH, settings.worker_batch_size // tenants)
+    for organisation_id in organisations[:limit]:
+        if finished():
+            break
+        if organisation_id in resting:
+            after = organisation_id
             continue
-        if count:
-            changed.add(organisation_id)
+        _touch_alive_file()
+        try:
+            count = retry_write(organisation_engine(engine, organisation_id),
+                                lambda db, own=organisation_id: subscription_lifecycle.process_due(
+                                    db, organisation_id=own, limit=batch), deadline=deadline)
+        except Exception as exc:
+            if organisation_faults.failed(engine, _DUNNING_CURSOR, organisation_id, exc, "subscription_dunning_failed"):
+                # Give a tenant cut short by earlier work a fresh pass. A consistently slow first
+                # tenant must still yield its turn to the next one.
+                if isinstance(exc, DatabaseWriteTimeout) and after == initial:
+                    after = organisation_id
+                _dunning_resume[engine] = (saved, after)
+                if isinstance(exc, DatabaseWriteDeferred):
+                    raise
+                return changed
+        else:
+            organisation_faults.passed(engine, _DUNNING_CURSOR)
+            if count:
+                changed.add(organisation_id)
+        after = organisation_id
+    else:
+        if len(organisations) <= limit:
+            after = None
+            _dunning_due[engine] = time.monotonic() + DUNNING_INTERVAL_SECONDS
+            organisation_faults.finished(engine, _DUNNING_CURSOR)
+
+    if after != saved:
+        # A competing worker may already have moved on. Never rewind its position.
+        def checkpoint(db):
+            row = db.get(cursor, _DUNNING_CURSOR, with_for_update=True)
+            if row is None:
+                db.add(cursor(key=_DUNNING_CURSOR, after_id=after))
+            elif row.after_id == saved:
+                row.after_id = after
+
+        _dunning_resume[engine] = (saved, after)
+        if not finished():
+            retry_write(engine, checkpoint, deadline=deadline)
+            _dunning_resume.pop(engine, None)
+    else:
+        _dunning_resume.pop(engine, None)
     return changed
 
 
@@ -3510,7 +3578,7 @@ def issue_invoices(engine, settings=None):
     return issued
 
 
-def housekeeping(engine, settings):
+def housekeeping(engine, settings, *, stop=None):
     healthy = True
     try:
         issue_invoices(engine, settings)
@@ -3565,6 +3633,15 @@ def housekeeping(engine, settings):
         fill_supersessions(engine, settings=settings)
     except Exception as exc:  # housekeeping must never stop the work itself
         log.warning("supersession_fill_failed", extra={"error_code": type(exc).__name__})
+    try:
+        process_subscription_dunning(engine, stop=stop, settings=settings)
+    except DatabaseWriteDeferred:
+        raise
+    except Exception as exc:
+        healthy = False
+        log.warning("subscription_dunning_pass_failed", extra={"error_code": type(exc).__name__})
+    if stop is not None and stop.asked.is_set():
+        return set(), healthy
     # Clear the notification backlog in one pass (bounded), rather than one event every two seconds.
     try:
         departments = sent_or_later('outbox_pass_failed', lambda: dispatch_pending(engine))
@@ -3606,7 +3683,9 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
     departments, healthy = set(), True
     if not check_first:
         if not claim_first:
-            departments, healthy = housekeeping(engine, settings)
+            departments, healthy = housekeeping(engine, settings, stop=stop)
+            if stop.asked.is_set():
+                return False
         claim_engine = engine.execution_options(rota_defer_busy_writer=False) if claim_first else engine
         claim = claim_pending(claim_engine, recovering_worker=WORKER_ID if recover_owned else None, kinds=kinds)
     held = (stop.hold(claim['id'], claim['attempt'], organisation_id=claim['organisation_id'], brief=claim['kind'] != 'generation')
@@ -4612,9 +4691,11 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
         engine = pass_writer  # what follows serves every organisation again
     if claim_first or check_first:
         # Maintenance cannot consume the newly claimed job's lease before its heartbeat starts.
-        maintenance, maintenance_healthy = housekeeping(pass_engine, settings)
+        maintenance, maintenance_healthy = housekeeping(pass_engine, settings, stop=stop)
         departments |= maintenance
         healthy &= maintenance_healthy
+        if stop.asked.is_set():
+            return bool(claim)
     if not claim:
         from apps.api.services.read_projection_warming import warm_one
         warm_one(engine, settings=settings)

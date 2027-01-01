@@ -282,6 +282,22 @@ def test_stale_export_refresh_then_purge_and_expiry(h, isolated_closure, cleared
     with monkeypatch.context() as held:
         held.setattr(organisation_closure, '_hold_guard', lambda: lambda db, org: False)
         assert not organisation_closure._expire_retained(engine, org, now=later)
+    with monkeypatch.context() as race:
+        fence = organisation_closure._fence
+        fenced = []
+
+        def concurrent_hold(db):
+            fence(db)
+            fenced.append(db)
+
+        race.setattr(organisation_closure, '_fence', concurrent_hold)
+        race.setattr(organisation_closure, '_hold_guard', lambda: lambda db, org: db not in fenced)
+        assert not organisation_closure._expire_retained(engine, org, now=later)
+        assert len(fenced) == 1
+    if engine.dialect.name == 'postgresql':
+        with transaction(bound, write=True, serialize=False) as writer:
+            writer.connection().exec_driver_sql('LOCK TABLE organisation_settings IN ROW EXCLUSIVE MODE')
+            assert not organisation_closure._expire_retained(engine, org, now=later)
     with transaction(bound) as db:
         row = db.scalar(closure)
         assert row.state == 'purged' and row.deleted_counts == {'organisation_settings': 1}

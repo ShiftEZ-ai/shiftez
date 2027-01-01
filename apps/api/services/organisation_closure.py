@@ -2,6 +2,7 @@
 import base64
 import hashlib
 import json
+import sqlite3
 import time
 from datetime import timedelta
 from weakref import WeakKeyDictionary
@@ -164,7 +165,7 @@ def export(db, actor):
 
 
 def _hold_guard():
-    """#4073 must supply a transaction-bound legal hold check before any destructive work can run."""
+    """Stay disabled through #4073 schema and writer rollout. Activation requires a separate change."""
     return None
 
 
@@ -287,6 +288,16 @@ def _expire_retained(engine, organisation_id, *, now, deadline=None):
             m.OrganisationClosure.retention_until <= now,
             m.OrganisationClosure.export_artifact.is_not(None)).with_for_update(skip_locked=True))
         if row is None or not _cleared(db, organisation_id):
+            return False
+        try:
+            with db.begin_nested():
+                _fence(db)
+        except DBAPIError as exc:
+            if (getattr(exc.orig, 'sqlstate', None) == '55P03'
+                    or getattr(exc.orig, 'sqlite_errorcode', None) in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED)):
+                return False
+            raise
+        if not _cleared(db, organisation_id):
             return False
         row.export_artifact = None
         row.revision += 1

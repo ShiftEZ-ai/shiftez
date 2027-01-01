@@ -694,6 +694,7 @@ class Me(Schema):
     department: dict[str, Any]
     organisation: dict[str, Any]
     can_edit_organisation_settings: bool
+    can_filter_private_audit_references: bool = False
     # Optional features that are on for this organisation (services/feature_flags.py).
     features: list[str]
     clear_leaver_absence_notes: bool | None = Field(default=None,

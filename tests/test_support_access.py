@@ -173,6 +173,9 @@ def test_a_refused_command_from_support_records_the_grant(inside, role_fields):
 
 def test_support_cannot_probe_private_audit_references_even_for_its_own_grant(inside):
     h, organisation, admin, grant, client = inside
+    me = client.get("/api/me").json()
+    assert me["roles"] == ["auditor"] and "audit.read" in me["permissions"]
+    assert me["can_filter_private_audit_references"] is False
     with transaction(h.app.state.engine) as db:
         bind_organisation(db, organisation)
         opened = db.scalars(select(m.AuditEvent).where(

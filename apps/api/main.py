@@ -49,7 +49,7 @@ from . import auth as auth_clock, oidc
 from .data_crypto import decrypt_secret, encrypt_secret
 from .auth import (authenticate, password_login, password_login_enabled, login_event, login_digest, purpose_key, digest, require_permission, require_role, current_roles, effective_roles, revoke_session, revoke_session_installations, require_catalogue_read,
                    session_event, session_cookie_max_age, identifier_method, rotate_session, department_person, ended_session,
-                   session_actor, refuse_support_change)
+                   session_actor, refuse_support_change, can_filter_private_audit_references)
 from .commands import execute, authorize_receipt, logged_command_kind, command_roles, receipt_result
 from .db import (DatabaseReadTimeout, DatabaseWriteTimeout, DatabaseWriterBusy, RequestDatabase, allow_long_idle,
                  liveness_write, make_engine, operational_faults, request_database, retry_write, transaction)
@@ -1133,6 +1133,7 @@ def create_app(settings: Settings | None = None, engine=None):
                     "department": {**record(department, exclude=("email_settings",)), "leave_reason_display": leave_setting(department, actor)},
                     "organisation": record(org),
                     "can_edit_organisation_settings": access.can_edit_organisation_settings(db, actor),
+                    "can_filter_private_audit_references": can_filter_private_audit_references(actor),
                     "features": features,
                     "clear_leaver_absence_notes": organisation_settings.effective(db, actor.organisation_id).clear_leaver_absence_notes
                     if actor.permits("admin") else None,
@@ -6154,10 +6155,8 @@ def create_app(settings: Settings | None = None, engine=None):
         private = ('impersonator_id', 'support_grant_id', 'request_id')
         protected = any(key in f for key in private)
         if protected:
-            # Support sessions inherit auditor. Check direct access before resolving any other supplied IDs.
-            require_permission(actor, "audit.read")
-            require(actor.session_id and actor.agent_grant_id is None and actor.support_grant_id is None
-                    and actor.permits('admin', 'auditor'),
+            # Check direct access before resolving any other supplied IDs.
+            require(can_filter_private_audit_references(actor),
                     "FORBIDDEN", "Your current role does not permit this action", 403)
         zone = ZoneInfo(db.get(m.Organisation, actor.organisation_id).timezone)
         e = m.AuditEvent

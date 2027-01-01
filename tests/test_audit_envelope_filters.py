@@ -38,10 +38,11 @@ def read(client, path="/api/audit", **filters):
     return response
 
 
-def matching(client, expected, *, secrets=(), **filters):
+def matching(client, expected, *, private_only_values=(), **filters):
     page, csv_file, stream = [read(client, path, **filters) for path in PATHS]
     for response in (page, csv_file, stream):
-        assert not any(value in response.text or value in str(response.headers) for value in (*PRIVATE, *secrets))
+        for value in (*PRIVATE, *private_only_values):
+            assert value not in response.text and value not in str(response.headers)
         assert "X-Export-Truncated" not in response.headers
     body = page.json()
     s.AuditPage.model_validate(body)
@@ -62,7 +63,8 @@ def test_exact_matches_on_all_surfaces_preserve_unknown_history(h):
             {"target_type": None, "organisation_id": None, "outcome": None}]
     seed(h, *({**row, "target_id": target} for row in rows), {**private, "outcome": "denied"})
     admin, auditor = h.client("admin"), h.client("auditor")
-    all_rows = matching(admin, ["ref-3", "ref-2", "ref-1", "ref-0"], target_id=target, secrets=private.values())
+    all_rows = matching(admin, ["ref-3", "ref-2", "ref-1", "ref-0"], target_id=target,
+                        private_only_values=private.values())
     legacy = all_rows["events"][0]
     assert legacy["outcome"] is None and legacy["target_type"] is None
     for value, reference in zip(s.AUDIT_OUTCOMES, ("ref-2", "ref-0", "ref-1"), strict=True):
@@ -70,9 +72,9 @@ def test_exact_matches_on_all_surfaces_preserve_unknown_history(h):
     matching(admin, ["ref-1", "ref-0"], target_type="settings.entry", target_id=target)
     matching(admin, [], target_type="Settings.entry", target_id=target)
     for field, value in private.items():
-        result = matching(auditor, ["ref-0"], target_id=target, secrets=private.values(), **{field: value})
+        result = matching(auditor, ["ref-0"], target_id=target, private_only_values=private.values(), **{field: value})
         assert result["people"] == all_rows["people"]
-    matching(admin, ["ref-0"], **private, outcome="denied", target_id=target, secrets=private.values())
+    matching(admin, ["ref-0"], **private, outcome="denied", target_id=target, private_only_values=private.values())
     matching(admin, [], **private, outcome="failure")
     matching(admin, [], request_id="review.a:1-x")
 
@@ -122,10 +124,13 @@ def test_public_filters_respect_private_events_actor_options_and_own_decisions(h
 
 
 def test_protected_references_require_direct_review_even_on_self_approval(h, monkeypatch):
-    values = dict(impersonator_id=m.uid(), support_grant_id=m.uid(), request_id="synthetic-request")
+    # The private request field is omitted even when the public correlation reference has the same value.
+    values = dict(impersonator_id=m.uid(), support_grant_id=m.uid(), request_id="ref-0")
     seed(h, {**values, "detail": {"self_approved": True}, "actor_id": h.seed["identities"]["staff"]})
+    capability = "can_filter_private_audit_references"
 
     def refused(client):
+        assert read(client, "/api/me").json()[capability] is False
         for path in PATHS:
             for field, value in values.items():
                 response = client.get(path, params={field: value, "self_approved": True})
@@ -135,14 +140,27 @@ def test_protected_references_require_direct_review_even_on_self_approval(h, mon
     refused(h.client("staff"))
     refused(h.client("operator"))
     auditor = h.client("auditor")
-    matching(auditor, ["ref-0"], **values, self_approved=True)
+    for client in (h.client("admin"), auditor):
+        me = read(client, "/api/me").json()
+        assert s.Me.model_validate(me).can_filter_private_audit_references is True
+        assert me.pop(capability) is True
+        assert s.Me.model_validate(me).can_filter_private_audit_references is False
+        matching(client, ["ref-0"], **values, self_approved=True)
+    with monkeypatch.context() as policy:
+        policy.setitem(s.PERMISSIONS, "audit.read", ("admin",))
+        refused(auditor)
+
     authenticate = main.authenticate
 
-    def delegated(*args, **kwargs):
-        return replace(authenticate(*args, **kwargs), agent_grant_id=m.uid())
+    def refused_as(**overrides):
+        def delegated(*args, **kwargs):
+            return replace(authenticate(*args, **kwargs), **overrides)
 
-    monkeypatch.setattr(main, "authenticate", delegated)
-    refused(auditor)
+        monkeypatch.setattr(main, "authenticate", delegated)
+        refused(auditor)
+
+    refused_as(agent_grant_id=m.uid())
+    refused_as(session_id="")
 
 
 def test_envelope_validation_rejects_invalid_and_ambiguous_queries_without_echo(h):

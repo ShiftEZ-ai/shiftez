@@ -3823,6 +3823,11 @@
         "title": "Can Edit Organisation Settings",
         "type": "boolean"
       },
+      "can_filter_private_audit_references": {
+        "default": false,
+        "title": "Can Filter Private Audit References",
+        "type": "boolean"
+      },
       "features": {
         "items": {
           "type": "string"

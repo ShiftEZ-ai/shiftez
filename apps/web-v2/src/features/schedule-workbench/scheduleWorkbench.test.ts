@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { normalizeWindow } from "./api";
+import { draftOptions, publishedOptions } from "./reportDownload";
 import { ScheduleGrid } from "./views/ScheduleGrid";
 import { FreshnessBadge, SolverReceipt } from "./workflows/WorkflowPanel";
 import { beginRecheck, canShowGreenBadge, fresh } from "./model/freshnessGuard";
@@ -66,6 +67,29 @@ describe("schedule workbench live contracts", () => {
       "Trainee",
     ]);
     expect(snapshot.sessions).toHaveLength(4);
+  });
+  it("distinguishes a workspace revision from the organisation input revision", () => {
+    const row = { id: "w", name: "April", starts_on: "2026-04-01", ends_on: "2026-05-01", revision: 3 };
+    for (const status of ["draft", "submitted", "approved"]) {
+      const workspace = { ...row, status };
+      expect(normalizeWindow({ ...window, workspace }).status).toBe("draft");
+      expect(draftOptions(workspace)[0].source).toEqual({ kind: "draft", id: "w", revision: 3 });
+    }
+    expect(normalizeWindow(window).status).toBe("published");
+    expect(draftOptions({ ...row, status: "published" })).toEqual([]);
+    expect(draftOptions({ ...row, status: "draft", revision: undefined })).toEqual([]);
+  });
+  it("does not guess missing publication versions or offer fully replaced dates", () => {
+    const row = {
+      id: "p", name: "April", starts_on: "2026-04-01", ends_on: "2026-05-01",
+      archived: false, sequence: 3, current: true, effective_until: null,
+    };
+    expect(publishedOptions(row)[0].source).toEqual({
+      kind: "published", id: "p", sequence: 3, current: true, in_force_until: "2026-05-01",
+    });
+    expect(publishedOptions({ ...row, current: undefined })).toEqual([]);
+    expect(publishedOptions({ ...row, effective_until: row.starts_on })).toEqual([]);
+    expect(publishedOptions({ ...row, sequence: 0 })).toEqual([]);
   });
   it("returns seven distinct layout elements", () => {
     const snapshot = normalizeWindow(window);

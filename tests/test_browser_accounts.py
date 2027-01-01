@@ -417,7 +417,7 @@ def test_billing_invitation_grants_only_billing_at_the_permitted_step(users_file
         form.get_by_label("Email", exact=True).fill("synthetic.billing@example.test")
         form.get_by_role("button", name=re.compile("^Access roles:")).click()
         picker = page.locator(".picker")
-        expect(picker.get_by_role("option")).to_have_count(len(ROLE_NAMES))
+        expect(picker.locator(".picker-row[role=option]")).to_have_count(len(ROLE_NAMES))
         staff = picker.get_by_role("option", name=ROLE_LABELS["staff"], exact=True)
         expect(staff).to_have_attribute("aria-checked", "true")
         staff.click()
@@ -452,7 +452,7 @@ def test_billing_invitation_grants_only_billing_at_the_permitted_step(users_file
         contact.get_by_role("button", name="Set password", exact=True).click()
         expect(contact.get_by_text("Password saved. Sign in with it now.", exact=True)).to_be_visible()
         if not direct:
-            row.get_by_role("button", name="More actions for Synthetic Billing", exact=True).click()
+            row.get_by_role("button", name="More actions for Synthetic Billing synthetic.billing", exact=True).click()
             page.get_by_role("menuitem", name="Give a role", exact=True).click()
             dialog = page.get_by_role("dialog", name="Give a role to Synthetic Billing")
             dialog.get_by_label("Role", exact=True).select_option(BILLING_ROLE)

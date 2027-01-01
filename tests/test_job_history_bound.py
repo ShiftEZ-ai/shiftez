@@ -1,5 +1,5 @@
 """Retaining old runs never expands the jobs panel beyond its existing history bound."""
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta, timezone
 import re
 from hashlib import sha256
 from types import SimpleNamespace
@@ -105,36 +105,6 @@ def test_jobs_history_keeps_the_latest_hundred_runs_without_loading_proposals(h)
     assert cached.headers['etag'] == response.headers['etag']
 
 
-def test_sqlite_conditional_history_hashes_only_generations_on_the_page(h, monkeypatch):
-    workspace = h.workspace()
-    created = datetime(2026, 1, 1, tzinfo=timezone.utc)
-    with transaction(h.app.state.engine, write=True) as db:
-        db.execute(insert(m.Job), [{
-            'id': f'run-{index}', 'department_id': h.seed['department_id'], 'workspace_id': workspace['id'],
-            'requested_by': h.seed['identities']['coordinator'], 'input_fingerprint': 'synthetic',
-            'kind': 'validation' if index == 6 else 'generation', 'created_at': created,
-            'status': 'failed' if index == 8 else 'succeeded', 'input_snapshot': {},
-            'result': {'status': 'candidate_feasible', 'synthetic': index},
-        } for index in range(9)])
-    client = h.client('coordinator')
-    digest = Mock(wraps=sha256)
-    monkeypatch.setattr('apps.api.db.sha256', digest)
-    for offset, expected in [(1, ['run-6', 'run-5']), (8, [])]:
-        path = f"/api/jobs?workspace_id={workspace['id']}&status=succeeded&limit=2&offset={offset}"
-        fresh = client.get(path)
-        assert fresh.status_code == 200
-        assert [job['id'] for job in fresh.json()['jobs']] == expected
-        tag = fresh.headers['etag']
-        for supplied, status in [(tag, 304), ('"miss"', 200)]:
-            digest.reset_mock()
-            reply = client.get(path, headers={'If-None-Match': supplied})
-            assert reply.status_code == status
-            assert reply.headers['etag'] == tag
-            assert reply.content == (b'' if status == 304 else fresh.content)
-            # Result, summary and read metadata for run-5 only, even when the page is sorted on a tie.
-            assert digest.call_count == (3 if expected else 0)
-
-
 def test_jobs_list_etag_tracks_worker_create_and_finish(jobs_backend):
     """A 304 is the only empty list body, and worker writes move the workspace tag."""
     h = jobs_backend
@@ -185,3 +155,33 @@ def test_jobs_can_be_read_in_one_state_for_operations(h):
     failed = h.get('coordinator', '/api/jobs?status=failed')['jobs']
     assert [job['id'] for job in failed] == ['state-run-5', 'state-run-3', 'state-run-1']
     assert h.get('coordinator', '/api/jobs?status=exploded', status=422)['error']['code'] == 'SCHEMA_INVALID'
+
+
+def test_sqlite_conditional_history_hashes_only_generations_on_the_page(h, monkeypatch):
+    workspace = h.workspace()
+    created = datetime(2026, 1, 1, tzinfo=UTC)
+    with transaction(h.app.state.engine, write=True) as db:
+        db.execute(insert(m.Job), [{
+            'id': f'run-{index}', 'department_id': h.seed['department_id'], 'workspace_id': workspace['id'],
+            'requested_by': h.seed['identities']['coordinator'], 'input_fingerprint': 'synthetic',
+            'kind': 'validation' if index == 6 else 'generation', 'created_at': created,
+            'status': 'failed' if index == 8 else 'succeeded', 'input_snapshot': {},
+            'result': {'status': 'candidate_feasible', 'synthetic': index},
+        } for index in range(9)])
+    client = h.client('coordinator')
+    digest = Mock(wraps=sha256)
+    monkeypatch.setattr('apps.api.db.sha256', digest)
+    for offset, expected in [(1, ['run-6', 'run-5']), (8, [])]:
+        path = f"/api/jobs?workspace_id={workspace['id']}&status=succeeded&limit=2&offset={offset}"
+        fresh = client.get(path)
+        assert fresh.status_code == 200
+        assert [job['id'] for job in fresh.json()['jobs']] == expected
+        tag = fresh.headers['etag']
+        for supplied, status in [(tag, 304), ('"miss"', 200)]:
+            digest.reset_mock()
+            reply = client.get(path, headers={'If-None-Match': supplied})
+            assert reply.status_code == status
+            assert reply.headers['etag'] == tag
+            assert reply.content == (b'' if status == 304 else fresh.content)
+            # Result, summary and read metadata for run-5 only, even when the page is sorted on a tie.
+            assert digest.call_count == (3 if expected else 0)

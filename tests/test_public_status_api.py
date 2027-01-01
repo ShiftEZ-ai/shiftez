@@ -5,12 +5,16 @@ from threading import Barrier
 
 import pytest
 from fastapi.testclient import TestClient
+from pydantic import ValidationError
 from sqlalchemy import func, select
 from sqlalchemy.exc import OperationalError
 
 from apps.api import agent_transport, main, models as m
 from apps.api.auth import Actor
 from apps.api.db import DatabaseReadTimeout, transaction
+from apps.api.errors import Problem
+from apps.api.services import public_status
+from packages.contracts import schemas as s
 
 STATUS = "/api/status"
 NOTICES = STATUS + "/notices"
@@ -19,6 +23,47 @@ NOTICE = {"kind": "incident", "component": "api", "state": "investigating", "sta
 REPORT = {"kind": "incident", "area": "sign_in", "symptom": "slow"}
 PRIVATE = "Synthetic Person, tenant.example.invalid, Bearer SyntheticSecret"
 DATABASES = ["sqlite", pytest.param("postgresql", marks=pytest.mark.postgres)]
+
+
+@pytest.mark.parametrize("field,instant", [
+    ("starts_at", "0001-01-01T00:00:00+01:00"), ("ends_at", "9999-12-31T23:59:59-01:00"),
+])
+def test_notice_rejects_out_of_range_utc_instants(field, instant):
+    with pytest.raises(ValidationError, match="representable in UTC"):
+        s.StatusNoticeCreate.model_validate({**NOTICE, field: instant})
+
+
+def test_notice_is_private_by_default_and_uses_utc():
+    draft = s.StatusNoticeCreate.model_validate(NOTICE)
+    assert draft.approved is False
+    assert draft.model_dump(mode="json")["starts_at"] == "2020-01-01T00:00:00Z"
+    with pytest.raises(ValidationError):
+        s.StatusNoticeCreate(**NOTICE, approved=1)
+
+
+def test_intake_accepts_only_structured_fields():
+    assert s.StatusIntakeCreate.model_validate(REPORT).model_dump() == REPORT
+    for field in (*REPORT, "message", "organisation_id", "contact"):
+        with pytest.raises(ValidationError):
+            s.StatusIntakeCreate.model_validate({**REPORT, field: PRIVATE})
+
+
+@pytest.mark.parametrize("roles,grant", [
+    (frozenset(s.ROLE_NAMES) - {"operator"}, {}),
+    (frozenset({"operator"}), {"agent_grant_id": "synthetic-agent"}),
+    (frozenset({"operator"}), {"support_grant_id": "synthetic-support"}),
+])
+def test_private_status_access_denied_before_data_access(roles, grant):
+    actor = Actor("identity", "department", "organisation", "Synthetic", roles, None, "session", **grant)
+    notice = s.StatusNoticeCreate.model_validate(NOTICE)
+    update = s.StatusNoticeUpdate(**NOTICE, expected_revision=1, approved=True)
+    for operation, args in (
+        (public_status.list_intakes, (1, 0)), (public_status.list_notices, (1, 0)),
+        (public_status.save_notice, (notice, "create")), (public_status.save_notice, (update, "edit", "notice")),
+    ):
+        with pytest.raises(Problem) as refused:
+            operation(None, actor, *args)
+        assert (refused.value.status, refused.value.code) == (403, "FORBIDDEN")
 
 
 @pytest.fixture

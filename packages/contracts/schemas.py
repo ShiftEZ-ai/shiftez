@@ -811,6 +811,11 @@ class PublicStatusNotice(Schema):
     starts_at: AwareDatetime
     ends_at: AwareDatetime | None = None
 
+    @field_validator("starts_at", "ends_at")
+    @classmethod
+    def utc_window(cls, value):
+        return _utc_instant(value) if value is not None else None
+
     @model_validator(mode="after")
     def valid_window(self):
         if self.ends_at is not None and self.ends_at <= self.starts_at:

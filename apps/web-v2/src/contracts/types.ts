@@ -1073,7 +1073,38 @@ export const CAPABILITY = {"access.installation_admin":["installation_admin","op
 export type Capability = keyof typeof CAPABILITY;
 export const ROLE_NAMES = ["staff","coordinator","approver","credentialer","admin","auditor","programme_lead","operator","installation_admin","billing"] as const;
 export const ALWAYS_MANDATORY_KINDS = ["forbidden_transition","handover_overlap","max_consecutive_duty_days","maximum_participants","min_rest","minimum_cover","rest_after_duty_run","restriction","supervision_limit","team_lead_requirement"] as const;
-export const LIMITS = {"ACCOUNT_ONBOARDING_LIMITS":{"rows":200,"wave":25},"AGENT_GRANT_LIMITS":{"max":3650,"min":1},"AUTOSCHEDULE_PRECHECK_LIMITS":{"issues":50,"samples":3},"AUTO_SCHEDULE_LIMITS":{"default_max_minutes":60,"default_minutes":5,"maximum_minutes":1440,"maximum_stall_seconds":600,"minimum_minutes":1},"BRANDING_IMAGE_LIMITS":{"file_bytes":10485760,"image_pixels":16000000},"BULK_LIMITS":{"max_items_ceiling":50000,"page_size_max":5000,"payload_bytes":4194304,"resolve_candidates":100000,"sample_rows":100},"CSV_IMPORT_LIMITS":{"characters":1000000,"rows":1000},"DRAFT_CONFIG_LIMITS":{"entries":2000,"items":200},"DUTY_REMINDER_LIMITS":{"maximum":10080,"minimum":1},"EDIT_DELTA_LIMITS":{"coverage":200,"findings":200,"shifts":100},"FEATURE_FLAG_LIMITS":{"key":64,"note":200},"FEEDBACK_LIMITS":{"body_bytes":3145728,"duplicate_days":30,"expected":2000,"message":4000,"page_size":50,"recent_errors":20,"recent_routes":10,"reports_per_hour":10,"request_ids":20,"route":2000,"screenshot_bytes":2097152,"screenshot_days":180,"user_agent":300,"view_state_bytes":16384},"INVOICE_LIMITS":{"address":500,"due_days":365,"number_prefix":12,"reference":120,"tax_name":20,"tax_number":40},"MEDIA_LIMITS":{"file_bytes":10485760,"image_pixels":16000000},"MONITOR_LIMITS":{"alert_lines":200,"body_bytes":65536,"page_size":50,"status_bytes":1048576},"OFFLINE_DUTIES_TTL_HOURS_LIMITS":{"maximum":168,"minimum":0},"PASSWORD_LIMITS":{"max":256,"min":12},"PLAN_FIELD_LIMITS":{"description":300,"price_minor":2147483647,"trial_days":365},"PLAN_LIMITS":{"departments":"Departments","people":"Active people"},"PLATFORM_ORGANISATION_LIMITS":{"events":100,"max_search":80,"page":50,"rows":500},"PRINT_MIN_SCALE_LIMITS":{"maximum":1.0,"minimum":0.6},"RELEASE_LIMITS":{"feature_description":300,"feature_name":80,"item":500,"items":50,"organisations":1000,"summary":1000,"title":120},"SCORE_CHECK_LIMITS":{"assignments":50000,"cells":250000,"file_bytes":10485760,"files":20,"total_file_bytes":20971520,"upload_body_bytes":29360128},"SESSION_LIMITS":{"idle_minutes":{"max":2147483640,"min":5},"max_hours":{"max":35791394,"min":1}},"STAFFING_COMBINATION_LIMITS":{"alternatives":10,"count_max":20,"count_min":0,"groups":4},"SUPPORT_LIMITS":{"hours":72,"pending_days":7,"rows":50},"SWAP_LIMITS":{"maximum":2147483647,"minimum":1,"offer_window_days":7,"open_offer_cap":25},"TAG_LIMITS":{"length":24,"per_person":30},"TRAINING_YEAR_LIMITS":{"max_periods":100,"max_year":99},"WHEREABOUTS_LIMITS":{"area_share":[1,100],"max_areas":[1,5]}} as const;
+export const LIMITS = {
+  "ACCOUNT_ONBOARDING_LIMITS": {"rows":200,"wave":25},
+  "AGENT_GRANT_LIMITS": {"max":3650,"min":1},
+  "AUTOSCHEDULE_PRECHECK_LIMITS": {"issues":50,"samples":3},
+  "AUTO_SCHEDULE_LIMITS": {"default_max_minutes":60,"default_minutes":5,"maximum_minutes":1440,"maximum_stall_seconds":600,"minimum_minutes":1},
+  "BRANDING_IMAGE_LIMITS": {"file_bytes":10485760,"image_pixels":16000000},
+  "BULK_LIMITS": {"max_items_ceiling":50000,"page_size_max":5000,"payload_bytes":4194304,"resolve_candidates":100000,"sample_rows":100},
+  "CSV_IMPORT_LIMITS": {"characters":1000000,"rows":1000},
+  "DRAFT_CONFIG_LIMITS": {"entries":2000,"items":200},
+  "DUTY_REMINDER_LIMITS": {"maximum":10080,"minimum":1},
+  "EDIT_DELTA_LIMITS": {"coverage":200,"findings":200,"shifts":100},
+  "FEATURE_FLAG_LIMITS": {"key":64,"note":200},
+  "FEEDBACK_LIMITS": {"body_bytes":3145728,"duplicate_days":30,"expected":2000,"message":4000,"page_size":50,"recent_errors":20,"recent_routes":10,"reports_per_hour":10,"request_ids":20,"route":2000,"screenshot_bytes":2097152,"screenshot_days":180,"user_agent":300,"view_state_bytes":16384},
+  "INVOICE_LIMITS": {"address":500,"due_days":365,"number_prefix":12,"reference":120,"tax_name":20,"tax_number":40},
+  "MEDIA_LIMITS": {"file_bytes":10485760,"image_pixels":16000000},
+  "MONITOR_LIMITS": {"alert_lines":200,"body_bytes":65536,"page_size":50,"status_bytes":1048576},
+  "OFFLINE_DUTIES_TTL_HOURS_LIMITS": {"maximum":168,"minimum":0},
+  "PASSWORD_LIMITS": {"max":256,"min":12},
+  "PLAN_FIELD_LIMITS": {"description":300,"price_minor":2147483647,"trial_days":365},
+  "PLAN_LIMITS": {"departments":"Departments","people":"Active people"},
+  "PLATFORM_ORGANISATION_LIMITS": {"events":100,"max_search":80,"page":50,"rows":500},
+  "PRINT_MIN_SCALE_LIMITS": {"maximum":1.0,"minimum":0.6},
+  "RELEASE_LIMITS": {"feature_description":300,"feature_name":80,"item":500,"items":50,"organisations":1000,"summary":1000,"title":120},
+  "SCORE_CHECK_LIMITS": {"assignments":50000,"cells":250000,"file_bytes":10485760,"files":20,"total_file_bytes":20971520,"upload_body_bytes":29360128},
+  "SESSION_LIMITS": {"idle_minutes":{"max":2147483640,"min":5},"max_hours":{"max":35791394,"min":1}},
+  "STAFFING_COMBINATION_LIMITS": {"alternatives":10,"count_max":20,"count_min":0,"groups":4},
+  "SUPPORT_LIMITS": {"hours":72,"pending_days":7,"rows":50},
+  "SWAP_LIMITS": {"maximum":2147483647,"minimum":1,"offer_window_days":7,"open_offer_cap":25},
+  "TAG_LIMITS": {"length":24,"per_person":30},
+  "TRAINING_YEAR_LIMITS": {"max_periods":100,"max_year":99},
+  "WHEREABOUTS_LIMITS": {"area_share":[1,100],"max_areas":[1,5]}
+} as const;
 export const DRAFT_GRID_DOWNLOAD_PATH = "/api/schedule/draft-grid/download" as const;
 export const DRAFT_GRID_PREVIEW_PATH = "/api/schedule/draft-grid/preview" as const;
 export const DRAFT_GRID_MAX_DAYS = 31 as const;

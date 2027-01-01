@@ -103,6 +103,47 @@ console.log(JSON.stringify({early,still,fresh,after:held(),asked,posts:sent.leng
                    'after': None, 'asked': [True, True], 'posts': 1, 'saved': []}
 
 
+@pytest.mark.parametrize('failure', ['rota', 'receipt'])
+def test_recovery_rechecks_a_failed_closure_pair_while_another_is_pending(client_modules, failure):
+    got = run_api(client_modules, f"const method='manual',failure='{failure}';" + CLOSURE + r"""
+await submit();virtualClock=false;
+await api.command('shift.action',{workspace_id:'B',shift_ids:['s2'],action:'cancel'},undefined,7).catch(e=>e);
+const steps=[],serve=fetch;
+let release,offline=true;
+globalThis.fetch=async(path,o)=>{
+  if(o.method==='POST')return serve(path,o);
+  const rota=path.startsWith('/api/workspaces/');
+  const id=rota?path.split('/')[3].split('?')[0]:'AB'[sent.indexOf(path.split('/')[3])];
+  const step=rota?'rota':'receipt';steps.push([id,step]);
+  if(id==='A'&&offline&&step===failure)return J({error:{code:'READ_UNAVAILABLE'}},503);
+  if(id==='B'&&!rota)await new Promise(done=>{release=done;});
+  const result={workspace:{id,revision:8}};
+  return J(rota?result:{status:'committed',result});
+};
+const batch=api.settleUnconfirmed();await until('other receipt',()=>release);
+const during=[held(),api.unconfirmedReceipts(true),saved.length];
+offline=false;const recovery=api.settleUnconfirmed();release();
+console.log(JSON.stringify({during,shared:batch===recovery,counts:await batch,after:api.ownUnconfirmedNow(),
+  steps,saved,posts:sent.length}));
+""")
+    pair = [['A', 'rota'], ['A', 'receipt']]
+    assert got == {'during': ['unconfirmed', False, 0], 'shared': True, 'counts': {'saved': 2, 'unsaved': 0},
+                   'after': False, 'steps': pair[:1 if failure == 'rota' else 2] + [['B', 'rota'], ['B', 'receipt']] + pair,
+                   'saved': [[False, True, 8], [True, True, 8]], 'posts': 2}
+
+
+def test_the_form_and_page_share_the_closure_pair_and_announce_it_once(client_modules):
+    got = run_api(client_modules, "const method='manual';" + CLOSURE + r"""
+const error=await api.command('shift.action',{workspace_id:'A',shift_ids:['s1'],action:'cancel'},undefined,7).catch(e=>e);
+revision=8;receipt='committed';
+const form=error.checkReceipt(()=>true),page=api.settleUnconfirmed();
+console.log(JSON.stringify({revision:(await form)?.workspace.revision,counts:await page,after:held(),
+  asked,reads:read.length,saved,posts:sent.length}));
+""")
+    assert got == {'revision': 8, 'counts': {'saved': 1, 'unsaved': 0}, 'after': None, 'asked': [True],
+                   'reads': 1, 'saved': [[True, True, 8]], 'posts': 1}
+
+
 def test_closure_preview_retry_is_read_only_and_a_lost_save_only_offers_a_check(client_modules):
     from .test_client_read_recovery import run
 
@@ -279,6 +320,16 @@ reply='ok';finish();const outcome=await write;
 console.log(JSON.stringify({outcome,events,after:held(),pending:api.unconfirmedReceipts(),saved}));
 """)
     assert got == {'outcome': 'SESSION_CHANGED', 'events': [], 'after': None, 'pending': False, 'saved': []}
+
+
+def test_a_form_cannot_reuse_its_lost_closure_error_after_sign_out(client_modules):
+    got = run_api(client_modules, "const method='manual';" + CLOSURE + r"""
+const error=await api.command('shift.action',{workspace_id:'A',shift_ids:['s1'],action:'cancel'},undefined,7).catch(e=>e);
+api.clearSessionState();receipt='committed';revision=8;
+const found=await api.savedAfterAll(error);
+console.log(JSON.stringify({found,asked,saved,posts:sent.length}));
+""")
+    assert got == {'found': False, 'asked': [], 'saved': [], 'posts': 1}
 
 
 @pytest.mark.parametrize('method', ['policy', 'command'])

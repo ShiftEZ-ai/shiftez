@@ -780,27 +780,58 @@ function storePending(){try{store(sessionStorage,PENDING_STORE,pending.size?JSON
  *  that is one question, with one answer for both. */
 type Receipt<T>={status:string;result:T}|null|undefined;
 const receiptReads=new Map<string,Promise<Receipt<unknown>>>();
-const committedReceipt=<T>(key:string)=>{
-  let read=receiptReads.get(key);
+const committedReceipt=<T>(key:string,quiet=false)=>{
+  const save=unconfirmedKeys.get(key),generation=sessionGeneration;
+  if(save)save.probed=generation;
+  const id=generation+':'+(save?.mark??0)+':'+key;
+  let read=receiptReads.get(id);
   if(!read){
-    read=request<{status:string;result:unknown}>('/api/commands/'+encodeURIComponent(key),{method:'GET',cache:'no-store'})
-      .then(r=>r?.status==='committed'?r:undefined,e=>{if(sessionChanged(e))throw e;return e instanceof ApiError&&e.code==='RECEIPT_NOT_FOUND'?null:undefined;})
-      .finally(()=>receiptReads.delete(key));
-    receiptReads.set(key,read);
+    read=(async()=>{
+      const closure=save?.closure,options={method:'GET',cache:'no-store',quiet} as const;
+      let receipt:Receipt<unknown>,canRefuse=false;
+      try{
+        // Share the whole pair. Only a fresh revision read BEFORE the receipt can fence out a late closure.
+        let revision:number|undefined;
+        if(closure){
+          const {workspace}=await request<RotaMeta>(rotaPath(closure.rota,'compact'),options);
+          requireSession(generation);
+          if(unconfirmedKeys.get(key)!==save)return;
+          if(workspace?.id===closure.rota&&Number.isSafeInteger(workspace.revision)&&workspace.revision>=0)
+            revision=workspace.revision;
+        }
+        if(!closure||revision!==undefined){
+          // An early GET cannot age into a refusal while its answer is in flight. A newer revision
+          // already rules out a late commit against the old one, but an older read proves nothing.
+          const expected=closure?.revision,expired=!!save&&Date.now()-save.sentAt>=SAVE_TIMEOUT_MS;
+          canRefuse=expected===undefined||revision===expected?expired:revision!==undefined&&revision>expected;
+          const r=await request<{status:string;result:unknown}>('/api/commands/'+encodeURIComponent(key),options);
+          if(r?.status==='committed'&&(!closure||revision!==undefined&&validClosureResult(r.result,closure)
+            &&revision>=r.result.workspace.revision))receipt=r;
+        }
+      }catch(e){
+        if(sessionChanged(e))throw e;
+        if(e instanceof ApiError&&e.status===404&&e.code==='RECEIPT_NOT_FOUND'&&(!closure||canRefuse))receipt=null;
+      }finally{receiptReads.delete(id);}
+      requireSession(generation);
+      // A form sharing this GET must not confirm a newer sending under the same key either.
+      if(unconfirmedKeys.get(key)!==save)return;
+      if(save)answerReceipt(key,save,canRefuse,receipt);
+      return receipt;
+    })();
+    receiptReads.set(id,read);
   }
   return read as Promise<Receipt<T>>;
 };
 /** The operation key of a command whose outcome stayed unknown (no answer, or a server fault): the key is kept, so the
  *  same command sent again is the same operation, and its receipt says whether this exact command committed.
- *  After sign-out retain only the fact of dispatch (null), never a receipt key or callback from that account. */
-const unconfirmedErrors=new WeakMap<object,{key:string;kind:string;confirm:(result:unknown)=>void}|null>();
+ *  After sign-out retain only the fact of dispatch, never a receipt key or callback from that account. */
+let unconfirmedErrors=new WeakMap<object,{key:string;kind:string;confirm:(result:unknown)=>void}>();
+const dispatchedBeforeReset=new WeakSet<ApiError>();
 /** This exact command's committed receipt after an unknown outcome (`e` as sendCommand threw it): null when the
  *  server says it never committed, undefined when that cannot be known (no kept key, or the receipt is unreadable).
  *  Another person's or another tab's command with the same target is never this receipt. */
 export const committedCommand=<T>(e:unknown)=>{const key=e&&typeof e==='object'?unconfirmedErrors.get(e)?.key:undefined;
-  if(!key)return Promise.resolve(undefined);
-  const save=unconfirmedKeys.get(key);
-  return save?.closure?closureOutcome<T>(key,save.closure,save.sentAt):committedReceipt<T>(key);};
+  return key?committedReceipt<T>(key):Promise.resolve(undefined);};
 /** Keys of commands refused after an unknown answer with no receipt: that settles the earlier sending too, it is not stored. */
 const refusedKeys=new Set<string>();
 /** The kind of a save that ended without an answer and may be stored all the same (`e` as it was thrown); undefined for
@@ -816,15 +847,16 @@ export const foundMeanwhile=(e:unknown)=>{const key=e&&typeof e==='object'?uncon
 /** Whether that very save went through after all, from its own receipt; the page then learns of it as of any save. False
  *  is no proof that it did not: there may be no receipt yet, or it cannot be read now. */
 export const savedAfterAll=(e:unknown):Promise<boolean>=>foundMeanwhile(e)?Promise.resolve(true):openQuestion(async()=>{
+  const generation=sessionGeneration;
   let timer=0;
   const late=new Promise<undefined>(done=>{timer=window.setTimeout(()=>done(undefined),RECEIPT_WAIT_MS);});
   const receipt=await Promise.race([committedCommand<unknown>(e).catch(()=>undefined),late]).finally(()=>clearTimeout(timer));
-  if(!receipt)return false;
+  if(!receipt||generation!==sessionGeneration)return false;
   if(!foundMeanwhile(e))unconfirmedErrors.get(e as object)!.confirm(receipt.result);  // else the page has announced it
   return true;
 });
 /** A save dropped with the session it was asked for in, before it was sent: nothing of it reached the server. */
-export const neverSent=(e:unknown)=>e instanceof ApiError&&e.code==='SESSION_CHANGED'&&!unconfirmedErrors.has(e);
+export const neverSent=(e:unknown)=>e instanceof ApiError&&e.code==='SESSION_CHANGED'&&!dispatchedBeforeReset.has(e);
 /** What a press says that sent nothing because of an earlier save from the same form. */
 export const SAVED_AFTER_ALL='Your earlier save went through after all, so nothing was saved again.';
 export const SAVED_WITHOUT_EDITS=SAVED_AFTER_ALL+' What you changed since is not in it. Close this and open it again if you still need that.';
@@ -920,7 +952,7 @@ function validClosureResult(value:unknown,check:ClosureCheck):value is {workspac
   }
   return check.revision===undefined||workspace.revision===check.revision+Number(changed);
 }
-type UnconfirmedKey={rotas:string[];mark:number;sentAt:number;confirm:(result:unknown)=>void;closure?:ClosureCheck};
+type UnconfirmedKey={rotas:string[];mark:number;probed?:number;sentAt:number;confirm:(result:unknown)=>void;closure?:ClosureCheck};
 const unconfirmedKeys=new Map<string,UnconfirmedKey>();
 /** The exact save under this key is in doubt no more. A newer mark on its rotas stands. Was the newest its own, the rota
  *  goes back to that of the newest save still in doubt: left at this one's, no later answer could ever end it. */
@@ -933,37 +965,46 @@ function endDoubt(key:string){
   }
 }
 /** Whether a save in doubt can be asked about by its own receipt (settleUnconfirmed). */
-export const unconfirmedReceipts=()=>unconfirmedKeys.size>0;
-let settling:Promise<{saved:number;unsaved:number}>|null=null;
-/** Read the current revision directly, bypassing pre-save and in-flight answers. Ask for the receipt
- *  afterwards: a moved revision fences out a late commit only if the receipt is still absent then. */
-async function closureOutcome<T>(key:string,check:ClosureCheck,sentAt:number):Promise<Receipt<T>>{
-  const generation=sessionGeneration;
-  const {workspace}=await request<RotaMeta>(rotaPath(check.rota,'compact'),{method:'GET',cache:'no-store'});
-  if(generation!==sessionGeneration||workspace?.id!==check.rota||!Number.isInteger(workspace.revision))return;
-  const moved=check.revision!==undefined&&workspace.revision>check.revision;
-  const expired=Date.now()-sentAt>=SAVE_TIMEOUT_MS;
-  const receipt=await committedReceipt<T>(key);
-  if(receipt===null)return moved||expired&&(check.revision===undefined||workspace.revision===check.revision)?null:undefined;
-  return receipt&&validClosureResult(receipt.result,check)&&workspace.revision>=receipt.result.workspace.revision?receipt:undefined;
+export const unconfirmedReceipts=(onlyNew=false)=>onlyNew
+  ?[...unconfirmedKeys.values()].some(save=>save.probed!==sessionGeneration):unconfirmedKeys.size>0;
+type ReceiptCounts={saved:number;unsaved:number};
+let settling:{generation:number;questions:Map<UnconfirmedKey,string>;found:ReceiptCounts;done:Promise<ReceiptCounts>}|null=null;
+/** A form can finish a queued question before the page reaches it. Consume each answer once, even a failure:
+ *  a later recovery must be able to ask again while other questions are still open. */
+function answerReceipt(key:string,save:UnconfirmedKey,canRefuse:boolean,receipt:Receipt<unknown>){
+  if(settling?.generation!==sessionGeneration||!settling.questions.delete(save))return;
+  const {found}=settling;
+  if(receipt){foundKeys.add(key);save.confirm(receipt.result);found.saved++;}
+  // A missing receipt speaks only for the instant we asked. The same command still keeps its operation key.
+  else if(receipt===null&&canRefuse){refusedKeys.add(key);endDoubt(key);found.unsaved++;}
 }
 /** Asks the server for the receipt of every save still in doubt, by its key, and sends nothing. One that names no rota (a
  *  rule proposal) holds every rota, and no reading of a rota can answer for it. A receipt settles it as saved. No receipt
  *  settles it as not saved once the server can no longer be at work on its last sending; until then, and while the
  *  receipt cannot be read, it stays in doubt. */
-export const settleUnconfirmed=()=>settling??=openQuestion(async()=>{
-  const generation=sessionGeneration,found={saved:0,unsaved:0};
-  for(const [key,{mark,closure,sentAt}] of [...unconfirmedKeys]){
-    const receipt=await (closure?closureOutcome(key,closure,sentAt):committedReceipt<unknown>(key)).catch(()=>undefined);
-    if(generation!==sessionGeneration)break;
-    const save=unconfirmedKeys.get(key);
-    if(!save||save.mark!==mark||receipt===undefined)continue;  // settled, or sent again, meanwhile
-    if(receipt){foundKeys.add(key);save.confirm(receipt.result);found.saved++;}
-    // The key itself is kept: the same command pressed again is still the same operation.
-    else if(closure||Date.now()-save.sentAt>=SAVE_TIMEOUT_MS){refusedKeys.add(key);endDoubt(key);found.unsaved++;}
-  }
-  return found;
-}).finally(()=>{settling=null;});
+export function settleUnconfirmed(onlyNew=false){
+  const generation=sessionGeneration,batch=settling?.generation===generation?settling:null;
+  // The live iterator visits additions while a GET is pending. Each mark has its own save object.
+  const questions=batch?.questions??new Map<UnconfirmedKey,string>();
+  for(const [key,save] of unconfirmedKeys)if(!onlyNew||save.probed!==generation)questions.set(save,key);
+  if(batch)return batch.done;
+  const found={saved:0,unsaved:0};
+  if(!questions.size)return Promise.resolve(found);
+  const done=openQuestion(async()=>{
+    try{
+      for(const [save,key] of questions){
+        if(generation!==sessionGeneration)break;
+        if(unconfirmedKeys.get(key)!==save)continue;
+        // A failed receipt alone is no site-wide maintenance notice.
+        try{await committedReceipt<unknown>(key,true);}
+        catch(e){if(sessionChanged(e))break;throw e;}
+      }
+      return found;
+    }finally{if(settling?.questions===questions)settling=null;}
+  });
+  settling={generation,questions,found,done};
+  return done;
+}
 const otherPending=(exclude?:symbol|null)=>pendingSaves.size>(exclude&&pendingSaves.has(exclude)?1:0);
 /** The person's own saves on their way (queued, in flight, or retrying). */
 export const ownSavingNow=()=>ownInFlight>0||pendingSaves.size>0;
@@ -1250,11 +1291,12 @@ async function sendCommand<T>(kind:string,payload:Record<string,unknown>,target_
   const own=!automatic(kind,payload),blocks=isStepBlockingSave(kind,payload),rotas=commandRotas(kind,payload,target_id);
   const unconfirmed=()=>new UnconfirmedSave(kind,current=>openQuestion(async()=>{
     const allowed=()=>generation===sessionGeneration&&pending.get(id)===key&&current();
-    if(!allowed())return;
-    const receipt=await (closure?closureOutcome<Row>(key,closure,sentAt):committedReceipt<Row>(key));
+    if(!allowed()||closure&&!unconfirmedKeys.has(key))return;
+    const receipt=await committedReceipt<Row>(key);
     const workspace=receipt?.result?.workspace;
     if(!allowed()||!receipt||!workspace||workspace.id!==payload.workspace_id
       ||expected_revision===undefined||workspace.revision!==expected_revision+1)return;
+    if(foundKeys.has(key))return receipt.result;  // the page already announced this shared answer
     release();
     rememberUndo(kind,payload,receipt.result);
     return announceSave(kind,payload,receipt.result,true,target_id,key);
@@ -1334,8 +1376,8 @@ async function sendCommand<T>(kind:string,payload:Record<string,unknown>,target_
       // A sign-out discarded the key and token. Only the outcome can outlive it, never the payload
       // or a change to the next account's counters. Renewal keeps the original receipt check intact.
       const retained=!!token&&pendingSaves.has(token);
+      if(caught instanceof ApiError)dispatchedBeforeReset.add(caught);
       if(!retained&&pending.get(id)!==key){
-        if(caught instanceof ApiError)unconfirmedErrors.set(caught,null);
         if(own)saveOutlived(caught);
         throw caught;
       }
@@ -2396,4 +2438,4 @@ export async function download(path:string,filename=''){
  *  registers how to forget it, and a sign-out or account switch forgets it all with the rest of the session. */
 const sessionResets=new Set<()=>void>();
 export const onSessionReset=(forget:()=>void)=>{sessionResets.add(forget);return ()=>{sessionResets.delete(forget);};};
-export function clearSessionState(){nextSession();signedInAs='';ownUnconfirmedRotas.clear();unconfirmedKeys.clear();foundKeys.clear();maybeSavedAt.clear();const settled=settlePendingOnSessionChange(false);sessionBinding=null;for(const c of latestControllers.values())c.abort();latestControllers.clear();pageReads.abort();pageReads=new AbortController();pageUndo=null;clearFeedbackContext();pending.clear();storePending();ownKeys.clear();kept.clear();keptChars=0;forgetKept();revisions.clear();draftWrites.clear();inflight.clear();undoBatch=[];window.clearTimeout(undoTimer);undoing=false;notifySession(sessionResets,undefined);announceSessionPendingSettlement(settled);}
+export function clearSessionState(){unconfirmedErrors=new WeakMap();nextSession();signedInAs='';ownUnconfirmedRotas.clear();unconfirmedKeys.clear();foundKeys.clear();maybeSavedAt.clear();const settled=settlePendingOnSessionChange(false);sessionBinding=null;for(const c of latestControllers.values())c.abort();latestControllers.clear();pageReads.abort();pageReads=new AbortController();pageUndo=null;clearFeedbackContext();pending.clear();storePending();ownKeys.clear();kept.clear();keptChars=0;forgetKept();revisions.clear();draftWrites.clear();inflight.clear();undoBatch=[];window.clearTimeout(undoTimer);undoing=false;notifySession(sessionResets,undefined);announceSessionPendingSettlement(settled);}

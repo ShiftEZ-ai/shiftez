@@ -1502,7 +1502,7 @@ def _execute(engine, settings, token, csrf, idempotency_key, command, correlatio
             event = command_event(db, command.kind, result, department_id=where,
                                 actor_id=actor.identity_id, target_id=target_id, reason=reason,
                                 detail={"receipt_id": receipt_id, 'input_changes': list(db.info.get('_input_changes', {}).values()), "payload_fields": sorted(
-                                    key for key in command.payload if key != "secret_key" and (key != "token" or command.kind != "integration.github.connect")),
+                                    key for key in command.payload if key not in {"secret_key", "webhook_secret"} and (key != "token" or command.kind != "integration.github.connect")),
                                                        **({'absence_category': command.payload['category']}
                                                           if command.kind == 'request.create'
                                                           and command.payload.get('kind') == 'absence_report'

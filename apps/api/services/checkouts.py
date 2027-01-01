@@ -24,6 +24,7 @@ from .invoices import _invoices, _settings, add_payment, balance
 from .payment_providers import PROVIDERS, Page, PageRequest
 
 SECRET_CONTEXT = 'payment-provider'
+WEBHOOK_CONTEXT = SECRET_CONTEXT + ':webhook'
 PAGE_LIFE = timedelta(hours=24)
 # How long after a page expires the provider is still asked about it.
 LATE = timedelta(days=7)
@@ -83,7 +84,7 @@ def save_provider(db, actor, command, settings):
     value, row = s.PaymentProviderInput.model_validate(command.payload), _provider(db)
     require((row.revision if row is not None else None) == command.expected_revision, 'STALE_REVISION',
             'Another session changed these settings; reload and try again', 409)
-    if value.secret_key:
+    if value.secret_key or value.webhook_secret:
         require(configured_data_key(settings) is not None, 'INTEGRATION_KEY_MISSING',
                 'The server needs ROTA_DATA_KEY before it can store a key', 409)
     require(value.secret_key or row is not None and row.provider == value.provider, 'PAYMENT_PROVIDER_KEY',
@@ -100,8 +101,16 @@ def save_provider(db, actor, command, settings):
     if value.secret_key:
         row.secret_ciphertext = encrypt_secret(value.secret_key, SECRET_CONTEXT, settings)
         row.key_hint, row.live = value.secret_key[-4:], live
+    if value.webhook_secret:
+        require(not value.webhook_secret.startswith(('sk_', 'pk_')), 'PAYMENT_WEBHOOK_TOKEN',
+                'Use a separate webhook token, never an API key', 422)
+        row.webhook_secret_ciphertext = encrypt_secret(value.webhook_secret, WEBHOOK_CONTEXT, settings)
     db.flush()
     return {'record': provider_view(db)}
+
+
+def notice_url(settings, organisation_id, token):
+    return f'{settings.public_origin}/api/billing/notices/{organisation_id}/{token}'
 
 
 def prepare(db, actor, settings):
@@ -120,7 +129,7 @@ def prepare(db, actor, settings):
     seller = _settings(db)
     return Prepared(organisation_id, row.provider, row.live, _key(row, settings), token,
         PageRequest(owed, currency, f'{seller.name}: balance of {db.get(m.Organisation, organisation_id).name}', back, back,
-                    f'{settings.public_origin}/api/billing/notices/{organisation_id}/{token}',
+                    notice_url(settings, organisation_id, token),
                     expires_at.astimezone(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')), expires_at)
 
 

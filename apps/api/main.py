@@ -94,6 +94,7 @@ from . import live as live_updates
 from . import stream_leases
 
 ROOT = Path(__file__).resolve().parents[2]
+PAYMENT_WEBHOOK_PATH = "/api/billing/webhooks/moyasar/{organisation_id}"
 AUDIT_EXPORT_MAX = 50_000  # rows per decision-history CSV
 AUDIT_EXPORT_BATCH = 1_000  # rows read per short decision-history CSV transaction
 log = logging.getLogger("rota.api")
@@ -406,6 +407,9 @@ def create_app(settings: Settings | None = None, engine=None):
         outside_notice = request.method == "POST" and (request.url.path.rstrip("/") == "/api/system/monitor-events"
                                                        or request.url.path.startswith("/api/billing/notices/"))
         origin = request.headers.get("origin")
+        # Moyasar supplies a shared token in the body and sends neither a browser origin nor a session.
+        if request.method == "POST" and path == PAYMENT_WEBHOOK_PATH and not db_work.has_session_cookie:
+            outside_notice = origin is None
         if bearer_endpoint:
             rejects_origin = len(request.headers.getlist("origin")) > 1 or origin not in {None, settings.public_origin}
         else:
@@ -5734,6 +5738,17 @@ def create_app(settings: Settings | None = None, engine=None):
         enforce(engine, "billing-notice-address", [peer_key(request)], 120, 60, "Too many requests; wait a minute and try again")
         checkouts.notice(engine, organisation_id, token, settings)
         return Response(status_code=204)
+
+    @app.post(PAYMENT_WEBHOOK_PATH, status_code=204, response_class=Response)
+    async def moyasar_payment_webhook(organisation_id: str, request: Request):
+        """Authenticate a Moyasar payment event independently of browser sessions."""
+        from .services import payment_webhooks
+        request.state.database.write_intent = True
+        await run_in_threadpool(enforce, engine, "billing-webhook-address", [peer_key(request)], 120, 60,
+                                "Too many requests; wait a minute and try again")
+        result = await run_in_threadpool(payment_webhooks.receive, engine, organisation_id, await request.body(), settings)
+        return Response(status_code=503 if result == "retry" else 204,
+                        headers={"X-Payment-Webhook": result})
 
     @app.get("/api/organisation", response_model=s.OrganisationOverview)
     def organisation_overview(request: Request):

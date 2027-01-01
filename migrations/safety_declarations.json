@@ -911,5 +911,10 @@
     "class": "destructive",
     "sha256": "7e136286fe541624e7b1629a6c38c250474e6e8ecad2cbaaf0637a6f9b1616e9",
     "review": "Adds separate empty installation and tenant settings tables with forced row security. A unique index on organisation and floor id supports the composite tenant foreign key. Existing rows are unchanged. Forward recovery retains both tables and the index."
+  },
+  "0203_payment_webhook_events": {
+    "class": "destructive",
+    "review": "Adds an empty tenant-scoped webhook evidence table with forced row security, immutable identities and a nullable encrypted delivery credential. Existing billing rows are unchanged. Forward recovery retains the evidence.",
+    "sha256": "cd22841e591f09450d204ede84bac3040594a3595dcf1198dc8beac8b533d08e"
   }
 }

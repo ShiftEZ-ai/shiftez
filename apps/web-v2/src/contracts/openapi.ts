@@ -634,6 +634,9 @@ export interface ApiPaths {
   "/api/billing/usage": {
     GET: { parameters: Array<{ [key: string]: unknown; }>; request: undefined; response: OrganisationUsage | HTTPValidationError; };
   };
+  "/api/billing/webhooks/moyasar/{organisation_id}": {
+    POST: { parameters: Array<{ [key: string]: unknown; }>; request: undefined; response: HTTPValidationError; };
+  };
   "/api/branding": {
     GET: { parameters: Array<{ [key: string]: unknown; }>; request: undefined; response: BrandingPublic; };
   };

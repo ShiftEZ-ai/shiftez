@@ -47,6 +47,8 @@ async function attempt(kind,entries=[entry],comparison={}){
   return steps;
 }
 const out={};
+const cancellation={year:2027,cancelled:true};
+const annual={...entry,repeat:'yearly_gregorian',overrides:[cancellation]};
 for(const kind of ['date_set.copy_next_year','catalogue.create','catalogue.update']){
   const run=(...args)=>attempt(kind,...args);
   out[kind]={
@@ -55,6 +57,14 @@ for(const kind of ['date_set.copy_next_year','catalogue.create','catalogue.updat
       last_day_of_month:true,overrides:[{year:1447,first_day:'2026-02-18',last_day:'2026-03-19'}]}]),
     badDate:await run([{...entry,last_day:'2027-02-31'}]),
     badOverride:await run([{...entry,overrides:[null]}]),
+    cancelled:await run([annual]),
+    cancelledOnce:await run([{...entry,overrides:[cancellation]}]),
+    cancelledMixed:await run([{...annual,overrides:[{...cancellation,first_day:entry.first_day,last_day:entry.last_day}]}]),
+    cancelledFalse:await run([{...annual,overrides:[{...cancellation,cancelled:false}]}]),
+    cancelledExtra:await run([{...annual,overrides:[{...cancellation,other:true}]}]),
+    cancelledInvalidYear:await run([{...annual,overrides:[{...cancellation,year:0}]}]),
+    cancelledTwice:await run([{...annual,overrides:[cancellation,cancellation]}]),
+    movedOnce:await run([{...entry,overrides:[{year:2027,first_day:entry.first_day,last_day:entry.last_day}]}]),
     lostEffects:await run(undefined,{date_effect_count:1}),
     aggregate:await run(undefined,{date_effect_count:1,date_effect_counts:{suspend:1}}),
     lostErrors:await run(undefined,{after_error_count:2}),
@@ -80,12 +90,14 @@ console.log(JSON.stringify(out));
     saved = [['findings', 'bound']]
     reviewed = [['findings'], ['findings', 'bound']]
     expected = dict.fromkeys(('nullEntry', 'duplicateId', 'badDate', 'badOverride', 'lostErrors', 'lostWarnings',
+                              'cancelledOnce', 'cancelledMixed', 'cancelledFalse', 'cancelledExtra',
+                              'cancelledInvalidYear', 'cancelledTwice',
                               'impossible', 'contradictory', 'mismatchedReport',
                               'wrongSeverity', 'lostResolution', 'truncated'), blocked)
     expected.update(lostEffects=blocked, aggregate=reviewed, healthy=saved, empty=saved, recited=saved, grouped=reviewed, derived=reviewed,
                     duplicate=reviewed, replacement=reviewed)
     assert json.loads(result.stdout) == {
-        'date_set.copy_next_year': {**expected, 'recurring': blocked},
-        'catalogue.create': {**expected, 'recurring': saved},
-        'catalogue.update': {**expected, 'recurring': saved},
+        'date_set.copy_next_year': {**expected, 'recurring': blocked, 'cancelled': blocked, 'movedOnce': blocked},
+        'catalogue.create': {**expected, 'recurring': saved, 'cancelled': saved, 'movedOnce': saved},
+        'catalogue.update': {**expected, 'recurring': saved, 'cancelled': saved, 'movedOnce': saved},
     }

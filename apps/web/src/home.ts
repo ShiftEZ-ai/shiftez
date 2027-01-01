@@ -769,7 +769,7 @@ export const dutyPlace=(e:Row)=>dutyPlaceWords(((e.services as Row[])||[]).map(s
  *  planners get My next duties. With the room for it (`wide`) Coming up is four weeks on a calendar, else a list: the same
  *  duties are never on the page twice. No footer status: the hero says it (D-111). */
 function dutyPanels(ctx:Context,hooks:HomeHooks,staff:boolean,today:string,wide:boolean){
-  const zone=ctx.me.organisation.timezone,draw=homeDraw;
+  const zone=ctx.me.organisation.timezone;
   const day=(iso:string)=>formatDay(iso,zone);
   const time=(e:Row)=>`${formatTime(e.start,zone)}–${formatTime(e.end,zone)}`;
   const place=dutyPlace;
@@ -780,7 +780,8 @@ function dutyPanels(ctx:Context,hooks:HomeHooks,staff:boolean,today:string,wide:
   // a subscription already open keeps its button through a refresh.
   const subscribe=calendarButton(hooks.subscription,true);subscribe.hidden=staff&&!hooks.subscription.panel;
   const list:HTMLElement=card('duties',staff?'Coming up':'My next duties',async(_,newest)=>{
-    const account=ctx.me,generation=offlineDutiesGeneration(),page=pageReadSignal();
+    // A failed redraw can leave this card in place. Retry belongs to the draw when it starts.
+    const draw=homeDraw,account=ctx.me,generation=offlineDutiesGeneration(),page=pageReadSignal();
     let interrupted=false;
     const found=upcoming(ctx,wide?1:DUTY_LIST_LIMIT+(staff?1:0),async path=>{
       try{return await hooks.readDutyCalendar(path);}
@@ -801,7 +802,7 @@ function dutyPanels(ctx:Context,hooks:HomeHooks,staff:boolean,today:string,wide:
     const {duties,pairs,settled}=await found;
     // Only persistence waits for every window. A refusal clears the copy and changes its generation immediately.
     if(hooks.phone)void settled.then(()=>{
-      if(interrupted||page.aborted||draw!==homeDraw||!newest()||!alive(list))return;
+      if(interrupted||page.aborted||draw!==homeDraw||!newest()||!homeRoot?.contains(list)||!alive(list))return;
       if(ctx.me===account&&generation===offlineDutiesGeneration())saveOfflineDuties(account,duties);
     });
     const next=duties[0];

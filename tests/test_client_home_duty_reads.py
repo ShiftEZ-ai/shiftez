@@ -15,11 +15,12 @@ globalThis.Date = class extends RealDate {
   static now() { return now; }
 };
 performance.now = () => 1;
+globalThis.MutationObserver = class { observe() {} disconnect() {} };
 document.cookie = 'rota_csrf=test';
-const {homePage} = await import('./home.js');
+const {homePage, homeStays, patchHome} = await import('./home.js');
 const {ApiError, leavePage} = await import('./api.js');
-const {clearOfflineDuties, OFFLINE_DUTIES_KEY: key} = await import('./offline_duties.js');
-const {setWeekStart} = await import('./dom.js');
+const {clearOfflineDuties, readOfflineDuties, OFFLINE_DUTIES_KEY: key} = await import('./offline_duties.js');
+const {setWeekStart, buildingPage} = await import('./dom.js');
 setWeekStart(0, 'UTC');
 const ctx = {
   me: {identity_id:'staff', person_id:'person', display_name:'Staff', roles:['staff'],
@@ -40,24 +41,42 @@ const duty = day => ({
   start:new Date(now + day*86400000).toISOString(), end:new Date(now + day*86400000 + 3600000).toISOString(),
 });
 const dense = [1,2,3,4,5,6,7,8,9], ids = days => days.map(d => duty(d).id);
-const draw = async () => {
+const draw = async shown => {
   const page = document.createElement('main'), reads = [];
-  document.body.append(page);
+  if (shown) buildingPage(page);
+  else document.body.append(page);
   const readDutyCalendar = path => {
     const request = Promise.withResolvers();
     reads.push({path, ...request});
     return request.promise;
   };
-  await homePage(ctx, page, {phone:true, allowed:p => p === 'schedule', readDutyCalendar, reviewCount() {},
-                             subscription:{current:() => true, open() {}}});
+  const done = homePage(ctx, page, {phone:true, shown, allowed:p => p === 'schedule', readDutyCalendar, reviewCount() {},
+                                    subscription:{current:() => true, open() {}}});
+  if (!shown) await done;
   assert.equal(reads.length, 4);
   assert.equal(new Set(reads.map(r => r.path)).size, 4);
   return {
+    page, done, reads,
     reply:(i, days = []) => reads[i].resolve({events:days.map(duty)}),
     fail:(i, status, code = 'REFUSED') => reads[i].reject(new ApiError(code, code, status)),
     hero:() => page.querySelector('.home-hero-where')?.textContent,
     list:() => page.querySelectorAll('.home-duty-list .home-clinic').map(n => n.textContent),
   };
+};
+const timedOut = async () => {
+  const shown = await draw();
+  shown.fail(0, 0, 'READ_TIMEOUT'); shown.reply(1); shown.reply(2); shown.reply(3);
+  await flush();
+  const retry = shown.page.querySelector('.home-duties .read-failed button');
+  assert.equal(retry?.textContent, 'Retry');
+  return {...shown, retry};
+};
+const failRedraw = async page => {
+  const failed = await draw(page);
+  failed.fail(0, 503, 'UNAVAILABLE'); failed.reply(1); failed.reply(2); failed.reply(3);
+  await assert.rejects(failed.done, {status:503});
+  homeStays(page);
+  buildingPage(null);
 };
 """ + scenario + "\nprocess.exit(0);"
     result = subprocess.run(['node', '--input-type=module', '-e', script], cwd=client_modules,
@@ -169,4 +188,62 @@ old.reply(1);
 await flush();
 assert.deepEqual(writes, [ids([10])]);
 assert.equal(JSON.parse(localStorage.getItem(key)).duties[0].id, 'd10');
+""")
+
+
+def test_phone_home_retry_after_failed_redraw_saves_fresh_duties(client_modules):
+    run_home(client_modules, r"""
+const shown = await timedOut();
+await failRedraw(shown.page);
+assert.ok(shown.retry.isConnected);
+shown.retry.click();
+assert.equal(shown.reads.length, 8);
+shown.reply(4, dense); shown.reply(5); shown.reply(7);
+await flush();
+assert.equal(shown.hero(), 'Duty 1');
+assert.deepEqual(writes, []);
+shown.reply(6);
+await flush();
+assert.deepEqual(writes, [ids(dense)]);
+assert.deepEqual(readOfflineDuties()?.duties.map(d => d.id), ids(dense));
+""")
+
+
+def test_phone_home_superseded_read_stays_invalid_when_old_page_returns(client_modules):
+    run_home(client_modules, r"""
+const shown = await draw();
+shown.reply(0, dense); shown.reply(1); shown.reply(2);
+await flush();
+await failRedraw(shown.page);
+shown.reply(3);
+await flush();
+assert.deepEqual(writes, []);
+""")
+
+
+def test_phone_home_patched_card_saves_after_last_window(client_modules):
+    run_home(client_modules, r"""
+const classList = Object.getOwnPropertyDescriptor(N.prototype, 'classList').get;
+Object.defineProperty(N.prototype, 'classList', {get() {
+  return {...classList.call(this), [Symbol.iterator]:() => this.className.split(/\s+/).values()};
+}});
+Object.defineProperty(N.prototype, 'outerHTML', {get() { return this.tag + this.className + this.textContent; }});
+const shown = await timedOut();
+const fresh = await draw(shown.page);
+// The previous card is still connected during the background read, but cannot save over it.
+shown.retry.click();
+shown.reply(4, dense); shown.reply(5); shown.reply(6); shown.reply(7);
+await flush();
+assert.deepEqual(writes, []);
+const days = dense.map(d => d+1);
+fresh.reply(0, days); fresh.reply(2); fresh.reply(3);
+await fresh.done;
+patchHome(shown.page, fresh.page);
+buildingPage(null, shown.page);
+assert.equal(shown.hero(), 'Duty 2');
+assert.deepEqual(writes, []);
+fresh.reply(1);
+await flush();
+assert.deepEqual(writes, [ids(days)]);
+assert.deepEqual(readOfflineDuties()?.duties.map(d => d.id), ids(days));
 """)

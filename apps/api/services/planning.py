@@ -2419,13 +2419,15 @@ def write_shift(db, actor, workspace, value, existing=None, series_id=None, batc
         for person_id in sorted(needs_reason) if reasoned else ():
             blockers += [rule for rule in rules_broken_by_placement(db, workspace, person_id, known) if rule not in blockers]
         db.info.setdefault('_assignment_override_blockers', []).extend(blockers)
+    insert_links = batch.get('insert_links') if batch is not None and not existing else None
     if existing:
         row = existing
         row.revision += 1
         if row.series_id:
             row.series_modified = True
     else:
-        row = m.Shift(id=command_id(db), workspace_id=workspace.id, series_id=series_id)
+        shift = SimpleNamespace if insert_links is not None else m.Shift
+        row = shift(id=command_id(db), workspace_id=workspace.id, series_id=series_id)
         if batch is None:
             db.add(row)
         else:
@@ -2442,9 +2444,16 @@ def write_shift(db, actor, workspace, value, existing=None, series_id=None, batc
     elif batch is None:
         db.flush()
     links, retained_ids = [], set()
+
+    def add_link(cls, **fields):
+        if insert_links is None:
+            links.append(cls(**fields))
+        else:
+            insert_links[cls].append(SimpleNamespace(**fields))
+
     if services_changed:
         for service_id in value.service_ids:
-            links.append(m.ShiftService(shift_id=row.id, service_id=service_id))
+            add_link(m.ShiftService, shift_id=row.id, service_id=service_id)
     for participant in value.participants:
         fields = participant.model_dump(exclude={"segments"})
         prior = previous.get(participant.person_id)
@@ -2472,8 +2481,8 @@ def write_shift(db, actor, workspace, value, existing=None, series_id=None, batc
             for key, field in {**fields, **provenance}.items()):
             retained_ids.add(prior.id)
             continue
-        links.append(m.Assignment(id=known.get('assignment_ids', {}).get(participant.person_id) or command_id(db),
-                                  shift_id=row.id, **fields, **provenance))
+        add_link(m.Assignment, id=known.get('assignment_ids', {}).get(participant.person_id) or command_id(db),
+                 shift_id=row.id, **fields, **provenance)
     replaced_ids = [prior.id for prior in previous.values() if prior.id not in retained_ids]
     if replaced_ids and batch is not None:
         batch.setdefault('replaced', []).extend(replaced_ids)
@@ -2487,24 +2496,32 @@ def write_shift(db, actor, workspace, value, existing=None, series_id=None, batc
                 [prior for prior in previous.values() if prior.id in retained_ids]
                 + [link for link in links if isinstance(link, m.Assignment)]
             )
-    else:
+    elif insert_links is None:
         batch.setdefault('links', []).extend(links)
     return row
 
 
 def insert_values(cls, rows):
     """Resolve the mapper defaults once, but call each factory for every row that needs it."""
-    defaults = [(field.key, field.columns[0].default) for field in inspect(cls).column_attrs
+    columns = inspect(cls).column_attrs
+    defaults = [(field.key, field.columns[0].default) for field in columns
                 if field.columns[0].default is not None]
+    mapped = set(columns.keys())
     values = []
     for row in rows:
         held = vars(row)
         for key, default in defaults:
             if key not in held:
                 setattr(row, key, default.arg(None) if default.is_callable else default.arg)
-        fields = held.copy()
-        fields.pop('_sa_instance_state')
-        values.append(fields)
+        if isinstance(row, SimpleNamespace):
+            # Bulk inserts silently ignore unknown names. Keep the constructor's field check.
+            if not held.keys() <= mapped:
+                raise TypeError(f'Unknown {cls.__name__} fields: {held.keys() - mapped}')
+            values.append(held)
+        else:
+            fields = held.copy()
+            fields.pop('_sa_instance_state')
+            values.append(fields)
     return values
 
 
@@ -2526,19 +2543,26 @@ def prepare_recurring_snapshots(values):
 
 
 def flush_shift_batch(db, batch):
-    """Save the batch's sessions and their links, and return both as saved."""
+    """Return saved objects only for batches that retain them for snapshot construction."""
     # IDs are already assigned: bulk inserts need neither ORM bookkeeping nor returned defaults per row.
     db.flush()
     shifts, links = batch.pop('shifts', []), batch.pop('links', [])
-    for cls, rows in ((m.Shift, shifts), *((cls, [row for row in links if isinstance(row, cls)])
-                                           for cls in (m.ShiftService, m.Assignment, m.CapacitySlotAbsenceClosure))):
+    insert_links = batch.pop('insert_links', None)
+    for cls in (m.Shift, m.ShiftService, m.Assignment, m.CapacitySlotAbsenceClosure):
+        if cls is m.Shift:
+            rows = shifts
+        elif insert_links is not None:
+            rows = insert_links.get(cls)
+        else:
+            rows = [row for row in links if isinstance(row, cls)]
         if rows:
             values = insert_values(cls, rows)
             if cls is m.Shift and batch.get('series_snapshots'):
                 prepare_recurring_snapshots(values)
             db.execute(insert(cls), values)
     db.flush()
-    return shifts, links
+    if insert_links is None:
+        return shifts, links
 
 
 def flush_session_edits(db, batch):
@@ -4899,6 +4923,11 @@ def expand_series(db, actor, command):
     if template_data is None:
         template_data = domain_snapshot(db, workspace, edit_sources=edit_sources)
     skipped_people, batch, created_ids, left_out = [], {'inputs': {'organisation': organisation}}, [], []
+    # Only the first unlinked expansion always reads back the full draft. Its bulk insert
+    # needs the same fields and defaults but no transient ORM objects for a saved snapshot.
+    initial = not before['shifts'] and not workspace.context_draft_id
+    if initial:
+        batch['insert_links'] = defaultdict(list)
     series_rows = selected_series(db, actor, value.series_ids or [value.series_id])
     prepared_series = prime_series_batch(db, actor, batch, series_rows)
     series_ids = {r.id for r in series_rows}
@@ -4933,10 +4962,8 @@ def expand_series(db, actor, command):
                    if _department_has_absence_closure_policy(db, actor.department_id) else [])
     # Initial unlinked expansions still return complete findings.
     session_count = len(before['shifts']) + count
-    defer_validation = (bool(before['shifts'] or workspace.context_draft_id)
-                        and _defer_structural_validation(db, workspace, session_count))
-    # Build the canonical snapshot inside changed(), after it advances both revisions. The batch already
-    # holds the inserted sessions and links unless automatic closures subsequently modified them.
+    defer_validation = not initial and _defer_structural_validation(db, workspace, session_count)
+    # Only deferred checks can reuse saved objects. Re-read any automatic changes inside changed().
     own = None
     if defer_validation and not auto_closed:
         own = sorted(before['shifts'] + snapshots.saved_shift_records(*saved), key=itemgetter('start', 'id'))

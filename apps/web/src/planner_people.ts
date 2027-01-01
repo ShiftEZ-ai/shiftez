@@ -157,7 +157,7 @@ export function leaveLayer(ctx:Context,data:WorkspaceData,key:Legend,zone:string
  *  corner, and the cell's `data-pt` gives its words to the chip's card and the "+n" list; with no duty, PT beside a
  *  rotation names both (app.css shows which on wide and narrow cells). */
 /** Rotations and protected time of every person the reader may see (the server's pages hold up to 200), by person. */
-export const timelineItems=(start:string,end:string,offset=0,into=new Map<string,TimelineItem[]>()):Promise<Map<string,TimelineItem[]>>=>get<TimelineResponse>(`/api/timeline?start=${start}&end=${end}&layers=rotation,protected_time&limit=200&offset=${offset}`)
+export const timelineItems=(start:string,end:string,offset=0,into=new Map<string,TimelineItem[]>()):Promise<Map<string,TimelineItem[]>>=>get<TimelineResponse>(`/api/timeline?start=${start}&end=${end}&layers=rotation,protected_time&limit=200&offset=${offset}&include_choices=false`)
   .then(r=>{for(const p of r.people)into.set(p.id,p.items);return r.has_more&&r.people.length?timelineItems(start,end,offset+r.people.length,into):into;});
 export function rotationLayer(ctx:Context,key:Legend,days:string[],on:boolean){
   // The person timeline answers staff (themselves) and team readers; another role draws no rotations.

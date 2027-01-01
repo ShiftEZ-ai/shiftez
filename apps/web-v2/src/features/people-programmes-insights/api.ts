@@ -21,7 +21,7 @@ export async function readPeople(signal?: AbortSignal) {
 export async function readTimeline(signal?: AbortSignal) {
   const today = new Date().toISOString().slice(0, 10)
   const end = new Date(Date.now() + 14 * 86400000).toISOString().slice(0, 10)
-  const data = await request<{ people?: TimelinePerson[]; rows?: TimelinePerson[] }>(`${lane3Paths.timeline}?start=${today}&end=${end}&bucket=day`, { signal })
+  const data = await request<{ people?: TimelinePerson[]; rows?: TimelinePerson[] }>(`${lane3Paths.timeline}?start=${today}&end=${end}&bucket=day&include_choices=false`, { signal })
   return data.people ?? []
 }
 export async function readProgrammes(signal?: AbortSignal) {

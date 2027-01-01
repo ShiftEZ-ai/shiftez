@@ -10209,7 +10209,7 @@ async function peoplePage(target:HTMLElement){
       if(!current())return;
       awayReads++;
       try{
-        const path=`/api/timeline?start=${on}&end=${addDays(on,1)}&layers=&bucket=day&limit=200`,ids=new Set<string>();
+        const path=`/api/timeline?start=${on}&end=${addDays(on,1)}&layers=&bucket=day&limit=200&include_choices=false`,ids=new Set<string>();
         let url=path;
         for(;;){
           const result=await get<TimelineResponse>(url);

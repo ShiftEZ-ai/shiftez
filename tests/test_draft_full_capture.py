@@ -200,6 +200,12 @@ def _with(**extra):
     return {**_full_payload(), **extra}
 
 
+def test_calendar_drift_ignores_sibling_departments():
+    rows = {"org": {"department_id": None}, "own": {"department_id": DEPARTMENT}, "other": {"department_id": "sibling"}}
+    group = workspace_baselines._drift_group(_with(accounting_calendars=rows), "calendars", DEPARTMENT)
+    assert set(group["accounting_calendars"]) == {"org", "own"}
+
+
 MALFORMED_V2 = {
     "identity only": _row({key: _full_payload()[key] for key in ("organisation", "departments", "department_ids")}),
     "missing configured family": _row(_without("policies")),

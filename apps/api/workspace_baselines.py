@@ -1205,6 +1205,9 @@ def _drift_group(payload, source, department_id=None, *, tag_owners=None, worksp
         def belongs(row):
             return row.get("department_id", (tag_owners or {}).get(row.get("id"))) == department_id
 
+        if "accounting_calendars" in value:
+            value["accounting_calendars"] = {ident: row for ident, row in value["accounting_calendars"].items()
+                                             if row["department_id"] in (None, department_id)}
         if source == "rules" and workspace_id is not None:
             for key in {"policies", "source_bindings"} & value.keys():
                 value[key] = [row for row in value[key] if _workspace_rule(row, department_id, workspace_id)]

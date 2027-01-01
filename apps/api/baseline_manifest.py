@@ -7,6 +7,7 @@ and remains safe for older baselines that do not have a manifest row yet.
 from collections import Counter
 from copy import deepcopy
 import hashlib
+import hmac
 import json
 
 from sqlalchemy import and_, func, insert, literal, or_, select, union_all
@@ -196,11 +197,21 @@ def _evidence(db, manifest):
 def copy_manifest(db, source, copy):
     """Give ``copy``, a restored copy of the baseline ``source``, the same evidence as rows of its own.
 
-    A baseline from before manifests existed has none, and neither does its copy. A later version's format may cover what
-    this one cannot copy, so that copy has none either."""
-    earlier, evidence = require_intact_manifest(db, source.id)
-    if earlier is None or earlier.schema_version != MANIFEST_FORMAT:
+    A baseline from before manifests existed has none, and neither does its copy. A later version's format (or an
+    already unavailable copy) may cover what this version cannot copy, so the copy records an ``unavailable`` marker
+    rather than reading as ``not_recorded``."""
+    earlier = _manifest_of(db, source.id)
+    if earlier is None:
         return None
+    if earlier.completeness == "unavailable" or earlier.schema_version != MANIFEST_FORMAT:
+        manifest = m.WorkspaceBaselineManifest(
+            department_id=copy.department_id, workspace_id=copy.workspace_id, baseline_id=copy.id,
+            schema_version=earlier.schema_version, dependency_count=0,
+            source_counts={}, manifest_hash="", completeness="unavailable")
+        db.add(manifest)
+        db.flush()
+        return manifest
+    earlier, evidence = require_intact_manifest(db, source.id)
     manifest = m.WorkspaceBaselineManifest(
         department_id=copy.department_id, workspace_id=copy.workspace_id, baseline_id=copy.id,
         schema_version=earlier.schema_version, dependency_count=earlier.dependency_count,
@@ -257,22 +268,25 @@ def manifest_state(db, manifest):
     """The one place that tells a damaged manifest from one that was never recorded.
 
     `damaged`: the rows no longer match their digest and are not shown. `not_recorded`: a baseline from before rows were
-    recorded. `unknown_format`: made by a later version, so it cannot be checked here. An answer without a state was not
-    checked on that read, such as a later page of an open list."""
+    recorded. `unavailable`: rows could not be carried over (such as Undo of a later version's format). `unknown_format`:
+    made by a later version, so it cannot be checked here. An answer without a state is a verified continuation page of
+    an open list."""
     if manifest is None:
         return "not_recorded"
+    if manifest.completeness == "unavailable":
+        return "unavailable"
     if manifest.schema_version != MANIFEST_FORMAT:
         return "unknown_format"
     return "intact" if manifest_is_intact(db, manifest) else "damaged"
 
 
 def require_intact_manifest(db, baseline_id):
-    """The baseline's manifest and its rows; (None, None) only for a baseline from before manifests existed.
+    """The baseline's manifest and its rows; (None, None) when no usable manifest exists (legacy or unavailable).
 
     A damaged manifest is refused here, so no caller can take it for a missing one. One in a later version's format is
     returned unchecked: during an update an older worker goes on with the run, which still names the same manifest hash."""
     manifest = _manifest_of(db, baseline_id)
-    if manifest is None:
+    if manifest is None or manifest.completeness == "unavailable":
         return None, None
     if manifest.schema_version != MANIFEST_FORMAT:
         return manifest, _evidence(db, manifest)
@@ -483,13 +497,43 @@ def visible_run_manifest(db, actor, snapshot, *, result=None, read=None):
     return {"state": "damaged", "summary": None}  # the run was bound to rows that are no longer there
 
 
-def dependencies_page(db, actor, baseline_id, *, limit=100, offset=0, source_family=None, mode=None):
-    """The first page checks every row of the manifest; a later one belongs to a list opened with it and says no state."""
+def _page_token(manifest, settings):
+    """Stateless HMAC proving this manifest was verified intact when the list was opened."""
+    if manifest is None or settings is None:
+        return None
+    from .auth import purpose_key
+    key = purpose_key(settings, b"baseline-evidence-page:v1")
+    body = (
+        f"{manifest.department_id}:{manifest.id}:{manifest.manifest_hash}:"
+        f"{manifest.schema_version}:{manifest.dependency_count}"
+    ).encode()
+    return hmac.new(key, body, "sha256").hexdigest()
+
+
+def _valid_page_token(manifest, token, settings):
+    expected = _page_token(manifest, settings)
+    return (
+        isinstance(token, str)
+        and expected is not None
+        and hmac.compare_digest(token.encode("utf-8"), expected.encode("utf-8"))
+    )
+
+
+def dependencies_page(db, actor, baseline_id, *, limit=100, offset=0, source_family=None, mode=None,
+                      page_token=None, settings=None):
+    """Check the manifest unless this is a verified continuation page of an already-checked intact list."""
     manifest = _manifest_of(db, baseline_id)
-    if offset == 0 or manifest is None:
-        state, evidence = _checked_manifest_state(db, manifest)
-    else:
+    verified_continuation = (
+        offset > 0
+        and manifest is not None
+        and manifest.completeness == "complete"
+        and manifest.schema_version == MANIFEST_FORMAT
+        and _valid_page_token(manifest, page_token, settings)
+    )
+    if verified_continuation:
         state, evidence = None, None
+    else:
+        state, evidence = _checked_manifest_state(db, manifest)
     if state not in (None, "intact"):
         return {"items": [], "total": 0, "limit": limit, "offset": offset,
                 "has_more": False, "manifest": None, "manifest_state": state}
@@ -505,10 +549,12 @@ def dependencies_page(db, actor, baseline_id, *, limit=100, offset=0, source_fam
                       .offset(offset).limit(limit + 1).execution_options(include_withdrawn=True)).all()
     counts = _visible_evidence_counts(db, actor, evidence) if evidence is not None else _by_mode(db, visible)
     total = sum(counts.values()) if len(chosen) == 1 else sum(_by_mode(db, and_(*chosen)).values())
+    token = _page_token(manifest, settings)
     return {"items": [_dependency(found) for found in rows[:limit]], "total": total,
             "limit": limit, "offset": offset, "has_more": len(rows) > limit,
             "manifest": manifest_projection(manifest, counts, sum(counts.values())),
-            **({"manifest_state": state} if state else {})}
+            **({"manifest_state": state} if state else {}),
+            **({"page_token": token} if token else {})}
 
 
 def baseline_manifest_summary(baseline):

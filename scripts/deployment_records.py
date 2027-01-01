@@ -9,13 +9,26 @@ from math import ceil
 import os
 from pathlib import Path
 import re
+import sys
 from tempfile import NamedTemporaryFile
 from time import monotonic
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from packages.contracts.release_version import (  # noqa: E402
+    CALVER_PATTERN,
+    is_calver,
+    is_valid_calver_tag,
+)
+
 NUMBER = r"(?:0|[1-9][0-9]*)"
-APP_VERSION = re.compile(rf"{NUMBER}\.{NUMBER}\.{NUMBER}")
+APP_VERSION = re.compile(rf"(?:{NUMBER}\.{NUMBER}\.{NUMBER}|{CALVER_PATTERN})")
 CANDIDATE_TAG = re.compile(rf"v(?P<version>{NUMBER}\.{NUMBER}\.{NUMBER})-rc\.{NUMBER}")
-RELEASE_TAG = re.compile(rf"v(?P<version>{NUMBER}\.{NUMBER}\.{NUMBER})(?:-rc\.{NUMBER})?")
+SEMVER_RELEASE_TAG = re.compile(
+    rf"v(?P<version>{NUMBER}\.{NUMBER}\.{NUMBER})(?:-rc\.{NUMBER})?"
+)
+RELEASE_TAG = re.compile(
+    rf"v(?P<version>{NUMBER}\.{NUMBER}\.{NUMBER}(?:-rc\.{NUMBER})?|{CALVER_PATTERN})"
+)
 
 
 CANDIDATE = "release-candidate"
@@ -45,6 +58,21 @@ def matches(pattern, value):
     return type(value) is str and pattern.fullmatch(value) is not None
 
 
+def is_valid_release_tag(value):
+    return type(value) is str and (
+        matches(SEMVER_RELEASE_TAG, value)
+        or is_valid_calver_tag(value, allow_zero_sequence=False)
+    )
+
+
+def is_valid_app_version(value):
+    if type(value) is not str:
+        return False
+    if re.fullmatch(rf"{NUMBER}\.{NUMBER}\.{NUMBER}", value):
+        return True
+    return is_calver(value, allow_zero_sequence=False)
+
+
 @dataclass(frozen=True, slots=True)
 class Deployment:
     environment: str
@@ -62,9 +90,11 @@ class Deployment:
             if not matches(CANDIDATE_TAG, self.version):
                 raise ValueError("Expected a release-candidate tag")
         elif self.environment == "production":
-            if not matches(RELEASE_TAG, self.version):
+            if not is_valid_release_tag(self.version):
                 raise ValueError("Expected a release tag")
-        elif not (matches(APP_VERSION, self.version) or matches(RELEASE_TAG, self.version)):
+        elif not (
+            is_valid_app_version(self.version) or is_valid_release_tag(self.version)
+        ):
             raise ValueError("Expected an application version or a release tag")
         if not matches(ATTEMPT_ID, self.attempt_id):
             raise ValueError("Expected a random deployment attempt UUID")
@@ -325,9 +355,9 @@ def matching_deployment(row, body):
 
 def verify_release_tag(deployment, github):
     """Require an immutable annotated tag in refs/tags/ pointing directly to deployment.ref."""
-    if deployment.environment == "dev" and not matches(RELEASE_TAG, deployment.version):
+    if deployment.environment == "dev" and not is_valid_release_tag(deployment.version):
         return
-    if not matches(RELEASE_TAG, deployment.version):
+    if not is_valid_release_tag(deployment.version):
         raise ValueError("Expected a release tag")
     tag = deployment.version
     ref_row = github_request(github, f"git/ref/tags/{tag}", "tag-ref-read")

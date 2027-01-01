@@ -173,9 +173,9 @@ def test_every_terminal_job_status_ends_the_wait(client_modules, final):
 
 READER = """const m=await mod('draft_baseline.js');
 const asks=[],drawn=[];
-const reader=m.evidenceReader((filter,offset)=>new Promise((answer,refuse)=>asks.push({filter,offset,answer,refuse})),
+const reader=m.evidenceReader((filter,offset,token)=>new Promise((answer,refuse)=>asks.push({filter,offset,token,answer,refuse})),
   e=>e.kind,v=>drawn.push([v.status,v.rows.map(r=>r.id),v.page?.total??null]));
-const page=(ids,o={})=>({items:ids.map(id=>({id})),total:4,has_more:true,manifest:{id:'one'},...o});
+const page=(ids,o={})=>({items:ids.map(id=>({id})),total:4,has_more:true,manifest:{id:'one'},page_token:'tok-one',...o});
 const settle=()=>new Promise(done=>setTimeout(done,0));
 const last=()=>drawn.at(-1);
 """
@@ -203,11 +203,12 @@ reader.more();asks[2].answer(page(['c','d'],{has_more:false}));await settle();co
 reader.more();asks[3].answer(page(['z'],{manifest:{id:'two'}}));await settle();const again=asks[4]&&[asks[4].filter.source,asks[4].offset];
 asks[4].answer(page(['x'],{manifest:{id:'two'},total:1}));await settle();const replaced=last();
 reader.more();asks[5].refuse({kind:'missing'});await settle();const missing=last();reader.none();
-console.log(JSON.stringify({failed,retried,offsets:asks.map(a=>a.offset),again,replaced,missing,none:last()}));""")
+console.log(JSON.stringify({failed,retried,offsets:asks.map(a=>a.offset),tokens:asks.map(a=>a.token??null),again,replaced,missing,none:last()}));""")
     assert out['failed'] == ['failed', ['a', 'b'], 4] and out['retried'] == ['ready', ['a', 'b', 'c', 'd'], 4], out
     # A baseline replaced between two pages starts over: the rows of two baselines are never mixed.
     assert out['again'] == ['rules', 0] and out['replaced'] == ['ready', ['x'], 1], out
     assert out['offsets'] == [0, 2, 2, 4, 0, 1] and out['missing'] == out['none'] == ['missing', [], None], out
+    assert out['tokens'] == [None, 'tok-one', 'tok-one', 'tok-one', None, 'tok-one'], out
 
 
 def test_evidence_filters_offer_every_source_and_mode(client_modules):
@@ -249,6 +250,7 @@ console.log(JSON.stringify({rows:[row('types','t'),row('people','p'),row('member
         {'title': 'Synthetic rank', 'detail': 'Rank held'},  # a person the lists do not hold is never named
         {'title': 'Duty type', 'detail': 'Ref 01234567'}, {'title': 'Synthetic label', 'detail': 'Rule'}]
     # Every kind the server can list has words of its own: never a raw key, never the fallback.
+    assert out['kinds']['accounting_calendars'] == 'Accounting calendar'
     assert not [kind for kind, title in out['kinds'].items() if title == 'Record' or '_' in title], out['kinds']
     assert len(set(out['kinds'].values())) == len(kinds), out['kinds']
 

@@ -433,10 +433,13 @@ def revalidate(db, workspace, own=None, *, data_out=None, external_snapshot=None
                _overlap_witness=None, _incremental=None, reuse=False, acquired_data=None, _overlap_before=None,
                _overlap_output=None, final_compute=False, creation_before=None, mandatory_rules=True,
                current_mandatory=False, current_openings=False, current_place_capacity=False, edit_sources=None,
-               _skip_rounds=False, trial=None, known_own_shifts=None, defer_full_validation=False):
+               _skip_rounds=False, trial=None, known_own_shifts=None, defer_full_validation=False, whole_rota_audit=False):
     """Check the rota, or its published changes (read-only when store=False). `own` receives all owned sessions.
 
+    A whole-rota audit evaluates every duty afresh and must never replace a published-change check.
     With a preview ``trial``, a draft's check is left to compute after the trial has rolled back: this returns None."""
+    if whole_rota_audit and (store or reuse or _incremental is not None or defer_full_validation):
+        raise ValueError('A whole-rota audit requires a fresh read-only check')
     if store:
         require_batch_written(db)
     db.flush()
@@ -480,9 +483,9 @@ def revalidate(db, workspace, own=None, *, data_out=None, external_snapshot=None
     original_focus = set(data["focus_ids"])
     from .published_changes import validation_scope as published_scope
     preparation = db.info.get('_planning_preparation')
-    amendment_scope = None
+    amendment_scope = False if whole_rota_audit else None
     scope_cache_key = None
-    if (preparation is not None and getattr(workspace, 'base_publication_id', None)
+    if (not whole_rota_audit and preparation is not None and getattr(workspace, 'base_publication_id', None)
             and not db.info.get('_cold_publication_workspace')):
         pub_row = db.get(m.Publication, workspace.base_publication_id)
         if pub_row is not None:

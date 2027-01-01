@@ -264,8 +264,8 @@ def test_person_workload_rules_card_and_expanded_copies_with_named_calendar_quot
     assert ('2026-10-09', '2026-11-01') in windows
 
 
-def test_safety_date_sets_recheck_strictest_merge_and_drift_scoping(h):
-    from apps.api.workspace_baselines import _refresh_drift_inputs, _strictest_policy
+def test_safety_date_sets_recheck_strictest_merge(h):
+    from apps.api.workspace_baselines import _strictest_policy
     from packages.domain.conditions import safety_scope_uses_changes
 
     ds_a, ds_b, ds_other = m.uid(), m.uid(), m.uid()
@@ -302,6 +302,10 @@ def test_safety_date_sets_recheck_strictest_merge_and_drift_scoping(h):
     assert merged_lines[1]['exclude_date_set_ids'] == [ds_a]
     assert merged_lines[1]['numbers']['min']['value'] == 14
 
+
+def test_drift_scoping(h):
+    from apps.api.workspace_baselines import _refresh_drift_inputs
+
     # P1: _refresh_drift_inputs keeps org-wide and own-department calendars, excluding sibling departments.
     grant_branding_editor(h)
     org_cal = h.command('admin', CREATE, BASE)['record']
@@ -324,15 +328,17 @@ def test_safety_date_sets_recheck_strictest_merge_and_drift_scoping(h):
     assert sibling_cal_id not in loaded_ids
 
 
-def test_catalogue_preview_captures_accounting_calendars(h):
+@pytest.mark.parametrize('with_quota', [False, True])
+def test_catalogue_preview_captures_accounting_calendars(h, with_quota):
     grant_branding_editor(h)
     default = h.command('admin', CREATE, BASE)['record']
-    proposal = h.command('coordinator', 'rule.propose', {
-        'catalogue_id': 'other_counts_per_period', 'reason': 'Preview with accounting calendar',
-        'lines': [line(accounting_calendar_id=default['id'], starts_on='2026-10-04',
-                       numbers={'max': {'value': 2}}, settings={'block_quota': {'metric': 'duties'}})]})['record']
-    h.command('approver', 'policy.activate', {'reason': 'Approve preview quota'},
-              proposal['id'], proposal['revision'])
+    if with_quota:
+        proposal = h.command('coordinator', 'rule.propose', {
+            'catalogue_id': 'other_counts_per_period', 'reason': 'Preview with accounting calendar',
+            'lines': [line(accounting_calendar_id=default['id'], starts_on='2026-10-04',
+                           numbers={'max': {'value': 2}}, settings={'block_quota': {'metric': 'duties'}})]})['record']
+        h.command('approver', 'policy.activate', {'reason': 'Approve preview quota'},
+                  proposal['id'], proposal['revision'])
     h.shift(h.workspace('Calendar preview rota'))
     category = h.get('admin', '/api/catalogues')['categories'][0]
     preview = h.client('admin').post('/api/catalogue/preview', json={

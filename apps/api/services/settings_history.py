@@ -8,6 +8,7 @@ It only reads what each save already keeps. Three rules hold for every row:
   organisation's own) the changes made from any of them, each named. Never one made in another organisation.
 Where the value before was not kept, the row says the setting changed and gives no value."""
 from functools import cached_property
+import heapq
 from types import SimpleNamespace
 
 from pydantic import ValidationError
@@ -235,24 +236,109 @@ def _by_revision(db, model, actor, start, *, kinds=(), object_id=None, shared=Fa
         yield *held, None
 
 
-def _older_first_pairs(db, model, clauses, start):
-    """(its spot, row, the row saved before it) newest first from the save `start`, read in batches; nothing is before the
-    first kept one."""
-    spot = _spot(model)
-    query = select(model, spot[1]).where(*clauses).order_by(*(column.desc() for column in spot))
-    reach = None if start is None else tuple_(*spot) <= tuple(_place(db.execute(select(*spot).where(*clauses, model.id == start)).one_or_none()))
-    held = None
-    while True:
-        rows = db.execute((query if reach is None else query.where(reach)).limit(BATCH)).all()
-        for row, place in rows:
-            if held is not None:
-                yield *held, row
-            held = (row.created_at, place, row.id), row
-        if len(rows) < BATCH:
-            break
-        reach = tuple_(*spot) < held[0]
-    if held is not None:
-        yield *held, None
+class _Max:
+    """Reverse comparison so `heapq` pops the newest `(created_at, ...)` first."""
+    __slots__ = ('key',)
+
+    def __init__(self, key):
+        self.key = key
+
+    def __lt__(self, other):
+        return self.key > other.key
+
+
+def _target_match(column, target):
+    return column.is_(None) if target is None else column == target
+
+
+def _targets_match(column, targets):
+    non_null = [target for target in targets if target is not None]
+    has_null = any(target is None for target in targets)
+    if non_null and has_null:
+        return or_(column.in_(non_null), column.is_(None))
+    if non_null:
+        return column == non_null[0] if len(non_null) == 1 else column.in_(non_null)
+    return column.is_(None)
+
+
+class _AuditStream:
+    """One `(department, target, action)` slice of `audit_events`, walked newest-first down
+    `ix_audit_events_target_action_at` in bounded batches.
+
+    Normal batches use `ORDER BY created_at DESC LIMIT size` with no sort. A batch boundary timestamp is left for the
+    next batch so a tie group is never split; if `size` or more rows share one timestamp (or at the cursor's timestamp),
+    that single timestamp is stepped by `(seq, id)`."""
+
+    __slots__ = ('db', 'base', 'place', 'size', 'mode', 'ceiling', 'tie_at', 'tie_bound', 'upper_at', 'buf', 'done')
+
+    def __init__(self, db, department_id, target, action, max_at, size, start_spot=None):
+        event = m.AuditEvent
+        self.db = db
+        self.place = func.coalesce(event.seq, 0)
+        self.base = select(event, self.place).where(
+            event.department_id == department_id,
+            _target_match(event.target_id, target),
+            event.action == action,
+        )
+        self.size = size
+        self.upper_at = max_at
+        self.buf = []
+        self.done = False
+        if start_spot is not None and max_at == start_spot[0]:
+            self.mode = 'tie'
+            self.tie_at = start_spot[0]
+            self.tie_bound = ('<=', (start_spot[1], start_spot[2]))
+            self.ceiling = None
+        else:
+            self.mode = 'range'
+            self.ceiling = ('<=', max_at)
+            self.tie_at = None
+            self.tie_bound = None
+
+    def fill(self):
+        event = m.AuditEvent
+        while not self.buf and not self.done:
+            size = self.size
+            if self.mode == 'tie':
+                query = self.base.where(event.created_at == self.tie_at)
+                if self.tie_bound is not None:
+                    op, bound = self.tie_bound
+                    pair = tuple_(self.place, event.id)
+                    query = query.where(pair <= bound if op == '<=' else pair < bound)
+                rows = self.db.execute(query.order_by(self.place.desc(), event.id.desc()).limit(size)).all()
+                self.buf = [((row.created_at, place, row.id), row) for row, place in reversed(rows)]
+                if len(rows) == size:
+                    last_row, last_place = rows[-1]
+                    self.tie_bound = ('<', (last_place, last_row.id))
+                    self.upper_at = self.tie_at
+                else:
+                    self.mode = 'range'
+                    self.ceiling = ('<', self.tie_at)
+                    self.upper_at = self.tie_at
+                    self.tie_at = self.tie_bound = None
+            else:
+                op, ts = self.ceiling
+                query = self.base.where(event.created_at <= ts if op == '<=' else event.created_at < ts)
+                rows = self.db.execute(query.order_by(event.created_at.desc()).limit(size)).all()
+                if not rows:
+                    self.done = True
+                    return
+                if len(rows) < size:
+                    self.buf = sorted((((row.created_at, place, row.id), row) for row, place in rows), key=lambda item: item[0])
+                    self.done = True
+                elif rows[0][0].created_at == rows[-1][0].created_at:
+                    self.mode = 'tie'
+                    self.tie_at = rows[0][0].created_at
+                    self.tie_bound = None
+                    self.upper_at = self.tie_at
+                else:
+                    tail_at = rows[-1][0].created_at
+                    kept = [((row.created_at, place, row.id), row) for row, place in rows if row.created_at > tail_at]
+                    self.buf = sorted(kept, key=lambda item: item[0])
+                    self.ceiling = ('<=', tail_at)
+                    self.upper_at = tail_at
+        if self.buf:
+            self.size = min(BATCH, max(self.size * 2, self.size + 1))
 
 
 def _readable(part):
@@ -554,12 +640,73 @@ def _branding(db, actor, sections, start, *, probe=_ABSENT):
 
 
 def _audited(db, actor, start, actions, targets, build, *, shared=False):
-    """Saves that kept no values: the audit log holds who, when, why and which command. `targets` keeps the read on
-    its index however long the log is."""
-    event = m.AuditEvent
-    for spot, row, _ in _older_first_pairs(db, event, (_here(event, actor) if shared else event.department_id == actor.department_id,
-                                                       event.action.in_(actions), targets(event.target_id)), start):
-        yield spot, build(row)
+    """Saves that kept no values: the audit log holds who, when, why and which command. Walk each
+    `(department, target, action)` slice down `ix_audit_events_target_action_at` in bounded batches and merge newest
+    first, so a page costs the same however long the audit log is."""
+    event, department = m.AuditEvent, m.Department
+    actions, targets = tuple(dict.fromkeys(actions)), tuple(dict.fromkeys(targets))
+    scopes = [(target, action) for target in targets for action in actions]
+    if not scopes:
+        return
+    here = _here(event, actor) if shared else event.department_id == actor.department_id
+    start_spot = None
+    if start is not None:
+        spot = _spot(event)
+        start_spot = tuple(_place(db.execute(
+            select(*spot).where(here, event.action.in_(actions), _targets_match(event.target_id, targets), event.id == start)
+        ).one_or_none()))
+    home = department.organisation_id == actor.organisation_id if shared else department.id == actor.department_id
+    start_at = None if start_spot is None else start_spot[0]
+    branches = [
+        select(
+            department.id.label('department_id'),
+            literal(index).label('scope_index'),
+            select(event.created_at)
+            .where(
+                event.department_id == department.id,
+                _target_match(event.target_id, target),
+                event.action == action,
+                *(() if start_at is None else (event.created_at <= start_at,)),
+            )
+            .order_by(event.created_at.desc())
+            .limit(1)
+            .correlate(department)
+            .scalar_subquery()
+            .label('top'),
+        ).where(home)
+        for index, (target, action) in enumerate(scopes)
+    ]
+    tops = (branches[0] if len(branches) == 1 else union_all(*branches)).subquery()
+    active = db.execute(
+        select(tops.c.department_id, tops.c.scope_index, tops.c.top)
+        .where(tops.c.top.is_not(None))
+    ).all()
+    if not active:
+        return
+    initial_size = min(BATCH, max(2, BATCH // len(active)))
+    streams = [
+        _AuditStream(db, dept_id, *scopes[scope_index], max_at, initial_size, start_spot)
+        for dept_id, scope_index, max_at in active
+    ]
+    heap = [_Max((stream.upper_at, 1, index)) for index, stream in enumerate(streams)]
+    heapq.heapify(heap)
+    while heap:
+        top = heapq.heappop(heap).key
+        index = top[-1]
+        stream = streams[index]
+        if top[1] == 1:
+            stream.fill()
+            if stream.buf:
+                spot = stream.buf[-1][0]
+                heapq.heappush(heap, _Max((spot[0], 0, spot[1], spot[2], index)))
+        else:
+            spot, row = stream.buf.pop()
+            if stream.buf:
+                nxt = stream.buf[-1][0]
+                heapq.heappush(heap, _Max((nxt[0], 0, nxt[1], nxt[2], index)))
+            elif not stream.done:
+                heapq.heappush(heap, _Max((stream.upper_at, 1, index)))
+            yield spot, build(row)
 
 
 def _sign_in(db, actor, sections, start, *, probe=_ABSENT):
@@ -574,7 +721,7 @@ def _sign_in(db, actor, sections, start, *, probe=_ABSENT):
                       department=_elsewhere(actor, row), undo={
                           'kind': 'auth.config.undo', 'latest': True, 'expected_revision': live, 'payload': {}, 'target_id': None}
                       if live is not None and detail.get('revision') == live else None)  # its own Undo: the latest save only
-    yield from _audited(db, actor, start, SIGN_IN_ACTIONS, lambda target: target == 'environment', build, shared=True)
+    yield from _audited(db, actor, start, SIGN_IN_ACTIONS, ('environment',), build, shared=True)
 
 
 def _ai_provider(db, actor, sections, start, *, probe=_ABSENT):
@@ -591,23 +738,43 @@ def _ai_provider(db, actor, sections, start, *, probe=_ABSENT):
         return _entry(row, [{**change, **({'about': about.name} if about else {})} for change in _changed('ai_provider', AI_FIELDS[row.action])],
                       undo={'kind': 'ai_provider.restore', 'latest': True, 'expected_revision': about.revision, 'payload': {},
                             'target_id': about.id} if gone else None)
-    yield from _audited(db, actor, start, tuple(AI_FIELDS),
-                        lambda target: or_(target.in_([*names, actor.department_id]), target.is_(None)), build)
+    yield from _audited(db, actor, start, tuple(AI_FIELDS), (*names, actor.department_id, None), build)
 
 
 def _integrations(db, actor, sections, start, *, probe=_ABSENT):
     if 'integrations' not in sections or (start is None and probe is None):
         return
-    yield from _audited(db, actor, start, tuple(GITHUB_FIELDS), lambda target: target.is_(None),
+    yield from _audited(db, actor, start, tuple(GITHUB_FIELDS), (None,),
                         lambda row: _entry(row, _changed('integrations', GITHUB_FIELDS[row.action])))
 
 
 SOURCES = (_department, _organisation, _notifications, _planning, _branding, _sign_in, _ai_provider, _integrations)
 
 
+def _has_audit_query(actor, actions, *, target=_ABSENT, shared=False):
+    """Whether any matching audit event exists, using the same per-(department, action) index shape as `_audited`."""
+    event, department = m.AuditEvent, m.Department
+    home = department.organisation_id == actor.organisation_id if shared else department.id == actor.department_id
+    target_filter = () if target is _ABSENT else (_target_match(event.target_id, target),)
+    arms = [
+        select(
+            select(literal(1))
+            .where(event.department_id == department.id, event.action == action, *target_filter)
+            .order_by(event.created_at.desc())
+            .limit(1)
+            .correlate(department)
+            .scalar_subquery()
+            .label('hit')
+        ).where(home)
+        for action in actions
+    ]
+    hits = (arms[0] if len(arms) == 1 else union_all(*arms)).subquery()
+    return select(func.max(hits.c.hit))
+
+
 def _probe_sources(db, actor, sections, starts):
     """Discover which `start is None` sources hold any rows (and top revisions) in one round trip."""
-    section_set, e = set(sections), m.AuditEvent
+    section_set = set(sections)
     probes = (
         (0, bool(section_set & set(DEPARTMENT_FIELDS)),
          lambda: _max_revision_query(m.DefinitionHistory, actor, kinds=tuple(DEPARTMENT_KINDS), object_id=actor.department_id)),
@@ -622,11 +789,11 @@ def _probe_sources(db, actor, sections, starts):
         (4, 'branding' in section_set,
          lambda: _max_revision_query(m.DefinitionHistory, actor, kinds=('application_branding',), object_id='application', shared=True)),
         (5, 'sign_in' in section_set,
-         lambda: select(literal(1)).where(_here(e, actor), e.action.in_(SIGN_IN_ACTIONS), e.target_id == 'environment').limit(1)),
+         lambda: _has_audit_query(actor, SIGN_IN_ACTIONS, target='environment', shared=True)),
         (6, 'ai_provider' in section_set,
-         lambda: select(literal(1)).where(e.department_id == actor.department_id, e.action.in_(tuple(AI_FIELDS))).limit(1)),
+         lambda: _has_audit_query(actor, tuple(AI_FIELDS))),
         (7, 'integrations' in section_set,
-         lambda: select(literal(1)).where(e.department_id == actor.department_id, e.action.in_(tuple(GITHUB_FIELDS)), e.target_id.is_(None)).limit(1)),
+         lambda: _has_audit_query(actor, tuple(GITHUB_FIELDS), target=None)),
     )
     arms = [select(literal(idx).label('idx'), cast(query().scalar_subquery(), Integer).label('top'))
             for idx, active, query in probes if starts[idx] is None and active]

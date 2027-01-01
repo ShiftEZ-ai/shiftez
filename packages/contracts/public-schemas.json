@@ -136601,14 +136601,10 @@
         "$ref": "#/$defs/InvoiceParty"
       },
       "billing_address": {
-        "default": "",
-        "maxLength": 500,
         "title": "Billing Address",
         "type": "string"
       },
       "vat_tax_id": {
-        "default": "",
-        "maxLength": 40,
         "title": "Vat Tax Id",
         "type": "string"
       },
@@ -136643,6 +136639,8 @@
       "total_minor",
       "seller",
       "buyer",
+      "billing_address",
+      "vat_tax_id",
       "paid_minor",
       "status"
     ],
@@ -136654,11 +136652,6 @@
       "BillingAdjustment": {
         "additionalProperties": false,
         "properties": {
-          "id": {
-            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
-            "title": "Id",
-            "type": "string"
-          },
           "kind": {
             "enum": [
               "credit_note",
@@ -136667,36 +136660,47 @@
             "title": "Kind",
             "type": "string"
           },
+          "amount_minor": {
+            "maximum": 2147483647,
+            "minimum": -2147483647,
+            "title": "Amount Minor",
+            "type": "integer"
+          },
           "issued_on": {
             "format": "date",
             "title": "Issued On",
             "type": "string"
           },
-          "amount_minor": {
-            "title": "Amount Minor",
-            "type": "integer"
-          },
-          "currency": {
-            "title": "Currency",
-            "type": "string"
-          },
           "reference": {
+            "maxLength": 120,
+            "minLength": 1,
             "title": "Reference",
             "type": "string"
           },
           "reason": {
+            "maxLength": 500,
+            "minLength": 3,
             "title": "Reason",
+            "type": "string"
+          },
+          "id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Id",
+            "type": "string"
+          },
+          "currency": {
+            "title": "Currency",
             "type": "string"
           }
         },
         "required": [
-          "id",
           "kind",
-          "issued_on",
           "amount_minor",
-          "currency",
+          "issued_on",
           "reference",
-          "reason"
+          "reason",
+          "id",
+          "currency"
         ],
         "title": "BillingAdjustment",
         "type": "object"
@@ -136814,14 +136818,10 @@
             "$ref": "#/$defs/InvoiceParty"
           },
           "billing_address": {
-            "default": "",
-            "maxLength": 500,
             "title": "Billing Address",
             "type": "string"
           },
           "vat_tax_id": {
-            "default": "",
-            "maxLength": 40,
             "title": "Vat Tax Id",
             "type": "string"
           },
@@ -136856,6 +136856,8 @@
           "total_minor",
           "seller",
           "buyer",
+          "billing_address",
+          "vat_tax_id",
           "paid_minor",
           "status"
         ],
@@ -137075,7 +137077,7 @@
   },
   "BillingAdjustmentInput": {
     "additionalProperties": false,
-    "description": "An append-only credit note or accounting adjustment recorded by the platform.",
+    "description": "A signed correction. One reference identifies one entry across both kinds within the organisation.",
     "properties": {
       "kind": {
         "enum": [
@@ -137122,11 +137124,6 @@
   "BillingAdjustment": {
     "additionalProperties": false,
     "properties": {
-      "id": {
-        "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
-        "title": "Id",
-        "type": "string"
-      },
       "kind": {
         "enum": [
           "credit_note",
@@ -137135,36 +137132,47 @@
         "title": "Kind",
         "type": "string"
       },
+      "amount_minor": {
+        "maximum": 2147483647,
+        "minimum": -2147483647,
+        "title": "Amount Minor",
+        "type": "integer"
+      },
       "issued_on": {
         "format": "date",
         "title": "Issued On",
         "type": "string"
       },
-      "amount_minor": {
-        "title": "Amount Minor",
-        "type": "integer"
-      },
-      "currency": {
-        "title": "Currency",
-        "type": "string"
-      },
       "reference": {
+        "maxLength": 120,
+        "minLength": 1,
         "title": "Reference",
         "type": "string"
       },
       "reason": {
+        "maxLength": 500,
+        "minLength": 3,
         "title": "Reason",
+        "type": "string"
+      },
+      "id": {
+        "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+        "title": "Id",
+        "type": "string"
+      },
+      "currency": {
+        "title": "Currency",
         "type": "string"
       }
     },
     "required": [
-      "id",
       "kind",
-      "issued_on",
       "amount_minor",
-      "currency",
+      "issued_on",
       "reference",
-      "reason"
+      "reason",
+      "id",
+      "currency"
     ],
     "title": "BillingAdjustment",
     "type": "object"
@@ -137421,7 +137429,7 @@
       }
     },
     "additionalProperties": false,
-    "description": "Authoritative, tenant-scoped billing reconciliation as of the organisation's local day.",
+    "description": "Internal evidence check against invoice components, payment event counts and adjustment targets.\nThis does not certify external bank settlement or the cost of providing service.",
     "properties": {
       "organisation_name": {
         "title": "Organisation Name",

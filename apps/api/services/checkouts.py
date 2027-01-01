@@ -20,7 +20,7 @@ from apps.api.db import bind_organisation, retry_write, transaction
 from apps.api.errors import Problem, require
 from packages.contracts import schemas as s
 from .departments import is_test_deployment
-from .invoices import _invoices, _settings, add_payment, balance
+from .invoices import PAYMENT, _settings, add_payment, balance
 from .payment_providers import PROVIDERS, Page, PageRequest
 
 SECRET_CONTEXT = 'payment-provider'
@@ -110,8 +110,9 @@ def prepare(db, actor, settings):
     row, organisation_id = _provider(db), actor.organisation_id
     require(_usable(row, settings) and row.enabled, 'PAYMENT_PROVIDER_OFF', 'Online payment is not set up', 409)
     owed = balance(db, organisation_id)
-    require(owed > 0, 'NOTHING_TO_PAY', 'Nothing is owed', 409)
-    currency, now = _invoices(db, organisation_id)[-1].currency, m.now()
+    currency = db.scalar(select(m.BillingInvoice.currency).where(m.BillingInvoice.organisation_id == organisation_id).limit(1))
+    require(owed > 0 and currency is not None, 'NOTHING_TO_PAY', 'There is no invoiced balance to pay', 409)
+    now = m.now()
     for page in open_checkouts(db, organisation_id):
         if (page.amount_minor, page.currency) == (owed, currency) and _aware(page.expires_at) > now + timedelta(minutes=30):
             return page.url
@@ -141,7 +142,7 @@ def _audit(db, page):
     """In the name of the person who opened the page. Administrators read it, so it names no amount."""
     department = db.scalar(select(m.Department).where(m.Department.organisation_id == page.organisation_id).order_by(
         m.Department.created_at, m.Department.id).limit(1))
-    db.add(m.AuditEvent(department_id=department.id, actor_id=page.opened_by, action='organisation.payment.record',
+    db.add(m.AuditEvent(department_id=department.id, actor_id=page.opened_by, action=PAYMENT,
                         target_id=page.organisation_id, reason=f'Paid online with {s.PAYMENT_PROVIDERS[page.provider]}',
                         detail={'provider': page.provider}, correlation_id=page.id))
 

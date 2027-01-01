@@ -21,15 +21,13 @@ from packages.contracts import schemas as s
 from packages.domain.time import aware
 
 from . import billing, invoices
-from .audit_log import command_event
+from .audit_log import command_event, record_event
 from .departments import is_test_deployment, possible_first_admins
 from .organisations import provision
 from .platform_cursor import name_matches, name_page, opaque_reference
 
 PERMISSION = 'platform.organisations'
 CREATED, PAUSED, REACTIVATED = 'organisation.create', 'organisation.pause', 'organisation.reactivate'
-PAYMENT = 'organisation.payment.record'
-ADJUSTMENT = 'organisation.payment.adjustment'
 EVENTS = (CREATED, PAUSED, REACTIVATED, 'account.resend')
 
 
@@ -211,23 +209,21 @@ def set_paused(engine, authorise, organisation_id, paused, reason, settings, cor
     return _write(engine, authorise, organisation_id, operation, correlation_id)
 
 
-def billing_account(engine, authorise, organisation_id):
-    """What one organisation owes and has paid. Read in a transaction of its own, bound to that organisation."""
+def _billing_read(engine, authorise, organisation_id, read):
+    """Authorise as the operator, then bind the read snapshot to the selected organisation."""
     with transaction(engine) as db:
         require_permission(authorise(db), PERMISSION)
         _found(db, organisation_id)
-    with transaction(organisation_engine(engine, organisation_id)) as db:
-        return invoices.account_of(db, _found(db, organisation_id))
+    with transaction(organisation_engine(engine, organisation_id), snapshot=True) as db:
+        return read(db, _found(db, organisation_id))
+
+
+def billing_account(engine, authorise, organisation_id):
+    return _billing_read(engine, authorise, organisation_id, invoices.account_of)
 
 
 def billing_reconciliation(engine, authorise, organisation_id):
-    """Read one organisation's reconciliation with the organisation transaction bound first."""
-    with transaction(engine) as db:
-        actor = authorise(db)
-        require_permission(actor, PERMISSION)
-        _found(db, organisation_id)
-    with transaction(organisation_engine(engine, organisation_id)) as db:
-        return invoices.reconciliation(db, _acting_in(actor, _first_department(db, organisation_id)))
+    return _billing_read(engine, authorise, organisation_id, invoices.reconciliation_of)
 
 
 def record_payment(engine, authorise, organisation_id, value, correlation_id):
@@ -236,7 +232,7 @@ def record_payment(engine, authorise, organisation_id, value, correlation_id):
         organisation, department = _found(db, organisation_id), _first_department(db, organisation_id)
         invoices.record_payment(db, _acting_in(actor, department), organisation, value)
         # Its own administrators read this event, so it names no amount and no bank reference.
-        _audit(db, actor.identity_id, department, PAYMENT, value.reason, correlation_id, target_label=organisation.name)
+        _audit(db, actor.identity_id, department, invoices.PAYMENT, value.reason, correlation_id, target_label=organisation.name)
         db.flush()
         return invoices.account_of(db, organisation)
     return _write(engine, authorise, organisation_id, operation, correlation_id)
@@ -245,17 +241,14 @@ def record_payment(engine, authorise, organisation_id, value, correlation_id):
 def record_adjustment(engine, authorise, organisation_id, value, correlation_id):
     """Record one idempotent credit note or adjustment in the organisation's append-only ledger."""
     def operation(db, actor):
-        # Serialize the read-then-insert against this organisation's unique reference key. A concurrent retry then
-        # observes the committed row and follows the documented idempotent duplicate response.
-        organisation, department = _found(db, organisation_id, lock=True), _first_department(db, organisation_id)
-        account = invoices.account_of(db, organisation)
-        currency = account['currency']
-        require(currency is not None, 'NO_BILLING_CURRENCY', 'The organisation has no billing currency yet', 409)
-        row, new = invoices.add_adjustment(db, organisation.id, value, currency)
-        require(new, 'BILLING_ADJUSTMENT_RECORDED',
-                f"An adjustment with the reference {row.reference} is already recorded", 409)
-        _audit(db, actor.identity_id, department, ADJUSTMENT, value.reason, correlation_id,
-               target_label=organisation.name)
+        organisation = _found(db, organisation_id)
+        department = _first_department(db, organisation_id)
+        row = invoices.add_adjustment(db, organisation.id, value)
+        # Department audit readers may see the kind and entry id, never the financial details or typed reason.
+        scoped = replace(actor, organisation_id=organisation.id, department_id=department.id, person_id=None)
+        record_event(db, scoped, invoices.ADJUSTMENT, reason='Billing adjustment recorded',
+                     target_type=invoices.ADJUSTMENT_TARGET, target_id=row.id, correlation_id=correlation_id,
+                     detail={'platform': True, 'kind': row.kind})
         db.flush()
         return invoices.account_of(db, organisation)
     return _write(engine, authorise, organisation_id, operation, correlation_id)

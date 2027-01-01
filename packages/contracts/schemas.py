@@ -7,6 +7,7 @@ import logging
 import re
 from typing import Annotated, Any, ClassVar, Literal, Union, get_args
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+from unicodedata import normalize
 from uuid import uuid4
 from pydantic import AfterValidator, AwareDatetime, BaseModel, BeforeValidator, ConfigDict, Field, StringConstraints, TypeAdapter, ValidationError, ValidationInfo, WrapValidator, field_validator, model_validator
 from pydantic_core import PydanticCustomError
@@ -191,8 +192,6 @@ PERMISSIONS: dict[str, tuple[RoleName, ...]] = {
     "support.decide": ("admin", INSTALLATION_ADMIN_ROLE),
     "branding.configure": (INSTALLATION_ADMIN_ROLE, *SYSTEM_ROLES),
     "billing.manage": (BILLING_ROLE,),
-    # Reconciliation is also a platform read across organisations. Keep tenant billing mutations billing-only.
-    "billing.reconcile": (BILLING_ROLE, *SYSTEM_ROLES),
     "billing.plans": SYSTEM_ROLES,
     "feedback.read_all": ("operator", "auditor"),
     "feedback.triage": ("operator",),
@@ -5572,9 +5571,9 @@ class Invoice(Schema):
     total_minor: int
     seller: InvoiceParty
     buyer: InvoiceParty
-    # Immutable legal identity snapshots captured when this invoice is issued.
-    billing_address: str = Field(default='', max_length=INVOICE_LIMITS['address'])
-    vat_tax_id: str = Field(default='', max_length=INVOICE_LIMITS['tax_number'])
+    # Read-only aliases of the buyer on the issued invoice, including legacy invoices.
+    billing_address: str
+    vat_tax_id: str
     # Payments and credits settle the oldest invoice first.
     paid_minor: int
     status: InvoiceStatus
@@ -5605,35 +5604,35 @@ class Payment(Schema):
 
 
 class BillingAdjustmentInput(Schema):
-    """An append-only credit note or accounting adjustment recorded by the platform."""
+    """A signed correction. One reference identifies one entry across both kinds within the organisation."""
     kind: Literal['credit_note', 'adjustment']
     amount_minor: Money
     issued_on: date
     reference: str = Field(min_length=1, max_length=INVOICE_LIMITS['reference'])
     reason: Reason
 
-    @field_validator('amount_minor')
+    @field_validator('reference', mode='before')
     @classmethod
-    def _non_zero_amount(cls, value):
-        if value == 0:
-            raise ValueError('Enter an amount')
-        return value
+    def clean_reference(cls, value):
+        if not isinstance(value, str):
+            raise ValueError('Enter a reference')
+        reference = normalize('NFKC', value).strip()
+        if not reference.isprintable():
+            raise ValueError('Enter a printable reference')
+        return reference
 
     @model_validator(mode='after')
-    def credit_note_is_negative(self):
-        if self.kind == 'credit_note' and self.amount_minor >= 0:
+    def signed_amount(self):
+        if self.amount_minor == 0:
+            raise ValueError('Enter an amount')
+        if self.kind == 'credit_note' and self.amount_minor > 0:
             raise ValueError('A credit note amount must be negative')
         return self
 
 
-class BillingAdjustment(Schema):
+class BillingAdjustment(BillingAdjustmentInput):
     id: ID
-    kind: Literal['credit_note', 'adjustment']
-    issued_on: date
-    amount_minor: int
     currency: str
-    reference: str
-    reason: str
 
 
 class BillingReconciliationTotals(Schema):
@@ -5642,7 +5641,9 @@ class BillingReconciliationTotals(Schema):
 
 
 class BillingReconciliation(Schema):
-    """Authoritative, tenant-scoped billing reconciliation as of the organisation's local day."""
+    """Internal evidence check against invoice components, payment event counts and adjustment targets.
+    This does not certify external bank settlement or the cost of providing service.
+    """
     organisation_name: str
     today: date
     currency: str | None

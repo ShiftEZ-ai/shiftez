@@ -190,9 +190,9 @@ def _choose(db, actor, command, row, day):
               if old.get('price_minor') or old.get('person_price_minor')]
     require(value.trial or not priced or invoices.ready(db), 'INVOICES_NOT_SET_UP',
             'A plan with a price can be chosen once a Developer has saved the invoice settings', 409)
-    billed = db.scalar(select(m.BillingInvoice.currency).where(m.BillingInvoice.organisation_id == actor.organisation_id).limit(1))
+    billed = invoices.ledger_currency(db, actor.organisation_id)
     require(billed in {None, plan.currency}, 'PLAN_CURRENCY',
-            f"This organisation's invoices are in {billed}, so it cannot move to a plan in {plan.currency}", 409)
+            f"This organisation's account is in {billed}, so it cannot move to a plan in {plan.currency}", 409)
     for key, label in s.PLAN_LIMITS.items():
         limit, used = terms['limits'][key], _count(db, actor.organisation_id, key, day)
         require(limit is None or used <= limit, 'PLAN_TOO_SMALL',

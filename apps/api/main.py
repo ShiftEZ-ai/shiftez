@@ -5692,13 +5692,13 @@ def create_app(settings: Settings | None = None, engine=None):
     @app.get("/api/billing/account", response_model=s.BillingAccount)
     def billing_account(request: Request):
         from .services import invoices
-        with transaction(engine) as db:
+        with transaction(engine, snapshot=True) as db:
             return invoices.account(db, actor_for(request, db))
 
     @app.get("/api/billing/reconciliation", response_model=s.BillingReconciliation)
     def billing_reconciliation(request: Request):
         from .services import invoices
-        with transaction(engine) as db:
+        with transaction(engine, snapshot=True) as db:
             return invoices.reconciliation(db, actor_for(request, db))
 
     @app.get("/api/billing/settings", response_model=s.InvoiceSettingsReply)

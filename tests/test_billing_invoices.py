@@ -3,12 +3,14 @@ from datetime import date, timedelta
 import json
 
 import pytest
+from pydantic import ValidationError
 from sqlalchemy import select, text
 from sqlalchemy.exc import DBAPIError
 
 from apps.api import models as m
 from apps.api.db import bind_organisation, transaction
-from apps.api.services import invoices
+from apps.api.errors import Problem
+from apps.api.services import invoices, platform_organisations
 from apps.worker import main as worker
 from .test_billing_plans import PLAN, REASON, SELLER, choose, people, save_plan, shift_dates
 from .test_organisation_isolation import OTHER, tenants  # noqa: F401 (two organisations on SQLite and PostgreSQL)
@@ -347,7 +349,7 @@ def test_the_worker_invoices_each_organisation_on_its_own_account(tenants):  # n
         db.add(m.InvoiceSettings(**SELLER))
         for organisation in (here, there):
             db.add(m.OrganisationSubscription(organisation_id=organisation, plan_id=plan.id, started_on=TODAY, activated_on=TODAY,
-                terms={**PLAN, "person_price_minor": 0}, agreement=1))
+                terms={key: getattr(plan, key) for key in s.PlanTerms.model_fields}, agreement=1))
     assert run_worker(h) == 2 and run_worker(h) == 0
     mine, theirs = account(h, "admin"), account(h, OTHER + "admin")
     assert {mine["invoices"][0]["number"], theirs["invoices"][0]["number"]} == {"SYN-000001", "SYN-000002"}
@@ -356,9 +358,27 @@ def test_the_worker_invoices_each_organisation_on_its_own_account(tenants):  # n
     assert h.get("operator", platform_path(h, there) + "/billing") == theirs
     assert pay(h, 57500, organisation=there)["balance_minor"] == 0
     assert account(h, "admin") == mine and account(h, OTHER + "admin")["invoices"][0]["status"] == "paid"
+    # The same reference in two organisations represents two independent entries and two local receipts.
+    for organisation, amount, role, expected in ((there, -300, OTHER + "admin", -300), (here, -750, "admin", 56750)):
+        path = platform_path(h, organisation) + "/billing"
+        payload = {"kind": "credit_note", "amount_minor": amount, "reference": "SHARED-REF",
+                   "issued_on": mine["today"], "reason": REASON}
+        result = h.client("operator").post(path + "/adjustments", json=payload)
+        assert result.status_code == 200, result.text
+        summary = h.get("operator", path + "/reconciliation")
+        assert summary == h.get(role, "/api/billing/reconciliation")
+        assert summary["reconciled"] and summary["balance_minor"] == expected
+        assert summary["adjustments"] == {"count": 1, "amount_minor": amount}
+        with transaction(owner) as db:
+            event = db.scalars(select(m.AuditEvent).where(
+                m.AuditEvent.correlation_id == result.headers["x-correlation-id"])).one()
+            assert event.organisation_id == db.get(m.Department, event.department_id).organisation_id == organisation
+            assert event.target_id == result.json()["adjustments"][0]["id"]
+    assert account(h, OTHER + "admin")["balance_minor"] == -300
     # Not even the owner of the database edits or deletes what was issued or received.
     for statement in ("UPDATE billing_invoices SET total_minor = 0", "DELETE FROM billing_invoices",
-                      "UPDATE billing_payments SET amount_minor = 1", "DELETE FROM billing_payments"):
+                      "UPDATE billing_payments SET amount_minor = 1", "DELETE FROM billing_payments",
+                      "UPDATE billing_adjustments SET amount_minor = -1", "DELETE FROM billing_adjustments"):
         with pytest.raises(DBAPIError, match="immutable billing_"), transaction(owner, write=True) as db:
             db.execute(text(statement))
     if owner.dialect.name != "postgresql":
@@ -368,6 +388,7 @@ def test_the_worker_invoices_each_organisation_on_its_own_account(tenants):  # n
             if bound:
                 bind_organisation(db, bound)
             assert set(db.scalars(select(m.BillingInvoice.organisation_id))) == visible
+            assert set(db.scalars(select(m.BillingAdjustment.organisation_id))) == visible
 
 
 def test_finalized_invoice_keeps_explicit_billing_identity_snapshots(h):
@@ -395,17 +416,32 @@ def test_credit_note_adjustment_is_idempotent_and_reconciles(h):
     set_up(h, tax_rate_bp=0)
     choose(h, save_plan(h, person_price_minor=0))
     invoice_total = account(h)["invoices"][0]["total_minor"]
-    payload = credit_note(h)
+    payload = {**credit_note(h), "reason": "Synthetic private correction 683912"}
     response = h.client("operator").post(platform_path(h) + "/billing/adjustments", json=payload)
     assert response.status_code == 200, response.text
     seen = response.json()
     assert seen["adjustments"] == [{"kind": "credit_note", "issued_on": payload["issued_on"],
                                     "amount_minor": -1000, "currency": "SAR",
-                                    "reference": payload["reference"], "reason": REASON,
+                                    "reference": payload["reference"], "reason": payload["reason"],
                                     "id": seen["adjustments"][0]["id"]}]
     assert seen["balance_minor"] == invoice_total - 1000
-    duplicate = h.client("operator").post(platform_path(h) + "/billing/adjustments", json=payload)
-    assert duplicate.status_code == 409 and duplicate.json()["error"]["code"] == "BILLING_ADJUSTMENT_RECORDED"
+    assert seen["invoices"][0]["paid_minor"] == 1000
+    for retry in (payload, {**payload, "reference": "  " + payload["reference"] + "  ", "kind": "adjustment"}):
+        duplicate = h.client("operator").post(platform_path(h) + "/billing/adjustments", json=retry)
+        assert duplicate.status_code == 409 and duplicate.json()["error"]["code"] == "BILLING_ADJUSTMENT_RECORDED"
+        assert payload["reference"] not in duplicate.text
+    with transaction(h.app.state.engine) as db:
+        event = db.scalars(select(m.AuditEvent).where(m.AuditEvent.action == "billing.adjustment.record")).one()
+        assert (event.target_type, event.target_id) == ("billing_adjustment", seen["adjustments"][0]["id"])
+        assert event.actor_id == h.seed["identities"]["operator"]
+        assert event.outcome == "success" and event.correlation_id == response.headers["x-correlation-id"]
+        assert event.detail == {"platform": True, "kind": "credit_note"}
+        assert event.reason == "Billing adjustment recorded"
+    audit = json.dumps(h.get("admin", "/api/audit?group=organisation"))
+    assert "billing.adjustment.record" in audit
+    assert payload["reference"] not in audit and payload["reason"] not in audit
+    assert h.client("operator").get("/api/billing/reconciliation").status_code == 403
+    assert h.client("billing").get(platform_path(h) + "/billing/reconciliation").status_code == 403
 
     summary = h.get("billing", "/api/billing/reconciliation")
     assert h.get("operator", platform_path(h) + "/billing/reconciliation") == summary
@@ -415,6 +451,116 @@ def test_credit_note_adjustment_is_idempotent_and_reconciles(h):
     assert summary["adjustments"] == {"count": 1, "amount_minor": -1000}
     assert summary["costs_minor"] is None and summary["balance_minor"] == invoice_total - 1000
     assert summary["reconciled"] is True
-    for statement in ("UPDATE billing_adjustments SET amount_minor = 1", "DELETE FROM billing_adjustments"):
-        with pytest.raises(DBAPIError, match="immutable billing_adjustments"), transaction(h.app.state.engine, write=True) as db:
-            db.execute(text(statement))
+    with pytest.raises(DBAPIError, match="immutable billing_adjustments"), transaction(h.app.state.engine, write=True) as db:
+        db.execute(text("INSERT OR REPLACE INTO billing_adjustments SELECT * FROM billing_adjustments"))
+
+
+@pytest.mark.parametrize("credit,debit,payment,refund,expected", [
+    (40, 0, 0, 0, [(40, "overdue"), (0, "open")]),
+    (100, 0, 0, 0, [(100, "paid"), (0, "open")]),
+    (150, 20, 0, 0, [(100, "paid"), (30, "open")]),
+    (150, 20, 70, 0, [(100, "paid"), (100, "paid")]),
+    (150, 20, 70, 120, [(80, "overdue"), (0, "open")]),
+    (250, 0, 0, 0, [(100, "paid"), (100, "paid")]),
+])
+def test_signed_adjustments_settle_oldest_first(credit, debit, payment, refund, expected):
+    day = date(2026, 2, 1)
+    bills = [m.BillingInvoice(total_minor=100, due_on=due, buyer={"name": "Legacy buyer"})
+             for due in (date(2026, 1, 1), day)]
+    payments = [m.BillingPayment(amount_minor=value) for value in (payment, -refund) if value]
+    entries = [m.BillingAdjustment(amount_minor=value) for value in (-credit, debit) if value]
+    rows = invoices.settled(bills, payments, day, entries)
+    assert [(row["paid_minor"], row["status"]) for row in rows] == expected
+    assert rows[0]["billing_address"] == rows[0]["vat_tax_id"] == ""
+
+
+def test_negative_invoice_and_credit_note_are_allocated_once_from_frozen_buyer():
+    day = date(2026, 2, 1)
+    buyer = {"name": "Legacy buyer", "address": "Original address", "tax_number": "VAT-OLD"}
+    bills = [m.BillingInvoice(total_minor=value, buyer=buyer, due_on=day) for value in (100, -60, 100)]
+    rows = invoices.settled(bills, [], day, [m.BillingAdjustment(amount_minor=-60)])
+    assert [(row["paid_minor"], row["status"]) for row in rows] == [(100, "paid"), (0, "credit"), (20, "open")]
+    assert (rows[0]["billing_address"], rows[0]["vat_tax_id"]) == ("Original address", "VAT-OLD")
+
+
+def test_adjustment_input_normalizes_references_and_requires_signed_amounts():
+    value = dict(kind="credit_note", reference=" ＳYN-1 ", reason=REASON, issued_on="2026-02-01", amount_minor=-100)
+    assert s.BillingAdjustmentInput(**value).reference == "SYN-1"
+    for bad in ({"amount_minor": 1}, {"amount_minor": 0}, {"amount_minor": True}, {"kind": "adjustment", "amount_minor": 0},
+                {"reference": "  "}, {"reference": "a\x00b"}, {"reference": "a\nb"}, {"reference": "a" * 121}):
+        with pytest.raises(ValidationError):
+            s.BillingAdjustmentInput(**{**value, **bad})
+
+
+def test_credit_before_first_invoice_pins_currency_and_clears_overdue_balance(h):
+    payload = {**credit_note(h), "amount_minor": -50000}
+    path = platform_path(h) + "/billing/adjustments"
+    assert h.client("operator").post(path, json=payload).json()["error"]["code"] == "NO_BILLING_CURRENCY"
+    set_up(h, tax_rate_bp=0)
+    choose(h, save_plan(h, name="Free", person_price_minor=0, price_minor=0))
+    before = h.client("operator").post(path, json=payload).json()
+    assert before["invoices"] == [] and before["balance_minor"] == -50000
+    assert choose(h, save_plan(h, name="Other currency", currency="USD"), status=409)["code"] == "PLAN_CURRENCY"
+    choose(h, save_plan(h, person_price_minor=0))
+    age(h, 20)
+    seen = account(h)
+    assert seen["balance_minor"] == 0 and seen["invoices"][0]["status"] == "paid"
+    debit = {**payload, "kind": "adjustment", "amount_minor": 500, "reference": "SYN-DEBIT"}
+    seen = h.client("operator").post(path, json=debit).json()
+    assert seen["balance_minor"] == 500 and seen["invoices"][0]["status"] == "overdue"
+    assert pay(h, 500)["invoices"][0]["status"] == "paid"
+    refunded = pay(h, -400, "SYN-REFUND")
+    assert refunded["balance_minor"] == 400 and refunded["invoices"][0]["paid_minor"] == 49600
+    summary = h.get("billing", "/api/billing/reconciliation")
+    assert summary["reconciled"] and summary["balance_minor"] == 400
+    with transaction(h.app.state.engine) as db:
+        assert invoices.balance(db, h.seed["organisation_id"]) == 400
+
+
+def test_adjustment_and_audit_commit_together(h, monkeypatch):
+    choose(h, save_plan(h))
+    before = account(h)
+
+    def fail(*args, **kwargs):
+        raise Problem(409, "AUDIT_UNAVAILABLE", "Synthetic failure")
+
+    monkeypatch.setattr(platform_organisations, "record_event", fail)
+    reply = h.client("operator").post(platform_path(h) + "/billing/adjustments", json=credit_note(h))
+    assert reply.status_code == 409 and reply.json()["error"]["code"] == "AUDIT_UNAVAILABLE"
+    assert account(h) == before
+
+
+@pytest.mark.parametrize("missing", ["invoice_components", "payment_receipt", "payment_history", "adjustment_target"])
+def test_independent_evidence_can_disprove_reconciliation(h, missing):
+    choose(h, save_plan(h))
+    owner = h.seed["organisation_id"]
+    with transaction(h.app.state.engine, write=True) as db:
+        if missing == "invoice_components":
+            # Opposite errors would cancel if only the aggregate totals were compared.
+            for agreement, total in ((2, 101), (3, 99)):
+                db.add(m.BillingInvoice(organisation_id=owner, number=f"SYN-{agreement}", agreement=agreement,
+                    period_starts_on=TODAY, period_ends_on=TODAY + timedelta(days=1), issued_on=TODAY, due_on=TODAY,
+                    currency="SAR", lines=[], subtotal_minor=100, tax_name="VAT", taxes=[], tax_minor=0,
+                    total_minor=total, seller={}, buyer={}))
+        elif missing == "payment_receipt":
+            invoices.add_payment(db, owner, "provider", "SYN-UNVERIFIED", 100, TODAY)
+        elif missing == "payment_history":
+            invoices.add_payment(db, owner, invoices.RECORDED, "SYN-NO-HISTORY", 100, TODAY)
+            db.add(m.AuditEvent(department_id=h.seed["department_id"], actor_id=h.seed["identities"]["operator"],
+                action="organisation.payment.record", target_id=owner, reason=REASON, detail={}, correlation_id=m.uid()))
+        else:
+            invoices.add_adjustment(db, owner, s.BillingAdjustmentInput(
+                kind="credit_note", amount_minor=-100, reference="SYN-A", reason=REASON, issued_on=TODAY))
+            db.add(m.AuditEvent(organisation_id=owner, department_id=h.seed["department_id"],
+                actor_id=h.seed["identities"]["operator"], action="billing.adjustment.record",
+                target_type="billing_adjustment", target_id=m.uid(), outcome="success", reason=REASON,
+                detail={"kind": "credit_note"}, correlation_id=m.uid()))
+    assert h.get("billing", "/api/billing/reconciliation")["reconciled"] is False
+
+
+@pytest.mark.parametrize("amount,reference", [(1, "POSITIVE"), (0, "ZERO"), (-1, "  ")])
+def test_database_rejects_invalid_credit_notes(h, amount, reference):
+    with pytest.raises(DBAPIError, match="ck_billing_adjustments_"), transaction(h.app.state.engine, write=True) as db:
+        db.add(m.BillingAdjustment(organisation_id=h.seed["organisation_id"], kind="credit_note", issued_on=TODAY,
+                                   amount_minor=amount, currency="SAR", reference=reference, reason=REASON))
+        db.flush()

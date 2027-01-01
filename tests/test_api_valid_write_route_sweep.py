@@ -8,7 +8,7 @@ from .api_reviewed_roles import ADMIN, ALL, OPERATOR, roles
 from .api_route_cases import ROUTES
 from .api_security_support import enumerate_routes
 from .test_api_route_signed_out_sweep import PUBLIC_ROUTES
-from .test_api_write_and_command_sweep import WRITE_ROUTE_EXPECTATIONS
+from .test_api_write_and_command_sweep import CLOSURE_WRITES, WRITE_ROUTE_EXPECTATIONS
 
 # Write routes without a valid request here, each with its reason. A route in neither list fails the first test below.
 UNEXERCISED_WRITE_ROUTES = {
@@ -58,11 +58,7 @@ EXPECTED = {
     ('PUT', '/api/organisation/feature-flags/{flag_key}'): {**ELSEWHERE, 'together': True,
         'role_refusal': (403, 'ORGANISATION_ADMIN_REQUIRED')},
     # Only the requesting admin holds both roles. Each neighbour has admin alone.
-    **dict.fromkeys((
-        ('POST', '/api/organisation/closure'),
-        ('POST', '/api/organisation/closure/cancel'),
-        ('POST', '/api/organisation/closure/export'),
-    ), {'together': True, 'role_refusal': (403, 'ORGANISATION_ADMIN_REQUIRED'),
+    **dict.fromkeys(CLOSURE_WRITES, {'together': True, 'role_refusal': (403, 'ORGANISATION_ADMIN_REQUIRED'),
         'own_scope': dict.fromkeys(NEIGHBOURS, (403, 'ORGANISATION_ADMIN_REQUIRED'))}),
     ('POST', '/api/organisation/compliance-floors'): ELSEWHERE,
     # Organisation compliance floors are org-owned; the sibling installation admin proposed this row so cannot self-approve.

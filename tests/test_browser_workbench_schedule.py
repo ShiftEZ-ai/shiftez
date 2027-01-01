@@ -282,8 +282,9 @@ def test_cover_all_shows_who_takes_each_duty_then_saves_them_together(browser, l
         bench = page.locator('.wg-bench')
         expect(bench.get_by_role('rowheader', name=re.compile('Away but on duty 1'))).to_be_visible()
         # Following someone listed both here and under their rank must survive a redraw exactly once.
-        person = next(iter(away.values()))
-        page.locator(f'.wk-grid button.pchip[data-assignment][data-person="{person}"]').first.click()
+        shift, person = next(iter(away.items()))
+        page.locator(f'.wk-grid button.pchip[data-shift="{shift}"][data-person="{person}"][data-assignment]').click()
+        expect(page.locator('.wk-panel')).to_be_visible()
         bench.get_by_role('button', name='Hide people').click()
         bench.get_by_role('button', name='Show people').click()
         entries = bench.locator(f'[data-bench-person="{person}"]')
@@ -305,11 +306,17 @@ def test_cover_all_shows_who_takes_each_duty_then_saves_them_together(browser, l
         assert h.snapshot(w) == before
         cover.click()
         expect(page.locator('.toast').filter(has_text='2 duties covered')).to_be_visible(timeout=30000)
+        # The plan itself has no Away heading. Check that the redrawn panel has returned to the people list.
+        expect(cover).to_have_count(0)
+        expect(entries).to_have_count(1)
         expect(page.locator('.wg-bench').get_by_text('Away but on duty')).to_have_count(0)
         saved = {s['id']: [p['person_id'] for p in s['participants']] for s in h.detail(w)['shifts']}
         assert all(person not in saved[shift] and saved[shift] for shift, person in away.items())
         page.locator('.toast').get_by_role('button', name='Undo').click()
         expect(page.locator('.wg-bench').get_by_text('Away but on duty')).to_be_visible(timeout=30000)
+        expect(entries).to_have_count(2)
+        expect(bench.locator('.wg-pr[aria-current=true]')).to_have_count(1)
+        expect(entries.last).to_have_attribute('aria-current', 'true')
     finally:
         context.close()
 

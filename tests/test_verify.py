@@ -9,7 +9,7 @@ import httpx
 import pytest
 
 from scripts import verify
-from .conftest import BROWSER_ENGINES, CHROMIUM_ARGS, launch_browser, pytest_addoption
+from .conftest import BROWSER_ENGINES, BrowserSession, CHROMIUM_ARGS, launch_browser, launch_test_browser, pytest_addoption
 from .verify_journeys import MAP_PATH, VerificationError, render_map
 
 
@@ -31,6 +31,41 @@ def test_only_chromium_receives_the_chromium_launch_options(monkeypatch):
     launch_browser(playwright, "chromium")
     playwright.chromium.launch.assert_called_with(
         executable_path=None, channel="chromium", headless=True, args=CHROMIUM_ARGS)
+
+
+def test_browser_tests_use_the_headless_shell_unless_the_whole_browser_is_asked_for(monkeypatch):
+    for name in ("CHROMIUM_EXECUTABLE", "ROTA_FULL_CHROMIUM"):
+        monkeypatch.delenv(name, raising=False)
+    playwright = Mock()
+    launch_test_browser(playwright, "chromium")
+    playwright.chromium.launch.assert_called_once_with(headless=True, args=CHROMIUM_ARGS)
+    monkeypatch.setenv("ROTA_FULL_CHROMIUM", "yes")
+    launch_test_browser(playwright, "chromium")
+    playwright.chromium.launch.assert_called_with(executable_path=None, channel="chromium", headless=True, args=CHROMIUM_ARGS)
+    monkeypatch.delenv("ROTA_FULL_CHROMIUM")
+    launch_test_browser(playwright, "chromium", whole=True)
+    assert playwright.chromium.launch.call_args.kwargs["channel"] == "chromium"
+    launch_test_browser(playwright, "webkit")
+    playwright.webkit.launch.assert_called_once_with(headless=True)
+
+
+def test_a_worker_has_one_browser_open_and_changes_its_kind_for_the_test_that_needs_it(monkeypatch):
+    opened, closed = [], []
+
+    class Browser:
+        def is_connected(self):
+            return self not in closed
+    session = BrowserSession(lambda: "driver", lambda _: opened.append(Browser()) or opened[-1])
+
+    def close():
+        closed.append(session.browser)
+        session.browser = None
+    monkeypatch.setattr(session, "close", close)
+    shell = session.ensure()
+    assert session.ensure() is shell and not session.whole
+    whole = session.ensure(whole=True)
+    assert session.ensure(whole=True) is whole and session.whole and closed == [shell]
+    assert session.ensure() not in (shell, whole) and not session.whole and closed == [shell, whole]
 
 
 def test_browser_fixtures_use_chromium_unless_told_otherwise():

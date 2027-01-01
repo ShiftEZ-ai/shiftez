@@ -731,6 +731,7 @@ class BrowserSession:
     instead of every later test on the worker (maintenance browser 2/6: one dead driver connection failed 177 tests, maintenance)."""
     def __init__(self,start,launch):
         self._start,self._launch,self.playwright,self.browser=start,launch,None,None
+        self.whole=False  # whether the whole desktop browser is open, for a test marked full_browser
         self.last_test=None  # the test that last took the browser: named when the next one finds it dead
 
     def alive(self):
@@ -739,8 +740,13 @@ class BrowserSession:
         return (self.browser is not None and self.browser.is_connected()
                 and not getattr(getattr(self.browser,"_dispatcher_fiber",None),"dead",False))
 
-    def ensure(self):
-        if self.alive():return self.browser
+    def ensure(self,whole=False):
+        """The open browser, of the kind the test needs: the other kind is closed first, so one driver runs at a time."""
+        if self.alive():
+            if self.whole==whole:
+                return self.browser
+            self.close()
+        self.whole=whole
         if self.browser is not None:
             import warnings
             warnings.warn("Playwright and Chromium relaunched: the previous test left a dead browser or driver connection; "
@@ -779,6 +785,15 @@ class BrowserSession:
                 deadline.cancel()
 
 
+def launch_test_browser(playwright,engine,whole=False):
+    """The browser behind the fixtures: Chromium's headless shell, the same engine without the desktop browser around it,
+    for about 40% less CPU. The whole Chromium opens for a test marked full_browser, because the shell reports
+    Notification.permission "denied" whatever is granted, and for every test of the nightly run (ROTA_FULL_CHROMIUM=yes)."""
+    if whole or engine!="chromium" or os.getenv("CHROMIUM_EXECUTABLE") or os.getenv("ROTA_FULL_CHROMIUM")=="yes":
+        return launch_browser(playwright,engine)
+    return playwright.chromium.launch(headless=True,args=CHROMIUM_ARGS)
+
+
 @pytest.fixture(scope="session")
 def chromium(pytestconfig):
     """Launched once per test session (per xdist worker): a cold Chromium start costs about a second per test.
@@ -786,7 +801,8 @@ def chromium(pytestconfig):
     from playwright.sync_api import sync_playwright
     engine=pytestconfig.getoption("browser_engine")
     def launch(p):
-        try:return launch_browser(p,engine)
+        try:
+            return launch_test_browser(p,engine,session.whole)
         except Exception as exc:pytest.fail(f"A real {engine.capitalize()} is required for browser qualification: {exc}")
     session=BrowserSession(lambda:sync_playwright().start(),launch)
     session.ensure()

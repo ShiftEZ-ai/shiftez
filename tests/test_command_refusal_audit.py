@@ -136,6 +136,24 @@ def test_a_duplicate_append_of_the_same_refusal_stores_one_minimal_event(h):
 
 
 @BOTH
+def test_early_invite_refusal_keeps_only_known_roles_and_no_submitted_label(h):
+    response = h.command('staff', 'account.invite', {
+        'display_name': 'Synthetic private name', 'email': 'private@example.test',
+        'username': 'private', 'roles': ['auditor', 'Synthetic private role', {}], 'reason': REASON,
+    }, status=403)
+    assert response['error']['code'] == 'FORBIDDEN'
+    with database.transaction(h.app.state.engine) as db:
+        event = db.scalars(select(m.AuditEvent).where(
+            m.AuditEvent.correlation_id == response['correlation_id'], m.AuditEvent.action == 'command.refused')).one()
+        assert event.outcome == 'denied' and event.detail['error_code'] == 'FORBIDDEN'
+        assert event.detail['roles'] == ['auditor'] and 'target_label' not in event.detail
+        assert 'Synthetic private' not in repr(event.detail)
+        event_id = event.id
+    projected = h.get('auditor', f'/api/audit/{event_id}')
+    assert projected['outcome'] == 'denied' and 'Synthetic private' not in repr(projected)
+
+
+@BOTH
 def test_a_legacy_refusal_actor_without_envelope_fields_still_writes(h):
     args, ident = _refusal(h)
     assert command_refusals.record_refusal(*args) is True

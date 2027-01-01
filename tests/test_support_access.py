@@ -129,12 +129,17 @@ def test_an_approval_opens_one_department_to_read_and_nothing_to_change(inside):
     assert [row.json()["error"]["code"] for row in refused] == ["SUPPORT_READ_ONLY"] * len(refused), [row.text for row in refused]
 
 
-def test_a_refused_command_from_support_records_the_grant(inside):
+@pytest.mark.parametrize("role_fields", [
+    {"roles": ["Synthetic private role", {"role": "Synthetic private object"}]},
+    {"role": "Synthetic private role"},
+])
+def test_a_refused_command_from_support_records_the_grant(inside, role_fields):
     h, organisation, _, grant, client = inside
     response = client.post(
         "/api/commands",
-        json={"kind": "catalogue.create", "payload": {"catalogue": "people", "value": {"display_name": "Synthetic"},
-                                                          "reason": REASON}},
+        json={"kind": "catalogue.create", "payload": {
+            "catalogue": "people", "value": {"display_name": "Synthetic private nested name"},
+            "display_name": "Synthetic private name", "reason": REASON, **role_fields}},
         headers={"idempotency-key": "support-refusal-regression", "user-agent": "SyntheticSupportAgent",
                  "x-impersonator-id": "untrusted-identity"},
     )
@@ -148,11 +153,18 @@ def test_a_refused_command_from_support_records_the_grant(inside):
         assert event.organisation_id == organisation and event.support_grant_id == grant["id"]
         assert event.impersonator_id == event.actor_id == h.seed["identities"]["operator"]
         assert event.outcome == "denied" and event.user_agent == "SyntheticSupportAgent"
+        assert event.detail["error_code"] == "SUPPORT_READ_ONLY"
+        assert "Synthetic private" not in repr(event.detail)
+        assert "target_label" not in event.detail and event.detail["roles"] == []
         event_id = event.id
     projected = client.get(f"/api/audit/{event_id}")
     assert projected.status_code == 200 and projected.json()["outcome"] == "denied"
     private = {"impersonator_id", "support_grant_id", "ip_address", "user_agent", "trace_id", "request_id"}
     assert private.isdisjoint(projected.json())
+    assert "Synthetic private" not in projected.text
+    listed = client.get("/api/audit")
+    assert listed.status_code == 200 and event_id in listed.text
+    assert "Synthetic private" not in listed.text
 
 
 def test_leaving_returns_to_the_operators_own_organisation(inside):

@@ -25,6 +25,7 @@ from apps.api import models as m
 from apps.api.db import liveness_write, record_fault
 from apps.api.request_context import get_request_context
 from apps.api.services.audit_log import support_attribution
+from packages.contracts.schemas import ROLE_NAMES
 
 log = logging.getLogger(__name__)
 
@@ -42,14 +43,15 @@ def _event(actor, command, error, key, correlation_id):
         target = str(UUID(target)) if isinstance(target, str) else None
     except ValueError:
         target = None
+    # Authentication and permission checks can refuse a command before its payload is validated.
     attempted_roles = payload.get('roles')
     if not isinstance(attempted_roles, list):
         attempted_roles = [payload['role']] if payload.get('role') else []
     detail = {'error_code': error.code, 'command_kind': kind, 'status': error.status,
               'target_id': target, 'target_kind': kind.split('.', 1)[0],
-              'roles': [role for role in attempted_roles if isinstance(role, str)]}
-    if isinstance(payload.get('display_name'), str) and payload['display_name']:
-        detail['target_label'] = payload['display_name'][:160]
+              'roles': list(dict.fromkeys(role for role in attempted_roles if role in ROLE_NAMES))}
+    if error.audit_target_label:
+        detail['target_label'] = error.audit_target_label[:160]
     if isinstance(error.details, dict) and error.details.get('stale_approval'):
         detail['stale_approval'] = True
     special = command.kind == 'department.settings' and command.payload.get('score_check_enabled') is True and error.code == 'FORBIDDEN'

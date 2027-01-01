@@ -6,6 +6,7 @@ import {alive,area,badge,button,check,confirmAction,el,empty,factLine,field,foot
 import {command,get} from './api.js';
 import {kindLabel} from './config_kinds.js';
 import {accountParts,billingRows,checkoutArrived,detailsForm,invoiceSettingsForm,lastDay,onlinePaymentForm} from './billing_account.js';
+import {jobUsage} from './billing_usage.js';
 import {digits,money} from './money.js';
 import {PERMISSIONS,PLAN_FIELD_LIMITS,PLAN_LIMITS,type BillingAccount,type BillingOverview,type BillingPlan,type BillingPlanInput,type BillingPlanList,type InvoiceSettingsReply,type PlanTerms} from './generated.js';
 
@@ -58,23 +59,6 @@ export function prorationEstimate(overview:BillingOverview,plan:BillingPlan):num
   return Math.round(priceFor(plan,overview.usage.people.used)*Math.min(1,remaining/total));
 }
 const recoveryState=(state:BillingState)=>state==='past_due'||state==='restricted'||state==='read_only'||state==='suspended';
-
-
-function usageHistory(overview:BillingOverview):HTMLElement[]{
-  const rows=(billingRecord(overview).usage_history);
-  if(!Array.isArray(rows)||!rows.length)return [];
-  const values=rows.map(row=>{
-    const item=billingRecord(row),date=optionalString(item.date)||optionalString(item.as_of)||optionalString(item.period_start);
-    const people=Number(item.people??item.active_people),departments=Number(item.departments);
-    return {date,people,departments};
-  }).filter(row=>!!row.date&&Number.isFinite(row.people)&&Number.isFinite(row.departments));
-  return values.length?[el('h3',{},'Usage history'),billingRows(['Date','Active people','Departments'],values.map(row=>[formatDate(row.date!),row.people.toLocaleString(),row.departments.toLocaleString()]))]:[];
-}
-function usageSummary(overview:BillingOverview):HTMLElement[]{
-  const summary=recordOf(billingRecord(overview).usage_summary),period=optionalString(summary.period),headline=optionalString(summary.headline);
-  if(!period&&!headline)return [];
-  return [el('h3',{},'Usage summary'),el('section',{class:'panel'},ruleFacts([[period?'Period':'Summary',period||headline!],...(period&&headline?[['Summary',headline] as [string,Child]]:[])]))];
-}
 
 function useRow(label:string,used:number,limit:number|null):HTMLElement{
   const words=limit===null?used.toLocaleString():`${used.toLocaleString()} of ${limit.toLocaleString()}`;
@@ -150,7 +134,7 @@ export async function billingPage(target:HTMLElement,current:()=>boolean){
           same&&live?null:opensForm(button('Choose',()=>choose(p,false),'small',{'aria-label':`Choose ${p.name}`})))];});
     body.replaceChildren(sectionHead(kindLabel('billing'),'',formButton('Billing details',()=>detailsForm(account,reload)),...actions),...notices(),
       el('section',{class:'panel'},ruleFacts(facts)),
-      el('h3',{},'Use'),el('section',{class:'panel plan-uses'},...LIMITS.map(k=>useRow(PLAN_LIMITS[k],b.usage[k].used,b.usage[k].limit)),useRow('Auto-schedule runs this month',b.auto_schedule_runs,null)),...usageSummary(b),...usageHistory(b),
+      el('h3',{},'Use'),el('section',{class:'panel plan-uses'},...LIMITS.map(k=>useRow(PLAN_LIMITS[k],b.usage[k].used,b.usage[k].limit)),useRow('Auto-schedule runs this month',b.auto_schedule_runs,null),jobUsage(current)),
       el('h3',{},'Plans'),rows.length?billingRows(['Plan','Price',...LIMITS.map(k=>PLAN_LIMITS[k]),''],rows)
         :empty('No plans to choose yet',`A ${roleLabel(PERMISSIONS['billing.plans'][0])} adds them.`,null,'layers'),...accountParts(account,true));
   }

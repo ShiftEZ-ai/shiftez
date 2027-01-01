@@ -239,6 +239,11 @@ def _exchanges(db, actor, target, proposals, now):
         row = rows[0]
         if len(matches[row.first_assignment_id]) == len(matches[row.second_assignment_id]) == 1:
             links[pairs[aid].row] = row
+    # An unmatched duty needs a free return duty too. Another exact pair between the same
+    # people, or an agreement with someone else, cannot supply that return.
+    promised = swaps.promised_duties(db, actor.department_id, [target.id]) if pairs else set()
+    available = {aid: p for aid, p in pairs.items() if aid not in matches and aid not in promised}
+    returns = {(p.covering_id, p.person_id) for p in available.values()}
     enabled = 'exchange' in db.get(m.Department, actor.department_id).swap_kinds_allowed
 
     def resolve(p):
@@ -249,7 +254,7 @@ def _exchanges(db, actor, target, proposals, now):
             return replace(p, status='pending', code='swap_agreed' if agreed else 'swap_confirmation')
         if p.timing != 'future':
             return replace(p, code='swap_started')
-        if p.assignment_id not in pairs or p.assignment_id in matches:
+        if p.assignment_id not in available or (p.person_id, p.covering_id) not in returns:
             return replace(p, code='swap_check')
         return p if enabled else replace(p, code='swap_disabled')
 
@@ -266,7 +271,7 @@ _MESSAGES = {
     'contradictory_rows': 'Review the linked rows and choose one change for each place.',
     'pending_change': 'Review the pending change to this duty first.',
     'swap_unconfirmed': 'Ask both people to check the swap in Requests.',
-    'swap_check': 'Check the linked duties and any existing swaps before proceeding.',
+    'swap_check': 'Check Requests for existing swaps involving the linked duties.',
     'swap_started': 'This duty has started. Check the hours worked in Schedule.',
     'swap_disabled': 'This department does not allow new exchanges.',
     'swap_confirmation': 'Waiting for the person who made the first offer to confirm.',

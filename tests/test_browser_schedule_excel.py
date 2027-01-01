@@ -65,9 +65,16 @@ def test_exchange_instructions_or_live_request(browser, live_server, h, linked):
             expect(steps).to_have_count(0)
             expect(links).to_have_count(2)
             expect(links.first).to_have_attribute('href', '#requests?open=' + swap['id'])
-            links.first.press('Enter')
-            expect(page.locator('.request-panel')).to_contain_text('Private offer note')
-            expect(panel).to_have_count(0)
+            expect(links.first).to_have_accessible_name('Open swap in new tab for row 2 in Requests')
+            expect(links.first).to_have_text('Open swap in new tab')
+            with context.expect_page() as opened:
+                links.first.press('Enter')
+            requests = opened.value
+            expect(requests.locator('.request-panel')).to_contain_text('Private offer note')
+            assert requests.evaluate('window.opener === null')
+            requests.close()
+            expect(panel).to_contain_text('working copy.xlsx')
+            expect(links).to_have_count(2)
         else:
             expect(links).to_have_count(0)
             steps.press('Enter')

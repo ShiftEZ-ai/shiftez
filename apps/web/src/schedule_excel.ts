@@ -40,7 +40,7 @@ function change(row:ContinuityRow,zone:string){
     row.changed.length?el('span',{},'Changed since download · ',bidi(row.changed.map(field=>field.replaceAll('_',' ')).join(', '))):null,
     linked.length?el('span',{},'Linked rows · ',bidi(linked.join(', '))):null,
     row.swap_id?el('span',{},el('a',{class:'link-button',href:'#requests?open='+encodeURIComponent(row.swap_id),
-      'aria-label':`Open swap for row ${row.row} in Requests`},'Open swap')):null);
+      target:'_blank',rel:'noopener','aria-label':`Open swap in new tab for row ${row.row} in Requests`},'Open swap in new tab')):null);
 }
 
 function swapSteps(steps:string){

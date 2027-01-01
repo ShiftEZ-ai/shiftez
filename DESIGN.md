@@ -1595,8 +1595,9 @@ and a desktop window narrowed below it gets the same rule at once.
   The panel names the original rota, current version and time zone. Problems and the next step come before
   changes, with workbook row numbers, duty, place, time, Before and After. Already recorded and unchanged rows
   start folded. No changes are saved or approved. A newer file or a live change clears the previous review.
-- An exchange stays in **Needs attention**. **Open swap** opens the matching pair of duties in Requests.
-  For an unmatched future exchange, **Swap steps for staff** lets the coordinator copy instructions without
+- An exchange stays in **Needs attention**. **Open swap in new tab** opens the matching pair in Requests
+  while keeping the workbook review open. Check Requests when a duty is already promised elsewhere.
+  For a free pair of future duties, **Swap steps for staff** lets the coordinator copy instructions without
   names or duty details. Only the assigned people make and confirm their offers.
 
 ## Print and export

@@ -10,6 +10,7 @@ from packages.contracts import schemas as s
 from .clock_support import freeze_clock
 from .governance_support import identity, swap_automation, transition
 from .test_continuity_api import download, edited, issued, pool, preview  # noqa: F401
+from .test_one_agreed_swap_per_duty import offer as offer_to
 from .test_published_sessions_unchanged import statements
 from .test_schedule_export import published_source
 from .unit_seed import fast_publish, fast_shift, fast_workspace
@@ -47,7 +48,7 @@ def test_return_links_only_the_live_pair_and_never_acts_for_staff(issued, monkey
     assert all(name not in unmatched['swap_steps'] for name in ('First', 'Second'))
     assert counts() == before
     offered = offer(h, source, second, reverse=True)
-    assert all(row['swap_id'] is None for row in preview(h, data)['held'])
+    assert preview(h, data) == unmatched
     answered = transition(h, offered, 'counteroffer', 'staff', {'assignment_id': first})['swap']
 
     def linked(swap):
@@ -75,6 +76,25 @@ def test_return_links_only_the_live_pair_and_never_acts_for_staff(issued, monkey
     assert reopened['id'] != agreed['id'] and linked(reopened) != waiting
     transition(h, reopened, 'withdraw', 'staff_two')
     assert all(row['swap_id'] is None for row in preview(h, data)['held'])
+
+
+def test_another_agreement_holds_both_rows_without_identifying_the_other_swap(issued):
+    h, source, shifts = issued
+    data, _, second = exchange(h, source, shifts)
+    identity(h, 'staff_three', ['staff'], h.seed['people'][2])
+    other = offer_to(h, 'staff_two', source['id'], second, 'staff_three', 'give')['swap']
+    accepted = transition(h, other, 'accept', 'staff_three')['swap']
+    assert preview(h, data)['swap_steps']
+    agreed = transition(h, accepted, 'confirm', 'staff_two')['swap']
+    refused = offer_to(h, 'staff_two', source['id'], second, 'staff', status=409)
+    assert refused['error']['code'] == 'SWAP_DUTY_PROMISED'
+    result = preview(h, data)
+    assert result['swap_steps'] is None
+    assert [(row['code'], row['swap_id']) for row in result['held']] == [('swap_check', None)] * 2
+    assert all('Requests' in row['message'] for row in result['held'])
+    assert all(private not in str(result) for private in (agreed['id'], 'Third', 'Private words'))
+    transition(h, agreed, 'withdraw', 'staff_two')
+    assert preview(h, data)['swap_steps']
 
 
 def test_return_follows_a_prepared_swap_then_reads_publication_as_recorded(issued):
@@ -106,7 +126,9 @@ def test_return_withholds_expired_revoked_and_ambiguous_links(issued, monkeypatc
     with transaction(h.app.state.engine, write=True) as db:
         db.get(m.Identity, h.seed['identities']['staff_two']).disabled = False
     transition(h, offer(h, source, second, reverse=True), 'counteroffer', 'staff', {'assignment_id': first})
-    assert all(row['swap_id'] is None for row in preview(h, data)['held'])
+    ambiguous = preview(h, data)
+    assert ambiguous['swap_steps'] is None
+    assert [(row['code'], row['swap_id']) for row in ambiguous['held']] == [('swap_check', None)] * 2
 
 
 def test_no_offer_steps_when_exchange_disabled_or_either_duty_has_begun(issued, monkeypatch):
@@ -141,8 +163,15 @@ def test_exact_return_duties_in_one_batch_and_only_in_their_department(pool):
     content = download(h, source)
     shifts = h.get('coordinator', '/api/publications/' + source['id'])['snapshot']['shifts']
     a, b, c, d = (shift['participants'][0]['id'] for shift in shifts)
-    one, two = [transition(h, offer(h, source, first), 'counteroffer', 'staff_two', {'assignment_id': second})['swap']
-                for first, second in ((a, d), (c, b))]
+    one = transition(h, offer(h, source, a), 'counteroffer', 'staff_two', {'assignment_id': d})['swap']
+    partial = preview(h, edited(content, H2='Se', I2='Replace', H3='Fi', I3='Replace', H5='Fi', I5='Replace'))
+    assert [row['swap_id'] for row in partial['held']] == [one['id'], None, one['id']]
+    assert partial['swap_steps'] is None
+    complete = preview(h, edited(content, H2='Se', I2='Replace', H3='Fi', I3='Replace',
+                                 H4='Se', I4='Replace', H5='Fi', I5='Replace'))
+    assert [row['swap_id'] for row in complete['held']] == [one['id'], None, None, one['id']]
+    assert complete['swap_steps']
+    two = transition(h, offer(h, source, c), 'counteroffer', 'staff_two', {'assignment_id': b})['swap']
 
     def read(**rows):
         data = edited(content, H2='Se', I2='Replace', **rows)

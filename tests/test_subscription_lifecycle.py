@@ -1,5 +1,5 @@
 """Persisted subscription lifecycle and dunning regression coverage."""
-from datetime import date, timedelta
+from datetime import UTC, date, datetime, timedelta
 from types import SimpleNamespace
 
 import pytest
@@ -10,26 +10,23 @@ from apps.api.auth import Actor
 from apps.api.commands import command_roles
 from apps.api.db import transaction
 from apps.api.errors import Problem
-from apps.api.services import billing, invoices, notifications, subscription_lifecycle as lifecycle
+from apps.api.services import billing, invoices, subscription_lifecycle as lifecycle
+from apps.worker import email_delivery, main as worker
 from migrations import safety
 from packages.contracts import schemas as s
+from packages.domain.time import aware
+from tests.clock_support import freeze_clock
+from tests.test_be_ui_followups import add_note, note_state, undo
 
 
-def seeded_subscription(h, *, state="active", activated=True, trial_ends_on=None, ends_on=None):
+def seeded_subscription(h, *, state="active", trial_ends_on=None):
     with transaction(h.app.state.engine, write=True) as db:
-        plan = m.BillingPlan(name="Synthetic lifecycle plan", currency="USD", interval="month", price_minor=0,
-                             trial_days=14, limits={})
+        plan = m.BillingPlan(name="Synthetic plan", currency="USD", interval="month", price_minor=0, trial_days=14)
         db.add(plan)
         db.flush()
         today = m.now().date()
-        row = m.OrganisationSubscription(
-            organisation_id=h.seed["organisation_id"], plan_id=plan.id, terms={},
-            started_on=today,
-            activated_on=today if activated else None,
-            trial_ends_on=None if activated else (trial_ends_on or today + timedelta(days=14)),
-            ends_on=ends_on,
-            lifecycle_state=state,
-        )
+        row = m.OrganisationSubscription(organisation_id=h.seed["organisation_id"], plan_id=plan.id, terms={},
+            started_on=today, activated_on=None if trial_ends_on else today, trial_ends_on=trial_ends_on, lifecycle_state=state)
         db.add(row)
         db.flush()
         return row.id
@@ -46,14 +43,23 @@ def test_transition_key_is_idempotent_and_sequence_is_monotonic(h):
         assert row.lifecycle_state == "past_due" and row.lifecycle_sequence == 1
 
 
-def test_dunning_runs_at_exact_boundary_once_and_recovery_is_allowed(h):
-    subscription_id = seeded_subscription(h, state="past_due")
+@pytest.fixture
+def overdue(h, monkeypatch):
+    freeze_clock(monkeypatch, datetime(2026, 7, 1, 14, 59, tzinfo=UTC))
+    return seeded_subscription(h, state="past_due")
+
+
+def queue_reminder(db, overdue, **schedule):
+    row = db.get(m.OrganisationSubscription, overdue)
+    row.lifecycle_changed_at = m.now() - timedelta(hours=1)
+    lifecycle.configure_schedule(db, row.organisation_id, name="hour", delay_seconds=3600, **schedule)
+    assert lifecycle.enqueue_due(db, row.organisation_id) == 1
+    return row
+
+
+def test_dunning_runs_at_exact_boundary_once_and_recovery_is_allowed(h, overdue):
     with transaction(h.app.state.engine, write=True) as db:
-        row = db.get(m.OrganisationSubscription, subscription_id)
-        row.lifecycle_changed_at = m.now() - timedelta(hours=1)
-        lifecycle.configure_schedule(db, h.seed["organisation_id"], name="hour", delay_seconds=3600,
-                                     target_state="restricted")
-        assert lifecycle.enqueue_due(db, h.seed["organisation_id"], now=m.now()) == 1
+        row = queue_reminder(db, overdue, target_state="restricted")
         assert lifecycle.enqueue_due(db, h.seed["organisation_id"], now=m.now()) == 0
         assert row.lifecycle_state == "restricted"
         lifecycle.transition(db, h.seed["organisation_id"], "active", "synthetic-recovery")
@@ -73,8 +79,7 @@ def test_repeated_past_due_transitions_keep_one_occurrence_but_reentry_starts_on
         assert lifecycle.enqueue_due(db, h.seed["organisation_id"], now=m.now()) == 1
         assert lifecycle.enqueue_due(db, h.seed["organisation_id"], now=m.now()) == 0
         first = db.scalar(select(m.SubscriptionDunningOutbox))
-        first_key = first.dedupe_key
-        assert first_key == f"{subscription_id}:{entered.isoformat()}:{first.schedule_id}"
+        assert first.dedupe_key == f"{subscription_id}:{entered.isoformat()}:{first.schedule_id}"
 
         lifecycle.transition(db, h.seed["organisation_id"], "restricted", "synthetic-restrict")
         lifecycle.transition(db, h.seed["organisation_id"], "active", "synthetic-recover")
@@ -87,59 +92,82 @@ def test_repeated_past_due_transitions_keep_one_occurrence_but_reentry_starts_on
         assert [item.state for item in items] == ["superseded", "sent"]
 
 
-def test_dunning_hands_off_to_notification_outbox(h):
-    subscription_id = seeded_subscription(h, state="past_due")
+@pytest.mark.parametrize("retry", [False, True])
+def test_dunning_hands_off_to_notification_outbox(h, overdue, monkeypatch, retry):
     with transaction(h.app.state.engine, write=True) as db:
-        row = db.get(m.OrganisationSubscription, subscription_id)
-        row.lifecycle_changed_at = m.now() - timedelta(hours=1)
-        lifecycle.configure_schedule(db, h.seed["organisation_id"], name="hour", delay_seconds=3600)
-        lifecycle.enqueue_due(db, h.seed["organisation_id"], now=m.now())
-        assert lifecycle.process_outbox(db, now=m.now()) == 1
+        queue_reminder(db, overdue)
         item = db.scalar(select(m.SubscriptionDunningOutbox))
-        assert item.state == "sent"
+        if retry:
+            with monkeypatch.context() as patch:
+                patch.setattr(lifecycle, "_enqueue_dunning_delivery",
+                              lambda *_args: (_ for _ in ()).throw(RuntimeError("adapter unavailable")))
+                assert lifecycle.process_outbox(db) == 1
+            assert (item.state, item.attempts, item.last_error) == ("failed", 1, "RuntimeError")
+            assert aware(item.next_attempt_at) > m.now()
+            freeze_clock(monkeypatch, aware(item.next_attempt_at))
+        assert lifecycle.process_outbox(db) == 1
         event = db.scalar(select(m.Outbox).where(m.Outbox.kind == "subscription_dunning"))
-        assert event is not None
-        assert event.payload["dedupe_key"] == item.dedupe_key
+        assert item.state == "sent" and event.payload["dedupe_key"] == item.dedupe_key
 
 
 def billing_recipient(db, h):
-    person = m.Person(organisation_id=h.seed["organisation_id"], display_name="Synthetic billing person",
-                      work_email="billing-recipient@example.test")
-    db.add(person)
-    db.flush()
-    identity = m.Identity(issuer="synthetic", subject="billing-dunning", display_name="Synthetic billing manager", person_id=person.id)
-    db.add(identity)
-    db.flush()
-    db.add(m.RoleBinding(identity_id=identity.id, department_id=h.seed["department_id"], role="billing", starts_on=date(2020, 1, 1)))
-    return identity
+    reader = db.get(m.Identity, h.seed["identities"]["staff"])
+    db.get(m.Person, reader.person_id).work_email = "billing-recipient@example.test"
+    grant = m.RoleBinding(identity_id=reader.id, department_id=h.seed["department_id"], role=s.BILLING_ROLE,
+                          starts_on=m.now().date())
+    db.add(grant)
+    return grant
 
 
-def test_dunning_outbox_creates_billing_notification(h):
-    subscription_id = seeded_subscription(h, state="past_due")
+@pytest.mark.parametrize("loss", ["revoked", "expired", "settled"])
+def test_dunning_inbox_requires_current_grant_and_occurrence(h, overdue, monkeypatch, loss):
+    org = h.seed["organisation_id"]
     with transaction(h.app.state.engine, write=True) as db:
-        billing = billing_recipient(db, h)
-        row = db.get(m.OrganisationSubscription, subscription_id)
-        row.lifecycle_changed_at = m.now() - timedelta(hours=1)
-        lifecycle.configure_schedule(db, h.seed["organisation_id"], name="hour", delay_seconds=3600)
-        lifecycle.enqueue_due(db, h.seed["organisation_id"], now=m.now())
-        lifecycle.process_outbox(db, now=m.now())
+        db.get(m.Organisation, org).timezone = "Asia/Tokyo"
+        grant = billing_recipient(db, h)
+        if loss == "expired":
+            grant.ends_on = m.now().date() + timedelta(days=1)
+        queue_reminder(db, overdue)
+        assert lifecycle.process_outbox(db) == 1
         event = db.scalar(select(m.Outbox).where(m.Outbox.kind == "subscription_dunning"))
-        from apps.worker.main import deliver_notifications
-        deliver_notifications(db, event)
-        note = db.scalar(select(m.Notification).where(m.Notification.outbox_id == event.id,
-                                                       m.Notification.identity_id == billing.id))
-        assert note is not None
-        assert note.title == "Subscription payment reminder"
-        actor = Actor(billing.id, event.department_id, row.organisation_id, billing.display_name,
-                      frozenset({s.BILLING_ROLE}), billing.person_id, "session")
-        assert notifications.unread_total(db, actor) == 1
-        lifecycle.transition(db, row.organisation_id, "active", "settled")
-        assert notifications.unread_total(db, actor) == 0
+        worker.deliver_notifications(db, event)
+        grant_id, payload = grant.id, event.payload
+    path = "/api/notifications"
+    found = h.get("staff", path + "?search=payment")
+    [note] = found["notifications"]
+    assert note["title"] == "Subscription payment reminder" and found["unread_total"] == h.get("staff", "/api/pulse")["unread"] == 1
+    key = "read-payment-reminder"
+    assert h.command("staff", "notification.ack", target=note["id"], revision=1, key=key)["notification"]["read_at"]
+    marked = add_note(h, outbox_kind=note["kind"], outbox_payload=payload)["id"]
+    batch = h.command("staff", "notification.ack_all")
+    assert batch["notification_ids"] == [marked]
+    pending = add_note(h, outbox_kind=note["kind"], outbox_payload=payload)["id"]
+    ordinary = add_note(h)["id"]
+    before = [note_state(h, ident) for ident in (marked, pending)]
+    with transaction(h.app.state.engine, write=True) as db:
+        if loss == "revoked":
+            db.get(m.RoleBinding, grant_id).revoked = True
+        elif loss == "settled":
+            lifecycle.transition(db, org, "active", "settled")
+        else:
+            freeze_clock(monkeypatch, m.now() + timedelta(minutes=1))  # Tokyo midnight, same UTC day
+    inbox = h.get("staff", path)
+    assert [n["id"] for n in inbox["notifications"]] == [ordinary]
+    assert inbox["total"] == inbox["unread_total"] == h.get("staff", "/api/pulse")["unread"] == 1
+    assert h.get("staff", path + "?search=payment")["total"] == 0
+    result = h.get("staff", "/api/commands/" + key)["result"]
+    assert "notification" not in result and result["notifications"] == []
+    h.command("staff", "notification.ack", target=pending, revision=1, key="denied-read", status=404)
+    undo(h, batch, key="denied-undo", status=404)
+    assert h.command("staff", "notification.ack_all")["notification_ids"] == [ordinary]
+    assert [note_state(h, ident) for ident in (marked, pending)] == before
+    with transaction(h.app.state.engine) as db:
+        assert lifecycle.reminder_current(db, payload) == (loss != "settled")
+        assert not db.scalar(select(m.CommandReceipt.id).where(m.CommandReceipt.key.in_(("denied-read", "denied-undo"))))
 
 
-@pytest.mark.parametrize("recovered", [False, True])
-def test_email_dunning_uses_configured_provider_handoff(h, monkeypatch, recovered):
-    subscription_id = seeded_subscription(h, state="past_due")
+@pytest.mark.parametrize("channel,recovered", [("in_app", False), ("email", False), ("email", True)])
+def test_dunning_uses_only_configured_email_handoff(h, overdue, monkeypatch, channel, recovered):
     with transaction(h.app.state.engine, write=True) as db:
         department = db.get(m.Department, h.seed["department_id"])
         department.email_settings = {
@@ -147,63 +175,25 @@ def test_email_dunning_uses_configured_provider_handoff(h, monkeypatch, recovere
             "sender_address": "billing@example.test", "sender_name": "Synthetic Billing",
         }
         billing_recipient(db, h)
-        row = db.get(m.OrganisationSubscription, subscription_id)
-        row.lifecycle_changed_at = m.now() - timedelta(hours=1)
-        lifecycle.configure_schedule(db, h.seed["organisation_id"], name="hour", delay_seconds=3600,
-                                     channel="email")
-        lifecycle.enqueue_due(db, h.seed["organisation_id"], now=m.now())
-        lifecycle.process_outbox(db, now=m.now())
-        from apps.worker import email_delivery, main as worker
+        queue_reminder(db, overdue, channel=channel)
+        assert lifecycle.process_outbox(db) == 1
         worker.dispatch_batch(db)
         child = db.scalar(select(m.Outbox).where(m.Outbox.kind == "email"))
-        assert child is not None
-        assert db.scalar(select(m.EmailDelivery).where(m.EmailDelivery.outbox_id == child.id)) is not None
+        if channel == "in_app":
+            assert child is None
+            return
+        delivery = db.scalar(select(m.EmailDelivery).where(m.EmailDelivery.outbox_id == child.id))
+        assert delivery is not None
         sent = []
         monkeypatch.setattr(email_delivery, "send", lambda _db, delivery, *_args: sent.append(delivery.address))
         if recovered:
             lifecycle.transition(db, h.seed["organisation_id"], "active", "recovered")
         email_delivery.dispatch(db, h.settings)
-        delivery = db.scalar(select(m.EmailDelivery).where(m.EmailDelivery.outbox_id == child.id))
         if recovered:
             assert sent == [] and delivery.error_code == "EMAIL_ACCESS_ENDED"
         else:
             assert sent == ["billing-recipient@example.test"]
             assert delivery.state == "sent"
-
-
-def test_in_app_dunning_never_crosses_into_email_delivery(h):
-    subscription_id = seeded_subscription(h, state="past_due")
-    with transaction(h.app.state.engine, write=True) as db:
-        department = db.get(m.Department, h.seed["department_id"])
-        department.email_settings = {"smtp_enabled": True, "sender_address": "billing@example.test"}
-        billing_recipient(db, h)
-        row = db.get(m.OrganisationSubscription, subscription_id)
-        row.lifecycle_changed_at = m.now() - timedelta(hours=1)
-        lifecycle.configure_schedule(db, h.seed["organisation_id"], name="hour", delay_seconds=3600,
-                                     channel="in_app")
-        lifecycle.enqueue_due(db, h.seed["organisation_id"], now=m.now())
-        lifecycle.process_outbox(db, now=m.now())
-        from apps.worker import main as worker
-        worker.dispatch_batch(db)
-        assert db.scalar(select(m.Outbox).where(m.Outbox.kind == "email")) is None
-
-
-def test_dunning_handoff_failure_remains_retryable(h, monkeypatch):
-    subscription_id = seeded_subscription(h, state="past_due")
-    with transaction(h.app.state.engine, write=True) as db:
-        row = db.get(m.OrganisationSubscription, subscription_id)
-        row.lifecycle_changed_at = m.now() - timedelta(hours=1)
-        lifecycle.configure_schedule(db, h.seed["organisation_id"], name="hour", delay_seconds=3600)
-        lifecycle.enqueue_due(db, h.seed["organisation_id"], now=m.now())
-        monkeypatch.setattr(lifecycle, "_enqueue_dunning_delivery",
-                            lambda *_args: (_ for _ in ()).throw(RuntimeError("adapter unavailable")))
-        assert lifecycle.process_outbox(db, now=m.now()) == 1
-        item = db.scalar(select(m.SubscriptionDunningOutbox))
-        assert item.state == "failed"
-        assert item.attempts == 1
-        assert item.last_error == "RuntimeError"
-        # SQLite returns timezone columns as naive values in this fixture.
-        assert item.next_attempt_at > m.now().replace(tzinfo=None)
 
 
 @pytest.mark.parametrize("kind", ["billing.subscription.transition", "billing.dunning.schedule.save"])
@@ -247,7 +237,7 @@ def test_restricted_state_blocks_unsafe_writes_but_keeps_billing_and_safety_comm
 
 
 def test_null_lifecycle_state_derives_trialing_or_active_without_backfill(h):
-    seeded_subscription(h, state=None, activated=False)
+    seeded_subscription(h, state=None, trial_ends_on=m.now().date() + timedelta(days=14))
     with transaction(h.app.state.engine, write=True) as db:
         assert lifecycle.state(db, h.seed["organisation_id"]) == "trialing"
         item = lifecycle.transition(db, h.seed["organisation_id"], "past_due", "synthetic-legacy-trial")
@@ -274,7 +264,7 @@ def test_migration_0208_is_additive_and_declared():
 
 
 def test_global_due_processing_expires_legacy_trial_rows(h):
-    seeded_subscription(h, state=None, activated=False, trial_ends_on=m.now().date() - timedelta(days=1))
+    seeded_subscription(h, state=None, trial_ends_on=m.now().date() - timedelta(days=1))
     with transaction(h.app.state.engine, write=True) as db:
         assert lifecycle.process_due(db, now=m.now()) == 0
         row = lifecycle.subscription(db, h.seed["organisation_id"])

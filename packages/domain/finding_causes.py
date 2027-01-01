@@ -299,7 +299,7 @@ def quota_shortfalls(data):
                          'required': required, 'possible': possible})
     return rows
 
-DIAGNOSTIC_VERSION = 'finding-causes-v7'
+DIAGNOSTIC_VERSION = 'finding-causes-v8'
 
 COVERAGE_CODES = frozenset({'COVERAGE_GAP', 'OPEN_EXTRA_COVER', 'COVERAGE_TARGET',
                            'SCOPED_COVERAGE_GAP', 'CAPABILITY_GAP', 'DISTINCT_PERSON_GAP',
@@ -1909,7 +1909,11 @@ class FindingCauses:
                 if (
                     base_check is None or has_amendment_scope
                     or any(other_sid not in data_focus_set for other_sid in (*before, *after))
-                    or any(row.get('person_id') != pid and row.get('shift_id') != sid for row in errors)
+                    # A shared finding can move onto this duty when focus narrows.
+                    # Even a touching handover can change which peers the trial sees.
+                    or any(row.get('person_id') != pid and (
+                        row.get('shift_id') != sid or (row.get('detail') or {}).get('affected_shift_ids')
+                    ) for row in errors)
                 ):
                     unchanged_quota_source = None
                     if quotas:

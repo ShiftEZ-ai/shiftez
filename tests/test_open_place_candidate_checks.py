@@ -21,6 +21,7 @@ END = '2026-10-17T16:00:00+02:00'
 DUTY = {'id': OPEN, 'start': START, 'end': END}
 OVERLAP = {'name': 'Another duty at this time', 'rule_id': None, 'personal': False, 'count': 1}
 UNAVAILABLE = {'name': 'Unavailability', 'rule_id': None, 'personal': False, 'count': 1}
+SUPERVISION = {'name': 'Supervision', 'rule_id': None, 'personal': False, 'count': 1}
 
 
 def _cause(data):
@@ -169,6 +170,77 @@ def _shared_trial(data):
     return baseline, candidate_evidence.new_candidate_findings(baseline, evaluate(trial, explain_findings=False))
 
 
+def _handover_rule():
+    return _policy('Handover', {
+        'kind': 'handover_overlap', 'service_id': SERVICE, 'minutes': 15,
+        'from_type_id': TYPE, 'from_start': '07:00', 'to_type_id': TYPE, 'to_start': '08:00',
+    })
+
+
+def _handover(peer_id, *, ambiguous=False, blocked=False):
+    outgoing = {**DUTY, 'id': peer_id, 'start': '2026-10-17T07:00:00+02:00'}
+    shifts = [outgoing, DUTY]
+    if ambiguous:
+        shifts.append({**outgoing, 'id': _uid('duplicate-outgoing')})
+    if blocked:
+        shifts.append({**DUTY, 'id': PEER, 'people': [PERSON], 'service_ids': [OTHER]})
+    data = _snapshot(shifts=shifts, policies=[_handover_rule()], extra_services=[(OTHER, 'Other')])
+    if blocked:
+        _require_supervision(data)
+    return data
+
+
+@pytest.mark.parametrize('peer_id', PEER_IDS)
+@pytest.mark.parametrize('ambiguous', [False, True])
+@pytest.mark.parametrize('blocked', [False, True])
+def test_existing_handover_does_not_block_the_incoming_duty(peer_id, ambiguous, blocked):
+    data = _handover(peer_id, ambiguous=ambiguous, blocked=blocked)
+    before = deepcopy(data)
+    baseline, changes = _shared_trial(data)
+    code = 'HANDOVER_AMBIGUOUS' if ambiguous else 'HANDOVER_OVERLAP'
+    [transfer] = [row for row in finding_observations(baseline) if row['code'] == code]
+    assert transfer['severity'] == 'error'
+    affected = set(data['focus_ids']) - {PEER}
+    assert transfer['shift_id'] == min(affected)
+    assert set(transfer['detail']['affected_shift_ids']) == affected
+    if not ambiguous:
+        assert transfer['detail']['observed_minutes'] == 0
+        assert transfer['detail']['minimum_minutes'] == 15
+    assert {row['code'] for row in changes if row['severity'] == 'error'} == (
+        {'TIME_OVERLAP', 'SUPERVISION_GAP'} if blocked else set()
+    )
+    if blocked:
+        _assert_shared_blocks(data, {'eligible_people': 1, 'limits': [OVERLAP, SUPERVISION]})
+    else:
+        assert 'limit_blocks' not in _cause(data)
+    assert data == before
+
+
+def test_touching_outgoing_duty_does_not_turn_ambiguity_into_a_new_shortfall():
+    data = _handover(PEER_IDS[0], ambiguous=True)
+    # Only the other outgoing duty overlaps the incoming trial.
+    data['shifts'][0]['end'] = START
+    baseline, changes = _shared_trial(data)
+    assert any(row['code'] == 'HANDOVER_AMBIGUOUS' for row in finding_observations(baseline))
+    assert not [row for row in changes if row['severity'] == 'error']
+    assert 'limit_blocks' not in _cause(data)
+
+
+def test_handover_can_move_even_without_overlapping_duties():
+    # Both earlier duties are kept for this person, but only the nearer one is focused.
+    middle = '2026-10-17T07:30:00+02:00'
+    data = _snapshot(shifts=[
+        {'id': PEER_IDS[0], 'start': '2026-10-17T07:00:00+02:00', 'end': middle, 'people': [PERSON]},
+        DUTY,
+        {'id': PEER, 'start': middle, 'end': START, 'people': [PERSON]},
+    ], policies=[_handover_rule()])
+    baseline, changes = _shared_trial(data)
+    [transfer] = [row for row in finding_observations(baseline) if row['code'] == 'HANDOVER_OVERLAP']
+    assert transfer['shift_id'] == PEER_IDS[0]
+    assert not [row for row in changes if row['severity'] == 'error']
+    assert 'limit_blocks' not in _cause(data)
+
+
 def _assert_shared_loss(data, kind, anchor):
     before = deepcopy(data)
     _, changes = _shared_trial(data)
@@ -223,8 +295,7 @@ def test_blocked_pair_checks_rest_once_before_trial(monkeypatch):
     assert checked == [PERSON]
 
 
-def test_assignment_room_does_not_replace_supervision():
-    data = _snapshot(shifts=[DUTY], policies=[_cap()])
+def _require_supervision(data):
     capability = _uid('supervisor')
     data['capabilities'][capability] = {'id': capability, 'active': True, 'starts_on': '2020-01-01'}
     definition = TypeDefinition(
@@ -233,11 +304,14 @@ def test_assignment_room_does_not_replace_supervision():
                      'trainees_per_supervisor': 1, 'require_pairing': False},
     ).model_dump(mode='json')
     data['types'][TYPE]['definition'] = definition
-    data['shifts'][0]['type_snapshot']['definition'] = deepcopy(definition)
-    assert _cause(data)['limit_blocks'] == {
-        'eligible_people': 1,
-        'limits': [{'name': 'Supervision', 'rule_id': None, 'personal': False, 'count': 1}],
-    }
+    for shift in data['shifts']:
+        shift['type_snapshot']['definition'] = deepcopy(definition)
+
+
+def test_assignment_room_does_not_replace_supervision():
+    data = _snapshot(shifts=[DUTY], policies=[_cap()])
+    _require_supervision(data)
+    assert _cause(data)['limit_blocks'] == {'eligible_people': 1, 'limits': [SUPERVISION]}
 
 
 def test_distinct_people_keep_all_their_blockers():

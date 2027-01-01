@@ -21,6 +21,7 @@ from .common import expected
 
 KIND = "github_issues"
 REJECTED_MESSAGE = "GitHub could not verify this token and repository. Check repository access and that Issues is enabled."
+MAX_REPOSITORY_RESPONSE_BYTES = 256 * 1024
 
 
 @dataclass(frozen=True)
@@ -102,6 +103,11 @@ def check_repository(repo, token):
                     pass
             if expiry is not None:
                 expiry = expiry.replace(tzinfo=expiry.tzinfo or timezone.utc).astimezone(timezone.utc)
+        content_length = response.headers.get("content-length")
+        if content_length is not None and int(content_length) > MAX_REPOSITORY_RESPONSE_BYTES:
+            return False, expiry
+        if len(response.content) > MAX_REPOSITORY_RESPONSE_BYTES:
+            return False, expiry
         if response.status_code != 200:
             return False, expiry
         data = response.json()

@@ -93,6 +93,7 @@ const {{activeOn}}=await import({json.dumps((client_modules/'dated_facts.js').as
 const {{toLocal}}=await import({json.dumps((client_modules/'dom.js').as_uri())});
 """ + model + r"""
 import assert from 'node:assert/strict';
+import {queryObjects} from 'node:v8';
 let checks=0,tz='Europe/London';
 const holdsForSomeone=(...args)=>{checks++;return evaluate(...args);};
 const zone=()=>tz,rows=kind=>catalogues[kind]||[];
@@ -118,7 +119,8 @@ const views=[view('rank',r),view('programme',w),view('mixed',{...r,service_ids:[
   view('both',{tags:['red']},{match:'any',conditions:[{field:'category_ids',values:['R']},
     {field:'programme_ids',values:['W']}]}),view('prime',r),view('zone',r),view('edit',r),view('swap',r),view('revoke',r)];
 const plannerMemo={views},groupPage=(_z,_name,members)=>[...members];
-const g=exportGroups(sessions,days,visible);
+let starts=0;
+const g=exportGroups(sessions.map(s=>({...s,get start(){starts++;return s.start;}})),days,visible);
 function expect(group,id,members,kept){
   const t=group.of(id);
   assert.deepEqual([...t.members],members,id);
@@ -144,10 +146,18 @@ tz='UTC';
 expect(g,'zone',['b','a','off','idle'],['early|b','night|b','late|b','repeat|a','outside|off']);
 Object.assign(catalogues.memberships[0],{starts_on:C,ends_on:D});
 expect(g,'edit',['b','off','a','idle'],['early|b','night|b','late|b','outside|off','gap|a']);
-catalogues={...catalogues,memberships:[rank('a',B,C)]};
+// A distinct boundary lets us check retention without timing GC or depending on a heap-size threshold.
+class Boundary extends String {}
+function replaceRank(){catalogues={...catalogues,memberships:[rank('a',new Boundary(B),C)]};}
+replaceRank();
+g.of('missing'); // A missing id fills a memo slot, but one saved view will still need the index after swap.
 expect(g,'swap',['a'],['repeat|a']);
+const afterSwap=starts;
 catalogues.memberships[0].revoked=true;
 expect(g,'revoke',[],[]);
+assert.equal(starts,afterSwap,'rebuilt periods while a saved view still needed them');
+catalogues.memberships=[];
+assert.equal(queryObjects(Boundary),0,'kept the period index after reading every saved view');
 expect(g,'rank',['b','a','off','idle'],kept);
 
 // A lone group with daily changes can short-circuit the rank predicate on tags alone.

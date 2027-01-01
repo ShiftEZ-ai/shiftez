@@ -7136,14 +7136,14 @@ function exportGroups(list:PlannerSession[],days:string[],rows:Set<string>|null)
   const views=plannerMemo?.views||[];
   const active=new Set(catalogues.people.filter(p=>p.active!==false).map(p=>p.id));
   const everyone=new Set(live.length?[...active,...live.flatMap(s=>s.participants.map(p=>p.person_id))].filter(p=>!rows||rows.has(p)):[]);
-  const dated=exportPeriods(live,days,everyone,views.length===1);
+  let dated:ReturnType<typeof exportPeriods>|undefined=exportPeriods(live,days,everyone,views.length===1);
   return {everyone,of:id=>{
     if(!memo.has(id)){const v=views.find(x=>x.id===id),tree=v?joinFilter(filtersOf(v.definition.planner),v.definition.conditions):null;
       const members=new Set<string>(),kept=new Set<string>();
       if(v&&live.length&&!tree)for(const p of everyone)members.add(p);
       else if(v&&live.length&&tree){
         const t=sessionTest(tree),leaves=leavesOf(tree),peopleOnly=leaves.every(c=>PEOPLE_ONLY.has(c.field));
-        const index=peopleOnly&&leaves.some(c=>DATED_PERSON_FIELDS.has(c.field))?dated(leaves,t.dayOf):null;
+        const index=peopleOnly&&leaves.some(c=>DATED_PERSON_FIELDS.has(c.field))?dated?.(leaves,t.dayOf):null;
         if(index){
           for(const {person,day,duties} of index.periods)if(t.holdsOn(person,day)){
             members.add(person);
@@ -7154,7 +7154,10 @@ function exportGroups(list:PlannerSession[],days:string[],rows:Set<string>|null)
         }
         if(peopleOnly)for(const p of everyone)if(!members.has(p)&&active.has(p)&&(index?index.otherDays(p):days).some(d=>t.holdsOn(p,d)))members.add(p);
       }
-      memo.set(id,{members,keeps:(s,p)=>!tree||kept.has(s+'|'+p)});}
+      memo.set(id,{members,keeps:(s,p)=>!tree||kept.has(s+'|'+p)});
+      // The picker reads every saved view for its count. Only the results are needed after that.
+      if(dated&&memo.size>=views.length&&views.every(x=>memo.has(x.id)))dated=undefined;
+    }
     return memo.get(id)!;}};
 }
 /** Whether /api/availability gives this reader colleagues' leave: the server's rule (anyone else gets only their own). */

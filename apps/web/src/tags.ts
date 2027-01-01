@@ -99,9 +99,10 @@ function tagForm(ctx:Context,tag:Row|undefined,canEdit:boolean,current:Ref[]){
     const membersBox=el('section',{class:'span-2 tag-members','aria-label':'Members'}),effect=el('div',{class:'span-2 tag-effect','aria-live':'polite'});
     form.append(nameField.wrap,colour.wrap,el('div',{class:'span-2'},description.wrap),el('div',{class:'span-2'},labels.wrap),active?el('div',{class:'span-2'},active.wrap):'',membersBox,effect);
     const value=()=>({name:nameField.input.value.trim(),colour:colour.input.value,description:description.input.value.trim(),labels:labels.values(),active:active?active.input.checked:true});
-    // Preview and save use the same delta, including members removed by dropping a labelled kind.
-    const delta=(kinds:string[])=>({add:[...adding.values()].filter(r=>kinds.includes(r.kind)),
-      remove:[...removing.values(),...current.filter(r=>!kinds.includes(r.kind)&&!removing.has(key(r)))]});
+    // Additions follow the proposed labels. A concurrent editor may already have dropped a kind and its members.
+    const delta=(kinds:string[],stored:string[])=>({add:[...adding.values()].filter(r=>kinds.includes(r.kind)),
+      remove:[...removing.values(),...current.filter(r=>!kinds.includes(r.kind)&&!removing.has(key(r)))]
+        .filter(r=>stored.includes(r.kind))});
     let timer=0,previewVersion=0;
     const changed=()=>{previewVersion++;window.clearTimeout(timer);timer=window.setTimeout(previewEffect,250);};
     /** One kind's members: the list (new ones marked, each removable) and a picker of the records still outside. */
@@ -148,7 +149,7 @@ function tagForm(ctx:Context,tag:Row|undefined,canEdit:boolean,current:Ref[]){
       }};
     const pair=twoEditors(form,'tags',tag,value,tagWords);
     const chosen=()=>pair.value() as ReturnType<typeof value>;
-    const resolved=()=>{const next=chosen();return {value:next,members:delta(next.labels)};};
+    const resolved=()=>{const next=chosen();return {value:next,members:delta(next.labels,pair.record()?.labels||[])};};
     const refreshMembers=()=>{paintMembers(chosen().labels);changed();};
     labels.wrap.addEventListener('change',refreshMembers);
     form.addEventListener('configuration-inputs-changed',refreshMembers);

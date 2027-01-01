@@ -233,11 +233,13 @@ def test_a_setting_without_a_control_is_carried_along(client_modules, kind, part
         .replace('__SAID__', json.dumps([p for k, p in SAID if k == kind])))
 
 
-def test_tag_retry_and_preview_use_the_chosen_labels(client_modules):
+@pytest.mark.parametrize('scenario', ['choice', 'description', 'explicit'])
+def test_tag_retry_and_preview_use_the_chosen_labels(client_modules, scenario):
     run(client_modules, """
 const {tagEditor}=await mod('tags.js'), person={kind:'people',id:'p1'}, clinic={kind:'services',id:'s1'};
 const tag={id:'t1',revision:1,name:'Day',labels:['people','services'],active:true};
-const latest={...tag,revision:2,labels:[...tag.labels,'locations']};
+const scenario=__SCENARIO__;
+const latest={...tag,revision:2,labels:scenario==='choice'?[...tag.labels,'locations']:['services']};
 ctx.catalogues={people:[{id:'p1',name:'Pat'}],services:[{id:'s1',name:'Clinic'}],
   tag_members:[person,clinic].map(r=>({tag_id:tag.id,kind:r.kind,member_id:r.id}))};
 const commands=[],previews=[];
@@ -253,15 +255,31 @@ globalThis.fetch=async(url,o)=>{
 };
 tagEditor(ctx,tag);
 const form=document.querySelectorAll('form').at(-1),submit=()=>form.dispatchEvent(new Event('submit',{cancelable:true}));
-form.querySelectorAll('button').find(b=>b.getAttribute('aria-label')==='Remove Clinic').click();
-form.querySelector('.pick-button').click();
-document.querySelectorAll('[role=option]').find(o=>o.textContent.includes('People')).click();
-await tick(250);submit();const radios=()=>form.querySelector('.two-editors').querySelectorAll('input');
-await until(()=>commands.length===1&&radios().length===2);
-assert.deepEqual(commands[0].members.remove,[clinic,person]);
-const theirs=radios().at(-1);theirs.checked=true;theirs.dispatchEvent(new Event('change',{bubbles:true}));
+const remove=name=>form.querySelectorAll('button').find(b=>b.getAttribute('aria-label')==='Remove '+name).click();
+form.querySelector('textarea').value='Updated';
+if(scenario!=='description')remove('Clinic');
+if(scenario==='explicit')remove('Pat');
+if(scenario==='choice'){
+  form.querySelector('.pick-button').click();
+  document.querySelectorAll('[role=option]').find(o=>o.textContent.includes('People')).click();
+}
+await tick(250);submit();
+await until(()=>commands.length===1&&!form.querySelector('.two-editors').hidden);
+if(scenario==='choice'){
+  const radios=()=>form.querySelector('.two-editors').querySelectorAll('input');
+  await until(()=>radios().length===2);
+  assert.deepEqual(commands[0].members.remove,[clinic,person]);
+  const theirs=radios().at(-1);theirs.checked=true;theirs.dispatchEvent(new Event('change',{bubbles:true}));
+}
+previews.length=0;
 await tick(250);submit();await until(()=>commands.length===2);
 assert.deepEqual(commands[1].value.labels,latest.labels);
-assert.deepEqual(commands[1].members,{add:[],remove:[clinic]});
-assert.deepEqual(previews.at(-1),{...commands[1].members,value:commands[1].value});
-""")
+assert.equal(commands[1].value.description,'Updated');
+if(scenario==='description'){
+  assert.deepEqual(previews,[]);
+  assert.equal(commands[1].members,undefined);
+}else{
+  assert.deepEqual(commands[1].members,{add:[],remove:[clinic]});
+  assert.deepEqual(previews,[{...commands[1].members,value:commands[1].value}]);
+}
+""".replace('__SCENARIO__', json.dumps(scenario)))

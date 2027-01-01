@@ -73,3 +73,24 @@ def test_a_list_forgotten_while_it_is_read_is_read_again_for_the_same_asker(clie
     got = json.loads(done.stdout)
     assert got['once'] == {'revision': 2, 'sent': ['lean', 'lean'], 'held': True}, got
     assert got['always'].startswith('The Fix list changed') and got['reads'] == 4, got
+
+
+def test_equal_counts_never_reuse_a_different_revisions_or_checks_findings(client_modules):
+    fix = (client_modules / 'fix_list.js').as_uri()
+    script = (GLOBALS + "globalThis.localStorage={getItem:()=>null,setItem(){},removeItem(){}};" + SERVER +
+              f"const m=await import({json.dumps(fix)});" + """
+const l=await m.readFixList('w'),w={id:'w',revision:1,validation_current:true,validation:{fingerprint:'f1'}};
+l.summary.checked_at='2026-10-04T09:00:00.000001Z';
+const read=(s,workspace)=>[m.agrees(l,s,workspace),!!m.heldFixList('w',s,workspace)];
+R=2;
+console.log(JSON.stringify([
+  read({...l.summary,checked_at:'2026-10-04T09:00:00.000001+00:00'},w),
+  read({...l.summary,checked_at:'2026-10-04T09:00:00.000002Z'},w),
+  read(l.summary,{...w,revision:2}),
+  read(l.summary,{...w,validation:{fingerprint:'f2'}}),
+  await m.readFixList('w',null,w).then(()=>false,e=>e.message.includes('Fix list changed')),
+]));
+""")
+    done = subprocess.run(['node', '--input-type=module', '-e', script], capture_output=True, text=True, timeout=15)
+    assert done.returncode == 0, done.stderr
+    assert json.loads(done.stdout) == [[True, True], [False, False], [False, False], [False, False], True]

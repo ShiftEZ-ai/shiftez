@@ -1763,6 +1763,9 @@ class ConditionDateParseResult(Schema):
     matches: list[ConditionDateMatch]
 
 
+_DATE_SET_IDS_ADAPTER = TypeAdapter(list[ID])
+
+
 class Condition(Schema):
     """One line of a condition: "rank is any of Consultant, Resident" or "tag is none of locum"."""
     field: CollectionConditionField
@@ -1840,7 +1843,7 @@ class Condition(Schema):
         if self.field == 'date_set_ids':
             from packages.domain.conditions import absolute_values
             values = absolute_values(self) or []
-            TypeAdapter(list[ID]).validate_python(values)
+            _DATE_SET_IDS_ADAPTER.validate_python(values)
             if len(set(values)) != len(values):
                 raise ValueError('Choose distinct date set IDs')
         if self.op == 'all' and (self.field in CONDITION_FIELDS and self.field not in MULTI_PERSON_FIELDS | {'date_set_ids', 'usual_assignee_ids'}

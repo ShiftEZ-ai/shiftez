@@ -248,8 +248,8 @@ def _sessions(db, workspace, shifts, lo, hi, *, page=None):
     return (rows if page is None else rows[page]), len(rows)
 
 
-def _labelled(db, actor, workspace, rows, query, timezone):
-    """Sessions as this reader sees them, and the wishes of the days asked for."""
+def _labelled(db, actor, workspace, rows, query, timezone, *, include_wishes=True):
+    """Sessions as this reader sees them, with window wishes on first pages and edits."""
     from packages.contracts.schemas import PERMISSIONS
     from .people import duty_ranks
     from .series_conflicts import session_actions
@@ -259,12 +259,16 @@ def _labelled(db, actor, workspace, rows, query, timezone):
         rows = qualified_lead_marks(db, actor.department_id, rows, workspace_id=workspace.id)
     items = duty_ranks(db, actor.department_id, rows, timezone, issued=workspace.status in ('published', 'superseded'))
     items = session_actions(db, actor, project_draft_type_labels(db, workspace, items))
-    rota_wishes = snapshot_wishes(db, [workspace.department_id], workspace)
-    if rota_wishes:
+    # Even on later pages, participant effects need the full rota allocation before date clipping.
+    has_participants = any(row['participants'] for row in items)
+    rota_wishes = snapshot_wishes(db, [workspace.department_id], workspace) if include_wishes or has_participants else []
+    if has_participants and rota_wishes:
         planner_effects({'workspace': {'starts_on': workspace.starts_on, 'ends_on': workspace.ends_on},
                          'wishes': rota_wishes, 'shifts': items}, timezone, outcomes=False)
-    start, end = query.start.isoformat(), query.end.isoformat()
     items = visible_shifts(actor, items)
+    if not include_wishes:
+        return items, []
+    start, end = query.start.isoformat(), query.end.isoformat()
     return items, [{k: v for k, v in row.items() if k != 'outcome_reasons'} for row in rota_wishes
                    if row['first_day'] < end and row['last_day'] >= start]
 
@@ -315,8 +319,7 @@ def part(db, actor, workspace, query, settings):
     coverage, wishes = [], []
     if query.part == 'shifts':
         rows, total = _sessions(db, workspace, shifts, lo, hi, page=page)
-        items, wishes = _labelled(db, actor, workspace, rows, query, timezone)
-        wishes = [] if query.offset else wishes
+        items, wishes = _labelled(db, actor, workspace, rows, query, timezone, include_wishes=query.offset == 0)
     else:
         rows, coverage, own = _checks(db, workspace, shifts, lo, hi)
         items = _disclosed(db, actor, rows[page], own)

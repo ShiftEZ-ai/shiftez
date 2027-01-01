@@ -583,6 +583,9 @@ def candidate_finding_key(finding):
     """Keep the complete checked constraint identity, including session-only findings."""
     from .conditions import counting_key
     from .quotas import quota_deviation_direction
+    if finding.get('code') == 'HANDOVER_OVERLAP':
+        from .feasibility import _comparison_parts
+        return (finding['code'], finding.get('rule_id'), finding.get('shift_id'), _comparison_parts(finding)[0])
     detail = finding.get('detail') or {}
     # Keep the rule, line/slot, interval and bucket while the measured attendance can change.
     ignored_detail = {
@@ -634,6 +637,12 @@ def new_candidate_findings(before, after):
 
     def compared_together(row):
         return coverage(row) or standalone_balance_finding(row)
+
+    def compare_rows(old, new):
+        return compare_findings(
+            {'findings': old, '_plain_findings': True},
+            {'findings': new, '_plain_findings': True},
+            severities=('error', 'warning'), protect_intervals=True)['new_or_worse_findings']
 
     def shared_rows(rows):
         for row in rows:
@@ -690,19 +699,20 @@ def new_candidate_findings(before, after):
         else:
             # Coverage intervals may split or merge when a leave boundary disappears. Compare their measures over the
             # complete constraint span so a partial improvement is not mistaken for a new safety problem.
-            shared = compare_findings(
-                {'findings': shared_before, '_plain_findings': True},
-                {'findings': shared_after, '_plain_findings': True},
-                severities=('error', 'warning'), protect_intervals=True)['new_or_worse_findings']
+            shared = compare_rows(shared_before, shared_after)
     else:
         shared = []
     remaining = {}
+    prior_transfers, transfers = [], []
     measured_remaining = defaultdict(list)
     subjects = {(row['code'], row.get('person_id')) for row in after_rows}
     for row in before_rows:
         severity = row.get('severity')
         if ((row['code'], row.get('person_id')) not in subjects or compared_together(row)
                 or severity not in {'error', 'warning'}):
+            continue
+        if row['code'] == 'HANDOVER_OVERLAP':
+            prior_transfers.append(row)
             continue
         key = fkey(row), severity
         if quota_finding(row):
@@ -745,6 +755,9 @@ def new_candidate_findings(before, after):
             continue
         if compared_together(finding):
             continue
+        if finding['code'] == 'HANDOVER_OVERLAP':
+            transfers.append(finding)
+            continue
         key = (fkey(finding), finding.get('severity'))
         if quota_finding(finding):
             matches = measured_remaining.get(key, [])
@@ -755,6 +768,9 @@ def new_candidate_findings(before, after):
                 matches.pop(match)
         elif (old := remaining.pop(key, None)) is None or worsens(old, finding, key):
             new.append(finding)
+    if transfers:
+        # Even identical rows need valid proof. Compare them apart from coverage's headcount shortcuts.
+        new.extend(compare_rows(prior_transfers, transfers))
     return [*new, *({**originals[candidate_finding_key(row)], 'change': row['change']}
                    if coverage(row) else row for row in shared)]
 

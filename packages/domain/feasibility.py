@@ -96,6 +96,19 @@ def _problem(row):
 
 
 def _comparison_parts(row, *, aggregate_coverage=False, citation_sensitive=False):
+    if row.get('code') == 'HANDOVER_OVERLAP':
+        from .handover import measured_shortfall
+        # The minimum identifies the obligation as well as measuring its shortfall.
+        # Keep the full rule, interval and qualification evidence, even in nested detail.
+        semantic = {k: v for k, v in row.items() if k not in _PROBLEM_DECORATIONS
+                    and k not in {'change', 'already_published', 'from_absence', 'absence_open'}}
+        complete = measured_shortfall(row)
+        measures = []
+        if complete:
+            detail = row['detail']
+            measures.append((detail['minimum_minutes'], detail['observed_minutes']))
+            semantic['detail'] = {k: v for k, v in detail.items() if k not in {'observed_minutes', 'derived_findings'}}
+        return json.dumps(semantic, sort_keys=True), measures, None, not complete
     semantic = _problem(row)
     # Same-source comparisons still allow a load improvement within the same constraint.
     semantic.pop('supervision_population', None)
@@ -202,23 +215,38 @@ def compare_findings(baseline, proposed, *, severities=('error',), aggregate_cov
     complete = all(check.get('status') in {'candidate_feasible', 'requirements_conflict'}
                    and required <= check.keys() for check in (baseline, proposed))
     observations, boundaries = [], defaultdict(set)
+    ambiguous_transfers = set()
     indexes = [{k: f for k, f in finding_index(check).items() if f.get('severity') in severities}
                for check in (baseline, proposed)]
     for check, indexed in zip((baseline, proposed), indexes):
         rows = []
-        findings = ([f for f in finding_observations(check) if f.get('severity') in severities]
-                    if protect_intervals else indexed.values())
+        transfers = set()
+        if protect_intervals:
+            findings = [f for f in finding_observations(check) if f.get('severity') in severities]
+        else:
+            # Substance indexing drops citations. Each handover line needs its own measurement.
+            findings = [f for f in indexed.values() if f.get('code') != 'HANDOVER_OVERLAP']
+            if len(findings) < len(indexed):
+                findings.extend(f for f in finding_observations(check)
+                                if f.get('code') == 'HANDOVER_OVERLAP' and f.get('severity') in severities)
         for finding, is_finding in [*((f, True) for f in findings),
                                     *((d, False) for d in check.get('diagnostics', []))]:
-            substance = finding_substance(finding) if is_finding else finding
+            handover = finding.get('code') == 'HANDOVER_OVERLAP'
+            substance = finding_substance(finding) if is_finding and not handover else finding
             key, measures, interval, missing_measure = _comparison_parts(substance, aggregate_coverage=aggregate_coverage)
+            if handover:
+                # One transfer has exactly one longest continuous meeting per rule line.
+                if key in transfers:
+                    ambiguous_transfers.add(key)
+                    complete = False
+                transfers.add(key)
+            if is_finding and (handover or missing_measure):
+                indexed.pop(finding_key(finding), None)
             if missing_measure:
                 complete = False
                 # Keep incomplete evidence visible without matching any baseline observation.
                 key = object()
-                if is_finding:
-                    indexed.pop(finding_key(finding), None)
-            elif is_finding and protect_intervals and (interval or aggregate_coverage):
+            elif is_finding and not handover and protect_intervals and (interval or aggregate_coverage):
                 # Normalize measures/windows, but keep every fixed-rule constraint and its multiplicity.
                 constraint, _, _, _ = _comparison_parts(finding, aggregate_coverage=aggregate_coverage,
                                                         citation_sensitive=True)
@@ -246,7 +274,8 @@ def compare_findings(baseline, proposed, *, severities=('error',), aggregate_cov
             for window in windows:
                 matches = before[key, window]
                 if previous:
-                    matches.append(measures)
+                    if key not in ambiguous_transfers:
+                        matches.append(measures)
                     continue
                 if len(matches) > 1 and len(measures) == 1 and (finding.get('detail') or {}).get('quota_bound'):
                     # Equivalent counting scopes share the attendance measure; use the nearest sufficient bound.

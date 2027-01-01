@@ -1272,6 +1272,25 @@ def test_shared_test_harnesses_escalate_to_full_ci(planned, recorded, tmp_path, 
     assert plan["full_ci_escalation"]["files"] == [path]
 
 
+def test_ready_availability_change_runs_all_regressions(planned, repository, tmp_path, api_calls):
+    target = "apps/api/services/availability.py"
+    output = tmp_path / "output"
+    _, _, plan = planned(tmp_path, [target], given=False, **UNLABELLED, GITHUB_OUTPUT=str(output))
+    selected = files_of(plan["tests"]) | files_of(plan["browser"])
+    assert {
+        ("tests/test_bulk_availability_inverse_chain.py", "full"),
+        ("tests/test_published_operational.py", "full"),
+        ("tests/test_person_availability.py", "full"),
+        ("tests/test_snapshot_availability_writers.py", "full"),
+        ("tests/test_absence_closure_automation.py", "full"),
+    } <= selected
+    assert selected == {(path, "full") for path in repository.tests}
+    escalation = plan["full_ci_escalation"]
+    assert escalation["triggered"] is True and escalation["scope"] == "full"
+    assert escalation["files"] == [target]
+    assert outputs(output)["full_ci"] == "true" and api_calls == []
+
+
 def test_the_paths_that_escalate_are_sorted_and_named_once():
     assert ci_select_tests.full_ci_escalation(["migrations/env.py", "README.md", "apps/worker/main.py", "migrations/env.py"]) == [
         "apps/worker/main.py", "migrations/env.py"]
@@ -1624,6 +1643,7 @@ def test_an_ordinary_pull_request_keeps_its_selection_and_size(planned, tmp_path
 
 
 @pytest.mark.parametrize("changed,label", [
+    (["apps/api/services/availability.py"], False),
     ([".github/workflows/ci.yml", "apps/worker/main.py"], False), (web("src/api.ts"), False),
     (["packages/domain/cp_sat.py", *web("src/app.ts")], True), (["README.md"], True)])
 def test_a_draft_stays_small_whatever_it_changes_and_a_ready_one_does_not(

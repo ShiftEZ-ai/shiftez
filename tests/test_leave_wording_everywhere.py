@@ -13,6 +13,7 @@ from apps.api import models as m
 from apps.api.db import transaction
 from apps.api.services.leave_disclosure import disclose_leave, general_leave_wording, overlap_labels, with_leave_wording
 from packages.contracts import schemas as s
+from packages.domain.request_leave_provenance import UNAVAILABLE_SAFE_MESSAGE, UNRESOLVED_SAFE_MESSAGE
 from .governance_support import identity
 from .test_api_get_role_privacy_sweep import GET_EXPECTATIONS
 from .test_leave_disclosure import setting
@@ -340,6 +341,14 @@ def test_one_rule_chooses_the_words_and_leaves_stored_checks_as_they_are(monkeyp
     stored = {'causes': [{'sentence': 'Duties during approved leave', 'action': {'scope': {'classification': FACT}},
                           'attribution': {'classification': 'shared'},
                           'evidence': [{'code': 'UNAVAILABLE', 'classification': FACT, 'leave_shift_ids': ['duty']}]}]}
+    stored['findings'] = [
+        {'code': 'UNAVAILABLE', 'message': UNAVAILABLE_SAFE_MESSAGE},
+        {'code': 'UNAVAILABLE', 'message': UNRESOLVED_SAFE_MESSAGE},
+        {'code': 'UNAVAILABLE', 'message': NOTE},
+        {'code': 'TIME_OVERLAP', 'message': NOTE, 'detail': {'overlap': {'leave_shift_ids': ['duty']}}},
+        {'code': 'TIME_OVERLAP', 'message': 'Rotation clash', 'detail': {'overlap': {
+            'code': 'EXTERNAL_ROTATION', 'availability_id': 'rotation', 'label': 'Unavailable'}}},
+    ]
     stored['fix_list_delta'] = {'lean_patch': {'patches': {'one': {'$d': {
         'sentence': 'Duties during approved leave', 'action': {'$d': {'available': True}},
     }}}}}
@@ -349,5 +358,8 @@ def test_one_rule_chooses_the_words_and_leaves_stored_checks_as_they_are(monkeyp
                    disclose_leave(None, actor, stored)):
         assert not set(kinds_named(answer)) if general else answer == before
         assert ('lean_patch' in answer['fix_list_delta']) is not general
+        if general:
+            assert [item['message'] for item in answer['findings']] == [
+                UNAVAILABLE_SAFE_MESSAGE, UNRESOLVED_SAFE_MESSAGE, 'On leave or away', 'On leave or away', 'Rotation clash']
         assert answer['causes'][0]['attribution'] == {'classification': 'shared'}
     assert stored == before

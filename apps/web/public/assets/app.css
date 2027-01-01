@@ -1534,9 +1534,10 @@ button.cov-cell:is(.short,.advisory):hover{border-color:var(--warn-text)}
 .wk-cell>.wk-first:not(.team-box),.wk-cell>.team-box.wk-first>.tm-row:first-child{margin-inline-end:var(--wk-clear)}
 /* A session's own issue marker: at the cell's top right, or beside its "1 open" place when the issue is that place. */
 .wk-cell-mark{position:absolute;top:0;right:0;z-index:1;display:flex;align-items:center}
-.wk-pending{display:grid;flex:none;place-items:center;width:var(--pill-h);height:var(--pill-h);color:var(--muted)}
+.wk-pending,.wl-lock{display:inline-grid;flex:none;place-items:center;color:var(--muted)}
+.wk-pending{width:var(--pill-h);height:var(--pill-h)}
 .wk-pending:has(>small){display:inline-flex;align-items:center;gap:var(--space-0-5);width:auto;height:auto}  /* on paper, in words */
-.wk-pending>.icon{width:12px;height:12px}
+:is(.wk-pending,.wk-lock,.wl-lock)>.icon{width:12px;height:12px}
 .wk-coverage-state{display:block;font-size:var(--text-2xs);color:var(--muted);overflow-wrap:anywhere}  /* a usual-team absence or checked coverage state, in words under the session's people */
 .wk-open-row{display:flex;align-items:center;gap:var(--pill-gap);min-width:0}
 .wk-open-row>.pchip{flex:1 1 auto;min-width:0}
@@ -1544,7 +1545,6 @@ button.cov-cell:is(.short,.advisory):hover{border-color:var(--warn-text)}
 .wk-check{width:14px;height:14px;margin:0;opacity:.35;accent-color:var(--accent)}
 @media (hover:none){.wk-check{opacity:1}}  /* no hover to reveal it: full strength on touch (SC 1.4.11), as .wk-more */
 .wk-lock{position:absolute;bottom:3px;right:4px;color:var(--muted)}
-.wk-lock .icon{width:12px;height:12px}
 button.wk-lock{border:0;background:none;padding:var(--space-1-5);margin:calc(-1 * var(--space-1-5));cursor:pointer;border-radius:var(--radius-xs);display:grid;place-items:center}
 button.wk-lock:hover,button.wk-lock:focus-visible{color:var(--accent);background:var(--accent-soft)}
 .pchip{display:flex;align-items:center;gap:var(--pill-gap);min-height:var(--pill-h);padding:0 var(--pill-pad);border:1px solid transparent;border-radius:var(--pill-r);background:var(--duty-bg,var(--sub));color:var(--duty-ink,var(--ink));font:inherit;font-size:var(--pill-fs);font-weight:400;text-align:left;white-space:nowrap;cursor:pointer;min-width:0;max-width:100%}

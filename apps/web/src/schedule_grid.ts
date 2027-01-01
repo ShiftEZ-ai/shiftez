@@ -230,6 +230,8 @@ export function scheduleGrid(ctx:Context,data:WorkspaceData,visible:Row[],days:s
     const rest=codes.slice(drawn.length).flatMap(x=>x.units);
     if(rest.length){
       const m=overflowMore(rest.length,['session','sessions'],{of:`in ${label}`,action:`show all ${sorted.length}`,cls:'link-button tl-more sg-more'});
+      const locked=rest.filter(u=>!u.s.context&&u.s.locked).length;
+      if(locked)m.setAttribute('aria-label',`${m.getAttribute('aria-label')} · ${locked>1?`${locked} locked`:'locked'}`);
       moreKey(m);markIssues(m,rest,heldIssues(rest));more.set(m,{units:sorted,title:label});node.append(m);
     }
     return node;};

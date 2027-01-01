@@ -291,6 +291,7 @@ def allocation_score_items(data, choices=None, participants=None, pairings=None,
                            math=None, strengths=None, lead_objectives=None):
     """Return {person_id, policy, label, weight, loss ticks, active}; no choices evaluates the observed rota."""
     from packages.contracts.schemas import StrengthMultipliers
+    from .conditions import EvaluationSnapshot
     check = data.get('_check_budget', lambda: None)
     q = math or _Numbers()
     strengths = strengths or StrengthMultipliers().model_dump()
@@ -396,8 +397,11 @@ def allocation_score_items(data, choices=None, participants=None, pairings=None,
         named = participant(sid, pid).get('supervisor_person_id')
         return {named: choices.get((sid, pid), 0)} if named else {}
 
+    # Duty and person facts are fixed for this pass, even when scoring trial choices.
+    evaluation = EvaluationSnapshot(data)
+
     def applies(policy, sid, pid):
-        return allocation_policy_matches(data, policy, shifts[sid], pid)
+        return allocation_policy_matches(evaluation, policy, shifts[sid], pid)
 
     def active_preference(policy, sid, pid):
         choice = choices.get((sid, pid), 0)

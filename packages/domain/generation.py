@@ -14,7 +14,7 @@ import time
 import uuid
 from packages.contracts.rule_catalogue import GREEDY_NOT_APPLIED
 from packages.contracts.schemas import COMBINING_OPERATOR_BY_KIND, GENERATION_SCOPE_CAPABILITY, STAFFING_COMBINATION_KIND
-from . import leadership
+from . import conditions, leadership
 from .day_pairing import CODE as DAY_PAIRING_CODE
 from .duty_runs import CODES as DUTY_RUN_CODES
 from .generation_outcome import safety_count_conflict
@@ -254,6 +254,23 @@ def preference_window(data, policy, shift):
     return local_midnight(first, zone), local_midnight(last, zone)
 
 
+def _allocation_setup(data, policy, scope):
+    # Expanded lines can share a public ID. Keep the object alive for the identity check.
+    meta = data.policy_meta if type(data) is conditions.EvaluationSnapshot else None
+    key = ('allocation', id(policy))
+    if meta is not None:
+        hit = meta.get(key)
+        if hit is not None and hit[0] is policy:
+            return hit[1]
+    signature = ('allocation_scope', policy['status'], policy.get('active', True),
+                 policy['department_id'], policy.get('starts_on'), policy.get('ends_on'),
+                 json.dumps(scope, sort_keys=True, default=str))
+    setup = person_free(scope), named_people(scope), signature
+    if meta is not None and len(meta) < conditions._SCOPE_CACHE_LIMIT:
+        meta[key] = policy, setup
+    return setup
+
+
 def allocation_policy_matches(data, policy, shift, pid):
     if not (data.get('types', {}).get(shift.get('assignment_type_id')) or {}).get('department_id'):
         return False
@@ -264,12 +281,10 @@ def allocation_policy_matches(data, policy, shift, pid):
     session_key = id(policy), shift['id']
     entry = cache.get(session_key)
     if entry is None or entry[0] is not policy:
-        signature = ('allocation_scope', policy['status'], policy.get('active', True),
-                     policy['department_id'], policy.get('starts_on'), policy.get('ends_on'),
-                     json.dumps(scope, sort_keys=True, default=str))
+        free, named, signature = _allocation_setup(data, policy, scope)
+        # A snapshot view can share setup while supplying a fresh answer cache.
         entry = cache[session_key] = (policy, session_matches(data, scope, shift),
-                                      person_free(scope), named_people(scope),
-                                      cache.setdefault(signature, {}))
+                                      free, named, cache.setdefault(signature, {}))
     if not entry[1]:
         return False
     if entry[3] is not None and pid is not None and pid not in entry[3]:

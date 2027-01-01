@@ -36,6 +36,24 @@ def _actor(db, job):
                  roles, identity.person_id, '')
 
 
+def _reading(db, job):
+    from apps.api.services.score_check import reading_matches
+    source = db.get(m.ImportSource, job.source_id) if job.source_id else None
+    if not reading_matches(job, source) or source.removed_at is not None:
+        return None, None
+    batch = db.get(m.ScoreCheckImportBatch, source.batch_id)
+    if batch is None or batch.department_id != job.department_id or batch.status in {'saved', 'discarded'}:
+        return None, None
+    return source, batch
+
+
+def _pending_calls(job):
+    return select(m.AiCall).where(
+        m.AiCall.job_id == job.id, m.AiCall.department_id == job.department_id,
+        m.AiCall.profile_id == job.profile_id, m.AiCall.actor_id == job.requested_by,
+        m.AiCall.result == 'pending')
+
+
 def _context(db, job):
     from apps.api.services.score_check import require_enabled
     require_enabled(db, job.department_id)
@@ -50,11 +68,8 @@ def _context(db, job):
             'STALE_REVISION', 'The provider changed; acknowledge it before a new reading or test', 409)
     source, batch = None, None
     if job.kind == 'extraction':
-        source = db.get(m.ImportSource, job.source_id)
-        batch = db.get(m.ScoreCheckImportBatch, source.batch_id) if source else None
-        require(source is not None and batch is not None and source.department_id == batch.department_id == job.department_id
-                and source.extraction_job_id == job.id and source.removed_at is None
-                and batch.status not in {'saved', 'discarded'},
+        source, batch = _reading(db, job)
+        require(source is not None,
                 'SCORE_SOURCE_CHANGED', 'The reading job no longer belongs to this file', 409)
         require(job.privacy_acknowledged_at is not None,
                 'SCORE_AI_CONSENT', 'Acknowledge the current provider before reading this file', 409)
@@ -63,30 +78,33 @@ def _context(db, job):
 
 def _current(db, claim):
     job = db.get(m.ScoreCheckExtractionJob, claim['id'])
-    require(job is not None and job.state == 'running' and job.claim_token == claim['token']
+    require(job is not None and job.department_id == claim['department_id']
+            and job.state == 'running' and job.claim_token == claim['token']
             and job.lease_expires_at is not None and aware(job.lease_expires_at) > m.now(),
             'SCORE_JOB_LEASE', 'The file reading lease ended', 409)
     return job
 
 
 def _store(db, job, extraction, error):
-    if error:
-        for call in db.scalars(select(m.AiCall).where(m.AiCall.job_id == job.id, m.AiCall.result == 'pending')):
-            call.result, call.error_code, call.completed_at = 'error', error, m.now()
+    # Admission and lease recovery can finish a job without ever passing _context.
+    source, batch = None, None
     if job.kind == 'extraction':
-        source = db.get(m.ImportSource, job.source_id)
-        batch = db.get(m.ScoreCheckImportBatch, source.batch_id) if source else None
-        if (source is not None and source.extraction_job_id == job.id and source.removed_at is None
-                and batch is not None and batch.status not in {'saved', 'discarded'}):
-            source.error_code = error
-            if error:
-                source.status = 'failed'
-            else:
-                source.extraction = extraction
-                source.status = 'needs_review' if extraction.get('unparsed') or extraction.get('warnings') else 'ready'
-            source.revision += 1
-            from apps.api.services import score_check
-            score_check.refresh(db, batch)
+        source, batch = _reading(db, job)
+        if source is None:
+            error = error or 'SCORE_SOURCE_CHANGED'
+    if error:
+        for call in db.scalars(_pending_calls(job)):
+            call.result, call.error_code, call.completed_at = 'error', error, m.now()
+    if source is not None:
+        source.error_code = error
+        if error:
+            source.status = 'failed'
+        else:
+            source.extraction = extraction
+            source.status = 'needs_review' if extraction.get('unparsed') or extraction.get('warnings') else 'ready'
+        source.revision += 1
+        from apps.api.services import score_check
+        score_check.refresh(db, batch)
     job.state, job.error_code, job.completed_at = ('failed' if error else 'completed'), error, m.now()
     job.lease_expires_at = None
     if job.kind == 'test':
@@ -109,6 +127,7 @@ def claim_job(db, organisation_id):
         .limit((db.get_bind().get_execution_options().get('rota_write_settings') or Settings()).worker_batch_size)
         .with_for_update(skip_locked=True))
     for job in expired:
+        # Even a misattributed reservation blocks replay. Only _pending_calls may be changed.
         attempted = db.scalar(select(m.AiCall.id).where(m.AiCall.job_id == job.id).limit(1))
         if attempted:
             # A crash may have happened after the provider charged but before the reply was saved.
@@ -150,19 +169,28 @@ def safe_error(error):
 def _audit(engine, claim, event):
     def store(db):
         job = _current(db, claim)
-        _context(db, job)
+        _, profile, source, _ = _context(db, job)
         attempt = event['attempt']
-        require(type(attempt) is int and 1 <= attempt <= 2,
+        require(type(attempt) is int and 1 <= attempt <= 2
+                and event.get('profile_id', profile.id) == profile.id
+                and event.get('kind', profile.kind) == profile.kind and event.get('model', profile.model) == profile.model
+                and (source is None or event.get('file_sha256') == source.sha256),
                 'SCORE_PROVIDER_AUDIT', 'The provider attempt cannot be recorded', 409)
-        row = db.scalar(select(m.AiCall).where(m.AiCall.job_id == job.id, m.AiCall.attempt == attempt))
         if event['result'] == 'started':
-            require(row is None, 'SCORE_PROVIDER_INTERRUPTED', 'This provider attempt was already reserved', 409)
+            reserved = select(m.AiCall.id).where(m.AiCall.job_id == job.id)
+            if attempt == 2:
+                reserved = reserved.where(m.AiCall.attempt == attempt)
+            require(db.scalar(reserved.limit(1)) is None,
+                    'SCORE_PROVIDER_INTERRUPTED', 'This provider attempt was already reserved', 409)
             row = m.AiCall(department_id=job.department_id, profile_id=job.profile_id, actor_id=job.requested_by,
-                job_id=job.id, attempt=attempt, kind=event['kind'], model=event['model'],
-                file_sha256=event.get('file_sha256') if job.kind == 'extraction' else None, result='pending')
+                job_id=job.id, attempt=attempt, kind=profile.kind, model=profile.model,
+                file_sha256=source.sha256 if source is not None else None, result='pending')
             db.add(row)
         else:
-            require(row is not None and row.result == 'pending' and event['result'] in {'valid', 'invalid', 'error'},
+            row = db.scalar(_pending_calls(job).where(m.AiCall.attempt == attempt))
+            require(row is not None and row.kind == profile.kind and row.model == profile.model
+                    and row.file_sha256 == (source.sha256 if source is not None else None)
+                    and event['result'] in {'valid', 'invalid', 'error'},
                     'SCORE_PROVIDER_AUDIT', 'The provider attempt cannot be recorded', 409)
             row.result, row.completed_at = event['result'], m.now()
             row.error_code = event.get('error_code')

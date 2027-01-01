@@ -782,10 +782,6 @@ def dispatch_pending(engine):
     departments = dispatch_due(engine)
     if catch_up_dropped_alerts(engine):
         departments |= dispatch_due(engine)
-    # Webhooks are an independent transport. Their rows and retry/DLQ history remain
-    # tenant-scoped even when normal inbox delivery is caught up or disabled.
-    from . import webhook_delivery
-    departments |= webhook_delivery.dispatch_pending(engine)
     return departments
 
 

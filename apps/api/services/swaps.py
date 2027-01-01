@@ -131,7 +131,9 @@ AUDIENCE_WORDS = {
     "TYPE_INACTIVE": "This duty type is inactive at that time.",
     "TYPE_VERSION_CHANGED": "The duty type has changed and needs review.",
 }
-SAFE_AUDIENCE_REASONS = frozenset(AUDIENCE_WORDS.values()) | {NO_OTHER_STAFF, UNKNOWN_AUDIENCE_REASON}
+# A single possible recipient makes even an aggregate about return duties personally identifying.
+SAFE_AUDIENCE_REASONS = {words for code, words in AUDIENCE_WORDS.items() if code not in {"SWAP_RETURN_REQUIRED", "SWAP_EXPIRY"}}
+SAFE_AUDIENCE_REASONS.update({NO_OTHER_STAFF, UNKNOWN_AUDIENCE_REASON})
 # Whoever would get the duty cannot have it: not free, not allowed, or on another duty then.
 HINDRANCES = RECIPIENT_DUTY_CODES | NOT_FREE_CODES | {"TIME_OVERLAP"}
 # What a whole session lacks. They name nobody: a reason about the two only where the swap itself makes it (made_by_the_swap).
@@ -1068,6 +1070,14 @@ def left_without(before, after):
     return [p["person_id"] for p in after["participants"] if p["person_id"] in named and not p.get("supervisor_person_id")]
 
 
+def read_option(actor, result):
+    """A refusal can disclose a colleague's return duties even when the finding names the reader."""
+    if result["eligible"] or can_read_private_time(actor):
+        return result
+    return {"eligible": False, "message": COLLEAGUE_NOT_FREE_MESSAGE,
+            "findings": [{"code": COLLEAGUE_NOT_FREE, "message": COLLEAGUE_NOT_FREE_MESSAGE}]}
+
+
 def require_eligible(result):
     if not result["eligible"]:
         raise Problem(422, "SWAP_INELIGIBLE", result["message"] or "This swap fails mandatory validation",
@@ -1873,7 +1883,8 @@ def options(db, actor, assignment_id=None, swap_id=None, recipient_id=None, kind
                 "basis": "Own future published duties and linked staff names only; choose a duty to check eligibility"}
     if row:
         preview = Eligibility(db, publication, reader=staff_reader(actor))
-        assignments = ([{**summary(pub, a.id, indexes[pub.id]), **preview.pair(row.first_assignment_id, a.id, row.expires_at)}
+        assignments = ([{**summary(pub, a.id, indexes[pub.id]),
+                         **read_option(actor, preview.pair(row.first_assignment_id, a.id, row.expires_at))}
                        for a, pub in entries[:200]] if kind == "exchange" else [])
         offered_duty = summary(publication, row.first_assignment_id)
         if offered_duty and offered_duty.get("start") and offered_duty.get("end"):
@@ -1918,14 +1929,15 @@ def options(db, actor, assignment_id=None, swap_id=None, recipient_id=None, kind
         assignments = [summary(pub, a.id, indexes[pub.id]) for a, pub in entries[:200]]
         preview = Eligibility(db, publication, audience=True, reader=staff_reader(actor)) if assignment_id else None
         recipients = [{"id": person.id, "display_name": person.display_name,
-                       **preview.recipient(assignment_id, person.id, kind=kind)}
+                       **read_option(actor, preview.recipient(assignment_id, person.id, kind=kind))}
                       for person in people[:500] if assignment_id]
         if recipient_id:
             recipient = next((person for person in recipients if person["id"] == recipient_id), None)
             require(recipient is not None, "NOT_FOUND", "Choose an active departmental staff recipient", 404)
     return {"assignments": assignments, "recipients": recipients, "assignment_id": assignment_id, "swap_id": swap_id,
             "recipient_id": recipient_id, "kind": kind, "allowed_kinds": department.swap_kinds_allowed,
-            **(preview.recipient(row.first_assignment_id, person_id, row.expires_at, kind) if row and kind == "give" else {}),
+            **(read_option(actor, preview.recipient(row.first_assignment_id, person_id, row.expires_at, kind))
+               if row and kind == "give" else {}),
             **({"viewer_turnaround": give_turnaround} if row and kind == "give" and give_turnaround is not None else {}),
             # Why nobody can take the chosen duty, from the checks above (never a second rule in the client).
             "no_eligible_recipients_reason": nobody_reason([f for r in recipients for f in r["findings"]])
@@ -2457,13 +2469,16 @@ def swap_command(db, actor, command):
         require_unique_offer(db, actor.department_id, first.id, value.recipient_person_id)
         require_unpromised(db, actor.department_id, publication.id, first.id)
         if value.recipient_person_id:
-            require_eligible(Eligibility(db, publication, reader=staff_reader(actor)).recipient(first.id, value.recipient_person_id, value.expires_at, value.kind))
+            preview = Eligibility(db, publication, reader=staff_reader(actor))
+            require_eligible(read_option(actor, preview.recipient(first.id, value.recipient_person_id, value.expires_at, value.kind)))
         else:
             failures = []
             recipients = eligible_staff(db, publication, first.id, value.expires_at, value.kind,
                                         failures=failures, stop_after_first=True)
             if not recipients:
                 why = nobody_reason(failures)
+                if not can_read_private_time(actor):
+                    why = stored_audience_reason(why)
                 reason = 'Nobody can take this duty — ask your coordinator.' + ('' if why == UNKNOWN_AUDIENCE_REASON else ' ' + why)
                 require(False, 'SWAP_NO_RECIPIENTS', reason, 422,
                         {'audience_count': 0, 'no_eligible_recipients': True,

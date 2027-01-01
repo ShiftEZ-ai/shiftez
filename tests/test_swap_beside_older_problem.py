@@ -95,7 +95,7 @@ def test_with_the_setting_on_staff_read_one_neutral_sentence(store):
     switch_older_problems(store, True)
     swap.leave(swap.third)
     refused = swap.offer()['error']
-    sentence = 'Swaps wait until the rota has been corrected.'
+    sentence = swaps.COLLEAGUE_NOT_FREE_MESSAGE
     assert refused['message'] == sentence and [f['message'] for f in refused['details']['findings']] == [sentence]
     seen = str(swap.options())
     assert sentence in seen and not any(word in seen for word in ('not free', 'unavailable', 'PRIVATE'))
@@ -120,7 +120,7 @@ def test_a_new_problem_of_a_duty_that_the_older_one_does_not_name_is_still_found
     """The offered duty lacks a person because somebody else on it is away. The duty given back would lack its skill: that is new."""
     swap = Beside(store, together=True, skilled=(f'{day}T13:00:00+02:00', f'{day}T17:00:00+02:00'))
     swap.leave(swap.third)
-    sentence = 'This swap would leave a duty without the required skills.'
+    sentence = swaps.COLLEAGUE_NOT_FREE_MESSAGE
     colleague = next(row for row in swap.options(kind='exchange')['recipients'] if row['id'] == swap.colleague)
     assert colleague['eligible'] is False and [f['message'] for f in colleague['findings']] == [sentence]
     assert [f['message'] for f in swap.offer('exchange', status=422)['error']['details']['findings']] == [sentence]

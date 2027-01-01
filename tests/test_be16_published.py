@@ -350,7 +350,7 @@ def test_swap_picker_explains_ineligible_recipients_and_empty_audience(h, kind):
     two = next(r for r in options['recipients'] if r['id'] == h.seed['people'][1])
     three = next(r for r in options['recipients'] if r['id'] == h.seed['people'][2])
     assert not two['eligible'] and two['message'] == "Can't take this duty."
-    assert not three['eligible'] and 'no future duty' in three['message']
+    assert not three['eligible'] and three['message'] == two['message'] and three['findings'] == two['findings']
     if kind == 'give':
         with transaction(h.app.state.engine, write=True) as db:
             for row in db.scalars(select(m.Eligibility).where(m.Eligibility.person_id == h.seed['people'][2])):

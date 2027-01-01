@@ -285,6 +285,12 @@ def test_prepared_swap_rule_priorities_preserve_all_grouped_findings(monkeypatch
     assert expected[0]['detail']['derived_findings'][0]['detail']['line'] == 0
 
 
+def assert_neutral(option):
+    assert option['eligible'] is False
+    assert option['message'] == "Can't take this duty."
+    assert option['findings'] == [{'code': 'COLLEAGUE_NOT_FREE', 'message': option['message']}]
+
+
 def test_options_marks_recipients_without_disclosing_return_duties(h):
     pid, first, second, _ = source_pair(h)
     before = counts(h)
@@ -300,8 +306,15 @@ def test_options_marks_recipients_without_disclosing_return_duties(h):
         'eligible': True, 'message': None, 'findings': []}
     assert recipient(options, h.seed['people'][2])['eligible'] is False
     unavailable = recipient(h.get('staff', path + '&recipient_id=' + h.seed['people'][2]), h.seed['people'][2])
-    assert unavailable['eligible'] is False and unavailable['message']
-    assert unavailable['findings'][0]['code'] == 'SWAP_RETURN_REQUIRED'
+    assert_neutral(unavailable)
+    for role in ('coordinator', 'approver'):
+        identity(h, 'also_' + role, ['staff', role], h.seed['people'][0])
+        detailed = h.get('also_' + role, path)
+        assert [(r['id'], r['eligible']) for r in detailed['recipients']] == [
+            (r['id'], r['eligible']) for r in directory['recipients']]
+        exact = recipient(detailed, h.seed['people'][2])
+        assert exact['message'] == 'This colleague has no future duty available to offer in return on this rota.'
+        assert exact['findings'] == [{'code': 'SWAP_RETURN_REQUIRED', 'message': exact['message']}]
     assert second not in str(options) and 'private_reason' not in str(options) and 'type_snapshot' not in str(options)
     assert h.get('staff', '/api/swaps/options')['assignment_id'] == first
     h.get('staff', '/api/swaps/options?assignment_id=' + second, status=404)
@@ -452,10 +465,9 @@ def test_a_hindrance_of_somebody_else_is_one_neutral_answer_whatever_the_code(h,
     monkeypatch.setattr(swaps, 'evaluate', away)
     options = h.get('staff', f'/api/swaps/options?assignment_id={first}&kind=give')
     assert code not in json.dumps(options) and 'Private validator detail' not in json.dumps(options)
-    for person, said in ((third, {'code': 'SWAP_WAITS', 'message': 'Swaps wait until the rota has been corrected.'}),
-                         (colleague, {'code': 'COLLEAGUE_NOT_FREE', 'message': "Can't take this duty."})):
-        row = recipient(options, person)
-        assert (row['eligible'], row['message'], row['findings']) == (False, said['message'], [said])
+    for person in (third, colleague):
+        assert_neutral(recipient(options, person))
+    assert options['no_eligible_recipients_reason'] == swaps.UNKNOWN_AUDIENCE_REASON
 
 
 def test_a_colleague_finding_hides_a_rota_wait_for_that_recipient(h, monkeypatch):
@@ -529,9 +541,7 @@ def test_received_options_checks_only_own_return_duties_and_current_availability
         'start': '2026-10-04T08:00:00+02:00', 'end': '2026-10-04T12:00:00+02:00',
         'kind': 'actual_absence', 'private_reason': 'PRIVATE synthetic absence note'})
     blocked = h.get('staff_two', path)['assignments'][0]
-    assert blocked['eligible'] is False and blocked['message']
-    assert [f['code'] for f in blocked['findings']] == ['UNAVAILABLE']  # their own
-    assert all(set(f) == {'code', 'message'} for f in blocked['findings'])
+    assert_neutral(blocked)
     assert 'PRIVATE' not in str(blocked) and 'private_reason' not in str(blocked)
 
 
@@ -539,7 +549,7 @@ def test_give_away_recipient_without_return_duty_is_eligible_and_received_option
     pid, first, _, _ = source_pair(h)
     path = '/api/swaps/options?assignment_id=' + first + '&recipient_id=' + h.seed['people'][2]
     exchange = recipient(h.get('staff', path), h.seed['people'][2])
-    assert exchange['eligible'] is False and exchange['findings'][0]['code'] == 'SWAP_RETURN_REQUIRED'
+    assert_neutral(exchange)
     give = h.get('staff', path + '&kind=give')
     assert give['kind'] == 'give' and recipient(give, h.seed['people'][2])['eligible'] is True
     before = counts(h)
@@ -573,11 +583,11 @@ def test_received_give_away_options_recheck_single_transfer_and_do_not_disclose_
         'kind': 'actual_absence', 'private_reason': 'PRIVATE synthetic give-away blocker'})
     before = counts(h)
     options = h.get('staff_two', path)
-    assert options['assignments'] == [] and options['eligible'] is False and options['message']
-    assert 'UNAVAILABLE' in {f['code'] for f in options['findings']}  # their own
-    assert all(set(f) == {'code', 'message'} for f in options['findings'])
+    assert options['assignments'] == []
+    assert_neutral(options)
     assert second not in str(options) and 'PRIVATE' not in str(options) and 'private_reason' not in str(options)
-    assert transition(h, row, 'accept', 'staff_two', status=422)['error']['details']['findings'] == options['findings']
+    error = transition(h, row, 'accept', 'staff_two', status=422)['error']
+    assert [f['code'] for f in error['details']['findings']] == ['UNAVAILABLE']  # their own
     assert counts(h) == before
 
 
@@ -591,8 +601,7 @@ def test_return_before_consent_expiry_is_ineligible_while_a_later_return_allows_
     choices = h.get('staff_two', '/api/swaps/options?swap_id=' + row['id'])['assignments']
     early = next(a for a in choices if a['start'].startswith('2026-09-19'))
     later = next(a for a in choices if a['start'].startswith('2026-10-05'))
-    assert early['eligible'] is False and early['message']
-    assert 'SWAP_EXPIRY' in {f['code'] for f in early['findings']}
+    assert_neutral(early)
     assert later['eligible'] is True
     before = counts(h)
     assert transition(h, row, 'counteroffer', 'staff_two', {'assignment_id': early['assignment_id'],
@@ -709,6 +718,14 @@ def test_early_check_and_full_preparation_refuse_the_same_current_input(h, chang
     assert counts(h) == before
 
 
+def assert_refused_return(h, row, bad, code):
+    assert_neutral(bad)
+    identity(h, 'also_approver', ['staff', 'approver'], h.seed['people'][1])
+    exact = h.get('also_approver', '/api/swaps/options?swap_id=' + row['id'])['assignments']
+    refused = next(a for a in exact if a['assignment_id'] == bad['assignment_id'])
+    assert code in {f['code'] for f in refused['findings']}
+
+
 def test_return_options_keep_nearby_commitments_for_rest_without_rejecting_a_different_valid_return(h):
     identity(h, 'staff_two', ['staff'], h.seed['people'][1])
     w = fast_shift(h, fast_workspace(h))['workspace']
@@ -724,7 +741,7 @@ def test_return_options_keep_nearby_commitments_for_rest_without_rejecting_a_dif
     choices = h.get('staff_two', '/api/swaps/options?swap_id=' + row['id'])['assignments']
     bad = next(a for a in choices if a['start'].startswith('2026-10-05'))
     good = next(a for a in choices if a['start'].startswith('2026-10-04'))
-    assert bad['eligible'] is False and 'MIN_REST' in {f['code'] for f in bad['findings']}
+    assert_refused_return(h, row, bad, 'MIN_REST')
     assert good['eligible'] is True
     assert transition(h, row, 'counteroffer', 'staff_two', {'assignment_id': bad['assignment_id'],
         'reason': 'This return leaves only one hour rest'}, status=422)['error']['code'] == 'SWAP_INELIGIBLE'
@@ -775,7 +792,7 @@ def test_rest_rule_scoped_to_unchanged_neighbor_still_blocks_exact_pair(h, monke
     row = offered(h, pid, first)
     choices = h.get('staff_two', '/api/swaps/options?swap_id=' + row['id'])['assignments']
     bad = next(a for a in choices if a['assignment_id'] == second)
-    assert bad['eligible'] is False and 'MIN_REST' in {f['code'] for f in bad['findings']}
+    assert_refused_return(h, row, bad, 'MIN_REST')
     assert selected_lines == {line['id'] for line in lines}
     with transaction(h.app.state.engine) as db:
         preview = swaps.Eligibility(db, db.get(m.Publication, pid))
@@ -810,7 +827,7 @@ def test_next_day_rule_scoped_to_unchanged_target_is_not_hidden_by_intervening_d
     row = offered(h, pid, first)
     choices = h.get('staff_two', '/api/swaps/options?swap_id=' + row['id'])['assignments']
     bad = next(a for a in choices if a['assignment_id'] == second)
-    assert bad['eligible'] is False and 'FORBIDDEN_TRANSITION' in {f['code'] for f in bad['findings']}
+    assert_refused_return(h, row, bad, 'FORBIDDEN_TRANSITION')
     assert any(a['eligible'] for a in choices)
     assert transition(h, row, 'counteroffer', 'staff_two', {'assignment_id': second,
         'reason': 'Intervening work cannot erase a next-day restriction'}, status=422)['error']['code'] == 'SWAP_INELIGIBLE'
@@ -938,7 +955,9 @@ def test_give_away_checks_the_proposer_losing_a_mandatory_minimum(h):
         'metric': 'duties', 'comparison': 'minimum', 'amount': 1}, {'person_id': h.seed['people'][0]})
     choice = recipient(h.get('staff', '/api/swaps/options?kind=give&assignment_id=' + first
         + '&recipient_id=' + h.seed['people'][1]), h.seed['people'][1])
-    assert choice['eligible'] is False and 'QUOTA_BELOW_MINIMUM' in {f['code'] for f in choice['findings']}
+    assert_neutral(choice)
+    exact = colleague_refused(h, first, 'give')
+    assert 'QUOTA_BELOW_MINIMUM' in {f['code'] for f in exact['findings']}
     before = counts(h)
     error = h.command('staff', 'swap.offer', offer_payload(h, pid, first, 'give'), status=422)['error']
     assert error['code'] == 'SWAP_INELIGIBLE' and error['details']['findings'] == choice['findings']

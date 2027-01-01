@@ -29,6 +29,7 @@ from packages.contracts.schemas import (
 from .input_manifest import digest
 from .conditions import (COUNTED, EvaluationSnapshot, INHERITED_LEVEL, OUTRANKED, PERSON_FACTS, PERSON_SCOPE_KEYS, SESSION_FIELDS, SESSION_SETUP_FIELDS, absolute_values, active_rules, asked_of_people, beside_facts, bound_fact_cache, change_points, conditions_match, freeze_key,
                          snapshot_with_token, _ALL_WEEKDAYS, _CLOCK_KEYS, _SCOPE_CACHE_LIMIT, _change_points, _clock_all_day, _interval_invariant_meta, _session_answer, _snapshot_scope_answer,
+                         PURE_PERSON_SCOPE_FIELDS, _has_setup_restriction, _scan_interval_tree, _tree_fields_in,
                          has_dated_person_lines, has_person_lines, has_session_lines, is_universal_scope, necessary_person_values, numbers_beside, own_hours, read_for, replacing_rules, scope_segments, scope_tree, selector_sources, setup_excludes,
                          counting_key, counting_views, cover_trigger_ids, eligible_supervisors, reported_rule_id, safety_scope_inputs, scope_applies,  # noqa: E501
                          scope_matches_throughout, unchanged_stretch, unreplaced, without_level)
@@ -2726,6 +2727,25 @@ def applicable_restriction_intervals(data, policy, pid, shift, a, b):
         dated or category_scope_ids(scope)
         or scope.get('programme_id') or scope.get('rotation_type_id')) else set()
     zone = data['organisation']['timezone']
+    # change_points returns the start plus every internal person change. With only the start,
+    # a policy valid throughout and no selectors, one scope answer covers every rule window.
+    if (dated and type(data) is dict and len(points) == 1 and pid is not None and shift is not None and a < b
+            and not shift.get('_date_projection') and not shift.get('_quota_subject_context')
+            and not shift.get('_outrank_window') and COUNTED not in shift and '_override_target_scope' not in data
+            and not policy.get('_outrank_whole_window') and not policy.get('_protected_interval')
+            and not policy['definition']['rule'].get('leave_buffer_days')
+            and valid_dates(policy, a, b, zone) and every_day_all_day(scope)
+            and _tree_fields_in(tree, PURE_PERSON_SCOPE_FIELDS) and _scan_interval_tree(tree)[0]
+            and not _has_setup_restriction(scope)):
+        department = type_department(data, shift)
+        matched = (department is not None and department == policy['department_id']
+                   and any(ok for _, _, ok in scope_segments(
+                       scope_data, scope, pid, shift, a, b, _constant_interval=True)))
+        found = restricted_intervals(data, policy, a, b, pid) if matched else []
+        if interval_cache is not None and len(interval_cache) < _EVAL_CACHE_LIMIT:
+            interval_cache[cache_key] = (policy, shift, tuple(found))
+        yield from found
+        return
     points.update(_midnight(source[field], zone) for source in [policy, *(selector_sources(data['policies'], tree, data.get('_line_index_cache')) if tree else [])]
                   for field in ('starts_on', 'ends_on') if source.get(field))
     if (tree and not dated and not any(a < t < b for t in points)

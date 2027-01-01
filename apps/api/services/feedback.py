@@ -17,7 +17,7 @@ from packages.contracts.release_version import is_calver
 from packages.domain.time import aware
 from apps.api import models as m
 from apps.api.auth import department_person, device_label, held_roles, require_permission
-from apps.api.data_regions import require_download_region
+from apps.api.data_regions import INCOMPATIBLE_DATA_REGION, require_download_region
 from apps.api.errors import Problem, require
 from apps.api.serialization import record
 from apps.api.settings import valid_feedback_github_repo
@@ -361,7 +361,8 @@ def _credential_token(integration, settings, *, required=False):
 def redact_export_result(db, actor, result, settings):
     """Project historic outcomes without rewriting evidence, Markdown or the report link."""
     from . import github_integrations
-    token = _credential_token(github_integrations.credential(db, actor.department_id), settings)
+    require_download_region(db, actor, settings.data_regions)
+    token = _credential_token(github_integrations.credential(db, actor.department_id, include_token=True), settings)
     return {**result, **{key: _redact_credentials(result[key], token, settings.feedback_github_token,
                                                  markdown=key == "body")
                          for key in ("title", "body") if isinstance(result.get(key), str)}}
@@ -472,24 +473,34 @@ class GithubExport:
     url: str | None = None
 
 
-def prepare_github_export(db, actor, command, settings):
-    """The caller commits this reservation before any remote write, including the first attempt."""
-    preview = export_github(db, actor, command.model_copy(update={
-        "payload": {**command.payload, "create_issue": False}}), settings)
-    if preview["github_issue_url"] or not preview["configured"]:
-        return None
+def _export_context(db, actor, command, settings):
+    from . import github_integrations
+    require_permission(actor, "feedback.export_github")
     value = s.FeedbackExport.model_validate(command.payload)
     row = scoped(db, m.FeedbackReport, value.id, actor)
-    from . import github_integrations
+    require_download_region(db, actor, settings.data_regions)
     integration = github_integrations.credential(db, actor.department_id, include_token=True)
     repo = integration.repo if integration else settings.feedback_github_repo
-    token = _credential_token(integration, settings, required=True)
+    configured = integration is not None or bool(settings.feedback_github_token and repo)
+    return value, row, integration, repo, configured
+
+
+def prepare_github_export(db, actor, command, settings):
+    """The caller commits this reservation before any remote write, including the first attempt."""
+    value, row, integration, repo, configured = _export_context(db, actor, command, settings)
+    if not value.create_issue or row.github_issue_url or not configured:
+        return None
+    # Bind both creation and recovery to the checked destination before reserving a first attempt.
+    require(settings.data_regions.permits_provider("github", repo), INCOMPATIBLE_DATA_REGION,
+            "This deployment cannot export feedback to the configured GitHub repository", 409)
     require(row.github_export_repo is None or row.github_export_repo.lower() == repo.lower(),
             "FEEDBACK_GITHUB_UNCERTAIN", GITHUB_UNCERTAIN_MESSAGE, 502)
+    token = _credential_token(integration, settings, required=True)
+    title, body = _export_text(db, actor, settings, row, value, token)
     create = row.github_export_repo is None
     row.github_export_repo = repo
     return GithubExport(actor.identity_id, actor.department_id, row.id, repo, token,
-                        preview["title"], preview["body"], integration.id if integration else None,
+                        title, body, integration.id if integration else None,
                         integration.revision if integration else None, create)
 
 
@@ -516,17 +527,8 @@ def _valid_export_version(raw: str) -> bool:
     return is_calver(core, allow_zero_sequence=True)
 
 
-def export_github(db, actor, command, settings, *, exported=None):
-    require_permission(actor, "feedback.export_github")
-    value = s.FeedbackExport.model_validate(command.payload)
-    row = scoped(db, m.FeedbackReport, value.id, actor)
-    from . import github_integrations
-    integration = github_integrations.credential(db, actor.department_id)
-    repo = integration.repo if integration else settings.feedback_github_repo
-    configured = integration is not None or bool(settings.feedback_github_token and repo)
-    new_issue = value.create_issue and (configured or exported is not None) and not row.github_issue_url
-    token = _credential_token(integration, settings)
-    clean = _sanitizer(db, actor, token, settings.feedback_github_token, exported.token if exported else "")
+def _export_text(db, actor, settings, row, value, token):
+    clean = _sanitizer(db, actor, token, settings.feedback_github_token)
     path = _safe_route(row.route)
     title = f"Rota {row.kind}: {path}"[:200]
     # These client fields are free text: preserve technical values, never export arbitrary clinical prose.
@@ -556,7 +558,12 @@ def export_github(db, actor, command, settings, *, exported=None):
     lines.extend(["", f"Rota report: {settings.public_origin}/#system/feedback?report={row.id}",
                   "", "Names, screenshots, navigation values and unstructured error details are excluded.",
                   "", github_marker(row.id)])
-    body = "\n".join(lines)
+    return title, "\n".join(lines)
+
+
+def export_github(db, actor, command, settings, *, exported=None):
+    value, row, integration, _, configured = _export_context(db, actor, command, settings)
+    new_issue = value.create_issue and (configured or exported is not None) and not row.github_issue_url
     if new_issue:
         require(exported is not None and exported.url is not None, "FEEDBACK_GITHUB_PREPARE_REQUIRED",
                 "Create GitHub issues through the authenticated command endpoint", 409)
@@ -570,4 +577,6 @@ def export_github(db, actor, command, settings, *, exported=None):
         db.flush()
     if exported is not None:
         title, body = exported.title, exported.body
+    else:
+        title, body = _export_text(db, actor, settings, row, value, _credential_token(integration, settings))
     return {"title": title, "body": body, "github_issue_url": row.github_issue_url, "configured": configured}

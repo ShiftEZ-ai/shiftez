@@ -7,7 +7,7 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, ValidationError, model_validator
 
-from packages.contracts.schemas import M365_CLOUDS, DataRegion
+from packages.contracts.schemas import M365_CLOUDS, DataRegion, valid_feedback_github_repo
 
 from .errors import require
 
@@ -16,13 +16,17 @@ INCOMPATIBLE_DATA_REGION = "INCOMPATIBLE_DATA_REGION"
 
 
 class DeliveryProvider(BaseModel):
-    """An exact relay, Microsoft cloud/tenant or Web Push host, with no endpoint paths or credentials."""
+    """An exact delivery destination, with no endpoint paths or credentials."""
     model_config = ConfigDict(extra="forbid", frozen=True)
-    kind: Literal["smtp", "microsoft", "push"]
+    kind: Literal["smtp", "microsoft", "push", "github"]
     target: str = Field(min_length=1, max_length=512)
 
     @model_validator(mode="after")
     def validate_target(self):
+        if self.kind == "github":
+            if self.target != self.target.lower() or not valid_feedback_github_repo(self.target):
+                raise ValueError("Expected a lowercase GitHub owner/repository")
+            return self
         host = self.target
         if self.kind == "smtp":
             host, _, port = host.partition(":")

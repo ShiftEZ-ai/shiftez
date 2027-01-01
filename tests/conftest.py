@@ -164,13 +164,44 @@ def seed_demo(db, passwords):
 def database_template(tmp_path_factory):
     _load_integration_dependencies()
     path = tmp_path_factory.mktemp("template") / "base.db"
+    base = tmp_path_factory.getbasetemp()
+    worker = os.environ.get("PYTEST_XDIST_WORKER")
+    if (os.name == "posix" and worker and base.name == f"popen-{worker}"
+            and os.environ.get("ROTA_ALLOW_DISPOSABLE_TEST_DB") == "yes"):
+        return _worker_template(base.parent, path)
+    return path, _build_template(path)
+
+
+def _worker_template(root, path):
+    """Publish a closed DB and matching seed together inside this local xdist run only."""
+    from tests.golden_cache import _scenario_lock
+
+    shared = root / "migrated-seed"
+    with _scenario_lock(root / "migrated-seed.lock"):
+        if not shared.exists():
+            # A crash leaves only a private staging directory. The next worker starts from scratch.
+            staging = path.parent / "building"
+            staging.mkdir()
+            with pytest.MonkeyPatch.context() as env:
+                # Only the disposable, unpublished seed can be regenerated after interrupted writes.
+                if "ROTA_SQLITE_SYNCHRONOUS" not in os.environ:
+                    env.setenv("ROTA_SQLITE_SYNCHRONOUS", "OFF")
+                seed = _build_template(staging / "base.db")
+            (staging / "seed.json").write_text(json.dumps(seed), encoding="utf-8")
+            staging.rename(shared)
+    shutil.copyfile(shared / "base.db", path)
+    return path, json.loads((shared / "seed.json").read_text(encoding="utf-8"))
+
+
+def _build_template(path):
     url = "sqlite:///" + str(path)
     migrate(url)
     engine = make_engine(url)
-    with transaction(engine, write=True) as db:
-        seed = seed_demo(db, {role: TEST_PASSWORD for role in ROLES})
-    engine.dispose()
-    return path, seed
+    try:
+        with transaction(engine, write=True) as db:
+            return seed_demo(db, {role: TEST_PASSWORD for role in ROLES})
+    finally:
+        engine.dispose()
 
 class Harness:
     def __init__(self, url, seed):

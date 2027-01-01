@@ -428,8 +428,9 @@ def _finish_record(table, value, row=None):
         value['details'] = {key: part for key, part in value['details'].items() if key != 'withdrawn_approval'}
     # Rows written while #4098 was live hold trace and timing keys that no reader uses. They stay out of every answer.
     if table == 'jobs' and isinstance(value.get('read_metadata'), dict):
+        from .services.job_usage import KEY as PRIOR_USAGE
         value['read_metadata'] = {key: part for key, part in value['read_metadata'].items()
-                                  if key not in {'_trace', 'phase_timings', 'recovery_wait', 'handed_over'}}
+                                  if key not in {'_trace', 'phase_timings', 'recovery_wait', 'handed_over', PRIOR_USAGE}}
     if table == 'outbox' and isinstance(value.get('payload'), dict):
         value['payload'] = {key: part for key, part in value['payload'].items() if key != '_trace'}
     if table == 'jobs' and value.get('search_control') is not None:

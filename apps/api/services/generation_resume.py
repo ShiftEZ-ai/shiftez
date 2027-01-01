@@ -8,6 +8,7 @@ from sqlalchemy.orm import aliased, load_only
 from apps.api import models as m
 from apps.api.auth import current_roles
 from apps.api.services import hand_over
+from apps.api.services.job_usage import retain_usage
 from apps.api.serialization import CANDIDATE_EVIDENCE_REF, valid_diagnostic, valid_result_shape
 from packages.contracts.schemas import AUTO_SCHEDULE_LIMITS
 from packages.domain.generation_outcome import GENERATION_RUN_ERROR_RESULTS
@@ -312,6 +313,7 @@ def generation_created_at(db, workspace_id):
 
 def requeue_conflicted_generation(job, snapshot, search_control, *, prepared, checkpoint):
     """Continue the same run with a fresh phase, keeping the worker lease sequence monotonic."""
+    retain_usage(job, reset=True)
     job.status = 'queued'
     job.input_snapshot = snapshot
     job.resume_state, job.resume_checkpoint = prepared, checkpoint

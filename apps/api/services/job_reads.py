@@ -196,7 +196,7 @@ def checkpoint_result(result, state):
     return {**value, 'generation_outcome': generation_outcome(value)}
 
 
-def _search_seconds_column(db, source, path):
+def seconds_column(db, source, path):
     if db.get_bind().dialect.name == 'sqlite':
         # Extract JSON directly because JSON_QUOTE(JSON_EXTRACT(...)) rounds floats.
         return source.op('->', return_type=JSON)('$.' + '.'.join(path))
@@ -220,7 +220,7 @@ def legacy_generation_results(db, jobs, *, detail=False):
                      job.resume_checkpoint.is_not(None), job.status.in_(['succeeded', 'failed']))
     rows = db.execute(select(job.id, raw['status'].as_string(), raw['algorithm_version'].as_string(),
         raw['on_conflict'].as_string(), unvalidated, raw['stop_reason'].as_string(), stop['reason'].as_string(),
-        _search_seconds_column(db, raw, ('search_stop', 'search_seconds')), strict, explanation, resumable)
+        seconds_column(db, raw, ('search_stop', 'search_seconds')), strict, explanation, resumable)
         .where(tuple_(job.id, job.revision, job.attempts).in_(jobs), job.kind == 'generation',
                marker.is_(None) | marker.in_(('true', 'false')))).all()
     # A changed row cannot authorize disclosure through its earlier projection.
@@ -425,7 +425,7 @@ def _build_status_metadata_query(dialect_name, has_version):
             col = (generation_boolean(db, m.Job.read_metadata, *result_path) if sqlite
                    else generation_boolean(db, at(*result_path[:2]), *result_path[2:]))
         elif path == ('search_elapsed_seconds',):
-            col = _search_seconds_column(db, m.Job.read_metadata, result_path) if sqlite else at(*result_path)
+            col = seconds_column(db, m.Job.read_metadata, result_path) if sqlite else at(*result_path)
         else:
             col = at(*result_path)
         result_columns.append(col)

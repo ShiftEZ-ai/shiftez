@@ -63,6 +63,9 @@ def test_the_next_worker_takes_the_run_at_once_and_it_costs_no_try(h, two):
     job_id = generation_job(h)
     claim = worker.claim_pending(two('old'))
     assert worker.claim_pending(two('new')) is None  # it lives: nobody takes it
+    assert retry_write(two('old'), lambda db: worker.heartbeat_job(db, claim, {
+        'stage': 'checking', 'phase_timings': {'request_preparation_seconds': 2, 'preparation_seconds': 1},
+        'search_elapsed_seconds': 7}))
     give_up(two('old'), claim)
     row = columns(h, job_id)
     assert (row['status'], row['attempts'], row['worker_id'], row['error_code']) == ('running', 1, None, None)
@@ -72,6 +75,9 @@ def test_the_next_worker_takes_the_run_at_once_and_it_costs_no_try(h, two):
     [entry] = row['read_metadata']['attempt_history']
     assert (entry['attempt'], entry['status'], entry['worker_id'], entry['error_code']) == (1, 'handed_over', 'old', None)
     assert row['worker_id'] == 'new' and row['error_code'] is None
+    from apps.api.services.job_usage import job_usage, measurement_row
+    receipt = job_usage(measurement_row(SimpleNamespace(**row)))
+    assert (receipt.retry_count, receipt.preparation_seconds, receipt.search_seconds) == (0, 3, 7)
 
 
 @BOTH

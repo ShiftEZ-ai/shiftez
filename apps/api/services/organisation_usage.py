@@ -1,5 +1,4 @@
 """Organisation-scoped usage reads and entitlement admission."""
-from collections.abc import Mapping
 from datetime import date, datetime
 from zoneinfo import ZoneInfo
 
@@ -7,11 +6,13 @@ from sqlalchemy import func, literal, null, select
 
 from packages.domain.entitlements import JOB_RESOURCES, evaluate_admission, quota_value, resource_for_job
 from packages.domain.time import aware, local_midnight
-from packages.domain.usage import JobUsage, summarise_usage
+from packages.domain.usage import summarise_usage
 
 from .. import models as m
 from ..db import bind_organisation
 from . import billing
+from .job_reads import seconds_column
+from .job_usage import MEASUREMENTS, job_usage
 
 
 def _organisation(db, organisation_id: str, *, lock=False):
@@ -39,21 +40,6 @@ def _period(organisation, subscription, starts: date | None, ends: date | None, 
     return starts, ends
 
 
-def _queue_seconds(row) -> float | None:
-    started = row.started_at if row.attempts <= 1 else None
-    if isinstance(row.history, list):
-        for entry in row.history:
-            if isinstance(entry, Mapping) and entry.get('attempt') == 1 and entry.get('started_at'):
-                started = entry['started_at']
-                break
-    if started is None:
-        return None
-    try:
-        return max(0.0, (aware(started) - aware(row.created_at)).total_seconds())
-    except (TypeError, ValueError):
-        return None
-
-
 def _receipts(model, organisation, starts, ends, *columns):
     return select(*columns).select_from(model).join(m.Department, m.Department.id == model.department_id).where(
         m.Department.organisation_id == organisation.id,
@@ -73,20 +59,16 @@ def organisation_usage(db, organisation_id: str, *, starts: date | None = None, 
     job, ai = m.Job, m.ScoreCheckExtractionJob
     regular = _receipts(job, organisation, starts, ends,
         job.id, job.kind, job.status, job.attempts, job.created_at, job.started_at,
-        job.read_metadata['attempt_history'].label('history'),
-        job.result[('phase_timings', 'request_preparation_seconds')].label('preparation'),
-        job.result['search_elapsed_seconds'].label('search'), literal(False).label('ai'))
+        *(seconds_column(db, getattr(job, column), path).label(name)
+          for name, (column, *path) in MEASUREMENTS.items()), literal(False).label('ai'))
     readings = _receipts(ai, organisation, starts, ends,
         ai.id, literal('score_check'), ai.state, literal(1), ai.created_at, ai.started_at,
-        null(), null(), null(), literal(True))
+        *(null() for _ in MEASUREMENTS), literal(True))
     receipts = regular.union_all(readings).subquery()
     total = db.scalar(select(func.count()).select_from(receipts))
     rows = db.execute(select(receipts).order_by(
         receipts.c.created_at, receipts.c.id, receipts.c.ai).offset(offset).limit(limit))
-    summary = summarise_usage(
-        JobUsage(job_id=f'{row.ai}:{row.id}', kind=row.kind, status=row.status, attempts=row.attempts,
-                 queue_seconds=_queue_seconds(row), preparation_seconds=row.preparation, search_seconds=row.search,
-                 recorded_at=row.created_at) for row in rows)
+    summary = summarise_usage(job_usage(row) for row in rows)
     return {**summary, 'period': {'starts_on': starts.isoformat(), 'ends_on': ends.isoformat()},
             'pagination': {'limit': limit, 'offset': offset, 'total': total, 'has_more': offset + limit < total}}
 

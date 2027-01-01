@@ -31,6 +31,7 @@ from apps.api.services import last_word
 from apps.api.services.archive_effect import on_final, withheld
 from apps.api.services.common import may_name_swap
 from apps.api.services.hand_over import entry_of as handed_over_entry, handed_over_since, noted as with_hand_over
+from apps.api.services.job_usage import retain_usage
 from apps.api.services.notifications import answer_due, asks_answer
 from apps.api.services.organisation_pause import not_paused
 from apps.api.services.recovery_wait import KEY as RECOVERY_WAIT, recovery_wait
@@ -1839,6 +1840,7 @@ def recover_job(db, old):
     log.log(logging.INFO if handed else logging.WARNING, 'job_taken_over' if handed else 'job_worker_lost', extra={
         'job_id': old.id, 'kind': old.kind, 'stage': progress_stage(old.progress), 'attempt': old.attempts, 'worker_id': last_worker})
     if old.kind == generation_sequence.KIND:
+        retain_usage(old, reset=False)
         base = tries_base(old)
         if old.attempts - base - handed_over_since(noted, base) < 3:
             old.status = 'queued'
@@ -1885,6 +1887,8 @@ def recover_job(db, old):
         if refusal:
             refuse_generation_attempt(db, old, refusal, release=expired_release)
             return
+    if old.kind == "generation":
+        retain_usage(old, reset=False)
     old.status = "queued" if attempts_left(old) else "failed"
     given_up = old.kind == 'generation' and old.status == 'failed'
     old.error_code = None if handed else 'WORKER_ATTEMPTS_USED' if given_up else 'WORKER_LEASE_EXPIRED'

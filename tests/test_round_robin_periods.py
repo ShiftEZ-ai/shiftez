@@ -1,5 +1,7 @@
 """Period supervision counts trainee attendances across eligible supervisors."""
 
+import json
+
 import pytest
 
 from packages.contracts.schemas import PolicyDefinition, TypeDefinition
@@ -15,9 +17,9 @@ def _policy(data, rule, severity='mandatory', **scope):
             'starts_on': '2020-01-01', 'ends_on': None, 'definition': definition.model_dump(mode='json')}
 
 
-def _rounds(within='rota', severity='mandatory', *, days=2, mode='round_robin', **settings):
-    data = _rich_department(n_people=4, n_days=days, shifts_per_day=1, include_rot_leave=False)
-    first, second, trainee, other = data['people']
+def _rounds(within='rota', severity='mandatory', *, days=2, mode='round_robin', supervisors=2, **settings):
+    data = _rich_department(n_people=supervisors + 2, n_days=days, shifts_per_day=1, include_rot_leave=False)
+    first, second, *others, trainee, other = data['people']
     rank, skill = _id('trainee'), _id('supervision')
     data['categories'][rank] = {'id': rank, 'active': True}
     data['capabilities'][skill] = {'id': skill, 'active': True}
@@ -26,7 +28,7 @@ def _rounds(within='rota', severity='mandatory', *, days=2, mode='round_robin', 
             row['category_id'] = rank
     data['grants'] = [{'id': _id(pid), 'person_id': pid, 'capability_id': skill, 'service_id': None,
                        'department_id': data['department']['id'], 'starts_on': '2020-01-01'}
-                      for pid in (first, second)]
+                      for pid in (first, second, *others)]
     definition = TypeDefinition(requirements=[{'minimum': 1, 'maximum': 4}], supervision={
         'trainee_category_ids': [rank], 'capability_id': skill,
         'trainees_per_supervisor': None, 'require_pairing': True,
@@ -58,8 +60,7 @@ def test_repeat_trainee_counts_once_per_session(within, severity):
         'trainees': 2, 'supervisors': 2, 'assigned': 2, 'missing': 0,
         'actual': {first: 2, second: 0}, 'eligible_supervisors': sorted([first, second]),
         'maximum': 2, 'minimum': 0, 'maximum_gap': 1, 'reason': 'imbalance',
-        'ineligible_trainee_ids': [], 'expected': {first: 1, second: 1},
-        'expected_maximum': 1, 'expected_minimum': 1, 'rule_severity': severity, 'rule_strength': 'medium',
+        'ineligible_trainee_ids': [], 'rule_severity': severity, 'rule_strength': 'medium',
     }
     data['shifts'][1]['participants'][-1]['supervisor_person_id'] = second
     assert evaluate(data)['findings'] == []
@@ -75,7 +76,7 @@ def test_absent_supervisors_leave_each_occurrence_unpaired():
     assert finding['severity'] == 'error'
     assert detail['reason'] == 'unpaired'
     assert detail['assigned'] == 0 and detail['missing'] == 2
-    assert detail['eligible_supervisors'] == [] and detail['actual'] == detail['expected'] == {}
+    assert detail['eligible_supervisors'] == [] and detail['actual'] == {}
 
 
 @pytest.mark.parametrize('within', ['session', 'calendar_week', 'week', 'rota'])
@@ -100,21 +101,20 @@ def test_period_compares_attending_supervisors_even_when_eligibility_changes():
     data['shifts'][0]['participants'].pop(1)
     [finding] = evaluate(data)['findings']
     assert finding['detail']['actual'] == {first: 2, second: 0}
-    assert finding['detail']['expected'] == {first: 1, second: 1}
     assert finding['detail']['reason'] == 'imbalance'
     data['shifts'][1]['participants'][-1]['supervisor_person_id'] = second
     assert evaluate(data)['findings'] == []
 
 
-def test_unavoidable_gap_uses_only_attended_sessions_for_expected_loads():
+def test_limited_attendance_reports_only_observed_imbalance():
     data = _rounds(days=4)
     first, second, *_ = data['people']
     for shift in data['shifts'][1:]:
         shift['participants'].pop(1)
     [finding] = evaluate(data)['findings']
-    assert finding['detail']['reason'] == 'infeasible_imbalance'
+    assert finding['detail']['reason'] == 'imbalance'
     assert finding['detail']['actual'] == {first: 4, second: 0}
-    assert finding['detail']['expected'] == {first: 3, second: 1}
+    assert 'expected' not in finding['detail']
 
 
 def test_period_tie_break_and_affected_sessions_are_independent_of_input_order():
@@ -124,7 +124,7 @@ def test_period_tie_break_and_affected_sessions_are_independent_of_input_order()
     data['people'][second]['display_name'] = 'A'
     [finding] = evaluate(data)['findings']
     assert finding['detail']['eligible_supervisors'] == [second, first]
-    assert finding['detail']['expected'] == {first: 1, second: 2}
+    assert list(finding['detail']['actual'].items()) == [(second, 0), (first, 3)]
     data['shifts'].reverse()
     for shift in data['shifts']:
         shift['participants'].reverse()
@@ -185,7 +185,7 @@ def test_capacity_and_permitted_overflow_apply_to_each_session(overflow):
     data['policies'].append(_policy(data, limit))
     [spread] = evaluate(data)['findings']
     assert spread['detail']['reason'] == 'imbalance'
-    assert spread['detail']['expected'] == {first: 2, second: 2}
+    assert spread['detail']['actual'] == {first: 4, second: 0}
     for shift in data['shifts'][2:]:
         shift['participants'][-1]['supervisor_person_id'] = second
     assert evaluate(data)['findings'] == []
@@ -201,3 +201,39 @@ def test_capacity_and_permitted_overflow_apply_to_each_session(overflow):
     assert finding['detail']['scheduled'] == 2 and finding['detail']['maximum'] == 1
     if overflow:
         assert finding['detail']['permitted_maximum'] == 2
+
+
+def test_imbalanced_turns_do_not_imply_a_balanced_rota_is_impossible():
+    data = _rounds(days=6, supervisors=4, tie_breaker='display_name')
+    a, b, c, d, trainee, _ = data['people']
+    duties = sorted(data['shifts'], key=lambda s: s['id'])
+    for shift, attending, paired in zip(duties, [[b], [a, b], [a], [a], [c, d], [c, d]],
+                                        [b, b, a, a, c, c], strict=True):
+        place(data, shift['id'], [*attending, {'person_id': trainee, 'supervisor_person_id': paired}])
+    check = evaluate(data)
+    assert not check['valid']
+    [finding] = check['findings']
+    assert finding['detail']['actual'] == {a: 2, b: 2, c: 2, d: 0}
+    assert finding['detail']['reason'] == 'imbalance'
+    assert finding['message'] == 'Selected members do not meet the mandatory round-robin supervision rule'
+    assert json.loads(json.dumps(finding)) == finding
+    duties[-1]['participants'][-1]['supervisor_person_id'] = d
+    assert evaluate(data)['findings'] == []
+
+
+def test_period_never_proposes_a_split_that_breaks_a_session_limit():
+    data = _rounds()
+    a, b, trainee, other = data['people']
+    data['policies'].append(_policy(data, {'kind': 'supervision_limit', 'mode': 'capacity', 'maximum': 1},
+                                     person_id=a))
+    for shift, attending in zip(data['shifts'], [[a, b], [b]], strict=True):
+        place(data, shift['id'], [*attending, {'person_id': trainee, 'supervisor_person_id': attending[0]},
+                                  {'person_id': other, 'supervisor_person_id': b}])
+    [finding] = evaluate(data)['findings']
+    assert finding['severity'] == 'error' and finding['detail']['actual'] == {a: 1, b: 3}
+    assert not {'expected', 'expected_minimum', 'expected_maximum'} & finding['detail'].keys()
+    data['shifts'][0]['participants'][-1]['supervisor_person_id'] = a
+    [limit] = evaluate(data)['findings']
+    assert limit['code'] == 'SUPERVISOR_SCOPED_CAPACITY' and limit['severity'] == 'error'
+    data['policies'].pop()
+    assert evaluate(data)['findings'] == []

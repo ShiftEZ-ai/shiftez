@@ -37,8 +37,10 @@ from .patterns import SHAPE_KINDS
 from .weekends import presence_weekends
 from .recurrence import inactive, series_definition, usual_assignee_ids, with_series_state
 from .overlap import evaluate_overlaps, overlap_pair_keys, stands_on
-from .supervision_levelling import (levelled_finding, round_robin_finding, session_spread_groups,  # noqa: E501
-                                    session_spread_policies, spread_gap, spread_policy_key, spread_tie_key)  # noqa: E501
+from .supervision_levelling import (
+    levelled_finding, round_robin_finding, round_robin_violation, session_spread_groups,
+    session_spread_policies, spread_gap, spread_policy_key, spread_tie_key,
+)
 from .generation_scope import pooled_anchor, selected_session_ids
 from .staffing_combinations import CODE as STAFFING_COMBINATION_TARGET, membership_classes, rank_and_shortfall
 from .request_leave_provenance import UNAVAILABLE_SAFE_MESSAGE, UNRESOLVED_SAFE_MESSAGE, effective_status
@@ -4055,18 +4057,20 @@ def weekly_spread_findings(data, shifts, focus, policies, add, check, *, selecte
             data, shifts, focus, policies, people_at, lambda *_: 1,
             lambda sid, tid, pid: int(assignments.get((sid, tid)) == pid), check, touched=touched):
         if policy['definition']['rule'].get('mode') == 'round_robin':
-            # Count each (session, trainee) once across all attending eligible supervisors.
-            # Profiles describe session eligibility and limits, never a cap on period totals.
-            eligible = {occurrence: holders.keys() for _, holders, occurrence in opportunities}
-            supervisors = {pid for holders in eligible.values() for pid in holders}
-            paired = {occurrence: pid for pid in supervisors for occurrence, term in loads[pid].items() if term}
-            tie_breaker = {pid: spread_tie_key(policy, data.get('people', {}).get(pid, {'person_id': pid}))
-                           for pid in supervisors}
-            detail = round_robin_finding(eligible.keys(), supervisors, paired, eligible=eligible,
-                                         tie_breaker=tie_breaker)
+            # Opportunities already contain one turn per (session, trainee).
+            # A period total cannot prove that a different pairing respects each session's limits.
+            supervisors = {pid for _, holders, _ in opportunities for pid in holders}
+            people = data.get('people', {})
+            ordered = sorted(supervisors, key=lambda pid: spread_tie_key(policy, people.get(pid, {'person_id': pid})))
+            actual = dict.fromkeys(ordered, 0)
+            for _, holders, occurrence in opportunities:
+                pid = assignments.get(occurrence)
+                if pid in holders:
+                    actual[pid] += 1
+            detail = round_robin_violation(len(opportunities), actual)
             if detail:
                 mandatory = policy['definition']['severity'] == 'mandatory'
-                message = ('Selected members cannot satisfy mandatory round-robin supervision' if mandatory
+                message = ('Selected members do not meet the mandatory round-robin supervision rule' if mandatory
                            else 'Selected members do not meet the round-robin supervision target')
                 add('SUPERVISION_LEVEL', message, pooled_anchor(sessions, selected, focus),
                     a=start, b=end, rule=policy, severity='error' if mandatory else 'warning',

@@ -1,6 +1,7 @@
 """Scheduled metrics only. No attendance or completed-overtime inference."""
 
 from .recurrence import inactive
+from .request_leave_provenance import UNAVAILABLE_SAFE_MESSAGE
 from .supervision_teams import own_and_paired, session_supervision_summary, shown_role, staff_place, team_order
 from .time import now as clock_now
 from collections import Counter, defaultdict
@@ -275,7 +276,7 @@ def _print_findings_section(snapshot, findings, visible_shift_ids, lo, hi, zone,
         code = str(finding.get('code') or '')
         reason = str(finding.get('message') or code)
         if code == 'UNAVAILABLE':
-            reason = 'Known unavailability overlaps the scheduled participation; no private reason is disclosed'
+            reason = UNAVAILABLE_SAFE_MESSAGE
         version = finding.get('rule_version')
         version_text = f'v{version}' if isinstance(version, int) and version >= 1 else '—'
         scope_parts = []

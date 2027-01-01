@@ -48,7 +48,7 @@ def read_file(data, filename, sheet=None, person_column=None):
 
 
 def findings(db, actor, items, *, list_overlaps=True):
-    """Find exact duplicates and prior retractions using one department-scoped read."""
+    """Find exact duplicates and prior retractions using batched department-scoped reads."""
     require_permission(actor, 'availability.import')
     if not items:
         return []
@@ -60,14 +60,18 @@ def findings(db, actor, items, *, list_overlaps=True):
     types = leave_types.catalogue(db, actor.department_id)
     type_by_id = {row['id']: row for row in types}
     starts, ends = min(item.start for item in items), max(item.end for item in items)
-    A = m.Availability
+    A, R = m.Availability, m.RequestRecord
+    exact, previous, active = set(), {}, defaultdict(list)
     rows = []
     for batch in chunked_ids(people, db=db):
         rows.extend(db.execute(select(A.id, A.revision, A.person_id, A.start, A.end, A.leave_type_id, A.leave_type,
             A.retracted, availability._decision_time('availability').label('retracted_at')).where(
             A.department_id == actor.department_id, A.person_id.in_(batch), A.kind.in_(leave_types.LEAVE_KINDS),
             A.start < ends, A.end > starts, availability.visible_record_clause()).order_by(A.start, A.id)))
-    exact, previous, active = set(), {}, defaultdict(list)
+        pending = db.execute(select(R.person_id, R.leave_type_id, R.start, R.end).where(
+            R.department_id == actor.department_id, R.person_id.in_(batch),
+            R.kind == 'leave', R.status == 'submitted', R.start < ends, R.end > starts))
+        exact.update((row.person_id, row.leave_type_id, aware(row.start), aware(row.end)) for row in pending)
     legacy_types = {}
     zone = ZoneInfo(db.get(m.Organisation, actor.organisation_id).timezone)
     show_type = db.get(m.Department, actor.department_id).leave_reason_display != 'none'

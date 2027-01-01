@@ -54,6 +54,27 @@ def test_qualification_matches_fresh_evidence_across_duty_modes_and_dates(view):
     assert data == original
 
 
+@pytest.mark.parametrize('extra_first', [False, True])
+@pytest.mark.unit
+def test_setup_memo_separates_revisions_and_reuses_the_effective_mode(extra_first):
+    from tests.test_qualification_mode import PERSON, inputs, revisions
+
+    data = revisions(extra_first=extra_first, mode='regular')
+    first, second = data['shifts']
+    second.update(start=first['start'], end=first['end'])
+    view = EvaluationSnapshot({**data, '_qualification_failures_cache': {}})
+    duties = [inputs(data, duty) for duty in (first, second)]
+    for args in duties * 2:
+        assert validation.qualified(view, PERSON, *args) is (not args[1]['extra_cover'])
+    for duty, definition, a, b in duties:
+        setup = validation._qualification_setup(view, duty, definition)
+        overtime = {**duty, 'overtime': True}
+        assert not validation.qualified(view, PERSON, overtime, definition, a, b)
+        # An explicit overtime booking on extra cover still asks for the same grant.
+        booked = validation._qualification_setup(view, overtime, definition)
+        assert (booked is setup) is definition['extra_cover']
+
+
 @pytest.mark.parametrize('department', [None, '', '  ', 42])
 @pytest.mark.unit
 def test_unusable_department_never_inherits_authority_from_workspace(department):

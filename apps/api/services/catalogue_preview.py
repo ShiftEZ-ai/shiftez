@@ -20,7 +20,7 @@ from packages.domain.time import aware, local_midnight
 from packages.domain.validation import evaluate
 from packages.domain.finding_causes import COVERAGE_CODES
 from packages.domain.finding_identity import finding_key, finding_index, recited_findings
-from .common import CATALOGUES, PROGRAMME_CATALOGUES, neutral_rota_name, scoped
+from .common import CATALOGUES, PROGRAMME_CATALOGUES, neutral_rota_names, scoped
 from .catalogue import CatalogueWrite, enrolment_access, programme_write_access, with_code, write_catalogue
 from .credential_impact import coverage, eligibility_losses
 from .test_classification import is_test_identity
@@ -389,11 +389,12 @@ def build_preview(engine, prepared):
         memo = baseline_rows(db)
         cover_only = prepared['cover_only']
         publications = publication_ids(db, replayed) if prepared['cover_at'] is not None else {}
+        names = neutral_rota_names(db, {wid: w.name for wid, (w, _) in replayed.items()})
         for ident, previous in before.snapshots.items():
             _require_current(ident in replayed)
             w, baseline = replayed[ident]
             memo[(ident, w.revision)] = baseline
-            workspaces.append({"workspace_id": w.id, "name": w.name, "status": w.status, "before": previous,
+            workspaces.append({"workspace_id": w.id, "name": names[w.id], "status": w.status, "before": previous,
                 "publication_id": publications.get(w.id),
                 "after": domain_snapshot(db, w, operational=True, current_openings=True,
                                          shared_inputs=shared,
@@ -416,7 +417,7 @@ def lost_cover(workspace, new, introduced, at, *, person_id=None, rank=False):
                    if (new[key]['severity'] == 'error' or new[key]['code'] == 'OVERTIME_NOT_ALLOWED')
                    and (rank or new[key]['code'] in COVER_FINDINGS)
                    and (person_id is None or new[key].get('person_id') in (None, person_id))}
-    reference = {'workspace_id': workspace['workspace_id'], 'rota_name': neutral_rota_name(workspace['name']),
+    reference = {'workspace_id': workspace['workspace_id'], 'rota_name': workspace['name'],
                  'status': workspace['status']}
     if workspace.get('publication_id'):
         reference['publication_id'] = workspace['publication_id']

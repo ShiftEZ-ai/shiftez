@@ -1,11 +1,12 @@
 from copy import deepcopy
+import time
 
 import pytest
 
 from packages.contracts.rule_catalogue import RULE_CATALOGUE_V2, entry_kinds
 from packages.contracts.schemas import CatalogueRule, NEVER_OVERRIDDEN
+from packages.domain import cp_sat, solver_summary
 from packages.domain.conditions import active_rules
-from packages.domain.cp_sat import generate
 from packages.domain.fill_priority import allocation_tier
 from packages.domain.generation import MANIFEST as GENERATION_LIMITS, allocation_settings
 from packages.domain.recurrence import absence_closure_policy_for
@@ -154,11 +155,16 @@ def check_outcomes(h, size, record_property, seed=0):
     assert closure['policy_id'] == ids['absence_closure'] and closure['allow_closure'] and not closure['auto_close']
     assert absence_closure_policy_for(expansion, night) is None
 
-    result = generate(data, spec['expect']['search_seconds'], workers=1)
+    result = cp_sat.generate(data, spec['expect']['search_seconds'], workers=1)
     record_property('golden_solver_status', result['solver_status'])
     record_property('golden_solver_timings', str(result.get('phase_timings')))
+    record_property('people', len(data['people']))
+    record_property('sessions', len(sessions))
+    record_property('policies', len(data['policies']))
     assert result['solver_status'] in spec['expect']['statuses'], (size, result['status'], result.get('phase_timings'))
     assert result['status'] == 'candidate_feasible', result['status']
+    assert result['additions']
+    record_property('additions', len(result['additions']))
     after = apply(data, result)
     arrival = day(spec['people']['p015']['first_day'])
     departure = day(spec['people']['p016']['last_day'])
@@ -183,6 +189,7 @@ def check_outcomes(h, size, record_property, seed=0):
         assert replay['ids'] == ids
         assert replay['input_sha256'] == receipt['input_sha256']
         assert replay['workspace']['revision'] == receipt['workspace']['revision']
+    return result, len(effective)
 
 
 @pytest.mark.parametrize('seed', [0, 7])
@@ -191,6 +198,52 @@ def test_micro_department(cp_sat_engine, seed, record_property):
 
 
 @pytest.mark.cpu_budget
-@pytest.mark.parametrize('size', ['medium', 'department', 'stress'])
-def test_scale_department(pg, size, record_property):
-    check_outcomes(pg, size, record_property)
+@pytest.mark.parametrize('size', ['micro', 'medium', 'department', 'stress'])
+def test_scale_department(pg, size, record_property, monkeypatch):
+    # Time the real solve once. Preparation also calls evaluate, but only the
+    # solution check receives the coverage reconciliation callback.
+    evaluate_solution = cp_sat.evaluate
+    run_receipt = cp_sat._run_receipt
+    checks_started = None
+    phases = {}
+
+    def timed(name, operation, *args, **kwargs):
+        wall, cpu = time.perf_counter(), time.process_time()
+        result = operation(*args, **kwargs)
+        phases.setdefault(name, []).append((time.perf_counter() - wall, time.process_time() - cpu))
+        return result
+
+    def check(data, *args, **kwargs):
+        if '_on_scoped_cover_gap' in data:
+            return timed('post_solve', evaluate_solution, data, *args, **kwargs)
+        return evaluate_solution(data, *args, **kwargs)
+
+    def capture_receipt(snapshot, result, control, *args, **kwargs):
+        nonlocal checks_started
+        receipt = run_receipt(snapshot, result, control, *args, **kwargs)
+        # The outer run issues its receipt last, even if it attempted a nested repair.
+        checks_started = control.context.get('checks_started_seconds')
+        return receipt
+
+    def instrument(module, attribute, phase):
+        original = getattr(module, attribute)
+        monkeypatch.setattr(module, attribute, lambda *a, **kw: timed(phase, original, *a, **kw))
+
+    instrument(cp_sat, 'generate', 'generate')
+    instrument(cp_sat, '_prepare', 'prepare')
+    instrument(solver_summary, 'summarise', 'summary')
+    monkeypatch.setattr(cp_sat, 'evaluate', check)
+    monkeypatch.setattr(cp_sat, '_run_receipt', capture_receipt)
+    result, effective_rules = check_outcomes(pg, size, record_property)
+    assert {'generate', 'prepare', 'post_solve'} <= phases.keys()
+    record_property('effective_rules', effective_rules)
+    record_property('search_budget_seconds', result['time_limit_seconds'])
+    record_property('search_seconds', result['phase_timings']['search_seconds'])
+    # Both offsets use the solver's monotonic start. This includes the scoped
+    # post_solve evaluate call, summary and finalisation through the receipt.
+    assert checks_started is not None and 0 <= checks_started <= result['elapsed_seconds']
+    record_property('post_solve_total_wall_seconds', result['elapsed_seconds'] - checks_started)
+    for name, samples in phases.items():
+        record_property(f'{name}_calls', len(samples))
+        record_property(f'{name}_wall_seconds', sum(wall for wall, _ in samples))
+        record_property(f'{name}_cpu_seconds', sum(cpu for _, cpu in samples))

@@ -9791,6 +9791,15 @@ class SeriesReconcile(Schema):
     reason: Reason
 
 
+TRAINING_YEAR_LIMITS = {"max_year": 99, "max_periods": 100}
+
+
+class TrainingYearPeriod(Schema):
+    year: int = Field(strict=True, ge=1, le=TRAINING_YEAR_LIMITS["max_year"])
+    starts_on: date
+    ends_on: date
+
+
 class ProgrammeMembershipInput(Schema):
     person_id: ID
     programme_id: ID = Field(json_schema_extra={"bulk": True})
@@ -9799,6 +9808,8 @@ class ProgrammeMembershipInput(Schema):
     # An external rotator: a trainee from another programme (named in home_programme), managed here by the programme lead.
     external: bool = False
     home_programme: str = Field(default="", max_length=160)
+    # Display only. Gaps, repeated years and changes within one enrolment are intentional.
+    training_years: list[TrainingYearPeriod] = Field(default_factory=list, max_length=TRAINING_YEAR_LIMITS["max_periods"])
 
     @model_validator(mode="after")
     def valid_dates(self):
@@ -9806,6 +9817,14 @@ class ProgrammeMembershipInput(Schema):
             raise ValueError("End must follow start")
         if self.external != bool(self.home_programme):
             raise ValueError("External rotators need a home programme; internal memberships have none")
+        self.training_years = sorted(self.training_years, key=lambda period: period.starts_on)
+        previous_end = self.starts_on
+        for period in self.training_years:
+            if not self.starts_on <= period.starts_on < period.ends_on <= self.ends_on:
+                raise ValueError(f"Training year {period.year} needs ordered dates inside the membership")
+            if period.starts_on < previous_end:
+                raise ValueError(f"Training year {period.year} overlaps another training year on {period.starts_on}")
+            previous_end = period.ends_on
         return self
 
 
@@ -14847,6 +14866,8 @@ for _field in {entry['legacy_field'] for entry in DEFAULT_CONTACT_TYPES}:
     BULK_COLLECTIONS['people']['fields'].pop(_field, None)
 # The person edit form owns test classification. It is absent from generic table filters and exports.
 BULK_COLLECTIONS['people']['columns'].pop('is_test')
+# Nested periods belong to the membership editor, not a generic multiple-choice filter.
+BULK_COLLECTIONS['programme_memberships']['columns'].pop('training_years')
 BULK_COLLECTIONS['people']['children'] = ('eligibilities', 'grants', 'memberships', 'programme_memberships',
     'availability', 'policy_lines', 'scheduling_facts', 'recurring_series', 'mentorships', 'rotations', 'exceptions')
 BULK_COLLECTIONS['people']['actions'].update({name: {'kind': kind, 'destructive': False,
@@ -15014,6 +15035,8 @@ def _bulk_action_fields(key, name, action):
         exclude.add('reply')  # how much the answer holds is the caller's, never a value to choose
     if key == 'people':
         exclude.add('person_id')
+    if cls is ProgrammeMembershipInput:
+        exclude.add('training_years')
     if key in {'sessions', 'issues'}:
         exclude.update({'workspace_id', 'shift_id', 'shift_ids', 'keys'})
     if kind == 'availability.record':

@@ -813,6 +813,12 @@ select{--caret-left:linear-gradient(to top right,transparent calc(50% - 1px),var
 .form-grid>:is(.notice,fieldset.multi-field,.form-grid,.actions,.duty-preview){grid-column:1/-1}
 .form-grid>.notice{margin:0}
 .form-grid>.button{grid-column:1/-1;justify-self:start}
+.training-period{display:grid;grid-template-columns:9rem minmax(0,1fr) auto;gap:var(--space-3);align-items:end}
+.training-period>.date-range{grid-column:auto}
+@media(max-width:720px){
+  .training-period{grid-template-columns:minmax(0,1fr) auto}
+  .training-period>.date-range{grid-column:1/-1;grid-row:2}
+}
 .form-section{grid-column:1/-1;padding:var(--space-4);border:1px solid var(--line);border-radius:var(--r-lg);background:var(--subtle)}
 .form-section h3{margin-bottom:var(--space-1)}
 .form-section-head{display:flex;align-items:center;gap:var(--space-1);margin-bottom:var(--space-1)}  /* the About button sits beside the h3, outside its name */

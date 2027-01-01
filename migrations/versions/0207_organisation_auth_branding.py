@@ -2,11 +2,11 @@
 from alembic import op
 import sqlalchemy as sa
 
-revision = "0200_organisation_auth_branding"
-down_revision = "0196_capacity_slot_closures"
+revision = "0207_organisation_auth_branding"
+down_revision = "0198_audit_envelope"
 branch_labels = depends_on = None
 SAFETY_CLASS = "destructive"
-DESTRUCTIVE_REVIEWED = "Creates empty tenant override and discovery relations and adds a nullable flow tenant key. Existing singleton settings and rows are preserved, with row-level security on tenant-owned override relations."
+DESTRUCTIVE_REVIEWED = "Creates empty tenant override and discovery relations and adds a nullable flow scope digest. Existing singleton settings and rows are preserved, with row-level security on tenant-owned override relations."
 
 
 def _rls(table):
@@ -49,14 +49,14 @@ def upgrade():
         sa.Column("verified_at", sa.DateTime(timezone=True), nullable=False),
     )
     op.create_index("ix_organisation_auth_domains_organisation", "organisation_auth_domains", ["organisation_id"], unique=True)
-    if op.get_bind().dialect.name == "sqlite":
-        op.execute("ALTER TABLE oidc_flows ADD COLUMN organisation_id VARCHAR(36) REFERENCES organisations(id)")
-    else:
-        op.add_column("oidc_flows", sa.Column("organisation_id", sa.String(36), sa.ForeignKey("organisations.id")))
-    op.create_index("ix_oidc_flows_organisation_id", "oidc_flows", ["organisation_id"])
+    op.add_column("oidc_flows", sa.Column("scope_hash", sa.String(64)))
     if op.get_bind().dialect.name == "postgresql":
-        for table in ("organisation_auth_configurations", "organisation_branding"):
+        for table in ("organisation_auth_configurations", "organisation_branding", "organisation_auth_domains"):
             _rls(table)
+        op.execute("""
+            CREATE POLICY verified_login ON organisation_auth_domains FOR SELECT
+            USING (hostname = current_setting('rota.login_host', true))
+        """)
 
 
 def downgrade():

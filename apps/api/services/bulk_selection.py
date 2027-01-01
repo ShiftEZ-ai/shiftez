@@ -159,7 +159,7 @@ def _base_query(db, actor, collection):
         from apps.api.settings import Settings
         from .access import sign_in_identities
         settings = db.get_bind().get_execution_options().get("rota_write_settings") or Settings()
-        query = query.where(sign_in_identities(actor, settings))
+        query = query.where(sign_in_identities(db, actor, settings))
     elif cls is m.Shift:
         query = query.join(m.Workspace).where(m.Workspace.department_id == actor.department_id)
     elif cls is m.Notification:

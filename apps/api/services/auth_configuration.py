@@ -16,6 +16,11 @@ SINGLETON = "environment"
 SECRET_CONTEXT = "auth-configuration:oidc-client-secret:v1"
 
 
+def audit_target(db):
+    owner = settings_owner(db)
+    return SINGLETON if owner == 'legacy' else owner
+
+
 def configuration(db, *, lock=False):
     owner = settings_owner(db)
     if not owner:
@@ -26,7 +31,7 @@ def configuration(db, *, lock=False):
     return db.scalar(query.with_for_update().execution_options(populate_existing=True) if lock else query)
 
 
-def _origin(db, settings):
+def public_origin(db, settings):
     owner = db.info.get("rota_organisation_id")
     host = login_host(db, owner) if owner else None
     return "https://" + host if host else settings.public_origin
@@ -133,7 +138,7 @@ def status(db, actor, settings):
     require_shared_settings(db, actor)
     row = configuration(db)
     return s.AuthConfigStatus(**_settings(row).model_dump(), revision=row.revision if row else 0,
-                              redirect_uri=_origin(db, settings) + "/auth/callback",
+                              redirect_uri=public_origin(db, settings) + "/auth/callback",
                               client_secret_set=bool(row and row.secret_ciphertext),
                               key_configured=bool(settings.fmuc_data_key), can_undo=bool(row and row.previous)).model_dump(mode="json")
 
@@ -167,7 +172,7 @@ def remove_identity_bindings(db, actor, identity_ids, reason):
 def effective(db, settings, *, secret=False):
     row = configuration(db)
     config = _settings(row)
-    origin = _origin(db, settings)
+    origin = public_origin(db, settings)
     client_secret = ""
     if secret and row and row.secret_ciphertext:
         try:

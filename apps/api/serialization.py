@@ -331,6 +331,7 @@ _RECORD_EXCLUSIONS = {
     'mailbox_oauth_flows': ('encrypted_refresh_token', 'encrypted_verifier', 'state_hash'),
     'integration_credentials': ('token_ciphertext',),
     'auth_configuration': ('secret_ciphertext', 'previous'),
+    'organisation_auth_configurations': ('secret_ciphertext', 'previous'),
     'accounts': ('username_normalized', 'email_normalized'),
     'identities': ('subject_normalized',),
     'ai_provider_profiles': ('key_ciphertext',),

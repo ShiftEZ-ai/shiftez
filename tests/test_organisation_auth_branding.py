@@ -9,7 +9,9 @@ from sqlalchemy.exc import DBAPIError
 
 from apps.api import models as m, oidc
 from apps.api.db import bind_organisation, transaction
-from apps.api.services import auth_configuration
+from apps.api.data_crypto import decrypt_secret, encrypt_secret
+from apps.api.serialization import record
+from apps.api.services import auth_configuration, email_messages
 from packages.contracts import schemas as s
 from .conftest import TEST_PASSWORD
 from .test_branding_configuration import names, upload
@@ -20,8 +22,20 @@ from .test_signin_config import PATH, SECRET, payload, provider
 FIRST, SECOND = "https://first.example", "https://second.example"
 
 
+def test_secrets_are_scoped_and_excluded_from_generic_records():
+    from types import SimpleNamespace
+    settings = SimpleNamespace(fmuc_data_key="00" * 32)
+    row = m.OrganisationAuthConfiguration(organisation_id="first", previous={"secret_ciphertext": "old"})
+    other = m.OrganisationAuthConfiguration(organisation_id="second")
+    row.secret_ciphertext = encrypt_secret(SECRET, auth_configuration._context(row), settings)
+    assert decrypt_secret(row.secret_ciphertext, auth_configuration._context(row), settings) == SECRET
+    with pytest.raises(RuntimeError, match="cannot be decrypted"):
+        decrypt_secret(row.secret_ciphertext, auth_configuration._context(other), settings)
+    assert {"previous", "secret_ciphertext"}.isdisjoint(record(row))
+
+
 @pytest.fixture
-def routed(tenants, monkeypatch):
+def routed(tenants):
     h, owner, other, sibling = tenants
     object.__setattr__(h.settings, "fmuc_data_key", "00" * 32)
     with transaction(owner, write=True) as db:
@@ -39,6 +53,7 @@ def routed(tenants, monkeypatch):
 def test_scoped_admin_test_reset_undo_and_runtime_rls(routed, monkeypatch):
     h, _, other, _ = routed
     a, b = h.client("admin"), h.client(OTHER + "admin")
+    assert h.client("coordinator").get(PATH).status_code == 403
     initial = b.get(PATH).json()
     assert initial["institutional_bindings"] == [] and not initial["client_secret_set"] and not initial["can_undo"]
     assert initial["issuer"] == "" and initial["redirect_uri"] == SECOND + "/auth/callback"
@@ -46,7 +61,7 @@ def test_scoped_admin_test_reset_undo_and_runtime_rls(routed, monkeypatch):
     saved = a.put(PATH, json=provider(h, client_secret=SECRET))
     assert saved.status_code == 200 and SECRET not in saved.text and saved.json()["client_secret_set"]
     assert b.get(PATH).json() == initial
-    assert b.put(PATH, json=provider(h)).status_code in (403, 404)
+    assert b.put(PATH, json=provider(h)).status_code == 404
     assert b.post(PATH + "/undo", json=payload()).status_code == 409
     seen = []
     monkeypatch.setattr(oidc, "document", lambda cfg: seen.append(cfg.oidc_redirect_uri) or {"jwks_uri": "keys"})
@@ -66,6 +81,8 @@ def test_scoped_admin_test_reset_undo_and_runtime_rls(routed, monkeypatch):
             bind_organisation(db, other["organisation_id"])
             assert db.scalar(text("SELECT row_security_active('organisation_auth_configurations')"))
             assert db.scalar(select(m.OrganisationAuthConfiguration.id)) is None
+            assert db.scalars(select(m.OrganisationAuthDomain.hostname)).all() == ["second.example"]
+            assert not db.scalar(text("SELECT has_table_privilege('organisation_auth_domains', 'UPDATE')"))
         with pytest.raises(DBAPIError, match="row-level security"), transaction(h.app.state.engine, write=True) as db:
             bind_organisation(db, other["organisation_id"])
             db.add(m.OrganisationBranding(organisation_id=h.seed["organisation_id"], data={}))
@@ -75,10 +92,14 @@ def test_scoped_admin_test_reset_undo_and_runtime_rls(routed, monkeypatch):
 def test_branding_assets_history_and_defaults(routed):
     h, _, _, _ = routed
     image = upload(h)
-    change = names(app_name="First only", emblem_image_id=image["image_id"])
+    change = names(app_name="First only", short_name="First team", emblem_image_id=image["image_id"])
     h.command("admin", "branding.update", change, revision=1)
     h.command(OTHER + "admin", "branding.update", change, revision=1, status=404)
     h.command(OTHER + "admin", "branding.update", names(app_name="Second only"), revision=1)
+    with transaction(h.app.state.engine) as db:
+        bind_organisation(db, h.seed["organisation_id"])
+        assert email_messages.acknowledgement(db, h.settings, "/n/example") == {
+            "acknowledge_url": FIRST + "/n/example", "short_name": "First team"}
     with TestClient(h.app, base_url=FIRST) as a, TestClient(h.app, base_url=SECOND) as b:
         assert a.get("/api/branding").json()["app_name"] == "First only"
         assert b.get("/api/branding").json()["app_name"] == "Second only"
@@ -91,6 +112,31 @@ def test_branding_assets_history_and_defaults(routed):
         assert a.get("/api/branding").json()["app_name"] == s.BRANDING_DEFAULTS["app_name"]
         assert b.get("/api/branding").json()["app_name"] == "Second only"
         assert h.client("admin").get("/api/branding").json()["app_name"] == s.BRANDING_DEFAULTS["app_name"]
+
+
+def test_password_choice_rechecks_destination_policy(routed):
+    h, owner, other, sibling = routed
+    assert h.client("admin").put(PATH, json=provider(h)).status_code == 200
+    with transaction(owner, write=True) as db:
+        db.add(m.RoleBinding(identity_id=h.seed["identities"]["staff"], department_id=other["department_id"],
+                             role="staff", starts_on=date(2020, 1, 1)))
+    login = {"username": "staff", "password": TEST_PASSWORD, "remember_me": True}
+    origin = h.settings.public_origin
+    with TestClient(h.app, base_url=origin, headers={"origin": origin}) as client:
+        response = client.post("/auth/login", json=login)
+        assert response.status_code == 409 and "rota_session" not in client.cookies
+        assert {d["id"] for d in response.json()["error"]["details"]["departments"]} == {
+            h.seed["department_id"], other["department_id"]}
+        assert client.post("/auth/login", json={**login, "department_id": h.seed["department_id"]}).status_code == 401
+        assert client.post("/auth/login", json={**login, "department_id": other["department_id"]}).status_code == 200
+        assert client.get("/api/me").json()["organisation"]["id"] == other["organisation_id"]
+    with TestClient(h.app, base_url=FIRST, headers={"origin": FIRST}) as client:
+        admin = {**login, "username": "admin"}
+        response = client.post("/auth/login", json=admin)
+        assert response.status_code == 409
+        assert {d["id"] for d in response.json()["error"]["details"]["departments"]} == {
+            h.seed["department_id"], sibling["id"]}
+        assert client.post("/auth/login", json={**admin, "department_id": sibling["id"]}).status_code == 200
 
 
 def test_host_bound_callback_and_department_choice(routed, monkeypatch):
@@ -113,7 +159,7 @@ def test_host_bound_callback_and_department_choice(routed, monkeypatch):
         assert h.client("admin").get("/auth/start?identifier=a@first.example").status_code == 404
         assert a.post("/auth/identify", json={"identifier": "staff"}).json() == a.post(
             "/auth/identify", json={"identifier": "unknown"}).json()
-        assert a.post("/auth/login", json={"username": OTHER + "admin", "password": TEST_PASSWORD}).status_code != 200
+        assert a.post("/auth/login", json={"username": OTHER + "admin", "password": TEST_PASSWORD}).status_code == 403
         started = a.get("/auth/start?identifier=someone@second.example")
         query = parse_qs(urlparse(started.headers["location"]).query)
         assert query["redirect_uri"] == [FIRST + "/auth/callback"]
@@ -122,6 +168,8 @@ def test_host_bound_callback_and_department_choice(routed, monkeypatch):
         params = {"state": state, "code": "synthetic"}
         assert b.get("/auth/callback", params=params).headers["location"] == "/?signin_error=expired"
         assert not exchanged
+        assert b.post("/auth/oidc/cancel", json={"continuation": state}).status_code == 200
+        b.cookies.set("rota_oidc_browser", a.cookies["rota_oidc_browser"])
         assert "signin_choice=" in a.get("/auth/callback", params=params).headers["location"]
         assert exchanged == [SECRET]
         choice = {"continuation": state}

@@ -6,12 +6,13 @@ from email.utils import format_datetime, make_msgid, parseaddr
 from html import escape
 from urllib.parse import urlsplit
 
+from packages.contracts.schemas import BRANDING_DEFAULTS
 from .reports import event_calendar
 from .time import now
 
 
 def build_message(*, heading: str, details: str, acknowledge_url: str, recipients: list[str],
-                  recipient_header="Bcc", sender=None, organiser=None, reply_to=None, event=None, events=None, draft=True) -> EmailMessage:
+                  short_name=BRANDING_DEFAULTS["short_name"], recipient_header="Bcc", sender=None, organiser=None, reply_to=None, event=None, events=None, draft=True) -> EmailMessage:
     if recipient_header not in {"Bcc", "To"}:
         raise ValueError("Choose Bcc or To for email recipients")
     link = urlsplit(acknowledge_url)
@@ -29,10 +30,10 @@ def build_message(*, heading: str, details: str, acknowledge_url: str, recipient
         message[recipient_header] = [Address(addr_spec=address) for address in dict.fromkeys(recipients)]
     if draft:
         message["X-Unsent"] = "1"
-    message.set_content(f"{heading}\n\n{details}\n\nOpen in Rota to acknowledge: {acknowledge_url}\n")
+    message.set_content(f"{heading}\n\n{details}\n\nOpen in {short_name} to acknowledge: {acknowledge_url}\n")
     message.add_alternative("<!doctype html><html><body><h1>" + escape(heading) + "</h1><p>"
         + escape(details).replace("\n", "<br>\n") + '</p><p><a href="' + escape(acknowledge_url, quote=True)
-        + '">Open in Rota to acknowledge</a></p></body></html>', subtype="html")
+        + '">Open in ' + escape(short_name) + ' to acknowledge</a></p></body></html>', subtype="html")
     invitations = events if events is not None else ([event] if event is not None else [])
     if invitations:
         # Hidden recipients must not leak through the calendar attachment's attendee list.

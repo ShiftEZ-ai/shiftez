@@ -306,7 +306,8 @@ def test_all_application_departments_require_current_admin_and_no_second_organis
     h.command('admin', 'branding.update', names(app_name='Second name'), revision=2, status=200 if allowed else 403)
     upload(h, status=200 if allowed else 403)
     if not allowed:
-        assert h.get('staff', '/api/branding') == original['branding']
+        public = h.get('staff', '/api/branding')
+        assert public == (original['branding'] if elsewhere == 'department' else {**public_defaults(), 'revision': 1})
         assert client.post('/api/commands', json={'kind': 'branding.undo', 'expected_revision': 2,
             'payload': {'reason': 'Undo from a scoped administrator'}},
             headers={'idempotency-key': str(uuid.uuid4())}).status_code == 403

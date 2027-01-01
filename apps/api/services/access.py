@@ -301,13 +301,12 @@ def department_identities(actor):
     return and_(organisation_identities(actor), or_(m.Identity.person_id.in_(people), unlinked))
 
 
-def sign_in_identities(actor, settings):
+def sign_in_identities(db, actor, settings):
     """Access and bulk pickers expose the same managed sign-ins, including unbound accounts."""
     from scripts.system_command import MAINTENANCE_ISSUER
+    from .auth_configuration import current
     return and_(department_identities(actor),
-                or_(m.Identity.issuer.in_(["local-development", settings.oidc_issuer,
-                    select(m.AuthConfiguration.data["issuer"].as_string()).where(
-                        m.AuthConfiguration.id == "environment").scalar_subquery()]),
+                or_(m.Identity.issuer.in_(["local-development", settings.oidc_issuer, current(db, settings).issuer]),
                     m.Identity.id.in_(select(m.Account.identity_id)),
                     m.Identity.id.in_(select(m.RoleBinding.identity_id))),
                 m.Identity.issuer.not_in([SWAP_AUTOMATION_ISSUER, MAINTENANCE_ISSUER]))
@@ -357,7 +356,7 @@ def may_change_shared_settings(db, actor):
 def require_shared_settings(db, actor):
     require_permission(actor, 'access.installation_admin')
     require(may_change_shared_settings(db, actor), 'FORBIDDEN',
-            f"Every organisation here shares this setting. Ask {s.ROLE_WITH_ARTICLE[s.SYSTEM_ROLES[0]]} to change it", 403)
+            f"Ask {s.ROLE_WITH_ARTICLE[shared_settings_role(db)]} to change sign-in settings", 403)
 
 
 def display_settings(db, actor, command):

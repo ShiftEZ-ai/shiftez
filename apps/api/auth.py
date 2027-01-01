@@ -579,13 +579,20 @@ def allowed_departments(db, identity: Identity):
     return allowed
 
 
+def department_options(db, allowed):
+    names = dict(db.execute(select(Department.id, Department.name).where(Department.id.in_(allowed))).all())
+    return [{"id": d, "name": names[d]} for d in allowed]
+
+
 def issue_session(db, identity: Identity, department_id: str | None, settings, *, user_agent=None, peer=None,
                   correlation_id=None, id_token=None, method="oidc", remember_me=False):
     allowed = allowed_departments(db, identity)
     if department_id is None:
-        names = dict(db.execute(select(Department.id, Department.name).where(Department.id.in_(allowed))).all())
-        require(len(allowed) == 1, "DEPARTMENT_REQUIRED", "Select a department for this session", 409,
-                {"departments": [{"id": d, "name": names[d]} for d in allowed]})
+        if len(allowed) != 1 or (method == "password" and not db.info.get("rota_organisation_id")):
+            # A multi-organisation password login must resubmit a destination to check its policy,
+            # even if only one grant remains live by the time the password is verified.
+            raise Problem(409, "DEPARTMENT_REQUIRED", "Select a department for this session",
+                          {"departments": department_options(db, allowed)})
         department_id = allowed[0]
     require(department_id in allowed, "FORBIDDEN", "No access to this department", 403)
     token, csrf = secrets.token_urlsafe(48), secrets.token_urlsafe(32)
@@ -1148,7 +1155,7 @@ def password_login(engine, data, peer: str, settings, *, user_agent=None, correl
     finally:
         if verification_reserved:
             PASSWORD_VERIFICATIONS.release()
-    valid = bool(valid and owner and identity and not identity.disabled)
+    valid = bool(valid and identity and not identity.disabled and (owner or data.department_id is None))
     write_context = {"route": "auth.login", "phase": "finish",
                      "lock_diagnostic": "password_login", "lock_relations": ("accounts", "identities")}
 
@@ -1180,8 +1187,8 @@ def password_login(engine, data, peer: str, settings, *, user_agent=None, correl
         current = valid and all(locked_rows.get(model) is not None for model, row in
                                 ((Account, current_account), (Identity, current_identity)) if row is not None)
         current = bool(current and state == _credential_state(current_account, current_identity))
-        current = bool(current and auth_configuration.password_eligible(
-            db, current_identity, settings, password_verified=True))
+        current = bool(current and (not owner or auth_configuration.password_eligible(
+            db, current_identity, settings, password_verified=True)))
         if current and users:
             try:
                 current = users.credential_matches(username, credential)

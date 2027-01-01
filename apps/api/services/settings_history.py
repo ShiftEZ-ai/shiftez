@@ -17,7 +17,7 @@ from sqlalchemy import Integer, cast, func, literal, or_, select, tuple_, union_
 from apps.api import models as m
 from apps.api.errors import require
 from packages.contracts import schemas as s
-from .access import can_edit_organisation_settings, may_change_shared_settings, settings_owner
+from .access import can_edit_organisation_settings, may_change_shared_settings
 from . import auth_configuration, branding
 from .display_settings import STORED_BEFORE_DEFAULTS, form_part
 from .score_settings import scoring_part
@@ -722,7 +722,7 @@ def _sign_in(db, actor, sections, start, *, probe=_ABSENT):
                       department=_elsewhere(actor, row), undo={
                           'kind': 'auth.config.undo', 'latest': True, 'expected_revision': live, 'payload': {}, 'target_id': None}
                       if live is not None and detail.get('revision') == live else None)  # its own Undo: the latest save only
-    yield from _audited(db, actor, start, SIGN_IN_ACTIONS, (config.id,) if config else (), build, shared=True)
+    yield from _audited(db, actor, start, SIGN_IN_ACTIONS, (auth_configuration.audit_target(db),), build, shared=True)
 
 
 def _ai_provider(db, actor, sections, start, *, probe=_ABSENT):
@@ -791,7 +791,7 @@ def _probe_sources(db, actor, sections, starts):
          lambda: _max_revision_query(m.DefinitionHistory, actor, kinds=('application_branding',), object_id=branding.branding_key(db), shared=True)),
         (5, 'sign_in' in section_set,
          lambda: _has_audit_query(actor, SIGN_IN_ACTIONS, shared=True,
-                                  target=auth_configuration.SINGLETON if settings_owner(db) == 'legacy' else actor.organisation_id)),
+                                  target=auth_configuration.audit_target(db))),
         (6, 'ai_provider' in section_set,
          lambda: _has_audit_query(actor, tuple(AI_FIELDS))),
         (7, 'integrations' in section_set,

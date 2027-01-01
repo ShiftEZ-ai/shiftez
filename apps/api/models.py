@@ -657,7 +657,7 @@ class OIDCFlow(Record, Base):
     used: Mapped[bool] = mapped_column(Boolean, default=False)
     remember_me: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false(), nullable=False)
     config_revision: Mapped[int | None] = mapped_column(Integer)
-    organisation_id: Mapped[str | None] = mapped_column(ForeignKey("organisations.id"), index=True)
+    scope_hash: Mapped[str | None] = mapped_column(String(64))
 
 
 class Effective:

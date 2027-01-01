@@ -105,11 +105,11 @@ SIGNIN_SETUP_ERRORS = frozenset({
     "OIDC_CODE_REQUIRED", "OIDC_CLIENT_AUTH_METHOD"})
 
 
-def _deferred_logout_cleanup(engine, browser, session_id, correlation_id):
+def _deferred_logout_cleanup(engine, browser, session_id, correlation_id, scope_hash):
     """Finish logout side effects after the session revocation is committed."""
     if browser:
         try:
-            liveness_write(engine, lambda db: oidc.cancel_flow(db, browser, correlation_id),
+            liveness_write(engine, lambda db: oidc.cancel_flow(db, browser, correlation_id, scope_hash=scope_hash),
                            context={"route": "auth.logout", "phase": "oidc_cleanup"})
         except Exception:
             log.exception("logout_oidc_cleanup_failed", extra={"correlation_id": correlation_id})
@@ -319,6 +319,8 @@ def create_app(settings: Settings | None = None, engine=None):
 
     def verified_host(host):
         with transaction(engine) as db:
+            if db.get_bind().dialect.name == "postgresql":
+                db.execute(text("SELECT set_config('rota.login_host', :host, true)"), {"host": host})
             return db.scalar(select(m.OrganisationAuthDomain.organisation_id).where(
                 m.OrganisationAuthDomain.hostname == host))
 
@@ -399,6 +401,7 @@ def create_app(settings: Settings | None = None, engine=None):
             if not request.state.login_organisation:
                 return Response("Invalid host header", status_code=400)
             origin_allowed = "https://" + host
+        request.state.login_origin = origin_allowed
         correlation = secrets.token_hex(12)
         request.state.correlation_id = correlation
         request_context_token = set_request_context(request_context_from_request(request, correlation))
@@ -442,7 +445,7 @@ def create_app(settings: Settings | None = None, engine=None):
             request.state.error_code = "ORIGIN_REJECTED"
             # D15/F-D1: the configured address goes with the refusal, so the sign-in page can send the person there.
             response = JSONResponse({"error": {"code": "ORIGIN_REJECTED", "message": "A same-origin request is required",
-                                               "details": {"canonical_origin": settings.public_origin}}, "correlation_id": correlation}, status_code=403)
+                                               "details": {"canonical_origin": origin_allowed}}, "correlation_id": correlation}, status_code=403)
         else:
             try:
                 if foreground and db_work.has_session_cookie:
@@ -901,10 +904,11 @@ def create_app(settings: Settings | None = None, engine=None):
             institutional = bool(session.auth_method == "oidc" or
                                  session.auth_method is None and configured.oidc_issuer
                                  and identity.issuer == configured.oidc_issuer)
-            return configured, institutional, session.id
-        configured, institutional, session_id = liveness_write(engine, revoke, context={"route": "auth.logout"})
+            scope_hash = login_scope(request, login_tenant(request, db)) if request.cookies.get(oidc_browser_cookie) else None
+            return configured, institutional, session.id, scope_hash
+        configured, institutional, session_id, scope_hash = liveness_write(engine, revoke, context={"route": "auth.logout"})
         background_tasks.add_task(_deferred_logout_cleanup, engine, request.cookies.get(oidc_browser_cookie),
-                                  session_id, request.state.correlation_id)
+                                  session_id, request.state.correlation_id, scope_hash)
         state = secrets.token_urlsafe(32)
         end_session_url = oidc.logout_url(configured, "oidc", state) if institutional else None
         response = JSONResponse({"signed_out": True, **({"end_session_url": end_session_url} if institutional else {})})
@@ -996,17 +1000,22 @@ def create_app(settings: Settings | None = None, engine=None):
         enforce(engine, scope, [peer_key(request)], settings.password_login_address_limit,
                 settings.password_login_window_seconds, "Too many attempts; try again later")
 
-    def provider_for(request, db, *, secret=False):
+    def login_tenant(request, db):
         from .services.access import sole_organisation
-        tenant = request.state.login_organisation or sole_organisation(db)
+        return request.state.login_organisation or sole_organisation(db)
+
+    def login_scope(request, tenant):
+        return digest(f"{tenant}:{request.state.login_origin}") if tenant else None
+
+    def provider_for(request, db, *, secret=False):
+        tenant = login_tenant(request, db)
         require(tenant, "OIDC_UNCONFIGURED", "Use your organisation’s sign-in address", 404)
         bind_organisation(db, tenant)
         configured = auth_configuration.effective(db, settings, secret=secret)
         auth_configuration.require_institutional(configured)
-        require(configured.public_origin == ("https://" + request.headers["host"].lower()
-                if request.state.login_organisation else settings.public_origin),
+        require(configured.public_origin == request.state.login_origin,
                 "OIDC_STATE", "Restart sign-in at your organisation’s address", 401)
-        configured.login_organisation = tenant
+        configured.scope_hash = login_scope(request, tenant)
         return configured
 
     @app.get("/auth/start")
@@ -1021,9 +1030,10 @@ def create_app(settings: Settings | None = None, engine=None):
             config = oidc.document(configured)
             def start(db):
                 latest = provider_for(request, db)
-                require(latest.auth_configuration_revision == configured.auth_configuration_revision,
+                require(latest.scope_hash == configured.scope_hash
+                        and latest.auth_configuration_revision == configured.auth_configuration_revision,
                         "AUTH_CONFIG_CHANGED", "Authentication settings changed; restart sign-in", 409)
-                return oidc.start_flow(db, latest, config, organisation_id=latest.login_organisation,
+                return oidc.start_flow(db, latest, config,
                                       force_login=request.cookies.get(oidc_reauth_cookie) == "yes",
                                       browser=request.cookies.get(oidc_browser_cookie), remember_me=remember_me)
             location, browser = liveness_write(engine, start, context={"route": "auth.oidc_start"})
@@ -1051,9 +1061,8 @@ def create_app(settings: Settings | None = None, engine=None):
             phase = "configuration"
             def consume(db):
                 configured = provider_for(request, db, secret=True)
-                flow = oidc.consume_flow(db, state, request.cookies.get(oidc_browser_cookie))
-                require(flow["organisation_id"] == configured.login_organisation,
-                        "OIDC_STATE", "Restart sign-in at your organisation’s address", 401)
+                flow = oidc.consume_flow(db, state, request.cookies.get(oidc_browser_cookie),
+                                         scope_hash=configured.scope_hash)
                 require(flow["config_revision"] == configured.auth_configuration_revision,
                         "AUTH_CONFIG_CHANGED", "Authentication settings changed; restart sign-in", 409)
                 return flow, configured
@@ -1143,7 +1152,8 @@ def create_app(settings: Settings | None = None, engine=None):
         limit_oidc_peer(request, "oidc-cancel")
         request.state.database.write_intent = True
         liveness_write(engine, lambda db: oidc.cancel_flow(db, request.cookies.get(oidc_browser_cookie),
-            request.state.correlation_id, continuation=data.continuation), context={"route": "auth.oidc_cancel"})
+            request.state.correlation_id, continuation=data.continuation,
+            scope_hash=login_scope(request, login_tenant(request, db))), context={"route": "auth.oidc_cancel"})
         response = JSONResponse({"cancelled": True})
         response.delete_cookie(oidc_browser_cookie, path="/", secure=secure, httponly=True, samesite="lax")
         set_oidc_return(response, "")
@@ -5668,7 +5678,7 @@ def create_app(settings: Settings | None = None, engine=None):
             bindings = list(db.scalars(query))
             # Include sign-ins without bindings so authorized role managers can select them.
             from .services.access import ROLE_TARGET_IDENTITY_FIELDS, sign_in_identities
-            identities_query = select(m.Identity).where(sign_in_identities(actor, settings))
+            identities_query = select(m.Identity).where(sign_in_identities(db, actor, settings))
             if not actor.permits("admin"):
                 columns = (getattr(m.Identity, field) for field in ROLE_TARGET_IDENTITY_FIELDS)
                 return {"bindings": [record(r) for r in bindings], "identities": [

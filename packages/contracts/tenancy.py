@@ -13,7 +13,7 @@ data, and the whole unit of work runs under it:
 - Streams: the context is fixed when the stream opens, and each event is checked against it before it is sent.
 - Calendar feed tokens: the token resolves to one feed row, which names its department.
 - Agent tokens: the token resolves to one grant, which names its organisation and department from stored data.
-- Sign-in callbacks: the flow row written when sign-in starts names the organisation; the callback never takes it
+- Sign-in callbacks: the flow binds the verified origin and organisation; the callback never takes it
   from the provider's response.
 - Background jobs and outbox messages: the claimed row names its department; the worker sets the context per
   claimed row, never per process.
@@ -30,7 +30,7 @@ Principals and roles
 - Platform operators act outside every organisation; their access to one is explicit, time-bound and audited.
 
 Data split
-- Platform data: identities and accounts, sign-in configuration and flows, rate limits, branding, and worker and
+- Platform data: identities and accounts, legacy sign-in and branding defaults, flows, rate limits, and worker and
   system state. It never holds customer content. Agent client metadata and pending consents are platform data.
 - Organisation data: everything else. A row is owned directly (it carries organisation_id) or through a named
   parent (a shift through its workspace, an assignment through its shift). Stored JSON, job and outbox payloads,
@@ -120,7 +120,7 @@ TABLES = {
     "audit_events": Table(DEPARTMENT, "detail before_summary after_summary"),
     "auth_configuration": Table(platform("Installation sign-in settings"), "data previous"),
     "organisation_auth_configurations": Table(DIRECT, "data previous"),
-    "organisation_auth_domains": Table(platform("Verified pre-sign-in routing names; values never leave the server")),
+    "organisation_auth_domains": Table(DIRECT),
     "auth_login_events": Table(platform("Sign-in audit")),
     "availability": Table(DEPARTMENT),
     "availability_patterns": Table(DEPARTMENT, "weekdays"),

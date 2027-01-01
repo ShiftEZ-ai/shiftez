@@ -20,7 +20,7 @@ import httpx
 import jwt
 from sqlalchemy import delete, select
 from . import models as m
-from .auth import allowed_departments, digest, issue_session, revoke_session, session_event
+from .auth import allowed_departments, department_options, digest, issue_session, revoke_session, session_event
 from .errors import require, Problem
 from packages.contracts.schemas import valid_oidc_host
 from packages.domain.time import aware
@@ -257,7 +257,7 @@ def logout_url(settings, auth_method, state):
         return None
 
 
-def start_flow(db, settings, config, *, organisation_id=None, force_login=False, browser=None, remember_me=False):
+def start_flow(db, settings, config, *, force_login=False, browser=None, remember_me=False):
     # Provider discovery happens outside the institution-wide write transaction.
     state, nonce, verifier = (secrets.token_urlsafe(32) for _ in range(3))
     browser = browser or secrets.token_urlsafe(32)
@@ -267,7 +267,7 @@ def start_flow(db, settings, config, *, organisation_id=None, force_login=False,
     flow = m.OIDCFlow(state_hash=digest(state), browser_hash=digest(browser), nonce=nonce,
                       verifier=verifier, force_login=force_login, expires_at=m.now() + timedelta(minutes=5))
     flow.remember_me = remember_me
-    flow.organisation_id = organisation_id
+    flow.scope_hash = getattr(settings, "scope_hash", None)
     flow.config_revision = getattr(settings, "auth_configuration_revision", None)
     db.add(flow)
     params = {"response_type": "code", "client_id": settings.oidc_client_id,
@@ -282,24 +282,24 @@ def start_flow(db, settings, config, *, organisation_id=None, force_login=False,
     return endpoint + ("&" if "?" in endpoint else "?") + urlencode(params), browser
 
 
-def consume_flow(db, state, browser):
+def consume_flow(db, state, browser, *, scope_hash=None):
     flow = db.scalar(select(m.OIDCFlow).where(m.OIDCFlow.state_hash == digest(state)).with_for_update())
-    require(flow is not None and not flow.used and aware(flow.expires_at) > m.now()
+    require(flow is not None and flow.scope_hash == scope_hash and not flow.used and aware(flow.expires_at) > m.now()
             and browser and secrets.compare_digest(flow.browser_hash, digest(browser)),
             "OIDC_STATE", "Sign-in state expired or is not bound to this browser; restart sign-in", 401)
     flow.used = True
     # Return only the ephemeral exchange material; committed as used before remote I/O.
     return {"id": flow.id, "nonce": flow.nonce, "verifier": flow.verifier,
             "remember_me": getattr(flow, "remember_me", False), "config_revision": getattr(flow, "config_revision", None),
-            "organisation_id": getattr(flow, "organisation_id", None),
             "reauthenticate_after": aware(flow.created_at).timestamp() if flow.force_login else None}
 
 
-def cancel_flow(db, browser, correlation_id=None, *, continuation=None):
+def cancel_flow(db, browser, correlation_id=None, *, continuation=None, scope_hash=None):
     """Cancel the browser's pending callback, including a session whose response is still in flight."""
     if not browser:
         return
-    query = select(m.OIDCFlow).where(m.OIDCFlow.browser_hash == digest(browser)).with_for_update()
+    query = select(m.OIDCFlow).where(m.OIDCFlow.browser_hash == digest(browser),
+                                    m.OIDCFlow.scope_hash == scope_hash).with_for_update()
     if continuation is not None:
         query = query.where(m.OIDCFlow.state_hash == digest(continuation))
     for flow in db.scalars(query):
@@ -409,7 +409,7 @@ def finish_flow(db, settings, claims, *, user_agent=None, peer=None, correlation
                                and flow.verified_identity_id is None and flow.completed_session_id is None),
             "OIDC_STATE", "Sign-in was cancelled or expired; restart sign-in", 401)
     if flow is not None and hasattr(settings, "auth_configuration_revision"):
-        require(flow.organisation_id == db.info.get("rota_organisation_id")
+        require(flow.scope_hash == getattr(settings, "scope_hash", None)
                 and getattr(flow, "config_revision", None) == settings.auth_configuration_revision,
                 "OIDC_CONFIGURATION_CHANGED", "Sign-in settings changed; restart sign-in", 401)
     domains = getattr(settings, "oidc_allowed_domains", [])
@@ -452,7 +452,7 @@ def pending_choice(db, settings, continuation, browser, *, lock=False):
             and flow.completed_session_id is None and aware(flow.expires_at) > m.now()
             and browser and secrets.compare_digest(flow.browser_hash, digest(browser)),
             "OIDC_STATE", "Sign-in was cancelled, completed or expired; restart sign-in", 401)
-    require(flow.organisation_id == db.info.get("rota_organisation_id"),
+    require(flow.scope_hash == getattr(settings, "scope_hash", None),
             "OIDC_STATE", "Restart sign-in at your organisation’s address", 401)
     require(flow.config_revision == settings.auth_configuration_revision,
             "OIDC_CONFIGURATION_CHANGED", "Sign-in settings changed; restart sign-in", 401)
@@ -463,8 +463,7 @@ def pending_choice(db, settings, continuation, browser, *, lock=False):
 
 def department_choices(db, settings, continuation, browser):
     flow, _, allowed = pending_choice(db, settings, continuation, browser)
-    return {"expires_at": aware(flow.expires_at).isoformat(),
-            "departments": [{"id": d, "name": db.get(m.Department, d).name} for d in allowed]}
+    return {"expires_at": aware(flow.expires_at).isoformat(), "departments": department_options(db, allowed)}
 
 
 def choose_department(db, settings, continuation, browser, department_id, *, reauthenticate=False, **session_options):

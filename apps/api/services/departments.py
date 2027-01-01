@@ -39,7 +39,7 @@ def possible_first_admins(db, actor, settings):
     own = person_key(db, actor.identity_id)
     rows = db.execute(select(m.Identity.id, m.Identity.display_name)
         .outerjoin(m.Account, m.Account.identity_id == m.Identity.id).where(
-            sign_in_identities(actor, settings), is_test_identity(m.Identity), m.Identity.disabled.is_(False),
+            sign_in_identities(db, actor, settings), is_test_identity(m.Identity), m.Identity.disabled.is_(False),
             or_(m.Account.id.is_(None), m.Account.accepted_at.is_not(None)))
         .order_by(func.lower(m.Identity.display_name), m.Identity.id)).all()
     return [{'id': row.id, 'display_name': row.display_name} for row in rows if person_key(db, row.id) != own]
@@ -53,7 +53,7 @@ def prepare(db, actor, command, settings):
     require(person_key(db, value.first_admin_identity_id) != person_key(db, actor.identity_id), 'DIFFERENT_FIRST_ADMIN',
             'Choose a different person as the first administrator', 409)
     identity = db.scalar(select(m.Identity).where(
-        m.Identity.id == value.first_admin_identity_id, sign_in_identities(actor, settings)))
+        m.Identity.id == value.first_admin_identity_id, sign_in_identities(db, actor, settings)))
     require(identity is not None and not identity.disabled, 'NOT_FOUND', 'Active sign-in not found', 404)
     require_sign_in(identity)
     require_test_administrator(db, identity)

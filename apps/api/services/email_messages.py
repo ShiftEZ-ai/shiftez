@@ -14,7 +14,7 @@ from apps.api.serialization import record
 from packages.contracts import schemas as s
 from packages.domain.email import build_message
 from packages.domain.time import aware
-from . import audiences
+from . import audiences, auth_configuration, branding
 from .common import scoped
 from .independence import today
 
@@ -219,6 +219,11 @@ def _preview(db, actor, kind, rid, settings, row, occurrences, config, prepared,
             'delivery_page': page, 'delivery_page_size': page_size, 'delivery_total': delivery_total}
 
 
+def acknowledgement(db, settings, path):
+    return {"acknowledge_url": auth_configuration.public_origin(db, settings) + path,
+            "short_name": branding.settings(db)["short_name"]}
+
+
 def _message(db, row, occurrences, addresses, sender_id, config, settings, *, draft, include_invite=True, sender_mode=None, redacted=False):
     sender = db.get(m.Identity, sender_id) if sender_id else None
     organiser_address = address_for(db, sender, row.department_id)
@@ -250,7 +255,7 @@ def _message(db, row, occurrences, addresses, sender_id, config, settings, *, dr
         details += '\n' + row.url
     target = {'content': row.id} if isinstance(row, m.DepartmentContent) else {'event': occurrences[0].id if len(occurrences) == 1 else row.id}
     path = '/#home?' + urlencode(target)
-    return build_message(heading=name, details=details, acknowledge_url=settings.public_origin + path,
+    return build_message(heading=name, details=details, **acknowledgement(db, settings, path),
         recipients=addresses, recipient_header=config.recipient_header,
         sender=formataddr((sender_name, sender_address)) if sender_address and (mode == 'smtp' or draft) else None,
         reply_to=config.reply_to or organiser_address or None, draft=draft,

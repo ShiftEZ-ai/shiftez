@@ -2,6 +2,7 @@
 from datetime import date, datetime, timezone
 
 import pytest
+from sqlalchemy import event as sa_event
 from sqlalchemy import select
 
 from apps.api import models as m
@@ -89,23 +90,57 @@ def test_people_catalogue_scopes_are_distinct_and_organisation_reads_are_audited
     assert h.get('admin', ORGANISATION, status=403)['error']['code'] == 'FORBIDDEN'
     assert h.get('auditor', ORGANISATION, status=403)['error']['code'] == 'FORBIDDEN'
     h.get('admin', ACTIVE + '&people_scope=unknown', status=422)
+    for extra in ('&include=memberships', '&counts_only=true'):
+        assert h.get('operator', ORGANISATION + extra, status=422)['error']['code'] == 'PEOPLE_SCOPE'
 
     operator = h.client('operator')
-    correlations = set()
-    for _ in range(2):
-        result = operator.get(ORGANISATION, headers={'If-None-Match': '*'})
+    traces = {}
+    agent = 'Synthetic catalogue client ' + 'x' * 300
+    for trace in ('catalogue-first', 'catalogue-repeat'):
+        result = operator.get(ORGANISATION, headers={
+            'If-None-Match': '*', 'X-Trace-ID': trace, 'User-Agent': agent,
+            'X-Correlation-ID': 'client-supplied', 'X-Forwarded-For': '192.0.2.1',
+        })
         assert result.status_code == 200
         assert result.headers['cache-control'] == 'private, no-store'
+        assert set(result.json()) == {'people'}
         assert ids_in(result.json()) == all_people
-        correlations.add(result.headers['x-correlation-id'])
+        correlation = result.headers['x-correlation-id']
+        assert correlation != 'client-supplied'
+        traces[correlation] = trace
     with transaction(h.app.state.engine) as db:
         events = list(db.scalars(select(m.AuditEvent).where(m.AuditEvent.action == 'person.organisation_read')))
-        assert len(events) == len(correlations) == 2
-        assert {event.correlation_id for event in events} == correlations
+        assert len(events) == len(traces) == 2
+        assert {event.correlation_id: event.trace_id for event in events} == traces
         for event in events:
             assert (event.actor_id, event.department_id, event.target_id) == (
                 h.seed['identities']['operator'], department, organisation)
+            assert (event.organisation_id, event.target_type) == (organisation, 'organisation')
+            assert (event.outcome, event.schema_version) == ('success', 1)
+            assert event.request_id == event.correlation_id
+            assert (event.ip_address, event.user_agent) == ('testclient', agent[:300])
+            assert event.impersonator_id is None and event.support_grant_id is None
+            assert event.before_summary is None and event.after_summary is None
+            assert event.reason == 'Organisation people catalogue read'
             assert event.detail == {'count': len(all_people)}
+
+
+def test_organisation_people_are_withheld_if_the_audit_write_fails(h):
+    def fail_insert(_mapper, _connection, row):
+        if row.action == 'person.organisation_read':
+            raise RuntimeError('Synthetic audit failure')
+
+    operator = h.client('operator')
+    sa_event.listen(m.AuditEvent, 'after_insert', fail_insert)
+    try:
+        result = operator.get(ORGANISATION)
+    finally:
+        sa_event.remove(m.AuditEvent, 'after_insert', fail_insert)
+    assert result.status_code == 500
+    assert result.json()['error']['code'] == 'INTERNAL_ERROR'
+    assert 'people' not in result.json()
+    with transaction(h.app.state.engine) as db:
+        assert db.scalar(select(m.AuditEvent.id).where(m.AuditEvent.action == 'person.organisation_read')) is None
 
 
 @pytest.mark.parametrize('h', ['sqlite', pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)

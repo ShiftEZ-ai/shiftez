@@ -1935,6 +1935,7 @@ def create_app(settings: Settings | None = None, engine=None):
         rest or hours limit: only the setup guide asks for it, no other count pays for it. An organisation read returns just people
         and always records an audit event, including on repeated requests."""
         if people_scope == 'organisation':
+            from .services.audit_log import record_event
             from .services.independence import today as local_today
 
             def read_organisation(db):
@@ -1943,10 +1944,10 @@ def create_app(settings: Settings | None = None, engine=None):
                 require(set(include) <= {'people'} and not counts_only, 'PEOPLE_SCOPE',
                         'An organisation read returns only the people catalogue')
                 rows = build_list(db, actor, 'people', False, local_today(db, actor.department_id), people_scope)
-                db.add(m.AuditEvent(department_id=actor.department_id, actor_id=actor.identity_id,
-                    action='person.organisation_read', target_id=actor.organisation_id,
-                    reason='Organisation people catalogue read', detail={'count': len(rows)},
-                    correlation_id=request.state.correlation_id))
+                record_event(db, actor, 'person.organisation_read',
+                             target_type='organisation', target_id=actor.organisation_id,
+                             reason='Organisation people catalogue read', detail={'count': len(rows)},
+                             correlation_id=request.state.correlation_id)
                 return JSONResponse({'people': rows}, headers={'Cache-Control': 'private, no-store'})
 
             return retry_write(engine, read_organisation, serialize=False)

@@ -131,13 +131,20 @@ export function peopleBench(h:BenchHost,top?:number):HTMLElement{
   const sessionName=(s:Row)=>labelOf(services.get(s.service_ids?.[0]))||String(s.type_snapshot.name);
   const leave=leaveLayer(ctx,h.data,h.key,ctx.me.organisation.timezone,days,true,{});
 
+  // Someone away can also appear under their rank. As in show(), follow only the last drawn occurrence.
+  let current:HTMLElement|undefined;
+  function markCurrent(line?:HTMLElement){
+    current?.removeAttribute('aria-current');
+    current=line;
+    current?.setAttribute('aria-current','true');
+  }
   /** One person's row on the grid's days. `put`: what stands in the chosen session's day. */
   function row(pid:string,name:string,o:{sub:string|HTMLElement;stopped?:boolean;at?:Row;put?:HTMLElement|null;act?:HTMLElement;adds?:(day:string)=>HTMLElement[]}):HTMLElement{
     const work=load(pid),person=people.get(pid),head=el('div',{class:'wg-ph'+(o.stopped?' stopped':''),role:'rowheader'},
       el('span',{class:'wg-pn'},describePerson(el('strong',{class:'truncate',tabindex:-1},bidi(name)),pid,name),typeof o.sub==='string'?el('small',{class:'truncate'},o.sub?bidi(o.sub):''):o.sub),
       o.act||loadNode(pid,work));
     const line=el('div',{class:'wg-pr',role:'row','data-bench-person':pid},head),by=new Map<string,Row[]>();
-    if(options.follow&&pid===followed)line.setAttribute('aria-current','true');
+    if(options.follow&&pid===followed)markCurrent(line);
     for(const d of mine(pid)){const day=h.dayOf(d.s);if(shown.has(day)){const l=by.get(day);if(l)l.push(d.s);else by.set(day,[d.s]);}}
     for(const day of days){
       const here=!!o.at&&h.dayOf(o.at)===day,cell=el('div',{class:'wg-pc'+(here?' here':''),role:'gridcell'},...(by.get(day)||[]).map(s=>{
@@ -334,8 +341,8 @@ export function peopleBench(h:BenchHost,top?:number):HTMLElement{
     e.preventDefault();e.stopPropagation();(to.querySelector<HTMLElement>('.wg-put')||to.querySelector<HTMLElement>('.wg-ph strong'))?.focus();},true);
   /** Whoever is pressed on the grid is brought into the list, drawn as far as they are. */
   const show=(id:string)=>{const row=()=>[...grid.querySelectorAll<HTMLElement>('[data-bench-person]')].filter(r=>r.dataset.benchPerson===id).at(-1);
-    grid.querySelector('.wg-pr[aria-current]')?.removeAttribute('aria-current');let r=row();while(!r&&whole){whole();r=row();}if(!r)return;
-    r.setAttribute('aria-current','true');const top=r.offsetTop-ROW,end=r.offsetTop+r.offsetHeight-scroller.clientHeight;
+    let r=row();while(!r&&whole){whole();r=row();}markCurrent(r);if(!r)return;
+    const top=r.offsetTop-ROW,end=r.offsetTop+r.offsetHeight-scroller.clientHeight;
     if(scroller.scrollTop>top)scroller.scrollTop=top;else if(scroller.scrollTop<end)scroller.scrollTop=end;};
   const press=(e:Event)=>{if(!alive(scroller)){h.grid.removeEventListener('click',press);return;}
     done=null;root.querySelector('.wg-done')?.remove();

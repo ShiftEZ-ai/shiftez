@@ -29952,6 +29952,36 @@
     "type": "object"
   },
   "ProgrammeMembershipInput": {
+    "$defs": {
+      "TrainingYearPeriod": {
+        "additionalProperties": false,
+        "properties": {
+          "year": {
+            "maximum": 99,
+            "minimum": 1,
+            "title": "Year",
+            "type": "integer"
+          },
+          "starts_on": {
+            "format": "date",
+            "title": "Starts On",
+            "type": "string"
+          },
+          "ends_on": {
+            "format": "date",
+            "title": "Ends On",
+            "type": "string"
+          }
+        },
+        "required": [
+          "year",
+          "starts_on",
+          "ends_on"
+        ],
+        "title": "TrainingYearPeriod",
+        "type": "object"
+      }
+    },
     "additionalProperties": false,
     "properties": {
       "person_id": {
@@ -29987,6 +30017,14 @@
         "maxLength": 160,
         "title": "Home Programme",
         "type": "string"
+      },
+      "training_years": {
+        "items": {
+          "$ref": "#/$defs/TrainingYearPeriod"
+        },
+        "maxItems": 100,
+        "title": "Training Years",
+        "type": "array"
       }
     },
     "required": [
@@ -76941,12 +76979,13 @@
                     "improve",
                     "away",
                     "overtime",
+                    "lead",
                     "locked",
                     "staffed"
                   ],
                   "type": "string"
                 },
-                "maxItems": 7,
+                "maxItems": 8,
                 "type": "array"
               },
               {
@@ -77327,6 +77366,40 @@
             ],
             "default": null,
             "title": "Yearshow"
+          },
+          "totalForm": {
+            "anyOf": [
+              {
+                "enum": [
+                  "both",
+                  "bar",
+                  "number"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Totalform"
+          },
+          "totalNumber": {
+            "anyOf": [
+              {
+                "enum": [
+                  "of",
+                  "total",
+                  "left"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Totalnumber"
           }
         },
         "title": "ScheduleLook",
@@ -81150,12 +81223,13 @@
                     "improve",
                     "away",
                     "overtime",
+                    "lead",
                     "locked",
                     "staffed"
                   ],
                   "type": "string"
                 },
-                "maxItems": 7,
+                "maxItems": 8,
                 "type": "array"
               },
               {
@@ -81536,6 +81610,40 @@
             ],
             "default": null,
             "title": "Yearshow"
+          },
+          "totalForm": {
+            "anyOf": [
+              {
+                "enum": [
+                  "both",
+                  "bar",
+                  "number"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Totalform"
+          },
+          "totalNumber": {
+            "anyOf": [
+              {
+                "enum": [
+                  "of",
+                  "total",
+                  "left"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Totalnumber"
           }
         },
         "title": "ScheduleLook",

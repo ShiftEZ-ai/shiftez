@@ -907,9 +907,14 @@
     "review": "Adds nullable expand-only standardized audit envelope columns and indexes without changing legacy fields or retained rows. New canonical writers populate tenant and request metadata during the contract window.",
     "sha256": "5ee19360c775da1ceb35b5b170973abe787957335c9d6161cb56ff83509af91f"
   },
-  "0209_scim_directory": {
+  "0199_hierarchical_settings": {
+    "class": "destructive",
+    "sha256": "7e136286fe541624e7b1629a6c38c250474e6e8ecad2cbaaf0637a6f9b1616e9",
+    "review": "Adds separate empty installation and tenant settings tables with forced row security. A unique index on organisation and floor id supports the composite tenant foreign key. Existing rows are unchanged. Forward recovery retains both tables and the index."
+  },
+  "0219_scim_directory": {
     "class": "additive",
     "review": "Creates empty organisation-scoped SCIM credentials and read evidence with forced row security. Only one credential per organisation may retain a digest. No existing rows change.",
-    "sha256": "24f35ca26d83ca4b4c1c899e8e364efee716bcad72fe729aa8e91e7f906edff8"
+    "sha256": "da7b26ee76fc31d830fd0dbfdddd4d5d090e1941b39fe6dcc9c7708d34c260a0"
   }
 }

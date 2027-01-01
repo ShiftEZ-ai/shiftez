@@ -18,6 +18,7 @@ from apps.api.serialization import record
 from apps.api.services import scim
 from apps.api.services.access import SWAP_AUTOMATION_ISSUER
 from packages.contracts import schemas as s
+from .api_security_support import assert_scim_refused
 from .conftest import grant_branding_editor
 from .test_organisation_isolation import OTHER, tenants  # noqa: F401
 from .test_postgres_roles import runtime  # noqa: F401
@@ -102,7 +103,7 @@ def test_credential_lifecycle_is_scoped_and_never_reveals_a_stored_secret(tenant
     assert admin.post(ADMIN, json={**ISSUE, "organisation_id": other["organisation_id"]}).status_code == 422
     first, foreign = issue(admin), issue(neighbour)
     assert admin.post(ADMIN, json=ISSUE).status_code == 409
-    assert admin.get(USERS).status_code == 401  # A valid administrator cookie conveys no SCIM authority.
+    assert_scim_refused(admin.get(USERS))  # A valid administrator cookie conveys no SCIM authority.
     assert admin.post(ADMIN, json={"action": "revoke", "credential_id": foreign["credential_id"]}).status_code == 409
     with transaction(h.app.state.engine) as db:
         bind_organisation(db, h.seed["organisation_id"])
@@ -114,13 +115,13 @@ def test_credential_lifecycle_is_scoped_and_never_reveals_a_stored_secret(tenant
     assert second["credential_id"] != first["credential_id"] and second["token"] != first["token"]
     assert admin.post(ADMIN, json=rotate).status_code == 409
     client = TestClient(h.app, base_url=h.settings.public_origin)
-    assert client.get(USERS, headers=bearer(first)).status_code == 401
+    assert_scim_refused(client.get(USERS, headers=bearer(first)))
     assert client.get(USERS, headers=bearer(second)).status_code == 200
     assert client.get(ADMIN, headers=bearer(second)).status_code == 401
     assert client.get("/api/me", headers=bearer(second)).status_code == 401
     revoked = admin.post(ADMIN, json={"action": "revoke", "credential_id": second["credential_id"]})
     assert revoked.json() == {"credential_id": None, "token": None}
-    assert client.get(USERS, headers=bearer(second)).status_code == 401
+    assert_scim_refused(client.get(USERS, headers=bearer(second)))
     assert client.get(USERS, headers=bearer(foreign)).status_code == 200
     with transaction(h.app.state.engine) as db:
         bind_organisation(db, h.seed["organisation_id"])
@@ -182,6 +183,7 @@ def test_users_count_pages_filters_and_resource_reads_share_one_tenant_boundary(
     client = TestClient(h.app, base_url=h.settings.public_origin, headers=bearer(ours))
     foreign = client.get(USERS, headers=bearer(theirs)).json()
     assert foreign["totalResults"] == 1 and foreign["Resources"][0]["id"] == ids["elsewhere"]
+    assert h.client("admin").get(USERS, headers=bearer(theirs)).json() == foreign
     reply = client.get(USERS)
     assert reply.status_code == 200 and reply.headers["content-type"] == "application/scim+json"
     assert reply.headers["cache-control"] == "no-store" and not reply.cookies
@@ -217,7 +219,8 @@ def test_users_count_pages_filters_and_resource_reads_share_one_tenant_boundary(
     assert "private" not in invalid.text
     assert client.get(USERS, params={"count": "1.2"}).status_code == 400
     forged = ours["token"].replace(UUID(h.seed["organisation_id"]).hex, UUID(other["organisation_id"]).hex)
-    assert client.get(USERS, headers={"Authorization": "Bearer " + forged}).status_code == 401
+    for path in (USERS, USERS + "/" + ids["elsewhere"]):
+        assert_scim_refused(client.get(path, headers={"Authorization": "Bearer " + forged}))
     with transaction(h.app.state.engine) as db:
         bind_organisation(db, h.seed["organisation_id"])
         event = db.scalar(select(m.ScimEvent).where(m.ScimEvent.correlation_id == reply.headers["x-correlation-id"]))
@@ -227,7 +230,7 @@ def test_users_count_pages_filters_and_resource_reads_share_one_tenant_boundary(
         assert all(ours["token"] not in repr(vars(e)) and "@example.test" not in repr(vars(e)) for e in events)
     with transaction(owner, write=True) as db:
         db.get(m.Organisation, h.seed["organisation_id"]).paused_at = m.now()
-    assert client.get(USERS).status_code == 401
+    assert_scim_refused(client.get(USERS))
     assert client.get(USERS, headers=bearer(theirs)).status_code == 200
 
 

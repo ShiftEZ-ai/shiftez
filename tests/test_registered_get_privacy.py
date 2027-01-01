@@ -10,11 +10,13 @@ from starlette.routing import Match, Mount, Route, WebSocketRoute
 
 from apps.api import main, models as m
 from apps.api.db import transaction
+from apps.api.public_api import _json_schema, _openapi
 from apps.api.services.agent_oauth import AUTHORIZE, RESOURCE_METADATA, SERVER_METADATA
 from packages.contracts.agent_access import AGENT_PATH
 from packages.contracts import schemas as s
 from packages.domain.time import local_midnight
 from . import once_a_minute
+from .api_security_support import assert_scim_refused
 from .conftest import TEST_PASSWORD
 from .governance_support import identity
 from .test_organisation_isolation import OTHER, create_sibling_department
@@ -108,11 +110,18 @@ def test_every_registered_get_has_a_public_contract_or_requires_sign_in(h, tmp_p
         '/auth/oidc/departments': ('OIDC_UNCONFIGURED', 'Institutional sign-in is not available'),
         '/api/account-links/{token}': ('LINK_INVALID', None),
         '/api/branding/images/{image_id}': ('NOT_FOUND', 'Branding image not found'),
+        '/api/v1/branding/images/{image_id}': ('NOT_FOUND', 'Branding image not found'),
         '/calendar/{token}.ics': ('NOT_FOUND', 'Calendar not found'),
         **dict.fromkeys((SERVER_METADATA, RESOURCE_METADATA, RESOURCE_METADATA + AGENT_PATH, AUTHORIZE,
                          '/api/agent-consents/{consent_id}'), ('NOT_FOUND', 'Agent access is unavailable')),
     }
-    contracts = {'/auth/config': s.AuthConfig, '/api/branding': s.BrandingPublic}
+    contracts = {'/auth/config': s.AuthConfig, '/api/branding': s.BrandingPublic, '/api/v1/branding': s.BrandingPublic}
+    public_documents = {
+        '/api/v1': {'version': 'v1', 'status': 'stable', 'openapi': '/api/v1/openapi.json', 'schemas': '/api/v1/schemas.json'},
+        '/api/v1/health': {'status': 'ok', 'version': main.__version__},
+        '/api/v1/openapi.json': _openapi(),
+        '/api/v1/schemas.json': _json_schema(),
+    }
     mounts = {'/assets': '/assets/sample.js'}
     assert all(isinstance(route, (Mount, Route, WebSocketRoute)) for route in app.routes), 'Unclassified router'
     assert {route.path for route in app.routes if isinstance(route, Mount)} == mounts.keys()
@@ -121,7 +130,7 @@ def test_every_registered_get_has_a_public_contract_or_requires_sign_in(h, tmp_p
     registered = {route.path for route in routes}
     assert len(routes) == len(registered), 'Duplicate GET registrations can shadow a route'
     assert (
-        queries.keys() | public_errors.keys() | contracts.keys() | mounts.keys()
+        queries.keys() | public_errors.keys() | contracts.keys() | public_documents.keys() | mounts.keys()
         | PUBLIC_SHELLS.keys()
         | PUBLIC_PNGS
         | PUBLIC_MANIFESTS
@@ -146,9 +155,7 @@ def test_every_registered_get_has_a_public_contract_or_requires_sign_in(h, tmp_p
             if template == AGENT_PATH:
                 assert response.status_code == 404 and not response.content and not response.cookies
             elif template in {"/scim/v2/Users", "/scim/v2/Users/{object_id}"}:
-                assert response.status_code == 401 and response.headers["content-type"] == "application/scim+json"
-                assert response.json() == {"schemas": ["urn:ietf:params:scim:api:messages:2.0:Error"],
-                                           "status": "401", "detail": "A valid SCIM credential is required."}
+                assert_scim_refused(response)
             elif template in PUBLIC_V2_MISSING:
                 assert response.status_code == 404
                 assert response.json()['error']['code'] == 'WEB_V2_NOT_BUILT'
@@ -158,6 +165,8 @@ def test_every_registered_get_has_a_public_contract_or_requires_sign_in(h, tmp_p
             elif template in contracts:
                 assert response.status_code == 200 and set(response.json()) == set(contracts[template].model_fields), template
                 contracts[template].model_validate(response.json())
+            elif template in public_documents:
+                assert response.status_code == 200 and response.json() == public_documents[template], template
             elif template in PUBLIC_MANIFESTS:
                 assert response.status_code == 200 and response.headers['content-type'] == 'application/manifest+json'
                 value = response.json()

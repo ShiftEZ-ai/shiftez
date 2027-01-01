@@ -2,9 +2,8 @@
 from dataclasses import dataclass
 from datetime import date, datetime
 from io import BytesIO
-from itertools import chain
+from itertools import chain, islice
 import re
-from string import ascii_uppercase
 from xml.sax.saxutils import escape
 from zipfile import ZIP_DEFLATED, ZipFile
 from zoneinfo import ZoneInfo
@@ -19,6 +18,7 @@ from .session_units import participant_session_units, shift_session_units
 from .supervision_teams import own_and_paired, session_supervision_summary, shown_role
 from .time import aware
 from .validation import finding_observations
+from .xlsx import MAX_XLSX_COLUMNS, xlsx_column
 from .capacity_absence import projection_for_shift
 
 
@@ -548,6 +548,12 @@ def _cell(column, index, value, style=0, *, str_cache=None, dt_cache=None):
     return f'<c r="{column}{index}"{mark} t="inlineStr"><is><t xml:space="preserve">{_escape_inline_str(value, str_cache)}</t></is></c>'
 
 
+def _sized_row(values):
+    if isinstance(values, (tuple, list)):
+        return values
+    return tuple(islice(values, MAX_XLSX_COLUMNS + 1))
+
+
 def _table_head(rows):
     """Before the rows of a table: its header stays in sight, and each column is as wide as what it holds, within reason."""
     if not rows:
@@ -555,6 +561,8 @@ def _table_head(rows):
     else:
         longest = [0] * len(rows[0])
         for row in rows:
+            if len(row) > len(longest):
+                raise ValueError("XLSX table row exceeds its header width")
             for i, value in enumerate(row):
                 t = type(value)
                 size = 16 if t is datetime else len(value) if t is str else 16 if isinstance(value, datetime) else len(str(value))
@@ -595,16 +603,24 @@ def _xlsx_workbook(sheets, *, tables=False):
         str_get = str_cache.get
         dt_get = dt_cache.get
         needs_esc = _NEEDS_XML_ESCAPE.search
+        columns = []
         for _, _, row_iter, path in parts:
             with workbook.open(f"xl/{path}", "w") as sheet:
                 if tables:
-                    row_iter = list(row_iter)
+                    row_iter = list(map(_sized_row, row_iter))
+                    last_column = xlsx_column(len(row_iter[0]) if row_iter else 0)
+                else:
+                    row_iter = map(_sized_row, row_iter)
                 chunks = [f'<worksheet xmlns="{_SHEET_NS}">{_table_head(row_iter) if tables else ""}<sheetData>']
                 for index, values in enumerate(row_iter, 1):
                     style = _HEAD_STYLE if tables and index == 1 else 0
                     row_cells = []
                     append_cell = row_cells.append
-                    for col, value in zip(ascii_uppercase, values):
+                    # Encode each position only once, even across sheets of different widths.
+                    width = len(values)
+                    if width > len(columns):
+                        columns.extend(xlsx_column(i) for i in range(len(columns) + 1, width + 1))
+                    for col, value in zip(columns, values):
                         t = type(value)
                         if t is str:
                             escaped = str_get(value)
@@ -638,7 +654,7 @@ def _xlsx_workbook(sheets, *, tables=False):
                     if len(chunks) >= 512:
                         sheet.write(''.join(chunks).encode())
                         chunks.clear()
-                span = f'<autoFilter ref="A1:{ascii_uppercase[len(row_iter[0]) - 1]}{len(row_iter)}"/>' if tables else ''
+                span = f'<autoFilter ref="A1:{last_column}{len(row_iter)}"/>' if tables else ''
                 chunks.append(f'</sheetData>{span}</worksheet>')
                 sheet.write(''.join(chunks).encode())
     return output.getvalue()

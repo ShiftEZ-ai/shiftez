@@ -1439,14 +1439,75 @@ def add_workload_limits(model, data, by_person, pairings, penalise, *, allowance
                                     local_midnight(window[0], zone),
                                     local_midnight(last + timedelta(days=w_days), zone),
                                 )
+                            span_rows = [
+                                row
+                                for row in selected
+                                if overlaps(*span, row[2], row[3])
+                            ]
                             only_excused, fixed_excused_weeks = excused_only_groups(
-                                [row for row in selected if overlaps(*span, row[2], row[3])],
+                                span_rows,
                                 lambda day: day - timedelta(days=day.weekday()),
                                 excused,
                             )
                             if only_excused:
                                 if fixed_excused_weeks:
                                     bound = w_max
+                                elif bound > w_max and p_has_stay:
+                                    # Weeks in only_excused without fixed_excused_weeks come from
+                                    # removable _stays_as_booked excused bookings; if any such week
+                                    # had no unexcused original booking in span, the saved draft
+                                    # already excused this window and must keep the real limit.
+                                    unexc_orig_weeks = set()
+                                    seen_shifts = set()
+                                    for row in span_rows:
+                                        if fixed(row):
+                                            continue
+                                        shift = row[0]
+                                        sh_id = id(shift)
+                                        if sh_id in seen_shifts:
+                                            continue
+                                        seen_shifts.add(sh_id)
+                                        for orig_p in shift.get("participants", ()):
+                                            if (
+                                                orig_p.get("person_id") == pid
+                                                and (
+                                                    include_overtime
+                                                    or not orig_p.get("overtime")
+                                                )
+                                                and not excuse(
+                                                    shift["id"], orig_p, kept=True
+                                                )
+                                            ):
+                                                orig_start = (
+                                                    orig_p.get("start")
+                                                    or shift["start"]
+                                                )
+                                                orig_end = (
+                                                    orig_p.get("end") or shift["end"]
+                                                )
+                                                orig_a = (
+                                                    row[2]
+                                                    if orig_start == row[1].get("start")
+                                                    else aware(orig_start)
+                                                )
+                                                orig_b = (
+                                                    row[3]
+                                                    if orig_end == row[1].get("end")
+                                                    else aware(orig_end)
+                                                )
+                                                if overlaps(*span, orig_a, orig_b):
+                                                    orig_day = start_date(orig_a)
+                                                    unexc_orig_weeks.add(
+                                                        orig_day
+                                                        - timedelta(
+                                                            days=orig_day.weekday()
+                                                        )
+                                                    )
+                                    if any(
+                                        wk not in unexc_orig_weeks
+                                        for wk in only_excused
+                                    ):
+                                        bound = w_max
                                 expression = expression - _sum_expr(list(only_excused.values()))
                         model.add(expression <= bound).with_name(
                             focal_name()

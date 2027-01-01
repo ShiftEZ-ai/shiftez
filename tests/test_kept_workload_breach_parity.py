@@ -437,3 +437,98 @@ def test_sun_mon_weekend_reasoned_monday_blocks_new_monday_work_without_translat
     greedy_req = generation.generate(req_data, 5, deterministic=True)
     assert greedy_req['additions'] == []
     assert _errors(evaluate(_apply_result(req_data, greedy_req))) == ['COVERAGE_GAP']
+
+
+@pytest.mark.parametrize('locked_kept, pin_kept', [
+    (False, True),
+    (True, True),
+], ids=['pinned-unlocked', 'locked'])
+def test_sun_mon_weekend_rebalance_unpinned_reasoned_monday_blocks_new_monday_work(locked_kept, pin_kept):
+    """In Rebalance, two fixed Sun weekends excused by an unlocked unpinned reasoned Mon booking
+    (`_stays_as_booked=True`) must keep the real limit so neither optional nor required Mon work
+    (non-overlapping or overlapping) can introduce a new mandatory CONSECUTIVE_WEEKENDS error.
+    """
+    base_kept = [
+        (6, 8, 'kept', False, True),   # Sun Jun 20 (ISO week Jun 14, fixed)
+        (13, 8, 'kept', False, True),  # Sun Jun 27 (ISO week Jun 21, fixed)
+        (14, 8, 'kept', False, True),  # Mon Jun 28 08:00 (ISO week Jun 28, unlocked unpinned reasoned)
+    ]
+
+    def _build(open_hour, required, *, reasoned_min=0):
+        data, open_ids = _single_person_rota(
+            [*base_kept, (14, open_hour, 'open', False, required)],
+            WEEKEND_SUN_MON_RULE,
+            mode='rebalance',
+            locked_kept=locked_kept,
+            pin_kept=pin_kept,
+        )
+        data['policies'][0]['definition']['exception_allowed'] = True
+        mon_reasoned = data['shifts'][2]
+        mon_reasoned['locked'] = False
+        mon_reasoned['participants'][0]['fixed'] = False
+        mon_reasoned['participants'][0]['override_reason'] = 'Synthetic reviewed reason'
+        mon_reasoned['type_snapshot']['definition']['requirements'][0]['minimum'] = reasoned_min
+        return data, open_ids
+
+    # 1. Optional open Mon Jun 28 14:00 on a clean rota -> stays open, zero new CONSECUTIVE_WEEKENDS.
+    opt_data, [open_id] = _build(open_hour=14, required=False, reasoned_min=1)
+    assert _errors(evaluate(opt_data)) == []
+    filled_opt = copy.deepcopy(opt_data)
+    open_shift = next(s for s in filled_opt['shifts'] if s['id'] == open_id)
+    open_shift['participants'].append(participant(open_shift['id'], P0, open_shift['start'], open_shift['end']))
+    assert _errors(evaluate(filled_opt)) == ['CONSECUTIVE_WEEKENDS']
+
+    for feasibility_only in (False, True):
+        res = cp_sat.generate(opt_data, 5, workers=1, deterministic=True, feasibility_only=feasibility_only)
+        assert res['status'] == 'candidate_feasible', res
+        assert res['solver_status'] in {'OPTIMAL', 'FEASIBLE'}, res
+        assert res['additions'] == []
+        assert res['removals'] == []
+        if not feasibility_only:
+            assert _errors(res['validation']) == []
+            assert _errors(evaluate(_apply_result(opt_data, res))) == []
+    greedy_opt = generation.generate(opt_data, 5, deterministic=True)
+    assert greedy_opt['status'] == 'candidate_feasible', greedy_opt
+    assert greedy_opt['additions'] == []
+    assert greedy_opt['removals'] == []
+    assert _errors(evaluate(_apply_result(opt_data, greedy_opt))) == []
+
+    # 2. Required open Mon Jun 28 (non-overlapping 14:00 and overlapping 09:00) -> strict INFEASIBLE.
+    for open_hour, reasoned_min in ((14, 1), (9, 0)):
+        req_data, _ = _build(open_hour=open_hour, required=True, reasoned_min=reasoned_min)
+        assert _errors(evaluate(req_data)) == ['COVERAGE_GAP']
+        for feasibility_only in (False, True):
+            res = cp_sat.generate(req_data, 5, workers=1, deterministic=True, feasibility_only=feasibility_only)
+            assert res['status'] == 'requirements_conflict', res
+            assert res['solver_status'] == 'INFEASIBLE', res
+        greedy_req = generation.generate(req_data, 5, deterministic=True)
+        assert greedy_req['additions'] == []
+        assert 'CONSECUTIVE_WEEKENDS' not in _errors(evaluate(_apply_result(req_data, greedy_req)))
+
+
+def test_sun_mon_weekend_rebalance_unexcused_original_monday_preserves_kept_breach_bound():
+    """When Mon Jun 28 already has an unexcused original booking in the saved draft alongside the
+    unpinned reasoned booking, the draft already breaches CONSECUTIVE_WEEKENDS and Rebalance must
+    preserve the non-worsening bound instead of falsely reporting INFEASIBLE.
+    """
+    slots = [
+        (6, 8, 'kept', False, True),   # Sun Jun 20 (pinned unlocked)
+        (13, 8, 'kept', False, True),  # Sun Jun 27 (pinned unlocked)
+        (14, 8, 'kept', False, True),  # Mon Jun 28 08:00 (unpinned reasoned)
+        (14, 14, 'kept', False, True), # Mon Jun 28 14:00 (unpinned unexcused, required)
+    ]
+    data, _ = _single_person_rota(slots, WEEKEND_SUN_MON_RULE, mode='rebalance', locked_kept=False, pin_kept=True)
+    data['policies'][0]['definition']['exception_allowed'] = True
+    mon_reasoned, mon_unexcused = data['shifts'][2], data['shifts'][3]
+    mon_reasoned['participants'][0]['fixed'] = False
+    mon_reasoned['participants'][0]['override_reason'] = 'Synthetic reviewed reason'
+    mon_reasoned['type_snapshot']['definition']['requirements'][0]['minimum'] = 0
+    mon_unexcused['participants'][0]['fixed'] = False
+
+    assert _errors(evaluate(data)) == ['CONSECUTIVE_WEEKENDS']
+    for feasibility_only in (False, True):
+        res = cp_sat.generate(data, 5, workers=1, deterministic=True, feasibility_only=feasibility_only)
+        assert res['solver_status'] in {'OPTIMAL', 'FEASIBLE'}, res
+        assert res['status'] in {'candidate_with_gaps', 'candidate_feasible'}, res
+        if not feasibility_only:
+            assert _errors(evaluate(_apply_result(data, res))) == ['CONSECUTIVE_WEEKENDS']

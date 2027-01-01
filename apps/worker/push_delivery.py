@@ -384,15 +384,18 @@ def _send_claimed(engine, settings, claim, asked):
 
 def _post_and_finish(engine, claim, prepared):
     started = time.monotonic()
+    status = retry_after = provider_status = None
     try:
         status, retry_after = transport.post(*prepared)
+        provider_status = status
+    except transport.PushClientError as exc:
+        # A cleanup failure still takes the existing delivery error path.
+        provider_status = exc.status
     except Exception as exc:
         if not isinstance(exc, transport.UnsafePushAddress):
             Provider.WEB_PUSH.http_error(exc)
-        status, retry_after = None, None
-    else:
-        if not _accepted(status):
-            Provider.WEB_PUSH.failed()
+    if provider_status is not None and not _accepted(provider_status):
+        Provider.WEB_PUSH.failed()
     elapsed = int((time.monotonic() - started) * 1000)
     retry_write(engine, lambda db: finish(db, claim, status, retry_after, elapsed))
 

@@ -119,6 +119,20 @@ def test_graph_only_counts_failed_sendmail_calls(registry, monkeypatch):
     assert_counts(registry.render(openmetrics=True), microsoft=3)
 
 
+@pytest.mark.parametrize("result, failures", [(429, 1), (202, 0), (httpx.ReadTimeout("private-timeout"), 1)])
+def test_graph_send_result_survives_client_cleanup_error(registry, monkeypatch, result, failures):
+    client = httpx.Client
+    send = Mock(side_effect=[httpx.Response(result) if isinstance(result, int) else result])
+    inner = httpx.MockTransport(send)
+    monkeypatch.setattr(inner, "close", Mock(side_effect=OSError("private-cleanup")))
+    monkeypatch.setattr(httpx, "Client", lambda **kw: client(transport=inner, **kw))
+    monkeypatch.setattr(email.mailboxes, "access_token", lambda *args: "private-token")
+    with pytest.raises(OSError, match="private-cleanup"):
+        email.send_microsoft(None, RECIPIENT, EmailMessage(), MAIL, SETTINGS)
+    send.assert_called_once()
+    assert_counts(registry.render(), microsoft=failures)
+
+
 def test_graph_mailbox_database_and_mime_failures_never_send(registry, monkeypatch):
     monkeypatch.setattr(httpx.Client, "post", lambda *a, **kw: pytest.fail("unexpected send"))
     mailbox = Mock(side_effect=[DatabaseWriteDeferred(), ValueError("private-mailbox"), "private-token"])
@@ -165,6 +179,44 @@ def test_push_private_peer_refusal_is_not_a_network_outage(registry, monkeypatch
         assert saved.call_args.args[2:4] == (None, None)
         assert_counts(registry.render(), web_push=count)
     assert dns.call_count == 2
+
+
+def test_push_local_transport_setup_error_never_sends(registry, monkeypatch):
+    setup = Mock(side_effect=FileNotFoundError("private-ca"))
+    monkeypatch.setattr(httpx, "HTTPTransport", setup)
+    monkeypatch.setattr(socket, "getaddrinfo", lambda *a, **kw: pytest.fail("unexpected DNS lookup"))
+    monkeypatch.setattr(push, "retry_write", lambda engine, write: write(None))
+    saved = Mock()
+    monkeypatch.setattr(push, "finish", saved)
+    push._post_and_finish(None, {}, PUSH)
+    setup.assert_called_once()
+    assert saved.call_args.args[2:4] == (None, None)
+    assert_counts(registry.render())
+
+
+@pytest.mark.parametrize("status, failures", [(201, 0), (503, 1), (None, 1)])
+def test_push_send_result_survives_cleanup_error(registry, monkeypatch, status, failures):
+    stream = Mock(spec=httpx.SyncByteStream)
+    # A non-network cleanup error must not hide a rejection or a connection failure.
+    stream.close.side_effect = OSError("private-stream-close") if status == 201 else RuntimeError("private-close")
+    send = Mock(side_effect=[httpx.Response(status, stream=stream) if status else httpx.ConnectError("private")])
+    inner = httpx.MockTransport(send)
+    close = Mock(side_effect=RuntimeError("private-client-close") if status is None else None)
+    monkeypatch.setattr(inner, "close", close)
+    monkeypatch.setattr(httpx, "HTTPTransport", lambda **kw: inner)
+    monkeypatch.setattr(socket, "getaddrinfo", lambda *a, **kw: [
+        (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", 443))])
+    monkeypatch.setattr(push, "retry_write", lambda engine, write: write(None))
+    saved = Mock()
+    monkeypatch.setattr(push, "finish", saved)
+    push._post_and_finish(None, {}, PUSH)
+    send.assert_called_once()
+    assert send.call_args.args[0].url.host == "93.184.216.34"
+    assert send.call_args.args[0].extensions["sni_hostname"] == "push.example.test"
+    close.assert_called_once()
+    assert stream.close.call_count == int(status is not None)
+    assert saved.call_args.args[2:4] == (None, None)
+    assert_counts(registry.render(), web_push=failures)
 
 
 def test_push_cooldown_releases_claim_without_a_provider_failure(registry, monkeypatch):

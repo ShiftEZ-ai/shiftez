@@ -1,6 +1,7 @@
 """Small standards-library adapter; capabilities never enter logs or exception messages."""
 import base64
 import binascii
+from contextlib import ExitStack
 import ipaddress
 import json
 import re
@@ -153,8 +154,29 @@ class PinnedTransport(httpx.BaseTransport):
         self.inner.close()
 
 
+class PushClientError(Exception):
+    """Local setup or cleanup failed. Keep only the provider status, if received."""
+    def __init__(self, status):
+        super().__init__('PUSH_CLIENT_ERROR')
+        self.status = status
+
+
 def post(endpoint, body, headers, timeout):
-    with httpx.Client(timeout=timeout, transport=PinnedTransport(), follow_redirects=False, trust_env=False) as client:
-        # Stream responses: the untrusted provider body is neither retained nor logged.
-        with client.stream('POST', endpoint, content=body, headers=headers) as response:
-            return response.status_code, response.headers.get('Retry-After')
+    status = send_error = None
+    try:
+        with ExitStack() as stack:
+            client = stack.enter_context(httpx.Client(
+                timeout=timeout, transport=PinnedTransport(), follow_redirects=False, trust_env=False))
+            # Entering the stream sends the request without reading the untrusted body.
+            try:
+                response = stack.enter_context(client.stream('POST', endpoint, content=body, headers=headers))
+            except Exception as exc:
+                send_error = exc
+                raise
+            status = response.status_code
+            return status, response.headers.get('Retry-After')
+    except Exception:
+        # A second failure closing the client must not mask the send outcome.
+        if send_error is not None:
+            raise send_error from None
+        raise PushClientError(status) from None

@@ -405,11 +405,11 @@ def send_microsoft(db, delivery, message, config, settings):
             except (httpx.HTTPError, OSError) as exc:
                 Provider.MICROSOFT.http_error(exc)
                 raise
+            if response.status_code == 202:
+                return
+            Provider.MICROSOFT.failed()
     except httpx.HTTPError:
         raise DeliveryError("GRAPH_UNAVAILABLE", retry=True) from None
-    if response.status_code == 202:
-        return
-    Provider.MICROSOFT.failed()
     if response.status_code in {401, 403}:
         raise DeliveryError("MAILBOX_UNAVAILABLE", draft=True)
     if response.status_code == 429:

@@ -116,20 +116,21 @@ class Moyasar:
             parsed = urlsplit(url)
         except ValueError:
             raise unavailable() from None
+        invoice = Invoice(reference, url, page.amount_minor, page.currency, urlsplit(page.notice_url).path, True)
         if (parsed.scheme != 'https' or not parsed.hostname or data.get('callback_url') not in (None, page.notice_url)
-                or not self._matches(data, Invoice(reference, url, page.amount_minor, page.currency,
-                                                   urlsplit(page.notice_url).path, True))):
+                or not self._identifies(data, invoice) or not self._terms_match(data, invoice)):
             raise unavailable()
         return Page(reference, url)
 
     @staticmethod
-    def _matches(data, invoice):
-        if data.get('id') != invoice.reference:
-            return False
+    def _terms_match(data, invoice):
         amount = data.get('amount')
-        if (amount is not None and (type(amount) is not int or amount != invoice.amount_minor)
-                or data.get('currency') not in (None, invoice.currency)
-                or data.get('url') not in (None, invoice.url)):
+        return ((amount is None or type(amount) is int and amount == invoice.amount_minor)
+                and data.get('currency') in (None, invoice.currency) and data.get('url') in (None, invoice.url))
+
+    @staticmethod
+    def _identifies(data, invoice):
+        if data.get('id') != invoice.reference:
             return False
         # Only the top-level invoice callback identifies this page. Its origin may have moved.
         callback = data.get('callback_url')
@@ -147,7 +148,8 @@ class Moyasar:
         # Older invoices may omit the callback. Require the complete original hosted invoice
         # from this authenticated lookup before accepting a payment or a terminal status.
         try:
-            return (str(UUID(invoice.reference)) == invoice.reference and amount == invoice.amount_minor
+            return (str(UUID(invoice.reference)) == invoice.reference
+                    and type(data.get('amount')) is int and data['amount'] == invoice.amount_minor
                     and data.get('currency') == invoice.currency and data.get('url') == invoice.url
                     and invoice.url.startswith('https://') and bool(urlsplit(invoice.url).hostname))
         except ValueError:
@@ -168,12 +170,14 @@ class Moyasar:
 
     def look_up(self, invoice: Invoice) -> Outcome:
         data = self._call('GET', f'/invoices/{invoice.reference}')
-        matches = self._matches(data, invoice)
-        if not matches and not invoice.current_generation:
+        identified = self._identifies(data, invoice)
+        if not identified and not invoice.current_generation:
             # A different merchant's invoice is not evidence about this page.
             raise ProviderProblem(502, 'PAYMENT_PAGE_UNCONFIRMED', RECONCILE)
         attempts, state = data.get('payments'), data.get('status')
-        complete = (matches and isinstance(attempts, list) and isinstance(state, str)
+        # A settings save can change the generation without changing the merchant. Keep the
+        # identified page's attempts even when contradictory terms prevent settlement.
+        complete = (identified and self._terms_match(data, invoice) and isinstance(attempts, list) and isinstance(state, str)
                     and (state in self.CLOSED or state in {'initiated', 'failed'}))
         payments: dict[str, Received] = {}
         pending, declined, invalid = set(), set(), set()

@@ -232,45 +232,82 @@ def queue(db, parent):
     return count
 
 
+def _dunning_fallback(parent, config, mode):
+    """Automated reminders have no delegated mailbox. Never borrow one or substitute a different transport."""
+    original = parent.payload.get('delivery_at_enqueue', {})
+    if original.get('default_sender') != mode or config.default_sender != mode:
+        return 'EMAIL_SENDER_CHANGED'
+    if original.get(mode) is not True:
+        return 'EMAIL_DISABLED_AT_ENQUEUE'
+    if not config.sender_enabled(mode):
+        return 'EMAIL_DISABLED'
+    if mode == 'microsoft':
+        return 'MAILBOX_UNAVAILABLE'
+    return None
+
+
 def queue_notifications(db, parent):
     if parent.kind in ('announcement', 'event', 'email', 'push'):
         return 0
-    if parent.kind == 'subscription_dunning' and parent.payload.get('channel') != 'email':
+    dunning = parent.kind == 'subscription_dunning'
+    if dunning and (parent.payload.get('channel') != 'email' or parent.payload.get('email_fallback_reason')):
         return 0
     config = s.EmailSettings.model_validate(db.get(m.Department, parent.department_id).email_settings)
-    if not config.sender_enabled(config.default_sender) or _switches_at_enqueue(db, parent).get(config.default_sender) is not True:
+    if dunning:
+        if reason := _dunning_fallback(parent, config, config.default_sender):
+            parent.payload = {**parent.payload, 'email_fallback_reason': reason}
+            return 0
+    elif not config.sender_enabled(config.default_sender) or _switches_at_enqueue(db, parent).get(config.default_sender) is not True:
         return 0
     organisation_id = db.get(m.Department, parent.department_id).organisation_id
     contacts = list(db.execute(select(m.Notification, m.Identity, m.Person, m.Account).join(
         m.Identity, m.Identity.id == m.Notification.identity_id).outerjoin(m.Person, email_messages.linked_person(organisation_id))
         .outerjoin(m.Account, m.Account.identity_id == m.Identity.id).where(m.Notification.outbox_id == parent.id)))
-    prefs = pwa.preference_rows(db, parent.department_id, [identity.id for _, identity, _, _ in contacts])
-    policy = pwa.policy(db, parent.department_id)[0]
-    # Roles for this parent's recipients only, not a department-wide scan for every parent.
-    roles = roles_of(db, parent.department_id, [identity.id for _, identity, _, _ in contacts])
-    sender_id = parent.payload.get('actor_id')
+    if dunning:
+        from apps.api.services.subscription_lifecycle import current_recipients
+        targets = current_recipients(db, parent)
+    else:
+        ids = [identity.id for _, identity, _, _ in contacts]
+        prefs = pwa.preference_rows(db, parent.department_id, ids)
+        policy = pwa.policy(db, parent.department_id)[0]
+        roles = roles_of(db, parent.department_id, ids)
+    sender_id = None if dunning else parent.payload.get('actor_id')
     if parent.kind in TIMED_DUTY_UNCONFIRMED and config.default_sender == 'microsoft':
         # Delegated mail still requires the publisher's connected mailbox in this department.
         sender_id = db.scalar(select(m.Publication.published_by).where(
             m.Publication.id == parent.payload['publication_id'], m.Publication.department_id == parent.department_id))
     done = set(db.scalars(select(m.EmailDelivery.identity_id).where(m.EmailDelivery.source_outbox_id == parent.id)))
-    count = 0
+    deliveries = []
+    missing = set(parent.payload.get('email_address_missing', ())) if dunning else set()
     for note, identity, person, account in contacts:
-        event_id = pwa.classify_event(parent, identity, roles.get(identity.id, ()))
-        pref = prefs.get(identity.id)
-        pref_value = pwa.preference_value(pref.definition if pref else {})
-        allowed = parent.kind == 'subscription_dunning' or pwa.channel_allowed(
-            db, parent.department_id, identity.id, event_id, 'email', policy_value=policy, pref_value=pref_value)
-        if identity.disabled or identity.id in done or not allowed:
+        if identity.disabled or identity.id in done or note.id in missing:
             continue
-        child = m.Outbox(department_id=parent.department_id, kind='email', event_key=f'notification-email:{note.id}',
+        if dunning:
+            event_id = parent.kind
+            if identity.id not in targets:
+                continue
+        else:
+            event_id = pwa.classify_event(parent, identity, roles.get(identity.id, ()))
+            pref = prefs.get(identity.id)
+            if not pwa.channel_allowed(db, parent.department_id, identity.id, event_id, 'email',
+                    policy_value=policy, pref_value=pwa.preference_value(pref.definition if pref else {})):
+                continue
+        address = email_messages._address(identity, person, account)
+        if dunning and not address:
+            missing.add(note.id)
+            continue
+        child = m.Outbox(id=m.uid(), department_id=parent.department_id, kind='email', event_key=f'notification-email:{note.id}',
                          payload={'notification_id': note.id, 'event_id': event_id})
-        db.add(child); db.flush()
-        db.add(m.EmailDelivery(department_id=parent.department_id, outbox_id=child.id, source_outbox_id=parent.id,
+        db.add(child)
+        deliveries.append(m.EmailDelivery(department_id=parent.department_id, outbox_id=child.id, source_outbox_id=parent.id,
             identity_id=identity.id, person_id=person.id if person else None, sender_identity_id=sender_id,
-            sender_mode=config.default_sender, address=email_messages._address(identity, person, account), state='queued'))
-        count += 1
-    return count
+            sender_mode=config.default_sender, address=address, state='queued'))
+    if missing:
+        parent.payload = {**parent.payload, 'email_address_missing': sorted(missing)}
+    if deliveries:
+        db.flush()  # Insert every child before its delivery FK, once per event.
+        db.add_all(deliveries)
+    return len(deliveries)
 
 
 def _eligible_notification(db, delivery, parent, child):
@@ -635,10 +672,15 @@ def dispatch(db, settings, limit=200, department_id=None, *, children=None, aske
             continue
         counts[child.department_id] = counts.get(child.department_id, 0) + 1
         attempted = False
+        fallback = None
         try:
+            parent = db.get(m.Outbox, delivery.source_outbox_id)
+            if parent is not None and parent.kind == 'subscription_dunning':
+                fallback = _dunning_fallback(parent, config, delivery.sender_mode)
+                if fallback:
+                    raise DeliveryError(fallback)
             if not config.sender_enabled(delivery.sender_mode):
                 raise DeliveryError("EMAIL_DISABLED", draft=True)
-            parent = db.get(m.Outbox, delivery.source_outbox_id)
             if parent is not None and _switches_at_enqueue(db, parent).get(delivery.sender_mode) is not True:
                 raise DeliveryError("EMAIL_DISABLED_AT_ENQUEUE", draft=True)
             if child.payload.get('notification_id'):
@@ -704,7 +746,7 @@ def dispatch(db, settings, limit=200, department_id=None, *, children=None, aske
             if retry and child.attempts < config.max_attempts:
                 child.state, delivery.state = "retry", "queued"
             else:
-                child.state = ("available_in_app" if error.code in {"STALE_EMAIL_SOURCE", "EMAIL_ACCESS_ENDED",
+                child.state = ("available_in_app" if fallback or error.code in {"STALE_EMAIL_SOURCE", "EMAIL_ACCESS_ENDED",
                     "EMAIL_NO_LONGER_PENDING", "EMAIL_DISABLED", "EMAIL_DISABLED_AT_ENQUEUE"} else "failed")
                 delivery.state = "draft" if error.draft else "failed"
             child.last_error = delivery.error_code = (TIMED_DUTY_UNCONFIRMED[child.payload['event_id']]

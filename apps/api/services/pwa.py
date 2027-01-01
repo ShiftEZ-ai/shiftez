@@ -860,11 +860,10 @@ def notification_reaches(db, note, *, viewer=None):
         return False
     from .notification_audience import filter_recipients
     from . import duty_reminders, published_cover_alerts
-    roles = current_roles(db, identity.id, source.department_id)
     if source.kind == 'subscription_dunning':
-        from .subscription_lifecycle import reminder_current
-        return (identity.id in source.payload.get('recipient_ids', ()) and s.BILLING_ROLE in roles
-                and reminder_current(db, source))
+        from .subscription_lifecycle import current_recipients
+        return bool(current_recipients(db, source, identity.id))
+    roles = current_roles(db, identity.id, source.department_id)
     if source.kind == duty_reminders.KIND:
         if identity.id != source.payload['recipient_id'] or 'staff' not in roles:
             return False

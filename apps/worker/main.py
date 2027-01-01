@@ -490,10 +490,7 @@ def swaps_summary(publication, assignment_id):
 def recipients_of(db, event, publication, roles, identities=None):
     """Who is told about an event. Planners hear about everything; staff only about what involves them."""
     if event.kind == "subscription_dunning":
-        targets = set(event.payload.get("recipient_ids", ()))
-        if identities is not None:
-            targets &= set(identities)
-        return {iid for iid in targets if s.BILLING_ROLE in roles.get(iid, ())}
+        return subscription_lifecycle.current_recipients(db, event)
     if event.kind == duty_reminders.KIND:
         iid = event.payload['recipient_id']
         return {iid} if 'staff' in roles.get(iid, ()) and (identities is None or iid in identities) else set()
@@ -651,10 +648,17 @@ def deliver_notifications(db, event, *, roles=None, identities=None, cover_duty=
             contexts[key] = audiences.recipient_context(db, *key)
         announcements.deliver(db, event, recipient_context=contexts[key])
         return
-    if roles is None:
+    if roles is None and event.kind != "subscription_dunning":
         roles = department_roles(db, event.department_id)
     publication = _get(db, m.Publication, event.payload.get("publication_id")) if event.kind == "publication" else None
     targets = recipients_of(db, event, publication, roles, identities)
+    if event.kind == "subscription_dunning" and not targets:
+        # A pause after batch selection defers a valid reminder until reactivation.
+        if not db.scalar(select(m.Department.id).where(
+                m.Department.id == event.department_id, not_paused(m.Department.id))):
+            return False
+        event.state, event.last_error = "superseded", None
+        return
     if publication is None:
         targets = notification_audience.filter_recipients(db, event, targets, identities,
             live_publication_id=cover_duty.publication_id if cover_duty is not None else None)
@@ -792,6 +796,96 @@ def dispatch_pending(engine):
     return departments
 
 
+DUNNING_ORGANISATIONS = 16
+DUNNING_PASS_SECONDS = 2
+DUNNING_INTERVAL_SECONDS = 60
+_DUNNING_CURSOR = "subscription_dunning"
+_dunning_due = WeakKeyDictionary()
+_dunning_resume = WeakKeyDictionary()  # local progress if the pass ran out of time before checkpointing
+
+
+def process_subscription_dunning(engine, *, stop=None, limit=DUNNING_ORGANISATIONS,
+                                 budget_seconds=DUNNING_PASS_SECONDS, settings=None):
+    """One main-loop slice. Only the organisation directory and scan position are read outside tenant scope.
+
+    Resume after the last attempt, never after a prefetched page. The cursor is a hint: a crash can replay a
+    slice, and paused, failed or newly inserted organisations are reconsidered on the next circuit.
+    """
+    started = time.monotonic()
+    deadline = started + budget_seconds
+
+    def finished():
+        return (stop is not None and stop.asked.is_set()) or time.monotonic() >= deadline
+
+    if limit <= 0 or started < _dunning_due.get(engine, 0) or finished():
+        return set()
+    settings = settings or engine.get_execution_options().get("rota_write_settings") or Settings()
+    limit = min(limit, settings.worker_batch_size)
+    cursor = m.ReadProjectionWarmCursor
+    with transaction(engine, deadline=deadline) as db:
+        saved = db.scalar(select(cursor.after_id).where(cursor.key == _DUNNING_CURSOR))
+        previous, local = _dunning_resume.get(engine, (saved, saved))
+        initial = after = local if previous == saved else saved
+        query = select(m.Organisation.id).where(m.Organisation.paused_at.is_(None))
+        if after:
+            query = query.where(m.Organisation.id > after)
+        organisations = db.scalars(query.order_by(m.Organisation.id).limit(limit + 1)).all()
+
+    changed = set()
+    resting = set(organisation_faults.resting(engine, _DUNNING_CURSOR))
+    # Bound both schedules and handoffs across the slice, even for a tenant with a long backlog.
+    tenants = max(1, min(len(organisations), limit))
+    batch = min(subscription_lifecycle.DUNNING_BATCH, settings.worker_batch_size // tenants)
+    for organisation_id in organisations[:limit]:
+        if finished():
+            break
+        if organisation_id in resting:
+            after = organisation_id
+            continue
+        _touch_alive_file()
+        try:
+            count = retry_write(organisation_engine(engine, organisation_id),
+                                lambda db, own=organisation_id: subscription_lifecycle.process_due(
+                                    db, organisation_id=own, limit=batch), deadline=deadline)
+        except Exception as exc:
+            if organisation_faults.failed(engine, _DUNNING_CURSOR, organisation_id, exc, "subscription_dunning_failed"):
+                # Give a tenant cut short by earlier work a fresh pass. A consistently slow first
+                # tenant must still yield its turn to the next one.
+                if isinstance(exc, DatabaseWriteTimeout) and after == initial:
+                    after = organisation_id
+                _dunning_resume[engine] = (saved, after)
+                if isinstance(exc, DatabaseWriteDeferred):
+                    raise
+                return changed
+        else:
+            organisation_faults.passed(engine, _DUNNING_CURSOR)
+            if count:
+                changed.add(organisation_id)
+        after = organisation_id
+    else:
+        if len(organisations) <= limit:
+            after = None
+            _dunning_due[engine] = time.monotonic() + DUNNING_INTERVAL_SECONDS
+            organisation_faults.finished(engine, _DUNNING_CURSOR)
+
+    if after != saved:
+        # A competing worker may already have moved on. Never rewind its position.
+        def checkpoint(db):
+            row = db.get(cursor, _DUNNING_CURSOR, with_for_update=True)
+            if row is None:
+                db.add(cursor(key=_DUNNING_CURSOR, after_id=after))
+            elif row.after_id == saved:
+                row.after_id = after
+
+        _dunning_resume[engine] = (saved, after)
+        if not finished():
+            retry_write(engine, checkpoint, deadline=deadline)
+            _dunning_resume.pop(engine, None)
+    else:
+        _dunning_resume.pop(engine, None)
+    return changed
+
+
 # After this long a pass goes on to other work. The next one starts with the organisation that then waited longest.
 DISPATCH_SECONDS = 30
 
@@ -889,7 +983,6 @@ def dispatch_batch(db, limit=None, *, cover_checks=(), reminders=()):
                 raise cover_duty
             if ((event.kind == published_cover_alerts.KIND and (cover_duty is None or aware(cover_duty.shift.start) <= m.now()))
                     or (event.kind == duty_reminders.KIND and (cover_duty is None or aware(event.payload['duty_start']) <= m.now()))
-                    or (event.kind == "subscription_dunning" and not subscription_lifecycle.reminder_current(db, event))
                     or withheld(db, event)
                     or (event.kind == 'swap' and swap_notice_outdated(db, event))):
                 event.state, event.last_error = 'superseded', None
@@ -899,8 +992,12 @@ def dispatch_batch(db, limit=None, *, cover_checks=(), reminders=()):
                 event.next_attempt_at = m.now() + timedelta(seconds=1)
                 continue
             with db.begin_nested():
-                if event.kind in {"announcement", "event"}:
-                    deliver_notifications(db, event)
+                if event.kind in {"announcement", "event", "subscription_dunning"}:
+                    if deliver_notifications(db, event) is False:
+                        continue
+                    if event.kind == "subscription_dunning" and event.state == "superseded":
+                        event.revision += 1
+                        continue
                 elif event.kind == duty_reminders.KIND:
                     # One recipient: read its roles now rather than the department's batch-wide bindings.
                     iid = event.payload['recipient_id']
@@ -3496,7 +3593,7 @@ def issue_invoices(engine, settings=None):
     return issued
 
 
-def housekeeping(engine, settings):
+def housekeeping(engine, settings, *, stop=None):
     healthy = True
     try:
         issue_invoices(engine, settings)
@@ -3551,6 +3648,15 @@ def housekeeping(engine, settings):
         fill_supersessions(engine, settings=settings)
     except Exception as exc:  # housekeeping must never stop the work itself
         log.warning("supersession_fill_failed", extra={"error_code": type(exc).__name__})
+    try:
+        process_subscription_dunning(engine, stop=stop, settings=settings)
+    except DatabaseWriteDeferred:
+        raise
+    except Exception as exc:
+        healthy = False
+        log.warning("subscription_dunning_pass_failed", extra={"error_code": type(exc).__name__})
+    if stop is not None and stop.asked.is_set():
+        return set(), healthy
     # Clear the notification backlog in one pass (bounded), rather than one event every two seconds.
     try:
         departments = sent_or_later('outbox_pass_failed', lambda: dispatch_pending(engine))
@@ -3592,7 +3698,9 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
     departments, healthy = set(), True
     if not check_first:
         if not claim_first:
-            departments, healthy = housekeeping(engine, settings)
+            departments, healthy = housekeeping(engine, settings, stop=stop)
+            if stop.asked.is_set():
+                return False
         claim_engine = engine.execution_options(rota_defer_busy_writer=False) if claim_first else engine
         claim = claim_pending(claim_engine, recovering_worker=WORKER_ID if recover_owned else None, kinds=kinds)
     held = (stop.hold(claim['id'], claim['attempt'], organisation_id=claim['organisation_id'], brief=claim['kind'] != 'generation')
@@ -4598,9 +4706,11 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
         engine = pass_writer  # what follows serves every organisation again
     if claim_first or check_first:
         # Maintenance cannot consume the newly claimed job's lease before its heartbeat starts.
-        maintenance, maintenance_healthy = housekeeping(pass_engine, settings)
+        maintenance, maintenance_healthy = housekeeping(pass_engine, settings, stop=stop)
         departments |= maintenance
         healthy &= maintenance_healthy
+        if stop.asked.is_set():
+            return bool(claim)
     if not claim:
         from apps.api.services.read_projection_warming import warm_one
         warm_one(engine, settings=settings)

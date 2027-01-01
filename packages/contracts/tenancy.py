@@ -434,7 +434,7 @@ CACHES = {
     "api/services/swaps:_ELIGIBILITY_BASE_CACHE": scoped("publications"),
     **_names("worker/main", "_beat _app_beat _cover_checked _pruned _feedback_pruned _bulk_staged_pruned _generation_pruned _invoices_issued "
              "_refused_offers_resumed _refused_offers_waiting _agreed_swaps_watched _ended_earlier_due "
-             "_published_limit_notices_due "
+             "_published_limit_notices_due _dunning_due "
              "_supersessions_filled _supersessions_retry_after _supersessions_failures _dropped_alerts_looked",
              platform("Worker timers")),
     "worker/main:_CLAIM_FAIRNESS": platform("Worker lane claim fairness state"),
@@ -443,7 +443,7 @@ CACHES = {
     "worker/organisation_faults:_RESTING": platform("Worker retry times by organisation"),
     "worker/organisation_faults:_FULL": platform("Worker retry times by organisation"),
     **_names("worker/organisation_faults", "_DATABASE_FAULTS _LOGGED", platform("Operational fault state")),
-    **_names("worker/main", "_cover_look_ended _payment_lookup_ended _published_limit_notices_progress",
+    **_names("worker/main", "_cover_look_ended _payment_lookup_ended _published_limit_notices_progress _dunning_resume",
              platform("Worker turn among organisations")),
     "worker/unsent:_WAITING": scoped("outbox"),
     "worker/email_delivery:_ACCEPTED": scoped("outbox"),

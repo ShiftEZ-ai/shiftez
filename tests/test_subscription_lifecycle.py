@@ -10,7 +10,7 @@ from apps.api.auth import Actor
 from apps.api.commands import command_roles
 from apps.api.db import transaction
 from apps.api.errors import Problem
-from apps.api.services import billing, invoices, subscription_lifecycle as lifecycle
+from apps.api.services import billing, invoices, pwa, subscription_lifecycle as lifecycle
 from apps.worker import email_delivery, main as worker
 from migrations import safety
 from packages.contracts import schemas as s
@@ -78,6 +78,7 @@ def test_repeated_past_due_transitions_keep_one_occurrence_but_reentry_starts_on
         lifecycle.transition(db, h.seed["organisation_id"], "past_due", "synthetic-repeat-2")
         assert lifecycle.enqueue_due(db, h.seed["organisation_id"], now=m.now()) == 1
         assert lifecycle.enqueue_due(db, h.seed["organisation_id"], now=m.now()) == 0
+        billing_recipient(db, h)
         first = db.scalar(select(m.SubscriptionDunningOutbox))
         assert first.dedupe_key == f"{subscription_id}:{entered.isoformat()}:{first.schedule_id}"
 
@@ -95,6 +96,7 @@ def test_repeated_past_due_transitions_keep_one_occurrence_but_reentry_starts_on
 @pytest.mark.parametrize("retry", [False, True])
 def test_dunning_hands_off_to_notification_outbox(h, overdue, monkeypatch, retry):
     with transaction(h.app.state.engine, write=True) as db:
+        billing_recipient(db, h)
         queue_reminder(db, overdue)
         item = db.scalar(select(m.SubscriptionDunningOutbox))
         if retry:
@@ -130,6 +132,7 @@ def test_dunning_inbox_requires_current_grant_and_occurrence(h, overdue, monkeyp
         queue_reminder(db, overdue)
         assert lifecycle.process_outbox(db, organisation_id=h.seed["organisation_id"]) == 1
         event = db.scalar(select(m.Outbox).where(m.Outbox.kind == "subscription_dunning"))
+        assert lifecycle.current_recipients(db, event) == {grant.identity_id}
         worker.deliver_notifications(db, event)
         grant_id, payload = grant.id, event.payload
         local = db.get(m.OrganisationSubscription, overdue)
@@ -173,39 +176,123 @@ def test_dunning_inbox_requires_current_grant_and_occurrence(h, overdue, monkeyp
     assert h.command("staff", "notification.ack_all")["notification_ids"] == [ordinary]
     assert [note_state(h, ident) for ident in (marked, pending)] == before
     with transaction(h.app.state.engine) as db:
-        assert lifecycle.reminder_current(db, db.get(m.Outbox, note["outbox_id"])) == (loss != "settled")
-        assert not lifecycle.reminder_current(db, db.get(m.Outbox, forged["outbox_id"]))
+        for record, valid in [(note, loss != "settled"), (forged, False)]:
+            event = db.get(m.Outbox, record["outbox_id"])
+            assert db.scalar(select(lifecycle.current_occurrence(
+                org, event.payload["subscription_id"], event.payload["dunning_sequence"]))) is valid
+            assert lifecycle.current_recipients(db, event) == set()
         assert not db.scalar(select(m.CommandReceipt.id).where(m.CommandReceipt.key.in_(("denied-read", "denied-undo"))))
 
 
-@pytest.mark.parametrize("channel,recovered", [("in_app", False), ("email", False), ("email", True)])
-def test_dunning_uses_only_configured_email_handoff(h, overdue, monkeypatch, channel, recovered):
-    with transaction(h.app.state.engine, write=True) as db:
-        department = db.get(m.Department, h.seed["department_id"])
-        department.email_settings = {
-            "smtp_enabled": True, "smtp_host": "127.0.0.1", "smtp_starttls": False,
-            "sender_address": "billing@example.test", "sender_name": "Synthetic Billing",
-        }
+SMTP = {"smtp_enabled": True, "smtp_host": "127.0.0.1", "smtp_starttls": False,
+        "sender_address": "billing@example.test", "sender_name": "Synthetic Billing"}
+MICROSOFT = {**SMTP, "default_sender": "microsoft", "m365_enabled": True,
+             "m365_tenant_id": "synthetic", "m365_client_id": "test"}
+
+
+FALLBACKS = [
+    (MICROSOFT, MICROSOFT, "MAILBOX_UNAVAILABLE"),
+    ({"default_sender": "microsoft"}, {"default_sender": "microsoft"}, "EMAIL_DISABLED_AT_ENQUEUE"),
+    ({"default_sender": "microsoft"}, MICROSOFT, "EMAIL_DISABLED_AT_ENQUEUE"),
+    ({}, SMTP, "EMAIL_DISABLED_AT_ENQUEUE"), (SMTP, {}, "EMAIL_DISABLED"),
+    (MICROSOFT, SMTP, "EMAIL_SENDER_CHANGED"), (SMTP, MICROSOFT, "EMAIL_SENDER_CHANGED"),
+]
+
+
+@pytest.mark.parametrize("original,current,reason", [*FALLBACKS, (SMTP, SMTP, None)])
+def test_reminder_requires_the_same_enabled_automatic_sender(original, current, reason):
+    parent = SimpleNamespace(payload={"delivery_at_enqueue": {
+        **m.email_switches(original), "default_sender": s.EmailSettings(**original).default_sender}})
+    config = s.EmailSettings(**current)
+    assert email_delivery._dunning_fallback(parent, config, config.default_sender) == reason
+
+
+@pytest.mark.parametrize("original,current,reason", FALLBACKS)
+def test_unavailable_dunning_mail_stays_in_app(h, overdue, monkeypatch, original, current, reason):
+    engine = h.app.state.engine
+    monkeypatch.setattr(email_delivery, "send", lambda *_: pytest.fail("No provider should be asked"))
+    with transaction(engine, write=True) as db:
+        db.get(m.Department, h.seed["department_id"]).email_settings = original
         billing_recipient(db, h)
-        queue_reminder(db, overdue, channel=channel)
+        queue_reminder(db, overdue, channel="email")
         assert lifecycle.process_outbox(db, organisation_id=h.seed["organisation_id"]) == 1
+    with transaction(engine, write=True) as db:
+        db.get(m.Department, h.seed["department_id"]).email_settings = current
         worker.dispatch_batch(db)
+        email_delivery.dispatch(db, h.settings)
+    with transaction(engine) as db:
+        event, = db.scalars(select(m.Outbox).where(m.Outbox.kind == "subscription_dunning"))
+        assert event.state == "available_in_app" and event.payload["email_fallback_reason"] == reason
+        assert pwa.notification_reaches(db, db.scalar(select(m.Notification).where(m.Notification.outbox_id == event.id)))
+        assert db.scalar(select(m.Outbox.id).where(m.Outbox.kind == "email")) is None
+        assert db.scalar(select(m.EmailDelivery.id)) is None
+        assert db.scalar(select(m.SubscriptionDunningOutbox.payload))["handoff"] == "notification_outbox"
+
+
+@pytest.mark.parametrize("change", ["in_app", "smtp", "recovered", "revoked", "disabled", "before_dispatch",
+                                    "paused", "resumed", "switch", "mail_off", "no_address"])
+def test_dunning_uses_only_configured_email_handoff(h, overdue, monkeypatch, change):
+    sent = []
+    monkeypatch.setattr(email_delivery, "send_smtp", lambda _db, delivery, *_args: sent.append(delivery.address))
+    monkeypatch.setattr(email_delivery, "send_microsoft", lambda *_: pytest.fail("No delegated sender"))
+    engine, org = h.app.state.engine, h.seed["organisation_id"]
+    with transaction(engine, write=True) as db:
+        department = db.get(m.Department, h.seed["department_id"])
+        department.email_settings = SMTP
+        grant = billing_recipient(db, h)
+        queue_reminder(db, overdue, channel="in_app" if change == "in_app" else "email")
+        assert lifecycle.process_outbox(db, organisation_id=org) == 1
+        if change == "before_dispatch":
+            grant.revoked = True
+        if change == "no_address":
+            monkeypatch.setattr(email_delivery.email_messages, "_address", lambda *_: "")
+        if change == "resumed":
+            tenant = db.get(m.Organisation, org)
+            tenant.paused_at = m.now()
+            event = db.scalar(select(m.Outbox).where(m.Outbox.kind == "subscription_dunning"))
+            worker.deliver_notifications(db, event)
+            worker.dispatch_batch(db)
+            assert event.state == "queued" and db.scalar(select(m.Notification.id)) is None
+            tenant.paused_at = None
+        worker.dispatch_batch(db)
+        event = db.scalar(select(m.Outbox).where(m.Outbox.kind == "subscription_dunning"))
+        note = db.scalar(select(m.Notification).where(m.Notification.outbox_id == event.id))
         child = db.scalar(select(m.Outbox).where(m.Outbox.kind == "email"))
-        if channel == "in_app":
+        if change == "before_dispatch":
+            assert child is note is None and event.state == "superseded"
+            return
+        assert pwa.notification_reaches(db, note)
+        assert email_delivery.queue(db, event) == 0
+        if change in ("in_app", "no_address"):
             assert child is None
+            if change == "no_address":
+                assert event.payload["email_address_missing"] == [note.id]
             return
         delivery = db.scalar(select(m.EmailDelivery).where(m.EmailDelivery.outbox_id == child.id))
-        assert delivery is not None
-        sent = []
-        monkeypatch.setattr(email_delivery, "send", lambda _db, delivery, *_args: sent.append(delivery.address))
-        if recovered:
-            lifecycle.transition(db, h.seed["organisation_id"], "active", "recovered")
+        assert delivery.state == "queued" and delivery.sender_mode == "smtp" and delivery.sent_at is None
+        if change == "recovered":
+            lifecycle.transition(db, org, "active", "recovered")
+        elif change == "revoked":
+            grant.revoked = True
+        elif change == "disabled":
+            db.get(m.Identity, grant.identity_id).disabled = True
+        elif change == "paused":
+            db.get(m.Organisation, org).paused_at = m.now()
+        elif change in ("switch", "mail_off"):
+            department.email_settings = MICROSOFT if change == "switch" else {}
+        assert pwa.notification_reaches(db, note) is (change in ("smtp", "resumed", "switch", "mail_off"))
+        email_delivery.dispatch(db, h.settings, children=[child])  # pause even after selection
         email_delivery.dispatch(db, h.settings)
-        if recovered:
-            assert sent == [] and delivery.error_code == "EMAIL_ACCESS_ENDED"
-        else:
+    with transaction(engine) as db:
+        delivery, = db.scalars(select(m.EmailDelivery))
+        child = db.get(m.Outbox, delivery.outbox_id)
+        if change in ("smtp", "resumed"):
             assert sent == ["billing-recipient@example.test"]
-            assert delivery.state == "sent"
+            assert child.state == delivery.state == "sent" and aware(delivery.sent_at) == m.now()
+        else:
+            reason = {"switch": "EMAIL_SENDER_CHANGED", "mail_off": "EMAIL_DISABLED"}.get(change, "EMAIL_ACCESS_ENDED")
+            assert sent == [] and delivery.sent_at is None and delivery.state == "failed"
+            assert child.state == "available_in_app" and child.last_error == delivery.error_code == reason
 
 
 @pytest.mark.parametrize("kind", ["billing.subscription.transition", "billing.dunning.schedule.save"])
@@ -275,9 +362,16 @@ def test_migration_0208_is_additive_and_declared():
     assert not safety.needs_confirmation(path)
 
 
-def test_only_explicit_unpaused_processing_expires_legacy_trial_rows(h):
+@pytest.mark.parametrize("trial", [True, False])
+def test_only_explicit_unpaused_processing_expires_legacy_rows(h, trial):
     org = h.seed["organisation_id"]
-    seeded_subscription(h, state=None, trial_ends_on=m.now().date() - timedelta(days=1))
+    yesterday = m.now().date() - timedelta(days=1)
+    sub = seeded_subscription(h, state=None, trial_ends_on=yesterday if trial else None)
+    if not trial:
+        with transaction(h.app.state.engine, write=True) as db:
+            row = db.get(m.OrganisationSubscription, sub)
+            row.started_on = row.activated_on = yesterday - timedelta(days=1)
+            row.ends_on = yesterday
     worker.dispatch_pending(h.app.state.engine)
     with transaction(h.app.state.engine, write=True) as db:
         row = lifecycle.subscription(db, org)
@@ -287,7 +381,7 @@ def test_only_explicit_unpaused_processing_expires_legacy_trial_rows(h):
         assert lifecycle.process_due(db, organisation_id=org) == 0 and row.lifecycle_sequence == 0
         tenant.paused_at = None
         assert lifecycle.process_due(db, organisation_id=org) == 0
-        assert lifecycle.effective_state(row) == "trial_ended" and row.dunning_sequence is None
+        assert lifecycle.effective_state(row) == ("trial_ended" if trial else "closed") and row.dunning_sequence is None
         assert row.lifecycle_sequence == 1
 
 

@@ -3,6 +3,7 @@ import gzip
 from uuid import uuid4
 
 import pytest
+from sqlalchemy import select
 
 from apps.api import models as m
 from apps.api.db import transaction
@@ -14,6 +15,7 @@ from tests.clock_support import freeze_clock
 from tests.conftest import sqlite_harness
 from tests.synthetic_departments import seed_synthetic
 from tests.test_backend_scale import measure
+from tests.test_be18_command_latency import worker_up
 from tests.test_shift_update_currency import edit_payload
 from tests.unit_seed import seed_sqlite_scenario
 
@@ -99,13 +101,29 @@ def test_rule_map(rota, record_property):
 @pytest.mark.parametrize('action', ['fill-options', 'why'])
 def test_planner(rota, record_property, action):
     h, workspace, _, sessions, data = rota
-    shift = sessions['clinic-0-mid', day(0)]
-    assert not shift['participants']
-    scope = {'shift_id': shift['id']} if action == 'fill-options' else {'shift_ids': [shift['id']]}
-    result = read_twice(h, record_property, 'POST', f'/api/planner/{action}', json={
-        'workspace_id': workspace['id'], 'expected_revision': workspace['revision'], **scope})
+    first = sessions['clinic-0-mid', day(0)]
+    other = sessions['clinic-0-mid', day(1)]
+    assert first['id'] != other['id']
+    path = f'/api/planner/{action}'
+
+    def payload(shift):
+        assert not shift['participants'] and not shift.get('closed') and not shift.get('cancelled')
+        scope = {'shift_id': shift['id']} if action == 'fill-options' else {'shift_ids': [shift['id']]}
+        return {'workspace_id': workspace['id'], 'expected_revision': workspace['revision'], **scope}
+
+    result = read_twice(h, record_property, 'POST', path, json=payload(first))
+    check_planner_result(result, action, workspace, first, data)
+    result = request(h, record_property, 'different_duty', 'POST', path, json=payload(other))
+    check_planner_result(result, action, workspace, other, data)
+    if action == 'fill-options':
+        assign_from_fill(h, record_property, workspace, other, result)
+
+
+def check_planner_result(result, action, workspace, shift, data):
+    assert result['workspace_id'] == workspace['id']
     assert result['workspace_revision'] == workspace['revision']
     if action == 'fill-options':
+        assert not result['provisional_page']
         rows = result['candidates']
         assert result['shift_id'] == shift['id'] and any(r['status'] == 'ok' for r in rows)
     else:
@@ -113,6 +131,32 @@ def test_planner(rota, record_property, action):
         rows = session['rows']
         assert session['shift_id'] == shift['id'] and any(r['group'] == 'free' for r in rows)
     assert {r['person_id'] for r in rows} == set(data['people'])
+
+
+def assign_from_fill(h, record, workspace, shift, options):
+    # Advertise a worker only for this save. Measure through commit and queueing, excluding worker execution.
+    worker_up(h)
+    person = next(row['person_id'] for row in options['candidates'] if row['status'] == 'ok')
+    slot = options['slot']
+    stamp = options['assignment_stamp']
+    assert stamp
+    saved = request(h, record, 'assign_from_fill', 'POST', '/api/commands',
+                    headers={'Idempotency-Key': str(uuid4())}, json={
+                        'kind': 'shift.update', 'expected_revision': options['workspace_revision'],
+                        'expected_fingerprint': stamp,
+                        'payload': edit_payload(workspace, shift, participants=[{**slot, 'person_id': person}])})
+    assert saved['shift_id'] == shift['id'] and saved['workspace']['id'] == workspace['id']
+    assert saved['workspace']['revision'] == workspace['revision'] + 1
+    assert saved['validation']['scope'] == 'command_changes' and saved['validation']['stale_since']
+    with transaction(h.app.state.engine) as db:
+        assert db.get(m.Workspace, workspace['id']).revision == saved['workspace']['revision']
+        row = db.scalars(select(m.Assignment).where(m.Assignment.shift_id == shift['id'])).one()
+        assert row.person_id == person
+        assert (aware(row.start), aware(row.end)) == (aware(slot['start']), aware(slot['end']))
+        job = db.scalars(select(m.Job).where(
+            m.Job.workspace_id == workspace['id'], m.Job.kind == 'validation', m.Job.status == 'queued')).one()
+        assert job.input_snapshot['validation_basis'] == 'current'
+        assert job.input_snapshot['workspace']['revision'] == saved['workspace']['revision']
 
 
 def test_replace_preview(rota, record_property):
@@ -158,6 +202,7 @@ def issued_rota(h, workspace, data):
 
 @pytest.mark.parametrize('kind', ['shift.update', 'publication.change'])
 def test_assign(rota, record_property, kind):
+    # Keep the original saves on their own copy with no worker heartbeat.
     h, workspace, ids, sessions, data = rota
     published = kind == 'publication.change'
     target = issued_rota(h, workspace, data) if published else None

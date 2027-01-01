@@ -3,7 +3,7 @@ import sqlalchemy as sa
 from alembic import op
 
 revision = "0202_organisation_signups"
-down_revision = "0199_hierarchical_settings"
+down_revision = "0228_series_selection"
 branch_labels = depends_on = None
 SAFETY_CLASS = "additive"
 

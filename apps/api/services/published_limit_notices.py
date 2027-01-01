@@ -443,7 +443,7 @@ def describe(db, event, *, names=None):
     workspace = db.get(m.Workspace, payload.get('workspace_id')) if payload.get('workspace_id') else None
     publication = db.get(m.Publication, payload.get('publication_id')) if payload.get('publication_id') else None
     if workspace is not None:
-        rota_name = neutral_rota_name(workspace.name)
+        rota_name = neutral_rota_name(db, workspace)
     elif publication is not None:
         rota_name = f'Version {publication.sequence}'
     else:

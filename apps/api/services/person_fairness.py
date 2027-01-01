@@ -91,7 +91,7 @@ def standing(db, actor, person_id, workspace_id=None, starts_on=None, ends_on=No
         for report, trend in zip(reports, trends):
             report.update(trend)
     return {'person_id': person_id, 'peers_visible': peers,
-            'workspace': {'id': workspace.id, 'name': neutral_rota_name(workspace.name), 'status': workspace.status,
+            'workspace': {'id': workspace.id, 'name': neutral_rota_name(db, workspace), 'status': workspace.status,
                           'starts_on': first.isoformat(), 'ends_on': last.isoformat()}, 'goals': reports}
 
 

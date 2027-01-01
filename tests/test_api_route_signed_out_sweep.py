@@ -51,6 +51,8 @@ PUBLIC_ROUTES: dict[tuple[str, str], str] = {
     ("GET", "/health/live"): "health_live",
     ("GET", "/health/ready"): "health_ready",
     ("GET", "/health/service"): "health_service",
+    # Internal telemetry is disabled without a deployment token and bearer-protected when enabled.
+    ("GET", "/metrics"): "metrics_disabled",
     # Public installation config & branding
     ("GET", "/auth/config"): "auth_config",
     ("GET", "/api/branding"): "branding",
@@ -271,6 +273,8 @@ def test_every_registered_route_all_methods_signed_out(h, tmp_path, monkeypatch)
                 assert response.status_code == 200 and response.json() == {"status": "ready"}, key
             elif kind == "health_service":
                 assert response.status_code == 503 and response.json() == {"status": "unavailable"}, key
+            elif kind == "metrics_disabled":
+                assert response.status_code == 404 and not response.content, key
             elif kind == "auth_config":
                 assert response.status_code == 200
                 s.AuthConfig.model_validate(response.json())

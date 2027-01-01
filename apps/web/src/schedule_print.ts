@@ -11,7 +11,7 @@ import {personPill} from './person_pill.js';
 import {NC,NO_PLACE_CODES,OVER_KEY,UNCOUNTED,UNCOUNTED_KEY,absentFrom,addDays,isClosed,placesNumber,staffingTally,findingsNow,outOfDate,waitsForCheck,paperCounts,type RoleGap} from './planner_logic.js';
 import {teamGroups} from './planner_teams.js';
 import {dutyRole} from './terms.js';
-import {coverOf,drawnPeople,openBeside,roleGap,showPairs as pairsShown,teamLayout} from './planner_week.js';
+import {coverOf,drawnPeople,openBeside,roleGap,showPairs as pairsShown,teamLayout,type WeekHooks} from './planner_week.js';
 import {byValue,dimensionReader,dutyTime,personTags,priorityTag,type Dim} from './schedule_dimensions.js';
 import {dutyColour,weekView} from './week_state.js';
 import {propertiesOf,sessionCode} from './schedule_item.js';
@@ -662,13 +662,23 @@ export function publishedPaper(data:WorkspaceData,counts:boolean):WorkspaceData{
         ...(s.double_booking_conflicts?.length?{double_booking_conflicts:s.double_booking_conflicts.map(c=>String(c.code)==='TIME_OVERLAP'?{...c,person_id:null}:c) as unknown as typeof s.double_booking_conflicts}:{})};})};
 }
 
+/** Keep only selected sessions. Every addition counts in proposal order, each removed assignment just once. */
+function proposedByShift(sessions:readonly Row[],proposal?:WeekHooks['proposal']){
+  if(!sessions.length||!proposal||(!proposal.additions?.length&&!proposal.removals?.length))return;
+  const byShift=new Map<string,{adds:Row[];removed:Set<string>}>();
+  for(const s of sessions)byShift.set(s.id,{adds:[],removed:new Set()});
+  for(const a of proposal.additions||[])byShift.get(a.shift_id)?.adds.push(a);
+  for(const r of proposal.removals||[])byShift.get(r.shift_id)?.removed.add(r.assignment_id);
+  return byShift;
+}
+
 /** Build structured `PrintData` from the Schedule's live state (reuses planner_week / schedule_item single sources). */
 export function buildPrintData(ctx:Context,data:WorkspaceData,o:{
   mode:'week'|'month';
   days:string[];
   weekStart:number;
   label:PersonLabel;
-  proposal?:{additions:Row[];removals:Row[]}|null;
+  proposal?:WeekHooks['proposal'];
   tallies?:boolean;
   checks?:boolean;
   /** False: the check is older than the draft's last change, so its places filled are not printed as if they held. */
@@ -764,10 +774,11 @@ export function buildPrintData(ctx:Context,data:WorkspaceData,o:{
   // A place's or service's short form comes finished from the server (whereabouts.short_label), the one rule for it.
   const placeCode=(r:Row|undefined)=>String(r?.code||'');
   const read=dimensionReader(ctx.catalogues,fullNameOf);
+  const changes=proposedByShift(inPeriod,o.proposal),unchanged={adds:[],removed:new Set<string>()};
   const sessions:PrintSession[]=inPeriod.map(s=>{
     const c=cover.get(s.id),base=sessionColour(s),day=dayOf(s),time=partOf(s),first=services.get(String(s.service_ids?.[0]||''));
-    const all=drawnPeople(s),shown=whom?all.shown.filter(p=>whom(s,p)):all.shown,drawn={shown,hidden:[...all.hidden,...all.shown.filter(p=>!shown.includes(p)).map(p=>p.person_id)]},removed=new Set((o.proposal?.removals||[]).filter(r=>r.shift_id===s.id).map(r=>r.assignment_id));
-    const adds=(o.proposal?.additions||[]).filter(a=>a.shift_id===s.id);
+    const all=drawnPeople(s),shown=whom?all.shown.filter(p=>whom(s,p)):all.shown,drawn={shown,hidden:[...all.hidden,...all.shown.filter(p=>!shown.includes(p)).map(p=>p.person_id)]};
+    const {adds,removed}=changes?.get(s.id)||unchanged;
     const absent=absentFrom(s,data.workspace.status,byShift.get(s.id)||[]);
     const problemIn=(t:Parameters<typeof teamProblem>[0])=>teamProblem(t,s.participants as Row[],pid=>errsByPerson.get(s.id+'|'+pid)||[]);
     const teams=showPairs?teamGroups(s.participants as Row[]):[];

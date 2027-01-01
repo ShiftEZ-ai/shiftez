@@ -132,13 +132,32 @@ export ROTA_STORAGE_REGION=north-1
 export ROTA_DATA_REGIONS='[{"key":"north-1"},{"key":"south-2"},{"key":"retired","enabled":false}]'
 ```
 
-Use public, unique keys of 1–64 lowercase ASCII letters, digits or interior hyphens. Keep hostnames, account identifiers and secrets out of keys. Rows accept only `key` and the optional boolean `enabled` (defaults to true). Startup rejects partial configuration, invalid rows and missing or disabled storage keys.
+Use public, unique keys of 1–64 lowercase ASCII letters, digits or interior hyphens. Keep hostnames, account identifiers and secrets out of keys. Each row has a `key`, an optional boolean `enabled` (defaults to true) and an optional `providers` array (defaults to empty). Startup rejects partial configuration, invalid rows and missing or disabled storage keys.
 
 Bootstrap and initial seeding record the deployment key. On `POST /api/platform/organisations`, omitting `data_region` or passing null selects this same key. An explicit key must be enabled and match storage, including on retries. Earlier organisations with no recorded key inherit deployment storage without a database rewrite. Organisation administrators can read the effective key on `GET /api/organisation`. Operator organisation responses include the same fields. A matching assignment reports `data_region_constraint=deployment_storage`. If a recorded key conflicts with storage, reads return `incompatible` and a null key, and creation replay fails. Verify the deployment configuration before proceeding.
 
 When the stored key conflicts with deployment storage, the API refuses schedule downloads, publication reports, diagnostics, quotas, audit downloads, calendar subscriptions, email draft files, feedback screenshots and bulk staff invitation files. The response is HTTP 409 (`INCOMPATIBLE_DATA_REGION`) without either key. This includes conditional calendar requests. Ordinary application reads and administration remain available.
 
 These declarations neither verify physical location nor route traffic or move data. There is no region edit operation. Changing configuration cannot migrate an organisation. Check database and file placement, backups, log destinations, exports and external processors separately.
+
+#### Outbound notification providers
+
+With both region variables unset, the existing single-region installation keeps its configured notification providers. With explicit regions, even a key named `default`, declare each approved destination on its verified region row. Omitted destinations are blocked. For example, with `ROTA_STORAGE_REGION=north-1` the following permits three destinations in `north-1`.
+
+```sh
+export ROTA_DATA_REGIONS='[
+  {"key":"north-1","providers":[
+    {"kind":"smtp","target":"relay.example.test:587"},
+    {"kind":"microsoft","target":"global/synthetic-tenant"},
+    {"kind":"push","target":"push.example.test"}
+  ]},
+  {"key":"south-2"}
+]'
+```
+
+Use lowercase ASCII names and exact targets. SMTP uses the effective relay host and port, including the deployment relay for authenticated mail. Microsoft uses the configured cloud and tenant ID or verified tenant domain, separated by `/`. Web Push uses the exact host of the validated subscription, including any subdomain. Do not include credentials, endpoint paths or wildcards. Each kind and target pair may appear only once across all rows. Existing provider and sender restrictions still apply.
+
+On every dispatch, including retries and claimed pushes, the worker checks the organisation against storage and the destination against that same enabled region. A mismatch records `INCOMPATIBLE_DATA_REGION` before contacting the provider. The delivery follows its normal retry limits and expiry. Check the deployment declarations and restart the workers after correcting configuration. No alternate destination is selected.
 
 ### First Administrator
 

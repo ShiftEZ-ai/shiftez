@@ -1,18 +1,50 @@
-"""Deployment-declared storage constraints. These keys never select a database or provider."""
+"""Deployment-declared storage and delivery constraints. Keys never select a database or provider."""
+from functools import cached_property
 import json
 import os
+import re
+from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, ValidationError, model_validator
 
-from packages.contracts.schemas import DataRegion
+from packages.contracts.schemas import M365_CLOUDS, DataRegion
 
 from .errors import require
+
+
+INCOMPATIBLE_DATA_REGION = "INCOMPATIBLE_DATA_REGION"
+
+
+class DeliveryProvider(BaseModel):
+    """An exact relay, Microsoft cloud/tenant or Web Push host, with no endpoint paths or credentials."""
+    model_config = ConfigDict(extra="forbid", frozen=True)
+    kind: Literal["smtp", "microsoft", "push"]
+    target: str = Field(min_length=1, max_length=512)
+
+    @model_validator(mode="after")
+    def validate_target(self):
+        host = self.target
+        if self.kind == "smtp":
+            host, _, port = host.partition(":")
+            if not re.fullmatch(r"[1-9][0-9]{0,4}", port) or int(port) > 65535:
+                raise ValueError("Expected an SMTP host and port")
+        elif self.kind == "microsoft":
+            cloud, _, host = host.partition("/")
+            if cloud not in M365_CLOUDS or host in {"common", "organizations", "consumers"}:
+                raise ValueError("Expected a Microsoft cloud and tenant")
+        elif "." not in host:
+            raise ValueError("Expected a fully qualified Web Push host")
+        if len(host) > 253 or not all(
+                re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", label) for label in host.split(".")):
+            raise ValueError("Expected a lowercase provider name")
+        return self
 
 
 class RegionRow(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
     key: DataRegion
     enabled: StrictBool = True
+    providers: tuple[DeliveryProvider, ...] = ()
 
 
 def _unique_fields(pairs):
@@ -30,10 +62,15 @@ class DataRegions(BaseModel):
     @model_validator(mode="after")
     def validate_storage(self):
         keys = set()
+        providers = set()
         for index, row in enumerate(self.rows):
             if row.key in keys:
                 raise ValueError(f"Duplicate region at row {index + 1}")
             keys.add(row.key)
+            for provider in row.providers:
+                if provider in providers:
+                    raise ValueError(f"Duplicate provider at row {index + 1}")
+                providers.add(provider)
         if not any(row.key == self.storage and row.enabled for row in self.rows):
             raise ValueError("Storage must match an enabled region")
         return self
@@ -70,7 +107,7 @@ class DataRegions(BaseModel):
         if requested is not None:
             require(any(row.key == requested and row.enabled for row in self.rows),
                     "UNKNOWN_DATA_REGION", "Choose an enabled data region")
-            require(requested == self.storage, "INCOMPATIBLE_DATA_REGION",
+            require(requested == self.storage, INCOMPATIBLE_DATA_REGION,
                     "This deployment cannot store data in that region", 409)
         return self.storage
 
@@ -78,8 +115,17 @@ class DataRegions(BaseModel):
         # Only pre-upgrade rows inherit storage. Never reinterpret an explicit assignment.
         return stored is None or stored == self.storage
 
+    @cached_property
+    def _local_providers(self):
+        return frozenset((provider.kind, provider.target) for row in self.rows
+                         if row.key == self.storage and row.enabled for provider in row.providers)
+
+    def permits_provider(self, kind: str, target: str) -> bool:
+        # A configured registry named "default" still requires an explicit declaration.
+        return self is SINGLE_REGION or (target.isascii() and (kind, target.lower()) in self._local_providers)
+
     def require_download(self, stored: str | None) -> None:
-        require(self.compatible(stored), "INCOMPATIBLE_DATA_REGION",
+        require(self.compatible(stored), INCOMPATIBLE_DATA_REGION,
                 "This deployment cannot provide downloads for this organisation", 409)
 
     def describe(self, stored: str | None) -> dict:
@@ -90,6 +136,16 @@ class DataRegions(BaseModel):
 
 
 SINGLE_REGION = DataRegions(storage="default", rows=(RegionRow(key="default"),))
+
+
+def delivery_regions(db, model):
+    """Project the owner with each delivery. A missing owner must not look like a legacy null assignment."""
+    from sqlalchemy import select
+    from .models import Department, Organisation
+    return (select(model, Organisation.id, Organisation.data_region)
+            .join_from(model, Department, Department.id == model.department_id)
+            .outerjoin(Organisation, Organisation.id == Department.organisation_id)
+            .where(Department.organisation_id == db.info["rota_organisation_id"]))
 
 
 def require_download_region(db, actor, regions: DataRegions) -> None:

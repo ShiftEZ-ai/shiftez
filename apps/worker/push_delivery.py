@@ -15,8 +15,9 @@ from sqlalchemy import case, func, or_, select, update
 from apps.api import models as m
 from apps.api.auth import current_roles, department_roles, session_active, session_activity_state, session_limits
 from apps.api.data_crypto import decrypt_secret, encrypt_secret
+from apps.api.data_regions import INCOMPATIBLE_DATA_REGION, delivery_regions
 from apps.api.db import organisation_engine, retry_write, transaction
-from apps.api.errors import Problem
+from apps.api.errors import Problem, require
 from apps.api.schema import require_current_schema
 from apps.api.settings import WORKER_IDLE_MAX_SECONDS
 from apps.api.services import branding, notifications, published_cover_alerts, pwa
@@ -164,11 +165,19 @@ def claim_batch(db, settings, event_ids):
     if not slots:
         return []
     order = {event_id: place for place, event_id in enumerate(event_ids)}
-    rows = db.execute(select(m.Outbox, m.PushDelivery).join(m.PushDelivery, m.PushDelivery.outbox_id == m.Outbox.id).outerjoin(
-        m.PushTransportLease, m.PushTransportLease.outbox_id == m.Outbox.id).where(m.Outbox.id.in_(event_ids), *_due())
+    organisation_id = db.info['rota_organisation_id']
+    rows = db.execute(select(m.Outbox, m.PushDelivery).join(m.PushDelivery, m.PushDelivery.outbox_id == m.Outbox.id)
+        .join(m.Department, m.Department.id == m.Outbox.department_id)
+        .outerjoin(m.PushTransportLease, m.PushTransportLease.outbox_id == m.Outbox.id)
+        .where(m.Department.organisation_id == organisation_id, m.Outbox.id.in_(event_ids), *_due())
         .order_by(case(order, value=m.Outbox.id)).limit(slots).with_for_update(skip_locked=True, of=m.Outbox)).all()
     prepared, per_department = [], {}
     for event, delivery in rows:
+        if delivery.department_id != event.department_id:
+            # Only the outbox is known to belong to this organisation.
+            event.state, event.last_error = 'failed', 'PUSH_ACCESS_ENDED'
+            event.revision += 1
+            continue
         policy = pwa.policy(db, delivery.department_id)[0]
         claimed = per_department.get(delivery.department_id, 0)
         if (claimed >= policy['delivery']['batch_size'] or
@@ -210,7 +219,7 @@ def claim_batch(db, settings, event_ids):
             event.state, event.last_error = 'failed', TIMED_DUTY_UNCONFIRMED[delivery.event_id]
         subscription.last_attempt_at = m.now()
         prepared.append({'outbox_id': event.id, 'department_id': delivery.department_id, 'generation': lease.generation,
-            'organisation_id': db.get(m.Department, delivery.department_id).organisation_id,
+            'organisation_id': organisation_id,
             'owner': lease.owner, 'authorization': authorization,
             'timeout': config.timeout_seconds, 'origin': origin, 'key_id': subscription.vapid_key_id,
             'concurrency': policy['delivery']['concurrency']})
@@ -287,6 +296,8 @@ def finish(db, claim, status, retry_after, duration_ms, *, unsent_because=None):
             # A credential rejection applies to this subscription, not every organisation using the provider.
             subscription.consecutive_failures += 1
     delivery.service_status, delivery.failure_code = status, None if outcome == 'accepted' else outcome
+    if unsent_because == INCOMPATIBLE_DATA_REGION and outcome != 'cancelled_in_flight':
+        delivery.failure_code = unsent_because
     delivery.revision += 1; event.revision += 1
     from apps.api import live
     live.signal(db, event.department_id, scope="inbox", id=event.id)
@@ -314,7 +325,13 @@ def _send_claimed(engine, settings, claim, asked):
         if lease is None or lease.owner != claim['owner'] or lease.generation != claim['generation']:
             return claim['department_id']
         event = db.get(m.Outbox, claim['outbox_id'])
-        delivery = db.scalar(select(m.PushDelivery).where(m.PushDelivery.outbox_id == event.id))
+        row = db.execute(delivery_regions(db, m.PushDelivery).where(
+            m.PushDelivery.outbox_id == event.id, m.PushDelivery.department_id == claim['department_id'])).one_or_none()
+        if row is None or event.department_id != claim['department_id']:
+            # A stale claim cannot finish a different tenant's lease.
+            log.warning('push_claim_owner_changed', extra={'outbox_id': event.id, 'error_code': 'PUSH_ACCESS_ENDED'})
+            return claim['department_id']
+        delivery, organisation_id, stored = row
         subscription = db.get(m.PushSubscriptionVersion, delivery.subscription_id)
         install = db.get(m.PushInstallation, subscription.installation_id)
         denied = _allowed(db, delivery, subscription, install, settings)
@@ -324,6 +341,8 @@ def _send_claimed(engine, settings, claim, asked):
         if provider and provider.cooldown_until and aware(provider.cooldown_until) > m.now():
             # Release the lease without consuming a network attempt; shared cooldown owns the next claim.
             denied = 'PUSH_PROVIDER_COOLDOWN'
+        if not denied and (not organisation_id or not settings.data_regions.compatible(stored)):
+            denied = INCOMPATIBLE_DATA_REGION
         if not denied and delivery.event_id == published_cover_alerts.KIND:
             try:
                 with db.begin_nested():
@@ -336,7 +355,10 @@ def _send_claimed(engine, settings, claim, asked):
             try:
                 config = pwa.system(db)[0]
                 endpoint = decrypt_secret(subscription.endpoint_ciphertext, pwa.context(subscription, 'endpoint'), settings)
-                transport.endpoint_origin(endpoint, config)
+                origin = transport.endpoint_origin(endpoint, config)
+                require(origin == claim['origin'] and settings.data_regions.permits_provider(
+                    'push', origin.removeprefix('https://')), INCOMPATIBLE_DATA_REGION,
+                    'This deployment cannot deliver to this push provider', 409)
                 keys = {field: decrypt_secret(getattr(subscription, field + '_ciphertext'), pwa.context(subscription, field), settings)
                         for field in ('p256dh', 'auth')}
                 policy = pwa.policy(db, delivery.department_id)[0]
@@ -350,8 +372,8 @@ def _send_claimed(engine, settings, claim, asked):
                 if organisation_faults.everyones(exc):
                     raise  # as in claim_batch: it says nothing about this push
                 denied = getattr(exc, 'code', PREPARATION_FAILED)
-    if denied == COVER_CHECK_UNAVAILABLE:
-        retry_write(engine, lambda db: finish(db, claim, None, None, 0, unsent_because=COVER_CHECK_UNAVAILABLE))
+    if denied in (COVER_CHECK_UNAVAILABLE, INCOMPATIBLE_DATA_REGION):
+        retry_write(engine, lambda db: finish(db, claim, None, None, 0, unsent_because=denied))
         return claim['department_id']
     if denied:
         def cancel(db):

@@ -18,6 +18,7 @@ from apps.api import models as m
 from apps.api.db import current_request_parent
 from packages.contracts.schemas import ABSENCE_CATEGORIES, ABSENCE_CATEGORY_LABELS, ABSENCE_REPORT_LABEL, TEAM_READER_ROLES
 from packages.domain.finding_causes import APPROVED_LEAVE_SENTENCE, DUTIES_DURING_APPROVED_LEAVE
+from packages.domain.request_leave_provenance import UNAVAILABLE_SAFE_MESSAGE, UNRESOLVED_SAFE_MESSAGE
 from packages.domain.time import aware
 from . import leave_types
 from .common import NAMED_PER_READ
@@ -105,8 +106,20 @@ def _neutral(node):
     if not isinstance(node, dict):
         return node
     # Other parts of an answer use `classification` for something else.
-    return _same_away_cause({key: _neutral(child) for key, child in node.items() if key != 'leave_shift_ids'
-                             and not (key == 'classification' and child == DUTIES_DURING_APPROVED_LEAVE)})
+    result = _same_away_cause({key: _neutral(child) for key, child in node.items() if key != 'leave_shift_ids'
+                               and not (key == 'classification' and child == DUTIES_DURING_APPROVED_LEAVE)})
+    # Keep the validator's public instructions, including how to resolve an unknown source.
+    # Saved messages may predate those instructions and contain the kind of leave.
+    code, message = node.get('code'), node.get('message')
+    if code == 'UNAVAILABLE' and isinstance(message, str) and message not in (UNAVAILABLE_SAFE_MESSAGE, UNRESOLVED_SAFE_MESSAGE):
+        result['message'] = 'On leave or away'
+    elif code == 'TIME_OVERLAP' and isinstance(message, str):
+        detail = node.get('detail') or {}
+        overlap = detail.get('overlap') if isinstance(detail, dict) else None
+        if any(part.get('availability_id') or part.get('leave') or part.get('leave_shift_ids')
+               for part in (node, detail, overlap) if isinstance(part, dict) and part.get('code') != 'EXTERNAL_ROTATION'):
+            result['message'] = 'On leave or away'
+    return result
 
 
 def _same_away_cause(cause):

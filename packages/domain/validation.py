@@ -6,7 +6,7 @@ A supported shared duty is one shift with multiple services, not an overlap waiv
 from bisect import bisect_left, bisect_right, insort
 from collections import defaultdict
 from copy import deepcopy
-from functools import lru_cache
+from functools import cached_property, lru_cache
 from itertools import chain
 import json
 import pickle
@@ -2450,19 +2450,44 @@ def _away_rot_people(data):
     if type(data) is EvaluationSnapshot:
         res = data.away_rot_people
         if res is None:
-            res = data.away_rot_people = frozenset(
-                r['person_id'] for r in data.get('rotations') or () if not r.get('department_available', True))
+            # Keep membership cheap. Only queried people need their intervals.
+            res = data.away_rot_people = {
+                r['person_id']: None for r in data.get('rotations') or () if not r.get('department_available', True)}
         return res
     return None
+
+
+class _AwayRotation:
+    """Normalize each boundary only when within_dates would read it."""
+
+    def __init__(self, row, zone):
+        self.row = row
+        self.zone = zone
+
+    @cached_property
+    def start(self):
+        return _midnight(self.row['starts_on'], self.zone) if self.row.get('starts_on') else None
+
+    @cached_property
+    def end(self):
+        return _midnight(self.row['ends_on'], self.zone) if self.row.get('ends_on') else None
 
 
 def rotation_block_rows(data, pid, a, b):
     away = _away_rot_people(data)
     if away is not None and pid not in away:
         return ()
-    return tuple(r for r in person_rows(data, "rotations", pid)
-                 if not r.get("department_available", True)
-                 and within_dates(r, a, b, data["organisation"]["timezone"]))
+    if away is None:
+        return tuple(r for r in person_rows(data, "rotations", pid)
+                     if not r.get("department_available", True)
+                     and within_dates(r, a, b, data["organisation"]["timezone"]))
+
+    intervals = away[pid]
+    if intervals is None:
+        intervals = away[pid] = tuple(
+            _AwayRotation(r, data['organisation']['timezone']) for r in person_rows(data, 'rotations', pid)
+            if not r.get('department_available', True) and r.get('active', True))
+    return tuple(r.row for r in intervals if (r.start is None or r.start < b) and (r.end is None or a < r.end))
 
 
 def rotation_blocks(data, pid, a, b):

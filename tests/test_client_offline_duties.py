@@ -17,6 +17,12 @@ SW_JS = Path(__file__).resolve().parents[1] / 'apps/web/public/assets/sw.js'
 
 STORAGE_SHIM = r"""
 const store = new Map();
+const session = new Map();
+Object.defineProperty(globalThis, 'sessionStorage', {configurable: true, value: {
+  getItem: k => session.get(k) ?? null,
+  setItem: (k, v) => session.set(k, String(v)),
+  removeItem: k => session.delete(k),
+}});
 let now = Date.parse('2026-11-10T09:00:00Z');
 Date.now = () => now;
 let expire;
@@ -309,6 +315,73 @@ console.log(JSON.stringify({{
     }
 
 
+def test_failed_clear_blocks_stale_fallback_across_recovery_and_same_tab_reload(client_modules):
+    mod_url = json.dumps((client_modules / 'offline_duties.js').as_uri())
+    script = FORM_HARNESS + STORAGE_SHIM + f"const url = {mod_url};" + """
+const m = await import(url);
+const key = m.OFFLINE_DUTIES_KEY;
+const me = {identity_id:'id', person_id:'p', organisation:{id:'org'},
+            department:{id:'dept', offline_duties_ttl_hours:6}};
+const disabled = {...me, department:{...me.department, offline_duties_ttl_hours:0}};
+const duty = {id:'old', person_id:'p', kind:'duty', state:'published',
+              start:'2026-11-10T10:00:00Z', end:'2026-11-10T12:00:00Z'};
+account(me.identity_id);
+const working = {...storageApi};
+const deny = () => { throw new Error('storage denied'); };
+function disableDuringOutage() {
+  m.saveOfflineDuties(me, [duty]);
+  const before = m.offlineDutiesGeneration();
+  Object.assign(storageApi, {getItem:deny, removeItem:deny, setItem:deny});
+  m.reconcileOfflineDuties(disabled);
+  Object.assign(storageApi, working);
+  return [JSON.parse(store.get(key)).duties[0].id, m.offlineDutiesGeneration() > before, expire === null];
+}
+const blocked = disableDuringOutage();
+const reload = await import(url + '?reload');
+const readSession = sessionStorage.getItem;
+sessionStorage.getItem = deny;
+const unreadable = reload.readOfflineDuties();
+sessionStorage.getItem = readSession;
+const afterReload = reload.readOfflineDuties();
+const purged = !store.has(key);
+
+// No persistence at all. A failed replacement or a delayed event cannot unblock the old copy.
+const writeSession = sessionStorage.setItem;
+sessionStorage.setItem = deny;
+disableDuringOutage();
+storageApi.removeItem = storageApi.setItem = deny;
+const failedSave = m.saveOfflineDuties(me, [{...duty, id:'failed'}]);
+window.dispatchEvent(Object.assign(new Event('storage'), {key, newValue:store.get(key)}));
+const whileReadOnly = m.readOfflineDuties();
+Object.assign(storageApi, working);
+sessionStorage.setItem = writeSession;
+const recovered = m.readOfflineDuties();
+const purgedOnRecovery = !store.has(key);
+
+// Successful saves, including a newer sync from another tab, must still work.
+disableDuringOutage();
+m.saveOfflineDuties(me, [{...duty, id:'local'}]);
+const local = (await import(url + '?fresh')).readOfflineDuties()?.duties[0].id;
+const newer = m.saveOfflineDuties(me, [{...duty, id:'other'}], now + 1);
+disableDuringOutage();
+now++;
+localStorage.setItem(key, JSON.stringify(newer));
+window.dispatchEvent(Object.assign(new Event('storage'), {key, newValue:store.get(key)}));
+const remote = m.readOfflineDuties()?.duties[0].id;
+storageApi.removeItem = deny;
+m.clearOfflineDuties();
+const erased = !store.get(key);
+console.log(JSON.stringify({blocked, unreadable, afterReload, purged, failedSave, whileReadOnly, recovered,
+                            purgedOnRecovery, local, remote, erased}));
+"""
+    assert _run_node(script) == {
+        'blocked': ['old', True, True],
+        'unreadable': None, 'afterReload': None, 'purged': True,
+        'failedSave': None, 'whileReadOnly': None, 'recovered': None, 'purgedOnRecovery': True,
+        'local': 'local', 'remote': 'other', 'erased': True,
+    }
+
+
 def test_offline_restart_screen_renders_duties_sync_time_clear_and_retry(client_modules):
     app_source = (client_modules / 'app.js').read_text(encoding='utf-8')
     boot_failure_js = cut(app_source, r'\n(function bootFailure\(.*?\n\})\n')
@@ -400,6 +473,15 @@ const reachChecks = {{
 const sameDay = off.formatSyncedAt('2026-11-10T07:30:00Z', 'UTC', nowMs);
 const otherDay = off.formatSyncedAt('2026-11-09T21:45:00Z', 'UTC', nowMs);
 
+// Storage refused the department's clear. A later failed connection must not restore the copy.
+saveOfflineDuties(me, duties);
+const working = {{...storageApi}};
+storageApi.removeItem = storageApi.setItem = () => {{ throw new Error('read only'); }};
+off.reconcileOfflineDuties({{...me, department:{{...me.department, offline_duties_ttl_hours:0}}}});
+Object.assign(storageApi, working);
+bootFailure(offlineErr, retry, true);
+const stayedCleared = root.textContent.includes('can’t be reached') && !root.textContent.includes('Clinic A');
+
 // A tab already showing the offline copy must forget it at expiry and on removal from another tab.
 saveOfflineDuties(me, duties);
 bootFailure(offlineErr, retry, true);
@@ -411,9 +493,10 @@ bootFailure(offlineErr, retry, true);
 now += 24 * 3_600_000;
 expire();
 const expired = !root.textContent.includes('Clinic A') && localStorage.getItem(off.OFFLINE_DUTIES_KEY) === null;
-console.log(JSON.stringify({{renderedOffline, retriesAfterClick, afterClear, reachChecks, sameDay, otherDay, removed, expired}}));
+console.log(JSON.stringify({{renderedOffline, retriesAfterClick, afterClear, reachChecks, sameDay, otherDay, stayedCleared, removed, expired}}));
 """
     got = _run_node(script)
+    assert got['stayedCleared']
     assert got['removed'] and got['expired']
     assert got['renderedOffline']['isOfflineView'] is True
     assert 'My upcoming duties' in got['renderedOffline']['text']

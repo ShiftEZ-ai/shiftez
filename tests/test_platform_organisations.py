@@ -30,6 +30,7 @@ from .test_postgres_roles import runtime  # noqa: F401 (the production-shaped ro
 
 PATH = "/api/platform/organisations"
 REASON = "Synthetic platform change"
+PAUSE_REASON = "Synthetic private pause note for dispatch"
 
 
 @pytest.fixture(params=["sqlite", pytest.param("postgres", marks=pytest.mark.postgres)])
@@ -98,6 +99,7 @@ def test_a_new_organisation_is_ready_for_its_invited_administrator(harbour):
     row = listed(h)[organisation]
     assert (row["name"], row["departments"], row["sign_ins"], row["own"], row["paused_at"]) == (
         "Harbour Logistics (test)", 1, 1, False, None)
+    assert row["paused_reason"] is None
     assert row["last_sign_in_at"] and row["first_admin"]["accepted_at"] and "email" not in row["first_admin"]
     assert listed(h)[h.seed["organisation_id"]]["own"] is True
     # The administrator starts with leave types and sees nobody from the first organisation.
@@ -158,16 +160,20 @@ def test_every_step_is_audited_where_its_own_auditor_reads_it(harbour):
     with transaction(h.app.state.engine, write=True) as db:
         db.add(m.RoleBinding(identity_id=client.get("/api/me").json()["identity_id"], role="auditor", starts_on=date(2020, 1, 1),
                              department_id=client.get("/api/me").json()["department"]["id"]))
-    post(h, f"/{organisation}/pause")
+    post(h, f"/{organisation}/pause", {"reason": PAUSE_REASON})
     post(h, f"/{organisation}/reactivate")
     seen = client.get("/api/audit").json()["events"]
     actions = {row["action"]: row for row in seen}
     assert {"organisation.create", "organisation.pause", "organisation.reactivate", "account.invite"} <= set(actions)
-    assert all(actions["organisation." + verb]["reason"] == REASON for verb in ("create", "pause", "reactivate"))
+    assert actions["organisation.create"]["reason"] == REASON
+    assert actions["organisation.pause"]["reason"] == PAUSE_REASON
+    assert actions["organisation.reactivate"]["reason"] == REASON
     assert not any(row["action"].startswith("organisation.") for row in h.get("auditor", "/api/audit")["events"])
     detail = h.get("operator", f"{PATH}/{organisation}")
     assert [row["action"] for row in detail["events"]] == [
         "organisation.reactivate", "organisation.pause", "organisation.create"]
+    assert all(row["reason"] is None and row["actor"] is None for row in detail["events"])
+    assert PAUSE_REASON not in json.dumps(detail) and REASON not in json.dumps(detail)
 
 
 def test_a_repeated_request_makes_one_organisation_and_no_second_link(platform):
@@ -208,17 +214,31 @@ def test_a_new_invitation_replaces_the_earlier_link(platform):
     assert refusal(h, f"/{h.seed['organisation_id']}/invitation", status=409) == "NO_PLATFORM_INVITATION"
 
 
-def test_pausing_stops_one_organisation_and_reactivating_restores_it(harbour):
+def test_pausing_stops_one_organisation_and_reactivating_restores_it(harbour, owner_engine):
     h, organisation, client = harbour
-    paused = post(h, f"/{organisation}/pause")["organisation"]
-    assert paused["paused_at"] and paused["paused_reason"] == REASON
+    receipt = post(h, f"/{organisation}/pause", {"reason": PAUSE_REASON, "billed": True})
+    page = h.get("operator", PATH)
+    detail = h.get("operator", f"{PATH}/{organisation}")
+    paused = receipt["organisation"]
+    listed_row = next(row for row in page["organisations"] if row["id"] == organisation)
+    assert paused["id"] == organisation and paused["paused_at"]
+    for row in (paused, listed_row, detail["organisation"]):
+        assert row["paused_at"] == paused["paused_at"] and row["paused_reason"] is None
+    assert PAUSE_REASON not in json.dumps([receipt, page, detail])
+    assert detail["pause_billed"] is True
+    with transaction(owner_engine) as db:
+        assert db.get(m.Organisation, organisation).paused_reason == PAUSE_REASON
     refused = client.get("/api/me")
     assert (refused.status_code, refused.json()["error"]["code"]) == (401, "ORGANISATION_PAUSED")
     assert sign_in(h, "avery.quill", PASSWORD)[1] == 403
     assert h.client("staff").get("/api/me").status_code == 200
     assert refusal(h, f"/{organisation}/pause", status=409) == "ORGANISATION_STATE"
-    active = post(h, f"/{organisation}/reactivate")["organisation"]
+    reactivated = post(h, f"/{organisation}/reactivate")
+    assert PAUSE_REASON not in json.dumps(reactivated) and REASON not in json.dumps(reactivated)
+    active = reactivated["organisation"]
     assert active["paused_at"] is None and active["paused_reason"] is None
+    with transaction(owner_engine) as db:
+        assert db.get(m.Organisation, organisation).paused_reason is None
     assert client.get("/api/me").status_code == 200  # the same session, still signed in
     assert sign_in(h, "avery.quill", PASSWORD)[1] == 200
     assert refusal(h, f"/{organisation}/reactivate", status=409) == "ORGANISATION_STATE"

@@ -1420,10 +1420,9 @@ def health(workspace, *, validation=None, summary=None, summary_cache=None):
     v = with_older_problems_setting(workspace, workspace.validation if validation is None else validation) or None
     if not v:
         return {"checked": False}
-    from packages.domain.rota_summary import rota_summary
     if summary is None:
-        summary = rota_summary(v, accepted_issues=getattr(workspace, 'accepted_issues', None) or [], compact=True,
-                               cache=summary_cache)
+        from packages.domain.rota_summary import health_summary
+        summary = health_summary(v, getattr(workspace, 'accepted_issues', None) or [], cache=summary_cache)
     return {"checked": True, "valid": summary['valid'], "errors": summary['issues']['blocking'],
             "warnings": summary['issues']['advisory'], "open_places": summary['places_open'],
             "staffed": len({r['shift_id'] for r in v.get('coverage', []) if r['status'] in ('covered', 'gap')}),

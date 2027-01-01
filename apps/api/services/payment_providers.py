@@ -136,11 +136,12 @@ class Moyasar:
     def settled_amount(payment: dict) -> int:
         """A direct sale can report captured=0. A capture can settle less than the authorization."""
         amount = payment['amount']
+        if type(amount) is not int or amount <= 0:
+            raise ValueError('Invalid payment amount')
         if payment['status'] == 'paid':
-            return int(amount)
+            return amount
         captured = payment.get('captured')
-        if (payment['status'] != 'captured' or type(amount) is not int
-                or type(captured) is not int or not 0 < captured <= amount):
+        if payment['status'] != 'captured' or type(captured) is not int or not 0 < captured <= amount:
             raise ValueError('Unconfirmed capture amount')
         return captured
 

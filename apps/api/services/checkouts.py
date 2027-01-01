@@ -238,14 +238,21 @@ def sync(engine, organisation_id, settings, token=None, until=None):
                                ZoneInfo(db.get(m.Organisation, organisation_id).timezone), 0)
             for paid in outcome.payments:
                 require(paid.currency == currency, 'PAYMENT_CURRENCY', 'The provider reported another currency', 409)
-                if add_payment(db, organisation_id, name, paid.reference, paid.amount_minor, m.now().astimezone(zone).date())[1]:
+                payment, created = add_payment(db, organisation_id, name, paid.reference, paid.amount_minor,
+                                               m.now().astimezone(zone).date())
+                require(payment.amount_minor == paid.amount_minor, 'PAYMENT_AMOUNT_MISMATCH',
+                        'The provider reported a different amount for a recorded payment. Check with the provider.', 502)
+                if created:
                     new += 1
                     _audit(db, page)
             if outcome.closed:
                 page.closed = True
             return new
         if outcome.payments or outcome.closed:
-            received += retry_write(engine, record)
+            try:
+                received += retry_write(engine, record)
+            except Problem as exc:
+                problem = problem or exc
     if problem is not None:
         raise problem
     return received

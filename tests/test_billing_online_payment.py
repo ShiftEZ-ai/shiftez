@@ -131,6 +131,40 @@ def test_notice_records_only_the_capture_and_refresh_does_not_repeat_it(h, provi
     assert not seen["checkout_open"]
 
 
+def test_conflicting_capture_rolls_back_only_its_page(h, provider):
+    set_up(h, tax_rate_bp=0)
+    choose(h, save_plan(h, price_minor=500, person_price_minor=0))
+    connect(h)
+    open_page(h)
+    page, = provider.pages.values()
+    provider.pay(page, "captured")
+    attempt, = page["payments"]
+    attempt["captured"] = 300
+    assert notify(h, page).status_code == 204
+    original = account(h)["payments"]
+
+    # The new entry and its audit would be inserted before the conflicting replay.
+    page["status"] = "paid"
+    attempt["captured"] = 500
+    page["payments"].insert(0, {**attempt, "id": "another", "captured": 100})
+    reply = h.client("billing").post("/api/billing/checkout/refresh")
+    assert reply.status_code == 502 and reply.json()["error"]["code"] == "PAYMENT_AMOUNT_MISMATCH"
+    seen = account(h)
+    assert seen["checkout_open"] and seen["balance_minor"] == 200 and seen["payments"] == original
+    with transaction(h.app.state.engine) as db:
+        db.scalars(select(m.AuditEvent).where(m.AuditEvent.action == "organisation.payment.record")).one()
+
+    open_page(h)
+    _, remaining = provider.pages.values()
+    provider.pay(remaining)
+    assert h.client("billing").post("/api/billing/checkout/refresh").status_code == 502
+    assert account(h)["balance_minor"] == 0
+    page["payments"] = [{**attempt, "captured": 300}]
+    assert notify(h, page).status_code == 204
+    seen = account(h)
+    assert not seen["checkout_open"] and sorted(p["amount_minor"] for p in seen["payments"]) == [200, 300]
+
+
 def test_missing_capture_keeps_the_page_open_for_sync(h, provider):
     owed = owing(h)
     connect(h)

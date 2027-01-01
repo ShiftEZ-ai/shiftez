@@ -1,4 +1,5 @@
 """Hosted checkout decisions with a fixed account and synthetic invoice responses."""
+from contextlib import nullcontext
 from dataclasses import replace
 from datetime import timedelta
 from types import SimpleNamespace
@@ -164,17 +165,22 @@ def test_only_settled_amounts_are_received(monkeypatch, fields, expected):
     assert provider.look_up(invoice) == providers.Outcome(payments, False)
 
 
-@pytest.mark.parametrize("amounts", [
-    {"amount": 500}, {"captured": 300}, {"amount": 500, "captured": 501},
-    *({"amount": 500, "captured": value} for value in (None, "300", True, 300.0, 0, -1)),
-    *({"amount": value, "captured": 1} for value in (None, "500", True, 500.0, 0, -1)),
+INVALID_AMOUNTS = (None, "300", True, 300.0, 1.5, 0, -1, float("inf"), float("-inf"), float("nan"))
+
+
+@pytest.mark.parametrize("fields", [
+    {"status": "captured", "amount": 500}, {"status": "captured", "captured": 300},
+    {"status": "captured", "amount": 500, "captured": 501},
+    *({"status": "captured", "amount": 500, "captured": value} for value in INVALID_AMOUNTS),
+    *({"status": "captured", "amount": value, "captured": 1} for value in INVALID_AMOUNTS),
+    *({"status": "paid", "amount": value} for value in INVALID_AMOUNTS),
 ])
-def test_invalid_capture_prevents_payment_and_closure(monkeypatch, amounts):
+def test_invalid_amount_prevents_payment_and_closure(monkeypatch, fields):
     provider = providers.Moyasar(KEY)
     invoice = providers.Invoice(REFERENCE, URL, 500, "SAR", PATH, True)
     response = {"id": REFERENCE, "status": "paid", "payments": [
         {"id": "sale", "status": "paid", "amount": 200, "currency": "SAR"},
-        {"id": "capture", "status": "captured", "currency": "SAR", **amounts},
+        {"id": "payment", "currency": "SAR", **fields},
     ]}
     monkeypatch.setattr(provider, "_call", lambda *args: response)
     with pytest.raises(Problem) as error:
@@ -193,6 +199,34 @@ def test_repeated_capture_must_agree_on_the_amount(monkeypatch):
     with pytest.raises(Problem) as error:
         provider.look_up(invoice)
     assert error.value.code == "PAYMENT_PROVIDER_UNAVAILABLE"
+
+
+def test_refresh_checks_a_previous_capture_before_closing(checkout, monkeypatch):
+    db, actor, settings, account = checkout
+    prepared = checkouts.prepare(db, actor, settings)
+    checkouts.keep(db, actor, prepared, providers.Page(REFERENCE, URL), settings)
+    page, = account.pages
+    page.closed = False
+    db.get.side_effect = lambda model, key: page if model is m.BillingCheckout else SimpleNamespace(timezone="UTC")
+    monkeypatch.setattr(checkouts, "transaction", lambda engine: nullcontext(db))
+    monkeypatch.setattr(checkouts, "bind_organisation", lambda *args: None)
+    monkeypatch.setattr(checkouts, "retry_write", lambda engine, record: record(db))
+    stored = m.BillingPayment(reference="payment", amount_minor=300)
+    monkeypatch.setattr(checkouts, "add_payment", lambda *args: (stored, False))
+    audit = Mock()
+    monkeypatch.setattr(checkouts, "_audit", audit)
+    attempt = {"id": stored.reference, "status": "captured", "amount": 500, "captured": 500, "currency": "SAR"}
+    response = {"id": REFERENCE, "status": "paid", "payments": [attempt]}
+    monkeypatch.setattr(providers.Moyasar, "_call", lambda *args: response)
+
+    with pytest.raises(Problem) as error:
+        checkouts.sync(None, actor.organisation_id, settings)
+    assert (error.value.status, error.value.code) == (502, "PAYMENT_AMOUNT_MISMATCH")
+    assert not page.closed and stored.amount_minor == 300
+    attempt["captured"] = 300
+    assert checkouts.sync(None, actor.organisation_id, settings) == 0
+    assert page.closed and stored.amount_minor == 300
+    audit.assert_not_called()
 
 
 @pytest.mark.parametrize("payments", [

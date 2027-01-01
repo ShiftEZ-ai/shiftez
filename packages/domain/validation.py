@@ -112,6 +112,7 @@ from .request_leave_provenance import UNAVAILABLE_SAFE_MESSAGE, UNRESOLVED_SAFE_
 # 132: post-midnight hours stay counted on a dated quota line's last night (#4669).
 # 138: remembered qualifications distinguish regular and extra-cover duty revisions (#6243).
 # 150: check lead nominations and handovers in each attendee's booked mode (#6256).
+# 153: quota windows include earlier shared drafts beyond the direct context (#6090).
 # 155: explicit eligible-duty quotas use the planned dates across linked rotas (#6248).
 ENGINE_VERSION = "manual-core-155"
 STAFFING_RULE_KINDS = frozenset({'minimum_cover', 'maximum_participants'})
@@ -1561,21 +1562,30 @@ def _completeness_peers(data, shifts):
     """Group duties whose qualification answer is the same for every person: (first duty, definition, a, b, duties).
 
     Qualification compares a duty's times only with whole-day record dates, so two duties lying between the same
-    dates get the same answer for the same duty type, clinics and required records.
+    dates get the same answer for the same duty type, eligibility mode, clinics and required records.
     """
     zone = data['organisation']['timezone']
     people = data.get('people') or {}
-    dated = [row for name in ('categories', '_duty_categories', 'programmes', '_duty_programmes') for row in (data.get(name) or {}).values()]
-    dated += [row for name in ('memberships', 'eligibilities', 'programme_memberships')
+    dated = [row for pid in people for row in person_rows(data, 'eligibilities', pid)]
+    mode_specific = any(row.get('duty_mode', 'any') != 'any' for row in dated)
+    dated += [row for name in ('categories', '_duty_categories', 'programmes', '_duty_programmes')
+              for row in (data.get(name) or {}).values()]
+    dated += [row for name in ('memberships', 'programme_memberships')
               for pid in people for row in person_rows(data, name, pid)]
     from .role_equivalence import effective_points
-    # Scoped rotations need their boundaries as peer split points. A legacy
-    # single-service row still carries service_id, while department-only rotations
-    # have no service scope and must not add completeness work.
-    dated += [row for pid in people for row in person_rows(data, 'rotations', pid)
-              if (row.get('service_id')
-                  or bool(row.get('exclude_service_ids'))
-                  or len(row.get('include_service_ids') or ()) > 1)]
+    # Even a department-only rotation can grant services at duty start.
+    # Keep unrelated rotation types out of the shared date boundaries.
+    grants = data.get('rotation_type_service_grants') or ()
+    grant_types = {grant.get('rotation_type_id') for grant in grants}
+    mode_specific_types = {grant.get('rotation_type_id') for grant in grants if grant.get('duty_mode', 'any') != 'any'}
+    for pid in people:
+        for row in person_rows(data, 'rotations', pid):
+            rotation_type = row.get('rotation_type_id')
+            if grant_types and row.get('department_available', True) and rotation_type in grant_types:
+                mode_specific = mode_specific or rotation_type in mode_specific_types
+                dated.append(row)
+            elif row.get('service_id') or row.get('exclude_service_ids') or len(row.get('include_service_ids') or ()) > 1:
+                dated.append(row)
     days = {row[field] for row in dated for field in ('starts_on', 'ends_on') if row.get(field)}
     days.update(effective_points(data))
     days |= {str(person['inactive_from'])[:10] for person in people.values() if person.get('inactive_from')}
@@ -1585,6 +1595,7 @@ def _completeness_peers(data, shifts):
         a, b = aware(shift['start']), aware(shift['end'])
         definition = _effective_type_definition_view(data, shift)
         key = (shift['assignment_type_id'], shift.get('location_id'), tuple(shift['service_ids']),
+               eligibility_mode(shift, definition) if mode_specific else None,
                tuple(definition.get('allowed_category_ids') or ()), *_programme_key(definition, shift),
                bisect_right(points, a), bisect_left(points, b))
         peers.setdefault(key, (shift, definition, a, b, []))[-1].append(shift)

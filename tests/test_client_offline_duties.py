@@ -328,6 +328,14 @@ const duty = {id:'old', person_id:'p', kind:'duty', state:'published',
 account(me.identity_id);
 const working = {...storageApi};
 const deny = () => { throw new Error('storage denied'); };
+async function saveInOtherTab(id) {
+  const originalSession = session;
+  session = new Map();
+  const tab = await import(url + '?writer-' + id);
+  const saved = tab.saveOfflineDuties(me, [{...duty, id}]);
+  session = originalSession;
+  return saved;
+}
 """ + scenario)
 
 
@@ -367,10 +375,12 @@ const purgedOnRecovery = !store.has(key);
 disableDuringOutage();
 m.saveOfflineDuties(me, [{...duty, id:'local'}]);
 const local = (await import(url + '?fresh')).readOfflineDuties()?.duties[0].id;
-const newer = m.saveOfflineDuties(me, [{...duty, id:'other'}], now + 1);
-disableDuringOutage();
+// Readable storage identifies the copy that failed to clear, so a subsequent save is distinct.
+storageApi.removeItem = storageApi.setItem = deny;
+m.reconcileOfflineDuties(disabled);
+Object.assign(storageApi, working);
 now++;
-localStorage.setItem(key, JSON.stringify(newer));
+await saveInOtherTab('other');
 window.dispatchEvent(Object.assign(new Event('storage'), {key, newValue:store.get(key)}));
 const remote = m.readOfflineDuties()?.duties[0].id;
 storageApi.removeItem = deny;
@@ -384,6 +394,35 @@ console.log(JSON.stringify({blocked, unreadable, afterReload, purged, failedSave
         'unreadable': None, 'afterReload': None, 'purged': True,
         'failedSave': None, 'whileReadOnly': None, 'recovered': None, 'purgedOnRecovery': True,
         'local': 'local', 'remote': 'other', 'erased': True,
+    }
+
+
+def test_unreadable_clear_blocks_unannounced_other_tab_save_live_and_after_reload(client_modules):
+    got = _storage_scenario(client_modules, """
+const results = {};
+const switched = {...me, department:{...me.department, id:'other'}};
+for (const [policy, current] of Object.entries({disabled, switched})) {
+  for (const mode of ['live', 'reload']) {
+    const name = policy + '-' + mode;
+    const first = m.saveOfflineDuties(me, [duty]);
+    const second = await saveInOtherTab(name);
+    const event = Object.assign(new Event('storage'), {key, newValue:store.get(key)});
+    Object.assign(storageApi, {getItem:deny, removeItem:deny, setItem:deny});
+    m.reconcileOfflineDuties(current);
+    Object.assign(storageApi, working);
+    const marker = [...session.values()];
+    // The other tab's change notification arrives only after the failed clear.
+    window.dispatchEvent(event);
+    const reader = mode === 'live' ? m : await import(url + '?' + name);
+    results[name] = [first.snapshot_id !== second.snapshot_id, JSON.parse(store.get(key)).duties[0].id,
+                     marker, reader.readOfflineDuties()?.duties[0].id, store.has(key)];
+  }
+}
+console.log(JSON.stringify(results));
+""")
+    assert got == {
+        name: [True, name, ['*'], None, False]
+        for name in ('disabled-live', 'disabled-reload', 'switched-live', 'switched-reload')
     }
 
 
@@ -405,11 +444,7 @@ for (const mode of ['live', 'reload', 'repeat', 'earlier', 'equal']) {
   Object.assign(storageApi, working);
   if (mode === 'earlier' || mode === 'equal') {
     if (mode === 'earlier') now -= 60_000;
-    const originalSession = session;
-    session = new Map();
-    const tab = await import(url + '?writer-' + mode);
-    tab.saveOfflineDuties(me, [{...duty, id:mode}]);
-    session = originalSession;
+    await saveInOtherTab(mode);
   }
   now = base + 1000;
   results[mode] = [reader.readOfflineDuties()?.duties[0].id, store.has(key)];

@@ -79,14 +79,10 @@ function invalidate() {
 // one, even when the clock moves backwards or another tab rewrites the copy.
 const CLEAR_KEY = OFFLINE_DUTIES_KEY + '.cleared-through';
 const UNKNOWN_COPY = '*';
-let lastWrittenId: string | undefined;
 let clearedId: string | null | undefined; // undefined until session storage is readable
 
 if (typeof window !== 'undefined') window.addEventListener('storage', event => {
-  if (event.key === null || event.key === OFFLINE_DUTIES_KEY) {
-    lastWrittenId = undefined;
-    invalidate();
-  }
+  if (event.key === null || event.key === OFFLINE_DUTIES_KEY) invalidate();
 });
 
 function snapshotId(value: unknown): string | undefined {
@@ -118,16 +114,12 @@ function rememberClear(id: string | null) {
 }
 
 function remainingCopy() {
-  let raw: string | null;
   try {
-    raw = localStorage.getItem(OFFLINE_DUTIES_KEY);
-  } catch {
-    return lastWrittenId ?? UNKNOWN_COPY;
-  }
-  if (!raw) return null;
-  try {
+    const raw = localStorage.getItem(OFFLINE_DUTIES_KEY);
+    if (!raw) return null;
     return snapshotId(JSON.parse(raw)?.snapshot_id) ?? UNKNOWN_COPY;
   } catch {
+    // Another tab may have replaced our last save before its storage event arrived.
     return UNKNOWN_COPY;
   }
 }
@@ -143,7 +135,6 @@ export function clearOfflineDuties(): void {
       remaining = remainingCopy();
     }
   }
-  lastWrittenId = undefined;
   rememberClear(remaining);
   invalidate();
 }
@@ -243,7 +234,6 @@ function refreshOfflineDuties() {
 function storeSnapshot(snapshot: OfflineDutiesSnapshot, nowMs: number) {
   try {
     localStorage.setItem(OFFLINE_DUTIES_KEY, JSON.stringify(snapshot));
-    lastWrittenId = snapshot.snapshot_id;
     armExpiry(snapshot, nowMs);
     return snapshot;
   } catch {

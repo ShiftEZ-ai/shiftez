@@ -4607,9 +4607,7 @@ export type OrganisationSettingsInput = {
 };
 
 export type OrganisationSignupAccepted = {
-  "signup_id": string;
-  "status": "pending" | "already_pending";
-  "expires_at": string;
+  "status": "accepted";
 };
 
 export type OrganisationSignupInput = {

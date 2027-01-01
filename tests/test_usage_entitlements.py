@@ -1,10 +1,27 @@
+import json
 from datetime import date
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
-from packages.domain.entitlements import evaluate_admission, quota_value, resource_for_job
+from packages.contracts import schemas as s
+from packages.domain.entitlements import JOB_RESOURCES, evaluate_admission, quota_value, resource_for_job
 from packages.domain.usage import JobUsage, summarise_usage
+
+
+def test_plan_quota_labels_cover_job_resources_in_both_clients():
+    quotas = s.PLAN_QUOTA_LIMITS
+    assert quotas.keys() == set(JOB_RESOURCES.values())
+    assert quotas.keys().isdisjoint(s.PLAN_LIMITS)
+    assert [*s.PLAN_LIMITS, *quotas] == list(s.PlanLimitValues.model_fields)
+
+    apps = Path(__file__).resolve().parents[1] / 'apps'
+    classic = (apps / 'web/src/generated.ts').read_text(encoding='utf-8')
+    assert f'export const PLAN_QUOTA_LIMITS = {json.dumps(quotas)} as const;' in classic
+    v2 = (apps / 'web-v2/src/contracts/types.ts').read_text(encoding='utf-8')
+    limits = json.loads(v2.split('export const LIMITS = ', 1)[1].split(' as const;', 1)[0])
+    assert limits['PLAN_QUOTA_LIMITS'] == quotas
 
 
 def test_usage_receipts_are_idempotent_and_missing_measurements_are_explicit():

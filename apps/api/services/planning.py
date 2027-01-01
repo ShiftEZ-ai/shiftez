@@ -629,10 +629,10 @@ def revalidate(db, workspace, own=None, *, data_out=None, external_snapshot=None
         overlap_data = {**data, 'focus_ids': overlap_focus} if overlap_focus is not None else data
         focus_ids = set(data['focus_ids'])
         previous_ids = {row['id'] for row in _overlap_before['shifts']}
-        old_data = with_series_state({**data,
+        # The overlap sweep projects recurrence against these exact sessions and the current absences.
+        old_overlap_data = {**data,
             'shifts': _overlap_before['shifts'] + [row for row in data['shifts'] if row['id'] not in focus_ids],
-            'focus_ids': previous_ids})
-        old_overlap_data = {**old_data, 'focus_ids': overlap_focus} if overlap_focus is not None else old_data
+            'focus_ids': overlap_focus if overlap_focus is not None else previous_ids}
         return result, (per_session_overlaps(overlap_data, conflicts=_overlap_witness.get('conflicts') if _overlap_witness else None,
                                               focus_ids=focus_ids),
                         per_session_overlaps(old_overlap_data, focus_ids=previous_ids) if previous_ids else {})

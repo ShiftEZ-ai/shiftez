@@ -16,7 +16,7 @@ from apps.api.services import audit_log
 from packages.contracts import schemas as s
 
 from .governance_support import identity
-from .test_history_reads_bounded import add_events
+from .test_history_reads_bounded import BOTH, add_events
 from .test_organisation_isolation import OTHER, second_organisation
 
 STAMP = datetime(2026, 10, 3, 6, 0, 0, 123456, tzinfo=UTC)
@@ -60,7 +60,7 @@ def _page(client, params):
     return result
 
 
-@pytest.mark.parametrize("h", ["sqlite", pytest.param("postgresql", marks=pytest.mark.postgres)], indirect=True)
+@BOTH
 def test_raw_cursor_keeps_legacy_boundary_and_pages_timestamp_ties(h):
     params, expected = _history(h)
     client = h.client("auditor")
@@ -86,6 +86,44 @@ def _reject(client, params):
     response = client.get("/api/audit", params=params)
     assert response.status_code == 422, response.text
     assert response.json()["error"]["code"] == "INVALID_CURSOR"
+
+
+@BOTH
+def test_raw_cursor_keeps_ties_when_boundary_actor_no_longer_matches_search(h):
+    actor = identity(h, "needle", ["staff"])
+    first, second, skipped, third, target = (m.uid() for _ in range(5))
+    add_events(h, [{"id": ident, "target_id": target, "created_at": STAMP, **fields} for ident, fields in (
+        (third, {"reason": "needle three"}), (skipped, {"actor_id": actor}),
+        (second, {"reason": "needle two"}), (first, {"actor_id": actor}))])
+    client = h.client("auditor")
+    params = {"opaque": True, "target_id": target, "limit": 1, "q": "needle"}
+    page = _page(client, params)
+    assert [row["id"] for row in page["events"]] == [first]
+    with transaction(h.app.state.engine, write=True) as db:
+        db.get(m.Identity, actor).display_name = "Renamed"
+    for expected in (second, third):
+        assert page["next_raw_cursor"]
+        page = _page(client, {**params, "cursor": page["next_raw_cursor"]})
+        assert [row["id"] for row in page["events"]] == [expected]
+    assert page["next_raw_cursor"] is None
+
+
+@BOTH
+def test_raw_cursor_rejects_boundary_when_session_ownership_becomes_ambiguous(h):
+    ids = h.seed["identities"]
+    older, first, target = m.uid(), m.uid(), m.uid()
+    fields = {"action": "session.revoke", "target_id": target, "created_at": STAMP,
+              "detail": {"identity_id": ids["operator"]}}
+    add_events(h, [{**fields, "id": ident, "correlation_id": ident} for ident in (older, first)])
+    params = {"opaque": True, "target_id": target, "action": "session", "limit": 1}
+    client = h.client("operator")
+    page = _page(client, params)
+    assert [row["id"] for row in page["events"]] == [first]
+    assert page["next_raw_cursor"]
+    add_events(h, [{**fields, "action": "auth.session_revoke", "correlation_id": first,
+                    "detail": {"identity_id": ids["staff"]}}])
+    assert [row["id"] for row in _page(client, params)["events"]] == [older]
+    _reject(client, {**params, "cursor": page["next_raw_cursor"]})
 
 
 def test_raw_cursor_binds_applied_filters_without_disclosing_them(h):

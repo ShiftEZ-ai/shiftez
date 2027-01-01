@@ -6134,6 +6134,18 @@ def create_app(settings: Settings | None = None, engine=None):
             *(field for field, _ in filter(None, (collection.sort, *collection.then_sort))),
             *(collection.conditions.fields() if collection.conditions else ())}
 
+    def audit_reader_events(actor, f):
+        """Include the forced actor and self-approval constraints for readers without audit access."""
+        from .services import audit_log
+        e = m.AuditEvent
+        person_acted = audit_log.system_role_grant_source(e).is_(None)
+        query, display_name = audit_events(actor, f["group"])
+        if f["actor_id"]:
+            query = query.where(e.actor_id == f["actor_id"], person_acted)
+        if f["self_approved"]:
+            query = query.where(e.detail["self_approved"].as_string().is_not(None))
+        return query, display_name, person_acted
+
     def audit_query(db, actor, f, *, ids_only=False):
         """The matching events. `ids_only` is for choosing a page of them (then read with chosen_audit_events): it leaves
         out the shown reason unless a search, condition or sort reads it, so its order follows the newest-first index."""
@@ -6142,8 +6154,7 @@ def create_app(settings: Settings | None = None, engine=None):
         from .services import audit_log
         zone = ZoneInfo(db.get(m.Organisation, actor.organisation_id).timezone)
         e = m.AuditEvent
-        person_acted = audit_log.system_role_grant_source(e).is_(None)
-        query, display_name = audit_events(actor, f["group"])
+        query, display_name, person_acted = audit_reader_events(actor, f)
         if f["person_id"]:
             from .services.person_history import for_person
             query = for_person(db, actor, query, f["person_id"])
@@ -6151,14 +6162,10 @@ def create_app(settings: Settings | None = None, engine=None):
             query = query.where(e.created_at >= datetime.combine(f["start"], clock(), zone).astimezone(UTC))
         if f["end"]:
             query = query.where(e.created_at < datetime.combine(f["end"] + timedelta(days=1), clock(), zone).astimezone(UTC))
-        if f["actor_id"]:
-            query = query.where(e.actor_id == f["actor_id"], person_acted)
         if f['target_id']:
             query = query.where(e.target_id == f['target_id'])
         if f["action"]:
             query = query.where(or_(*(e.action.startswith(a + ".", autoescape=True) for a in f["action"])))
-        if f["self_approved"]:
-            query = query.where(e.detail["self_approved"].as_string().is_not(None))
         collection = f['collection_filter']
         if ids_only and not reads_reason(f):
             masked = audit_log.masked_reason(e, actor=actor)
@@ -6217,7 +6224,7 @@ def create_app(settings: Settings | None = None, engine=None):
                 cursor_key = audit_log.raw_cursor_key(settings, actor, f, zone)
                 if cursor is not None:
                     boundary = audit_log.decode_raw_cursor(cursor, cursor_key)
-                    before_at, before_id = boundary.before_at, boundary.before_id
+                    ids = audit_log.apply_raw_cursor(db, ids, audit_reader_events(actor, f)[0], boundary)
             if run_id:
                 ids = audit_log.expand(ids, run_id)
             if before_at is not None:

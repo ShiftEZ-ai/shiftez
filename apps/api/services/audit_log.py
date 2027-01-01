@@ -7,7 +7,7 @@ import hmac
 import re
 from copy import deepcopy
 import json
-from datetime import date, datetime, timedelta, timezone
+from datetime import UTC, date, datetime, timedelta, timezone
 from types import SimpleNamespace
 from typing import Literal
 from uuid import UUID
@@ -842,11 +842,26 @@ def _bounds(token, size):
         require(False, 'INVALID_CURSOR', 'Reload the audit log to continue paging')
 
 
+def _before_position(stamp, seq):
+    e = m.AuditEvent
+    return or_(e.created_at < stamp, and_(e.created_at == stamp, e.seq < seq))
+
+
+def apply_raw_cursor(db, query, visible, boundary: s.AuditCursor):
+    """A signed boundary must still be visible, even if a rename changed which rows match search."""
+    e = m.AuditEvent
+    stamp = aware(boundary.before_at).astimezone(UTC)
+    seq = db.scalar(visible.order_by(None).with_only_columns(e.seq).where(
+        e.id == boundary.before_id, e.created_at == stamp))
+    require(seq is not None, "INVALID_CURSOR", "Reload the audit log to continue paging")
+    return query.where(e.created_at <= stamp, _before_position(stamp, seq))
+
+
 def _older(query, stamp, ident):
     e = m.AuditEvent
     # A cursor supplied by the caller must use a visible row's insertion order.
     seq = query.order_by(None).with_only_columns(e.seq).where(e.id == ident).correlate(None).scalar_subquery()
-    return or_(e.created_at < stamp, and_(e.created_at == stamp, e.seq < seq))
+    return _before_position(stamp, seq)
 
 
 def expand(query, run_id):

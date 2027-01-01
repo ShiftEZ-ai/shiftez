@@ -1,4 +1,6 @@
 """Window pages keep the conflict context and materialize only the records they need."""
+from contextlib import nullcontext
+from copy import deepcopy
 from datetime import UTC, datetime, timedelta
 from json import JSONDecodeError
 from types import SimpleNamespace
@@ -7,7 +9,7 @@ import pytest
 from sqlalchemy import select
 
 from apps.api import models as m, snapshots
-from apps.api.services import workspace_detail as detail
+from apps.api.services import wishes, workspace_detail as detail
 from packages.contracts.schemas import WorkspacePartQuery
 from packages.domain.recurrence import with_series_state
 
@@ -54,9 +56,12 @@ def read_pages(monkeypatch, rows, *, peers=(), external=(), purpose='alternative
             'focus_ids': calls[-1], 'availability': [], 'rotations': [],
             'people': {pid: {'display_name': pid} for pid in ('a', 'z')}})
 
+    def labelled(db, actor, workspace, items, *args, include_wishes=True):
+        return items, ['wish'] if include_wishes else []
+
     monkeypatch.setattr(detail, '_window', lambda *args: (select(m.Shift), LO, HI, 'UTC'))
     monkeypatch.setattr(detail, 'access_record', lambda *_: {'purpose': purpose})
-    monkeypatch.setattr(detail, '_labelled', lambda db, actor, w, items, *args: (items, ['wish']))
+    monkeypatch.setattr(detail, '_labelled', labelled)
     monkeypatch.setattr(snapshots, 'shift_link_rows', links)
     monkeypatch.setattr(snapshots, 'overlap_projection_inputs', inputs)
 
@@ -165,6 +170,126 @@ def test_empty_tails_and_recorded_closures_still_enter_projection(monkeypatch):
     assert calls[-1] == ['early', 'page', 'closed', 'late', 'before', 'after']
     assert read(3, 1)['items'] == full[3:4]
     assert full[3]['capacity_slot_closures'] == [closure]
+
+
+@pytest.fixture
+def wish_pages(monkeypatch):
+    """Run the real page labelling and allocation with in-memory duty and wish rows."""
+    start = LO.date() - timedelta(days=1)
+    workspace = SimpleNamespace(id='draft', department_id='d', status='draft', revision=3,
+                                starts_on=start, ends_on=HI.date())
+    actor = SimpleNamespace(department_id='d', organisation_id='o', support_grant_id=None, permits=lambda *roles: False)
+    settings = SimpleNamespace(workspace_read_page_size=500, workspace_read_max_days=31)
+    department = SimpleNamespace(organisation_id='o', leave_reason_display='none', wish_settings={},
+                                 generation_defaults={'scoring': {'wish_budget_points': 2}})
+    org = SimpleNamespace(timezone='UTC', week_start=0)
+    # The previous day consumes all of a's budget, but only half of z's.
+    standing = [m.StaffWish(id=pid, person_id=pid, first_day=start, last_day=start, created_at=LO,
+                            kind='prefer_off', points=points, note='private',
+                            repeat={'starts_on': str(start), 'weekdays': [6, 0]})
+                for pid, points in [('a', 2), ('z', 1)]]
+    evidence = [{'id': 'issued', 'person_id': 'a', 'kind': 'prefer_on', 'first_day': str(LO.date()),
+                 'last_day': str(LO.date()), 'outcome_reasons': ['private']}]
+
+    class Results(list):
+        def all(self):
+            return self
+
+        def mappings(self):
+            return [{'id': 'type', 'name': 'Current', 'short_code': 'C'}]
+
+        def first(self):
+            return None, False, evidence
+
+    records = {m.Department: department, m.Organisation: org}
+    db = SimpleNamespace(info={}, no_autoflush=nullcontext(), get=lambda model, key: records[model],
+                         get_bind=lambda: SimpleNamespace(dialect=SimpleNamespace(name='postgresql')),
+                         scalars=lambda statement: standing, execute=lambda statement: Results())
+    work = []
+    snapshot, effects = wishes.snapshot_wishes, wishes.planner_effects
+
+    class Wish(dict):
+        def items(self):
+            work.append('response')
+            return super().items()
+
+    def expand(db, departments, rota):
+        work.append('snapshot')
+        return [Wish(row) for row in snapshot(db, departments, rota)]
+
+    def annotate(*args, **kwargs):
+        work.append('effects')
+        return effects(*args, **kwargs)
+
+    monkeypatch.setattr(wishes, 'snapshot_wishes', expand)
+    monkeypatch.setattr(wishes, 'planner_effects', annotate)
+    monkeypatch.setattr(detail, 'compact', lambda *args: {})
+    monkeypatch.setattr(detail, '_checks', lambda *args: ([], [], set()))
+    monkeypatch.setattr(detail, '_disclosed', lambda *args: [])
+
+    def read(rows, offset=0, limit=1, *, edited=False, status='draft'):
+        workspace.status = status
+        work.clear()
+        items = deepcopy(rows)
+        for row in items:
+            row.update(assignment_type_id='type', type_snapshot={'definition': {'mandatory_compensation': {'value': 1}}})
+            for person in row['participants']:
+                person['rank'] = 'rank'
+        monkeypatch.setattr(detail, '_sessions', lambda *args, page=None: (items[page or slice(None)], len(items)))
+        query = WorkspacePartQuery(part='shifts', start=LO.date(), end=HI.date(), offset=offset, limit=limit)
+        if edited:
+            return detail.edited(db, actor, workspace, query, settings, ['missing'])
+        return detail.part(db, actor, workspace, query, settings)
+
+    return read, work
+
+
+def test_first_and_edited_pages_keep_wishes_without_participants(wish_pages):
+    read, work = wish_pages
+    for rows, options in [([], {}), ([duty('empty', 1, 2)], {}), ([], {'offset': 1, 'edited': True})]:
+        result = read(rows, **options)
+        assert [row['id'] for row in result['wishes']] == ['standing:z:2026-10-05']
+        assert 'note' not in result['wishes'][0]
+        assert work == ['snapshot', 'response']
+
+
+def test_unstaffed_continuations_skip_wishes_but_keep_visible_labels(wish_pages):
+    read, work = wish_pages
+    rows = [duty('staffed', 1, 2, 'a'), duty('empty', 3, 4)]
+    page = read(rows, 1)
+    assert page['items'][0]['type_snapshot'] == {'name': 'Current', 'short_code': 'C', 'definition': {}}
+    assert page['wishes'] == [] and work == []
+    assert read(rows, 2)['items'] == [] and work == []
+
+
+def test_staffed_continuations_keep_full_funding_and_participant_start_days(wish_pages):
+    read, work = wish_pages
+    rows = [duty('first', -4, 1), duty('empty', -3, 1), duty('night', -2, 2, 'a', 'z'),
+            duty('later', 3, 4, 'a'), duty('inactive', 5, 6, 'z', cancelled=True)]
+    rows[2]['participants'][1]['start'] = LO
+    full = read(rows, limit=len(rows))
+    for offset, limit in [(1, 2), (3, 1), (4, 1)]:
+        page = read(rows, offset, limit)
+        assert page['items'] == full['items'][offset:offset + limit]
+        assert page['wishes'] == [] and work == ['snapshot', 'effects']
+    night, later, inactive = full['items'][2:]
+    assert [person['wish_effects'] for person in night['participants']] == [
+        [{'wish_id': 'standing:a:2026-10-04', 'effect': 'against'}],
+        [{'wish_id': 'standing:z:2026-10-05', 'effect': 'against'}]]
+    assert later['participants'][0]['wish_effects'] == []
+    assert inactive['participants'][0]['wish_effects'] == []
+
+
+@pytest.mark.parametrize('status', ['published', 'superseded'])
+def test_issued_continuation_keeps_frozen_effects(wish_pages, status):
+    read, work = wish_pages
+    rows = [duty('empty', 1, 2), duty('staffed', 3, 4, 'a')]
+    first = read(rows, status=status)
+    assert [row['id'] for row in first['wishes']] == ['issued']
+    assert 'outcome_reasons' not in first['wishes'][0]
+    page = read(rows, 1, status=status)
+    assert page['items'][0]['participants'][0]['wish_effects'] == [{'wish_id': 'issued', 'effect': 'grants'}]
+    assert page['wishes'] == [] and work == ['snapshot', 'effects']
 
 
 def test_window_route_pages_match_full_projection_with_current_disclosure_and_wishes(h, monkeypatch):

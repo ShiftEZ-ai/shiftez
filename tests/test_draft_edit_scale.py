@@ -191,6 +191,34 @@ def test_a_50_issue_batch_and_its_undo_wall_benchmark(draft_edit_scale_measureme
         assert metrics[name]['wall_seconds'] < python_budget(budget) * 4, (name, metrics)
 
 
+@pytest.mark.parametrize('restore, changed', [
+    ({'accepted_issues': [{'key': 'advisory'}]}, False),
+    ({'input_entries': [{'action': 'keep'}]}, False),
+    ({'input_entries': [{'action': 'set', 'value': 2}]}, True),
+    ({'target_overrides': [{'target': 2}]}, True),
+    ({'rule_adjustments': [{'disabled': True}]}, True),
+    ({'starts_on': '2026-10-02'}, True),
+    ({'replaces_publication_id': 'publication'}, True),
+    ({'context_draft_id': None}, True),
+])
+def test_restore_compares_content_without_projecting_the_previous_check(monkeypatch, restore, changed):
+    from types import SimpleNamespace
+    from apps.api import models as m
+    from apps.api.snapshots import workspace_snapshot_record
+
+    class UnreadCheck(dict):
+        def items(self):
+            pytest.fail('Restoring content must not serialize validation')
+
+    workspace = m.Workspace(starts_on=date(2026, 10, 1), context_draft_id='context',
+                            target_overrides=[], rule_adjustments=[], validation=UnreadCheck(findings=[]))
+    current = {'workspace': workspace_snapshot_record(workspace), 'shifts': []}
+    target = {'workspace': {**current['workspace'], **restore}, 'shifts': []}
+    monkeypatch.setattr(planning, 'copy_snapshot_into', lambda *args, **kwargs: None)
+    assert planning.put_back(SimpleNamespace(flush=lambda: None), None, workspace, target, current) is changed
+    assert all(workspace_snapshot_record(workspace)[key] == value for key, value in restore.items())
+
+
 @pytest.mark.parametrize('seed', [1, 2, 3])
 def test_random_batches_and_undos_leave_the_whole_check(h, seed):
     """Random Resolve issues batches (replace, unassign, remove, accept) and Undos on a small department: after each

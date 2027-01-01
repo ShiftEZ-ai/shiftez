@@ -28,14 +28,19 @@ from . import planning
 from .planning_groups import require_change_authority, unrestricted
 from .workspace_access import require_edit
 
-def stored_findings(workspace):
+def _indexed_check(workspace):
+    """Keep all normalized evidence for freshness and safety, including rows sharing one issue key."""
     check = normalized_check(workspace.validation)
     require(check is not None, 'NOT_CHECKED', 'Check the rota before resolving its issues', 409)
-    return {issue_key(f): f for f in check.get('findings', [])}
+    return check, {issue_key(f): f for f in check.get('findings', [])}
 
 
-def chosen(db, workspace, keys, *, source=None):
-    found = stored_findings(workspace)
+def stored_findings(workspace):
+    return _indexed_check(workspace)[1]
+
+
+def chosen(db, workspace, keys, *, source=None, indexed=None):
+    check, found = indexed if indexed is not None else _indexed_check(workspace)
     current_fp = source['fingerprint'] if source is not None else None
     if current_fp is None and db is not None and hasattr(workspace, 'id'):
         from apps.api.snapshots import cheap_fingerprints
@@ -46,7 +51,7 @@ def chosen(db, workspace, keys, *, source=None):
         # Organisation revisions include unrelated edits; only a changed full check invalidates these issues.
         snap = source if source is not None else domain_snapshot(db, workspace)
         fresh = evaluate({**snap, '_skip_rounds': True})['findings']
-        stored = normalized_check(workspace.validation)['findings']
+        stored = check['findings']
         def evidence(value):
             # Candidate explanations may change while the checked breach stays the same. The key and evidence
             # state are derived from it, and checks stored before they existed lack them.
@@ -106,8 +111,12 @@ def _prune_dead_plan_keys():
 
 def plan_replacements(db, actor, workspace, keys, findings=None, *, read_only_preview=False):
     """Who would take each selected person's place (see `best_replacements`) and the plan's hash."""
-    stored = stored_findings(workspace)
-    selected = seats([stored[k] for k in keys if k in stored] if findings is None else findings)
+    if findings is None:
+        indexed = _indexed_check(workspace)
+        stored = indexed[1]
+        selected = seats([stored[k] for k in keys if k in stored])
+    else:
+        selected = seats(findings)
     access = require_edit(db, actor, workspace)
     is_unrestricted = unrestricted(db, actor, access)
     before = None
@@ -150,7 +159,7 @@ def plan_replacements(db, actor, workspace, keys, findings=None, *, read_only_pr
     else:
         source = domain_snapshot(db, workspace)
 
-    targets = seats(chosen(db, workspace, keys, source=source) if findings is None else findings)
+    targets = seats(chosen(db, workspace, keys, source=source, indexed=indexed)) if findings is None else selected
     require(len(source['shifts']) <= MAX_SCOPE_SHIFTS * 2, 'STAFFING_SCOPE_LIMIT', 'Narrow the planning period to replace people.', 409)
     people = (set(bundle['department_people']) if bundle is not None
               else {row['person_id'] for row in source['memberships'] if row['department_id'] == actor.department_id})
@@ -314,16 +323,14 @@ def batch(db, actor, command):
     value = s.IssueBatch.model_validate(command.payload)
     workspace = planning.draft(db, actor, value.workspace_id, command.expected_revision)
     before = workspace_content(db, workspace)
-    stored = stored_findings(workspace)
+    baseline, stored = _indexed_check(workspace)
     selected = seats([stored[k] for k in value.keys if k in stored])
     after = {**before, 'shifts': [
         {**row, 'participants': [p for p in row['participants'] if (row['id'], p['person_id']) not in selected]}
         for row in before['shifts']]}
     require_change_authority(db, actor, workspace, before, after=after,
                              session_definitions=value.action == 'remove')
-    before_keys = set(stored_findings(workspace))
-    baseline = normalized_check(workspace.validation)
-    findings = chosen(db, workspace, value.keys)
+    findings = chosen(db, workspace, value.keys, indexed=(baseline, stored))
     touched, removed, plan, rows = set(), [], None, {}
 
     def sessions(ids):
@@ -383,13 +390,12 @@ def batch(db, actor, command):
         if row.series_id:
             row.series_modified = True
         row.revision += 1
-    result = planning.changed(db, actor, workspace, before, value.reason, content_changed=value.action != 'accept')
-    after = {issue_key(f): f for f in result['validation']['findings']}
+    result = planning.changed(db, actor, workspace, before, value.reason, content_changed=value.action != 'accept',
+                              issues_before=stored.keys())
     if plan:  # the full check confirms the reduced one: nobody placed may break a mandatory rule there
         broken = compare_findings(baseline, result['validation'], protect_intervals=True)['new_or_worse_findings']
         require(not broken, 'REPLACEMENT_BLOCKED', 'A replacement would break a mandatory rule; nothing was changed', 409)
-    return {**result, 'plan': plan, 'shifts': shift_records(db, [rows[sid] for sid in sorted(touched)]), 'removed_shift_ids': removed,
-            'issues': issue_changes(before_keys, after)}
+    return {**result, 'plan': plan, 'shifts': shift_records(db, [rows[sid] for sid in sorted(touched)]), 'removed_shift_ids': removed}
 
 
 def issue_changes(before_keys, after):

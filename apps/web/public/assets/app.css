@@ -191,7 +191,7 @@ button:disabled,button.is-disabled,button[aria-disabled=true],:is(select,input)[
 /* Controls that fill a strip which clips or scrolls (tabs/panels, section lists, the sidebar, table headers, calendar days and row heads, the
    footer, the Account menu's scrolling rows): the ring is drawn inside, so the strip never cuts it (tests/test_browser_overflow.py
    measures every ring). Each selector stays at most two classes or attributes: :is() takes its most specific one. */
-:is(.rule-tabs [role=tab],.rule-detail-panels>[role=tabpanel],.config-nav .button,.nav button,th .dt-sort,th .dt-check-menu,.wk-day,.wk-corner,.wk-rowhead,.pg-head>.pg-name,.pg-chip,.wk-scroller,.week-scroller,.app-footer .health-pill,.app-footer .footer-key,.app-footer .link-button,.view-legend .pill-more,.auto-progress .auto-stage,.auto-outcome,.truncate .link-button,.ov-change-text .link-button,[aria-label=Account]>.menu-item):focus-visible{outline-offset:-2px}
+:is(.rule-tabs [role=tab],.rule-detail-panels>[role=tabpanel],.config-nav .button,.nav button,th .dt-sort,th .dt-check-menu,.wk-day,.sd-yday,.wk-corner,.wk-rowhead,.pg-head>.pg-name,.pg-chip,.wk-scroller,.week-scroller,.app-footer .health-pill,.app-footer .footer-key,.app-footer .link-button,.view-legend .pill-more,.auto-progress .auto-stage,.auto-outcome,.truncate .link-button,.ov-change-text .link-button,[aria-label=Account]>.menu-item):focus-visible{outline-offset:-2px}
 /* The one control look (.field's) for every field, also those built outside field() (search boxes, inline editors,
    steppers): zero specificity, so a component's own class still sets its size; nothing is left in the browser's look. */
 :where(input:not([type=checkbox],[type=radio],[type=range],[type=file],[type=color],[type=hidden],[type=submit],[type=button],[type=reset]),select,textarea){padding:calc(var(--space-1-5) - var(--space-px)) var(--space-2-5);border:1px solid var(--control-line);border-radius:var(--r);background:var(--surface);color:var(--ink)}
@@ -2839,7 +2839,7 @@ th .bulk-check,td>.bulk-check,.dt-check-hit>.bulk-check{margin:0}
   .cov>.table-scroll{--cov-duty:min(40vw,15rem);scroll-padding-inline-start:var(--cov-duty)}
   .coverage-table th:first-child:not(.dt-sized){position:sticky;inset-inline-start:0;min-width:var(--cov-duty);max-width:var(--cov-duty);padding-inline:var(--space-2)}
   .coverage-table thead th:first-child{z-index:2}
-  .coverage-table .clamp-2{display:block;-webkit-line-clamp:unset;line-clamp:unset;overflow-wrap:anywhere}
+  .coverage-table .clamp-2{display:block;-webkit-line-clamp:unset;line-clamp:unset}
   .coverage-table td{vertical-align:middle}
 }
 .pg-cell .pg-chip{height:auto;min-height:22px;padding:var(--space-0-5);display:flex;flex-direction:column;align-items:center;justify-content:center;line-height:1.15;width:100%}
@@ -5136,13 +5136,15 @@ label.sd-layer:hover{background:var(--accent-soft);outline:2px solid var(--accen
 .sd-mini-axis>span{position:absolute}
 @media(max-width:1180px){.sd-cal>.sd-panel{width:320px}}
 @media(max-width:1050px){.sd-cal>.sd-panel{width:auto}.sd-cal{grid-template-columns:minmax(0,1fr)}.sd-year{grid-template-columns:repeat(3,minmax(0,1fr))}}
-/* Phones: Year's day summary follows the months in the page, not a sheet fixed over December's last weeks. */
-@media(max-width:720px){.page-planner .sd-cal.is-year>.side-panel{position:static;z-index:auto;max-height:none;border-width:1px;border-radius:var(--r-lg);box-shadow:none}}
+/* Keep the day summary below December. */
 @media(max-width:720px){
-  /* Fit seven targets plus the border, allowing a pixel for fractional hit-test edges. */
-  .sd-year{grid-template-columns:minmax(0,1fr);--year-day:calc(var(--target) + var(--space-px));--half:calc(3.5*var(--year-day) + var(--space-px))}
+  .page-planner .sd-cal.is-year>.side-panel{position:static;z-index:auto;max-height:none;border-width:1px;border-radius:var(--r-lg);box-shadow:none}
+  /* Yield the gutters for seven targets plus a pixel each for fractional edges. */
+  .page.page-planner:has(.sd-year){--year-day:calc(var(--target) + var(--space-px));--year-half:calc(3.5*var(--year-day) + var(--space-px));padding-inline:clamp(0%,50vw - var(--year-half) - var(--space-px),var(--space-4))}
+  .page-planner:has(.sd-year) :is(.planner-toolbar,.sd-ym-head){padding-inline:max(0%,var(--year-half) + var(--space-4) - 50vw)}
+  .sd-year{grid-template-columns:minmax(0,1fr)}
   .sd-yd{column-gap:0}
-  .sd-ym{margin-inline:clamp(calc(-1*var(--space-4)),50% - var(--half) - var(--space-3),0%);padding-inline:clamp(var(--space-px),50vw - var(--half),var(--space-3))}
+  .sd-ym{padding-inline:clamp(var(--space-px),50% - var(--year-half),var(--space-3))}
   .sd-month .rc-cell{padding:var(--space-1) calc(var(--space-1) - var(--space-px));min-height:58px;align-items:stretch}
   .sd-month .rc-date{justify-content:center}
   .sd-month .rc-date .sd-dot{margin-left:0}

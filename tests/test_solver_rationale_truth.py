@@ -1,4 +1,8 @@
 """Auto-schedule rationale says only what was established: skip reasons, lead turns per rule, and tier wording."""
+from copy import deepcopy
+
+import pytest
+
 from packages.contracts.schemas import GenerationSummary, JobResult, LEAD_FIELDS
 from packages.domain import leadership
 from packages.domain.conditions import active_rules
@@ -7,6 +11,7 @@ from packages.domain.fairness import goal_identity
 from packages.domain.fill_priority import SKIP_CANDIDATE_LIMIT, skipped_priority_services
 from packages.domain.generation import least_used_lead_goals
 from packages.domain.patterns import rotation_decision_rationale
+from packages.domain.solver_control import Cancelled
 from packages.domain.solver_summary import summarise
 from packages.domain.validation import evaluate
 from tests.test_hotfix_placement_seniority import (_base_snapshot, _catalogue_policy, _four_tier_cross_location_world,
@@ -27,6 +32,54 @@ def _seat(shift, pid, **more):
 def _crowd(count):
     return _four_tier_cross_location_world(
         order_scope='department', people=[{'id': _id(f'res-{i}'), 'name': f'Resident {i:02}'} for i in range(count)])
+
+
+@pytest.mark.parametrize('ranks', [(40,), (40, 40), (40, 0), (0,)])
+def test_skip_diagnostics_need_two_distinct_positive_priorities(ranks):
+    data = _crowd(2)
+    order = data['policies'][0]['definition']['rule']
+    order['lines'] = order['lines'][:len(ranks)]
+    for line, rank in zip(order['lines'], ranks, strict=True):
+        line['numbers']['session_priority'] = {'value': rank, 'level': 'mandatory' if rank else 'medium'}
+    before = deepcopy(data)
+    shifts = iter(data['shifts'])
+    assert skipped_priority_services(data, shifts) == []
+    assert list(shifts) == data['shifts']
+    assert data == before
+
+
+@pytest.mark.parametrize('tiers', [0, 1, 4])
+def test_skip_diagnostics_check_cancellation_for_positive_priorities(tiers):
+    data = _crowd(2)
+    data['policies'] = active_rules(data['policies'], context=data)[:tiers]
+
+    def cancel():
+        raise Cancelled
+
+    data['_check_budget'] = cancel
+    if tiers:
+        with pytest.raises(Cancelled):
+            skipped_priority_services(data)
+    else:
+        assert skipped_priority_services(data) == []
+
+
+def test_skip_diagnostics_keep_order_and_evidence_when_only_the_last_rank_differs():
+    data = _crowd(2)
+    lines = data['policies'][0]['definition']['rule']['lines']
+    for line in lines[:-1]:
+        line['numbers']['session_priority']['value'] = 40
+    lower = data['shifts'][-1]
+    lower['participants'] = [_seat(lower, _id('res-1'))]
+    before = deepcopy(data)
+    rows = skipped_priority_services(data, candidate_limit=0)
+    assert [(r['shift_id'], r['priority_tier'], r['line_id']) for r in rows] == [
+        (_id(f'shift-{i}'), 40, _id(f'order-line-{i}')) for i in (1, 2, 3)]
+    for row in rows:
+        assert row['lower_priority_filled_shift_ids'] == [lower['id']]
+        assert [c['person_id'] for c in row['candidates']] == sorted(data['people'])
+        assert [(r['code'], r['count']) for r in row['reasons']] == [('NOT_CHECKED', 2)]
+    assert data == before
 
 
 def test_people_past_the_check_limit_are_not_checked_rather_than_needed_elsewhere():

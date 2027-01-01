@@ -1183,6 +1183,11 @@ def skipped_priority_services(data, shifts=None, focus=None, *, evidence_by_shif
     if not policies:
         return []
     check = data.get('_check_budget', lambda: None)
+    # No group can compare two ranks if every positive priority is the same.
+    first_rank = policies[0]['definition']['rule']['session_priority']
+    if all(p['definition']['rule']['session_priority'] == first_rank for p in policies):
+        check()
+        return []
     live_shifts = [s for s in (shifts if shifts is not None else data.get('shifts', ())) if not inactive(s)]
     focus_set = set(focus) if focus is not None else set(data.get('focus_ids') or [s['id'] for s in live_shifts])
     minimum_cover = counting_views(data, [p for p in data.get('policies', ())

@@ -221,9 +221,10 @@ def _rows(db, actor, *filters, limit=100, offset=0, scope=None):
     ids = {item["link"].get("publication_id") for item in named} - {None}
     sources = db.execute(select(m.Publication.id, m.Workspace.id, m.Workspace.name,
         m.SwapRequest.proposer_person_id, m.SwapRequest.recipient_person_id)
-        .select_from(m.Publication).join(m.Workspace, m.Workspace.id == m.Publication.workspace_id)
-        .outerjoin(m.SwapRequest, m.SwapRequest.workspace_id == m.Workspace.id)
-        .where(m.Publication.id.in_(ids), m.Workspace.department_id == actor.department_id)).all() if ids else []
+        .select_from(m.Publication)
+        .join(m.Workspace, (m.Workspace.id == m.Publication.workspace_id) & (m.Workspace.department_id == m.Publication.department_id))
+        .outerjoin(m.SwapRequest, (m.SwapRequest.workspace_id == m.Workspace.id) & (m.SwapRequest.department_id == m.Workspace.department_id))
+        .where(m.Publication.id.in_(ids), m.Publication.department_id == actor.department_id)).all() if ids else []
     swappers = {pid: {a, b} for pid, _, _, a, b in sources if a}
     names = neutral_rota_names(db, {wid: name for _, wid, name, _, _ in sources})
     own = {pid: names[wid] for pid, wid, *_ in sources}

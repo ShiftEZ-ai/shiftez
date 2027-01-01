@@ -621,10 +621,11 @@ def publication_labels(db, publication):
     workspace = db.get(m.Workspace, publication.workspace_id)
     if workspace is None:
         return None
+    neutral = neutral_rota_name(db, workspace)
     if swap is None:
-        return set(), workspace.name, workspace.name
+        return set(), neutral, neutral
     named = rota_names(db, SWAP_NAME_READERS, None, {workspace.id: workspace.name})[workspace.id]
-    return {swap.proposer_person_id, swap.recipient_person_id}, named, neutral_rota_name(db, workspace)
+    return {swap.proposer_person_id, swap.recipient_person_id}, named, neutral
 
 
 def deliver_notifications(db, event, *, roles=None, identities=None, cover_duty=None):

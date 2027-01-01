@@ -1091,9 +1091,11 @@ def public_changes(row, validation=None, *, db=None, actor=None, cache=None):
 
 
 def new_workspace(db, actor, publication, *, saved_rows=None, edit_sources_out=None):
+    from .common import neutral_rota_name
     from .rota_adjustments import inherited_adjustments
+    base_workspace = db.get(m.Workspace, publication.workspace_id)
     workspace = m.Workspace(created_at=command_time(db), department_id=actor.department_id, created_by=actor.identity_id,
-        last_edited_by=actor.identity_id, name=db.get(m.Workspace, publication.workspace_id).name,
+        last_edited_by=actor.identity_id, name=neutral_rota_name(db, base_workspace),
         starts_on=publication.starts_on, ends_on=publication.ends_on, base_publication_id=publication.id,
         target_overrides=inherited_adjustments(publication, 'target_overrides'),
         rule_adjustments=inherited_adjustments(publication, 'rule_adjustments'))

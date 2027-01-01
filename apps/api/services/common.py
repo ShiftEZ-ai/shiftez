@@ -1,4 +1,4 @@
-from sqlalchemy import or_, select, update
+from sqlalchemy import literal, or_, select, update
 from sqlalchemy import inspect
 from collections import OrderedDict
 from copy import deepcopy
@@ -97,25 +97,38 @@ def may_name_swap(roles, person_id, swap_people):
 
 
 def neutral_rota_names(db, labels):
-    """Only a matching, independently named workspace can vouch for words after the separator.
+    """Only a matching root (non-amendment, non-swap) workspace can vouch for words after the separator.
 
-    Follow consecutive swaps in one query, scoped to the same department. UNION stops cycles.
-    A missing source, inconsistent link or unmatched stored copy keeps the old conservative cut.
+    Follow same-department base_publication_id chains in one query, capped in depth.
+    A missing root, inconsistent swap link, or unmatched stored copy keeps the conservative cut.
     """
     result = dict(labels)
     ambiguous = [wid for wid, name in result.items() if name and SWAP_SUFFIX in name]
     if not ambiguous:
         return result
     W, P, S = m.Workspace, m.Publication, m.SwapRequest
-    chain = select(W.id.label("requested"), W.id, W.department_id, W.base_publication_id, W.name).where(
-        W.id.in_(ambiguous)).cte(recursive=True)
+    chain = select(
+        W.id.label("requested"), W.id, W.department_id, W.base_publication_id, W.name,
+        literal(0).label("depth"),
+    ).where(W.id.in_(ambiguous)).cte(recursive=True)
     c = chain.c
-    chain = chain.union(select(c.requested, W.id, W.department_id, W.base_publication_id, W.name)
-        .select_from(chain).join(S, S.workspace_id == c.id)
-        .join(P, (P.id == S.publication_id) & (P.id == c.base_publication_id))
-        .join(W, W.id == P.workspace_id).where(W.department_id == c.department_id))
-    own = dict(db.execute(select(chain.c.requested, chain.c.name).outerjoin(
-        S, S.workspace_id == chain.c.id).where(S.id.is_(None))).all())
+    chain = chain.union_all(
+        select(c.requested, W.id, W.department_id, W.base_publication_id, W.name, (c.depth + 1).label("depth"))
+        .select_from(chain)
+        .outerjoin(S, (S.workspace_id == c.id) & (S.department_id == c.department_id))
+        .join(P, (P.id == c.base_publication_id) & (P.department_id == c.department_id))
+        .join(W, (W.id == P.workspace_id) & (W.department_id == c.department_id))
+        .where(
+            c.base_publication_id.is_not(None),
+            c.depth < 64,
+            S.id.is_(None) | (S.publication_id == c.base_publication_id),
+        )
+    )
+    own = dict(db.execute(
+        select(chain.c.requested, chain.c.name)
+        .outerjoin(S, (S.workspace_id == chain.c.id) & (S.department_id == chain.c.department_id))
+        .where(chain.c.base_publication_id.is_(None), S.id.is_(None))
+    ).all())
     for wid in ambiguous:
         name, source = result[wid], own.get(wid)
         if source and (name == source or name.startswith(source + SWAP_SUFFIX)):
@@ -141,7 +154,7 @@ def neutral_notification_title(title, own_name=None):
             label = title[len(before):-len(after)]
             if own_name and (label == own_name or label.startswith(own_name + SWAP_SUFFIX)):
                 return before + own_name + after
-    outcome = next((end for end in (" published", " was replaced", " changed") if title.endswith(end)), "")
+    outcome = next((end for end in (" published", " was replaced", " changed", " goes on") if title.endswith(end)), "")
     return title.partition(SWAP_SUFFIX)[0] + outcome
 
 

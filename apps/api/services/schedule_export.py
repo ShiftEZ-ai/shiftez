@@ -15,7 +15,7 @@ from packages.contracts import schemas as s
 from packages.domain import schedule_export as files
 from packages.domain.time import aware, local_midnight
 from . import former_staff, schedule, schedule_view
-from .common import SWAP_SUFFIX, neutral_rota_name, neutral_rota_names, scoped
+from .common import neutral_rota_name, neutral_rota_names, scoped
 from .workspace_access import access_record
 
 
@@ -379,7 +379,7 @@ def download(db, actor, value: s.ScheduleExportInput, correlation_id, *, live=No
                 if export_findings is not None else files.schedule_csv(rows, value.grouping, note=note))
         media_type = files.CSV_MEDIA
     response = Response(body, media_type=media_type, headers={
-        "Content-Disposition": _attachment(workspace.name.partition(SWAP_SUFFIX)[0], source.kind, first, last, value.format, bool(filtered)),
+        "Content-Disposition": _attachment(neutral_rota_name(db, workspace), source.kind, first, last, value.format, bool(filtered)),
         "Cache-Control": "private, no-store",
     })
     detail = {

@@ -1297,7 +1297,6 @@ def create_app(settings: Settings | None = None, engine=None):
         up anything a NOTIFY could not announce. The stream ends after 30 minutes; the browser reconnects by itself.
         `since`: the cursor of the last pulse a page got on the stream this one replaces. The first pulse then names what
         changed after it; where that cannot be proven it names nothing, and the page reads everything as on any new one."""
-        import asyncio
         from .streaming import ClosingStreamingResponse
         job_ids = tuple(dict.fromkeys(job_id)) if isinstance(job_id, list) else ()
         initial_version = live_updates.sequence()
@@ -1405,7 +1404,9 @@ def create_app(settings: Settings | None = None, engine=None):
                 await live_updates.wait(topics, seen, stream_leases.PING_SECONDS)
                 if live_updates.is_draining() and not once:
                     return
-                await asyncio.sleep(0.3)  # let a burst of changes land, then recompute once
+                await live_updates.batch(topics, seen)
+                if live_updates.is_draining() and not once:
+                    return
                 current_seen = live_updates.version(topics)
                 advanced = current_seen != seen
                 changes = live_updates.changes_since(topics, seen, current_seen) if advanced else None

@@ -760,7 +760,8 @@ def test_score_worker_emits_jobs_scope(monkeypatch):
     assert calls == [(live.job_topic('department', 'job-test'), {'scope': 'jobs', 'id': 'job-test'})]
 
 
-def test_worker_completion_emits_jobs_and_validation_workspace(h, monkeypatch):
+@pytest.mark.parametrize('error', [None, 'STALE_INPUTS'])
+def test_worker_completion_emits_jobs_and_validation_workspace(h, monkeypatch, error):
     from apps.worker import main as worker
     from apps.api.db import retry_write
     from tests.test_autoschedule_live_worker import generation_job
@@ -776,7 +777,11 @@ def test_worker_completion_emits_jobs_and_validation_workspace(h, monkeypatch):
         row.input_fingerprint = expected
     calls = []
     monkeypatch.setattr(live, 'signal', lambda db, topic, **change: calls.append((topic, change)))
-    assert retry_write(engine, lambda db: worker.finish_job(db, claim, {'fingerprint': expected}, None))
+    assert retry_write(engine, lambda db: worker.finish_job(db, claim, {'fingerprint': expected}, error))
+    if error:
+        assert calls == [(live.job_topic(h.seed['department_id'], job['id']),
+                          {'scope': 'jobs', 'id': job['id'], 'finished': True})]
+        return
     assert calls == [(live.job_topic(h.seed['department_id'], job['id']),
                       {'scope': 'jobs', 'id': job['id']}),
                      (h.seed['department_id'], {'scope': 'workspace', 'id': workspace['id'], 'job_id': job['id']})]
@@ -831,3 +836,131 @@ def test_a_content_read_receipt_announces_no_change():
     its account and lists and draws again (it restarted the page's own reads)."""
     assert live.command_changes('department_content.seen', {'ids': ['x']}, {'receipts': {}}) is None
     assert live.command_changes('department_content.create', {}, {}) is not None  # content itself is still announced
+
+
+_PROGRESS = {'department_id': 'job:d:j', 'scope': 'jobs', 'id': 'j'}
+_FINISH = {**_PROGRESS, 'finished': True}
+_CHECK = {'department_id': 'd', 'scope': 'workspace', 'id': 'rota', 'job_id': 'j'}
+_OTHER = {'department_id': 'd', 'scope': 'availability', 'id': 'a'}
+
+
+@pytest.mark.parametrize('schedule, expected', [
+    ([(0, _FINISH)], [0]),
+    ([(0, _CHECK)], [0]),
+    ([(0, _PROGRESS), (1, _CHECK)], [1]),
+    ([(0, _PROGRESS), (80, _FINISH)], [80]),
+    ([(0, _PROGRESS), (350, _FINISH)], [300, 350]),
+    ([(0, _PROGRESS), (3000, _PROGRESS), (3080, _FINISH)], [300, 3080]),
+    ([(i * 30, _PROGRESS) for i in range(8)] + [(240, _FINISH)], [240]),
+    ([(0, _PROGRESS), (200, _PROGRESS)], [300]),
+    ([(0, _OTHER), (80, _FINISH), (120, _OTHER)], [80, 420]),
+    ([(0, _FINISH), (10, _PROGRESS)], [0, 310]),  # the earlier hint cannot flush the next batch
+    ([(0, _OTHER), (10, dict(_CHECK, department_id='foreign')), (20, dict(_CHECK, job_id='other')),
+      (30, dict(_FINISH, department_id='job:foreign:j')), (40, dict(_FINISH, id='other')),
+      (50, dict(_FINISH, department_id='job:d:other', id='other')), (60, dict(_FINISH, scope='workspace')),
+      (70, dict(_FINISH, finished=1)), (80, dict(_FINISH, finished='true')), (90, _PROGRESS)], [300]),
+])
+def test_job_batch_pulse_times(history, monkeypatch, schedule, expected):
+    """Advance a fake millisecond clock to each notification or timeout. Use the real event tasks and topic history."""
+    now, pending, pulses = 0, list(schedule), []
+    wait = asyncio.wait
+    monkeypatch.setattr(live, '_schedule', lambda loop, lifetime, callback, *args: callback(*args))
+
+    async def advance(tasks, *, timeout, return_when):
+        nonlocal now
+        deadline = now + round(timeout * 1000)
+        while pending and pending[0][0] <= deadline:
+            now, payload = pending.pop(0)
+            history.receive(json.dumps(payload))
+            done, waiting = await wait(tasks, timeout=0, return_when=return_when)
+            if done:
+                return done, waiting
+        now = deadline
+        return set(), set(tasks)
+
+    monkeypatch.setattr(asyncio, 'wait', advance)
+
+    async def scenario():
+        topics = history.subscription_topics({'department_id': 'd', 'roles': ['coordinator']}, job_ids=['j'])
+        while pending:
+            seen = history.version(topics)
+            await history.wait(topics, seen, 20)
+            await history.batch(topics, seen)
+            pulses.append(now)
+            assert not history._events and not history._waiters
+        assert pulses == expected
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize('backend', ['sqlite', 'postgresql'])
+def test_completion_hint_stays_on_the_commit_transport(history, monkeypatch, backend):
+    sent = []
+    db = SimpleNamespace(bind=SimpleNamespace(dialect=SimpleNamespace(name=backend)), info={},
+                         execute=lambda sql, params: sent.append(params['payload']))
+    monkeypatch.setattr(live, '_schedule', lambda loop, lifetime, callback, *args: callback(*args))
+    history.signal(db, 'd', scope='jobs', id='j', finished=True)
+    assert history.sequence() == 0
+    if backend == 'postgresql':
+        assert list(map(json.loads, sent)) == [_FINISH]
+        history.receive(sent[0])
+    else:
+        (topic, change), = db.info['_live_changes']
+        assert {'department_id': topic, **change} == _FINISH
+        history.changed(topic, **change)
+    assert history.changes_since(('d', 'job:d:j'), (0, 0)) == [{'scope': 'jobs', 'id': 'j'}]
+
+
+def test_idle_job_stream_keeps_the_session_deadline_and_batch(history, monkeypatch):
+    delays = []
+
+    async def timeout(tasks, *, timeout, return_when):
+        delays.append(timeout)
+
+    monkeypatch.setattr(asyncio, 'wait', timeout)
+
+    async def scenario():
+        topics = ('d', 'job:d:j')
+        await history.wait(topics, (0, 0), 20)
+        await history.batch(topics, (0, 0))
+        assert delays == [20, 0.3]
+        assert not history._events and not history._waiters
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize('reset', ['gap', 'evict', 'detach'])
+def test_lost_history_cannot_flush_a_job_batch(history, monkeypatch, reset):
+    delays = []
+
+    async def timeout(tasks, *, timeout, return_when):
+        delays.append(timeout)
+
+    monkeypatch.setattr(asyncio, 'wait', timeout)
+    history._bump('d', {'scope': 'workspace', 'id': 'rota', 'job_id': 'j'})
+    if reset == 'gap':
+        history.invalidate()
+    elif reset == 'detach':
+        history.detach(None)
+    else:
+        for index in range(history._history_topics):
+            history._bump(f'job:d:{index}')
+    history._bump('job:d:j', {'scope': 'jobs', 'id': 'j'})
+    asyncio.run(history.batch(('d', 'job:d:j'), (0, 0)))
+    assert delays == [0.3]
+
+
+def test_batch_waiters_survive_one_cancellation_and_drain_together(history):
+    async def scenario():
+        history.attach(asyncio.get_running_loop())
+        first, second = [asyncio.create_task(history.batch(('d', 'job:d:j'), (0, 0))) for _ in range(2)]
+        await drain_callbacks()
+        first.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await first
+        assert history._events and not second.done()
+        history.begin_draining()
+        await second
+        assert not history._events and not history._waiters
+
+    asyncio.run(scenario())

@@ -9,6 +9,7 @@ import json
 import logging
 import secrets
 import threading
+from typing import NamedTuple
 
 from pydantic import ValidationError
 from sqlalchemy import text
@@ -16,6 +17,7 @@ from packages.contracts.schemas import LIVE_EDIT_SESSIONS, DraftEditDelta, LiveC
 from .settings import Settings
 
 CHANNEL = "rota_changes"
+BATCH_SECONDS = 0.3
 # The payload with the department's own organisation added, whichever the writer works for, and its commit's number, equal
 # for all changes of one commit: PostgreSQL still drops an exact repetition.
 NOTIFY = text("""SELECT pg_notify(:channel, left(:payload, -1)
@@ -24,12 +26,22 @@ NOTIFY = text("""SELECT pg_notify(:channel, left(:payload, -1)
 # What a committed edit carries beside its rota's ID, for readers of that rota only.
 EDIT_FIELDS = ('delta', 'workspace', 'validation', 'health', 'fix_list_delta')
 ROTA_FIELDS = (*EDIT_FIELDS, 'edit')  # with the sessions it changed, for a page that reads those again
+
+
+class _Entry(NamedTuple):
+    previous: int
+    number: int
+    change: dict | None
+    commit: str | None
+    finished_topic: str | None  # Batch timing only. Never part of a reader's change.
+
+
 log = logging.getLogger("rota.live")
 _loop: asyncio.AbstractEventLoop | None = None
-_events: dict[str, asyncio.Event] = {}
+_events: dict[str | tuple[str, str], asyncio.Event] = {}
 _waiters: dict[asyncio.Event, int] = {}
 _versions: dict[str, int] = {}
-_changes: dict[str, deque] = {}
+_changes: dict[str, deque[_Entry]] = {}
 _sequence = 0
 _evicted_version = 0  # what was heard before the listener's connection: every topic without a history starts from here
 _evicted: dict[str, int] = {}  # and those of one department from here, once a history of its own was dropped
@@ -96,7 +108,7 @@ def position(topic):
     """What this process has heard so far, for a later stream to continue from (`continued`). PostgreSQL gives every API
     process the same commits in the same order, so another one finds the place by the last commit heard here on `topic`,
     the department's own. Only the server reads it: it is opaque to the page (`/api/events`)."""
-    commit = next((commit for *_, commit in reversed(_changes.get(topic, ())) if commit), '')
+    commit = next((row.commit for row in reversed(_changes.get(topic, ())) if row.commit), '')
     return f'{_process}.{_sequence:020}.{commit:>20}'
 
 
@@ -112,8 +124,8 @@ def continued(topics, position):
         # Before the first change heard of that commit: one is named twice, never missed. Not from the oldest change kept:
         # one before it, of the same commit, may be missing here.
         kept = _changes.get(topics[0], ())
-        start = next((at - 1 for _, at, _, heard in kept if heard and heard == commit.strip()), None)
-        if start is None or start < kept[0][1]:
+        start = next((row.number - 1 for row in kept if row.commit and row.commit == commit.strip()), None)
+        if start is None or start < kept[0].number:
             return None
     return changes_since(topics, tuple(min(start, value) for value in version(topics)))
 
@@ -362,12 +374,22 @@ def _hold(topic, organisation):
             _evict(expired)
 
 
-def _bump(topic, change=None, commit=None, organisation=None):
+def _bump(topic, change=None, commit=None, organisation=None, finished=False):
     global _sequence
     previous = version(topic)
     _sequence += 1
     _versions[topic] = _sequence
-    _changes.setdefault(topic, deque(maxlen=_history_size)).append((previous, _sequence, change, commit))
+    finished_topic = None
+    if change and change.get('id'):
+        if change['scope'] == 'workspace' and change.get('job_id') and ':' not in topic:
+            finished_topic = job_topic(topic, change['job_id'])
+        elif (finished is True and change['scope'] == 'jobs' and not change.get('job_id')
+              and topic == job_topic(_department(topic), change['id'])):
+            finished_topic = topic
+    entry = _Entry(previous, _sequence, change, commit, finished_topic)
+    _changes.setdefault(topic, deque(maxlen=_history_size)).append(entry)
+    if finished_topic and (batch := _events.pop(('finished', finished_topic), None)):
+        batch.set()
     event = _events.pop(topic, None)
     if event:
         event.set()
@@ -409,7 +431,7 @@ def _change(scope, id, job_id=None, *, delta=None, workspace=None, validation=No
 
 def changed(department_id, *, scope=None, id=None, job_id=None, delta=None, workspace=None, validation=None,
             health=None, fix_list_delta=None, command=None, writer_id=None, shared=False, commit=None,
-            edit=None, organisation=None):
+            edit=None, organisation=None, finished=False):
     """Wake this process after commit; unknown scope requests the existing full refresh."""
     if not department_id:
         return
@@ -418,7 +440,7 @@ def changed(department_id, *, scope=None, id=None, job_id=None, delta=None, work
                      health=health, fix_list_delta=fix_list_delta, command=command, writer_id=writer_id, shared=shared, edit=edit)
     commit = commit if isinstance(commit, str) and commit.isdecimal() else None
     organisation = organisation if isinstance(organisation, str) else None
-    _schedule(loop, lifetime, _bump, department_id, change, commit, organisation)
+    _schedule(loop, lifetime, _bump, department_id, change, commit, organisation, finished)
     # A generation workspace topic also wakes the coordinator's generation view,
     # while retaining the workspace-specific history and never touching staff's department topic.
     if department_id.startswith('generation:') and department_id.count(':') == 2:
@@ -437,7 +459,7 @@ def receive(payload):
                 delta=value.get('delta'), workspace=value.get('workspace'), validation=value.get('validation'),
                 health=value.get('health'), fix_list_delta=value.get('fix_list_delta'), command=value.get('command'),
                 writer_id=value.get('writer_id'), shared=value.get('shared') is True, commit=value.get('commit'),
-                edit=value.get('edit'), organisation=value.get('organisation_id'))
+                edit=value.get('edit'), organisation=value.get('organisation_id'), finished=value.get('finished'))
     elif isinstance(value, str):
         changed(value)
     else:
@@ -454,7 +476,8 @@ def invalidate():
     for kept in (_evicted, _changes, _versions, _held):
         kept.clear()
     for topic in list(_events):
-        _events.pop(topic).set()
+        if isinstance(topic, str):  # A gap wakes readers, but does not end a batch already collecting changes.
+            _events.pop(topic).set()
 
 
 def _hears(connected):
@@ -507,7 +530,7 @@ def activity(db, department_id):
 
 
 def signal(db, department_id, *, scope=None, id=None, job_id=None, delta=None, workspace=None, validation=None,
-           health=None, fix_list_delta=None, command=None, writer_id=None, edit=None):
+           health=None, fix_list_delta=None, command=None, writer_id=None, edit=None, finished=False):
     """Queue a compact committed notification on the reader topic for its place."""
     if not department_id:
         return
@@ -531,6 +554,8 @@ def signal(db, department_id, *, scope=None, id=None, job_id=None, delta=None, w
     if change is None:
         return
     topic = job_topic(department_id, id) if scope == 'jobs' and id and not str(department_id).startswith('job:') else department_id
+    if finished is True and scope == 'jobs':
+        change['finished'] = True  # Private transport field, consumed by changed() on both backends.
     if db.bind.dialect.name != 'postgresql':
         db.info.setdefault('_live_changes', []).append((topic, change))
         return
@@ -582,13 +607,13 @@ def changes_since(topics, seen, through=None):
         if start == end:
             continue
         ring = _changes.get(topic)
-        if start > end or not ring or ring[0][0] > start:
+        if start > end or not ring or ring[0].previous > start:
             return None
-        for _, number, change, _ in ring:
-            if start < number <= end:
-                if change is None:
+        for row in ring:
+            if start < row.number <= end:
+                if row.change is None:
                     return None
-                changes.append(change)
+                changes.append(row.change)
     return _deduplicate(changes)
 
 
@@ -607,6 +632,27 @@ async def wait(department_id, seen, timeout):
     if version(department_id) != seen:
         return
     topics = department_id if isinstance(department_id, tuple) else (department_id,)
+    await _wait_for_events(topics, timeout)
+
+
+async def batch(topics, seen):
+    """Coalesce for 300 ms unless a watched job finishes, even if progress started the batch."""
+    jobs = {topic for topic in topics if topic.startswith('job:')}
+    if not jobs:
+        await asyncio.sleep(BATCH_SECONDS)
+        return
+    # It may already have arrived, including while the previous pulse was being read. Check and subscribe on
+    # the same loop turn. Later progress cannot wake this wait or extend its deadline.
+    for topic, start in zip(topics, seen, strict=True):
+        for row in reversed(_changes.get(topic, ())):
+            if row.number <= start:
+                break
+            if row.finished_topic in jobs:
+                return
+    await _wait_for_events([('finished', job) for job in jobs], BATCH_SECONDS)
+
+
+async def _wait_for_events(topics, timeout):
     events = [_events.setdefault(topic, asyncio.Event()) for topic in topics]
     for event in events:
         _waiters[event] = _waiters.get(event, 0) + 1
@@ -618,8 +664,7 @@ async def wait(department_id, seen, timeout):
     finally:
         for task in tasks:
             task.cancel()
-        await asyncio.gather(*tasks, return_exceptions=True)
-        for topic, event in zip(topics, events):
+        for topic, event in zip(topics, events, strict=True):
             remaining = _waiters.get(event, 1) - 1
             if remaining:
                 _waiters[event] = remaining
@@ -627,6 +672,7 @@ async def wait(department_id, seen, timeout):
                 _waiters.pop(event, None)
                 if _events.get(topic) is event:
                     _events.pop(topic, None)
+        await asyncio.gather(*tasks, return_exceptions=True)
 
 
 def listen(database_url):

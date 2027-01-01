@@ -90,6 +90,25 @@ def test_native_grid_last_night_and_same_day_duplicates_round_trip_after_real_ce
     assert sessions == saved
 
 
+def test_long_duty_and_location_stay_visible_beside_the_last_date_without_showing_references():
+    duty, location = 'Night ' * 14 + 'clinic', 'North ' * 14 + 'site'
+    session = shift(day=31, type_snapshot={'name': duty})
+    expected = book.draft_source(DRAFT, [session], STAFF, {'site': location}, {'team': 'Clinic'},
+                                 'America/New_York', starts_on=FIRST, ends_on=END)
+    data = book.build_workbook(expected)
+    grid = sheets(data)[book.GRID]
+    assert (grid['A2'], grid['B2'], grid['AM2']) == (duty, location, 'AL1 · Alex')
+    assert grid['H2'] in expected.rows
+    with ZipFile(BytesIO(data)) as archive:
+        sheet = parser._xml(archive, 'xl/worksheets/sheet1.xml')
+    pane = sheet.find('.//{*}pane')
+    assert (pane.get('state'), pane.get('topLeftCell'), pane.get('xSplit'), pane.get('ySplit')) == (
+        'frozen', 'C2', '2', '1')
+    columns = sheet.findall('.//{*}col')
+    assert [col.get('min') for col in columns if col.get('hidden') == '1'] == ['8']
+    assert [float(col.get('width')) for col in columns[:2]] == [26, 26]
+
+
 def test_prepared_one_day_lookup_reuses_the_parse_and_checks_the_authoritative_snapshot(monkeypatch):
     expected = source(shift(), end=FIRST + timedelta(days=1))
     cells = sheets(book.build_workbook(expected))
@@ -135,6 +154,17 @@ def test_valid_looking_tampered_revision_cannot_retarget_original_slots():
     del cells[book.INFO]
     with pytest.raises(ValueError, match='original'):
         book.prepare_workbook(workbook(cells))
+
+
+def test_removing_an_empty_date_and_changing_the_metadata_cannot_retarget_the_original_grid():
+    cells = sheets(book.build_workbook(source(shift())))
+    cells[book.INFO]['B6'] = '2026-07-30'
+    del cells[book.GRID]['AM1']
+    cells[book.GRID]['I2'] = 'Sam'
+    prepared = book.prepare_workbook(workbook(cells))
+    assert prepared.ends_on == date(2026, 7, 31)
+    result = book.read_workbook(prepared, source(shift(), end=prepared.ends_on))
+    assert not result.edits and result.problems[0].code == 'wrong_slots'
 
 
 def test_row_sort_keeps_source_refs_and_aliases_for_original_staff_are_noops():
@@ -294,6 +324,17 @@ def test_download_must_fit_the_same_bounded_reader(monkeypatch):
         book.build_workbook(expected)
     result = book.read_workbook(data, expected)
     assert not result.edits and result.problems[0].code == 'invalid_workbook'
+
+
+def test_download_reserves_room_for_the_longest_staff_label_in_every_editable_place(monkeypatch):
+    expected = source(shift(), candidates={'one': ('Alex', 'A'), 'two': ('Alex', 'ALEX02')})
+    cells = sheets(book.build_workbook(expected))
+    required = sum(len(value) for table in cells.values() for value in table.values()) + 2 * len('ALEX02 · Alex')
+    monkeypatch.setattr(parser, 'MAX_TEXT_CHARS', required - 1)
+    with pytest.raises(ValueError, match='too large after editing'):
+        book.build_workbook(expected)
+    monkeypatch.setattr(parser, 'MAX_TEXT_CHARS', required)
+    assert book.build_workbook(expected)
 
 
 def test_repeated_hour_uses_local_offsets_and_returns_utc():

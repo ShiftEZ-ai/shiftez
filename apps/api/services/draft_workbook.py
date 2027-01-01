@@ -104,9 +104,7 @@ def _directory(candidates):
         {pid: name for pid, (name, _) in candidates.items()},
         {pid: code for pid, (_, code) in candidates.items()},
     )
-    matches = candidate_ids(candidates)
-    for pid, label in labels.items():
-        matches.setdefault(match_key(label), set()).add(pid)
+    matches = candidate_ids(candidates, labels=labels)
     if any(match_key(token) in matches for token in (OPEN, REMOVE)):
         raise ValueError('A staff label conflicts with a reserved workbook instruction')
     # Every Staff label must resolve on paste. Even a unique name can be someone else's short code.
@@ -155,7 +153,7 @@ def _slot(shift, person):
                 aware(place['end']), segments, place['overtime'])
 
 
-def _grid(source, shifts, labels, locations, services, zone, dates):
+def _grid(source, shifts, labels, locations, services, zone, dates, scope_ref):
     groups = defaultdict(dict)
     occurrences = Counter()
     seen_shifts, seen_assignments = set(), set()
@@ -216,9 +214,9 @@ def _grid(source, shifts, labels, locations, services, zone, dates):
     rows = {}
     for fields, key, locked in sorted(groups, key=order):
         slots = groups[fields, key, locked]
-        # Include exact instants (even across repeated local hours) and original assignment identities.
+        # Bind every row to the full export scope, including empty days, and exact assignment instants.
         ids = json_value({day: vars(slot) for day, slot in slots.items()})
-        ref = 'D-' + snapshot_hash([source.id, source.revision, key, fields, ids])[:24]
+        ref = 'D-' + snapshot_hash([scope_ref, key, fields, ids])[:24]
         if ref in rows:
             raise ValueError('Draft row references are ambiguous')
         rows[ref] = GridRow(fields, locked, slots)
@@ -252,8 +250,8 @@ def draft_source(source: ScheduleExportDraft, shifts, candidates: dict[str, tupl
     if not 1 <= len(shifts) <= SCHEDULE_EXPORT_MAX_SHIFTS or len(candidates) >= MAX_ROWS:
         raise ValueError('Select a nonempty draft within the schedule and staff export limits')
     labels, matches, staff = _directory(candidates)
-    rows = _grid(source, shifts, labels, locations, services, ZoneInfo(timezone), dates)
     info = _info(source, dates, timezone, snapshot_hash(candidates))
+    rows = _grid(source, shifts, labels, locations, services, ZoneInfo(timezone), dates, snapshot_hash(info))
     return DraftSource(source, dates, rows, labels, matches, info, staff)
 
 
@@ -266,9 +264,10 @@ def build_workbook(expected: DraftSource) -> bytes:
         values = {day: expected.labels[s.person_id] if s.person_id else OPEN for day, s in row.slots.items()}
         grid.append((*row.fields, ref, *(values.get(day) for day in expected.dates)))
     tables = [(GRID, grid), (STAFF, expected.staff), (INFO, expected.info)]
-    data = tabular_xlsx(tables, editable=dict.fromkeys(expected.dates, ()), locked_rows=locked)
-    # Allow every editable place to hold the longest scoped label, even if every character is '&'.
-    longest = max(len(REMOVE), max(map(len, expected.labels.values()), default=0))
+    data = tabular_xlsx(tables, editable=dict.fromkeys(expected.dates, ()), locked_rows=locked,
+                        freeze_columns=2, hidden_columns=(HEAD[-1],))
+    # Allow every editable place to hold any Staff label, name or code, even if every character is '&'.
+    longest = max(len(REMOVE), max((len(value) for row in expected.staff[1:] for value in row), default=0))
     reserve = sum(len(row.slots) for row in expected.rows.values() if not row.locked) * longest
     chars = sum(len(value) for _, table in tables for line in table for value in line if value)
     check_workbook_room(data, extra_bytes=5 * reserve, total_chars=chars + reserve)

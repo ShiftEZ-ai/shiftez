@@ -22,7 +22,7 @@ from packages.domain.time import aware
 from packages.domain.finding_causes import DUTIES_DURING_APPROVED_LEAVE
 from . import audit_log, availability, independence, reviews, schedule, scheduling_facts, published_operational
 from .independence import person_key, my_actions, active_permissions
-from .common import neutral_rota_name, rota_names
+from .common import neutral_rota_names, rota_names
 from .conditional_reads import EMPTY_ROW_REVISION_STAMP, row_revision_stamp
 from apps.api.settings import Settings
 from packages.domain.input_manifest import digest
@@ -294,7 +294,7 @@ def _home_uncached(db, actor, *, max_days, now, has_pending_acknowledgements):
         drafts = [w for w in live if w.status == "draft"]
         amendment_labels = {w.id: w.name for w in live if w.base_publication_id is not None}
         swap_names = rota_names(db, actor.roles, actor.person_id, amendment_labels) if amendment_labels else {}
-        names = {w.id: swap_names.get(w.id, neutral_rota_name(w.name)) for w in live}
+        names = {w.id: swap_names.get(w.id, w.name) for w in live}
         from .rota_summary import NO_CHECK_JOB, checking_workspaces
         checking = checking_workspaces(db, [w.id for w in live])
         from .workspace_reads import stored_checks
@@ -349,14 +349,16 @@ def _home_uncached(db, actor, *, max_days, now, has_pending_acknowledgements):
                 schedule.know_archived(db, dept, archived)
             else:
                 n, conflicts = 0, None
+            samples = db.execute(
+                conflicts.with_only_columns(P.display_name, A.person_id, A.id, A.start, A.end, W.id.label("working_id"), W.name, S.id, func.min(R.id))
+                .join(P, P.id == A.person_id).group_by(A.id, P.display_name, A.start, A.end, W.id, W.name, S.id, S.start)
+                .order_by(S.start, A.id).limit(5)).all() if n else []
+            sample_names = neutral_rota_names(db, {row.working_id: row.name for row in samples})
             add(15, "leave_conflicts", n, classification=DUTIES_DURING_APPROVED_LEAVE, sample=[{
                 "person": person, "person_id": person_id, "assignment_id": assignment_id,
                 "start": aware(start).isoformat(), "end": aware(end).isoformat(),
-                "rota_id": rota_id, "rota_name": neutral_rota_name(rota_name), "shift_id": shift_id, "request_id": request_id,
-            } for person, person_id, assignment_id, start, end, rota_id, rota_name, shift_id, request_id in db.execute(
-                conflicts.with_only_columns(P.display_name, A.person_id, A.id, A.start, A.end, W.id, W.name, S.id, func.min(R.id))
-                .join(P, P.id == A.person_id).group_by(A.id, P.display_name, A.start, A.end, W.id, W.name, S.id, S.start)
-                .order_by(S.start, A.id).limit(5))] if n else [])
+                "rota_id": rota_id, "rota_name": sample_names[rota_id], "shift_id": shift_id, "request_id": request_id,
+            } for person, person_id, assignment_id, start, end, rota_id, rota_name, shift_id, request_id in samples])
             stale = [w for w in live if w.id in outdated]
             add(30, "resubmit", len(stale), **first(stale))
             flags = schedule.flags(db, dept, live) if live else {}

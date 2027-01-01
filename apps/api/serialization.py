@@ -45,7 +45,7 @@ JOB_INPUT_FIELDS = ('generation_engine', 'strict_weekly_rounds', 'generation_opt
                     'quota_policy_limit', 'planning_group_version_id', 'planning_group_id', 'lookahead', 'planning_context',
                     'proof_scope', 'completion', 'planning_population', 'generation_session_ids', 'generation_manifest', 'continuation',
                     'planner_command_kind', 'planner_source_fingerprint', 'planner_expected_revision', 'fill_options',
-                    '_deferred_generation', 'sequence_bound')
+                    '_deferred_generation', 'sequence_bound', '_linked_quota')
 
 
 def json_array_rows(db, value, name, *, strings=False):
@@ -314,7 +314,13 @@ def compact_reply(result):
     return result
 
 
+# Home, personal sign-in activity and bulk history share these projections. The durable
+# envelope is private unless the audit view explicitly selects a public field.
+AUDIT_ENVELOPE_FIELDS = ('organisation_id', 'impersonator_id', 'support_grant_id', 'target_type', 'outcome',
+                         'ip_address', 'user_agent', 'request_id', 'trace_id', 'schema_version',
+                         'before_summary', 'after_summary')
 _RECORD_EXCLUSIONS = {
+    'audit_events': AUDIT_ENVELOPE_FIELDS,
     'publications': ('calendar_lineage',),
     'push_subscription_versions': ('endpoint_ciphertext', 'endpoint_digest', 'p256dh_ciphertext', 'auth_ciphertext'),
     'organisations': ('paused_at', 'paused_reason', 'pause_billed'),
@@ -332,7 +338,7 @@ _RECORD_EXCLUSIONS = {
     'feedback_reports': ('screenshot', 'screenshot_media_type'),
     # Draft configuration entries hold department values outside any catalogue's read scope; the item read is
     # the one scoped reader (issue 195).
-    'workspaces': ('input_entries',),
+    'workspaces': ('input_entries', 'series_selection'),
 }
 
 
@@ -1075,6 +1081,14 @@ def unfrozen_generation_request(snapshot, result=None, *, require_frozen=False):
                 or isinstance(snapshot.get('shifts'), list) and job_ids(snapshot.get('focus_ids')))
 
 
+def linked_quota(snapshot):
+    """The only draft evidence needed for a generation input predating manifests."""
+    workspace = snapshot.get('workspace')
+    return 'quota_context' in snapshot and (
+        snapshot.get('context_draft') is not None
+        or isinstance(workspace, Mapping) and workspace.get('context_draft_id') is not None)
+
+
 def job_read_metadata(snapshot, result):
     # Always recorded (None when not recoverable), so a detail read never reloads the frozen input to find it again.
     from .services.generation_sequence import BINDING
@@ -1084,6 +1098,8 @@ def job_read_metadata(snapshot, result):
     snapshot = {**snapshot, 'run_context': job_run_context(snapshot) if 'workspace' in snapshot else None}
     if snapshot.get(BINDING):
         snapshot['sequence_bound'] = True
+    if 'input_manifest' not in snapshot and snapshot.get('generation_engine') is not None:
+        snapshot['_linked_quota'] = linked_quota(snapshot)
     if 'input_manifest' in snapshot:
         saved = snapshot['input_manifest']
         # A present manifest of any other shape (null included) projects as an empty one, which the shared

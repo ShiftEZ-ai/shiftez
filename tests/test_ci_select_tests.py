@@ -1294,6 +1294,25 @@ def test_shared_test_harnesses_escalate_to_full_ci(planned, recorded, tmp_path, 
     assert plan["full_ci_escalation"]["files"] == [path]
 
 
+def test_ready_availability_change_runs_all_regressions(planned, repository, tmp_path, api_calls):
+    target = "apps/api/services/availability.py"
+    output = tmp_path / "output"
+    _, _, plan = planned(tmp_path, [target], given=False, **UNLABELLED, GITHUB_OUTPUT=str(output))
+    selected = files_of(plan["tests"]) | files_of(plan["browser"])
+    assert {
+        ("tests/test_bulk_availability_inverse_chain.py", "full"),
+        ("tests/test_published_operational.py", "full"),
+        ("tests/test_person_availability.py", "full"),
+        ("tests/test_snapshot_availability_writers.py", "full"),
+        ("tests/test_absence_closure_automation.py", "full"),
+    } <= selected
+    assert selected == {(path, "full") for path in repository.tests}
+    escalation = plan["full_ci_escalation"]
+    assert escalation["triggered"] is True and escalation["scope"] == "full"
+    assert escalation["files"] == [target]
+    assert outputs(output)["full_ci"] == "true" and api_calls == []
+
+
 def test_the_paths_that_escalate_are_sorted_and_named_once():
     assert ci_select_tests.full_ci_escalation(["migrations/env.py", "README.md", "apps/worker/main.py", "migrations/env.py"]) == [
         "apps/worker/main.py", "migrations/env.py"]
@@ -1646,6 +1665,7 @@ def test_an_ordinary_pull_request_keeps_its_selection_and_size(planned, tmp_path
 
 
 @pytest.mark.parametrize("changed,label", [
+    (["apps/api/services/availability.py"], False),
     ([".github/workflows/ci.yml", "apps/worker/main.py"], False), (web("src/api.ts"), False),
     (["packages/domain/cp_sat.py", *web("src/app.ts")], True), (["README.md"], True)])
 def test_a_draft_stays_small_whatever_it_changes_and_a_ready_one_does_not(
@@ -1764,12 +1784,10 @@ def test_the_workflow_fetches_the_web_client_only_where_needed_and_reads_jobs_on
         assert [step.get("name") or step["uses"].partition("@")[0] for step in jobs[job]["steps"]
                 if step.get("if") == "matrix.needs_web"] == [
             "actions/setup-node", "actions/cache/restore", "actions/download-artifact", "Check the shared web client"]
-    # The issue line and changed-file lint are only for a pull request.
-    # Everything else in this job always runs.
+    assert "github.event.pull_request.body" not in str(jobs["static"]["steps"])
+    # The runner always starts. Only cache publication is conditional in the workflow.
     assert [step["if"] for step in jobs["static"]["steps"] if "if" in step] == [
-        "github.event_name == 'pull_request'",
         "github.ref == 'refs/heads/main' && steps.uv_static_cache.outputs.cache-hit != 'true'",
-        "github.event_name == 'pull_request'",
     ]
     assert workflow["env"]["CI_TARGET_SHARD_SECONDS"] == (
         "${{ github.event_name == 'pull_request' && (github.event.pull_request.draft"
@@ -1821,6 +1839,7 @@ def test_postgres_service_images_use_gcr_mirror():
         "quality": expected,
         "quality-load": expected,
         "quality-engines": expected,
+        "quality-two-api": expected,
     }
     # Keep tests/test_postgres_backup_restore.py's accepted Docker images in sync with ci.yml without importing it.
     import ast
@@ -1925,7 +1944,7 @@ def test_a_rebuilt_chromium_cache_replaces_the_restored_one():
     prefix = ("${{ runner.os }}-${{ runner.arch }}-${{ steps.playwright.outputs.version }}"
               "-${{ steps.playwright.outputs.image }}")
     users = {name for name, job in jobs.items() for step in job.get("steps", []) if "playwright-debs" in str(step.get("with"))}
-    assert users == {"tests", "browser", "quality", "quality-screens", "quality-walk"}  # The shards of tests and browser share their steps.
+    assert users == {"tests", "browser", "quality", "quality-screens", "quality-walk", "quality-two-api"}
     for name in users:
         restore, install, save = [step for step in jobs[name]["steps"] if step.get("name") == "Install Chromium"
                                   or "playwright-debs" in str(step.get("with"))]
@@ -1937,8 +1956,7 @@ def test_a_rebuilt_chromium_cache_replaces_the_restored_one():
         only = "github.job == 'browser' && " if name in ("tests", "browser") else ""
         branch = "github.ref == 'refs/heads/main' && matrix.shard == 1 && "
         expected_save = f"{only}{branch}steps.install_chromium.outputs.save_cache == 'true'"
-        if name in ("tests", "browser", "quality", "quality-screens", "quality-walk"):
-            expected_save += " && steps.chromium_cache.outputs.cache-hit != 'true'"
+        expected_save += " && steps.chromium_cache.outputs.cache-hit != 'true'"
         assert save["if"] == expected_save
         assert save["uses"].startswith("actions/cache/save@") and save["continue-on-error"] is True
         assert save["with"] == {key: restore["with"][key] for key in ("path", "key")}
@@ -2109,40 +2127,6 @@ def test_a_draft_never_reports_the_required_check():
         assert evaluate(name, event) == "ci-gate"
 
 
-def issue_line_check(body):
-    steps = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))["jobs"]["static"]["steps"]
-    step, = [step for step in steps if step.get("name") == "Check that the pull request names its issue"]
-    assert step["if"] == "github.event_name == 'pull_request'"
-    assert step["env"] == {"PR_BODY": "${{ github.event.pull_request.body }}"} and "${{" not in step["run"]
-    return subprocess.run(["bash", "-e", "-c", step["run"]], env={"PATH": os.environ["PATH"], "PR_BODY": body},
-                          capture_output=True, text=True)
-
-
-@pytest.mark.parametrize("body", [
-    "Closes #1", "Fixes #2", "Resolves #3", "Refs #4", "No issue: docs cleanup", "closes #1", "REFS #4",
-    "NO ISSUE: docs", "## What\r\n\r\nText.\r\n\r\nCloses #12\r\n", "<!-- hint -->\nRefs #4, refs #5"])
-def test_a_pull_request_that_names_its_issue_passes(body):
-    result = issue_line_check(body)
-    assert result.returncode == 0, result.stdout + result.stderr
-
-
-@pytest.mark.parametrize("body", [
-    "", "  \r\n\t ", "No issue:", "No issue:   ", "No issue:\r\n\r\nSomething else", "No issue: <reason>", "#12", "Closes #N",
-    "Closes 12", "It discloses #12", "<!-- Closes #1 -->", "<!-- No issue: hidden", "Adds a button.",
-    "$(touch pwned) `touch pwned` \"; touch pwned; '"])
-def test_a_pull_request_without_an_issue_line_fails_with_one_message(body, tmp_path, monkeypatch):
-    monkeypatch.chdir(tmp_path)
-    result = issue_line_check(body)
-    assert result.returncode == 1 and result.stderr == "" and not list(tmp_path.iterdir())
-    assert result.stdout.startswith("::error::Add 'Closes #N'") and result.stdout.count("\n") == 1
-
-
-def test_the_unedited_template_does_not_pass_as_an_issue_line():
-    template = (ROOT / ".github/pull_request_template.md").read_text(encoding="utf-8")
-    assert issue_line_check(template).returncode == 1
-    assert issue_line_check(template.replace("Closes #N", "Closes #12")).returncode == 0
-
-
 @pytest.mark.parametrize("event,labels,full,workers,seconds", [
     ("pull_request", (), False, "16", "60"),
     ("pull_request", ("needs-review", "not-full-ci", "full-ci-later"), False, "16", "60"),
@@ -2266,15 +2250,25 @@ def test_static_checks_need_no_web_build_and_lose_no_check():
     static = "\n".join(step.get("run", "") for step in steps)
     # The cycle check reads the compiled modules, so it runs inside build_web.py (tests/test_build_web.py).
     assert not re.search(r"npm run build|build_web|compiled_client|check_web_import_cycles", static)
-    assert "npm run typecheck" in static
-    v2, = [step for step in steps if step.get("working-directory") == "apps/web-v2"]
-    assert v2["run"].splitlines() == ["npm ci --ignore-scripts", "npm run typecheck", "npm run check:guards", "npm test"]
-    assert "continue-on-error" not in v2
-    # Every file that generate_contracts.py writes is compared, as its --check in a local build does.
+    from scripts.ci_static import checks
+    assert static.splitlines()[-1] == "python scripts/ci_static.py"
+    install, = [step for step in steps if step.get("name") == "Install dependencies"]
+    assert "npm --prefix apps/web-v2 ci --ignore-scripts" in install["run"].splitlines()
+    assert steps.index(install) < len(steps) - 1
+    assert all("continue-on-error" not in step for step in (install, steps[-1]))
+    commands = checks("pull_request")
+    assert commands["TypeScript"] == ["npm", "run", "typecheck"]
+    assert commands["V2 TypeScript"] == ["npm", "--prefix", "apps/web-v2", "run", "typecheck"]
+    assert commands["V2 guards"] == ["npm", "--prefix", "apps/web-v2", "run", "check:guards"]
+    assert commands["V2 Vitest"] == ["npm", "--prefix", "apps/web-v2", "test"]
+    assert commands["Contracts"] == [sys.executable, "scripts/generate_contracts.py", "--check-exact"]
+    assert commands["Changed Python lines"] == [sys.executable, "scripts/check_changed_python_lint.py"]
+    assert checks("push") == {k: v for k, v in commands.items() if k != "Changed Python lines"}
+    assert not re.search(r"npm run build|build_web|compiled_client|check_web_import_cycles", str(commands))
     written = re.findall(r'ROOT / "((?:apps|packages)/[^"]+\.(?:ts|json))"',
                          (ROOT / "scripts/generate_contracts.py").read_text(encoding="utf-8"))
-    compared, = re.findall(r"git diff --exit-code (.+)", static)
-    assert len(written) == 4 and set(compared.split()) == set(written)
+    assert set(written) == {"apps/web/src/generated.ts", "apps/web/src/generated_tables.ts",
+                            "packages/contracts/public-schemas.json", "packages/contracts/agent-tools.json"}
 
 
 def test_every_web_shard_uses_the_one_client_that_the_web_build_job_built():

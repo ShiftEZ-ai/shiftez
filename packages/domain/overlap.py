@@ -16,11 +16,19 @@ def overlap_envelope(start, end):
     return aware(start) - MAX_DUTY_DURATION, aware(end) + MAX_DUTY_DURATION
 
 
-def overlap_dates(start, end, zone):
-    """Publication admission dates enclosing all possible peer starts in the department's zone."""
-    start, end = overlap_envelope(start, end)
+def overlap_dates(start, end, zone=None):
+    """Bound possible peer dates for both elapsed and wall-clock duty limits."""
+    lo, hi = overlap_envelope(start, end)
+    day = timedelta(days=1)
+    if zone is None:
+        # Before reading issued snapshots the zone is unknown. For an elapsed limit the
+        # start's offset applies, for a wall limit the end's. Either is less than a day
+        # from UTC, even across a clock change or a later organisation zone change.
+        return lo.date() - day, hi.date() + 2 * day
     tz = ZoneInfo(zone)
-    return start.astimezone(tz).date(), end.astimezone(tz).date() + timedelta(days=1)
+    wall_first = (aware(start).astimezone(tz) - MAX_DUTY_DURATION).date()
+    wall_last = (aware(end).astimezone(tz) + MAX_DUTY_DURATION).date()
+    return min(lo.astimezone(tz).date(), wall_first), max(hi.astimezone(tz).date(), wall_last) + day
 
 
 def merged_windows(windows):

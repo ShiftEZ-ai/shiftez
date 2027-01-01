@@ -545,7 +545,7 @@ def department_settings(db, actor, command, settings):
     if changed_org or changed_inputs:
         bump_inputs(db, actor)
     if changed_org:
-        organisation_settings.keep(db, actor, organisation, value.reason)
+        organisation_settings.keep(db, actor, organisation, value.reason, previous_zone=previous['timezone'])
     if changed_events or changed_org:
         department.events_checked_on = None
     return {'organisation': record(organisation), 'department': record(department, exclude=('email_settings',)),

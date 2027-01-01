@@ -11,7 +11,7 @@ from apps.api.serialization import record, records_many
 from apps.api.snapshots import DomainSnapshot, shift_records
 from packages.contracts import schemas as s
 from packages.domain.conditions import with_tags
-from packages.domain.overlap import MAX_DUTY_DURATION, overlap_dates
+from packages.domain.overlap import overlap_dates
 from packages.domain.people import current_people as project_people
 from packages.domain.recurrence import inactive
 from packages.domain.time import aware, local_midnight, week_start_of
@@ -218,7 +218,7 @@ def read(db, actor, person_id, upcoming=3, *, person=None, partial=False):
         # As for the published ones: the last duty of a rota whose days are over may still be running.
         draft_clause = and_(W.department_id == dept, W.status.in_(schedule.LIVE), W.archived_at.is_(None),
                             schedule.own_rota(), W.starts_on < end,
-                            W.ends_on > (lo - MAX_DUTY_DURATION).astimezone(ZoneInfo(zone)).date(),
+                            W.ends_on > overlap_dates(lo, lo, zone)[0],
                             S.start < end_dt, S.end > lo, S.id.in_(select(A.shift_id).where(A.person_id == person_id)))
         if can_rules:
             day_pubs = [p for p in pubs if p.starts_on < tomorrow and schedule.until(p) > day]

@@ -482,6 +482,9 @@ class Session(InsertionOrdered, Record, Base):
     network_label: Mapped[str | None] = mapped_column(String(32))
     oidc_id_token: Mapped[str | None] = mapped_column(Text, deferred=True)
     auth_method: Mapped[str | None] = mapped_column(String(16))  # null preserves pre-migration OIDC logout behaviour
+    # Only a verified sign-in supplies authentication evidence. Existing sessions stay unassured.
+    auth_assurance: Mapped[str | None] = mapped_column(String(32))
+    auth_assurance_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     remember_me: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false(), nullable=False)
     # The SupportGrant this session works under: read only, in the grant's department (services/support_access.py).
     support_grant_id: Mapped[str | None] = mapped_column(String(36))
@@ -631,6 +634,9 @@ class OIDCFlow(Record, Base):
     used: Mapped[bool] = mapped_column(Boolean, default=False)
     remember_me: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false(), nullable=False)
     config_revision: Mapped[int | None] = mapped_column(Integer)
+    # Verified provider assurance is held server-side while a multi-department sign-in awaits its choice.
+    auth_assurance: Mapped[str | None] = mapped_column(String(32))
+    auth_assurance_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
 class Effective:

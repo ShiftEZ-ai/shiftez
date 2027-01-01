@@ -15,7 +15,7 @@ from textwrap import indent
 import uuid
 from alembic import command
 import pytest
-from sqlalchemy import MetaData, Table, create_engine, inspect, text
+from sqlalchemy import MetaData, Table, create_engine, inspect, select, text
 from sqlalchemy.engine import URL, make_url
 from sqlalchemy.exc import DBAPIError, IntegrityError
 from apps.api import models as m
@@ -239,11 +239,32 @@ def test_oidc_department_choice_migration_preserves_existing_flows_and_all_data(
         command.upgrade(cfg, '0123_oidc_department_choice')
         assert snapshot() == before
         with transaction(engine) as db:
-            assert db.get(m.OIDCFlow, flow_id).verified_identity_id is None
-            assert db.get(m.OIDCFlow, flow_id).used  # old consumed exchanges never become redeemable
+            flow = db.execute(select(m.OIDCFlow.verified_identity_id, m.OIDCFlow.used)
+                              .where(m.OIDCFlow.id == flow_id)).one()
+            assert flow.verified_identity_id is None
+            assert flow.used  # old consumed exchanges never become redeemable
         assert next(c for c in inspect(engine).get_columns('oidc_flows') if c['name'] == 'verified_identity_id')['nullable']
     finally:
         engine.dispose()
+
+
+def test_oidc_step_up_migration_leaves_existing_sessions_and_flows_unassured(monkeypatch):
+    from alembic.config import Config
+    from alembic.script import ScriptDirectory
+
+    scripts = ScriptDirectory.from_config(Config(str(ROOT / 'alembic.ini')))
+    migration = scripts.get_revision('0205_oidc_step_up')
+    columns = {}
+
+    def add_column(table, column):
+        columns[table, column.name] = column
+
+    monkeypatch.setattr(migration.module.op, 'add_column', add_column)
+    migration.module.upgrade()
+    assert set(columns) == {(table, field) for table in ('sessions', 'oidc_flows')
+                            for field in ('auth_assurance', 'auth_assurance_at')}
+    for column in columns.values():
+        assert column.nullable and column.server_default is None and column.default is None
 
 
 def test_insertion_order_migration_preserves_rows_guards_and_legacy_ties(session_limits_database):

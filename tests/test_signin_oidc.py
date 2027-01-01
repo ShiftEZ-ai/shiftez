@@ -383,6 +383,18 @@ def test_verified_department_choice_is_browser_bound_one_use_and_uses_current_gr
                 oidc.choose_department(db, provider.settings, state, browser, selected)
 
 
+def test_multi_department_webauthn_assurance_survives_department_choice(h, provider):
+    provider.claims.update(amr=["webauthn"], auth_time=int(m.now().timestamp()))
+    state, browser, flow_id, selected, _ = pending_department_choice(h, provider)
+    with transaction(h.app.state.engine, write=True) as db:
+        flow = db.get(m.OIDCFlow, flow_id)
+        assert flow.auth_assurance == "phishing_resistant" and flow.auth_assurance_at is not None
+        values = oidc.choose_department(db, provider.settings, state, browser, selected)
+        session = db.get(m.Session, values["session_id"])
+        assert session.auth_assurance == "phishing_resistant"
+        assert session.auth_assurance_at == flow.auth_assurance_at
+
+
 @pytest.mark.parametrize('database', ['h', pytest.param('pg', marks=pytest.mark.postgres)])
 @pytest.mark.parametrize('invalid', ['browser', 'configuration', 'expired', 'cancelled', 'disabled',
                                     'empty_rights', 'changed_rights', 'reauthentication'])
@@ -541,3 +553,12 @@ def test_oidc_logout_identifies_client_without_sending_identity_claims(provider)
 def test_non_oidc_logout_does_not_contact_provider(provider, method):
     assert oidc.logout_url(provider.settings, method, "state") is None
     assert provider.requests == []
+
+
+def test_userinfo_cannot_fill_in_authentication_evidence(provider):
+    provider.settings.oidc_groups_claim = "amr"
+    provider.config["userinfo_endpoint"] = "https://idp.test/userinfo"
+    provider.tokens.update(id_token=provider.token(auth_time=provider.claims["iat"]), access_token="synthetic")
+    provider.userinfo = {"sub": provider.claims["sub"], "amr": ["webauthn"]}
+    claims, _ = exchange(provider)
+    assert "amr" not in claims

@@ -14,9 +14,9 @@ from .common import expected
 STATES = frozenset(("trialing", "active", "past_due", "restricted", "read_only", "suspended", "closed"))
 BLOCKED_WRITE_STATES = frozenset(("restricted", "read_only", "suspended", "closed"))
 SAFE_WRITE_KINDS = frozenset((
-    "notification.acknowledge", "notification.ack_all", "notification.preferences.update",
+    "notification.ack", "notification.unack", "notification.acknowledge", "notification.ack_all", "notification.preferences.update",
     "notification.preferences.undo", "push.subscribe", "push.rotate", "push.unsubscribe", "push.test",
-    "account.end_other_sessions", "session.revoke",
+    "account.end_other_sessions", "session.revoke", "agent_grant.revoke", "calendar_feed.revoke",
 ))
 
 # State changes are intentionally explicit. A recovery may return to active, while a
@@ -38,6 +38,11 @@ def effective_state(row: m.OrganisationSubscription | None) -> str | None:
     if row.lifecycle_state is not None:
         return row.lifecycle_state
     return "trialing" if row.activated_on is None else "active"
+
+
+def require_plan_change(row):
+    require(row is None or effective_state(row) in {"trialing", "active"}, "SUBSCRIPTION_PLAN_LOCKED",
+            "Resolve the subscription status before choosing a plan", 409)
 
 
 def subscription(db, organisation_id: str, *, lock=False):

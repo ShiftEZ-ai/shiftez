@@ -545,9 +545,9 @@ def test_every_registered_command_keeps_its_head_roles_except_the_decided_except
              'identity.link_person': ('admin',),
              'account.test_classification': ('admin',),
              'agent_grant.revoke': tuple(s.DEPARTMENT_MEMBER_ROLES),
-             **dict.fromkeys(('billing.plan.save', 'billing.settings.save', 'billing.provider.save'), s.PERMISSIONS['billing.plans']),
-             **dict.fromkeys(('billing.plan.choose', 'billing.details.save', 'billing.subscription.end', 'billing.subscription.resume',
-                              'billing.subscription.transition', 'billing.dunning.schedule.save'),
+             **dict.fromkeys(('billing.plan.save', 'billing.settings.save', 'billing.provider.save',
+                              'billing.subscription.transition', 'billing.dunning.schedule.save'), s.PERMISSIONS['billing.plans']),
+             **dict.fromkeys(('billing.plan.choose', 'billing.details.save', 'billing.subscription.end', 'billing.subscription.resume'),
                              s.PERMISSIONS['billing.manage'])}
     expected = HEAD_ROLES | added
     assert registered == set(expected), sorted(registered ^ set(expected))

@@ -96,6 +96,36 @@ def test_a_balance_is_paid_on_the_providers_page_and_recorded_once(h, provider):
     assert open_page(h, 409)["error"]["code"] == "NOTHING_TO_PAY"
 
 
+def test_suspension_preserves_checkout_but_only_an_operator_can_change_enforcement(h, provider):
+    owed = owing(h)
+    connect(h)
+    plan = save_plan(h, name="Synthetic alternative")
+
+    def read():
+        return h.get("billing", "/api/billing")["subscription"]
+
+    row = read()
+    kind = "billing.subscription.transition"
+    h.command("operator", kind, {"to_state": "suspended", "transition_key": "hold", "reason": REASON},
+              row["id"], row["revision"])
+    row = read()
+    recover = {"to_state": "active", "transition_key": "restore", "reason": REASON}
+    h.command("billing", kind, recover, row["id"], row["revision"], 403)
+    schedule = "billing.dunning.schedule.save"
+    reminder = {"name": "Synthetic notice", "delay_seconds": 300, "reason": REASON}
+    saved = h.command("operator", schedule, reminder)["schedule"]
+    h.command("billing", schedule, {**reminder, "enabled": False}, saved["id"], saved["revision"], 403)
+    assert choose(h, plan, status=409)["code"] == "SUBSCRIPTION_PLAN_LOCKED"
+    assert read() == row and account(h)["balance_minor"] == owed
+    open_page(h)
+    page, = provider.pages.values()
+    provider.pay(page)
+    assert notify(h, page).status_code == 204 and account(h)["balance_minor"] == 0
+    restored = h.command("operator", kind, recover, row["id"], row["revision"])
+    assert restored["transition"]["from_state"] == "suspended" and restored["state"] == "active"
+    assert choose(h, plan)["subscription"]["plan_id"] == plan["id"]
+
+
 def test_a_notice_is_never_believed(h, provider):
     owed = owing(h)
     connect(h)

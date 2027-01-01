@@ -6,10 +6,13 @@ import pytest
 from sqlalchemy import func, select
 
 from apps.api import models as m
+from apps.api.auth import Actor
+from apps.api.commands import command_roles
 from apps.api.db import transaction
 from apps.api.errors import Problem
-from apps.api.services import subscription_lifecycle as lifecycle
+from apps.api.services import billing, subscription_lifecycle as lifecycle
 from migrations import safety
+from packages.contracts import schemas as s
 
 
 def seeded_subscription(h, *, state="active", activated=True, trial_ends_on=None, ends_on=None):
@@ -198,11 +201,30 @@ def test_dunning_handoff_failure_remains_retryable(h, monkeypatch):
         assert item.next_attempt_at > m.now().replace(tzinfo=None)
 
 
-def test_restricted_state_blocks_unsafe_writes_but_keeps_billing_commands(h):
+@pytest.mark.parametrize("kind", ["billing.subscription.transition", "billing.dunning.schedule.save"])
+def test_enforcement_requires_an_operator_even_when_called_outside_dispatch(kind):
+    command = s.Command(kind=kind)
+    assert command_roles(command) == list(s.SYSTEM_ROLES)
+    actor = Actor("billing-user", "dept", "org", "Synthetic", frozenset({s.BILLING_ROLE}), None, "session")
+    with pytest.raises(Problem) as error:
+        billing.command(None, actor, command, None)
+    assert (error.value.status, error.value.code) == (403, "FORBIDDEN")
+
+
+@pytest.mark.parametrize("state", ["past_due", "restricted", "read_only", "suspended", "closed"])
+def test_plan_change_cannot_clear_enforcement(state):
+    with pytest.raises(Problem) as error:
+        lifecycle.require_plan_change(SimpleNamespace(lifecycle_state=state))
+    assert (error.value.status, error.value.code) == (409, "SUBSCRIPTION_PLAN_LOCKED")
+
+
+def test_restricted_state_blocks_unsafe_writes_but_keeps_billing_and_safety_commands(h):
     seeded_subscription(h, state="read_only")
     actor = SimpleNamespace(organisation_id=h.seed["organisation_id"])
     with transaction(h.app.state.engine) as db:
-        lifecycle.enforce_write(db, actor, "billing.subscription.transition")
+        for kind in ("billing.subscription.transition", "billing.details.save", "notification.ack",
+                     "session.revoke", "account.end_other_sessions", "agent_grant.revoke", "calendar_feed.revoke"):
+            lifecycle.enforce_write(db, actor, kind)
         with pytest.raises(Problem) as error:
             lifecycle.enforce_write(db, actor, "catalogue.update")
         assert error.value.code == "SUBSCRIPTION_READ_ONLY"

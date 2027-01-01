@@ -107,10 +107,9 @@ def catalogue(db, actor):
 
 
 def command(db, actor, command, settings):
-    from . import checkouts, invoices
-    from . import subscription_lifecycle
+    from . import checkouts, invoices, subscription_lifecycle
     if command.kind == 'billing.subscription.transition':
-        require_permission(actor, 'billing.manage')
+        require_permission(actor, 'billing.plans')
         payload = command.payload
         item = subscription_lifecycle.transition(
             db, actor.organisation_id, payload.get('to_state'), payload.get('transition_key'),
@@ -120,7 +119,7 @@ def command(db, actor, command, settings):
         return {'transition': subscription_lifecycle.transition_result(item),
                 'state': item.to_state}
     if command.kind == 'billing.dunning.schedule.save':
-        require_permission(actor, 'billing.manage')
+        require_permission(actor, 'billing.plans')
         payload = command.payload
         row = subscription_lifecycle.configure_schedule(
             db, actor.organisation_id, name=payload.get('name', ''),
@@ -140,6 +139,8 @@ def command(db, actor, command, settings):
     day = local_today(db, actor.department_id)
     row = _subscription(db, actor.organisation_id, lock=True)
     if command.kind == 'billing.plan.choose':
+        # Changing terms is not proof of payment. Check the locked row before issuing invoices.
+        subscription_lifecycle.require_plan_change(row)
         invoices.issue_due(db, actor.organisation_id, day)  # what the old plan still owes, before its dates are gone
         row, reason = _choose(db, actor, command, row, day)
         invoices.issue_due(db, actor.organisation_id, day)
@@ -221,23 +222,20 @@ def _choose(db, actor, command, row, day):
                 f"{plan.name} allows {limit} {label.lower()} and the organisation has {used}", 409)
     if row is None:
         row = m.OrganisationSubscription(organisation_id=actor.organisation_id, started_on=day,
+            lifecycle_state='trialing' if value.trial else 'active', lifecycle_changed_at=m.now(),
             trial_ends_on=day + timedelta(days=plan.trial_days) if value.trial else None)
         db.add(row)
+        subscription_lifecycle.invalidate_cache(db, actor.organisation_id)
+    elif not value.trial and subscription_lifecycle.effective_state(row) == 'trialing':
+        subscription_lifecycle.transition(db, actor.organisation_id, 'active',
+                                          f"plan-choice:{row.id}:{row.revision}", reason=value.reason,
+                                          actor_id=actor.identity_id)
     else:
         row.revision += 1
     row.plan_id, row.terms = plan.id, terms
-    lifecycle_state = 'active' if not value.trial else 'trialing'
     if not value.trial:
         row.activated_on, row.ends_on = day, None
         row.agreement, row.invoiced_until = (row.agreement or 0) + 1, None
-    if row in db.new:
-        row.lifecycle_state = lifecycle_state
-        row.lifecycle_changed_at = m.now()
-        subscription_lifecycle.invalidate_cache(db, actor.organisation_id)
-    elif subscription_lifecycle.effective_state(row) != lifecycle_state:
-        subscription_lifecycle.transition(db, actor.organisation_id, lifecycle_state,
-                                          f"plan-choice:{row.id}:{row.revision}", reason="Plan chosen",
-                                          actor_id=actor.identity_id)
     db.flush()
     return row, value.reason
 

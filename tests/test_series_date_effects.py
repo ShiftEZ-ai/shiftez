@@ -130,7 +130,16 @@ def test_project_and_apply_moved_exclusion_keep_other_days(h):
         data = domain_snapshot(db, db.get(m.Workspace, w['id']))
     moved = move(h, holiday, '2026-10-06', '2026-10-06')
     proposal = {**data, 'date_sets': {**data['date_sets'], moved['id']: moved}}
-    projected, conflicts = project_series_dates(proposal, data['date_sets'], moved['id'])
+    unproven, conflicts = project_series_dates(proposal, data['date_sets'], moved['id'])
+    assert conflicts == [{'series_id': series['id'], 'shift_id': None,
+                          'occurrence_on': '2026-10-04', 'code': 'SERIES_LINEAGE_UNKNOWN'}]
+    assert {r['occurrence_on'] for r in unproven['shifts']} == set(before) - {'2026-10-06'}
+
+    def omitted_by(snapshot, template_row, day, set_id):
+        assert snapshot is proposal and template_row['id'] == series['id'] and set_id == holiday['id']
+        return day == date(2026, 10, 4)
+
+    projected, conflicts = project_series_dates(proposal, data['date_sets'], moved['id'], can_restore=omitted_by)
     assert not conflicts and {row['occurrence_on'] for row in data['shifts']} == before.keys()
     assert days(h, w) == before
     w = h.refresh_draft_baseline(w)
@@ -160,7 +169,8 @@ def test_cancel_exclusion_preserves_mixed_lineage_and_restores_other_series(h):
     legacy.update(occurrence_on=None, series_revision=None)
     before = deepcopy([r for r in data['shifts'] if r['series_id'] == mixed['id']])
     proposal = {**data, 'date_sets': {holiday['id']: cancelled}}
-    projected, conflicts = project_series_dates(proposal, {holiday['id']: extended}, holiday['id'])
+    projected, conflicts = project_series_dates(proposal, {holiday['id']: extended}, holiday['id'],
+                                                can_restore=lambda *_: True)
     assert [r for r in projected['shifts'] if r['series_id'] == mixed['id']] == before
     assert conflicts == [{'series_id': mixed['id'], 'shift_id': legacy['id'],
                           'occurrence_on': None, 'code': 'SERIES_LINEAGE_UNKNOWN'}]
@@ -218,8 +228,15 @@ def test_wholly_omitted_template_needs_explicit_selection_before_restore(h):
     proposed = {**data, 'date_sets': {**data['date_sets'], cancelled['id']: cancelled}}
     projected, conflicts = project_series_dates(proposed, data['date_sets'], cancelled['id'])
     assert not projected['shifts']
-    assert conflicts == [{'series_id': series['id'], 'shift_id': None,
-                          'occurrence_on': '2026-10-04', 'code': 'SERIES_LINEAGE_UNKNOWN'}]
+    expected = [{'series_id': series['id'], 'shift_id': None,
+                 'occurrence_on': date(2026, 10, day).isoformat(), 'code': 'SERIES_LINEAGE_UNKNOWN'}
+                for day in range(4, 11)]
+    assert conflicts == expected
+    partial, conflicts = project_series_dates(proposed, data['date_sets'], cancelled['id'],
+                                             can_restore=lambda snapshot, row, day, sid: day.day in (4, 10))
+    assert [r['occurrence_on'] for r in partial['shifts']] == ['2026-10-04', '2026-10-10']
+    assert conflicts == expected[1:-1]
+    assert not proposed['shifts'] and not days(h, w)
     result = reconcile(h, h.refresh_draft_baseline(w), series, from_on='2026-10-04')
     assert result['created_count'] == 7 and len(days(h, result['workspace'])) == 7
 

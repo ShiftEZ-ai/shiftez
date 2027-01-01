@@ -4,6 +4,7 @@ from uuid import uuid4
 from sqlalchemy import event
 
 from .test_catalogue_preview import state
+from .governance_support import identity
 from .test_resources_calendars import update
 from .test_date_set_calendars import date_set, opening
 from .test_series_date_effects import move, pattern
@@ -97,11 +98,13 @@ def test_shared_closure_move_retract_and_replay(h):
 
 
 def test_review_is_required_bound_to_editor_range_and_live_inputs(h):
+    identity(h, 'other-coordinator', ['coordinator'])
     w, dates, calendar, series = populated(h)
     body = command(w, dates, calendar)
     plan = preview(h, body)
     before = h.detail(w)['shifts']
     preview(h, body, 403, 'staff')
+    apply(h, body, plan, 409, role='other-coordinator')
     apply(h, body, plan, 403, role='staff')
     apply(h, body, {}, 409)
     preview(h, command(w, dates, calendar, until_on='2026-10-09'), 422)
@@ -119,3 +122,110 @@ def test_review_is_required_bound_to_editor_range_and_live_inputs(h):
     move(h, dates, None, None)
     assert apply(h, body, plan, 409)['error']['code'] == 'STALE_PREVIEW'
     assert h.detail(w)['shifts'] == before
+
+
+def test_shared_rule_holds_protected_work_and_preserves_linked_context(h):
+    from copy import deepcopy
+    from apps.api import models as m, snapshots
+    from apps.api.db import transaction
+    from apps.api.services.series_dates import project_opening_dates
+
+    w, dates, calendar, series = populated(h)
+    with transaction(h.app.state.engine) as db:
+        data = snapshots.domain_snapshot(db, db.get(m.Workspace, w['id']))
+    target = next(row for row in data['shifts'] if row['series_id'] == series[0]['id']
+                  and row['occurrence_on'] == '2026-10-04')
+    for field, value, reason in (
+            ('locked', True, 'ASSIGNMENT_LOCKED'), ('series_modified', True, 'SERIES_MODIFIED'),
+            ('occurrence_on', None, 'SERIES_LINEAGE_UNKNOWN'), ('series_revision', None, 'SERIES_LINEAGE_UNKNOWN'),
+            ('cancelled', True, 'OTHER_CLOSURE'), ('series_snapshot', None, 'SERIES_LINEAGE_UNKNOWN'),
+            ('capacity_slot_closures', [{'status': 'active'}], 'OTHER_CLOSURE'),
+            ('fixed', True, 'ASSIGNMENT_FIXED'), ('source', 'manual', 'SERIES_MODIFIED'),
+            ('override_reason', 'Private synthetic reason', 'EXCEPTION')):
+        edited = deepcopy(target)
+        (edited['participants'][0] if field in ('fixed', 'source', 'override_reason') else edited)[field] = value
+        source = {**data, 'shifts': [edited if r is target else r for r in data['shifts']]}
+        projected, impact = project_opening_dates(source, dates['id'])
+        held = next(item for item in impact if item['shift_id'] == target['id'])
+        assert held['action'] == 'review' and reason in held['reasons']
+        assert 'Private synthetic reason' not in str(impact)
+        assert next(row for row in projected['shifts'] if row['id'] == target['id']) == edited
+    exc = {'person_id': target['participants'][0]['person_id'], 'starts_on': '2026-10-04',
+           'ends_on': '2026-10-05', 'status': 'approved'}
+    _, impact = project_opening_dates({**data, 'exceptions': [exc]}, dates['id'])
+    assert next(item for item in impact if item['shift_id'] == target['id'])['reasons'] == ['APPROVAL']
+    assert [item['action'] for item in impact].count('close') == 3
+    linked = {**data, 'focus_ids': [sid for sid in data['focus_ids'] if sid != target['id']]}
+    projected, impact = project_opening_dates(linked, dates['id'])
+    assert not any(item['shift_id'] == target['id'] for item in impact)
+    assert not next(row for row in projected['shifts'] if row['id'] == target['id'])['cancelled']
+    assert not any(row['cancelled'] for row in data['shifts'])
+
+
+def test_reopen_requires_unchanged_proof_clear_calendars_and_safe_capacity(h):
+    w, dates, calendar, _ = populated(h)
+    body = command(w, dates, calendar)
+    w = apply(h, body, preview(h, body))['workspace']
+    same = command(w, dates, calendar)
+    plan = preview(h, same)
+    assert [item['action'] for item in plan['opening_impact']] == ['unchanged'] * 4
+    assert apply(h, same, plan, 409)['error']['code'] == 'NO_NEW_OCCURRENCES'
+    locked = plan['opening_impact'][0]['shift_id']
+    w = h.command('coordinator', 'shift.action', {'workspace_id': w['id'], 'shift_ids': [locked],
+        'action': 'lock', 'reason': REASON}, revision=w['revision'])['workspace']
+    apply(h, same, plan, 409)
+    dates = move(h, dates, None, None)
+    room = next(r for r in h.get('admin', '/api/catalogues')['locations'] if r['id'] == h.seed['locations'][0])
+    update(h, 'locations', room, capacity=2)
+    calendar = update(h, 'operating_calendars', calendar, definition={**calendar['definition'],
+        'overrides': [{'on': '2026-10-04', 'label': 'Other closure', 'windows': []}], 'date_set_rules': []})
+    w = h.refresh_draft_baseline(w)
+    body = command(w, dates, calendar)
+    plan = preview(h, body)
+    assert plan['counts']['review_count'] == 4
+    assert 'ASSIGNMENT_LOCKED' in next(i for i in plan['opening_impact'] if i['shift_id'] == locked)['reasons']
+    for item in plan['opening_impact']:
+        assert ('OTHER_CLOSURE' if item['occurrence_on'] == '2026-10-04' else 'REOPEN_UNSAFE') in item['reasons']
+    assert apply(h, body, plan, 409)['error']['code'] == 'NO_NEW_OCCURRENCES'
+    assert sum(r['cancelled'] for r in h.detail(w)['shifts']) == 4
+
+
+def test_large_shared_edit_queues_the_full_check_once(h, monkeypatch):
+    from apps.api.services import planning
+    w, dates, calendar, _ = populated(h)
+    body = command(w, dates, calendar)
+    plan = preview(h, body)
+    monkeypatch.setattr(planning, 'SYNC_VALIDATION_SHIFT_LIMIT', len(h.detail(w)['shifts']) - 1)
+    result = apply(h, body, plan)
+    assert not result['health']['checked']
+    assert result['delta']['validation_job_id']
+    assert result['closed_count'] == 4
+
+
+def omitted_openings(h):
+    dates = date_set(h, '2026-10-04', '2026-10-05')
+    calendar = opening(h, dates)
+    selected = pattern(h, usual_assignees_fixed=False)
+    draft = h.command('coordinator', 'workspace.create', {'name': 'Omitted openings',
+        'starts_on': '2026-10-04', 'ends_on': '2026-10-06', 'series_ids': [selected['id']]})['workspace']
+    data = h.snapshot(draft)
+    assert not data['shifts']
+    proposed = {**data, 'date_sets': {**data['date_sets'], dates['id']: {**dates, 'entries': []}}}
+    return data, proposed, selected, dates, calendar
+
+
+def test_opening_projection_needs_positive_per_day_omission_source(h):
+    from apps.api.services.series_dates import project_opening_dates
+
+    data, proposed, selected, dates, calendar = omitted_openings(h)
+
+    def proof(snapshot, series, day, set_id, *, calendar_id):
+        return (series['id'], day.isoformat(), set_id, calendar_id) == (
+            selected['id'], '2026-10-04', dates['id'], calendar['id'])
+
+    projected, impact = project_opening_dates(proposed, dates['id'], previous_date_sets=data['date_sets'],
+                                               can_restore=proof)
+    assert [(row['series_id'], row['occurrence_on']) for row in projected['shifts']] == [(selected['id'], '2026-10-04')]
+    assert {(item['occurrence_on'], item['action']) for item in impact} == {
+        ('2026-10-04', 'reopen'), ('2026-10-05', 'review')}
+    assert not proposed['shifts']

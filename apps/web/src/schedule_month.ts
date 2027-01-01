@@ -14,7 +14,7 @@ import {dutyCode,ITEM_DRAWS,itemParts,itemWords,propertiesOf,shiftPlace,type Pro
 import type {ViewProperty} from './generated.js';
 import {checksShown,factsOf,ownAway,placesQuiet,placesWords,planningShown,markYou,troublesOn,lockOf,lockWords,waitOf,waitWords,dayNumber,weekdayOf,weekdayName,fixCount,dayCount,awaySign,dayKeys,type LayoutBoard,type Shown} from './schedule_layout.js';
 import {troubleWords,type SessionFacts} from './schedule_facts.js';
-import {deepEqual,diffScheduleData,registerSchedulePatcher,sameDisplayedNames} from './schedule_patch.js';
+import {deepEqual,diffScheduleData,displayedNameChangedShiftIds,registerSchedulePatcher} from './schedule_patch.js';
 import {rowsWithSaving,withSaving} from './saving_shown.js';
 import type {Row} from './types.js';
 
@@ -85,7 +85,7 @@ export function monthLayout(host:HTMLElement,b:LayoutBoard,o:MonthOptions):void{
   };
   const line=(shown:Shown|null,words:Words,more:string,x:Said):Line=>{
     const saving=savingBadge(x.sessions),plainWords=textOf(words);
-    const locks=lockWords(b,x.sessions),waits=saving?'':waitWords(b,x.sessions);if(locks)x={...x,tip:`${x.tip} · ${locks}`};if(waits)x={...x,tip:`${x.tip} · ${waits}`,wanting:true};
+    const locks=lockWords(b,x.sessions),waits=saving?'':waitWords(b,x.sessions);if(locks&&!x.tip.toLowerCase().includes(locks))x={...x,tip:`${x.tip} · ${locks}`};if(waits)x={...x,tip:`${x.tip} · ${waits}`,wanting:true};
     const n=el('button',{type:'button',class:`wl-line ${x.bad?'bad':''} ${x.cls||''}`.trim(),tabindex:-1,...(b.hooks?{'data-ctip':plainWords||x.times?.join(', ')}:{'data-tip':x.tip})},
       shown?.icon()?el('span',{class:`wl-ico duty-${shown.hue}`,'aria-hidden':'true'},shown.icon()):null,x.sign||null,wordEl(words),x.times?.length?el('span',{class:'wl-at'},...x.times.map(t=>el('span',{},t))):null,more?(/^\+|^\d+(?:\/\d+)?$/.test(more)?el('span',{class:'wl-more'},more):el('bdi',{class:'wl-more truncate'},more)):null,...(x.marks||[]),x.closed?el('span',{class:'wl-more'},`${x.closed} closed`):null,x.open&&shows('open')?openMark(b,x.open):null,lockOf(b,x.sessions),saving||waitOf(b,x.sessions),x.notice?el('span',{class:'wl-notice'},x.notice):null);
     n.addEventListener('click',e=>{e.stopPropagation();x.go();});
@@ -160,11 +160,12 @@ export function monthLayout(host:HTMLElement,b:LayoutBoard,o:MonthOptions):void{
     for(const s of list){const f=facts.of(s),usual=o.usual?.(s);
       if(f.state==='closed')say(s,'Closed',false,'closed');
       else if(usual&&`${usual.start}–${usual.end}`!==times(s))say(s,times(s));
+      else if(!f.trouble&&!f.old&&lockWords(b,[s]))say(s,'Locked');
       out.push(...proposed(s,of(s)));}
     return out;};
   const groupMarks=(day:string,list:Row[])=>el('div',{class:'wl-marks'},...b.groups(list).map(({shown,sessions})=>{
-    const bad=worst(sessions),t=facts.tally(sessions),{closed,live,said}=wrongOn(sessions),wrongs=live.reduce((n,s)=>n+facts.of(s).troubles.length,0),tip=`${shown.name} · ${bad?said:placesWords(b,t,live)||[live.length?plural(live.length,'session'):'',closed?`${closed} closed`:''].filter(Boolean).join(' · ')}${closed&&(bad||t.need)?` · ${closed} closed`:''}${t.old&&waitWords(b,t.old)?' · '+waitWords(b,t.old):''}`;
-    const n=el('button',{type:'button',class:`wl-mark duty-${shown.hue}${!bad?'':facts.of(bad).state==='fix'?' bad':' short'}`,tabindex:-1,...(b.hooks?{}:{'data-tip':tip})},shown.icon()||bidi(shown.name.slice(0,2)),wrongs>1?el('span',{class:'iss-n','aria-hidden':'true'},String(wrongs)):null,waitOf(b,t.old));nameByShown(n,tip);
+    const bad=worst(sessions),t=facts.tally(sessions),{closed,live,said}=wrongOn(sessions),wrongs=live.reduce((n,s)=>n+facts.of(s).troubles.length,0),locks=lockWords(b,sessions),tip=`${shown.name} · ${bad?said:placesWords(b,t,live)||[live.length?plural(live.length,'session'):'',closed?`${closed} closed`:''].filter(Boolean).join(' · ')}${closed&&(bad||t.need)?` · ${closed} closed`:''}${locks?' · '+locks:''}${t.old&&waitWords(b,t.old)?' · '+waitWords(b,t.old):''}`;
+    const n=el('button',{type:'button',class:`wl-mark duty-${shown.hue}${!bad?'':facts.of(bad).state==='fix'?' bad':' short'}`,tabindex:-1,...(b.hooks?{}:{'data-tip':tip})},shown.icon()||bidi(shown.name.slice(0,2)),wrongs>1?el('span',{class:'iss-n','aria-hidden':'true'},String(wrongs)):null,lockOf(b,sessions),waitOf(b,t.old));nameByShown(n,tip);
     n.addEventListener('click',e=>{e.stopPropagation();if(bad)b.open('session',String(bad.id));else b.open('day',day);});return dressSessions(b,n,sessions,{title:shown.name});}));
   /** The week a row of days is: its number and dates, and a way to open it. */
   const weekHead=(row:(string|null)[])=>{
@@ -294,7 +295,16 @@ export function monthLayout(host:HTMLElement,b:LayoutBoard,o:MonthOptions):void{
     }
     if(affectedDays.size>Math.max(7,Math.floor(b.days.length*0.4)))return false;
     const peopleMap=new Map((nb.ctx.catalogues.people||[]).map(p=>[String(p.id),p]));
-    if(!sameDisplayedNames(b.sessions,nb.sessions,peopleMap,false,diff.changedShiftIds))return false;
+    const renamedShifts=displayedNameChangedShiftIds(b.sessions,nb.sessions,peopleMap,false,diff.changedShiftIds);
+    if(renamedShifts.size){
+      for(const od of outDays){
+        if((no.around?.(od)||[]).some(s=>renamedShifts.has(String(s.id))))return false;
+      }
+      for(const d of b.days){
+        if((nextByDay.get(d)||[]).some(s=>renamedShifts.has(String(s.id))))affectedDays.add(d);
+      }
+      if(affectedDays.size>Math.max(7,Math.floor(b.days.length*0.4)))return false;
+    }
     const affectedWeeks:number[]=[];
     for(let i=0;i<weekHeads.length;i++){
       if(weekHeads[i].row.some(d=>d!==null&&affectedDays.has(d))){

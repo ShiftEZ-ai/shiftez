@@ -124,7 +124,7 @@ import {type ProfileParts} from './person_profile.js';
 import {CLOSE_AWAY_LABEL,CLOSE_AWAY_PUBLISHED} from './closure_proposal.js';
 import {type Target as RuleTarget,type RuleMap,type MapRule} from './planner_rules.js';
 import {nextTryDue,noteRunAnswer,runHandedOver,runSilent,runSilentWords,runWaits,runWaitsWords} from './run_watch.js';
-import {decidesStep,notDecider} from './review_facts.js';
+import {decidesStep,notDecider,notifyReview} from './review_facts.js';
 import {canCreateRequest,when as requestWhen} from './request_words.js';
 import {wishKindLabel} from './wishes.js';
 import {dayTitle,ROTA_TARGETS} from './rota_rule_words.js';
@@ -1628,7 +1628,7 @@ function commandItems(rotas:Row[]=[],people:Row[]=holdsLists(catalogues)?rows('p
   // Leave is recorded or asked for from Requests; the search finds it too, for whoever has that button there.
   if(inPalette('requests')&&permits(CAPABILITY.COORDINATOR))items.push({group:'Actions',label:'Record leave',hint:navLabel('requests'),icon:'leave',keywords:'absence absent sick holiday vacation time day off away',run:()=>void ensureCatalogues().then(()=>availabilityForm(ctx()),()=>{})});
   if(inPalette('requests')&&canCreateRequest(ctx()))items.push({group:'Actions',label:TERMS.newRequest,hint:navLabel('requests'),icon:'plus',keywords:'ask for leave holiday vacation time day off wish swap unavailable',run:()=>navigate('requests?new=1')});
-  if(desk&&permits(CAPABILITY.COORDINATOR)&&scoreCheckOn())items.push({group:'Actions',label:scoreCheckTitle(),icon:'upload',keywords:'benchmark import department rota files compare score check',run:openScoreCheck});
+  if(desk&&canReadScoreCheck()&&scoreCheckOn())items.push({group:'Actions',label:scoreCheckTitle(),icon:'upload',keywords:'benchmark import department rota files compare score check',run:openScoreCheck});
   if(desk&&permits(CAPABILITY.ADMIN,CAPABILITY.COORDINATOR))items.push({group:'Actions',label:TERMS.newAnnouncement,icon:'bell',keywords:'notice message tell staff notify broadcast',run:()=>void ensureCatalogues().then(()=>catalogueForm(ctx(),'department_content'),()=>{})});
   if(desk&&permits(CAPABILITY.COORDINATOR))for(const w of rotas.filter(r=>r.status==='draft')){
     items.push({group:'Actions',label:`${TERMS.autoSchedule} ${w.name}`,hint:'Schedule',icon:'sparkle',keywords:'auto schedule generate fill run',run:()=>openPaletteRota(w,true)});
@@ -5644,7 +5644,7 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
       w&&w.id===workspaceId&&!w.archived_at&&permits(CAPABILITY.COORDINATOR)?menuItem('New private draft','fork',()=>{close();void newPrivateDraft(w,drafts.filter(x=>x.purpose==='sandbox'&&x.owner_identity_id===me!.identity_id)).then(x=>chooseDraft(String(x.id),x),e=>{if(!saidWithRestore(e))reportError(e);});},{role:'button'},'Copy of '+w.name):null,
       permits(CAPABILITY.COORDINATOR)?act('New rota','plus',()=>workspaceForm(ctx(),undefined,w?undefined:inView())):null,
       permits(CAPABILITY.COORDINATOR)?act('Archived rotas','history',()=>void archivedRotas(me!.identity_id,restoredRota).catch(reportError)):null,
-      permits(CAPABILITY.COORDINATOR)&&scoreCheckOn()?act(scoreCheckTitle(),'upload',openScoreCheck):null,
+      canReadScoreCheck()&&scoreCheckOn()?act(scoreCheckTitle(),'upload',openScoreCheck):null,
       page.has_more||workspaceListOffset>0?el('div',{class:'actions'},el('span',{},`${page.total} rotas · page ${workspaceListOffset/50+1}`),
         button('Previous rotas',()=>{workspaceListOffset=Math.max(0,workspaceListOffset-50);close();renderPage();},'small',{disabled:workspaceListOffset===0,why:PAGE_WHY.first}),
         button('Next rotas',()=>{workspaceListOffset+=50;close();renderPage();},'small',{disabled:!page.has_more,why:PAGE_WHY.last})):null);
@@ -5794,7 +5794,7 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
     const kind=footerCheck({stalled,checking:!!checking,provisional:!!provisional,checked:hasCheck(read?.workspace||w),counts:!!fixSum,current:holds,
       partial:unproven,jobsRead:!!heldJobs,ended:checkIsOver({draft,live:!!heldJob||toCome,stopped:!!unfinished||cancelled}),whole:!!draftData,draft,
       refreshing:!!results,refreshFailed:!!results?.failed});  // a window knows its freshness
-    const health=(s:FixSummary)=>fixHealth(w.id,s,data,w,readyStep(w,reviewData),windowDraft?replay=>loadWhole(null,replay):undefined,draftData);
+    const health=(s:FixSummary)=>fixHealth(w.id,s,data,undefined,w,readyStep(w,reviewData),windowDraft?replay=>loadWhole(null,replay):undefined,draftData);
     const activeSummary=(status?:string):FixSummary=>({...fixSum!,checking:true,stale:false,...(status?{check_status:status}:{})}) as FixSummary;
     const idleSummary=(stale=false):FixSummary=>({...fixSum!,checking:false,stale}) as FixSummary;
     const needsCheck=()=>el('span',{class:'health-pill warn','data-tip':'The rota or its rules changed since the last check.'},icon('clock'),TERMS.needsCheck);
@@ -7895,7 +7895,12 @@ async function publishDialog(data:WorkspaceData,opt:{gaps?:boolean}={},resumed?:
       if(blocked)throw new ApiError(blocked.kind==='unconfirmed'?'SAVE_UNCONFIRMED':'SAVE_IN_PROGRESS',blocked.words,0);
       if(choice){const v=choice.value();if(v?.choice==='amend'){await applyOverlap(w,v);return;}await applyOverlap(w,v);w=(await rotaMeta(w.id)).workspace;}
       const why=routineReason(reason.input.value);
-      if(!approved){const gaps=review.payload();await command('workspace.submit',{reason:why,...gaps},w.id,w.revision);notify(review.ack?`Submitted for review with ${plural(review.gaps,'acknowledged gap')}`:'Submitted for review');await refresh();return;}
+      if(!approved){
+        const gaps=review.payload();
+        const submitted=await command('workspace.submit',{reason:why,...gaps},w.id,w.revision);
+        notifyReview(submitted.approval_warning,review.ack?`Submitted for review with ${plural(review.gaps,'acknowledged gap')}`:'Submitted for review');
+        await refresh();return;
+      }
       const result=await command('workspace.publish',{reason:why},w.id,w.revision);
       let discarded=0;
       for(const {d,discard} of competing)if(discard?.input.checked)await command('workspace.archive',{reason:`Not used: ${w.name} was published`},d.id,(await rotaMeta(d.id)).workspace.revision).then(()=>{discarded++;},reportError);
@@ -7942,7 +7947,7 @@ const readyStep=(w:Row|null|undefined,data:Pick<WorkspaceData,'review_progress'>
   if(w.status==='draft')return w.purpose!=='sandbox'&&permits(CAPABILITY.COORDINATOR)?'submit':null;
   if(w.status==='submitted')return decidesStep(data)?'approve':null;
   return w.status==='approved'&&permits(CAPABILITY.COORDINATOR,CAPABILITY.APPROVER)?'publish':null;};
-function fixHealth(id:string,s:FixSummary,data:WorkspaceData|null,w:Row|null|undefined=data?.workspace,step:FixStep=readyStep(w,data),
+function fixHealth(id:string,s:FixSummary,data:WorkspaceData|null,pageList?:FixList,w:Row|null|undefined=data?.workspace,step:FixStep=readyStep(w,data),
   loadWhole?:(replay:()=>void)=>Promise<boolean>,displayData=data){
   // maintenance: with scheduling groups the footer counts the group shown ("Consultants · ⚠ 3 must fix"), the server's per-group
   // numbers; the score is the whole rota's, so it waits for All groups.
@@ -7957,8 +7962,15 @@ function fixHealth(id:string,s:FixSummary,data:WorkspaceData|null,w:Row|null|und
   }:undefined;
   // V08: a summary without a score (an applied run's command_changes check and its fix_list_after say score null) shows
   // the rota's current check's score, which the complete check patches into the held draft (applyCheckDelta).
-  const held=fixCache.get(id)?.list,added=!g&&held&&agrees(held,s)?held.causes.filter(c=>c.level==='must'&&c.new).length:0;
-  const pills=fixPills(g?{...s,must:g.must,could:g.could,score:null}:{...s,added,score:s.score??(score?shownScore(score):null)},{load:()=>readFix(id),held:()=>{const h=freshFix(fixCache.get(id)?.list);return h&&agrees(h,s)?h:freshFix(heldFixList(id,s))||null;},open:()=>openIssues(id),breakdown,hooks:fixHooks(id,displayData,w),step});
+  const held=()=>{
+    const cached=fixCache.get(id),list=freshFix(cached?.list);
+    // The page read the list after the draft. Its own result may supersede that draft's check at the same revision.
+    if(pageList&&w&&s.checked_at&&!summaryWaits(s))
+      return list===pageList&&cached?.key===fixKey(w.revision,w.validation)?heldFixList(id,s,w,pageList):null;
+    return list&&agrees(list,s,w)?list:freshFix(heldFixList(id,s,w))||null;
+  };
+  const added=g?0:held()?.causes.filter(c=>c.level==='must'&&c.new).length??0;
+  const pills=fixPills(g?{...s,must:g.must,could:g.could,score:null}:{...s,added,score:s.score??(score?shownScore(score):null)},{load:()=>readFix(id,w),held,open:()=>openIssues(id),breakdown,hooks:fixHooks(id,displayData,w),step});
   const problem=ruleProblemPill(id,rotaNotices(id),openNotice);if(problem)pills.append(problem);
   if(g)pills.prepend(el('span',{class:'footer-group'},g.name));
   if(data&&proposalShown(data))pills.prepend(proposalPill(data));
@@ -8218,12 +8230,13 @@ function findingActions(data:WorkspaceData,f:Row,s:Row|undefined,done:()=>void):
 const scoreCheckOn=()=>(me?.department as Row|undefined)?.score_check_enabled===true;
 const agentAccessOn=()=>(me?.department as Row|undefined)?.agent_access_enabled===true;
 const connectedAgentsVisible=()=>permits(CAPABILITY.ADMIN)&&(agentAccessOn()||(knownAdminAgentGrants()??0)>0);
-const openScoreCheck=()=>navigate(routeHash('schedule',['benchmark','upload']).slice(1));
-/** Schedule › Compare your rota with Rota (score_check.ts): its address is #schedule/benchmark/<step>?import|draft=… */
+const canReadScoreCheck=()=>permits(CAPABILITY.COORDINATOR,CAPABILITY.APPROVER,CAPABILITY.PROGRAMME_LEAD,CAPABILITY.AUDITOR);
+const openScoreCheck=()=>navigate(routeHash('schedule',['benchmark',permits(CAPABILITY.COORDINATOR)?'upload':'compare']).slice(1));
+/** Schedule › Compare your rota with Rota (score_check.ts): its address is #schedule/benchmark/<step>?import|draft|result=… */
 function scoreCheckHooks(mySerial:number){
   const step=(['upload','check','compare'].includes(routeParts[1]||'')?routeParts[1]:'upload') as ScoreStep;
   const kinds:Record<string,string>={person:'people',duty_code:'assignment_types',clinic:'services',location:'locations',cell:'people',session:'assignment_types'};
-  return {step,query:routeQuery,zone:zone(),canEdit:permits(CAPABILITY.COORDINATOR),canRead:permits(CAPABILITY.COORDINATOR,CAPABILITY.APPROVER,CAPABILITY.PROGRAMME_LEAD,CAPABILITY.AUDITOR),canAddMissing:may('score_check.add_missing'),
+  return {step,query:routeQuery,zone:zone(),canEdit:permits(CAPABILITY.COORDINATOR),departmentName:me!.department.name,canRead:canReadScoreCheck(),canAddMissing:may('score_check.add_missing'),
     go:(to:ScoreStep,q:Record<string,string>)=>navigate(routeHash('schedule',['benchmark',to],q).slice(1)),leave:()=>navigate('schedule'),
     setLeave:(dirty:(()=>boolean|string)|null)=>setLeaveCheck(mySerial,dirty),
     choices:(kind:string)=>choices(rows(kinds[kind]||'people'),(kinds[kind]||'people')==='people'),
@@ -8252,7 +8265,7 @@ const fixCache=new Map<string,{key:string;list:FixList}>(),fixChipsOpen=new Set<
 const fixInputs=new WeakMap<FixList,number>(),inputsNow=()=>me?.organisation.input_revision??0;
 /** `l` unless the rules changed since it was read, or it is not known when it was read: then it is read again, never shown. */
 const freshFix=(l:FixList|null|undefined)=>l&&(fixInputs.get(l)??-1)>=inputsNow()?l:undefined;
-const readFix=(id:string)=>{const inputs=inputsNow();return readFixList(id).then(l=>{fixInputs.set(l,inputs);return l;});};
+const readFix=(id:string,w?:Row|null)=>{const inputs=inputsNow();return readFixList(id,undefined,w).then(l=>{fixInputs.set(l,inputs);return l;});};
 const planOnDesk=()=>!phoneQuery.matches&&permits(CAPABILITY.COORDINATOR);
 const openIssuesPage=(workspace:string)=>navigate(routeHash('schedule',['issues'],{draft:workspace}).slice(1));
 function openIssues(workspace:string,focus:{cause?:string;shift?:string;only?:string[];chosen?:boolean}={}){
@@ -8373,7 +8386,7 @@ function settleDone(id:string,l:FixList){
 }
 /** A Fix list's cache key: the rota's revision and its check's stamp (evaluated_at, and `scope` while only an edit's
  *  sessions were checked). */
-const fixKey=(revision:unknown,v:Row|null|undefined)=>JSON.stringify([revision,v?.evaluated_at??null,v?.scope??null]);
+const fixKey=(revision:unknown,v:Row|null|undefined)=>JSON.stringify([revision,v?.fingerprint??null,v?.evaluated_at??null,v?.scope??null]);
 /** The summary (or the lean list) describes exactly the draft's stored check, idle: no job queued or running (`waiting`:
  *  one still queued is allowed). The lean list says Z for the same UTC instant (edit_delta.ts compareCheckedAt keeps the
  *  microseconds). */
@@ -8395,8 +8408,9 @@ function focusedCause(l:FixList,data:WorkspaceData|null):{cause:FixCause;shift:R
   const f=fixFocus;if(!f||!data||f.rota!==data.workspace.id)return null;
   const cause=(f.cause&&l.causes.find(c=>c.id===f.cause))||(f.shift&&causeOfShift(l,f.shift))||l.causes.find(c=>c.level==='must'&&assignable(c));
   if(!cause)return null;
-  const open=sessionsOf(cause,data);
-  return {cause,shift:open.find(s=>s.id===f.shift)||open.find(s=>!!drawnSession(s.id))||open[0]||null};
+  const open=sessionsOf(cause,data),waiting=hasCheck(data.workspace)&&data.workspace.validation?.scope==='command_changes'?outOfDate(data.workspace):null;
+  const ready=waiting?.size?open.filter(s=>!waiting.has(String(s.id))):open;
+  return {cause,shift:open.find(s=>s.id===f.shift)||ready.find(s=>!!drawnSession(s.id))||ready[0]||open.find(s=>!!drawnSession(s.id))||open[0]||null};
 }
 /** The cause's sessions ringed on the schedule: the one in focus solid, the others dashed (a ring, not colour alone). */
 function ringCause(at:{cause:FixCause;shift:Row|null}|null,scroll=false){
@@ -8461,6 +8475,7 @@ function sessionFocusBox(c:FixCause,s:Row,data:WorkspaceData):HTMLElement{
 /** What the Fix list's rows do in place for a coordinator of the draft (the panel and the page alike). */
 function fixFocusHooks(id:string,data:WorkspaceData|null,l:FixList,again:()=>void,panel:boolean):Partial<FixHooks>{
   if(!data||data.workspace.status!=='draft'||data.workspace.archived_at||!permits(CAPABILITY.COORDINATOR))return {};
+  const waiting=hasCheck(data.workspace)&&data.workspace.validation?.scope==='command_changes'?outOfDate(data.workspace):undefined;
   const at=focusedCause(l,data);
   const go=(c:FixCause,s:Row)=>{focusOn(id,{cause:c.id,shift:s.id,chosen:true});
     // A session in another week: the schedule moves there; the panel follows it (it is drawn again with the page).
@@ -8471,15 +8486,15 @@ function fixFocusHooks(id:string,data:WorkspaceData|null,l:FixList,again:()=>voi
     workspaceId=id;draftNone=false;queueFill(id,String(s.id),assignmentId,issue);toCalendar(s);
     if(view==='schedule'&&!schedSubPage()){closeDock();void redraw();}
     else navigate(routeHash('schedule',[schedView,planDay],{edit:id}).slice(1));};
-  return {focused:()=>at?.cause.id,chips:c=>causeChips(c,data,at?.cause.id===c.id?at.shift?.id||'':'',s=>go(c,s),again),
-    assign:c=>assignable(c)&&at?.cause.id!==c.id?()=>{const sid=String(c.fixes?.[0]?.scope?.shift_id||''),s=sessionsOf(c,data).find(x=>x.id===sid)||sessionsOf(c,data)[0];if(s)go(c,s);}:null,
+  return {waitingShifts:waiting,focused:()=>at?.cause.id,chips:c=>causeChips(c,data,at?.cause.id===c.id?at.shift?.id||'':'',s=>go(c,s),again),
+    assign:c=>{if(!assignable(c)||at?.cause.id===c.id)return null;const sid=String(c.fixes?.[0]?.scope?.shift_id||''),ready=sessionsOf(c,data).filter(x=>!waiting?.has(String(x.id))),s=ready.find(x=>x.id===sid)||ready[0];return s?()=>go(c,s):null;},
     place:c=>{const at1=placeLimit(c,findingsNow(data.workspace));if(!at1)return null;
       const s=sessionsOf(c,data).filter(x=>!x.locked&&!isClosed(x)),mine=s.find(x=>at?.cause.id===c.id&&x.id===at.shift?.id)||s[0],place=find('locations',at1.resource_id);
       return {line:`${place?labelOf(place):'This place'} · ${at1.sessions} sessions at once, limit ${at1.limit}`,run:mine?()=>shiftForm(ctx(),data,mine):null,
         more:[...(mine?[formButton('Remove session…',()=>bulkImpactDialog(ctx(),data,[String(mine.id)],'remove',()=>{}),'secondary small')]:[]),
           ...(place&&catalogueEditable('locations')?[formButton('Change the place’s limit…',()=>catalogueForm(ctx(),'locations',place),'secondary small')]:[])]};},
     replace:c=>{if(assignable(c))return null;const t=replaceableSession(c,data.shifts,at?.cause.id===c.id?at.shift?.id:undefined);return t?()=>openReplace(c,t.shift,String(t.assignment.id)):null;},
-    fill:c=>at?.cause.id===c.id&&at.shift?(assignable(c)&&!at.shift.locked&&!isClosed(at.shift)?fillBox(c,at.shift,data,again):!panel&&fixFocus?.chosen?sessionFocusBox(c,at.shift,data):null):null};
+    fill:c=>at?.cause.id===c.id&&at.shift?(assignable(c)&&!at.shift.locked&&!isClosed(at.shift)&&!waiting?.has(String(at.shift.id))?fillBox(c,at.shift,data,again):!panel&&fixFocus?.chosen?sessionFocusBox(c,at.shift,data):null):null};
 }
 /** A rota's whole Fix list as held (the panel and the page): read again only when the rota or its check changed. A list
  *  an edit's fix_list_delta brought up to date counts as read for that revision, so an edit never costs a read; the
@@ -8493,7 +8508,7 @@ async function fixListFor(id:string,data:WorkspaceData|null,force=false):Promise
   const now=fixCache.get(id),inputs=inputsNow();if(now?.key===key&&!force&&freshFix(now.list))return now.list;
   // Two draws asking at once share one read (the capture saw the second send an ETag the first had replaced).
   const pending=fixReading.get(id);if(pending?.key===key&&pending.inputs>=inputs&&!force)return pending.read;
-  const read=readFix(id).then(l=>{
+  const read=readFix(id,data?.workspace).then(l=>{
     if(fixReading.get(id)?.read!==read)return freshFix(fixCache.get(id)?.list)||l;
     fixCache.set(id,{key,list:l});settleDone(id,l);return l;})
     .finally(()=>{if(fixReading.get(id)?.read===read)fixReading.delete(id);});
@@ -8540,7 +8555,7 @@ async function drawFixPanel(force=false){
 
   if(n!==fixDraws||fixPanelRota!==id)return;
   // The footer said other counts (drawn before this read): draw it again from this list, once per list.
-  {const f=footerFrom.get(id);if(f!==undefined&&(f?.must!==l.summary.must||f?.could!==l.summary.could)&&!footerRedrawn.has(l)){footerRedrawn.add(l);void redraw();}}
+  {const f=footerFrom.get(id);if(f!==undefined&&(f?.must!==l.summary.must||f?.could!==l.summary.could||f?.score!==l.summary.score)&&!footerRedrawn.has(l)){footerRedrawn.add(l);void redraw();}}
   const list=l;
   const shown=!!document.querySelector('.dock-panel.fix-side');
   const held=shown?focusIn(document.querySelector<HTMLElement>('.dock-panel.fix-side .dock-body')):null;
@@ -8788,7 +8803,7 @@ async function fixPage(target:HTMLElement,id:string,mySerial:number){
     manualRequests.get(id)?.restore.set(column,()=>redrawAfterPress(column,()=>pageHooks.redraw?.()));  // drawn busy: drawn again when it settles
     watchGateCheck(id,d,s,state,()=>redrawAfterPress(column,()=>{if(alive(column))pageHooks.redraw?.();}),column);
     return state;};
-  const pageHooks:FixHooks&{redraw?:()=>void}={...fixHooks(id,data),check:pageGateCheck,...(fixEditable?{focused:()=>inPlace().focused?.(),chips:c=>inPlace().chips?.(c)||null,fill:c=>inPlace().fill?.(c)||null,assign:c=>inPlace().assign?.(c)||null,replace:c=>inPlace().replace?.(c)||null,place:c=>inPlace().place?.(c)||null}:{act:undefined})};
+  const pageHooks:FixHooks&{redraw?:()=>void}={...fixHooks(id,data),check:pageGateCheck,...(fixEditable?{get waitingShifts(){return inPlace().waitingShifts;},focused:()=>inPlace().focused?.(),chips:c=>inPlace().chips?.(c)||null,fill:c=>inPlace().fill?.(c)||null,assign:c=>inPlace().assign?.(c)||null,replace:c=>inPlace().replace?.(c)||null,place:c=>inPlace().place?.(c)||null}:{act:undefined})};
   // One hooks object: the page sets its redraw on it (fix_list.ts), which the chips call.
   const checkSummary=(summary:FixSummary):FixSummary=>{const stop=data&&!data.workspace.validation_current?checkStopFor(data.workspace):null;
     if(stop){const drawn=data!.workspace;return {...summary,checking:false,check_stop:{lead:stop.lead,cause:stop.cause,tryAgain:stop.refused?undefined:()=>checkAgain(stop,drawn)}};}
@@ -8809,7 +8824,7 @@ async function fixPage(target:HTMLElement,id:string,mySerial:number){
   if(press?.id===id&&press.surface.startsWith('issues:')&&manualAccess(press,data?.workspace))
     press.mounted=data&&!closureReadError&&pageGate.kind==='idle'?{serial:mySerial,root:column,workspace:data.workspace,list}:undefined;
   const pageActive=gateBusy(pageGate.kind),jobActive=pageActive&&pageGate.kind!=='results';
-  const summary=checkSummary({...list.summary,checking:pageActive,...(jobActive?{stale:false,check_status:pageGate.kind==='waiting'?'queued':'running'}:gateWarns(pageGate.kind)?{stale:true}:{})} as FixSummary),health=fixHealth(id,summary,data),retry=summary.check_stop?.tryAgain;
+  const summary=checkSummary({...list.summary,checking:pageActive,...(jobActive?{stale:false,check_status:pageGate.kind==='waiting'?'queued':'running'}:gateWarns(pageGate.kind)?{stale:true}:{})} as FixSummary),health=fixHealth(id,summary,data,list),retry=summary.check_stop?.tryAgain;
   if(!health.childElementCount&&!retry)health.append(el('span',{class:'health-pill neutral',role:'status'},icon('clock'),summary.checking?waitingWord(summary.check_status||undefined)||'Checking…':TERMS.needsCheck));
   target.append(footerStatus(retry?staleHealth(health,button(CHECK_AGAIN,retry,'secondary small',{'data-check-request':''})):health));
   // A mandatory shortfall can prevent submission. The approver can still inspect the closes on the Fix list.
@@ -12564,7 +12579,7 @@ function proposalSummary(data:WorkspaceData|null,job:Row,o:{editable:boolean;opt
   // A3/A4: the run in Fix-list terms (autoschedule_result.ts) once the result carries the Fix list; the clash and a
   // rota that changed during the run are said in either layout.
   // `applied`: the run is history; what the draft did after it is said beside the saved draft (savedDraft).
-  const facts=runFacts(job),saved=s.score_saved??s.score,absence=facts.keptAbsence,now=data||o.now||null,applied=job.status==='applied';
+  const facts=runFacts(job),saved=r.score_completed===false?null:s.score_saved??s.score,absence=facts.keptAbsence,now=data||o.now||null,applied=job.status==='applied';
   const retained=data&&o.panel&&absence?runIssueCard(data,absence,byId.get(absence.shift_id),close,o.strict):undefined;
   const clash=isClash(facts)&&now?clashCard(facts.conflict!,clashHooks(now,close,!applied&&!(data&&o.strict!==false))):'';
   // Everything the review counts and lists is the run's own; the saved draft has its own place after it (savedDraft).
@@ -14132,6 +14147,8 @@ function openNoteTarget(n:Row){
     navigate(routeHash('schedule',['week',l.duty_date],{edit:'none',shift:l.shift_id,panel:'session'}).slice(1));
   else if(l.feedback_report_id)navigate('feedback?open='+encodeURIComponent(l.feedback_report_id));
   else if(l.publication_id){publicationId=l.publication_id;navigate('published');}
+  // A shortage asks the coordinator to check the rota, even if they could decide an earlier step.
+  else if(l.workspace_id&&l.blocked_step&&canReadPhoneRota())navigate('schedule?rota='+encodeURIComponent(l.workspace_id));
   // A rota review notice opens the review as Home's "Review" does (D25), so a phone keeps it (paths.schedule.phone).
   else if(l.workspace_id){ctx().setWorkspace(l.workspace_id);navigate(n.kind==='review'&&canReadPhoneReview()?'schedule?approve='+encodeURIComponent(l.workspace_id):'schedule');}
   else if(l.swap_id||l.request_id)navigate('requests?open='+encodeURIComponent(l.swap_id||l.request_id));else if(n.kind==='availability')navigate('requests');
@@ -14391,7 +14408,13 @@ async function accessPage(target:HTMLElement,data:Promise<Row>,tab:'people'|'his
       return async()=>{await command('identity.link_person',{person_id:person.input.value||null,reason:reason.input.value},who.id,who.revision);await refresh();};
     });
   };
-  const rolesOf=(i:Row)=>access.bindings.filter((b:Row)=>b.identity_id===i.id&&unended(b));
+  // Keep the index local to this People table. Role history and bulk actions still use the full response.
+  const bindingsByIdentity=new Map<string,Row[]>();
+  if(tab==='people')for(const b of access.bindings){
+    const id=b.identity_id,bindings=bindingsByIdentity.get(id);
+    if(bindings)bindings.push(b);else bindingsByIdentity.set(id,[b]);
+  }
+  const rolesOf=(i:Row)=>bindingsByIdentity.get(i.id)?.filter(unended)??[];
   // Removing a role is a row action (never a small × on the chip) that acts at once with Undo in its message; your own
   // asks twice (same-button confirm): without it you may not be allowed to give it back.
   // Your own last Admin role is not offered: removing it would lock you out of this page.

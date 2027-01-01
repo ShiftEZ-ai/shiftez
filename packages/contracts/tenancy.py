@@ -161,6 +161,8 @@ TABLES = {
     "feedback_reports": Table(DEPARTMENT,
         "recent_routes view_state role_names viewport recent_errors request_ids mark screenshot"),
     "identities": Table(platform("Sign-in identities")),
+    "hierarchical_settings": Table(DIRECT, "value"),
+    "installation_settings": Table(platform("Installation-wide setting defaults"), "value"),
     "import_batches": Table(DEPARTMENT, "rows"),
     "import_sources": Table(DEPARTMENT, "made_by extraction result content"),
     "integration_credentials": Table(DEPARTMENT, "token_ciphertext"),
@@ -279,7 +281,7 @@ TABLES = {
     "workspace_merge_proposals": Table(DEPARTMENT, "payload"),
     "workspace_read_projections": Table(WORKSPACE, "value"),
     "workspaces": Table(DEPARTMENT,
-        "validation review_snapshot target_overrides rule_adjustments input_entries accepted_issues "
+        "validation review_snapshot target_overrides rule_adjustments input_entries series_selection accepted_issues "
         "archive_state return_note"),
 }
 
@@ -412,6 +414,8 @@ CACHES = {
              "_department_data_building _eligibility_building", scoped("departments")),
     "api/services/home:_HOME_CACHE": scoped("departments"),
     "api/services/people:_issued_roles_cache": scoped("publications"),
+    "api/services/planning_context:_READINESS_CACHE": scoped("workspaces"),
+    "api/services/planning_context:_readiness_stamp_query": platform("Query structure"),
     "api/services/issues:PLANS": scoped("workspaces"),
     **_names("api/services/rule_catalogue", "_catalogue_cache _catalogue_building _baseline_catalogue_cache",
              scoped("departments")),
@@ -425,6 +429,7 @@ CACHES = {
     "api/snapshots:_PREVIEW_EDIT_BASE_CACHE": scoped("workspaces"),
     "api/services/publication_facts:_publication_facts": scoped("departments"),
     **_names("api/services/staffing", "_STAFFING_INDEX_CACHE _WHY_SOURCE_CACHE _WHY_RESULT_CACHE", scoped("workspaces")),
+    "api/services/swaps:_ELIGIBILITY_BASE_CACHE": scoped("publications"),
     **_names("worker/main", "_beat _app_beat _cover_checked _pruned _feedback_pruned _bulk_staged_pruned _generation_pruned _invoices_issued "
              "_refused_offers_resumed _refused_offers_waiting _agreed_swaps_watched _ended_earlier_due "
              "_published_limit_notices_due "

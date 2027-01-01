@@ -131,7 +131,7 @@ def test_workbook_and_grouped_csv_share_one_scoped_presence_projection(h):
                        "fields": [{"key": "note", "label": "Plan note", "kind": "text",
                                    "visibility": "planners", "export": True}]},
     })["record"]["id"]
-    workspace = h.workspace('فريق " / \\ sample\r\nX-Example: value · swap Synthetic peer name')
+    workspace = h.workspace('فريق " / \\ sample\r\nX-Example: value · swap week')
     start, end = "2026-10-04T08:00:00+03:00", "2026-10-04T12:00:00+03:00"
     made = h.command("coordinator", "shift.create", {
         "workspace_id": workspace["id"], "assignment_type_id": duty_type,
@@ -163,7 +163,7 @@ def test_workbook_and_grouped_csv_share_one_scoped_presence_projection(h):
     assert fallback == 'attachment; filename="rota-draft.xlsx"'
     filename = unquote(encoded)
     assert "فريق-sample" in filename and not set('/\\:"\r\n') & set(filename)
-    assert "Synthetic-peer-name" not in filename
+    assert "swap-week" in filename
     assert "x-example" not in reply.headers
     workbook = workbook_rows(reply.content)
     assert list(workbook) == ["Schedule"]
@@ -832,3 +832,26 @@ def test_the_names_in_the_findings_are_those_of_the_schedule_beside_them(h, publ
             assert {row["Person"] for row in findings} - {""} == {row["Person"] for row in schedule}
         everything = text + str(book)
         assert not [value for value in (*h.seed["people"], name[elsewhere], *([name[peer]] if own else [])) if value in everything]
+
+
+def test_schedule_export_filename_strips_legacy_swap_names_from_amendment(h):
+    base = h.shift(h.workspace("Ward · swap week"), "2026-10-04T08:00:00+03:00", "2026-10-04T12:00:00+03:00",
+                   people=[h.seed["people"][0]])["workspace"]
+    pub = h.publish(base)
+    with transaction(h.app.state.engine, write=True) as db:
+        amend = m.Workspace(
+            department_id=h.seed["department_id"], created_by=h.seed["identities"]["coordinator"],
+            last_edited_by=h.seed["identities"]["coordinator"],
+            name="Ward · swap week · swap Synthetic peer name",
+            starts_on=db.get(m.Workspace, base["id"]).starts_on,
+            ends_on=db.get(m.Workspace, base["id"]).ends_on,
+            base_publication_id=pub["publication_id"],
+        )
+        db.add(amend)
+        db.flush()
+        amend_id = amend.id
+    reply = download(h, "coordinator", draft_source(h.detail(amend_id)["workspace"]), format="xlsx", grouping=None)
+    _, encoded = reply.headers["content-disposition"].split("; filename*=UTF-8''")
+    filename = unquote(encoded)
+    assert "Ward-swap-week" in filename
+    assert "Synthetic-peer-name" not in filename

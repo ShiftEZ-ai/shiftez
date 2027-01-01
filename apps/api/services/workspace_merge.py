@@ -443,6 +443,7 @@ def apply(db, actor, command):
 
 
 def enqueue(db, actor, command, value):
+    from . import jobs
     from apps.api.serialization import job_record
     target = scoped(db, m.Workspace, command.target_id, actor)
     expected(target, command.expected_revision)
@@ -457,9 +458,10 @@ def enqueue(db, actor, command, value):
     admit(db, actor, source, target)
     inputs = {'workspace': {'id': target.id}, 'source_id': source.id, 'source_revision': source.revision,
               'command': command.model_copy(update={'payload': {**command.payload, 'background': False}}).model_dump(mode='json')}
+    kind = 'merge_preview' if command.kind == 'workspace.merge.preview' else 'merge_apply'
+    jobs.require_job_admission(db, actor, kind)
     job = m.Job(department_id=actor.department_id, workspace_id=target.id, requested_by=actor.identity_id,
-                kind='merge_preview' if command.kind == 'workspace.merge.preview' else 'merge_apply',
-                input_fingerprint=snapshot_hash(inputs), input_snapshot=inputs)
+                kind=kind, input_fingerprint=snapshot_hash(inputs), input_snapshot=inputs)
     db.add(job)
     db.flush()
     return {'job': job_record(job)}

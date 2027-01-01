@@ -4677,7 +4677,7 @@ def prepare_why(db, actor, value: s.WhyInput):
                     _WHY_SOURCE_CACHE.pop(source_key, None)
     if source is None:
         cached_at = m.now() if can_cache_why else None
-        source = domain_snapshot(db, workspace)
+        source = domain_snapshot(db, workspace, include_manifest_sources=False)
         if can_cache_why:
             stored = _shallow_snapshot_copy(source)
             event_window = _snapshot_event_window(workspace, source)

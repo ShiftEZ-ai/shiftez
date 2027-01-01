@@ -6,7 +6,7 @@ import json
 import pytest
 
 from .test_leave_disclosure import setting
-from .test_planner_why import why
+from .test_planner_why import why, why_snapshot
 
 
 START, END = '2026-10-04T08:00:00+02:00', '2026-10-04T12:00:00+02:00'
@@ -168,7 +168,7 @@ def test_why_distinguishes_incomplete_quota_evidence_from_a_complete_refusal(h, 
         checked = evaluate(source)
         assert not checked['quota_report']['complete']
         assert any(f['code'] == 'QUOTA_CONTEXT_MISSING' for f in finding_observations(checked))
-    monkeypatch.setattr(staffing, 'domain_snapshot', lambda *_: source)
+    monkeypatch.setattr(staffing, 'domain_snapshot', why_snapshot(source))
 
     observed = []
     if case in {'missing-shortlist', 'missing-exact'}:
@@ -244,7 +244,7 @@ def test_runner_up_cannot_trade_an_existing_capability_gap_for_a_new_one(h, monk
     unsafe_gaps = {finding['detail']['capability_id']: finding['detail']
                    for finding in finding_observations(evaluate(unsafe_trial)) if finding['code'] == 'CAPABILITY_GAP'}
     assert unsafe_gaps[first]['available'] == 0 and unsafe_gaps[second]['available'] == 1
-    monkeypatch.setattr(staffing, 'domain_snapshot', lambda *_: source)
+    monkeypatch.setattr(staffing, 'domain_snapshot', why_snapshot(source))
 
     session = why(h, w, [shift['id']], person_id=selected, runner_up=True)['sessions'][0]
 

@@ -12,6 +12,14 @@ from packages.contracts.schemas import CATALOGUE_SCHEMAS
 PATH = '/api/planner/why'
 
 
+def why_snapshot(source):
+    def snapshot(db, workspace, *, include_manifest_sources):
+        assert include_manifest_sources is False
+        return {**source, 'input_manifest': {**source['input_manifest'], 'sources': {}}}
+
+    return snapshot
+
+
 def why(h, w, shift_ids, role='coordinator', status=200, **extra):
     response = h.client(role).post(PATH, json={'workspace_id': w['id'], 'expected_revision': w['revision'], 'shift_ids': shift_ids, **extra})
     assert response.status_code == status, response.text
@@ -201,6 +209,60 @@ def kept_answers(monkeypatch):
     monkeypatch.setattr(staffing, '_WHY_SOURCE_CACHE', {})
     monkeypatch.setattr(staffing, '_WHY_RESULT_CACHE', {})
     return staffing._WHY_RESULT_CACHE
+
+
+@pytest.mark.parametrize('published', [False, True])
+def test_why_keeps_full_fingerprint_and_answers_without_source_records(h, kept_answers, monkeypatch, published):
+    from apps.api.services import staffing
+    from apps.api.snapshots import domain_snapshot
+    from .clock_support import freeze_clock
+
+    person, other = h.seed['people'][:2]
+    placed = h.shift(h.workspace(), people=[person])
+    workspace = placed['workspace']
+    if published:
+        workspace = h.publish(workspace)['workspace']
+    shifts = [placed['shift_id']]
+    freeze_clock(monkeypatch)
+
+    def answers():
+        return why(h, workspace, shifts), why(h, workspace, shifts, person_id=person, runner_up=True)
+
+    def full_snapshot(db, workspace, *, include_manifest_sources):
+        assert include_manifest_sources is False
+        return domain_snapshot(db, workspace)
+
+    with monkeypatch.context() as reference:
+        reference.setattr(staffing, '_WHY_SOURCE_CACHE', {})
+        reference.setattr(staffing, '_WHY_RESULT_CACHE', {})
+        reference.setattr(staffing, 'domain_snapshot', full_snapshot)
+        expected = answers()
+        [entry] = staffing._WHY_SOURCE_CACHE.values()
+        manifest = entry['source']['input_manifest']
+        assert manifest['sources']
+
+    session, comparison = answers()
+    assert (session, comparison) == expected
+    assert session['source_fingerprint'] == manifest['token']
+    assert comparison['sessions'][0]['runner_up']
+    assert comparison['sessions'][0]['rows'][0]['effect']
+    [entry] = staffing._WHY_SOURCE_CACHE.values()
+    assert entry['source']['input_manifest'] == {**manifest, 'sources': {}}
+    assert entry['base_index']['fast']['input_manifest']['sources'] == {}
+    assert len(kept_answers) == 2
+
+    if not published:
+        def group(answer):
+            return next(row['group'] for row in answer['sessions'][0]['rows'] if row['person_id'] == other)
+
+        assert group(session) == 'free'
+        h.command('coordinator', 'availability.record', {
+            'person_id': other, 'kind': 'recorded_leave', 'start': '2026-10-04T00:00:00+02:00',
+            'end': '2026-10-05T00:00:00+02:00', 'private_reason': 'Synthetic leave'})
+        changed = why(h, workspace, shifts)
+        assert group(changed) == 'unavailable'
+        assert changed['source_fingerprint'] != session['source_fingerprint']
+        assert changed['source_fingerprint'] == h.snapshot(workspace)['fingerprint']
 
 
 def test_why_answers_follow_name_changes(h, kept_answers):
@@ -592,7 +654,7 @@ def test_person_runner_up_is_the_best_session_alternative(h, monkeypatch, assign
     shift = source['shifts'][0]
     source['wishes'] = [{'id': 'want-on', 'person_id': c, 'kind': 'prefer_on', 'first_day': '2026-10-04',
                          'last_day': '2026-10-04', 'weight': 1}]
-    monkeypatch.setattr(staffing, 'domain_snapshot', lambda *_: source)
+    monkeypatch.setattr(staffing, 'domain_snapshot', why_snapshot(source))
     # Independently score each actual replacement, including its global normalization.
     scores = {}
     for pid in (a, b, c):
@@ -627,7 +689,7 @@ def test_runner_up_never_offers_an_ineligible_person(h, monkeypatch, block):
                                        'end': shift['end'], 'kind': 'recorded_leave'})
     source['wishes'] = [{'id': 'want-on', 'person_id': c, 'kind': 'prefer_on', 'first_day': '2026-10-04',
                          'last_day': '2026-10-04', 'weight': 1}]
-    monkeypatch.setattr(staffing, 'domain_snapshot', lambda *_: source)
+    monkeypatch.setattr(staffing, 'domain_snapshot', why_snapshot(source))
     session = why(h, w, [shift['id']], person_id=a, runner_up=True)['sessions'][0]
     assert session['score_status'] == 'complete'
     assert session['runner_up']['person_id'] == (c if block == 'selected' else b)
@@ -642,7 +704,7 @@ def test_why_equal_loads_use_per_session_shuffle(h, monkeypatch):
     source = h.snapshot(workspace)
     for pid, name in zip(sorted(candidates), ('Zulu', 'Alpha')):
         source['people'][pid]['display_name'] = name
-    monkeypatch.setattr(staffing, 'domain_snapshot', lambda *_: source)
+    monkeypatch.setattr(staffing, 'domain_snapshot', why_snapshot(source))
     session = why(h, workspace, [source['shifts'][0]['id']])['sessions'][0]
     free = [row for row in session['rows'] if row['group'] == 'free']
     assert [row['person_id'] for row in free] == sorted(
@@ -657,7 +719,7 @@ def test_runner_up_ties_are_stable_and_absence_is_explicit(h, monkeypatch):
     a, b, c = h.seed['people'][:3]
     w = h.shift(h.workspace(), people=[a])['workspace']
     source = h.snapshot(w)
-    monkeypatch.setattr(staffing, 'domain_snapshot', lambda *_: source)
+    monkeypatch.setattr(staffing, 'domain_snapshot', why_snapshot(source))
     sid = source['shifts'][0]['id']
     session = why(h, w, [sid], person_id=a, runner_up=True)['sessions'][0]
     assert session['runner_up']['person_id'] == min(b, c)
@@ -667,6 +729,7 @@ def test_runner_up_ties_are_stable_and_absence_is_explicit(h, monkeypatch):
         db.get(m.Organisation, h.seed['organisation_id']).input_revision += 1
     w = h.refresh_draft_baseline(w)
     source = h.snapshot(w)
+    monkeypatch.setattr(staffing, 'domain_snapshot', why_snapshot(source))
     session = why(h, w, [sid], person_id=a, runner_up=True)['sessions'][0]
     assert session['runner_up'] is None and session['score_status'] == 'complete'
 
@@ -801,7 +864,7 @@ def why_department_scale(scale_harness):
         pid = h.seed['people'][0]
         target['participants'] = [{'id': h.seed['people'][1], 'person_id': pid, 'shift_id': target['id'],
                                    'start': target['start'], 'end': target['end'], 'participation': 'staff'}]
-        monkeypatch.setattr(staffing, 'domain_snapshot', lambda *_: data)
+        monkeypatch.setattr(staffing, 'domain_snapshot', why_snapshot(data))
         # Warm the read-only request before measuring it, independent of the worker's earlier tests.
         why(h, w, [target['id']], person_id=pid, runner_up=True)
         staffing._WHY_RESULT_CACHE.clear()

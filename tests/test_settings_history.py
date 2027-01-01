@@ -1347,6 +1347,80 @@ def test_a_unique_score_change_keeps_undo_below_a_full_batch_of_swaps(on_each, m
         assert undo and undo['latest'] and undo['payload']['version_id'] == ids[0]
 
 
+def swap_saves(h, count, start):
+    """Bulk-write consecutive swap-only snapshots, preserving the department settings at each save."""
+    from apps.api.services.common import record
+    with transaction(h.app.state.engine, write=True) as db:
+        department = db.get(m.Department, h.seed['department_id'])
+        rows = []
+        for n in range(count):
+            department.revision += 1
+            department.swap_open_offer_cap = 11 + n % 2
+            rows.append({'department_id': department.id, 'actor_id': h.seed['identities']['admin'], 'reason': REASON,
+                         'kind': 'department_settings', 'object_id': department.id, 'object_revision': department.revision,
+                         'snapshot': json.loads(json.dumps(record(department), default=str)), 'created_at': start + timedelta(minutes=n)})
+        db.execute(insert(m.DefinitionHistory), rows)
+
+
+@pytest.mark.parametrize('section', ['auto_schedule', 'display'])
+@pytest.mark.parametrize('count,step', [(50, 1), (101, 0), (151, -1)])
+def test_repeated_change_keeps_undo_across_full_pages_of_swaps(on_each, section, count, step):
+    h, start = on_each, datetime(2026, 1, 5, 9, tzinfo=UTC)
+    ids = restorable_saves(h, section, [20, 21, 20, 21], [start + timedelta(minutes=n * step) for n in range(4)])
+    swap_saves(h, count, start + timedelta(hours=1))
+    cursor = None
+    for offset in range(0, count, 50):
+        limit = min(count - offset, 50)
+        page = h.get('admin', f'{PATH}?limit={limit}' + (f'&cursor={cursor}' if cursor else ''))
+        assert len(page['entries']) == limit
+        assert all('swap_open_offer_cap' in said(row) for row in page['entries'])
+        cursor = page['next_cursor']
+        assert cursor
+    page = h.get('admin', f'{PATH}?limit=1&cursor={cursor}')
+    latest, = page['entries']
+    undo = latest.get('undo')
+    assert undo and undo['latest'] and undo['payload']['version_id'] == ids[2]
+    assert latest_offers(h, section) == [undo, undo]  # includes the older, id-only cursor format
+    middle = h.get('admin', f"{PATH}?limit=1&cursor={page['next_cursor']}")
+    older, = entries(h, limit=1, cursor=middle['next_cursor'])
+    assert said(older) == said(latest) and 'undo' not in older
+
+
+def test_score_undo_survives_pages_that_scan_only_unrelated_saves(h, monkeypatch):
+    monkeypatch.setattr(settings_history, 'SCAN', 20)
+    start = datetime(2026, 1, 5, 9, tzinfo=UTC)
+    ids = restorable_saves(h, 'auto_schedule', [20, 21, 20, 21], [start] * 4)
+    swap_saves(h, 60, start + timedelta(hours=1))
+    cursor = None
+    for cap in (13, 14, 15):
+        page = h.get('admin', f'{PATH}?section=auto_schedule' + (f'&cursor={cursor}' if cursor else ''))
+        cursor = page['next_cursor']
+        assert not page['entries'] and cursor
+        save(h, swap_open_offer_cap=cap)  # neither consuming nor appending a swap changes the latest score
+    latest, middle, older, *_ = entries(h, section='auto_schedule', cursor=cursor)
+    assert latest['undo']['latest'] and latest['undo']['payload']['version_id'] == ids[2]
+    assert not middle['undo']['latest'] and 'undo' not in older
+    # An id alone cannot prove the same transition beyond the scan budget was the latest one.
+    jumped, = entries(h, section='auto_schedule', limit=1, cursor=on_from({0: older['id']}))
+    assert jumped['id'] == older['id'] and 'undo' not in jumped
+
+
+def test_score_cursor_cannot_give_undo_to_an_older_repeat_after_a_jump_or_a_new_save(h):
+    start = datetime(2026, 1, 5, 9, tzinfo=UTC)
+    restorable_saves(h, 'auto_schedule', [20, 21, 20, 21], [start] * 4)
+    swap_saves(h, 1, start + timedelta(hours=1))
+    cursor = h.get('admin', f'{PATH}?limit=1')['next_cursor']
+    latest, _, older = entries(h, cursor=cursor, limit=3)
+    assert latest['undo']['latest'] and said(latest) == said(older)
+    moved = cursor.replace(latest['id'], older['id'])
+    jumped, = entries(h, cursor=moved, limit=1)
+    assert jumped['id'] == older['id'] and 'undo' not in jumped
+    for weight in (20, 21):
+        write(h, 'auto_schedule', weight)
+    stale, = entries(h, cursor=cursor, limit=1)
+    assert stale['id'] == latest['id'] and 'undo' not in stale
+
+
 @pytest.mark.parametrize('section', ['display', 'auto_schedule'])
 def test_undo_brings_back_what_the_latest_save_found_when_its_value_was_there_before(on_each, section):
     """80, 90, then 70 others; the clock a day back; 85, then 90 again. By the clock the first 90 is the nearer one."""

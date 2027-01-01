@@ -4,7 +4,7 @@
  *  alone (urgent) or with the others (routine). The contract is mapped once, in published_changes_api.ts. */
 import {issueList,allRows} from './issue_marker.js';
 import {findingNumbers} from './findings.js';
-import {bidi,type Child,keepSections,el,icon,button,iconButton,withIcon,note,unavailableNote,notify,badge,statusBadge,armed,plural,formatDay,formatTime,formatDutySpan,toLocal,reportError,needText,emptyLine,alive,departmentToday} from './dom.js';
+import {bidi,distinct,type Child,keepSections,el,icon,button,iconButton,withIcon,note,unavailableNote,notify,badge,statusBadge,armed,plural,formatDay,formatTime,formatDutySpan,toLocal,reportError,needText,emptyLine,alive,departmentToday} from './dom.js';
 import {ApiError,onSessionReset,ownChange,readOutcome,outcomeData,sessionChanged} from './api.js';
 import {openPicker} from './picker.js';
 import {dockPanel,type Dock} from './side_panel.js';
@@ -577,7 +577,7 @@ export function publishedSession(dock:Dock,s:Row,pub:string,hooks:PublishedHooks
 /** maintenance `change_diff`: each changed session before and after (null: added or removed), and the week to open. */
 export type ChangeDiff={base_publication_id?:string|null;first_changed_date?:string|null;review_week_start?:string|null;
   /** `changes`: the change(s) behind the session (ME-26), with the coordinator's reason (Sick, Leave…). */
-  sessions?:{before?:Row|null;after?:Row|null;changes?:Pick<PublishedChange,'kind'|'absence_reason'|'records_absence'|'session_changed'>[];
+  sessions?:{before?:Row|null;after?:Row|null;changes?:Pick<PublishedChange,'kind'|'assignment_id'|'absence_reason'|'records_absence'|'session_changed'>[];
     /** Of an archived rota that is changed before it comes back: people have worked this day already. */worked?:boolean}[]};
 /** ME-26: the sessions an amendment changes, ringed on its grid: whoever joins them, or the open place they leave. */
 export function markDiff(root:HTMLElement,diff:ChangeDiff|null|undefined){
@@ -592,25 +592,36 @@ export function markDiff(root:HTMLElement,diff:ChangeDiff|null|undefined){
  *  duty and place, who was on it and who is now. Null when nothing is listed. */
 export function changedSessions(diff:ChangeDiff|null|undefined,h:{zone:string;name:(id:string)=>string;place:(s:Row)=>string}):HTMLElement|null{
   const rows=(diff?.sessions||[]).filter(x=>x.before||x.after);if(!rows.length)return null;
-  const people=(s?:Row|null)=>((s?.participants||[]) as Row[]).map(p=>h.name(String(p.person_id)));
+  const seats=(s?:Row|null)=>(s?.participants||[]) as Row[];
   const LIMIT=20;
   // SX-17: counted as changes, as Home counts them (one session may carry an absence and its cover).
   const n=rows.reduce((k,r)=>k+Math.max(1,(r.changes||[]).length),0);
   const title=replacementWords().changes;
   return el('section',{class:'span-2 pc-diff','aria-label':title},el('div',{class:'decide-head'},el('h3',{},title),badge(n===rows.length?plural(n,'change'):`${plural(n,'change')} · ${plural(rows.length,'session')}`,'neutral')),
     allRows(rows.map(({before,after,changes,worked})=>()=>{const s=(after||before)!;
-      const was=people(before),now=people(after),gone=was.filter(x=>!now.includes(x)),came=now.filter(x=>!was.includes(x));
+      const was=new Set(seats(before).map(p=>String(p.person_id))),now=new Set(seats(after).map(p=>String(p.person_id)));
+      const labels=new Map(distinct([...new Set([...was,...now])].map(value=>({value,label:h.name(value)}))).map(c=>[c.value,c.label]));
+      const name=(id:string)=>labels.get(id)??h.name(id);
+      const gone=[...was].filter(id=>!now.has(id)),came=[...now].filter(id=>!was.has(id));
       // Who leads, when that changed: the approver decides it too.
-      const lead=(row?:Row|null)=>((row?.participants||[]) as Row[]).filter(p=>p.team_lead).map(p=>h.name(String(p.person_id))).sort(),
+      const lead=(row?:Row|null)=>seats(row).filter(p=>p.team_lead).map(p=>name(String(p.person_id))).sort(),
         leads:Child[]=before&&after&&!after.cancelled&&lead(before).join('\0')!==lead(after).join('\0')?[' · Team lead: ',...names(lead(after),'nobody'),', was ',...names(lead(before),'nobody')]:[];
       // Who supervises somebody who joins the session, or whose supervisor changed: the approver decides the pair too.
-      const led=(row?:Row|null)=>new Map(((row?.participants||[]) as Row[]).map(p=>[String(p.person_id),String(p.supervisor_person_id||'')])),had=led(before),
+      const led=(row?:Row|null)=>new Map(seats(row).map(p=>[String(p.person_id),String(p.supervisor_person_id||'')])),had=led(before),
         links=after&&!after.cancelled?[...led(after)].filter(([id,now])=>!!before&&(had.has(id)?had.get(id)!==now:!!now)).map(([id,now]):Child[]=>now
-          ?[bidi(h.name(id)),': supervised by ',bidi(h.name(now)),...(had.get(id)?[', was ',bidi(h.name(had.get(id)!))]:[])]:[bidi(h.name(id)),': no named supervisor, was ',bidi(h.name(had.get(id)!))]):[];
-      const what:Child[]=!before?['Added session']:!after||after.cancelled||after.closed&&!before.closed?['Closes the session']:gone.length||came.length?[...names(gone,'Open place'),' → ',...names(came,'open place')]:[links.length?'Supervision changed':leads.length?'Team lead changed':'Changed'];
-      // Why, as the coordinator gave it (Sick, Leave…), beside who left, as the change list says it.
-      const why=[...new Set((changes||[]).map(c=>c.kind==='replace'?replacementSummary(c):absenceWords(c.absence_reason).toLowerCase()).filter(Boolean))].join(', ');
-      return el('li',{},needText([...what,why?el('span',{class:'muted'},` · ${why}`):'',leads.length?el('span',{class:'muted'},...leads):'',...links.map(words=>el('span',{class:'muted'},' · ',...words)),...(worked?[' ',badge('Already worked','warn')]:[])],`${sessionWhen(s,h.zone)} · ${String(s.type_snapshot?.name||'Session')} · ${h.place(s)}`),(changes||[]).some(c=>c.session_changed)?changedSince():'');}),LIMIT,'home-needs-list pc-changes'));
+          ?[bidi(name(id)),': supervised by ',bidi(name(now)),...(had.get(id)?[', was ',bidi(name(had.get(id)!))]:[])]:[bidi(name(id)),': no named supervisor, was ',bidi(name(had.get(id)!))]):[];
+      const what:Child[]=!before?['Added session']:!after||after.cancelled||after.closed&&!before.closed?['Closes the session']:gone.length||came.length?[...names(gone.map(name),'Open place'),' → ',...names(came.map(name),'open place')]:[links.length?'Supervision changed':leads.length?'Team lead changed':'Changed'];
+      // Submission copies seats to new IDs. Only the issued assignment identifies who left.
+      const issued=new Map(seats(before).map(p=>[p.id,String(p.person_id)]));
+      const why=(changes||[]).map(c=>{
+        const text=c.kind==='replace'?replacementSummary(c):absenceWords(c.absence_reason).toLowerCase();
+        if(!text)return '';
+        const old=c.kind==='replace'&&c.assignment_id&&issued.get(c.assignment_id);
+        // Legacy facts without a matching assignment stay at session level.
+        const who=old&&(gone.length!==1||gone[0]!==old)?[bidi(name(old)),': ']:[];
+        return el('span',{class:'muted'},' · ',...who,bidi(text));
+      });
+      return el('li',{},needText([...what,...why,leads.length?el('span',{class:'muted'},...leads):'',...links.map(words=>el('span',{class:'muted'},' · ',...words)),...(worked?[' ',badge('Already worked','warn')]:[])],`${sessionWhen(s,h.zone)} · ${String(s.type_snapshot?.name||'Session')} · ${h.place(s)}`),(changes||[]).some(c=>c.session_changed)?changedSince():'');}),LIMIT,'home-needs-list pc-changes'));
 }
 /** On a change that went on after another one of this rota was published: for its planner before sending, for the approver
  *  before deciding. */

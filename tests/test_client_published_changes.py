@@ -354,6 +354,37 @@ assert.equal(document.querySelector('[aria-label="What must be fixed before send
 """)
 
 
+def test_the_approver_reads_each_replacement_outcome_by_issued_assignment(client_modules):
+    from tests.test_client_read_recovery import run as run_with_dom
+    run_with_dom(client_modules, r"""
+const m=await mod('published_changes.js');
+const at={start:'2026-10-04T08:00:00Z',end:'2026-10-04T12:00:00Z'};
+const before={...at,id:'issued',participants:[{id:'one',person_id:'b'},{id:'two',person_id:'a'}]};
+const after={...at,id:'candidate',participants:[{id:'three',person_id:'c'},{id:'four',person_id:'d'}]};
+const sick={kind:'replace',assignment_id:'two',records_absence:true,absence_reason:'sick'};
+const handover={kind:'replace',assignment_id:'one',records_absence:false};
+const words=(changes,name=id=>id.toUpperCase())=>m.changedSessions({sessions:[{before,after,changes}]},
+  {zone:'UTC',name,place:()=>'Room'}).querySelector('li').textContent;
+const mixed=words([sick,handover]);
+assert.match(mixed,/A: Absence will be recorded · sick/);
+assert.match(mixed,/B: No new absence will be recorded/);
+const same=words([{...sick,assignment_id:'one'},sick]);
+assert.match(same,/A: Absence will be recorded · sick/);
+assert.match(same,/B: Absence will be recorded · sick/);
+const hidden=words([{...sick,absence_reason:undefined},handover]);
+assert.match(hidden,/A: Absence will be recorded/);
+assert.doesNotMatch(hidden,/sick|other/);
+const legacy=words([{...sick,assignment_id:undefined},{...handover,assignment_id:'stale'}]);
+assert.match(legacy,/Absence will be recorded · sick/);
+assert.doesNotMatch(legacy,/[AB]: /);
+document.documentElement.lang='ar';
+const tied=words([sick,handover],id=>id==='d'?'د':'نور');
+assert.match(tied,/نور · 1: سيُسجّل الغياب · مرض/);
+assert.match(tied,/نور · 2: لن يُسجّل غياب جديد/);
+assert.match(tied,/نور · 2, نور · 1 → نور · 3, د/);
+""")
+
+
 def test_the_approver_reads_who_supervises_somebody_who_joins(client_modules):
     """Somebody takes a trainee's duty: whom they are named to there is part of what the approver decides."""
     from tests.test_client_read_recovery import run as run_with_dom

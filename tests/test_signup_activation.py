@@ -44,7 +44,10 @@ def signup(h, tmp_path, monkeypatch):
 
 def add_plan(h):
     with transaction(h.app.state.engine, write=True) as db:
-        db.add(m.BillingPlan(**PLAN))
+        plan = m.BillingPlan(**PLAN)
+        db.add(plan)
+        db.flush()
+        return plan.id
 
 
 def token_from(h):
@@ -65,7 +68,15 @@ def test_public_policy_is_available_only_with_a_trial_and_complete_configuration
     assert client.get(POLICY).json() == {"available": False}
     refused = client.post(REQUEST, json=SIGNUP)
     assert refused.status_code == 409 and refused.json()["error"]["code"] == "TRIAL_UNAVAILABLE"
+    selected = add_plan(h)
+    assert client.get(POLICY).json() == PUBLISHED
     add_plan(h)
+    for choice in (None, m.uid()):
+        client = signup(signup_trial_plan_id=choice)
+        assert client.get(POLICY).json() == {"available": False}
+        refused = client.post(REQUEST, json=SIGNUP)
+        assert refused.status_code == 409 and refused.json()["error"]["code"] == "TRIAL_UNAVAILABLE"
+    client = signup(signup_trial_plan_id=selected)
     assert client.get(POLICY).json() == PUBLISHED
     for changes in ({"signup_terms_url": ""}, {"identity_users_file": ""}, {"signup_sender_address": ""}):
         before = h.settings
@@ -138,7 +149,10 @@ def test_stale_consent_cannot_promote_or_be_silently_refreshed(h, signup):
     assert client.post(VERIFY, json={"token": token_from(h)}).status_code == 200
 
 
-def test_in_flight_and_failed_mail_never_report_success_and_retry_rotates_secret(h, signup, monkeypatch, caplog):
+@pytest.mark.parametrize("change_offer", [False, True], ids=["unchanged-trial", "changed-trial"])
+def test_in_flight_and_failed_mail_never_report_success_and_retry_rotates_secret(
+    h, signup, monkeypatch, caplog, change_offer,
+):
     add_plan(h)
     client = signup()
     overlaps = []
@@ -146,6 +160,9 @@ def test_in_flight_and_failed_mail_never_report_success_and_retry_rotates_secret
     def sending(db, delivery, message, *args):
         h.mail.append(message)
         if len(h.mail) == 1:
+            if change_offer:
+                with transaction(h.app.state.engine, write=True) as session:
+                    session.scalars(select(m.BillingPlan)).one().price_minor += 1
             # A second request arrives while this one's SMTP call has not returned.
             overlaps.append(anonymous(h).post(REQUEST, json=SIGNUP))
             raise RuntimeError(message.get_content())
@@ -158,6 +175,10 @@ def test_in_flight_and_failed_mail_never_report_success_and_retry_rotates_secret
         assert response.status_code == 503 and response.json()["error"]["code"] == "SIGNUP_DELIVERY_UNAVAILABLE"
         assert failed_token not in response.text
     assert len(overlaps) == len(h.mail) == 1 and failed_token not in caplog.text
+    with transaction(h.app.state.engine) as db:
+        row = db.scalars(select(m.OrganisationSignup)).one()
+        assert row.status == "pending" and row.token_hash == digest(failed_token)
+        assert row.trial_terms["price_minor"] == PLAN["price_minor"]
     assert client.post(VERIFY, json={"token": failed_token}).status_code == 503
     freeze_clock(monkeypatch, m.now() + timedelta(seconds=s.EmailSettings().retry_base_seconds))
     retry = client.post(REQUEST, json=SIGNUP)

@@ -313,6 +313,7 @@ FORMATS_BY_WRITER = {
     "contracts/schemas:BRANDING_IMAGE_FORMATS": platform("Installation artwork"),
     "contracts/schemas:DIAGNOSTICS_EXPORT_FORMATS": scoped("workspaces"),
     "api/services/branding:IMAGE_FORMATS": platform("Installation artwork"),
+    "api/services/continuity_workbook:_FORMAT": scoped("publications"),
     "domain/input_manifest:FORMAT": scoped("workspaces"),
     "domain/solver_resume:PREPARATION_FORMAT": scoped("jobs"),
     "api/identity_store:_locked:open": platform("Account file lock"),

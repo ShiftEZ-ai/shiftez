@@ -666,6 +666,8 @@ def _xlsx_workbook(sheets, *, tables=False, editable=None, locked_rows=frozenset
                                 if needs_esc(value) is None:
                                     escaped = value
                                 else:
+                                    if editable and _INVALID_XML.search(value):
+                                        raise ValueError(f'Remove unsupported characters from the source for {name}!{col}{index} before exporting.')
                                     escaped = escape(_XSTRING_ESCAPE.sub('_x005F_', _INVALID_XML.sub('\ufffd', value)), {'\r': '&#13;'})
                                 str_cache[value] = escaped
                             if style:

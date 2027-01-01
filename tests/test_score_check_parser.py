@@ -319,6 +319,20 @@ def test_archive_relationship_traversal_and_shared_string_index_are_rejected():
             parser.prepare_score_check_file(data, 'a.xlsx')
 
 
+def test_only_explicit_xlsx_text_can_begin_with_equals_and_formulas_override_cached_strings():
+    data = workbook({'One': {
+        'A1': '=_x005F_x0041_', 'A2': {'t': 's', 'value': 0},
+        'A3': {'t': 's', 'formula': '1', 'value': 0}, 'A4': {'t': 'inlineStr', 'formula': '2'},
+        'A5': {'t': 'str', 'value': '=Ada'}, 'A6': {'value': '=Ada'},
+    }}, shared=['=_x005f_x0041_'])
+    prepared = parser.prepare_score_check_file(data, 'names.xlsx', flat_table=True)
+    assert prepared.cell_values['One!A1'] == prepared.cell_values['One!A2'] == '=_x0041_'
+    assert [(p['cell_ref'], p['value']) for p in prepared.unparsed] == [
+        ('One!A3', '=1'), ('One!A4', '=2'), ('One!A5', '=Ada'), ('One!A6', '=Ada')]
+    csv = parser.prepare_score_check_file(b'Name\n=_x005F_x0041_\n', 'names.csv')
+    assert [p['value'] for p in csv.unparsed] == ['=_x005F_x0041_']
+
+
 def test_csv_formula_and_long_cell_stay_unparsed():
     result = extract('Person,Date,Code\nAlex,2026-11-01,=SUM(1)\nBea,2026-11-02,' + 'X' * 1001)
     assert not result['assignments']

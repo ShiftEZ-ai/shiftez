@@ -83,6 +83,30 @@ def test_download_is_one_filtered_protected_table_with_only_the_input_cells_unlo
     assert review(data, expected) == review(prepared, expected) == book.WorkbookReview((), ())
 
 
+@pytest.mark.parametrize(('name', 'encoded'), [
+    ('Ada', 'Ada'), ('=Ada', '=Ada'), ('A_x0041_', 'A_x005F_x0041_'),
+    ('_x005F_x0041_', '_x005F_x005F_x005F_x0041_'), ('ليلى & 苏', 'ليلى & 苏'),
+])
+def test_exact_assigned_and_covering_names_in_inline_and_shared_text(name, encoded):
+    expected = source(shift(), people={PID: name})
+    data = book.build_workbook(expected)
+    assert cells(data)['G2'] == name
+    assert review(data, expected) == book.WorkbookReview((), ())
+    shared = {'t': 's', 'value': 0}
+    edited = workbook({SHEET: {**cells(data), 'G2': shared, 'I2': 'Absent'}}, shared=[encoded])
+    assert review(edited, expected).edits[0].person_id == PID
+    ordinary = source(shift())
+    values = cells(book.build_workbook(ordinary))
+    edited = workbook({SHEET: {**values, 'H2': shared, 'I2': 'Replace'}}, shared=[encoded])
+    result = book.read_workbook(edited, ordinary, candidates={'cover': (name, None), 'other': ('AA', None)})
+    assert result.edits[0].covering_id == 'cover'
+
+
+def test_unsupported_characters_explain_how_to_correct_the_export():
+    with pytest.raises(ValueError, match='Remove unsupported characters.*G2.*export'):
+        book.build_workbook(source(shift(), people={PID: 'Ada\x01'}))
+
+
 def namesakes():
     duty = shift()
     duty['participants'] = [{**duty['participants'][0], 'person_id': pid, 'id': 'a-' + pid} for pid in ('s', 't')]

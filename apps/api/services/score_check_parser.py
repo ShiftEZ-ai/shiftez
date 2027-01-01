@@ -105,7 +105,7 @@ def _coordinates(value):
     return row, col
 
 
-def _store(prepared, sheet, row, col, value, reason=''):
+def _store(prepared, sheet, row, col, value, reason='', *, literal=False):
     if row > MAX_ROWS or col > MAX_COLUMNS:
         raise ScoreCheckParseError('The spreadsheet has too many rows or columns')
     value = str(value).strip()
@@ -123,7 +123,7 @@ def _store(prepared, sheet, row, col, value, reason=''):
         raise ScoreCheckParseError('The spreadsheet has too many populated cells')
     if prepared.chars > MAX_TEXT_CHARS:
         raise ScoreCheckParseError('The spreadsheet has too much text')
-    if reason or value.startswith('='):
+    if reason or (not literal and value.startswith('=')):
         prepared.unparsed.append({'file_ref': prepared.file_ref,
             'cell_ref': f'{sheet}!{_column(col)}{row}', 'value': value,
             'reason': reason or 'Formula cells are not evaluated; replace with a value'})
@@ -165,6 +165,13 @@ def check_workbook_room(data: bytes, *, extra_bytes: int, total_chars: int):
         raise ScoreCheckParseError('The workbook would be too large after editing')
 
 
+def _xlsx_text(element):
+    # Undo Excel's quoting of a literal _xHHHH_ exactly once per text run.
+    # Never reinterpret the resulting name (e.g. _x0041_) as a character code.
+    return ''.join(re.sub(r'_x005[Ff]_(?=x[0-9a-fA-F]{4}_)', '_', t.text or '')
+                   for t in element.findall('.//{*}t'))
+
+
 def _xlsx(data, prepared, *, times=True, flat_table=False):
     try:
         archive = zipfile.ZipFile(io.BytesIO(data))
@@ -192,7 +199,7 @@ def _xlsx(data, prepared, *, times=True, flat_table=False):
         shared_path = next((targets[r.get('Id')] for r in relationships
                             if r.get('Type', '').endswith('/sharedStrings')), 'xl/sharedStrings.xml')
         if shared_path in archive.namelist():
-            shared = [''.join(t.text or '' for t in el.findall('.//{*}t')) for el in _xml(archive, shared_path)]
+            shared = [_xlsx_text(el) for el in _xml(archive, shared_path)]
         styles_path = next((targets[r.get('Id')] for r in relationships
                             if r.get('Type', '').endswith('/styles')), 'xl/styles.xml')
         date_styles, time_styles, stamp_styles = set(), set(), set()
@@ -239,7 +246,7 @@ def _xlsx(data, prepared, *, times=True, flat_table=False):
             cell_count += len(cells)
             if cell_count > MAX_WORKBOOK_CELLS:
                 raise ScoreCheckParseError('The spreadsheet has too many cells')
-            cell_reasons = {}
+            cell_sources = {}
             for cell in cells:
                 row, col = _coordinates(cell.get('r', ''))
                 kind = cell.get('t', '')
@@ -259,7 +266,7 @@ def _xlsx(data, prepared, *, times=True, flat_table=False):
                     except (ValueError, IndexError) as exc:
                         raise ScoreCheckParseError('Invalid workbook shared string reference') from exc
                 elif kind == 'inlineStr':
-                    raw = ''.join(t.text or '' for t in cell.findall('./{*}is//{*}t'))
+                    raw = ''.join(_xlsx_text(el) for el in cell.findall('./{*}is'))
                 elif kind == 'e':
                     reason = 'Workbook cell contains an error'
                 elif raw and kind in ('', 'n'):
@@ -285,9 +292,10 @@ def _xlsx(data, prepared, *, times=True, flat_table=False):
                                 raise ValueError
                         except (ValueError, OverflowError):
                             reason = 'Unsupported spreadsheet date or time value'
-                _store(prepared, name, row, col, raw, reason)
+                literal = kind in ('s', 'inlineStr') and not reason
+                _store(prepared, name, row, col, raw, reason, literal=literal)
                 if raw:
-                    cell_reasons[row, col] = reason
+                    cell_sources[row, col] = reason, literal
             for merged in worksheet.findall('./{*}mergeCells/{*}mergeCell'):
                 refs = merged.get('ref', '').split(':')
                 if len(refs) == 1 and refs[0]:
@@ -304,11 +312,12 @@ def _xlsx(data, prepared, *, times=True, flat_table=False):
                 value = prepared.sheets[name].get((start_row, start_col))
                 if value is None:
                     continue
-                reason = cell_reasons.get((start_row, start_col), '')
+                reason, literal = cell_sources[start_row, start_col]
                 for row in range(start_row, end_row + 1):
                     for col in range(start_col, end_col + 1):
                         if (row, col) not in prepared.sheets[name]:
-                            _store(prepared, name, row, col, value, reason)
+                            _store(prepared, name, row, col, value, reason, literal=literal)
+                            cell_sources[row, col] = reason, literal
 
 
 def prepare_score_check_file(data: bytes, filename: str, *, file_ref: str | None = None, times: bool = True,

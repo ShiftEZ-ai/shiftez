@@ -88,11 +88,6 @@ def _local(stamp):
     return datetime.fromisoformat(stamp).isoformat(' ', timespec='minutes')
 
 
-def _label(value):
-    value = value.strip()
-    return "'" + value if value.startswith('=') else value
-
-
 def rota_source(source: ScheduleExportPublished, shifts, people, locations, services, timezone: str, *,
                 short_codes: dict[str, str | None] | None = None) -> RotaSource:
     """Supply names and permitted short codes across the authorised roster, not just one session."""
@@ -137,7 +132,7 @@ def rota_source(source: ScheduleExportPublished, shifts, people, locations, serv
                      cells['Services'], status, labels.get(pid, cells['Person']))
             identity = [version, sid, aid, pid, *(dt.isoformat() for dt in (*session, start, end))]
             ref = 'R-' + snapshot_hash(identity)[:24]
-            rows.append(_Row(ref, sid, aid, pid, start, end, tuple(map(_label, fixed)), locked))
+            rows.append(_Row(ref, sid, aid, pid, start, end, tuple(map(str.strip, fixed)), locked))
     if len({row.reference for row in rows}) != len(rows):
         raise ValueError('The published rota contains duplicate references.')
     rows.sort(key=lambda r: (r.start, r.shift_id, r.reference))
@@ -209,7 +204,8 @@ def _proposal(line, original, duplicates, index):
     def problem(code, message):
         return Problem(number, code, message)
 
-    if line['problems']:
+    action = cells.get(len(_FIXED) + 1, '').casefold()
+    if line['problems'] or action.startswith('='):
         return problem('invalid_cell', 'Replace formulas and cell errors with values.')
     if max(cells) > _REFERENCE:
         return problem('unsupported_column', 'Only Covering and Action can be edited.')
@@ -220,7 +216,6 @@ def _proposal(line, original, duplicates, index):
     if _fixed(cells) != original.fixed:
         return problem('changed_source', 'Restore the published cells. Only Covering and Action can be edited.')
     covering = cells.get(len(_FIXED), '')
-    action = cells.get(len(_FIXED) + 1, '').casefold()
     if not covering and not action:
         return None
     if original.locked:

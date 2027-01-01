@@ -65,6 +65,18 @@ def test_mixed_export_preserves_each_available_nominal_boundary_and_effective_da
     assert data == frozen
 
 
+def test_export_includes_exact_fte_only_for_reports_with_a_recorded_factor():
+    legacy = {'proration': {'status': 'prorated', 'numerator': 5, 'denominator': 1}}
+    assert export(report(legacy))[0] == BASE + CALCULATION + EXPLICIT
+    data = report(legacy, {'proration': {'status': 'prorated', 'fte_factor': '2/3'}},
+                  {'proration': {'status': 'zero', 'fte_factor': '0'}}, {})
+    frozen = copy.deepcopy(data)
+    header, rows = export(data)
+    assert header == BASE + CALCULATION + EXPLICIT + ['proration_fte_factor']
+    assert [row['proration_fte_factor'] for row in rows] == ['', '2/3', '0', '']
+    assert data == frozen
+
+
 def test_only_a_line_whose_days_another_took_over_names_the_days_it_kept():
     from tests.test_freed_days import EVERY
 

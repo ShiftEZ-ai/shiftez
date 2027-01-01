@@ -2270,9 +2270,19 @@ def fte_factor_text(proration):
     return f" × {proration['fte_factor']} FTE" if 'fte_factor' in proration else ''
 
 
-def explicit_display(actual, proration, metric):
+def proration_steps(proration, adjustment, final_amount=None):
+    """Use the recorded result of rounding, before any duty adjustment (including a floor at zero)."""
+    if not adjustment or adjustment['mode'] == 'skip':
+        return proration['amount'], ''
+    if final_amount is None:
+        final_amount = proration['amount']
+    return adjustment['amount_before'], f", then adjusted to {final_amount:g} for other duties"
+
+
+def explicit_display(actual, proration, metric, adjustment):
     """The row text under an explicit policy: the effective amount and, when prorated, the arithmetic behind it."""
     amount = proration['amount']
+    rounded, change = proration_steps(proration, adjustment)
     text = f"{actual:g} of {'exactly ' if proration.get('workload_mode') == 'exact' else ''}{amount:g}"
     days = f"{proration['working_days']} of {proration['full_working_days']} days"
     if proration.get('planned_days') is not None:
@@ -2294,11 +2304,10 @@ def explicit_display(actual, proration, metric):
         if metric == 'session_units':
             quantum = Fraction(str(proration.get('session_unit_quantum', 1)))
             unit_note = f" session units (increments of {float(quantum):g})"
-        text += f" (prorated: {days}, {formula} = {value}, {rounding} {amount:g}{unit_note})"
-    elif proration['status'] == 'zero':
-        text += f" (no counted days: {days})"
+        text += f" (prorated: {days}, {formula} = {value}, {rounding} {rounded:g}{unit_note}{change})"
     else:
-        text += f" ({proration['status']}, {days})"
+        basis = f"no counted days: {days}" if proration['status'] == 'zero' else f"{proration['status']}, {days}"
+        text += f" ({basis}, {rounded:g}{change})" if change else f" ({basis})"
     return text
 
 
@@ -2723,7 +2732,7 @@ def evaluate_quotas(data, add, ancestor_ids, exception_for, *, policy_ids=None, 
             row['display'] = f"{row['actual']:g} of {shown_amount:g}"
             if proration and proration.get('status') is not None:
                 row['proration'] = proration
-                row['display'] = explicit_display(row['actual'], proration, metric)
+                row['display'] = explicit_display(row['actual'], proration, metric, adjustment)
             elif proration:
                 row['proration'] = proration
                 days = f"{proration['working_days']} of {proration['full_working_days']} days"
@@ -2755,8 +2764,10 @@ def evaluate_quotas(data, add, ancestor_ids, exception_for, *, policy_ids=None, 
                                        f"Schedule {decision['shortfall']:g} more now.")
             if adjustment is not None:
                 row['adjustment'] = adjustment
-                row['display'] = (f"{row['actual']:g} (number not applied: other duties this period)" if adjustment['mode'] == 'skip' else
-                                  f"{row['display']} (changed from {adjustment['amount_before']:g} by other duties this period)")
+                if adjustment['mode'] == 'skip':
+                    row['display'] = f"{row['actual']:g} (number not applied: other duties this period)"
+                elif not proration or proration.get('status') is None:
+                    row['display'] += f" (changed from {adjustment['amount_before']:g} by other duties this period)"
             if calculation is not None:
                 row['target_calculation'] = calculation
             if comparison == 'target' or state not in {"met", "unresolved"}:
@@ -2870,6 +2881,8 @@ def quota_csv(report, publication_id, sequence):
     # Explicit-policy provenance, the same values the row and its finding carry; absent rows keep the legacy columns.
     explicit = any((row.get('proration') or {}).get('status') is not None for row in report['rows'])
     proration_columns = EXPLICIT_PRORATION_COLUMNS if explicit else ()
+    if explicit and any((row.get('proration') or {}).get('fte_factor') is not None for row in report['rows']):
+        proration_columns += ('fte_factor',)
     decision_columns = ('mode', 'source', 'required_now', 'carryover_remaining', 'remaining_tail_capacity',
                         'pacing_min', 'code', 'shortfall') if any(
         (r.get('proration') or {}).get('window') for r in report['rows']) else ()

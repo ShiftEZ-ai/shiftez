@@ -1,5 +1,5 @@
 import {el, note, badge, icon, dateUnits, formatDate,emptyLine} from './dom.js';
-import {prorated,prorationCalculation} from './findings.js';
+import {prorated,prorationCalculation,type QuotaAdjustment} from './findings.js';
 import type {QuotaProration} from './generated.js';
 import {dataTable} from './table_view.js';
 import {lastIncludedDate} from './date_picker.js';
@@ -12,6 +12,7 @@ export interface QuotaRow {
   target_calculation?:{default_amount:number;reference_days:number;department_days:number;calculated_amount:number;rounding:string;override_amount?:number;override_reason?:string};
   /** The server's working-day proration of this amount (quotas.py), shown as it was calculated. */
   proration?:QuotaProration|null;
+  adjustment?:QuotaAdjustment;
   difference:number; status:string; severity:string; overtime:string;
   /** The duty types the quota counts (none: every type). */assignment_type_ids?:string[];
   /** The rule's line the amount comes from (none: the rule's own number), and what the line asks for. */
@@ -31,7 +32,7 @@ export function quotaPanel(report:QuotaReport, fresh=true, id='quotas'):HTMLElem
   if(!report.complete)panel.append(note('This calculation is incomplete. Targets and limits cannot yet be confirmed.','error'));
   if(report.empty_policy_ids?.length)panel.append(note(report.empty_policy_ids.length===1?'One target or limit applies to nobody in its period, so it was not checked.':`${report.empty_policy_ids.length} targets or limits apply to nobody in their period, so they were not checked.`,'warning'));
   const result=(r:QuotaRow)=>r.status.replaceAll('_',' ');
-  const calc=(r:QuotaRow)=>r.target_calculation?`${r.target_calculation.default_amount} per ${r.target_calculation.reference_days} days × ${r.target_calculation.department_days} departmental days = ${r.target_calculation.calculated_amount}${r.target_calculation.override_amount!==undefined?' → adjusted to '+r.target_calculation.override_amount+(r.target_calculation.override_reason?' · '+r.target_calculation.override_reason:''):''}`:r.proration?prorationCalculation(r.proration):'Fixed amount';
+  const calc=(r:QuotaRow)=>r.target_calculation?`${r.target_calculation.default_amount} per ${r.target_calculation.reference_days} days × ${r.target_calculation.department_days} departmental days = ${r.target_calculation.calculated_amount}${r.target_calculation.override_amount!==undefined?' → adjusted to '+r.target_calculation.override_amount+(r.target_calculation.override_reason?' · '+r.target_calculation.override_reason:''):''}`:r.proration?prorationCalculation(r.proration,r.adjustment):'Fixed amount';
   const calculation=(r:QuotaRow)=>{
     const p=r.proration;
     if(!p?.status)return calc(r);

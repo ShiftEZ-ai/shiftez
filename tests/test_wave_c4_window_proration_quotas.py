@@ -188,6 +188,37 @@ def test_fix_list_includes_the_contract_fraction(bounds):
     assert row['proration']['fte_factor'] == '1/2'
 
 
+@pytest.mark.parametrize('amount,raw', [(10, '5.0'), (9, '4.5')])
+def test_duty_offset_follows_fte_rounding_on_the_row_and_fix_list(amount, raw):
+    from tests.test_exact_workload_proration import csv_records
+
+    data = rota(planned=7, duties=[0], placed=[0], amount=amount, adjust_mode='offset',
+                adjust_by=-1, adjust_weekdays=[6],
+                fte_periods=[{'starts_on': on(0), 'ends_on': on(7), 'fte_ratio': .5}])
+    checked = evaluate(data)
+    [row] = checked['quota_report']['rows']
+    assert row['adjustment'] == {'mode': 'offset', 'amount_before': 5}
+    assert row['amount'] == row['proration']['effective_minimum'] == required_quota_amount(row) == 4
+    result = 'rounded up to 5, then adjusted to 4 for other duties'
+    assert f'{amount} × 5 / 5 × 1/2 FTE = {raw}, {result}' in row['display']
+    assert f'{amount} × 5 / 5 working days × 1/2 FTE, {result}.' in explanation(data, checked)
+    [record] = csv_records(checked)
+    assert record['proration_fte_factor'] == '1/2'
+    assert float(record['proration_amount']) == float(record['amount']) == 4
+
+
+def test_capped_offset_keeps_the_actual_rounded_amount_before_the_zero_floor():
+    data = rota(planned=7, duties=[0], placed=[0], amount=9, comparison='maximum', proration_bounds='maximum',
+                rounding='up', adjust_mode='offset', adjust_by=-6, adjust_weekdays=[6],
+                fte_periods=[{'starts_on': on(0), 'ends_on': on(7), 'fte_ratio': .5}])
+    checked = evaluate(data)
+    [row] = checked['quota_report']['rows']
+    assert row['amount'] == row['proration']['effective_maximum'] == 0
+    assert row['status'] == 'above_maximum'
+    for text in (row['display'], explanation(data, checked)):
+        assert 'rounded up to 5, then adjusted to 0 for other duties' in text
+
+
 def test_fte_rounding_to_the_configured_minimum_still_explains_the_change():
     data = rota(amount=1, open_window_min_mode=EAGER,
                 fte_periods=[{'starts_on': on(0), 'ends_on': on(2), 'fte_ratio': .5}])

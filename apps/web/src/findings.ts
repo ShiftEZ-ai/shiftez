@@ -11,7 +11,7 @@ export const publishedAbsenceLabel=(count:number,own=false)=>own
 import type {Row} from './types.js';
 import type {Issue} from './issue_marker.js';
 import {clashText,type Clash} from './double_booking.js';
-import {JOB_STOPS,FINDING_MESSAGES,TEAM_PROBLEM_WORDS,type FindingCause,type FindingCauseGroup,type FindingFixHint,type QuotaProration,type RotaRepairTask,type SolverExclusionCount} from './generated.js';
+import {JOB_STOPS,FINDING_MESSAGES,TEAM_PROBLEM_WORDS,type BlockQuota,type FindingCause,type FindingCauseGroup,type FindingFixHint,type QuotaProration,type RotaRepairTask,type SolverExclusionCount} from './generated.js';
 import {jobStop,jobStopWords,offersReport,type StopKind} from './job_stops.js';
 /** Plain wording for rule-check findings, by code: what is wrong and, where useful, what to do.
  *  Applied once to every server response (api.ts), so every screen says the same thing.
@@ -351,8 +351,14 @@ const sessionsOf=(n:number,what:string)=>`${n} ${what?what+' ':''}session${n===1
 type ProrationLike=Pick<QuotaProration,'fte_factor'|'window'|'status'|'working_days'|'full_working_days'|'basis'|'weekdays'|'planned_days'|'window_days'|'kept_days'|'counted_days'>&Partial<Pick<QuotaProration,'configured_amount'|'amount'|'earlier_days'|'earlier_amount'|'unmatched_days'>>;
 const explicitStatus={fixed:'fixed amount',zero:'no counted days',full:'full amount',prorated:'prorated'};
 const prorationDays=(p:Pick<QuotaProration,'weekdays'>)=>p.weekdays?.length?` on ${weekdayNames(p.weekdays,true)}`:'';
+export type QuotaAdjustment={mode:NonNullable<BlockQuota['adjust_mode']>;amount_before:number};
 /** Plain-language basis for a prorated quota calculation (quotas.ts Target calculation): names the basis and any chosen weekdays. */
-export const prorationCalculation=(p:Pick<QuotaProration,'fte_factor'|'window'|'configured_amount'|'basis'|'weekdays'|'status'|'amount'|'numerator'|'denominator'>&Partial<Pick<QuotaProration,'working_days'|'full_working_days'|'counted_days'>>)=>{
+export const prorationCalculation=(p:Pick<QuotaProration,'fte_factor'|'window'|'configured_amount'|'basis'|'weekdays'|'status'|'amount'|'numerator'|'denominator'>&Partial<Pick<QuotaProration,'working_days'|'full_working_days'|'counted_days'>>,adjustment?:QuotaAdjustment):string=>{
+  if(adjustment?.mode==='skip')return 'Number not applied for other duties';
+  if(adjustment&&p.status){
+    const before=prorationCalculation({...p,amount:adjustment.amount_before});
+    return `${before} · adjusted to ${p.amount} for other duties`;
+  }
   if(p.fte_factor)return `${p.configured_amount} prorated at ${p.fte_factor} FTE to ${p.numerator}/${p.denominator} → ${p.amount}`;
   if(p.window&&p.configured_amount===p.amount)return 'Full accounting period';
   if(p.status&&p.status!=='prorated')return `${p.configured_amount} · ${explicitStatus[p.status]} · ${p.amount}`;

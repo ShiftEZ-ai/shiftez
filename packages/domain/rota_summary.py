@@ -5,7 +5,7 @@ from datetime import date, timedelta
 from zoneinfo import ZoneInfo
 import hashlib
 import json
-from .quotas import QUOTA_DEVIATION_CODES, fte_factor_text, rounding_words
+from .quotas import QUOTA_DEVIATION_CODES, fte_factor_text, proration_steps, rounding_words
 from .time import DEFAULT_TIME_ZONE, aware
 
 
@@ -621,19 +621,20 @@ def fix_list(check, places, accepted_issues=(), *, context=None):
                             if 'counted_days' in proration else '')
                     days = (f"{proration['working_days']}{day_unit} / {proration['full_working_days']} {full_unit}"
                             if not kept or proration['working_days'] < proration['full_working_days'] else '')
-                    ratio = (f"The configured amount of {proration['amount']:g} applies in full. "
+                    rounded, change = proration_steps(proration, detail.get('adjustment'), detail.get('amount'))
+                    ratio = (f"The configured amount of {rounded:g} applies in full"
                              if proration.get('status') in ('full', 'fixed') or (
                                  proration.get('window') and 'fte_factor' not in proration
-                                 and proration['amount'] == proration['configured_amount']) else
-                             f"No {'days this rule counts are left' if kept else full_unit + ' are counted'} in this period; the amount is 0. "
+                                 and rounded == proration['configured_amount']) else
+                             f"No {'days this rule counts are left' if kept else full_unit + ' are counted'} in this period; the amount is 0"
                              if proration.get('status') == 'zero' and 'fte_factor' not in proration else
                              f"{proration['configured_amount']:g} × {' × '.join(filter(None, (days, kept)))}{fte_factor_text(proration)}, "
-                             f"{rounding_words(proration, detail.get('metric'))} {proration['amount']:g}. "
+                             f"{rounding_words(proration, detail.get('metric'))} {rounded:g}"
                              if proration['full_working_days'] else
-                             f"The window has no {full_unit}; prorated to {proration['amount']:g}. "
-                             if proration['amount'] != proration['configured_amount'] else
-                             f"The window has no {full_unit}; the configured amount of {proration['amount']:g} still applies. ")
-                    explanation = (ratio +
+                             f"The window has no {full_unit}; prorated to {rounded:g}"
+                             if rounded != proration['configured_amount'] else
+                             f"The window has no {full_unit}; the configured amount of {rounded:g} still applies")
+                    explanation = (f"{ratio}{change}. "
                         f"The check covers {human_date_range(proration['starts_on'], proration['ends_on'])}, "
                         'including published duties outside this draft; only this draft’s days can be replanned here.')
                 session_evidence = [context['sessions'][sid] for sid in sorted(evidence_ids) if sid in context.get('sessions', {})]

@@ -8,6 +8,8 @@ from sqlalchemy import event, select
 from apps.api import models as m
 from apps.api.db import transaction
 from apps.api.errors import Problem
+from apps.api.request_context import get_request_context
+from apps.api.services import checkouts
 from .governance_support import identity
 from .test_billing_online_payment import KEY, connect, notify, open_page, owing, provider, run_worker  # noqa: F401
 from .test_billing_plans import SELLER
@@ -34,10 +36,17 @@ def check_envelope(h, row, checkout_id):
     assert row.before_summary is None and row.after_summary is None
 
 
+def check_request(row, reply):
+    request_id = reply.headers["x-correlation-id"]
+    assert (row.request_id, row.trace_id, row.ip_address, row.user_agent) == (
+        request_id, request_id, "testclient", None)
+
+
 def test_opening_a_saved_page_once_and_reusing_it(h, provider):
     owing(h)
     connect(h)
-    reply = h.client("billing").post(CHECKOUT, headers={"x-trace-id": "checkout-trace"})
+    reply = h.client("billing").post(CHECKOUT, headers={
+        "user-agent": "https://pay.example.test/synthetic-private-page", "x-trace-id": KEY})
     assert reply.status_code == 200
     assert open_page(h) == reply.json()
     with transaction(h.app.state.engine) as db:
@@ -46,7 +55,7 @@ def test_opening_a_saved_page_once_and_reusing_it(h, provider):
     opened, = events(h, OPEN)
     check_envelope(h, opened, checkout.id)
     assert (opened.target_type, opened.target_id) == ("billing_checkout", checkout.id)
-    assert (opened.request_id, opened.trace_id) == (reply.headers["x-correlation-id"], "checkout-trace")
+    check_request(opened, reply)
     assert opened.detail == {} and opened.reason == "Opened an online payment page"
     assert not events(h, PAID)
 
@@ -68,8 +77,7 @@ def test_notice_records_only_new_confirmed_payments_with_the_original_opener(h, 
     paid, = events(h, PAID)
     check_envelope(h, paid, checkout_id)
     assert (paid.target_type, paid.target_id) == ("organisation", h.seed["organisation_id"])
-    assert paid.request_id == paid.trace_id == received.headers["x-correlation-id"]
-    assert paid.user_agent is None and paid.ip_address
+    check_request(paid, received)
     assert paid.reason == "Paid online with Moyasar" and paid.detail == {"provider": "moyasar"}
     provider.pay(page)
     assert notify(h, page).status_code == 204
@@ -85,11 +93,11 @@ def test_refresh_and_worker_keep_the_opener_without_inventing_a_session(h, provi
     provider.pay(page)
     page["status"] = "initiated"
     identity(h, "other_biller", ["billing"])
-    reply = h.client("other_biller").post(REFRESH, headers={"x-trace-id": "refresh-trace"})
+    reply = h.client("other_biller").post(REFRESH, headers={"user-agent": page["url"], "x-trace-id": page["id"]})
     assert reply.json() == {"received": 1}
     first, = events(h, PAID)
     check_envelope(h, first, checkout.target_id)
-    assert (first.request_id, first.trace_id) == (reply.headers["x-correlation-id"], "refresh-trace")
+    check_request(first, reply)
     provider.pay(page)
     run_worker(h)
     run_worker(h)
@@ -97,6 +105,22 @@ def test_refresh_and_worker_keep_the_opener_without_inventing_a_session(h, provi
     check_envelope(h, second, checkout.target_id)
     assert second.request_id == second.trace_id == checkout.target_id
     assert second.ip_address is None and second.user_agent is None
+
+
+def test_worker_audit_ignores_session_metadata_and_restores_context(h, provider):
+    owing(h)
+    connect(h)
+    open_page(h)
+    with transaction(h.app.state.engine, write=True) as db:
+        page = db.scalars(select(m.BillingCheckout)).one()
+        db.info.update(request_id=page.token, trace_id=page.reference, user_agent=page.url, ip_address="192.0.2.4")
+        assert get_request_context() is None
+        checkouts._audit(db, page)
+        assert get_request_context() is None
+        assert db.info["user_agent"] == page.url
+    paid, = events(h, PAID)
+    assert paid.request_id == paid.trace_id == paid.correlation_id == page.id
+    assert paid.user_agent is None and paid.ip_address is None
 
 
 def test_audit_failure_rolls_back_the_checkout_or_payment_and_close(h, provider):

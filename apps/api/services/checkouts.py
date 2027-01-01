@@ -4,7 +4,8 @@ A person opens the page and types the card there; nothing is ever charged by its
 notice only makes the server ask the provider, so a forged, repeated or late one records nothing that was not paid,
 and nothing twice.
 """
-from dataclasses import dataclass, replace
+from contextlib import contextmanager
+from dataclasses import dataclass
 from datetime import timedelta, timezone
 import secrets
 import time
@@ -19,7 +20,7 @@ from apps.api.auth import require_permission
 from apps.api.data_crypto import configured_data_key, decrypt_secret, encrypt_secret
 from apps.api.db import bind_organisation, retry_write, transaction
 from apps.api.errors import Problem, require
-from apps.api.request_context import get_request_context, reset_request_context, set_request_context
+from apps.api.request_context import RequestContext, get_request_context, reset_request_context, set_request_context
 from packages.contracts import schemas as s
 from .audit_log import record_event
 from .departments import is_test_deployment
@@ -131,6 +132,19 @@ def open_page(prepared) -> Page:
     return PROVIDERS[prepared.provider](prepared.key).open_page(prepared.page)
 
 
+@contextmanager
+def _checkout_audit_context(checkout_id):
+    """Use only server metadata, even for a worker where the recorder would fall back to session info."""
+    context = get_request_context()
+    request_id = context.request_id if context else checkout_id
+    previous = set_request_context(RequestContext(
+        request_id=request_id, trace_id=request_id, ip_address=context.ip_address if context else None))
+    try:
+        yield
+    finally:
+        reset_request_context(previous)
+
+
 def keep(db, actor, prepared, page):
     require_permission(actor, 'billing.manage')
     require(actor.organisation_id == prepared.organisation_id, 'FORBIDDEN', 'The signed-in department changed; try again', 403)
@@ -138,8 +152,9 @@ def keep(db, actor, prepared, page):
         token=prepared.token, reference=page.reference, url=page.url, amount_minor=prepared.page.amount_minor, currency=prepared.page.currency,
         expires_at=prepared.expires_at, opened_by=actor.identity_id)
     db.add(checkout)
-    record_event(db, actor, 'billing.checkout.open', reason='Opened an online payment page',
-                 target_type='billing_checkout', target_id=checkout.id, correlation_id=checkout.id)
+    with _checkout_audit_context(checkout.id):
+        record_event(db, actor, 'billing.checkout.open', reason='Opened an online payment page',
+                     target_type='billing_checkout', target_id=checkout.id, correlation_id=checkout.id)
     return page.url
 
 
@@ -149,9 +164,10 @@ def _audit(db, page):
         m.Department.created_at, m.Department.id).limit(1))
     # The notice, a refresh by another biller and the worker all reconcile the same opener's payment.
     opener = SimpleNamespace(organisation_id=page.organisation_id, department_id=department.id, identity_id=page.opened_by)
-    record_event(db, opener, 'organisation.payment.record', target_id=page.organisation_id,
-                 reason=f'Paid online with {s.PAYMENT_PROVIDERS[page.provider]}',
-                 detail={'provider': page.provider}, correlation_id=page.id)
+    with _checkout_audit_context(page.id):
+        record_event(db, opener, 'organisation.payment.record', target_id=page.organisation_id,
+                     reason=f'Paid online with {s.PAYMENT_PROVIDERS[page.provider]}',
+                     detail={'provider': page.provider}, correlation_id=page.id)
 
 
 def sync(engine, organisation_id, settings, token=None, until=None):
@@ -207,11 +223,4 @@ def notice(engine, organisation_id, token, settings):
         page = db.scalar(select(m.BillingCheckout).where(m.BillingCheckout.organisation_id == organisation_id,
                                                          m.BillingCheckout.token == token))
         require(page is not None, 'NOT_FOUND', 'Not found', 404)
-    # Public notices may echo the callback URL or token in arbitrary headers. Keep only server-sourced context.
-    context = get_request_context()
-    previous = set_request_context(replace(context, trace_id=context.request_id, user_agent=None)) if context else None
-    try:
-        sync(engine, organisation_id, settings, token)
-    finally:
-        if previous is not None:
-            reset_request_context(previous)
+    sync(engine, organisation_id, settings, token)

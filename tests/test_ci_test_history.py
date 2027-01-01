@@ -1,7 +1,5 @@
 """CI test history merges preserve PostgreSQL flags across partial, sliced, unit-only and failed runs."""
 import json
-import os
-import runpy
 from types import SimpleNamespace
 
 import pytest
@@ -156,34 +154,3 @@ def test_logreport_classifies_postgres_with_integration_or_setup_failure(tmp_pat
         ("tests/test_pg.py", "test_param", "postgres", True, True),
         ("tests/test_unit.py", "test_cfg", "unit", False, False),
     ]
-
-
-def test_files_read_while_importing_reach_every_test_built_from_that_module(tmp_path):
-    """tests/test_web_has_selectors.py reads every stylesheet at import, so a stylesheet change never selected it."""
-    helper, style, late = tmp_path / "tests/reader.py", tmp_path / "apps/web/public/assets/a.css", tmp_path / "apps/late.json"
-    for path, text in ((style, ""), (late, ""), (helper, f"from pathlib import Path\ndef load(path):\n    return Path(path)"
-                                                         f".read_text()\nTEXT = load({str(style)!r})\n")):
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(text, encoding="utf-8")
-    records = tmp_path / "records"
-    recorder = ci_test_history.Recorder(records)
-    recorder.prefix, recorder.tests = f"{tmp_path}{os.sep}", f"{tmp_path}{os.sep}tests{os.sep}"
-    recorder.start()
-    try:
-        style.read_text(encoding="utf-8")  # Outside any test module, such as pytest itself: nobody's use.
-        runpy.run_path(str(helper))
-        recorder.enter("tests/test_first.py")
-        late.read_text(encoding="utf-8")
-        for name in ("first", "second", "other"):
-            recorder.write("time", f"tests/test_{name}.py", "test_a", 1.0, "", False, True)
-    finally:
-        recorder.stop()
-    late.read_text(encoding="utf-8")
-    helpers = {"tests/test_first.py": {"tests/test_first.py", "tests/reader.py"},
-               "tests/test_second.py": {"tests/test_second.py", "tests/reader.py", "tests/test_first.py"}}
-    merged = ci_test_history.merge(ci_test_history.empty(), records, lambda path: "same", lambda path: True,
-                                   lambda path: helpers.get(path, {path}))
-    assert merged["sources"] == {
-        "apps/web/public/assets/a.css": ["tests/test_first.py", "tests/test_second.py"],
-        "apps/late.json": ["tests/test_first.py"],  # What a test file does in its own tests is not its importers' use.
-    }

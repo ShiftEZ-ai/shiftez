@@ -207,6 +207,18 @@ def test_duty_offset_follows_fte_rounding_on_the_row_and_fix_list(amount, raw):
     assert float(record['proration_amount']) == float(record['amount']) == 4
 
 
+def test_offset_restoring_the_configured_minimum_keeps_the_proration_steps():
+    settings = dict(duties=[0], placed=[0], amount=5, open_window_min_mode=EAGER,
+                    fte_periods=[{'starts_on': on(0), 'ends_on': on(7), 'fte_ratio': 1}])
+    assert report(rota(**settings))['display'] == '1 of 5 (3 required now)'
+    data = rota(**settings, leave=[(0, 1)], adjust_mode='offset', adjust_by=1, adjust_weekdays=[6])
+    checked = evaluate(data)
+    [row] = checked['quota_report']['rows']
+    steps = 'rounded up to 4, then adjusted to 5 for other duties'
+    assert f'5 × 4 / 5 working days, {steps}.' in explanation(data, checked)
+    assert row['display'] == f'1 of 5 (prorated: 4 of 5 days, 5 × 4 / 5 = 4.0, {steps}) (3 required now)'
+
+
 def test_capped_offset_keeps_the_actual_rounded_amount_before_the_zero_floor():
     data = rota(planned=7, duties=[0], placed=[0], amount=9, comparison='maximum', proration_bounds='maximum',
                 rounding='up', adjust_mode='offset', adjust_by=-6, adjust_weekdays=[6],

@@ -2755,7 +2755,7 @@ def evaluate_quotas(data, add, ancestor_ids, exception_for, *, policy_ids=None, 
                 else:
                     row['display'] += f" (prorated: {days})"
             if decision:
-                if (amount == proration['configured_amount'] and not explicit_proration(rule)
+                if (adjustment is None and amount == proration['configured_amount'] and not explicit_proration(rule)
                         and proration['full_working_days'] and 'fte_factor' not in proration):
                     row['display'] = f"{row['actual']:g} of {shown_amount:g}" + proration_notes(proration)
                 row['display'] += f" ({required:g} required now)"

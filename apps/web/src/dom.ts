@@ -4417,14 +4417,21 @@ export type DutySpanOptions={
  *  - overnight / multi-day: "1 Dec 2026 19:00 – 2 Dec 2026 07:00" (or "Sun 4 Oct 19:00 – Mon 5 Oct 07:00")
  *  - appends the department zone (" (Asia/Riyadh)") when it differs from the viewer's zone. */
 export function formatDutySpan(start:string,end:string,zone=departmentTimeZone(),o:DutySpanOptions={}):string{
+  return dutyRange(start,end,zone,o)+dutyZoneSuffix(zone,o.viewerZone);
+}
+/** For one synchronous list. Read the viewer's zone only on the first span, and afresh on the next list. */
+export function dutySpanFormatter(zone:string,o:DutySpanOptions={}){
+  let suffix:string|undefined;
+  return (start:string,end:string)=>dutyRange(start,end,zone,o)+(suffix??=dutyZoneSuffix(zone,o.viewerZone));
+}
+const dutyZoneSuffix=(zone:string,viewer?:string|null)=>viewer!==null&&timeZoneLabel(zone,viewer)?` (${zone})`:'';
+function dutyRange(start:string,end:string,zone:string,o:DutySpanOptions):string{
   const a=toLocal(start,zone).slice(0,10),b=toLocal(end,zone).slice(0,10),sameDay=a===b;
   const crossYear=a.slice(0,4)!==b.slice(0,4);
   const day=(iso:string)=>o.weekday?formatDay(iso,zone,!!o.year||crossYear):formatDate(iso,zone);
-  const range=sameDay
+  return sameDay
     ?(o.omitSameDayDate?`${formatTime(start,zone)}–${formatTime(end,zone)}`:`${day(start)}${o.sameDaySep??' '}${formatTime(start,zone)}–${formatTime(end,zone)}`)
     :`${day(start)} ${formatTime(start,zone)} – ${day(end)} ${formatTime(end,zone)}`;
-  const tz=o.viewerZone===null?'':timeZoneLabel(zone,o.viewerZone);
-  return tz?`${range} (${zone})`:range;
 }
 /** Duty day heading: "Sun 4 Oct" for same-day duties, "Sun 4 Oct – Mon 5 Oct" when a duty crosses midnight. */
 export function formatDutyDays(start:string,end:string,zone=departmentTimeZone(),year=false):string{

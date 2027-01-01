@@ -814,3 +814,89 @@ console.log(JSON.stringify({before,only,both,refused}));""")
     assert got['only'] == [2, [True, True, True, False, True], '1 change · not sent · 1 ended']  # an end alone is drawn too
     assert got['both'] == [3, [True, True, True, True, True], '2 changes · not sent · 1 ended']
     assert got['refused'] == {'reason': 'Clinic moved', 'said': 'The session was not closed. Open the current published rota'}
+
+
+def test_swap_choices_use_one_live_catalogue_and_viewer_per_opening(client_modules):
+    """Run Schedule's compiled hooks and swap action, stopping at the picker and command boundaries."""
+    from tests.test_client_app_fragments import cut, node
+
+    app = (client_modules / 'app.js').read_text(encoding='utf-8')
+    pc = (client_modules / 'published_changes.js').read_text(encoding='utf-8')
+    hooks = '\n'.join([
+        cut(app, r'\n(const byIds = .*?)\nfunction find\('),
+        cut(app, r'\n(const merged = .*?\n\};)\n'),
+        cut(app, r'\n\s*(const sctx = [^\n]+;)\n'),
+        cut(app, r'\n\s*(const pubHooks = .*? : null;)\n'),
+    ])
+    action = '\n'.join([
+        cut(pc, r'\n(const session(?:Span|When) = .*?)(?=\nconst personOf = )'),
+        cut(pc, r'\n\s*(const others = [^\n]+;\s+function swap\(.*?)(?=\n\s*function move\()'),
+    ])
+    assert node(f"const base={json.dumps(client_modules.as_uri() + '/')};" + r"""
+import assert from 'node:assert/strict';
+const {formatDutySpan,dutySpanFormatter}=await import(base+'dom.js');
+const {fullNameOf}=await import(base+'person_label.js'),{changeable}=await import(base+'change_sets.js');
+Date.now=()=>Date.parse('2026-01-01T00:00Z');
+let viewer='US/Eastern',reads=0,comparisons=0,contexts=0,opened,sent,notice;
+Intl.DateTimeFormat=new Proxy(Intl.DateTimeFormat,{
+  apply(target,self,args){
+    if(args.length)return Reflect.apply(target,self,args);
+    reads++;return {resolvedOptions:()=>({timeZone:viewer})};
+  },
+  construct(target,args){if(Object.keys(args[1]||{}).join()==='timeZone')comparisons++;return Reflect.construct(target,args);}
+});
+const pub='pub',changing=true,ctx=()=>{contexts++;return {};},rows=k=>catalogues[k];
+const catalogues={people:[{id:'a',display_name:'A'},{id:'b',name:'First'},{id:'b',display_name:'Second'}],locations:[],services:[]};
+const duty=(id,ids,extra={})=>({id,publication_id:pub,start:'2026-03-08T06:30Z',end:'2026-03-08T07:30Z',
+  type_snapshot:{name:'Clinic'},participants:ids.map(person_id=>({person_id,id:id+person_id})),...extra});
+const s=duty('home',['a','b']),other=duty('other',['a','b','c','missing']);
+const layer={people:{b:{id:'b',name:'Stale'},c:{id:'c',name:'Extra'}},shifts:[s,other,
+  duty('away',['c'],{publication_id:'another'}),duty('old',['c'],{end:'2025-01-01T01:00Z'}),
+  duty('cancelled',['c'],{cancelled:true}),duty('archived',['c'],{rota_archived:true}),
+  duty('night',['b'],{publication_id:null,start:'2027-01-01T04:00Z',end:'2027-01-01T06:00Z'})]};
+function panel(zoneNow,source=null){
+""" + hooks + r"""
+  const hooks=pubHooks,zone=hooks.zone,openPicker=(a,b,opts)=>{opened=opts;},press=cmd=>{sent=cmd;},notify=msg=>{notice=msg;};
+""" + action + r"""
+  return ()=>{reads=comparisons=contexts=0;opened=notice=undefined;swap(s.participants[0],{parentElement:{}});};
+}
+const open=panel('America/New_York');open();
+assert.equal(opened.label,'Swap A with');
+const group='Sun 8 Mar · 01:30–03:30 · Clinic';
+assert.deepEqual(opened.choices,[
+  {value:'other|otherb',label:'First',group},{value:'other|otherc',label:'Extra',group},
+  {value:'other|othermissing',label:'Unavailable record',group},
+  {value:'night|nightb',label:'First',group:'Thu 31 Dec 2026 23:00 – Fri 1 Jan 2027 01:00 · Clinic'}]);
+opened.onPick(opened.choices[1].value);
+assert.deepEqual(sent,{kind:'swap',shift_id:'home',assignment_id:'homea',target_shift_id:'other',target_assignment_id:'otherc',reason:'A swaps duties'});
+assert.deepEqual([contexts,reads,comparisons],[1,1,2]);
+viewer='UTC';catalogues.people=[{id:'a',name:'Changed'},{id:'b',name:'Updated'}];
+layer.shifts=[duty('new',['b'],{start:'2026-11-01T05:30Z',end:'2026-11-01T06:30Z'})];
+open();
+assert.equal(opened.label,'Swap Changed with');
+assert.deepEqual(opened.choices,[{value:'new|newb',label:'Updated',group:'Sun 1 Nov · 01:30–01:30 (America/New_York) · Clinic'}]);
+assert.deepEqual([contexts,reads,comparisons],[1,1,2]);
+layer.shifts=[duty('foreign',['c'],{publication_id:'another'})];open();
+assert.equal(opened,undefined);assert.match(notice,/No other duty/);assert.equal(reads,0);
+panel('UTC',{publication:{id:pub}})();
+assert.equal(opened.choices[0].value,'foreign|foreignc');
+// All choices remain searchable beyond the picker's first 200 rows, with bounded catalogue work.
+let idReads=0;
+const ids=Array.from({length:201},(_,i)=>'p'+i);
+catalogues.people=ids.map(id=>({get id(){idReads++;return id;},name:id}));
+layer.shifts=ids.map(id=>duty('shift'+id,[id]));
+viewer='';open();
+assert.equal(opened.label,'Swap Unavailable record with');
+assert.deepEqual(opened.choices,ids.map(id=>({value:'shift'+id+'|shift'+id+id,label:id,group})));
+assert.deepEqual([contexts,reads,comparisons],[1,1,0]);
+assert.ok(idReads<=3*ids.length,idReads);
+viewer='Invalid/Viewer';open();
+assert.equal(opened.choices.at(-1).group,'Sun 8 Mar · 01:30–03:30 (America/New_York) · Clinic');
+assert.deepEqual([contexts,reads,comparisons],[1,1,2]);
+for(const zone of ['','Invalid/Zone']){
+  const invalid=panel(zone);layer.shifts=[duty('self',['a']),duty('empty',[])];invalid();
+  assert.equal(opened,undefined);assert.equal(reads,0);
+  layer.shifts=[other];assert.throws(invalid,RangeError);
+}
+console.log(true);
+""") is True

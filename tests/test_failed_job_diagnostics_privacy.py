@@ -15,6 +15,7 @@ from apps.api.version import __version__
 from apps.worker import main as worker
 from .clock_support import freeze_clock
 from .conftest import TEST_PASSWORD
+from .test_exports_inbox_notifications_sql_speed import capture_sql
 
 NOW = datetime(2026, 11, 15, 10, 0, tzinfo=timezone.utc)
 
@@ -381,6 +382,130 @@ def test_non_operations_roles_cannot_read_failed_job_diagnostics(h, role):
     h.get(role, "/api/operations", status=403)
 
 
+@pytest.mark.parametrize("worker", ["current", "earlier"])
+@pytest.mark.parametrize("h", ["sqlite", pytest.param("postgresql", marks=pytest.mark.postgres)], indirect=True)
+def test_operator_jobs_revalidate_only_displayed_worker_releases(h, worker):
+    """Legacy jobs and attempts can change their displayed build without a job write."""
+    workspace = h.workspace()
+    client = h.client("operator")
+    with transaction(h.app.state.engine, write=True) as db:
+        for name in ("current", "earlier", "recorded", "other-page", "hidden"):
+            db.add(m.WorkerHeartbeat(worker_id=name, release="first", started_at=NOW, last_seen_at=NOW))
+        for index, name in enumerate(("current", "other-page", "hidden")):
+            db.add(m.Job(
+                id=f"job-{name}", department_id=h.seed["department_id"], workspace_id=workspace["id"],
+                requested_by=h.seed["identities"]["coordinator"], kind="merge_preview" if name == "hidden" else "validation",
+                status="failed", worker_id=name, input_fingerprint="synthetic", input_snapshot={"private": "snapshot"},
+                created_at=NOW + timedelta(minutes=index), attempts=3,
+                read_metadata={"attempt_history": [
+                    {"attempt": 1, "worker_id": "earlier"},
+                    {"attempt": 2, "worker_id": "recorded", "release": "saved"},
+                ]} if name == "current" else {},
+            ))
+
+    path = f"/api/jobs?workspace_id={workspace['id']}&status=failed&limit=1"
+    second = path + "&offset=1"
+    first_page = client.get(path)
+    assert first_page.json()["has_more"] and first_page.json()["jobs"][0]["id"] == "job-other-page"
+    before = client.get(second)
+    job, = before.json()["jobs"]
+    assert not before.json()["has_more"] and job["id"] == "job-current"
+    assert job["release"] == "first"
+    assert [item["release"] for item in job["attempt_history"]] == ["first", "saved"]
+    known = {"If-None-Match": before.headers["etag"]}
+    assert h.client("staff").get(second, headers=known).status_code == 403
+    assert client.get(second + "&undo_revision=1", headers=known).status_code == 403
+    with transaction(h.app.state.engine, write=True) as db:
+        db.get(m.WorkerHeartbeat, worker).last_seen_at = NOW + timedelta(seconds=1)
+        for name in ("recorded", "hidden", "other-page"):
+            db.get(m.WorkerHeartbeat, name).release = "unrelated"
+    cached = client.get(second, headers=known)
+    assert (cached.status_code, cached.content, cached.headers["etag"]) == (304, b"", before.headers["etag"])
+
+    with transaction(h.app.state.engine, write=True) as db:
+        db.get(m.WorkerHeartbeat, worker).release = "second"
+    fresh = client.get(second)
+    updated, = fresh.json()["jobs"]
+    assert updated["release"] == ("second" if worker == "current" else "first")
+    assert [item["release"] for item in updated["attempt_history"]] == [
+        "second" if worker == "earlier" else "first", "saved"]
+    with capture_sql(h.app.state.engine) as statements:
+        changed = client.get(second, headers=known)
+    assert changed.status_code == 200
+    assert changed.json() == fresh.json()
+    assert changed.headers["etag"] == fresh.headers["etag"] != before.headers["etag"]
+    assert sum("FROM worker_heartbeats" in sql for sql in statements) == 1
+    page_sql, = [sql for sql in statements if "FROM jobs" in sql]
+    assert all(f"jobs.{field}" not in page_sql for field in ("input_snapshot", "result", "progress"))
+    assert client.get(second, headers={"If-None-Match": changed.headers["etag"]}).status_code == 304
+    more = client.get(path, headers={"If-None-Match": first_page.headers["etag"]})
+    assert more.status_code == 200 and more.json()["jobs"][0]["release"] == "unrelated"
+
+    # Only the lookahead row leaves the filter. The displayed row stays exactly the same.
+    with transaction(h.app.state.engine, write=True) as db:
+        db.get(m.Job, "job-current").status = "cancelled"
+    last = client.get(path, headers={"If-None-Match": more.headers["etag"]})
+    assert last.status_code == 200 and last.json() == {**more.json(), "has_more": False}
+
+
+def test_operator_job_history_extracts_metadata_only_for_the_page_and_lookahead(h):
+    """Tied creation times require insertion order even when paging past many retained attempts."""
+    from contextlib import closing
+    import sqlite3
+    from types import SimpleNamespace
+
+    from sqlalchemy import create_engine, insert
+    from sqlalchemy.pool import NullPool
+
+    from apps.api.services.job_slots import CHECK_NOT_STARTED, reported_job_status
+    from apps.api.services.operations import operator_job_history
+
+    workspace = h.workspace()
+    actor = SimpleNamespace(department_id=h.seed["department_id"], identity_id=h.seed["identities"]["operator"])
+    with transaction(h.app.state.engine, write=True) as db:
+        rows = [
+            dict(id=f"job-{i}", department_id=actor.department_id, workspace_id=workspace["id"],
+                 requested_by=actor.identity_id, kind="validation", status="failed" if i else "queued", created_at=NOW,
+                 input_fingerprint="synthetic", input_snapshot={}, read_metadata={"worker_release": f"build-{i}"})
+            for i in range(512)
+        ]
+        db.execute(insert(m.Job), rows[:1])
+        # A newly analysed department can grow before SQLite next refreshes its statistics.
+        db.connection().exec_driver_sql("ANALYZE jobs")
+        db.execute(insert(m.Job), rows[1:])
+
+    # Count actual SQLite field extractions on a disposable connection, independent of timing.
+    reads = set()
+    engine = create_engine(h.app.state.engine.url, poolclass=NullPool)
+    with closing(sqlite3.connect(":memory:")) as plain, transaction(engine) as db:
+        def extract(source, path):
+            reads.add(source)
+            return plain.execute("SELECT json_extract(?, ?)", (source, path)).fetchone()[0]
+
+        raw = db.connection().connection.driver_connection
+        raw.create_function("json_extract", 2, extract, deterministic=True)
+        status = reported_job_status(db, NOW + timedelta(days=1))
+
+        def page(offset, limit):
+            reads.clear()
+            steps = []
+            raw.set_progress_handler(lambda: steps.append(1), 100)
+            try:
+                jobs, more = operator_job_history(db, actor, status, status="failed", offset=offset, limit=limit)
+            finally:
+                raw.set_progress_handler(None, 0)
+            assert len(jobs) <= len(reads) <= limit + 1
+            return jobs, more, len(steps)
+
+        jobs, more, small = page(504, 2)
+        assert more and [job["release"] for job in jobs] == ["build-7", "build-6"]
+        jobs, more, full = page(412, 100)
+        assert not more and [job["id"] for job in jobs] == [f"job-{i}" for i in reversed(range(100))]
+        assert jobs[-1]["error_code"] == CHECK_NOT_STARTED
+        # A wider page adds projection work, but must not multiply the cost of scanning the history.
+        assert 0 < full < 4 * small
+
+
 def test_unauthenticated_and_cross_tenant_callers_cannot_access_foreign_failed_jobs(h):
     """Unauthenticated callers get 401; sibling-department and cross-org operators never see foreign failed jobs."""
     w = h.workspace()
@@ -453,6 +578,18 @@ def test_unauthenticated_and_cross_tenant_callers_cannot_access_foreign_failed_j
         db.add(other_job)
         db.flush()
         primary_job_id, sibling_job_id, other_job_id = primary_job.id, sibling_job.id, other_job.id
+
+    path = "/api/jobs?status=failed"
+    primary = h.client("operator").get(path)
+    assert [job["id"] for job in primary.json()["jobs"]] == [primary_job_id]
+    known = {"If-None-Match": primary.headers["etag"]}
+    for actors, foreign_job, workspace in (
+        (sibling_actors, sibling_job_id, sibling_ws), (other_actors, other_job_id, other_ws)
+    ):
+        foreign = h.client(actors["operator"][0]).get(path, headers=known)
+        assert foreign.status_code == 200
+        assert [job["id"] for job in foreign.json()["jobs"]] == [foreign_job]
+        assert h.client("operator").get(f"{path}&workspace_id={workspace.id}", headers=known).status_code == 404
 
     # Primary department operator/auditor see only primary_job.
     for role in ("operator", "auditor"):

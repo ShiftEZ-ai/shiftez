@@ -257,6 +257,9 @@ def prepare(db, actor, payload, settings, *, fingerprint=None):
             items = _rule_items(db, actor, value, resolved["records"])
             value["common"], value["changes"], value["item_kind"] = {}, [], "rule.propose"
     require(0 < len(items) <= maximum, "BULK_ITEM_LIMIT", f"Choose between 1 and {maximum} records per bulk change")
+    if validated.leave_return:
+        from . import leave_import
+        leave_import.validate_changes(db, actor, validated)
     if validated.leave_import_retractions is not None:
         from . import leave_import
         require(validated.item_kind == 'availability.record' and not validated.selection and not validated.common
@@ -3294,7 +3297,8 @@ def apply(db, actor, command, settings):
     stage_owner = source_stage.owner_id if source_stage else None
     stage_review_role = source_stage.review_role if source_stage and source_stage.status == "waiting" else None
     loaded = _preload(db, actor, items, value)
-    require((token is None and value.get('leave_import_retractions') is None) or bool(fingerprint),
+    require((token is None and value.get('leave_import_retractions') is None and not value.get('leave_return'))
+            or bool(fingerprint),
             "PREVIEW_REQUIRED", "Preview the selection before applying it", 428)
     if fingerprint:
         require(fingerprint == _fingerprint(db, actor, value, items, token), "STALE_PREVIEW",

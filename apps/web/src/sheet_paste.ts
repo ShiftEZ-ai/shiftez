@@ -70,8 +70,14 @@ export function lineEdits(lines:{cells:string[];row?:SheetRow}[],columns:{field:
  *  added as a new record also holds the values it is created with. */
 type LeaveFinding={duplicate?:boolean;problem?:string;retraction?:{token:string;date:string|null};
   overlaps?:{type:string;starts_on:string;ends_on:string}[]};
-type FileTable={sheet:string;sheets:string[];header:string[];rows:{number:number;cells:Record<number,string>;problems:Record<number,string>}[];
+export type FileTable={sheet:string;sheets:string[];header:string[];rows:{number:number;cells:Record<number,string>;problems:Record<number,string>}[];
   date_columns:number[];findings?:string[];codes?:{code:string;days:number}[]};
+export function readFile(file:File,sheet?:string,column?:string,corrections=false){
+  const formData=new FormData();formData.set('file',file);
+  if(sheet)formData.set('sheet',sheet);
+  if(column!==undefined)formData.set('person_column',column);
+  return request<FileTable>('/api/bulk/leave-file'+(corrections?'?corrections=true':''),{method:'POST',body:formData,question:true});
+}
 type Line={cells:string[];text:string;found:SheetRow[];bad:string[];values?:Record<string,unknown>;leave?:LeaveFinding;number?:number;skip?:boolean};
 type LeaveTypeChoice={id:string;name:string;short_code:string};
 export const LEAVE_IMPORT_NOTE='This only adds leave. Leave that is not in the file stays as it is.';
@@ -153,12 +159,6 @@ export function pasteDialog(o:{noun:[string,string];fields:SheetField[];candidat
     function clearFile(){source=null;table=null;gridTable=null;grid=false;mappedCodes.clear();uploading=false;uploadId++;
       included.clear();fileStatus.replaceChildren();fileError.textContent='';
       if(file)file.input.value='';}
-    function readFile(file:File,sheet?:string,column?:string){
-      const formData=new FormData();formData.set('file',file);
-      if(sheet)formData.set('sheet',sheet);
-      if(column!==undefined)formData.set('person_column',column);
-      return request<FileTable>('/api/bulk/leave-file',{method:'POST',body:formData,question:true});
-    }
     async function loadFile(sheet?:string){
       if(!source)return;
       const mine=++uploadId;reads.start();hold();forget();mapping.replaceChildren();table=null;header=[];included.clear();

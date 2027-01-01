@@ -1290,6 +1290,10 @@ and a desktop window narrowed below it gets the same rule at once.
     row with dates across the columns. The day grid maps written codes to configured leave types and leaves gaps between
     ranges. The preview starts with findings, keeps matches behind Show matched, and leaves previously retracted rows
     unchecked unless the coordinator chooses Add again. The import only adds leave, and Results has one Undo.
+  - **Leave changes from Excel** lets coordinators paste or upload whole-day corrections. Match each original record
+    by staff number, leave type or code, From and Until (included). Action is Amend or Withdraw. Blank actions and
+    omitted rows leave records alone. New from, New until and New type only apply to amendments. Keep private reasons
+    out of spreadsheets. Request-linked and approved leave stay in Requests. Review changes together before Apply and Undo.
   - **Read-only**: roles without an edit for the type see the grid with no cell editing, no Paste from Excel and no
     stage bar. At the 5,000-row window a warning note says "Showing the first 5,000 of N … filter to narrow". Phones
     show the "Best on a desktop" notice.

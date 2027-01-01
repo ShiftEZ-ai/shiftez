@@ -6547,7 +6547,7 @@ def create_app(settings: Settings | None = None, engine=None):
             return bulk_selection.resolve(db, actor_for(request, db, write=True), value)
 
     @app.post("/api/bulk/leave-file")
-    async def leave_file(request: Request):
+    async def leave_file(request: Request, corrections: bool = False):
         from .services import leave_import
 
         def authorize():
@@ -6573,7 +6573,7 @@ def create_app(settings: Settings | None = None, engine=None):
             require(len(data) <= limit, 'UPLOAD_LIMIT', f'The file must be at most {limit // (1024 * 1024)} MiB.', 413,
                     {'file_bytes': limit})
             return await run_in_threadpool(leave_import.read_file, data, part.filename or '', sheet,
-                                           None if column is None else int(column))
+                                           None if column is None else int(column), corrections=corrections)
 
     @app.post("/api/bulk/leave-file/check")
     def leave_file_check(value: list[s.LeaveImportLine], request: Request):
@@ -6585,6 +6585,16 @@ def create_app(settings: Settings | None = None, engine=None):
             maximum = bulk_settings.limits(db, actor, settings)["bulk_max_items"]
             require(len(value) <= maximum, 'BULK_ITEM_LIMIT', f'Choose at most {maximum} lines to check.')
             return leave_import.findings(db, actor, value)
+
+    @app.post("/api/bulk/leave-file/changes")
+    def leave_file_changes(value: list[s.LeaveReturnLine], request: Request):
+        from .services import bulk_settings, leave_import
+        bulk_read_limit(request, scope='leave-file-check')
+        with transaction(engine) as db:
+            actor = actor_for(request, db, write=True)
+            maximum = bulk_settings.limits(db, actor, settings)["bulk_max_items"]
+            require(0 < len(value) <= maximum, 'BULK_ITEM_LIMIT', f'Choose 1 to {maximum} changes.')
+            return leave_import.changes(db, actor, value)
 
     @app.get('/api/search/references')
     def search_references(request: Request, collection: str, kind: s.SearchEntityKind,

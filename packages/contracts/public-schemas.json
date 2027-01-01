@@ -58980,6 +58980,97 @@
     "title": "EmailSettingsInput",
     "type": "object"
   },
+  "LeaveReturnLine": {
+    "additionalProperties": false,
+    "description": "A whole-day spreadsheet correction. Both last days are inclusive.",
+    "properties": {
+      "row": {
+        "minimum": 1,
+        "title": "Row",
+        "type": "integer"
+      },
+      "staff_number": {
+        "maxLength": 80,
+        "minLength": 1,
+        "title": "Staff Number",
+        "type": "string"
+      },
+      "leave_type": {
+        "maxLength": 80,
+        "minLength": 1,
+        "title": "Leave Type",
+        "type": "string"
+      },
+      "first": {
+        "format": "date",
+        "title": "First",
+        "type": "string"
+      },
+      "last": {
+        "format": "date",
+        "title": "Last",
+        "type": "string"
+      },
+      "action": {
+        "enum": [
+          "amend",
+          "withdraw"
+        ],
+        "title": "Action",
+        "type": "string"
+      },
+      "new_first": {
+        "anyOf": [
+          {
+            "format": "date",
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "New First"
+      },
+      "new_last": {
+        "anyOf": [
+          {
+            "format": "date",
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "New Last"
+      },
+      "new_type": {
+        "anyOf": [
+          {
+            "maxLength": 80,
+            "minLength": 1,
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "New Type"
+      }
+    },
+    "required": [
+      "row",
+      "staff_number",
+      "leave_type",
+      "first",
+      "last",
+      "action"
+    ],
+    "title": "LeaveReturnLine",
+    "type": "object"
+  },
   "AvailabilityUpdate": {
     "additionalProperties": false,
     "properties": {
@@ -60656,6 +60747,20 @@
         "default": null,
         "title": "Undo Of"
       },
+      "leave_return": {
+        "anyOf": [
+          {
+            "const": true,
+            "type": "boolean"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "Preview required. Only amend or explicitly retract independent recorded leave.",
+        "title": "Leave Return"
+      },
       "leave_import_retractions": {
         "anyOf": [
           {
@@ -60969,6 +61074,20 @@
             ],
             "default": null,
             "title": "Undo Of"
+          },
+          "leave_return": {
+            "anyOf": [
+              {
+                "const": true,
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Preview required. Only amend or explicitly retract independent recorded leave.",
+            "title": "Leave Return"
           },
           "leave_import_retractions": {
             "anyOf": [
@@ -67638,6 +67757,20 @@
             "default": null,
             "title": "Undo Of"
           },
+          "leave_return": {
+            "anyOf": [
+              {
+                "const": true,
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Preview required. Only amend or explicitly retract independent recorded leave.",
+            "title": "Leave Return"
+          },
           "leave_import_retractions": {
             "anyOf": [
               {
@@ -69058,6 +69191,20 @@
             ],
             "default": null,
             "title": "Undo Of"
+          },
+          "leave_return": {
+            "anyOf": [
+              {
+                "const": true,
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Preview required. Only amend or explicitly retract independent recorded leave.",
+            "title": "Leave Return"
           },
           "leave_import_retractions": {
             "anyOf": [
@@ -70546,6 +70693,20 @@
             ],
             "default": null,
             "title": "Undo Of"
+          },
+          "leave_return": {
+            "anyOf": [
+              {
+                "const": true,
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Preview required. Only amend or explicitly retract independent recorded leave.",
+            "title": "Leave Return"
           },
           "leave_import_retractions": {
             "anyOf": [

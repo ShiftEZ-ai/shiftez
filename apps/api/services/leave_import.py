@@ -1,5 +1,7 @@
-"""Read spreadsheet leave and check proposed additions without changing availability."""
+"""Read spreadsheets and check leave additions and corrections without changing availability."""
 from collections import defaultdict
+from datetime import timedelta
+from functools import cache
 from pathlib import PurePath
 from zoneinfo import ZoneInfo
 
@@ -8,8 +10,9 @@ from sqlalchemy import select
 from apps.api import models as m
 from apps.api.auth import department_person, require_permission
 from apps.api.errors import Problem, require
+from packages.contracts import schemas as s
 from packages.domain.leave_types import matching_type
-from packages.domain.time import aware, overlaps
+from packages.domain.time import aware, is_midnight, local_midnight, overlaps
 
 from . import availability, leave_types
 from .common import chunked_ids
@@ -20,15 +23,17 @@ from .score_check_parser import (
 )
 
 
-def read_file(data, filename, sheet=None, person_column=None):
+def read_file(data, filename, sheet=None, person_column=None, *, corrections=False):
     suffix = PurePath(filename).suffix.casefold()
     require(suffix in SPREADSHEET_EXTENSIONS, 'LEAVE_FILE_FORMAT', 'Choose a .csv, .tsv or .xlsx file.', 400)
     try:
-        prepared = prepare_score_check_file(data, filename, times=False)
+        prepared = prepare_score_check_file(data, filename, times=False, text_and_days=corrections)
     except EmptySpreadsheet as error:
         raise Problem(400, 'LEAVE_FILE_HEADER', 'This file has no header row.') from error
     except ScoreCheckParseError as error:
         message = 'This workbook could not be read.' if suffix == '.xlsx' else str(error)
+        if corrections and suffix == '.xlsx':
+            message += ' Use a workbook with unmerged cells.'
         raise Problem(400, 'LEAVE_FILE_INVALID', message) from error
     sheets = list(prepared.sheets)
     selected = sheet if sheet is not None else sheets[0]
@@ -45,6 +50,13 @@ def read_file(data, filename, sheet=None, person_column=None):
         ranges, codes, findings = day_grid_ranges(header, rows, person_column)
         reply.update(rows=ranges, codes=codes, findings=findings)
     return reply
+
+
+def _match_types(types):
+    @cache
+    def lookup(text):
+        return matching_type(text, types) or {}
+    return lookup
 
 
 def findings(db, actor, items, *, list_overlaps=True):
@@ -72,16 +84,11 @@ def findings(db, actor, items, *, list_overlaps=True):
             R.department_id == actor.department_id, R.person_id.in_(batch),
             R.kind == 'leave', R.status == 'submitted', R.start < ends, R.end > starts))
         exact.update((row.person_id, row.leave_type_id, aware(row.start), aware(row.end)) for row in pending)
-    legacy_types = {}
+    lookup = _match_types(types)
     zone = ZoneInfo(db.get(m.Organisation, actor.organisation_id).timezone)
     show_type = db.get(m.Department, actor.department_id).leave_reason_display != 'none'
     for row in rows:
-        type_id = row.leave_type_id
-        if type_id is None:
-            if row.leave_type not in legacy_types:
-                matched = matching_type(row.leave_type, types)
-                legacy_types[row.leave_type] = matched['id'] if matched else None
-            type_id = legacy_types[row.leave_type]
+        type_id = row.leave_type_id or lookup(row.leave_type).get('id')
         start, end = aware(row.start), aware(row.end)
         key = (row.person_id, type_id, start, end)
         if row.retracted:
@@ -117,3 +124,120 @@ def findings(db, actor, items, *, list_overlaps=True):
             result.append(item_result)
             exact.add(key)
     return result
+
+
+def _records(actor):
+    a = m.Availability
+    return select(a.id, a.revision, a.person_id, a.kind, a.request_id, a.leave_type_id, a.leave_type, a.start, a.end,
+                  a.status, a.effective_from, a.effective_until).where(
+        a.department_id == actor.department_id, a.kind.in_(leave_types.LEAVE_KINDS),
+        a.retracted.is_(False), availability.visible_record_clause())
+
+
+def _independent(row):
+    return (row.kind == 'recorded_leave' and row.request_id is None and row.status == 'approved'
+            and row.effective_from is None and row.effective_until is None)
+
+
+def changes(db, actor, lines):
+    """Match the original whole-day interval, never a name, row position or the proposed dates."""
+    require_permission(actor, 'availability.import')
+    zone = db.get(m.Organisation, actor.organisation_id).timezone
+    lookup = _match_types(leave_types.catalogue(db, actor.department_id))
+    people = defaultdict(list)
+    for batch in chunked_ids({line.staff_number for line in lines}, db=db):
+        p = m.Person
+        for person in db.execute(select(p.id, p.staff_number, p.display_name).where(
+                department_person(actor.organisation_id, actor.department_id), p.staff_number.in_(batch))):
+            people[person.staff_number].append(person)
+
+    def span(first, last, number):
+        require(first <= last, 'LEAVE_DATES', f'Row {number}: the last day precedes the first day.')
+        try:
+            return local_midnight(first, zone), local_midnight(last + timedelta(days=1), zone)
+        except (ValueError, OverflowError) as exc:
+            raise Problem(422, 'LEAVE_DATES', f'Row {number}: choose dates in the supported range.') from exc
+
+    originals = {}
+    for line in lines:
+        require(len(people[line.staff_number]) == 1, 'LEAVE_PERSON',
+                f'Row {line.row}: use one exact staff number. Format as Text and re-enter any leading zeros.')
+        person = people[line.staff_number][0]
+        kind = lookup(line.leave_type)
+        require(kind, 'LEAVE_TYPE', f'Row {line.row}: use a unique leave type name or code.')
+        key = (person.id, kind['id'], *span(line.first, line.last, line.row))
+        require(key not in originals, 'LEAVE_REPEATED', f'Row {line.row}: list each leave only once.')
+        originals[key] = (line, person)
+
+    found = defaultdict(list)
+    a = m.Availability
+    start = min(key[2] for key in originals)
+    end = max(key[3] for key in originals)
+    for batch in chunked_ids({key[0] for key in originals}, db=db):
+        for row in db.execute(_records(actor).where(a.person_id.in_(batch), a.start >= start, a.end <= end)):
+            type_id = row.leave_type_id or lookup(row.leave_type).get('id')
+            key = row.person_id, type_id, aware(row.start), aware(row.end)
+            if key in originals:
+                found[key].append(row)
+
+    result = []
+    for key, (line, person) in originals.items():
+        require(len(found[key]) == 1, 'LEAVE_MATCH',
+                f'Row {line.row}: check the original type and dates. They must match one current whole-day record.')
+        row = found[key][0]
+        require(_independent(row), 'LEAVE_PROTECTED',
+                f'Row {line.row}: review approved or linked leave in Requests.')
+        payload = {}
+        if line.action == 'amend':
+            start, end = span(line.new_first or line.first, line.new_last or line.last, line.row)
+            kind = lookup(line.new_type or line.leave_type)
+            require(kind and kind['active'], 'LEAVE_TYPE', f'Row {line.row}: choose a unique active leave type.')
+            require((person.id, kind['id'], start, end) != key, 'LEAVE_UNCHANGED',
+                    f'Row {line.row}: enter a new type or date, or leave Action blank.')
+            payload = {'start': start, 'end': end, 'leave_type_id': kind['id']}
+        else:
+            require(not (line.new_first or line.new_last or line.new_type), 'LEAVE_WITHDRAW',
+                    f'Row {line.row}: clear the new values before withdrawing leave.')
+        result.append({'person': person.display_name, 'row': line.row, 'item': {
+            'item_kind': 'availability.update' if payload else 'availability.retract',
+            'target_id': row.id, 'expected_revision': row.revision, 'payload': payload}})
+    return result
+
+
+def validate_changes(db, actor, change):
+    """Recheck the exact targets at preview and under the apply lock, including untrusted bulk input."""
+    require_permission(actor, 'availability.import')
+    require(not (change.selection or change.item_kind or change.common or change.changes or change.undo_of
+                 or change.resolutions) and change.leave_import_retractions is None,
+            'LEAVE_RETURN', 'Review leave changes separately from other edits.')
+    ids = {item.target_id for item in change.items}
+    require(None not in ids and len(ids) == len(change.items), 'LEAVE_REPEATED', 'Choose each leave record once.')
+    records = {}
+    for batch in chunked_ids(ids, db=db):
+        records.update((r.id, r) for r in db.execute(_records(actor).where(m.Availability.id.in_(batch))))
+    zone = db.get(m.Organisation, actor.organisation_id).timezone
+
+    def whole_days(record):
+        try:
+            return is_midnight(record.start, zone) and is_midnight(record.end, zone)
+        except OverflowError:
+            return False
+
+    updates = []
+    for item in change.items:
+        row = records.get(item.target_id)
+        require(row and _independent(row) and whole_days(row) and row.revision == item.expected_revision,
+                'STALE_PREVIEW', 'Leave has changed or cannot be edited here. Review the spreadsheet again.', 409)
+        amend = item.item_kind == 'availability.update'
+        require(not (item.kind or item.changes) and (
+            amend and set(item.payload) == {'start', 'end', 'leave_type_id'}
+            or item.item_kind == 'availability.retract' and not item.payload),
+            'LEAVE_RETURN', 'Only amend dates or type, or explicitly withdraw recorded leave.')
+        if amend:
+            updated = s.LeaveImportLine(person_id=row.person_id, **item.payload)
+            require(whole_days(updated), 'LEAVE_DATES', 'Use whole days for spreadsheet changes.')
+            updates.append(updated)
+    for number, finding in enumerate(findings(db, actor, updates, list_overlaps=False), 1):
+        require(not finding, 'LEAVE_CONFLICT',
+                f'Amendment {number}: leave already exists, was retracted or is unavailable. Check the dates and type.',
+                409)

@@ -209,6 +209,7 @@ export type LeaveBalance = { "allowance_days": number; "carried_days": number; "
 export type LeaveBalanceConfiguration = { "allowances"?: Array<LeaveAllowanceLine>; "carry_over_days"?: number; "year_start_day"?: number; "year_start_month"?: number; };
 export type LeaveBalanceSettings = { "configuration": LeaveBalanceConfiguration; "default_starts_on_min"?: string | null; "revision"?: number | null; };
 export type LeaveImportLine = { "end": string; "leave_type_id": string; "person_id": string; "start": string; };
+export type LeaveReturnLine = { "action": "amend" | "withdraw"; "first": string; "last": string; "leave_type": string; "new_first"?: string | null; "new_last"?: string | null; "new_type"?: string | null; "row": number; "staff_number": string; };
 export type LineNumber = { "level"?: "mandatory" | "critical" | "high" | "medium" | "low" | "off" | null; "value"?: number | null; };
 export type LineSettings = { "holder"?: "supervisors" | null; "maximum_amount"?: number | null; "mode"?: "allowed_ranks" | "capacity" | "levelled" | "maximum_gap" | "round_robin" | null; "overflow_category_ids"?: Array<string> | null; "overflow_maximum"?: number | null; "required_policy_ids"?: Array<string> | null; "supervisor_conditions"?: Conditions_Output | null; "supervisor_ids"?: Array<string> | null; "target_amount"?: number | null; "tie_breaker"?: "person_id" | "display_name" | "short_code" | null; "trainee_category_ids"?: Array<string> | null; "when_person_ids"?: Array<string> | null; "within"?: "session" | "calendar_week" | "week" | "rota" | null; };
 export type LiveChange = { "command"?: string | null; "delta"?: { [key: string]: unknown; } | null; "edit"?: LiveEdit | null; "fix_list_delta"?: { [key: string]: unknown; } | null; "health"?: { [key: string]: unknown; } | null; "id": string | null; "job_id"?: string | null; "scope": "workspace" | "publication" | "rules" | "catalogue" | "people" | "availability" | "requests" | "swaps" | "inbox" | "jobs" | "settings" | "access" | "feedback"; "validation"?: { [key: string]: unknown; } | null; "workspace"?: { [key: string]: unknown; } | null; };
@@ -653,7 +654,10 @@ export interface ApiPaths {
     POST: { parameters: Array<{ [key: string]: unknown; }>; request: undefined; response: HTTPValidationError; };
   };
   "/api/bulk/leave-file": {
-    POST: { parameters: Array<{ [key: string]: unknown; }>; request: undefined; response: undefined; };
+    POST: { parameters: Array<{ [key: string]: unknown; }>; request: undefined; response: HTTPValidationError; };
+  };
+  "/api/bulk/leave-file/changes": {
+    POST: { parameters: Array<{ [key: string]: unknown; }>; request: Array<LeaveReturnLine>; response: HTTPValidationError; };
   };
   "/api/bulk/leave-file/check": {
     POST: { parameters: Array<{ [key: string]: unknown; }>; request: Array<LeaveImportLine>; response: HTTPValidationError; };

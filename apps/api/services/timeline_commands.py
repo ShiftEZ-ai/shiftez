@@ -97,21 +97,33 @@ def _conflicts(db, actor, value, rotations, source):
     affected_shifts = {shift["id"] for shift in data["shifts"] if any(
         participant["person_id"] == pid and aware(participant["start"]) < end and start < aware(participant["end"])
         for participant in shift["participants"] for pid, start, end in spans)}
-    material = lambda finding: snapshot_hash({key: val for key, val in finding.items() if key != "message"})
-    # Each evaluation owns its indexes; copy top-level mapping and replace only rotations cleanly.
-    previous = {material(finding) for finding in evaluate({**prepare_conflict_check(data, people), '_skip_rounds': True})["findings"]}
+
+    def in_scope(finding):
+        person_id, shift_id = finding.get("person_id"), finding.get("shift_id")
+        peer_ids = (finding.get("detail") or {}).get("affected_shift_ids", [])
+        return (person_id in people or person_id is None and (
+            shift_id in affected_shifts or not affected_shifts.isdisjoint(peer_ids) or
+            shift_id is None and finding.get("start") and any(
+                aware(finding["start"]) < end and start < aware(finding["end"]) for _, start, end in spans)))
+
+    def checked(snapshot):
+        # Validate every duty. Only findings the timeline compares need hypothetical fill explanations.
+        result = evaluate({**prepare_conflict_check(snapshot, people), "_skip_rounds": True},
+                          explain_open_place=in_scope)
+        return (row for row in result["findings"] if in_scope(row))
+
+    def material(finding):
+        return snapshot_hash({key: val for key, val in finding.items() if key != "message"})
+
+    # Scope uses only material fields, so a matching previous finding must be in scope too.
+    previous = {material(finding) for finding in checked(data)}
     proposed = {**data, "rotations": [row for row in data["rotations"] if row["id"] != replace] + [
         {**rotation.model_dump(mode="json"), "id": replace or m.uid(),
          "department_id": actor.department_id} for rotation in rotations]}
     for cache_key in ("_person_rows", "_active_policies", "_person_dates_cache", "_scope_interval_cache"):
         proposed.pop(cache_key, None)
-    for finding in evaluate({**prepare_conflict_check(proposed, people), '_skip_rounds': True})["findings"]:
-        person_id, shift_id = finding.get("person_id"), finding.get("shift_id")
-        peer_ids = set((finding.get("detail") or {}).get("affected_shift_ids", []))
-        in_scope = (person_id in people or person_id is None and (shift_id in affected_shifts or peer_ids & affected_shifts or
-            shift_id is None and finding.get("start") and any(
-                aware(finding["start"]) < end and start < aware(finding["end"]) for _, start, end in spans)))
-        if (in_scope and not finding["code"].startswith("ROTATION_LEAVE_")
+    for finding in checked(proposed):
+        if (not finding["code"].startswith("ROTATION_LEAVE_")
                 and material(finding) not in previous
                 and (not finding.get("start") or aware(finding["start"]) < hi and lo < aware(finding["end"]))):
             findings.append(finding)

@@ -1128,13 +1128,15 @@ class FindingCauses:
 
     def annotate_open_place_limits(self, findings, *, raw_policies, active_policies, quota_report,
                                    data_focus_set, has_amendment_scope=False,
-                                   counted_policies=None, ordered_groups=None):
+                                   counted_policies=None, ordered_groups=None, explain_open_place=None):
         """For open places marked `unfilled`, record mandatory limits when they stop every eligible person.
 
         Reads limits for open places only, short-circuits on the first free eligible person,
         reuses the canonical validator and candidate-finding comparison, never mutates caller
         snapshots or retained findings, and never exposes personal-record or cross-department content.
         """
+        # Keep the same whole-check trigger and candidate baseline even when only some
+        # groups need explanations. Abbreviated child gaps inherit their parent's duty.
         stack = list(findings)
         has_unfilled = False
         while stack:
@@ -1148,7 +1150,7 @@ class FindingCauses:
             derived = (row.get('detail') or {}).get('derived_findings')
             if derived:
                 stack.extend(derived)
-        if not has_unfilled:
+        if not has_unfilled or (explain_open_place is not None and not any(map(explain_open_place, findings))):
             return findings
 
         from .candidate_evidence import (
@@ -2023,7 +2025,8 @@ class FindingCauses:
             place_cache[cache_key] = result
             return result
 
-        updated = [_apply_open_place_limits(row, self.shifts, _evaluate_place) for row in findings]
+        updated = [_apply_open_place_limits(row, self.shifts, _evaluate_place)
+                   if explain_open_place is None or explain_open_place(row) else row for row in findings]
         return updated if any(a is not b for a, b in zip(updated, findings, strict=True)) else findings
 
     def allocation_order(self, detail, place, filled):

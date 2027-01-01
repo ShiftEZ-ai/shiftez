@@ -59,9 +59,10 @@ export function fillOptions(body:Row,o:{onPage?:(rows:Row)=>void;stopped?:()=>bo
 }
 
 export type HeldAsk={started:number;readonly page:Reply|null;on:Set<(rows:Reply|null)=>void>;final:Promise<Reply>;release?:()=>void};
-type Consumer={active:boolean;done:boolean;jobId?:string;entry:Entry;view:HeldAsk;releaseFromServer?:()=>void;surface:string};
+type Consumer={active:boolean;done:boolean;jobId?:string;staleJobs:Set<string>;entry:Entry;view:HeldAsk;
+  releaseFromServer?:()=>void;surface:string};
 type Entry={key:string;active:boolean;started:number;on:HeldAsk['on'];consumers:Set<Consumer>;
-  pages:Map<Consumer,Reply>;staleJobs:Set<string>};
+  pages:Map<Consumer,Reply>};
 
 /**
  * Keep one logical key shared between surfaces while each surface owns a separate server consumer token.
@@ -69,19 +70,24 @@ type Entry={key:string;active:boolean;started:number;on:HeldAsk['on'];consumers:
  */
 export function askRegistry(ask:(body:Row,o:{onPage:(rows:Row)=>void;stopped:()=>boolean;held:HoldJob;slot?:string})=>Promise<Reply>){
   const surfaces=new Map<string,Consumer>(),entries=new Map<string,Entry>();
+  let session=0;
   const current=(entry:Entry)=>entry.active&&entries.get(entry.key)===entry;
   // askCandidates merges progress within each job. Keep each publisher's complete page in arrival order.
   const latest=(entry:Entry)=>[...entry.pages.values()].at(-1)??null;
-  const withdraw=(consumer:Consumer,stale=false)=>{
-    const {entry,jobId}=consumer,previous=latest(entry);
-    entry.pages.delete(consumer);
-    // Several tokens can poll the same job. A delayed poll must not republish its rejected rows.
-    if(stale&&jobId){
-      entry.staleJobs.add(jobId);
-      for(const other of entry.pages.keys())if(other.jobId===jobId)entry.pages.delete(other);
+  const withdraw=(consumer:Consumer,staleJob?:string)=>{
+    // ISSUE_GONE can join an ordinary job under a different key. Remember the rejection only
+    // for live consumers of that job and pending POSTs that could already have joined it.
+    for(const entry of staleJob?entries.values():[consumer.entry]){
+      const previous=latest(entry);
+      if(staleJob){
+        for(const other of entry.consumers){
+          if(other.jobId===staleJob)entry.pages.delete(other);
+          if(!other.done&&(!other.jobId||other.jobId===staleJob))other.staleJobs.add(staleJob);
+        }
+      }else entry.pages.delete(consumer);
+      const next=latest(entry);
+      if(next!==previous&&[...entry.consumers].some(c=>!c.done))entry.on.forEach(fn=>fn(next));
     }
-    const next=latest(entry);
-    if(next!==previous&&[...entry.consumers].some(c=>!c.done))entry.on.forEach(fn=>fn(next));
   };
   const stopConsumer=(consumer:Consumer)=>{
     if(!consumer.active)return;
@@ -99,7 +105,8 @@ export function askRegistry(ask:(body:Row,o:{onPage:(rows:Row)=>void;stopped:()=
     }
   };
   const make=(entry:Entry,surface:string,body:(finding:string)=>Row,finding:string):Consumer=>{
-    const consumer={active:true,done:false,entry,surface} as Consumer;
+    const startedIn=session;
+    const consumer={active:true,done:false,entry,surface,staleJobs:new Set<string>()} as Consumer;
     const pending=()=>consumer.active&&!consumer.done&&current(entry);
     consumer.view={started:entry.started,get page(){return pending()?latest(entry):null;},on:entry.on,final:run(finding)};
     async function run(nextFinding:string):Promise<Reply>{
@@ -109,13 +116,16 @@ export function askRegistry(ask:(body:Row,o:{onPage:(rows:Row)=>void;stopped:()=
           slot:`fill-options:${surface}`,
           stopped:()=>!pending(),
           onPage:rows=>{
-            if(!listening||!pending()||(consumer.jobId&&entry.staleJobs.has(consumer.jobId)))return;
+            if(!listening||!pending()||(consumer.jobId&&consumer.staleJobs.has(consumer.jobId)))return;
             const page=rows as Reply;
             entry.pages.delete(consumer);
             entry.pages.set(consumer,page);
             entry.on.forEach(fn=>fn(page));
           },
-          held:(release,jobId)=>{consumer.jobId=jobId;consumer.releaseFromServer=release;if(!consumer.active)release();},
+          held:(release,jobId)=>{
+            if(!consumer.staleJobs.has(jobId))consumer.staleJobs.clear();
+            consumer.jobId=jobId;consumer.releaseFromServer=release;if(!consumer.active)release();
+          },
         });
         if(!pending())throw Object.assign(new Error('Another session was chosen.'),{code:'STOPPED'});
         consumer.done=true;
@@ -127,10 +137,12 @@ export function askRegistry(ask:(body:Row,o:{onPage:(rows:Row)=>void;stopped:()=
         if(pending()&&nextFinding&&code==='ISSUE_GONE'){
           withdraw(consumer);
           consumer.jobId=undefined;
+          consumer.staleJobs.clear();
           return run('').then(result=>({...result,issue_gone:true}));
         }
         consumer.done=true;
-        if(consumer.active&&current(entry))withdraw(consumer,code==='STALE_INPUTS');
+        // Closing this view can race the error handler. The job still failed for its other consumers.
+        if(startedIn===session)withdraw(consumer,code==='STALE_INPUTS'?consumer.jobId:undefined);
         throw error;
       }
     }
@@ -141,7 +153,7 @@ export function askRegistry(ask:(body:Row,o:{onPage:(rows:Row)=>void;stopped:()=
     if(prior&&prior.entry.key===key&&prior.active)return prior.view;
     if(prior)stopConsumer(prior);
     let entry=entries.get(key);
-    if(!entry||!entry.active){entry={key,active:true,started:Date.now(),on:new Set(),consumers:new Set(),pages:new Map(),staleJobs:new Set()};entries.set(key,entry);}
+    if(!entry||!entry.active){entry={key,active:true,started:Date.now(),on:new Set(),consumers:new Set(),pages:new Map()};entries.set(key,entry);}
     const consumer=make(entry,surface,body,finding);
     entry.consumers.add(consumer);surfaces.set(surface,consumer);
     return consumer.view;
@@ -151,6 +163,6 @@ export function askRegistry(ask:(body:Row,o:{onPage:(rows:Row)=>void;stopped:()=
     has:(key:string)=>{const entry=entries.get(key);return !!entry&&entry.active&&entry.consumers.size>0;},
     forget:(key:string)=>{const entry=entries.get(key);if(!entry)return;for(const consumer of [...entry.consumers])stopConsumer(consumer);},
     stop:(surface:string)=>{const consumer=surfaces.get(surface);if(consumer)stopConsumer(consumer);},
-    reset:()=>{for(const consumer of [...surfaces.values()])stopConsumer(consumer);entries.clear();surfaces.clear();},
+    reset:()=>{session++;for(const consumer of [...surfaces.values()])stopConsumer(consumer);entries.clear();surfaces.clear();},
   };
 }

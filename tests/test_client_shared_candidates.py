@@ -161,6 +161,71 @@ assert.equal(fix.page,null);assert.deepEqual(released,[]);
 """)
 
 
+@pytest.mark.parametrize('first', ['panel', 'bench'])
+@pytest.mark.parametrize('late_token', [False, True])
+def test_stale_job_spans_finding_fallback_and_ordinary_keys(client_modules, first, late_token):
+    check(client_modules, f"const first='{first}',lateToken={json.dumps(late_token)};" + """
+const ordinary='workspace:7:session::',events=[],released=[];
+const panel=hold('panel',key,'finding');
+calls[0].o.held(()=>{},'issue');
+calls[0].reject(Object.assign(new Error('gone'),{code:'ISSUE_GONE'}));
+await Promise.resolve();
+const bench=hold('bench',ordinary);
+assert.deepEqual(calls[1].body,calls[2].body);
+const views={panel,bench},requests={panel:calls[1],bench:calls[2]};
+const peer=first==='panel'?'bench':'panel',other=views[peer];
+const redraw=()=>peer==='bench'?hold('bench',ordinary):hold('panel',key,'finding');
+const attach=surface=>requests[surface].o.held(()=>released.push(surface),'shared');
+const stale=Object.assign(new Error('stale'),{code:'STALE_INPUTS'});
+attach(first);
+other.on.add(page=>events.push(page));
+const page={...result,provisional_page:true};
+if(!lateToken){
+  attach(peer);requests[peer].o.onPage(page);
+  assert.deepEqual(redraw().page,page);
+}
+const independent=hold('fix','another-session');
+calls[3].o.held(()=>released.push('fix'),'healthy');
+calls[3].o.onPage(page);
+requests[first].reject(stale);
+assert.equal(await views[first].final.catch(e=>e.code),'STALE_INPUTS');
+assert.equal(redraw().page,null);
+assert.deepEqual(events,lateToken?[]:[page,null]);
+assert.deepEqual(released,[]);
+stop(first);
+if(lateToken)attach(peer);
+requests[peer].o.onPage(page);
+assert.equal(redraw().page,null);
+assert.deepEqual(events,lateToken?[]:[page,null]);
+assert.equal(requests[peer].o.stopped(),false);
+assert.deepEqual(independent.page,page);
+assert.deepEqual(released,[first]);
+requests[peer].reject(stale);
+assert.equal(await other.final.catch(e=>e.code),'STALE_INPUTS');
+calls[3].resolve(result);assert.deepEqual(await independent.final,result);
+assert.equal(calls.length,4);
+""")
+
+
+@pytest.mark.parametrize('reset', [False, True])
+def test_stale_job_survives_source_close_but_not_session_reset(client_modules, reset):
+    check(client_modules, f"const reset={json.dumps(reset)};" + """
+const panel=hold('panel'),failed=panel.final.catch(e=>e.code);
+calls[0].o.held(()=>{},'shared');
+if(reset)api.clearSessionState();
+const bench=hold('bench');
+calls[1].o.held(()=>{},'shared');
+calls[1].o.onPage(result);
+assert.deepEqual(bench.page,result);
+calls[0].reject(Object.assign(new Error('stale'),{code:'STALE_INPUTS'}));
+stop('panel');
+assert.equal(await failed,'STALE_INPUTS');
+assert.deepEqual(bench.page,reset?result:null);
+calls[1].o.onPage(result);
+assert.deepEqual(bench.page,reset?result:null);
+""")
+
+
 def test_late_failure_cannot_erase_new_progress_or_restore_a_refused_page(client_modules):
     check(client_modules, """
 const panel=hold('panel'),bench=hold('bench'),failed=panel.final.catch(e=>e.code);

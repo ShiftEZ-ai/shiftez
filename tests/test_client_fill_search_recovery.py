@@ -46,13 +46,16 @@ const again=()=>main.querySelectorAll('button').find(b=>b.textContent==='Try aga
 const said=()=>document.querySelector('#sr-live-polite')?.textContent||'';
 """
 
-PANEL = FILL + r"""
-pw.queueFill(workspace.id,shift.id);
-main.append(pw.weekGrid(ctx,data,data.shifts,{days,page:0,unit:'week'},()=>{},hooks));await settle();
-assert.equal(reads.length,1);
+OPEN_PANEL = FILL + r"""
+const openPanel=async issue=>{
+  pw.queueFill(workspace.id,shift.id,undefined,issue);
+  main.append(pw.weekGrid(ctx,data,data.shifts,{days,page:0,unit:'week'},()=>{},hooks));await settle();
+  assert.equal(reads.length,1);
+};
 const list=()=>main.querySelector('.wk-cands');
 const names=()=>list().querySelectorAll('.wk-cand').map(c=>c.querySelector('strong').textContent);
 """
+PANEL = OPEN_PANEL + "await openPanel();"
 
 
 def test_rejected_page_cannot_be_searched_or_announced(client_modules):
@@ -141,6 +144,24 @@ searchAndEnd();
 reads[1].send(json(result(row('s2'))));await settle();
 assert.deepEqual(puts().map(b=>b.getAttribute('aria-label')),['Put Synthetic s2 here']);
 assert.ok(again());assert.equal(reads.length,2);assert.deepEqual(writes,[]);
+""")
+
+
+def test_bench_loses_its_own_rows_when_finding_fallback_reports_the_shared_job_stale(client_modules):
+    run(client_modules, OPEN_PANEL + "await openPanel({key:'finding',title:'Open place'});" + BENCH + r"""
+await submitJob('issue');await next('failed',{error_code:'ISSUE_GONE'});
+assert.equal(reads.length,2);
+await choose();assert.equal(reads.length,3);
+await submitJob('shared');await page(row('p1'));
+assert.deepEqual(names(),[]);assert.equal(puts().length,1);
+const old=puts()[0];
+// The panel's first poll comes before the bench's next progress poll.
+reads[1].send(json({job:{id:'shared',kind:'fill_options',status:'queued'}}));await settle();
+statuses.push({id:'shared',kind:'fill_options',status:'failed',error_code:'STALE_INPUTS'});
+await tick(1000);assert.ok(again());assert.equal(puts().length,0);
+old.click();pw.stopAsking('panel');await choose();
+await page(row('p1'));assert.equal(puts().length,0);
+assert.equal(reads.length,3);assert.deepEqual(writes,[]);
 """)
 
 

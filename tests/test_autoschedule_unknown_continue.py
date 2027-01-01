@@ -705,6 +705,46 @@ def finish_attempt(engine, claim, path, error=None):
         assert worker.finish_job(db, claim, terminal, error)
 
 
+@pytest.mark.parametrize('path', ['direct', 'prepared', 'staged_recovery', 'refused_retry'])
+def test_console_attributes_only_the_release_that_finished_its_own_claim(continuation_h, monkeypatch, path):
+    h = continuation_h
+    _, _, claim, _ = restore_scenario(h, 'running', running_continuation)
+    engine, job_id = h.app.state.engine, claim['id']
+    monkeypatch.setenv('ROTA_BUILD_COMMIT', 'abcdef0')
+    release = worker.build()['release']
+    if path != 'refused_retry':
+        stop_request(h, claim)
+    if path in {'direct', 'prepared'}:
+        finish_attempt(engine, claim, path)
+    else:
+        if path == 'staged_recovery':
+            stage_stop(engine, claim)
+        expire_lease(engine, job_id)
+        with transaction(engine, write=True) as db:
+            row = db.get(m.Job, job_id)
+            # A replacement process has already reused the original worker ID.
+            db.merge(m.WorkerHeartbeat(worker_id=row.worker_id, release=release,
+                                       started_at=m.now(), last_seen_at=m.now()))
+            db.flush()
+            worker.recover_job(db, row)
+            if path == 'refused_retry':
+                assert row.status == 'queued'
+                db.get(m.Identity, row.requested_by).disabled = True
+        if path == 'refused_retry':
+            monkeypatch.setenv('ROTA_BUILD_COMMIT', 'fedcba9')
+            release = worker.build()['release']
+            assert retry_write(engine, lambda db: worker.claim_job(db, kinds={'generation'})) is None
+    with transaction(engine) as db:
+        row = db.get(m.Job, job_id)
+        expected = ('failed', 'ACCESS_REVOKED') if path == 'refused_retry' else ('succeeded', None)
+        assert (row.status, row.error_code) == expected
+        entry = row.read_metadata['attempt_history'][-1]
+        assert entry['release'] == release and entry['attempt'] == row.attempts == claim['attempt']
+        assert aware(entry['started_at']) == aware(row.started_at)
+    trace = h.get('operator', f"/api/console/organisations/{h.seed['organisation_id']}/jobs/{job_id}")
+    assert trace['worker_release'] == (release if path in {'direct', 'prepared'} else None)
+
+
 def stopped_candidate(h):
     _, _, claim, _ = running_continuation(h)
     engine = h.app.state.engine

@@ -214,7 +214,7 @@ def _evidence(db, query):
         query = query.add_columns(*(value.label(f"{prefix}_{key}") for key, value in fields.items()))
     history = job.read_metadata["attempt_history"]
     for name, index, keys in (("first", 0, ("attempt", "started_at")),
-                              ("last", -1, ("attempt", "started_at", "status", "release"))):
+                              ("last", -1, ("attempt", "started_at", "status", "release", "finished_by_claimant"))):
         entry = (history.op("->", return_type=JSON)("$[#-1]" if index == -1 else "$[0]")
                  if db.get_bind().dialect.name == "sqlite" else history[index])
         fields = json_fields(db, entry, keys, joins)
@@ -236,9 +236,10 @@ def _start(value):
 
 
 def _recorded_release(row):
-    # The metadata's top-level worker_release can survive a retry. Never substitute the live process or heartbeat.
+    # Legacy records cannot distinguish a claimant from a recovery heartbeat or a pre-claim refusal.
     status = "succeeded" if row.status == "applied" else row.status
-    if (row.worker_lost or status not in ("succeeded", "failed", "cancelled") or row.started_at is None
+    if (row.last_finished_by_claimant is not True or row.worker_lost
+            or status not in ("succeeded", "failed", "cancelled") or row.started_at is None
             or type(row.last_attempt) is not int or row.last_attempt != row.attempts
             or _start(row.last_started_at) != aware(row.started_at) or row.last_status != status
             or not isinstance(row.last_release, str)):
@@ -250,9 +251,9 @@ def _recorded_release(row):
 
 
 def _timings(row):
-    # started_at is overwritten on every claim. An evicted first attempt leaves no initial queue measurement.
+    # A continuation clears started_at before the next claim, which overwrites it.
     start = row.started_at if row.attempts == 1 else None
-    if row.attempts > 1 and type(row.first_attempt) is int and row.first_attempt == 1:
+    if start is None and row.attempts > 0 and type(row.first_attempt) is int and row.first_attempt == 1:
         start = _start(row.first_started_at)
     values = {"queue_delay_seconds": _seconds(row.created_at, start)}
     sources = {"running": ("progress",), "queued": ()}.get(row.status, ("result", "progress"))
@@ -273,8 +274,8 @@ def _department_revision(db):
     changes = json_array_rows(db, source, "changed_inputs")
     ref = changes.c.value
     if sqlite:
-        # json_each returns bare text for strings, which is unsafe to feed to another JSON operator.
-        ref = case((func.json_valid(ref), ref))
+        # json_each unquotes strings, including strings that look like objects.
+        ref = case((changes.c.type == "object", ref))
     revision = ref.op("->", return_type=JSON)("$.revision") if sqlite else ref["revision"]
     return select(revision).select_from(changes).where(
         ref["id"].as_string() == event.department_id, ref["kind"].as_string() == "department",

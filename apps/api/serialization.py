@@ -53,7 +53,8 @@ def json_array_rows(db, value, name, *, strings=False):
     from sqlalchemy import JSON, Text, case, column, func, literal
 
     if db.bind.dialect.name == 'sqlite':
-        return func.json_each(value).table_valued(column('value', Text if strings else JSON)).alias(name)
+        return func.json_each(value).table_valued(
+            column('value', Text if strings else JSON), column('type', Text)).alias(name)
     array = case((func.json_typeof(value) == 'array', value), else_=literal([], JSON))
     expand = func.json_array_elements_text if strings else func.json_array_elements
     return expand(array).table_valued(column('value', Text if strings else JSON)).render_derived(name=name)

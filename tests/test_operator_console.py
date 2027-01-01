@@ -1,5 +1,6 @@
 """The platform operator sees bounded health measures and never customer content."""
 from datetime import UTC, date, datetime, timedelta
+import json
 import re
 from types import SimpleNamespace
 
@@ -14,6 +15,7 @@ from apps.api.db import CONNECTION_QUARANTINED, bind_organisation, record_fault,
 from apps.api.errors import Problem
 from apps.api.services import operator_console
 from apps.api.services.command_refusals import UNCONFIRMED
+from apps.api.services.generation_resume import requeue_conflicted_generation
 from apps.api.version import build
 from packages.contracts import schemas as s
 from packages.domain.worker_contract import JOB_LEASE_SECONDS
@@ -377,6 +379,7 @@ def slow_run(h, owner):
                         "worker_release": "9.8.7+1234567", "attempt_history": [
                             {"attempt": 1, "started_at": start.isoformat(), "completed_at": end.isoformat(),
                              "status": "succeeded", "worker_id": PRIVATE["worker"], "release": "0.1.2+abcdef0",
+                             "finished_by_claimant": True,
                              "error_code": PRIVATE["reason"]}]},
                     result={"note": PRIVATE["result"], "phase_timings": {
                         "preparation_seconds": 23.75, "search_seconds": 321.5, "secret": PRIVATE["reason"]}},
@@ -386,6 +389,10 @@ def slow_run(h, owner):
 
         def audit(action, age, *, tenant=scope, outcome="success", private=False):
             detail = {"changes": PRIVATE}
+            if action == "planning.settings.rollback":
+                # A string containing a serialized reference is still a string on both databases.
+                detail["input_changes"] = ["not-json", json.dumps({
+                    "kind": "department", "id": scope["department_id"], "revision": 999})]
             if action == "score.settings":
                 detail["input_changes"] = [
                     {"kind": "department", "id": h.seed["department_id"], "revision": 911},
@@ -498,14 +505,16 @@ def test_trace_retains_only_recorded_measures_and_the_matching_attempt():
     created = datetime(2026, 10, 4, tzinfo=UTC)
     first, last = created + timedelta(seconds=5), created + timedelta(minutes=30)
     row = SimpleNamespace(status="succeeded", worker_lost=False, attempts=2, created_at=created, started_at=last,
-                          first_attempt=1, first_started_at=first.isoformat(), last_attempt=2,
+                          first_attempt=1, first_started_at=first.isoformat(), last_attempt=2, last_finished_by_claimant=True,
                           last_started_at=last.isoformat(), last_status="succeeded", last_release="1.0.1+f09cafe",
                           result_request_preparation_seconds=None, result_preparation_seconds=0, result_search_seconds=12.5,
                           progress_request_preparation_seconds=0.25, progress_preparation_seconds=12, progress_search_seconds=2)
     assert operator_console._recorded_release(row) == "1.0.1+f09cafe"
+    assert operator_console._recorded_release(SimpleNamespace(**(vars(row) | {"status": "applied"}))) == "1.0.1+f09cafe"
     assert operator_console._timings(row) == {"queue_delay_seconds": 5, "request_preparation_seconds": 0.25,
                                               "preparation_seconds": 0, "search_seconds": 12.5}
     for changes in ({"last_release": "person@example.test"}, {"last_release": "1.0.1+PRIVATE"},
+                    {"last_finished_by_claimant": None}, {"last_finished_by_claimant": 1}, {"last_finished_by_claimant": "true"},
                     {"last_attempt": 1}, {"last_started_at": first.isoformat()}, {"last_status": "lease_expired"},
                     {"last_release": None}, {"worker_lost": True}, {"status": "running"}, {"last_started_at": "invalid"}):
         assert operator_console._recorded_release(SimpleNamespace(**(vars(row) | changes))) is None
@@ -517,6 +526,20 @@ def test_trace_retains_only_recorded_measures_and_the_matching_attempt():
         row.progress_search_seconds = invalid
         assert operator_console._timings(row)["search_seconds"] is None
     assert operator_console._seconds(created, created - timedelta(seconds=1)) is None
+
+
+def test_requeued_first_attempt_keeps_only_a_valid_initial_queue_delay(monkeypatch):
+    created = datetime(2026, 10, 4, tzinfo=UTC)
+    freeze_clock(monkeypatch, created + timedelta(minutes=3))
+    first = created + timedelta(seconds=5)
+    row = SimpleNamespace(attempts=1, revision=1, created_at=created, started_at=first,
+                          first_attempt=1, first_started_at=first.isoformat())
+    requeue_conflicted_generation(row, {}, {}, prepared=None, checkpoint=None)
+    assert row.status == "queued" and row.started_at is None and row.attempts == 1
+    assert operator_console._timings(row)["queue_delay_seconds"] == 5
+    for changes in ({"first_attempt": True}, {"first_attempt": 2}, {"first_started_at": "invalid"},
+                    {"first_started_at": first.replace(tzinfo=None).isoformat()}, {"attempts": 0}):
+        assert operator_console._timings(SimpleNamespace(**(vars(row) | changes)))["queue_delay_seconds"] is None
 
 
 @pytest.mark.parametrize("dialect", [sqlite.dialect(), postgresql.dialect()])
@@ -533,7 +556,8 @@ def test_trace_queries_project_only_scalars_and_keep_payloads_off_the_list(diale
     assert not any(key in sql for key in ("jobs.input_snapshot", "jobs.requested_by", "jobs.resume_state", "worker_heartbeats"))
     assert set(detail.selected_columns.keys()) == {
         "id", "department_id", "kind", "status", "created_at", "started_at", "completed_at", "attempts",
-        "first_attempt", "first_started_at", "last_attempt", "last_started_at", "last_status", "last_release", "worker_lost",
+        "first_attempt", "first_started_at", "last_attempt", "last_started_at", "last_status", "last_release",
+        "last_finished_by_claimant", "worker_lost",
         "result_request_preparation_seconds", "result_preparation_seconds", "result_search_seconds",
         "progress_request_preparation_seconds", "progress_preparation_seconds", "progress_search_seconds"}
     revision = select(m.AuditEvent.id, operator_console._department_revision(db))

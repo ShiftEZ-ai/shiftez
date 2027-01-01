@@ -662,10 +662,20 @@ export function keptReads<T>(open:()=>Promise<T>,after:(error?:unknown)=>void):P
   return open().finally(()=>{if(keptBatch===batch)keptBatch=null;
     if(batch.checks.length)void Promise.allSettled(batch.checks).then(()=>{if(batch.changed||batch.error)after(batch.error);});});
 }
+function keptForPage(path:string){
+  const k=keptBatch&&kept.get(path);
+  return k&&!('ref' in k)&&k.epoch===keptEpoch?k:null;
+}
+const recent=(k:Kept)=>Date.now()-k.at<WEB_KEPT_READS.fresh_ms;
+/** A hint for which page reads to start together. Never substitutes for a fresh read. */
+export function recentReplyMatches<T>(path:string,matches:(reply:T)=>boolean):boolean{
+  const k=keptForPage(path);
+  return !!k&&recent(k)&&matches(k.payload as T);
+}
 function keptReply<T>(path:string):Promise<T>|null{
-  const batch=keptBatch,k=batch&&kept.get(path);
-  if(!batch||!k||'ref' in k||k.epoch!==keptEpoch)return null;
-  if(Date.now()-k.at>=WEB_KEPT_READS.fresh_ms&&!batch.paths.has(path)){batch.paths.add(path);
+  const batch=keptBatch,k=keptForPage(path);
+  if(!batch||!k)return null;
+  if(!recent(k)&&!batch.paths.has(path)){batch.paths.add(path);
     // An app read: leaving the page does not abort it, so the kept reply is brought up to date either way.
     batch.checks.push(read<T>(path,'app').then(r=>{if(r!==k.payload)batch.changed=true;},e=>{if(!sessionChanged(e)&&!notReadable(batch.error))batch.error=e;}));}  // a refusal is said whatever else fails
   return Promise.resolve(k.payload as T);

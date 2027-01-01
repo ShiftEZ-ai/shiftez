@@ -1,4 +1,4 @@
-import {ApiError,sessionChanged} from './api.js';
+import {ApiError,recentReplyMatches,sessionChanged} from './api.js';
 import {departmentTimeZone,departmentToday,el,icon,toLocal} from './dom.js';
 import {TIGHT_TURNAROUND_DEFAULT_HOURS,type DutyTurnaround} from './generated.js';
 import {addDays} from './planner_logic.js';
@@ -120,7 +120,9 @@ export const upcomingPaths=(person:string,today=departmentToday())=>[[0,14],[14,
  *  Only the Schedule link can be withdrawn after display. Home waits for all later reads, including refusals. */
 export async function upcoming(ctx:Context,limit:number,readCalendar:(path:string)=>Promise<DutyCalendar>,withdrawLink?:()=>void):Promise<Upcoming>{
   const me=ctx.me.person_id!,now=Date.now(),today=departmentToday(),zone=ctx.me.organisation?.timezone||departmentTimeZone();
-  const [soonPath,...laterPaths]=upcomingPaths(me,today);
+  const paths=upcomingPaths(me,today),[soonPath,...laterPaths]=paths;
+  const ownDuty=(e:Row)=>e.kind==='duty'&&e.person_id===me&&!e.cancelled;
+  const future=(e:Row)=>Date.parse(e.end)>now;
   let linkRevision:Pick<DutyCalendar,'input_revision'|'availability_revision'>|undefined;
   const read=async(path:string):Promise<{all:Row[];future:Row[];pairs:Record<string,string>}>=>{
     const data=await readCalendar(path);
@@ -130,26 +132,34 @@ export async function upcoming(ctx:Context,limit:number,readCalendar:(path:strin
       linkRevision??={input_revision,availability_revision};
       if(input_revision!==linkRevision.input_revision||availability_revision!==linkRevision.availability_revision)withdrawLink();
     }
-    const own=data.events.filter(e=>e.kind==='duty'&&e.person_id===me&&!e.cancelled);
-    return {all:own,future:own.filter(e=>Date.parse(e.end)>now),pairs:data.pair_names||{}};
+    const own=data.events.filter(ownDuty);
+    return {all:own,future:own.filter(future),pairs:data.pair_names||{}};
   };
+  // Even a speculative read must retire the link on refusal, whether or not we reach it.
+  const readLink=(path:string)=>read(path).then(
+    value=>({status:'fulfilled' as const,value}),
+    reason=>{
+      if(sessionChanged(reason)||reason instanceof ApiError&&[401,403].includes(reason.status))withdrawLink?.();
+      return {status:'rejected' as const,reason};
+    },
+  );
+  // Recheck a recently empty prefix and its likely hit together. Only server answers decide the date.
+  const shortcut=withdrawLink&&limit===1;
+  const empty=(c:DutyCalendar)=>!c.events.some(e=>ownDuty(e)&&future(e));
+  let count=0;
+  while(shortcut&&count<laterPaths.length&&recentReplyMatches(paths[count],empty))count++;
   const readLater=()=>Promise.allSettled(laterPaths.map(read)),first=read(soonPath),together=limit>1?readLater():null;
+  const ahead=laterPaths.slice(0,count).map(readLink);
   const soon=await first,pairs={...soon.pairs};
   const key=(duty:Row)=>JSON.stringify([duty.source_id,duty.id]);
   const allOwn=new Map(soon.all.map(duty=>[key(duty),duty]));
   const duties=new Map(soon.future.map(duty=>[key(duty),duty]));
   if(duties.size<limit){
-    // Attach handlers to every read now, but consume them in date order. A refusal even beyond the
-    // needed prefix retires the link. An ordinary failure there cannot change the next duty.
-    const later=withdrawLink&&limit===1?laterPaths.map(path=>read(path).then(
-      value=>({status:'fulfilled' as const,value}),
-      reason=>{
-        if(sessionChanged(reason)||reason instanceof ApiError&&[401,403].includes(reason.status))withdrawLink();
-        return {status:'rejected' as const,reason};
-      },
-    )):await (together||readLater());
-    for(const result of later){
-      const window=result instanceof Promise?await result:result;
+    const all=shortcut?null:await (together||readLater());
+    for(let i=0;i<laterPaths.length;i++){
+      // Cold visit, or the expected duty moved. Ask for the remaining windows once, in parallel.
+      if(!all&&i===ahead.length)ahead.push(...laterPaths.slice(i).map(readLink));
+      const window=all?all[i]:await ahead[i];
       // A failed window ends the known prefix. A later duty could come after one hidden by that failure.
       if(window.status==='rejected'){if(sessionChanged(window.reason)||!duties.size)throw window.reason;break;}
       for(const duty of window.value.all)if(!allOwn.has(key(duty)))allOwn.set(key(duty),duty);

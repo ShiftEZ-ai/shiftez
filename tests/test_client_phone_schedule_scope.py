@@ -580,11 +580,14 @@ def test_next_duty_rechecks_cached_windows_before_navigation(client_modules):
     };
     const duty = day => ({kind:'duty', person_id:'me', id:day,
                          start:day+'T08:00Z', end:day+'T16:00Z'});
-    for (const held of [0,1,3]) for (const refused of [true,false]) {
+    function shortcut() {
       const me = {person_id:'me', organisation:{timezone:zoneNow,input_revision:1,availability_revision:1}};
       const ctx = () => ({me}), visits = [], navigate = path => visits.push(path);
     """ + reads + hook + """
-      const paths = upcomingPaths(me.person_id), other = '/api/publications';
+      return {paths:upcomingPaths(me.person_id),visits,nextDuty};
+    }
+    for (const held of [0,1,3]) for (const refused of [true,false]) {
+      const {paths,visits,nextDuty} = shortcut(), other = '/api/publications';
       const cached = path => Response.json({events:path===paths[1] ? [duty('2026-01-17')] : [],
                                             input_revision:1,availability_revision:1});
       globalThis.fetch = async path => cached(path);
@@ -619,6 +622,53 @@ def test_next_duty_rechecks_cached_windows_before_navigation(client_modules):
       assert.equal(Boolean(retained),held===3);
       assert.equal(Boolean(link),replaced);
       assert.deepEqual(calls,held===0 ? paths.slice(0,1) : paths);
+    }
+    // A recent second-window hit predicts two conditional reads, never the answer.
+    for (const outcome of ['unchanged','earlier','later','refused','late refusal','dropped']) {
+      const {paths,visits,nextDuty} = shortcut(), calls = [], send = [];
+      const calendar = (...events) => Response.json({events,input_revision:1,availability_revision:1},
+                                                   {headers:{ETag:'"calendar"'}});
+      const unchanged = () => new Response(null,{status:304});
+      const refused = () => Response.json({error:{code:'DENIED',message:'Denied'}},{status:403});
+      globalThis.fetch = async path => path===paths[1] ? calendar(duty('2026-01-17')) : calendar();
+      await Promise.all(paths.map(path=>get(path)));
+      globalThis.fetch = (path,options) => new Promise(resolve=>{
+        calls.push([path,options.headers.get('If-None-Match')]);
+        send[paths.indexOf(path)] = resolve;
+      });
+      const node = await keptReads(async()=>sched.scheduleEmpty('week',{filtered:false,hooks:{mine:true,nextDuty}}),()=>{});
+      node.isConnected = true;
+      const link = () => node.querySelector('button');
+      const expected = paths.map(path=>[path,'"calendar"']);
+      assert.deepEqual(calls,expected.slice(0,2));
+      assert.equal(link(),null);
+      if (outcome==='late refusal') {
+        send[0](calendar(duty('2026-01-02')));
+        await tick();
+        const retained = link();
+        assert.ok(retained);
+        send[1](refused());
+        await tick();
+        retained.click();
+        assert.equal(link(),null);
+      } else {
+        send[1](outcome==='later' ? calendar() : unchanged());
+        await tick();
+        assert.equal(link(),null);
+        send[0](outcome==='earlier' ? calendar(duty('2026-01-02')) : outcome==='refused' ? refused()
+                : outcome==='dropped' ? Promise.reject(new Error('dropped')) : unchanged());
+        await tick();
+        if (outcome==='later') {
+          assert.deepEqual(calls,expected);
+          send[3](calendar(duty('2026-03-27')));
+          send[2](unchanged());
+          await tick();
+        }
+        link()?.click();
+      }
+      const day = {unchanged:'2026-01-17',earlier:'2026-01-02',later:'2026-03-27'}[outcome];
+      assert.deepEqual(visits,day ? ['schedule/week/'+day] : []);
+      assert.deepEqual(calls,outcome==='later' ? expected : expected.slice(0,2));
     }
     return true;
     """

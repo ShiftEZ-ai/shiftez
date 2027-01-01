@@ -5751,7 +5751,7 @@ def create_app(settings: Settings | None = None, engine=None):
     def request_organisation_closure(value: s.OrganisationClosureRequest, request: Request):
         from .services import organisation_closure
         request.state.database.write_intent = True
-        with transaction(engine, write=True) as db:
+        with organisation_closure.write_transaction(engine) as db:
             return organisation_closure.request(db, actor_for(request, db, write=True), value, settings)
 
     @app.post("/api/organisation/closure/cancel", response_model=s.OrganisationClosureStatus)
@@ -5765,7 +5765,7 @@ def create_app(settings: Settings | None = None, engine=None):
     def export_organisation_before_closure(request: Request):
         from .services import organisation_closure
         request.state.database.write_intent = True
-        with transaction(engine, write=True) as db:
+        with organisation_closure.write_transaction(engine) as db:
             _payload, encoded = organisation_closure.export(db, actor_for(request, db, write=True))
         return Response(encoded, media_type="application/json",
                         headers={"Cache-Control": "private, no-store",

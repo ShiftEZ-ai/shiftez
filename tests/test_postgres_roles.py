@@ -498,3 +498,110 @@ def test_changes_of_a_department_keep_one_history_whether_a_notification_names_i
             live.detach(asyncio.get_running_loop())
 
     asyncio.run(scenario())
+
+
+def test_closure_runtime_fence_denial_preserves_even_an_empty_tenant(runtime, monkeypatch, caplog):
+    from datetime import timedelta
+    from hashlib import sha256
+    from types import SimpleNamespace
+
+    from sqlalchemy import select
+
+    from apps.api import models as m
+    from apps.api.db import organisation_engine, transaction
+    from apps.api.errors import Problem
+    from apps.api.services import organisation_closure as closure
+
+    monkeypatch.setattr(closure, '_writers_ready', lambda: True)
+    monkeypatch.setattr(closure, 'require_editor', lambda *_: None)
+    monkeypatch.setattr(closure, '_hold_guard', lambda: lambda *_: True)
+    monkeypatch.setattr(closure, '_retained_guard', lambda: lambda *_: True)
+    now = m.now()
+    due = now + timedelta(days=1)
+    artifact = b'synthetic retained export'
+    digest = sha256(artifact).hexdigest()
+    for engine in (runtime.app.state.engine, runtime.worker_engine):
+        org = m.uid()
+        actor = SimpleNamespace(organisation_id=org, identity_id=m.uid())
+        bound = organisation_engine(engine, org)
+        with transaction(bound, write=True) as db:
+            db.add(m.Organisation(id=org, name='Synthetic empty organisation'))
+            db.add(m.OrganisationClosure(organisation_id=org, requested_by=actor.identity_id, reason='Synthetic',
+                                         purge_at=now, retention_until=due, exported_at=now,
+                                         export_sha256=digest, export_artifact=artifact))
+            db.flush()
+            with pytest.raises(DBAPIError) as denied, db.begin_nested():
+                closure._fence(db)
+            assert denied.value.orig.sqlstate == '42501'
+
+        caplog.clear()
+        assert not closure.purge_one(engine, organisation_id=org, now=now)
+        assert not closure._expire_retained(engine, org, now=due)
+        with pytest.raises(Problem) as protected, closure.write_transaction(bound) as db:
+            closure.export(db, actor)
+        assert (protected.value.status, protected.value.code) == (409, 'CLOSURE_EXPORT_PROTECTED')
+        assert [(r.operation, r.phase, r.reason) for r in caplog.records if r.name == closure.__name__] == [
+            ('purge', 'fence', 'privilege_denied'),
+            ('retention_expiry', 'fence', 'privilege_denied'),
+            ('replacement', 'fence', 'privilege_denied')]
+        with transaction(bound) as db:
+            row = db.scalars(select(m.OrganisationClosure).filter_by(organisation_id=org)).one()
+            assert (row.state, row.revision, row.purged_at, row.deleted_counts) == ('blocked', 2, None, None)
+            assert (row.export_artifact, row.export_sha256, row.exported_at, row.retention_until) == (
+                artifact, digest, now, due)
+            owner = db.get(m.Organisation, org)
+            assert owner.closed_at is owner.paused_at is owner.closed_reason is owner.paused_reason is None
+            events = db.scalars(select(m.OrganisationClosureEvent).filter_by(organisation_id=org))
+            assert [(e.action, e.detail) for e in events] == [('blocked', {'reason': 'purge_privilege_denied'})]
+
+
+def test_closure_runtime_delete_denied_without_review_decisions_or_swap_events(runtime, monkeypatch, caplog):
+    """Exercise the separate DELETE boundary directly. The full fence already refuses both logins."""
+    from datetime import timedelta
+
+    from sqlalchemy import select
+
+    from apps.api import models as m
+    from apps.api.db import organisation_engine, transaction
+    from apps.api.services import organisation_closure as closure
+
+    publication = runtime.publish(runtime.shift(runtime.workspace())['workspace'])['publication_id']
+    snapshot = runtime.get('coordinator', '/api/publications/' + publication)['snapshot']
+    assignment = snapshot['shifts'][0]['participants'][0]['id']
+    org, dept = runtime.seed['organisation_id'], runtime.seed['department_id']
+    identities, now = runtime.seed['identities'], m.now()
+    with transaction(organisation_engine(runtime.app.state.engine, org), write=True) as db:
+        route = m.ReviewRoute(department_id=dept, name='Synthetic route', starts_on=now.date(),
+                              definition={}, created_by=identities['admin'])
+        db.add(route)
+        db.flush()
+        delegation = m.ReviewDelegation(department_id=dept, route_id=route.id, route_revision=route.revision,
+                                        step_key='review', delegator_id=identities['admin'],
+                                        delegate_id=identities['approver'], starts_at=now,
+                                        expires_at=now + timedelta(days=1), reason='Synthetic delegation')
+        swap = m.SwapRequest(department_id=dept, kind='give', open_offer=True, publication_id=publication,
+                             proposer_id=identities['staff'], proposer_person_id=runtime.seed['people'][0],
+                             first_assignment_id=assignment, expires_at=now + timedelta(days=1), reason='Synthetic offer')
+        db.add_all([delegation, swap])
+        db.flush()
+        assert db.scalar(select(m.ReviewDecision.id).filter_by(delegation_id=delegation.id)) is None
+        assert db.scalar(select(m.SwapEvent.id).filter_by(swap_id=swap.id)) is None
+        assert db.get(m.Organisation, org).paused_at is None
+
+    monkeypatch.setattr(closure, '_hold_guard', lambda: lambda *_: True)
+    for engine in (runtime.app.state.engine, runtime.worker_engine):
+        bound = organisation_engine(engine, org)
+        for target in (route, delegation, swap):
+            table = target.__tablename__
+            caplog.clear()
+            with pytest.raises(closure._ClosureFailure) as refused, closure.write_transaction(bound, operation='purge') as db:
+                assert not db.scalar(text("SELECT has_table_privilege(:table, 'DELETE')"), {'table': table})
+                db.get(m.Organisation, org).paused_at = now
+                db.flush()
+                closure._delete_owned_rows(db, org, {table: {(target.id,)}})
+            assert refused.value.reason == 'privilege_denied'
+            assert [(r.operation, r.phase, r.reason) for r in caplog.records if r.name == closure.__name__] == [
+                ('purge', 'delete', 'privilege_denied')]
+            with transaction(bound) as db:
+                assert db.get(m.Organisation, org).paused_at is None
+                assert db.get(type(target), target.id).revision == target.revision

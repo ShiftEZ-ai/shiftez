@@ -423,7 +423,7 @@ def test_stale_export_refresh_then_purge_and_expiry(h, isolated_closure, cleared
 
 @pytest.mark.postgres
 @pytest.mark.parametrize('h', ['postgresql'], indirect=True)
-def test_unserialized_writer_refuses_purge(h, isolated_closure, cleared):
+def test_unserialized_writer_refuses_purge(h, isolated_closure, cleared, caplog):
     engine, actor = isolated_closure
     org = actor.organisation_id
     bound = organisation_engine(engine, org)
@@ -432,10 +432,79 @@ def test_unserialized_writer_refuses_purge(h, isolated_closure, cleared):
         settings.values = {'example': 'in flight'}
         writer.flush()
         assert not purge_one(engine, organisation_id=org)
+    assert [(r.phase, r.reason) for r in caplog.records if r.name == organisation_closure.__name__] == [
+        ('fence', 'lock_unavailable')]
     with transaction(bound) as db:
         assert db.get(m.OrganisationSettings, settings.id).values == {'example': 'in flight'}
         assert db.get(m.Organisation, org).closed_at is None
         assert db.scalar(select(m.OrganisationClosure.state).where(m.OrganisationClosure.organisation_id == org)) == 'blocked'
+        assert db.scalars(select(m.OrganisationClosureEvent.detail).filter_by(
+            organisation_id=org, action='blocked')).one() == {'reason': 'purge_lock_unavailable'}
+
+
+@pytest.mark.postgres
+@pytest.mark.parametrize('h', ['postgresql'], indirect=True)
+@pytest.mark.parametrize('operation', ['purge', 'retention_expiry', 'replacement'])
+def test_deferred_closure_failure_retains_original_rows_and_export(
+        h, isolated_closure, cleared, monkeypatch, caplog, operation):
+    from apps.api.logging_setup import JsonFormatter
+
+    engine, actor = isolated_closure
+    org = actor.organisation_id
+    bound = organisation_engine(engine, org)
+    _allow_retained(monkeypatch)
+    with transaction(bound, write=True) as db:
+        row = db.scalar(organisation_closure._closure(org))
+        if operation == 'retention_expiry':
+            row.state = 'cancelled'
+        original = (row.exported_at, row.export_sha256, row.export_artifact, row.retention_until)
+        state, revision = row.state, row.revision
+    event = organisation_closure._event
+    attempted = []
+    sentinel = 'synthetic-deferred-key@example.invalid'
+
+    def defer_failure(db, row, action, *args, **kwargs):
+        event(db, row, action, *args, **kwargs)
+        if action in ('purged', 'export_expired', 'exported'):
+            db.flush()
+            db.connection().exec_driver_sql(
+                'CREATE TEMP TABLE synthetic_closure_reference (id TEXT PRIMARY KEY, '
+                'parent TEXT REFERENCES synthetic_closure_reference(id) DEFERRABLE INITIALLY DEFERRED)')
+            db.connection().exec_driver_sql(
+                "INSERT INTO synthetic_closure_reference VALUES ('child', %s)", (sentinel,))
+            attempted.append(action)
+
+    monkeypatch.setattr(organisation_closure, '_event', defer_failure)
+    caplog.clear()
+    if operation == 'purge':
+        assert not purge_one(engine, organisation_id=org)
+    else:
+        with pytest.raises(Problem) as refused:
+            if operation == 'retention_expiry':
+                organisation_closure._expire_retained(engine, org, now=original[3])
+            else:
+                with organisation_closure.write_transaction(bound) as db:
+                    organisation_closure.export(db, actor)
+        assert refused.value.code == 'CLOSURE_WRITE_FAILED' and sentinel not in str(refused.value)
+    assert attempted == [{'purge': 'purged', 'retention_expiry': 'export_expired', 'replacement': 'exported'}[operation]]
+    assert [(r.operation, r.phase, r.reason) for r in caplog.records if r.name == organisation_closure.__name__] == [
+        (operation, 'flush_or_commit', 'rolled_back')]
+    assert any(r.getMessage() == 'write_phase_failed' and r.phase == 'commit' for r in caplog.records)
+    for record in caplog.records:
+        rendered = JsonFormatter().format(record)
+        assert sentinel not in rendered and 'synthetic_closure_reference' not in rendered
+    with transaction(bound) as db:
+        row = db.scalar(organisation_closure._closure(org))
+        assert (row.exported_at, row.export_sha256, row.export_artifact, row.retention_until) == original
+        assert (row.state, row.revision) == (('blocked', revision + 1) if operation == 'purge' else (state, revision))
+        assert row.deleted_counts is row.purged_at is None
+        owner = db.get(m.Organisation, org)
+        assert owner.closed_at is owner.paused_at is owner.closed_reason is owner.paused_reason is None
+        assert db.scalar(select(m.OrganisationSettings).filter_by(organisation_id=org)).values == {'example': 'initial'}
+        events = list(db.scalars(select(m.OrganisationClosureEvent).filter_by(organisation_id=org)))
+        assert sorted(e.action for e in events) == (['blocked', 'exported'] if operation == 'purge' else ['exported'])
+        if operation == 'purge':
+            assert next(e.detail for e in events if e.action == 'blocked') == {'reason': 'purge_rolled_back'}
 
 
 def test_housekeeping_resumes_after_budget_and_cools_down(h, cleared, monkeypatch):

@@ -2,17 +2,20 @@
 import base64
 import hashlib
 import json
+import logging
 import sqlite3
 import time
+from contextlib import contextmanager
 from datetime import timedelta
+from enum import StrEnum
 from weakref import WeakKeyDictionary
 
 from sqlalchemy import delete, or_, select, text, tuple_
-from sqlalchemy.exc import DBAPIError, IntegrityError
+from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 
 from apps.api import models as m, session_activity
-from apps.api.db import bind_organisation, organisation_engine, transaction
-from apps.api.errors import require
+from apps.api.db import DatabaseCommitUnconfirmed, bind_organisation, organisation_engine, transaction
+from apps.api.errors import Problem, require
 from apps.api.schema import supported_revision
 from apps.api.serialization import json_value
 from apps.api.settings import Settings
@@ -27,10 +30,63 @@ _CLOSURE_EVIDENCE_TABLES = {'organisations', 'organisation_closures', 'organisat
 _EXPIRABLE = ('cancelled', 'blocked', 'purged')
 _scan_position = WeakKeyDictionary()
 _single_position = WeakKeyDictionary()
+log = logging.getLogger(__name__)
 
 
 class PurgeIncomplete(RuntimeError):
     """The tenant could not be completely deleted, so closure must remain blocked."""
+
+
+class _Reason(StrEnum):
+    DENIED = 'privilege_denied'
+    BUSY = 'lock_unavailable'
+    ROLLBACK = 'rolled_back'
+
+
+def _reason(error):
+    # Never derive codes from statement text, parameters, driver messages or diagnostics.
+    original = getattr(error, 'orig', error)
+    state = getattr(original, 'sqlstate', None)
+    if type(state) is str and state == '42501':
+        return _Reason.DENIED
+    if type(state) is str and state == '55P03':
+        return _Reason.BUSY
+    code = getattr(original, 'sqlite_errorcode', None)
+    if type(code) is int and code & 0xff in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
+        return _Reason.BUSY
+    return _Reason.ROLLBACK
+
+
+class _ClosureFailure(Problem):
+    def __init__(self, reason):
+        super().__init__(500, 'CLOSURE_WRITE_FAILED', 'The organisation closure change could not be saved')
+        self.reason = reason
+
+
+def _failure(operation, phase, error):
+    reason = _reason(error)
+    log.warning('organisation_closure_failed', extra={'operation': operation, 'phase': phase, 'reason': reason.value})
+    return _ClosureFailure(reason)
+
+
+@contextmanager
+def write_transaction(engine, *, operation='replacement', deadline=None):
+    """Include flush and COMMIT in the same redaction boundary as the operation."""
+    if type(operation) is not str or operation not in ('purge', 'blocked', 'retention_expiry', 'replacement'):
+        raise ValueError('Unknown closure operation')
+    phase = 'write'
+    context = {'operation': 'organisation_closure.' + operation, 'redact_errors': True}
+    try:
+        with transaction(engine, write=True, deadline=deadline, context=context) as db:
+            yield db
+            phase = 'flush_or_commit'
+    except DatabaseCommitUnconfirmed:
+        # The write may have succeeded. Never record a rollback or attempt a second write.
+        log.warning('organisation_closure_failed', extra={'operation': operation, 'phase': phase,
+                                                          'reason': 'commit_unconfirmed'})
+        raise
+    except (PurgeIncomplete, SQLAlchemyError, engine.dialect.loaded_dbapi.Error) as error:
+        raise _failure(operation, phase, error) from None
 
 
 def _status(row):
@@ -246,6 +302,8 @@ def _delete_owned_rows(db, organisation_id, owned):
                                                            tuple_(*table.primary_key).in_(batch)))
             except IntegrityError:  # retry after the child tables have been cleared
                 continue
+            except SQLAlchemyError as error:
+                raise _failure('purge', 'delete', error) from None
             if result.rowcount != len(batch):
                 raise PurgeIncomplete()
             counts[table.name] = counts.get(table.name, 0) + result.rowcount
@@ -259,7 +317,9 @@ def _delete_owned_rows(db, organisation_id, owned):
 
 
 def _block(db, row, reason):
-    if reason not in ('verified_export_missing', 'verified_export_hash_mismatch', 'verified_export_stale', 'purge_rolled_back'):
+    if type(reason) is not str or reason not in (
+            'verified_export_missing', 'verified_export_hash_mismatch', 'verified_export_stale',
+            *('purge_' + cause for cause in _Reason)):
         raise ValueError('Unknown closure reason')
     row.state, row.revision = 'blocked', row.revision + 1
     _event(db, row, 'blocked', reason=reason)
@@ -273,7 +333,7 @@ def purge_one(engine, *, organisation_id, now=None, deadline=None):
     bound = organisation_engine(engine, organisation_id)
     revision = None
     try:
-        with transaction(bound, write=True, deadline=deadline, context={'operation': 'organisation_closure.purge'}) as db:
+        with write_transaction(bound, operation='purge', deadline=deadline) as db:
             row = db.scalar(_closure(organisation_id).where(
                 m.OrganisationClosure.state == 'pending',
                 m.OrganisationClosure.purge_at <= now).with_for_update(skip_locked=True))
@@ -284,7 +344,10 @@ def purge_one(engine, *, organisation_id, now=None, deadline=None):
                 return _block(db, row, 'verified_export_missing')
             if hashlib.sha256(row.export_artifact).hexdigest() != row.export_sha256:
                 return _block(db, row, 'verified_export_hash_mismatch')
-            _fence(db)
+            try:
+                _fence(db)
+            except SQLAlchemyError as error:
+                raise _failure('purge', 'fence', error) from None
             if _snapshot(db, organisation_id, row.exported_at)[1] != row.export_artifact:
                 return _block(db, row, 'verified_export_stale')
             row.state = 'purging'
@@ -301,16 +364,16 @@ def purge_one(engine, *, organisation_id, now=None, deadline=None):
             row.revision += 1
             _event(db, row, 'purged', deleted_counts=counts, retention_until=row.retention_until.isoformat())
             return True
-    except (PurgeIncomplete, DBAPIError):
+    except _ClosureFailure as failure:
         # The failed transaction is gone. Never block a concurrently refreshed or re-requested export.
         if revision is None:
             raise
-        with transaction(bound, write=True, deadline=deadline, context={'operation': 'organisation_closure.blocked'}) as db:
+        with write_transaction(bound, operation='blocked', deadline=deadline) as db:
             row = db.scalar(_closure(organisation_id).where(
                 m.OrganisationClosure.state == 'pending',
                 m.OrganisationClosure.revision == revision).with_for_update())
             if row is not None:
-                _block(db, row, 'purge_rolled_back')
+                _block(db, row, 'purge_' + failure.reason)
         return False
 
 
@@ -335,7 +398,7 @@ def _artifact_evidence(row):
                 closure_revision=row.revision)
 
 
-def _artifact_cleared(db, row, organisation_id):
+def _artifact_cleared(db, row, organisation_id, *, replacing=False):
     """Caller holds the closure and organisation locks until the replacement or expiry commits."""
     if (row.organisation_id != organisation_id or not row.id or not row.export_artifact
             or not row.exported_at or aware(row.exported_at) >= aware(row.retention_until)
@@ -348,11 +411,11 @@ def _artifact_cleared(db, row, organisation_id):
     try:
         with db.begin_nested():
             _fence(db)
-    except DBAPIError as exc:
-        if (getattr(exc.orig, 'sqlstate', None) == '55P03'
-                or getattr(exc.orig, 'sqlite_errorcode', None) in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED)):
+    except SQLAlchemyError as error:
+        failure = _failure('replacement' if replacing else 'retention_expiry', 'fence', error)
+        if failure.reason in (_Reason.DENIED, _Reason.BUSY):
             return False
-        raise
+        raise failure from None
     return (_cleared(db, organisation_id, _retained_guard(), *scope)
             and row.export_artifact == artifact and _artifact_evidence(row) == evidence
             and _consistent(db, row, organisation_id))
@@ -375,7 +438,7 @@ def _already_expired(db, row):
 def _require_replacement(db, actor, row, action):
     org = actor.organisation_id
     allowed = _consistent(db, row, org) and (
-        _already_expired(db, row) if row.export_artifact is None else _artifact_cleared(db, row, org))
+        _already_expired(db, row) if row.export_artifact is None else _artifact_cleared(db, row, org, replacing=True))
     require(allowed, 'CLOSURE_EXPORT_PROTECTED', 'The previous export cannot be replaced', 409)
     if row.export_artifact is not None:
         _event(db, row, 'export_replaced', actor.identity_id, replacement=action, **_artifact_evidence(row))
@@ -385,7 +448,7 @@ def _expire_retained(engine, organisation_id, *, now, deadline=None):
     if not organisation_id or not callable(_retained_guard()):
         return False
     bound = organisation_engine(engine, organisation_id)
-    with transaction(bound, write=True, deadline=deadline, context={'operation': 'organisation_closure.retention_expiry'}) as db:
+    with write_transaction(bound, operation='retention_expiry', deadline=deadline) as db:
         if not _exact_schema(db):
             return False
         row = db.scalar(_closure(organisation_id).where(

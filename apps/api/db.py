@@ -2270,6 +2270,14 @@ def between_read_snapshots(db, operation):
     return result
 
 
+def _write_error_code(state, exc):
+    # Some callers provide their own bounded diagnostics. Even a server-supplied
+    # SQLSTATE can be application-defined and must not escape from the inner logs.
+    if state["context"].get("redact_errors"):
+        return "redacted"
+    return getattr(getattr(exc, "orig", None), "sqlstate", None) or type(exc).__name__
+
+
 @contextmanager
 def _write_phase(state, phase):
     state["phase"], state["phase_started"] = phase, time.monotonic()
@@ -2281,7 +2289,7 @@ def _write_phase(state, phase):
         # A planned preparation rollback is control flow, not a failed write.
         (log.debug if getattr(exc, "planned_rollback", False) else log.warning)("write_phase_failed", extra={**fields,
                     "phase_wait_ms": round((time.monotonic() - state["phase_started"]) * 1000, 2),
-                    "error_code": getattr(getattr(exc, "orig", None), "sqlstate", None) or type(exc).__name__})
+                    "error_code": _write_error_code(state, exc)})
         raise
     else:
         log.info("write_phase_completed", extra={**fields,
@@ -2418,7 +2426,7 @@ def transaction(engine, write: bool = False, *, deadline=None, context=None, ser
                         isinstance(error, DatabaseReplyLost) or _commit_unconfirmed(connection, error)):
                     log.warning("write_commit_unconfirmed", extra={**state["context"],
                                 "backend_pid": state.get("backend_pid"),
-                                "error_code": type(getattr(error, "orig", None) or error).__name__})
+                                "error_code": _write_error_code(state, getattr(error, "orig", None) or error)})
                     # Its code is logged above; the driver's message (which can name the server) and the statement
                     # never reach a rendered traceback.
                     raise DatabaseCommitUnconfirmed() from None
@@ -2462,7 +2470,7 @@ def transaction(engine, write: bool = False, *, deadline=None, context=None, ser
                             "statement_kind": state.get("statement_kind"), "phase": state.get("phase", phase),
                             "phase_wait_ms": round((time.monotonic() - state.get("phase_started", phase_started)) * 1000, 2),
                             "duration_ms": round((time.monotonic() - started) * 1000, 2),
-                            "error_code": getattr(getattr(exc, "orig", None), "sqlstate", None) or type(exc).__name__})
+                            "error_code": _write_error_code(state, exc)})
             elif (isinstance(exc, DatabaseWriteTimeout) and engine.dialect.name == "postgresql"
                     and diagnostic_settings is not None):
                 log.warning("write_timeout_diagnostic", extra={**state["context"],

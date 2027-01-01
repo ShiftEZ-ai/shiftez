@@ -509,38 +509,13 @@ def grant_operator(database_url, username, reason, output):
                 actor = maintenance_identity(db, m, select)
                 apply(db, actor, department, [{"kind": "role.grant", "target_id": identity.id, "payload": {
                     "identity_id": identity.id, "role": "operator", "starts_on": day.isoformat(), "reason": reason,
-                }}], m.uid(), replace(Settings.from_env(), database_url=database_url))
+                }}], m.uid(), Settings(database_url=database_url))
                 write_receipt(lambda: json.dumps({
                     "account_id": identity.id, "role": "operator", "utc": m.now().isoformat(),
                 }))
         finally:
             engine.dispose()
     return True
-
-
-def recover_oidc(settings, department_id, value):
-    """Host-only repair under the same configuration lock, scope, audit and recovery checks as a normal edit."""
-    from apps.api.auth import Actor
-    from apps.api.db import bind_organisation
-    from apps.api.schema import require_current_schema
-    from apps.api.services import auth_configuration
-    from scripts.system_command import maintenance_identity
-
-    engine = make_engine(settings.database_url, settings=settings)
-    try:
-        with transaction(engine, write=True) as db:
-            require_current_schema(db)
-            department = db.get(m.Department, department_id)
-            if department is None or value.mode == "password_only" or value.mode != auth_configuration.current(db, settings).mode:
-                raise RuntimeError("Use the existing institutional sign-in mode and a valid department")
-            identity = maintenance_identity(db, m, select)
-            bind_organisation(db, department.organisation_id)
-            actor = Actor(identity.id, department.id, department.organisation_id, identity.display_name,
-                          frozenset(PERMISSIONS["access.system_roles"]), None, "maintenance")
-            db.info["correlation_id"] = m.uid()
-            auth_configuration.change(db, actor, value, settings)
-    finally:
-        engine.dispose()
 
 
 def reactivate_organisation(database_url, organisation, reason):
@@ -647,7 +622,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("action", choices=["migrate", "check-migrations", "init-demo", "init-institution",
                         "reissue-first-admin", "grant-operator", "reactivate-organisation", "init-production-seed", "rebuild-fairness",
-                        "check-rule-dates", "sync-release-notes", "recover-oidc",
+                        "check-rule-dates", "sync-release-notes",
                         "publish-release-notes"])
     parser.add_argument("--confirm-destructive", default="", metavar="REV[,REV]",
                         help="Production: allow these exact reviewed destructive revisions to run")
@@ -666,7 +641,10 @@ def main():
     parser.add_argument(
         "--stdin",
         action="store_true",
-        help="Read release notes (<= 256 KiB) or the confirmed recover-oidc configuration as JSON from stdin",
+        help=(
+            "Read a single JSON payload (<= 256 KiB) from stdin for "
+            "publish-release-notes"
+        ),
     )
     parser.add_argument(
         "--release-id",
@@ -716,22 +694,6 @@ def main():
             parser.error("Enter a valid sign-in name, email, display name and reason for the first administrator")
         except RuntimeError as exc:
             parser.error(str(exc))
-    if args.action == "recover-oidc":
-        from packages.contracts.schemas import AuthConfigInput
-        if not args.department or not args.stdin or not args.database_url.startswith("postgresql+psycopg://"):
-            parser.error("OIDC recovery requires direct PostgreSQL access, --department and --stdin")
-        try:
-            settings = replace(Settings.from_env(), database_url=args.database_url)
-            raw = sys.stdin.buffer.read(settings.max_body_bytes + 1)
-            if len(raw) > settings.max_body_bytes:
-                parser.error("OIDC recovery input exceeds the API request limit")
-            recover_oidc(settings, args.department, AuthConfigInput.model_validate_json(raw))
-        except (ValidationError, SQLAlchemyError, ValueError):
-            parser.error("OIDC recovery failed. Check the input and installation database")
-        except (Problem, RuntimeError) as exc:
-            parser.error(str(exc))
-        print("Institutional sign-in configuration repaired")
-        return
     if args.action == "grant-operator":
         if not args.username or not args.username.strip() or args.output is None:
             parser.error("Operator grant requires --username, --reason and --output")

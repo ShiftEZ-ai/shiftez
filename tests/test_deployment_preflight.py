@@ -519,7 +519,6 @@ def test_grant_operator_uses_audited_role_binding_and_is_idempotent(pg, tmp_path
             m.DefinitionHistory.kind == "access", m.DefinitionHistory.object_id == binding.id)).one()
         assert history.actor_id == actor.id and history.reason == event.reason
         assert db.get(m.AccountLink, link_id).revoked_at is not None
-    pg.assured_client("admin")
     assert pg.command("admin", "role.grant", role_payload)["record"]["role"] == "auditor"
 
 

@@ -386,7 +386,6 @@ def _(h, kind):
     ready(h)
     value = {'name': 'Synthetic plan', 'currency': 'SAR', 'interval': 'month', 'price_minor': 50000, 'available': True,
              'reason': REASON}
-    h.assured_client()
     plan = h.command('operator', 'billing.plan.save', value)['record']
     if kind == 'billing.plan.save':
         return Change('operator', {**value, 'price_minor': 60000}, plan)
@@ -402,7 +401,6 @@ def _(h, kind):
     role = 'operator' if kind == 'billing.settings.save' else 'billing'
     value = {'name': 'Synthetic party', 'address': '', 'tax_number': '', 'reason': REASON}
     if role == 'operator':
-        h.assured_client()
         value |= {'tax_name': 'VAT', 'tax_rate_bp': 1500, 'due_days': 14, 'number_prefix': ''}
     first = h.command(role, kind, value)['record']
     return Change(role, {**value, 'address': 'Synthetic street'}, {'revision': first['revision']})

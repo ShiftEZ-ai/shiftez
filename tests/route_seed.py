@@ -91,8 +91,6 @@ def add_plan(h):
 
     if not hasattr(schemas, "PLAN_LIMITS"):
         return
-    if hasattr(h, "assured_client"):
-        h.assured_client()
     if hasattr(schemas, "InvoiceSettingsInput"):  # a plan with a price needs these first
         h.command("operator", "billing.settings.save", {
             "name": "Synthetic seller", "address": "1 Synthetic Street", "tax_name": "VAT", "tax_rate_bp": 1500,

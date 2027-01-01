@@ -580,12 +580,6 @@ def require_role_change(db, actor, role, *, grant=False):
             + "; ask the system owner to recover missing Developer access", 403)
 
 
-def require_role_step_up(db, actor, roles, settings):
-    if any(s.ROLE_GRANT_PERMISSIONS[role] == "access.system_roles" for role in roles):
-        from .auth_assurance import require_recovery_authority
-        require_recovery_authority(db, actor, settings)
-
-
 def role_target(db, actor, binding_id):
     """The grant to change and who changes it: an organisation-wide admin acts as that department's admin."""
     from . import organisation_settings
@@ -629,7 +623,6 @@ def access_command(db, actor, command, settings):
                                            "reason": decision.reason} if restoring else command.payload)
         actor = organisation_settings.acting_in(db, actor, value.department_id)
         require_role_change(db, actor, value.role, grant=True)
-        require_role_step_up(db, actor, [value.role], settings)
         identity = db.scalar(select(m.Identity).where(m.Identity.id == value.identity_id, organisation_identities(actor)))
         require(identity is not None, "NOT_FOUND", "Identity not found", 404)
         require_sign_in(identity)

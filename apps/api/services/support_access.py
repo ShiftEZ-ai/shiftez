@@ -30,7 +30,6 @@ from .audit_log import record_event
 from .platform_cursor import decode as decode_cursor
 from .platform_cursor import encode as encode_cursor
 from .platform_cursor import name_matches, name_page
-from .auth_assurance import require_recent_phishing_resistant_step_up
 from .platform_organisations import PERMISSION, _acting_in, _found, _write
 
 G = m.SupportGrant
@@ -192,7 +191,6 @@ def end_as_operator(engine, authorise, organisation_id, grant_id, reason, correl
 def open_session(engine, authorise, organisation_id, grant_id, settings, correlation_id):
     """The operator's session ends here and goes on, read only, in the department that approved it."""
     def operation(db, actor):
-        require_recent_phishing_resistant_step_up(actor, settings)
         grant = _locked(db, G.id == grant_id, _in_organisation(organisation_id), G.requested_by == actor.identity_id)
         _require_state(grant, 'active')
         require(_found(db, organisation_id).paused_at is None, 'ORGANISATION_STATE',

@@ -19,7 +19,7 @@ from apps.api.errors import Problem, require, unique_violation
 from apps.api.identity_store import IdentityStoreError, store_for
 from apps.api.serialization import record
 from .access import (has_protected_explicit_role, in_department_only, managed_identity_scope, organisation_identities,
-                     require_role_change, require_role_step_up, require_sign_in, require_sign_in_manager, require_unlinked_person)
+                     require_role_change, require_sign_in, require_sign_in_manager, require_unlinked_person)
 from .agent_grants import lock_agent_identity, revoke_identity_grants
 from .common import expected, history
 from .test_classification import write_classification
@@ -207,7 +207,6 @@ def account_command(db, actor, command, settings):
 def invite(db, actor, value, settings):
     for role in set(value.roles):
         require_role_change(db, actor, role, grant=True)
-    require_role_step_up(db, actor, value.roles, settings)
     users = store(settings)
     from .organisation_settings import require_invitable
     require_invitable(db, actor.organisation_id, value.email)

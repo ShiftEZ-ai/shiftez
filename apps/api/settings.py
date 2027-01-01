@@ -327,10 +327,6 @@ class Settings:
     password_login_address_limit: int = 3000  # Shared organisation NAT spray backstop; account admission also spans addresses.
     password_login_window_seconds: int = 900
     password_login_audit_retention_days: int = 30
-    # Sensitive platform writes require a recent phishing-resistant sign-in.  The deployment may stop those writes
-    # immediately with the kill switch while ordinary platform reads continue to work.
-    privileged_step_up_grace_seconds: int = 300
-    privileged_writes_kill_switch: bool = False
     rate_agent_person_per_minute: int = 60
     rate_agent_department_per_minute: int = 600
     agent_call_retention_days: int = 90
@@ -460,7 +456,6 @@ class Settings:
             common_passwords_file=os.getenv(COMMON_PASSWORDS_FILE, ""),
             password_login_enabled=os.getenv("ROTA_PASSWORD_LOGIN_ENABLED", "false") == "true",
             password_login_progressive_delay=os.getenv("ROTA_PASSWORD_LOGIN_PROGRESSIVE_DELAY", "true") == "true",
-            privileged_writes_kill_switch=bool_env_alias("PRIVILEGED_WRITES_KILL_SWITCH", default=False),
             smtp_private_host_allowlist=env_alias("SMTP_PRIVATE_HOST_ALLOWLIST", ""),
             smtp_sender_allowlist=env_alias("SMTP_SENDER_ALLOWLIST", ""),
             feedback_github_token=secret_from_env("FEEDBACK_GITHUB_TOKEN", optional=True),
@@ -496,7 +491,6 @@ class Settings:
                             "worker_supersession_interval_seconds", "worker_supersession_workspaces", "worker_supersession_batch_size",
                             "worker_supersession_retry_max_seconds",
                             "password_login_account_limit", "password_login_pair_limit", "password_login_address_limit", "password_login_window_seconds", "password_login_audit_retention_days",
-                            "privileged_step_up_grace_seconds",
                             "rate_agent_person_per_minute", "rate_agent_department_per_minute", "agent_call_retention_days",
                             "command_lock_timeout_ms", "command_statement_timeout_ms", "read_statement_timeout_ms", "command_write_budget_ms", "command_lock_diagnostic_timeout_ms", "command_lock_diagnostic_interval_seconds",
                             "db_pool_timeout_seconds", "db_pool_size", "db_max_overflow", "db_max_waiting_writers",
@@ -646,8 +640,6 @@ class Settings:
                                        ("generation_resume_days", 1, 365)):
             if not minimum <= getattr(self, name) <= maximum:
                 raise RuntimeError(f"ROTA_{name.upper()} must be from {minimum} to {maximum}")
-        if not 1 <= self.privileged_step_up_grace_seconds <= 3600:
-            raise RuntimeError("ROTA_PRIVILEGED_STEP_UP_GRACE_SECONDS must be from 1 to 3600")
         if self.feedback_github_repo and not valid_feedback_github_repo(self.feedback_github_repo):
             raise RuntimeError("FEEDBACK_GITHUB_REPO must name owner/repository")
         if self.feedback_github_token and not self.feedback_github_repo:

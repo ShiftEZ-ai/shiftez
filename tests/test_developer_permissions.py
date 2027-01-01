@@ -73,7 +73,6 @@ def test_admin_expansion_preserves_department_roles_and_explicit_system_bindings
 @pytest.mark.parametrize("role", sorted(DEVELOPER_GRANTED))
 def test_explicit_role_grants_require_system_role_permission(h, actor, role):
     target = h.seed["identities"]["admin" if actor == "admin" else "staff"]
-    h.assured_client()
     result = h.command(actor, "role.grant", {"identity_id": target, "role": role, "starts_on": "2020-01-01",
                        "reason": "Synthetic system access grant"}, status=200 if actor == "operator" else 403)
     if actor == "admin":
@@ -143,7 +142,6 @@ def test_system_role_changes_use_current_permission_map(h, monkeypatch):
     monkeypatch.setitem(s.PERMISSIONS, "access.system_roles", ("coordinator",))
     payload = {"identity_id": h.seed["identities"]["staff"], "role": "auditor", "starts_on": "2020-01-01",
                "reason": "Exercise the shared permission contract"}
-    h.assured_client("coordinator")
     row = h.command("coordinator", "role.grant", payload)["record"]
     h.command("operator", "role.grant", payload, status=403)
     h.command("operator", "role.revoke", {"reason": "Permission removed"}, row["id"], row["revision"], status=403)
@@ -201,7 +199,6 @@ def test_account_invitation_cannot_bypass_system_role_permission(h, tmp_path, ro
     with_users_file(h, tmp_path)
     if developer:
         identity(h, "admin_developer", ["admin", "operator"])
-        h.assured_client("admin_developer")
     allowed = developer or role not in s.EXPLICIT_ROLES
     result = h.command("admin_developer" if developer else "admin", "account.invite",
                        {"display_name": "New person (test)", "email": "new.person@example.test",
@@ -267,7 +264,6 @@ def test_account_recovery_protects_live_and_scheduled_system_roles(h, tmp_path, 
     target = accepted(h) if purpose == "reset" else invite(h)["record"]["id"]
     with transaction(h.app.state.engine) as db:
         date = today(db, h.seed["department_id"])
-    h.assured_client()
     binding = h.command("operator", "role.grant", {"identity_id": target, "role": role,
         "starts_on": (date + timedelta(days=1) if state == "future" else date - timedelta(days=2)).isoformat(),
         "ends_on": (date if state == "expired" else date + timedelta(days=1)).isoformat()
@@ -302,7 +298,6 @@ def test_system_role_elevation_invalidates_outstanding_account_links(h, tmp_path
     assert public.get(path).status_code == 200
     with transaction(h.app.state.engine) as db:
         date = today(db, h.seed["department_id"])
-    h.assured_client()
     h.command("operator", "role.grant", {"identity_id": target, "role": role,
         "starts_on": (date + timedelta(days=1) if scheduled else date).isoformat(), "reason": "Synthetic elevation"})
     assert public.get(path).status_code == 404
@@ -319,7 +314,6 @@ def test_system_role_elevation_invalidates_outstanding_account_links(h, tmp_path
 def test_account_recovery_uses_current_system_role_permission_map(h, tmp_path, monkeypatch, purpose):
     with_users_file(h, tmp_path)
     target = accepted(h) if purpose == "reset" else invite(h)["record"]["id"]
-    h.assured_client()
     h.command("operator", "role.grant", {"identity_id": target, "role": "operator", "starts_on": "2020-01-01",
                                        "reason": "Synthetic protected account"})
     identity(h, "admin_auditor", ["admin", "auditor"])

@@ -41,7 +41,6 @@ def platform(request, tmp_path):
     h.settings = replace(h.settings, identity_users_file=str(users))
     h.app = create_app(h.settings, engine=h.app.state.engine)
     h.users = users
-    h.assured_client()
     return h
 
 
@@ -88,36 +87,6 @@ def harbour(platform):
 
 def listed(h):
     return {row["id"]: row for row in h.get("operator", PATH)["organisations"]}
-
-
-def test_platform_reads_survive_missing_step_up_but_writes_fail(platform):
-    h = platform
-    client = h.client("operator")
-    with transaction(h.app.state.engine, write=True) as db:
-        db.execute(update(m.Session).where(m.Session.token_hash == digest(client.cookies["rota_session"])).values(
-            auth_assurance=None, auth_assurance_at=None))
-    assert client.get(PATH).status_code == 200
-    refused = client.post(PATH, json=value())
-    assert refused.status_code == 403 and refused.json()["error"]["code"] == "PRIVILEGED_STEP_UP_REQUIRED"
-
-
-def test_revoked_operator_session_cannot_write_even_with_step_up(platform):
-    h = platform
-    client = h.client("operator")
-    with transaction(h.app.state.engine, write=True) as db:
-        db.execute(update(m.Session).where(m.Session.token_hash == digest(client.cookies["rota_session"])).values(revoked=True))
-    refused = client.post(PATH, json=value())
-    assert refused.status_code == 401 and refused.json()["error"]["code"] == "SESSION_EXPIRED"
-
-
-def test_platform_write_rejects_a_mismatched_session_header(platform):
-    client = platform.client("operator")
-    current = client.get("/api/me")
-    assert current.status_code == 200
-    healthy = client.post(PATH, json=value(), headers={"x-session-id": current.headers["x-session-id"]})
-    assert healthy.status_code == 200, healthy.text
-    refused = client.post(PATH, json=value(), headers={"x-session-id": str(uuid4())})
-    assert refused.status_code == 401 and refused.json()["error"]["code"] == "SESSION_EXPIRED"
 
 
 def test_a_new_organisation_is_ready_for_its_invited_administrator(harbour):
@@ -336,7 +305,6 @@ def second_operator(h, client):
     with transaction(h.app.state.engine, write=True) as db:
         db.add(m.RoleBinding(identity_id=me["identity_id"], role="operator", starts_on=date(2020, 1, 1),
                              department_id=me["department"]["id"]))
-    h.assure_session(client.cookies["rota_session"])
 
 
 def test_two_operators_cannot_pause_each_other(harbour, monkeypatch):
@@ -532,17 +500,3 @@ def test_a_department_can_be_added_only_to_the_operators_own_organisation(harbou
     assert {h.seed["identities"][role] for role in ("admin", "coordinator")} <= ids
     assert h.seed["identities"]["operator"] not in ids and "Avery Quill (test)" not in str(own)
     assert h.get("operator", f"{PATH}/{organisation}")["department_admins"] is None
-
-
-def test_stale_assurance_blocks_pause_reactivation_and_payments(harbour):
-    from .test_billing_invoices import payment
-    h, organisation, _ = harbour
-    client = h.client("operator")
-    body = payment(h, 100, organisation=organisation)
-    path = f"{PATH}/{organisation}"
-    with transaction(h.app.state.engine, write=True) as db:
-        session = db.scalar(select(m.Session).where(m.Session.token_hash == digest(client.cookies["rota_session"])))
-        session.auth_assurance_at = m.now() - timedelta(seconds=h.settings.privileged_step_up_grace_seconds + 1)
-    for action, data in (("pause", {"reason": REASON}), ("reactivate", {"reason": REASON}), ("payments", body)):
-        refused = client.post(f"{path}/{action}", json=data)
-        assert refused.status_code == 403 and refused.json()["error"]["code"] == "PRIVILEGED_STEP_UP_REQUIRED"

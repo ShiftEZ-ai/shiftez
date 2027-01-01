@@ -24,7 +24,6 @@ from packages.contracts.release_version import (
 )
 
 from .audit_log import record_event
-from .auth_assurance import require_recent_phishing_resistant_step_up
 from .common import expected
 from .feature_flags import reaches
 from .platform_cursor import name_page
@@ -415,9 +414,8 @@ def _audited(values):
             "organisations": len(values["organisation_ids"])}
 
 
-def save_rollout(db, actor, flag_key, value, correlation_id, settings):
+def save_rollout(db, actor, flag_key, value, correlation_id):
     _require_manager(actor)
-    require_recent_phishing_resistant_step_up(actor, settings)
     everyone = organisations(db)
     chosen = sorted(set(value.organisation_ids))
     require(set(chosen) <= {o["id"] for o in everyone}, "ORGANISATION_NOT_FOUND", "Choose organisations from the list", 404)
@@ -434,10 +432,9 @@ def save_rollout(db, actor, flag_key, value, correlation_id, settings):
     return _rollout(row, everyone)
 
 
-def remove_rollout(db, actor, flag_key, rollout_id, expected_revision, correlation_id, settings):
+def remove_rollout(db, actor, flag_key, rollout_id, expected_revision, correlation_id):
     """Undo of a new rollout: the feature follows each organisation's own flag again."""
     _require_manager(actor)
-    require_recent_phishing_resistant_step_up(actor, settings)
     # By id too: a rollout someone added again under this key is not the one being taken back.
     row = db.scalar(select(m.FeatureRollout).where(
         m.FeatureRollout.flag_key == flag_key, m.FeatureRollout.id == rollout_id).with_for_update())

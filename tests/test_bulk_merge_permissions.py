@@ -54,7 +54,6 @@ def test_bulk_installation_admin_of_another_department_grants_like_a_single_comm
 
 def test_bulk_developer_cannot_grant_installation_admin_after_revoking_own_access(h):
     operator, staff, coordinator = (h.seed['identities'][r] for r in ('operator', 'staff', 'coordinator'))
-    h.assured_client()
     h.command('operator', 'role.grant', {'identity_id': staff, 'role': 'operator',
         'starts_on': '2020-01-01', **REASON})
     first = next(b for b in h.get('operator', '/api/access')['bindings']
@@ -76,7 +75,6 @@ def test_bulk_developer_cannot_grant_installation_admin_after_revoking_own_acces
 
 def revoked_binding(h, role, target=None):
     target = target or identity(h, "restore_target", ["staff"])
-    h.assured_client()
     row = h.command("operator", "role.grant", {
         "identity_id": target, "role": role, "starts_on": "2020-01-01", **REASON})["record"]
     return h.command("operator", "role.revoke", REASON, row["id"], row["revision"])["record"]
@@ -114,7 +112,6 @@ def test_explicit_role_restore_uses_current_system_permission_map(h, monkeypatch
     monkeypatch.setitem(s.PERMISSIONS, "access.system_roles", ("coordinator",))
     refused = restore(h, "operator", row, bulk, status=403)
     assert refused["error"]["code"] in {"FORBIDDEN", "SYSTEM_ROLE_GRANT"}
-    h.assured_client("coordinator")
     restore(h, "coordinator", row, bulk)
     with transaction(h.app.state.engine) as db:
         assert not db.get(m.RoleBinding, row["id"]).revoked
@@ -153,7 +150,7 @@ def test_link_acceptance_serializes_with_privileged_access_changes(pg, tmp_path,
         target = invite(h)["record"]["id"]
     binding = revoked_binding(h, "operator", target) if change == "bulk restore" else None
     link = h.command("admin", "account.reset_link" if purpose == "reset" else "account.resend", REASON, target)
-    h.assured_client()
+    h.client("operator")
     path = f"/api/account-links/{token_of(link)}"
 
     def mutate():
@@ -203,7 +200,6 @@ def test_access_change_during_the_own_password_hash_is_not_queued(h, tmp_path, m
     assert status == 200
     for role in ("operator", "admin"):  # sign in before the hook runs inside the password change request
         h.client(role)
-    h.assured_client()
     fresh, changes, real_hash = PASSWORD + " changed", [], identity_store.hash_password
 
     def access_change():

@@ -115,10 +115,7 @@ def institutional(h, monkeypatch, public_oidc_dns):
         identity.issuer = settings.oidc_issuer
         db.add(m.AuthConfiguration(id="environment", data=AuthSettings(mode="both", institutional_enabled=True,
             issuer="https://idp.test", client_id="rota-client", allowed_hosts=["idp.test"],
-            institutional_bindings=[
-                {"identity_id": identity.id, "issuer": settings.oidc_issuer, "subject": "staff"},
-                {"identity_id": h.seed["identities"]["operator"], "issuer": settings.oidc_issuer, "subject": "operator"},
-            ]).model_dump(mode="json")))
+            institutional_bindings=[{"identity_id": identity.id, "issuer": settings.oidc_issuer, "subject": "staff"}]).model_dump(mode="json")))
     with TestClient(create_app(settings, h.app.state.engine), base_url=settings.public_origin) as client:
         client.headers["origin"] = settings.public_origin
         yield client, config, settings
@@ -181,8 +178,8 @@ def test_provider_switch_uses_current_metadata_without_storing_or_sending_tokens
 def test_reset_logout_restore_still_requires_fresh_provider_authentication(h, institutional):
     client, _, _ = institutional
     sign_in(client)
-    from .governance_support import developer
-    admin = h.assured_client(developer(h))
+    from packages.contracts.schemas import INSTALLATION_ADMIN_ROLE
+    admin = h.client(INSTALLATION_ADMIN_ROLE)
     path = "/api/admin/auth-config"
     decision = {"expected_revision": 1, "confirmed": True, "reason": "Synthetic provider reset"}
     assert admin.request("DELETE", path, json=decision).status_code == 200

@@ -324,7 +324,7 @@ def test_admin_gives_a_role_and_role_history_shows_it(browser, live_server, h, g
     # Developer and Auditor are given only by a Developer: an admin is not offered them while a Developer exists.
     giver = developer(h) if giver == 'developer' else giver
     target = next(i for i in h.get('admin', '/api/access')['identities'] if i['id'] == h.seed['identities']['staff'])
-    context, page = sign_in(browser, live_server, giver, assured=giver == "developer")
+    context, page = sign_in(browser, live_server, giver)
     try:
         navigate(page, 'access/people')
         tabs = page.get_by_role('tablist', name='Access & approvals')
@@ -369,7 +369,7 @@ def test_a_developer_without_admin_manages_only_developer_and_auditor(browser, l
     # sign-ins and accounts stay with admins.
     identity(h, 'devonly', ['operator'])
     target = next(i for i in h.get('admin', '/api/access')['identities'] if i['id'] == h.seed['identities']['staff'])
-    context, page = sign_in(browser, live_server, 'devonly', assured=True)
+    context, page = sign_in(browser, live_server, 'devonly')
     try:
         navigate(page, 'access/people')
         expect(page.locator('#main')).to_have_attribute('data-loaded-tab', 'people')

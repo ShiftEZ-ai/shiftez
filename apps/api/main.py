@@ -5860,13 +5860,13 @@ def create_app(settings: Settings | None = None, engine=None):
     def save_feature_rollout(flag_key: s.FeatureFlagKey, data: s.FeatureRolloutInput, request: Request):
         from .services import releases
         return save_release(request, lambda db, actor: releases.save_rollout(
-            db, actor, flag_key, data, request.state.correlation_id, settings))
+            db, actor, flag_key, data, request.state.correlation_id))
 
     @app.delete("/api/feature-rollouts/{flag_key}", response_model=s.FeatureRolloutEntry)
     def remove_feature_rollout(flag_key: s.FeatureFlagKey, request: Request, rollout_id: s.ID, expected_revision: int = Query(ge=1)):
         from .services import releases
         return save_release(request, lambda db, actor: releases.remove_rollout(
-            db, actor, flag_key, rollout_id, expected_revision, request.state.correlation_id, settings))
+            db, actor, flag_key, rollout_id, expected_revision, request.state.correlation_id))
 
     @app.get("/api/platform/organisations", response_model=s.PlatformOrganisationList)
     def platform_organisation_list(request: Request, search: str | None = Query(None, max_length=s.PLATFORM_ORGANISATION_LIMITS['max_search']),
@@ -5882,7 +5882,7 @@ def create_app(settings: Settings | None = None, engine=None):
         with transaction(engine) as db:
             return platform_organisations.detail(db, actor_for(request, db), organisation_id, settings)
 
-    def platform_writer(request, *, ending_support=False):
+    def platform_writer(request):
         """Refuse anyone but the operator here, and return the check that each change repeats under the writer lock."""
         from .services import platform_organisations
         request.state.database.write_intent = True
@@ -5891,16 +5891,7 @@ def create_app(settings: Settings | None = None, engine=None):
         with transaction(engine) as db:
             require_permission(actor_for(request, db, write=True), platform_organisations.PERMISSION)
         token, csrf = request.cookies.get(cookie_name), request.headers.get("x-csrf-token")
-        expected_session_id = request.headers.get(session_header)
-        def authorise(db):
-            from .services.auth_assurance import require_recent_phishing_resistant_step_up
-            actor = session_actor(db, token, csrf, settings, expected_session_id=expected_session_id)
-            require_permission(actor, platform_organisations.PERMISSION)
-            # Terminating access must remain available even when privileged changes are frozen.
-            if not ending_support:
-                require_recent_phishing_resistant_step_up(actor, settings)
-            return actor
-        return authorise
+        return lambda db: session_actor(db, token, csrf, settings)
 
     @app.post("/api/platform/organisations", response_model=s.PlatformOrganisationChanged)
     def create_platform_organisation(data: s.PlatformOrganisationCreate, request: Request):
@@ -5959,8 +5950,7 @@ def create_app(settings: Settings | None = None, engine=None):
     @app.post("/api/platform/organisations/{organisation_id}/support/{grant_id}/end", response_model=s.SupportGrantList)
     def end_own_support(organisation_id: s.ID, grant_id: s.ID, data: s.Decision, request: Request):
         from .services import support_access
-        return support_access.end_as_operator(engine, platform_writer(request, ending_support=True),
-                                              organisation_id, grant_id, data.reason,
+        return support_access.end_as_operator(engine, platform_writer(request), organisation_id, grant_id, data.reason,
                                               request.state.correlation_id)
 
     def moved_session(values):
@@ -6410,7 +6400,7 @@ def create_app(settings: Settings | None = None, engine=None):
                                   deadline=deadline)
             result = execute(engine, settings, request.cookies.get(cookie_name), request.headers.get("x-csrf-token"),
                              request.headers.get("idempotency-key"), command, request.state.correlation_id,
-                             deadline=deadline, expected_session_id=request.headers.get(session_header))
+                             deadline=deadline)
             return project_reply_seats(request, result)
 
         result = await run_in_threadpool(handle)

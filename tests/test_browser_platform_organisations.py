@@ -20,7 +20,7 @@ def reason(page, text):
 
 
 def test_the_operator_sets_up_pauses_and_reactivates_an_organisation(users_file, browser, live_server, h):  # noqa: F811
-    context, page = sign_in(browser, live_server, "operator", assured=True)
+    context, page = sign_in(browser, live_server, "operator")
     invited, visitor = new_context(browser), None
     try:
         navigate(page, ROUTE)

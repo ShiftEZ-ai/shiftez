@@ -4,6 +4,7 @@ from importlib import import_module
 from io import StringIO
 from pathlib import Path
 from threading import Barrier
+from uuid import uuid4
 
 import pytest
 from alembic.migration import MigrationContext
@@ -13,15 +14,18 @@ from sqlalchemy import select
 from apps.api import models as m
 from apps.api.db import transaction
 from apps.api.services import swaps
+from apps.api.services.test_classification import write_classification
 from apps.worker.main import deliver_notifications
 from migrations import source_safety
 from packages.contracts import schemas as s
 from packages.contracts.notification_audiences import NOTIFICATION_AUDIENCES
 from packages.domain import generation
 
-from .governance_support import identity
+from .governance_support import identity, transition
+from .test_one_agreed_swap_per_duty import answered, duties
+from .test_publish_test_people_guard import enabled
 from .test_staff_swaps import (  # noqa: F401
-    _w2a_swaps_sqlite_pool, fixed_clock, h, source_pair,
+    _w2a_swaps_pg_pool, _w2a_swaps_sqlite_pool, fixed_clock, h, pg, source_pair,
 )
 
 
@@ -212,3 +216,112 @@ def test_cover_events_share_the_notification_catalogue():
     for event in ("cover_offer", "cover_review"):
         item, = [row for row in s.PWA_NOTIFICATION_EVENTS if row["id"] == event]
         assert item["audience"] == NOTIFICATION_AUDIENCES[event].description
+
+
+@pytest.mark.parametrize("order", ["cover", "swap", "concurrent"])
+@pytest.mark.parametrize("kind", ["give", "exchange"])
+def test_cover_and_swap_commit_a_seat_only_once(h, kind, order):
+    _check_one_commitment(h, kind, order)
+
+
+@pytest.mark.postgres
+@pytest.mark.parametrize("kind", ["give", "exchange"])
+def test_cover_and_swap_share_the_postgres_writer_lock(pg, kind):
+    _check_one_commitment(pg, kind, "concurrent")
+
+
+def _check_one_commitment(h, kind, order):
+    pid, seats = duties(h)
+    swap = answered(h, "staff", pid, seats, "staff_two", kind)
+    owner = "staff" if kind == "give" else "staff_two"
+    seat = seats[owner]
+    call = h.command("coordinator", "cover.start", {"publication_id": pid, "assignment_id": seat})["cover_call"]
+    reserved = respond(h, call, who="staff_three")["cover_call"]
+    barrier = Barrier(2)
+    h.client("approver")
+
+    def commit(which):
+        if order == "concurrent":
+            barrier.wait()
+        if which == "cover":
+            return respond(h, reserved, "approve", "approver", (200, 409))
+        return transition(h, swap, "confirm", status=(200, 409))
+
+    if order == "concurrent":
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            sides = ("cover", "swap")
+            results = dict(zip(sides, pool.map(commit, sides), strict=True))
+    else:
+        results = {side: commit(side) for side in (order, "swap" if order == "cover" else "cover")}
+    winner, = [side for side, result in results.items() if "error" not in result]
+    assert order in (winner, "concurrent")
+    if winner == "cover":
+        error = results["swap"]["error"]
+        assert error["code"] == "SWAP_DUTY_PROMISED" and error["details"] is None
+        assert error["message"] == "This duty is no longer available."
+        assert h.get(owner, "/api/swaps/options?assignment_id=" + seat, 409)["error"]["message"] == error["message"]
+        assert seat not in {a["assignment_id"] for a in h.get(owner, "/api/swaps/options")["assignments"]}
+    else:
+        assert results["cover"]["error"]["code"] == "COVER_STALE"
+    with transaction(h.app.state.engine) as db:
+        assert db.get(m.CoverCall, call["id"]).status == ("approved" if winner == "cover" else "reviewing")
+        assert db.get(m.SwapRequest, swap["id"]).status == ("accepted" if winner == "swap" else "counteroffered")
+    other = answered(h, "staff_three", pid, seats, "staff", "give")
+    assert transition(h, other, "confirm", "staff_three")["swap"]["status"] == "accepted"
+
+
+def test_inactive_invitee_loses_stored_offer_and_unread_count(h):
+    start(h)
+    with transaction(h.app.state.engine, write=True) as db:
+        deliver_notifications(db, db.scalar(select(m.Outbox).where(m.Outbox.kind == "cover_offer")))
+    path = "/api/notifications?kind=cover_offer"
+    before = h.get("staff_two", path)
+    note, = before["notifications"]
+    other = h.get("staff_three", path)
+    assert other["total"] == before["total"] == 1
+    person = next(p for p in h.get("admin", "/api/catalogues")["people"] if p["id"] == h.seed["people"][1])
+    h.command("admin", "catalogue.bulk_update", {"catalogue": "people", "active": False,
+        "items": [{"id": person["id"], "revision": person["revision"]}], "reason": "Synthetic departure"})
+    after = h.get("staff_two", path)
+    assert after["notifications"] == [] and after["total"] == 0
+    assert after["unread_total"] == before["unread_total"] - 1
+    h.command("staff_two", "notification.ack", {}, note["id"], note["revision"], status=404)
+    assert note["id"] not in h.command("staff_two", "notification.ack_all")["notification_ids"]
+    with transaction(h.app.state.engine) as db:
+        assert db.get(m.Notification, note["id"]).read_at is None
+    assert h.get("staff_three", path) == other
+    kept, = other["notifications"]
+    h.command("staff_three", "notification.ack", {}, kept["id"], kept["revision"])
+    assert h.get("staff_three", path)["unread_total"] == other["unread_total"] - 1
+
+
+@pytest.mark.parametrize("action", ["start", "decline", "take", "approve", "stop"])
+def test_cover_receipts_recheck_both_sources(h, action):
+    pid, seat, _, _ = source_pair(h)
+    starter = identity(h, "starter", ["coordinator"])
+    with transaction(h.app.state.engine, write=True) as db:
+        publisher = db.get(m.Publication, pid).published_by
+        for iid in (publisher, h.seed["identities"]["approver"]):
+            write_classification(db, db.get(m.Identity, iid), False)
+    args = ("starter", "cover.start", {"publication_id": pid, "assignment_id": seat})
+    if action != "start":
+        call = h.command(*args)["cover_call"]
+        if action == "approve":
+            call = respond(h, call)["cover_call"]
+        who = {"approve": "approver", "stop": "coordinator"}.get(action, "staff_two")
+        args = (who, "cover." + action, {"reason": "Synthetic stop"} if action == "stop" else {},
+                call["id"], call["revision"])
+    key = str(uuid4())
+    result = h.command(*args, key=key)
+    previous = h.settings.publish_test_people_only
+    enabled(h, True)
+    try:
+        assert h.committed(args[0], key) == h.command(*args, key=key) == result
+        with transaction(h.app.state.engine, write=True) as db:
+            write_classification(db, db.get(m.Identity, publisher if action == "start" else starter), True)
+        path = "/api/cover/calls/" + result["cover_call"]["id"]
+        h.get("approver", path, status=404)
+        assert h.get(args[0], "/api/commands/" + key, status=404)["error"]["code"] == "NOT_FOUND"
+        assert h.command(*args, key=key, status=404)["error"]["code"] == "NOT_FOUND"
+    finally:
+        enabled(h, previous)

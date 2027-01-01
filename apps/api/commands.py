@@ -933,9 +933,12 @@ def _authorize_result(db, actor, kind, result, *, catalogue_kind=None):
             from .services.training import rotation_records_access
             rotation_records_access(db, actor, records, scope=(result.get("rotation_scope") or [])
                                     if kind in {"rotation.plan", "rotation.copy", "rotation.import_reference"} else None)
-    if kind in {"cover.take", "cover.decline"}:
-        require(result["cover_call"]["person_id"] == swaps.own_person(db, actor),
-                "NOT_FOUND", "Reservation not found", 404)
+    if kind.startswith("cover."):
+        from .services import cover
+        cover.get_scoped(db, actor, result["cover_call"]["id"])
+        if kind in {"cover.take", "cover.decline"}:
+            require(result["cover_call"]["person_id"] == swaps.own_person(db, actor),
+                    "NOT_FOUND", "Reservation not found", 404)
     if kind.startswith("swap."):
         source = result.get("undone") or result.get("swap", {})
         row = swaps.get_scoped(db, actor, source.get("id"))

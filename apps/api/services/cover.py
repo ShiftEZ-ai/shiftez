@@ -12,6 +12,7 @@ from packages.domain.validation import joining_overtime
 from . import independence, schedule, swaps
 from .common import expected, outbox, scoped
 from .notification_audience import source_visibility
+from .people import active_people_on
 
 Call, Invite = m.CoverCall, m.CoverInvite
 
@@ -55,6 +56,10 @@ def _duty(db, actor, publication_id, assignment_id, *, call=None, overtime=False
                 and call.seat_person_id == assignment.person_id
                 and aware(call.seat_start) == aware(assignment.start)
                 and aware(call.seat_end) == aware(assignment.end), *stale)
+    else:
+        duplicate = db.scalar(select(Call.id).where(Call.department_id == actor.department_id,
+            Call.publication_id == publication.id, Call.assignment_id == assignment_id, Call.status != "stopped"))
+        require(not duplicate, "COVER_ALREADY_OPEN", "Cover is already being arranged for this duty", 409)
     overtime = overtime or joining_overtime(shift, participant)
     preview = swaps.Eligibility(db, publication, audience=call is None,
                                 overtime_assignment=assignment_id if overtime else None)
@@ -66,9 +71,6 @@ def start(db, actor, value):
     require_role(actor, "coordinator")
     publication, seat, lineage, fingerprint, overtime, preview = _duty(
         db, actor, value.publication_id, value.assignment_id, overtime=value.counts_as_overtime)
-    duplicate = db.scalar(select(Call.id).where(Call.department_id == actor.department_id,
-        Call.publication_id == publication.id, Call.assignment_id == seat.id, Call.status != "stopped"))
-    require(not duplicate, "COVER_ALREADY_OPEN", "Cover is already being arranged for this duty", 409)
     people = swaps.eligible_staff(db, publication, seat.id, aware(seat.start), "give", preview=preview)
     people.discard(actor.person_id)
     require(people, "COVER_NO_RECIPIENTS", "No colleagues can take this duty.", 409)
@@ -91,16 +93,18 @@ def _visible(db, actor):
                 source_visibility(db, actor, m.Publication, Call.publication_id))
 
 
-def _locked(db, actor, call_id):
-    call = db.scalar(select(Call).where(Call.id == call_id, _visible(db, actor))
-                     .with_for_update().execution_options(populate_existing=True))
+def get_scoped(db, actor, call_id, *, lock=False):
+    query = select(Call).where(Call.id == call_id, _visible(db, actor))
+    if lock:
+        query = query.with_for_update().execution_options(populate_existing=True)
+    call = db.scalar(query)
     require(call is not None, "NOT_FOUND", "Cover call not found", 404)
     return call
 
 
 def _invited(db, actor, call_id, revision):
     person = swaps.own_person(db, actor)
-    call = _locked(db, actor, call_id)
+    call = get_scoped(db, actor, call_id, lock=True)
     invite = db.scalar(select(Invite).where(Invite.call_id == call.id, Invite.department_id == actor.department_id,
                                        Invite.person_id == person).with_for_update())
     require(invite is not None, "NOT_FOUND", "Cover call not found", 404)
@@ -151,7 +155,7 @@ def _excluded(db, call):
 
 def approve(db, actor, call_id, revision=None):
     require_role(actor, "approver")
-    call = _locked(db, actor, call_id)
+    call = get_scoped(db, actor, call_id, lock=True)
     require(call.status == "reviewing" and call.taken_by_person_id and call.taken_by_id,
             "COVER_STATE", "Only a reserved cover call can be approved", 409)
     excluded, keys = _excluded(db, call)
@@ -170,7 +174,7 @@ def approve(db, actor, call_id, revision=None):
 
 def stop(db, actor, call_id, revision):
     require_role(actor, "coordinator")
-    call = _locked(db, actor, call_id)
+    call = get_scoped(db, actor, call_id, lock=True)
     require(call.status in ("open", "reviewing"), "COVER_STATE", "This cover call has closed.", 409)
     if revision is not None:
         expected(call, revision)
@@ -207,10 +211,15 @@ def notice_scope(db, actor):
     return or_(*allowed)
 
 
+def _invitees(db, department, call_id):
+    return select(Invite.person_id).join(m.Person, m.Person.id == Invite.person_id).where(
+        Invite.department_id == department, Invite.call_id == call_id, Invite.state == "asked",
+        m.Person.organisation_id == Invite.organisation_id, active_people_on(independence.today(db, department)))
+
+
 def _offers(db, actor, person):
-    return _active(db, actor.department_id, "open").join(Invite, Invite.call_id == Call.id).where(
-        _visible(db, actor), Invite.department_id == actor.department_id, Invite.person_id == person,
-        Invite.state == "asked")
+    invited = _invitees(db, actor.department_id, Call.id).where(Invite.person_id == person).correlate(Call)
+    return _active(db, actor.department_id, "open").where(_visible(db, actor), invited.exists())
 
 
 def offers(db, actor):
@@ -229,9 +238,7 @@ def calls(db, actor, state=None):
 
 def detail(db, actor, call_id):
     require_role(actor, "coordinator", "approver")
-    call = db.scalar(select(Call).where(_visible(db, actor), Call.id == call_id))
-    require(call is not None, "NOT_FOUND", "Cover call not found", 404)
-    return {"cover_call": projection(call)}
+    return {"cover_call": projection(get_scoped(db, actor, call_id))}
 
 
 def recipients(db, event, roles, identities):
@@ -248,11 +255,7 @@ def recipients(db, event, roles, identities):
         ids.intersection_update(identities)
     query = select(m.Identity.id, m.Identity.person_id).where(m.Identity.id.in_(ids), ~m.Identity.disabled)
     if offer:
-        from .people import active_people_on
-        invited = select(Invite.person_id).where(Invite.department_id == call.department_id, Invite.call_id == call.id,
-                                           Invite.state == "asked")
-        return set(db.scalars(query.join(m.Person, m.Identity.person_id == m.Person.id).where(
-            m.Person.organisation_id == call.organisation_id, m.Person.id.in_(invited),
-            active_people_on(independence.today(db, call.department_id)))))
+        invited = _invitees(db, call.department_id, call.id)
+        return set(db.scalars(query.where(m.Identity.person_id.in_(invited))))
     excluded, keys = _excluded(db, call)
     return {iid for iid, person in db.execute(query) if iid not in excluded and f"person:{person}" not in keys}

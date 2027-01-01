@@ -7,7 +7,7 @@ from datetime import date, timedelta
 from threading import Lock
 from weakref import ref
 from zoneinfo import ZoneInfo
-from sqlalchemy import Text, and_, case, cast, func, or_, select
+from sqlalchemy import Text, and_, case, cast, func, literal, null, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import aliased, defer, load_only, object_session
 from packages.contracts import schemas as s
@@ -337,23 +337,32 @@ def require_unique_offer(db, department_id, assignment_id, recipient_person_id, 
             "SWAP_DUPLICATE", "This duty is already offered to this colleague", 409)
 
 
-def promised_duties(db, department_id, publication_ids, exclude_id=None):
-    """The duties of these publications that a swap both people agreed already moves. It
-    holds them until it ends: past the offer's deadline, up to the start of its first duty (live_until)."""
-    S = m.SwapRequest
-    query = select(S.first_assignment_id, S.second_assignment_id).where(
+def _promises(db, department_id, publication_ids, exclude_id=None):
+    """Read both kinds of commitment together. A swap can outlive its offer deadline (live_until).
+    Approved cover makes the seat unavailable without disclosing the arrangement to staff."""
+    S, C = m.SwapRequest, m.CoverCall
+    query = select(S.first_assignment_id, S.second_assignment_id, literal(False)).where(
         S.department_id == department_id, S.publication_id.in_(publication_ids), S.status.in_(AGREED_STATES),
         live_until_clause() > m.now())
     if exclude_id:
         query = query.where(S.id != exclude_id)
-    return {duty for pair in db.execute(query) for duty in pair if duty}
+    covers = select(C.assignment_id, null(), literal(True)).where(
+        C.department_id == department_id, C.publication_id.in_(publication_ids),
+        C.status == "approved", C.seat_start > m.now())
+    return {duty: "This duty is no longer available." if covered else DUTY_PROMISED
+            for first, second, covered in db.execute(query.union_all(covers)) for duty in (first, second) if duty}
+
+
+def promised_duties(db, department_id, publication_ids, exclude_id=None):
+    return set(_promises(db, department_id, publication_ids, exclude_id))
 
 
 def require_unpromised(db, department_id, publication_id, *duties, exclude_id=None, way_out=""):
-    """One agreed swap per duty. Every command holds the database's one writer lock, so of two confirmations at the same
-    moment the second reads the first here. The refusal names nobody. `way_out`: what the person can do instead."""
-    require(not promised_duties(db, department_id, [publication_id], exclude_id) & set(duties),
-            "SWAP_DUTY_PROMISED", DUTY_PROMISED + way_out, 409)
+    """Cover approval and swap confirmation share the writer lock, so the second sees the first here."""
+    promised = _promises(db, department_id, [publication_id], exclude_id)
+    for duty in duties:
+        if duty in promised:
+            raise Problem(409, "SWAP_DUTY_PROMISED", promised[duty] + way_out)
 
 
 def end_others(db, agreed):
@@ -2120,7 +2129,7 @@ def options(db, actor, assignment_id=None, swap_id=None, recipient_id=None, kind
     # Apply the command's eligibility predicate before limiting; one role/identity read for the whole department.
     people = list({person.id: person for identity, person in bindings
                    if staff_identity(db, identity.id, person.id, actor.department_id, cache)}.values())[:501]
-    promised = promised_duties(db, actor.department_id, list(publications), swap_id) if publications else set()
+    promised = _promises(db, actor.department_id, list(publications), swap_id) if publications else {}
     entries = [(a, pub) for a, pub in entries if in_force(db, pub, a) and a.id not in promised]
     # The unqualified read is used by Home and to open the offer sheet. It only needs the
     # person's duties and the linked staff directory; eligibility is specific to a selected
@@ -2176,7 +2185,8 @@ def options(db, actor, assignment_id=None, swap_id=None, recipient_id=None, kind
                                                          as_query=True)) if shift else None
             require(publication is not None, "SWAP_ASSIGNMENT_NOT_FOUND", "Choose your own current published duty", 404)
             assignment(db, publication, assignment_id, person_id)
-            require(assignment_id not in promised, "SWAP_DUTY_PROMISED", DUTY_PROMISED, 409)
+            if assignment_id in promised:
+                raise Problem(409, "SWAP_DUTY_PROMISED", promised[assignment_id])
         elif entries:
             participant, publication = entries[0]
             assignment_id = participant.id

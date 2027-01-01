@@ -12,10 +12,12 @@ from apps.api.services.schedule_view import staff_department_shifts
 from packages.domain.time import aware
 from .clock_support import freeze_clock
 from .governance_support import identity
-from .test_email_api import notice, parsed, staff_address
-from .test_events import event
+from .test_email_api import notice, parsed, settings, staff_address
+from .test_events import event, input_of, occurrences, repeat
 from .test_people_picker import other_department_people
+from .test_score_check_benchmark import imported
 from .test_series_overlap_api import candidate, preview, reviewed, save, value_of
+from .test_series_reconciliation import edit
 
 WINDOW = '/api/schedule/sessions?start=2026-10-01&end=2026-11-01'
 HIDDEN = 'Synthetic outside assignee'
@@ -40,9 +42,7 @@ def outsiders(h):
         return outside, foreign
 
 
-def shared_duty(h, *, paired=False):
-    staff, colleague, _ = h.seed['people']
-    outside, foreign = outsiders(h)
+def temporary_membership(h, outside, *, paired=False):
     dept = h.seed['department_id']
     with transaction(h.app.state.engine, write=True) as db:
         member = m.Membership(department_id=dept, person_id=outside,
@@ -51,7 +51,13 @@ def shared_duty(h, *, paired=False):
         db.add_all([member, m.Eligibility(department_id=dept, person_id=outside, service_id=h.seed['services'][0],
                                           starts_on=date(2020, 1, 1))])
         db.flush()
-        link = member.id
+        return member.id
+
+
+def shared_duty(h, *, paired=False):
+    staff, colleague, _ = h.seed['people']
+    outside, foreign = outsiders(h)
+    link = temporary_membership(h, outside, paired=paired)
     lead = {'person_id': staff, 'start': DAY[0], 'end': DAY[1]}
     other = {'person_id': outside, 'start': DAY[0], 'end': DAY[1]}
     typ = None
@@ -107,6 +113,31 @@ def test_staff_roster_counts_but_never_identifies_outside_colleagues(department,
     assert snapshot['shifts'][0]['staffing'] == {'on_duty': 3, 'anonymous': 1}
 
 
+def test_staff_amendment_omits_prior_assignees_without_changing_scoring_evidence(department):
+    h = department
+    outside, _ = outsiders(h)
+    link = temporary_membership(h, outside)
+    original = h.publish(h.shift(h.workspace(), *DAY, people=[outside])['workspace'])['publication_id']
+    draft = imported(h, original)
+    [shift] = h.detail(draft)['shifts']
+    staff = h.seed['people'][0]
+    changed = edit(h, draft, shift, participants=[{'person_id': staff, 'start': DAY[0], 'end': DAY[1]}])
+    amended = h.publish(changed)['publication_id']
+    with transaction(h.app.state.engine, write=True) as db:
+        db.delete(db.get(m.Membership, link))
+        frozen = db.get(m.Publication, amended).snapshot['score_baseline']
+    assert frozen['publication_id'] == original
+    assert [row['person_id'] for row in frozen['assignments']] == [outside]
+    path = f'/api/publications/{amended}'
+    body = h.get('staff', path)
+    assert 'score_baseline' not in body['snapshot']
+    assert outside not in json.dumps(body) and HIDDEN not in json.dumps(body)
+    assert set(body['snapshot']['people']) == {staff}
+    assert h.get('coordinator', path)['snapshot']['score_baseline'] == frozen
+    with transaction(h.app.state.engine) as db:
+        assert db.get(m.Publication, amended).snapshot['score_baseline'] == frozen
+
+
 def test_card_hides_nonmember_pair_and_blocks_unrelated_cards(department):
     h = department
     outside, foreign, hidden, *_ = shared_duty(h, paired=True)
@@ -152,14 +183,14 @@ def test_series_keeps_clash_and_saved_slot_without_disclosing_leave_or_allowing_
         assert preview(h, value, target, role='coordinator', status=404)['error']['code'] == 'NOT_FOUND'
 
 
-def mail_targets(h, kind):
+def mail_targets(h, kind, **values):
     outside, _ = outsiders(h)
     staff = staff_address(h)
     unlinked = identity(h, 'bound-alone', ['staff'])
     with transaction(h.app.state.engine, write=True) as db:
         db.add(m.Account(identity_id=unlinked, username='bound-alone', email='bound@example.test'))
     audience = {'person_ids': [outside, staff], 'roles': ['staff']}
-    source = (event if kind == 'events' else notice)(h, audience=audience)
+    source = (event if kind == 'events' else notice)(h, audience=audience, **values)
     return f"/api/{kind}/{source['id']}", outside, unlinked
 
 
@@ -175,15 +206,47 @@ def test_delivery_keeps_named_outsider_and_role_bound_unlinked_identity(departme
     assert {addr.addr_spec for addr in draft['Bcc'].addresses} == {*body['addresses'], ADDRESS}
 
 
-@pytest.mark.parametrize('state', ['revoked', 'expired', 'future', 'active'])
-def test_unlinked_mail_history_and_sender_require_a_live_local_role(department, monkeypatch, state):
+def test_combined_draft_uses_matching_occurrence_overrides_and_all_recipients(department):
+    h = department
+    settings(h, smtp_enabled=True, smtp_host='127.0.0.1', sender_address='department@example.test',
+             m365_enabled=True, m365_tenant_id='tenant.example', m365_client_id='client')
+    with transaction(h.app.state.engine, write=True) as db:
+        db.add(m.Account(identity_id=h.seed['identities']['coordinator'], username='organiser',
+                         email='organiser@example.test'))
+    path, _, _ = mail_targets(h, 'events', email_sender='smtp', repeat=repeat(), repeat_until='2026-10-12')
+    rows = occurrences(h)
+    assert len(rows) == 2
+    for mode, sender in [('smtp', 'department@example.test'), ('microsoft', 'organiser@example.test')]:
+        if mode == 'microsoft':
+            for row in rows:
+                h.command('coordinator', 'event.occurrence.update', {
+                    'value': input_of(row['data'], email_sender=mode), 'reason': 'Use my mailbox'},
+                    row['id'], row['revision'])
+        assert h.get('coordinator', path + '/email-preview')['sender_mode'] == mode
+        mail = parsed(h.client('coordinator').get(path + '/draft.eml'))
+        assert [a.addr_spec for a in mail['From'].addresses] == [sender]
+        assert {a.addr_spec for a in mail['Bcc'].addresses} == {'bound@example.test', 'work@example.test', ADDRESS}
+        assert len(list(mail.iter_attachments())) == len(rows)
+
+
+@pytest.mark.parametrize('linked', [False, True])
+@pytest.mark.parametrize('state', ['revoked', 'expired', 'future', 'disabled', 'active'])
+def test_mail_history_and_sender_require_a_live_local_role(department, monkeypatch, state, linked):
     h = department
     # The department is already on October 3. The event takes place on October 4.
     freeze_clock(monkeypatch, aware('2026-10-02T22:30:00+00:00'))
-    path, outside, unlinked = mail_targets(h, 'events')
+    path, outside, bound = mail_targets(h, 'events')
     staff, dept = h.seed['identities']['staff'], h.seed['department_id']
     with transaction(h.app.state.engine, write=True) as db:
-        binding = db.scalar(select(m.RoleBinding).where(m.RoleBinding.identity_id == unlinked))
+        sign_in = db.get(m.Identity, bound)
+        sign_in.disabled = state == 'disabled'
+        if linked:
+            person = m.Person(organisation_id=h.seed['organisation_id'], display_name='Synthetic linked recipient')
+            db.add(person)
+            db.flush()
+            sign_in.person_id = person.id
+        linked_person_id = sign_in.person_id
+        binding = db.scalar(select(m.RoleBinding).where(m.RoleBinding.identity_id == bound))
         binding.revoked = state == 'revoked'
         if state == 'expired':
             binding.ends_on = date(2026, 10, 3)
@@ -191,30 +254,33 @@ def test_unlinked_mail_history_and_sender_require_a_live_local_role(department, 
             binding.starts_on = date(2026, 10, 3 if state == 'active' else 4)
         # A live role elsewhere cannot restore access to this department's history.
         other = db.scalar(select(m.Membership.department_id).where(m.Membership.person_id == outside))
-        db.add(m.RoleBinding(department_id=other, identity_id=unlinked, role='staff', starts_on=date(2020, 1, 1)))
+        db.add(m.RoleBinding(department_id=other, identity_id=bound, role='staff', starts_on=date(2020, 1, 1)))
         event_id = path.rsplit('/', 1)[1]
         occurrence = db.scalar(select(m.EventOccurrence).where(m.EventOccurrence.event_id == event_id))
-        occurrence.data = {**occurrence.data, 'email_sender_identity_id': unlinked}
+        occurrence.data = {**occurrence.data, 'email_sender': 'microsoft', 'email_sender_identity_id': bound}
         parent = m.Outbox(department_id=dept, event_key=m.uid(), kind='event', payload={'event_id': event_id})
         db.add(parent)
-        for recipient, address in ((staff, 'work@example.test'), (unlinked, 'bound@example.test')):
+        for recipient, address in ((staff, 'work@example.test'), (bound, 'bound@example.test')):
             child = m.Outbox(department_id=dept, event_key=m.uid(), kind='email', payload={})
             db.add(child)
             db.flush()
             db.add(m.EmailDelivery(department_id=dept, source_outbox_id=parent.id, outbox_id=child.id,
                                    event_occurrence_id=occurrence.id, identity_id=recipient, address=address,
-                                   sender_mode='smtp', sender_identity_id=unlinked, state='sent', sent_at=m.now()))
+                                   person_id=linked_person_id if recipient == bound else h.seed['people'][0],
+                                   sender_mode='microsoft', sender_identity_id=bound, state='sent', sent_at=m.now()))
 
     body = h.get('coordinator', path + '/email-preview')
-    visible = {staff, unlinked} if state == 'active' else {staff}
-    sender = unlinked if state == 'active' else None
+    visible = {staff, bound} if state == 'active' else {staff}
+    sender = bound if state == 'active' else None
     assert body['sender_identity_id'] == sender
     assert {r['identity_id'] for r in body['recipients']} == visible
     assert body['delivery_total'] == len(visible)
     assert {(d['identity_id'], d['sender_identity_id']) for d in body['email_deliveries']} == {
         (recipient, sender) for recipient in visible}
     if state != 'active':
-        assert all(v not in json.dumps(body) for v in (unlinked, 'bound-alone', 'bound@example.test'))
+        hidden = {bound, linked_person_id, 'bound-alone', 'bound@example.test', 'Synthetic linked recipient'} - {None}
+        assert all(v not in json.dumps(body) for v in hidden)
+        assert body['message'].startswith('Select your own mailbox')
     if state == 'future':
         draft = parsed(h.client('coordinator').get(path + '/draft.eml'))
         assert {a.addr_spec for a in draft['Bcc'].addresses} == {'bound@example.test', 'work@example.test', ADDRESS}

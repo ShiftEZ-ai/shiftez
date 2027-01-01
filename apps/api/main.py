@@ -3891,6 +3891,7 @@ def create_app(settings: Settings | None = None, engine=None):
             from .services.common import visible_rota_name
             data["workspace"]["name"] = visible_rota_name(db, actor, publication.workspace_id, data["workspace"]["name"])
         if not actor.permits(*s.PERMISSIONS['publications.read_team']):
+            data.pop('score_baseline', None)
             data.pop('wish_worked', None)
             if 'overtime_offered_intervals' in data:
                 data['overtime_offered_intervals'] = {actor.person_id: data['overtime_offered_intervals'].get(actor.person_id, [])}

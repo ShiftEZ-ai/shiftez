@@ -19,9 +19,9 @@ def reader_ids(db, actor, ids):
             for pid in db.scalars(reader_people(actor).where(m.Person.id.in_(batch)))}
 
 
-def reader_identities(db, actor, *, bindings, identities):
+def reader_identities(db, actor, *, bindings):
     """Use today's department grants even when the message targets a past or future occurrence."""
     active = department_roles(db, actor.department_id, effective=False, bindings=bindings)
-    unlinked = [i.id for i in identities if i.person_id is None and i.id in active]
-    return select(m.Identity.id).where(m.Identity.person_id.in_(reader_people(actor)) |
-                                       (m.Identity.person_id.is_(None) & m.Identity.id.in_(unlinked)))
+    return select(m.Identity.id).where(
+        m.Identity.id.in_(active.keys()), m.Identity.disabled.is_(False),
+        m.Identity.person_id.is_(None) | m.Identity.person_id.in_(reader_people(actor)))

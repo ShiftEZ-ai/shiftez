@@ -197,22 +197,13 @@ def preview(db, actor, kind, rid, settings, page=1, page_size=50):
     row, occurrences = _source(db, actor, kind, rid)
     config = s.EmailSettings.model_validate(db.get(m.Department, actor.department_id).email_settings)
     facts = audiences.recipient_facts(db, actor.department_id)
-    visible = reader_identities(db, actor, bindings=facts[0], identities=facts[1])
+    visible = reader_identities(db, actor, bindings=facts[0])
     prepared = _audience_targets(db, actor, row, occurrences, facts=facts)
     recipients, missing = _recipients(db, actor, prepared, visible_identities=visible)
     source = occurrences[0] if occurrences else row
     source_data = source.data if isinstance(source, m.EventOccurrence) else record(source)
     mode = source_data.get('email_sender') or config.default_sender
-    sender_id = sender_identity_id(db, occurrences[0] if occurrences else row, SimpleNamespace(payload={'actor_id': actor.identity_id}))
-    message = ''
-    if mode == 'microsoft':
-        from . import mailboxes
-        if not config.m365_enabled or not mailboxes.connected(db, sender_id, actor.department_id, settings):
-            message = 'Connect your Microsoft mailbox to send automatically, or download the email draft. No other sender is used.'
-    elif not config.smtp_enabled:
-        message = 'Department email is off. Download the email draft to send it yourself.'
-    if mode == 'microsoft' and occurrences and not address_for(db, db.get(m.Identity, sender_id) if sender_id else None, actor.department_id):
-        message = 'Select your own mailbox and add your work or linked account email before automatic invitations. Download the draft to complete it yourself.'
+    sender_id = sender_identity_id(db, source, SimpleNamespace(payload={'actor_id': actor.identity_id}))
     source_key = m.Outbox.payload['content_id' if kind == 'content' else 'event_id'].as_string()
     delivery_query = select(m.EmailDelivery).join(m.Outbox, m.Outbox.id == m.EmailDelivery.source_outbox_id).where(
         m.EmailDelivery.department_id == actor.department_id, source_key == row.id)
@@ -232,8 +223,18 @@ def preview(db, actor, kind, rid, settings, page=1, page_size=50):
     def visible_sender(identity_id):
         return identity_id if identity_id in shown else None
 
+    sender_id = visible_sender(sender_id)
+    message = ''
+    if mode == 'microsoft':
+        from . import mailboxes
+        if occurrences and (not sender_id or not address_for(db, db.get(m.Identity, sender_id), actor.department_id)):
+            message = 'Select your own mailbox and add your work or linked account email before automatic invitations. Download the draft to complete it yourself.'
+        elif not config.m365_enabled or not sender_id or not mailboxes.connected(db, sender_id, actor.department_id, settings):
+            message = 'Connect your Microsoft mailbox to send automatically, or download the email draft. No other sender is used.'
+    elif not config.smtp_enabled:
+        message = 'Department email is off. Download the email draft to send it yourself.'
     return {'addresses': sorted({r['address'] for r in recipients}), 'recipients': recipients, 'missing_addresses': missing,
-            'recipient_header': config.recipient_header, 'sender_mode': mode, 'sender_identity_id': visible_sender(sender_id),
+            'recipient_header': config.recipient_header, 'sender_mode': mode, 'sender_identity_id': sender_id,
             'draft_url': f'/api/{"content" if kind == "content" else "events"}/{rid}/draft.eml', 'message': message,
             'email_deliveries': [{**record(d), 'channel': 'email',
                                   'sender_identity_id': visible_sender(d.sender_identity_id)} for d in deliveries],
@@ -282,12 +283,14 @@ def _message(db, row, occurrences, addresses, sender_id, config, settings, *, dr
 def draft(db, actor, kind, rid, settings, *, group=None):
     row, occurrences = _source(db, actor, kind, rid)
     config = s.EmailSettings.model_validate(db.get(m.Department, actor.department_id).email_settings)
+    sender_mode = None
     if len(occurrences) > 1:
         selections = {(r.data.get('email_sender') or config.default_sender,
                        r.data.get('email_sender_identity_id')) for r in occurrences}
         require(len(selections) == 1, 'EMAIL_SENDERS_DIFFER',
                 'These occurrences have different senders. Download each occurrence draft separately.', 409,
                 details={'draft_urls': [f'/api/events/{r.id}/draft.eml' for r in occurrences]})
+        sender_mode, _ = selections.pop()
     prepared = _audience_targets(db, actor, row, occurrences,
                                  facts=audiences.recipient_facts(db, actor.department_id))
     if len(occurrences) > 1:
@@ -312,7 +315,7 @@ def draft(db, actor, kind, rid, settings, *, group=None):
     addresses = sorted(former_addresses if selected == 'former' else current_addresses)
     require(group is None or addresses, 'EMAIL_DRAFT_GROUP_EMPTY', 'This draft group has no email recipients', 404)
     return _message(db, row, occurrences, addresses, sender_id, config, settings,
-                    draft=True, redacted=selected == 'former')
+                    draft=True, sender_mode=sender_mode, redacted=selected == 'former')
 
 
 def delivery_message(db, event, identity_id, settings, draft=False, occurrence_id=None, sender_mode=None, sender_id=None, person_id=None):

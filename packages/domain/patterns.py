@@ -287,13 +287,61 @@ def alternation_history_goal(data, policy, until):
         'period': 'custom', 'starts_on': start.isoformat(), 'ends_on': until.isoformat()}}}
 
 
+class _PlacementTurns:
+    """One placement batch, bounded across expanded lines and their selected positions."""
+
+    def __init__(self):
+        from .conditions import _SCOPE_CACHE_LIMIT
+        self.remaining = _SCOPE_CACHE_LIMIT
+        self.by_policy = {}
+
+
+def _governed_duties(data, policy, counted, earlier, rota_first, seq_start, until):
+    from .conditions import _reads_only_setup, scope_tree
+    from .validation import session_matches, within_dates
+
+    shifts = data.get('shifts', ())
+    placement = data.get('_placement_turns')
+    scope = counted['definition']['scope']
+    if placement is not None:
+        # Expanded lines can share a public ID. Keep their identity, never a previous trial's seats.
+        entry = placement.by_policy.get(id(policy))
+        if entry is not None and entry[0] is policy:
+            return [(day, shifts[i]) for day, i in entry[1]]
+        if not _reads_only_setup(scope_tree(scope)):
+            placement = None
+
+    zone = data['organisation']['timezone']
+    dept_id = policy.get('department_id')
+    governed, positions = [], []
+    for i, shift in sorted(enumerate(shifts), key=lambda row: (aware(row[1]['start']), row[1]['id'])):
+        if inactive(shift):
+            continue
+        if dept_id and data['types'][shift['assignment_type_id']]['department_id'] != dept_id:
+            continue
+        start, end = aware(shift['start']), aware(shift['end'])
+        d = day_of(start, zone)
+        if seq_start is not None and d < seq_start or until is not None and d < until:
+            continue
+        if not within_dates(earlier if d < rota_first else counted, start, end, zone):
+            continue
+        if not session_matches(data, scope, shift):
+            continue
+        governed.append((d, shift))
+        if placement is not None:
+            positions.append((d, i))
+    if placement is not None and len(positions) + 1 <= placement.remaining:
+        placement.by_policy[id(policy)] = policy, tuple(positions)
+        placement.remaining -= len(positions) + 1
+    return governed
+
+
 def duty_alternation_context(data, policy):
     """Canonical governed units, eligible pools and active priority tiers for a duty_alternation rule."""
     from .validation import (counting_policy, coverage_eligible, effective_type_definition,
-                             named_people, policy_applies, scope_matches_throughout, session_matches, within_dates)
+                             named_people, policy_applies, scope_matches_throughout)
 
     rule = policy['definition']['rule']
-    zone = data['organisation']['timezone']
     unit = rule.get('alternation_unit', 'day')
     lead_only = bool(rule.get('lead_only', False))
     seq_raw = rule.get('sequence_starts_on')
@@ -302,7 +350,6 @@ def duty_alternation_context(data, policy):
     priority_scopes = [{'conditions': group} for group in priority_groups]
     person_order = _configured_person_order(policy)
     counted = counting_policy(policy)
-    dept_id = policy.get('department_id')
     # The ledger holds the turns before `until`; the sessions in this snapshot supply every later one.
     recorded = (data.get('fairness_history') or {}).get(alternation_history_key(policy)) or {}
     until = date.fromisoformat(recorded['until']) if recorded.get('until') else None
@@ -316,22 +363,7 @@ def duty_alternation_context(data, policy):
         data = dict(data)
         leadership.prepare(data)
 
-    governed = []
-    for shift in sorted(data.get('shifts', ()), key=lambda s: (aware(s['start']), s['id'])):
-        if inactive(shift):
-            continue
-        if dept_id and data['types'][shift['assignment_type_id']]['department_id'] != dept_id:
-            continue
-        start, end = aware(shift['start']), aware(shift['end'])
-        d = day_of(start, zone)
-        if seq_start is not None and d < seq_start or until is not None and d < until:
-            continue
-        if not within_dates(earlier if d < rota_first else counted, start, end, zone):
-            continue
-        if not session_matches(data, counted['definition']['scope'], shift):
-            continue
-        governed.append((d, shift))
-
+    governed = _governed_duties(data, policy, counted, earlier, rota_first, seq_start, until)
     if not governed:
         return {'unit': unit, 'lead_only': lead_only, 'sequence_starts_on': seq_start, 'prior_turns': prior_turns,
                 'units': [], 'eligible': {}, 'active_tier': {}, 'tier_index': {}, 'person_order': person_order}

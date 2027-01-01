@@ -16,7 +16,7 @@ import time
 from .recurrence import inactive
 from .conditions import active_rules, bound_fact_cache, counting_key, counting_views
 from .fairness import goal_reports, quota_goal_reports, report_weights, share_value, unit_for_amount
-from .patterns import SHAPE_KINDS, wish_outcomes
+from .patterns import SHAPE_KINDS, _PlacementTurns, wish_outcomes
 from .quotas import quota_identity, quota_row_deficit
 from .score_normalization import SCORE_SCALE, rule_normalization, rule_loss, coverage_satisfaction, reduced_component_weights, goal_cost
 from .time import aware, duration_hours, zone_info
@@ -846,6 +846,8 @@ def placement_effects(data, validation, shift_id, person_ids, options=None, *, b
     out = {}
     session_cache, trial_cache = {}, {} if trial_cache is None else trial_cache
     candidates = dict.fromkeys(person_ids)
+    # Only seats change at fixed positions. Recurring state can reopen a duty when cover changes.
+    turns = _PlacementTurns() if len(candidates) > 1 and '_series_state_cache' not in data else None
     # Unlike trial_cache, these groups belong to just this check and its fixed rule tiers.
     # In single-line batches, key verification paid off from the fifth distinct trial.
     gap_keys = {} if len(candidates) >= 5 and (data.get('_partial') or {}).get('complete') else None
@@ -860,7 +862,8 @@ def placement_effects(data, validation, shift_id, person_ids, options=None, *, b
         trial_shifts[shift_idx] = {**shift, 'participants': people}
         # The dated facts stay fixed. Each view owns just its changed seats and commitments.
         commitments = _trial_supervision_commitments(base_commitments, shift, pid, on, added)
-        trial = data.view(shifts=trial_shifts, _supervision_commitments=commitments, _reuse_supervision_commitments=True)
+        trial = data.view(shifts=trial_shifts, _placement_turns=turns,
+                          _supervision_commitments=commitments, _reuse_supervision_commitments=True)
         if (data.get('_partial') or {}).get('assignment_only'):
             trial['_partial'] = {**data['_partial'], **edit_scope(data, [shift], [trial_shifts[shift_idx]], {pid})}
         moved_out = {}

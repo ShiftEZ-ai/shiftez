@@ -10,8 +10,8 @@ from sqlalchemy.orm import Session
 
 from apps.api import models as m
 from apps.api import snapshots
-from apps.api.db import transaction
-from apps.api.services import published_changes, swaps
+from apps.api.db import _is_write_sql, transaction
+from apps.api.services import planning, planning_preparation, published_changes, swaps
 
 from .test_bulk_published_duties_batched import supervised_type
 
@@ -352,20 +352,49 @@ def _seed_published_rota(h, *, n_days=4):
 
 @contextmanager
 def _count_operations(engine, monkeypatch):
-    counts = {'sql': 0, 'command_passes': 0, 'domain_snapshots': 0, 'workspace_shifts': 0, 'semantic_content': 0}
+    counts = {'sql': 0, 'command_passes': 0, 'domain_snapshots': 0, 'workspace_shifts': 0, 'semantic_content': 0,
+              'revision_reads': {}, 'scope_writes': [], 'snapshot_passes': {}}
+    replay = updated = checking = None
 
-    def on_sql(*_):
+    def on_sql(_conn, _cursor, statement, *_):
+        nonlocal updated, checking
         counts['sql'] += 1
+        if replay is None:
+            return
+        sql = statement.lstrip()
+        if checking and _is_write_sql(sql):
+            counts['scope_writes'].append(sql.split()[0])
+        if sql.startswith('UPDATE publication_change_lists '):
+            updated = True
+        if sql.startswith('SELECT publication_change_lists.revision '):
+            counts['revision_reads'][replay][int(updated)] += 1
+            checking = updated
 
     event.listen(engine, 'before_cursor_execute', on_sql)
     orig_cmd = published_changes.command
+    orig_compute = planning.command_compute
     orig_ds = snapshots._domain_snapshot
     orig_ws = snapshots.workspace_shifts
     orig_sc = swaps.semantic_content
 
-    def wrap_cmd(*args, **kwargs):
+    def wrap_cmd(db, *args, **kwargs):
+        nonlocal replay, updated, checking
         counts['command_passes'] += 1
-        return orig_cmd(*args, **kwargs)
+        state = db.info['_planning_preparation']
+        replay = state['replay']
+        counts['revision_reads'][replay] = [0, 0]  # before and after flushing the change-list edit
+        updated = checking = False
+        try:
+            return orig_cmd(db, *args, **kwargs)
+        finally:
+            counts['snapshot_passes'][replay] = state['next_snapshot']
+            replay = None
+
+    def wrap_compute(db, kind, *args, **kwargs):
+        nonlocal checking
+        if kind == 'rota_check':
+            checking = False  # the scope has been keyed and applied
+        return orig_compute(db, kind, *args, **kwargs)
 
     def wrap_ds(*args, **kwargs):
         counts['domain_snapshots'] += 1
@@ -379,13 +408,15 @@ def _count_operations(engine, monkeypatch):
         counts['semantic_content'] += 1
         return orig_sc(*args, **kwargs)
 
-    monkeypatch.setattr(published_changes, 'command', wrap_cmd)
-    monkeypatch.setattr(snapshots, '_domain_snapshot', wrap_ds)
-    monkeypatch.setattr(snapshots, 'workspace_shifts', wrap_ws)
-    monkeypatch.setattr(published_changes, 'workspace_shifts', wrap_ws)
-    monkeypatch.setattr(swaps, 'semantic_content', wrap_sc)
     try:
-        yield counts
+        with monkeypatch.context() as patch:
+            patch.setattr(published_changes, 'command', wrap_cmd)
+            patch.setattr(planning, 'command_compute', wrap_compute)
+            patch.setattr(snapshots, '_domain_snapshot', wrap_ds)
+            patch.setattr(snapshots, 'workspace_shifts', wrap_ws)
+            patch.setattr(published_changes, 'workspace_shifts', wrap_ws)
+            patch.setattr(swaps, 'semantic_content', wrap_sc)
+            yield counts
     finally:
         event.remove(engine, 'before_cursor_execute', on_sql)
 
@@ -404,6 +435,8 @@ def test_single_publication_change_bounds_passes_queries_and_preserves_parity(h,
         }, target=pub, hydrate_validation=False)
     assert cold['sql'] <= 150
     assert cold['command_passes'] == 2
+    assert cold['revision_reads'] == {False: [0, 0], True: [0, 0]}
+    assert cold['snapshot_passes'] == {False: 0, True: 0}
     assert cold['semantic_content'] == 0
     assert cold['workspace_shifts'] <= 2
     assert r1['change'] == r1['changes'][-1]
@@ -431,7 +464,7 @@ def test_single_publication_change_bounds_passes_queries_and_preserves_parity(h,
         'kind': 'replace', 'shift_id': shifts[1]['id'],
         'assignment_id': shifts[1]['participants'][0]['id'],
         'person_id': p2, 'reason': 'Cover shift 1',
-    }, target=pub, revision=rev, key=key, hydrate_validation=False)['workspace']['revision'] == r2['workspace']['revision']
+    }, target=pub, revision=rev, key=key, hydrate_validation=False) == r2
     rev = r2['workspace']['revision']
 
     # 3. Warm add
@@ -474,6 +507,11 @@ def test_single_publication_change_bounds_passes_queries_and_preserves_parity(h,
     assert warm_undo['command_passes'] == 2
     assert warm_undo['domain_snapshots'] == 1
     assert warm_undo['semantic_content'] == 0
+    for counts, before in ((warm_replace, 1), (warm_add, 1), (warm_absence, 0), (warm_cancel, 0)):
+        assert counts['snapshot_passes'] == {False: before + 1, True: before + 1}
+        assert counts['revision_reads'] == {False: [before, 1], True: [before, 1]}
+        assert counts['scope_writes'] == []
+    assert warm_undo['revision_reads'] == {False: [0, 2], True: [0, 2]}
 
     # Verify full parity against fresh review_payload, pending-changes, ChangeSet, and AuditEvent
     with transaction(h.app.state.engine) as db:
@@ -574,7 +612,8 @@ def test_publication_change_swap_move_supervise_and_safety_enforcement(h):
     assert len(r6['change_diff']['sessions']) == 3
 
 
-def test_prepared_snapshot_stamp_fails_closed_when_change_list_moves(h):
+@both
+def test_prepared_snapshot_stamp_fails_closed_when_change_list_moves(h, monkeypatch):
     """Concurrent change-list revision bumps must invalidate preparation_stamp for amended workspaces."""
     pub, shifts = _seed_published_rota(h, n_days=2)
     p2 = h.seed['people'][2]
@@ -595,3 +634,25 @@ def test_prepared_snapshot_stamp_fails_closed_when_change_list_moves(h):
         after_stamp = snapshots.preparation_stamp(db, ws)
         assert after_stamp['change_list_revision'] == before_stamp['change_list_revision'] + 1
         assert after_stamp != before_stamp
+
+    # Commit a change to the list alone between the rolled-back trial and the real writer.
+    prepare = planning_preparation.prepare_then_replay
+
+    def move_list(kind, *args, **kwargs):
+        plan = prepare(kind, *args, **kwargs)
+        with transaction(h.app.state.engine, write=True) as db:
+            published_changes.change_list(db, pub).revision += 1
+        return plan
+
+    monkeypatch.setattr(planning_preparation, 'prepare_then_replay', move_list)
+    key = str(uuid4())
+    reply = h.command('coordinator', 'publication.change', {
+        'kind': 'cancel', 'shift_id': shifts[1]['id'], 'reason': 'Stale cancellation',
+    }, target=pub, revision=r1['workspace']['revision'], key=key, status=409)
+    assert reply['error']['code'] == 'STALE_INPUTS'
+    assert h.committed('coordinator', key) is None
+    with transaction(h.app.state.engine) as db:
+        assert db.get(m.Workspace, ws_id).revision == r1['workspace']['revision']
+        row = published_changes.change_list(db, pub)
+        assert row.revision == after_stamp['change_list_revision'] + 1
+        assert [change['id'] for change in row.changes] == [r1['change']['id']]

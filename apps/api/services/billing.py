@@ -83,15 +83,14 @@ def _view(row, day):
                           period_ends_on=ends, ends_on=row.ends_on).model_dump(mode='json')
 
 
-def overview(db, actor):
+def overview(db, actor, *, count_generation_runs):
     require_permission(actor, 'billing.manage')
     day = local_today(db, actor.department_id)
     row = _subscription(db, actor.organisation_id)
     limits = row.terms['limits'] if row is not None else {}
-    zone = ZoneInfo(db.get(m.Organisation, actor.organisation_id).timezone)
-    runs = db.scalar(select(func.count()).select_from(m.Job).join(m.Department, m.Department.id == m.Job.department_id).where(
-        m.Department.organisation_id == actor.organisation_id, m.Job.kind == 'generation',
-        m.Job.created_at >= datetime.combine(day.replace(day=1), time(), zone)))
+    # This is the calendar month even when the subscription renews on another date.
+    start = day.replace(day=1)
+    runs = count_generation_runs(db, actor.organisation_id, start, _add_months(start, 1))
     plans = db.scalars(select(m.BillingPlan).where(m.BillingPlan.available.is_(True)).order_by(
         m.BillingPlan.currency, m.BillingPlan.price_minor, m.BillingPlan.name, m.BillingPlan.id))
     return {'status': status(row, day), 'subscription': _view(row, day), 'today': day, 'auto_schedule_runs': runs,

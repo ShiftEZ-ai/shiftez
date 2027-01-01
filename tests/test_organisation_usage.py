@@ -7,8 +7,10 @@ from apps.api.db import transaction
 from apps.api.services.organisation_usage import organisation_usage
 from packages.domain.usage import JobUsage, summarise_usage
 
-from .test_postgres_roles import runtime  # noqa: F401 (runtime role for the PostgreSQL fixture)
-from .test_organisation_isolation import tenants  # noqa: F401 (two organisations on SQLite and PostgreSQL)
+from . import test_organisation_isolation, test_postgres_roles
+
+runtime = test_postgres_roles.runtime
+tenants = test_organisation_isolation.tenants
 
 CREATED = datetime(2026, 10, 1, 8, tzinfo=UTC)
 SECRET = "synthetic-content-marker"
@@ -42,6 +44,55 @@ def add_job(db, department_id, identity_id, status, attempts, *, started=None, h
                  result=result, error_code=error_code,
                  read_metadata={"attempt_history": history} if history else {},
                  created_at=created_at, started_at=created_at + timedelta(seconds=started) if started is not None else None))
+
+
+def test_billing_counts_only_admitted_generation_in_the_local_calendar_month(tenants, monkeypatch):
+    from packages.contracts import schemas as s
+    from .clock_support import freeze_clock
+    from .test_billing_plans import PLAN
+
+    h, owner, other, sibling = tenants
+    freeze_clock(monkeypatch, datetime(2026, 9, 30, 22, 30, tzinfo=UTC))
+    department, admin = h.seed["department_id"], h.seed["identities"]["admin"]
+    their_admin = other["identities"]["b_admin"]
+    # Berlin moves from UTC+2 to UTC+1 during October.
+    start = datetime(2026, 9, 30, 22, tzinfo=UTC)
+    end = datetime(2026, 10, 31, 23, tzinfo=UTC)
+    tick = timedelta(microseconds=1)
+    with transaction(owner, write=True) as db:
+        organisation = db.get(m.Organisation, h.seed["organisation_id"])
+        organisation.timezone = "Europe/Berlin"
+        for person, site in ((admin, department), (their_admin, other["department_id"])):
+            db.add(m.RoleBinding(identity_id=person, department_id=site, role=s.BILLING_ROLE,
+                                 starts_on=CREATED.date() - timedelta(days=30)))
+        plan = m.BillingPlan(**{**PLAN, "interval": "year"})
+        db.add(plan)
+        db.flush()
+        terms = {key: getattr(plan, key) for key in s.PlanTerms.model_fields}
+        anchor = CREATED.date() - timedelta(days=14)
+        db.add(m.OrganisationSubscription(organisation_id=organisation.id, plan_id=plan.id, started_on=anchor,
+                                          activated_on=anchor, terms=terms, agreement=1))
+        add_job(db, department, admin, "succeeded", 1, created_at=start)
+        add_job(db, sibling["id"], admin, "failed", 2, error_code="SOLVER_FAILED")
+        add_job(db, department, admin, "queued", 0, created_at=end - tick)
+
+    overview = h.get("admin", "/api/billing")
+    assert overview["today"] == "2026-10-01"
+    assert overview["subscription"]["period_starts_on"] == anchor.isoformat()
+    assert overview["auto_schedule_runs"] == 3
+
+    with transaction(owner, write=True) as db:
+        add_job(db, department, admin, "succeeded", 1, created_at=start - tick)
+        add_job(db, department, admin, "succeeded", 1, created_at=end)
+        add_job(db, department, admin, "failed", 0, error_code="ENTITLEMENT_QUOTA_EXCEEDED")
+        add_job(db, department, admin, "failed", 0, error_code="ENTITLEMENT_INVALID")
+        add_job(db, department, admin, "succeeded", 1, kind="validation")
+        add_job(db, other["department_id"], their_admin, "succeeded", 1, created_at=start)
+    usage = h.get("admin", "/api/billing/usage?from=2026-10-01&to=2026-11-01")
+    generation = usage["by_kind_status"]["generation"]
+    assert generation == {"succeeded": 1, "failed": 1, "queued": 1}
+    assert h.get("admin", "/api/billing")["auto_schedule_runs"] == sum(generation.values())
+    assert h.get("b_admin", "/api/billing")["auto_schedule_runs"] == 1
 
 
 def test_each_organisation_reads_only_its_own_jobs(tenants):

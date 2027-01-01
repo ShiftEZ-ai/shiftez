@@ -401,6 +401,16 @@ def _check_manifest(manifest):
     return {key: manifest[key] for key in ('format', 'token', 'components', 'dirty_hint', 'review_token') if key in manifest}
 
 
+def _fix_list_evidence(previous, accepted, result):
+    # Compare typed values, including the receipt itself. Format 2 has no object references:
+    # independent reads can share strings differently. These bytes never leave the request or get decoded.
+    import marshal
+    try:
+        return marshal.dumps((previous, accepted, result), 2)
+    except ValueError:
+        return None  # An unsupported value needs ordinary recomputation.
+
+
 def _fix_list_context_stamp(data):
     org = data['organisation']
     departments = data.get('departments') or {}
@@ -527,13 +537,19 @@ def revalidate(db, workspace, own=None, *, data_out=None, external_snapshot=None
     # Retained issued evidence is not a current whole-rota check, so amendments cannot issue a schedule score.
     from packages.domain.score import schedule_score
     preparing = preparation is not None and not preparation['replay']
-    # These inputs are read-only in the detached calculation; the writer recomputes
-    # the Fix list receipt from its own current validation and accepted issues.
+    # The incremental baseline may outlive a change to the stored check. The writer
+    # must verify its own validation and acceptances independently of the manifest.
     previous_check = (preparation['validation_baselines'].get(workspace.id, workspace.validation)
                       if preparing else None)
     accepted_issues = (workspace.accepted_issues or []) if preparing else []
     evaluated_at = command_time(db).isoformat()
     fix_context = None
+    receipt_key = None
+    if (preparation and preparation.get('kind') == 'shift.update' and final_compute and store
+            and workspace.status == 'draft' and not workspace.base_publication_id
+            and trial is None and not db.info.get('_planner_preview') and not db.info.get('_assignment_reply')
+            and not background_checks_available(db)):
+        receipt_key = ('draft_fix_list', workspace.id, preparation['next_check'])
     if amendment_scope:
         trial = None  # carrying forward issued checks reads the changed rota itself
     summary_cache = (db.info.get('_planning_preparation') or db.info.get('_generation_plan') or {}).get('summary_cache')
@@ -541,33 +557,15 @@ def revalidate(db, workspace, own=None, *, data_out=None, external_snapshot=None
     def complete(result, previous, accepted, context=None, *, reuse_fix_list=False):
         """The evidence every whole-rota check is stored and shown with."""
         from packages.domain.finding_causes import DIAGNOSTIC_VERSION
-        from packages.domain.rota_summary import checked_at, fix_list_context, remember_fix_list
+        from packages.domain.rota_summary import fix_list_context, remember_fix_list, restamp_fix_list
         from packages.domain.score import score_dependencies
-        from packages.domain.time import DEFAULT_TIME_ZONE
         if not amendment_scope:
             result['diagnostic_version'] = DIAGNOSTIC_VERSION
             result['score_dependencies'] = score_dependencies(defaults)
         result['input_manifest'] = _check_manifest(data['input_manifest'])
         result["evaluated_at"] = m.now().isoformat()
         result['fix_list_context'] = context or fix_context or fix_list_context(full_data if amendment_scope else data)
-        if reuse_fix_list:
-            at = result['evaluated_at']
-            tz = ZoneInfo((result.get('fix_list_context') or {}).get('timezone', DEFAULT_TIME_ZONE))
-            day = aware(at).astimezone(tz).date().isoformat()
-            state = result['fix_list_state']
-            since = state['since']
-            result['fix_list_state'] = {**state, 'since': {**since, 'at': at, 'day': day}}
-            delta = result['fix_list_delta']
-            summary = delta['summary']
-            delta_since = summary.get('since')
-            result['fix_list_delta'] = {
-                **delta,
-                'summary': {
-                    **summary,
-                    'checked_at': checked_at(result),
-                    'since': {**delta_since, 'at': at} if isinstance(delta_since, dict) else delta_since,
-                },
-            }
+        if reuse_fix_list and restamp_fix_list(previous, result, fresh=receipt_key is None):
             return result
         remember_fix_list(previous, result, accepted_issues=accepted, summary_cache=summary_cache)
         return result
@@ -619,9 +617,12 @@ def revalidate(db, workspace, own=None, *, data_out=None, external_snapshot=None
                     input_manifest=_check_manifest(data['input_manifest']),
                     evaluated_at=evaluated_at, fix_list_context=fix_context)
                 preparation['inputs']['fix_list_context_stamp'] = _fix_list_context_stamp(data)
-                preparation['inputs']['fix_list_prepared_fresh'] = previous_check is None and not accepted_issues
                 remember_fix_list(previous_check, result, accepted_issues=accepted_issues,
                                   summary_cache=preparation['summary_cache'])
+                if receipt_key is not None:
+                    preparation['inputs'][receipt_key] = _fix_list_evidence(previous_check, accepted_issues, result)
+                else:
+                    preparation['inputs']['fix_list_prepared_fresh'] = previous_check is None and not accepted_issues
         if _overlap_before is None:
             return result
         from packages.domain.overlap import per_session_overlaps
@@ -691,14 +692,19 @@ def revalidate(db, workspace, own=None, *, data_out=None, external_snapshot=None
                          and (preparation.get('kind') == 'shift.update'
                               or (preparation.get('kind') in ('workspace.create', 'series.expand')
                                   and preparation['inputs'].get('fix_list_context_stamp') == _fix_list_context_stamp(data))))
-    reuse_fix_list = (reuse_fix_context
-                      and preparation['inputs'].get('fix_list_prepared_fresh') is True
-                      and workspace.validation is None
-                      and not (workspace.accepted_issues or [])
-                      and isinstance(result.get('fix_list_state'), dict)
-                      and isinstance(result['fix_list_state'].get('since'), dict)
-                      and isinstance(result.get('fix_list_delta'), dict)
-                      and isinstance(result['fix_list_delta'].get('summary'), dict))
+    if receipt_key is not None:
+        evidence = preparation['inputs'].get(receipt_key)
+        reuse_fix_list = (reuse_fix_context and evidence is not None
+                          and evidence == _fix_list_evidence(workspace.validation, workspace.accepted_issues or [], result))
+    else:
+        reuse_fix_list = (reuse_fix_context
+                          and preparation['inputs'].get('fix_list_prepared_fresh') is True
+                          and workspace.validation is None
+                          and not (workspace.accepted_issues or [])
+                          and isinstance(result.get('fix_list_state'), dict)
+                          and isinstance(result['fix_list_state'].get('since'), dict)
+                          and isinstance(result.get('fix_list_delta'), dict)
+                          and isinstance(result['fix_list_delta'].get('summary'), dict))
     complete(result, workspace.validation, workspace.accepted_issues or [],
              result['fix_list_context'] if reuse_fix_context else None,
              reuse_fix_list=reuse_fix_list)

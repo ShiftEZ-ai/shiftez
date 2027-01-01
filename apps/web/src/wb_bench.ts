@@ -164,7 +164,9 @@ export function peopleBench(h:BenchHost,top?:number):HTMLElement{
   }
   scroller.addEventListener('scroll',()=>more?.(),{passive:true});
   const wanted=(id:string,name:string)=>{const q=find.trim().toLocaleLowerCase(),p=people.get(id);return !q||`${name} ${p?hooks.code(p):''}`.toLocaleLowerCase().includes(q);};
-  const nobody=()=>grid.replaceChildren(el('div',{class:'wg-wait',role:'status'},'No people match this search.'));
+  // A message replaces the whole list, including rows not yet drawn by scroll or End.
+  const clearRows=()=>{more=whole=null;grid.removeAttribute('aria-rowcount');grid.style.removeProperty('--wg-left');};
+  const nobody=()=>{clearRows();grid.replaceChildren(el('div',{class:'wg-wait',role:'status'},'No people match this search.'));};
   /** The list again, for what is typed; the box keeps its focus and place. */
   let search=()=>{};
   function everyone(scrollTop=top||0){
@@ -282,7 +284,7 @@ export function peopleBench(h:BenchHost,top?:number):HTMLElement{
       const name=String(c.display_name||''),plan=c.supervision,pick=plan&&!plan.proposal&&plan.choices?.length>0;
       const b=el('button',{type:'button',class:'wg-put'+(tone==='warn'?' warn':''),'data-tip':candidateTip(c,gap),'aria-label':pick?`Choose who supervises ${name}`:`Put ${name} here${tone==='warn'?', with a warning':''}`},
         wbIcon('plus',12),pick?'Choose supervisor':leaving?'Replace':'Put here');
-      b.addEventListener('click',()=>{if(busy||grid.getAttribute('aria-busy')==='true')return;
+      b.addEventListener('click',()=>{if(!b.isConnected||busy||grid.getAttribute('aria-busy')==='true')return;
         if(pick){h.fill(shift,place?.replace||undefined,name);return;}
         busy=`${w.id}:${shift.id}`;grid.setAttribute('aria-busy','true');b.replaceChildren(el('span',{class:'spinner','aria-hidden':'true'}),'Saving…');
         void ask.assign(c,result).then(saved=>{
@@ -304,14 +306,14 @@ export function peopleBench(h:BenchHost,top?:number):HTMLElement{
     const draw=(result:Row)=>{
       const basis=String(result.basis||'');
       search=()=>draw(result);
-      if(result.replace_refusal){grid.replaceChildren(el('div',{class:'wg-wait'},`${result.replace_refusal}.`));return;}
+      if(result.replace_refusal){clearRows();grid.replaceChildren(el('div',{class:'wg-wait'},`${result.replace_refusal}.`));return;}
       const {fits,warned,stopped}=benchOrder((result.candidates||[]).filter((c:Row)=>wanted(c.person_id,String(c.display_name||''))),need==='Team lead'),every=!!find||options.show==='all',limit=all||find?Infinity:LISTED,rank=(c:Row)=>rankOn(ctx.catalogues,c.person_id,h.dayOf(shift));
       const cut=<T,>(l:T[])=>l.slice(0,limit),someFill=gap&&[...fits,...warned].some(c=>c.fills),noLead=!find&&need==='Team lead'&&final&&![...fits,...warned].some(c=>c.can_lead);
       const line=(c:Row,o:{put:HTMLElement;stopped?:boolean})=>row(c.person_id,String(c.display_name||''),{sub:said(c,o.stopped?'':rank(c),someFill),stopped:o.stopped,at:shift,put:o.put});
       const rows=[...(noLead?[()=>el('div',{class:'wg-wait',role:'row'},el('span',{role:'gridcell'},'Nobody free can lead. Someone put here still leaves the team lead to choose.'))]:[]),...(fits.length?[()=>heading(leaving?'Can take over':'Can work this session',fits.length,basis)]:[]),...cut(fits).map(c=>()=>line(c,{put:put(c,result,'ok')})),...(warned.length?[()=>heading('Would add a warning',warned.length,fits.length?'':basis)]:[]),...cut(warned).map(c=>()=>line(c,{put:put(c,result,'warn')})),
         ...(stopped.length&&every?[()=>heading(find||fits.length+warned.length?'A rule stops them':'Nobody fits every rule',stopped.length,fits.length+warned.length?'':basis)]:[]),...(every?cut(stopped):[]).map(c=>()=>line(c,{put:stop(c),stopped:true}))];
       if(!rows.length&&final&&find)return nobody();
-      if(!rows.length&&final){grid.replaceChildren(el('div',{class:'wg-wait'},'Nobody fits every rule.'));return;}
+      if(!rows.length&&final){clearRows();grid.replaceChildren(el('div',{class:'wg-wait'},'Nobody fits every rule.'));return;}
       list(rows,!final?el('div',{class:'wg-wait',role:'status'},'Still checking others…')
         :Math.max(fits.length,warned.length,every?stopped.length:0)>limit?el('div',{class:'wg-wait'},button(`Show all ${fits.length+warned.length+(every?stopped.length:0)}`,()=>{all=true;draw(result);},'ghost small')):null);
     };
@@ -319,7 +321,9 @@ export function peopleBench(h:BenchHost,top?:number):HTMLElement{
     else grid.replaceChildren(el('div',{class:'wg-wait'},elapsed('Finding who can work it',ask.held.started)));
     const page=(rows:Row)=>{if(!final&&held?.key!==key)draw(rows);};
     ask.held.on.add(page);if(ask.held.page)page(ask.held.page);
-    ask.held.final.then(r=>{final=true;ask.held.on.delete(page);held={key,result:r};grid.removeAttribute('aria-busy');draw(r);}).catch(e=>{ask.held.on.delete(page);grid.removeAttribute('aria-busy');if((e as {code?:string}).code==='STOPPED'||!alive(grid))return;
+    ask.held.final.then(r=>{final=true;ask.held.on.delete(page);held={key,result:r};grid.removeAttribute('aria-busy');draw(r);}).catch(e=>{ask.held.on.delete(page);search=()=>{};clearRows();grid.removeAttribute('aria-busy');
+      if((e as {code?:string}).code==='STOPPED'||!alive(grid))return;
+      if(held?.key===key)held=null;
       grid.replaceChildren(el('div',{class:'wg-wait',role:'alert'},(e as Error).message,button('Try again',()=>{ask.forget();redraw();},'secondary small')));});
   }
 

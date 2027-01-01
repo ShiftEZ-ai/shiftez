@@ -74,6 +74,7 @@ _KINDS = {
     'auth': ('device', 'devices', 'access', 'neutral', 'sign_in sign_out session_revoke'),
     'auth.config': ('sign-in setting', 'sign-in settings', 'access', 'neutral', 'update undo reset anonymise'),
     'calendar_feed': ('calendar link', 'calendar links', 'access', 'neutral', 'create revoke settings'),
+    'webhook.delivery': ('webhook delivery', 'webhook deliveries', 'system', 'warn', 'replay'),
     'webhook.endpoint': ('webhook endpoint', 'webhook endpoints', 'config', 'warn', 'create update disable ping'),
     'webhook.secret': ('webhook signing key', 'webhook signing keys', 'access', 'warn', 'rotate'),
     'webhook.subscription': ('webhook subscription', 'webhook subscriptions', 'config', 'warn', 'save disable'),
@@ -100,6 +101,7 @@ _KINDS = {
     'pwa': ('PWA setting', 'PWA settings', 'system', 'neutral', 'provider.resume system.update'),
 }
 _VERBS = {
+    'replay': 'queued a replay of',
     'edit': 'changed', 'undo_edit': 'undid a change in',
     'export': 'exported',
     'import_reference': 'imported',

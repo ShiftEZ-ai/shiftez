@@ -130,6 +130,7 @@ GET_EXPECTATIONS: dict[str, GetSpec] = {
     "/api/admin/notifications/policy/history": GetSpec(ADMIN),
     "/api/webhooks/catalog": GetSpec(ADMIN | AUDITOR, installation_scoped=True),
     "/api/webhooks/endpoints": GetSpec(ADMIN | AUDITOR),
+    "/api/webhooks/deliveries": GetSpec(ADMIN | AUDITOR),
     "/api/agent-calls": GetSpec(ADMIN | OPERATOR | AUDITOR),
     "/api/agent-grants": GetSpec(ADMIN),
     "/api/ai-providers": GetSpec(OPERATOR),

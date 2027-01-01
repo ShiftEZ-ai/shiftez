@@ -170,6 +170,7 @@ WRITE_ROUTE_EXPECTATIONS: dict[tuple[str, str], WriteRouteSpec] = {
     ("POST", "/api/account-onboarding/preview"): WriteRouteSpec(ADMIN, csrf=True, mutates=False),
     **dict.fromkeys((
         ("POST", "/api/webhooks/endpoints"),
+        ("POST", "/api/webhooks/deliveries/{delivery_id}/replay"),
         ("PUT", "/api/webhooks/endpoints/{endpoint_id}"),
         ("DELETE", "/api/webhooks/endpoints/{endpoint_id}"),
         ("POST", "/api/webhooks/endpoints/{endpoint_id}/rotate"),

@@ -130161,6 +130161,219 @@
     "title": "WebhookEndpointList",
     "type": "object"
   },
+  "WebhookDeliveryView": {
+    "additionalProperties": false,
+    "properties": {
+      "id": {
+        "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+        "title": "Id",
+        "type": "string"
+      },
+      "endpoint_id": {
+        "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+        "title": "Endpoint Id",
+        "type": "string"
+      },
+      "state": {
+        "enum": [
+          "queued",
+          "retry",
+          "delivered",
+          "dlq"
+        ],
+        "title": "State",
+        "type": "string"
+      },
+      "revision": {
+        "title": "Revision",
+        "type": "integer"
+      },
+      "attempts": {
+        "title": "Attempts",
+        "type": "integer"
+      },
+      "last_status": {
+        "anyOf": [
+          {
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Last Status"
+      },
+      "created_at": {
+        "format": "date-time",
+        "title": "Created At",
+        "type": "string"
+      },
+      "next_attempt_at": {
+        "anyOf": [
+          {
+            "format": "date-time",
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Next Attempt At"
+      },
+      "delivered_at": {
+        "anyOf": [
+          {
+            "format": "date-time",
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Delivered At"
+      },
+      "can_replay": {
+        "title": "Can Replay",
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "id",
+      "endpoint_id",
+      "state",
+      "revision",
+      "attempts",
+      "last_status",
+      "created_at",
+      "next_attempt_at",
+      "delivered_at",
+      "can_replay"
+    ],
+    "title": "WebhookDeliveryView",
+    "type": "object"
+  },
+  "WebhookDeliveryList": {
+    "$defs": {
+      "WebhookDeliveryView": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Id",
+            "type": "string"
+          },
+          "endpoint_id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Endpoint Id",
+            "type": "string"
+          },
+          "state": {
+            "enum": [
+              "queued",
+              "retry",
+              "delivered",
+              "dlq"
+            ],
+            "title": "State",
+            "type": "string"
+          },
+          "revision": {
+            "title": "Revision",
+            "type": "integer"
+          },
+          "attempts": {
+            "title": "Attempts",
+            "type": "integer"
+          },
+          "last_status": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Status"
+          },
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "next_attempt_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Attempt At"
+          },
+          "delivered_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Delivered At"
+          },
+          "can_replay": {
+            "title": "Can Replay",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "id",
+          "endpoint_id",
+          "state",
+          "revision",
+          "attempts",
+          "last_status",
+          "created_at",
+          "next_attempt_at",
+          "delivered_at",
+          "can_replay"
+        ],
+        "title": "WebhookDeliveryView",
+        "type": "object"
+      }
+    },
+    "additionalProperties": false,
+    "properties": {
+      "deliveries": {
+        "items": {
+          "$ref": "#/$defs/WebhookDeliveryView"
+        },
+        "title": "Deliveries",
+        "type": "array"
+      },
+      "next_cursor": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Next Cursor"
+      }
+    },
+    "required": [
+      "deliveries",
+      "next_cursor"
+    ],
+    "title": "WebhookDeliveryList",
+    "type": "object"
+  },
   "WebhookSecretReply": {
     "$defs": {
       "WebhookEndpointView": {

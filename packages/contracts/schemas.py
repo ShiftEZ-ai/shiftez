@@ -16022,6 +16022,24 @@ class WebhookPingReply(ReadProjection):
     http_status: int | None
 
 
+class WebhookDeliveryView(ReadProjection):
+    id: ID
+    endpoint_id: ID
+    state: Literal["queued", "retry", "delivered", "dlq"]
+    revision: int
+    attempts: int
+    last_status: int | None
+    created_at: datetime
+    next_attempt_at: datetime | None
+    delivered_at: datetime | None
+    can_replay: bool
+
+
+class WebhookDeliveryList(ReadProjection):
+    deliveries: list[WebhookDeliveryView]
+    next_cursor: str | None
+
+
 class PublicEventCatalogItem(ReadProjection):
     event_type: str
     version: int

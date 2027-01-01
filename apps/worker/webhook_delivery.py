@@ -10,8 +10,9 @@ from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from apps.api import models as m
 from apps.api.db import organisation_engine, retry_write, transaction
 from apps.api.errors import Problem
-from apps.api.services import webhooks
+from apps.api.services import webhook_deliveries, webhooks
 from apps.api.services.organisation_pause import not_paused
+from apps.api.services.webhook_deliveries import eligible as _eligible
 from apps.api.settings import Settings
 from packages.domain.time import aware
 
@@ -31,24 +32,9 @@ def _organisations(engine):
             m.Organisation.paused_at.is_(None)).order_by(m.Organisation.id)))
 
 
-def _eligible(db, *columns):
-    return (select(*columns).select_from(Sub)
-        .join(m.Department, and_(m.Department.id == Sub.department_id, m.Department.organisation_id == Sub.organisation_id))
-        .join(Endpoint, and_(Endpoint.id == Sub.endpoint_id, Endpoint.organisation_id == Sub.organisation_id,
-                             Endpoint.department_id == Sub.department_id))
-        .join(Event, and_(Event.department_id == Sub.department_id, Event.kind == Sub.event_type))
-        .join(Catalog, and_(Catalog.event_type == Sub.event_type, Catalog.version == Sub.catalog_version))
-        .where(Sub.organisation_id == db.info["rota_organisation_id"], not_paused(Sub.department_id),
-               Sub.state == "active", Endpoint.state == "active", Catalog.status == "active",
-               Event.created_at >= Sub.created_at, Event.state.in_(("available_in_app", "sent"))))
-
-
 def _current(db):
-    return _eligible(db, Delivery, Endpoint, Catalog.schema_json, Event.kind, Event.created_at,
-                     Sub.catalog_version).join(Delivery, and_(
-        Delivery.event_id == Event.id, Delivery.subscription_id == Sub.id, Delivery.endpoint_id == Endpoint.id,
-        Delivery.department_id == Sub.department_id, Delivery.organisation_id == Sub.organisation_id,
-        Delivery.payload["version"].as_integer() == Sub.catalog_version))
+    return webhook_deliveries.current(db, Delivery, Endpoint, Catalog.schema_json, Event.kind, Event.created_at,
+                                      Sub.catalog_version)
 
 
 def _payload(event_id, kind, created_at, version, data, schema):
@@ -162,15 +148,4 @@ def dispatch_pending(engine, settings=None, limit=None):
 
 
 def replay(db, actor, delivery_id, correlation_id=""):
-    result = db.execute(_current(db).where(Delivery.id == delivery_id, Delivery.state == "dlq",
-        Delivery.department_id == actor.department_id, Delivery.organisation_id == actor.organisation_id
-    ).with_for_update(of=Delivery)).first()
-    if result is None:
-        return False
-    row = result[0]
-    row.state, row.next_attempt_at, row.last_error = "queued", m.now(), None
-    db.add(m.AuditEvent(department_id=actor.department_id, actor_id=actor.identity_id,
-                        action="webhook.delivery.replay", target_id=row.id,
-                        reason="Webhook delivery replay queued", detail={"delivery_key": row.delivery_key},
-                        correlation_id=correlation_id or m.uid()))
-    return True
+    return webhook_deliveries.replay(db, actor, delivery_id, correlation_id) is not None

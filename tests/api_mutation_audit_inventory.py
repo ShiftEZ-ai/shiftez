@@ -42,6 +42,7 @@ _COMMON_WRITER = (
            "/api/organisation/policy-blueprints/{blueprint_id}/adopt",
            "/api/organisation/policy-blueprints/{blueprint_id}/resync",
            "/api/webhooks/endpoints",
+           "/api/webhooks/deliveries/{delivery_id}/replay",
            "/api/webhooks/endpoints/{endpoint_id}/rotate",
            "/api/webhooks/endpoints/{endpoint_id}/subscriptions",
            "/api/webhooks/endpoints/{endpoint_id}/ping",

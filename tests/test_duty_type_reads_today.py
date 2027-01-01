@@ -50,6 +50,9 @@ NEEDS = {
 }
 # Named in the contract, tested elsewhere or without a list of its own to change.
 ELSEWHERE = {
+    'mandatory_compensation.date_set_id': (
+        'published dates determine credit only, never eligibility: '
+        'test_issued_contract_scoped_to_regular_work_and_frozen_at_publication'),
     'supervision.trainee_category_ids': 'either list, the stricter: test_a_trainee_by_either_list_still_needs_a_supervisor',
 }
 SMALLER = 'the smaller of both: test_draft_catalogue_safety.py'

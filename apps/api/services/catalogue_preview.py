@@ -580,7 +580,7 @@ def evaluate_preview(prepared, *, project_validation=None):
     impacts, published, drafts = [], [], []
     for w in prepared["workspaces"]:
         hours = {}
-        def check(data, explain=False):
+        def check(data, explain=False, *, hours=hours):
             result = evaluate(data, explain_findings=explain or project_validation is not None,
                               workload_hours_cache=hours, _skip_rounds=True)
             return project_validation(result) if project_validation else result

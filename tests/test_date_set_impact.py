@@ -160,8 +160,10 @@ def test_combined_move_checks_both_ranges_and_only_the_selected_service_without_
     condition = {'field': 'date_set_ids', 'values': [row['id']]}
     h.policy({'kind': 'max_duties', 'maximum': 0, 'window': 'week'},
              {'person_id': h.seed['people'][0], 'conditions': {'conditions': [condition]}})
+    hours = h.policy({'kind': 'max_hours', 'hours': 3, 'window': 'day'},
+                     {'person_id': h.seed['people'][0], 'conditions': {'conditions': [condition]}})
     old = fast_shift(h, fast_workspace(h))
-    new = fast_shift(h, linked(h, old['workspace']), '2026-10-12T08:00:00+02:00', '2026-10-12T12:00:00+02:00')
+    new = fast_shift(h, linked(h, old['workspace']), '2026-10-12T08:00:00+02:00', '2026-10-12T14:00:00+02:00')
     other = fast_shift(h, new['workspace'], '2026-10-12T08:00:00+02:00', '2026-10-12T12:00:00+02:00',
                        service=1, people=[h.seed['people'][1]])
     request = leave(h, day='2026-10-12')
@@ -183,6 +185,8 @@ def test_combined_move_checks_both_ranges_and_only_the_selected_service_without_
     early, late = [by_id[w['id']] for w in drafts]
     assert {'MAX_DUTIES', 'CALENDAR_CLOSED'} <= {f['code'] for f in early['resolved']}
     assert {'MAX_DUTIES', 'CALENDAR_CLOSED'} <= {f['code'] for f in late['introduced']}
+    assert [f['detail']['actual'] for f in early['resolved'] if f.get('rule_id') == hours['id']] == [4]
+    assert [f['detail']['actual'] for f in late['introduced'] if f.get('rule_id') == hours['id']] == [6]
     assert [f['shift_id'] for f in late['introduced'] if f['code'] == 'CALENDAR_CLOSED'] == [new['shift_id']]
     assert {f['code'] for f in late['proposed_validation']['findings'] if f['shift_id'] == new['shift_id']} >= {
         'NOT_ELIGIBLE', 'UNAVAILABLE'}

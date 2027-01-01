@@ -12,7 +12,8 @@ from apps.api import models as m
 from apps.api.auth import Actor
 from apps.api.errors import require
 from packages.contracts.schemas import EffectiveHierarchicalSetting, HierarchyScope, HierarchyState, PERMISSIONS, valid_timezone
-from packages.domain.time import now
+from packages.domain.time import now, zone_info
+from .org_floors import projected_rows
 
 SYSTEM_SCOPE_ID = "system"
 _CANONICAL_SCOPE = {"site": "location", "team": "department"}
@@ -68,39 +69,35 @@ class HierarchicalSettingsResolver:
         identity = _coalesce_alias("identity/user", identity_id, user_id)
         chain = self._scopes(organisation_id, location_id=location,
                              department_id=department, identity_id=identity, scopes=scopes)
-        self._validate_scope_ownership(organisation_id, chain)
+        zone = self._validate_scope_ownership(organisation_id, chain)
         keys = [(item.canonical_type, item.scope_id or SYSTEM_SCOPE_ID) for item in chain]
         rows = self.db.scalars(select(m.HierarchicalSetting).where(
             m.HierarchicalSetting.setting_key == setting_key, m.HierarchicalSetting.organisation_id == organisation_id,
-            tuple_(m.HierarchicalSetting.scope_type, m.HierarchicalSetting.scope_id).in_(keys)))
+            tuple_(m.HierarchicalSetting.scope_type, m.HierarchicalSetting.scope_id).in_(keys)
+        ).execution_options(populate_existing=True))
         by_scope = {(row.scope_type, row.scope_id): row for row in rows}
+        effective = _effective_floors(self.db, organisation_id, zone,
+                                      {row.compliance_floor_id for row in by_scope.values() if row.state == "locked"})
         if setting_key in _PUBLIC_SYSTEM_SETTING_KEYS:
             by_scope[("system", SYSTEM_SCOPE_ID)] = self.db.scalar(
-                select(m.InstallationSetting).filter_by(setting_key=setting_key))
+                select(m.InstallationSetting).filter_by(setting_key=setting_key).execution_options(populate_existing=True))
         # Retain the pre-hierarchy organisation timezone during expansion.
         if setting_key == "timezone" and ("organisation", organisation_id) not in by_scope:
-            organisation = self.db.get(m.Organisation, organisation_id)
-            require(organisation is not None, "SETTING_SCOPE_INVALID", "Organisation not found", 404)
             by_scope[("organisation", organisation_id)] = SimpleNamespace(
-                scope_type="organisation", scope_id=organisation_id, value=organisation.timezone,
+                scope_type="organisation", scope_id=organisation_id, value=zone,
                 state="override", locked_by=None, overridden_at=None)
         current: dict[str, Any] = {
             "setting_key": setting_key, "value": None, "state": "inherit",
             "scope_type": "system", "scope_id": SYSTEM_SCOPE_ID,
             "inherited_from": None, "locked_by": None, "overridden_at": None,
         }
-        locked = False
         for key in keys:
             row = by_scope.get(key)
-            if row is None or locked:
+            if row is None or row.state == "inherit":
                 continue
             row_state = row.state
-            if row_state == "locked" and isinstance(row, m.HierarchicalSetting) and not _active_lock(self.db, row):
-                # A retired or missing compliance floor releases the lock while
-                # retaining the setting as an ordinary override for auditability.
+            if row_state == "locked" and isinstance(row, m.HierarchicalSetting) and row.compliance_floor_id not in effective:
                 row_state = "override"
-            if row_state == "inherit":
-                continue
             value = validate_setting_value(setting_key, row.value)
             source = f"{row.scope_type}:{row.scope_id}"
             previous_source = f"{current['scope_type']}:{current['scope_id']}"
@@ -108,8 +105,8 @@ class HierarchicalSettingsResolver:
                            scope_id=row.scope_id, overridden_at=row.overridden_at,
                            inherited_from=None if previous_source == source else previous_source)
             if row_state == "locked":
-                locked = True
                 current["locked_by"] = row.locked_by or source
+                break
         return EffectiveHierarchicalSetting.model_validate(current)
 
     def _scopes(self, organisation_id: str, *, location_id: str | None, department_id: str | None,
@@ -131,41 +128,35 @@ class HierarchicalSettingsResolver:
                 *([Scope("department", department_id)] if department_id else []),
                 *([Scope("user", identity_id)] if identity_id else [])]
 
-    def _validate_scope_ownership(self, organisation_id: str, chain: list[Scope]) -> None:
-        for scope in chain:
-            kind, ident = scope.canonical_type, scope.scope_id
-            if kind == "system":
-                require(ident in (None, SYSTEM_SCOPE_ID), "SETTING_SCOPE_INVALID", "Invalid system scope", 422)
-            elif kind == "organisation":
-                require(ident == organisation_id and self.db.scalar(select(m.Organisation.id).where(
-                    m.Organisation.id == ident)) is not None, "SETTING_SCOPE_INVALID", "Organisation not found", 404)
-            elif kind == "department":
-                require(self.db.scalar(select(m.Department.id).where(
-                    m.Department.id == ident, m.Department.organisation_id == organisation_id)) is not None,
-                        "SETTING_SCOPE_INVALID", "Department not found", 404)
-            elif kind == "location":
-                require(self.db.scalar(select(m.Location.id).join(
-                    m.Department, m.Department.id == m.Location.department_id).where(
-                        m.Location.id == ident, m.Department.organisation_id == organisation_id)) is not None,
-                        "SETTING_SCOPE_INVALID", "Location not found", 404)
-            elif kind == "user":
-                require(self.db.scalar(select(m.Identity.id).where(
-                    m.Identity.id == ident,
-                    ((m.Identity.person_id.is_not(None)) & m.Identity.person_id.in_(
-                        select(m.Person.id).where(m.Person.organisation_id == organisation_id)))
-                    | m.Identity.id.in_(select(m.RoleBinding.identity_id).join(
-                        m.Department, m.Department.id == m.RoleBinding.department_id).where(
-                            m.Department.organisation_id == organisation_id)))) is not None,
-                        "SETTING_SCOPE_INVALID", "User not found", 404)
-            else:
-                require(False, "SETTING_SCOPE_INVALID", "Unknown hierarchy scope", 422)
-
-        department_ids = [item.scope_id for item in chain if item.canonical_type == "department"]
-        location_ids = [item.scope_id for item in chain if item.canonical_type == "location"]
-        if department_ids and location_ids:
-            require(self.db.scalar(select(m.Location.id).where(
-                m.Location.id == location_ids[0], m.Location.department_id == department_ids[0])) is not None,
-                    "SETTING_SCOPE_INVALID", "Location is outside the department scope", 422)
+    def _validate_scope_ownership(self, organisation_id: str, chain: list[Scope]) -> str:
+        """Check all supplied scopes and read the governing timezone in one statement."""
+        ids = {item.canonical_type: item.scope_id for item in chain}
+        require(ids.keys() <= set(_ORDER), "SETTING_SCOPE_INVALID", "Unknown hierarchy scope")
+        require(ids.get("system") in (None, SYSTEM_SCOPE_ID), "SETTING_SCOPE_INVALID", "Invalid system scope")
+        require(ids.get("organisation", organisation_id) == organisation_id,
+                "SETTING_SCOPE_INVALID", "Organisation not found", 404)
+        checks = {}
+        departments = select(m.Department.id).where(m.Department.organisation_id == organisation_id)
+        if "department" in ids:
+            checks["Department not found", 404] = departments.where(m.Department.id == ids["department"]).exists()
+        if "location" in ids:
+            location = select(m.Location.department_id).where(
+                m.Location.id == ids["location"], m.Location.department_id.in_(departments))
+            checks["Location not found", 404] = location.exists()
+            if "department" in ids:
+                checks["Location is outside the department scope", 422] = location.where(
+                    m.Location.department_id == ids["department"]).exists()
+        if "user" in ids:
+            people = select(m.Person.id).where(m.Person.organisation_id == organisation_id)
+            members = select(m.RoleBinding.identity_id).where(m.RoleBinding.department_id.in_(departments))
+            checks["User not found", 404] = select(m.Identity.id).where(
+                m.Identity.id == ids["user"], m.Identity.person_id.in_(people) | m.Identity.id.in_(members)).exists()
+        result = self.db.execute(select(m.Organisation.timezone, *checks.values()).where(
+            m.Organisation.id == organisation_id)).one_or_none()
+        require(result is not None, "SETTING_SCOPE_INVALID", "Organisation not found", 404)
+        for (message, status), valid in zip(checks, result[1:], strict=True):
+            require(valid, "SETTING_SCOPE_INVALID", message, status)
+        return result[0]
 
 
 def upsert(
@@ -196,32 +187,24 @@ def upsert(
     else:
         require(organisation_id is not None, "SETTING_SCOPE_INVALID", "Tenant settings need an organisation", 422)
         _require_tenant_context(db, organisation_id)
-        HierarchicalSettingsResolver(db)._validate_scope_ownership(organisation_id, [Scope(canonical, ident)])
-    if state == "inherit":
-        value = None
-    else:
-        value = validate_setting_value(setting_key, value)
-    if state == "locked":
-        require(canonical == "system" or compliance_floor_id is not None, "SETTING_LOCK_INVALID",
-                "Tenant locks require an active compliance floor", 422)
-        if compliance_floor_id is not None:
-            floor = db.scalar(select(m.OrganisationComplianceFloor).where(
-                m.OrganisationComplianceFloor.id == compliance_floor_id,
-                m.OrganisationComplianceFloor.organisation_id == organisation_id,
-                m.OrganisationComplianceFloor.status == "active"))
-            require(floor is not None, "SETTING_LOCK_INVALID",
-                    "The compliance floor must be active for this organisation", 422)
-    else:
-        require(compliance_floor_id is None, "SETTING_LOCK_INVALID",
-                "A compliance floor is only valid for a locked setting", 422)
+        zone = HierarchicalSettingsResolver(db)._validate_scope_ownership(organisation_id, [Scope(canonical, ident)])
+    value = None if state == "inherit" else validate_setting_value(setting_key, value)
+    if canonical == "system" or state != "locked":
+        require(compliance_floor_id is None, "SETTING_LOCK_INVALID", "Only tenant locks can reference a compliance floor")
     model = m.InstallationSetting if canonical == "system" else m.HierarchicalSetting
     key = {"setting_key": setting_key}
     if canonical != "system":
         key.update(organisation_id=organisation_id, scope_type=canonical, scope_id=ident)
-    row = db.scalar(select(model).filter_by(**key).with_for_update())
-    if isinstance(row, m.HierarchicalSetting) and row.state == "locked" and _active_lock(db, row):
-        require(state == "locked" and compliance_floor_id == row.compliance_floor_id and value == row.value,
-                "SETTING_LOCKED", "An active compliance-floor lock cannot be changed", 409)
+    row = db.scalar(select(model).filter_by(**key).with_for_update().execution_options(populate_existing=True))
+    if canonical != "system":
+        previous = row.compliance_floor_id if row and row.state == "locked" else None
+        effective = _effective_floors(db, organisation_id, zone, {previous, compliance_floor_id})
+        if state == "locked":
+            require(compliance_floor_id in effective, "SETTING_LOCK_INVALID",
+                    "The compliance floor must be active for this organisation")
+        if previous in effective:
+            require(state == "locked" and compliance_floor_id == previous and value == row.value,
+                    "SETTING_LOCKED", "An active compliance-floor lock cannot be changed", 409)
     before = None if row is None else {"value": row.value, "state": row.state}
     if row is None:
         row = model(**key)
@@ -288,12 +271,14 @@ def platform_upsert(db: Session, **kwargs) -> m.InstallationSetting:
         db.info.pop("rota_platform_write", None)
 
 
-def _active_lock(db: Session, row: m.HierarchicalSetting) -> bool:
-    """Return whether a lock still has an active compliance-floor authority."""
-    return db.scalar(select(m.OrganisationComplianceFloor.id).where(
-        m.OrganisationComplianceFloor.id == row.compliance_floor_id,
-        m.OrganisationComplianceFloor.organisation_id == row.organisation_id,
-        m.OrganisationComplianceFloor.status == "active")) is not None
+def _effective_floors(db: Session, organisation_id: str, zone: str, ids: set[str | None]) -> set[str]:
+    if not (requested := ids - {None}):
+        return set()
+    floors = db.scalars(select(m.OrganisationComplianceFloor).where(
+        m.OrganisationComplianceFloor.organisation_id == organisation_id,
+        m.OrganisationComplianceFloor.id.in_(requested)).execution_options(populate_existing=True))
+    today = now().astimezone(zone_info(zone)).date()
+    return {floor["id"] for floor in projected_rows(floors, as_of=today)}
 
 
 def _require_tenant_context(db: Session, organisation_id: str) -> None:

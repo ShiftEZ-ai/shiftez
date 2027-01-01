@@ -1,6 +1,7 @@
 """Configuration hierarchy, compliance floors and installation timezone defaults."""
 import pytest
-from datetime import date
+from datetime import UTC, date, datetime
+from functools import partial
 from sqlalchemy import select, text
 from sqlalchemy.exc import DBAPIError
 
@@ -101,26 +102,47 @@ def test_compliance_floor_retirement_releases_and_restore_relocks(h):
         org = seed["organisation_id"]
         bind_organisation(db, org)
         floor = _active_floor(db, org, seed["identities"]["admin"])
-        upsert(db, organisation_id=org, scope_type="organisation", scope_id=org,
-               setting_key="default_timezone", value="UTC", state="locked", compliance_floor_id=floor.id)
+        write = partial(upsert, db, organisation_id=org, scope_type="organisation", scope_id=org,
+                        setting_key="default_timezone")
+        write(value="UTC", state="locked", compliance_floor_id=floor.id)
         assert resolve(db, org, "default_timezone").state == "locked"
         floor.status = "retired"
         assert resolve(db, org, "default_timezone").state == "override"
-        upsert(db, organisation_id=org, scope_type="organisation", scope_id=org,
-               setting_key="default_timezone", value="Etc/GMT-2", state="override")
+        write(value="Etc/GMT-2", state="override")
         floor.status = "active"
-        upsert(db, organisation_id=org, scope_type="organisation", scope_id=org,
-               setting_key="default_timezone", value="UTC", state="locked", compliance_floor_id=floor.id)
-        with pytest.raises(Problem):
-            upsert(db, organisation_id=org, scope_type="organisation", scope_id=org,
-                   setting_key="default_timezone", value="Etc/GMT-2", state="override")
-        with pytest.raises(Problem):
-            upsert(db, organisation_id=org, scope_type="organisation", scope_id=org,
-                   setting_key="default_timezone", value=None, state="inherit")
-        with pytest.raises(Problem):
-            upsert(db, organisation_id=org, scope_type="organisation", scope_id=org,
-                   setting_key="default_timezone", value="Etc/GMT-2", state="locked",
-                   compliance_floor_id=floor.id)
+        write(value="UTC", state="locked", compliance_floor_id=floor.id)
+        with pytest.raises(Problem, match="cannot be changed"):
+            write(value="Etc/GMT-2", state="override")
+        with pytest.raises(Problem, match="cannot be changed"):
+            write(value=None, state="inherit")
+        with pytest.raises(Problem, match="cannot be changed"):
+            write(value="Etc/GMT-2", state="locked", compliance_floor_id=floor.id)
+
+
+@pytest.mark.parametrize("outside", [datetime(2026, 1, 1, 12, 59, 59, tzinfo=UTC), datetime(2026, 1, 2, 13, tzinfo=UTC)])
+def test_floor_lock_uses_organisation_midnight(h, monkeypatch, outside):
+    org = h.seed["organisation_id"]
+    with transaction(h.app.state.engine, write=True) as db:
+        bind_organisation(db, org)
+        db.get(m.Organisation, org).timezone = "Etc/GMT-11"
+        floor = _active_floor(db, org, h.seed["identities"]["admin"])
+        floor.starts_on, floor.ends_on = date(2026, 1, 2), date(2026, 1, 3)
+        write = partial(upsert, db, organisation_id=org, scope_type="organisation", scope_id=org, setting_key="timezone")
+        lock = partial(write, state="locked", value="UTC", compliance_floor_id=floor.id)
+        clock = "apps.api.services.hierarchical_settings.now"
+        monkeypatch.setattr(clock, lambda: datetime(2026, 1, 1, 13, tzinfo=UTC))
+        lock()
+        assert resolve(db, org, "timezone").locked_by == f"organisation:{org}"
+        monkeypatch.setattr(clock, lambda: datetime(2026, 1, 2, 12, 59, 59, tzinfo=UTC))
+        assert resolve(db, org, "timezone").state == "locked"
+        with pytest.raises(Problem, match="cannot be changed"):
+            write(state="inherit", value=None)
+        monkeypatch.setattr(clock, lambda: outside)
+        result = resolve(db, org, "timezone")
+        assert (result.value, result.state, result.locked_by) == ("UTC", "override", None)
+        with pytest.raises(Problem, match="must be active"):
+            lock()
+        assert write(state="inherit", value=None).state == "inherit"
 
 
 def test_resolver_rejects_foreign_department(h):

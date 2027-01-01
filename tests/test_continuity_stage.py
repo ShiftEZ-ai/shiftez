@@ -2,6 +2,8 @@
 import json
 from uuid import uuid4
 
+import pytest
+from pydantic import ValidationError
 from sqlalchemy import select
 
 from apps.api import models as m
@@ -16,6 +18,15 @@ from .unit_seed import fast_publish, fast_shift, fast_workspace
 pool, issued = api.pool, api.issued
 PRIVATE = 'Synthetic private worksheet value'
 KIND = 'publication.changes.stage'
+
+
+def test_selection_limit_accepts_a_full_batch_and_rejects_one_more_row():
+    rows = [{'row': n + 2, 'decision': 'not_absent'} for n in range(s.PUBLICATION_CHANGE_LIMIT)]
+    value = s.ContinuitySelection(fingerprint='a' * 64, rows=rows)
+    assert len(value.rows) == s.PUBLICATION_CHANGE_LIMIT
+    with pytest.raises(ValidationError) as error:
+        s.ContinuitySelection(fingerprint=value.fingerprint, rows=[*rows, {'row': len(rows) + 2}])
+    assert error.value.errors()[0]['type'] == 'too_long'
 
 
 def stage(h, data, review, rows, *, key=None, status=200, role='coordinator', **fields):

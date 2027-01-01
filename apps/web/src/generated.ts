@@ -9950,6 +9950,7 @@ export const PASSWORD_LIMITS = {"min": 12, "max": 256} as const;
 export const CSV_IMPORT_LIMITS = {"characters": 1000000, "rows": 1000} as const;
 export const DATE_SET_IMPORT_CHARACTERS = 1048576 as const;
 export const SHIFT_COPY_LIMIT = 100 as const;
+export const PUBLICATION_CHANGE_LIMIT = 500 as const;
 export const SCHEDULE_EXPORT_MAX_ROWS = 25000 as const;
 export const SCHEDULE_EXPORT_FILTERED_MAX = 300 as const;
 export const FAIRNESS_SESSIONS_LIMIT = 500 as const;

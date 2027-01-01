@@ -1840,7 +1840,9 @@ function paintConnection(){
 window.addEventListener('server-health',e=>{const now=(e as CustomEvent).detail;
   // An outage is declared only when the pulse fails too (LABEL-FE: one endpoint refusing is not the server down), and
   // after it only what failed is read again (a page that did not load or could not refresh), never in a loop.
-  if(now==='ok'&&wasDown&&me){wasDown=pulseDown=false;receiptProbeMark=0;
+  // A failed receipt can prompt a healthy pulse. Only a confirmed outage warrants asking again.
+  if(now==='ok')askReceipts(!wasDown);
+  if(now==='ok'&&wasDown&&me){wasDown=pulseDown=false;
     if(showConnection(true)&&(refreshFailed||pageFailed)&&againBack())void readingAgain(refresh(true));return;}
   if(now==='down'&&!wasDown&&!probing&&me){probing=true;background(billingOnly()?'/api/me':'/api/pulse').then(()=>{},e=>{wasDown=true;
     // Confirmed down: rows on screen say at once that they could not be refreshed (not only the footer), and are read again when it is back.
@@ -1981,8 +1983,9 @@ const endSaveRefusal=()=>{if(saveUnconfirmed&&ownUnconfirmedNow())return;
   saveError=ownUnconfirmedNow()?unconfirmedSaid:'';saveUnconfirmed=!!saveError;saveErrorIn=null;paintSave();};
 /** Asks for the receipts of the saves in doubt (api.ts settleUnconfirmed). One that is stored is announced there as any
  *  save, and the page reads again. True: nothing is in doubt any more, and the footer and the rota steps say so. */
-async function settleDoubts(){
-  const {unsaved}=await settleUnconfirmed();
+async function settleDoubts(onlyNew=false){
+  const session=sessionKey(),{unsaved}=await settleUnconfirmed(onlyNew);
+  if(session!==sessionKey())return false;
   if(unsaved&&!hasUnconfirmedSaving())notify('Your change was not saved. Make it again if you still need it.','warning');
   if(ownUnconfirmedNow())return false;
   if(saveUnconfirmed){unconfirmedSaid=saveError='';saveUnconfirmed=false;paintSave();}
@@ -2077,12 +2080,8 @@ window.addEventListener('rota-saved',e=>{if(!ownSave(e))return;const d=(e as Cus
   settleRefusal();
   if((e as CustomEvent).detail?.replayed)void refresh(true);});
 window.addEventListener('rota-recheck',()=>void checkRotaAfterUnconfirmed());
-// A failed receipt can itself prompt a healthy pulse. Ask once per new doubt on recovery,
-// and again after a confirmed outage (wasDown). Navigation and going online always ask afresh.
-let receiptProbeMark=0;
-const askReceipts=()=>{if(me&&unconfirmedReceipts()){receiptProbeMark=unconfirmedMark();void settleDoubts();}};
-for(const type of ['hashchange','online'])window.addEventListener(type,askReceipts);
-window.addEventListener('server-health',e=>{if((e as CustomEvent).detail==='ok'&&receiptProbeMark!==unconfirmedMark())askReceipts();});
+function askReceipts(onlyNew=false){if(me&&unconfirmedReceipts(onlyNew))void settleDoubts(onlyNew);}
+for(const type of ['hashchange','online'])window.addEventListener(type,()=>askReceipts());
 // A save refused inside a dialog is said there; once that dialog closes (discarded) nothing is left unsaved (SW3-C-05).
 let saveErrorIn:Element|null=null;
 window.addEventListener('rota-save-failed',e=>{if(!ownSave(e))return;const d=(e as CustomEvent).detail||{};

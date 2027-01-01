@@ -777,14 +777,21 @@ function storePending(){try{store(sessionStorage,PENDING_STORE,pending.size?JSON
  *  that is one question, with one answer for both. */
 type Receipt<T>={status:string;result:T}|null|undefined;
 const receiptReads=new Map<string,Promise<Receipt<unknown>>>();
+const receiptId=(key:string,save?:UnconfirmedKey)=>sessionGeneration+':'+(save?.mark??0)+':'+key;
 const committedReceipt=<T>(key:string,quiet=false)=>{
-  let read=receiptReads.get(key);
+  const save=unconfirmedKeys.get(key);
+  if(save)save.probed=sessionGeneration;
+  const id=receiptId(key,save);
+  let read=receiptReads.get(id);
   if(!read){
     read=request<{status:string;result:unknown}>('/api/commands/'+encodeURIComponent(key),{method:'GET',cache:'no-store',quiet})
       .then(r=>r?.status==='committed'?r:null,e=>{if(sessionChanged(e))throw e;return e instanceof ApiError&&e.code==='RECEIPT_NOT_FOUND'?null:undefined;})
-      .finally(()=>receiptReads.delete(key));
-    receiptReads.set(key,read);
+      .finally(()=>receiptReads.delete(id));
+    receiptReads.set(id,read);
   }
+  // A form may get the answer before the page reaches this question in its batch.
+  const queued=save&&settling?.generation===sessionGeneration&&settling.questions.get(save);
+  if(queued)queued.read=read;
   return read as Promise<Receipt<T>>;
 };
 /** The operation key of a command whose outcome stayed unknown (no answer, or a server fault): the key is kept, so the
@@ -897,7 +904,7 @@ export const unconfirmedMark=()=>unconfirmedMarks;
 const unconfirmedWildcardRead=new Set<string>();
 /** Idempotency keys of saves that became unconfirmed, so confirming that exact save (same key / receipt) clears it.
  *  `sentAt`: when it was last sent; `confirm`: tells the page of it, as of any save, with its receipt's result. */
-type UnconfirmedKey={rotas:string[];mark:number;sentAt:number;confirm:(result:unknown)=>void};
+type UnconfirmedKey={rotas:string[];mark:number;probed?:number;sentAt:number;confirm:(result:unknown)=>void};
 const unconfirmedKeys=new Map<string,UnconfirmedKey>();
 /** The exact save under this key is in doubt no more. A newer mark on its rotas stands. Was the newest its own, the rota
  *  goes back to that of the newest save still in doubt: left at this one's, no later answer could ever end it. */
@@ -910,26 +917,43 @@ function endDoubt(key:string){
   }
 }
 /** Whether a save in doubt can be asked about by its own receipt (settleUnconfirmed). */
-export const unconfirmedReceipts=()=>unconfirmedKeys.size>0;
-let settling:Promise<{saved:number;unsaved:number}>|null=null;
+export const unconfirmedReceipts=(onlyNew=false)=>onlyNew
+  ?[...unconfirmedKeys.values()].some(save=>save.probed!==sessionGeneration):unconfirmedKeys.size>0;
+type ReceiptQuestions=Map<UnconfirmedKey,{key:string;read?:Promise<Receipt<unknown>>}>;
+let settling:{generation:number;questions:ReceiptQuestions;done:Promise<{saved:number;unsaved:number}>}|null=null;
 /** Asks the server for the receipt of every save still in doubt, by its key, and sends nothing. One that names no rota (a
  *  rule proposal) holds every rota, and no reading of a rota can answer for it. A receipt settles it as saved. No receipt
  *  settles it as not saved once the server can no longer be at work on its last sending; until then, and while the
  *  receipt cannot be read, it stays in doubt. */
-export const settleUnconfirmed=()=>settling??=openQuestion(async()=>{
-  const generation=sessionGeneration,found={saved:0,unsaved:0};
-  for(const [key,{mark}] of [...unconfirmedKeys]){
-    // The save already says it is unconfirmed. A failed receipt alone is no site-wide maintenance notice.
-    const receipt=await committedReceipt<unknown>(key,true).catch(()=>undefined);
-    if(generation!==sessionGeneration)break;
-    const save=unconfirmedKeys.get(key);
-    if(!save||save.mark!==mark||receipt===undefined)continue;  // settled, or sent again, meanwhile
-    if(receipt){foundKeys.add(key);save.confirm(receipt.result);found.saved++;}
-    // The key itself is kept: the same command pressed again is still the same operation.
-    else if(Date.now()-save.sentAt>=SAVE_TIMEOUT_MS){refusedKeys.add(key);endDoubt(key);found.unsaved++;}
-  }
-  return found;
-}).finally(()=>{settling=null;});
+export function settleUnconfirmed(onlyNew=false){
+  const generation=sessionGeneration,batch=settling?.generation===generation?settling:null;
+  // The live iterator visits additions while a GET is pending. Each mark has its own save object:
+  // repeated triggers join it once, even when its GET failed, and a later sending gets its own turn.
+  const questions:ReceiptQuestions=batch?.questions??new Map();
+  for(const [key,save] of unconfirmedKeys)if(!questions.has(save)&&(!onlyNew||save.probed!==generation))
+    questions.set(save,{key,read:receiptReads.get(receiptId(key,save))});
+  if(batch)return batch.done;
+  const found={saved:0,unsaved:0};
+  if(!questions.size)return Promise.resolve(found);
+  const done=openQuestion(async()=>{
+    try{
+      for(const [save,{key,read}] of questions){
+        if(generation!==sessionGeneration)break;
+        if(unconfirmedKeys.get(key)!==save)continue;
+        // A failed receipt alone is no site-wide maintenance notice.
+        const receipt=await (read??committedReceipt<unknown>(key,true)).catch(()=>undefined);
+        if(generation!==sessionGeneration)break;
+        if(unconfirmedKeys.get(key)!==save||receipt===undefined)continue;
+        if(receipt){foundKeys.add(key);save.confirm(receipt.result);found.saved++;}
+        // The key itself is kept: the same command pressed again is still the same operation.
+        else if(Date.now()-save.sentAt>=SAVE_TIMEOUT_MS){refusedKeys.add(key);endDoubt(key);found.unsaved++;}
+      }
+      return found;
+    }finally{if(settling?.questions===questions)settling=null;}
+  });
+  settling={generation,questions,done};
+  return done;
+}
 const otherPending=(exclude?:symbol|null)=>pendingSaves.size>(exclude&&pendingSaves.has(exclude)?1:0);
 /** The person's own saves on their way (queued, in flight, or retrying). */
 export const ownSavingNow=()=>ownInFlight>0||pendingSaves.size>0;

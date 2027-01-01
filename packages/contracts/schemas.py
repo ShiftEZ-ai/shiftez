@@ -2431,6 +2431,10 @@ class AuditCursor(Schema):
     before_id: ID
 
 
+AUDIT_CURSOR_MAX_LENGTH = 1000
+RawAuditCursor = Annotated[str, StringConstraints(min_length=1, max_length=AUDIT_CURSOR_MAX_LENGTH)]
+
+
 class AuditPage(Schema):
     events: list[AuditRow]
     offset: int
@@ -2441,6 +2445,9 @@ class AuditPage(Schema):
     person_id: ID | None
     has_more: bool
     next_cursor: str | AuditCursor | None = None
+    next_raw_cursor: RawAuditCursor | None = Field(default=None, description=(
+        "Only for opaque=true on raw newest-first pages. Repeat opaque=true and the same filters, "
+        "passing this value as cursor. Null on the last page. The legacy next_cursor is unchanged."))
     changes: int | None = None
 
 

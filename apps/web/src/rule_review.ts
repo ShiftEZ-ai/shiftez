@@ -131,12 +131,13 @@ export async function ruleReview(given:Partial<Row>|Row[],canCheck:boolean,canAp
       const queued=await command('job.create',{workspace_id:w.id,kind:'feasibility',check_seconds:Number(budget.input.value),...(factFamily?{fact_changes:lines.map(p=>({fact_id:p.id,expected_revision:p.revision}))}:unsaved?{proposed_rule:policy}:{rule_changes:lines.map(p=>({policy_id:p.id,expected_revision:p.revision}))})},undefined,current.revision);
       if(unsaved)unsavedJobs.set(w.id,queued.job.id);
     };
-    const load=async()=>{
+    const load=async(opening=false)=>{
       if(loading||!body.isConnected||generation!==sessionKey())return;
       loading=true;window.clearTimeout(timer);
       try{
-        // Every rota at once (each its own reads); progress shows per rota.
-        await Promise.all(work.map(async w=>{
+        // An unsaved rule can only match jobs queued by this dialog. Explicit refreshes still read history.
+        const freshDraft=opening&&unsaved&&!factFamily&&!unsavedJobs.size&&!trials.size;
+        if(!freshDraft)await Promise.all(work.map(async w=>{
           const page=await get('/api/jobs?workspace_id='+w.id),jobs:Row[]=page.jobs;
           const latest=unsaved?jobs.find(j=>j.id===unsavedJobs.get(w.id)):jobs.find(j=>j.kind==='feasibility'&&j.checked_rules?.length===lines.length&&j.checked_rules.every((c:Row)=>ids.has(c.policy_id)&&!c.temporary_change));
           if(latest)results.set(w.id,(await get('/api/jobs/'+latest.id)).job);else results.delete(w.id);
@@ -294,7 +295,7 @@ export async function ruleReview(given:Partial<Row>|Row[],canCheck:boolean,canAp
           if(canCheck){checkControls.append(budget.wrap);actions.append(button('Check all affected rotas',async()=>{await Promise.all(work.filter(w=>{const j=results.get(w.id);return !j||!['queued','running'].includes(j.status);}).map(run));await load();}));}
           actions.append(button('Refresh checks',load));checkControls.append(actions);
         }
-        await load();
+        await load(true);
       }catch(error){
         if(!sessionChanged(error)&&generation===sessionKey())status.replaceChildren((error as Error).message,button('Retry rota list',loadWorkspaces,'secondary small'));
       }

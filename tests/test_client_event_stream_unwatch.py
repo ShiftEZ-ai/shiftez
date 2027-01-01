@@ -123,8 +123,7 @@ globalThis.EventSource = MockEventSource;
 
 const api = await import({api_uri});
 const {{ watchJob, watchedJobs }} = api;
-const NOTICE_KINDS_HEADER = 'X-Rota-Notice-Kinds';
-const DUTY_REMINDER_EVENT_ID = 'duty_reminder';
+const {{ NOTICE_KINDS_HEADER, DUTY_REMINDER_EVENT_ID, FIX_LIST_WIRE }} = await import(new URL('generated.js', {api_uri}));
 const LIST_SCOPES = ['catalogue', 'people', 'rules', 'access'];
 
 let me = {{ identity_id: 'u-tenant-a', department_id: 'dept-a', roles: ['coordinator'] }};
@@ -178,6 +177,9 @@ def test_job_unwatch_causes_zero_reconnects_and_keeps_one_stream(client_modules)
 listen();
 const s1 = opened.at(-1);
 const c1 = opened.length;
+const [header, format] = FIX_LIST_WIRE;
+if (new URL(s1.url, location.origin).searchParams.get(header) !== format || api.clientHeaders().get(header) !== format)
+  throw new Error('The stream and command client must both opt into Fix list patches');
 
 // Watch job-1 -> reconnects once, closing s1, with job_id=job-1.
 const unwatch1a = watchJob('job-1');

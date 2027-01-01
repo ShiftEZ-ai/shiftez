@@ -1025,6 +1025,7 @@ export type BulkApplyResult = {
   "health"?: Record<string, unknown> | null;
   "fix_list"?: Record<string, unknown> | null;
   "fix_list_delta"?: Record<string, unknown> | null;
+  "workspace_reread_required"?: boolean;
   "receipt_id"?: string | null;
   "activity"?: number | null;
   "inputs_moved"?: boolean | null;
@@ -9839,6 +9840,7 @@ export const ORGANISATION_SETTING_LIMITS = {"invitation_days": {"min": 1, "max":
 export const COVER_ALERT_LEAD_TIMES = {"default": [24, 2], "min_hours": 1, "max_hours": 168, "max_count": 8} as const;
 export const DUTY_REMINDER_EVENT_ID = "duty_reminder" as const;
 export const DUTY_REMINDER_LIMITS = {"minimum": 1, "maximum": 10080} as const;
+export const FIX_LIST_WIRE = ["X-Rota-Fix-List", "lean-v1"] as const;
 export const NOTICE_KINDS_HEADER = "X-Rota-Notice-Kinds" as const;
 export const COVER_ALERT_EVENT_ID = "cover_shortfall" as const;
 export const EVENT_OCCURRENCE_RANGE_MAX_DAYS = 366 as const;

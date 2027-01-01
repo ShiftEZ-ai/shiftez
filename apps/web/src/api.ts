@@ -1,7 +1,7 @@
 import type {Me,WorkspaceData} from './types.js';
 import {stored,store} from './storage_names.js';
 import type {BulkApply,BulkItem,BulkPreview,BulkPreviewItem,Command,IdentifierResponse,OIDCContinuation,OIDCDepartmentChoice,OIDCDepartmentChoices,OIDCDepartmentSession,LiveScope,LiveChange,CatalogueUpdating,WorkspaceDetailView,WorkspaceUndoInput,UndoEdit} from './generated.js';
-import {BULK_ACTION_KINDS,BULK_ITEM_KINDS,AUDIT_ACTION_CATALOGUE,WEB_KEPT_READS,UNAVAILABLE_OUTCOME,GENERATION_TIME_FIELDS,GENERATION_STOP_FIELDS,WISH_PRIORITY_FIELDS,DUTY_REMINDER_EVENT_ID,NOTICE_KINDS_HEADER} from './generated.js';
+import {BULK_ACTION_KINDS,BULK_ITEM_KINDS,AUDIT_ACTION_CATALOGUE,WEB_KEPT_READS,UNAVAILABLE_OUTCOME,GENERATION_TIME_FIELDS,GENERATION_STOP_FIELDS,WISH_PRIORITY_FIELDS,DUTY_REMINDER_EVENT_ID,NOTICE_KINDS_HEADER,FIX_LIST_WIRE} from './generated.js';
 import {CONFIG_KINDS} from './config_kinds.js';
 import {plainFindings,refusalText} from './findings.js';
 import {plural,pluralWord} from './dom.js';
@@ -249,7 +249,7 @@ export const OWN_BUILD=new URL('.',import.meta.url).pathname.split('/').filter(B
 /** This bundle can project duty reminders without their Inbox text reaching a lock screen; the server sends them
  *  only to tabs that say so, so a predecessor tab never alerts with one. */
 export const clientHeaders=(init?:HeadersInit)=>{const headers=new Headers(init);headers.set('X-Rota-Client',OWN_BUILD);
-  headers.set(NOTICE_KINDS_HEADER,DUTY_REMINDER_EVENT_ID);return headers;};
+  headers.set(NOTICE_KINDS_HEADER,DUTY_REMINDER_EVENT_ID);headers.set(...FIX_LIST_WIRE);return headers;};
 type SessionBinding={id:string;csrf:string};
 let sessionBinding:SessionBinding|null=null;
 /** Whose session it is, told apart as the sign-in over a kept page does; '' while nobody is known to be signed in. */

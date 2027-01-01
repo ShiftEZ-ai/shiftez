@@ -63685,6 +63685,11 @@
         "default": null,
         "title": "Fix List Delta"
       },
+      "workspace_reread_required": {
+        "default": false,
+        "title": "Workspace Reread Required",
+        "type": "boolean"
+      },
       "receipt_id": {
         "anyOf": [
           {

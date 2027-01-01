@@ -216,6 +216,14 @@ def legacy_web_client(request, route):
     return None if len(sent) == 1 and is_bundle_id(sent[0]) else "malformed"
 
 
+def accepts_fix_patch(request):
+    """A representation preference only. Missing, duplicate or unknown versions require a reread."""
+    name, version = s.FIX_LIST_WIRE
+    sent = request.headers.getlist(name)
+    if request.scope['path'] == '/api/events' and request.scope.get('query_string'):
+        sent.extend(request.query_params.getlist(name))
+    return sent == [version]
+
 
 class UiPreferenceInput(BaseModel):
     ui: Literal["v1", "v2", "auto"]
@@ -1247,6 +1255,11 @@ def create_app(settings: Settings | None = None, engine=None):
                 changes = readable_changes(db, actor, changes, live_updates.ROTA_FIELDS)
                 if any('delta' in change for change in changes):
                     changes = with_leave_wording(db, actor, changes)
+                    if not accepts_fix_patch(request):
+                        # A bare change invalidates the released client's closed Fix list. Keep the
+                        # authorised session IDs for window reads, never a partially applicable edit.
+                        changes = [{k: v for k, v in change.items() if k not in live_updates.EDIT_FIELDS}
+                                   for change in changes]
             progress = {}
             unread = db.scalar(select(func.count()).select_from(m.Notification).where(
                 m.Notification.identity_id == actor.identity_id, m.Notification.read_at.is_(None),
@@ -3299,7 +3312,7 @@ def create_app(settings: Settings | None = None, engine=None):
             limit_command_request(request.cookies.get(cookie_name), account=False)
             result = execute(engine, settings, request.cookies.get(cookie_name), request.headers.get("x-csrf-token"),
                              request.headers.get("idempotency-key"), command, request.state.correlation_id)
-            return project_reply_seats(request, result)
+            return command_reply(request, result)
 
         result = await run_in_threadpool(handle)
         request.state.session_authenticated = True
@@ -6398,7 +6411,7 @@ def create_app(settings: Settings | None = None, engine=None):
             result = execute(engine, settings, request.cookies.get(cookie_name), request.headers.get("x-csrf-token"),
                              request.headers.get("idempotency-key"), command, request.state.correlation_id,
                              deadline=deadline)
-            return project_reply_seats(request, result)
+            return command_reply(request, result)
 
         result = await run_in_threadpool(handle)
         request.state.session_authenticated = True
@@ -6617,6 +6630,11 @@ def create_app(settings: Settings | None = None, engine=None):
         bulk_read_limit(request)
         return retry_write(engine, lambda db: bulk_staged.reopen(db, actor_for(request, db, write=True), staged_id, settings))
 
+    def command_reply(request, result, db=None, actor=None):
+        from .services.planning import legacy_fix_reply
+        projected = project_reply_seats(request, result, db, actor)
+        return projected if accepts_fix_patch(request) else legacy_fix_reply(projected)
+
     def project_reply_seats(request, result, db=None, actor=None):
         """A command reply's session rows for this reader, projected in a read of their own after the command, never
         under its writer (`planning.seat_projections`): a fresh reply and a replayed receipt alike. The save is
@@ -6647,7 +6665,7 @@ def create_app(settings: Settings | None = None, engine=None):
                 m.CommandReceipt.actor_id == actor.identity_id, m.CommandReceipt.department_id == actor.department_id))
             require(receipt is not None, "RECEIPT_NOT_FOUND", "No committed receipt was found for this operation key", 404)
             authorize_receipt(db, actor, receipt)
-            return {"status": "committed", "result": project_reply_seats(request, receipt_result(
+            return {"status": "committed", "result": command_reply(request, receipt_result(
                 receipt.command_kind, receipt.result, db=db, actor=actor, settings=settings, receipt=receipt),
                 db=db, actor=actor)}
 

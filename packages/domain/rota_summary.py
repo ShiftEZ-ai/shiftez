@@ -1363,8 +1363,8 @@ MAX_FIX_PATCH_BYTES = 32 * 1024
 
 
 def fix_list_delta(before, after):
-    """Older readers require top-level causes to apply a delta. Keep partial rows
-    together under lean_patch so they reread, as do readers after redaction."""
+    """Keep partial rows and hashes together so disclosure can drop the whole patch.
+    The transport separately invalidates older readers' closed-panel caches."""
     old = {c['id']: c for c in (before or {}).get('causes', [])}
     current = {c['id']: c for c in (after or {}).get('causes', [])}
     added = sorted(current.keys() - old.keys())

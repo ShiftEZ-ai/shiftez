@@ -1557,6 +1557,30 @@ def nested_replies(result):
             if isinstance(reply, dict)]
 
 
+def legacy_fix_reply(result):
+    """Older tabs keep a closed list on an incomplete delta, even when a session changed.
+    Mark the projected reply only, never the shared receipt. Preserve counts and Undo."""
+    if not isinstance(result, dict) or result.get('workspace_reread_required'):
+        return result
+    edits = [reply for reply in (result, *nested_replies(result))
+             if 'fix_list_delta' in reply and isinstance(reply.get('workspace'), dict)]
+    if not edits:
+        return result
+
+    def invalidate(reply):
+        return {**{k: v for k, v in reply.items() if k != 'fix_list_delta'}, 'workspace_reread_required': True}
+
+    out = invalidate(result)
+    # Only the outer workspace is consulted on rota-saved, even for an unmerged batch.
+    if not out.get('workspace') and len(reply_workspaces(result)) == 1:
+        out['workspace'] = reread_workspace(max(edits, key=lambda r: r['workspace'].get('revision', 0)))
+    for key, rows in bulk_rows(result).items():
+        out[key] = [{**row, 'results': [invalidate(child) if isinstance(child, dict) and 'fix_list_delta' in child
+                                        else child for child in row['results']]}
+                    if isinstance(row, dict) and isinstance(row.get('results'), list) else row for row in rows]
+    return out
+
+
 def reply_workspaces(result):
     """The rotas a reply edited: its own `workspace` and each child edit's in a bulk reply (with or without a merged
     patch), so the command bus stamps and each read checks every one of them."""

@@ -1,6 +1,7 @@
 """Scoped command checks never authorize a whole rota; the worker stores canonical complete evidence."""
 import copy
 import logging
+from uuid import uuid4
 
 import pytest
 from sqlalchemy import select
@@ -13,7 +14,7 @@ from apps.worker.main import process_one
 from packages.domain import proposal_reconciliation, rota_summary, score
 from packages.domain.validation import evaluate
 from packages.domain.validation_scope import assignment_scope, evaluate_assignments
-from packages.contracts.schemas import ParticipantInput
+from packages.contracts.schemas import FIX_LIST_WIRE, ParticipantInput
 from .clock_support import freeze_clock
 from .test_be_wave4_draft_actions import edit_command, post
 from .test_resources_calendars import pool, typ
@@ -86,12 +87,20 @@ def test_edit_queues_coalesced_check_and_worker_stores_exact_complete_result(h, 
         patch.setattr(rota_summary, 'rota_summary', no_display_check)
         patch.setattr(rota_summary, 'fix_list_context', no_display_check)
         patch.setattr(score, 'schedule_score', no_display_check)
-        result = post(h, edit_command(w, shift, []))
+        key = str(uuid4())
+        result = post(h, edit_command(w, shift, []), key=key)
     assert result['health']['checked'] is False and 'fix_list' not in result
     assert result['health']['summary']['fix_list']['summary']['stale'] is True
     assert not result['delta'].get('summary_counts')
     assert result['fix_list_delta']['pending'] is True
     assert result['fix_list_delta']['lean_patch'] == {'causes': [], 'patches': {}}
+    assert 'workspace_reread_required' not in result
+    client = h.client('coordinator')
+    del client.headers[FIX_LIST_WIRE[0]]
+    legacy = h.get('coordinator', '/api/commands/' + key)['result']
+    assert legacy['workspace_reread_required'] is True and 'fix_list_delta' not in legacy
+    assert legacy['health'] == result['health']
+    client.headers.update([FIX_LIST_WIRE])
     assert queued == [w['id']]
     w = result['workspace']
     refused = h.command('coordinator', 'workspace.submit', {'reason': 'Submit draft'}, w['id'], w['revision'], status=409)

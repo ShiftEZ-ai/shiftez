@@ -178,7 +178,55 @@ def _apply_via_node(client_modules, held_lean, delta, opts=None):
     )
 
 
+def test_closed_panel_same_counts_invalidate_released_footer():
+    from apps.api.services.planning import legacy_fix_reply
+
+    before = _full_list([_full_cause("gap", shifts=("filled", "open"))])
+    after = _full_list([_full_cause("gap", shifts=("open",))], revision=4)
+    delta = fix_list_delta(before, after)
+    assert delta["changed"] == ["gap"] and "causes" not in delta
+    reply = {"workspace": {"id": "w1", "revision": 4}, "fix_list_delta": delta}
+
+    def footer(saved):
+        # v0.1.10 applyFixReply ignores incomplete deltas. With unchanged inputs,
+        # fixHealth uses the closed panel's list if both level counts still agree.
+        held = None if saved.get("workspace_reread_required") else before
+        if held and all(held["summary"][k] == after["summary"][k] for k in ("must", "could")):
+            return held["causes"][0]["shift_ids"]
+        return after["causes"][0]["shift_ids"]
+
+    assert footer(reply) == ["filled", "open"]
+    assert footer(legacy_fix_reply(reply)) == ["open"]
+    # A reader-specific projection may already have removed the patch.
+    stripped = {k: v for k, v in delta.items() if k != "lean_patch"}
+    assert footer(legacy_fix_reply({**reply, "fix_list_delta": stripped})) == ["open"]
+    rows = [{"results": [reply]}]
+    batch = legacy_fix_reply({"items": rows, "rows": rows, "delta": None})
+    assert batch["workspace"] == reply["workspace"] and footer(batch) == ["open"]
+    for field in ("items", "rows"):
+        assert footer(batch[field][0]["results"][0]) == ["open"]
+    assert "lean_patch" in reply["fix_list_delta"] and "workspace_reread_required" not in reply
+
+
+def test_same_count_edit_beyond_first_page_matches_reload(client_modules):
+    module = json.dumps((client_modules / "fix_list.js").as_uri())
+    size = _node(client_modules, f"console.log((await import({module})).FIX_LIST_PAGE_SIZE)", {})
+    first = [_full_cause(str(i), shifts=(f"s{i}",)) for i in range(size)]
+    before = _full_list([*first, _full_cause("last", shifts=("filled", "open"))])
+    after = _full_list([*first, _full_cause("last", shifts=("open",))], revision=4)
+    delta = fix_list_delta(before, after)
+    delta["base"]["revision"] = 3
+    assert delta["changed"] == ["last"]
+    result = _apply_via_node(client_modules, lean_fix_list(before), delta, {"revision": 4})
+    assert result["summary"]["must"] == size + 1
+    assert result["causes"][size]["shift_ids"] == ["open"]
+    assert [(c["id"], c["row_hash"]) for c in result["causes"]] == [
+        (c["id"], c["row_hash"]) for c in lean_fix_list(after)["causes"]
+    ]
+
+
 def test_high_churn_rereads_before_projecting_and_limits_utf8_bytes(monkeypatch):
+    from apps.api.services.planning import legacy_fix_reply
     from packages.domain import rota_summary as rs
 
     before = _full_list([])
@@ -195,6 +243,8 @@ def test_high_churn_rereads_before_projecting_and_limits_utf8_bytes(monkeypatch)
     delta = fix_list_delta(before, _full_list(causes))
     assert delta["new"] == sorted(cause["id"] for cause in causes)
     assert delta["reread_required"] is True and "lean_patch" not in delta
+    reply = legacy_fix_reply({"workspace": {"id": "w1", "revision": 4}, "fix_list_delta": delta})
+    assert reply["workspace_reread_required"] is True and "fix_list_delta" not in reply
 
 
 def test_existing_cause_unexpectedly_marked_new_requires_reload(client_modules):

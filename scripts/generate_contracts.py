@@ -399,6 +399,7 @@ def render():
     content += "export const COVER_ALERT_LEAD_TIMES = " + json.dumps(s.COVER_ALERT_LEAD_TIMES) + " as const;\n"
     content += "export const DUTY_REMINDER_EVENT_ID = " + json.dumps(s.DUTY_REMINDER_EVENT_ID) + " as const;\n"
     content += "export const DUTY_REMINDER_LIMITS = " + json.dumps(s.DUTY_REMINDER_LIMITS) + " as const;\n"
+    content += "export const FIX_LIST_WIRE = " + json.dumps(s.FIX_LIST_WIRE) + " as const;\n"
     content += "export const NOTICE_KINDS_HEADER = " + json.dumps(s.NOTICE_KINDS_HEADER) + " as const;\n"
     content += "export const COVER_ALERT_EVENT_ID = " + json.dumps(s.COVER_ALERT_EVENT_ID) + " as const;\n"
     content += "export const EVENT_OCCURRENCE_RANGE_MAX_DAYS = " + str(s.EVENT_OCCURRENCE_RANGE_MAX_DAYS) + " as const;\n"

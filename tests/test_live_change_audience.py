@@ -15,6 +15,7 @@ from apps.api.auth import authenticate
 from apps.api.db import transaction
 from apps.api.services.workspace_access import append_access
 from apps.worker.main import process_one
+from packages.contracts.schemas import FIX_LIST_WIRE
 from .api_command_cases import CASES
 from .api_command_sweep import request_body
 from .test_agent_oauth import enable, tokens_for
@@ -44,7 +45,7 @@ class Reader:
         assert self.heard.get(timeout=30) == [], 'a stream that opens is told of no earlier change'  # from here on, of each
 
     def listen(self):
-        with self.client.stream('GET', '/api/events', timeout=None, headers=self.headers) as reply:
+        with self.client.stream('GET', '/api/events', params=[FIX_LIST_WIRE], timeout=None, headers=self.headers) as reply:
             for line in reply.iter_lines():
                 if line.startswith('data: ') and '"changes"' in line:
                     self.heard.put(json.loads(line[6:])['changes'] or [])

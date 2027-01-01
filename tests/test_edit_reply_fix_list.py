@@ -9,7 +9,7 @@ from sqlalchemy import event, select
 
 from apps.api import models as m
 from apps.api.db import transaction
-from packages.contracts.schemas import BulkApplyResult
+from packages.contracts.schemas import FIX_LIST_WIRE, BulkApplyResult
 from tests.test_be18_command_latency import edit
 from tests.test_bulk_draft_session_creation import creation
 from tests.test_client_draft_edit_lifecycle import app_fn
@@ -75,6 +75,18 @@ def test_an_edit_its_retry_and_its_undo_carry_the_delta_and_no_whole_list(h):
         assert 'fix_list' not in receipt_of(db, key).result
     assert h.get('coordinator', '/api/commands/' + key)['result'] == reply
 
+    # Negotiation is per read, including idempotent retries. It must never alter a stored receipt.
+    client = h.client('coordinator')
+    del client.headers[FIX_LIST_WIRE[0]]
+    older = fill(h, workspace, key=key)
+    assert older['workspace_reread_required'] is True and 'fix_list_delta' not in older
+    assert older['workspace'] == reply['workspace'] and older['health'] == reply['health']
+    assert h.get('coordinator', '/api/commands/' + key)['result'] == older
+    client.headers[FIX_LIST_WIRE[0]] = 'unknown'
+    assert h.get('coordinator', '/api/commands/' + key)['result'] == older
+    client.headers.update([FIX_LIST_WIRE])
+    assert h.get('coordinator', '/api/commands/' + key)['result'] == reply
+
     undo_key = str(uuid4())
     undone = h.command('coordinator', 'workspace.undo', {'reason': 'Take the person off again'}, target=workspace['id'],
                        revision=reply['workspace']['revision'], key=undo_key, hydrate_validation=False)
@@ -132,6 +144,12 @@ def test_a_bulk_save_sends_no_whole_list_and_its_older_receipt_still_answers(h, 
     assert replayed.get('fix_list') == (listed if sessions == 1 else None)
     same = [key for key in result if key not in ('items', 'rows')]
     assert {key: replayed[key] for key in same} == {key: result[key] for key in same}
+    del h.client('coordinator').headers[FIX_LIST_WIRE[0]]
+    older = save(key)
+    assert older['workspace_reread_required'] is True and older['workspace']['id'] == workspace['id']
+    assert 'fix_list_delta' not in older and older['counts'] == result['counts']
+    child = older['items'][0]['results'][0]
+    assert child['workspace_reread_required'] is True and 'fix_list_delta' not in child
     # The published contract accepts a reply with the list and one without it.
     field = BulkApplyResult.model_fields['fix_list']
     assert not field.is_required() and field.default is None
@@ -183,4 +201,12 @@ assert.equal(now[0].entry.list.summary.must,replies[0].fix_list_delta.summary.mu
 assert.ok(now[0].done.length,'the session just filled is ticked off');
 assert.equal(now[1].done.length,0);
 assert.equal(now[1].entry.list.summary.must,held.summary.must);
+// With no combined patch even a closed panel must discard each affected draft, including rows-only receipts.
+fixPanelRota='';
+for(const field of ['items','rows']){
+  fixCache.set(id,{key:'held',list:held});
+  fixCache.set('other',{key:'held',list:held});
+  applyFixReply({batch_id:'batch',delta:null,[field]:[{results:[replies[0],{workspace:{id:'other',revision:held.revision+1}}]}]});
+  assert.equal(fixCache.size,0);
+}
 """)

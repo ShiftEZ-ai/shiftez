@@ -188,8 +188,10 @@ class Harness:
                 # The role matrices need a pure holder. Historical and last-holder fixtures start without one.
                 from tests.governance_support import identity
                 identity(self, role, [role])
+            from packages.contracts.schemas import FIX_LIST_WIRE
             client = TestClient(self.app, base_url=self.settings.public_origin)
             client.headers["origin"] = self.settings.public_origin
+            client.headers.update([FIX_LIST_WIRE])  # same opt-in as the current web client
             response = client.post("/auth/login", json={"username": role, "password": TEST_PASSWORD})
             assert response.status_code == 200, response.text
             client.headers["x-csrf-token"] = client.cookies["rota_csrf"]

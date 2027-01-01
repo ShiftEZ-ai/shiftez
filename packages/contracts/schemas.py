@@ -7032,6 +7032,10 @@ class FixList(Schema):
     rule_notices: list[DutyRelativeDateNotice] = Field(default_factory=list)
 
 
+# Client opt-in for exact patches. EventSource sends the same pair in its query.
+FIX_LIST_WIRE = ('X-Rota-Fix-List', 'lean-v1')
+
+
 class FixListDeltaBase(Schema):
     revision: int | None = None
     fingerprint: str | None = None
@@ -15349,6 +15353,7 @@ class BulkApplyResult(Schema):
         description='Only on the replay of a receipt stored before edit replies stopped carrying the whole Fix list. '
                     'New replies send fix_list_delta; read /api/workspaces/{workspace_id}/fix-list for the whole list.')
     fix_list_delta: dict[str, Any] | None = None
+    workspace_reread_required: bool = Field(default=False, exclude_if=lambda value: not value)
     receipt_id: ID | None = None
     activity: int | None = Field(default=None, ge=0)
     inputs_moved: bool | None = None

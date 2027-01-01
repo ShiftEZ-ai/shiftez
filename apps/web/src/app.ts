@@ -143,7 +143,7 @@ import {startWorker,updateWorker,installWay,install,tabAlertsOn,signedOut,reconc
 import {setBadge} from './badge.js';
 import type {NotificationPolicyInput} from './generated.js';
 import {clearOfflineDuties,isOfflineReachFailure,offlineDutiesScreen,readOfflineDuties,reconcileOfflineDuties} from './offline_duties.js';
-import {PRINT_PAGE_PARTS,CSV_IMPORT_LIMITS,SHIFT_COPY_LIMIT,SELF_APPROVED_RECENT_DAYS,COVER_ALERT_EVENT_ID,DUTY_REMINDER_EVENT_ID,NOTICE_KINDS_HEADER,PWA_NOTIFICATION_EVENTS,LINE_KINDS} from './generated.js';
+import {PRINT_PAGE_PARTS,CSV_IMPORT_LIMITS,SHIFT_COPY_LIMIT,SELF_APPROVED_RECENT_DAYS,COVER_ALERT_EVENT_ID,DUTY_REMINDER_EVENT_ID,NOTICE_KINDS_HEADER,FIX_LIST_WIRE,PWA_NOTIFICATION_EVENTS,LINE_KINDS} from './generated.js';
 import {unreadCount,DETAILS,freshInboxAlerts,setInboxBaseline,beginInboxRise,takeInboxArrivals,failInboxRise,freshReceiptSends,sendReceipts} from './inbox_alerts.js';
 import type {AuthConfig,DraftEditDelta,RuleGroupProblem,UndoEdit} from './generated.js';
 import {segmented} from './dom.js';  // the one segmented choice (UX › controls S6)
@@ -8303,7 +8303,13 @@ function forgetDraftFixes(id:string,revision=Infinity){
 /** An edit's reply (this page's own, or another person's carried on its pulse): its exact fix_list_delta updates the Fix
  *  list held only when base, order, every row hash, and reload invariants match; otherwise drop the list and read view=lean. */
 function applyFixReply(r:Row|null|undefined){
-  const id:string|undefined=r?.workspace?.id;if(!id)return;
+  const id:string|undefined=r?.workspace?.id;
+  if(!id){
+    // A batch with no combined patch can change several drafts. Child patches are not cumulative.
+    if(r?.batch_id)for(const row of r.items?.length?r.items:r.rows||[])for(const child of row.results||[]){
+      const w=child.workspace;if(w?.id)forgetDraftFixes(w.id,Number(w.revision));}
+    return;
+  }
   const rev=Number(r!.workspace.revision);
   if(r?.workspace_reread_required===true){forgetDraftFixes(id,rev);return;}
   const d=fixDeltaOf(r);
@@ -15487,7 +15493,7 @@ function listen(){
   stream?.close();stream=null;streamJobs=new Set();if(!me||billingOnly()||resuming()||typeof EventSource==='undefined')return;  // it waits with the page
   const query=new URLSearchParams();for(const id of watchedJobs()){query.append('job_id',id);streamJobs.add(id);}
   // EventSource cannot send headers: the stream's unread count names the notice kinds this tab shows in its query.
-  query.set(NOTICE_KINDS_HEADER,DUTY_REMINDER_EVENT_ID);if(since)query.set('since',since);
+  query.set(NOTICE_KINDS_HEADER,DUTY_REMINDER_EVENT_ID);query.set(...FIX_LIST_WIRE);if(since)query.set('since',since);
   const renew=sessionRecovery(),source=new EventSource('/api/events?'+query);stream=source;let opening=true;
   source.addEventListener('pulse',e=>{if(stream!==source)return;streamSeen=Date.now();streamFailures=0;const pulse=JSON.parse((e as MessageEvent).data);streamCursor=typeof pulse.cursor==='string'?pulse.cursor:'';
     // A running auto-schedule reported progress (planners only): its panel reads the job at once (polling is the fallback).

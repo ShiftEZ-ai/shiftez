@@ -18,6 +18,10 @@ DO $$ BEGIN
         REVOKE ALL ON FUNCTION rota_redact_person_history(text) FROM PUBLIC;
         GRANT EXECUTE ON FUNCTION rota_redact_person_history(text) TO rota_app, rota_worker;
     END IF;
+    IF to_regclass('organisation_auth_domains') IS NOT NULL THEN
+        -- Only the provisioning operator may verify or reassign a sign-in host.
+        REVOKE INSERT, UPDATE, DELETE ON organisation_auth_domains FROM rota_app, rota_worker;
+    END IF;
     IF to_regclass('auth_login_events') IS NOT NULL THEN
         REVOKE UPDATE, DELETE ON auth_login_events FROM rota_app, rota_worker;
     END IF;

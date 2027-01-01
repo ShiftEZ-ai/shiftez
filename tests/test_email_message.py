@@ -26,6 +26,12 @@ def draft(**changes):
         "sender": "Organiser <organiser@example.test>", **changes})
 
 
+def test_organisation_name_is_escaped_in_email():
+    message = draft(short_name="Team <A>")
+    assert "Open in Team <A> to acknowledge" in message.get_body(preferencelist=("plain",)).get_content()
+    assert "Open in Team &lt;A&gt; to acknowledge" in message.get_body(preferencelist=("html",)).get_content()
+
+
 def test_draft_has_bcc_unsent_rfc5322_and_escaped_text_html_link():
     wire = draft().as_bytes()
     assert b"\r\n" in wire and b"\n" not in wire.replace(b"\r\n", b"")

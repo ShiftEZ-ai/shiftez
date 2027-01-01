@@ -18,6 +18,7 @@ from apps.api import models as m
 from apps.api.errors import require
 from packages.contracts import schemas as s
 from .access import can_edit_organisation_settings, may_change_shared_settings
+from . import auth_configuration, branding
 from .display_settings import STORED_BEFORE_DEFAULTS, form_part
 from .score_settings import scoring_part
 
@@ -622,10 +623,10 @@ def _planning(db, actor, sections, start, *, probe=_ABSENT):
 def _branding(db, actor, sections, start, *, probe=_ABSENT):
     if 'branding' not in sections or (start is None and probe is None):
         return
-    live = db.get(m.ApplicationBranding, 'application')
+    live = branding.configuration(db)
     # Each snapshot keeps the values before it too, so another organisation's save in between is never needed or named.
     for spot, row, _ in _by_revision(db, m.DefinitionHistory, actor, start, kinds=('application_branding',),
-                                     object_id='application', shared=True, initial_top=probe):
+                                     object_id=branding.branding_key(db), shared=True, initial_top=probe):
         after, before = row.snapshot.get('data') or {}, row.snapshot.get('previous')
         if before is None:
             yield spot, None
@@ -711,7 +712,8 @@ def _audited(db, actor, start, actions, targets, build, *, shared=False):
 def _sign_in(db, actor, sections, start, *, probe=_ABSENT):
     if 'sign_in' not in sections or (start is None and probe is None):
         return
-    live = db.scalar(select(m.AuthConfiguration.revision))
+    config = auth_configuration.configuration(db)
+    live = config.revision if config else None
 
     def build(row):
         detail = row.detail or {}
@@ -720,7 +722,7 @@ def _sign_in(db, actor, sections, start, *, probe=_ABSENT):
                       department=_elsewhere(actor, row), undo={
                           'kind': 'auth.config.undo', 'latest': True, 'expected_revision': live, 'payload': {}, 'target_id': None}
                       if live is not None and detail.get('revision') == live else None)  # its own Undo: the latest save only
-    yield from _audited(db, actor, start, SIGN_IN_ACTIONS, ('environment',), build, shared=True)
+    yield from _audited(db, actor, start, SIGN_IN_ACTIONS, (auth_configuration.audit_target(db),), build, shared=True)
 
 
 def _ai_provider(db, actor, sections, start, *, probe=_ABSENT):
@@ -786,9 +788,10 @@ def _probe_sources(db, actor, sections, starts):
          lambda: select(m.PlanningSettingsVersion.revision).where(m.PlanningSettingsVersion.department_id == actor.department_id)
          .order_by(m.PlanningSettingsVersion.revision.desc()).limit(1)),
         (4, 'branding' in section_set,
-         lambda: _max_revision_query(m.DefinitionHistory, actor, kinds=('application_branding',), object_id='application', shared=True)),
+         lambda: _max_revision_query(m.DefinitionHistory, actor, kinds=('application_branding',), object_id=branding.branding_key(db), shared=True)),
         (5, 'sign_in' in section_set,
-         lambda: _has_audit_query(actor, SIGN_IN_ACTIONS, target='environment', shared=True)),
+         lambda: _has_audit_query(actor, SIGN_IN_ACTIONS, shared=True,
+                                  target=auth_configuration.audit_target(db))),
         (6, 'ai_provider' in section_set,
          lambda: _has_audit_query(actor, tuple(AI_FIELDS))),
         (7, 'integrations' in section_set,

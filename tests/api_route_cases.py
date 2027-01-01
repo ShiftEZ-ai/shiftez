@@ -87,7 +87,10 @@ def _(h, method, path):
         return Send('operator', {**body, 'remember_me_days': 60})
     if path.endswith('test-connection'):
         with transaction(h.app.state.engine, write=True) as db:
-            row = db.get(m.AuthConfiguration, 'environment')
+            from apps.api.db import bind_organisation
+            from apps.api.services.auth_configuration import configuration
+            bind_organisation(db, h.seed['organisation_id'])
+            row = configuration(db)
             row.data = {**row.data, 'mode': 'both', 'institutional_enabled': True, 'issuer': 'https://idp.test',
                         'client_id': 'synthetic-client', 'allowed_hosts': ['idp.test']}
         return Send('operator', {'expected_revision': body['expected_revision']}, patches=(

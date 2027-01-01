@@ -560,17 +560,21 @@ def session_event(db, session, person_id, action, *, actor_id=None, correlation_
                       correlation_id=correlation_id or db.info.get("correlation_id") or "session"))
 
 
-def active_department_roles(db, identity_id):
+def active_department_roles(db, identity_id, *, destinations=None):
     """Evaluate all department grants at one instant, using each organisation's local day."""
     moment = now()
-    grants = db.execute(select(RoleBinding.department_id, RoleBinding.role, RoleBinding.starts_on,
+    scope = db.info.get("rota_organisation_id")
+    grants = db.execute(select(Department.organisation_id, RoleBinding.department_id, RoleBinding.role, RoleBinding.starts_on,
                                RoleBinding.ends_on, RoleBinding.revoked, Organisation.timezone, Organisation.paused_at)
                         .join(Department, Department.id == RoleBinding.department_id)
                         .join(Organisation, Organisation.id == Department.organisation_id)
-                        .where(RoleBinding.identity_id == identity_id)).all()
+                        .where(RoleBinding.identity_id == identity_id,
+                               Department.organisation_id == scope if scope else True)).all()
     held: dict[str, set[str]] = {}
     paused = False
     for grant in grants:
+        if destinations is not None and not grant.revoked:
+            destinations[grant.department_id] = grant.organisation_id
         if not _live(grant, moment.astimezone(ZoneInfo(grant.timezone)).date()):
             continue
         if grant.paused_at is not None:
@@ -595,6 +599,11 @@ def allowed_departments(db, identity: Identity, *, recovery=False):
     return allowed
 
 
+def department_options(db, allowed):
+    names = dict(db.execute(select(Department.id, Department.name).where(Department.id.in_(allowed))).all())
+    return [{"id": d, "name": names[d]} for d in allowed]
+
+
 def issue_session(db, identity: Identity, department_id: str | None, settings, *, user_agent=None, peer=None,
                   correlation_id=None, id_token=None, method="oidc", remember_me=False):
     from .services import auth_configuration
@@ -606,9 +615,8 @@ def issue_session(db, identity: Identity, department_id: str | None, settings, *
                 and auth_configuration.local_password_usable(db, identity, settings, password_verified=True),
                 "INVALID_LOGIN", "Unable to sign in with these credentials", 401)
     if department_id is None and len(allowed) > 1:
-        names = dict(db.execute(select(Department.id, Department.name).where(Department.id.in_(allowed))).all())
         raise Problem(409, "DEPARTMENT_REQUIRED", "Select a department for this session",
-                      {"departments": [{"id": d, "name": names[d]} for d in allowed]})
+                      {"departments": department_options(db, allowed)})
     if department_id is None:
         department_id = allowed[0]
     require(department_id in allowed, "FORBIDDEN", "No access to this department", 403)
@@ -971,6 +979,9 @@ def identifier_method(engine, identifier, peer, settings):
             settings.password_login_window_seconds, "Too many attempts; try again later")
     with transaction(engine) as db:
         config = auth_configuration.current(db, settings)
+        if db.info.get("rota_organisation_id"):
+            # On verified hosts the route is public. Never disclose whether an identifier is bound.
+            return {"method": "institutional" if config.mode == "institutional_only" else "password"}
         _, identity = resolve_identifier(db, identifier, settings,
             institutional_issuer=config.issuer if config.institutional_enabled and config.mode != "password_only" else None)
         # Unknown names do the same queries/file read; only a configured binding selects the provider.
@@ -996,6 +1007,34 @@ def _lock_login(db, keys):
         for key in sorted({int.from_bytes(hashlib.sha256(('password-login:' + key).encode()).digest()[:8],
                                          'big', signed=True) for key in keys}):
             db.execute(text('SELECT pg_advisory_xact_lock(:key)'), {'key': key})
+
+
+def _password_destination(engine, identity, department_id, settings):
+    """Resolve a verified password's destination before the writer opens its diagnostic savepoint."""
+    from .db import organisation_engine, transaction
+    from .services import auth_configuration, access
+    with transaction(engine) as db:
+        if sole := access.sole_organisation(db):
+            return sole, ()
+        if department_id:
+            return db.scalar(select(Department.organisation_id).join(RoleBinding).where(
+                Department.id == department_id, RoleBinding.identity_id == identity.id, RoleBinding.revoked.is_(False))), ()
+        destinations = {}
+        held, _ = active_department_roles(db, identity.id, destinations=destinations)
+        owners = set(destinations.values())
+        if len(owners) == 1:
+            return owners.pop(), ()
+        usable = auth_configuration.local_password_usable(db, identity, settings, password_verified=True)
+    # One isolated policy read per organisation, regardless of department count. Never nest pool checkouts.
+    recovery = set()
+    for tenant in {destinations[d] for d in held}:
+        with transaction(organisation_engine(engine, tenant)) as db:
+            if auth_configuration.password_requires_admin(auth_configuration.current(db, settings), identity.id):
+                recovery.add(tenant)
+    admins = admin_departments(held) if usable else set()
+    choices = sorted(d for d in held if destinations[d] not in recovery or d in admins)
+    eligible = {destinations[d] for d in choices}
+    return eligible.pop() if len(eligible) == 1 else None, choices
 
 
 def password_login(engine, data, peer: str, settings, *, user_agent=None, correlation_id=None, previous_token=None):
@@ -1148,7 +1187,12 @@ def password_login(engine, data, peer: str, settings, *, user_agent=None, correl
     finally:
         if verification_reserved:
             PASSWORD_VERIFICATIONS.release()
+    from .db import organisation_engine
     valid = bool(valid and identity and not identity.disabled)
+    owner, choices = engine.get_execution_options().get("rota_organisation_id"), ()
+    if valid and not owner:
+        owner, choices = _password_destination(engine, identity, data.department_id, settings)
+        valid = bool(owner or choices)
     write_context = {"route": "auth.login", "phase": "finish",
                      "lock_diagnostic": "password_login", "lock_relations": ("accounts", "identities")}
 
@@ -1189,6 +1233,9 @@ def password_login(engine, data, peer: str, settings, *, user_agent=None, correl
         values, problem = None, Problem(401, "INVALID_LOGIN", "Unable to sign in with these credentials")
         if current:
             try:
+                if not owner:
+                    raise Problem(409, "DEPARTMENT_REQUIRED", "Select a department for this session",
+                                  {"departments": department_options(db, choices)})
                 values = issue_session(db, current_identity, data.department_id, settings, user_agent=user_agent, peer=peer,
                                        correlation_id=correlation_id, method="password", remember_me=data.remember_me)
             except Problem as exc:
@@ -1233,7 +1280,8 @@ def password_login(engine, data, peer: str, settings, *, user_agent=None, correl
             db.execute(update(RateLimit).where(RateLimit.key_hash == key, RateLimit.hits > 0).values(hits=RateLimit.hits - 1))
 
     try:
-        return liveness_write(engine, finish, context=write_context)
+        scoped = organisation_engine(engine, owner) if owner else engine
+        return liveness_write(scoped, finish, context=write_context)
     except Problem as exc:
         if exc.status >= 500:
             log.error("password_login_failed", extra={"correlation_id": correlation_id, "phase": "finish", "error_code": exc.code})

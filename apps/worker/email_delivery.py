@@ -294,7 +294,7 @@ def _notification_message(db, child, identity, config, settings):
     title = pwa.CATALOGUE[child.payload['event_id']]['label']
     generic = pwa.policy(db, child.department_id)[0]['generic_message']
     return build_message(heading=title, details=generic,
-        acknowledge_url=settings.public_origin + '/n/' + child.payload['notification_id'],
+        **email_messages.acknowledgement(db, settings, '/n/' + child.payload['notification_id']),
         recipients=[email_messages.address_for(db, identity, child.department_id)],
         sender=formataddr((config.sender_name, config.sender_address)) if config.default_sender == 'smtp' else None,
         draft=False)

@@ -859,14 +859,14 @@ def test_access_bind_and_pickers_follow_database_provider_and_preserve_old_manag
     with transaction(h.app.state.engine) as db:
         from apps.api.auth import authenticate
         actor = authenticate(db, admin.cookies["rota_session"], settings=h.settings)
-        assert identity_id in set(db.scalars(select(m.Identity.id).where(sign_in_identities(actor, h.settings))))
+        assert identity_id in set(db.scalars(select(m.Identity.id).where(sign_in_identities(db, actor, h.settings))))
     reply = h.command("admin", "identity.bind", {"issuer": "https://idp.test", "subject": "new-institutional-subject",
                      "display_name": "Institutional Person (test)", "reason": "Synthetic DB-configured binding"})
     assert reply["record"]["issuer"] == "https://idp.test"
     assert admin.put(PATH, json=provider(h, expected_revision=1, issuer="https://replacement.test",
                                        allowed_hosts=["replacement.test"], institutional_bindings=[])).status_code == 200
     with transaction(h.app.state.engine) as db:
-        assert identity_id in set(db.scalars(select(m.Identity.id).where(sign_in_identities(actor, h.settings))))
+        assert identity_id in set(db.scalars(select(m.Identity.id).where(sign_in_identities(db, actor, h.settings))))
 
 
 @pytest.mark.parametrize("change_during_exchange", [False, True])

@@ -1,6 +1,6 @@
 import logging
 
-from sqlalchemy import and_, or_, select
+from sqlalchemy import and_, or_, select, text
 from packages.contracts import schemas as s
 from apps.api import models as m
 from apps.api.auth import _live, current_roles, department_person, has_installation_admin, require_permission, require_role, person_access
@@ -301,13 +301,12 @@ def department_identities(actor):
     return and_(organisation_identities(actor), or_(m.Identity.person_id.in_(people), unlinked))
 
 
-def sign_in_identities(actor, settings):
+def sign_in_identities(db, actor, settings):
     """Access and bulk pickers expose the same managed sign-ins, including unbound accounts."""
     from scripts.system_command import MAINTENANCE_ISSUER
+    from .auth_configuration import current
     return and_(department_identities(actor),
-                or_(m.Identity.issuer.in_(["local-development", settings.oidc_issuer,
-                    select(m.AuthConfiguration.data["issuer"].as_string()).where(
-                        m.AuthConfiguration.id == "environment").scalar_subquery()]),
+                or_(m.Identity.issuer.in_(["local-development", settings.oidc_issuer, current(db, settings).issuer]),
                     m.Identity.id.in_(select(m.Account.identity_id)),
                     m.Identity.id.in_(select(m.RoleBinding.identity_id))),
                 m.Identity.issuer.not_in([SWAP_AUTOMATION_ISSUER, MAINTENANCE_ISSUER]))
@@ -319,10 +318,47 @@ def can_edit_organisation_settings(db, actor):
             and has_installation_admin(db, actor.identity_id, organisation_id=actor.organisation_id))
 
 
+def sole_organisation(db):
+    """An RLS-filtered organisation list cannot establish a deployment-wide singleton."""
+    query = select(m.Organisation.id).limit(2)
+    if db.get_bind().dialect.name == 'postgresql':
+        query = query.where(text("NOT pg_catalog.row_security_active('organisations')"))
+    ids = db.scalars(query).all()
+    return ids[0] if len(ids) == 1 else None
+
+
+def settings_owner(db, legacy='legacy'):
+    """Only a demonstrably single installation can read its legacy rows. Unrouted requests get defaults."""
+    bound = db.info.get('rota_organisation_id')
+    sole = sole_organisation(db)
+    if sole and bound in (None, sole):
+        return legacy
+    return bound
+
+
+def settings_record(db, legacy, singleton, scoped, lock):
+    owner = settings_owner(db, singleton)
+    if owner == singleton:
+        return db.get(legacy, singleton, with_for_update=lock, populate_existing=lock)
+    if owner:
+        query = select(scoped).where(scoped.organisation_id == owner)
+        return db.scalar(query.with_for_update().execution_options(populate_existing=True) if lock else query)
+    return None
+
+
+def login_host(db, organisation_id):
+    host = db.scalar(select(m.OrganisationAuthDomain.hostname).where(
+        m.OrganisationAuthDomain.organisation_id == organisation_id))
+    require(host is None or s.valid_oidc_host(host), "INVALID_LOGIN_HOST", "Check the verified sign-in address", 409)
+    return host
+
+
 def shared_settings_role(db):
-    """Who changes what the whole deployment shares (name and logo, sign-in settings): its installation admins while it
-    holds one organisation, and only the platform operator once it holds more, so no customer changes another's."""
-    return s.SYSTEM_ROLES[0] if len(db.scalars(select(m.Organisation.id).limit(2)).all()) > 1 else s.INSTALLATION_ADMIN_ROLE
+    # Until the platform has verified a separate origin, only the operator can stage a tenant's settings.
+    owner = settings_owner(db)
+    if owner == 'legacy' or (owner and login_host(db, owner)):
+        return s.INSTALLATION_ADMIN_ROLE
+    return s.SYSTEM_ROLES[0]
 
 
 def may_change_shared_settings(db, actor):
@@ -332,7 +368,7 @@ def may_change_shared_settings(db, actor):
 def require_shared_settings(db, actor):
     require_permission(actor, 'access.installation_admin')
     require(may_change_shared_settings(db, actor), 'FORBIDDEN',
-            f"Every organisation here shares this setting. Ask {s.ROLE_WITH_ARTICLE[s.SYSTEM_ROLES[0]]} to change it", 403)
+            f"Ask {s.ROLE_WITH_ARTICLE[shared_settings_role(db)]} to change sign-in settings", 403)
 
 
 def display_settings(db, actor, command):

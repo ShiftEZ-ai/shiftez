@@ -128,6 +128,32 @@ class OrganisationSettings(Record, Base):
     values: Mapped[dict] = mapped_column(JSON, default=dict, server_default="{}", nullable=False)
 
 
+class OrganisationAuthConfiguration(Record, Base):
+    """Sign-in settings and encrypted credentials for one organisation."""
+    __tablename__ = "organisation_auth_configurations"
+    organisation_id: Mapped[str] = mapped_column(ForeignKey("organisations.id"), unique=True, nullable=False)
+    data: Mapped[dict] = mapped_column(JSON, default=dict, server_default="{}", nullable=False)
+    secret_ciphertext: Mapped[str | None] = mapped_column(Text, deferred=True)
+    previous: Mapped[dict | None] = mapped_column(JSON, deferred=True)
+
+
+class OrganisationBranding(Record, Base):
+    """Branding for one organisation."""
+    __tablename__ = "organisation_branding"
+    organisation_id: Mapped[str] = mapped_column(ForeignKey("organisations.id"), unique=True, nullable=False)
+    data: Mapped[dict] = mapped_column(JSON, default=dict, server_default="{}", nullable=False)
+    previous: Mapped[dict | None] = mapped_column(JSON, deferred=True)
+
+
+class OrganisationAuthDomain(Record, Base):
+    """Operator-verified HTTPS origin. Tenant configuration cannot claim routing names."""
+    __tablename__ = "organisation_auth_domains"
+    organisation_id: Mapped[str] = mapped_column(ForeignKey("organisations.id"), nullable=False)
+    hostname: Mapped[str] = mapped_column(String(253), unique=True, nullable=False)
+    verified_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now, nullable=False)
+    __table_args__ = (Index("ix_organisation_auth_domains_organisation", "organisation_id", unique=True),)
+
+
 class OrganisationComplianceFloor(Record, Base):
     """An organisation-owned mandatory rule that is projected into every department snapshot."""
     __tablename__ = "organisation_compliance_floors"
@@ -668,6 +694,7 @@ class OIDCFlow(Record, Base):
     used: Mapped[bool] = mapped_column(Boolean, default=False)
     remember_me: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false(), nullable=False)
     config_revision: Mapped[int | None] = mapped_column(Integer)
+    scope_hash: Mapped[str | None] = mapped_column(String(64))
 
 
 class Effective:

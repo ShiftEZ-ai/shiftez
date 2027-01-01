@@ -484,7 +484,7 @@ def test_one_organisation_cannot_change_what_every_organisation_shares(harbour):
     assert (upload.status_code, upload.json()["error"]["code"]) == (403, "FORBIDDEN")
     config = client.get("/api/admin/auth-config")
     assert (config.status_code, config.json()["error"]["code"]) == (403, "FORBIDDEN")
-    assert "Every organisation here shares this setting" in config.json()["error"]["message"]
+    assert s.ROLE_WITH_ARTICLE["operator"] in config.json()["error"]["message"]
 
 
 def test_the_only_organisation_keeps_its_shared_settings(h):

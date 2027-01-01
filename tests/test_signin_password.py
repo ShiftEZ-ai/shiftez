@@ -283,6 +283,13 @@ def test_password_policy_by_signin_mode():
         assert tuple(auth_configuration.password_requires_admin(config, key) for key in (bound, other)) == expected
 
 
+def tenant_policies(engine, first, second, policy):
+    from apps.api.db import organisation_engine
+    for owner in (first, second):
+        with transaction(organisation_engine(engine, owner), write=True) as db:
+            db.add(m.OrganisationAuthConfiguration(organisation_id=owner, data=policy.model_dump(mode="json")))
+
+
 @pytest.mark.parametrize("mode", ["both", "institutional_only"])
 @pytest.mark.parametrize("credential", ["managed", "legacy"])
 def test_password_recovery_uses_the_selected_active_department(h, tmp_path, monkeypatch, mode, credential):
@@ -297,6 +304,8 @@ def test_password_recovery_uses_the_selected_active_department(h, tmp_path, monk
     engine = h.app.state.engine
     with transaction(engine, write=True) as db:
         db.add(m.AuthConfiguration(id="environment", data=provider(identity_id, mode).model_dump(mode="json")))
+    assert auth.identifier_method(engine, identifier, "testclient", settings) == {"method": "institutional"}
+    with transaction(engine, write=True) as db:
         org = m.Organisation(name="Recovery organisation (test)", timezone="Asia/Tokyo", paused_at=moment)
         db.add(org)
         db.flush()
@@ -306,6 +315,8 @@ def test_password_recovery_uses_the_selected_active_department(h, tmp_path, monk
         org_id, recovery_id = org.id, department.id
         db.add(m.RoleBinding(identity_id=identity_id, department_id=recovery_id, role="admin",
                              starts_on=moment.date()))
+
+    tenant_policies(engine, h.seed["organisation_id"], org_id, provider(identity_id, mode))
 
     def sign_in(department_id=None):
         return attempt(h, settings, identifier, password, department_id=department_id)
@@ -318,7 +329,10 @@ def test_password_recovery_uses_the_selected_active_department(h, tmp_path, monk
     refused()
     refused(h.seed["department_id"])
     refused(recovery_id)
-    assert auth.identifier_method(engine, identifier, "testclient", settings) == {"method": "institutional"}
+    for name in (identifier, "unknown"):
+        assert auth.identifier_method(engine, name, "testclient", settings) == {"method": "password"}
+    with transaction(engine) as db:
+        assert not auth_configuration.local_password_admin(db, db.get(m.Identity, identity_id), settings)
     with transaction(engine, write=True) as db:
         db.get(m.Organisation, org_id).paused_at = None
     refused(h.seed["department_id"])
@@ -362,6 +376,7 @@ def test_password_department_choices_use_local_grant_dates(request, database, tm
                 inactive.append(department.id)
                 db.add(m.RoleBinding(identity_id=identity_id, department_id=department.id, role="staff",
                                      starts_on=moment.date()))
+    tenant_policies(engine, h.seed["organisation_id"], org.id, provider(identity_id))
     result = attempt(h, settings)
     assert isinstance(result, Problem)
     assert (result.status, result.code, result.message) == (409, "DEPARTMENT_REQUIRED", "Select a department for this session")

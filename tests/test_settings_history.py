@@ -382,8 +382,11 @@ def test_shared_settings_show_the_whole_organisation_and_nothing_else_leaves_its
                 assert {answer.status_code for answer in answers} <= {200, 422}
                 shown = [row['id'] for answer in answers if answer.status_code == 200 for row in answer.json()['entries']]
                 assert (entry['id'] in shown) if shares else not shown, (role, stranger)
-    # The last save of the name was the far organisation's: nobody else is offered to undo it from their history.
-    assert all('undo' not in entry for entry in entries(h, 'admin', 'branding') + entries(h, 'near-admin', 'branding'))
+    # A later save elsewhere cannot displace our own organisation's Undo.
+    for role in ('admin', 'near-admin'):
+        latest, older = entries(h, role, 'branding')
+        assert latest['undo']['expected_revision'] == 3 and 'undo' not in older
+    assert entries(h, OTHER + 'admin', 'branding')[0]['undo']['expected_revision'] == 2
 
 
 def test_a_shared_name_saved_in_a_sibling_department_can_be_undone_from_here(tenants):

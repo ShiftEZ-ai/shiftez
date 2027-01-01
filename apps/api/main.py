@@ -30,7 +30,6 @@ from pydantic import BaseModel, ValidationError
 from sqlalchemy import and_, case, func, or_, select, text
 from sqlalchemy.orm import defer, load_only, undefer
 from sqlalchemy.exc import IntegrityError, OperationalError, SQLAlchemyError, TimeoutError as PoolTimeout
-from starlette.middleware.trustedhost import TrustedHostMiddleware
 from starlette.middleware.gzip import DEFAULT_EXCLUDED_CONTENT_TYPES
 from starlette.concurrency import run_in_threadpool
 from starlette.requests import ClientDisconnect
@@ -52,7 +51,8 @@ from .auth import (authenticate, password_login, password_login_enabled, login_e
                    session_actor, refuse_support_change)
 from .commands import execute, authorize_receipt, logged_command_kind, command_roles, receipt_result
 from .db import (DatabaseReadTimeout, DatabaseWriteTimeout, DatabaseWriterBusy, RequestDatabase, allow_long_idle,
-                 liveness_write, make_engine, operational_faults, request_database, retry_write, transaction)
+                 bind_organisation, liveness_write, make_engine, operational_faults, organisation_engine,
+                 request_database, retry_write, transaction)
 from .version import __version__, build
 from .rate_limit import enforce, session_identity
 from .errors import Problem, constraint_name, integrity_problem, problem_payload, require, safe_message, validation_issues
@@ -105,11 +105,11 @@ SIGNIN_SETUP_ERRORS = frozenset({
     "OIDC_CODE_REQUIRED", "OIDC_CLIENT_AUTH_METHOD"})
 
 
-def _deferred_logout_cleanup(engine, browser, session_id, correlation_id):
+def _deferred_logout_cleanup(engine, browser, session_id, correlation_id, scope_hash):
     """Finish logout side effects after the session revocation is committed."""
     if browser:
         try:
-            liveness_write(engine, lambda db: oidc.cancel_flow(db, browser, correlation_id),
+            liveness_write(engine, lambda db: oidc.cancel_flow(db, browser, correlation_id, scope_hash=scope_hash),
                            context={"route": "auth.logout", "phase": "oidc_cleanup"})
         except Exception:
             log.exception("logout_oidc_cleanup_failed", extra={"correlation_id": correlation_id})
@@ -314,7 +314,19 @@ def create_app(settings: Settings | None = None, engine=None):
     # Calendar validators describe the ICS bytes, so do not transform that representation.
     from .read_io import AcceptAwareGZipMiddleware
     app.add_middleware(AcceptAwareGZipMiddleware, minimum_size=1024, compresslevel=4, exclude_content_types=(*DEFAULT_EXCLUDED_CONTENT_TYPES, "text/calendar"))
-    app.add_middleware(TrustedHostMiddleware, allowed_hosts=[urlparse(settings.public_origin).hostname, "localhost", "127.0.0.1"] if not secure else [urlparse(settings.public_origin).hostname])
+    canonical = urlparse(settings.public_origin)
+    local_hosts = {canonical.hostname} if secure else {canonical.hostname, "localhost", "127.0.0.1"}
+
+    def verified_host(host):
+        with transaction(engine) as db:
+            if db.get_bind().dialect.name == "postgresql":
+                db.execute(text("SELECT set_config('rota.login_host', :host, true)"), {"host": host})
+            return db.scalar(select(m.OrganisationAuthDomain.organisation_id).where(
+                m.OrganisationAuthDomain.hostname == host))
+
+    def public_engine(request):
+        tenant = request.state.login_organisation
+        return organisation_engine(engine, tenant) if tenant else engine
 
     session_header = "X-Session-Id"
 
@@ -336,6 +348,8 @@ def create_app(settings: Settings | None = None, engine=None):
             from .db import bind_organisation
             bind_organisation(db, actor.organisation_id)  # row security and fail-closed tenant reads, as in authenticate
             db.info['workspace_actor'] = actor
+        require(request.state.login_organisation in (None, actor.organisation_id),
+                "FORBIDDEN", "Sign in at your organisation’s address", 403)
         route = request.scope.get("route")
         route_template = getattr(route, "path", request.url.path)
         if set(actor.roles) == {s.BILLING_ROLE} and (request.method, route_template) not in s.BILLING_ROUTE_ALLOWLIST:
@@ -373,6 +387,21 @@ def create_app(settings: Settings | None = None, engine=None):
 
     @app.middleware("http")
     async def guard(request: Request, call_next):
+        # One exact authority. Forwarded headers, email addresses and tenant-entered settings never grant trust.
+        hosts = request.headers.getlist("host")
+        authority = hosts[0].lower() if len(hosts) == 1 else ""
+        host, sep, port = authority.partition(":")
+        request.state.login_organisation = None
+        origin_allowed = settings.public_origin
+        if not host or (sep and not re.fullmatch(r"[0-9]{1,5}", port)):
+            return Response("Invalid host header", status_code=400)
+        if host not in local_hosts:
+            if not sep and s.valid_oidc_host(host):
+                request.state.login_organisation = await run_in_threadpool(verified_host, host)
+            if not request.state.login_organisation:
+                return Response("Invalid host header", status_code=400)
+            origin_allowed = "https://" + host
+        request.state.login_origin = origin_allowed
         correlation = secrets.token_hex(12)
         request.state.correlation_id = correlation
         request_context_token = set_request_context(request_context_from_request(request, correlation))
@@ -407,16 +436,16 @@ def create_app(settings: Settings | None = None, engine=None):
                                                        or request.url.path.startswith("/api/billing/notices/"))
         origin = request.headers.get("origin")
         if bearer_endpoint:
-            rejects_origin = len(request.headers.getlist("origin")) > 1 or origin not in {None, settings.public_origin}
+            rejects_origin = len(request.headers.getlist("origin")) > 1 or origin not in {None, origin_allowed}
         else:
-            rejects_origin = not safe_method and not outside_notice and origin != settings.public_origin
+            rejects_origin = not safe_method and not outside_notice and (len(request.headers.getlist("origin")) != 1 or origin != origin_allowed)
         if bearer_endpoint and not app.state.settings.agent_access_enabled:
             response = Response(status_code=404)
         elif rejects_origin:
             request.state.error_code = "ORIGIN_REJECTED"
             # D15/F-D1: the configured address goes with the refusal, so the sign-in page can send the person there.
             response = JSONResponse({"error": {"code": "ORIGIN_REJECTED", "message": "A same-origin request is required",
-                                               "details": {"canonical_origin": settings.public_origin}}, "correlation_id": correlation}, status_code=403)
+                                               "details": {"canonical_origin": origin_allowed}}, "correlation_id": correlation}, status_code=403)
         else:
             try:
                 if foreground and db_work.has_session_cookie:
@@ -638,8 +667,8 @@ def create_app(settings: Settings | None = None, engine=None):
         return await background_io(readiness, True)
 
     @app.get("/auth/config", response_model=s.AuthConfig)
-    def auth_config():
-        with transaction(engine) as db:
+    def auth_config(request: Request):
+        with transaction(public_engine(request)) as db:
             config = auth_configuration.current(db, settings)
         password_enabled = password_login_enabled(settings)
         return {"environment": settings.environment, "deployment": settings.deployment, "password_login": password_enabled,
@@ -647,28 +676,28 @@ def create_app(settings: Settings | None = None, engine=None):
                 "institutional_login": config.institutional_enabled and config.mode != "password_only"}
 
     @app.get('/api/branding', response_model=s.BrandingPublic)
-    def public_branding():
+    def public_branding(request: Request):
         from .services import branding
-        with transaction(engine) as db:
+        with transaction(public_engine(request)) as db:
             return branding.public(db)
 
     @app.get('/api/branding/images/{image_id}')
-    def branding_image(image_id: s.ID):
+    def branding_image(image_id: s.ID, request: Request):
         from .services import branding
-        with transaction(engine) as db:
+        with transaction(public_engine(request)) as db:
             row = branding.published_image(db, image_id)
             # A published image is public and its id never gets another picture; a refusal stays uncached (no-store).
             return Response(row.content, media_type='image/png', headers={
                 'ETag': '"' + row.sha256 + '"', 'X-Content-Type-Options': 'nosniff',
                 'Cache-Control': 'public, max-age=31536000, immutable'})
 
-    def current_pwa_response(respond):
+    def current_pwa_response(request, respond):
         from .services import pwa
-        with transaction(engine) as db:
+        with transaction(public_engine(request)) as db:
             current = pwa.current_icons(db)
             if current is not None:
                 return respond(*current)
-        return retry_write(engine, lambda db: respond(*pwa.current_icons(db, render_missing=True)))
+        return retry_write(public_engine(request), lambda db: respond(*pwa.current_icons(db, render_missing=True)))
 
     @app.get('/assets/manifest.webmanifest')
     @app.get('/api/pwa/manifest.webmanifest')
@@ -681,7 +710,7 @@ def create_app(settings: Settings | None = None, engine=None):
             if request.headers.get('if-none-match') == etag:
                 return Response(status_code=304, headers=headers)
             return Response(body, media_type='application/manifest+json', headers=headers)
-        return current_pwa_response(respond)
+        return current_pwa_response(request, respond)
 
     def pwa_icon_response(request, row, cache_control):
         from .services.conditional_reads import conditional_response
@@ -693,7 +722,7 @@ def create_app(settings: Settings | None = None, engine=None):
     @app.get('/api/pwa/icons/{artifact_id}.png')
     def pwa_icon(request: Request, artifact_id: s.ID):
         from .services import pwa
-        with transaction(engine) as db:
+        with transaction(public_engine(request)) as db:
             row = pwa.icon(db, artifact_id, include_content='if-none-match' not in request.headers)
             return pwa_icon_response(request, row,
                                      f'public, max-age={settings.static_cache_seconds}, immutable')
@@ -703,7 +732,7 @@ def create_app(settings: Settings | None = None, engine=None):
         def respond(value, artifacts):
             row = next(a for a in artifacts if a.purpose == 'apple')
             return pwa_icon_response(request, row, 'no-cache')
-        return current_pwa_response(respond)
+        return current_pwa_response(request, respond)
 
     @app.get('/api/me/push', response_model=s.PwaStatus)
     def me_push(request: Request, limit: int = Query(100, ge=1, le=100), offset: int = Query(0, ge=0, le=1_000_000)):
@@ -787,7 +816,7 @@ def create_app(settings: Settings | None = None, engine=None):
 
     @app.post("/auth/identify", response_model=s.IdentifierResponse)
     def identify(data: s.IdentifierInput, request: Request):
-        values = identifier_method(engine, data.identifier, peer(request), settings)
+        values = identifier_method(public_engine(request), data.identifier, peer(request), settings)
         if isinstance(values, Problem):
             raise values
         return values
@@ -846,7 +875,7 @@ def create_app(settings: Settings | None = None, engine=None):
     @app.post("/auth/login")
     def login(data: s.LoginInput, request: Request):
         request.state.database.write_intent = True
-        values = password_login(engine, data, request.client.host if request.client else "unknown", settings,
+        values = password_login(public_engine(request), data, request.client.host if request.client else "unknown", settings,
                                 user_agent=request.headers.get('user-agent'),
                                 previous_token=request.cookies.get(cookie_name),
                                 correlation_id=request.state.correlation_id)
@@ -880,10 +909,11 @@ def create_app(settings: Settings | None = None, engine=None):
             institutional = bool(session.auth_method == "oidc" or
                                  session.auth_method is None and configured.oidc_issuer
                                  and identity.issuer == configured.oidc_issuer)
-            return configured, institutional, session.id
-        configured, institutional, session_id = liveness_write(engine, revoke, context={"route": "auth.logout"})
+            scope_hash = login_scope(request, login_tenant(request, db)) if request.cookies.get(oidc_browser_cookie) else None
+            return configured, institutional, session.id, scope_hash
+        configured, institutional, session_id, scope_hash = liveness_write(engine, revoke, context={"route": "auth.logout"})
         background_tasks.add_task(_deferred_logout_cleanup, engine, request.cookies.get(oidc_browser_cookie),
-                                  session_id, request.state.correlation_id)
+                                  session_id, request.state.correlation_id, scope_hash)
         state = secrets.token_urlsafe(32)
         end_session_url = oidc.logout_url(configured, "oidc", state) if institutional else None
         response = JSONResponse({"signed_out": True, **({"end_session_url": end_session_url} if institutional else {})})
@@ -975,21 +1005,38 @@ def create_app(settings: Settings | None = None, engine=None):
         enforce(engine, scope, [peer_key(request)], settings.password_login_address_limit,
                 settings.password_login_window_seconds, "Too many attempts; try again later")
 
+    def login_tenant(request, db):
+        from .services.access import sole_organisation
+        return request.state.login_organisation or sole_organisation(db)
+
+    def login_scope(request, tenant):
+        return digest(f"{tenant}:{request.state.login_origin}") if tenant else None
+
+    def provider_for(request, db, *, secret=False):
+        tenant = login_tenant(request, db)
+        require(tenant, "OIDC_UNCONFIGURED", "Use your organisation’s sign-in address", 404)
+        bind_organisation(db, tenant)
+        configured = auth_configuration.effective(db, settings, secret=secret)
+        auth_configuration.require_institutional(configured)
+        require(configured.public_origin == request.state.login_origin,
+                "OIDC_STATE", "Restart sign-in at your organisation’s address", 401)
+        configured.scope_hash = login_scope(request, tenant)
+        return configured
+
     @app.get("/auth/start")
     def oidc_start(request: Request, next: str = "", identifier: str = Query(default="", max_length=255), remember_me: bool = False):
         limit_oidc_peer(request, "oidc-start")
         request.state.database.write_intent = True
         try:
             with transaction(engine) as db:
-                configured = auth_configuration.effective(db, settings)
-                auth_configuration.require_institutional(configured)
+                configured = provider_for(request, db)
             # Starting a flow is not proof that any identifier exists. Authorization still requires an explicit binding.
             # Do not send the entered identifier to the provider or disclose it in logs.
             config = oidc.document(configured)
             def start(db):
-                latest = auth_configuration.effective(db, settings)
-                auth_configuration.require_institutional(latest)
-                require(latest.auth_configuration_revision == configured.auth_configuration_revision,
+                latest = provider_for(request, db)
+                require(latest.scope_hash == configured.scope_hash
+                        and latest.auth_configuration_revision == configured.auth_configuration_revision,
                         "AUTH_CONFIG_CHANGED", "Authentication settings changed; restart sign-in", 409)
                 return oidc.start_flow(db, latest, config,
                                       force_login=request.cookies.get(oidc_reauth_cookie) == "yes",
@@ -1018,9 +1065,9 @@ def create_app(settings: Settings | None = None, engine=None):
             require(0 < len(state) <= 500, "OIDC_STATE", "Invalid identity callback state", 401)
             phase = "configuration"
             def consume(db):
-                configured = auth_configuration.effective(db, settings, secret=True)
-                auth_configuration.require_institutional(configured)
-                flow = oidc.consume_flow(db, state, request.cookies.get(oidc_browser_cookie))
+                configured = provider_for(request, db, secret=True)
+                flow = oidc.consume_flow(db, state, request.cookies.get(oidc_browser_cookie),
+                                         scope_hash=configured.scope_hash)
                 require(flow["config_revision"] == configured.auth_configuration_revision,
                         "AUTH_CONFIG_CHANGED", "Authentication settings changed; restart sign-in", 409)
                 return flow, configured
@@ -1035,8 +1082,7 @@ def create_app(settings: Settings | None = None, engine=None):
             claims, id_token = oidc.exchange(configured, flow, code)
             phase = "identity"
             def finish(db):
-                latest = auth_configuration.effective(db, settings)
-                auth_configuration.require_institutional(latest)
+                latest = provider_for(request, db)
                 require(flow["config_revision"] == latest.auth_configuration_revision,
                         "AUTH_CONFIG_CHANGED", "Authentication settings changed; restart sign-in", 409)
                 return oidc.finish_flow(db, latest, claims, user_agent=request.headers.get('user-agent'), peer=peer(request),
@@ -1085,8 +1131,7 @@ def create_app(settings: Settings | None = None, engine=None):
     def oidc_departments(request: Request, continuation: str = Query(min_length=1, max_length=500)):
         limit_oidc_peer(request, "oidc-departments")
         with transaction(engine) as db:
-            configured = auth_configuration.effective(db, settings)
-            auth_configuration.require_institutional(configured)
+            configured = provider_for(request, db)
             return oidc.department_choices(db, configured, continuation, request.cookies.get(oidc_browser_cookie))
 
     @app.post("/auth/oidc/department", response_model=s.OIDCDepartmentSession)
@@ -1094,8 +1139,7 @@ def create_app(settings: Settings | None = None, engine=None):
         limit_oidc_peer(request, "oidc-department")
         request.state.database.write_intent = True
         def redeem(db):
-            configured = auth_configuration.effective(db, settings)
-            auth_configuration.require_institutional(configured)
+            configured = provider_for(request, db)
             return oidc.choose_department(db, configured, data.continuation, request.cookies.get(oidc_browser_cookie),
                 data.department_id, reauthenticate=request.cookies.get(oidc_reauth_cookie) == "yes",
                 user_agent=request.headers.get('user-agent'), peer=peer(request),
@@ -1113,7 +1157,8 @@ def create_app(settings: Settings | None = None, engine=None):
         limit_oidc_peer(request, "oidc-cancel")
         request.state.database.write_intent = True
         liveness_write(engine, lambda db: oidc.cancel_flow(db, request.cookies.get(oidc_browser_cookie),
-            request.state.correlation_id, continuation=data.continuation), context={"route": "auth.oidc_cancel"})
+            request.state.correlation_id, continuation=data.continuation,
+            scope_hash=login_scope(request, login_tenant(request, db))), context={"route": "auth.oidc_cancel"})
         response = JSONResponse({"cancelled": True})
         response.delete_cookie(oidc_browser_cookie, path="/", secure=secure, httponly=True, samesite="lax")
         set_oidc_return(response, "")
@@ -5639,7 +5684,7 @@ def create_app(settings: Settings | None = None, engine=None):
             bindings = list(db.scalars(query))
             # Include sign-ins without bindings so authorized role managers can select them.
             from .services.access import ROLE_TARGET_IDENTITY_FIELDS, sign_in_identities
-            identities_query = select(m.Identity).where(sign_in_identities(actor, settings))
+            identities_query = select(m.Identity).where(sign_in_identities(db, actor, settings))
             if not actor.permits("admin"):
                 columns = (getattr(m.Identity, field) for field in ROLE_TARGET_IDENTITY_FIELDS)
                 return {"bindings": [record(r) for r in bindings], "identities": [

@@ -1,6 +1,7 @@
 """Track 3: SIEM incremental audit JSONL export, scoped agent call log, and operator auth summary."""
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta, timezone
 import hashlib
 import json
@@ -19,8 +20,10 @@ from apps.api.db import bind_organisation, transaction
 from apps.api.errors import Problem
 from apps.api.services import audit_log
 from apps.api.services.signed_cursor import SignedCursor
+from apps.api.settings import Settings
 from packages.contracts import schemas as s
 
+from .api_command_cases import DATA_KEY_ATTR
 from .clock_support import freeze_clock
 from .conftest import TEST_PASSWORD
 from .governance_support import identity, second_department
@@ -590,7 +593,7 @@ def test_agent_calls_scoping_filtering_pagination_and_rbac(h):
 
 
 def test_signed_cursor_requires_a_key_and_binds_purpose_and_organisation():
-    settings = SimpleNamespace(environment="production", fmuc_data_key="")
+    settings = Settings(environment="production")
     actor = SimpleNamespace(organisation_id=m.uid(), department_id=m.uid())
 
     def positions(purpose=b"test-list:v1"):
@@ -599,7 +602,7 @@ def test_signed_cursor_requires_a_key_and_binds_purpose_and_organisation():
     with pytest.raises(Problem) as unavailable:
         positions()
     assert unavailable.value.status == 503
-    settings.fmuc_data_key = "ab" * 32
+    settings = replace(settings, **{DATA_KEY_ATTR: "ab" * 32})
     position = (datetime(2026, 10, 12, 12, tzinfo=UTC), m.uid())
     token = positions().encode(*position)
     assert positions().decode(token) == position

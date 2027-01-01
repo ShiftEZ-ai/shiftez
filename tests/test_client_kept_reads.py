@@ -237,3 +237,107 @@ def test_a_slow_reply_is_as_old_as_its_question(client_modules):
     """)
     assert got == {'late': {'shown': 1, 'told': True, 'asks': 2}, 'again': {'shown': 2, 'told': False, 'asks': 2},
                    'young': {'shown': 2, 'told': False, 'asks': 2}}
+
+
+def test_oversized_schedule_revalidates_only_a_live_body_for_the_same_session(client_modules):
+    got = node(client_modules, 'api.js', """
+        const path = '/api/schedule/sessions?start=2026-10-01&end=2026-11-01';
+        const {WEB_KEPT_READS} = await import(GENERATED);
+        WEB_KEPT_READS.max_chars = 64;
+        let tag = 'first', mode = '', last, finish;
+        globalThis.WeakRef = class {
+            constructor(value) { this.value = value; last = this; }
+            deref() { return this.value; }
+        };
+        const sent = [];
+        globalThis.fetch = async (url, options) => {
+            const match = options.headers.get('If-None-Match');
+            sent.push(match);
+            if (mode === 'drop') throw new TypeError('offline');
+            if (mode === 'denied') return new Response('{}', {status:403});
+            if (mode === 'malformed') return new Response('{');
+            if (mode === 'wait') await new Promise(resolve => { finish = resolve; });
+            if (match === tag) return new Response(null, {status:304});
+            return new Response(JSON.stringify({tag, shifts:['a'.repeat(70)]}), {headers:{ETag:tag}});
+        };
+        const open = () => m.keptReads(() => m.get(path), () => {});
+        const first = await open();
+        mode = 'wait';
+        const pending = open();
+        if (last) last.value = undefined; // the caller releases the body during fetch
+        finish();
+        const same = (await pending) === first;
+        mode = '';
+        const fresh = await open(); // already collected at lookup, so no validator
+        tag = 'changed';
+        const changed = await open();
+        mode = 'drop';
+        const drop = await open().catch(e => e.code);
+        const health = [m.serverHealth()];
+        mode = '';
+        const recovered = (await open()) === changed;
+        health.push(m.serverHealth());
+        mode = 'malformed';
+        const invalid = await open().catch(e => e.code);
+        mode = 'denied';
+        const denied = await open().catch(e => e.status);
+        mode = 'wait';
+        const prior = open().catch(e => e.code);
+        m.clearSessionState();
+        finish();
+        const ended = await prior;
+        mode = ''; tag = 'other';
+        const other = await open();
+        console.log(JSON.stringify({sent, same, full:fresh!==first, changed:changed.tag,
+                                    drop, health, recovered, invalid, denied, ended, other:other.tag}));
+    """.replace('GENERATED', json.dumps((client_modules / 'generated.js').as_uri())))
+    assert got == {
+        'sent': [None, 'first', None, 'first'] + ['changed'] * 5 + [None],
+        'same': True, 'full': True, 'changed': 'changed', 'drop': 'READ_UNAVAILABLE',
+        'health': ['down', 'ok'], 'recovered': True, 'invalid': 'UNEXPECTED_RESPONSE',
+        'denied': 403, 'ended': 'SESSION_CHANGED', 'other': 'other',
+    }
+
+
+def test_schedule_validators_share_the_path_cap_and_respect_eviction_and_legacy_browsers(client_modules):
+    got = node(client_modules, 'api.js', """
+        const {WEB_KEPT_READS} = await import(GENERATED);
+        Object.assign(WEB_KEPT_READS, {max_chars:64, max_paths:2});
+        const path = '/api/schedule/sessions?start=2026-10-01&end=2026-11-01';
+        const sent = [];
+        const small = path + '&small', untagged = path + '&untagged';
+        globalThis.fetch = async (url, options) => {
+            const tag = options.headers.get('If-None-Match');
+            sent.push(tag);
+            if (tag) return new Response(null, {status:304});
+            const length = url === small ? 40 : url.endsWith('small') ? 10 : 70;
+            return new Response(JSON.stringify({text:'a'.repeat(length)}),
+                                {headers:url === untagged ? {} : {ETag:'v1'}});
+        };
+        const first = await m.get(path);
+        await m.get('/one-small');
+        const hit = first === await m.get(path);
+        await m.get('/two-small');
+        await m.get('/three-small'); // both small replies fit by size, so the path cap drops the validator
+        const evicted = first !== await m.get(path);
+        await m.get('/api/other');
+        await m.get('/api/other');
+        const oversized = sent.splice(0);
+        await m.get(untagged);
+        await m.get(untagged);
+        const held = await m.get(small);
+        await m.get('/one-small'); // the two paths fit, but their combined size exceeds the budget
+        const dropped = held !== await m.get(small);
+        const fallback = sent.splice(0);
+        globalThis.WeakRef = undefined;
+        m.clearSessionState();
+        await m.get(path);
+        await m.get(path);
+        await m.get('/one-small');
+        await m.get('/one-small');
+        console.log(JSON.stringify({hit, evicted, oversized, dropped, fallback, legacy:sent}));
+    """.replace('GENERATED', json.dumps((client_modules / 'generated.js').as_uri())))
+    assert got == {
+        'hit': True, 'evicted': True, 'oversized': [None, None, 'v1'] + [None] * 5,
+        'dropped': True, 'fallback': [None] * 5, 'legacy': [None, None, None, 'v1'],
+    }

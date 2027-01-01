@@ -199,17 +199,44 @@ def evaluate_proposal_impact(snapshot: RuleEvaluationSnapshot, proposed_rule: An
     return ProposalImpactResult(baseline, proposed,
                                 proposed.matched_person_ids - baseline.matched_person_ids,
                                 baseline.matched_person_ids - proposed.matched_person_ids)
+
+
+def validation_staffing_diagnostics(validation: Mapping[str, Any]) -> tuple[dict[str, Any], ...]:
+    """Retain each interval and rule, including shortfalls grouped under another finding."""
+    from ..validation import finding_observations
+
+    evidence = []
+    for finding in finding_observations(validation):
+        cause = finding.get("cause") or {}
+        if not isinstance(cause.get("stage_counts"), Mapping) or not isinstance(cause.get("dropoff_counts"), Mapping):
+            continue
+        row = {key: finding.get(key) for key in ("code", "shift_id", "rule_id", "start", "end")}
+        if row["code"] == "LEAD_GAP" and row["rule_id"] is None:
+            # Open extra cover groups abbreviated lead gaps under a duty-level warning.
+            sources = (finding.get("detail") or {}).get("lead_sources") or ()
+            if len(sources) == 1:
+                row["rule_id"] = sources[0].get("policy_id")
+        row.update(stage_counts=dict(cause["stage_counts"]), dropoff_counts=dict(cause["dropoff_counts"]))
+        evidence.append(row)
+    return tuple(evidence)
+
+
 def evaluate_schedule_rules(snapshot: RuleEvaluationSnapshot, *, data: Mapping[str, Any] | None = None,
-                            **options: Any) -> ScheduleRulesResult:
+                            scope: Mapping[str, Any] | None = None, **options: Any) -> ScheduleRulesResult:
     """Adapt the existing validator while retaining reusable evidence and mandatory severity."""
-    payload = deepcopy(dict(data or snapshot.domain_data()))
+    payload = deepcopy(dict(data)) if data is not None else snapshot.domain_data()
     raw: Any = None
     if payload.get("shifts") is not None and payload.get("policies") is not None:
-        from packages.domain.validation import evaluate
-        raw = evaluate(payload, **options)
+        if scope is not None:
+            from packages.domain.validation_scope import evaluate_assignments
+            raw = evaluate_assignments(payload, scope, **options)
+        else:
+            from packages.domain.validation import evaluate
+            raw = evaluate(payload, **options)
     findings = tuple((raw or {}).get("findings", ())) if isinstance(raw, Mapping) else ()
-    evidence = tuple((raw or {}).get("explanation_evidence", ())) if isinstance(raw, Mapping) else ()
-    mandatory = frozenset(kind for rule in (snapshot.rule_set if isinstance(snapshot.rule_set, (list, tuple)) else (snapshot.rule_set,))
+    evidence = tuple((raw or {}).get("explanation_evidence") or validation_staffing_diagnostics(raw or {}))
+    rules = snapshot.rule_set if isinstance(snapshot.rule_set, (list, tuple)) else (snapshot.rule_set,)
+    mandatory = frozenset(kind for rule in rules
                           if (kind := _parts(rule)[2]) and rule_effective_severity(rule) == "mandatory")
     return ScheduleRulesResult(findings, evidence, mandatory, snapshot.input_fingerprint or "", raw)
 

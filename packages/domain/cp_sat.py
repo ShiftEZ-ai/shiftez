@@ -38,7 +38,8 @@ from .time import DEFAULT_TIME_ZONE, aware, duration_hours, overlaps, zone_info
 from .conditions import (COUNTED, EvaluationSnapshot, counting_views, cover_trigger_ids, eligible_supervisors, is_universal_scope, policy_rule_ids, reads_count_buckets, reported_rule_id,  # noqa: E501
                          safety_scope_inputs, scope_matches_throughout, scope_tree, with_older_limits)
 from .validation import attached_to, evaluate, finding_observations, capabilities_for, categories_for, exception_for, named_people, person_free, policy_applies, applicable_restriction_intervals, scope_intervals, session_matches, session_scope, type_department, within_dates, qualified_supervisor, lead_qualified, rule_coverage_people
-from .validation import validate_session_setup, index_person_rows, person_rows, workload_gap_blockers, staffing_credit, companion_population
+from .validation import validate_session_setup, index_person_rows, person_rows, workload_gap_blockers, companion_population
+from .rule_evaluator.catalogue import lead_order, staffing_credit
 from .validation import (DoubleBooked, coverage_boundaries, coverage_boundary_inputs,
                          duty_requirements, participation_coverage_boundaries)
 from .validation import participation_for, trainee_intervals, is_trainee, supervision_commitments, trainee_cap, weekly_spread, supervision_opportunity, qualified
@@ -2587,8 +2588,8 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
         lead = leadership.summary(data, shift, a, b)
         available = present_at(shift, a, b, True)
         # For editable duties the solver must bind availability to the chosen form below.
-        pool, orders = leadership.lead_order(data, shift, a, b, (participants[sid, pid] for pid in available),
-                                             lead, tiers_only=sid in editable)
+        pool, orders = lead_order(data, shift, a, b, (participants[sid, pid] for pid in available),
+                                  lead, tiers_only=sid in editable)
         memberships = {}
         for requirement, groups in orders:
             key = leadership.requirement_key(requirement)

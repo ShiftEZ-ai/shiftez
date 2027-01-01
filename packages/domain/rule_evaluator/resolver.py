@@ -5,9 +5,31 @@ from collections.abc import Iterable, Mapping
 from datetime import date, datetime, timedelta
 from typing import Any
 
-from packages.contracts.schemas import ALWAYS_MANDATORY_KINDS
-
+from ..conditions import effective_severity
+from ..time import local_midnight
 from .models import RuleEvaluationSnapshot, thaw
+
+
+def valid_dates(item: Mapping[str, Any], a: datetime, b: datetime, zone: str) -> bool:
+    """Whether an effective-dated record covers the full interval [a, b) in `zone`."""
+    if 'active' in item and not item['active']:
+        return False
+    starts_on = item.get('starts_on')
+    if starts_on and not (local_midnight(starts_on, zone) <= a):
+        return False
+    ends_on = item.get('ends_on')
+    return not ends_on or b <= local_midnight(ends_on, zone)
+
+
+def within_dates(item: Mapping[str, Any], a: datetime, b: datetime, zone: str) -> bool:
+    """Whether an effective-dated record overlaps the interval [a, b) in `zone`."""
+    if 'active' in item and not item['active']:
+        return False
+    starts_on = item.get('starts_on')
+    if starts_on and not (local_midnight(starts_on, zone) < b):
+        return False
+    ends_on = item.get('ends_on')
+    return not ends_on or a < local_midnight(ends_on, zone)
 
 
 def _as_date(value: Any) -> date | None:
@@ -303,7 +325,7 @@ def rule_effective_severity(rule: Any) -> str | None:
     body, _, kind, _ = _rule_parts(rule)
     severity = (rule.get("definition") or {}).get("severity") if isinstance(rule, Mapping) else None
     severity = severity or body.get("severity")
-    return "mandatory" if kind in ALWAYS_MANDATORY_KINDS else severity
+    return effective_severity(kind, severity)
 
 
 def window_bounds(snapshot: RuleEvaluationSnapshot, *, day: Any = None, exact: bool = False) -> tuple[datetime, datetime]:
@@ -325,4 +347,4 @@ def window_bounds(snapshot: RuleEvaluationSnapshot, *, day: Any = None, exact: b
 
 
 __all__ = ["canonical_person_tags", "effective_day_for_ui", "resolve_population", "resolve_priority_tiers",
-           "rule_effective_severity", "window_bounds"]
+           "rule_effective_severity", "valid_dates", "window_bounds", "within_dates"]

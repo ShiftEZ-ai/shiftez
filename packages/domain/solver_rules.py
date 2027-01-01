@@ -88,7 +88,7 @@ from .rule_serialization import stored_definition
 # 130: post-midnight hours stay counted on a dated quota line's last night (#4669).
 # 138: candidate evidence and choices use the duty revision's effective eligibility mode (#6243).
 # 154: bind lead eligibility and handovers to the selected booking form (#6256).
-COMPILER_VERSION = 'cp-sat-154'
+COMPILER_VERSION = 'cp-sat-165'
 PLANNING_LIMITS = {'max_sessions': 1500, 'max_people': 500, 'max_period_days': 31}
 
 

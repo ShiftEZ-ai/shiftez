@@ -2,7 +2,7 @@
 from datetime import timedelta
 from zoneinfo import ZoneInfo
 
-from .conditions import change_points, cover_trigger_ids, safety_scope_inputs, scope_matches_throughout, tag_scope
+from .conditions import change_points, cover_trigger_ids, safety_scope_inputs, scope_matches_throughout
 from .recurrence import inactive, series_candidate_allowed
 from .time import aware, dated_span, local_midnight, overlaps, week_start_of
 
@@ -33,22 +33,23 @@ def first_tier(groups, matches):
 
 
 def selected_tier(data, policy, shift, a, b):
-    """First nonempty configured tier, or -1. Assignments, rest and quotas never change this pool.
+    """First nonempty configured tier, or -1."""
+    return selected_tier_and_scope(data, policy, shift, a, b)[0]
+
+
+def selected_tier_and_scope(data, policy, shift, a, b):
+    """Return the winning index and its exact resolved scope. Assignments, rest and quotas never change this pool.
 
     Availability must cover a complete matching counting interval. Dated person facts can split that interval;
     a short free portion inside an absence or restriction cannot make a person available for the whole duty.
     """
+    from .rule_evaluator.catalogue import resolve_tier_scopes
     from .validation import (person_rows, qualified, restriction_blocks, rotation_blocks, valid_dates,
                              effective_type_definition, is_trainee, participation_for)
     # Assignment trials may narrow the checked duties and person rows. Tier selection still
     # uses the entire structural population and all opportunities in the configured period.
     data = data.get('_staffing_selection_source', data)
     rule, scope = policy['definition']['rule'], policy['definition']['scope']
-    scope_data = safety_scope_inputs(data, rule)
-    # Each configured tier is a condition tree inside one scope. Resolve tags
-    # on that scope once, then pass the resulting scope through unchanged.
-    order = tuple(tag_scope(scope_data, {'conditions': tier})
-                  for tier in (rule.get('selection_order') or ()))
     cache = data.get('_staffing_selection_cache')
     zone = data['organisation']['timezone']
     if rule.get('selection_period', 'duty') == 'week':
@@ -60,6 +61,8 @@ def selected_tier(data, policy, shift, a, b):
     hit = cache.get(key) if cache is not None else None
     if hit is not None and hit[0] is policy:
         return hit[1]
+    scope_data = safety_scope_inputs(data, rule)
+    order = resolve_tier_scopes(scope_data, rule.get('selection_order'))
     paired = rule.get('companion_count') == 'supervisor'
     opportunities = _opportunities(data, policy, shift, a, b)
     triggers = {} if paired else {peer['id']: cover_trigger_ids(data, rule, peer, data['people'])
@@ -91,6 +94,7 @@ def selected_tier(data, policy, shift, a, b):
         return False
 
     selected = first_tier(order, has_candidate)
+    result = selected, order[selected] if selected >= 0 else None
     if cache is not None:
-        cache[key] = policy, selected
-    return selected
+        cache[key] = policy, result
+    return result

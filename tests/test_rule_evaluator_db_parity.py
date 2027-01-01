@@ -10,11 +10,13 @@ from apps.api.auth import authenticate
 from apps.api.db import transaction
 from apps.api.serialization import record
 from apps.api.services.policies import people_period
+from packages.domain.cp_sat import generate
 from packages.domain.leadership import catalogue_staffing_pool
 from packages.domain.rule_evaluator import (
-    RuleEvaluationSnapshot, evaluate_proposal_impact, evaluate_rule_reach, evaluate_staffing_pool,
+    RuleEvaluationSnapshot, evaluate_proposal_impact, evaluate_rule_reach, evaluate_schedule_rules, evaluate_staffing_pool,
 )
 from packages.domain.rule_lines import scope_of
+from packages.domain.validation_scope import assignment_scope
 from .test_one_reach_answer import among, people_of, tree
 from .test_rule_catalogue_api import approve, line, propose
 
@@ -121,3 +123,47 @@ def test_dated_lead_pool_across_consumers(h, expired):
             proposed = record(db.get(m.Policy, proposal['id']))
         delta = evaluate_proposal_impact(snapshot, proposed, baseline_rule=policy, query_day=DAY, line=stored)
         assert delta.added_person_ids == {learner} and not delta.removed_person_ids
+
+    # Create empty duties on both sides of the cutover. Composite credentials
+    # authorize the exact joint duty, never either single service in isolation.
+    workspace = h.workspace(name='Dated joint cover')
+    for day in (day_before, DAY):
+        created = h.command('coordinator', 'shift.create', {
+            'workspace_id': workspace['id'], 'assignment_type_id': duty, 'service_ids': services,
+            'location_id': h.seed['locations'][0], 'participants': [],
+            'start': f'{day}T08:00:00+02:00', 'end': f'{day}T12:00:00+02:00',
+        }, revision=workspace['revision'])
+        workspace = created['workspace']
+    sid = created['shift_id']
+    schedule = h.snapshot(workspace)
+    before_schedule = deepcopy(schedule)
+    active = next(s for s in schedule['shifts'] if s['id'] == sid)
+    scope = assignment_scope(schedule, [], [active])
+    manual = evaluate_schedule_rules(snapshot, data=schedule)
+    partial = evaluate_schedule_rules(snapshot, data=schedule, scope=scope)
+    for check in (manual, partial):
+        [gap] = [row for row in check.findings if row['code'] == 'LEAD_GAP']
+        assert (gap['shift_id'], gap['rule_id'], gap['severity']) == (sid, saved['id'], 'error')
+        assert gap['cause']['eligible_people'] == len(expected)
+        assert gap['cause']['stage_counts'] == pool.stage_counts
+        assert gap['cause']['dropoff_counts'] == pool.dropoff_counts
+        [evidence] = check.explanation_evidence
+        assert evidence['shift_id'] == sid and evidence['stage_counts'] == pool.stage_counts
+
+    # Both tiers are potential leads, but only the first occupied tier can
+    # contribute. One person per tier cannot satisfy two simultaneous leads.
+    strict = generate(schedule, 5, workers=1, deterministic=True, feasibility_only=True)
+    assert strict['solver_status'] == 'INFEASIBLE', strict
+    solved = generate(schedule, 5, workers=1, deterministic=True, diagnostic_proposal=True)
+    assert solved['solver_status'] in {'FEASIBLE', 'OPTIMAL'}, solved
+    assert not solved['validation']['valid']
+    assert {row['person_id'] for row in solved['candidate_evidence']
+            if row['shift_id'] == sid and row['eligible_and_available']} == expected
+    [decision] = solved['summary']['lead_decisions']
+    assert decision['shift_id'] == sid
+    people_by_tier = {row['person_id']: row['matched_tier'] for row in decision['selected'] + decision['skipped']}
+    assert (people_by_tier[first], people_by_tier[second]) == (1, 2)
+    [shortfall] = solved['summary']['staffing_shortfalls']
+    assert shortfall == manual.explanation_evidence[0]
+    assert schedule == before_schedule
+    assert data == before

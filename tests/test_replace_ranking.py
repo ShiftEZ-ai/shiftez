@@ -1012,9 +1012,10 @@ def test_allocation_preference_complete_partial_keeps_full_supervision_commitmen
     assert best_replacements(source, targets, {p1, p2, p3}) == reference_replacements(source, targets, {p1, p2, p3})
 
 
+@pytest.mark.parametrize('peer_only', [False, True])
 @pytest.mark.parametrize('peer_sup_double_booked', [False, True])
 def test_reduced_supervision_plan_checks_overlapping_peer_sessions_when_outgoing_is_double_booked(
-    h, peer_sup_double_booked,
+    h, peer_sup_double_booked, peer_only,
 ):
     """Regression test for #5965: when replacing a double-booked outgoing supervisor frees them to supervise an
     unpaired trainee on an overlapping session, reduced supervision_plan must evaluate that overlapping session
@@ -1062,6 +1063,14 @@ def test_reduced_supervision_plan_checks_overlapping_peer_sessions_when_outgoing
     # Parallel supervised session at the exact same interval with an unpaired trainee and the double-booked outgoing sup.
     s2 = copy.deepcopy(s1)
     s2['id'] = 'fixed-overlapping-peer-session'
+    if peer_only:
+        peer_location = '00000000-0000-4000-8000-000000000002'
+        source['locations'][peer_location] = {
+            **source['locations'][s1['location_id']], 'id': peer_location, 'parent_id': None,
+        }
+        s2['location_id'] = peer_location
+        limit = next(p for p in source['policies'] if p['definition']['rule']['kind'] == 'supervision_limit')
+        limit['definition']['scope']['location_id'] = peer_location
     s2['participants'] = [
         {**template_seat, 'id': 'seat-peer-trainee', 'shift_id': s2['id'], 'person_id': peer_trainee,
          'participation': 'staff', 'supervisor_person_id': None},
@@ -1109,3 +1118,32 @@ def test_reduced_supervision_plan_checks_overlapping_peer_sessions_when_outgoing
     assert actual == expected
     assert (actual[0]['replacement_id'], actual[0]['status'], actual[0]['participation'], actual[0]['findings']) == (
         cand_sup, 'ok', 'supervisor', [])
+
+
+def test_peer_session_policy_cache_distinguishes_focused_peers_from_history(h):
+    _, source, shift, *_ = _supervised_world(h)
+    location = '00000000-0000-4000-8000-000000000002'
+    source['locations'][location] = {**source['locations'][shift['location_id']], 'id': location, 'parent_id': None}
+    peer = dict(shift, id='peer', location_id=location)
+    other = dict(shift, id='unrelated')
+    from packages.contracts.schemas import Scope
+    source['policies'] = [
+        {'id': kind, 'department_id': source['workspace']['department_id'], 'status': 'active', 'definition': {
+            'scope': Scope(location_id=location).model_dump(mode='json'),
+            'rule': {'kind': kind, **fields}, 'severity': 'mandatory',
+        }}
+        for kind, fields in [('supervision_limit', {'mode': 'capacity', 'maximum': 2}),
+                             ('maximum_participants', {'maximum': 3})]
+    ]
+    index = staffing.people_index(source)
+    scope = staffing._shift_policy_scope(index, shift)
+
+    def snapshot(*peers):
+        return scope.snapshot(index['fast'], extra_shifts=[peer, other], session_peers=peers)[0]
+
+    target = snapshot()
+    assert target['_counted_policies'] == []
+    focused = snapshot(peer)
+    assert [p['id'] for p in focused['_counted_policies']] == ['supervision_limit', 'maximum_participants']
+    assert snapshot(other) is target
+    assert snapshot(other, peer) is focused

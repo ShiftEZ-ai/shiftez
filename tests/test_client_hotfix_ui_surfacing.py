@@ -174,7 +174,7 @@ const panel=document.body;
 const reconcileBtn=[...panel.querySelectorAll('button')].find(b=>b.textContent==='Apply policy closures');
 assert.ok(reconcileBtn,'expected Apply policy closures button on draft with auto_close_eligible session');
 reconcileBtn.click();
-await settle();
+await until(()=>refreshed===1);
 assert.equal(posts.length,1);
 assert.equal(posts[0].method,'POST');
 assert.match(posts[0].url,/\/api\/workspaces\/w1\/reconcile-closures\?/);

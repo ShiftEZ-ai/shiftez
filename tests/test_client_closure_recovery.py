@@ -1,0 +1,204 @@
+"""An interrupted closure is checked against its own receipt and the latest rota before another submission."""
+import pytest
+
+from .test_client_submit_save_hold import run_api
+
+
+CLOSURE = r"""
+const J=(o,s=200)=>new Response(JSON.stringify(o),{status:s,headers:{'Content-Type':'application/json'}});
+const sent=[],asked=[],read=[],saved=[];
+let reply='lost',revision=7,receipt='missing',down=false;
+window.addEventListener('rota-saved',e=>saved.push([e.detail.key===sent[0],e.detail.replayed,e.detail.result.workspace.revision]));
+const result={workspace:{id:'A',revision:8},closed_shift_ids:['s1']};
+globalThis.fetch=async(path,o)=>{
+  if(o.method==='POST'){
+    sent.push(o.headers.get('Idempotency-Key'));
+    if(reply==='lost')throw new TypeError('Disconnected');
+    if(reply==='html')return new Response('<html>Proxy</html>');
+    if(reply==='timeout')return J({error:{code:'COMMAND_WRITE_TIMEOUT',message:'Unknown'}},503);
+    if(reply==='refused')return J({error:{code:'INVALID_PERIOD',message:'Check dates'}},422);
+    return J(result);
+  }
+  if(path.startsWith('/api/commands/')){
+    asked.push(path==='/api/commands/'+sent[0]);
+    if(receipt==='missing')return J({error:{code:'RECEIPT_NOT_FOUND',message:'Missing'}},404);
+    if(receipt==='down')return new Response('Gateway',{status:502});
+    return J({status:'committed',result});
+  }
+  read.push([path,o.method,o.headers.has('If-None-Match')]);
+  return down?new Response('Gateway',{status:502}):J({workspace:{id:'A',revision}});
+};
+const submit=(client=api)=>(
+  method==='manual'?client.command('shift.action',{workspace_id:'A',shift_ids:['s1'],action:'cancel',reason:'Synthetic reason'},undefined,7)
+  :method==='command'?client.command('workspace.reconcile_closures',{workspace_id:'A'},'A',7)
+  :client.reconcileClosures('A',new URLSearchParams({expected_revision:'7',reason:'Synthetic reason'}))
+).then(()=>'saved',e=>e.code);
+const held=()=>api.stepSaveBlock('A')?.kind??null;
+virtualClock=true;
+"""
+
+
+@pytest.mark.parametrize('method', ['policy', 'manual', 'command'])
+@pytest.mark.parametrize('failure', ['lost', 'html', 'timeout'])
+def test_after_commit_checks_only_and_announces_once_when_readback_catches_up(client_modules, method, failure):
+    got = run_api(client_modules, f"const method='{method}';" + CLOSURE + f"reply='{failure}';" + r"""
+const first=await submit(),before=held();receipt='committed';reply='ok';
+const early=await api.settleUnconfirmed();api.clearUnconfirmedSave('A');
+const pending=held(),again=await submit();revision=8;down=true;
+const unavailable=await api.settleUnconfirmed(),still=held();down=false;
+const confirmed=await api.settleUnconfirmed();await api.settleUnconfirmed();
+const afterCheck=await submit();
+console.log(JSON.stringify({first,before,early,pending,again,unavailable,still,confirmed,afterCheck,after:held(),saved,
+  posts:sent.length,asked,read,own:api.ownChange({command:sent[0]})}));
+""")
+    assert got['first'] == got['again'] == 'SAVE_UNCONFIRMED'
+    assert got['before'] == got['pending'] == got['still'] == 'unconfirmed'
+    assert got['early'] == got['unavailable'] == {'saved': 0, 'unsaved': 0}
+    assert got['confirmed'] == {'saved': 1, 'unsaved': 0}
+    assert got['after'] is None and got['own'] and got['afterCheck'] == 'saved'
+    assert got['posts'] == 1 and got['saved'] == [[True, True, 8]]
+    assert got['asked'] and all(got['asked'])
+    assert got['read'] and all(row == ['/api/workspaces/A?view=compact', 'GET', False] for row in got['read'])
+
+
+@pytest.mark.parametrize('method', ['policy', 'manual', 'command'])
+def test_before_commit_only_an_explicit_retry_after_both_checks_can_send_the_same_key(client_modules, method):
+    got = run_api(client_modules, f"const method='{method}';" + CLOSURE + r"""
+const first=submit(),duplicate=submit();const pair=await Promise.all([first,duplicate]);
+const early=await api.settleUnconfirmed();clock+=api.SAVE_TIMEOUT_MS;
+receipt='down';const unknown=await api.settleUnconfirmed();api.clearUnconfirmedSave('A');
+const still=held();receipt='missing';down=true;const incomplete=await api.settleUnconfirmed();
+down=false;const checked=await api.settleUnconfirmed(),before=sent.length;reply='ok';
+const retry=await submit();
+console.log(JSON.stringify({pair,early,unknown,still,incomplete,checked,before,retry,after:held(),posts:sent.length,
+  keys:new Set(sent).size,saved,privateDataStored:[...store.values()].some(v=>v.includes('Synthetic reason'))}));
+""")
+    assert got['pair'] == ['SAVE_UNCONFIRMED', 'SAVE_IN_PROGRESS']
+    assert got['early'] == got['unknown'] == got['incomplete'] == {'saved': 0, 'unsaved': 0}
+    assert got['still'] == 'unconfirmed' and got['before'] == 1
+    assert got['checked'] == {'saved': 0, 'unsaved': 1}
+    assert got['retry'] == 'saved' and got['after'] is None
+    assert got['posts'] == 2 and got['keys'] == 1 and not got['privateDataStored']
+    assert got['saved'] == [[True, False, 8]]
+
+
+def test_closure_preview_retry_is_read_only_and_a_lost_save_only_offers_a_check(client_modules):
+    from .test_client_read_recovery import run
+
+    run(client_modules, r"""
+const cp=await mod('closure_proposal.js');
+const writes=[],reads=[],buttons=()=>Array.from(document.body.querySelectorAll('button'));
+const find=label=>buttons().find(b=>b.textContent===label);
+globalThis.fetch=async(path,o)=>{
+  if(o.method==='POST'){
+    writes.push(path);
+    return new Response('Lost',{status:502});
+  }
+  reads.push(path);
+  if(reads.length===1)return new Response(JSON.stringify({error:{code:'DATABASE_READ_TIMEOUT',message:'Busy'}}),{status:503});
+  return json({ends_on:'2026-10-10',sessions:[{
+    shift_id:'s1',start:'2026-10-04T08:00:00Z',end:'2026-10-04T12:00:00Z',
+    service_ids:[],assignment_type_id:'ty1',location_id:'loc1',away:[],
+    required_by:[],selected:true,closure_allowed:true,auto_close_eligible:true,
+  }]});
+};
+cp.closureProposalPanel(ctx,{id:'w1',revision:7,status:'draft',starts_on:'2026-10-04',ends_on:'2026-10-10'},()=>null);
+await settle();
+assert.equal(reads.length,1);assert.ok(!find('Apply policy closures'));
+find('Retry').click();await settle();
+assert.equal(reads.length,2);assert.equal(reads[0],reads[1]);assert.deepEqual(writes,[]);
+const apply=find('Apply policy closures');
+apply.click();apply.click();
+await until(()=>find('Check the rota'));
+assert.match(document.body.textContent,/Couldn’t confirm/);
+assert.ok(!find('Apply policy closures')&&!find('Close 1 session'));
+let checks=0;window.addEventListener('rota-recheck',()=>checks++);
+find('Check the rota').click();await settle();
+assert.equal(checks,1);assert.equal(writes.length,1);
+""")
+
+
+def test_gateway_replies_for_read_only_checks_are_never_success_or_writes(client_modules):
+    got = run_api(client_modules, r"""
+const calls=[],failed=[];
+globalThis.fetch=async(path,o)=>{
+  calls.push([path,o.method||'GET']);
+  return new Response('<html>Gateway</html>',{status:502});
+};
+for(const path of ['/health/live','/api/workspaces/A/quotas?format=json','/api/catalogues?include=policies'])
+  await api.get(path,{fresh:true}).catch(e=>failed.push([e.status,e.code]));
+console.log(JSON.stringify({calls,failed,held:api.stepSaveBlock('A')}));
+""")
+    assert got['calls'] == [[path, 'GET'] for path in
+                            ['/health/live', '/api/workspaces/A/quotas?format=json', '/api/catalogues?include=policies']]
+    assert got['failed'] == [[502, 'UNEXPECTED_RESPONSE']] * 3 and got['held'] is None
+
+
+def test_reloaded_tab_checks_its_original_key_without_posting_again(client_modules):
+    got = run_api(client_modules, f"const url={(client_modules / 'api.js').as_uri()!r},method='policy';" + CLOSURE + r"""
+await submit();const privateDataStored=[...store.values()].some(v=>v.includes('Synthetic reason'));
+const reloaded=await import(url+'?reload');
+reply='ok';receipt='committed';revision=8;
+const outcome=await submit(reloaded),found=await reloaded.settleUnconfirmed();
+console.log(JSON.stringify({outcome,found,privateDataStored,posts:sent.length,asked,saved}));
+""")
+    assert got == {'outcome': 'SAVE_UNCONFIRMED', 'found': {'saved': 1, 'unsaved': 0}, 'privateDataStored': False,
+                   'posts': 1, 'asked': [True], 'saved': [[True, True, 8]]}
+
+
+def test_closure_refusal_does_not_leave_a_hold_or_replay_the_write(client_modules):
+    got = run_api(client_modules, "const method='policy';" + CLOSURE + r"""
+reply='refused';const outcome=await submit();
+console.log(JSON.stringify({outcome,held:held(),posts:sent.length,asked,saved}));
+""")
+    assert got == {'outcome': 'INVALID_PERIOD', 'held': None, 'posts': 1, 'asked': [], 'saved': []}
+
+
+def test_reopen_and_review_are_visible_even_without_sessions_to_close(client_modules):
+    from .test_client_read_recovery import run
+
+    run(client_modules, r"""
+const cp=await mod('closure_proposal.js'),writes=[];
+const preview={ends_on:'2026-10-10',sessions:[],closure_review_shift_ids:['s2']};
+globalThis.fetch=async(path,o)=>{
+  if(o.method!=='POST')return json(preview);
+  writes.push(path);
+  return json({workspace:{id:'w1',revision:8},reopened_shift_ids:['s1'],closure_review_shift_ids:['s2']});
+};
+const open=async()=>{
+  cp.closureProposalPanel(ctx,{id:'w1',revision:7,status:'draft',starts_on:'2026-10-04',ends_on:'2026-10-10'},()=>null);
+  await settle();
+};
+const apply=()=>Array.from(document.body.querySelectorAll('button')).find(b=>b.textContent==='Apply closure policy');
+await open();assert.match(document.body.textContent,/Review 1 session on the rota/);
+assert.ok(!apply());assert.deepEqual(writes,[]);
+preview.reopen_shift_ids=['s1'];await open();
+assert.match(document.body.textContent,/1 session to reopen/);
+assert.doesNotMatch(document.body.textContent,/No session in this period|Close 0 sessions/);
+apply().click();await until(()=>writes.length===1);
+assert.match(writes[0],/reconcile-closures\?expected_revision=7/);
+assert.doesNotMatch(writes[0],/reason=/);
+for(const prefix of ['','auto_']){
+  const r={[prefix+'reopened_shift_ids']:['s1'],[prefix+'closure_review_shift_ids']:['s2']};
+  assert.deepEqual(cp.closureNotice(r),{words:'1 session reopened · Review 1 session on the rota',tone:'warning'});
+  r[prefix+'closed_shift_ids']=['s3','s4'];
+  assert.match(cp.closureNotice(r).words,/^2 sessions closed · 1 session reopened/);
+}
+assert.equal(cp.closureNotice({}),null);
+""")
+
+
+def test_a_check_started_before_another_press_cannot_clear_the_pending_closure(client_modules):
+    got = run_api(client_modules, "const method='policy';" + CLOSURE + r"""
+await submit();revision=8;
+let release;const serve=fetch;
+globalThis.fetch=(path,options)=>path.endsWith('view=compact')
+  ?new Promise(done=>{release=()=>done(serve(path,options));}):serve(path,options);
+const first=api.settleUnconfirmed();
+const repeated=await submit();release();const older=await first,still=held();
+globalThis.fetch=serve;
+const later=await api.settleUnconfirmed();
+console.log(JSON.stringify({repeated,older,still,later,after:held(),posts:sent.length}));
+""")
+    assert got == {'repeated': 'SAVE_UNCONFIRMED', 'older': {'saved': 0, 'unsaved': 0}, 'still': 'unconfirmed',
+                   'later': {'saved': 0, 'unsaved': 1}, 'after': None, 'posts': 1}

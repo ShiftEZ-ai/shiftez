@@ -709,9 +709,9 @@ globalThis.fetch=async(p,o)=>String(p).includes('reconcile-closures')
   ? new Promise(r=>held.push(()=>r(J({workspace:{id:'A',revision:2}}))))
   : J({identity_id:'me'});
 const save=api.request('/api/workspaces/A/reconcile-closures?expected_revision=1',{method:'POST',body:'{}'});
-await Promise.resolve();
 const blocked=api.command('workspace.submit',{reason:'x'},'A',1).catch(e=>e.code);
 const before=[api.ownSavingNow(),api.stepSaveBlock('A')?.kind,await blocked];
+await until('closure sent',()=>held.length);
 held.splice(0).forEach(f=>f()); await save;
 console.log(JSON.stringify({before,after:[api.ownSavingNow(),api.stepSaveBlock('A')]}));
 ''')
@@ -1061,6 +1061,7 @@ globalThis.fetch=(p,o)=>{sent=o.headers.get('Idempotency-Key');return new Promis
 window.addEventListener('rota-saved',e=>{const d=e.detail;
   seen.push([d.key===sent,d.activity,d.result.inputs_moved,d.rotas,d.replayed,api.ownChange({command:d.key})]);});
 const save=api.reconcileClosures('A',new URLSearchParams({expected_revision:'1'}));
+await until('closure sent',()=>answer);
 const during=[api.savingNow(),api.ownChange({command:sent})];answer();await save;
 console.log(JSON.stringify({length:sent?.length,during,seen,after:api.savingNow()}));
 """)

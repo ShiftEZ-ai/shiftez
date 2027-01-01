@@ -121,7 +121,7 @@ import type {YearDays} from './schedule_year.js';
 import {totalsOf,totalName,totalChoices,quotaMeasure,indexQuotas} from './planner_totals.js';
 import {mayDecide} from './independence.js';
 import {type ProfileParts} from './person_profile.js';
-import {CLOSE_AWAY_LABEL,CLOSE_AWAY_PUBLISHED} from './closure_proposal.js';
+import {CLOSE_AWAY_LABEL,CLOSE_AWAY_PUBLISHED,closureNotice} from './closure_proposal.js';
 import {type Target as RuleTarget,type RuleMap,type MapRule} from './planner_rules.js';
 import {nextTryDue,noteRunAnswer,runHandedOver,runSilent,runSilentWords,runWaits,runWaitsWords} from './run_watch.js';
 import {decidesStep,notDecider} from './review_facts.js';
@@ -732,6 +732,13 @@ window.addEventListener('rota-saved',e=>{const {kind,payload,result,replayed}=(e
   if(kind!=='shift.update'||replayed||!payload)return;
   const rota=String(result?.workspace?.id||payload?.workspace_id||'');
   if(rota)confirmSaving(rota,payload,id=>(scheduleCache.drafts.get(rota)?.shifts as Row[]|undefined)?.find(s=>String(s.id)===id));});
+// A confirmed receipt reports the same changes as an immediate reply, including pre-generation reconciliation.
+window.addEventListener('rota-saved',e=>{
+  const {kind,result}=(e as CustomEvent).detail||{};
+  if(!result||kind!=='workspace.reconcile_closures'&&kind!=='job.create')return;
+  const notice=closureNotice(result);
+  if(notice)notify(notice.words,notice.tone);
+});
 // Session saves use the same must-fix total as the Fix list and footer.
 window.addEventListener('rota-saved',e=>{
   const {kind,result}=(e as CustomEvent).detail||{};

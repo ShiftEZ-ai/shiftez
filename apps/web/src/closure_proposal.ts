@@ -5,7 +5,7 @@
 import {el,area,field,button,badge,icon,plural,readFailed,table,checkTarget,armed,disabledWhy,inlineCheck,formatDay,formatTime,labelOf} from './dom.js';
 import {dateRange,dateValue,lastDayIncluded,setDateValue,lastIncludedDate} from './date_picker.js';
 import {dockPanel} from './side_panel.js';
-import {get,reconcileClosures,command,UnavailableChange} from './api.js';
+import {get,reconcileClosures,command,UnavailableChange,ApiError,ownUnconfirmedNow,UNCONFIRMED_MESSAGE} from './api.js';
 import {fullNameOf} from './person_label.js';
 import {awayReason,type AwayPerson} from './planner_logic.js';
 import {checkTree} from './check_tree.js';
@@ -15,6 +15,20 @@ import type {Row} from './types.js';
 
 export const CLOSE_AWAY_LABEL='Close sessions whose usual people are away';
 export const CLOSE_AWAY_PUBLISHED='Closing published sessions is an amendment: open a draft first.';
+
+type ClosureResult={
+  closed_shift_ids?:string[];reopened_shift_ids?:string[];closure_review_shift_ids?:string[];
+  auto_closed_shift_ids?:string[];auto_reopened_shift_ids?:string[];auto_closure_review_shift_ids?:string[];
+};
+/** Explicit reconciliation and generation can each change the draft, including reopening only. */
+export function closureNotice(result:ClosureResult){
+  const closed=result.closed_shift_ids?.length||result.auto_closed_shift_ids?.length;
+  const reopened=result.reopened_shift_ids?.length||result.auto_reopened_shift_ids?.length;
+  const review=result.closure_review_shift_ids?.length||result.auto_closure_review_shift_ids?.length;
+  const words=[closed&&`${plural(closed,'session')} closed`,reopened&&`${plural(reopened,'session')} reopened`,
+    review&&`Review ${plural(review,'session')} on the rota`].filter(Boolean).join(' · ');
+  return words?{words,tone:review?'warning':'success'}:null;
+}
 
 type Line={kind:string;rule_id:string|null;name:string;line:number|null;minimum:number;pooled:boolean};
 type Proposed=Pick<ScheduleSession,'start'|'end'|'service_ids'|'assignment_type_id'|'location_id'>&{
@@ -45,16 +59,40 @@ export function closureProposalPanel(ctx:Context,w:Row,focusBack:()=>HTMLElement
     const from=field('From','date',String(w.starts_on),{required:true,min:String(w.starts_on),max:last});
     const until=field('Until (included)','date',String(w.ends_on),{required:true,min:String(w.starts_on),max:last});lastDayIncluded(until.input);
     const status=el('p',{class:'muted',role:'status','aria-live':'polite'}),list=el('div',{});
-    const reason=area('Reason','Usual people away',2);
+    const defaultReason='Usual people away',reason=area('Reason',defaultReason,2);
     reason.input.required=true;reason.input.minLength=REASON_LIMITS.min;reason.input.maxLength=REASON_LIMITS.max;
     inlineCheck(reason,()=>{const v=reason.input.value.trim();return !v?'Give a reason.':v.length<REASON_LIMITS.min?`Give a reason (${REASON_LIMITS.min} characters or more).`:'';});
     const warning=el('p',{id:'close-away-warning'}),actions=el('div',{class:'actions'});
     const foot=el('div',{class:'bulk-foot'},el('div',{class:'grow'},reason.wrap,warning,actions));
-    body.append(dateRange('Period',from,until),status,list,foot);
+    const policy=el('div',{class:'actions','aria-live':'polite'});policy.hidden=true;
+    body.append(dateRange('Period',from,until),status,policy,list,foot);
+    const isDraft=w.status==null||w.status==='draft';
+    let reopen=0,review=0;
     let rows:Proposed[]=[],filter:''|'ready'|'required'='',serial=0,applying=false,refused='';
     const ticked=new Set<string>();
     const required=(r:Proposed)=>r.required_by.length>0;
+    // Keep a lost answer out of the write path, including after a date or selection change.
+    let uncertain=ownUnconfirmedNow(w.id);
+    async function apply(save:()=>Promise<unknown>){
+      if(applying||uncertain||refused)return;
+      applying=true;drawSelection();
+      try{await save();}
+      catch(e){
+        if(e instanceof ApiError&&e.code==='SAVE_UNCONFIRMED'){uncertain=true;return;}
+        if(e instanceof UnavailableChange)refused=e.message;
+        throw e;
+      }finally{applying=false;drawSelection();}
+      close();await ctx.refresh();focusBack()?.focus();
+    }
     function drawSelection(){
+      if(uncertain){
+        status.textContent=UNCONFIRMED_MESSAGE;
+        body.replaceChildren(status,actions);
+        actions.replaceChildren(button('Check the rota',()=>{
+          close();window.dispatchEvent(new CustomEvent('rota-recheck'));
+        },'secondary'));
+        return;
+      }
       const n=ticked.size,count=plural(n,'session'),kept=rows.filter(r=>ticked.has(r.shift_id)&&required(r));
       const lines=kept.flatMap(r=>r.required_by);
       const words=[
@@ -69,40 +107,29 @@ export function closureProposalPanel(ctx:Context,w:Row,focusBack:()=>HTMLElement
       }
       warning.textContent=words;warning.hidden=!words;
       const go=button(`Close ${count}`,async()=>{
-        if(applying||!reason.input.reportValidity())return;
-        applying=true;
-        try{await command('shift.action',{workspace_id:w.id,shift_ids:[...ticked],action:'cancel',reason:reason.input.value.trim()},undefined,w.revision);}
-        // Held until the sessions are read again: the refused change is never sent twice.
-        catch(e){if(e instanceof UnavailableChange)refused=e.message;throw e;}
-        finally{applying=false;drawSelection();}
-        close();await ctx.refresh();focusBack()?.focus();
+        if(!reason.input.reportValidity())return;
+        await apply(()=>command('shift.action',{workspace_id:w.id,shift_ids:[...ticked],action:'cancel',reason:reason.input.value.trim()},undefined,w.revision));
       },'primary',words?{'aria-describedby':warning.id}:{});
       // An empty reason is said on its field (inlineCheck) and holds the primary.
       disabledWhy(go,applying?'Closing sessions…':refused?refused:!n?'Tick at least one session.':reason.input.validationMessage?'Give a reason.':'');
       armed(go,`Confirm close ${count}?`);
-      const isDraft=w.status==null||w.status==='draft';
-      const autoEligible=isDraft?rows.filter(r=>r.auto_close_eligible===true):[];
-      const reconcile=autoEligible.length?button('Apply policy closures',async()=>{
-        if(applying)return;
-        applying=true;drawSelection();
-        try{
-          const params=new URLSearchParams({
-            expected_revision:String(w.revision),
-            starts_on:dateValue(from.input),
-            ends_on:dateValue(until.input),
-          });
-          const why=reason.input.value.trim();
-          if(why.length>=REASON_LIMITS.min)params.set('reason',why);
-          await reconcileClosures(String(w.id),params);
-        }catch(e){if(e instanceof UnavailableChange)refused=e.message;throw e;}
-        finally{applying=false;drawSelection();}
-        close();await ctx.refresh();focusBack()?.focus();
-      },'secondary'):null;
+      const autoEligible=isDraft&&rows.some(r=>r.auto_close_eligible===true);
+      const reconcile=autoEligible||reopen?button(reopen?'Apply closure policy':'Apply policy closures',()=>apply(()=>{
+        const params=new URLSearchParams({
+          expected_revision:String(w.revision),
+          starts_on:dateValue(from.input),
+          ends_on:dateValue(until.input),
+        });
+        const why=reason.input.value.trim();
+        if(why.length>=REASON_LIMITS.min&&!(reopen&&why===defaultReason))params.set('reason',why);
+        return reconcileClosures(String(w.id),params);
+      }),'secondary'):null;
       if(reconcile)disabledWhy(reconcile,applying?'Applying policy closures…':refused?refused:'');
-      actions.replaceChildren(go,...(reconcile?[reconcile]:[]));
+      foot.hidden=!rows.length&&!reconcile;
+      actions.replaceChildren(...(rows.length?[go]:[]),...(reconcile?[reconcile]:[]));
     }
     function draw(){
-      if(!rows.length){status.textContent='No session in this period has every usual person away.';list.replaceChildren();drawSelection();return;}
+      if(!rows.length){status.textContent=reopen||review?'':'No session in this period has every usual person away.';list.replaceChildren();drawSelection();return;}
       const ready=rows.filter(r=>!required(r)),kept=rows.filter(required);
       const tile=(key:'ready'|'required',label:string,count:number,glyph:'check'|'alert',tone:string)=>{
         const b=el('button',{type:'button',class:`bulk-tile ${tone}`,'aria-pressed':String(filter===key)},icon(glyph),el('strong',{},String(count)),el('span',{},label));
@@ -130,7 +157,8 @@ export function closureProposalPanel(ctx:Context,w:Row,focusBack:()=>HTMLElement
       drawSelection();
     }
     async function read(){
-      const mine=++serial;rows=[];refused='';ticked.clear();list.replaceChildren();drawSelection();
+      if(uncertain){drawSelection();return;}
+      const mine=++serial;rows=[];reopen=review=0;policy.hidden=true;policy.replaceChildren();refused='';ticked.clear();list.replaceChildren();drawSelection();
       const a=dateValue(from.input),b=dateValue(until.input);
       if(!from.input.checkValidity()||!until.input.checkValidity()||a>=b){
         status.textContent='Choose a period within the draft.';return;
@@ -138,14 +166,21 @@ export function closureProposalPanel(ctx:Context,w:Row,focusBack:()=>HTMLElement
       status.textContent='Reading sessions…';
       try{
         const whole=a===w.starts_on&&b===w.ends_on;
-        const value=await get<{ends_on:string;sessions:Proposed[]}>(`/api/workspaces/${encodeURIComponent(String(w.id))}/closure-proposal?starts_on=${encodeURIComponent(a)}&ends_on=${encodeURIComponent(b)}`,{fresh:true});
-        if(mine!==serial)return;
+        const value=await get<{ends_on:string;sessions:Proposed[];reopen_shift_ids?:string[];closure_review_shift_ids?:string[]}>(`/api/workspaces/${encodeURIComponent(String(w.id))}/closure-proposal?starts_on=${encodeURIComponent(a)}&ends_on=${encodeURIComponent(b)}`,{fresh:true});
+        if(mine!==serial||uncertain)return;
         if(whole&&value.ends_on<w.ends_on){
           from.input.max=until.input.max=lastIncludedDate(value.ends_on);
           setDateValue(until.input,value.ends_on);until.input.dispatchEvent(new Event('input'));
         }
+        if(isDraft){
+          reopen=value.reopen_shift_ids?.length||0;
+          review=value.closure_review_shift_ids?.length||0;
+          policy.hidden=!reopen&&!review;
+          if(reopen)policy.append(badge(`${plural(reopen,'session')} to reopen`,'info'));
+          if(review)policy.append(badge(`Review ${plural(review,'session')} on the rota`,'warn'));
+        }
         rows=value.sessions;for(const r of rows)if(r.selected&&r.closure_allowed!==false&&!required(r))ticked.add(r.shift_id);draw();
-      }catch(e){if(mine!==serial)return;status.textContent='';list.replaceChildren(readFailed('sessions',e,()=>void read()));}
+      }catch(e){if(mine!==serial||uncertain)return;status.textContent='';list.replaceChildren(readFailed('sessions',e,()=>void read()));}
     }
     // Select all dispatches a change for each checkbox. Draw once after the whole selection has changed.
     let drawing=false;

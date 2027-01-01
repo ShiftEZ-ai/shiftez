@@ -6134,7 +6134,7 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
         scheduleExport=()=>({sessions:pUnfiltered,leavePartial:false,current_input_revision:shown.current_input_revision,current_availability_revision:shown.current_availability_revision,
           title:pActiveView()?.name||(tabs&&tabs.view.layout===tabs.store.view.layout?tabs.store.meta.name:'')||SCHED_VIEWS.find(v=>v.key===schedView)!.label,
           period:periodLabel(exportSpan?period.days.length===1?'day':'custom':rangeNow(),period),department:me!.department.name,
-          status:`${w.name} · ${stageName(w.status)}`,draft:true,by:me!.display_name,draft_name:String(w.name),check:!scope.hidePlanningBadges?checkWorth(hasCheck(draftData.workspace),paperFresh):'',
+          status:`${w.name} · ${stageName(w.status)}`,draft:true,workspace_id:w.id,by:me!.display_name,draft_name:String(w.name),check:!scope.hidePlanningBadges?checkWorth(hasCheck(draftData.workspace),paperFresh):'',
           ...pLeftNow(),revision:w.revision,quotas:w.validation?.quota_report?{rows:w.validation.quota_report.rows as QuotaRow[],rota:w}:undefined,
           view:document.getElementById('schedule-view')!,data:pExportPrintData??=(pBuildPrint?.()),schedule:undefined,viewLayout:undefined});
         scheduleExport.planner=planner;
@@ -6318,7 +6318,7 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
   scheduleExport=()=>({sessions:drawnSessions,leavePartial,current_input_revision:shown.current_input_revision,current_availability_revision:shown.current_availability_revision,
     // A tab that came with the product is named as it is, unless the export draws another layout.
     title:activeView()?.name||(tabs&&tabs.view.layout===tabs.store.view.layout?tabs.store.meta.name:'')||SCHED_VIEWS.find(v=>v.key===schedView)!.label,period:periodLabel(exportSpan?period.days.length===1?'day':'custom':rangeNow(),period),department:me!.department.name,
-    status:w?`${w.name} · ${stageName(w.status)}`:source?`Published version ${source.publication.sequence}${publishedVersionState({current:source.publication.current,archived:source.publication.archived})==='archived'?' · archived':source.publication.current?'':' · superseded'}`:'Published',draft:!!w,by:me!.display_name,
+    status:w?`${w.name} · ${stageName(w.status)}`:source?`Published version ${source.publication.sequence}${publishedVersionState({current:source.publication.current,archived:source.publication.archived})==='archived'?' · archived':source.publication.current?'':' · superseded'}`:'Published',draft:!!w,workspace_id:w?.id,by:me!.display_name,
     ...(w?{draft_name:String(w.name),check:draftData&&!scope.hidePlanningBadges?checkWorth(hasCheck(draftData.workspace),paperFresh):''}:paperFresh?{}:{check:PUBLICATION_CHECK}),
     ...leftNow(),revision:w?w.revision:source?Number(source.publication.sequence):undefined,
     quotas:w?.validation?.quota_report?{rows:w.validation.quota_report.rows as QuotaRow[],rota:w}:undefined,view:document.getElementById('schedule-view')!,data:exportPrintData??=(buildExportPrintData?.()),schedule:exportSchedule,

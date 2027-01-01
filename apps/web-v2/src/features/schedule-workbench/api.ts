@@ -233,9 +233,9 @@ export async function recordSchedulePrint(snapshot: ScheduleSnapshot, view: stri
   };
   if (generation !== getSessionGeneration()) return false;
   await request<void>("/api/exports/record", {
-    method: "POST", body: JSON.stringify(receipt),
+    method: "POST", redirect: "error", body: JSON.stringify(receipt),
     headers: { "Content-Type": "application/json", "X-Export-Idempotency-Key": crypto.randomUUID() },
-  });
+  }, 204);
   return generation === getSessionGeneration();
 }
 

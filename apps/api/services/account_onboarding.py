@@ -114,24 +114,16 @@ def preview(db, actor, value, settings):
             "ledger": ledger, "counts": counts(ledger)}
 
 
-def apply(engine, settings, token, csrf, value, correlation_id):
+def apply(engine, settings, token, csrf, value, correlation_id, download_format, session_id):
     with transaction(engine) as db:
-        actor = authenticate(db, token, csrf, write=True, settings=settings)
+        actor = authenticate(db, token, csrf, write=True, settings=settings, expected_session_id=session_id)
         labels, ledger = plan(db, actor, value.rows, settings)
     require(value.expected_fingerprint == fingerprint(actor, value, labels, ledger), "STALE_PREVIEW",
             "The selection or its account checks changed. Preview staff onboarding again.", 409,
             {"ledger": ledger, "counts": counts(ledger)})
     invitations = []
-    def export_invitations():
-        totals = counts(ledger)
-        if invitations:
-            retry_write(organisation_engine(engine, actor.organisation_id), lambda db: audit_log.record_export(
-                db, actor, correlation_id, 'account_invitations', value.expected_fingerprint, 'json', len(invitations),
-                truncated=bool(totals['ready'] or totals['stopped'] or totals['conflict']), privacy_mode='restricted'),
-                serialize=False)
-        return {"ledger": ledger, "counts": totals, "invitations": invitations}
     if counts(ledger)["conflict"]:
-        return export_invitations()
+        return {"ledger": ledger, "counts": counts(ledger), "invitations": invitations}
 
     for row in value.rows:
         person_id = row.person_id
@@ -171,4 +163,19 @@ def apply(engine, settings, token, csrf, value, correlation_id):
         else:
             ledger[person_id] = {"status": "conflict", "code": "INVITATION_RECEIPT_STALE"}
             break
-    return export_invitations()
+    totals = counts(ledger)
+    result = {"ledger": ledger, "counts": totals, "invitations": invitations}
+    if not invitations:
+        return result
+
+    def release(db):
+        current = authenticate(db, token, csrf, write=True, settings=settings, expected_session_id=actor.session_id)
+        require_role(current, "admin")
+        require(current.department_id == actor.department_id, "ONBOARDING_SCOPE_CHANGED",
+                "The signed-in department changed. Preview again.", 403)
+        audit_log.record_export(db, current, correlation_id, 'account_invitations', value.expected_fingerprint,
+                                download_format, len(invitations), privacy_mode='restricted',
+                                truncated=bool(totals['ready'] or totals['stopped'] or totals['conflict']))
+        return result
+
+    return retry_write(organisation_engine(engine, actor.organisation_id), release, serialize=False)

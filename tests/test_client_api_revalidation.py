@@ -417,3 +417,42 @@ def test_the_question_whether_the_session_holds_is_no_use_of_it(client_modules):
     out = subprocess.run(['node', '--input-type=module', '-e', script], capture_output=True, text=True, timeout=15)
     assert out.returncode == 0, out.stderr
     assert json.loads(out.stdout) == {'seen': [False, True, False, False, None, None, None, None], 'asked': ['/auth/session,HEAD,original-session']}
+
+
+@pytest.mark.parametrize('case', ['login', 'redirect', 'replaced', 'rotated', 'unbound'])
+def test_export_requires_a_bound_session_and_direct_receipt(client_modules, case):
+    from .test_client_staff_states import node
+
+    outcome, sent = node(client_modules, 'api.js', f"""await (async()=>{{
+      const scenario='{case}',sent=[],session={{'X-Session-Id':'original'}};
+      globalThis.window=new EventTarget();document.cookie='rota_csrf=first';
+      globalThis.fetch=async(path,{{headers}})=>{{
+        if(path==='/api/me')return new Response('{{}}',{{headers:session}});
+        if(path==='/auth/session')return new Response(null,{{status:204,headers:scenario==='rotated'?session:{{'X-Session-Id':'new'}}}});
+        const bound=headers.get('X-Session-Id');
+        sent.push([bound,headers.get('X-CSRF-Token'),headers.get('X-Export-Idempotency-Key')]);
+        if(scenario==='login')return new Response('<html>Sign in</html>',{{headers:{{'Content-Type':'text/html'}}}});
+        if(scenario==='redirect')return Object.defineProperty(new Response(null,{{status:204}}),'redirected',{{value:true}});
+        if(scenario==='replaced'&&bound==='original')return Response.json({{error:{{code:'SESSION_EXPIRED'}}}},{{status:401}});
+        if(scenario==='rotated'&&sent.length===1){{
+          document.cookie='rota_csrf=second';
+          return Response.json({{error:{{code:'CSRF_FAILED'}}}},{{status:403}});
+        }}
+        return new Response(null,{{status:204}});
+      }};
+      if(scenario!=='unbound')await m.request('/api/me');
+      if(scenario==='replaced')document.cookie='rota_csrf=second';
+      const outcome=await m.recordExport({{collection:'schedule',format:'pdf',row_count:1,truncated:false}},{{}})
+        .then(()=>'released',e=>e.code);
+      return [outcome,sent];
+    }})()""")
+    if case == 'unbound':
+        assert outcome == 'SESSION_CHANGED' and not sent
+        return
+    key = sent[0][2]
+    assert key and sent[0][0] == 'original'
+    if case == 'rotated':
+        assert outcome == 'released' and sent == [['original', 'first', key], ['original', 'second', key]]
+    else:
+        assert len(sent) == 1
+        assert outcome == ('SESSION_EXPIRED' if case == 'replaced' else 'UNEXPECTED_RESPONSE')

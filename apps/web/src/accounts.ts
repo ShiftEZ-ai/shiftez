@@ -2,7 +2,7 @@
  *  invitation, one-time link and session-limit dialogs (Access & roles). Passwords only ever go to the API. */
 import {signedOutCard,collator,el,field,area,check,multi,button,note,formDialog,showDialog,notify,formatDate,type Choice,CAPABILITY,roleForCapability,armed,badge,bidi,plural,type Tone,download as save,syncProblem,validationSummary} from './dom.js';
 import {documentTitle} from './brand.js';
-import {request,command,ApiError,recordExport} from './api.js';
+import {request,command,ApiError} from './api.js';
 import {dataTable} from './table_view.js';
 import {dockPanel} from './side_panel.js';
 import {personName,nameText} from './person_label.js';
@@ -193,7 +193,17 @@ type Ledger=Record<string,{status:string;code?:string}>;
 type Counts={ready:number;already_linked:number;created:number;conflict:number;stopped:number};
 type Preview={expected_fingerprint:string;people:Record<string,string>;ledger:Ledger;counts:Counts};
 type Applied={ledger:Ledger;counts:Counts;invitations:Invitation[]};
-const post=<T>(path:string,body:AccountOnboarding|AccountOnboardingApply)=>request<T>(path,{method:'POST',body:JSON.stringify(body)});
+const post=<T>(path:string,body:AccountOnboarding)=>request<T>(path,{method:'POST',body:JSON.stringify(body)});
+
+export async function applyInvitations(value:AccountOnboardingApply,signInNames:ReadonlyMap<string,string>,download=save){
+  // Apply records this file before releasing the one-time links. A replay cannot retrieve them.
+  const done=await request<Applied>('/api/account-onboarding/apply?download_format=csv',{
+    method:'POST',bindSession:true,redirect:'error',body:JSON.stringify(value)})
+    .catch((e:unknown)=>{if(e instanceof ApiError&&e.code==='STALE_PREVIEW')return null;throw e;});
+  if(!done)return null;
+  if(done.invitations.length)download(new Blob([invitationsCsv(done.invitations,signInNames)],{type:'text/csv'}),'staff-invitations.csv');
+  return {ledger:done.ledger,counts:done.counts,downloaded:done.invitations.length};
+}
 
 /** Onboard staff (Access & roles): pick people without a sign-in, preview who gets an account, create them with a
  *  same-button confirm, and save their one-time links once as a file. The links are never drawn, stored or logged. */
@@ -226,25 +236,16 @@ export function onboardingPanel(people:Row[],linked:Set<string>,refresh:(quiet?:
       const view=await post<Preview>('/api/account-onboarding/preview',selection),c=view.counts;
       const signInNames=new Map(selection.rows.filter(r=>Object.hasOwn(view.people,r.person_id)).map(r=>[r.person_id,r.username]));
       const create=c.ready&&!c.conflict?armed(button(`Create ${plural(c.ready,'account')}`,async()=>{
-        const done=await post<Applied>('/api/account-onboarding/apply',{...selection,expected_fingerprint:view.expected_fingerprint})
-          .catch((e:unknown)=>{if(e instanceof ApiError&&e.code==='STALE_PREVIEW')return null;throw e;});
+        const done=await applyInvitations({...selection,expected_fingerprint:view.expected_fingerprint},signInNames);
         if(!done){await review(selection,note('Accounts or people changed since this preview, so nothing was created. Check it again.','warning'));return;}
         changed=true;
-        // The links leave only as this file, once; nothing here keeps them.
-        if(done.invitations.length){
-          const csv=invitationsCsv(done.invitations,signInNames);
-          const {ready,conflict,stopped}=done.counts;
-          await recordExport({collection:'account_invitations',format:'csv',row_count:done.invitations.length,
-            truncated:!!(ready||conflict||stopped)},{fingerprint:view.expected_fingerprint});
-          save(new Blob([csv],{type:'text/csv'}),'staff-invitations.csv');
-        }
         const doneButton=button('Done',async()=>{
           changed=false;
           // Wait for Access, but leave a menu alone if the panel closes while the read is in flight.
           await refresh(true);
           if(body.isConnected)close();},'secondary');
         body.replaceChildren(el('div',{class:'import-head'},summary(done.counts),doneButton),
-          done.invitations.length?note(`Links downloaded for ${plural(done.invitations.length,'person','people')}.`,'success'):'',
+          done.downloaded?note(`Links downloaded for ${plural(done.downloaded,'person','people')}.`,'success'):'',
           outcome(view.people,done.ledger,signInNames));},'primary')):null;
       body.replaceChildren(el('div',{class:'import-head'},summary(c),el('div',{class:'actions'},button('Back',pick,'secondary'),...(create?[create]:[]))),said,
         c.conflict?note('Clear the people with a conflict, then preview again.','error'):'',outcome(view.people,view.ledger,signInNames));};

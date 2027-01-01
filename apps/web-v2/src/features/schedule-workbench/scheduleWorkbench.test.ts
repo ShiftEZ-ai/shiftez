@@ -60,7 +60,9 @@ describe("schedule workbench live contracts", () => {
   };
   it("requires a redacted receipt before printing the current view", async () => {
     const send = vi.fn().mockResolvedValueOnce(new Response(null, { status: 204 }))
-      .mockResolvedValueOnce(new Response(null, { status: 403 }));
+      .mockResolvedValueOnce(new Response(null, { status: 403 }))
+      .mockResolvedValueOnce(new Response("<html>Sign in</html>", { headers: { "Content-Type": "text/html" } }))
+      .mockResolvedValueOnce(Object.defineProperty(new Response(null, { status: 204 }), "redirected", { value: true }));
     vi.stubGlobal("fetch", send);
     try {
       const snapshot = normalizeWindow(window);
@@ -70,6 +72,9 @@ describe("schedule workbench live contracts", () => {
       expect(JSON.parse(init.body)).toEqual({ collection: "schedule", format: "pdf", workspace_id: "draft",
         team: true, row_count: 4, truncated: false, view_hash: expect.stringMatching(/^[a-f0-9]{64}$/) });
       await expect(recordSchedulePrint(snapshot, "week", "draft")).rejects.toMatchObject({status: 403});
+      for (const status of [200, 204]) {
+        await expect(recordSchedulePrint(snapshot, "week", "draft")).rejects.toMatchObject({status, code: "UNEXPECTED_RESPONSE"});
+      }
     } finally {
       vi.unstubAllGlobals();
     }

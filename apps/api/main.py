@@ -6504,13 +6504,18 @@ def create_app(settings: Settings | None = None, engine=None):
             return account_onboarding.preview(db, actor_for(request, db, write=True), value, settings)
 
     @app.post("/api/account-onboarding/apply")
-    def account_onboarding_apply(value: s.AccountOnboardingApply, request: Request):
+    def account_onboarding_apply(value: s.AccountOnboardingApply, request: Request,
+                                 download_format: Literal["json", "csv"] = "json"):
         """Apply a reviewed selection and download only the invitations issued by this request."""
         request.state.database.write_intent = True
         from .services import account_onboarding
         token, csrf = request.cookies.get(cookie_name), request.headers.get("x-csrf-token")
         limit_command_request(token, account=True)
-        result = account_onboarding.apply(engine, settings, token, csrf, value, request.state.correlation_id)
+        # A rate-limited CSV must fail before any one-time links are issued.
+        if download_format == "csv":
+            limit_exports(request)
+        result = account_onboarding.apply(engine, settings, token, csrf, value, request.state.correlation_id,
+                                          download_format, request.headers.get(session_header))
         request.state.session_authenticated = True
         return JSONResponse(result, headers={"Cache-Control": "private, no-store",
                                              "Content-Disposition": 'attachment; filename="staff-invitations.json"'})

@@ -167,13 +167,31 @@ def test_feedback_github_export_records_redacted_receipt(h):
     assert 'body' not in detail and report['id'] not in str(detail)
 
 
-def test_invitation_file_records_only_review_hash_and_count(h, tmp_path):
+@pytest.mark.parametrize("format", ["json", "csv"])
+def test_invitation_file_records_only_review_hash_and_count(h, tmp_path, format):
     h = with_users_file(h, tmp_path)
     value, _ = reviewed(h, payload(people(h, 1)))
-    response = h.client('admin').post(APPLY, json=value)
+    path = APPLY if format == 'json' else APPLY + '?download_format=csv'
+    response = h.client('admin').post(path, json=value)
     assert response.status_code == 200, response.text
     assert len(response.json()['invitations']) == 1
-    assert event_for(h, response, 'account_invitations', 'admin', 'json', 1) == value['expected_fingerprint']
+    assert event_for(h, response, 'account_invitations', 'admin', format, 1) == value['expected_fingerprint']
+    assert h.client('admin').post(path, json=value).json()['invitations'] == []
+    assert len(h.get('auditor', '/api/audit?action=account_invitations')['events']) == 1
+
+
+def test_invitation_csv_refused_before_issuing_links(h, tmp_path, monkeypatch):
+    h = with_users_file(h, tmp_path)
+    freeze_clock(monkeypatch)
+    limit(h, rate_exports_per_minute=1)
+    value, _ = reviewed(h, payload(people(h, 1)))
+    client = h.client('admin')
+    assert client.post(RECORD, json={**METADATA, 'collection': 'schedule'}).status_code == 204
+    path = APPLY + '?download_format=csv'
+    assert client.post(path, json=value).status_code == 429
+    assert not h.get('auditor', '/api/audit?action=account_invitations')['events']
+    limit(h, rate_exports_per_minute=10)
+    assert len(client.post(path, json=value).json()['invitations']) == 1
 
 
 @pytest.mark.parametrize('role,collection,format', [

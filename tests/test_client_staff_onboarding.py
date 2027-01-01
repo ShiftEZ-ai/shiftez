@@ -48,3 +48,26 @@ def test_link_file_lists_each_person_once_and_neutralises_formulas(client_module
     assert [r[1] for r in parsed[1:]] == [r['one_time_link'] for r in rows]
     assert parsed[1][0] == 'Staff One (02)'
     assert parsed[2][0] == '\'=HYPERLINK("x") (002)'
+
+
+def test_invitation_file_needs_no_second_request_after_commit(client_modules):
+    api = json.dumps((client_modules / 'api.js').as_uri())
+    result = run(client_modules, f"await (async()=>{{const api=await import({api});" + """
+      document.cookie='rota_csrf=original';
+      globalThis.fetch=async()=>new Response('{}',{headers:{'X-Session-Id':'bound'}});
+      await api.request('/api/me');
+      const calls=[],files=[];
+      globalThis.fetch=async (path,options)=>{
+        calls.push([path,options.headers.get('X-Session-Id')]);
+        if(path.startsWith('/api/account-onboarding/apply'))return Response.json({ledger:{},counts:{created:1},
+          invitations:[{person_id:'p',person_label:'Staff',one_time_link:'synthetic-link'}]});
+        return new Response(null,{status:429});
+      };
+      const done=await m.applyInvitations({expected_fingerprint:'sample'},new Map(),file=>files.push(file))
+        .catch(e=>e.status);
+      return [calls,done,await files[0]?.text()];
+    })()""")
+    calls, done, csv_file = result
+    assert calls == [['/api/account-onboarding/apply?download_format=csv', 'bound']]
+    assert done == {'ledger': {}, 'counts': {'created': 1}, 'downloaded': 1}
+    assert list(csv.reader(io.StringIO(csv_file)))[1:] == [['Staff', 'synthetic-link']]

@@ -1,4 +1,4 @@
-import {statusLabel,el,field,area,select,check,button,note,badge,viewOnlyBadge,empty,sectionHead,table,formDialog,confirmAction,notify,dateUnits,formatDate,formatTime,formatDutySpan,toLocal,roleLabel,statusBadge,footerStatus,plural,formatDay,dayRange,moreWords,armed,type Tone,hasAccess,capabilityForRole,CAPABILITY,icon,helpButton,factLine,departmentToday,roleAction,onlyHolders} from './dom.js';
+import {statusLabel,el,field,area,select,check,button,note,badge,viewOnlyBadge,empty,sectionHead,table,formDialog,confirmAction,notify,dateUnits,formatDate,formatTime,formatDutySpan,dutySpanFormatter,toLocal,roleLabel,statusBadge,footerStatus,plural,formatDay,dayRange,moreWords,armed,type Tone,hasAccess,capabilityForRole,CAPABILITY,icon,helpButton,factLine,departmentToday,roleAction,onlyHolders} from './dom.js';
 import {SWAP_KIND_WORDS} from './settings_defs.js';
 import {couldntLoad,formButton} from './dom.js';  // a failed read's words (DL-045)
 import {byLabel,distinct} from './dom.js';  // the one name order and duplicate disambiguation of every list of people
@@ -447,7 +447,8 @@ export function offerFields(ctx:Context,form:HTMLElement,options:SwapOptions,cho
     return async()=>{throw new Error('Nothing to offer yet.');};
   }
   const kind=select('Kind of offer',kinds,kinds[0].value);
-  const duty=select('Your duty to swap',options.assignments.map(a=>({value:a.assignment_id,label:assignmentLabel(ctx,a)})),
+  const span=dutySpanFormatter(zone(ctx));
+  const duty=select('Your duty to swap',options.assignments.map(a=>({value:a.assignment_id,label:assignmentLabel(ctx,a,span)})),
     options.assignments.some(a=>a.assignment_id===chosen)?chosen:'');
   watchDutyFullHint(ctx,duty,options.assignments);
   // Eligible colleagues populate only after the chosen duty is checked, and always open in the shared searchable picker.
@@ -530,7 +531,12 @@ export function counterofferForm(ctx:Context,row:Row,options:Row[]){
   const available=options.filter(a=>a.publication_id===row.publication_id&&Date.parse(a.start)>=Date.parse(row.expires_at));
   formDialog(TERMS.offerInReturn,'',form=>{
     // F11 (maintenance): a return duty that cannot work says why, in plain words, and cannot be chosen.
-    const duty=select('Your duty in return',available.map(a=>({value:a.assignment_id,label:a.eligible===false&&a.message?`${assignmentLabel(ctx,a)} — ${a.message}`:assignmentLabel(ctx,a),...(a.eligible===false?{disabled:true}:{})})));
+    const span=dutySpanFormatter(zone(ctx));
+    const duty=select('Your duty in return',available.map(a=>{
+      const label=assignmentLabel(ctx,a,span);
+      if(a.eligible!==false)return {value:a.assignment_id,label};
+      return {value:a.assignment_id,label:a.message?`${label} — ${a.message}`:label,disabled:true};
+    }));
     if(available.some(a=>a.eligible!==false))duty.input.value=available.find(a=>a.eligible!==false)!.assignment_id;
     watchDutyFullHint(ctx,duty,available);
     const turnaroundSlot=el('div',{class:'swap-turnaround-slot'});

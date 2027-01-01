@@ -1,6 +1,6 @@
 /** Swap row status copy and actions, split from governance.ts so cold Requests does not load Review routes,
  *  Self-approval, or swap offer dialogs until a user actually opens one. */
-import {button,CAPABILITY,confirmAction,formButton,formatDutySpan,notify} from './dom.js';
+import {button,CAPABILITY,confirmAction,dutySpanFormatter,formButton,notify} from './dom.js';
 import {command,get} from './api.js';
 import {lazy} from './lazy.js';
 import {turnaroundWords} from './agenda.js';
@@ -16,7 +16,12 @@ const zone=(ctx:Context)=>ctx.me.organisation.timezone;
 
 // Date and time lead so a single-line select on a phone always shows when the duty is, even with a long clinic name.
 // Same-day duties show the date once: "1 Dec 2026 08:00–16:00 · QA day shift · Treatment area".
-export function assignmentLabel(ctx:Context,a:Row){const z=zone(ctx);return `${formatDutySpan(a.start,a.end,z)} · ${a.type} · ${a.location}${a.segments?.length?' · presence '+a.segments.map((part:Row)=>formatDutySpan(part.start,part.end,z)).join('; ')+' (gaps remain reserved)':''}`;}
+export function assignmentLabel(ctx:Context,a:Row,span=dutySpanFormatter(zone(ctx))){
+  const label=`${span(a.start,a.end)} · ${a.type} · ${a.location}`;
+  if(!a.segments?.length)return label;
+  const presence=a.segments.map((part:Row)=>span(part.start,part.end)).join('; ');
+  return `${label} · presence ${presence} (gaps remain reserved)`;
+}
 
 /** `allowed_kinds`: the kinds the department allows now (sent by newer servers, maintenance); else the department record says. */
 export type SwapOptions={assignments:Row[];recipients:Row[];assignments_partial:boolean;recipients_partial:boolean;allowed_kinds?:string[];no_eligible_recipients_reason?:string|null};

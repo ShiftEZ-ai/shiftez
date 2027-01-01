@@ -13,9 +13,9 @@ from apps.api.errors import Problem
 from apps.api.services.hierarchical_settings import Scope, platform_upsert, resolve, upsert
 from apps.api.settings import new_department_timezone
 from packages.contracts import schemas as s
-from . import test_postgres_roles
+from . import test_postgres_roles as pg_roles
 
-runtime = test_postgres_roles.runtime
+runtime = pg_roles.runtime
 
 
 def _login(h, role="operator"):

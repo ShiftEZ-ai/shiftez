@@ -1578,7 +1578,7 @@ def create_app(settings: Settings | None = None, engine=None):
                                    code: str = Query(default='', max_length=16384),
                                    error: str | None = Query(default=None, max_length=500)):
         request.state.database.write_intent = True
-        from .services import mailboxes
+        from .services import audit_log, mailboxes
         admit_before_writer(request)
         # Consume state even on a rejected grant; provider bodies never enter the response or logs.
         with transaction(engine, write=True) as db:
@@ -1588,12 +1588,21 @@ def create_app(settings: Settings | None = None, engine=None):
             except DatabaseWriteTimeout:
                 raise
             except Problem as exc:
+                denied = exc.status in {401, 403} or (exc.code == 'MAILBOX_UNAVAILABLE' and error == 'access_denied')
+                outcome = 'denied' if denied else 'failure'
+                reason = 'Microsoft mailbox connection denied' if denied else 'Microsoft mailbox connection failed'
                 result = JSONResponse(status_code=exc.status, content={'error': {'code': exc.code,
                     'message': exc.message}, 'draft_available': True}, headers={'Cache-Control': 'no-store'})
+            else:
+                outcome, reason = 'success', 'Microsoft mailbox connected'
+            # The flow may belong to someone else. Only the authenticated session supplies attribution.
+            audit_log.record_event(db, actor, 'email.microsoft.callback', outcome=outcome, reason=reason,
+                target_type='identity', target_id=actor.identity_id if outcome == 'success' else None,
+                detail={'session_id': actor.session_id})
         if 'text/html' in request.headers.get('accept', ''):
             # The person's browser comes back from Microsoft: return it to the page it left, with the outcome only.
-            outcome = 'failed' if isinstance(result, Response) else 'connected'
-            return RedirectResponse(f'/#configuration/email?mailbox={outcome}', status_code=303,
+            redirect_status = 'failed' if isinstance(result, Response) else 'connected'
+            return RedirectResponse(f'/#configuration/email?mailbox={redirect_status}', status_code=303,
                                     headers={'Cache-Control': 'no-store'})
         return result if isinstance(result, Response) else JSONResponse(result, headers={'Cache-Control': 'no-store'})
 

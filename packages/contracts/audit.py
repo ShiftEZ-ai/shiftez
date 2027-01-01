@@ -171,6 +171,10 @@ AUDIT_ACTION_CATALOGUE['person.organisation_read'] = {
     'noun': 'organisation people catalogue', 'plural': 'organisation people catalogues',
     'group': 'access', 'colour': 'neutral', 'verb': 'read',
 }
+AUDIT_ACTION_CATALOGUE['email.microsoft.callback'] = {
+    'noun': 'Microsoft mailbox connection', 'plural': 'Microsoft mailbox connections',
+    'group': 'system', 'colour': 'neutral', 'verb': 'attempted',
+}
 AUDIT_ACTION_CATALOGUE['command.refused'] = {
     'noun': 'Refused changes', 'plural': 'Refused changes',
     'group': 'access', 'colour': 'err', 'verb': 'was refused a change',

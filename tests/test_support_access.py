@@ -129,6 +129,23 @@ def test_an_approval_opens_one_department_to_read_and_nothing_to_change(inside):
     assert [row.json()["error"]["code"] for row in refused] == ["SUPPORT_READ_ONLY"] * len(refused), [row.text for row in refused]
 
 
+def test_mailbox_callback_denial_records_only_the_active_support_grant(inside):
+    h, organisation, admin, grant, client = inside
+    response = client.get("/api/email/microsoft/callback", params={"state": "synthetic-unknown-state"})
+    assert code(response, 403) == "FORBIDDEN"
+    with transaction(h.app.state.engine) as db:
+        bind_organisation(db, organisation)
+        event = db.scalars(select(m.AuditEvent).where(
+            m.AuditEvent.request_id == response.headers["x-correlation-id"])).one()
+        assert event.action == "email.microsoft.callback" and event.outcome == "denied"
+        assert event.organisation_id == organisation and event.support_grant_id == grant["id"]
+        assert event.impersonator_id == event.actor_id == h.seed["identities"]["operator"]
+        event_id = event.id
+    shown = admin.get(f"/api/audit/{event_id}")
+    assert shown.status_code == 200 and grant["id"] not in shown.text
+    h.get("admin", f"/api/audit/{event_id}", status=404)
+
+
 @pytest.mark.parametrize("role_fields", [
     {"roles": ["Synthetic private role", {"role": "Synthetic private object"}]},
     {"role": "Synthetic private role"},

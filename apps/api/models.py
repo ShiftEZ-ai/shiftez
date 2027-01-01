@@ -979,6 +979,9 @@ class Person(Record, Base):
     tags: Mapped[list] = mapped_column(JSON, default=list, server_default="[]")
     colour: Mapped[str] = mapped_column(String(16), default="", server_default="")
 
+    # Compliance state is maintained outside the catalogue and read under lock at erasure.
+    legal_hold: Mapped[bool | None] = mapped_column(Boolean, server_default=false(), deferred=True)
+
     __table_args__ = (Index("uq_people_organisation_id_id", "organisation_id", "id", unique=True),)
 
 

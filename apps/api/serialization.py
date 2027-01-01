@@ -319,7 +319,9 @@ def compact_reply(result):
 AUDIT_ENVELOPE_FIELDS = ('organisation_id', 'impersonator_id', 'support_grant_id', 'target_type', 'outcome',
                          'ip_address', 'user_agent', 'request_id', 'trace_id', 'schema_version',
                          'before_summary', 'after_summary')
+PRIVATE_PERSON_FIELDS = frozenset({'legal_hold'})
 _RECORD_EXCLUSIONS = {
+    'people': PRIVATE_PERSON_FIELDS,
     'audit_events': AUDIT_ENVELOPE_FIELDS,
     'publications': ('calendar_lineage',),
     'push_subscription_versions': ('endpoint_ciphertext', 'endpoint_digest', 'p256dh_ciphertext', 'auth_ciphertext'),

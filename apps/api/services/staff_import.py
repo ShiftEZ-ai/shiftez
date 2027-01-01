@@ -676,19 +676,27 @@ def receipt_result(result, *, db=None, actor=None):
     return {**result, "batch": {**result["batch"], "applied": batch.applied}}
 
 
+def personal_rows(db, people, *, departments=None):
+    batch = m.StaffImportBatch
+    # One pass over the applied imports, however many people; a few sheets are held at a time.
+    query = select(batch).where(batch.status != "preview")
+    if departments is not None:
+        query = query.where(batch.department_id.in_(departments))
+    for row in db.scalars(query.execution_options(yield_per=10)):
+        updates = [item for entry in row.applied.get("applications", []) for item in entry.get("people_updated", [])]
+        cleared = people & ({line.get("person_id") for line in row.rows if line["data"]}
+                            | {item["id"] for item in updates if item.get("previous")})
+        if cleared:
+            yield row, cleared
+
+
 def scrub_for_people(db, people):
     """Empty the sheet rows applied to these people and their earlier values kept for Undo.
 
     Only the person id recorded at apply decides. A row without one stays: its name or email may be somebody else's.
     Returns the people cleared from each changed import."""
-    batch, changed = m.StaffImportBatch, []
-    # One pass over the applied imports, however many people; a few sheets are held at a time.
-    for row in db.scalars(select(batch).where(batch.status != "preview").execution_options(yield_per=10)):
-        updates = [item for entry in row.applied.get("applications", []) for item in entry.get("people_updated", [])]
-        cleared = people & ({line.get("person_id") for line in row.rows if line["data"]}
-                            | {item["id"] for item in updates if item.get("previous")})
-        if not cleared:
-            continue
+    changed = []
+    for row, cleared in personal_rows(db, people):
         rows = [{**line, "data": {}} if line.get("person_id") in people else line for line in row.rows]
         applied = {**row.applied, "applications": [
             {**entry, "people_updated": [{**item, "previous": {}} if item["id"] in people else item

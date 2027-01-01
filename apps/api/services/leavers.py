@@ -44,6 +44,13 @@ ABSENCE_REPORT_TEXTS = ("note", "document_reference")
 AVAILABILITY_HISTORY_KINDS = ("availability", "availability.update", "availability.undo_update", "availability.restore")
 
 
+PRIVATE_FIELDS = (
+    (m.Availability, {"private_reason": "", "source_ref": None}),
+    (m.RequestRecord, {"private_reason": "", "private_undo_note": None, "source_ref": None}),
+    (m.AvailabilityPattern, {"note": ""}), (m.StaffWish, {"note": ""}),
+)
+
+
 def _current_rows(db, model, query, matches):
     """A deferred bulk flush must not leave personal data in new or reassigned records."""
     with db.no_autoflush:
@@ -83,20 +90,21 @@ def _scrub_availability_history(db, person_id, availability_ids):
     return count
 
 
-def _scrub_absence_report(row, clear_texts):
+def absence_fields_to_remove(details, clear_texts):
     """The kind of absence stays, as the type of a leave does; a category that is not on the list is typed text and goes."""
-    details = row.details or {}
     gone = {key for key in ABSENCE_REPORT_TEXTS if clear_texts and details.get(key)}
     if details.get("reporter_category") and canonical_absence_category(details["reporter_category"]) is None:
         gone.add("reporter_category")
-    if gone:
-        row.details = {key: value for key, value in details.items() if key not in gone}
-    return bool(gone)
+    return gone
+
+
+def withdrawal_needs_scrub(row):
+    return row.status == 'withdrawn' and bool(row.decision_reason) and row.decision_reason != withdrawal_wording(row.kind)
 
 
 def _scrub_request_withdrawal(row):
     wording = withdrawal_wording(row.kind)
-    if row.status != 'withdrawn' or not row.decision_reason or row.decision_reason == wording:
+    if not withdrawal_needs_scrub(row):
         return False
     approval = (row.details or {}).get('withdrawn_approval')
     if approval is not None and 'decision_reason' not in approval:
@@ -132,6 +140,14 @@ def scrub_imports(db, people):
              for person in people})
 
 
+def former_username(identity_id):
+    return f"former-{identity_id[:8]}"
+
+
+def former_subject(identity_id):
+    return f"former:{identity_id}"
+
+
 def anonymise(db, actor, command, settings):
     require_role(actor, "admin")
     s.Decision.model_validate(command.payload)  # the reason goes to the audit log
@@ -150,6 +166,12 @@ def anonymise(db, actor, command, settings):
         lock_link_account(db, identity.id)
     for identity in identities:
         lock_agent_identity(db, identity.id)
+    # A bulk preload can predate a hold. Read the column anew and keep the row locked
+    # through commit, following the account -> identity -> person lock order above.
+    hold = db.scalar(select(m.Person.legal_hold).where(
+        m.Person.id == person.id, m.Person.organisation_id == actor.organisation_id).with_for_update())
+    require(hold is not None, "LEGAL_HOLD_UNAVAILABLE", "Legal hold status is unknown", 409)
+    require(hold is False, "LEGAL_HOLD", "A legal hold prevents removal of personal details", 409)
     affected = 1
     name = former_staff_label(person.id)
     db.info.pop("former_staff", None)  # services/former_staff.py read it before this removal
@@ -166,9 +188,7 @@ def anonymise(db, actor, command, settings):
     availability_ids = set()
     shared = shared_decision_narratives(db, erased_subject=person.id)
     clear_texts = effective(db, actor.organisation_id).clear_leaver_absence_notes
-    for model, fields in ((m.Availability, {"private_reason": "", "source_ref": None}),
-                          (m.RequestRecord, {"private_reason": "", "private_undo_note": None, "source_ref": None}),
-                          (m.AvailabilityPattern, {"note": ""}), (m.StaffWish, {"note": ""})):
+    for model, fields in PRIVATE_FIELDS:
         rows = _person_rows(db, model, person.id)
         if model is m.RequestRecord and shared:
             copied = _current_rows(db, model, select(model).where(model.id.in_(shared)).options(
@@ -181,7 +201,10 @@ def anonymise(db, actor, command, settings):
             own = row.person_id == person.id
             withdrawal = model is m.RequestRecord and own and _scrub_request_withdrawal(row)
             if model is m.RequestRecord and own and row.kind == "absence_report":
-                withdrawal = _scrub_absence_report(row, clear_texts) or withdrawal
+                gone = absence_fields_to_remove(row.details or {}, clear_texts)
+                if gone:
+                    row.details = {key: value for key, value in row.details.items() if key not in gone}
+                    withdrawal = True
             if model is m.RequestRecord and (own or row.id in shared):
                 proof = shared.get(row.id)
                 fields_before = {key: getattr(row, key) for key in ('decision_reason', 'details', 'overtime')}
@@ -271,11 +294,11 @@ def anonymise(db, actor, command, settings):
         for account in accounts:
             materialise_defaults(account)
             usernames.append(account.username)
-            account.username, account.email, account.revision = f"former-{identity.id[:8]}", "", account.revision + 1
+            account.username, account.email, account.revision = former_username(identity.id), "", account.revision + 1
     for identity in identities:
         materialise_defaults(identity)
         identity.display_name, identity.disabled, identity.revision = name, True, identity.revision + 1
-        identity.subject = f"former:{identity.id}"
+        identity.subject = former_subject(identity.id)
         erased[identity.id] = record(identity, exclude=("password_hash",))
     if users is not None:
         for username in usernames:

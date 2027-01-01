@@ -502,7 +502,7 @@ def applied(db, actor, staged_id):
     return record(row)
 
 
-def _scrub_personal_rows(db, rows, person_ids):
+def personal_rows(db, rows, person_ids):
     def contains(part):
         if isinstance(part, dict):
             return any(contains(item) for item in part.values())
@@ -514,13 +514,16 @@ def _scrub_personal_rows(db, rows, person_ids):
     owners = set()
     for batch in chunked_ids(person_ids, db=db):
         owners.update(db.scalars(select(m.Identity.id).where(m.Identity.person_id.in_(batch))))
-    changed = []
-    for row in rows:
-        if row.payload and (row.owner_id in owners or person_ids.intersection(people[id(row)]) or contains(row.payload)):
-            if row.status in {"active", "waiting"}:
-                row.status = "dropped"
-            row.revision = (row.revision or 1) + 1
-            changed.append(row)
+    return [row for row in rows if row.payload and (
+        row.owner_id in owners or person_ids.intersection(people[id(row)]) or contains(row.payload))]
+
+
+def _scrub_personal_rows(db, rows, person_ids):
+    changed = personal_rows(db, rows, person_ids)
+    for row in changed:
+        if row.status in {"active", "waiting"}:
+            row.status = "dropped"
+        row.revision = (row.revision or 1) + 1
     if changed:
         _history(db, None, changed, "Staged personal changes discarded when personal details were removed")
     for row in changed:

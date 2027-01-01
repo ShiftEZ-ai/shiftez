@@ -999,6 +999,22 @@ class FeedbackUndo(Schema):
     revision: int = Field(ge=1)
 
 
+class PersonalDataExport(Schema):
+    format: Literal[1]
+    organisation_id: ID
+    department_id: ID
+    person_id: ID
+    person: dict[str, Any]
+    contacts: list[dict[str, str]]
+    records: dict[str, list[dict[str, Any]]]
+
+
+class ErasureVerification(Schema):
+    person_id: ID
+    scope: Literal["leaver_database_records"]
+    verified: bool
+
+
 class FeedbackExport(Schema):
     id: ID
     include_message: bool = Field(default=False, strict=True)

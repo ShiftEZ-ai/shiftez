@@ -911,5 +911,10 @@
     "class": "destructive",
     "sha256": "7e136286fe541624e7b1629a6c38c250474e6e8ecad2cbaaf0637a6f9b1616e9",
     "review": "Adds separate empty installation and tenant settings tables with forced row security. A unique index on organisation and floor id supports the composite tenant foreign key. Existing rows are unchanged. Forward recovery retains both tables and the index."
+  },
+  "0215_person_legal_hold": {
+    "class": "additive",
+    "review": "Adds a nullable, server-managed hold flag. Existing people have no hold by default. An unknown state blocks anonymisation.",
+    "sha256": "622736f651e752fc9f11e4c372c900d92c721e598a859f40d615664246f9140e"
   }
 }

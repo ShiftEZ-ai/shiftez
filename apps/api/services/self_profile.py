@@ -10,12 +10,10 @@ from packages.contracts import schemas as s
 LIMIT = 2000  # Same bounded catalogue ceiling; never return a silently incomplete history.
 
 
-def profile(db, actor):
-    require_role(actor, 'staff', s.BILLING_ROLE)
-    require(bool(actor.person_id), 'PERSON_REQUIRED', 'Your account is not linked to a person', 403)
-    person = person_access(db, actor, actor.person_id)
-    data = {}
+DATED = {'id', 'person_id', 'starts_on', 'ends_on'}
 
+
+def department_reader(db, actor):
     def read(cls, fields, *conditions):
         rows = db.execute(select(*(getattr(cls, key) for key in sorted(fields)))
             .where(cls.department_id == actor.department_id, *conditions)
@@ -23,7 +21,11 @@ def profile(db, actor):
         require(len(rows) <= LIMIT, 'PROFILE_LIMIT', 'This profile exceeds the current history limit; contact your administrator', 409)
         return [{key: json_value(value) for key, value in row.items()} for row in rows]
 
-    dated = {'id', 'person_id', 'starts_on', 'ends_on'}
+    return read
+
+
+def dated_records(read, person_id):
+    data = {}
     for name, cls, fields in (
         ('memberships', m.Membership, {'category_id'}),
         ('eligibilities', m.Eligibility, {'service_id'}),
@@ -31,8 +33,18 @@ def profile(db, actor):
         ('programme_memberships', m.ProgrammeMembership, {'programme_id'}),
         ('rotations', m.Rotation, {'cohort_id', 'service_id', 'include_service_ids', 'exclude_service_ids', 'rotation_type_id', 'department_available'}),  # noqa: E501
     ):
-        data[name] = read(cls, dated | fields, cls.person_id == person.id)
-    data['mentorships'] = read(m.Mentorship, dated | {'mentor_id', 'programme_id', 'assignment_type_ids', 'service_ids', 'strength'},
+        data[name] = read(cls, DATED | fields, cls.person_id == person_id)
+    return data
+
+
+def profile(db, actor):
+    require_role(actor, 'staff', s.BILLING_ROLE)
+    require(bool(actor.person_id), 'PERSON_REQUIRED', 'Your account is not linked to a person', 403)
+    person = person_access(db, actor, actor.person_id)
+    read = department_reader(db, actor)
+    data = dated_records(read, person.id)
+
+    data['mentorships'] = read(m.Mentorship, DATED | {'mentor_id', 'programme_id', 'assignment_type_ids', 'service_ids', 'strength'},
                                or_(m.Mentorship.person_id == person.id, m.Mentorship.mentor_id == person.id))
     memberships = select(m.ProgrammeMembership.id).where(
         m.ProgrammeMembership.department_id == actor.department_id, m.ProgrammeMembership.person_id == person.id,

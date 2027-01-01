@@ -403,17 +403,28 @@ def apply_import(db, actor, command):
     return result
 
 
+PERSONAL_CELLS = ("person", "source_note")
+
+
+def personal_rows(db, people, *, departments=None):
+    batch = m.ImportBatch
+    query = select(batch).where(batch.status != "preview")
+    if departments is not None:
+        query = query.where(batch.department_id.in_(departments))
+    for row in db.scalars(query.execution_options(yield_per=10)):
+        cleared = people & {(line.get("resolved") or {}).get("person_id") for line in row.rows
+                            if any(line["data"].get(key) for key in PERSONAL_CELLS)}
+        if cleared:
+            yield row, cleared
+
+
 def scrub_for_people(db, people):
     """Empty the person and note cells of session rows saved for these people.
 
     Returns the people cleared from each changed import."""
-    batch, changed, cells = m.ImportBatch, [], ("person", "source_note")
-    for row in db.scalars(select(batch).where(batch.status != "preview").execution_options(yield_per=10)):
-        cleared = people & {(line.get("resolved") or {}).get("person_id") for line in row.rows
-                            if any(line["data"].get(key) for key in cells)}
-        if not cleared:
-            continue
-        row.rows = [{**line, "data": {key: "" if key in cells else cell for key, cell in line["data"].items()}}
+    changed = []
+    for row, cleared in personal_rows(db, people):
+        row.rows = [{**line, "data": {key: "" if key in PERSONAL_CELLS else cell for key, cell in line["data"].items()}}
                     if (line.get("resolved") or {}).get("person_id") in people else line for line in row.rows]
         row.revision += 1
         changed.append(cleared)

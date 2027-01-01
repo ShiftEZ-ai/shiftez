@@ -590,6 +590,16 @@ def _(h, method, path):
         'rule': {'kind': 'balance_goal', 'metric': 'duties', 'period': 'month'}}})
 
 
+@route('POST /api/me/personal-data')
+def _(h, method, path):
+    return Send('staff', {})
+
+
+@route('POST /api/people/{person_id}/verify-erasure')
+def _(h, method, path):
+    return Send('admin', {}, path={'person_id': h.seed['people'][0]})
+
+
 @route('POST /api/schedule/export')
 def _(h, method, path):
     workspace, _ = draft(h)

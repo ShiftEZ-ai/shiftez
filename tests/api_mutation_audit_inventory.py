@@ -83,6 +83,7 @@ _COMMAND_RECEIPT = (
 _NON_BUSINESS = (
     *_keys("POST", "/auth/identify", "/api/admin/auth-config/test-connection", "/auth/login",
            "/api/ui-preference",
+           "/api/me/personal-data", "/api/people/{person_id}/verify-erasure",
            "/api/time/resolve", "/api/schedule/export", "/api/people/properties",
            "/api/eligibilities/{credential_id}/published-impact", "/api/planner/staffing-suggestions",
            "/api/planner/fill-options", "/api/planner/issues/replace-preview", "/api/planner/why",

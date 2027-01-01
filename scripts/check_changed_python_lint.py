@@ -63,7 +63,25 @@ def filter_added_line_findings(
     return filtered
 
 
+def ensure_history(base: str, head: str) -> None:
+    """A shallow boundary on either exclusive arm can hide a nearer merge base or a merge parent."""
+    def git(*args: str) -> str:
+        return subprocess.check_output(["git", *args], text=True).strip()
+
+    shallow = Path(git("rev-parse", "--git-path", "shallow"))
+    for depth in ("--deepen=32", "--unshallow"):
+        if not shallow.is_file():
+            return
+        if subprocess.run(["git", "merge-base", base, head], stdout=subprocess.DEVNULL).returncode == 0:
+            exclusive = git("rev-list", f"{base}...{head}").splitlines()
+            if not set(shallow.read_text().splitlines()).intersection(exclusive):
+                return
+        # Fetch immutable event SHAs, including fork heads reachable via the PR merge. No write credentials.
+        subprocess.run(["git", "fetch", "--no-tags", depth, "origin", base, head], check=True, timeout=120)
+
+
 def changed_diff_range(base: str, head: str) -> tuple[str, str]:
+    ensure_history(base, head)
     merge_parents = subprocess.run(
         ["git", "rev-list", "--parents", "-n", "1", head],
         check=False,

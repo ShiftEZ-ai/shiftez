@@ -9,10 +9,15 @@ def selected_session_ids(data):
     return data.get('focus_ids', []) if selected is None else selected
 
 
+def _scope_id_set(ids):
+    # Many small peer groups share the same read-only selection and focus sets.
+    return ids if type(ids) in (set, frozenset) else set(ids)
+
+
 def pooled_anchor(session_ids, selected_ids, focus_ids):
     """Anchor shared coverage on the lowest selected peer, falling back to focus context."""
     peers = set(session_ids)
-    return min(peers & set(selected_ids) or peers & set(focus_ids), default=None)
+    return min(peers & _scope_id_set(selected_ids) or peers & _scope_id_set(focus_ids), default=None)
 
 
 def population_allows(data, shift, person_id, participant=None):

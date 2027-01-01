@@ -40,6 +40,18 @@ def test_single_region_default_and_existing_organisations(configure):
         assert regions.describe(stale) == {"data_region": None, "data_region_constraint": "incompatible"}
 
 
+def test_downloads_follow_the_loaded_storage_policy_without_disclosing_keys(configure):
+    regions = configure("north-1", ROWS)
+    regions.require_download(None)
+    regions.require_download("north-1")
+    for stored in ("south-2", "retired", "default", "", "private.invalid"):
+        with pytest.raises(Problem) as caught:
+            regions.require_download(stored)
+        error = caught.value
+        assert (error.status, error.code, error.details) == (409, "INCOMPATIBLE_DATA_REGION", None)
+        assert error.message == "This deployment cannot provide downloads for this organisation"
+
+
 @pytest.mark.parametrize("storage,rows,reason", [
     ("north-1", None, "together"), (None, ROWS, "together"),
     ("", ROWS, "storage key"), ("north-1 ", ROWS, "storage key"),

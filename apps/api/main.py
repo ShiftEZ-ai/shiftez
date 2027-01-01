@@ -46,6 +46,7 @@ from packages.domain.conditions import active_rules, scope_matches_throughout
 from . import models as m
 from . import auth as auth_clock, oidc
 from .data_crypto import decrypt_secret, encrypt_secret
+from .data_regions import require_download_region
 from .auth import (authenticate, password_login, password_login_enabled, login_event, login_digest, purpose_key, digest, require_permission, require_role, current_roles, effective_roles, revoke_session, revoke_session_installations, require_catalogue_read,
                    session_event, session_cookie_max_age, identifier_method, rotate_session, department_person, ended_session,
                    session_actor, refuse_support_change)
@@ -1499,7 +1500,7 @@ def create_app(settings: Settings | None = None, engine=None):
         media: {"schema": {"type": "string", "format": "binary"}} for media in (CSV_MEDIA, XLSX_MEDIA)
     }}})
     def schedule_download(request: Request, value: s.ScheduleExportInput):
-        from .services.schedule_export import coverage_check, download
+        from .services.schedule_export import authorize_download, coverage_check, download
         limit_exports(request)
         admit_before_writer(request, csrf=True)
         reader = engine.execution_options(isolation_level="REPEATABLE READ") if engine.dialect.name == "postgresql" else engine
@@ -1508,10 +1509,12 @@ def create_app(settings: Settings | None = None, engine=None):
         live = None
         if isinstance(value.source, s.ScheduleExportPublished):
             with duty_reader() as db:
-                live = coverage_check(db, actor_for(request, db), value)
+                actor = actor_for(request, db, write=True)
+                authorize_download(db, actor, value, settings.data_regions)
+                live = coverage_check(db, actor, value)
         with transaction(reader, write=True, serialize=False) as db:
             actor = actor_for(request, db, write=True)
-            return download(db, actor, value, request.state.correlation_id, live=live)
+            return download(db, actor, value, request.state.correlation_id, regions=settings.data_regions, live=live)
 
     @app.get("/api/content", response_model=s.DepartmentContentPage)
     def department_content(request: Request, page: int = Query(default=1, ge=1, le=100000),
@@ -1741,7 +1744,7 @@ def create_app(settings: Settings | None = None, engine=None):
         def read(db):
             actor = actor_for(request, db)
             db.info["correlation_id"] = request.state.correlation_id
-            return feedback.screenshot(db, actor, report_id)
+            return feedback.screenshot(db, actor, report_id, regions=settings.data_regions)
         data, media_type = retry_write(engine, read)
         return Response(data, media_type=media_type, headers={"Cache-Control": "private, no-store",
                         "X-Content-Type-Options": "nosniff", "Content-Disposition": "inline"})
@@ -3036,10 +3039,11 @@ def create_app(settings: Settings | None = None, engine=None):
         def export_draft_diagnostics(db):
             actor = actor_for(request, db)
             return fix_list_export(
-                db, actor, workspace_id, export_format=format, group_version_id=group_version_id,
+                db, actor, workspace_id, regions=settings.data_regions,
+                export_format=format, group_version_id=group_version_id,
                 level=level, remediation_type=remediation_type, sort=sort,
                 revision=revision, fingerprint=fingerprint,
-                stylesheet_url=asset_url('print.css', WEB) if format == 'html' else None,
+                print_stylesheet=lambda: asset_url('print.css', WEB),
                 correlation_id=request.state.correlation_id,
             )
 
@@ -3619,6 +3623,7 @@ def create_app(settings: Settings | None = None, engine=None):
         with transaction(engine) as db:
             actor = actor_for(request, db)
             require_permission(actor, "planning.read")
+            require_download_region(db, actor, settings.data_regions)
             workspace = scoped(db, m.Workspace, workspace_id, actor)
             if person_id:
                 scoped(db, m.Person, person_id, actor)
@@ -4123,6 +4128,7 @@ def create_app(settings: Settings | None = None, engine=None):
             def export_pub_diagnostics(db):
                 actor = actor_for(request, db)
                 require_role(actor, "staff", *s.PERMISSIONS['publications.read_team'])
+                require_download_region(db, actor, settings.data_regions)
                 pub = scoped(db, m.Publication, publication_id, actor)
                 projection = public_projection(actor, pub, db)
                 own_only = not actor.permits(*s.PERMISSIONS['publications.read_team'])
@@ -4143,6 +4149,7 @@ def create_app(settings: Settings | None = None, engine=None):
         with transaction(engine) as db:
             actor = actor_for(request, db)
             require_role(actor, "staff", *s.PERMISSIONS['publications.read_team'])
+            require_download_region(db, actor, settings.data_regions)
             pub = scoped(db, m.Publication, publication_id, actor, options=(defer(m.Publication.validation),))
             projection = public_projection(actor, pub, db, qualify_leads=format in {'print', 'assignments', 'ics'})
             own_only = not actor.permits(*s.PERMISSIONS['publications.read_team'])
@@ -4259,6 +4266,7 @@ def create_app(settings: Settings | None = None, engine=None):
         )
         with transaction(engine, snapshot=True) as db:
             feed, department, organisation = authorize_feed(db, token)
+            settings.data_regions.require_download(organisation.data_region)
             body = feed_calendar(
                 db, feed, department=department, organisation=organisation
             ).encode("utf-8")
@@ -6228,6 +6236,7 @@ def create_app(settings: Settings | None = None, engine=None):
         with transaction(engine) as db:
             actor = actor_for(request, db)
             require_permission(actor, "audit.read")
+            require_download_region(db, actor, settings.data_regions)
             cap = AUDIT_EXPORT_MAX
             # Fix the bounded row set and its order up front: later batches read these ids in short transactions,
             # so changes arriving mid-download can neither shift a page (duplicate/drop) nor alter the truncation note.
@@ -6284,6 +6293,7 @@ def create_app(settings: Settings | None = None, engine=None):
         with transaction(engine) as db:
             actor = actor_for(request, db)
             require_permission(actor, "audit.read")
+            require_download_region(db, actor, settings.data_regions)
             use_cursor = cursor is not None or not has_custom_sort
             cursor_state = (audit_log.decode_export_cursor(cursor, actor.organisation_id, actor.department_id, settings)
                             if cursor is not None else None)

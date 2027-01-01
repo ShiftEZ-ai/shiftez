@@ -136,6 +136,8 @@ Use public, unique keys of 1–64 lowercase ASCII letters, digits or interior hy
 
 Bootstrap and initial seeding record the deployment key. On `POST /api/platform/organisations`, omitting `data_region` or passing null selects this same key. An explicit key must be enabled and match storage, including on retries. Earlier organisations with no recorded key inherit deployment storage without a database rewrite. Organisation administrators can read the effective key on `GET /api/organisation`. Operator organisation responses include the same fields. A matching assignment reports `data_region_constraint=deployment_storage`. If a recorded key conflicts with storage, reads return `incompatible` and a null key, and creation replay fails. Verify the deployment configuration before proceeding.
 
+When the stored key conflicts with deployment storage, the API refuses schedule downloads, publication reports, diagnostics, quotas, audit downloads, calendar subscriptions, email draft files, feedback screenshots and bulk staff invitation files. The response is HTTP 409 (`INCOMPATIBLE_DATA_REGION`) without either key. This includes conditional calendar requests. Ordinary application reads and administration remain available.
+
 These declarations neither verify physical location nor route traffic or move data. There is no region edit operation. Changing configuration cannot migrate an organisation. Check database and file placement, backups, log destinations, exports and external processors separately.
 
 ### First Administrator

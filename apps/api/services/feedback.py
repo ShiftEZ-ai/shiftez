@@ -17,6 +17,7 @@ from packages.contracts.release_version import is_calver
 from packages.domain.time import aware
 from apps.api import models as m
 from apps.api.auth import department_person, device_label, held_roles, require_permission
+from apps.api.data_regions import require_download_region
 from apps.api.errors import Problem, require
 from apps.api.serialization import record
 from apps.api.settings import valid_feedback_github_repo
@@ -249,8 +250,9 @@ def detail(db, actor, report_id):
     return report_record(db, actor, get_report(db, actor, report_id))
 
 
-def screenshot(db, actor, report_id):
+def screenshot(db, actor, report_id, *, regions):
     row = get_report(db, actor, report_id)
+    require_download_region(db, actor, regions)
     require(row.screenshot is not None, "NOT_FOUND", "Screenshot not found or its retention period has ended", 404)
     db.add(m.AuditEvent(department_id=actor.department_id, actor_id=actor.identity_id,
                        action="feedback.screenshot.read", target_id=row.id, reason="Private feedback screenshot read",

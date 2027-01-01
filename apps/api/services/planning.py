@@ -5125,7 +5125,7 @@ def validation_workspace(db, actor, command, *, check_revision=True):
     return workspace
 
 
-def validation_stamp(db, workspace):
+def validation_stamp(db, workspace, *, context_hint=None):
     """Bind this request's repeatable read to its short writer, never to a cached check.
 
     Scheduling/configuration and published-context writers bump the organisation's input
@@ -5136,7 +5136,8 @@ def validation_stamp(db, workspace):
     department = db.get(m.Department, workspace.department_id)
     organisation = db.get(m.Organisation, department.organisation_id)
     # Callers drop the last four (workspace) fields to share sources across a draft's own edits.
-    return (snapshots._baseline_hint(db, workspace), snapshots.context_draft_hint(db, workspace),
+    return (snapshots._baseline_hint(db, workspace),
+            snapshots.context_draft_hint(db, workspace) if context_hint is None else context_hint,
             organisation.revision, organisation.input_revision,
             organisation.availability_revision, department.revision, department.catalogue_revision,
             workspace.revision, workspace.content_revision, workspace.status, workspace.archived_at)

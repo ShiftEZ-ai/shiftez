@@ -1,7 +1,7 @@
 /** The people panel under the new Schedule's grid, on the same days: who can take the chosen place, who a rule stops and
  *  why, and everyone's duties. Its answers are the server's (fill-options); it changes nothing by itself but the place
  *  chosen, and saves through the same checked edit as the session panel. */
-import {indexQuotas,quotaOver,totalText,alsoPast} from './planner_totals.js';
+import {indexQuotas,quotaPair,totalText,alsoPast} from './planner_totals.js';
 import {alive,bidi,button,el,formatDay,helpButton,isolate,keepFocus,labelOf,notify,panelSearch,plural,reportError,type Legend} from './dom.js';
 import type {Context} from './forms.js';
 import {elapsed,observeSize} from './loading.js';
@@ -120,12 +120,19 @@ export function peopleBench(h:BenchHost,top?:number):HTMLElement{
   indexData(h);
   const mine=(pid:string)=>{let d=duties.get(pid);if(!d)duties.set(pid,d=attendance(byPerson.get(pid)||[],pid));return d;};
   const load=(pid:string):Load=>mine(pid).reduce((sum,d)=>shown.has(h.dayOf(d.s))?{duties:sum.duties+1,hours:sum.hours+d.parts.reduce((n,[a,b])=>n+(b-a)/36e5,0)}:sum,{duties:0,hours:0});
+  /** A person's duties and hours on these days, each against its number only where that is of the same work (quotaPair), as in the
+   *  Schedule's rows. Any other number stands as the check counted it, and what is shown is said apart. */
   const loadNode=(pid:string,work:Load)=>{
-    const all=(['duties','hours'] as const).map(k=>({k,m:quotaOf(pid,k),n:work[k]})).filter(x=>x.m&&!x.m.period),near=all.filter(x=>x.m!.row),own=near[0],over=all.some(x=>x.m!.over||quotaOver(x.m!.row,x.n));
-    const say=(k:'duties'|'hours')=>{const m=near.find(x=>x.k===k);return totalText(k,work[k],m?.m!.row!.amount);},also=(k:'duties'|'hours')=>alsoPast(work[k],near.find(x=>x.k===k)?.m!.also);
-    const node=el('span',{class:'wg-load'+(over?' over':''),'data-tip':`${say('duties')} ${work.duties===1&&!near.some(x=>x.k==='duties')?'duty':'duties'}${also('duties')} · ${say('hours')}${also('hours')} on these days${over?' · over their limit':''}`},
-      own?say(own.k):work.duties?`${work.duties} · ${shorten(work.hours)} h`:'0',over?el('span',{class:'sr-only'},' over their limit'):null);
-    if(own){const bar=el('span',{class:'pg-bar'+(over?' over':''),'aria-hidden':'true'},el('span',{}));(bar.firstChild as HTMLElement).style.setProperty('--fill',String(Math.min(1,own.n/Math.max(1e-9,own.m!.row!.amount))));node.append(bar);}
+    const all=(['duties','hours'] as const).map(k=>{const found=quotaOf(pid,k),m=found?.period?undefined:found,row=m?.row,n=work[k],pair=quotaPair(m,n);
+      return {k,row,...pair,n:row&&!pair.same?row.actual:n,also:m?.also};});
+    type Count=(typeof all)[number];
+    const own=all.find(x=>x.row),apart=all.filter(x=>x.row&&!x.same),over=all.some(x=>x.over);
+    const noun=(x:Count,one:boolean)=>x.k==='hours'?'':one?' duty':' duties',against=(x:Count)=>totalText(x.k,x.n,x.row!.amount)+noun(x,false)+alsoPast(x.n,x.also);
+    const here=all.map(x=>x.same?against(x):totalText(x.k,work[x.k])+noun(x,work[x.k]===1)).join(' · ');
+    const aside=[own&&!own.same?'checked':'',over?'over their limit':'',own&&!own.same?'shown here: '+totalText(own.k,work[own.k]):''].filter(Boolean).join(', ');
+    const node=el('span',{class:'wg-load'+(over?' over':''),'data-tip':[`${here} on these days`,...(apart.length?['checked: '+apart.map(against).join(' · ')]:[]),...(over?['over their limit']:[])].join(' · ')},
+      own?totalText(own.k,own.n,own.row!.amount):work.duties?`${work.duties} · ${shorten(work.hours)} h`:'0',aside?el('span',{class:'sr-only'},' '+aside):null);
+    if(own){const bar=el('span',{class:'pg-bar'+(over?' over':''),'aria-hidden':'true'},el('span',{}));(bar.firstChild as HTMLElement).style.setProperty('--fill',String(Math.min(1,own.n/Math.max(1e-9,own.row!.amount))));node.append(bar);}
     return node;};
   const live=()=>hooks.live?.()||h.data,sessionNow=(id:string)=>live().shifts.find(s=>s.id===id&&!s.context);
   const sessionName=(s:Row)=>labelOf(services.get(s.service_ids?.[0]))||String(s.type_snapshot.name);

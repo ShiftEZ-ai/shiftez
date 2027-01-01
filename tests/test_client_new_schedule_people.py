@@ -171,6 +171,44 @@ def test_a_draft_changed_since_its_check_keeps_the_checked_number_and_its_warnin
     assert got == {'codes': kept, 'people': kept, 'cell': True}, got
 
 
+def test_the_people_panel_sets_the_duties_shown_only_against_a_quota_of_the_same_work(client_modules):
+    """Issue #6393. The panel under the grid, for the same two duties of four hours: a quota of some duties, or checked before the draft
+    changed, keeps the check's own pair, warning and bar, as the Schedule's row does; one of every duty is set against what is shown."""
+    names = {'dom': 'dom', 'person_label': 'pl', 'planner_week': 'pw', 'planner_people': 'ppl', 'schedule_grid': 'sg', 'wb_bench': 'bench'}
+    script = PRINT_DOM + ''.join(f"\nconst {name}=await import({json.dumps((client_modules / f'{k}.js').as_uri())});" for k, name in names.items()) + SETUP + QUOTA + """
+      const only={scope:{...whole,conditions:{match:'all',conditions:[{field:'service_ids',op:'any',values:['x']}]}}},count=more=>quota({metric:'duties',amount:3,actual:2,...more}),broken={status:'above_maximum'};
+      const host={ctx,data,days,hooks:{...hooks,selected:new Set()},key:{mark(){}},dayOf:s=>s.start.slice(0,10),time:()=>'08:00',hour:()=>8,session(){},person(){},fill(){},grid:dom.el('div',{})};
+      // By name, so that the row is among the first drawn.
+      bench.benchView({on:'always',pos:'bottom',height:40,width:360,sort:'name',group:'none',show:'all',follow:false},{leave:false,wishes:false},()=>{});
+      const says=(...rows)=>{data.workspace.validation.quota_report={rows};
+        const n=bench.peopleBench(host,0).querySelector('[data-bench-person="p002"]').querySelector('.wg-load'),bar=n.querySelector('.pg-bar');
+        const grid=draw().querySelector('.pg-row[data-row-person="p002"]').querySelector('.pg-hours').classList.contains('over');
+        return {text:n.textContent.trim(),tip:n.dataset.tip,over:[n.classList.contains('over'),bar.classList.contains('over'),grid],fill:Number(Number(bar.querySelector('span').style.getPropertyValue('--fill')).toFixed(3))};};
+      console.log(JSON.stringify({hours:says(quota({})),duties:says(count({})),both:says(count({}),quota({})),
+        changed:says(quota({actual:12,...broken})),changedDuties:says(count({actual:4,...broken})),eased:says(quota({amount:6,actual:4})),
+        some:says(quota({...only,amount:6,actual:4})),someDuties:says(count({...only,amount:1,actual:1})),someBroken:says(quota({...only,amount:3,actual:4,...broken})),
+        equal:says(quota({overtime:'only',amount:6,actual:8,...broken})),mixed:says(count({}),quota({...only,amount:3,actual:4,...broken}))}));process.exit(0);"""
+    run = subprocess.run(['node', '--input-type=module', '-e', script], capture_output=True, text=True, timeout=30)
+    assert run.returncode == 0, run.stderr[-2000:]
+    got = json.loads(run.stdout)
+    calm, warned = [False] * 3, [True] * 3
+    # Healthy, and of every duty: the count shown against its number.
+    assert got['hours'] == {'text': '8 / 10 h', 'tip': '2 duties · 8 / 10 h on these days', 'over': calm, 'fill': .8}, got['hours']
+    assert got['duties'] == {'text': '2 / 3', 'tip': '2 / 3 duties · 8 h on these days', 'over': calm, 'fill': .667}, got['duties']
+    assert got['both'] == {'text': '2 / 3', 'tip': '2 / 3 duties · 8 / 10 h on these days', 'over': calm, 'fill': .667}, got['both']
+    # Changed since its check: the warning stands until the limit is checked again, and none is made up.
+    assert got['changed'] == {'text': '12 / 10 h checked, over their limit, shown here: 8 h', 'tip': '2 duties · 8 h on these days · checked: 12 / 10 h · over their limit', 'over': warned, 'fill': 1}, got['changed']
+    assert got['changedDuties'] == {'text': '4 / 3 checked, over their limit, shown here: 2', 'tip': '2 duties · 8 h on these days · checked: 4 / 3 duties · over their limit', 'over': warned, 'fill': 1}, got['changedDuties']
+    eased = {'text': '4 / 6 h checked, shown here: 8 h', 'tip': '2 duties · 8 h on these days · checked: 4 / 6 h', 'over': calm, 'fill': .667}
+    # Of some duties only: nobody reads as over a limit they keep, and a broken one is said.
+    assert got['eased'] == got['some'] == eased, got
+    assert got['someDuties'] == {'text': '1 / 1 checked, shown here: 2', 'tip': '2 duties · 8 h on these days · checked: 1 / 1 duties', 'over': calm, 'fill': 1}, got['someDuties']
+    assert got['someBroken'] == {'text': '4 / 3 h checked, over their limit, shown here: 8 h', 'tip': '2 duties · 8 h on these days · checked: 4 / 3 h · over their limit', 'over': warned, 'fill': 1}, got['someBroken']
+    # An equal number is no proof that it is of these duties.
+    assert got['equal']['text'] == '8 / 6 h checked, over their limit, shown here: 8 h' and got['equal']['over'] == warned, got['equal']
+    assert got['mixed']['tip'] == '2 / 3 duties · 8 h on these days · checked: 4 / 3 h · over their limit' and got['mixed']['over'] == warned, got['mixed']
+
+
 def test_a_run_going_live_never_lists_the_old_duties_as_the_parts_of_a_new_number(client_modules):
     """Two duties of four hours, then a run adds one: 12 hours are not those 8. So too where the number comes back with other duties."""
     got = _run_node(client_modules, SETUP + QUOTA + """

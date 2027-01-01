@@ -319,7 +319,8 @@ def test_a_change_on_the_page_belongs_to_the_open_view_and_is_kept(browser, live
         expect(save).to_have_count(0)
         group.click()
         expect(save).to_be_visible()
-        tabs.get_by_role('tab', name='Day').click()
+        page.get_by_role('button', name=re.compile('^All views')).click()  # the tab itself may find no room
+        page.get_by_role('menuitemradio', name='Day', exact=True).click()
         expect(page.locator('#schedule-view .wl-hours')).to_be_visible()
         expect(save).to_have_count(0)
         tabs.get_by_role('tab', name=re.compile('^Week($|[^l])')).click()
@@ -449,7 +450,7 @@ def test_people_by_rank_names_each_duty_and_everybody(browser, live_server, h):
         page.keyboard.press('Escape')
         # A row ends in the view's own totals; a name opens that person, and is selected with the modifier.
         row = grid.locator('[data-row-person]').filter(has=page.locator('.pg-chip')).first
-        expect(row.locator('.pg-hours')).to_contain_text(re.compile(r'^\d+ · \d+.* h'))
+        expect(row.locator('.pg-hours .wg-tot')).to_have_text([re.compile(r'^\d+$'), re.compile(r'^\d')])
         name = row.locator('.pg-name strong').inner_text().split('(')[0].strip()
         row.locator('.pg-name strong').click()
         opened = page.get_by_role('region', name=re.compile('^' + re.escape(name)))

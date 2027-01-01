@@ -13,7 +13,7 @@ export interface QuotaRow {
   /** The server's working-day proration of this amount (quotas.py), shown as it was calculated. */
   proration?:QuotaProration|null;
   difference:number; status:string; severity:string; overtime:string;
-  /** The duty types the quota counts (none: every type). */assignment_type_ids?:string[];
+  /** The duty types the quota counts (none: every type). */assignment_type_ids?:string[];/** The kinds of presence it counts (none: every kind). */participation?:string[];
   /** The rule's line the amount comes from (none: the rule's own number), and what the line asks for. */
   line?:number|null;line_id?:string|null;scope?:{conditions?:ScopeTree|null;[k:string]:unknown}|null;
 }

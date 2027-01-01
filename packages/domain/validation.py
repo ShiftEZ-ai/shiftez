@@ -112,7 +112,8 @@ from .request_leave_provenance import UNAVAILABLE_SAFE_MESSAGE, UNRESOLVED_SAFE_
 # 132: post-midnight hours stay counted on a dated quota line's last night (#4669).
 # 138: remembered qualifications distinguish regular and extra-cover duty revisions (#6243).
 # 150: check lead nominations and handovers in each attendee's booked mode (#6256).
-ENGINE_VERSION = "manual-core-150"
+# 153: quota windows include earlier shared drafts beyond the direct context (#6090).
+ENGINE_VERSION = "manual-core-153"
 STAFFING_RULE_KINDS = frozenset({'minimum_cover', 'maximum_participants'})
 LEAVE_BUFFER_KINDS = frozenset({'approved_leave', 'recorded_leave'})
 OVER_MAXIMUM = {"MAXIMUM_PARTICIPANTS", "SCOPED_PARTICIPANT_LIMIT"}

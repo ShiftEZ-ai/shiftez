@@ -61,8 +61,16 @@ def request(h, record, name, method, path, **kwargs):
     statements = sum(metrics['sql'].values())
     assert statements > 0
     record(f'{name}_sql', statements)
+    # TestClient counts raw body chunks even on streams without Content-Length.
+    encoding = response.headers.get('content-encoding', 'identity').lower()
+    assert encoding in ('gzip', 'identity')
+    record(f'{name}_encoded_body_bytes', response.num_bytes_downloaded)
+    record(f'{name}_gzip_responses', int(encoding == 'gzip'))
+    record(f'{name}_identity_responses', int(encoding == 'identity'))
+    # Keep the historical series for decoded JSON and its level-9 recompression.
     record(f'{name}_bytes', len(response.content))
-    record(f'{name}_gzip_bytes', len(gzip.compress(response.content, mtime=0)))
+    recompressed = gzip.compress(response.content, compresslevel=9, mtime=0)
+    record(f'{name}_gzip_bytes', len(recompressed))
     return response.json()
 
 

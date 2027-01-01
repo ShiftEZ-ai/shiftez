@@ -77387,12 +77387,13 @@
                     "improve",
                     "away",
                     "overtime",
+                    "lead",
                     "locked",
                     "staffed"
                   ],
                   "type": "string"
                 },
-                "maxItems": 7,
+                "maxItems": 8,
                 "type": "array"
               },
               {
@@ -77773,6 +77774,40 @@
             ],
             "default": null,
             "title": "Yearshow"
+          },
+          "totalForm": {
+            "anyOf": [
+              {
+                "enum": [
+                  "both",
+                  "bar",
+                  "number"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Totalform"
+          },
+          "totalNumber": {
+            "anyOf": [
+              {
+                "enum": [
+                  "of",
+                  "total",
+                  "left"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Totalnumber"
           }
         },
         "title": "ScheduleLook",
@@ -81596,12 +81631,13 @@
                     "improve",
                     "away",
                     "overtime",
+                    "lead",
                     "locked",
                     "staffed"
                   ],
                   "type": "string"
                 },
-                "maxItems": 7,
+                "maxItems": 8,
                 "type": "array"
               },
               {
@@ -81982,6 +82018,40 @@
             ],
             "default": null,
             "title": "Yearshow"
+          },
+          "totalForm": {
+            "anyOf": [
+              {
+                "enum": [
+                  "both",
+                  "bar",
+                  "number"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Totalform"
+          },
+          "totalNumber": {
+            "anyOf": [
+              {
+                "enum": [
+                  "of",
+                  "total",
+                  "left"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Totalnumber"
           }
         },
         "title": "ScheduleLook",

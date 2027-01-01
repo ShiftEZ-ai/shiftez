@@ -112,11 +112,10 @@ def _source(db, actor, kind, rid):
     return db.get(m.Event, occurrence.event_id), [occurrence]
 
 
-def _audience_targets(db, actor, row, occurrences):
+def _audience_targets(db, actor, row, occurrences, *, facts):
     """One request-local projection; reuse facts while evaluating each occurrence's own date."""
     from .email_audiences import extra_context, extra_people
     from .event_delivery import targets as occurrence_targets
-    facts = audiences.recipient_facts(db, actor.department_id)
     extra_facts = extra_context(db, actor.department_id)
     if isinstance(row, m.DepartmentContent):
         day = today(db, actor.department_id)
@@ -170,21 +169,21 @@ def _extra_targets(prepared, occurrence_ids=None, *, current_only=False):
     return list(people.values())
 
 
-def _recipients(db, actor, prepared, *, for_delivery):
+def _recipients(db, actor, prepared, *, visible_identities):
     """Downloaded drafts deliver to the whole audience. Only the interactive preview is a directory read."""
     recipients, missing = [], []
     contacts = select(m.Identity, m.Person, m.Account).outerjoin(m.Person, linked_person(actor.organisation_id)) \
         .outerjoin(m.Account, m.Account.identity_id == m.Identity.id) \
         .where(m.Identity.id.in_(_targets(prepared))).order_by(m.Identity.id)
-    if not for_delivery:
-        contacts = contacts.where(m.Identity.id.in_(reader_identities(actor)))
+    if visible_identities is not None:
+        contacts = contacts.where(m.Identity.id.in_(visible_identities))
     for identity, person, account in db.execute(contacts):
         address = _address(identity, person, account)
         item = {'identity_id': identity.id, 'person_id': person.id if person else None,
                 'display_name': person.display_name if person else identity.display_name}
         (recipients if address else missing).append({**item, **({'address': address} if address else {})})
     extra = _extra_targets(prepared)
-    if not for_delivery:
+    if visible_identities is not None:
         allowed = reader_ids(db, actor, (person.id for person in extra))
         extra = [person for person in extra if person.id in allowed]
     for person in extra:
@@ -197,8 +196,10 @@ def _recipients(db, actor, prepared, *, for_delivery):
 def preview(db, actor, kind, rid, settings, page=1, page_size=50):
     row, occurrences = _source(db, actor, kind, rid)
     config = s.EmailSettings.model_validate(db.get(m.Department, actor.department_id).email_settings)
-    prepared = _audience_targets(db, actor, row, occurrences)
-    recipients, missing = _recipients(db, actor, prepared, for_delivery=False)
+    facts = audiences.recipient_facts(db, actor.department_id)
+    visible = reader_identities(db, actor, bindings=facts[0], identities=facts[1])
+    prepared = _audience_targets(db, actor, row, occurrences, facts=facts)
+    recipients, missing = _recipients(db, actor, prepared, visible_identities=visible)
     source = occurrences[0] if occurrences else row
     source_data = source.data if isinstance(source, m.EventOccurrence) else record(source)
     mode = source_data.get('email_sender') or config.default_sender
@@ -221,12 +222,12 @@ def preview(db, actor, kind, rid, settings, page=1, page_size=50):
     delivery = m.EmailDelivery
     delivery_query = delivery_query.where(
         delivery.person_id.is_(None) | delivery.person_id.in_(reader_people(actor)),
-        delivery.identity_id.is_(None) | delivery.identity_id.in_(reader_identities(actor)))
+        delivery.identity_id.is_(None) | delivery.identity_id.in_(visible))
     delivery_total = db.scalar(select(func.count()).select_from(delivery_query.subquery()))
     deliveries = list(db.scalars(delivery_query.order_by(m.EmailDelivery.created_at.desc(), m.EmailDelivery.seq.desc())
         .offset((page - 1) * page_size).limit(page_size)))
     senders = {sender_id, *(d.sender_identity_id for d in deliveries)} - {None}
-    shown = set(db.scalars(reader_identities(actor).where(m.Identity.id.in_(senders)))) if senders else set()
+    shown = set(db.scalars(visible.where(m.Identity.id.in_(senders)))) if senders else set()
 
     def visible_sender(identity_id):
         return identity_id if identity_id in shown else None
@@ -287,7 +288,8 @@ def draft(db, actor, kind, rid, settings, *, group=None):
         require(len(selections) == 1, 'EMAIL_SENDERS_DIFFER',
                 'These occurrences have different senders. Download each occurrence draft separately.', 409,
                 details={'draft_urls': [f'/api/events/{r.id}/draft.eml' for r in occurrences]})
-    prepared = _audience_targets(db, actor, row, occurrences)
+    prepared = _audience_targets(db, actor, row, occurrences,
+                                 facts=audiences.recipient_facts(db, actor.department_id))
     if len(occurrences) > 1:
         for current_only in (False, True):
             recipient_sets = [{*('identity:' + iid for iid in _targets(prepared, [r.id], current_only=current_only)),
@@ -296,7 +298,7 @@ def draft(db, actor, kind, rid, settings, *, group=None):
             require(all(targets == recipient_sets[0] for targets in recipient_sets), 'EMAIL_AUDIENCES_DIFFER',
                     'These occurrences have different audiences. Download each occurrence draft separately.', 409,
                     details={'draft_urls': [f'/api/events/{r.id}/draft.eml' for r in occurrences]})
-    recipients, _ = _recipients(db, actor, prepared, for_delivery=True)
+    recipients, _ = _recipients(db, actor, prepared, visible_identities=None)
     sender_id = sender_identity_id(db, occurrences[0] if occurrences else row,
                                    SimpleNamespace(payload={'actor_id': actor.identity_id}))
     current_ids = _targets(prepared, current_only=True)

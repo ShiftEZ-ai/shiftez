@@ -93,7 +93,7 @@ def invite_billing(page):
 
 
 def grant_billing(page):
-    page.get_by_role("button", name="More actions for Synthetic Billing", exact=True).click()
+    page.get_by_role("button", name="More actions for Synthetic Billing synthetic.billing", exact=True).click()
     page.get_by_role("menuitem", name="Give a role", exact=True).click()
     dialog = page.get_by_role("dialog", name="Give a role to Synthetic Billing")
     dialog.get_by_label("Role", exact=True).select_option(s.BILLING_ROLE)
@@ -345,19 +345,89 @@ def test_expired_link_requires_a_new_request(enabled, browser, live_server, h):
         context.close()
 
 
-@pytest.mark.parametrize(("status", "code"), [(409, "TRIAL_UNAVAILABLE"), (503, "SIGNUP_DISABLED")])
-def test_policy_withdrawn_after_form_open_removes_signup(enabled, browser, live_server, status, code):
+def open_signup_step(page, server, path):
+    if path == VERIFY:
+        page.goto(server + "/verify-email#token=" + "t" * 43)
+        expect(page).to_have_url(server + "/verify-email")
+        verify = page.get_by_role("button", name="Verify email", exact=True)
+        expect(verify).to_be_visible()
+        return verify
+    page.goto(server + "/signup")
+    fill(page)
+    agree(page)
+    return page.get_by_role("button", name="Send verification email", exact=True)
+
+
+@pytest.mark.parametrize("path", [REQUEST, VERIFY])
+@pytest.mark.parametrize(("status", "code"), [(409, "TRIAL_UNAVAILABLE"), (409, "SETTING_LOCKED"), (503, "SIGNUP_DISABLED")])
+def test_policy_withdrawn_after_form_open_removes_signup(enabled, browser, live_server, path, status, code):
     context = new_context(browser)
     try:
         page = context.new_page()
-        page.route("**" + REQUEST, lambda route: route.fulfill(
+        posts = signup_posts(page)
+        page.route("**" + path, lambda route: route.fulfill(
             status=status, json={"error": {"code": code, "message": "Unavailable"}}))
-        page.goto(live_server + "/signup")
-        fill(page)
-        agree(page)
-        send(page)
+        submit = open_signup_step(page, live_server, path)
+        reads = []
+
+        def closed(route):
+            reads.append(route.request.method)
+            route.fulfill(json={"available": False})
+
+        page.route("**" + POLICY, closed)
+        submit.click()
         expect(page.get_by_role("heading", name="Signup unavailable")).to_be_visible()
         expect(page.locator("form")).to_have_count(0)
+        expect(page.get_by_role("link", name="Request a new link")).to_have_count(0)
+        expect(page.get_by_role("button", name="Verify email")).to_have_count(0)
+        assert reads == (["GET"] if status == 409 else [])
+        assert [urlsplit(post.url).path for post in posts] == [path]
         assert not enabled
+    finally:
+        context.close()
+
+
+@pytest.mark.parametrize("path", [REQUEST, VERIFY])
+@pytest.mark.parametrize("code", ["SETTING_LOCKED", "TRIAL_UNAVAILABLE"])
+def test_signup_conflict_requires_fresh_consent_and_an_explicit_request(browser, live_server, path, code):
+    context = new_context(browser, PHONE, phone_notice=True)
+    try:
+        page = context.new_page()
+        posts = signup_posts(page)
+        reads = []
+        current = {**PUBLISHED, "terms_version": "terms-v2", "terms_url": "https://legal.example.test/current",
+                   "privacy_version": "privacy-v2", "week_start": 6}
+
+        def policy(route):
+            reads.append(route.request.method)
+            route.fulfill(json=PUBLISHED if len(reads) == 1 else current)
+
+        page.route("**" + POLICY, policy)
+        page.route("**" + REQUEST, lambda route: route.fulfill(json={"status": "accepted"}))
+        page.route("**" + path, lambda route: route.fulfill(
+            status=409, json={"error": {"code": code, "message": "Private account detail"}}), times=1)
+        open_signup_step(page, live_server, path).click()
+        expect(page.get_by_text("Signup settings changed.", exact=False)).to_be_visible()
+        expect(page.get_by_text("Private account detail", exact=False)).to_have_count(0)
+        assert reads == ["GET", "GET"]
+        if path == VERIFY:
+            expect(page).to_have_url(live_server + "/verify-email")
+            expect(page.get_by_role("button", name="Verify email")).to_have_count(0)
+            page.get_by_role("link", name="Request a new link").click()
+            expect(page.get_by_label("Email", exact=True)).to_have_value("")
+            fill(page)
+        else:
+            expect(page.get_by_label("Email", exact=True)).to_have_value(SIGNUP["email"])
+        expect(page.get_by_role("link", name="Read terms of use")).to_have_attribute("href", current["terms_url"])
+        send(page)
+        agree(page)
+        assert [urlsplit(post.url).path for post in posts] == [path]
+        send(page)
+        expect(page.get_by_role("heading", name="Check your email")).to_be_visible()
+        assert [urlsplit(post.url).path for post in posts] == [path, REQUEST]
+        payload = posts[-1].post_data_json
+        assert "token" not in payload and payload["accepted_terms"] is payload["accepted_privacy"] is True
+        for key in ("terms_version", "privacy_version", "week_start"):
+            assert payload[key] == current[key]
     finally:
         context.close()

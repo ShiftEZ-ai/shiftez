@@ -42,6 +42,20 @@ for(const verification_hours of [0,169,0.5,'12',true])assert.equal(valid({...pol
 """)
 
 
+def test_only_policy_conflicts_restart_signup():
+    check(r"""
+const conflict=client.signupConflict;
+const settings=conflict(409,'SETTING_LOCKED');
+assert.match(settings,/accept both policies again/);
+assert.equal(conflict(409,'TRIAL_UNAVAILABLE'),settings);
+assert.match(conflict(409,'SIGNUP_CONSENT_STALE'),/Review and accept both again/);
+for(const code of ['SIGNUP_TOKEN_USED','SIGNUP_DISABLED','SIGNUP_DELIVERY_UNAVAILABLE','UNKNOWN'])
+  assert.equal(conflict(409,code),null);
+for(const code of ['SETTING_LOCKED','TRIAL_UNAVAILABLE','SIGNUP_CONSENT_STALE'])
+  for(const status of [0,403,422,429,503])assert.equal(conflict(status,code),null);
+""")
+
+
 def test_only_exact_local_invites_can_follow_promotion():
     check(r"""
 const origin='https://local.test',spent='s'.repeat(43),path='/invite/'+'a'.repeat(43);

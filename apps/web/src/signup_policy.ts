@@ -23,6 +23,14 @@ export function accepted(reply:OrganisationSignupAccepted){
   return reply?.status==='accepted'&&Object.keys(reply).length===1;
 }
 
+/** Only policy conflicts can restart signup. Never display the server's account or setting details. */
+export function signupConflict(status:number,code:string){
+  if(status!==409)return null;
+  if(code==='SIGNUP_CONSENT_STALE')return 'The terms or privacy policy changed. Review and accept both again to request a new link.';
+  if(code==='SETTING_LOCKED'||code==='TRIAL_UNAVAILABLE')return 'Signup settings changed. Review the details and accept both policies again to request a new link.';
+  return null;
+}
+
 /** Accept only the exact credential path issued by the account invite service. Match the raw
  *  spelling as well, so URL normalisation cannot turn a traversal or credentials into a match. */
 export function adminInvitation(result:OrganisationSignupVerification,origin:string,spent:string){

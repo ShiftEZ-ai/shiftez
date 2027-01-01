@@ -46,11 +46,11 @@ from packages.domain.conditions import active_rules, scope_matches_throughout
 from . import models as m
 from . import auth as auth_clock, oidc
 from .data_crypto import decrypt_secret, encrypt_secret
-from .data_regions import require_download_region
+from .data_regions import require_download_region, require_upload_region
 from .auth import (authenticate, password_login, password_login_enabled, login_event, login_digest, purpose_key, digest, require_permission, require_role, current_roles, effective_roles, revoke_session, revoke_session_installations, require_catalogue_read,
                    session_event, session_cookie_max_age, identifier_method, rotate_session, department_person, ended_session,
                    session_actor, refuse_support_change)
-from .commands import execute, authorize_receipt, logged_command_kind, command_roles, receipt_result
+from .commands import SCORE_UPLOAD_COMMANDS, execute, authorize_receipt, logged_command_kind, command_roles, receipt_result
 from .db import (DatabaseReadTimeout, DatabaseWriteTimeout, DatabaseWriterBusy, RequestDatabase, allow_long_idle,
                  liveness_write, make_engine, operational_faults, request_database, retry_write, transaction)
 from .version import __version__, build
@@ -5391,7 +5391,10 @@ def create_app(settings: Settings | None = None, engine=None):
 
     def score_upload_auth(request):
         with transaction(engine) as db:
-            require_role(score_actor_for(request, db, write=True), 'coordinator')
+            actor = score_actor_for(request, db, write=True)
+            require_role(actor, 'coordinator')
+            # Multipart parsing may spool files to disk. The service checks again under the writer.
+            require_upload_region(db, actor, settings.data_regions)
 
     async def score_files(request):
         # Authenticate before parsing file parts; the ASGI body limit bounds the complete multipart envelope.
@@ -6391,7 +6394,7 @@ def create_app(settings: Settings | None = None, engine=None):
     @app.post("/api/commands")
     async def command_endpoint(command: s.Command, request: Request):
         request.state.database.write_intent = True
-        require(command.kind not in {'score_import.upload', 'score_import.add_files', 'score_check.upload'},
+        require(command.kind not in SCORE_UPLOAD_COMMANDS,
                 'UPLOAD_MULTIPART', 'Upload files through the multipart import endpoints')
         fields = {"correlation_id": request.state.correlation_id, "command_kind": logged_command_kind(command.kind)}
         queued = time.monotonic()
@@ -6474,7 +6477,9 @@ def create_app(settings: Settings | None = None, engine=None):
         def authorize():
             bulk_read_limit(request, scope='leave-file')
             with transaction(engine) as db:
-                require_permission(actor_for(request, db, write=True), 'availability.import')
+                actor = actor_for(request, db, write=True)
+                require_permission(actor, 'availability.import')
+                require_upload_region(db, actor, settings.data_regions)
 
         await run_in_threadpool(authorize)
         limit = s.SCORE_CHECK_LIMITS['file_bytes']

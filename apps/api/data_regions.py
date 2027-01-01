@@ -202,3 +202,24 @@ def require_download_region(db, actor, regions: DataRegions) -> None:
     organisation = db.get(Organisation, actor.organisation_id)
     require(organisation is not None, "NOT_FOUND", "Organisation not found", 404)
     regions.require_download(organisation.data_region)
+
+
+def require_upload_region(db, actor, regions: DataRegions, *, writing=False) -> None:
+    """Check the department's persisted owner even if the session holds stale ORM objects."""
+    from sqlalchemy import select
+    from .models import Department, Organisation
+
+    bound = db.info.get("rota_organisation_id")
+    owner = None
+    if bound and actor.organisation_id == bound:
+        query = (select(Organisation.data_region)
+                 .join_from(Department, Organisation, Organisation.id == Department.organisation_id)
+                 .where(Department.id == actor.department_id, Organisation.id == bound)
+                 .execution_options(autoflush=False))
+        if writing:
+            # Hold ownership and assignment stable through the write. Receipt reads can be read-only.
+            query = query.with_for_update(read=True)
+        owner = db.execute(query).one_or_none()
+    # A real row with a null key inherits storage. A missing department or owner cannot.
+    require(owner is not None and regions.compatible(owner.data_region), INCOMPATIBLE_DATA_REGION,
+            "This deployment cannot accept uploads for this organisation", 409)

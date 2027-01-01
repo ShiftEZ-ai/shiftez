@@ -225,9 +225,10 @@ export const scheduleBuiltIns=(planner:boolean,services:readonly {id:string;name
   sched('week','Week','calendar-days'),
   sched('cover','Needs cover','circle-alert',{status:['open','breaks']},true),
   sched('rank','People by rank','users',{layout:'people',rows:'person',group:'rank',range:'2weeks',cells:'codes',bench:off,hideEmpty:false,sort:[{key:'name',dir:'asc'}],totals:DUTIES_AND_HOURS},true),
-  ...ready(services,overtime),
   sched('wall','Weekly wall','monitor',{bench:off,size:{density:'compact'},rowHead:{time:false}}),
   sched('day','Day','chart-gantt',{layout:'hours',range:'day',bench:off}),
+  // After the everyday views, which keep their places in the tab bar: what has no room there is in All views.
+  ...ready(services,overtime),
   sched('teams','Supervision','network',{layout:'people',rows:'person',group:'team',range:'2weeks',bench:off,sort:[{key:'hours',dir:'desc'}],totals:DUTIES_AND_HOURS},true),
   sched('month','Month','calendar',{layout:'month',range:'month',bench:off}),
   sched('coverage','Coverage','chart-no-axes-column',{layout:'coverage',rows:'type',cells:'counts',range:'2weeks',bench:off},true),

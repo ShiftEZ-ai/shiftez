@@ -141,6 +141,8 @@ button.wg-toth{cursor:pointer}button.wg-toth:hover{background:var(--hover);color
 .wb-schedule .sg-grid.uniform .pg-cell>:is(.pg-pt,.pg-rot){align-self:center}
 .wb-schedule .sg-grid.uniform .pg-cell>.tl-more{flex:none;min-width:var(--target-min)}
 .wb-schedule .sg-grid.uniform .pg-chip>.pr{display:none}
+/* A total's number and bar fit the one height every row has. */
+.wb-schedule .people-grid.uniform .wg-tot{gap:var(--space-0-5);padding-block:0}
 .wb-schedule .wk-head .wg-narrow .wg-fix{gap:0}
 .wg-at{font-weight:500;font-variant-numeric:tabular-nums}
 .wb-schedule .sg-grid :is(.pg-hours,.pg-name>strong){font-family:inherit;font-variant-numeric:tabular-nums;font-weight:500}

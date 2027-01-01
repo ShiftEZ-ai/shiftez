@@ -9,6 +9,7 @@ from sqlalchemy.orm import defer
 
 from apps.api import models as m
 from apps.api.auth import department_person, require_permission, require_role
+from apps.api.data_regions import require_download_region
 from apps.api.errors import require
 from apps.api.snapshots import project_draft_type_labels, workspace_shifts
 from packages.contracts import schemas as s
@@ -280,9 +281,25 @@ def _attachment(name, kind, first, last, extension, filtered=False):
     return f'attachment; filename="{base}.{extension}"; filename*=UTF-8\'\'{quote(filename + "." + extension, safe="")}'
 
 
-def download(db, actor, value: s.ScheduleExportInput, correlation_id, *, live=None):
+def authorize_download(db, actor, value, regions):
+    """Check both the live coverage read and the separate audited download transaction."""
+    own = None
+    if isinstance(value.source, s.ScheduleExportDraft):
+        require_permission(actor, "planning.read")
+    else:
+        require_role(actor, "staff", *s.PERMISSIONS["schedule.read_team"])
+        if not actor.permits(*s.PERMISSIONS["schedule.read_team"]):
+            own = actor.person_id
+            require(own is not None and value.person_id in {None, own}, "FORBIDDEN",
+                    "Staff can download only their own published duties", 403)
+    require_download_region(db, actor, regions)
+    return own
+
+
+def download(db, actor, value: s.ScheduleExportInput, correlation_id, *, regions, live=None):
+    own = authorize_download(db, actor, value, regions)
     source = value.source
-    person_id = value.person_id
+    person_id = own if own is not None else value.person_id
     selected = _selected(value)
     zone = schedule.zone_of(db, actor.department_id)
     private = False
@@ -291,7 +308,6 @@ def download(db, actor, value: s.ScheduleExportInput, correlation_id, *, live=No
     raw_validation, note = None, ""
     draft = isinstance(source, s.ScheduleExportDraft)
     if draft:
-        require_permission(actor, "planning.read")
         workspace = _workspace(db, actor, source.id, load_validation=include_coverage or value.include_findings)
         _check_version(workspace.revision == source.revision)
         require(workspace.status in schedule.LIVE, "NOT_FOUND", "Draft not found", 404)
@@ -304,13 +320,6 @@ def download(db, actor, value: s.ScheduleExportInput, correlation_id, *, live=No
             validation, note = _draft_validation(db, workspace, shifts)
         version = {"revision": source.revision}
     else:
-        require_role(actor, "staff", *s.PERMISSIONS["schedule.read_team"])
-        own = None
-        if not include_coverage:
-            own = actor.person_id
-            require(own is not None and person_id in {None, own}, "FORBIDDEN",
-                    "Staff can download only their own published duties", 403)
-            person_id = own
         publication = scoped(db, m.Publication, source.id, actor, options=(
             defer(m.Publication.validation), defer(m.Publication.snapshot)))
         workspace = _workspace(db, actor, publication.workspace_id)
@@ -444,13 +453,14 @@ def _diagnostics_response(causes, *, title, file_label, kind, first, last, expor
     return Response(body, media_type=media_type, headers=headers)
 
 
-def fix_list_export(db, actor, workspace_id, *, export_format="csv", group_version_id=None, level=None,
-                    remediation_type=None, sort="priority", revision=None, fingerprint=None, stylesheet_url=None,
-                    correlation_id=None):
+def fix_list_export(db, actor, workspace_id, *, regions, print_stylesheet, export_format="csv",
+                    group_version_id=None, level=None, remediation_type=None, sort="priority",
+                    revision=None, fingerprint=None, correlation_id=None):
     """Export the complete reconciled Fix-list diagnostics under the exact Fix-list read authority."""
     from .rota_summary import workspace_fix_list
 
     require_role(actor, "coordinator", "approver", "programme_lead", "auditor")
+    require_download_region(db, actor, regions)
     workspace = scoped(db, m.Workspace, workspace_id, actor)
     result = workspace_fix_list(db, actor, workspace, group_version_id=group_version_id)
     require(revision is None or revision == result["revision"], "STALE_REVISION",
@@ -476,7 +486,7 @@ def fix_list_export(db, actor, workspace_id, *, export_format="csv", group_versi
         remediation_type=remediation_type,
         sort=sort,
         metadata=metadata,
-        stylesheet_url=stylesheet_url,
+        stylesheet_url=print_stylesheet() if export_format == "html" else None,
     )
     filters = _diagnostics_audit_filters(
         group_version_id=group_version_id, level=level, remediation_type=remediation_type, sort=sort)

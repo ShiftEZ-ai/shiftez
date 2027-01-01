@@ -7,6 +7,7 @@ from apps.api import models as m
 from apps.api.auth import authenticate, require_role
 from apps.api.commands import execute
 from apps.api.db import transaction
+from apps.api.data_regions import require_download_region
 from apps.api.errors import Problem, require
 from apps.api.identity_store import pending_owner
 from apps.api.snapshots import snapshot_hash
@@ -20,8 +21,10 @@ def pending_for(department_id, row):
     return snapshot_hash({"department_id": department_id, "row": row.model_dump(mode="json")})
 
 
-def plan(db, actor, rows, settings):
+def plan(db, actor, rows, settings, *, download=False):
     require_role(actor, "admin")
+    if download:
+        require_download_region(db, actor, settings.data_regions)
     require(auth_configuration.current(db, settings).mode != "institutional_only", "PASSWORD_SIGN_IN_DISABLED",
             "Password sign-in is unavailable to staff", 409)
     users = accounts.written(accounts.store(settings).onboarding_users)
@@ -117,7 +120,7 @@ def preview(db, actor, value, settings):
 def apply(engine, settings, token, csrf, value, correlation_id):
     with transaction(engine) as db:
         actor = authenticate(db, token, csrf, write=True, settings=settings)
-        labels, ledger = plan(db, actor, value.rows, settings)
+        labels, ledger = plan(db, actor, value.rows, settings, download=True)
     require(value.expected_fingerprint == fingerprint(actor, value, labels, ledger), "STALE_PREVIEW",
             "The selection or its account checks changed. Preview staff onboarding again.", 409,
             {"ledger": ledger, "counts": counts(ledger)})

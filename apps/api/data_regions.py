@@ -78,6 +78,10 @@ class DataRegions(BaseModel):
         # Only pre-upgrade rows inherit storage. Never reinterpret an explicit assignment.
         return stored is None or stored == self.storage
 
+    def require_download(self, stored: str | None) -> None:
+        require(self.compatible(stored), "INCOMPATIBLE_DATA_REGION",
+                "This deployment cannot provide downloads for this organisation", 409)
+
     def describe(self, stored: str | None) -> dict:
         # A stale assignment must neither disclose untrusted text nor hide other organisations in a page.
         if not self.compatible(stored):
@@ -86,3 +90,11 @@ class DataRegions(BaseModel):
 
 
 SINGLE_REGION = DataRegions(storage="default", rows=(RegionRow(key="default"),))
+
+
+def require_download_region(db, actor, regions: DataRegions) -> None:
+    """Use the authenticated organisation in the transaction that prepares the file."""
+    from .models import Organisation
+    organisation = db.get(Organisation, actor.organisation_id)
+    require(organisation is not None, "NOT_FOUND", "Organisation not found", 404)
+    regions.require_download(organisation.data_region)

@@ -57,7 +57,8 @@ def test_schedule_export_skips_unused_validation_and_batches_queries(h):
     with transaction(h.app.state.engine, write=True) as db, capture_sql(h.app.state.engine) as stmts:
         resp = schedule_export.download(
             db, _actor(h, "coordinator"),
-            s.ScheduleExportInput(source=pub_source, format="xlsx", grouping=None), "corr-export-1", live=None,
+            s.ScheduleExportInput(source=pub_source, format="xlsx", grouping=None), "corr-export-1",
+            regions=h.settings.data_regions, live=None,
         )
     assert resp.status_code == 200
     assert not any("publications.validation" in q for q in stmts)

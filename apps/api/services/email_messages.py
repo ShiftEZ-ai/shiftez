@@ -9,6 +9,7 @@ from sqlalchemy import func, select
 
 from apps.api import models as m
 from apps.api.auth import current_roles, require_role
+from apps.api.data_regions import require_download_region
 from apps.api.errors import require
 from apps.api.serialization import record
 from packages.contracts import schemas as s
@@ -260,6 +261,7 @@ def _message(db, row, occurrences, addresses, sender_id, config, settings, *, dr
 
 def draft(db, actor, kind, rid, settings, *, group=None):
     row, occurrences = _source(db, actor, kind, rid)
+    require_download_region(db, actor, settings.data_regions)
     config = s.EmailSettings.model_validate(db.get(m.Department, actor.department_id).email_settings)
     if len(occurrences) > 1:
         selections = {(r.data.get('email_sender') or config.default_sender,

@@ -362,8 +362,11 @@ def test_stored_unknown_values_read_tolerantly_with_http_200(h, monkeypatch):
         {**deps_reply.json(), "manifest_state": "future_state"}
     ).manifest_state == "future_state"
     assert deps_page.manifest_state == "intact"
-    later_page = h.get("coordinator", f"{deps_path}?limit=1&offset=1")
-    assert later_page["items"] and "manifest_state" not in later_page  # not checked there, so not said
+    assert deps_page.page_token
+    direct_later_page = h.get("coordinator", f"{deps_path}?limit=1&offset=1")
+    assert direct_later_page["items"] and direct_later_page["manifest_state"] == "intact"
+    continued_page = h.get("coordinator", f"{deps_path}?limit=1&offset=1&page_token={deps_page.page_token}")
+    assert continued_page["items"] and "manifest_state" not in continued_page  # verified continuation skips re-check
 
     # 3. Jobs endpoints and JobResult.generation_manifest return HTTP 200 with unknown hashes/counts preserved.
     job = h.command("coordinator", "job.create", {"workspace_id": draft["id"], "kind": "generation"},

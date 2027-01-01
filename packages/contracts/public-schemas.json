@@ -137232,6 +137232,169 @@
     "title": "PlatformOrganisationChanged",
     "type": "object"
   },
+  "OrganisationSignupInput": {
+    "additionalProperties": false,
+    "description": "Public self-serve organisation request. Consent versions are retained with the request.",
+    "properties": {
+      "email": {
+        "maxLength": 254,
+        "pattern": "^[^@\\s\\\"]+@[^@\\s\\\"]+\\.[^@\\s\\\"]+$",
+        "title": "Email",
+        "type": "string"
+      },
+      "display_name": {
+        "maxLength": 160,
+        "minLength": 1,
+        "title": "Display Name",
+        "type": "string"
+      },
+      "organisation_name": {
+        "maxLength": 160,
+        "minLength": 1,
+        "title": "Organisation Name",
+        "type": "string"
+      },
+      "department_name": {
+        "maxLength": 160,
+        "minLength": 1,
+        "title": "Department Name",
+        "type": "string"
+      },
+      "timezone": {
+        "maxLength": 80,
+        "minLength": 1,
+        "title": "Timezone",
+        "type": "string"
+      },
+      "week_start": {
+        "default": 6,
+        "maximum": 6,
+        "minimum": 0,
+        "title": "Week Start",
+        "type": "integer"
+      },
+      "terms_version": {
+        "maxLength": 80,
+        "minLength": 1,
+        "title": "Terms Version",
+        "type": "string"
+      },
+      "privacy_version": {
+        "maxLength": 80,
+        "minLength": 1,
+        "title": "Privacy Version",
+        "type": "string"
+      }
+    },
+    "required": [
+      "email",
+      "display_name",
+      "organisation_name",
+      "department_name",
+      "timezone",
+      "terms_version",
+      "privacy_version"
+    ],
+    "title": "OrganisationSignupInput",
+    "type": "object"
+  },
+  "OrganisationSignupAccepted": {
+    "additionalProperties": false,
+    "properties": {
+      "signup_id": {
+        "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+        "title": "Signup Id",
+        "type": "string"
+      },
+      "status": {
+        "enum": [
+          "pending",
+          "already_pending"
+        ],
+        "title": "Status",
+        "type": "string"
+      },
+      "expires_at": {
+        "format": "date-time",
+        "title": "Expires At",
+        "type": "string"
+      },
+      "verification_token": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Verification Token"
+      }
+    },
+    "required": [
+      "signup_id",
+      "status",
+      "expires_at"
+    ],
+    "title": "OrganisationSignupAccepted",
+    "type": "object"
+  },
+  "OrganisationSignupVerificationInput": {
+    "additionalProperties": false,
+    "properties": {
+      "token": {
+        "maxLength": 256,
+        "minLength": 20,
+        "title": "Token",
+        "type": "string"
+      }
+    },
+    "required": [
+      "token"
+    ],
+    "title": "OrganisationSignupVerificationInput",
+    "type": "object"
+  },
+  "OrganisationSignupVerification": {
+    "additionalProperties": false,
+    "properties": {
+      "organisation_id": {
+        "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+        "title": "Organisation Id",
+        "type": "string"
+      },
+      "department_id": {
+        "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+        "title": "Department Id",
+        "type": "string"
+      },
+      "status": {
+        "const": "promoted",
+        "title": "Status",
+        "type": "string"
+      },
+      "admin_invite_link": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Admin Invite Link"
+      }
+    },
+    "required": [
+      "organisation_id",
+      "department_id",
+      "status"
+    ],
+    "title": "OrganisationSignupVerification",
+    "type": "object"
+  },
   "NamedInput": {
     "additionalProperties": false,
     "properties": {

@@ -906,5 +906,10 @@
     "class": "additive",
     "review": "Adds nullable expand-only standardized audit envelope columns and indexes without changing legacy fields or retained rows. New canonical writers populate tenant and request metadata during the contract window.",
     "sha256": "5ee19360c775da1ceb35b5b170973abe787957335c9d6161cb56ff83509af91f"
+  },
+  "0202_organisation_signups": {
+    "class": "additive",
+    "sha256": "d19673412cf5f835e877449ea05235b172cd6585adccce2713dc6a09e4c4e980",
+    "review": "Creates empty platform-owned signup and audit tables with one pending signup per normalized email. No existing rows or tables change."
   }
 }

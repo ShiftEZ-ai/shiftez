@@ -7,7 +7,7 @@ from bisect import bisect_left, bisect_right
 from datetime import datetime, time, timedelta
 from itertools import combinations
 
-from .conditions import (INHERITED_LEVEL, OUTRANKED, OWN_LINE, ScopeContextLimit, SubjectContextBudgetExhausted,
+from .conditions import (INHERITED_LEVEL, OUTRANKED, OVERRIDDEN, OWN_LINE, ScopeContextLimit, SubjectContextBudgetExhausted,
                          _change_points, _requirements, absolute_values, bound_fact_cache, freeze_key,
                          has_session_lines, scope_applies, scope_tree, selector_scopes)
 from .time import LocalTimeUnresolved, aware, local_midnight, zone_info
@@ -123,7 +123,14 @@ def _commitment(copy):
     return rule if rule['kind'] == 'block_quota' else None
 
 
-_LINE_REF_FIELDS = frozenset({OWN_LINE, OUTRANKED, INHERITED_LEVEL})
+_LINE_REF_FIELDS = frozenset({OWN_LINE, OUTRANKED, OVERRIDDEN, INHERITED_LEVEL})
+
+
+def _answer_cache(data, copy):
+    # Adjacent limits can credit work under another scope. Their own scope alone cannot identify the answer.
+    if '_counted_scope' in copy or '_read_as' in copy or 'count_bucket' in copy:
+        return None
+    return bound_fact_cache(data.get('_person_day_cache'), data)
 
 
 def _commitment_base_key(copy, cache):
@@ -154,7 +161,6 @@ def _commitment_base_key(copy, cache):
         bool(copy.get('_throughout')),
         bool(copy.get('_outrank_whole_window')),
         bool(copy.get('_live_zero')),
-        copy.get('count_bucket'),
         copy.get('_quota_full_window'),
         frozen_scope,
         rule['metric'],
@@ -170,8 +176,9 @@ def _commitment_base_key(copy, cache):
         bool(rule.get('prorate_partial_windows')),
         bool(rule.get('prorate_department_days')),
         rule.get('proration_basis'),
+        rule.get('proration_bounds'),
         rule.get('weekend_start') if rule['metric'] == 'weekends' else None,
-        tuple(rule.get('weekend_days') or ()) if rule['metric'] == 'weekends' else None,
+        rule.get('weekend_days') if rule['metric'] == 'weekends' else None,
     ), has_line_refs
 
 
@@ -204,7 +211,7 @@ def holds_on_day(data, copy, person_id, a, b):
     from .quotas import counted_periods, session_contributes
     zone, rule, scope = data['organisation']['timezone'], copy['definition']['rule'], copy['definition']['scope']
     commitment = _commitment(copy)
-    cache = bound_fact_cache(data.get('_person_day_cache'), data) if commitment is not None else None
+    cache = _answer_cache(data, copy) if commitment is not None else None
     exact_key = None
     if cache is not None:
         base_key, has_line_refs = _commitment_base_key(copy, cache)
@@ -288,7 +295,7 @@ def night_duty(data, copy, person_id, duties):
         return None
     zone = data['organisation']['timezone']
     commitment = _commitment(copy)
-    cache = bound_fact_cache(data.get('_person_day_cache'), data) if commitment is not None else None
+    cache = _answer_cache(data, copy) if commitment is not None else None
     exact_key = None
     if cache is not None:
         base_key, has_line_refs = _commitment_base_key(copy, cache)

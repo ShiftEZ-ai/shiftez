@@ -24,7 +24,7 @@ from .draft_assignment_rules import defer_draft_assignment_rule
 from .recurrence import active_absence_closure_policies, counts_in_workload_targets, fixed_schedule_people
 from .participation import is_valid_contiguous_participant, presence_intervals
 from .weekends import presence_weekends
-from .conditions import EvaluationSnapshot, INHERITED_LEVEL, _change_points, bound_fact_cache, has_each
+from .conditions import EvaluationSnapshot, bound_fact_cache, has_each
 from .conditions import (HELD, LINES, NOTHING, OUTRANKED, OVERRIDDEN, OWN_LINE, PERSON, PERSON_FACTS, absolute_values, active_rules, asked_of_people, asks_only,
                          beside_facts, bind_level_window, evaluate as matches_conditions,
                          freeze_key, has_session_lines, reported_rule_id, rule_holds, scope_tree, counting_key, counting_views, flat_scope_values,
@@ -1700,30 +1700,7 @@ def _scope_counts(data, policy, pid, shift, start, end, period_start=None, perio
         if start.astimezone(zone_info(data['organisation']['timezone'])).weekday() not in scope['weekdays']:
             return False
     at_start = NOTHING if policy.get('_throughout') else PERSON if rule.get('comparison') == 'maximum' else LINES
-    if at_start == PERSON:
-        scope_cache = bound_fact_cache(data.get('_scope_matches_cache'), data)
-        if scope_cache is not None and pid is not None:
-            points_key = ('person_points', pid)
-            points = scope_cache.get(points_key)
-            if points is None:
-                points = _change_points(data, pid)
-                role_rows = data.get('generation_role_bindings', {}).get(pid, ())
-                if role_rows:
-                    zone = data['organisation']['timezone']
-                    role_pts = {local_midnight(str(r[f]), zone) for r in role_rows for f in ('starts_on', 'ends_on') if r.get(f)}
-                    if role_pts:
-                        points = tuple(sorted(set(points) | role_pts))
-                scope_cache[points_key] = points
-            # Without any dated person change inside (count_start, count_end), PERSON and LINES read identical person facts.
-            if bisect_right(points, count_start) == bisect_left(points, count_end):
-                at_start = LINES
-                readings = (LINES, NOTHING)
-            else:
-                readings = (PERSON, NOTHING)
-        else:
-            readings = (PERSON, NOTHING)
-    else:
-        readings = (at_start,)
+    readings = (PERSON, NOTHING) if at_start == PERSON else (at_start,)
     if policy.get('_outrank_whole_window') and shift is not None:
         from .validation import outrank_window
         window = outrank_window(data, rule, start, end)
@@ -2110,144 +2087,83 @@ def adds_to_count(metric, credit):
     return bool(credit['intervals'])
 
 
-def _rota_bounds(data, start, end):
-    zone = zone_info(data['organisation']['timezone'])
-    return (start.astimezone(zone).date().isoformat(),
-            ((end - timedelta(microseconds=1)).astimezone(zone).date() + timedelta(days=1)).isoformat())
-
-
 def _rota_of(data, department_id, start, end):
-    """The same facts for a rota of just the days of [start, end)."""
-    starts_on, ends_on = _rota_bounds(data, start, end)
-    return {**data, '_participation_cache': None, 'workspace': {
-        'id': '', 'department_id': department_id, 'starts_on': starts_on, 'ends_on': ends_on}}
-
-
-def _cached_rota(data, department_id, start, end):
-    """Reuse one EvaluationSnapshot per (department, day span) during a single request's person-day evaluation."""
+    """One immutable rota per department and local date span, owned by this request."""
+    zone = zone_info(data['organisation']['timezone'])
+    first = start.astimezone(zone).date().isoformat()
+    last = ((end - timedelta(microseconds=1)).astimezone(zone).date() + timedelta(days=1)).isoformat()
     cache = bound_fact_cache(data.get('_person_day_cache'), data)
+    key = ('rota', department_id, first, last)
+    if cache is not None and key in cache:
+        return cache[key]
+    rota = {**data, '_participation_cache': None, 'workspace': {
+        'id': '', 'department_id': department_id, 'starts_on': first, 'ends_on': last}}
     if cache is None:
-        return _rota_of(data, department_id, start, end)
-    starts_on, ends_on = _rota_bounds(data, start, end)
-    key = ('rota', department_id, starts_on, ends_on)
-    rota = cache.get(key)
-    if rota is None:
-        rota = EvaluationSnapshot({
-            **data, '_participation_cache': None, '_categories_cache': {}, '_capabilities_cache': {},
-            '_scope_matches_cache': {},
-            'workspace': {'id': '', 'department_id': department_id, 'starts_on': starts_on, 'ends_on': ends_on},
-        })
-        cache[key] = rota
-    return rota
-
-
-def _is_ready_block_quota(policy):
-    """True when *policy* is already an active, expanded block_quota copy that active_rules() returns unchanged."""
-    definition = policy['definition']
-    return (policy.get('status') == 'active' and policy.get('active', True)
-            and not policy.get('_v2_source_projection_only')
-            and not policy.get('_todays_lists')
-            and not policy.get('_draft_exclusions')
-            and not policy.get('_current_safety_scope')
-            and not policy.get('_skip_safety_scope')
-            and definition['rule']['kind'] == 'block_quota'
-            and not definition.get('per_person')
-            and not definition.get('overrides'))
+        return rota
+    # The workspace is a new fact. Give it fresh caches and keep no back-reference to its owner.
+    rota.update(_person_day_cache=None, _categories_cache={}, _capabilities_cache={}, _scope_matches_cache={},
+                _quota_witness_cache={}, _bucket_keys_cache={})
+    cache[key] = EvaluationSnapshot(rota)
+    return cache[key]
 
 
 def counted_periods(data, policy, pid, start, end):
-    """The periods of this policy, cut as the check cuts them, that meet the days of [start, end) and in which this person
-    is in its department at some time: the check has no row for others."""
+    """Count an already expanded commitment for the periods in which the person belongs to its department."""
     department_id = policy['department_id']
-    rota = _cached_rota(data, department_id, start, end)
-    ready = _is_ready_block_quota(policy)
+    rota = _rota_of(data, department_id, start, end)
     cache = bound_fact_cache(data.get('_person_day_cache'), data)
-    if cache is not None:
-        mkey = ('dept_memberships', department_id, pid)
-        rows = cache.get(mkey)
-        if rows is None:
-            rows = [m for m in _val().person_rows(data, 'memberships', pid) if m['department_id'] == department_id]
-            cache[mkey] = rows
-    else:
+    mkey = ('dept_memberships', department_id, pid)
+    rows = cache.get(mkey) if cache is not None else None
+    if rows is None:
         rows = [m for m in _val().person_rows(data, 'memberships', pid) if m['department_id'] == department_id]
+        if cache is not None:
+            cache[mkey] = rows
     if not rows:
         return []
-    rule, scope = policy['definition']['rule'], policy['definition']['scope']
-    if cache is not None and ready and 'count_bucket' not in policy and not has_each(scope_tree(scope)):
-        starts_on, ends_on = _rota_bounds(data, start, end)
-        prorate = bool(rule.get('prorate_department_days')) and not explicit_proration(rule)
-        pkey = (
-            'counted_periods', department_id, pid, starts_on, ends_on,
-            policy.get('starts_on'), policy.get('ends_on'),
-            rule.get('starts_on'), rule.get('ends_on'),
-            bool(rule.get('repeat', False)), prorate,
-            rule.get('window_alignment', 'rolling'), rule.get('window_days'),
-            rule.get('window_anchor_on'), bool(rule.get('prorate_partial_windows')),
-            policy.get('_quota_full_window'),
-        )
-        specs = cache.get(pkey)
-        if specs is None:
-            found = applicable_policies(rota, active=[policy])
-            specs = []
-            for p in found:
-                p_rule = p['definition']['rule']
-                if any(membership_overlaps(m, p_rule['starts_on'], p_rule['ends_on']) for m in rows):
-                    if p is policy:
-                        specs.append(None)
-                    else:
-                        updates = {k: p_rule[k] for k in ('starts_on', 'ends_on', 'window_days', 'window_alignment',
-                                                          'window_anchor_on', 'prorate_partial_windows', 'repeat')
-                                   if p_rule.get(k) != rule.get(k) or k in ('starts_on', 'ends_on')}
-                        specs.append((updates, p.get('_quota_full_window')))
-            cache[pkey] = specs
-        if not specs:
-            return []
-        has_level = has_session_lines(scope_tree(scope), {INHERITED_LEVEL})
-        out = []
-        for spec in specs:
-            if spec is None:
-                out.append(policy)
-            else:
-                updates, full_window = spec
-                if (not has_level and full_window == policy.get('_quota_full_window')
-                        and all(rule.get(k) == v for k, v in updates.items())):
-                    out.append(policy)
-                else:
-                    window = dated(policy, **updates)
-                    if full_window is not None:
-                        window['_quota_full_window'] = full_window
-                    out.append(window)
-        return out
-    found = applicable_policies(rota, active=[policy]) if ready else applicable_policies({**rota, 'policies': [policy]})
-    return [p for p in found if any(membership_overlaps(m, p['definition']['rule']['starts_on'], p['definition']['rule']['ends_on']) for m in rows)]
+    if cache is None:
+        found = applicable_policies({**rota, 'policies': [policy]})
+    else:
+        # Only a single unchanged block can share a yes/no answer. Repeating, prorated and bucketed
+        # copies need their own window binding, including the longer periods of adjacent limits.
+        rule = policy['definition']['rule']
+        if (not rule.get('repeat') and not rule.get('window_days') and not rule.get('prorate_department_days')
+                and rule.get('window_alignment', 'rolling') == 'rolling' and '_read_as' not in policy
+                and not has_each(scope_tree(policy['definition']['scope']))):
+            policy = _text_dates(policy)
+            block = policy['definition']['rule']
+            key = ('block', department_id, pid, id(rota), block['starts_on'], block['ends_on'])
+            if key not in cache:
+                cache[key] = bool(applicable_policies(rota, active=[policy])) and any(
+                    membership_overlaps(m, block['starts_on'], block['ends_on']) for m in rows)
+            return [policy] if cache[key] else []
+        found = applicable_policies(rota, active=[policy])
+    return [p for p in found if any(membership_overlaps(m, p['definition']['rule']['starts_on'],
+                                                      p['definition']['rule']['ends_on']) for m in rows)]
+
+
+def _session_shift(data, session, start, end):
+    """Give repeated scope checks the same shift identity for this session and interval."""
+    cache = bound_fact_cache(data.get('_person_day_cache'), data)
+    if cache is not None:
+        if session.get('_quota_subject_context'):
+            key = ('possible', session['assignment_type_id'], session.get('location_id'),
+                   tuple(session.get('service_ids') or ()), start, end)
+        else:
+            key = ('actual', id(session), start, end)
+        if key in cache:
+            return cache[key][1]
+    shift = {**session, 'id': session.get('id', ''), 'workspace_id': '', 'start': start, 'end': end,
+             'type_snapshot': {'definition': data['types'][session['assignment_type_id']].get('definition') or {}}}
+    if cache is not None:
+        cache[key] = session, shift
+    return shift
 
 
 def session_contributes(data, periods, pid, session, start, end):
     """Whether this person's duty in this session adds to the count of one of these `counted_periods`. As in the planning
     (`quota_opportunity`), the person's own part decides; a policy of overtime or team lead turns is asked about one."""
-    cache = bound_fact_cache(data.get('_person_day_cache'), data)
-    if cache is not None:
-        if session.get('_quota_subject_context'):
-            skey = ('vshift', session['assignment_type_id'], session.get('location_id'),
-                    tuple(session.get('service_ids') or ()), start, end)
-            shift = cache.get(skey)
-            if shift is None:
-                shift = {**session, 'id': session.get('id', ''), 'workspace_id': '', 'start': start, 'end': end,
-                         'type_snapshot': {'definition': data['types'][session['assignment_type_id']].get('definition') or {}}}
-                cache[skey] = shift
-        else:
-            skey = ('rshift', id(session), start, end)
-            entry = cache.get(skey)
-            if entry is None:
-                shift = {**session, 'id': session.get('id', ''), 'workspace_id': '', 'start': start, 'end': end,
-                         'type_snapshot': {'definition': data['types'][session['assignment_type_id']].get('definition') or {}}}
-                cache[skey] = (session, shift)
-            else:
-                shift = entry[1]
-    else:
-        shift = {**session, 'id': session.get('id', ''), 'workspace_id': '', 'start': start, 'end': end,
-                 'type_snapshot': {'definition': data['types'][session['assignment_type_id']].get('definition') or {}}}
-    rota, scope_intervals = _cached_rota(data, periods[0]['department_id'], start, end), _val().scope_intervals
+    shift = _session_shift(data, session, start, end)
+    rota, scope_intervals = _rota_of(data, periods[0]['department_id'], start, end), _val().scope_intervals
     zone = data['organisation']['timezone']
     for policy in periods:
         a, b = period_bounds(policy, zone)

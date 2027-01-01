@@ -241,3 +241,45 @@ def test_applies_endpoint_forty_commitments_six_night_duties_db_reads(h, monkeyp
     assert week_reads <= 70, week_reads
     # 1 day + 7 days = 8 applies evaluations; shared work keeps total quota_opportunity calls well below naive counts.
     assert opp_calls < 600, opp_calls
+
+
+def test_adjacent_limits_keep_their_whole_repeating_period_in_either_order():
+    from .test_rule_lines import line, rule as catalogue
+
+    source = catalogue('duties_per_month', line(numbers={'max': {'value': 3}}), starts_on='2026-10-01')
+    [monthly] = active_rules([source])
+    # The line ends on Friday. Beside a later maximum it still counts the whole month.
+    single = {**monthly, 'ends_on': str(FRIDAY)}
+    joined = {**single, '_counted_scope': single['definition']['scope']}
+    facts = {'organisation': {'timezone': 'UTC'},
+             'memberships': [{'person_id': 'p', 'department_id': 'd', 'starts_on': '2026-01-01'}]}
+    for order in ((single, joined), (joined, single)):
+        data = _cached_snapshot(facts)
+        for copy in order:
+            [period] = quotas.counted_periods(data, copy, 'p', *bounds(data, THURSDAY))
+            assert period['definition']['rule']['ends_on'] == ('2026-11-01' if copy is joined else str(FRIDAY))
+
+
+def test_undated_block_expires_and_membership_cannot_leak_between_snapshots():
+    from .test_rule_lines import line, rule as catalogue
+
+    source = catalogue('duties_per_period', line(numbers={'min': {'value': 1}}), starts_on='2026-10-01')
+    [copy] = active_rules([source])
+    data = _cached_snapshot({'organisation': {'id': 'first', 'timezone': 'UTC'},
+                             'memberships': [{'person_id': 'p', 'department_id': 'd', 'starts_on': '2026-01-01'}]})
+    last = bounds(data, date(2027, 9, 30))
+    assert quotas.counted_periods(data, copy, 'p', *last) == [copy]
+    assert not quotas.counted_periods(data, copy, 'p', *bounds(data, date(2027, 10, 1)))
+    # Even a shallow copy carrying the same cache and local identifiers must read its own facts.
+    other = {**data, 'organisation': {'id': 'second', 'timezone': 'UTC'},
+             'memberships': [{'person_id': 'p', 'department_id': 'elsewhere', 'starts_on': '2026-01-01'}]}
+    assert not quotas.counted_periods(other, copy, 'p', *last)
+
+
+def test_weekend_commitment_uses_the_numeric_weekend_length(h, facts):  # noqa: F811
+    person = h.seed['people'][0]
+    data = resolved(facts, rule(h, 'workload_limit', commitment(measure='weekends')))
+    cached = _cached_snapshot(data)
+    for copy in data['policies']:
+        assert not holds_on_day(cached, copy, person, *bounds(data, THURSDAY))
+        assert holds_on_day(cached, copy, person, *bounds(data, FRIDAY))

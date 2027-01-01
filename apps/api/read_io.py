@@ -10,7 +10,9 @@ from anyio import CancelScope
 from starlette.datastructures import Headers
 from starlette.exceptions import HTTPException
 from starlette.middleware.gzip import GZipMiddleware, GZipResponder, IdentityResponder
+from starlette.requests import Request
 from starlette.responses import FileResponse, MalformedRangeHeader, RangeNotSatisfiable, Response
+from starlette.routing import Match
 from starlette.staticfiles import NotModifiedResponse, StaticFiles
 from packages.web_assets import PRECOMPRESSED, versioned_asset
 
@@ -119,22 +121,46 @@ def not_acceptable():
     return Response(status_code=406, headers={"Cache-Control": "no-store", "Vary": "Accept-Encoding"})
 
 
-def _unacceptable_read(scope, message, encodings):
+def _defer_validator(scope):
+    """For gzip-only reads the actual representation must qualify before a 304 is possible."""
+    if scope.get("method") not in ("GET", "HEAD") or "if-none-match" not in Headers(scope=scope):
+        return None
+    app = scope.get("app")
+    endpoint = scope.get("endpoint")
+    if endpoint is None:
+        route = next((r for r in getattr(app, "routes", ()) if r.matches(scope)[0] == Match.FULL), None)
+        endpoint = getattr(route, "endpoint", None)
+    if endpoint not in getattr(getattr(app, "state", None), "negotiated_reads", ()):
+        return None
+    original = Request(scope.copy())
+    scope["headers"] = [(key, value) for key, value in scope["headers"] if key != b"if-none-match"]
+    return original
+
+
+def _read_override(scope, message, encodings, deferred):
     if scope.get("method") not in ("GET", "HEAD") or message["status"] not in (200, 304):
-        return False
+        return None
     state = getattr(scope.get("app"), "state", None)
     endpoint = scope.get("endpoint")
     identity_only = endpoint in getattr(state, "identity_reads", ())
     if not identity_only and endpoint not in getattr(state, "negotiated_reads", ()):
-        return False
+        return None
     database = scope.get("state", {}).get("database")
     if database and (database.write_intent or database.idempotency_replayed):
-        return False
+        return None
     if message["status"] == 304:
-        # A validator can match before the handler knows the projected body's size.
-        return identity_only or "gzip" not in encodings
+        return not_acceptable() if identity_only or "gzip" not in encodings else None
     headers = Headers(raw=message["headers"])
-    return "content-length" in headers and headers.get("content-encoding", "identity").lower() not in encodings
+    if "content-length" not in headers:  # streaming response
+        return None
+    if headers.get("content-encoding", "identity").lower() not in encodings:
+        return not_acceptable()
+    if deferred is not None and "etag" in headers:
+        from .services.conditional_reads import conditional_response
+
+        if isinstance(conditional_response(deferred, headers["etag"]), Response):
+            return NotModifiedResponse(headers)
+    return None
 
 
 class AcceptAwareGZipMiddleware(GZipMiddleware):
@@ -166,19 +192,16 @@ class AcceptAwareGZipMiddleware(GZipMiddleware):
                 exclude_content_types=self.exclude_content_types,
             )
 
-        rejected = False
+        deferred = _defer_validator(scope) if "identity" not in encodings and "gzip" in encodings else None
+        replaced = False
 
         async def send_response(message):
-            nonlocal rejected
-            if rejected:
+            nonlocal replaced
+            if replaced:
                 return
             # Both Starlette responders append Accept-Encoding to a large response,
             # even if its route already varies on it for small bodies and 304s.
             if message["type"] == "http.response.start":
-                if "identity" not in encodings and _unacceptable_read(scope, message, encodings):
-                    rejected = True
-                    await not_acceptable()(scope, receive, send)
-                    return
                 for index, (name, value) in enumerate(message["headers"]):
                     if name == b"vary" and value.lower().count(b"accept-encoding") > 1:
                         fields = {}
@@ -186,9 +209,19 @@ class AcceptAwareGZipMiddleware(GZipMiddleware):
                             field = part.strip()
                             fields.setdefault(field.lower(), field)
                         message["headers"][index] = (name, b", ".join(fields.values()))
+                if "identity" not in encodings:
+                    override = _read_override(scope, message, encodings, deferred)
+                    if override is not None:
+                        replaced = True
+                        await override(scope, receive, send)
+                        return
             await send(message)
 
-        await responder(scope, receive, send_response)
+        try:
+            await responder(scope, receive, send_response)
+        finally:
+            if deferred is not None:
+                scope["headers"] = deferred.scope["headers"]
 
 
 def prefers_gzip(scope):

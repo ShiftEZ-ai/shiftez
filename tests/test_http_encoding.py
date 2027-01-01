@@ -226,3 +226,83 @@ def test_no_match_preserves_writes_callbacks_receipts_and_streams():
 
     stream = StreamingResponse(chunks(), media_type="text/event-stream")
     assert wire(stream, b"*;q=0")[::2] == (200, b"firstsecond")
+
+
+@pytest.mark.parametrize("size", [1023, 1024])
+@pytest.mark.parametrize("cached", [False, True])
+def test_gzip_only_conditions_follow_unconditional_eligibility(size, cached):
+    from starlette.requests import Request
+    from apps.api.services.conditional_reads import conditional_json_headers
+
+    payload = {"value": "x" * (size - 12)}
+    projections = []
+    gzip_only = b"gzip, identity;q=0"
+    match = [(b"if-none-match", b'W/"current"')]
+
+    async def get(scope, receive, send):
+        headers = conditional_json_headers(Request(scope), '"current"', extra_vary="X-Shift-Wire")
+        if isinstance(headers, Response):
+            return await headers(scope, receive, send)
+        args = dict(cache_key=("synthetic", size), headers=headers, gzip_accepted=read_io.prefers_gzip(scope))
+        response = serialization.cached_workspace_json_response(**args) if cached else None
+        if response is None:
+            projections.append(size)
+            response = (serialization.workspace_json_response(payload, **args) if cached else
+                        serialization.fast_json_response(payload, headers=headers))
+        await response(scope, receive, send)
+
+    serialization.clear_workspace_json_cache()
+    try:
+        for field in (b"identity", b"gzip"):
+            status, headers, raw = wire(get, field, headers=match)
+            assert status == 304 and raw == b"" and projections == []
+        for condition in (match, [(b"if-none-match", b"*")],
+                          [(b"if-none-match", b'"old"'), (b"if-none-match", b'"current"')]):
+            result = wire(get, gzip_only, headers=condition)
+            if size < 1024:
+                assert_rejected(result)
+            else:
+                assert result == (304, headers, b"")
+        for condition in ([], [(b"if-none-match", b'"different"')]):
+            result = wire(get, gzip_only, headers=condition)
+            if size < 1024:
+                assert_rejected(result)
+            else:
+                assert result[0] == 200 and gzip.decompress(result[2]) == BODY
+        if cached:
+            assert projections == [size]
+    finally:
+        serialization.clear_workspace_json_cache()
+
+
+@pytest.mark.parametrize("path", ["/api/about", "/api/contracts", "/api/openapi.json", "/api/v1"])
+def test_api_negotiates_after_admission(monkeypatch, path):
+    from contextlib import nullcontext
+    import httpx
+    from apps.api import main, public_api
+
+    from apps.api.services import operations
+
+    actor = SimpleNamespace(roles={"coordinator"}, identity_id="i", department_id="d", organisation_id="o")
+    monkeypatch.setattr(main, "transaction", lambda engine: nullcontext(SimpleNamespace(info={})))
+    monkeypatch.setattr(main, "authenticate", lambda *args, **kwargs: actor)
+    monkeypatch.setattr(operations, "worker_state", lambda db, now: {"worker_health": "ok", "worker_health_reason": None})
+    monkeypatch.setattr(operations, "latest_worker_heartbeat", lambda db, now: None)
+    monkeypatch.setattr(main.app, "openapi", lambda: {"openapi": "3.1.0"})
+    monkeypatch.setattr(public_api, "admit", lambda request: None)
+
+    async def scenario():
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=main.app), base_url="http://localhost") as client:
+            healthy = await client.get(path, headers={"Accept-Encoding": "identity"})
+            assert healthy.status_code == 200 and healthy.json()
+            result = await client.get(path, headers={"Accept-Encoding": "*;q=0"})
+            assert_rejected((result.status_code, result.headers, result.content))
+
+    asyncio.run(scenario())
+
+
+def test_gzip_only_validator_never_revalidates_a_stale_fallback():
+    response = Response(BODY, media_type="application/json", headers={"X-FMUC-Stale": "1", "Cache-Control": "no-store"})
+    status, headers, raw = wire(response, b"gzip, identity;q=0", headers=[(b"if-none-match", b"*")])
+    assert status == 200 and gzip.decompress(raw) == BODY
+    assert headers["x-fmuc-stale"] == "1" and headers["cache-control"] == "no-store" and "etag" not in headers

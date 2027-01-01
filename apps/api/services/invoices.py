@@ -14,6 +14,7 @@ from datetime import timedelta
 from zoneinfo import ZoneInfo
 
 from sqlalchemy import func, select
+from sqlalchemy.exc import OperationalError
 
 from apps.api import models as m
 from apps.api.auth import require_permission
@@ -211,11 +212,19 @@ def settled(invoices, payments, day):
     return rows
 
 
+def _total(db, amount, owner):
+    try:
+        return int(db.scalar(select(func.coalesce(func.sum(amount), 0)).where(owner)))
+    except OperationalError as exc:
+        # SQLite SUM can overflow on valid rows even when the final balance fits. Never round money to float.
+        if db.get_bind().dialect.name != 'sqlite' or str(exc.orig) != 'integer overflow':
+            raise
+        return sum(db.scalars(select(amount).where(owner)))
+
+
 def balance(db, organisation_id):
-    billed, paid = (db.scalar(select(func.coalesce(func.sum(amount), 0)).where(owner == organisation_id)) for amount, owner in (
-        (m.BillingInvoice.total_minor, m.BillingInvoice.organisation_id),
-        (m.BillingPayment.amount_minor, m.BillingPayment.organisation_id)))
-    return int(billed - paid)
+    return (_total(db, m.BillingInvoice.total_minor, m.BillingInvoice.organisation_id == organisation_id)
+            - _total(db, m.BillingPayment.amount_minor, m.BillingPayment.organisation_id == organisation_id))
 
 
 def account(db, actor):
@@ -225,7 +234,7 @@ def account(db, actor):
 
 def account_of(db, organisation):
     """One organisation's account. The caller has checked who asks and bound the transaction to that organisation."""
-    from .checkouts import open_checkouts, provider_view
+    from .checkouts import open_checkouts, provider_view, reconciliation_pending
     organisation_id, day = organisation.id, _day(organisation)
     invoices, details = _invoices(db, organisation_id), _details(db, organisation_id)
     payments = list(db.scalars(select(m.BillingPayment).where(m.BillingPayment.organisation_id == organisation_id).order_by(
@@ -233,7 +242,8 @@ def account_of(db, organisation):
     row, owed, provider = _subscription(db, organisation_id), balance(db, organisation_id), provider_view(db)
     return {'organisation_name': organisation.name, 'today': day,
             'currency': invoices[-1].currency if invoices else row.terms['currency'] if row is not None else None,
-            'balance_minor': owed, 'pay_online': None if owed <= 0 or provider is None or not provider['enabled']
+            'balance_minor': owed, 'pay_online': None if (owed <= 0 or owed > s.SIGNED_BIGINT_MAX or provider is None
+                or not provider['enabled'] or reconciliation_pending(db, organisation_id))
                 else 'live' if provider['live'] else 'test',
             'checkout_open': bool(open_checkouts(db, organisation_id)),
             'details': _values(details, s.BillingDetails) if details is not None else None,

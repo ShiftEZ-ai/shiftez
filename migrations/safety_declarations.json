@@ -911,5 +911,10 @@
     "class": "destructive",
     "sha256": "7e136286fe541624e7b1629a6c38c250474e6e8ecad2cbaaf0637a6f9b1616e9",
     "review": "Adds separate empty installation and tenant settings tables with forced row security. A unique index on organisation and floor id supports the composite tenant foreign key. Existing rows are unchanged. Forward recovery retains both tables and the index."
+  },
+  "0227_checkout_reconciliation": {
+    "class": "additive",
+    "sha256": "97c61900e1763192d1eb11105228397505adf4d8eac918f6a4ecbdfe5163031b",
+    "review": "Adds nullable reconciliation metadata to the existing tenant-owned checkout table. No existing rows change. Retain the evidence on roll-forward."
   }
 }

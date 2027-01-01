@@ -55,10 +55,28 @@ class Received:
 class Outcome:
     payments: tuple[Received, ...]
     closed: bool  # nothing more can be paid on this page
+    pending: frozenset[str] = frozenset()
+    declined: frozenset[str] = frozenset()
+    complete: bool = True
+
+
+RECONCILE = 'Do not pay again. Refresh the billing account or contact billing to confirm the previous payment.'
+
+
+class ProviderProblem(Problem):
+    """Only an individual provider lookup can be deferred while other pages are checked."""
+
+
+class UnconfirmedPayment(ProviderProblem):
+    """A reported settlement needs a corrected answer identifying the same transaction."""
+
+    def __init__(self, references):
+        super().__init__(502, 'PAYMENT_PROVIDER_UNAVAILABLE', RECONCILE)
+        self.references = references
 
 
 def unavailable():
-    return Problem(502, 'PAYMENT_PROVIDER_UNAVAILABLE', 'The payment provider did not answer. Nothing was charged here; try again.')
+    return ProviderProblem(502, 'PAYMENT_PROVIDER_UNAVAILABLE', 'The provider did not confirm the payment page. ' + RECONCILE)
 
 
 class Moyasar:
@@ -78,9 +96,9 @@ class Moyasar:
         except (httpx.HTTPError, ValueError):
             raise unavailable() from None
         if reply.status_code in {401, 403}:
-            raise Problem(409, 'PAYMENT_PROVIDER_KEY', 'The payment provider refused the saved key. Ask a Developer to check it.')
+            raise ProviderProblem(409, 'PAYMENT_PROVIDER_KEY', 'The payment provider refused the saved key. Ask a Developer to check it.')
         if 400 <= reply.status_code < 500 and reply.status_code != 429:
-            raise Problem(409, 'PAYMENT_PROVIDER_REFUSED', 'The payment provider refused this amount or currency.')
+            raise ProviderProblem(409, 'PAYMENT_PROVIDER_REFUSED', 'The payment provider refused this amount or currency.')
         if not isinstance(data, dict):
             raise unavailable()
         return data
@@ -153,23 +171,37 @@ class Moyasar:
         if (not self._matches(data, invoice) or not isinstance(attempts, list)
                 or any(not isinstance(row, dict) or row.get('invoice_id', invoice.reference) != invoice.reference
                        for row in attempts)):
-            raise Problem(502, 'PAYMENT_PAGE_UNCONFIRMED', 'The provider could not confirm this payment page. Try again later.')
+            raise ProviderProblem(502, 'PAYMENT_PAGE_UNCONFIRMED', RECONCILE)
         payments: dict[str, Received] = {}
-        try:
-            for row in attempts:
-                reference = row['id']
-                if (not isinstance(reference, str) or not 0 < len(reference) <= INVOICE_LIMITS['reference']
-                        or reference != reference.strip() or not reference.isprintable()):
-                    raise unavailable()
-                if row['status'] in self.PAID:
-                    paid = Received(reference, self.settled_amount(row), str(row['currency']))
-                    if payments.setdefault(paid.reference, paid) != paid:
-                        raise unavailable()
-        except (KeyError, TypeError, ValueError):
-            raise unavailable() from None
-        if data.get('status') == 'paid' and not payments:  # not the whole answer yet: asked again later
-            raise unavailable()
-        return Outcome(tuple(payments.values()), data.get('status') in self.CLOSED)
+        pending, declined, invalid = set(), set(), set()
+        for row in attempts:
+            reference, status = row.get('id'), row.get('status')
+            if (not isinstance(reference, str) or not 0 < len(reference) <= INVOICE_LIMITS['reference']
+                    or reference != reference.strip() or not reference.isprintable()):
+                invalid.add(None)
+                continue
+            if not isinstance(status, str):
+                invalid.add(reference)
+            elif status in self.PAID:
+                try:
+                    paid = Received(reference, self.settled_amount(row), row['currency'])
+                except (KeyError, ValueError):
+                    invalid.add(reference)
+                    continue
+                if payments.setdefault(reference, paid) != paid:
+                    invalid.add(reference)
+            elif status in {'failed', 'voided', 'canceled', 'expired'}:
+                declined.add(reference)
+            else:
+                pending.add(reference)
+        invalid.update(payments.keys() & (pending | declined))
+        if invalid or data.get('status') == 'paid' and not payments:
+            raise UnconfirmedPayment(invalid or {None})
+        status = data.get('status')
+        if not isinstance(status, str):
+            raise ProviderProblem(502, 'PAYMENT_PAGE_UNCONFIRMED', RECONCILE)
+        complete = 'payments' in data and (status in self.CLOSED or status in {'initiated', 'failed'})
+        return Outcome(tuple(payments.values()), status in self.CLOSED, frozenset(pending), frozenset(declined), complete)
 
 
 PROVIDERS = {'moyasar': Moyasar}

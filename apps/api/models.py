@@ -367,6 +367,8 @@ class BillingCheckout(Record, Base):
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     opened_by: Mapped[str] = mapped_column(ForeignKey("identities.id"))
     closed: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
+    # SQL NULL means clear. Unresolved evidence survives a closed page and changes of merchant.
+    reconciliation: Mapped[dict | None] = mapped_column(JSON(none_as_null=True))
 
 
 class BillingPayment(Record, Base):

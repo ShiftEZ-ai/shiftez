@@ -7,6 +7,7 @@ and nothing twice.
 import base64
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
+from hashlib import sha256
 import hmac
 import secrets
 import time
@@ -14,7 +15,7 @@ from typing import Literal
 import uuid
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.orm import undefer
 
 from apps.api import models as m
@@ -26,7 +27,7 @@ from packages.contracts import schemas as s
 from .billing import _subscription
 from .departments import is_test_deployment
 from .invoices import _settings, add_payment, balance
-from .payment_providers import PROVIDERS, Invoice, Page, PageRequest
+from .payment_providers import PROVIDERS, RECONCILE, Invoice, Page, PageRequest, ProviderProblem, UnconfirmedPayment
 
 SECRET_CONTEXT = 'payment-provider'
 PAGE_LIFE = timedelta(hours=24)
@@ -81,6 +82,13 @@ def _usable(row, settings):
     return row is not None and (row.live or is_test_deployment(settings))
 
 
+def reconciliation_pending(db, organisation_id):
+    """A different key, mode or expiry window cannot resolve an earlier payment."""
+    return db.scalar(select(m.BillingCheckout.id).where(
+        m.BillingCheckout.organisation_id == organisation_id,
+        m.BillingCheckout.reconciliation.is_not(None)).limit(1)) is not None
+
+
 def open_checkouts(db, organisation_id, provider=None):
     """The pages the saved key can still be asked about: one opened with a test key is unknown to a live one."""
     provider = provider or _provider(db)
@@ -88,7 +96,8 @@ def open_checkouts(db, organisation_id, provider=None):
         return []
     rows = db.scalars(select(m.BillingCheckout).where(m.BillingCheckout.organisation_id == organisation_id,
         m.BillingCheckout.provider == provider.provider, m.BillingCheckout.live.is_(provider.live),
-        m.BillingCheckout.closed.is_(False), m.BillingCheckout.expires_at > m.now() - LATE
+        or_(m.BillingCheckout.reconciliation.is_not(None),
+            m.BillingCheckout.closed.is_(False) & (m.BillingCheckout.expires_at > m.now() - LATE))
     ).order_by(m.BillingCheckout.created_at))
     return list(rows)
 
@@ -150,6 +159,7 @@ def prepare(db, actor, settings, *, prepared=None) -> Prepared | str:
     subscription = _subscription(db, organisation_id, lock=True)
     row = _provider(db, lock='share', with_key=True)
     require(_usable(row, settings) and row.enabled, 'PAYMENT_PROVIDER_OFF', 'Online payment is not set up', 409)
+    require(not reconciliation_pending(db, organisation_id), 'CHECKOUT_RECONCILIATION', RECONCILE, 409)
     owed = balance(db, organisation_id)
     require(subscription is not None and owed > 0, 'NOTHING_TO_PAY', 'Nothing is owed', 409)
     require(owed <= s.SIGNED_BIGINT_MAX, 'CHECKOUT_AMOUNT_LIMIT',
@@ -205,6 +215,79 @@ def _audit(db, page):
                         detail={'provider': page.provider}, correlation_id=page.id))
 
 
+def _fingerprints(page, references):
+    # Keep only page-specific equality checks, never provider responses or unverified IDs.
+    return {sha256(f'{page.id}:{ref}'.encode()).hexdigest() for ref in references if ref is not None}
+
+
+def _hold(page, *, settlements=(), pending=()):
+    prior = page.reconciliation or {}
+    page.reconciliation = {
+        'settlements': sorted(set(prior.get('settlements', ())) | _fingerprints(page, settlements)),
+        'pending': sorted(set(prior.get('pending', ())) | _fingerprints(page, pending)),
+        'unknown': prior.get('unknown', False) or None in settlements,
+    }
+    page.revision += 1
+
+
+def _resolves(page, opened, outcome):
+    # A lookup that started before the latest ambiguity cannot clear it.
+    hold = page.reconciliation
+    if hold is None:
+        return True
+    paid = _fingerprints(page, (p.reference for p in outcome.payments))
+    return (page.revision == opened.revision and outcome.complete
+            and set(hold['settlements']) <= paid
+            and set(hold['pending']) <= paid | _fingerprints(page, outcome.declined)
+            and (not hold['unknown'] or bool(paid) and outcome.closed))
+
+
+class _PaymentConflict(Problem):
+    def __init__(self, payment, status, code):
+        super().__init__(status, code, RECONCILE)
+        self.reference = payment.reference
+
+
+def _record(db, opened, outcome, failure):
+    organisation_id = opened.organisation_id
+    bind_organisation(db, organisation_id)
+    _subscription(db, organisation_id, lock=True)
+    page = db.get(m.BillingCheckout, opened.id)
+    if failure is not None:
+        _hold(page, settlements=failure.references if isinstance(failure, UnconfirmedPayment) else ())
+        return 0, Problem(failure.status, failure.code, RECONCILE)
+    if outcome.pending:
+        _hold(page, pending=outcome.pending, settlements=[p.reference for p in outcome.payments])
+        return 0, None
+    if not _resolves(page, opened, outcome):
+        return 0, Problem(502, 'CHECKOUT_RECONCILIATION', RECONCILE)
+
+    new = 0
+    try:
+        # Keep the subscription lock and the hold outside the rollback of this page's payments and audit.
+        with db.begin_nested():
+            if outcome.payments:
+                zone = ZoneInfo(db.get(m.Organisation, organisation_id).timezone)
+                today = m.now().astimezone(zone).date()
+            for paid in outcome.payments:
+                if paid.currency != page.currency:
+                    raise _PaymentConflict(paid, 409, 'PAYMENT_CURRENCY')
+                payment, created = add_payment(db, organisation_id, page.provider, paid.reference, paid.amount_minor, today)
+                if payment.amount_minor != paid.amount_minor:
+                    raise _PaymentConflict(paid, 502, 'PAYMENT_AMOUNT_MISMATCH')
+                if created:
+                    new += 1
+                    _audit(db, page)
+    except _PaymentConflict as exc:
+        _hold(page, settlements=(exc.reference,))
+        return 0, exc
+    if page.reconciliation is not None or outcome.closed:
+        page.reconciliation = None
+        page.closed = page.closed or outcome.closed
+        page.revision += 1
+    return new, None
+
+
 def sync(engine, organisation_id, settings, token=None, until=None):
     """Ask the provider about this organisation's open pages (or the one a notice names) and record what was paid. A page
     the provider does not answer for keeps no other from being asked about; its problem is raised at the end. `until`
@@ -224,37 +307,21 @@ def sync(engine, organisation_id, settings, token=None, until=None):
     for opened in pages:
         if until is not None and time.monotonic() > until:
             break
+        invoice = Invoice(opened.reference, opened.url, opened.amount_minor, opened.currency,
+                          _notice_path(organisation_id, opened.token), _current(opened.token, generation))
         try:
-            outcome = PROVIDERS[name](key).look_up(Invoice(
-                opened.reference, opened.url, opened.amount_minor, opened.currency,
-                _notice_path(organisation_id, opened.token), _current(opened.token, generation)))
-        except Problem as exc:
-            problem = problem or exc
-            continue
-
-        def record(db, page_id=opened.id, currency=opened.currency, outcome=outcome):
-            bind_organisation(db, organisation_id)
-            if not outcome.payments:  # add_payment takes this lock for every other terminal response.
-                _subscription(db, organisation_id, lock=True)
-            page, zone, new = (db.get(m.BillingCheckout, page_id),
-                               ZoneInfo(db.get(m.Organisation, organisation_id).timezone), 0)
-            for paid in outcome.payments:
-                require(paid.currency == currency, 'PAYMENT_CURRENCY', 'The provider reported another currency', 409)
-                payment, created = add_payment(db, organisation_id, name, paid.reference, paid.amount_minor,
-                                               m.now().astimezone(zone).date())
-                require(payment.amount_minor == paid.amount_minor, 'PAYMENT_AMOUNT_MISMATCH',
-                        'The provider reported a different amount for a recorded payment. Check with the provider.', 502)
-                if created:
-                    new += 1
-                    _audit(db, page)
-            if outcome.closed:
-                page.closed = True
-            return new
-        if outcome.payments or outcome.closed:
-            try:
-                received += retry_write(engine, record)
-            except Problem as exc:
+            outcome, failure = PROVIDERS[name](key).look_up(invoice), None
+        except ProviderProblem as exc:
+            # A replacement merchant may not know the old invoice. Its refusal is not payment evidence.
+            if not invoice.current_generation and opened.reconciliation is None and not isinstance(exc, UnconfirmedPayment):
                 problem = problem or exc
+                continue
+            outcome, failure = None, exc
+        if failure or outcome.payments or outcome.closed or outcome.pending or opened.reconciliation is not None:
+            count, error = retry_write(engine, lambda db, page=opened, result=outcome, issue=failure:
+                                       _record(db, page, result, issue))
+            received += count
+            problem = problem or error
     if problem is not None:
         raise problem
     return received

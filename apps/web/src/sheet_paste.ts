@@ -11,7 +11,7 @@ import {bulkSettings} from './bulk.js';
 export const fold=(s:string)=>s.normalize('NFD').replace(/[̀-ͯ]/g,'').trim().toLowerCase().replace(/^#/,'').replace(/\s+/g,' ');
 type Chosen=Choice|'ambiguous'|undefined;
 type Tier='label'|'value'|'folded';
-type ChoiceIndexes=Map<Choice[],Partial<Record<Tier,Map<string,Chosen>>>>;
+export type ChoiceIndexes=Map<Choice[],Partial<Record<Tier,Map<string,Chosen>>>>;
 // Each synchronous pass owns its indexes. Build only the tiers reached, and for a single cell keep only its matches.
 function choose(choices:Choice[],s:string,indexes?:ChoiceIndexes):Chosen{
   if(!choices.length)return undefined;

@@ -161,6 +161,34 @@ const bar=grid=>grid.querySelector('.stage-bar');
 """
 
 
+def test_grid_paste_reads_choices_once_per_tier_and_refreshes_them_for_the_next_paste(client_modules):
+    run(client_modules, SHEET + r"""
+// Count visits to an unused choice so redisplaying the staged labels does not affect the count.
+let reads=0;
+const mentors=[{label:'Café',value:'first'},{label:'Other',value:'code'},{label:'Same',value:'a'},
+  {label:'Same',value:'b'},{get label(){reads++;return 'Unused';},value:'unused'}];
+const clinics=[{label:'North',value:'n'},{label:'Café',value:'south'}];
+bulk.setBulkContext({...bulk.bulkContext(),choices:(_,key)=>key==='mentor_id'?mentors:key==='service_ids'?clinics:undefined});
+const rows=people(6).reverse();rows[0].mentor_id='a';
+const grid=sheetGrid({collection:'mentorships',table:'mentorships',rows,columns:['mentor_id','service_ids'],refresh(){}});
+main.append(grid);
+const changes=()=>stagedItems('mentorships').items.map(i=>[i.target_id,...i.changes.map(c=>c.value)]);
+pasteAt(grid,0,1,'Café\tnorth; Café\nCafé\n#first\nSame\ncafe\n#b');
+assert.deepEqual(changes(),[['p5','first',['n','south']],['p4','first'],['p3','first'],['p1','first'],['p0','b']]);
+assert.ok(reads<=2,String(reads)); // exact labels and folded names
+mentors[0]={label:'Café',value:'updated'};
+fire(cellOf(grid,0,1),'keydown',{key:'ArrowDown',ctrlKey:true,shiftKey:true});
+reads=0;
+pasteAt(grid,5,1,'cafe');
+assert.equal(changes().length,6);
+assert.ok(changes().every(([,mentor])=>mentor==='updated'));
+assert.ok(reads<=2,String(reads));
+// Returning one cell to its saved value removes only that staged edit.
+pasteAt(grid,0,1,'a');
+assert.deepEqual(changes()[0],['p5',['n','south']]);
+}""")
+
+
 def test_a_paste_fills_the_rows_that_are_not_drawn_and_preview_shows_them_all(client_modules):
     """A list in an order of its own (filtered, sorted): the values follow that order, past the drawn hundred."""
     run(client_modules, SHEET + r"""

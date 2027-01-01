@@ -7,7 +7,7 @@ import {type Context} from './forms.js';
 import {skeleton} from './loading.js';
 import {PERMISSIONS,type Conditions} from './generated.js';
 import {BULK_COLLECTIONS,TABLE_CONDITION_DEFINITIONS} from './generated_tables.js';
-import {pasteDialog,readValue,LEAVE_IMPORT_NOTE,type AddRows} from './sheet_paste.js';
+import {pasteDialog,readValue,LEAVE_IMPORT_NOTE,type AddRows,type ChoiceIndexes} from './sheet_paste.js';
 import {parseTable,toTable,joinValues} from './table_text.js';
 import {bulkContext,bulkSettings,bulkRows,canRead,nounOf,lineSelection,LAST_DAY,editAction} from './bulk.js';
 import {runBulk,openChange,switchesOff,type BulkBody} from './bulk_change.js';
@@ -382,7 +382,9 @@ export function sheetGrid(o:{collection:string;table:string;rows:unknown[];refre
   function pasteText(text:string){
     const block=parseTable(text,true);if(!block.length)return;  // by position: blank rows keep their place, commas stay in cells
     const {r0,r1,c0,c1}=range(),one=block.length===1&&block[0].length===1,out:{row:SheetRow;key:string;value:unknown}[]=[];let bad=0,locked=0,blank=0,left='';
-    const put=(r:number,c:number,s:string)=>{const f=editable(c);if(!f){locked++;return;}if(!s.trim()){if(!isBlank(stagedValue(o.collection,rows[r],f.key)))blank++;return;}const v=readValue(f,s);if(!v){bad++;return;}out.push({row:rows[r],key:f.key,value:v.value});};
+    const indexes:ChoiceIndexes|undefined=one&&r0===r1&&c0===c1?undefined:new Map();
+    const put=(r:number,c:number,s:string)=>{const f=editable(c);if(!f){locked++;return;}if(!s.trim()){if(!isBlank(stagedValue(o.collection,rows[r],f.key)))blank++;return;}
+      const v=readValue(f,s,indexes);if(!v){bad++;return;}out.push({row:rows[r],key:f.key,value:v.value});};
     if(one){for(let r=r0;r<=r1;r++)for(let c=c0;c<=c1;c++)put(r,c,block[0][0]);}else{const x=landing(block,cur,rows.length,cols.length);
       x.cells.forEach(p=>put(p.r,p.c,p.text));left=outsideWords(x.outside);
       leaveOut(o.collection,x.outside);}

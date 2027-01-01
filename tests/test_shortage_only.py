@@ -73,6 +73,23 @@ def test_duties_above_base_only_when_required(staffing_case, count, desired, res
         assert 'shortage_only' not in names and 'shortage_proof' not in result
 
 
+def test_expired_policy_stops_open_ended_shortage_windows(staffing_case):
+    data, _ = snapshot(staffing_case)
+    policy, = [p for p in data['policies'] if p['definition']['rule'].get('shortage_only')]
+    data['policies'] = [policy]
+    policy['definition']['rule'].update(starts_on='2026-09-27', ends_on=None, repeat=True,
+                                        window_alignment='fixed', window_days=7)
+    policy['ends_on'] = data['workspace']['starts_on']
+    result = cp_sat.generate(data, 5)
+    assert result['status'] == 'candidate_feasible', result.get('message')
+    assert 'shortage_proof' not in result and 'shortage_only' not in [r['name'] for r in result['objectives']]
+    assert generation.effective_engine(data, 'legacy') == 'legacy'
+    assert not shortage_only.required(data)
+    policy['ends_on'] = None
+    assert generation.effective_engine(data, 'legacy') == 'cp_sat'
+    assert shortage_only.required(data)
+
+
 def test_worker_routes_legacy_to_proof_and_applies_whole_solution(staffing_case):
     h, w, people, _ = staffing_case
     job = create(h, w, scope('person_ids', *people))

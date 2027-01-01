@@ -3746,7 +3746,7 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
                         staffing_targets=staffing_targets if options.scoring.weights.rules else None,
                         staffing_demand=place_demand if staffing_limits else None,
                         structural_shortfalls=quota_shortfalls, candidates=evidence,
-                        shortage_extras=shortage_extras if reserve_extras and not feasibility_only else None)
+                        shortage_extras=shortage_extras if reserve_extras and variable_minima else None)
     if quota_shortfalls:
         shortages.extend(quota_shortfalls)
         publish_issues(quota_shortfalls, 'unresolved', 'preparing')
@@ -4073,6 +4073,7 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
         # Reconciliation uses these constraints and does its own validation and reporting.
         if _round_check:
             placement_model['comparison_excess'] = comparison_excess
+            placement_model['shortage_extras'] = shortage_extras
             placement_model['round_scores'] = rounds
             placement_model['round_cell_counts'] = round_cell_counts
         if _ranked_check:

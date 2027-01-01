@@ -1,7 +1,7 @@
 """Minimum additional duty evidence for an entire, unchanged Auto-schedule proposal."""
 from .conditions import active_rules, with_older_limits
 from .input_manifest import digest
-from .quotas import workspace_quotas
+from .quotas import applicable_policies
 
 STAGE = 'shortage_only'
 
@@ -11,7 +11,7 @@ def required(snapshot, *, active=None):
     if not any(p['definition']['rule'].get('shortage_only') for p in policies):
         return False
     return any(p['definition']['rule'].get('shortage_only')
-               for p in workspace_quotas(snapshot['workspace'], policies))
+               for p in applicable_policies(snapshot, active=policies))
 
 
 def counted_extras(validation):

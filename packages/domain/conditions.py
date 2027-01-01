@@ -3112,10 +3112,14 @@ def setup_excludes(data, policy, shift):
     at any time and for anyone. False also means unknown, so callers still ask the complete question."""
     if type(data) is not EvaluationSnapshot or ('_date_projection' in shift and shift['_date_projection']):
         return False
+    # External commitments have no duty setup. Leave them to the full policy's department check.
+    duty_type = shift.get('assignment_type_id')
+    if duty_type is None:
+        return False
     v = _val()
     scope = v.policy_session_scope(data, policy)  # Without the people it names, who would each need their own answer.
     type_id = scope.get('assignment_type_id')
-    if type_id and type_id != shift['assignment_type_id']:
+    if type_id and type_id != duty_type:
         return True
     if ('service_ids' in scope or 'service_id' in scope) and not v.service_scope_matches(scope, shift):
         return True

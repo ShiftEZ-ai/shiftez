@@ -113,6 +113,7 @@ from .request_leave_provenance import UNAVAILABLE_SAFE_MESSAGE, UNRESOLVED_SAFE_
 # 138: remembered qualifications distinguish regular and extra-cover duty revisions (#6243).
 # 150: check lead nominations and handovers in each attendee's booked mode (#6256).
 # 153: quota windows include earlier shared drafts beyond the direct context (#6090).
+# 154: verify weekly and ranked supervision against the actual bookings (#6254).
 # 161: bind rotation service grants to the current cohort and programme (#6248).
 ENGINE_VERSION = "manual-core-161"
 STAFFING_RULE_KINDS = frozenset({'minimum_cover', 'maximum_participants'})

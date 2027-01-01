@@ -18,6 +18,10 @@ from urllib.parse import urlparse
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from pydantic import ValidationError
 from .data_crypto import data_key_from_secret  # noqa: F401  the one key parser (GitHub and mailbox secrets)
+from packages.contracts.release_version import (
+    validate_commit_sha,
+    validate_release_version,
+)
 from packages.contracts.schemas import (AGENT_GRANT_DEFAULTS, BulkSettings, DeploymentSessionSettingsInput, DisplaySettingsInput,
                                         SESSION_IDLE_MINUTES_MIN,
                                         SESSION_IDLE_MINUTES_DEFAULT, SESSION_MAX_HOURS_DEFAULT,
@@ -425,6 +429,9 @@ class Settings:
     worker_email_budget_seconds: int = 5
     monitor_events_per_minute: int = 60
     status_directory: str = "/data/status"
+    # Optional runtime release identity (CalVer/SemVer id and 40-hex commit SHA).
+    release_id: str = ""
+    release_commit: str = ""
     # The storage prefix of the previous web bundle while a deployment's tabs move off it (issue 1269); empty after.
     legacy_client_prefix: str = ""
 
@@ -468,6 +475,8 @@ class Settings:
             worker_email_budget_seconds=int_env_alias("WORKER_EMAIL_BUDGET_SECONDS", 5),
             monitor_events_per_minute=int_env_alias("MONITOR_EVENTS_PER_MINUTE", 60),
             status_directory=env_alias("STATUS_DIRECTORY", "/data/status"),
+            release_id=os.getenv("SHIFTEZ_RELEASE_ID", "").strip(),
+            release_commit=os.getenv("SHIFTEZ_RELEASE_COMMIT", "").strip(),
             legacy_client_prefix=os.getenv("ROTA_LEGACY_CLIENT_PREFIX", "").strip(),
             **{name: int(os.getenv("ROTA_" + name.upper(), getattr(cls, name)))
                for name in ("session_idle_minutes", "session_hours", "rate_commands_per_minute", "rate_exports_per_minute",
@@ -548,6 +557,20 @@ class Settings:
                        or isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 1_000_000
                        for name, limit in public_tiers.items())):
             raise RuntimeError("ROTA_PUBLIC_API_APPLICATION_TIERS must map short ASCII names to limits from 1 to 1000000")
+        if self.release_id:
+            try:
+                validate_release_version(self.release_id)
+            except ValueError:
+                raise RuntimeError(
+                    "SHIFTEZ_RELEASE_ID must be a valid SemVer or CalVer version"
+                ) from None
+        if self.release_commit:
+            try:
+                validate_commit_sha(self.release_commit)
+            except ValueError:
+                raise RuntimeError(
+                    "SHIFTEZ_RELEASE_COMMIT must be a 40-character hex commit SHA"
+                ) from None
         if not 1 <= self.feasibility_second_pass_seconds <= 600:
             raise RuntimeError('ROTA_FEASIBILITY_SECOND_PASS_SECONDS must be from 1 to 600')
         if not 1 <= self.proposal_subset_search_percent <= 99:

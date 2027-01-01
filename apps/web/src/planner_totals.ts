@@ -113,16 +113,16 @@ export function indexQuotas(rows:readonly QuotaRow[],days:readonly string[],rota
   for(const measures of byPerson.values())for(const [key,m] of measures){
     if(!finish(m,key))pending.set(m,new Map());
   }
-  // One pass for all split totals. Try each other rule once, in report order, with its own best count.
+  // A rule's maximum can split while its target or minimum covers the week. Try each comparison in report order.
   if(pending.size)for(const row of rows){
     if(row.starts_on!==first||row.ends_on!==until||quotaOver(row))continue;
     const m=lookup(row.person_id,quotaMeasure(row));
-    if(!m?.row||row.policy_id===m.row.policy_id)continue;
+    if(!m?.row||sameComparison(row,m.row))continue;
     const choices=pending.get(m);
     if(!choices||others(row).length)continue;
-    const previous=choices.get(row.policy_id);
+    const key=row.policy_id+'|'+row.comparison,previous=choices.get(key);
     // Keep the first fallback on ties, but never take a part's count ahead of the whole one.
-    if(!previous||!same(row,previous)&&stricter(row,previous))choices.set(row.policy_id,row);
+    if(!previous||!same(row,previous)&&stricter(row,previous))choices.set(key,row);
   }
   for(const [m,choices] of pending){
     const original=m.row!,key=quotaMeasure(original);
@@ -149,9 +149,10 @@ export const countsEvery=(r:QuotaRow)=>r.overtime==='include'&&unset(r.assignmen
 export const pageTarget=(person_id:string,row:QuotaRow,period:string)=>({person_id,have:row.actual,amount:row.amount,period,...targetNote(row),some:!countsEvery(row)});
 const settled=(r:QuotaRow)=>r.status==='excepted'||r.status==='unresolved';
 const same=(a:QuotaRow,b:QuotaRow)=>Math.abs(a.actual-b.actual)<1e-6;
+const sameComparison=(a:QuotaRow,b:QuotaRow)=>a.policy_id===b.policy_id&&a.comparison===b.comparison;
 /** Two maximums of one rule for the same days (a limit that changes inside a week): the one that counts more work comes
  *  first (a person's own number counts all of it), then the one no exception settles, then the lowest. */
-const stricter=(a:QuotaRow,b:QuotaRow)=>a.policy_id===b.policy_id&&a.comparison===b.comparison&&a.comparison!=='minimum'
+const stricter=(a:QuotaRow,b:QuotaRow)=>sameComparison(a,b)&&a.comparison!=='minimum'
   &&(!same(a,b)?a.actual>b.actual:a.actual>0&&(settled(a)!==settled(b)?settled(b):a.amount<b.amount));
 /** Over the quota's maximum or target, as the server's check says. `n`: a count the server has not checked (the live
  *  auto-schedule view's hours as duties move), judged as its check would (quotas.py: above the amount by more than

@@ -32,7 +32,7 @@ from .conditions import (HELD, LINES, NOTHING, OUTRANKED, OVERRIDDEN, OWN_LINE, 
                          ScopeContextLimit, SCOPE_CONTEXT_BUDGET)
 from .input_manifest import digest
 from .time import (
-    aware, dated_span, local_midnight, local_stamp, overlaps, union_hours,
+    aware, dated_span, local_midnight, local_stamp, merge_intervals, overlaps, union_hours,
     duration_hours, week_start_of, zone_info,
 )
 from .session_units import participant_session_units
@@ -432,6 +432,9 @@ def applicable_policies(data, *, active=None):
             if None in full:  # no end to share days over: this rota's dates are the whole period
                 full = window['definition']['rule']['starts_on'], window['definition']['rule']['ends_on']
             marks = {'_quota_full_window': full}
+            if rule.get('ends_on'):
+                # Preserve effective line dates before the legacy target is clipped to this draft.
+                marks['_quota_target_period'] = (rule['starts_on'], rule['ends_on'])
             if rule['comparison'] == 'target':
                 # The rota window clips the evaluation without changing the accepted rule.
                 marks['_target_rule_fingerprint'] = digest([
@@ -1281,6 +1284,20 @@ def _date_lines(node):
             yield line
 
 
+def _partial_absence_days(data, pid, reasons):
+    """A noon absence can remove a proration day without ruling out every possible duty."""
+    from .validation import unavailability_overlaps
+
+    zone = data['organisation']['timezone']
+    for day, reason in reasons.items():
+        if reason not in {'leave', 'off_duty'} or str(day) < data['workspace']['ends_on']:
+            continue
+        start, end = local_midnight(day, zone), local_midnight(day + timedelta(days=1), zone)
+        blocked = merge_intervals((a, b) for _, a, b in unavailability_overlaps(data, pid, start, end))
+        if blocked != [(start, end)]:
+            yield day
+
+
 def _quota_days(data, policy, pid, cache, budget, *, planned_only=False):
     """Counted and full working/session days of the accounting period, shared by both bounds of one line."""
     rule = policy['definition']['rule']
@@ -1319,6 +1336,8 @@ def _quota_days(data, policy, pid, cache, budget, *, planned_only=False):
     left = None
     if freed:
         present, left = freed
+    # Proration weekdays select a denominator, not the dates on which a future duty can count.
+    available = None if planned_only else present.union(_partial_absence_days(data, pid, reasons))
     inside = [(date.fromisoformat(a), date.fromisoformat(b)) for a, b in spans] if planned_only else ()
 
     def exclusion(day):
@@ -1366,7 +1385,7 @@ def _quota_days(data, policy, pid, cache, budget, *, planned_only=False):
         excluded.extend((day, exclusion(day)) for day in full_dates - counted)
         cache[key] = (counted, full_dates,
                       [{'date': str(day), 'reason': reason} for day, reason in sorted(excluded)],
-                      calendar_id, horizon, {'weekdays': weekdays} if weekdays is not None else {}, None, present)
+                      calendar_id, horizon, {'weekdays': weekdays} if weekdays is not None else {}, None, present, available)
         return cache[key]
     # A calendar that resolves to no working days is a verified zero-day period; a missing one stays unresolved.
     working, calendar_id, duty, facts = proration_dates(data, policy, lo, hi, cache, allow_empty=explicit_proration(rule))
@@ -1386,7 +1405,7 @@ def _quota_days(data, policy, pid, cache, budget, *, planned_only=False):
         counted = working & present
     excluded.extend((day, exclusion(day)) for day in working - counted)
     cache[key] = (counted, working, [{'date': str(day), 'reason': reason} for day, reason in sorted(excluded)],
-                  calendar_id, None, facts, left, present)
+                  calendar_id, None, facts, left, present, available)
     return cache[key]
 
 
@@ -1441,7 +1460,7 @@ def _tail_capacity(data, policy, pid, days, cache):
         units = [row['definition'].get('session_units', 1) for key, row in types.items()
                  if row['department_id'] == data['workspace']['department_id']
                  and (not rule['assignment_type_ids'] or key in rule['assignment_type_ids'])]
-        return sum(ceilings) * max(units) if units else None
+        return sum(ceilings) * Decimal(str(max(units))) if units else None
     return sum(ceilings)
 
 
@@ -1466,6 +1485,8 @@ def _decision(data, policy, pid, amount, earned, working, available, cache, mode
                 'planned_through': end,
                 'planned_working_days': planned, 'full_window_working_days': full}
     evaluation = _evaluate_requirement(amount, earned, decision, _quota_quantum(data, rule), account, plan)
+    if isinstance(capacity, Decimal):
+        decision['remaining_tail_capacity'] = float(capacity)
     decision.update(required_now=float(evaluation.required_now),
                     carryover_remaining=float(evaluation.carryover_remaining))
     if evaluation.pacing_min is not None:
@@ -1500,6 +1521,9 @@ def required_quota_amount(row, *, adjusted=None, data=None, policy=None):
 
 def accounting_window_proration(data, policy, pid, amount, cache, budget, *, earned=0, adjust=False):
     """Resolve one accounting obligation. Only pacing and headroom read the planning horizon."""
+    if '_quota_target_period' in policy:
+        start, end = policy['_quota_target_period']
+        policy = dated(policy, starts_on=start, ends_on=end)
     data = safety_scope_inputs(data, policy['definition']['scope'])
     rule = policy['definition']['rule']
     mode, source = resolve_open_window_min_mode(data.get('organisation', {}), data.get('department', {}), rule)
@@ -1510,7 +1534,7 @@ def accounting_window_proration(data, policy, pid, amount, cache, budget, *, ear
     first, last = full_window(policy)
     lo, hi = map(date.fromisoformat, (first, last))
     basis = rule.get('proration_basis', DEFAULT_QUOTA_PRORATION_BASIS)
-    counted, working, excluded, calendar_id, horizon, facts, freed, present = _quota_days(
+    counted, working, excluded, calendar_id, horizon, facts, freed, present, available = _quota_days(
         data, policy, pid, cache, budget)
     quantum = _quota_quantum(data, rule)
     metric = rule.get('metric', 'duties')
@@ -1544,7 +1568,8 @@ def accounting_window_proration(data, policy, pid, amount, cache, budget, *, ear
     decision = None
     if side == 'minimum' and not (adjust and rule.get('adjust_mode') == 'skip'):
         duty = quota_duty_dates(data, policy['definition']['scope'], lo, hi, cache)
-        available = present if duty is None else present & duty
+        if duty is not None:
+            available = available & duty
         if events:
             available = {day for day in available if not any(
                 event.starts_on <= day < event.ends_on and not event.fte_ratio for event in events)}
@@ -1589,7 +1614,7 @@ def explicit_window_proration(data, policy, pid, amount, cache, budget):
     rule = policy['definition']['rule']
     quantum = session_unit_quantum(data, rule)
     first, last = full_window(policy)
-    counted_dates, working, excluded, calendar_id, horizon, facts, freed, _ = _quota_days(
+    counted_dates, working, excluded, calendar_id, horizon, facts, freed, _, _ = _quota_days(
         data, policy, pid, cache, budget, planned_only=True)
     counted, full = sorted(map(str, counted_dates)), len(working)
     days = len(counted)

@@ -4,8 +4,11 @@ from datetime import date, timedelta
 
 import pytest
 
-from packages.contracts.schemas import ALWAYS_MANDATORY_KINDS, QuotaProration
-from packages.domain.quotas import MAX_SUBJECT_CONTEXTS, METRIC_VERSION, accounting_window_proration, required_quota_amount
+from packages.contracts.schemas import ALWAYS_MANDATORY_KINDS, OperatingCalendarInput, QuotaProration
+from packages.domain.quotas import (
+    MAX_SUBJECT_CONTEXTS, METRIC_VERSION, accounting_window_proration, applicable_policies,
+    required_quota_amount, window_proration,
+)
 from packages.domain.validation import evaluate
 from tests.rota_strategies import policy, snapshot, uid
 
@@ -36,17 +39,14 @@ def rota(*, days=7, planned=3, duties=(), placed=(), leave=(), **settings):
 
 def report(data):
     before = deepcopy(data)
-    item = data['policies'][0]
+    [item] = applicable_policies(data)
     rule = item['definition']['rule']
     earned = sum(len(duty['participants']) for duty in data['shifts'])
     amount, detail = accounting_window_proration(data, item, uid('p0'), rule['amount'], {}, [MAX_SUBJECT_CONTEXTS], earned=earned)
-    row = {'starts_on': rule['starts_on'], 'ends_on': rule['ends_on'], 'amount': amount}
-    if detail:
-        row['proration'] = detail
     assert data == before
-    if 'proration' in row:
-        QuotaProration.model_validate(row['proration'])
-    return row
+    if detail is not None:
+        QuotaProration.model_validate(detail)
+    return {'starts_on': rule['starts_on'], 'ends_on': rule['ends_on'], 'amount': amount, 'proration': detail}
 
 
 @pytest.mark.parametrize('alignment,days', [('fixed', 28), ('calendar_week', 7)])
@@ -151,6 +151,9 @@ def test_fractional_pacing_and_csv_keep_the_full_obligation():
     assert float(record['amount']) == 4.5
     assert float(record['window_required_now']) == 3
     assert record['window_code'] == 'PREFIX_PACING_NOT_MET'
+    data['policies'][0]['definition']['rule']['amount'] = 1.4
+    data['workspace']['ends_on'] = on(4)
+    assert report(data)['proration']['window']['pacing_min'] == 1
 
 
 def test_no_tail_eligibility_requires_the_balance_immediately():
@@ -172,3 +175,76 @@ def test_eligible_session_denominator_includes_an_issued_day_beyond_the_draft():
     assert (detail['working_days'], detail['full_working_days']) == (2, 2)
     assert detail['eligible_dates'] == [on(0), on(4)]
     assert detail['amount'] == 4
+
+
+@pytest.mark.parametrize('minimum,shortfall', [(2.1, 0), (2.2, .1)])
+def test_fractional_session_capacity_meets_the_exact_threshold(minimum, shortfall):
+    data = rota(planned=4, metric='session_units', amount=minimum, proration_bounds='none')
+    for kind in data['types'].values():
+        kind['definition']['session_units'] = .7
+    data['policies'].append(policy('daily', {'kind': 'max_duties', 'window': 'day', 'maximum': 1}))
+    decision = report(data)['proration']['window']
+    assert decision['remaining_tail_capacity'] == 2.1
+    assert decision['required_now'] == shortfall
+    assert decision.get('code') == ('UNREACHABLE_MIN_HEADROOM' if shortfall else None)
+    assert decision.get('shortfall', 0) == shortfall
+
+
+@pytest.mark.parametrize('kind', ['approved_leave', 'off_duty'])
+def test_partial_absence_leaves_room_for_a_valid_later_duty(kind):
+    data = rota(planned=6, amount=1, proration_bounds='none', leave=[(0, 6)])
+    absence = data['availability'][0]
+    absence.update(kind=kind)
+    assert report(data)['proration']['window']['code'] == 'UNREACHABLE_MIN_HEADROOM'
+    absence.update(start=on(6) + 'T11:30:00Z', end=on(6) + 'T12:30:00Z')
+    decision = report(data)['proration']['window']
+    assert decision['remaining_tail_capacity'] is None and 'code' not in decision
+    data['workspace']['ends_on'] = on(7)
+    filled = rota(planned=7, duties=[6], placed=[0])
+    data['shifts'], data['focus_ids'] = filled['shifts'], filled['focus_ids']
+    [shift] = data['shifts']
+    for item in (shift, shift['participants'][0]):
+        item.update(start=on(6) + 'T14:00:00Z', end=on(6) + 'T22:00:00Z')
+    checked = evaluate(data)
+    assert not checked['findings']
+    [row] = checked['quota_report']['rows']
+    assert row['actual'] == row['amount'] == 1
+
+
+@pytest.mark.parametrize('planned,legacy', [(1, 1), (7, 5)])
+def test_expanded_rate_target_uses_all_seven_days(planned, legacy):
+    data = rota(planned=planned, comparison='target', amount=5, prorate_department_days=True, reference_days=7)
+    [item] = applicable_policies(data)
+    assert window_proration(data, item, uid('p0'), 5, {}, [MAX_SUBJECT_CONTEXTS])[0] == legacy
+    assert report(data)['amount'] == 5
+    data['memberships'][0]['starts_on'] = on(1)
+    assert report(data)['amount'] == 4
+
+
+@pytest.mark.parametrize('leave,days', [([], 5), ([(0, 1)], 4)])
+def test_rotation_counts_friday_against_a_sunday_to_thursday_department(leave, days):
+    data = rota(planned=7, amount=5, proration_basis='rotation_weekdays', proration_bounds='minimum', leave=leave)
+    dept = data['workspace']['department_id']
+    calendar = OperatingCalendarInput.model_validate({
+        'name': 'Weekday clinic', 'starts_on': '2020-01-01', 'definition': {'timezone': 'Etc/UTC', 'week': [
+            {'weekday': day, 'windows': [{'start_time': '00:00', 'end_time': '24:00'}]} for day in range(5)]}})
+    data['operating_calendars'][uid('cal')] = {**calendar.model_dump(mode='json'), 'id': uid('cal'), 'department_id': dept}
+    data['services'][uid('clinic')] = {'department_id': dept, 'calendar_id': uid('cal'), 'id': uid('clinic')}
+    data['rotations'] = [{'person_id': uid('p0'), 'id': uid('rot'), 'department_id': dept,
+                          'rotation_type_id': uid('rotation'), 'service_id': uid('clinic'),
+                          'starts_on': on(0), 'ends_on': on(7)}]
+    detail = report(data)['proration']
+    assert (detail['working_days'], detail['full_working_days']) == (days, 5)
+    assert detail['eligible_dates'] == [on(d) for d in range(6 - days, 6)]
+    assert (detail['amount'], detail['numerator'], detail['denominator']) == (days, days, 1)
+
+
+@pytest.mark.parametrize('side', ['minimum', 'maximum'])
+def test_upward_rounding_caps_on_the_session_grid(side):
+    data = rota(planned=7, metric='session_units', amount=1.4, comparison=side,
+                proration_bounds='both', rounding='up', leave=[(0, 0)])
+    data['types'][uid('day')]['definition']['session_units'] = 1.5
+    data['types'][uid('late')]['definition']['session_units'] = 2
+    detail = report(data)['proration']
+    assert (detail['unrounded_amount'], detail['session_unit_quantum']) == (1.12, .5)
+    assert detail['amount'] == detail['effective_' + side] == 1

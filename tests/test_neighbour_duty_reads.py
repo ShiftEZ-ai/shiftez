@@ -3,7 +3,7 @@ from contextlib import contextmanager
 import uuid
 
 import pytest
-from sqlalchemy import event, select
+from sqlalchemy import select
 
 from apps.api import models as m
 from apps.api.auth import Actor
@@ -12,6 +12,7 @@ from apps.api.services import series_conflicts
 from apps.api.services.series_conflicts import finding_actions
 from apps.api.services.workspace_detail import reader_validation
 from apps.worker.main import process_one
+from . import once_a_minute
 
 A, B = ('2026-10-04', '2026-10-11'), ('2026-10-11', '2026-10-18')
 LATE = ('2026-10-10T14:00:00+02:00', '2026-10-10T22:00:00+02:00')
@@ -90,11 +91,11 @@ def naming_reads(h):
     def count(_connection, _cursor, statement, *_):
         if ' AS duty' in statement:
             asked.append(statement)
-    event.listen(h.app.state.engine, 'before_cursor_execute', count)
+    once_a_minute.listen(h.app.state.engine, count)
     try:
         yield asked
     finally:
-        event.remove(h.app.state.engine, 'before_cursor_execute', count)
+        once_a_minute.remove(h.app.state.engine, count)
 
 
 def test_many_findings_about_another_rota_still_cost_one_read(h):
@@ -131,7 +132,9 @@ def test_more_ids_than_a_statement_takes_are_still_read(h):
 
 @pytest.mark.parametrize('rotas,reads', [('one', 0), ('two', 1)])
 def test_every_reader_asks_for_the_other_rotas_duties_once_or_not_at_all(h, rotas, reads):
+    from apps.api.serialization import clear_workspace_json_cache
     w = broken_rest(h, rotas)
+    clear_workspace_json_cache()
     with naming_reads(h) as asked:
         for reader in (whole_rota, page, finished_check, approval_reply, edit):
             asked.clear()

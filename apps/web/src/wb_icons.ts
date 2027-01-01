@@ -1,4 +1,4 @@
-/*! The icons of the new Schedule and Rules: Lucide (LICENSE-lucide), each as one path. dom.ts `icon` keeps today's set. */
+/*! The icons of the new Schedule and Rules: Lucide (LICENSE-lucide.txt), each as one path. dom.ts `icon` keeps today's set. */
 
 const PATHS={
   'accessibility':'M13.76 17.5a5 5 0 0 0-6.88-6M18 19v-5.78a1 1 0 0 0-1.196-.98L13 13M4.24 14.5a5 5 0 0 0 6.88 6M5 8l2.527-2.527a1 1 0 0 1 1.091-.215l4.802 2a.5.5 0 0 1 .215.753L11.14 11.5M15 4a1 1 0 1 0 2 0a1 1 0 1 0 -2 0',
@@ -36,6 +36,7 @@ const PATHS={
   'chevron-up':'m18 15-6-6-6 6',
   'circle-alert':'M2 12a10 10 0 1 0 20 0a10 10 0 1 0 -20 0M12 8L12 12M12 16L12.01 16',
   'circle-check':'M2 12a10 10 0 1 0 20 0a10 10 0 1 0 -20 0M16 9l-5.5 5.5L8 12',
+  'circle-question-mark':'M2 12a10 10 0 1 0 20 0a10 10 0 1 0 -20 0M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3M12 17h.01',
   'clipboard-list':'M9 2h6a1 1 0 0 1 1 1v2a1 1 0 0 1 -1 1h-6a1 1 0 0 1 -1 -1v-2a1 1 0 0 1 1 -1zM16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2M12 11h4M12 16h4M8 11h.01M8 16h.01',
   'clock':'M2 12a10 10 0 1 0 20 0a10 10 0 1 0 -20 0M12 6v6l4 2',
   'clock-plus':'M12 6v6l3.644 1.822M16 19h6M19 16v6M21.92 13.267a10 10 0 1 0-8.653 8.653',

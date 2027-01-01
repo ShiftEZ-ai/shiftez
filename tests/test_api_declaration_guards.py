@@ -14,7 +14,7 @@ from apps.api.main import create_app
 from apps.api.settings import Settings
 from packages.contracts import schemas as s
 from .api_command_cases import CASES
-from .api_command_sweep import EXPECTED, FILES, UNEXERCISED_COMMAND_KINDS, cases, wire
+from .api_command_sweep import EXPECTED, FILES, UNEXERCISED_COMMAND_KINDS, VERSIONED, cases, wire
 from .api_security_support import enumerate_command_kinds, enumerate_routes
 from .test_api_get_role_privacy_sweep import GET_EXPECTATIONS, UNEXERCISED_GET_ROUTES
 from .test_api_route_signed_out_sweep import PUBLIC_ROUTES
@@ -49,7 +49,9 @@ def test_every_command_kind_has_a_valid_request_or_a_reason():
     assert not (exercised | set(UNEXERCISED_COMMAND_KINDS)) - kinds, 'no such command kind'
     assert all(len(reason) > 20 for reason in UNEXERCISED_COMMAND_KINDS.values())
     assert sorted(name for file in (*FILES, 'settings') for name in cases(file)) == sorted(CASES), 'each case runs in one file'
-    assert set(EXPECTED) <= set(CASES), 'an expectation without its case'
+    assert set(EXPECTED) | set(VERSIONED) <= set(CASES), 'an expectation without its case'
+    # A bulk edit sends only these kinds, so none can write a settings version, however many rows it holds.
+    assert not {wire(name) for name in VERSIONED} & set(s.BULK_ITEM_KINDS)
 
 
 # Written like a command and given a role, but never sent as one: audit names of other routes, and names of permissions.

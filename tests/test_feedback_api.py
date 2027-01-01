@@ -14,7 +14,7 @@ from apps.api import models as m
 from apps.api.db import transaction
 from apps.api.errors import Problem
 from tests.outbox_support import process_one_after_undo as process_one
-from packages.contracts.schemas import FEEDBACK_KINDS, FEEDBACK_STATUSES, PERMISSIONS, ROLE_NAMES
+from packages.contracts.schemas import BILLING_ROLE, FEEDBACK_KINDS, FEEDBACK_STATUSES, PERMISSIONS, ROLE_NAMES
 from .clock_support import freeze_clock
 from .governance_support import identity
 
@@ -129,6 +129,11 @@ def notes(h, role="staff"):
 def test_every_signed_in_role_can_submit_and_read_own_feedback(h, role):
     if role not in h.seed["identities"]:
         identity(h, role, [role])
+    if role == BILLING_ROLE:
+        submit(h, role, status=403, kind="question", message="How do I change the fictional view?")
+        h.get(role, "/api/feedback?mine=true", status=403)
+        assert h.get("operator", "/api/feedback?mine=false")["rows"] == []
+        return
     result = submit(h, role, kind="question", message="How do I change the fictional view?")
     row = detail(h, result, role)
     assert row["kind"] == "question" and row["status"] == "new" and row["revision"] == 1
@@ -250,11 +255,14 @@ def test_foreign_reports_are_readable_only_by_developer_and_auditor(h, role):
     reporter = "staff" if role != "staff" else "coordinator"
     created = submit(h, reporter, screenshot=screenshot(), recent_routes=["#/people/FictionalPatient?secret=private"])
     privileged = role in PERMISSIONS["feedback.read_all"]
-    expected_status = 200 if privileged else 404
+    expected_status = 200 if privileged else 403 if role == BILLING_ROLE else 404
     row = h.get(role, "/api/feedback/" + created["id"], status=expected_status)
     if privileged:
         assert row["recent_routes"] == ["/people/[record]"]
     assert h.client(role).get("/api/feedback/" + created["id"] + "/screenshot").status_code == expected_status
+    if role == BILLING_ROLE:
+        h.get(role, "/api/feedback?mine=false", status=403)
+        return
     listed = h.get(role, "/api/feedback?mine=false")["rows"]
     assert (created["id"] in {r["id"] for r in listed}) is privileged
     if privileged:
@@ -265,7 +273,9 @@ def test_foreign_reports_are_readable_only_by_developer_and_auditor(h, role):
 def test_triage_undo_and_export_are_developer_only_including_auditor(h, role):
     if role not in h.seed["identities"]:
         identity(h, role, [role])
-    report = detail(h, submit(h, role))
+    if role == BILLING_ROLE:
+        submit(h, role, status=403)
+    report = detail(h, submit(h, "staff" if role == BILLING_ROLE else role))
     h.command(role, "feedback.update", {"id": report["id"], "revision": report["revision"], "status": "triaged"}, status=403)
     h.command(role, "feedback.undo", {"id": report["id"], "revision": report["revision"]}, status=403)
     h.command(role, "feedback.export_github", {"id": report["id"]}, status=403)
@@ -618,13 +628,22 @@ def test_export_redacts_free_text_errors_and_private_browser_suffixes(h, monkeyp
 
 @pytest.mark.parametrize("version,commit", [
     ("", ""), ("0.8.0-rc.13", "abcdef0"), ("v0.8.0-rc.13+abcdef0", "A" * 40),
-    ("0.8.0", "1" * 40), ("development", "local-build"), ("0.8.0", ""), ("", "abcdef0"),
+    ("0.8.0", "1" * 40),
+    ("2026.12.30.1", "abcdef0"),
+    ("v2026.12.30.1+abcdef0", "1" * 40),
+    ("development", "local-build"), ("0.8.0", ""), ("", "abcdef0"),
 ])
 def test_normal_export_preserves_present_version_build_and_labels_absent_metadata(h, version, commit):
     report = submit(h, app_version=version, build_commit=commit)
     body = h.command("operator", "feedback.export_github", {"id": report["id"]})["body"]
     assert f"Version: {version or 'Not captured'}\n" in body
     assert f"Build: {commit or 'Not captured'}\n" in body
+
+
+def test_export_redacts_invalid_calver_calendar_date(h):
+    report = submit(h, app_version="2026.02.31.1", build_commit="abcdef0")
+    body = h.command("operator", "feedback.export_github", {"id": report["id"]})["body"]
+    assert "Version: [redacted]\n" in body and "Build: abcdef0\n" in body
 
 
 def test_export_scrubs_personal_and_secret_metadata(h):

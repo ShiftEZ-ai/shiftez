@@ -5,14 +5,23 @@ from sqlalchemy import func, select
 
 from apps.api import models as m
 from apps.api.auth import department_person
-from apps.api.serialization import record
 from packages.contracts import schemas as s
+
 from . import contacts, fairness
+
+LEGACY_CONTACT_FIELDS = ('work_phone', 'work_extension', 'pager', 'work_email')
 
 
 def read(db, actor, value):
-    people = [record(row) for row in db.scalars(select(m.Person).where(
-        department_person(actor.organisation_id, actor.department_id), m.Person.id.in_(value.person_ids)))]
+    people = [dict(row) for row in db.execute(select(
+        m.Person.id, *(getattr(m.Person, field) for field in LEGACY_CONTACT_FIELDS)
+    ).where(
+        department_person(actor.organisation_id, actor.department_id), m.Person.id.in_(value.person_ids)
+    )).mappings()]
+    return _read(db, actor, value, people)
+
+
+def _read(db, actor, value, people):
     result = {row['id']: {} for row in people}
     keys = set(value.keys)
     if not people:
@@ -40,7 +49,8 @@ def read(db, actor, value):
                     W.period_start >= first, W.period_start < last,
                     fairness.in_force(db, actor.department_id, W.publication_id)).group_by(W.person_id)).all())
             else:
-                rule = fairness.metric_rule(metric, [], [])
+                rule = fairness.metric_rule(metric, [], [],
+                                            weekend_days=db.get(m.Department, actor.department_id).weekend_days)
                 ledger_keys = fairness.f.keys_for(rule)
                 totals = (fairness.weekends(db, actor.department_id, ledger_keys, first, last, allowed, rule)
                           if metric == 'weekends' else

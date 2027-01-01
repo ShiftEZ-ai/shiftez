@@ -8,7 +8,8 @@ import {get,ApiError} from './api.js';
 import {dataTable} from './table_view.js';
 import {conditionsSummary} from './conditions.js';
 import {COMPONENT_LABELS} from './score.js';
-import {propose,linesOf,isOn,settingsOf,type Entry} from './rule_catalogue.js';
+import {propose,isOn,type Entry} from './rule_catalogue.js';
+import {linesOf,settingsOf} from './rule_words.js';
 import {STRENGTH_LABELS,type RuleLine,type ScoreReview,type ScoreReviewLine} from './generated.js';
 
 export type ScoreReviewHooks={
@@ -79,7 +80,7 @@ export async function scoreReview(hooks:ScoreReviewHooks,reload:()=>void):Promis
     if(r.must)return '—';
     const l=r.line!,own=r.rule?.settings?.balance_goal?.weight,was=String(own??(r.entry?settingsOf(r.entry).balance_goal?.weight:undefined)??1);
     if(l.kind!=='balance_goal'||!hooks.canPropose||!r.entry||!r.rule||r.entry.proposed)return el('span',{'data-tip':'The tier’s value times the line’s own weight'},`×${round(l.weight)}`);
-    const f=field('Weight','number',was,{min:0,step:'any'});
+    const f=field('Weight','number',was,{required:true,min:0.01,max:100,step:'any'});
     f.input.classList.add('sr-weight');f.input.setAttribute('aria-label',`Weight of ${r.name}${r.scope?' · '+r.scope:''}`);
     f.input.addEventListener('change',()=>{const n=Number(f.input.value);if(!probeValidity(f.input)||!Number.isFinite(n)){f.input.value=was;return;}f.input.value=was;
       confirmAction(`Propose weight ${n} for ${r.name}`,'One new version of the rule, applied once another authorised person approves it.',async reason=>{

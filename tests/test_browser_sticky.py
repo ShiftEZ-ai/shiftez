@@ -28,6 +28,27 @@ GUARD = Path(__file__).with_name('sticky_guard.js').read_text(encoding='utf-8')
 ALLOW = {}
 
 
+# Finite animations/transitions that affect opacity or layout (e.g. #schedule-view > .pv-enter fade, .rk-panel slide)
+# must reach rest before sampling sticky geometry/opacity; infinite animations (spinners) and theme color transitions do not block.
+STICKY_ANIMATIONS_DONE = """() => document.getAnimations().every(a => {
+  if (a.playState !== 'running') return true;
+  if (!Number.isFinite(a.effect?.getComputedTiming().endTime)) return true;
+  return a instanceof CSSTransition
+    && /color|shadow|fill|stroke|filter|outline/.test(a.transitionProperty);
+})"""
+
+
+def settle_sticky(page):
+    """Wait for fonts, layout frames, and finite opacity/geometry animations to reach rest."""
+    settle(page)
+    for _ in range(5):
+        if page.evaluate(STICKY_ANIMATIONS_DONE):
+            return
+        page.wait_for_function(STICKY_ANIMATIONS_DONE)
+        page.wait_for_function('() => new Promise(r => requestAnimationFrame(() => r(true)))')
+    page.wait_for_function(STICKY_ANIMATIONS_DONE)
+
+
 class Sticky:
     """The overflow sweep's guard interface (check(state)) with the sticky checks."""
     def __init__(self, page, role, widths=(1440, 1280)):
@@ -41,7 +62,7 @@ class Sticky:
             page.mouse.move(width // 2, 1)
             for scheme in schemes:
                 page.emulate_media(color_scheme=scheme)
-                settle(page)
+                settle_sticky(page)
                 for f in page.evaluate(GUARD, {'allow': list(ALLOW)}) + (also(page) if also else []):
                     self.found.setdefault((state, f['kind'], f['where'], f['detail']), []).append(f'{width}{scheme[0]}')
                 if os.getenv('STICKY_SHOTS') and scheme == 'light':
@@ -49,7 +70,7 @@ class Sticky:
                     page.screenshot(path=str(folder / f'{self.role}-{re.sub(r"[^\w]+", "_", state)}-{width}.png'))
         page.set_viewport_size({'width': 1440, 'height': 900})
         page.emulate_media(color_scheme='light')
-        settle(page)
+        settle_sticky(page)
 
     def done(self):
         lines = [f'{self.role} | {state} | {kind} | {where} | {detail} | at {",".join(at)}' for (state, kind, where, detail), at in self.found.items()]
@@ -198,6 +219,62 @@ def test_the_guard_finds_a_gap_a_cover_and_a_lost_header(browser):
         page.evaluate("document.querySelector('dialog').showModal()")
         found = {(f['kind'], f['where'].split('.')[-1]) for f in page.evaluate(GUARD, {'allow': []})}
         assert found == {('gap', 't5')}, found
+    finally:
+        context.close()
+
+
+def test_settle_sticky_waits_for_finite_fade_without_hiding_translucent_headers(browser):
+    """Issue #5640: settle_sticky waits for finite entrance fades (such as #schedule-view > .pv-enter) without blocking
+    on infinite animations, while APART still fails immediately for genuinely translucent sticky headers at rest."""
+    context = new_context(browser)
+    page = context.new_page()
+    try:
+        # 1. Running finite entrance fade + unrelated infinite spinner: mid-fade reports see-through, rest is clean.
+        page.set_content('''<style>
+          @keyframes pv-fade { from { opacity: .4; transform: translateY(4px); } }
+          @keyframes spin { to { transform: rotate(360deg); } }
+          .pv-enter { animation: pv-fade .16s ease-out; }
+          .spinner { width: 12px; height: 12px; animation: spin 1s linear infinite; }
+          .wk-head > * { position: sticky; top: 0; height: 32px; background: #fff; }
+        </style><body style="margin:0">
+          <div class="planner-toolbar" style="height:32px;background:#fff"><span class="spinner"></span></div>
+          <div id="schedule-view"><div class="wk pv-enter"><div class="wk-grid">
+            <div class="wk-head"><div class="wk-corner">Week</div><div class="wk-day">Sun</div></div>
+          </div></div></div></body>''')
+        # Hold pv-fade deterministically mid-flight to verify APART catches translucent ancestors, then let it finish.
+        page.evaluate("""() => {
+          const a = document.querySelector('.pv-enter').getAnimations()[0];
+          a.pause(); a.currentTime = 80;
+        }""")
+        mid = page.evaluate(APART)
+        assert {f['where'] for f in mid} == {'wk-corner', 'wk-day'} and all(f['kind'] == 'see-through' for f in mid), mid
+        page.evaluate("() => document.querySelector('.pv-enter').getAnimations()[0].play()")
+        settle_sticky(page)
+        assert page.evaluate(APART) == []
+        assert page.evaluate("() => document.querySelector('.spinner').getAnimations()[0].playState") == 'running'
+
+        # 2. Genuinely translucent sticky header at rest (static opacity < 1): still caught after settle_sticky.
+        page.set_content('''<body style="margin:0">
+          <div class="planner-toolbar" style="height:32px;background:#fff"></div>
+          <div id="schedule-view"><div class="wk"><div class="wk-grid">
+            <div class="wk-head"><div class="wk-corner" style="opacity:0.9;background:#fff">Week</div><div class="wk-day" style="background:#fff">Sun</div></div>
+          </div></div></div></body>''')
+        settle_sticky(page)
+        static_found = page.evaluate(APART)
+        assert any(f['kind'] == 'see-through' and f['where'] == 'wk-corner' and 'opacity 0.9' in f['detail'] for f in static_found), static_found
+
+        # 3. Finite animation ending translucent (forwards to opacity 0.8): still caught once settled.
+        page.set_content('''<style>
+          @keyframes dim { from { opacity: 1; } to { opacity: .8; } }
+          .dimmed { animation: dim .06s linear forwards; }
+        </style><body style="margin:0">
+          <div class="planner-toolbar" style="height:32px;background:#fff"></div>
+          <div id="schedule-view"><div class="wk dimmed"><div class="wk-grid">
+            <div class="wk-head"><div class="wk-corner" style="background:#fff">Week</div><div class="wk-day" style="background:#fff">Sun</div></div>
+          </div></div></div></body>''')
+        settle_sticky(page)
+        dimmed_found = page.evaluate(APART)
+        assert any(f['kind'] == 'see-through' and f['where'] == 'wk-corner' and 'opacity 0.8' in f['detail'] for f in dimmed_found), dimmed_found
     finally:
         context.close()
 
@@ -1264,7 +1341,7 @@ def test_phone_week_grid_day_header_stays_below_toolbar_on_scroll(browser, live_
                 && parseFloat(g.style.getPropertyValue('--wk-head-h') || '0') > 0
                 && s.scrollHeight - s.clientHeight > 24;
             }""")
-            settle(page)
+            settle_sticky(page)
             probe = page.evaluate("""() => {
               const doc = document.scrollingElement;
               const bar = document.querySelector('.planner-toolbar');

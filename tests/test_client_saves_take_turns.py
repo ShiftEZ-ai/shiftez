@@ -64,3 +64,24 @@ hold=true;group('type');const first=end(s.save());await held(1);
 const rest=[end(s.rename('Renamed')),end(s.lock(true))];letGo();
 console.log(JSON.stringify([await first,...await Promise.all(rest),sent,rows.get(id).name,rows.get(id).definition.planner.group_by,rows.get(id).revision,s.meta.locked]));""")
     assert got == ['saved', 'saved', 'saved', ['Mine', 'Renamed', 'Renamed'], 'Renamed', 'type', 4, True]
+
+
+def test_a_link_to_the_week_opens_the_week_in_its_own_layout(client_modules):
+    """Week was turned to people by the page, and coloured by hand; the link then comes with Week or Month open."""
+    page = json.dumps((client_modules / 'wb_page.js').as_uri())
+    view = json.dumps((client_modules / 'wb_view.js').as_uri())
+    got = store(client_modules, f"const {{PageView}}=await import({page}),{{toSaved,setLayout,scheduleDefaults}}=await import({view});" + r"""
+let shown;const turn=(layout,sort=[])=>{const v=scheduleDefaults();setLayout(v,layout);v.axes={};v.sort=sort;shown=toSaved('schedule',v).definition;};
+const p=new PageView(s,{read:()=>shown,show:d=>{shown=d;},opened(){}},()=>{}),seen=[];
+const say=()=>{const {layout,rows,group,range,sort,colour}=s.view;seen.push([s.meta.id,layout,rows,group,range,sort.length,colour,s.dirty]);};
+for(const by of [null,'location'])for(const between of [null,'month']){
+  s.open('week');s.discard();if(by)s.change(v=>{v.colour=by;});p.settle(true);
+  // The staff's page: no tab of its own shows people, so Week does.
+  s.change(v=>{setLayout(v,'people');v.axes={};v.sort=[{key:'hours',dir:'desc'}];});p.settle();
+  if(between){turn(between);p.settle();say();}
+  turn('grid');p.settle();say();}
+console.log(JSON.stringify(seen));""")
+    week, coloured = ['week', 'grid', 'duty', 'service', 'week', 0, 'type', False], ['week', 'grid', 'duty', 'service', 'week', 0, 'location', True]
+    month = [row for row in got if row[0] == 'month']
+    assert [row for row in got if row[0] != 'month'] == [week, week, coloured, coloured]
+    assert len(month) == 2

@@ -5,9 +5,11 @@ from typing import NamedTuple
 
 from apps.api import models as m
 from apps.api.auth import can_read_rules
-from apps.api.serialization import record
 from packages.domain.rule_lines import SCORING_DEFAULT_SOURCE, older_rules
 from scripts.system_command import MAINTENANCE_ISSUER, MAINTENANCE_SUBJECT
+
+
+VERSION_FIELDS = ('id', 'department_id', 'name', 'kind', 'status', 'definition', 'source', 'created_by', 'approved_by')
 
 
 class CatalogueState(NamedTuple):
@@ -20,12 +22,12 @@ def department_version(db, department_id, policies=None):
     return catalogue_state(db, department_id, policies).version
 
 
-def older_form_refusal(db, actor, rules):
+def older_form_refusal(db, actor, rules, *, allow_move=True):
     """Why a new version 2 rule must wait for these older rules, and the next step. Only rule readers are told a name.
     The reviewed department conversion is offered only where its own preview takes every one of the rules along."""
     from .rule_catalogue_v2 import plan
     preview = plan(db, actor)
-    movable = not preview['blocked'] and {p['id'] for p in rules} <= {row['source_policy_id'] for row in preview['bindings']}
+    movable = allow_move and not preview['blocked'] and {p['id'] for p in rules} <= {row['source_policy_id'] for row in preview['bindings']}
     more, named = len(rules) - 1, can_read_rules(actor)
     subject = (f'"{min(p["name"] for p in rules)}"' + (f' and {more} more rule{"s" if more > 1 else ""}' if more else '')
                if named else 'A rule of this department')
@@ -46,7 +48,8 @@ def catalogue_state(db, department_id, policies=None):
             *(p for p in set(db.new) | set(db.dirty) if isinstance(p, m.Policy))])
         policies = [p for p in policies if p not in db.deleted
                     and p.department_id == department_id and p.status == 'active']
-    policies = [p if isinstance(p, dict) else record(p) for p in policies]
+    # The rules are read here and never changed, so their stored definitions need no copy.
+    policies = [p if isinstance(p, dict) else {field: getattr(p, field) for field in VERSION_FIELDS} for p in policies]
     lineage, seen = [], {p['id'] for p in policies}
     pending = [p for p in policies if p['status'] == 'active']
     while pending:

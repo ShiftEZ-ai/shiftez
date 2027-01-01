@@ -5,15 +5,18 @@ from time import perf_counter
 
 import pytest
 from pydantic import ValidationError
-from sqlalchemy import MetaData, Table, event, select, text
+from sqlalchemy import MetaData, Table, select, text
 
 from apps.api import models as m
-from apps.api.auth import Actor, effective_roles
+from apps.api.auth import Actor, department_person, effective_roles
 from apps.api.db import transaction
+from apps.api.serialization import record
 from apps.api.services import person_properties
 from packages.contracts import schemas as s
 from tests.governance_support import add_department_people, identity
 from tests.test_data_safety import session_limits_database
+
+from . import once_a_minute
 
 pytestmark = pytest.mark.postgres
 
@@ -127,6 +130,10 @@ def test_optional_exact_names_survive_legacy_edits_and_are_bulk_fields(pg):
 def test_property_permissions_follow_contact_and_fairness_sources(pg, role):
     pid = pg.seed['people'][1]
     identity(pg, 'property_reader', [role])
+    if role == 'billing':
+        response = pg.client('property_reader').post('/api/people/properties', json={'person_ids': [pid], 'keys': ['person.away']})
+        assert response.status_code == 403 and response.json()['error']['code'] == 'FORBIDDEN'
+        return
     typ = pg.configure('contact_types', {'name': 'Synthetic private phone', 'kind': 'phone',
         'starts_on': '2020-01-01', 'visibility': {'mode': 'roles', 'roles': ['coordinator']}})['record']
     pg.command('admin', 'person.contact.set', {'person_id': pid, 'contact_type_id': typ['id'],
@@ -156,6 +163,38 @@ def test_self_workload_and_request_bounds(pg):
     assert properties(pg, 'staff', [m.uid()], ['person.away']) == {}
 
 
+def test_person_properties_projection_matches_full_rows_and_selects_only_legacy_contacts(pg):
+    pid = pg.seed['people'][0]
+    person = next(p for p in pg.get('admin', '/api/catalogues?include=people')['people'] if p['id'] == pid)
+    person = pg.configure('people', {
+        'display_name': person['display_name'], 'work_phone': '5550123', 'work_extension': '42',
+        'pager': '77', 'work_email': 'projection@example.test',
+    }, pid, person['revision'])['record']
+    actor = Actor(pg.seed['identities']['admin'], pg.seed['department_id'], pg.seed['organisation_id'],
+                  'Synthetic projection reader', effective_roles({'admin'}), None, m.uid())
+    value = s.PersonPropertiesInput(person_ids=[pid], keys=[
+        'person.contact:' + next(t['id'] for t in s.DEFAULT_CONTACT_TYPES if t['legacy_field'] == 'work_phone'),
+        'person.away', 'person.workload:duties',
+    ])
+    statements = []
+    def listened(_conn, _cursor, statement, *_args, collected=statements):
+        collected.append(statement)
+    with transaction(pg.app.state.engine) as db:
+        once_a_minute.listen(pg.app.state.engine, listened)
+        try:
+            projected = person_properties.read(db, actor, value)
+        finally:
+            once_a_minute.remove(pg.app.state.engine, listened)
+        full_people = [record(row) for row in db.scalars(select(m.Person).where(
+            department_person(actor.organisation_id, actor.department_id), m.Person.id.in_(value.person_ids)))]
+        expected = person_properties._read(db, actor, value, full_people)
+    assert projected == expected
+    people_select = next(statement for statement in statements if 'FROM people' in statement)
+    selected = ' '.join(people_select.split()).split(' FROM people', 1)[0]
+    assert selected == 'SELECT people.id, people.work_phone, people.work_extension, people.pager, people.work_email'
+    assert 'people.organisation_id' in people_select
+
+
 def test_150_people_properties_have_constant_query_count(pg):
     with transaction(pg.app.state.engine, write=True) as db:
         people = [m.Person(organisation_id=pg.seed['organisation_id'], display_name=f'Synthetic label {i} (test)',
@@ -171,13 +210,13 @@ def test_150_people_properties_have_constant_query_count(pg):
         def listened(_conn, _cursor, statement, *_args):
             statements.append(statement)
         with transaction(pg.app.state.engine) as db:
-            event.listen(pg.app.state.engine, 'before_cursor_execute', listened)
+            once_a_minute.listen(pg.app.state.engine, listened)
             start = perf_counter()
             try:
                 result = person_properties.read(db, actor, s.PersonPropertiesInput(person_ids=ids[:size],
                     keys=[key, 'person.away', *('person.workload:' + k for k in s.PERSON_PROPERTY_DEFINITIONS['workload']['members'])]))
             finally:
-                event.remove(pg.app.state.engine, 'before_cursor_execute', listened)
+                once_a_minute.remove(pg.app.state.engine, listened)
         print(f'person properties people={size} queries={len(statements)} elapsed={perf_counter()-start:.4f}s')
         assert len(result) == size and all(v[key]['value'].startswith('555') for v in result.values())
         counts.append(len(statements))

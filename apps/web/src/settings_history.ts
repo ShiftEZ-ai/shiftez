@@ -30,10 +30,10 @@ const EMPTY:Words={announcement_auto_reminder_days:'No reminders',operating_cale
 /** Names for what the settings pages do not list as a setting of their own. */
 const NAMES:Record<string,Record<string,Partial<SettingDef>&{label:string}>>={
   auto_schedule:{weight_preset:{label:'Priority mix'},supervision_spread_tiebreak:{label:'Spread trainees evenly on ties'},generation_stop_grace_seconds:{label:'Time to finish after Stop',unit:'seconds'}},
-  scheduling_groups:{coordinator_identity_ids:{label:'Rota Coordinators'},active_private_drafts_per_owner:{label:'Private drafts per person'},archive_after_days:{label:'Archive private drafts after',unit:'days'},group_lookahead:{label:'Groups are planned'}},
+  scheduling_groups:{scheduling_groups:{label:'Scheduling settings'},coordinator_identity_ids:{label:'Rota Coordinators'},active_private_drafts_per_owner:{label:'Private drafts per person'},archive_after_days:{label:'Archive private drafts after',unit:'days'},group_lookahead:{label:'Groups are planned'}},
   names:{person_label:{label:'Person label'},properties:{label:'Details beside names'},tags:{label:'Tags'}},
   organisation:{organisation:{label:'Organisation settings'}},
-  notifications:{'duty_reminder_range.minimum':SETTINGS.notifications.reminder_minimum,'duty_reminder_range.maximum':SETTINGS.notifications.reminder_maximum},
+  notifications:{notifications:{label:'Notification settings'},'duty_reminder_range.minimum':SETTINGS.notifications.reminder_minimum,'duty_reminder_range.maximum':SETTINGS.notifications.reminder_maximum},
 };
 /** A change whose values are never kept, said by what happened. */
 const EVENTS:Record<string,[string,string]>={provider:['AI provider','saved'],api_key:['API key','changed'],provider_deleted:['AI provider','deleted'],provider_restored:['AI provider','restored'],
@@ -135,12 +135,13 @@ export const placeWords=(e:Pick<SettingsHistoryEntry,'changes'|'department'>,all
   ...(all?[...new Set(e.changes.map(c=>c.section))].map(kindLabel):[])].filter(Boolean).join(' · ');
 
 /** One save: a line that opens into every change and the reason in full. */
-function saveRow(e:SettingsHistoryEntry,all:boolean,undo:Node|null):HTMLElement{
+export function saveRow(e:SettingsHistoryEntry,all:boolean,undo:Node|null):HTMLElement{
   const said=changesInWords(e.changes),zone=departmentTimeZone(),time=formatTime(e.at,zone),first=said[0]?.setting,shown=said.filter(c=>c.setting===first).slice(0,CHIPS),rest=said.length-shown.length;
   const place=placeWords(e,all);
   const more=el('div',{class:'sh-more',hidden:true},
     said.length?el('dl',{class:'sh-list'},...said.flatMap((c,i)=>[el('dt',{},c.setting===said[i-1]?.setting?'':c.setting),el('dd',{},step(c))])):null,
-    el('p',{class:'sh-why'},e.reason));
+    el('p',{class:'sh-why'},e.reason),
+    e.no_restore?el('p',{class:'hint'},'This save can’t be restored: its settings were not found.'):null);
   const head=el('button',{type:'button',class:'sh-row','aria-expanded':'false'},
     el('span',{class:'sh-what'},el('b',{class:'sh-name'},first||'Settings saved'),said.length?el('b',{class:'sh-count'},plural(said.length,'change')):null,' ',...(first?shown.flatMap(c=>[step(c),' ']):[el('span',{class:'sh-said'},'earlier values were not kept')]),
       rest>0?el('span',{class:'sh-rest'},`+${rest}`,el('span',{class:'sr-only'},' more')):null),
@@ -206,9 +207,32 @@ export async function copyAuditReference(e:Row){
   catch{notify('Copying is blocked here. The reference is '+ref,'info');}
 }
 
+let auditDetailRequest = 0;
 /** One audit entry in full, beside the log. `events`: the entry, or every repeat the log folded into one row, newest first. */
-export function openAuditDetail(events:Row[],summary:string){
-  const e=events[0],zone=departmentTimeZone(),said=auditValues(e);
+export async function openAuditDetail(events:Row[],summary:string,group?:string){
+  const request = ++auditDetailRequest;
+  let e=events[0];
+  if(e.detail?.input_changes_truncated===true){
+    const query=group==='organisation'?'?group=organisation':'';
+    try{e={...e,...await get<Row>(`/api/audit/${encodeURIComponent(String(e.id))}${query}`,{fresh:true})};}
+    catch(error){
+      if(request!==auditDetailRequest||sessionChanged(error))return;
+      const zone=departmentTimeZone();
+      const at=(x:Row)=>`${formatDay(toLocal(x.created_at,zone).slice(0,10),undefined,true)}, ${formatTime(x.created_at,zone)}`;
+      const line=(label:string,...value:(Node|string)[])=>[el('dt',{},label),el('dd',{},...value)];
+      dockPanel({key:'audit-entry:'+e.id,title:'Audit entry',width:460,build:({body})=>{
+        body.append(el('p',{class:'audit-said'},summary),
+          readFailed('the audit entry',error,()=>void openAuditDetail(events,summary,group)),
+          el('dl',{class:'sh-list'},...line(events.length>1?`When (${events.length})`:'When',...events.map(x=>el('div',{},at(x)))),
+            ...(e.department?line('Department',e.department):[]),...(e.reason?line('Reason',e.reason):[]),
+            ...line('Reference',el('span',{class:'mono'},e.correlation_id))),
+          button('Copy reference',()=>void copyAuditReference(e),'secondary small'));
+      }});
+      return;
+    }
+  }
+  if(request!==auditDetailRequest)return;
+  const zone=departmentTimeZone(),said=auditValues(e);
   const at=(x:Row)=>`${formatDay(toLocal(x.created_at,zone).slice(0,10),undefined,true)}, ${formatTime(x.created_at,zone)}`;
   const line=(label:string,...value:(Node|string)[])=>[el('dt',{},label),el('dd',{},...value)];
   dockPanel({key:'audit-entry:'+e.id,title:'Audit entry',width:460,build:({body})=>{

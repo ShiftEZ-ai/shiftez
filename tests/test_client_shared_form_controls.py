@@ -728,10 +728,9 @@ console.log(JSON.stringify({initial, afterMousedown, staysOpenAfterClick, filter
     assert out['openedViaLabel'] is True
     assert out['closedViaEscape'] == {'open': False, 'focusedBack': True}
 
-    # Verify app.ts wires enhanceSelects() at start and uses select('Department', ...) in both signed-out flows.
-    app_src = APP_TS.read_text(encoding='utf-8')
-    assert 'enhanceSelects();' in app_src
-    assert app_src.count("select('Department',") == 2
+    # start.ts wires enhanceSelects(), and sign_in.ts uses select('Department', ...) in both signed-out flows.
+    assert 'enhanceSelects();' in APP_TS.with_name('start.ts').read_text(encoding='utf-8')
+    assert APP_TS.with_name('sign_in.ts').read_text(encoding='utf-8').count("select('Department',") == 2
 
 
 def test_print_or_export_dialog_uses_shared_controls_and_top_layer_pickers_for_all_seven_choices(client_modules):

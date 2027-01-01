@@ -5,10 +5,10 @@
 import {el,button,badge,plural,keepFocus,popover,formatDate,type Child} from './dom.js';
 import {lastIncludedDate} from './date_picker.js';
 import {markOpen,rowMark,type PanelPosition} from './side_panel.js';
-import {tier,setsSafety,lineFacts,validText,numbersText,appliesWord,unitText,hasRunOut,endsIn,type Entry,type Issue,type LinesView,type RuleLines} from './rule_catalogue.js';
+import {countsWhole,datesTip,tier,setsSafety,lineFacts,validText,numbersText,appliesWord,unitText,hasRunOut,endsIn,type Entry,type Issue,type LinesView,type RuleLines} from './rule_catalogue.js';
 import {RULE_ENDING_DAYS} from './terms.js';
 import {wbIcon,type WbIcon} from './wb_icons.js';
-import {whenShort,placeKey,sayKey,only,placeIcon,placeName,isEnded,bigNumber,replacedBy,lockOf,whoPills,wherePills,reachMark,linkButton,cellOf,daysOf,wholeDay,lineState,ownClashes,type RulesDesk} from './wb_rules_model.js';
+import {whenShort,placeKey,sayKey,only,placeIcon,placeName,isEnded,bigNumber,replacedBy,lockOf,whoPills,wherePills,reachMark,linkButton,cellOf,daysOf,wholeDay,lineState,ownClashes,numberShown,numberSaid,type RulesDesk} from './wb_rules_model.js';
 import {staffingTable,preferenceTable,orderCell,SHEET_FROM} from './wb_rules_sheet.js';
 import type {Condition,Conditions,RuleLine} from './generated.js';
 
@@ -43,7 +43,7 @@ export function ruleLines(desk:RulesDesk,r:RuleLines,table:()=>LinesView):OpenLi
   function rowsShown(){
     const matched=everyLine.has(e.id)?null:desk.matched(e),affected=r.affected();
     const wanted=r.rows.filter(x=>affected?r.issues(x.line.id).length>0:!matched||matched.has(x.line.id)||r.changedLine(x.line)||r.proposed(x.line.id));
-    const ended=wanted.filter(x=>isEnded(x.line,r.day)&&!hasRunOut(x.line)&&!matched?.has(x.line.id)),rows=endedShown.has(e.id)?wanted:wanted.filter(x=>!ended.includes(x)),order=desk.order(e);
+    const ended=wanted.filter(x=>isEnded(x.line,r.day)&&!hasRunOut(x.line)&&!matched?.has(x.line.id)),endedSet=ended.length?new Set(ended):null,rows=endedShown.has(e.id)||!endedSet?wanted:wanted.filter(x=>!endedSet.has(x)),order=desk.order(e);
     if(order){const at=(x:{line:RuleLine})=>order.get(x.line.id)??Infinity;rows.sort((a,b)=>at(a)===at(b)?0:at(a)-at(b));}
     return {rows:rows.map(x=>x.line),ended:ended.length,hidden:affected?0:r.rows.length-wanted.length};
   }
@@ -55,11 +55,11 @@ export function ruleLines(desk:RulesDesk,r:RuleLines,table:()=>LinesView):OpenLi
     drawn=[];held.clear();
     const cells=rows.filter(cellOf),order=e.id==='preferences'?rows.filter(orderCell):[];
     if(order.length>=ORDER_FROM){
-      out.push(preferenceTable(r,order));drawn.push(...order.map(l=>l.id));const rest=rows.filter(l=>!order.includes(l));
+      out.push(preferenceTable(r,order));drawn.push(...order.map(l=>l.id));const orderSet=new Set(order),rest=rows.filter(l=>!orderSet.has(l));
       if(rest.length)out.push(el('h3',{class:'wr-also-head'},'Also applies'),list(rest));
     }else if(cells.length>=SHEET_FROM){
       out.push(staffingTable(r,cells));drawn.push(...cells.map(l=>l.id));
-      const rest=rows.filter(l=>!cells.includes(l));
+      const inTable=new Set(cells),rest=rows.filter(l=>!inTable.has(l));
       if(rest.length)out.push(el('h3',{class:'wr-also-head'},'Also applies'),list(rest));
     }else{
       const places=new Map<string,RuleLine[]>();for(const l of rows){const k=placeKey(l);places.set(k,[...(places.get(k)||[]),l]);}
@@ -92,7 +92,7 @@ export function ruleLines(desk:RulesDesk,r:RuleLines,table:()=>LinesView):OpenLi
     drawn=all.flatMap(([,ls])=>{const x=levels(ls);return [...[1,2,3].flatMap(t=>x.counted.filter(l=>tier(l)===t)),...x.always];}).map(l=>l.id);
     return out;
   }
-  const levels=(ls:RuleLine[])=>{const always=e.mixed_safety?ls.filter(l=>setsSafety(e,l)):[];return {always,counted:ls.filter(l=>!always.includes(l))};};
+  const levels=(ls:RuleLine[])=>{const always=e.mixed_safety?ls.filter(l=>setsSafety(e,l)):[];if(!always.length)return {always,counted:ls};const alwaysSet=new Set(always);return {always,counted:ls.filter(l=>!alwaysSet.has(l))};};
   /** `where`: the one place this rule names has no tab, so its lines say it. */
   function step([name,glyph,about]:readonly [string,WbIcon,string],ls:RuleLine[],t:number,where:boolean):HTMLElement{
     const safe=e.safety&&!e.mixed_safety;
@@ -116,21 +116,23 @@ export function ruleLines(desk:RulesDesk,r:RuleLines,table:()=>LinesView):OpenLi
     const asked=desk.asked(),fares=asked&&g.map(x=>asked.lines.get(x.id)).find(Boolean),safe=e.safety&&!e.mixed_safety,instead=show.replaces?replacedBy(r,l):'';
     const bad=g.some(troubled),faulty=g.find(x=>r.issues(x.id).length);
     const reached=g.map(x=>r.reach(x)),reach=reached.some(x=>x==null)?null:g.length===1?reached[0]:Math.max(...reached as number[]);
-    const when=show.when?[whenShort(e,l,r.draft.settings),validText(l)==='Always'?'':validText(l)].filter(Boolean).join(' · '):'';
+    const when=show.when?[whenShort(e,l,r.draft.settings),validText(l)==='Always'?'':datesTip(validText(l),countsWhole(e,l,r.draft.lines,r.draft.settings))].filter(Boolean):[];
     const facts=lineFacts(r.ctx,e,l,r.names,r.draft.settings,big.number.classList.contains('is-words')),said=[...facts.slice(0,4),...(facts.length>4?[`+${facts.length-4}`]:[]),...(show.note&&l.note?[l.note]:[])].join(' · ');
-    const label=`${proposed?'Proposed line':`Line ${n+1}`}: ${numbersText(l,r.inherited(l.id),appliesWord(e),unitText(e,l,r.draft.settings),r.applied(l.id))||big.number.textContent}`;
-    const press=el('button',{type:'button',class:'wr-num','data-key':'line:'+l.id,'aria-label':label,'data-focus-key':'wr-line:'+l.id},big.number,big.unit?el('small',{},big.unit):'');
+    const all=numbersText(l,r.inherited(l.id),appliesWord(e),unitText(e,l,r.draft.settings),r.applied(l.id)),shown=numberSaid(big);
+    const label=`${proposed?'Proposed line':`Line ${n+1}`}: ${all.includes(shown)?all:[shown,...big.levels.map(b=>b.textContent)].join(' · ')}`;
+    const press=el('button',{type:'button',class:'wr-num','data-key':'line:'+l.id,'aria-label':label,'data-focus-key':'wr-line:'+l.id},...numberShown(big));
     const box=el('div',{class:'wr-card'+(fares&&!(safe&&fares==='replaced')?` is-${fares}`:'')+(bad?' is-bad':'')+(r.draft.on?'':' is-off')+(proposed?' is-proposed':'')+(g.some(x=>x.id===r.pointed())?' is-pointed':''),'data-line':l.id,'data-row':l.id},
       press,el('div',{class:'wr-says'},el('div',{class:'wr-who'},lockOf(e,l),whoPills(r,l),where&&show.where&&(l.where?.conditions?.length||g.length>1)?g.length>1?clinicsMark(g.length):wherePills(r,l):''),
-        when?el('small',{class:'muted'},when):''),
+        when.length?el('small',{class:'muted'},...when.flatMap((x,i)=>i?[' · ',x]:[x])):''),
       el('div',{class:'wr-marks'},instead?el('s',{class:'muted','data-tip':`Instead of ${instead}`,'aria-label':`instead of ${instead}`},shortNumber(instead)):'',
         show.strength?el('span',{class:'wr-levels'},...big.levels):'',
         proposed?badge('Proposed','info','',{icon:'clock'}):r.changedLine(l)?badge(e.rule&&(e.rule.definition?.rule?.lines||[]).some((x:RuleLine)=>x.id===l.id)?'Changed':'New','info'):'',
         l.ends_on&&hasRunOut(l)?badge(`Ended ${formatDate(lastIncludedDate(l.ends_on))}`,'warn'):'',
         ending(l),
         faulty?r.check(faulty):'',
-        fares==='wins'&&asked?el('span',{class:'wr-wins','data-tip':`This number holds for ${asked.name}`},wbIcon('check',12),asked.name):'',
-        lineState(l,r.day)||(show.reach?reachMark(reach):''),proposed||g.length>1?'':el('small',{class:'wr-no','data-tip':`Line ${n+1}, as in messages and links`,'aria-hidden':'true'},String(n+1))),
+        fares==='wins'&&asked?el('span',{class:'wr-wins','data-tip':`This number holds for ${asked.name}`},wbIcon('check',12),el('bdi',{},asked.name)):'',
+        lineState(l,r.day)||(show.reach?reachMark(reach,g.length===1?r.holdsAgain?.(l.id):g.every(x=>r.holdsAgain?.(x.id)!==undefined)?(g.every(x=>r.holdsAgain?.(x.id)===r.holdsAgain?.(l.id))?r.holdsAgain?.(l.id):null):undefined):'')),
+      proposed||g.length>1?'':el('small',{class:'wr-no','data-tip':`Line ${n+1}, as in messages and links`,'aria-hidden':'true'},String(n+1)),
       said?el('small',{class:'wr-said muted',...(facts.length>4?{'data-tip':facts.join(' · ')}:{})},said):'');
     press.addEventListener('click',()=>openOne(g,press));
     // The card opens its line; a tag, a list's +N and a link in it keep their own press.
@@ -150,7 +152,7 @@ export function ruleLines(desk:RulesDesk,r:RuleLines,table:()=>LinesView):OpenLi
       const show=desk.view().show,lines12=[...shared,...personal],at=named&&ps.flat().includes(named)?lines12.find(l=>l===named||tier(l)<3&&sayKey(l)===sayKey(named)):undefined,said=lines12.filter((l,i)=>i<12||l===at).map(l=>({l,big:bigNumber(e,l,lines,r.names,r.draft.settings,r.inherited(l.id),r.applied(l.id)),d:show.when?whenShort(e,l,r.draft.settings):''}));
       const level=(x:typeof said[number])=>x.big.levels.map(b=>b.textContent).join(),one=said.every(x=>level(x)===level(said[0]));
       return el('li',{},go,el('div',{class:'wr-also-says'},...said.map(({l,big,d})=>{
-        const num=el('button',{type:'button',class:'wr-mini'+(l===at?' is-pointed':''),'aria-label':`Line ${lines().indexOf(l)+1}: open`,'data-focus-key':'wr-line:'+l.id,'data-tip':big.unit||undefined},big.number);num.addEventListener('click',()=>r.open(l.id));
+        const num=el('button',{type:'button',class:'wr-mini'+(l===at?' is-pointed':''),'aria-label':`Line ${lines().indexOf(l)+1}, ${big.number.textContent}: open`,'data-focus-key':'wr-line:'+l.id,'data-tip':big.unit||undefined},big.number);num.addEventListener('click',()=>r.open(l.id));
         return el('span',{class:'wr-also-one'},whoPills(r,l,1),num,d?el('small',{class:'muted'},d):'',...(show.strength&&!one?big.levels:[]),ending(l));}),lines12.length>said.length?el('span',{class:'muted'},`+${lines12.length-said.length}`):''),
         el('span',{class:'wr-also-end'},...(show.strength&&one?said[0]?.big.levels||[]:[]),bad?el('span',{class:'wr-warn',role:'img','aria-label':'has a finding'},wbIcon('triangle-alert',14)):''));},'li'));
   }
@@ -187,7 +189,7 @@ export function ruleLines(desk:RulesDesk,r:RuleLines,table:()=>LinesView):OpenLi
   const stands=(x:Issue)=>{if(!x.line_ids.length)return true;if(x.line_ids.some(id=>!lineOf(id)))return false;if(!x.line_ids.some(id=>r.changedLine(lineOf(id)!))||!r.checked())return true;
     return x.kind==='both'?r.issues(x.line_ids[0]).some(i=>i.kind==='both'&&i.other===x.line_ids[1]):x.kind==='duplicate'?r.issues(x.line_ids[0]).some(i=>i.kind==='same'):false;};
   function side(l:RuleLine,run:()=>void,label:string,tip='',strength=false):HTMLElement{
-    const big=bigNumber(e,l,lines,r.names,r.draft.settings,r.inherited(l.id),r.applied(l.id)),press=el('button',{type:'button',class:'wr-num','aria-label':label,'data-tip':tip||undefined},big.number,big.unit?el('small',{},big.unit):'');
+    const big=bigNumber(e,l,lines,r.names,r.draft.settings,r.inherited(l.id),r.applied(l.id)),press=el('button',{type:'button',class:'wr-num','aria-label':`${label}: ${numberSaid(big)}`,'data-tip':tip||undefined},...numberShown(big));
     press.addEventListener('click',run);const box=el('div',{class:'wr-pickside'},press,...(strength?big.levels:[]),whoPills(r,l),l.where?.conditions?.length&&!only(l,'service_ids')?wherePills(r,l,1):'');
     box.addEventListener('click',ev=>{if(!(ev.target as HTMLElement).closest('button,a,[role=button]'))run();});return box;}
   /** Either side can win, by leaving its people out of the other; or both stay and the stricter binds. */

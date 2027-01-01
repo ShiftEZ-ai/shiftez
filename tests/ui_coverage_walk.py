@@ -22,7 +22,7 @@ from .test_browser import PAGE_LOAD_MS, browser, config_section, expect_loaded, 
 from .test_browser_operator_role_coverage import PAGES, ROLE_PAGES
 from .test_browser_ui_coverage import (  # noqa: F401
     PHONE_WIDTH, ROLE_NAMES, ROW_ITEMS, TOOLBAR, WIDTHS, inventory_server, open_inventory_screen, opener_keys, press_control,
-    snapshot, walk_page, walk_tabs,
+    snapshot, unfold_insights, walk_page, walk_tabs,
 )
 from .ui_coverage_read import FLOORS, KINDS, below, case
 
@@ -199,8 +199,9 @@ def name(key):
 
 
 def kind(key):
-    """The control without its numbers and dates: seven days' menus, or a list's hundred rows, are one control."""
-    return re.sub(r'\b(?:[0-9a-f]{8}|(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun)[a-z]*|(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*|\d+)\b', '#', key)
+    """The control without its numbers and dates: seven days' menus, or a list's hundred rows, are one control. A lone 0
+    stays, because a row that counts nothing opens an empty panel, which says little about the others."""
+    return re.sub(r'\b(?!(?<!\d\.)0\b(?!\.\d))(?:[0-9a-f]{8}|(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun)[a-z]*|(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*|\d+)\b', '#', key)
 
 
 def drawn(page):
@@ -287,6 +288,7 @@ def test_inventory_employee_phone_view(browser, inventory_server, role, key):
             expect(page.get_by_role('button', name='Continue anyway', exact=True)).to_be_visible()
             snapshot(browser, page, role, key)
         else:
+            unfold_insights(page)
             with at_least_as_before(browser, role, key, 'phone') as reached:
                 walk_local_tabs(browser, page, role, key, reached)
     finally:

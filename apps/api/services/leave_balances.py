@@ -3,7 +3,7 @@ from collections import defaultdict
 from datetime import date, timedelta
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import select
+from sqlalchemy import and_, select
 
 from apps.api import models as m
 from apps.api.auth import require_role
@@ -11,7 +11,7 @@ from apps.api.errors import require
 from packages.contracts import schemas as s
 from packages.domain.time import aware, local_midnight
 from .independence import today
-from .leave_disclosure import leave_wording
+from .leave_disclosure import leave_display_mode
 
 
 BALANCE_LEAVE_KINDS = ('approved_leave', 'recorded_leave')
@@ -23,10 +23,17 @@ def _policy(db, department_id):
 
 def settings(db, actor):
     require_role(actor, 'admin')
-    row = _policy(db, actor.department_id)
-    config = s.LeaveBalanceConfiguration.model_validate(row.definition) if row else s.LeaveBalanceConfiguration()
-    first = year_start(config, today(db, actor.department_id))
-    return s.LeaveBalanceSettings(revision=row.revision if row else None,
+    D, O, P = m.Department, m.Organisation, m.LeaveBalancePolicy
+    timezone, revision, definition = db.execute(
+        select(O.timezone, P.revision, P.definition)
+        .select_from(D)
+        .join(O, O.id == D.organisation_id)
+        .outerjoin(P, P.department_id == D.id)
+        .where(D.id == actor.department_id)
+    ).one()
+    config = s.LeaveBalanceConfiguration.model_validate(definition) if definition is not None else s.LeaveBalanceConfiguration()
+    first = year_start(config, m.now().astimezone(ZoneInfo(timezone)).date())
+    return s.LeaveBalanceSettings(revision=revision,
         configuration=config, default_starts_on_min=_default_start_min(first))
 
 
@@ -169,21 +176,31 @@ def _allowance(lines, first):
 
 
 def balances(db, actor, person_id, *, request=None, policy=None):
+    D, O, P = m.Department, m.Organisation, m.LeaveBalancePolicy
+    cols = [O.timezone]
+    if request is not None:
+        cols.append(D)
     if policy is None:
-        policy = _policy(db, actor.department_id)
-    if not policy:
+        cols.append(P.definition)
+    query = select(*cols).select_from(D).join(O, O.id == D.organisation_id).where(D.id == actor.department_id)
+    if policy is None:
+        query = query.outerjoin(P, P.department_id == D.id)
+    row = db.execute(query).one()
+    zone = row[0]
+    department = row[1] if request is not None else None
+    definition = policy.definition if policy is not None else row[-1]
+    if definition is None:
         return []
-    config = s.LeaveBalanceConfiguration.model_validate(policy.definition)
+    config = s.LeaveBalanceConfiguration.model_validate(definition)
     by_type = defaultdict(list)
     for line in config.allowances:
         if line.person_id in (None, person_id) and (request is None or line.leave_type_id == request.leave_type_id):
             by_type[line.leave_type_id].append(line)
     if not by_type:
         return []
-    zone = db.get(m.Organisation, actor.organisation_id).timezone
     zone_info = ZoneInfo(zone)
     if request is None:
-        first_day = last_day = today(db, actor.department_id)
+        first_day = last_day = m.now().astimezone(zone_info).date()
     else:
         first_day = aware(request.start).astimezone(zone_info).date()
         last_day = (aware(request.end) - timedelta(microseconds=1)).astimezone(zone_info).date()
@@ -194,22 +211,31 @@ def balances(db, actor, person_id, *, request=None, policy=None):
     years = [first.replace(year=year) for year in range(first.year, last.year + 1 + next_year)]
     earliest = first.replace(year=max(1, first.year - 1))
     latest = years[-1].replace(year=years[-1].year + 1)
-    A = m.Availability
+    A, LT = m.Availability, m.LeaveType
     # Use committed approval records, including earlier approvals flushed in this transaction.
+    ordered_types = {}
     usage = defaultdict(list)
-    for key, start, end in db.execute(select(A.leave_type_id, A.start, A.end).where(
+    for key, name, start, end in db.execute(
+        select(LT.id, LT.name, A.start, A.end)
+        .select_from(LT)
+        .outerjoin(A, and_(
             A.department_id == actor.department_id, A.person_id == person_id, A.kind.in_(BALANCE_LEAVE_KINDS),
-            A.retracted.is_(False), A.leave_type_id.in_(by_type), A.start < local_midnight(latest, zone),
-            A.end > local_midnight(earliest, zone))):
-        usage[key].append((start, end))
+            A.retracted.is_(False), A.leave_type_id == LT.id, A.start < local_midnight(latest, zone),
+            A.end > local_midnight(earliest, zone)))
+        .where(LT.department_id == actor.department_id, LT.id.in_(by_type))
+        .order_by(LT.sort_order, LT.name, LT.id)
+    ):
+        ordered_types.setdefault(key, name)
+        if start is not None and end is not None:
+            usage[key].append((start, end))
     result = []
     requested_interval = [(request.start, request.end)] if request is not None else []
-    department = db.get(m.Department, actor.department_id) if request is not None else None
-    for key, name in db.execute(select(m.LeaveType.id, m.LeaveType.name).where(
-            m.LeaveType.department_id == actor.department_id, m.LeaveType.id.in_(by_type)).order_by(m.LeaveType.sort_order, m.LeaveType.name)):
+    visible_for_request = (
+        request is None or leave_display_mode(department, actor, request.person_id, deciding=True) != 'none'
+    )
+    for key, name in ordered_types.items():
         lines, intervals = by_type[key], usage[key]
-        visible_type = (leave_wording(department, actor, request, name).get('leave_type_id')
-                        if request is not None else key)
+        visible_type = key if visible_for_request else None
         for starts in years:
             amount = _allowance(lines, starts)
             if amount is None:

@@ -33,7 +33,7 @@ def test_failed_import_offers_keyboard_reload_and_recovers(browser, live_server,
         storage_state={"cookies": [], "origins": [{"origin": live_server,
             "localStorage": [{"name": "rota.prefs", "value": json.dumps({"theme": saved_theme})}]}]})
     page = context.new_page()
-    module = bundle_file(module_names(WEB)[0])  # a file app.js imports
+    module = bundle_file(module_names(WEB)[0])  # a file start.js imports
 
     def unavailable(route):
         route.fulfill(status=502, content_type="text/plain", body="Bad Gateway")
@@ -124,7 +124,7 @@ def test_theme_failure_keeps_system_styling_and_keyboard_recovery(browser, live_
 
     try:
         # Even the app entry point can fail: recovery must remain a classic script, independent of theme imports.
-        page.route(bundle_file("app.js"), unavailable)
+        page.route(bundle_file("start.js"), unavailable)
         if fault != "invalid-preferences":
             page.route(theme, broken_theme)
         # The stored theme is applied by the start-up script itself, before the first paint (LIVE-15), so a broken
@@ -140,7 +140,7 @@ def test_theme_failure_keeps_system_styling_and_keyboard_recovery(browser, live_
         else:
             expect(page.locator("html")).to_have_attribute("data-theme", "light")
         shot(page, f"startup-theme-fallback-{fault}")
-        page.unroute(bundle_file("app.js"), unavailable)
+        page.unroute(bundle_file("start.js"), unavailable)
         if fault != "invalid-preferences":
             page.unroute(theme, broken_theme)
         reload.press("Enter")
@@ -150,6 +150,21 @@ def test_theme_failure_keeps_system_styling_and_keyboard_recovery(browser, live_
         expect(page.get_by_role("alert")).to_have_count(0)
         expect(page.locator("html")).to_have_css("color-scheme", "dark" if fault == "invalid-preferences" else "light")
         assert not errors, [str(error) for error in errors]
+    finally:
+        context.close()
+
+
+def test_the_sign_in_form_does_not_wait_for_the_app(browser, live_server):
+    """Signed out, the form is drawn from the page's first module: the app's own code is a later download, behind it."""
+    context = browser.new_context()
+    page = context.new_page()
+    held = []
+    page.route(bundle_file('app.js'), lambda route: held.append(route))
+    try:
+        page.goto(live_server)
+        expect(page.get_by_label('Username or email', exact=True)).to_be_visible()
+        assert page.evaluate("""() => performance.getEntriesByType('resource')
+          .filter(r => /\\/(planner|rules_pages|generated_tables)\\.js$/.test(r.name)).length""") == 0
     finally:
         context.close()
 

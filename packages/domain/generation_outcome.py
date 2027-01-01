@@ -1,8 +1,10 @@
 """Final proposal truth is separate from search phases and diagnostic model proofs."""
 
 
+from packages.contracts.schemas import SOLVER_STATUSES as _CONTRACT_SOLVER_STATUSES
+
 GENERATION_RUN_ERROR_RESULTS = frozenset({'invalid_inputs', 'model_invalid', 'translation_error', 'implementation_error'})
-SOLVER_STATUSES = frozenset({'OPTIMAL', 'FEASIBLE', 'INFEASIBLE', 'UNKNOWN'})
+SOLVER_STATUSES = frozenset(_CONTRACT_SOLVER_STATUSES)
 DIAGNOSTIC_PROPOSAL_MESSAGE = 'Incomplete diagnostic proposal. Review it; it is not a feasible operational rota.'
 SCORE_OPTIMISATION_UNFINISHED = 'complete; score optimisation unfinished'
 
@@ -32,6 +34,8 @@ def solver_status(result):
     explicit = result.get('solver_status')
     if explicit in SOLVER_STATUSES:
         return explicit
+    if result.get('status') == 'model_invalid':
+        return 'MODEL_INVALID'
     weighted = result.get('weighted_status')
     if weighted in SOLVER_STATUSES:
         return weighted
@@ -75,7 +79,11 @@ def generation_outcome(result):
                      'valid' if validation.get('valid') is True and not validation.get('error_count')
                      else 'with_gaps' if validation.get('valid') is False or validation.get('error_count') else 'none')
     optimal = candidate == 'valid' and result.get('optimality_proven', retained.get('optimality_proven')) is True
+    model_invalid = candidate == 'none' and (
+        status == 'model_invalid' or result.get('solver_status') == 'MODEL_INVALID'
+    )
     return {'status': ('OPTIMAL' if optimal else 'FEASIBLE') if candidate == 'valid' else
+                     'MODEL_INVALID' if model_invalid else
                      'INFEASIBLE' if strict == 'INFEASIBLE' else 'UNKNOWN',
             'candidate': candidate, 'strict_status': strict, 'optimality_proven': optimal}
 

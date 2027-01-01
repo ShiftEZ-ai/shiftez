@@ -149,8 +149,11 @@ def test_place_capacity_binds_existing_draft(store, late_change):
         submitted = h.lifecycle(draft['workspace'], 'submit')['workspace']
         change_place(h, place, capacity=1)
         assert validation.capacity_limit(h.snapshot(submitted), place['id']) == 2
-        approved = h.lifecycle(submitted, 'approve', 'approver')['workspace']
-        reopened = h.lifecycle(approved, 'reopen')['workspace']
+        refusal = h.lifecycle(submitted, 'approve', 'approver', status=422)['error']
+        assert refusal['code'] == 'VALIDATION_FAILED'
+        assert finding(refusal['details'], 'RESOURCE_CAPACITY', capacity=1, old_capacity=2,
+                       resource_id=place['id'], current_capacity=True)
+        reopened = h.lifecycle(submitted, 'reopen')['workspace']
         reopened = h.refresh_draft_baseline(reopened)
         checked = h.lifecycle(reopened, 'validate')['workspace']
         assert finding(checked['validation'], 'RESOURCE_CAPACITY', capacity=1, resource_id=place['id'])
@@ -372,8 +375,11 @@ def test_ended_parent_capacity_invalidates_stored_review_inputs(store):
     refusal = h.lifecycle(reopened, 'submit', status=422)['error']
     assert refusal['code'] == 'VALIDATION_FAILED'
     assert finding(refusal['details'], 'LOCATION_INACTIVE')
-    assert finding(validation.evaluate(persisted_check(h, reopened)), 'LOCATION_INACTIVE')
-    assert not parent_findings(refusal['details'], parent['id'])
+    saved_reopened = validation.evaluate(persisted_check(h, reopened))
+    assert finding(saved_reopened, 'LOCATION_INACTIVE')
+    assert not parent_findings(saved_reopened, parent['id'])
+    assert finding(refusal['details'], 'RESOURCE_CAPACITY', capacity=1, old_capacity=2,
+                   resource_id=parent['id'], current_capacity=True)
 
 
 def test_ended_current_parent_blocks_without_changing_captured_capacity(store):
@@ -401,8 +407,11 @@ def test_ended_current_parent_blocks_without_changing_captured_capacity(store):
     assert refusal['code'] == 'VALIDATION_FAILED'
     assert finding(refusal['details'], 'LOCATION_INACTIVE')
     saved = persisted_check(h, draft)
-    assert finding(validation.evaluate(saved), 'LOCATION_INACTIVE')
-    assert not parent_findings(refusal['details'], parent['id'])
+    saved_report = validation.evaluate(saved)
+    assert finding(saved_report, 'LOCATION_INACTIVE')
+    assert not parent_findings(saved_report, parent['id'])
+    assert finding(refusal['details'], 'RESOURCE_CAPACITY', capacity=1,
+                   resource_id=parent['id'], current_capacity=True)
 
 
 def test_issued_place_capacity_keeps_separate_publication_chains_and_legacy_fallback():

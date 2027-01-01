@@ -322,8 +322,9 @@ def department_scale_board(browser, live_server, all_roles):
 
 
 @pytest.mark.wall_benchmark
-def test_department_scale_board_cpu_budget(department_scale_board):
+def test_department_scale_board_cpu_budget(department_scale_board, record_property):
     _, _, drawn = department_scale_board
+    record_property('board_seconds', round(drawn, 2))
     assert drawn < (20 if os.getenv("CI") else 10), f"the board took {drawn:.1f} s"
 
 
@@ -447,6 +448,7 @@ def test_bar_label_and_colour_by_change_the_bars_and_are_kept(browser, live_serv
         pop.get_by_label("Bar label", exact=True).select_option("dates")
         board = page.get_by_role("region", name="Rotation timeline")
         expect(board.locator("button.tl-bar.tl-block .tl-lbl", has_text=re.compile(r"^1 Oct")).first).to_be_visible()
+        expect(board.locator(".tl-code")).to_have_count(0)  # a first day is no code: the key explains none
         page.locator(".dt-pop").get_by_label("Colour rotations by", exact=True).select_option("cohort")
         board = page.get_by_role("region", name="Rotation timeline")
         expect(board.locator("button.tl-bar.tl-block")).to_have_count(9)
@@ -510,7 +512,7 @@ def compiled_modules(frames):
 
 
 @pytest.mark.wall_benchmark
-def test_department_scale_board_view_changes_cpu_budget(department_scale_board):
+def test_department_scale_board_view_changes_cpu_budget(department_scale_board, record_property):
     """PI-1: at 150 trainees × 12 rotations a Group change and a layer switched off and on redraw from the board's
     index (no whole-board scans) and keep each trainee's built row. The board's own script time (CPU profile self time
     in rotation_board.js) stays under 25 ms for the three changes; the timeline's layout is its own budget."""
@@ -534,4 +536,5 @@ def test_department_scale_board_view_changes_cpu_budget(department_scale_board):
     assert "rotation_board.js" in files.values(), "the profile shows no function of the board"
     board_ms = sum(d for s, d in zip(profile["samples"], profile["timeDeltas"]) if files[s] == "rotation_board.js") / 1000
     print("rotation board script time for 3 view changes:", round(board_ms, 1), "ms")
+    record_property('board_script_ms', round(board_ms, 1))
     assert board_ms < 25 * (3 if os.getenv("CI") else 1), board_ms

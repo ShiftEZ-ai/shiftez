@@ -13,7 +13,7 @@ from apps.api.db import transaction
 from apps.api.identity_store import IdentityStoreError
 from apps.api.serialization import record
 from apps.api.services import access, leavers
-from packages.contracts.schemas import DEFAULT_CONTACT_TYPES, INSTALLATION_ADMIN_ROLE, PersonInput, ROLE_NAMES
+from packages.contracts.schemas import DEFAULT_CONTACT_TYPES, DEPARTMENT_MEMBER_ROLES, INSTALLATION_ADMIN_ROLE, PersonInput
 from tests.governance_support import identity, second_department
 from tests.test_accounts import PASSWORD, accepted, invite, sign_in, users_file, with_users_file
 from tests.test_bulk import preview
@@ -82,11 +82,15 @@ def set_contact(h, person_id, legacy_field, value):
 
 
 @pytest.mark.parametrize("backend", ["h", pytest.param("pg", marks=pytest.mark.postgres)])
-@pytest.mark.parametrize("role", tuple(role for role in ROLE_NAMES if role != "admin"))
+@pytest.mark.parametrize("role", tuple(role for role in DEPARTMENT_MEMBER_ROLES if role != "admin"))
 def test_anonymised_leaver_is_absent_from_other_directory_and_people_reads(request, role, backend):
     h = request.getfixturevalue(backend)
     if role not in h.seed["identities"]:
         identity(h, role, [role])
+    if role == 'billing':
+        response = h.client(role).get('/api/directory')
+        assert response.status_code == 403 and response.json()['error']['code'] == 'FORBIDDEN'
+        return
     original = {
         "display_name": "Fictional leaver with private details",
         "given_name": "Fictional", "family_name": "Leaver", "title": "Private title",
@@ -142,6 +146,24 @@ def test_anonymising_a_leaver_preserves_the_last_installation_admin(h):
     refused = h.command("admin", "person.anonymise", reason, person_id, person["revision"], status=409)
     assert refused["error"]["code"] == "LAST_INSTALLATION_ADMIN"
     assert h.get("staff", "/api/admin/branding")["can_edit"]
+
+
+def test_anonymising_a_leaver_cannot_remove_the_last_auditor(h):
+    person = h.configure("people", {"display_name": "Synthetic auditor leaver", "active": False})["record"]
+    auditor_id = identity(h, "auditor-leaver", ["auditor"], person=person["id"])
+    with transaction(h.app.state.engine) as db:
+        seeded_auditor = h.seed["identities"]["auditor"]
+        seeded_revision = db.get(m.Identity, seeded_auditor).revision
+        revision = db.get(m.Person, person["id"]).revision
+
+    h.command("admin", "identity.disable", {"reason": "Set up sole Auditor regression"},
+              seeded_auditor, seeded_revision)
+
+    refused = h.command("admin", "person.anonymise", {"reason": "Remove synthetic former staff details"},
+                        person["id"], revision, status=409)
+    assert refused["error"]["code"] == "LAST_AUDITOR"
+    with transaction(h.app.state.engine) as db:
+        assert db.get(m.Identity, auditor_id).disabled is False
 
 
 # Each refusal says what has to happen first.

@@ -4,7 +4,7 @@ import json
 import time
 
 import pytest
-from sqlalchemy import event, select
+from sqlalchemy import select
 
 from apps.api import models as m
 from apps.api.db import transaction
@@ -15,6 +15,7 @@ from packages.domain.validation import rotation_leave_findings
 from tests.governance_support import add_department_people, identity
 from tests.test_timeline_data import START, END, actor_for, timeline_records
 from tests.test_timeline_layers import stored_publication
+from . import once_a_minute
 
 
 @pytest.fixture(params=["h", pytest.param("pg", marks=pytest.mark.postgres)])
@@ -189,7 +190,7 @@ def test_timeline_note_summary_has_constant_queries_and_ci_aware_budget(h):
         if statement.lstrip().upper().startswith("SELECT"):
             statements.append(statement)
 
-    event.listen(h.app.state.engine, "before_cursor_execute", count_sql)
+    once_a_minute.listen(h.app.state.engine, count_sql)
     try:
         with transaction(h.app.state.engine) as db:
             actor = actor_for(h, db, "timeline_scale_lead")
@@ -204,4 +205,4 @@ def test_timeline_note_summary_has_constant_queries_and_ci_aware_budget(h):
             assert counts[1] <= counts[0] and counts[1] <= 6, counts
             assert elapsed < 2 * (3 if coverage.Coverage.current() else 1), elapsed
     finally:
-        event.remove(h.app.state.engine, "before_cursor_execute", count_sql)
+        once_a_minute.remove(h.app.state.engine, count_sql)

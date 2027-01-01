@@ -1,4 +1,5 @@
 """Database adapter for the domain's current people facts; no stored values are changed."""
+from threading import Lock
 from zoneinfo import ZoneInfo
 
 from sqlalchemy import and_, func, or_, select
@@ -6,7 +7,7 @@ from sqlalchemy import and_, func, or_, select
 from apps.api import models as m
 from apps.api.auth import department_person, person_access
 from apps.api.errors import Problem
-from apps.api.serialization import record
+from apps.api.serialization import record, records_many
 from packages.domain.people import current_people as project_people
 from packages.domain.validation import person_active_on
 
@@ -123,52 +124,115 @@ def picker_person_access(db, actor, person_id, organisation, day, *, saved=False
     return person
 
 
-def period_records(db, department_id, first, last, whole=None):
-    """The dated records that touch these days. `whole`: the person whose records are all read, whatever their dates."""
+def period_sources(department_id, first, last, whole=None):
+    """Source specifications for dated period records, including rotation mentor links."""
     def wanted(cls):
         touches = (cls.starts_on < last) & (cls.ends_on.is_(None) | (cls.ends_on > first))
         return touches if whole is None else touches | (cls.person_id == whole)
-    return {name: [record(r) for r in db.scalars(select(cls).where(cls.department_id == department_id, wanted(cls)))]
-            for name, cls in {'memberships': m.Membership, 'eligibilities': m.Eligibility,
-                              'grants': m.CapabilityGrant, 'rotations': m.Rotation,
-                              'programme_memberships': m.ProgrammeMembership}.items()}
+    rotation_where = (m.Rotation.department_id == department_id) & wanted(m.Rotation)
+    rotation_ids = select(m.Rotation.id).where(rotation_where)
+    return {
+        'memberships': (m.Membership, (m.Membership.department_id == department_id) & wanted(m.Membership)),
+        'eligibilities': (m.Eligibility, (m.Eligibility.department_id == department_id) & wanted(m.Eligibility)),
+        'grants': (m.CapabilityGrant, (m.CapabilityGrant.department_id == department_id) & wanted(m.CapabilityGrant)),
+        # Rotation-scoped service authorisations are department configuration,
+        # rather than dated person rows.  They are still required by
+        # ``qualified`` when a catalogue line names a service, so period reads
+        # must carry the complete family into the evaluator.
+        'rotation_type_service_grants': (
+            m.RotationTypeServiceGrant,
+            m.RotationTypeServiceGrant.department_id == department_id,
+        ),
+        'rotations': (m.Rotation, rotation_where),
+        'programme_memberships': (m.ProgrammeMembership, (m.ProgrammeMembership.department_id == department_id) & wanted(m.ProgrammeMembership)),
+        '_rotation_attachments': (m.RotationAttachment, m.RotationAttachment.rotation_id.in_(rotation_ids)),
+        '_rotation_mentorships': (
+            m.Mentorship,
+            (m.Mentorship.department_id == department_id)
+            & m.Mentorship.id.in_(select(m.RotationAttachment.mentorship_id).where(
+                m.RotationAttachment.rotation_id.in_(rotation_ids))),
+        ),
+    }
+
+
+def attach_rotation_mentors(rotations, attachments, mentorships):
+    """Attach `mentor_id` to serialized rotation rows identically to `Rotation.attachment_mentor_id`."""
+    by_mentorship = {row['id']: row for row in mentorships}
+    by_rotation = {row['rotation_id']: row['mentorship_id'] for row in attachments}
+    for row in rotations:
+        mentorship = by_mentorship.get(by_rotation.get(row['id']))
+        row['mentor_id'] = (
+            mentorship['mentor_id']
+            if mentorship is not None
+            and mentorship['person_id'] == row['person_id']
+            and mentorship['department_id'] == row['department_id']
+            else None
+        )
+    return rotations
+
+
+def period_records(db, department_id, first, last, whole=None):
+    """The dated records that touch these days. `whole`: the person whose records are all read, whatever their dates."""
+    acquired = records_many(db, period_sources(department_id, first, last, whole))
+    attach_rotation_mentors(acquired['rotations'], acquired['_rotation_attachments'], acquired['_rotation_mentorships'])
+    return {name: acquired[name] for name in (
+        'memberships', 'eligibilities', 'grants', 'rotation_type_service_grants',
+        'rotations', 'programme_memberships')}
 
 
 def imported_aliases(db, actor, person_ids=None):
     aliases = {}
     mapping_table = m.SourceMapping
-    query = select(mapping_table).where(mapping_table.department_id == actor.department_id,
+    query = select(mapping_table.target_id, mapping_table.source_key).where(
+        mapping_table.department_id == actor.department_id,
         mapping_table.target_kind == 'people', mapping_table.source_key.startswith('alias:'))
     if person_ids is not None:
+        if not person_ids:
+            return aliases
         query = query.where(mapping_table.target_id.in_(person_ids))
-    for mapping in db.scalars(query):
-        aliases.setdefault(mapping.target_id, set()).add(mapping.source_key.removeprefix('alias:'))
+    for target_id, source_key in db.execute(query):
+        aliases.setdefault(target_id, set()).add(source_key.removeprefix('alias:'))
     return aliases
 
 
-def current_people(db, actor, day, *, person_ids=(), people=None):
+def current_people(db, actor, day, *, person_ids=(), people=None, include_catalogues=False):
     # Callers passing `people` must already have filtered those rows to the actor's organisation.
-    org = db.get(m.Organisation, actor.organisation_id)
+    from .training import catalogue_scope
+    target_ids = tuple(people) if people is not None else tuple(person_ids)
+    if not target_ids and not include_catalogues:
+        return {'active_people': 0, 'people_without_current_rank': 0, 'people': {}}
+    sources = {
+        '_organisation': (m.Organisation, m.Organisation.id == actor.organisation_id),
+        **{name: (cls, and_(cls.department_id == actor.department_id, catalogue_scope(db, actor, name, cls)))
+           for name, cls in (('categories', m.Category), ('programmes', m.Programme),
+                             ('rotation_types', m.RotationType), ('cohorts', m.Cohort))},
+    }
+    if target_ids:
+        for name, cls in (('memberships', m.Membership), ('programme_memberships', m.ProgrammeMembership),
+                          ('rotations', m.Rotation)):
+            sources[name] = (cls, and_(cls.department_id == actor.department_id, cls.person_id.in_(target_ids),
+                                       *current_relationship(cls, day), catalogue_scope(db, actor, name, cls)))
+        if people is None:
+            sources['_people'] = (m.Person, and_(
+                department_person(actor.organisation_id, actor.department_id), m.Person.id.in_(target_ids)))
+    acquired = records_many(db, sources)
+    org = acquired['_organisation'][0]
     if people is None:
-        people = {p.id: record(p) for p in db.scalars(select(m.Person).where(
-            department_person(actor.organisation_id, actor.department_id),
-            m.Person.id.in_(person_ids)))}
-    data = {'organisation': {'timezone': org.timezone}, 'people': people}
-    for name, cls in (('categories', m.Category), ('programmes', m.Programme),
-                      ('rotation_types', m.RotationType), ('cohorts', m.Cohort)):
-        from .training import catalogue_scope
-        data[name] = {r.id: record(r) for r in db.scalars(select(cls).where(cls.department_id == actor.department_id,
-            catalogue_scope(db, actor, name, cls)))}
-    for name, cls in (('memberships', m.Membership), ('programme_memberships', m.ProgrammeMembership), ('rotations', m.Rotation)):
-        data[name] = [record(r) for r in db.scalars(select(cls).where(cls.department_id == actor.department_id,
-            cls.person_id.in_(people),
-            *current_relationship(cls, day),
-            catalogue_scope(db, actor, name, cls)))]
+        people = {p['id']: p for p in acquired.get('_people', ())}
+    data = {
+        'organisation': {'timezone': org['timezone']},
+        'people': people,
+        **{name: {r['id']: r for r in acquired[name]} for name in ('categories', 'programmes', 'rotation_types', 'cohorts')},
+        **{name: [r for r in acquired.get(name, ()) if r['person_id'] in people]
+           for name in ('memberships', 'programme_memberships', 'rotations')},
+    }
     result = project_people(data, day)
     members = {row['person_id'] for row in data['memberships']}
     active_members = [facts for person_id, facts in result['people'].items() if facts['active'] and person_id in members]
     result['active_people'] = len(active_members)
     result['people_without_current_rank'] = sum(not facts['current_category_ids'] for facts in active_members)
+    if include_catalogues:
+        result['catalogues'] = {name: data[name] for name in ('categories', 'programmes', 'rotation_types', 'cohorts')}
     return result
 
 
@@ -196,6 +260,7 @@ def visible_person(actor, person, contacts=()):
     person = {key: value for key, value in person.items() if key not in CONTACT_FIELDS | {'contacts'}}
     if not actor.permits('admin', 'coordinator'):
         fields = {'id', 'revision', 'display_name', 'given_name', 'family_name', 'active', 'title', 'tags', 'display_title',
+                  'tag_ids',
                   'current_category_ids', 'current_programme_ids', 'current_rotation_type_ids', 'current_cohort_ids',
                   'colour', 'short_code', 'rota_name', 'rota_aliases', 'aliases', 'employee_number_redacted', 'directory_order'}
         if actor.permits('approver'):
@@ -207,9 +272,9 @@ def visible_person(actor, person, contacts=()):
     return person
 
 
-def visible_people(db, actor, people, *, directory=False):
+def visible_people(db, actor, people, *, directory=False, prefetched_contacts=None):
     from .contacts import visible_contacts
-    contacts = visible_contacts(db, actor, people)
+    contacts = visible_contacts(db, actor, people, prefetched=prefetched_contacts)
     out = []
     for person in people:
         entry = visible_person(actor, person, contacts.get(person['id'], ()))
@@ -259,22 +324,62 @@ def with_adjustment_names(db, actor, workspace_record):
     return workspace_record
 
 
-def duty_ranks(db, department_id, shifts, zone):
-    """Expose dated rank labels on authorised duties without disclosing membership/contact rows."""
+_issued_roles_cache = {}  # {publication id: roles}: a publication never changes, and one that was rolled back has another id
+_ISSUED_ROLES_LOCK = Lock()
+
+
+def issued_roles(db, publication_ids):
+    """{publication id: {assignment id: role}} that these rotas were published with, where it is not the stored role. One
+    published before roles were kept has none."""
+    from packages.domain.supervision_teams import ROLES
+    P = m.Publication
+    found = {ident: roles for ident in publication_ids if (roles := _issued_roles_cache.get(ident)) is not None}
+    if missing := set(publication_ids) - found.keys():
+        for ident, shifts in db.execute(select(P.id, P.snapshot['shifts']).where(P.id.in_(missing))):
+            found[ident] = {p['id']: p['role_on_duty'] for shift in shifts or () for p in shift.get('participants') or ()
+                            if p.get('id') and p.get('role_on_duty') in ROLES}
+        with _ISSUED_ROLES_LOCK:
+            _issued_roles_cache.update(found)
+            while len(_issued_roles_cache) > 64:
+                del _issued_roles_cache[next(iter(_issued_roles_cache))]
+    return found
+
+
+def duty_ranks(db, department_id, shifts, zone, *, issued=False, roles=True):
+    """Expose dated rank labels and roles on authorised duties without disclosing membership/contact rows. `issued`: all of
+    these duties are of an issued rota, as one with a `publication_id` is; its roles are those it was issued with.
+    `roles`: false for a reader who does not plan the rota; of the roles they get "trainee" only (`staff_place`)."""
     from datetime import timedelta
     from packages.domain.time import aware
-    from packages.domain.supervision_teams import with_duty_ranks
+    from packages.domain.supervision_teams import staff_places, with_duty_ranks
 
     pending = [s for s in shifts if any('rank' not in p for p in s['participants'])]
     if not pending:
-        return shifts
+        return shifts if roles else staff_places(shifts)
     people = {p['person_id'] for s in pending for p in s['participants'] if 'rank' not in p}
-    days = [aware(s['start']).astimezone(ZoneInfo(zone)).date() for s in pending]
-    first, end = min(days), max(days) + timedelta(days=1)
-    M, C = m.Membership, m.Category
+    first = min(aware(s['start']) for s in pending).astimezone(ZoneInfo(zone)).date()
+    end = max(aware(s.get('end') or s['start']) for s in pending).astimezone(ZoneInfo(zone)).date() + timedelta(days=1)
+    M, C, G, K = m.Membership, m.Category, m.CapabilityGrant, m.Capability
     memberships = [record(r) for r in db.scalars(select(M).where(M.department_id == department_id,
         M.person_id.in_(people), M.starts_on < end, M.ends_on.is_(None) | (M.ends_on > first)))]
     categories = {r.id: record(r) for r in db.scalars(select(C).where(C.department_id == department_id,
         C.id.in_({r['category_id'] for r in memberships})))} if memberships else {}
-    return with_duty_ranks({'organisation': {'timezone': zone}, 'memberships': memberships,
-                            'categories': categories}, shifts)
+    def source(s):
+        return s.get('publication_id') or s.get('workspace_id')
+    kept = {source(s): s.get('publication_id') for s in pending if issued or s.get('publication_id')}
+    if None in kept.values():  # the rota's own page names no publication on its duties
+        P = m.Publication
+        kept.update(db.execute(select(P.workspace_id, P.id).where(
+            P.workspace_id.in_([rota for rota, publication in kept.items() if publication is None]))).all())
+    given = issued_roles(db, set(kept.values()) - {None}) if kept else {}
+    skills = {rule['capability_id'] for s in pending if roles and source(s) not in kept
+              and (rule := ((s.get('type_snapshot') or {}).get('definition') or {}).get('supervision'))}
+    grants = list(db.execute(select(G, K).join(K, K.id == G.capability_id).where(
+        G.department_id == department_id, G.person_id.in_(people), G.capability_id.in_(skills), G.revoked.is_(False),
+        G.starts_on < end, G.ends_on.is_(None) | (G.ends_on > first)))) if skills else []
+    labelled = with_duty_ranks({
+        'organisation': {'timezone': zone}, 'memberships': memberships, 'categories': categories,
+        'types': {s.get('assignment_type_id'): {'department_id': department_id} for s in pending},
+        'grants': [record(grant) for grant, _ in grants], 'capabilities': {skill.id: record(skill) for _, skill in grants},
+    }, shifts, issued={ident: given.get(publication, {}) for ident, publication in kept.items()})
+    return labelled if roles else staff_places(labelled)

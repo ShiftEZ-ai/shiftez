@@ -3,6 +3,7 @@ from sqlalchemy import delete, event, insert, select
 
 from apps.api import models as m
 from apps.api.db import OrganisationContextError
+from .common import chunked_ids
 
 
 def _forget(session, *_):
@@ -62,7 +63,10 @@ def is_test_identity(value, db=None, *, organisation_id=None):
 
 def classified_ids(db, model, ids, *, organisation_id=None):
     marked = is_test_identity(model, db, organisation_id=organisation_id)
-    return set(db.scalars(select(model.id).where(model.id.in_(ids), marked))) if ids else set()
+    found = set()
+    for batch in chunked_ids(ids, db=db):
+        found.update(db.scalars(select(model.id).where(model.id.in_(batch), marked)))
+    return found
 
 
 def preload(db, model, ids, *, organisation_id):
@@ -85,6 +89,8 @@ def write_classification(db, row, enabled, *, previous=None, organisation_id=Non
     if previous is None:
         previous = is_test_identity(row, db, organisation_id=organisation_id)
     if previous != enabled:
+        if not person:
+            db.info.setdefault('_rights_changed', set()).add(row.id)  # it decides what they may read (announce_rights)
         if person:
             if enabled:
                 db.execute(insert(m.PersonTestClassification).values(organisation_id=organisation_id, person_id=row.id))

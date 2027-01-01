@@ -3,7 +3,7 @@ import pytest
 from playwright.sync_api import expect
 
 from .browser_seed import seeded
-from .test_browser import browser, live_server, sign_in, navigate, planner_tool, view_settings, pick_calendar_layout, close_popover  # noqa: F401
+from .test_browser import bar_step, browser, live_server, sign_in, navigate, planner_tool, view_settings, pick_calendar_layout, close_popover  # noqa: F401
 from .test_browser_rules_in_planner import rota, open_planner
 from .test_browser_phone_panels import assert_sheet
 from .rules_support import rule_action, rule_row
@@ -187,8 +187,8 @@ def test_panel_replacement_keeps_or_discards_the_rule_form(browser, live_server,
             expect(page.locator('#schedule-view .ag')).to_be_visible()
             assert_sheet(page, panel)
         before = h.detail(w)['workspace']['rule_adjustments']
-        auto = page.get_by_role('button', name='Auto-schedule', exact=True)
-        help_button = page.get_by_role('button', name='How to read this schedule', exact=True)
+        auto = page.locator('.planner-bar .auto-button')  # a phone reaches both through Rota tools
+        help_button = page.locator('.planner-bar button[aria-label="How to read this schedule"]')
         next_panel = (page.locator('#auto-panel') if replacement == 'auto' else
                       page.get_by_role('dialog', name='Rules in this rota', exact=True) if replacement == 'rules' else
                       page.locator('.wk-panel').filter(has=page.get_by_role('heading', name='How to read this schedule', exact=True)))
@@ -197,7 +197,7 @@ def test_panel_replacement_keeps_or_discards_the_rule_form(browser, live_server,
             if replacement == 'rules':
                 planner_tool(page, 'Rules in this rota')
             else:
-                (auto if replacement == 'auto' else help_button).click()
+                bar_step(page, 'Auto-schedule' if replacement == 'auto' else 'How to read this schedule')
 
         replace_panel()
         expect(panel.get_by_role('alert')).to_contain_text('Not saved.')

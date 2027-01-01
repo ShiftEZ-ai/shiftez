@@ -1,12 +1,15 @@
-import {formButton,aOrAn,el,button,icon,badge,plural,bidi,isolate,NamedError,formatDate,formatDay,formatTime,departmentTimeZone,formDialog,field,area,type Child,disabledWhy,helpButton,unavailableNote,type Tone} from './dom.js';
-import {mustWords,type FixCause,type FixSummary} from './fix_list.js';
+import {formButton,aOrAn,el,button,icon,badge,note,plural,bidi,isolate,NamedError,formatDate,formatDay,formatTime,departmentTimeZone,formDialog,field,area,type Child,disabledWhy,helpButton,unavailableNote,type Tone} from './dom.js';
+import {type FixCause,type FixSummary} from './fix_list.js';
+import {APPLY_NOT_CONFIRMED} from './terms.js';
+import {mustWords} from './fix_facts.js';
 import {issueKey} from './findings.js';
 import {command,applyWrote,get,readOutcome,sessionChanged,type ReadOutcome} from './api.js';
-import {relaxSeed as readRelax,previewAdjustment,applyAdjustment,type Adjustment,type RankedFit} from './rule_check_api.js';
+import {relaxSeed as readRelax,previewAdjustment,applyAdjustment,rowEffectText,type Adjustment,type RankedFit} from './rule_check_api.js';
 import {GENERATION_STAGE_LABELS,GENERATION_STOP_REASONS,type AllocationQualityReceipt,type DecisionSkippedPerson,type GenerationOutcome as Outcome,type GenerationSummary,type LeadSelectedPerson,type RotationSelectedPerson} from './generated.js';
 import {jobStop} from './job_stops.js';
 import {shownScore,scoreDelta} from './score.js';
 import {currency} from './planning_context.js';
+import {workLimitWords} from './setup_guide.js';
 import type {Measure} from './run_findings.js';
 import type {Row} from './types.js';
 
@@ -29,7 +32,7 @@ import type {Row} from './types.js';
  *    (`GET /api/jobs/{id}/input-changes`). */
 /** BE-FIX-B `result.generation_outcome`: the final proposal's truth (COVERAGE-STATUS.md). The headline reads it, never
  *  the strict phase's history; `strict_status` is kept as evidence only. */
-export type GenerationOutcome={status:'OPTIMAL'|'FEASIBLE'|'INFEASIBLE'|'UNKNOWN';candidate:'valid'|'with_gaps'|'none';strict_status:'INFEASIBLE'|null;optimality_proven:boolean};
+export type GenerationOutcome=Outcome;
 export interface RunFacts{scoreDelta:number|null;before:FixSummary|null;after:FixSummary|null;beforeCauses:FixCause[];afterCauses:FixCause[];
   conflict:Row|null;currency:string;reconciliation:Row|null;outcome:GenerationOutcome|null;keptAbsence?:Row;/** The server's words when the run's Fix list was not prepared. */fixListMissing:string}
 export function outsideGroupLine(job:Row):HTMLElement|string{
@@ -79,12 +82,16 @@ function stopReason(r:Row,job?:Row):string{
 }
 
 /** The receipt always labels the status "Solver status" and badges the exact CP-SAT status verbatim
- *  (OPTIMAL, FEASIBLE, INFEASIBLE, UNKNOWN). When the solver's model status differs from the final proposal outcome
+ *  (OPTIMAL, FEASIBLE, INFEASIBLE, UNKNOWN, MODEL_INVALID). When the solver's model status differs from the final proposal outcome
  *  after checks, the help button explains both; only an OPTIMAL outcome may say "proven best", and it says it there
  *  (Quiet screens: the badge has said it). */
 export function solverReceipt(job:Row):HTMLElement|null{
   if(job.kind&&job.kind!=='generation')return null;
-  const r:Row=job.result||{},model=String(r.solver_status||job.solver_status||''),status=String(r.generation_outcome?.status||model||'UNKNOWN');
+  const r:Row=job.result||{},rawModel=String(r.solver_status||job.solver_status||''),
+    model=r.status==='model_invalid'&&(!rawModel||rawModel==='UNKNOWN')?'MODEL_INVALID':rawModel,
+    outcomeStatus=String(r.generation_outcome?.status||''),
+    status=outcomeStatus&&!(outcomeStatus==='UNKNOWN'&&model==='MODEL_INVALID'&&(r.generation_outcome?.candidate??'none')==='none')
+      ?outcomeStatus:(model||'UNKNOWN');
   // D-126: refused before the solver ran (cp_sat.py invalid_inputs): say so in words; no solver status, error or score.
   if(r.status==='invalid_inputs'){const n=Array.isArray(r.issues)?r.issues.length:0;
     return el('p',{class:'solver-receipt',role:'status'},`Not run: the draft has ${n?plural(n,'conflict'):'conflicts'} the run must keep`);}
@@ -102,7 +109,7 @@ export function solverReceipt(job:Row):HTMLElement|null{
   const changes=r.change_count??(Array.isArray(r.additions)?r.additions.length+(r.removals||[]).length:null);
   const score=value!=null?`score: ${value}`:r.score_completed===false&&String(r.status).startsWith('candidate_')?'score not calculated yet':changes===0?'no score: nothing placed':'';
   return el('div',{class:'solver-receipt',role:'status'},
-    el('p',{},el('span',{},'Solver status: '),badge(status,STATUS_TONES[status]||'neutral'),el('span',{},[stop&&` · Stop reason: ${stop}`,score&&` · ${score}`].filter(Boolean).join('')),
+    el('p',{},el('span',{},'Solver status: '),badge(status,STATUS_TONES[status]||'neutral','',{verbatim:true}),el('span',{},[stop&&` · Stop reason: ${stop}`,score&&` · ${score}`].filter(Boolean).join('')),
       ...(about?[el('span',{},' '),helpButton('About Solver status',about)]:[])),
     stageReceipt(r)||'');
 }
@@ -131,7 +138,7 @@ export function nothingWhy(r:Row|null|undefined,kept=false):string{
   return String(r?.message||'The run found no change to make.');
 }
 /** The overall badge says the status as CP-SAT names it; its tone (never the only signal) keeps FEASIBLE apart from OPTIMAL. */
-const STATUS_TONES:Record<string,Tone>={OPTIMAL:'ok',FEASIBLE:'warn',INFEASIBLE:'err',UNKNOWN:'neutral'};
+const STATUS_TONES:Record<string,Tone>={OPTIMAL:'ok',FEASIBLE:'warn',INFEASIBLE:'err',MODEL_INVALID:'err',UNKNOWN:'neutral'};
 /** A stage's name: the contract's (GENERATION_STAGE_LABELS); a fill stage ('fill:<group>:<order>[:<place>]' or 'fill:fixed:<group>') its group's label. */
 function stageName(name:string):string{
   const labels=GENERATION_STAGE_LABELS as Record<string,string>,[kind,group='',order,detail]=name.split(':');
@@ -191,7 +198,7 @@ export function stageReceipt(r:Row):HTMLElement|null{
  *  The clash card relaxes inline (R4); the Fix list's adjust_rota for several people opens adjustForRotaDialog (one
  *  person: the rule line panel, rule_catalogue.ts relaxForPerson). The maintenance calls are rule_check_api.ts's. */
 export type AdjustScope={rule_id:string;line_id?:string|null;slot?:string|number|null;person_ids?:string[];starts_on?:string|null;ends_on?:string|null;
-  expected_policy_revision?:number|null;finding_key?:string|null;evidence_hash?:string|null};
+  expected_policy_revision?:number|null;cause_id?:string|null;finding_key?:string|null;finding_keys?:string[]|null;evidence_hash?:string|null};
 type EffectCounts={cleared:number;added:number};
 type Preview={adjustment:Adjustment|null;effect:ReadOutcome<EffectCounts>|null;fit:RankedFit[]};
 /** The relax seed for one person (maintenance /relax: exact scope and binding number) and what raising it by one would do to
@@ -205,7 +212,8 @@ export async function relaxPreview(d:AdjustScope,person:string|undefined,w:{id:s
   const a=seedOutcome.data.adjustment!;
   if(a.amount==null)return {status:'loaded',data:{adjustment:a,effect:null,fit:[]}};
   // The preview needs a reason as the command does; it saves nothing, so a placeholder is never stored.
-  const effOutcome=await readOutcome(()=>previewAdjustment(w.id,w.revision,a,Number(a.amount)+1,'Effect preview',fit),r=>!r.effect.clears&&!r.effect.adds);
+  const target={cause_id:d.cause_id||undefined,finding_keys:d.finding_keys?.length?d.finding_keys:d.finding_key?[d.finding_key]:undefined};
+  const effOutcome=await readOutcome(()=>previewAdjustment(w.id,w.revision,a,Number(a.amount)+1,'Effect preview',fit,target),r=>!r.effect.clears&&!r.effect.adds);
   if(effOutcome.status==='unavailable')return {status:'loaded',data:{adjustment:a,effect:{status:'unavailable',error:effOutcome.error},fit:[]}};
   return {status:'loaded',data:{adjustment:a,effect:{status:effOutcome.status,data:{cleared:effOutcome.data.effect.clears,added:effOutcome.data.effect.adds}},fit:effOutcome.data.ranked_fit?.candidates||[]}};
 }
@@ -223,10 +231,35 @@ export function relaxCommand(d:AdjustScope,person:string|undefined,seed:Adjustme
 }
 export function adjustForRotaDialog(d:AdjustScope,w:{id:string;revision:number},h:{ruleName:(id:string)=>string;person:(id:string)=>string;done:()=>Promise<unknown>}){
   const person=d.person_ids?.length===1?d.person_ids[0]:undefined;
+  const target={cause_id:d.cause_id||undefined,finding_keys:d.finding_keys?.length?d.finding_keys:d.finding_key?[d.finding_key]:undefined};
   formDialog('Allow for this rota',[person?h.person(person):'',h.ruleName(d.rule_id)].filter(Boolean).join(' · '),form=>{
     const amount=field('New limit','number','',{required:true,min:0,step:'any'}),why=area('Reason','',2),previewSlot=el('div',{class:'span-2'});
     why.input.required=true;why.input.minLength=3;form.append(previewSlot,amount.wrap,why.wrap);
-    let seed:Adjustment|null=null;
+    let seed:Adjustment|null=null,checkSeq=0,checkTimer=0,inFlight:AbortController|null=null;
+    const scope=():Adjustment=>seed||{policy_id:d.rule_id,mode:'set',
+      ...(d.line_id?{line_id:d.line_id,...(d.slot!=null?{number:String(d.slot)}:{}),...(person?{person_id:person}:{})}:{}),
+      ...(d.starts_on&&d.ends_on?{starts_on:d.starts_on,ends_on:d.ends_on}:{})};
+    const checkAmount=(immediate=false)=>{
+      window.clearTimeout(checkTimer);inFlight?.abort();inFlight=null;
+      const raw=amount.input.value.trim();
+      if(raw===''){previewSlot.replaceChildren();return;}
+      const num=Number(raw);if(!Number.isFinite(num)||num<0)return;
+      const run=()=>{
+        if(!form.isConnected)return;
+        const seq=++checkSeq;const ctrl=new AbortController();inFlight=ctrl;
+        const reason=why.input.value.trim().length>=3?why.input.value.trim():'Effect preview';
+        void readOutcome(()=>previewAdjustment(w.id,w.revision,scope(),num,reason,[],target,ctrl.signal),r=>!r.effect.clears&&!r.effect.adds&&!r.row_effect).then(outcome=>{
+          if(seq!==checkSeq||ctrl.signal.aborted||!form.isConnected)return;
+          if(outcome.status==='unavailable'){
+            previewSlot.replaceChildren(unavailableNote('the adjustment effect',outcome.error,{retry:()=>checkAmount(true),what:'adjustment effect',after:'You can still submit; the server validates the change.',compact:true,stale:true}));
+            return;
+          }
+          const warn=rowEffectText(outcome.data.row_effect);
+          previewSlot.replaceChildren(...(warn?[note(warn,'warning')]:[]));
+        }).catch(e=>{if(!sessionChanged(e))throw e;});
+      };
+      if(immediate)run();else checkTimer=window.setTimeout(run,250);
+    };
     const load=()=>{previewSlot.replaceChildren();
       void relaxPreview(d,person,w).then(outcome=>{
         if(!form.isConnected)return;
@@ -236,10 +269,13 @@ export function adjustForRotaDialog(d:AdjustScope,w:{id:string;revision:number},
         }
         seed=outcome.data.adjustment||null;
         if(seed&&!amount.input.value&&seed.amount!=null)amount.input.value=String(seed.amount);
-        if(outcome.data.effect?.status==='unavailable'){
+        if(amount.input.value)checkAmount(true);
+        else if(outcome.data.effect?.status==='unavailable'){
           previewSlot.replaceChildren(unavailableNote('the adjustment effect',outcome.data.effect.error,{retry:load,what:'adjustment effect',after:'You can still submit; the server validates the change.',compact:true,stale:true}));
         }
       }).catch(e=>{if(!sessionChanged(e))throw e;});};
+    amount.input.addEventListener('input',()=>checkAmount(false));
+    amount.input.addEventListener('change',()=>checkAmount(true));
     load();
     return async()=>{await relaxCommand(d,person,seed,w,Number(amount.input.value),why.input.value.trim());await h.done();};
   },'Allow');
@@ -324,7 +360,7 @@ export function allocationReview(quality:AllocationQualityReceipt[]|undefined,lo
     :over?'Allocation round exceeds the Apply limit':'Allocation rounds within Apply limits',
     ...rounds.map(row=>bidi(roundWords(row,location,isolate))));
 }
-export const APPLY_NOT_CONFIRMED=['Suggestions were not applied','The rota changed while this proposal was being reviewed. Review the updated proposal before trying again.'] as const;
+export {APPLY_NOT_CONFIRMED};
 export const NOTHING_APPLIED=['Nothing was applied','None of its changes fit the rota as it is now. Run auto-schedule again for the current rota.'] as const;
 /** The safe-subset check reached its time allowance (`reconciliation_allowance_exhausted`): it never showed that none fit. */
 const OUT_OF_TIME=['Nothing was applied','The check ran out of time before it found which changes fit. Run auto-schedule again for the current rota.'] as const;
@@ -396,6 +432,12 @@ export function searchEnded(r:Row|null|undefined):string{
 /** A run continued past a rule conflict (on_conflict continue_flagged): its breaks are must-fixes, said where the result is. */
 export const breaksNote=(r:Row|null|undefined)=>{const n=r?.on_conflict==='continue_flagged'?((r.breaks||[]) as Row[]).length:0;
   return n?el('p',{class:'auto-stale auto-breaks',role:'status'},icon('alert'),`Continued past ${plural(n,'rule conflict')} · each blocks publishing until fixed`):'';};
+/** Who in this rota has no mandatory rest, hours or days-in-a-row limit, as the run counted them: said beside the
+ *  outcome, which could otherwise read as safe. */
+export const noLimitNote=(run:Row|null|undefined,add?:()=>void)=>{const reach=run?.summary?.work_limits,
+  proposes=!!run&&(!!run.summary||String(run.status||'').startsWith('candidate')),  // a run that proposes nothing has nothing to say here
+  words=proposes&&!reach?'Rest and hours limits could not be counted for this result':workLimitWords(reach);  // it failed, the run was stopped, or it is older than the count
+  return words?el('p',{class:'auto-no-limit',role:'note'},icon('notice'),words,add?button('Open rules',add,'link-button'):''):'';};
 /** A score change as the other tiles say a change: "+3.2", "−1", and "±0" when nothing moved. */
 const scoreChangeWords=(d:number)=>{const r=round(d);return r?`${r>0?'+':'−'}${Math.abs(r)}`:'±0';};
 /** The run in Fix-list terms (A3): one outcome sentence and three numbers. Null when the result has no Fix list yet.

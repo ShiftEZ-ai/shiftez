@@ -9,7 +9,7 @@ from datetime import date
 import pytest
 
 pytestmark = pytest.mark.usefixtures('score_check_enabled')
-from sqlalchemy import func, select
+from sqlalchemy import event, func, select
 
 from apps.api import models as m
 from apps.api.auth import Actor
@@ -623,6 +623,63 @@ def test_inferred_period_fully_contains_overnight_duties(h):
     shift, = h.detail(saved['workspace'])['shifts']
     assert shift['start'].startswith('2026-10-04T18:00:00')
     assert shift['end'].startswith('2026-10-05T02:00:00')
+
+
+def test_overnight_import_refusal_becomes_an_actionable_cell_finding(h):
+    typ = next(t for t in h.get('coordinator', '/api/catalogues')['assignment_types']
+               if t['id'] == h.seed['type'])
+    batch = csv_upload(h, [
+        ['Staff 01(test)', '2026-10-04', typ['name'], 'Continuity clinic', '20:00', '13:00'],
+        ['Staff 02(ttest)', '2026-10-04', typ['name'], 'Continuity clinic', '08:00', '12:00'],
+    ], starts_on='2026-10-04', ends_on='2026-10-05')['batch']
+    checked = decide(h, batch, gap_for(batch, 'Continuity clinic'), 'match',
+                     target_id=h.seed['services'][0], location_id=h.seed['locations'][0])
+    findings = [g for g in checked['gaps'] if g['kind'] == 'unreadable' and g['entity_kind'] == 'cell']
+    assert len(findings) == 1
+    finding = findings[0]
+    assert finding['cell_refs'] and finding['reason'] == (
+        f'This session lasts 17 hours. The duty type {typ["name"]} allows 16 (Configuration › Duty types).')
+    assert checked['counts']['unreadable'] >= 1
+
+
+def test_row_refusals_batch_read_preserves_response_and_audit_projection(h):
+    batch = csv_upload(h)['batch']
+    actor = catalogue_actor(h, 'coordinator')
+    before_audit = h.get('auditor', '/api/audit?action=score_check')
+    with transaction(h.app.state.engine, write=True) as db:
+        batch_row = db.get(m.ScoreCheckImportBatch, batch['id'])
+        first = db.get(m.ImportSource, batch['files'][0]['id'])
+        second = m.ImportSource(department_id=h.seed['department_id'], batch_id=batch_row.id,
+            file_name='second.csv', file_ref=m.uid(), sha256=first.sha256, format='csv',
+            extraction=copy.deepcopy(first.extraction))
+        second.extraction['files'][0]['file_ref'] = second.file_ref
+        db.add(second)
+        db.flush()
+        first.extraction = {**first.extraction, 'unparsed': []}
+        refusals = [
+            (second.id, {'cell_ref': 'CSV!B3', 'duty_code': 'Synthetic duty'}, 'First refusal'),
+            (first.id, {'cell_ref': 'CSV!B4', 'duty_code': 'Synthetic duty'}, 'Second refusal'),
+            (second.id, {'cell_ref': 'CSV!B5', 'duty_code': 'Synthetic duty'}, 'Third refusal'),
+        ]
+        statements = []
+        def capture(_connection, _cursor, statement, *_args):
+            statements.append(statement)
+
+        event.listen(h.app.state.engine, 'before_cursor_execute', capture)
+        try:
+            score_check._persist_row_refusals(db, actor, batch_row, refusals)
+        finally:
+            event.remove(h.app.state.engine, 'before_cursor_execute', capture)
+        sources = {row.id: row for row in (first, second)}
+        assert [row['reason'] for row in sources[first.id].extraction['unparsed']] == ['Second refusal']
+        assert [row['reason'] for row in sources[second.id].extraction['unparsed']] == ['First refusal', 'Third refusal']
+        assert {row.status for row in sources.values()} == {'needs_review'}
+        assert sum('SELECT' in sql.upper() and 'import_sources' in sql.lower() for sql in statements) == 1
+        score_check.refresh(db, batch_row)
+        response = score_check.view(db, actor, batch_row)
+        response_reasons = [item['reason'] for item in response['batch']['gaps'] if item['entity_kind'] == 'cell']
+        assert response_reasons == ['Second refusal', 'First refusal', 'Third refusal']
+    assert h.get('auditor', '/api/audit?action=score_check') == before_audit
 
 
 @pytest.mark.parametrize('undo_resolution', [False, True])

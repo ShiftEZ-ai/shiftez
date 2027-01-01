@@ -131,13 +131,14 @@ def test_a_step_awaited_for_a_view_that_has_gone_never_resumes_it(client_modules
     out = node(client_modules, 'generation_options.js', (
         "let resolveA,resolveB,shown='A';const ran=[];"
         "const forA=m.whileFresh(()=>shown==='A'),forB=m.whileFresh(()=>shown==='B');"
-        "forA(new Promise(r=>{resolveA=r;})).then(v=>ran.push('A:'+v));"
+        "let stale='';"
+        "const staleStep=forA(new Promise(r=>{resolveA=r;})).catch(e=>{stale=e.name;});"
         "shown='B';forB(new Promise(r=>{resolveB=r;})).then(v=>ran.push('B:'+v));"
-        "resolveA('job');resolveB('job');await new Promise(r=>setTimeout(r,10));"
+        "resolveA('job');resolveB('job');await staleStep;await new Promise(r=>setTimeout(r,10));"
         # A failed read still reaches its handler (the panel's own checks decide what to say).
         "let caught='';await forA(Promise.reject(new Error('down'))).catch(e=>{caught=e.message;});"
-        "console.log(JSON.stringify({ran,caught}));"))
-    assert out == {'ran': ['B:job'], 'caught': 'down'}
+        "console.log(JSON.stringify({ran,caught,stale}));"))
+    assert out == {'ran': ['B:job'], 'caught': 'down', 'stale': 'StaleViewError'}
 
 
 def test_a_chip_the_preview_changes_is_a_copy_without_its_saved_actions(client_modules):
@@ -224,6 +225,47 @@ def test_a_week_session_emptied_on_resume_keeps_its_cell_for_the_next_fill(clien
         "m.play(view,[{t:'shift',from:'s2',to:'s1',p:'c'},{t:'fill',s:'s2',p:'d'}],settings,f,true);"
         "console.log(JSON.stringify({emptied,refilled,s1:seen('s1'),s2:seen('s2')}));"))
     assert out == {'emptied': ['+ 1 open place'], 'refilled': ['b'], 's1': ['b', 'c'], 's2': ['d']}
+
+
+def test_a_week_redraw_mid_run_fits_its_busy_cells_once_per_frame(client_modules):
+    """Every change so far is replayed in one frame on a redrawn grid: the "+N more" cells are looked for once, not per change."""
+    options = json.dumps((client_modules/'generation_options.js').as_uri())
+    motion = json.dumps((client_modules/'autoschedule_motion.js').as_uri())
+    out = node(client_modules, 'autoschedule_live.js', FAKE_DOM + (
+        "const ctx={shift:()=>undefined,day:()=>'1',duty:()=>({code:'C',hue:'teal',name:'Clinic',time:''}),name:p=>p,label:p=>p};"
+        "const settings=(await import(" + options + ")).animationSettings(undefined),frames=[],f=(await import(" + motion + ")).frameBatcher(run=>frames.push(run));"
+        "const grid=document.createElement('div'),ops=[];"
+        "for(let i=0;i<50;i++){const cell=document.createElement('div'),chip=document.createElement('span');cell.className='wk-cell';grid.append(cell);cell.append(chip);"
+        "chip.className='pchip duty-teal';Object.assign(chip.dataset,{shift:'s'+i,person:'a',livePreview:''});ops.push({t:'fill',s:'s'+i,p:'b'});}"
+        "const real=grid.querySelectorAll.bind(grid);let fits=0;grid.querySelectorAll=s=>{if(s.includes('[data-limit]'))fits++;return s.includes(':has(')?[]:real(s);};"
+        "const view=m.weekView(grid,ctx);m.play(view,ops,settings,f,true);frames.splice(0).forEach(run=>run());const first=fits;"
+        "m.play(view,[{t:'leave',s:'s1',p:'b'}],settings,f,true);frames.splice(0).forEach(run=>run());"
+        "console.log(JSON.stringify({first,next:fits,filled:grid.kids.filter(c=>c.kids.length===2).length}));"))
+    assert out == {'first': 1, 'next': 2, 'filled': 50}
+
+
+def test_a_page_nobody_sees_plays_nothing_and_then_shows_the_sum(client_modules):
+    """Behind another tab the better schedules pile up unplayed; seen again, the grid goes straight to the latest one."""
+    out = node(client_modules, 'autoschedule_live.js', FAKE_DOM + (
+        "const day=n=>'2026-10-04T'+n+':00:00Z',shift={id:'s1',start:day('08'),end:day('16'),participants:[{id:'x',person_id:'a'}]};"
+        "const host=document.createElement('div'),grid=document.createElement('div'),cell=document.createElement('div'),chip=document.createElement('span');"
+        "host.dataset.viewKey='w|week';host.append(grid);grid.className='wk-grid';grid.append(cell);cell.className='wk-cell';cell.append(chip);"
+        "chip.className='pchip duty-teal';Object.assign(chip.dataset,{shift:'s1',person:'a',livePreview:''});"
+        "const list=Object.getOwnPropertyDescriptor(N.prototype,'classList').get;Object.defineProperty(N.prototype,'classList',{get(){const c=list.call(this);return {...c,toggle:(k,on)=>on?c.add(k):c.remove(k)};}});"
+        "N.prototype.style={setProperty(){}};N.prototype.contains=()=>false;Object.defineProperty(N.prototype,'isConnected',{get(){return true;}});N.prototype.getAnimations=()=>[];"
+        "host.querySelector=s=>s.includes('.wk-grid')?grid:null;document.getElementById=id=>id==='schedule-view'?host:null;document.querySelector=()=>null;"
+        "let frames=[];globalThis.requestAnimationFrame=f=>frames.push(f);globalThis.cancelAnimationFrame=()=>{};"
+        "const run=m.liveRun('j',{data:{workspace:{id:'w'},shifts:[shift]},settings:()=>({mode:'fade',speed:1,max_updates_per_second:1000,step_change:'retype',max_concurrent_flights:1}),"
+        "day:()=>'2026-10-04',duty:()=>({code:'C',hue:'teal',name:'Clinic',time:''}),name:p=>p,label:p=>p,read:async()=>({}),redraw(){}},true);"
+        "const pair=p=>({shift_id:'s1',person_id:p}),ev=(seq,adds,removes)=>({kind:'improvement',seq,adds:adds.map(pair),removes:removes.map(pair),truncated:false});"
+        "const seen=()=>cell.kids.map(k=>k.dataset.person),drain=()=>{const f=frames;frames=[];f.forEach(run=>run());};"
+        "run.tick();run.tick();drain();"
+        "const events=[ev(1,['b'],['a']),ev(2,['c'],['b']),ev(3,['d'],['c'])];document.hidden=true;"
+        "for(let n=1;n<=3;n++)run.update({id:'j',status:'running',progress:{stage:'searching',events:events.slice(0,n)}},null);"
+        "const hidden={frames:frames.length,seen:seen()};document.hidden=false;run.tick();"
+        "const shown=[];for(let n=0;n<40&&frames.length;n++){await new Promise(r=>setTimeout(r,5));drain();const now=seen().join();if(shown.at(-1)!==now)shown.push(now);}"
+        "run.dispose();console.log(JSON.stringify({hidden,shown:shown.filter(x=>x!=='a')}));process.exit(0);"))
+    assert out == {'hidden': {'frames': 0, 'seen': ['a']}, 'shown': ['d']}
 
 
 def test_a_caret_goes_with_the_newest_change_and_nothing_moves_while_catching_up(client_modules):
@@ -336,6 +378,11 @@ def test_open_place_chip_has_adaptive_narrow_forms_and_updates_cleanly(client_mo
     assert '.export-body .wk-cell .pchip.gap{container-type:normal}' in css
     assert '@container gap (width < 112px){.pchip.gap>.gap-full{display:none}.pchip.gap>.gap-short{display:block}}' in css
     assert '@container gap (width < 60px){.pchip.gap>.gap-full,.pchip.gap>.gap-short{display:none}.pchip.gap>.gap-count{display:block;text-align:center}}' in css
+    schedule_css = (Path(__file__).resolve().parents[1] / 'apps/web/public/assets/wb_schedule.css').read_text(encoding='utf-8')
+    assert '.wb-schedule .wk-cell .pchip.gap{container-type:normal}' in schedule_css
+    assert '@container pill (width < 150px)' in schedule_css
+    assert '.wb-schedule .wk-cell .pchip.gap>.gap-short{display:block}' in schedule_css
+    assert '@container pill (width < 60px)' in schedule_css
 
 
 # What peopleView's Hours cells need beyond FAKE_DOM: toggle, prepend, a bar's style, SVG icons, removing data-*

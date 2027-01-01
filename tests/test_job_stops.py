@@ -23,7 +23,8 @@ OTHER_WORK = (
     'apps.api.services.staffing.', 'apps.api.services.swaps.', 'apps.api.services.jobs.catalogue_proof_stale',
     'apps.api.services.generation_sequence.run_step', 'apps.api.services.generation_sequence.StepOutcome',
     'apps.api.services.generation_sequence.finish', 'apps.worker.main.housekeeping', 'apps.worker.main.dispatch_pending',
-    'apps.worker.main.ping_app_heartbeat', 'apps.worker.email_delivery.', 'apps.api.services.read_projection_warming.',
+    'apps.worker.main.ping_app_heartbeat', 'apps.worker.email_delivery.', 'apps.worker.unsent.',
+    'apps.api.services.read_projection_warming.',
     'apps.api.services.planning.admit_assignment_change',  # only an edit's own check; a check job admits no edit
     'apps.api.schema.require_current_schema',  # refuses the finishing write itself, so nothing is stored
 )
@@ -210,8 +211,11 @@ def test_a_database_that_does_not_answer_stops_the_job_and_says_run_it_again(h, 
     assert detail['recovery']['message'] == s.job_stop(kind, 'DATABASE_UNAVAILABLE')['message']
 
 
-def test_a_database_that_does_not_answer_as_a_run_finishes_says_run_it_again(h, monkeypatch):
-    """The search ended and its result could not be prepared: a failure of its own, which was stored as its class name."""
+def test_a_database_that_does_not_answer_as_a_run_finishes_costs_the_run_nothing(h, monkeypatch):
+    """The search has ended and its result is there, so it waits for the database while the lease lasts (issue 4750).
+
+    Until then such a run failed with DATABASE_UNAVAILABLE. That came with a change of the stored code only (#4110: before,
+    it was the name of the exception), not from a limit of the lease or of the result."""
     from apps.worker import main as worker
     w = h.workspace()
     job = h.command('coordinator', 'job.create', {'workspace_id': w['id'], 'kind': 'generation'}, revision=w['revision'])['job']
@@ -224,5 +228,4 @@ def test_a_database_that_does_not_answer_as_a_run_finishes_says_run_it_again(h, 
     monkeypatch.setattr(worker, 'prepare_generation_finish', once_unavailable)
     assert h.process_jobs()
     detail = h.get('coordinator', '/api/jobs/' + job['id'])['job']
-    assert not unavailable and (detail['status'], detail['error_code']) == ('failed', 'DATABASE_UNAVAILABLE')
-    assert detail['recovery']['action'] == 'run_again'
+    assert not unavailable and (detail['status'], detail['error_code']) == ('succeeded', None)

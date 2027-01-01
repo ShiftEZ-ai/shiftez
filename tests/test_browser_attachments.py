@@ -118,6 +118,9 @@ def test_attachment_defaults_the_trainee_supervisor_on_its_active_dates(browser,
             error = refused.value.json()['error']
             assert error['code'] == 'EDIT_INVALID'
             assert 'ATTACHMENT_PAIRING' in {f['code'] for f in error['details']['findings']}
+            toast = page.locator('#toast-tray .toast').filter(has_text='was not saved')
+            expect(toast).to_be_visible()
+            toast.get_by_role('button', name='Open again', exact=True).click()
             expect(form.get_by_role('alert')).to_be_visible()
             assert h.detail(workspace) == before
         elif active:
@@ -173,6 +176,9 @@ def test_clearing_named_supervisors_reserves_the_required_attachment_place(brows
         error = refused.value.json()['error']
         assert error['code'] == 'EDIT_INVALID'
         assert 'ATTACHMENT_PAIRING' in {f['code'] for f in error['details']['findings']}
+        toast = page.locator('#toast-tray .toast').filter(has_text='was not saved')
+        expect(toast).to_be_visible()
+        toast.get_by_role('button', name='Open again', exact=True).click()
         expect(form.get_by_role('alert')).to_be_visible()
         assert h.detail(workspace) == before
     finally:

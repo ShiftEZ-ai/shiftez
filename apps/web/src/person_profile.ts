@@ -1,26 +1,31 @@
 /** The person hub's tabs (People › a person). Each tab reads its own permitted source; mutation forms, request
  *  decisions and rule sources stay with their canonical owners. Sections with nothing to say are left out. */
-import {formButton,isolate,el,button,field,select,note,empty,badge,statusBadge,armed,notify,roleLabel,grants,weekdayNames,dateUnits,formatDate,formatTime,toLocal,labelOf,tabs,type Child,type IconName,emptyLine,CAPABILITY,departmentToday} from './dom.js';
+import {catalogueForm} from './openers.js';
+import {formButton,isolate,el,button,field,select,note,empty,badge,statusBadge,armed,notify,roleLabel,grants,weekdayNames,dateUnits,formatDate,formatTime,toLocal,labelOf,tabs,type Child,type IconName,emptyLine,CAPABILITY,departmentToday,announce} from './dom.js';
 import {readFailed,holdsLists,alive,startsDay} from './dom.js';  // a failed read: refused (403) or an error with Retry (maintenance)
 import {get,command,newest,readOutcome,sessionChanged,sessionKey,ApiError} from './api.js';
 import {MEASURES} from './fairness.js';
 import {AUTH_ACTIVITY_RANGE_MAX_DAYS} from './generated.js';
 import type {AgentGrantList,CalendarResponse,PersonRotations,PersonAccounts,PersonAuthActivity,PersonAvailability,PersonFairness,PersonFairnessBucket,PersonScore,PersonScoreRota,PersonSession,PersonSessions,PersonWorkload} from './generated.js';
 import {personConnectedAgentsSection} from './agent_access.js';
+import {swapCard,watchPersonRead} from './person_card.js';
 import {skeleton} from './loading.js';
 import {dateRange,dateValue,lastIncludedDate} from './date_picker.js';
 import {addDays} from './planner_logic.js';
 import {dataTable,renderPager} from './table_view.js';
-import {catalogueForm,type Context} from './forms.js';
+import {type Context} from './forms.js';
 import {personRequests} from './requests.js';
 import {wishesPanel} from './wishes.js';
 import {personLink,fullNameOf} from './person_label.js';
 import {personFacts} from './person_facts.js';
 import {whereWhen} from './rule_view.js';
 import {prorated} from './findings.js';
+import {draftEnded} from './duty_now.js';
 import {personTimelineTab} from './person_timeline.js';
-import {sessionPlace} from './schedule_item.js';
+import {sessionPlace} from './session_place.js';
 import type {Row,Catalogues} from './types.js';
+import {profileCurrent,profileRead,type OwnProfile} from './person_summary.js';
+import {sessionUnitWords} from './person_hours.js';
 
 export type PersonPanel=[string,string,()=>Node];
 export type ProfileParts={
@@ -47,13 +52,13 @@ function failedWith(what:string,e:unknown,retry:()=>void){
   return readFailed(what.toLowerCase(),e,retry,what.toLowerCase());
 }
 /** A section that reads on demand; an answer for an earlier session or a closed panel never paints. */
-function loadingSection(label:string,build:(target:HTMLElement)=>Promise<void>):HTMLElement{
+function loadingSection(label:string,build:(target:HTMLElement)=>Promise<void>,shown?:()=>void):HTMLElement{
   const box=el('div',{class:'ph-load'}),generation=sessionKey();let serial=0;
   const run=async()=>{
     const mine=++serial;
     box.replaceChildren(skeleton('lines',`Loading ${label.toLowerCase()}…`));
     const content=el('div',{class:'ph'});
-    try{await build(content);if(mine===serial&&generation===sessionKey()&&alive(box))box.replaceChildren(content);}
+    try{await build(content);if(mine===serial&&generation===sessionKey()&&alive(box)){box.replaceChildren(content);shown?.();}}
     catch(e){if(mine===serial&&generation===sessionKey()&&alive(box)&&!sessionChanged(e))box.replaceChildren(failedWith(label,e,()=>void run()));}
   };
   void run();return box;
@@ -83,17 +88,47 @@ export function personProfilePanels(ctx:Context,p:Row,parts:ProfileParts):Person
   const linked=!!ctx.me.person_id&&ctx.me.person_id===p.id,access=permits(ctx,CAPABILITY.ADMIN)||linked;
   const timeline=permits(ctx,CAPABILITY.ADMIN,CAPABILITY.COORDINATOR,CAPABILITY.APPROVER,CAPABILITY.PROGRAMME_LEAD,CAPABILITY.AUDITOR)||mine;
   // A staff member's own records come from their own endpoint (they cannot read the department catalogues).
-  let profile:Promise<Catalogues>|null=null;
-  const ownRecords=()=>profile??=get<{person_id:string;catalogues:Catalogues}>('/api/me/profile').then(r=>{
-    if(r.person_id!==p.id)throw new Error('The profile returned is not this person’s.');return r.catalogues;},e=>{profile=null;throw e;});
+  const readOwnRecords=()=>profileRead(p.id).then(r=>{
+    if(r.person_id!==p.id)throw new Error('The profile returned is not this person’s.');return r.catalogues;
+  });
+  const ownRecords=()=>{
+    const box=el('div',{class:'ph-load'});let shown:OwnProfile|null=null,reading=false,again=false;
+    const load=async()=>{
+      if(reading)return;reading=true;again=false;const generation=sessionKey(),over=()=>generation!==sessionKey();
+      if(!shown)box.replaceChildren(skeleton('lines','Loading your records…'));
+      try{
+        const next=await profileRead(p.id,!!shown);
+        if(over()||!alive(box))return;
+        if(next.person_id!==p.id)throw new Error('The profile returned is not this person’s.');
+        shown=next;
+        swapCard(box,[el('div',{class:'ph'},...parts.records(next.catalogues,true))]);
+      }catch(e){
+        if(over()||!alive(box)||sessionChanged(e))return;
+        const failed=readFailed('your records',e,()=>void load(),'your records');
+        if(!shown||e instanceof ApiError&&(e.status===403||e.status===404)){shown=null;box.replaceChildren(failed);}
+        else if(!box.querySelector(':scope>.pc-failed'))box.prepend(el('div',{class:'pc-failed'},failed));
+      }finally{
+        reading=false;
+        if(again||over())queueMicrotask(()=>watch.check());
+        else if(shown&&!profileCurrent(p.id,shown)&&!box.querySelector(':scope>.pc-failed'))queueMicrotask(()=>watch.check());
+      }
+    };
+    const watch={check:()=>{
+      if(!box.isConnected){stop();return;}
+      if(document.querySelector('dialog.login-resume'))return;
+      if(reading){again=true;return;}
+      if(!shown||!profileCurrent(p.id,shown))void load();
+    },clear:()=>{shown=null;again=false;box.replaceChildren();}};
+    const stop=watchPersonRead(watch);void load();return box;
+  };
   const overview=()=>el('div',{class:'ph'},parts.contact(),...(full?parts.records(ctx.catalogues,false):[]),
-    own?loadingSection('Your records',async t=>{t.append(...parts.records(await ownRecords(),true));}):'');
+    own?ownRecords():'');
   return [
     ['overview','Overview',overview],
     ...(full||mine?[['schedule','Schedule',()=>el('div',{},
       // Rotations, leave, academic time and conflicts over a year, above the duties: the person timeline's readers (staff: their own).
       timeline?profileSection('Timeline','',personTimelineTab(p)):'',
-      own?loadingSection('Schedule',async t=>{t.append(personWork({...ctx,catalogues:await ownRecords()},p,calendar));}):personWork(ctx,p,calendar))] as PersonPanel]:[]),
+      own?loadingSection('Schedule',async t=>{t.append(personWork({...ctx,catalogues:await readOwnRecords()},p,calendar));}):personWork(ctx,p,calendar))] as PersonPanel]:[]),
     ...(calendar&&parts.team?[['team','Team',parts.team] as PersonPanel]:[]),
     ...(workload?[['workload','Workload',()=>personWorkload(ctx,p)] as PersonPanel]:[]),
     ...(requests||wishes?[['leave','Requests',()=>el('div',{class:'ph'},
@@ -144,7 +179,7 @@ const ago=(iso:string)=>Date.now()-Date.parse(iso)<120000?'Active now':length(Da
 function aimLine(name:Child,sub:Child,value:number,aim:number|null,tone:string,unit='',said=''):HTMLElement{
   const scale=Math.max(value,aim??0,1)*1.25,bar=el('span',{class:'pr-bar'+(tone?' '+tone:''),'aria-hidden':'true'},el('span',{class:'pr-fill'}),aim==null?'':el('span',{class:'pr-aim'}));
   (bar.firstChild as HTMLElement).style.setProperty('width',Math.round(value/scale*100)+'%');
-  if(aim!=null)(bar.lastChild as HTMLElement).style.setProperty('left',Math.round(aim/scale*100)+'%');
+  if(aim!=null)(bar.lastChild as HTMLElement).style.setProperty('inset-inline-start',Math.round(aim/scale*100)+'%');
   return el('li',{class:'pr-line'},el('span',{class:'ph-what'},name,sub?el('small',{class:'muted'},sub):''),bar,
     said?el('span',{class:'pr-num pr-said'},said):el('span',{class:'pr-num mono'},`${num(value)}${aim==null?'':' / '+num(aim)}${unit}`));
 }
@@ -227,7 +262,7 @@ function periodCards(ctx:Context,p:Row,period:Period,fair:PersonFairness|null,ro
       [top.g.name,`${aimText(top.g,top.r)}${tolerance(top.r)?' '+tolerance(top.r):''}`,span(ctx,top.g.starts_on,top.g.ends_on)].join(' · ')],true);
   const weekends=period.weekends[0]?.value??0;
   const cards=el('div',{class:'ov-stats pr-stats'},card('Duties',String(period.totals.duties),compare('duties',period.totals.duties)),
-    card('Session units',num(period.totals.session_units),compare('session_units',period.totals.session_units)),
+    card('Session units',sessionUnitWords(period.totals.session_units),compare('session_units',period.totals.session_units)),
     card('Hours',`${num(period.totals.hours)} h`,compare('hours',period.totals.hours)),card('Weekends',String(weekends),compare('weekends',weekends)),
     // Overtime they volunteered for in this period (approved offers); shown once there is some.
     period.totals.overtime_offered_hours?card('Overtime offered',`${num(period.totals.overtime_offered_hours)} h`,null):'',fairness||'');
@@ -268,12 +303,7 @@ function scoreCard(ctx:Context,p:Row,rota:PersonScoreRota):HTMLElement{
     return el('li',{class:'pr-score-line'},el('span',{class:'pr-dot '+tone,'aria-hidden':'true'}),el('span',{},el('strong',{},head),rest.length?el('span',{class:'muted'},' · '+rest.join(' · ')):''),
       delta==null?'':el('span',{class:'pr-num mono '+(delta<0?tone:'info')},signed(delta)));};
   const total=rota.contributions.reduce((a,c)=>a+c.score_delta,0);
-  const places=rota.fresh?loadingSection('Open places',async t=>{
-    const params={open_limit:'20',...(!rota.publication_id?{workspace_id:rota.workspace_id}:{})};
-    const result=await get<PersonScore>(personPath(p,'score',params));
-    const current=[result.draft,result.published].find(r=>r?.workspace_id===rota.workspace_id&&r.publication_id===rota.publication_id);
-    if(current)t.append(...opportunityPlaces(ctx,p,current));
-  }):'';
+  const places=rota.fresh?openPlaces(ctx,p,rota):'';
   return el('div',{class:'ph'},el('section',{class:'ph-section pr-card'},el('div',{class:'ph-head'},el('h3',{},`Score in ${rota.name}${rota.basis==='stored_draft_check'?' (draft)':''}`),
       rota.contributions.length?el('span',{class:'pr-num mono'},signed(total)):''),
     !rota.fresh?note('The draft changed since its last check; run the check again for current numbers.','warning'):'',
@@ -281,13 +311,53 @@ function scoreCard(ctx:Context,p:Row,rota:PersonScoreRota):HTMLElement{
       ...extra.map(f=>line(String(f.message),f.severity==='error'?'err':'warn',null))):emptyLine('Nothing involving this person changes the score.')),places);
 }
 
-function opportunityPlaces(ctx:Context,p:Row,rota:PersonScoreRota):Node[]{
-  return rota.open_places.length?[profileSection(`Open places ${fullNameOf(p)} could fill`,el('small',{class:'muted'},(rota.open_places_total??0)>rota.open_places.length?`First ${rota.open_places.length} of ${rota.open_places_total}`:''),
-    el('ul',{class:'ph-rows'},...rota.open_places.map(o=>profileRow([o.session_label,...o.service_names,o.location_name].filter(Boolean).join(' · '),
+/** The server checks one page of the rota's short sessions at a time, so a page can have no place while later ones do.
+ * Only planners are told there is more (`open_has_more` is null for staff). `from` is the pager button that asked.
+ */
+function openPlaces(ctx:Context,p:Row,rota:PersonScoreRota,offset=0,from=''):HTMLElement{
+  let pager:HTMLElement|null=null,said='',focusTarget:HTMLElement|null=null;
+  const box:HTMLElement=loadingSection('Open places',async t=>{
+    pager=null;said='';focusTarget=null;
+    const params={open_limit:'20',open_offset:String(offset),...(!rota.publication_id?{workspace_id:rota.workspace_id}:{})};
+    const result=await get<PersonScore>(personPath(p,'score',params)).catch(e=>{if(draftEnded(e))return null;throw e;});
+    const current=result&&[result.draft,result.published].find(r=>r?.workspace_id===rota.workspace_id&&r.publication_id===rota.publication_id);
+    if(!current?.fresh){
+      said='This rota changed. Reload the page for its current open places.';
+      focusTarget=note(said,'warning');
+      focusTarget.tabIndex=-1;
+      t.append(focusTarget);
+      return;
+    }
+    if(!from&&!current.open_places.length&&!current.open_has_more)return;
+    const limit=current.open_limit||20,open_offset=current.open_offset,turn=(to:number,by:string)=>box.replaceWith(openPlaces(ctx,p,rota,to,by));
+    const page=`Page ${Math.floor(open_offset/limit)+1}`,count=current.open_places.length;
+    said=`Open places. ${page}: ${count||'none'} on this page.`;
+    pager=renderPager(el('div',{class:'dt-pager'}),{style:'button',prevLabel:'Earlier',nextLabel:'Later',status:page,
+      hasPrevious:open_offset>0,hasNext:!!current.open_has_more,
+      onPrevious:()=>turn(Math.max(0,open_offset-limit),'Earlier'),onNext:()=>turn(open_offset+limit,'Later')});
+    t.append(opportunityPlaces(ctx,p,current),pager);
+  },()=>{
+    if(!from)return;
+    announce(said,true);
+    const active=document.activeElement;
+    if(active&&active!==document.body&&active!==document.documentElement&&active.isConnected&&!box.contains(active))return;
+    if(focusTarget){focusTarget.focus({preventScroll:true});return;}
+    const buttons=pager?[...pager.querySelectorAll<HTMLButtonElement>('button:not(:disabled)')]:[];
+    const next=buttons.find(b=>b.textContent===from)||buttons[0]||box.querySelector<HTMLElement>('button:not(:disabled)');
+    if(next){next.focus({preventScroll:true});return;}
+    const section=box.querySelector<HTMLElement>('section');
+    if(section){section.tabIndex=-1;section.focus({preventScroll:true});}
+  });
+  return box;
+}
+
+function opportunityPlaces(ctx:Context,p:Row,rota:PersonScoreRota):HTMLElement{
+  return profileSection(`Open places ${fullNameOf(p)} could fill`, '',
+    rota.open_places.length?el('ul',{class:'ph-rows'},...rota.open_places.map(o=>profileRow([o.session_label,...o.service_names,o.location_name].filter(Boolean).join(' · '),
       `${formatDate(o.start,zoneOf(ctx))} ${formatTime(o.start,zoneOf(ctx))}–${formatTime(o.end,zoneOf(ctx))}${o.team_lead?' · team lead':''}`,
       el('span',{class:'mono'},signed(o.score_delta)),o.status==='warn'?badge('With a warning','warn'):'',
       // The session itself, in this rota, unfiltered (an open place has nobody on it to filter by).
-      button('Show in Schedule',()=>ctx.navigate(`schedule/week/${dayOf(ctx,o.start)}?edit=${encodeURIComponent(rota.workspace_id)}&shift=${encodeURIComponent(o.shift_id)}`),'ghost small')))))]:[];
+      button('Show in Schedule',()=>ctx.navigate(`schedule/week/${dayOf(ctx,o.start)}?edit=${encodeURIComponent(rota.workspace_id)}&shift=${encodeURIComponent(o.shift_id)}`),'ghost small')))):emptyLine('None on this page.'));
 }
 
 /** Leave and weekly unavailability, past six months to six months ahead; the department's leave-reason setting decides
@@ -301,7 +371,7 @@ function personLeave(ctx:Context,p:Row):HTMLElement{
     const leave=(a.availability as Row[]).filter(r=>!r.retracted);
     const weekly=(a.patterns as Row[]).filter(r=>['active','proposed'].includes(String(r.status)));
     t.append(profileSection('Leave and time away',el('small',{class:'muted'},`${formatDate(start)} – ${formatDate(end)}`),leave.length?el('ul',{class:'ph-rows'},...leave.map(r=>profileRow(String(r.label),r.note||'',when(r),
-        r.end<=new Date().toISOString()?badge('Past'):''))):emptyLine('None in these dates.'),
+        r.unresolved||r.status==='unresolved'?badge('Unresolved','warn'):r.end<=new Date().toISOString()?badge('Past'):''))):emptyLine('None in these dates.'),
       a.availability_partial?note('Showing the first 2,000 records.','warning'):''),
       weekly.length?profileSection('Weekly unavailability','',el('ul',{class:'ph-rows'},...weekly.map(r=>profileRow(String(r.label),
         `${weekdayNames(r.weekdays,true)} · ${r.start_time}–${r.end_time}`,dates(r),r.status==='proposed'?statusBadge('proposed','Awaiting decision'):'')))):'');

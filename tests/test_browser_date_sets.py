@@ -257,7 +257,11 @@ def test_an_unrelated_edit_preserves_a_saved_recurrence_start_year(browser, live
         dialog = page.get_by_role('dialog')
         dialog.get_by_label('Name', exact=True).fill('Renamed deferred break')
         dialog.get_by_label('Change reason', exact=True).fill('Rename the set without changing its dates')
-        save_dialog(dialog, 'Save version')
+        with page.expect_response(lambda r: r.url.endswith('/api/catalogue/preview')) as checked, \
+             page.expect_request(lambda r: r.url.endswith('/api/commands') and
+                                 r.post_data_json.get('target_id') == record['id']) as write:
+            save_dialog(dialog, 'Save version')
+        assert write.value.post_data_json['expected_fingerprint'] == checked.value.json()['source_fingerprint']
         saved = next(r for r in h.get('admin', '/api/date-sets')['date_sets'] if r['id'] == record['id'])
         assert saved['entries'] == [original]
         assert not resolved(h, record, '2025-01-01', '2027-12-31')

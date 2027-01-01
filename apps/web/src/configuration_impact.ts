@@ -46,9 +46,10 @@ export function notifyPublishedImpact(message:string,result?:Impacts,kind:'grant
 }
 
 export function coverConfirmation(title:string,description:string,label:string,read:(reason:string)=>Command,onSaved:(result:Row&Impacts)=>void|Promise<void>,
-  options:{requireReason?:boolean;armed?:boolean;verb?:string}={}){
+  options:{requireReason?:boolean;armed?:boolean;verb?:string;intro?:Node}={}){
   const requireReason=options.requireReason!==false;
   const d=formDialog(title,description,form=>{
+    if(options.intro)form.append(options.intro);
     const reason=area('Reason','');reason.input.maxLength=REASON_LIMITS.max;
     if(requireReason){reason.input.required=true;reason.input.minLength=REASON_LIMITS.min;}
     else reason.input.placeholder='Optional note, recorded in the history';
@@ -77,7 +78,7 @@ function leaveClashes(found:TimelineConflict[]){
     'warning',{label:'Open timeline',run:()=>{location.hash=routeHash('programmes',['board']);}});
 }
 
-/** A cover loss needs a current, fingerprint-bound preview. Routine catalogue previews are optional. */
+/** Cover losses and shared date edits need a current, fingerprint-bound preview. */
 export function configurationImpact(form:HTMLFormElement,read:()=>Command|Command[],{
   cover=false,previous,names,finalize=c=>c,onSaved,series,
 }:{cover?:boolean;previous?:Row;names?:()=>string[];finalize?:(c:Command)=>Command;onSaved?:(result:SavedConfiguration)=>void;
@@ -235,7 +236,7 @@ export function configurationImpact(form:HTMLFormElement,read:()=>Command|Comman
   return async()=>{
     // The form's busy Save (dom.ts formInto) says the step it is on, as the status line here does: checking, then saving.
     const values=many(),submit=form.querySelector<HTMLButtonElement>('button[type=submit][aria-busy]');
-    const required=needsCover(values);
+    const required=needsCover(values)||values.some(c=>c.kind==='catalogue.update'&&c.payload?.catalogue==='date_sets');
     if(required&&(!previews.length||JSON.stringify(values)!==captured)){
       // Save before the impact was shown (or while it was still being worked out, as on a slow server right after the
       // last keystroke): work it out now. A harmless result for exactly these values saves on this same click; anything
@@ -248,7 +249,7 @@ export function configurationImpact(form:HTMLFormElement,read:()=>Command|Comman
     busyAs(submit);
     let n=0;const clashes:TimelineConflict[]=[];let staffingMessage='';
     for(const [i,value] of values.entries()){
-      // Only cover changes bind a preview. Each prior write changes its shared inputs.
+      // Each prior write changes the shared inputs of the next preview.
       try{
         const preview=!required?undefined:i===0?previews[0]:await request<PreviewBinding>('/api/catalogue/preview',{method:'POST',body:JSON.stringify(value)});
         const sent=finalize(value);

@@ -1,5 +1,6 @@
 import {formButton,isolate,el,badge,field,select,check,button,inlineCheck,note,notify,confirmAction,table,dateUnits,plural,labelOf,statusBadge,reportError,departmentToday,type Choice,CAPABILITY,attachHelp,helpButton,helpHeading} from './dom.js';
 import {textFile} from './text_file.js';
+import {coverConfirmation} from './openers.js';
 import {couldntLoad,readFailed} from './dom.js';  // a failed read: refused (403) or an error with Retry (maintenance)
 import {command,get} from './api.js';
 import {dateRange,dateValue,showDay} from './date_picker.js';
@@ -163,18 +164,20 @@ export function dateSetDates(ctx:Context,set:Row){
   function adjust(e:DateSetEntry,o:ResolvedDateSetEntry){
     const first=field('First day','date',o.first_day,{required:true}),last=field('Last day','date',o.last_day,{required:true});
     const intro=el('div',{class:'form-grid'},dateRange('Dates',first,last),el('p',{class:'hint span-2'},`Computed: ${occurrenceText(o)}${o.adjusted?' (already adjusted)':''}. Other years keep their own dates.`));
-    confirmAction(`Adjust ${o.name} ${o.year}${e.repeat==='yearly_hijri'?' AH':''}`,'Only this year changes. Sessions already in a rota are checked again.',async reason=>{
-      const a=dateValue(first.input),b=dateValue(last.input);
-      if(b<a)throw new Error('Choose a last day on or after the first day.');
-      const current=fresh();
-      await command('date_set.adjust',{entry_id:e.id,year:o.year,override:{year:o.year,first_day:a,last_day:b},reason},current.id,current.revision);
-      notify(`${o.name} adjusted for ${o.year}.`);await ctx.refresh();},'Save adjustment',intro);
+    const current=fresh();
+    coverConfirmation(`Adjust ${o.name} ${o.year}${e.repeat==='yearly_hijri'?' AH':''}`,
+      'Only this year changes. Sessions already in a rota are checked again.','Save adjustment',
+      reason=>({kind:'date_set.adjust',target_id:current.id,expected_revision:current.revision,payload:{
+        entry_id:e.id,year:o.year,override:{year:o.year,first_day:dateValue(first.input),last_day:dateValue(last.input)},reason}}),
+      async()=>{notify(`${o.name} adjusted for ${o.year}.`);await ctx.refresh();},{intro});
   }
   function restore(e:DateSetEntry,o:ResolvedDateSetEntry){
-    confirmAction(`Back to the computed dates for ${o.name} ${o.year}`,'The adjustment for this year is removed; the calendar’s dates apply again.',async reason=>{
-      const current=fresh();
-      await command('date_set.adjust',{entry_id:e.id,year:o.year,override:null,reason},current.id,current.revision);
-      notify(`${o.name} ${o.year} is back to the computed dates.`);await ctx.refresh();},'Use computed dates');
+    const current=fresh();
+    coverConfirmation(`Back to the computed dates for ${o.name} ${o.year}`,
+      'The adjustment for this year is removed; the calendar’s dates apply again.','Use computed dates',
+      reason=>({kind:'date_set.adjust',target_id:current.id,expected_revision:current.revision,
+        payload:{entry_id:e.id,year:o.year,override:null,reason}}),
+      async()=>{notify(`${o.name} ${o.year} is back to the computed dates.`);await ctx.refresh();});
   }
 }
 

@@ -461,6 +461,9 @@ def write_catalogue(db, actor, command, update=False, *, preview_only=False, res
             payload.value['definition'], {key: row.definition.get(key, off) for key, off in PROGRAMME_LIMITS_OFF.items()},
             (row.definition.get('supervision') or {}).get('programme_required', False))}
     raw_value = dict(payload.value)
+    if kind == 'date_sets' and row:
+        from .date_sets import with_entry_ids
+        raw_value = with_entry_ids(row, raw_value)
     if kind == 'rotations' and row is not None:
         if {'service_id', 'include_service_ids'} <= raw_value.keys():
             stored_include = list(row.include_service_ids or ([row.service_id] if row.service_id else []))
@@ -600,6 +603,10 @@ def write_catalogue(db, actor, command, update=False, *, preview_only=False, res
     if kind == 'date_sets':
         from .date_sets import check_write
         check_write(db, actor, value, row)
+        if preview_only and row:
+            # No generated history, revision stamp or trial DML. The proposal can
+            # now be overlaid on a single repeatable read of every linked draft.
+            return {"record": {**before, **value.model_dump(mode='json'), 'revision': row.revision + 1}}
     if kind == 'categories':
         code = rank_code(value.model_dump())
         # Legacy collisions remain readable/editable; only introducing or changing a code may add a collision.

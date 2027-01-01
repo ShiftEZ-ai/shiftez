@@ -57,7 +57,7 @@ class Outcome:
     closed: bool  # nothing more can be paid on this page
     pending: frozenset[str] = frozenset()
     declined: frozenset[str] = frozenset()
-    complete: bool = True
+    paid_in_full: bool = False
 
 
 RECONCILE = 'Do not pay again. Refresh the billing account or contact billing to confirm the previous payment.'
@@ -70,9 +70,11 @@ class ProviderProblem(Problem):
 class UnconfirmedPayment(ProviderProblem):
     """A reported settlement needs a corrected answer identifying the same transaction."""
 
-    def __init__(self, references):
-        super().__init__(502, 'PAYMENT_PROVIDER_UNAVAILABLE', RECONCILE)
+    def __init__(self, references, pending=(), *, missing_total=False, code='PAYMENT_PROVIDER_UNAVAILABLE'):
+        super().__init__(502, code, RECONCILE)
         self.references = references
+        self.pending = pending
+        self.missing_total = missing_total
 
 
 def unavailable():
@@ -166,15 +168,27 @@ class Moyasar:
 
     def look_up(self, invoice: Invoice) -> Outcome:
         data = self._call('GET', f'/invoices/{invoice.reference}')
-        attempts = data.get('payments', [])
-        # Check every attempt before selecting payments or accepting a terminal invoice status.
-        if (not self._matches(data, invoice) or not isinstance(attempts, list)
-                or any(not isinstance(row, dict) or row.get('invoice_id', invoice.reference) != invoice.reference
-                       for row in attempts)):
+        matches = self._matches(data, invoice)
+        if not matches and not invoice.current_generation:
+            # A different merchant's invoice is not evidence about this page.
             raise ProviderProblem(502, 'PAYMENT_PAGE_UNCONFIRMED', RECONCILE)
+        attempts, state = data.get('payments'), data.get('status')
+        complete = (matches and isinstance(attempts, list) and isinstance(state, str)
+                    and (state in self.CLOSED or state in {'initiated', 'failed'}))
         payments: dict[str, Received] = {}
         pending, declined, invalid = set(), set(), set()
+        if not isinstance(attempts, list):
+            if attempts:  # A malformed collection may hide an attempt we cannot identify.
+                invalid.add(None)
+            attempts = []
+        # Even a rejected response may identify other payments that must be accounted for.
         for row in attempts:
+            if not isinstance(row, dict):
+                complete = False
+                invalid.add(None)
+                continue
+            if row.get('invoice_id', invoice.reference) != invoice.reference:
+                complete = False
             reference, status = row.get('id'), row.get('status')
             if (not isinstance(reference, str) or not 0 < len(reference) <= INVOICE_LIMITS['reference']
                     or reference != reference.strip() or not reference.isprintable()):
@@ -195,13 +209,14 @@ class Moyasar:
             else:
                 pending.add(reference)
         invalid.update(payments.keys() & (pending | declined))
-        if invalid or data.get('status') == 'paid' and not payments:
-            raise UnconfirmedPayment(invalid or {None})
-        status = data.get('status')
-        if not isinstance(status, str):
-            raise ProviderProblem(502, 'PAYMENT_PAGE_UNCONFIRMED', RECONCILE)
-        complete = 'payments' in data and (status in self.CLOSED or status in {'initiated', 'failed'})
-        return Outcome(tuple(payments.values()), status in self.CLOSED, frozenset(pending), frozenset(declined), complete)
+        missing_total = state == 'paid' and not payments and not invalid
+        if not complete or invalid or missing_total or pending & declined:
+            code = 'PAYMENT_PROVIDER_UNAVAILABLE' if complete else 'PAYMENT_PAGE_UNCONFIRMED'
+            raise UnconfirmedPayment(invalid | payments.keys(), pending, missing_total=missing_total, code=code)
+        # A paid invoice summary with no attempts needs an itemized confirmation of the whole bill.
+        full = (state == 'paid' and data.get('amount') == invoice.amount_minor and data.get('currency') == invoice.currency
+                and sum(p.amount_minor for p in payments.values()) == invoice.amount_minor)
+        return Outcome(tuple(payments.values()), state in self.CLOSED, frozenset(pending), frozenset(declined), full)
 
 
 PROVIDERS = {'moyasar': Moyasar}

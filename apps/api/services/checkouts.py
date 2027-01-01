@@ -220,12 +220,13 @@ def _fingerprints(page, references):
     return {sha256(f'{page.id}:{ref}'.encode()).hexdigest() for ref in references if ref is not None}
 
 
-def _hold(page, *, settlements=(), pending=()):
+def _hold(page, *, settlements=(), pending=(), missing_total=False):
     prior = page.reconciliation or {}
     page.reconciliation = {
         'settlements': sorted(set(prior.get('settlements', ())) | _fingerprints(page, settlements)),
         'pending': sorted(set(prior.get('pending', ())) | _fingerprints(page, pending)),
         'unknown': prior.get('unknown', False) or None in settlements,
+        'missing_total': prior.get('missing_total', False) or missing_total,
     }
     page.revision += 1
 
@@ -236,16 +237,15 @@ def _resolves(page, opened, outcome):
     if hold is None:
         return True
     paid = _fingerprints(page, (p.reference for p in outcome.payments))
-    return (page.revision == opened.revision and outcome.complete
+    # An attempt without an identity needs independent reconciliation. No later ID can match it.
+    return (page.revision == opened.revision and not hold['unknown']
             and set(hold['settlements']) <= paid
             and set(hold['pending']) <= paid | _fingerprints(page, outcome.declined)
-            and (not hold['unknown'] or bool(paid) and outcome.closed))
+            and (not hold.get('missing_total') or outcome.paid_in_full))
 
 
 class _PaymentConflict(Problem):
-    def __init__(self, payment, status, code):
-        super().__init__(status, code, RECONCILE)
-        self.reference = payment.reference
+    """Only a known payment conflict rolls back one page and lets the next one proceed."""
 
 
 def _record(db, opened, outcome, failure):
@@ -254,13 +254,15 @@ def _record(db, opened, outcome, failure):
     _subscription(db, organisation_id, lock=True)
     page = db.get(m.BillingCheckout, opened.id)
     if failure is not None:
-        _hold(page, settlements=failure.references if isinstance(failure, UnconfirmedPayment) else ())
+        if isinstance(failure, UnconfirmedPayment):
+            _hold(page, settlements=failure.references, pending=failure.pending, missing_total=failure.missing_total)
+        else:
+            _hold(page)
         return 0, Problem(failure.status, failure.code, RECONCILE)
-    if outcome.pending:
-        _hold(page, pending=outcome.pending, settlements=[p.reference for p in outcome.payments])
-        return 0, None
-    if not _resolves(page, opened, outcome):
-        return 0, Problem(502, 'CHECKOUT_RECONCILIATION', RECONCILE)
+    settlements = {p.reference for p in outcome.payments}
+    if outcome.pending or not _resolves(page, opened, outcome):
+        _hold(page, settlements=settlements, pending=outcome.pending)
+        return 0, None if outcome.pending else Problem(502, 'CHECKOUT_RECONCILIATION', RECONCILE)
 
     new = 0
     try:
@@ -271,15 +273,15 @@ def _record(db, opened, outcome, failure):
                 today = m.now().astimezone(zone).date()
             for paid in outcome.payments:
                 if paid.currency != page.currency:
-                    raise _PaymentConflict(paid, 409, 'PAYMENT_CURRENCY')
+                    raise _PaymentConflict(409, 'PAYMENT_CURRENCY', RECONCILE)
                 payment, created = add_payment(db, organisation_id, page.provider, paid.reference, paid.amount_minor, today)
                 if payment.amount_minor != paid.amount_minor:
-                    raise _PaymentConflict(paid, 502, 'PAYMENT_AMOUNT_MISMATCH')
+                    raise _PaymentConflict(502, 'PAYMENT_AMOUNT_MISMATCH', RECONCILE)
                 if created:
                     new += 1
                     _audit(db, page)
     except _PaymentConflict as exc:
-        _hold(page, settlements=(exc.reference,))
+        _hold(page, settlements=settlements)
         return 0, exc
     if page.reconciliation is not None or outcome.closed:
         page.reconciliation = None

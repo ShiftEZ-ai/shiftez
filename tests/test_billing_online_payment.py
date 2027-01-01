@@ -189,7 +189,8 @@ def assert_payment_held(h, provider):
     assert account(h)["pay_online"] is None and provider.asked == asked
 
 
-def test_conflicting_capture_rolls_back_only_its_page(h, provider):
+@pytest.mark.parametrize("conflict_first", [False, True])
+def test_conflicting_capture_rolls_back_only_its_page(h, provider, conflict_first):
     set_up(h, tax_rate_bp=0)
     choose(h, save_plan(h, price_minor=500, person_price_minor=0))
     connect(h)
@@ -201,10 +202,11 @@ def test_conflicting_capture_rolls_back_only_its_page(h, provider):
     assert notify(h, page).status_code == 204
     original = account(h)["payments"]
 
-    # The new entry and its audit would be inserted before the conflicting replay.
+    # A sibling can be rolled back with the audit or never reached at all.
     page["status"] = "paid"
     attempt["captured"] = 500
-    page["payments"].insert(0, {**attempt, "id": "another", "captured": 100})
+    another = {**attempt, "id": "another", "captured": 100}
+    page["payments"].insert(1 if conflict_first else 0, another)
     reply = h.client("billing").post("/api/billing/checkout/refresh")
     assert reply.status_code == 502 and reply.json()["error"]["code"] == "PAYMENT_AMOUNT_MISMATCH"
     seen = account(h)
@@ -215,16 +217,28 @@ def test_conflicting_capture_rolls_back_only_its_page(h, provider):
     h.clients.pop("billing").close()
     assert_payment_held(h, provider)
     page["payments"] = [{**attempt, "captured": 300}]
-    assert notify(h, page).status_code == 204
+    assert notify(h, page).status_code == 502
+    h.clients.pop("billing").close()
+    assert_payment_held(h, provider)
     assert account(h)["payments"] == original
+    with transaction(h.app.state.engine) as db:
+        db.scalars(select(m.AuditEvent).where(m.AuditEvent.action == "organisation.payment.record")).one()
+
+    page["payments"].append(another)
+    assert h.client("billing").post("/api/billing/checkout/refresh").json() == {"received": 1}
+    assert notify(h, page).status_code == 204
+    seen = account(h)
+    assert seen["balance_minor"] == 100 and sorted(p["amount_minor"] for p in seen["payments"]) == [100, 300]
+    with transaction(h.app.state.engine) as db:
+        assert len(list(db.scalars(select(m.AuditEvent).where(m.AuditEvent.action == "organisation.payment.record")))) == 2
     open_page(h)
     _, remaining = provider.pages.values()
-    assert remaining["amount"] == 200
+    assert remaining["amount"] == 100
     provider.pay(remaining)
     assert h.client("billing").post("/api/billing/checkout/refresh").json() == {"received": 1}
     seen = account(h)
     assert seen["balance_minor"] == 0 and not seen["checkout_open"]
-    assert sorted(p["amount_minor"] for p in seen["payments"]) == [200, 300]
+    assert sorted(p["amount_minor"] for p in seen["payments"]) == [100, 100, 300]
 
 
 def test_missing_capture_keeps_the_page_open_for_sync(h, provider):

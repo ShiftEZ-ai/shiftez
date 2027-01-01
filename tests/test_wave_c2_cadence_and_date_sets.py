@@ -1,6 +1,7 @@
 """One calendar fact drives scheduling and policy checks on both database engines."""
 
 import pytest
+from sqlalchemy import select
 
 from apps.api import models as m
 from apps.api.db import transaction
@@ -22,7 +23,13 @@ PATH = '/api/accounting-calendars'
 def test_effective_calendars_and_isolation(h):
     h.command('admin', CREATE, BASE, status=403)
     grant_branding_editor(h)
+    h.command('admin', CREATE, BASE, target=m.uid(), status=422)
+    h.command('admin', CREATE, BASE, revision=1, status=422)
     default = h.command('admin', CREATE, BASE)['record']
+    with transaction(h.app.state.engine) as db:
+        targets = db.scalars(select(m.AuditEvent.target_id).where(
+            m.AuditEvent.department_id == h.seed['department_id'], m.AuditEvent.action == CREATE))
+        assert targets.one() == default['id']
     local = {**FIXED, 'department_id': h.seed['department_id']}
     override = h.command('admin', CREATE, local)['record']
     h.command('admin', CREATE, local, status=409)

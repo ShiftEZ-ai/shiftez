@@ -56,6 +56,74 @@ def production_env(monkeypatch, users, *, database_url='postgresql+psycopg://syn
         monkeypatch.setenv(name, value)
 
 
+def test_runtime_login_contract_matches_operator_grants():
+    sql = (ROOT / "infra/database-roles.sql").read_text()
+    api, worker = preflight.RUNTIME_LOGINS
+    assert f"GRANT SELECT, INSERT ON agent_calls TO {api};" in sql
+    assert f"GRANT SELECT, DELETE ON agent_calls TO {worker};" in sql
+    assert f"GRANT SELECT, INSERT, UPDATE ON session_activity TO {api};" in sql
+    assert f"GRANT SELECT, DELETE ON session_activity TO {worker};" in sql
+    assert f"GRANT EXECUTE ON FUNCTION prune_auth_login_events(integer, integer) TO {worker};" in sql
+
+
+def test_api_preflight_rejects_effective_grant_drift(monkeypatch):
+    monkeypatch.setenv("ROTA_API_DB_LOGIN", "rota_app")
+    monkeypatch.setenv("ROTA_WORKER_DB_LOGIN", "rota_worker")
+
+    def scalar(query, *args):
+        if "session_user" in str(query) and "pg_roles" not in str(query):
+            return "rota_app"
+        return "rolcanlogin" in str(query) or str(query) == preflight.HISTORY_REDACTION_PRIVILEGE_SQL
+
+    db = SimpleNamespace(scalar=scalar, scalars=lambda query: [])
+    assert preflight.runtime_privilege_findings(db) == ["RUNTIME_SERVICE_GRANTS"]
+
+
+@pytest.mark.parametrize("worker", [False, True])
+@pytest.mark.parametrize("case", ["healthy", "swapped", "duplicate", "missing", "blank", "equal", "unsafe", "arbitrary", "reversed"])
+def test_login_only_binds_catalogue_identity_to_service(monkeypatch, capsys, worker, case):
+    clean_env(monkeypatch)
+    api, job = "rota_app", "rota_worker"
+    if case == "arbitrary":
+        api, job = "synthetic_front", "synthetic_jobs"
+    if case == "reversed":
+        api, job = job, api
+    monkeypatch.setenv("ROTA_API_DB_LOGIN", api)
+    monkeypatch.setenv("ROTA_WORKER_DB_LOGIN", {"equal": api, "blank": " "}.get(case, job))
+    if case == "missing":
+        monkeypatch.delenv("ROTA_API_DB_LOGIN")
+    login = (api, job)[worker]
+    if case == "swapped":
+        login = (job, api)[worker]
+    elif case == "duplicate":
+        login = api
+    # A URL username is not proof of the identity authenticated by PostgreSQL.
+    monkeypatch.setenv("DATABASE_URL", f"postgresql+psycopg://{(api, job)[worker]}@db.invalid/fixture")
+
+    def scalar(query):
+        if "rolcanlogin" in str(query):
+            return case != "unsafe"
+        if "pg_has_role" in str(query):
+            return False
+        assert "session_user" in str(query)
+        return login
+
+    @contextmanager
+    def connect():
+        yield SimpleNamespace(scalar=scalar, execute=lambda query: None)
+
+    monkeypatch.setattr(preflight, "create_engine", lambda *a, **kw: SimpleNamespace(connect=connect, dispose=lambda: None))
+    args = ["preflight.py", "--connect", "--runtime-login-only"]
+    monkeypatch.setattr(sys, "argv", args + (["--worker"] if worker else []))
+    if case == "healthy" or (case == "duplicate" and not worker):
+        preflight.main()
+    else:
+        with pytest.raises(SystemExit) as failure:
+            preflight.main()
+        assert failure.value.code == ("RUNTIME_ROLE_ATTRIBUTES" if case == "unsafe" else "RUNTIME_LOGIN_IDENTITY")
+    assert capsys.readouterr() == ("", "")
+
+
 @pytest.mark.parametrize("url", ["", "sqlite:///synthetic.db", "postgresql+psycopg://runtime@db.invalid/synthetic"])
 def test_login_only_failure_is_closed_and_redacted(monkeypatch, tmp_path, capsys, url):
     clean_env(monkeypatch)

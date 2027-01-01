@@ -52,7 +52,7 @@ def runtime_preflight_root(tmp_path):
 
 
 @pytest.fixture
-def runtime(pg, request):
+def runtime(pg, request, monkeypatch):
     if os.getenv('ROTA_ALLOW_TEST_ROLES')!='yes':
         pytest.fail('Runtime-role qualification additionally requires ROTA_ALLOW_TEST_ROLES=yes; it creates/drops two random test-only PostgreSQL roles')
     with pg.app.state.engine.connect() as db:
@@ -98,6 +98,10 @@ def runtime(pg, request):
         harness.worker_engine=worker_engine
         harness.api_role=name
         harness.worker_role=worker_name
+        # apply_grants uses these private test roles in place of the template's fixed pair.
+        monkeypatch.setattr("scripts.preflight.RUNTIME_LOGINS", (name, worker_name))
+        monkeypatch.setenv("ROTA_API_DB_LOGIN", name)
+        monkeypatch.setenv("ROTA_WORKER_DB_LOGIN", worker_name)
         with harness.app.state.engine.connect() as db:
             identity=db.execute(text('SELECT current_user,session_user')).one()
             expected=worker_name if getattr(request, 'param', 'api') == 'worker' else name
@@ -166,27 +170,71 @@ def test_runtime_attributes_rejected_by_grants_and_preflight(pg, runtime, monkey
     with owner.connect() as db:
         schema = db.scalar(text("SELECT current_schema()"))
     for role, engine in ((runtime.api_role, runtime.app.state.engine), (runtime.worker_role, runtime.worker_engine)):
+        worker = role == runtime.worker_role
         # The pre-migration gate must work before any application tables or grants are visible.
         login = engine.url.update_query_dict({"options": "-csearch_path=pg_catalog"})
         monkeypatch.setenv("DATABASE_URL", login.render_as_string(hide_password=False))
-        check_runtime_login()
+        check_runtime_login(worker=worker)
+        with pytest.raises(SystemExit, match="^RUNTIME_LOGIN_IDENTITY$"):
+            check_runtime_login(worker=not worker)
         with engine.connect() as db:
             assert db.scalar(text("SELECT current_user")) == role
-            assert runtime_privilege_findings(db) == []
+            assert runtime_privilege_findings(db, worker=worker) == []
+            assert "RUNTIME_LOGIN_IDENTITY" in runtime_privilege_findings(db, worker=not worker)
         for attribute in ("INHERIT", "BYPASSRLS", "SUPERUSER"):
             try:
                 with owner.begin() as db:
                     db.exec_driver_sql(f"ALTER ROLE {role} {attribute}")
                 with pytest.raises(SystemExit, match="RUNTIME_ROLE_ATTRIBUTES"):
-                    check_runtime_login()
+                    check_runtime_login(worker=worker)
                 with pytest.raises(DBAPIError, match="unsafe runtime role attributes"):
                     apply_grants(owner, schema, runtime.api_role, worker_role=runtime.worker_role)
                 with engine.connect() as db:
-                    assert "RUNTIME_ROLE_ATTRIBUTES" in runtime_privilege_findings(db)
+                    assert "RUNTIME_ROLE_ATTRIBUTES" in runtime_privilege_findings(db, worker=worker)
             finally:
                 with owner.begin() as db:
                     db.exec_driver_sql(f"ALTER ROLE {role} NO{attribute}")
-        check_runtime_login()
+        check_runtime_login(worker=worker)
+
+
+def test_runtime_grant_drift_blocks_cutover(pg, runtime, runtime_preflight_root):
+    from dataclasses import replace
+    from scripts.preflight import inspect, runtime_privilege_findings
+
+    owner = pg.app.state.engine
+    prune = "FUNCTION prune_auth_login_events(integer,integer)"
+    for worker, engine, role, changes in (
+        (False, runtime.app.state.engine, runtime.api_role, (
+            "REVOKE INSERT ON agent_calls FROM", "GRANT UPDATE (id) ON agent_calls TO",
+            "GRANT DELETE ON session_activity TO", "REVOKE UPDATE ON session_activity FROM",
+            f"GRANT EXECUTE ON {prune} TO")),
+        (True, runtime.worker_engine, runtime.worker_role, (
+            "GRANT INSERT (id) ON agent_calls TO", "REVOKE DELETE ON agent_calls FROM",
+            "GRANT UPDATE (session_id) ON session_activity TO", "GRANT INSERT ON session_activity TO",
+            f"REVOKE EXECUTE ON {prune} FROM")),
+    ):
+        settings = replace(runtime.settings, database_url=engine.url.render_as_string(hide_password=False))
+        assert inspect(settings, connect=True, worker=worker, root=runtime_preflight_root)["passed"]
+        for change in changes:
+            with owner.begin() as db:
+                schema = db.scalar(text("SELECT current_schema()"))
+                db.exec_driver_sql(f"{change} {role}")
+            try:
+                with engine.connect() as db:
+                    assert runtime_privilege_findings(db, worker=worker) == ["RUNTIME_SERVICE_GRANTS"]
+            finally:
+                apply_grants(owner, schema, runtime.api_role, worker_role=runtime.worker_role)
+        assert inspect(settings, connect=True, worker=worker, root=runtime_preflight_root)["passed"]
+
+
+def test_api_cannot_reach_worker_privileges_through_set_role(pg, runtime):
+    from scripts.preflight import runtime_privilege_findings
+
+    with pg.app.state.engine.begin() as db:
+        db.exec_driver_sql(f"GRANT {runtime.worker_role} TO {runtime.api_role}")
+    with runtime.app.state.engine.connect() as db:
+        assert not db.scalar(text("SELECT has_table_privilege('agent_calls', 'DELETE')"))
+        assert runtime_privilege_findings(db) == ["RUNTIME_SERVICE_GRANTS"]
 
 
 def test_preflight_detects_dangerous_grants_on_tables_outside_runtime_metadata(pg, runtime):

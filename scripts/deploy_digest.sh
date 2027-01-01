@@ -5,7 +5,7 @@
 #   1. Pull exact immutable @sha256:... image digest (or verify pre-loaded image),
 #      confirming RepoDigests and (when --expected-commit is set) OCI revision label
 #   2. Check API and worker logins, then migration safety (check-migrations)
-#   3. Snapshot Alembic schema revision -> run additive migration -> detect whether schema changed
+#   3. Snapshot Alembic schema revision -> run additive migration -> verify runtime grants and detect whether schema changed
 #   4. Zero-downtime api-next swap (infra/compose.yml swap profile) + api rollout
 #   5. Worker rollout + /health/ready + worker heartbeat + optional smoke check + optional soak
 #   6. Automatic rollback to prior verified digest ONLY when no schema migration was applied, or when the
@@ -95,6 +95,18 @@ EOF
 
 dc() {
   "${DOCKER_BIN}" compose "${compose_base_args[@]}" "$@" </dev/null
+}
+
+check_runtime_services() {
+  local service
+  local -a selector
+  for service in api worker; do
+    selector=()
+    if [[ "${service}" == worker ]]; then selector=(--worker); fi
+    log "Checking ${service} runtime ${2}."
+    dc run --rm -T --no-deps "${service}" python scripts/preflight.py --connect "$1" "${selector[@]}" || \
+      die "Runtime ${2} check failed for ${service} ${3}."
+  done
 }
 
 cleanup_api_next() {
@@ -520,6 +532,11 @@ main() {
     PRIOR_SCHEMA_REV="${raw_prior_rev}"
   fi
 
+  # Shell variables override Compose interpolation files. Do not mix login sources.
+  if [[ -v ROTA_API_DB_LOGIN || -v ROTA_WORKER_DB_LOGIN ]]; then
+    [[ -z "${COMPOSE_ENV_FILE}" && -v ROTA_API_DB_LOGIN && -v ROTA_WORKER_DB_LOGIN ]] || \
+      die "Supply both runtime login settings from one protected Compose source."
+  fi
   compose_base_args=(-f "${COMPOSE_FILE}")
   if [[ -n "${COMPOSE_ENV_FILE}" ]]; then
     compose_base_args+=(--env-file "${COMPOSE_ENV_FILE}")
@@ -557,12 +574,14 @@ main() {
   export APP_IMAGE_SHA256="${TARGET_SHA256}"
   export SWAP_IMAGE_SHA256="${TARGET_SHA256}"
 
-  local service
-  for service in api worker; do
-    log "Checking ${service} database login before migration."
-    dc run --rm -T --no-deps "${service}" python scripts/preflight.py --connect --runtime-login-only || \
-      die "Runtime login check failed for ${service} before migration."
-  done
+  local grants_label grants_hash
+  grants_label="$("${DOCKER_BIN}" image inspect --format '{{index .Config.Labels "ai.shiftez.database-roles-sha256"}}' "${TARGET_IMAGE_REF}" </dev/null)" || \
+    die "Cannot read grant template label."
+  grants_hash="$(sha256sum < infra/database-roles.sql)" || die "Cannot read grant template."
+  [[ "${grants_label}" =~ ^[0-9a-f]{64}$ && "${grants_label}" == "${grants_hash%% *}" ]] || \
+    die "Candidate image and grant template do not match."
+
+  check_runtime_services --runtime-login-only login "before migration"
 
   log "Running pre-migration safety check (check-migrations)."
   dc --profile ops run --rm -T --no-deps migration python scripts/manage.py check-migrations "${confirm_args[@]}"
@@ -574,6 +593,8 @@ main() {
 
   log "Applying additive database migrations (migrate)."
   dc --profile ops run --rm -T --no-deps migration python scripts/manage.py migrate "${confirm_args[@]}"
+
+  check_runtime_services --require-production grant "after migration; verify administrator-applied grants before retrying"
 
   if ! SCHEMA_REV_AFTER="$(get_schema_revision | tail -n 1 | tr -d '[:space:]')"; then
     SCHEMA_REV_AFTER=""

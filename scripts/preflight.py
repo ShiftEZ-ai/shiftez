@@ -27,9 +27,16 @@ HISTORY_REDACTION_PRIVILEGE_SQL = "SELECT COALESCE(has_function_privilege(curren
 HISTORY_REDACTION_REQUIRED = 'Runtime role cannot EXECUTE rota_redact_person_history(text); reapply infra/database-roles.sql using the migration owner'
 
 
-def runtime_login_findings(db) -> list[str]:
+# Reviewed identity contract of infra/database-roles.sql, independent of credential inputs.
+RUNTIME_LOGINS = ("rota_app", "rota_worker")
+
+
+def runtime_login_findings(db, *, worker: bool) -> list[str]:
     """Check the authenticated login before any application schema or grants exist."""
     findings = []
+    configured = (os.getenv("ROTA_API_DB_LOGIN"), os.getenv("ROTA_WORKER_DB_LOGIN"))
+    if configured != RUNTIME_LOGINS or db.scalar(text("SELECT session_user")) != configured[worker]:
+        findings.append("RUNTIME_LOGIN_IDENTITY")
     if db.scalar(text("""SELECT current_user = session_user AND rolcanlogin
                               AND NOT (rolsuper OR rolcreatedb OR rolcreaterole OR rolreplication
                                        OR rolbypassrls OR rolinherit)
@@ -42,7 +49,7 @@ def runtime_login_findings(db) -> list[str]:
     return findings
 
 
-def check_runtime_login() -> None:
+def check_runtime_login(*, worker: bool = False) -> None:
     """Use only this service's database input. Never print connection exceptions."""
     try:
         url = make_url(secret_from_env('DATABASE_URL'))
@@ -53,7 +60,7 @@ def check_runtime_login() -> None:
             with engine.connect() as db:
                 db.execute(text('SET TRANSACTION READ ONLY'))
                 db.execute(text("SET LOCAL statement_timeout='5000ms'"))
-                findings = runtime_login_findings(db)
+                findings = runtime_login_findings(db, worker=worker)
         finally:
             engine.dispose()
     except Exception:
@@ -62,14 +69,49 @@ def check_runtime_login() -> None:
         raise SystemExit(','.join(findings))
 
 
-def runtime_privilege_findings(db) -> list[str]:
+# Require whole-table rights for ordinary work. For excess rights include individual
+# columns, grant options, PUBLIC, and roles reachable via SET ROLE despite NOINHERIT.
+SERVICE_GRANTS_SQL = text("""
+WITH reachable AS (
+    SELECT oid FROM pg_catalog.pg_roles
+    WHERE pg_catalog.pg_has_role(current_user, oid,
+        CASE WHEN current_setting('server_version_num')::int >= 160000 THEN 'SET' ELSE 'MEMBER' END)
+), rights AS (
+    SELECT to_regclass(tbl) AS obj, verb,
+           (verb = 'SELECT' OR (verb = 'DELETE' AND :worker)
+            OR (NOT :worker AND (verb = 'INSERT' OR (verb = 'UPDATE' AND tbl = 'session_activity')))) AS needed
+    FROM (VALUES ('agent_calls'), ('session_activity')) AS tables(tbl)
+    CROSS JOIN (VALUES ('SELECT'), ('INSERT'), ('UPDATE'), ('DELETE'), ('TRUNCATE'),
+                       ('TRIGGER'), ('REFERENCES'), ('MAINTAIN')) AS verbs(verb)
+    WHERE verb <> 'MAINTAIN' OR current_setting('server_version_num')::int >= 170000
+), prune AS (
+    SELECT to_regprocedure('prune_auth_login_events(integer,integer)') AS fn
+)
+SELECT (SELECT bool_and(obj IS NOT NULL AND
+    CASE WHEN needed THEN has_table_privilege(current_user, obj, verb)
+         ELSE NOT has_table_privilege(r.oid, obj, verb) END
+    AND NOT has_table_privilege(r.oid, obj, verb || ' WITH GRANT OPTION')
+    AND CASE WHEN verb IN ('SELECT','INSERT','UPDATE','REFERENCES') THEN
+        NOT has_any_column_privilege(r.oid, obj, CASE WHEN needed THEN verb || ' WITH GRANT OPTION' ELSE verb END)
+        ELSE true END)
+    FROM rights CROSS JOIN reachable r)
+AND (SELECT bool_and(fn IS NOT NULL AND has_function_privilege(current_user, fn, 'EXECUTE') = :worker
+    AND (:worker OR NOT has_function_privilege(r.oid, fn, 'EXECUTE'))
+    AND NOT has_function_privilege(r.oid, fn, 'EXECUTE WITH GRANT OPTION'))
+    FROM prune CROSS JOIN reachable r)
+""")
+
+
+def runtime_privilege_findings(db, *, worker: bool = False) -> list[str]:
     """Conservative PostgreSQL checks, including privileged role memberships.
 
     They do not prove absence of dangerous server extensions, SECURITY DEFINER
     functions, grants in other databases, network or operating-system access.
     Actual denied-write tests are a separate disposable-database qualification.
     """
-    findings = runtime_login_findings(db)
+    findings = runtime_login_findings(db, worker=worker)
+    if db.scalar(SERVICE_GRANTS_SQL, {"worker": worker}) is not True:
+        findings.append("RUNTIME_SERVICE_GRANTS")
     if not db.scalar(text(HISTORY_REDACTION_PRIVILEGE_SQL)):
         findings.append(HISTORY_REDACTION_REQUIRED)
     if db.scalar(text("SELECT has_schema_privilege(current_schema(),'CREATE') OR EXISTS (SELECT 1 FROM pg_namespace n WHERE n.nspname=current_schema() AND pg_has_role(current_user,n.nspowner,'MEMBER'))")):
@@ -165,7 +207,7 @@ def inspect(settings: Settings, *, connect: bool = False, require_production: bo
                 missing = sorted(set(m.Base.metadata.tables) - set(schema_inspect(db).get_table_names()))
                 add('database_tables', not missing, missing or 'Required runtime tables are present')
                 if engine.dialect.name == 'postgresql':
-                    findings = runtime_privilege_findings(db)
+                    findings = runtime_privilege_findings(db, worker=worker)
                     add('runtime_privileges', not findings, findings or 'Bounded read-only privilege checks passed; separate denied-write tests still required')
                 else:
                     checks.append({'check':'runtime_privileges','status':'not_applicable','detail':'SQLite development only; no production role isolation claimed'})
@@ -194,9 +236,9 @@ def main():
     parser.add_argument('--output', type=Path, help='Write a new, non-overwriting private JSON report')
     args = parser.parse_args()
     if args.runtime_login_only:
-        if not args.connect or args.require_production or args.worker or args.release_image is not None or args.output:
-            parser.error('Use --connect --runtime-login-only alone for each runtime service')
-        return check_runtime_login()
+        if not args.connect or args.require_production or args.release_image is not None or args.output:
+            parser.error('Use --connect --runtime-login-only with optional --worker')
+        return check_runtime_login(worker=args.worker)
     try:
         result = inspect(Settings.from_env(), connect=args.connect, require_production=args.require_production,
                          release_image=args.release_image if args.release_image is not None else os.getenv('ROTA_IMAGE'),

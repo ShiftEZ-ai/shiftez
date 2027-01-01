@@ -90,6 +90,10 @@ def test_migration_is_explicit_and_runtime_roles_have_separate_inputs():
         mount, = (mount for mount in binds if database_url_file.startswith(mount["target"] + "/"))
         input_dirs.add(mount["source"])
     assert len(input_dirs) == 3
+    for key in ("ROTA_API_DB_LOGIN", "ROTA_WORKER_DB_LOGIN"):
+        for service in (*API_SLOTS, "worker"):
+            assert services[service]["environment"][key] == "${" + key + ":?required}"
+        assert key not in services["migration"]["environment"]
 
 
 def test_only_api_mounts_the_password_policy_file():

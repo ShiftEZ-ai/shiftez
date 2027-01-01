@@ -97,6 +97,32 @@ def test_component_health_never_includes_heartbeat_or_tenant_details(h, anonymou
     assert anonymous.get(STATUS).json()["status"] == "outage"
 
 
+@pytest.mark.parametrize("h", DATABASES, indirect=True)
+@pytest.mark.parametrize("crowding", ["scheduled", "resolved"])
+def test_live_notices_survive_the_public_limit_with_healthy_components(h, anonymous, crowding):
+    now = m.now()
+    start = now - timedelta(days=2)
+    incident = {"kind": "incident", "component": "api", "state": "investigating", "starts_at": start}
+    maintenance = {"kind": "maintenance", "component": "worker", "state": "in_progress",
+                   "starts_at": start + timedelta(hours=1)}
+    scheduled = crowding == "scheduled"
+    with transaction(h.app.state.engine, write=True) as db:
+        db.add(m.WorkerHeartbeat(worker_id=PRIVATE, started_at=now, last_seen_at=now, release=h.seed["organisation_id"]))
+        db.add_all([m.StatusNotice(**incident, approved=True), m.StatusNotice(**maintenance, approved=True),
+                    m.StatusNotice(**incident, approved=False), m.StatusNotice(**maintenance, approved=True, ends_at=now)])
+        for minutes in range(1, 51):
+            db.add(m.StatusNotice(kind="maintenance" if scheduled else "incident", state=crowding,
+                                  starts_at=now + timedelta(minutes=minutes if scheduled else -minutes),
+                                  component="database", approved=True))
+
+    response = anonymous.get(STATUS)
+    assert response.status_code == 200 and PRIVATE not in response.text
+    status = s.PublicStatus.model_validate(response.json())
+    assert status.status == "operational" and all(item.status == "operational" for item in status.components)
+    assert status.notices[:2] == [s.PublicStatusNotice(**maintenance), s.PublicStatusNotice(**incident)]
+    assert [notice.state for notice in status.notices[2:]] == [crowding] * 48
+
+
 @pytest.mark.parametrize("error", [OperationalError(None, None, Exception(PRIVATE)), DatabaseReadTimeout()])
 def test_database_failure_returns_only_component_states(anonymous, monkeypatch, error):
     def fail(*args):

@@ -75,7 +75,7 @@ _COMMAND_RECEIPT = (
     *_keys("POST", "/api/feedback", "/api/catalogue/preview",
            "/api/planner/supervisor-options", "/api/planner/selection-preview",
            "/api/planner/continuation-preview", "/api/workspaces/{workspace_id}/reconcile-closures",
-           "/api/commands", "/api/account-onboarding/apply"),
+           "/api/commands", "/api/v1/commands", "/api/account-onboarding/apply"),
 )
 
 # POST is also used for reads and ephemeral preparation.  The live event stream is a GET

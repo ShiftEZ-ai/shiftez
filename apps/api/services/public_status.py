@@ -33,10 +33,12 @@ def public_projection(db):
         if heartbeat is not None:
             worker = "operational" if aware(heartbeat) >= worker_heartbeat_cutoff(db, now) else "outage"
         notice = m.StatusNotice
+        # A full page of scheduled or closed notices must not hide ongoing work.
+        active = notice.state.not_in(("scheduled", "resolved", "completed"))
         rows = db.scalars(select(notice).where(
             notice.approved.is_(True), (notice.ends_at.is_(None) | (notice.ends_at > now)),
             (notice.starts_at <= now) | (notice.state == "scheduled"),
-        ).order_by(notice.starts_at.desc(), notice.id.desc()).limit(50))
+        ).order_by(active.desc(), notice.starts_at.desc(), notice.id.desc()).limit(50))
         notices = [_notice(row) for row in rows]
     return {"status": "outage" if db is None else worker, "observed_at": now, "notices": notices,
             "components": [{"name": "api", "status": "operational"},

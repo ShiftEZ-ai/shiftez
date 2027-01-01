@@ -64,7 +64,7 @@ def test_homes_day_and_weeks_are_named_by_what_they_show(browser, live_server, h
         shift = max(body['shifts'], key=lambda s: s['start'])
         shift['staffing'] = {**(shift.get('staffing') or {}), 'places_open': 1}
     with home(browser, live_server, 'coordinator', {'width': 1440, 'height': 1000}, changed(gap)) as page:
-        expect(page.locator('#main .home-today .rp.open')).to_be_visible()
+        expect(page.locator('#main .home-today .rp.open[data-tip^="1 open"]')).to_be_visible()
         named(page, '#main .home-today', 'home-block', 'rp')
         page.set_viewport_size(PHONE)
         expect(page.locator('#main .home-today-list')).to_be_visible()

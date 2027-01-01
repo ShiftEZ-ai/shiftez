@@ -2,8 +2,8 @@
 import sqlalchemy as sa
 from alembic import op
 
-revision = "0202_public_status"
-down_revision = "0197_accounting_calendars"
+revision = "0204_public_status"
+down_revision = "0199_hierarchical_settings"
 branch_labels = depends_on = None
 SAFETY_CLASS = "additive"
 

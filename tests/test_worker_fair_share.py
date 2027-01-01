@@ -169,6 +169,39 @@ def test_claim_fairness_persists_across_fresh_option_engines_for_two_organisatio
             worker._HEAVY_FAIRNESS.pop(engine, None)
 
 
+@pytest.mark.parametrize('quota', [1, 2])
+def test_claim_distinguishes_terminal_quota_denial_from_live_cap_deferral(h, quota, monkeypatch):
+    from .test_billing_plans import choose, save_plan
+
+    first, second = h.workspace(), h.workspace()
+    choose(h, save_plan(h, limits={'solver_jobs': quota}), trial=True)
+    freeze_clock(monkeypatch, NOW)
+    engine = h.app.state.engine.execution_options(rota_write_settings=replace(h.settings, worker_long_solve_slots=2))
+    org = h.seed['organisation_id']
+    # Ranking saw two slots, but the live organisation policy only permits one.
+    policies = {org: WorkerFairSharePolicy(heavy_running_cap=2)}
+    with transaction(engine, write=True) as db:
+        common = dict(department_id=h.seed['department_id'], requested_by=h.seed['identities']['coordinator'],
+                      kind='generation', input_snapshot={})
+        queued = m.Job(**common, workspace_id=second['id'], input_fingerprint='b' * 64)
+        db.add_all([m.Job(**common, workspace_id=first['id'], input_fingerprint='a' * 64,
+                          status='running', started_at=m.now(), worker_id='synthetic-worker'), queued])
+        db.flush()
+        revision = queued.revision
+        assert worker.claim_job(db, kinds={'generation'}, policies=policies) is None
+        assert db.info['rota_organisation_id'] == org
+        assert queued.started_at is None and queued.attempts == 0
+        if quota == 1:
+            assert (queued.status, queued.error_code) == ('failed', 'ENTITLEMENT_QUOTA_EXCEEDED')
+            assert queued.completed_at is not None and queued.revision == revision + 1
+            topic = worker.live.job_topic(queued.department_id, queued.id)
+            assert db.info['_live_changes'] == [(topic, {'scope': 'jobs', 'id': queued.id})]
+        else:
+            # The queued job must not count against its own quota.
+            assert (queued.status, queued.error_code, queued.completed_at) == ('queued', None, None)
+            assert queued.revision == revision and not db.info.get('_live_changes')
+
+
 def test_running_generation_sequence_consumes_the_heavy_running_cap(h):
     workspace = h.workspace('Running sequence cap')
     with transaction(h.app.state.engine, write=True) as db:

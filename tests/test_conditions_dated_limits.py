@@ -5,13 +5,16 @@ from packages.domain import conditions
 from packages.domain.conditions import (
     OUTRANKED, PERSON_FACTS, EvaluationSnapshot, asked_of_people, asks_only, resolved_rule_context,
 )
+from packages.domain.cp_sat_workload import add_workload_limits
 from packages.domain.time import aware
-from packages.domain.validation import deciding
+from packages.domain.validation import deciding, evaluate, finding_observations
 from tests.rota_strategies import CLINIC, RANK, policy, uid
 from tests.test_blank_strength import ADVICE, BLANK, MUST, rule
 from tests.test_changes_inside_a_duty import world
+from tests.test_cp_sat_workload_speedup_parity import _build_direct_inputs
 from tests.test_lines_inside_a_week import HELD, catalogue, held
 from tests.test_replaced_limits import all_of, one_of
+from tests.test_rolling_window_model import rosters
 
 pytestmark = pytest.mark.unit
 
@@ -144,14 +147,41 @@ def test_overnight_week_parts_outranked_mid_duty_change_order_parity(clinic, ord
                 assert [r[2:4] for r in rows] == (parts if who == 'p1' and night in shifts else [])
 
 
-@pytest.mark.parametrize('what', ['rank', 'programme', 'skill'])
+def weekly_hours(what, acquired, days):
+    limits = catalogue({'kind': 'max_hours', 'window': 'week'}, 'hours',
+                       ('general', 24, None, {}), ('group', 60, all_of(HELD[what]), {}))
+    work = [(day, 'night' if day == 6 else 'day', 'elsewhere', ('p0',)) for day in days]
+    return held(world(work, limits), what, acquired, '2027-06-21')
+
+
+@pytest.mark.parametrize('cached', [False, True], ids=['plain', 'cached'])
+@pytest.mark.parametrize('what', HELD)
+@pytest.mark.parametrize('acquired,days,errors,status', [
+    (False, (2, 3, 4, 6), [], 'OPTIMAL'),
+    (True, (2, 3, 4, 6), [('2027-06-21', 28, 24)], 'INFEASIBLE'),
+    (False, (2, 3, 4, 6, 8, 9, 10), [('2027-06-28', 32, 24)], 'INFEASIBLE'),
+], ids=['ends', 'begins-over-limit', 'ends-over-next-limit'])
+def test_weekly_hours_check_and_solver_agree_across_sunday_night(what, acquired, days, errors, status, cached):
+    """Three days plus Sunday night give 28 hours before midnight and eight in the new week."""
+    data = weekly_hours(what, acquired, days)
+    findings = [(row['end'][:10], row['detail']['actual'], row['detail']['maximum'])
+                for row in finding_observations(evaluate(data))
+                if row['code'] == 'MAX_HOURS' and row['severity'] == 'error' and row['person_id'] == uid('p0')]
+    model, inputs, by_person, pairings = _build_direct_inputs(resolved_rule_context(data))
+    add_workload_limits(model, cached_evaluation(inputs) if cached else inputs, by_person, pairings, lambda *args: None)
+    for person, rows in by_person.items():
+        for *_, choice in rows:
+            model.add(choice == int(person == uid('p0')))  # Require exactly the duties the validator checked.
+    actual, schedules = rosters(model, [row[-1] for row in by_person[uid('p0')]])
+    assert (findings, actual) == (errors, status)
+    assert schedules == ({(1,) * len(days)} if status == 'OPTIMAL' else set())
+
+
+@pytest.mark.parametrize('what', HELD)
 @pytest.mark.parametrize('acquired', [False, True], ids=['ends', 'begins'])
 def test_weekly_numbers_change_at_midnight_inside_a_split_duty(what, acquired):
     """When numbers count together, the narrower and general lines own opposite parts of the night."""
-    limits = catalogue({'kind': 'max_hours', 'window': 'week'}, 'hours',
-                       ('general', 24, None, {}), ('group', 60, all_of(HELD[what]), {}))
-    work = [(day, 'night' if day == 6 else 'day', 'elsewhere', ('p0',)) for day in (5, 6, 8)]
-    data = held(world(work, limits), what, acquired, '2027-06-21')
+    data = weekly_hours(what, acquired, (5, 6, 8))
     raw = resolved_rule_context(data)
     [general] = [p for p in raw['policies'] if '_others' in p and p['definition']['rule']['hours'] == 24]
     before, night, after = [(s, s['participants'][0], aware(s['start']), aware(s['end'])) for s in data['shifts']]

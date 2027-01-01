@@ -1,9 +1,14 @@
 """Department GitHub credentials: explicit status projection and authenticated encryption only."""
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
+import logging
 import os
 import re
+import ssl
+from threading import BoundedSemaphore
+from time import monotonic, sleep
 
 from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
@@ -18,6 +23,13 @@ from ..auth import require_permission
 from ..errors import Problem, require
 from ..settings import data_key_from_secret
 from .common import expected
+
+log = logging.getLogger(__name__)
+_CHECK_SECONDS = 15
+_BACKOFF_SECONDS = (0.1, 0.2)
+_MAX_IN_FLIGHT = 16
+_CHECKS = ThreadPoolExecutor(max_workers=_MAX_IN_FLIGHT, thread_name_prefix="github-check")
+_SLOTS = BoundedSemaphore(_MAX_IN_FLIGHT)
 
 KIND = "github_issues"
 REJECTED_MESSAGE = "GitHub could not verify this token and repository. Check repository access and that Issues is enabled."
@@ -84,11 +96,14 @@ def decrypt(row, settings):
         raise Problem(409, "INTEGRATION_KEY_INVALID", "The saved GitHub credential cannot be decrypted. Restore the original data key or replace the connection.") from None
 
 
-def check_repository(repo, token):
+def _repository_attempt(repo, token, deadline):
     """Do not inspect `permissions`: it describes the user's role, not a fine-grained PAT's scopes."""
     expiry = None
+    remaining = deadline - monotonic()
+    if remaining <= 0:
+        return "deadline", None
     try:
-        response = httpx.get(f"https://api.github.com/repos/{repo}", headers=github_headers(token), timeout=15)
+        response = httpx.get(f"https://api.github.com/repos/{repo}", headers=github_headers(token), timeout=remaining)
         header = response.headers.get("github-authentication-token-expiration")
         if header:
             try:
@@ -103,11 +118,81 @@ def check_repository(repo, token):
             if expiry is not None:
                 expiry = expiry.replace(tzinfo=expiry.tzinfo or timezone.utc).astimezone(timezone.utc)
         if response.status_code != 200:
-            return False, expiry
+            if response.status_code == 429 or response.headers.get("x-ratelimit-remaining") == "0":
+                return "rate_limited", expiry
+            if response.status_code in {401, 403}:
+                return "access_denied", expiry
+            if response.status_code in {408, 500, 502, 503, 504} and "retry-after" not in response.headers:
+                return "transient", expiry
+            return "rejected", expiry
         data = response.json()
-        return isinstance(data, dict) and data.get("has_issues") is True, expiry
-    except (httpx.HTTPError, ValueError, TypeError, AttributeError):
-        return False, None
+        if not isinstance(data, dict) or not isinstance(data.get("has_issues"), bool):
+            return "invalid", expiry
+        return ("ok" if data["has_issues"] else "disabled"), expiry
+    except httpx.TimeoutException:
+        return "timeout", None
+    except (httpx.ConnectError, httpx.ReadError, httpx.WriteError) as error:
+        # HTTPX wraps the underlying TLS error through httpcore. A bad certificate won't heal on retry.
+        cause = error
+        while cause is not None:
+            if isinstance(cause, ssl.SSLError):
+                return "tls", None
+            cause = cause.__cause__
+        return "network", None
+    except (httpx.HTTPError, ValueError, TypeError, AttributeError, OverflowError, RecursionError):
+        return "invalid", None
+
+
+def _attempt_within(repo, token, end):
+    # HTTPX bounds inactivity per operation. Bound our wait too, even during DNS or a trickling body.
+    # A late GET retains its slot until it exits. Never queue credentials behind stalled workers.
+    if not _SLOTS.acquire(timeout=max(0, end - monotonic())):
+        return "deadline", None
+    try:
+        call = _CHECKS.submit(_repository_attempt, repo, token, end)
+    except BaseException:
+        _SLOTS.release()
+        raise
+    call.add_done_callback(lambda _: _SLOTS.release())
+    try:
+        return call.result(timeout=max(0, end - monotonic()))
+    except TimeoutError:
+        call.cancel()
+        return "deadline", None
+
+
+def check_repository(repo, token, *, deadline=None):
+    """Only HTTP preflight supplies a request deadline. Atomic maintenance never waits for a retry."""
+    started = monotonic()
+    end = started + _CHECK_SECONDS
+    attempts = 0
+    expiry = None
+    if deadline is None:
+        attempts = 1
+        outcome, expiry = _repository_attempt(repo, token, end)
+    else:
+        end = min(end, deadline)
+        outcome = "deadline"
+        for delay in (0, *_BACKOFF_SECONDS):
+            if monotonic() + delay >= end:
+                break
+            if delay:
+                sleep(delay)
+                if monotonic() >= end:
+                    outcome = "deadline"
+                    break
+            attempts += 1
+            outcome, observed = _attempt_within(repo, token, end)
+            if monotonic() >= end:
+                outcome = "deadline"
+                break
+            expiry = observed or expiry
+            if outcome not in {"timeout", "network", "transient"}:
+                break
+    log.info("github_repository_check", extra={
+        "outcome": outcome, "attempts": attempts, "duration_ms": round((monotonic() - started) * 1000),
+    })
+    return outcome == "ok", expiry
 
 
 def prepare_check(db, actor, command, settings):

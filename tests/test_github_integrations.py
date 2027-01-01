@@ -226,6 +226,7 @@ def test_connection_checks_use_inherited_app_settings_and_reject_expired_session
 ])
 def test_rejected_repository_is_plain_422_without_persisting_credentials(h, monkeypatch, caplog, options):
     configure(h)
+    monkeypatch.setattr(github, "sleep", lambda delay: None)
     repository_response(monkeypatch, **options)
     caplog.set_level(logging.INFO)
     rejected = connect(h, status=422)
@@ -291,6 +292,28 @@ def test_replay_is_idempotent_and_different_token_with_same_key_conflicts(h, mon
     assert len(calls) == 1 and read(h)["revision"] == first["revision"]
 
 
+@pytest.mark.parametrize("kind", ["connect", "test"])
+def test_transient_check_retries_only_the_get_and_replays_one_receipt(h, monkeypatch, kind):
+    configure(h)
+    repository_response(monkeypatch)
+    previous = connect(h)["revision"] if kind == "test" else 0
+    key = str(uuid.uuid4())
+    payload = {"repo": REPO, "token": TOKEN} if kind == "connect" else {}
+    calls, pauses = [], []
+
+    def get(url, **options):
+        calls.append(url)
+        return httpx.Response(503 if len(calls) == 1 else 200, json={"has_issues": True})
+
+    monkeypatch.setattr(github.httpx, "get", get)
+    monkeypatch.setattr(github, "sleep", pauses.append)
+    result = h.command("operator", "integration.github." + kind, payload, key=key)
+    assert result["last_test_ok"] is True and result["revision"] == previous + 1
+    assert h.command("operator", "integration.github." + kind, payload, key=key) == result
+    assert calls == ["https://api.github.com/repos/" + REPO] * 2 and pauses == [0.1]
+    assert read(h)["revision"] == result["revision"]
+
+
 @pytest.mark.parametrize("header", ["2030-01-01T09:30:00Z", "Tue, 01 Jan 2030 11:30:00 +0200",
                                     "2030-01-01 09:30:00 UTC", "2030-01-01 11:30:00 +0200"])
 def test_connect_and_test_record_expiry_success_failure_and_current_revision(h, monkeypatch, header):
@@ -313,6 +336,7 @@ def test_connect_and_test_record_expiry_success_failure_and_current_revision(h, 
 @pytest.mark.parametrize("options,ok", [({"error": httpx.ReadTimeout}, False), ({"status": 401}, False), ({}, True)])
 def test_test_preserves_stored_expiry_when_check_returns_none(h, monkeypatch, options, ok):
     configure(h)
+    monkeypatch.setattr(github, "sleep", lambda delay: None)
     repository_response(monkeypatch, headers={"github-authentication-token-expiration": "2030-01-01T09:30:00Z"})
     first = connect(h)
     assert first["token_expires_at"] is not None
@@ -712,6 +736,10 @@ def test_maintenance_batch_keeps_direct_dispatch_and_single_attempt(h, monkeypat
     assert connected["connected"] and tested["last_test_ok"]
     assert tested["revision"] == connected["revision"] + 1
     assert len(calls) == 2 and attempts == [1]
+    calls = repository_response(monkeypatch, status=503)
+    monkeypatch.setattr(github, "sleep", lambda delay: pytest.fail("Backoff inside an atomic batch"))
+    failed, = system_command.run([{"kind": "integration.github.test", "payload": {}}], "synthetic-maintenance")
+    assert failed["last_test_ok"] is False and len(calls) == 1 and attempts == [1, 1]
 
 
 @pytest.mark.parametrize("envelope,code", [

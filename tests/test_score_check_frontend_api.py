@@ -223,16 +223,26 @@ def test_frontend_add_files_is_revision_checked_and_upload_replays_one_receipt(h
     url = '/api/score-imports/' + value['id'] + '/sources'
     assert client.post(url, files={'files': ('fellows.csv', content, 'text/csv')},
         headers={'idempotency-key': str(uuid.uuid4())}).status_code == 428
-    response = client.post(url, data={'revision': str(value['revision'])},
-        files={'files': ('fellows.csv', content, 'text/csv')}, headers={'idempotency-key': str(uuid.uuid4())})
+    add_key = str(uuid.uuid4())
+    def add():
+        return client.post(url, data={'revision': str(value['revision'])},
+            files={'files': ('fellows.csv', content, 'text/csv')}, headers={'idempotency-key': add_key})
+
+    response = add()
     assert response.status_code == 200, response.text
     updated = response.json()
+    replay = add()
+    assert replay.status_code == 200 and dto(replay.json()) == dto(updated)
     assert len(updated['sources']) == 2 and updated['revision'] == value['revision'] + 1
     result = change(h, updated, 'check')
     assert result['import_id'] == value['id'] and result['revision'] == updated['revision'] + 1
     with transaction(h.app.state.engine) as db:
         assert len(list(db.scalars(select(m.ScoreCheckImportBatch)))) == 1
         assert len(list(db.scalars(select(m.ImportSource)))) == 2
+        actions = db.execute(select(m.AuditEvent.action, m.AuditEvent.outcome).where(
+            m.AuditEvent.action.in_(['score_import.upload', 'score_import.add_files'])
+            | m.AuditEvent.correlation_id.in_([r.headers['x-correlation-id'] for r in (response, replay)])))
+        assert sorted(actions) == [('score_import.add_files', 'success'), ('score_import.upload', 'success')]
 
 
 def test_frontend_profile_requires_fresh_consent_and_affects_only_future_files(h):

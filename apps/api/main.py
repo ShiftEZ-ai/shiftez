@@ -33,6 +33,7 @@ from sqlalchemy.exc import IntegrityError, OperationalError, SQLAlchemyError, Ti
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 from starlette.middleware.gzip import DEFAULT_EXCLUDED_CONTENT_TYPES
 from starlette.concurrency import run_in_threadpool
+from starlette.exceptions import HTTPException
 from starlette.requests import ClientDisconnect
 from starlette.datastructures import UploadFile
 from starlette.routing import Match
@@ -44,7 +45,7 @@ from packages.domain.reports import workload, report_csv, assignments_csv, calen
 from packages.domain.schedule_export import CSV_MEDIA, XLSX_MEDIA
 from packages.domain.conditions import active_rules, scope_matches_throughout
 from . import models as m
-from .request_context import request_context_from_request, reset_request_context, set_request_context
+from .request_context import RequestContext, request_context_from_request, reset_request_context, set_request_context
 from . import auth as auth_clock, oidc
 from .data_crypto import decrypt_secret, encrypt_secret
 from .auth import (authenticate, password_login, password_login_enabled, login_event, login_digest, purpose_key, digest, require_permission, require_role, current_roles, effective_roles, revoke_session, revoke_session_installations, require_catalogue_read,
@@ -134,6 +135,11 @@ def parse_search_options(search_options: str | None = Query(None, max_length=409
         raise RequestValidationError(error.errors()) from error
 
 
+class BodyTooLarge(Exception):
+    code = "BODY_TOO_LARGE"
+    status = 413
+
+
 class BodyLimitMiddleware:
     def __init__(self, app, maximum):
         self.app, self.maximum = app, maximum
@@ -143,6 +149,7 @@ class BodyLimitMiddleware:
             return await self.app(scope, receive, send)
         headers = dict(scope.get("headers", []))
         maximum = self.maximum
+        score_upload = False
         if scope.get("method") == "POST":
             path = scope.get("path", "").rstrip("/")
             if path == "/api/feedback":
@@ -150,6 +157,7 @@ class BodyLimitMiddleware:
             elif path == "/api/score-imports" or (
                     path.startswith("/api/score-imports/") and path.endswith("/sources")):
                 maximum = s.SCORE_CHECK_LIMITS["upload_body_bytes"]
+                score_upload = True
             elif path == "/api/bulk/leave-file":
                 maximum = s.SCORE_CHECK_LIMITS["file_bytes"] + 64 * 1024
             elif path == "/api/system/monitor-events":
@@ -158,20 +166,33 @@ class BodyLimitMiddleware:
             declared = int(headers.get(b"content-length", b"0"))
         except ValueError:
             declared = maximum + 1
-        if declared < 0 or declared > maximum:
-            return await JSONResponse({"error": {"code": "BODY_TOO_LARGE", "message": "Request body exceeds the supported size"}}, status_code=413)(scope, receive, send)
-        chunks, length = [], 0
-        while True:
+        length = 0
+
+        async def bounded_receive():
+            nonlocal length
             message = await receive()
             if message["type"] == "http.disconnect":
                 raise ClientDisconnect()
-            chunk = message.get("body", b"")
-            length += len(chunk)
+            length += len(message.get("body", b""))
             if length > maximum:
-                return await JSONResponse({"error": {"code": "BODY_TOO_LARGE", "message": "Request body exceeds the supported size"}}, status_code=413)(scope, receive, send)
-            chunks.append(chunk)
-            if not message.get("more_body", False):
-                break
+                raise BodyTooLarge
+            return message
+
+        try:
+            if declared < 0 or declared > maximum:
+                raise BodyTooLarge
+            if score_upload:
+                # The upload handler must authorise the session before consuming even the first chunk.
+                return await self.app(scope, bounded_receive, send)
+            chunks = []
+            while True:
+                message = await bounded_receive()
+                chunks.append(message.get("body", b""))
+                if not message.get("more_body", False):
+                    break
+        except BodyTooLarge as error:
+            return await JSONResponse({"error": {"code": error.code, "message": "Request body exceeds the supported size"}},
+                                      status_code=error.status)(scope, receive, send)
         used = False
 
         async def replay():
@@ -5375,9 +5396,9 @@ def create_app(settings: Settings | None = None, engine=None):
                     'This run changed since its turn order was opened. Reopen it to review the current result.', 409)
             return page
 
-    def score_actor_for(request, db, *, write=False):
+    def score_actor_for(request, db):
         from .services.score_check import require_enabled
-        actor = actor_for(request, db, write=write)
+        actor = actor_for(request, db)
         require_enabled(db, actor.department_id)
         return actor
 
@@ -5389,13 +5410,39 @@ def create_app(settings: Settings | None = None, engine=None):
         return execute(engine, settings, request.cookies.get(cookie_name), request.headers.get("x-csrf-token"),
                        request.headers.get("idempotency-key"), command, request.state.correlation_id)
 
-    def score_upload_auth(request):
-        with transaction(engine) as db:
-            require_role(score_actor_for(request, db, write=True), 'coordinator')
+    def score_upload_refusal(request, actor, kind, error):
+        from .db import organisation_engine
+        from .services.command_refusals import record_refusal
+        if isinstance(error, HTTPException):
+            status, code = error.status_code, 'UPLOAD_MULTIPART'
+        elif isinstance(error, ValueError):
+            status, code = 422, 'SCHEMA_INVALID' if isinstance(error, ValidationError) else 'VALUE_INVALID'
+        else:
+            status, code = error.status, error.code
+        # Neither the form nor the path identifies a trusted target at this point. The key only seeds
+        # the writer's deduplication ID. Unkeyed requests are independent attempts.
+        correlation = request.state.correlation_id
+        key = request.headers.get('idempotency-key') or correlation
+        record_refusal(organisation_engine(engine, actor.organisation_id), actor, s.Command(kind=kind),
+                       Problem(status, code, ''), key, correlation)
+
+    def score_upload_auth(request, kind):
+        from .services.score_check import require_enabled
+        actor = None
+        try:
+            with transaction(engine) as db:
+                # Retain the checked support grant for the refusal, without permitting a support write.
+                actor = actor_for(request, db, write=True, support_too=True)
+                refuse_support_change(actor)
+                require_enabled(db, actor.department_id)
+                require_role(actor, 'coordinator')
+                return actor
+        except Problem as error:
+            if actor is not None and error.status in (403, 404):
+                score_upload_refusal(request, actor, kind, error)
+            raise
 
     async def score_files(request):
-        # Authenticate before parsing file parts; the ASGI body limit bounds the complete multipart envelope.
-        await run_in_threadpool(score_upload_auth, request)
         require(request.headers.get('content-type', '').partition(';')[0].strip().lower() == 'multipart/form-data',
                 'UPLOAD_MULTIPART', 'Upload files as multipart form data', 415)
         async with request.form(max_files=s.SCORE_CHECK_LIMITS['files'], max_fields=12,
@@ -5424,24 +5471,41 @@ def create_app(settings: Settings | None = None, engine=None):
                 fields['privacy_acknowledged'] = fields['privacy_acknowledged'] == 'true'
             return files, fields
 
+    async def score_upload(request, import_id=None):
+        request.state.database.write_intent = True
+        kind = 'score_import.upload' if import_id is None else 'score_import.add_files'
+        # Only server-generated identifiers may follow the uploaded evidence into the audit log.
+        correlation = request.state.correlation_id
+        token = set_request_context(RequestContext(request_id=correlation, trace_id=correlation))
+        try:
+            actor = await run_in_threadpool(score_upload_auth, request, kind)
+            try:
+                files, fields = await score_files(request)
+                revision = fields.pop('revision', None)
+                if import_id is None:
+                    require(revision is None, 'UPLOAD_REVISION', 'A new import has no revision')
+                else:
+                    require(set(fields) <= {'privacy_acknowledged', 'profile_revision'}, 'UPLOAD_FIELD',
+                            'Change source metadata after uploading')
+                    fields['import_id'] = import_id
+                command = s.Command(kind=kind, target_id=import_id, expected_revision=revision, payload=fields)
+            except (Problem, BodyTooLarge, HTTPException, ValueError) as error:
+                await run_in_threadpool(score_upload_refusal, request, actor, kind, error)
+                raise
+            # Once dispatched, the command bus alone owns audit and receipt replay.
+            return await run_in_threadpool(score_mutation, request, command, files)
+        finally:
+            reset_request_context(token)
+
     @app.post("/api/score-imports", openapi_extra={'requestBody': {'required': True, 'content': {
         'multipart/form-data': {'schema': s.ScoreImportUpload.model_json_schema()}}}})
     async def score_import_start(request: Request):
-        request.state.database.write_intent = True
-        files, fields = await score_files(request)
-        revision = fields.pop('revision', None)
-        require(revision is None, 'UPLOAD_REVISION', 'A new import has no revision')
-        return await run_in_threadpool(score_mutation, request, s.Command(kind='score_import.upload', payload=fields), files)
+        return await score_upload(request)
 
     @app.post("/api/score-imports/{import_id}/sources", openapi_extra={'requestBody': {'required': True, 'content': {
         'multipart/form-data': {'schema': s.ScoreImportAddFiles.model_json_schema()}}}})
     async def score_import_add(import_id: str, request: Request):
-        request.state.database.write_intent = True
-        files, fields = await score_files(request)
-        revision = fields.pop('revision', None)
-        require(set(fields) <= {'privacy_acknowledged', 'profile_revision'}, 'UPLOAD_FIELD', 'Change source metadata after uploading')
-        return await run_in_threadpool(score_mutation, request, s.Command(kind='score_import.add_files', target_id=import_id,
-            expected_revision=revision, payload={'import_id': import_id, **fields}), files)
+        return await score_upload(request, import_id)
 
     @app.get("/api/score-imports/providers")
     def score_import_providers(request: Request):

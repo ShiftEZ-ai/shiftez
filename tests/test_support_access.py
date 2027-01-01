@@ -171,6 +171,27 @@ def test_a_refused_command_from_support_records_the_grant(inside, role_fields):
     assert "Synthetic private" not in listed.text
 
 
+def test_support_upload_refusal_belongs_only_to_the_approved_department(inside):
+    h, organisation, _, grant, client = inside
+    response = client.post('/api/score-imports', headers={'user-agent': 'private-agent'})
+    assert code(response, 403) == 'SUPPORT_READ_ONLY'
+    with transaction(h.app.state.engine) as db:
+        bind_organisation(db, organisation)
+        event, = db.scalars(select(m.AuditEvent).where(
+            m.AuditEvent.correlation_id == response.json()['correlation_id']))
+        assert event.action == 'command.refused' and event.outcome == 'denied'
+        assert event.detail['error_code'] == 'SUPPORT_READ_ONLY'
+        assert event.organisation_id == organisation and event.support_grant_id == grant['id']
+        assert event.impersonator_id == event.actor_id == h.seed['identities']['operator']
+        assert event.user_agent is None
+        event_id = event.id
+    path = f'/api/audit/{event_id}'
+    visible = client.get(path)
+    assert visible.status_code == 200 and visible.json()['outcome'] == 'denied'
+    assert {'impersonator_id', 'support_grant_id', 'user_agent', 'trace_id'}.isdisjoint(visible.json())
+    assert h.client('auditor').get(path).status_code == 404
+
+
 def test_leaving_returns_to_the_operators_own_organisation(inside):
     h, organisation, admin, grant, client = inside
     assert client.post("/auth/refresh").status_code == 200

@@ -13,6 +13,36 @@ from .test_rule_map import U, rule as primitive
 from .test_rule_map_repeating_quotas import PERSON, rota
 
 
+def test_display_reuses_dated_reach_before_leave_filtering_in_safety_order(monkeypatch):
+    rest = rule('rest_between_duties', line(numbers={'min': n(8)}),
+                line(numbers={'min': n(12)}, starts_on='2026-10-06'))
+    leave = rule('keep_off', line(numbers={'apply': {'level': 'mandatory'}}, starts_on='2026-10-05'),
+                 settings={'restriction': {'leave_buffer_days': 1, 'weekdays': list(range(7)),
+                                           'start_time': '00:00', 'end_time': '24:00'}})
+    duties = rule('duties_per_week', line(numbers={'min': n(2), 'max': n(6)}))
+    data = rota(rest, leave, duties)
+    data['availability'] = [{'id': 'leave', 'person_id': PERSON, 'kind': 'approved_leave',
+                             'start': '2026-10-06T00:00:00+02:00', 'end': '2026-10-07T00:00:00+02:00'}]
+    pristine = deepcopy(data)
+    calls = Counter()
+    project = mapping.person_side_scope
+
+    def counted(scope):
+        calls['scopes'] += 1
+        return project(scope)
+
+    monkeypatch.setattr(mapping, 'person_side_scope', counted)
+    strict, buffered, bounds = mapping.rule_map(data)['rules']
+    assert strict['severity'] == 'mandatory'
+    assert strict['line_people'] == {pid: [[2, 7, 1], [0, 7, 0]] for pid in (PERSON, 'q')}
+    assert buffered['line_people'] == {pid: [[1, 7, 0]] for pid in (PERSON, 'q')}
+    assert buffered['people'] == {PERSON: [[1, 4]]}
+    assert bounds['line_people'] == {pid: [[0, 7, 0]] for pid in (PERSON, 'q')}
+    assert data == pristine
+    # Two rest limits, one restriction and both duty bounds. Only the first bound displays the line.
+    assert calls['scopes'] == 5
+
+
 def department():
     data = rota()
     low, high = U('junior'), U('senior')

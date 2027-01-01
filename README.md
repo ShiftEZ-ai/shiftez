@@ -148,7 +148,9 @@ One deployment holds any number of organisations. Someone with the Developer rol
 
 That role does not show anyone's rotas. To look at a customer's department, open the organisation in the Console, choose **Request access** and say why and for how long (72 hours at most). An administrator there approves or declines it at **Access & approvals › Support access**, and can end it at any time. While it is approved you read what an auditor of that one department reads, except why anyone is away (the kind of leave and the typed reasons), the details of an event for certain people, the link to join an online event, and the plan and billing. If an event for certain people blocks duties, you do read its title and who is busy with it. You can change nothing; every step is in that organisation's audit log.
 
-If no Developer can sign in to reactivate an organisation, `python scripts/manage.py reactivate-organisation --organisation "<id or name>" --reason "…"` does it on the host, and records it in that organisation's audit log.
+If no Developer can sign in to reactivate a paused organisation, `python scripts/manage.py reactivate-organisation --organisation "<id or name>" --reason "…"` does it on the host, and records it in that organisation's audit log.
+
+Closure takes precedence over a pause. A closed organisation cannot be reactivated, receive a new invitation or manual payment, or grant support access. Operators can still read redacted platform history and end or withdraw their own support requests. Host recovery checks the same closure status. Without a current department binding, operator recovery requires a single organisation and a single department on the installation, including any retained closed organisations.
 
 ## Documentation & Contributing
 

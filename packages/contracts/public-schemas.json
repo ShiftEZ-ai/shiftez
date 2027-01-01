@@ -137276,6 +137276,10 @@
             "title": "Created At",
             "type": "string"
           },
+          "closed": {
+            "title": "Closed",
+            "type": "boolean"
+          },
           "paused_at": {
             "anyOf": [
               {
@@ -137340,6 +137344,7 @@
           "timezone",
           "week_start",
           "created_at",
+          "closed",
           "paused_at",
           "paused_reason",
           "departments",
@@ -137473,6 +137478,10 @@
             "title": "Created At",
             "type": "string"
           },
+          "closed": {
+            "title": "Closed",
+            "type": "boolean"
+          },
           "paused_at": {
             "anyOf": [
               {
@@ -137537,6 +137546,7 @@
           "timezone",
           "week_start",
           "created_at",
+          "closed",
           "paused_at",
           "paused_reason",
           "departments",
@@ -137707,6 +137717,10 @@
             "title": "Created At",
             "type": "string"
           },
+          "closed": {
+            "title": "Closed",
+            "type": "boolean"
+          },
           "paused_at": {
             "anyOf": [
               {
@@ -137771,6 +137785,7 @@
           "timezone",
           "week_start",
           "created_at",
+          "closed",
           "paused_at",
           "paused_reason",
           "departments",

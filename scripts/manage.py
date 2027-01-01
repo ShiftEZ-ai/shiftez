@@ -373,6 +373,7 @@ def first_admin_invitation(db):
     from apps.api.auth import held_roles
     from apps.api.services.access import other_invite_resenders
     from apps.api.services.accounts import LOCAL_ISSUER, lock_link_account
+    from apps.api.services.platform_organisations import lock_open_organisation
     from scripts.system_command import MAINTENANCE_ISSUER, MAINTENANCE_SUBJECT
 
     maintenance = db.scalar(select(m.Identity).where(m.Identity.issuer == MAINTENANCE_ISSUER,
@@ -393,6 +394,10 @@ def first_admin_invitation(db):
     link_id = receipt.result.get("link", {}).get("id")
     if not target_id or target_id != event.target_id or not link_id or link_id != event.detail.get("link_id"):
         raise RuntimeError(UNVERIFIED_BOOTSTRAP)
+    department = db.get(m.Department, event.department_id)
+    if department is None:
+        raise RuntimeError(UNVERIFIED_BOOTSTRAP)
+    lock_open_organisation(db, department.organisation_id)
     # Acceptance and disable can change eligibility while recovery waits for the account.
     if lock_link_account(db, target_id) is None:
         raise RuntimeError(UNVERIFIED_BOOTSTRAP)
@@ -403,8 +408,7 @@ def first_admin_invitation(db):
     pending = db.scalar(select(m.Account).join(m.Identity, m.Identity.id == m.Account.identity_id).where(
         m.Account.identity_id == target_id, m.Account.accepted_at.is_(None), m.Identity.disabled.is_(False),
         m.Identity.issuer == LOCAL_ISSUER, m.Identity.subject == m.Account.username))
-    department = db.get(m.Department, event.department_id)
-    if pending is None or department is None or "admin" not in held_roles(db, target_id, department.id):
+    if pending is None or "admin" not in held_roles(db, target_id, department.id):
         raise RuntimeError(UNVERIFIED_BOOTSTRAP)
     if other_invite_resenders(db, department.id, target_id, lock_accounts=True):
         raise RuntimeError(OTHER_ADMIN_RECOVERY)
@@ -477,6 +481,7 @@ def grant_operator(database_url, username, reason, output):
     from apps.api.schema import require_current_schema
     from apps.api.services.access import require_sign_in
     from apps.api.services.independence import today
+    from apps.api.services.platform_organisations import lock_open_organisation
     from scripts.system_command import apply, maintenance_identity
 
     with private_output(output, "operator grant", "Check the account's roles before retrying with a new file.",
@@ -499,10 +504,15 @@ def grant_operator(database_url, username, reason, output):
                 except Problem as exc:
                     if exc.code != "UNPROVISIONED_IDENTITY":
                         raise
+                    # A purged organisation may leave an account but no department or binding. Never
+                    # infer a different customer from the last department left on a shared installation.
+                    if len(db.scalars(select(m.Organisation.id).limit(2)).all()) != 1:
+                        raise RuntimeError("Could not determine a single organisation for the account") from exc
                     departments = list(db.scalars(select(m.Department.id).limit(2)))
                 if len(departments) != 1:
                     raise RuntimeError("Could not determine a single department for the account")
                 department = db.get(m.Department, departments[0])
+                lock_open_organisation(db, department.organisation_id)
                 day = today(db, department.id)
                 if "operator" in held_roles(db, identity.id, department.id, day=day):
                     return False
@@ -854,7 +864,10 @@ def main():
             settings.check()
         except ValidationError:
             parser.error("Enter a valid reason for replacing the first administrator invitation")
-        reissue_first_admin(settings, decision.reason, args.output)
+        try:
+            reissue_first_admin(settings, decision.reason, args.output)
+        except Problem as exc:
+            parser.error(str(exc))
         return
     if args.action == "init-production-seed":
         if args.seed_version is None or not args.reason:

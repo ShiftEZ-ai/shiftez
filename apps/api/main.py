@@ -49,7 +49,7 @@ from . import auth as auth_clock, oidc
 from .data_crypto import decrypt_secret, encrypt_secret
 from .auth import (authenticate, password_login, password_login_enabled, login_event, login_digest, purpose_key, digest, require_permission, require_role, current_roles, effective_roles, revoke_session, revoke_session_installations, require_catalogue_read,
                    session_event, session_cookie_max_age, identifier_method, rotate_session, department_person, ended_session,
-                   session_actor, refuse_support_change)
+                   session_actor, refuse_support_change, ORGANISATION_CLOSED)
 from .commands import execute, authorize_receipt, logged_command_kind, command_roles, receipt_result
 from .db import (DatabaseReadTimeout, DatabaseWriteTimeout, DatabaseWriterBusy, RequestDatabase, allow_long_idle,
                  liveness_write, make_engine, operational_faults, request_database, retry_write, transaction)
@@ -6047,6 +6047,10 @@ def create_app(settings: Settings | None = None, engine=None):
             if refused.code == "SUPPORT_ENDED" and (session_id := ended.get("session_id")):
                 retry_write(engine, lambda db: revoke_session(
                     db.scalar(select(m.Session).where(m.Session.id == session_id).with_for_update()), cleanup=False))
+            elif refused.code in {"SUPPORT_ENDED", ORGANISATION_CLOSED}:
+                # Authentication itself failed before leave could run. Revoke only this browser's support session.
+                retry_write(engine, lambda db: ended_session(db, request.cookies.get(cookie_name),
+                    request.headers.get("x-csrf-token"), request.headers.get(session_header), support_only=True))
             raise
         return moved_session(values)
 

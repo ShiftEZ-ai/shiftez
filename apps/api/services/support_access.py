@@ -30,7 +30,7 @@ from .audit_log import record_event
 from .platform_cursor import decode as decode_cursor
 from .platform_cursor import encode as encode_cursor
 from .platform_cursor import name_matches, name_page
-from .platform_organisations import PERMISSION, _acting_in, _found, _write
+from .platform_organisations import PERMISSION, _acting_in, _found, _write, lock_open_organisation
 
 G = m.SupportGrant
 
@@ -163,6 +163,7 @@ def request(engine, authorise, organisation_id, value, correlation_id):
     def operation(db, actor):
         require(organisation_id != actor.organisation_id, 'OWN_ORGANISATION',
                 'This is your own organisation. Ask an administrator there for a role instead', 409)
+        lock_open_organisation(db, organisation_id)
         department = db.scalar(select(m.Department).where(m.Department.id == value.department_id,
                                                           m.Department.organisation_id == organisation_id))
         require(department is not None, 'NOT_FOUND', 'Department not found', 404)
@@ -193,7 +194,7 @@ def open_session(engine, authorise, organisation_id, grant_id, settings, correla
     def operation(db, actor):
         grant = _locked(db, G.id == grant_id, _in_organisation(organisation_id), G.requested_by == actor.identity_id)
         _require_state(grant, 'active')
-        require(_found(db, organisation_id).paused_at is None, 'ORGANISATION_STATE',
+        require(lock_open_organisation(db, organisation_id).paused_at is None, 'ORGANISATION_STATE',
                 'This organisation is paused. Reactivate it first', 409)
         values = replace_session(db, actor, grant.department_id, settings, support_grant_id=grant.id)
         _record(db, replace(actor, support_grant_id=grant.id), grant, 'open', grant.reason, correlation_id)

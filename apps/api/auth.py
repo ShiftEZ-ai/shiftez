@@ -304,11 +304,12 @@ SUPPORT_ENDED_MESSAGE = "This support access has ended. Sign in again to go on i
 
 
 def operator_home(db, identity_id, moment):
-    """The department where an identity holds the operator role now, in an organisation that is not paused."""
+    """A current operator grant in an organisation that is neither paused nor closed."""
     rows = db.execute(select(RoleBinding, Organisation.timezone).join(Department, Department.id == RoleBinding.department_id)
         .join(Organisation, Organisation.id == Department.organisation_id).where(
             RoleBinding.identity_id == identity_id, RoleBinding.role.in_(PERMISSIONS["platform.organisations"]),
-            RoleBinding.revoked.is_(False), Organisation.paused_at.is_(None)).order_by(RoleBinding.created_at, RoleBinding.id))
+            RoleBinding.revoked.is_(False), Organisation.paused_at.is_(None), Organisation.closed_at.is_(None))
+        .order_by(RoleBinding.created_at, RoleBinding.id))
     return next((binding.department_id for binding, zone in rows if _live_installation_grant(binding, zone, moment)), None)
 
 
@@ -379,27 +380,28 @@ def replace_session(db, actor, department_id, settings, *, support_grant_id=None
             "cookie_expires_at": cookie_deadline.isoformat() if cookie_deadline else None}
 
 
-def ended_session(db, token, csrf, expected_session_id=None):
-    """A session something else already ended, for its own browser to sign out of. It gives no access to anything."""
+def ended_session(db, token, csrf, expected_session_id=None, *, support_only=False):
+    """Revoke a retained session for its own browser without granting it an actor, even for a closed organisation."""
     result = db.execute(_session_lookup(db, digest(token))).first() if token else None
     if result is None or expected_session_id not in (None, result.Session.id):
         return None
-    if result.Session.revoked:
-        require(bool(csrf) and secrets.compare_digest(result.Session.csrf_hash, digest(csrf)),
-                "CSRF_FAILED", "Refresh your session before saving", 403)
-        return result.Session
-    if result.Session.support_grant_id is None:
+    session = result.Session
+    if session.support_grant_id is None and (support_only or (not session.revoked and result.closed_at is None)):
         return None
-    require(bool(csrf) and secrets.compare_digest(result.Session.csrf_hash, digest(csrf)),
+    require(bool(csrf) and secrets.compare_digest(session.csrf_hash, digest(csrf)),
             "CSRF_FAILED", "Refresh your session before saving", 403)
-    try:
-        _support_roles(db, result.Session, result.Department, now())
-    except Problem as refused:
-        if refused.code != "SUPPORT_ENDED":
-            raise
-        revoke_session(result.Session, cleanup=False)
-        return result.Session
-    return None
+    if session.revoked:
+        return session
+    if result.closed_at is None:
+        try:
+            _support_roles(db, session, result.Department, now())
+        except Problem as refused:
+            if refused.code != "SUPPORT_ENDED":
+                raise
+        else:
+            return None
+    revoke_session(session, cleanup=False)
+    return session
 
 
 def _lock_idle_check(connection, department_id, session_id):

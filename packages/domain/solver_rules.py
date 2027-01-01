@@ -85,7 +85,9 @@ from .rule_serialization import stored_definition
 # 127: reserved engine tuple for PR #5372 after syncing origin/main.
 # 128: compile day pairing limits, weekday and slot rotation, conditional quota numbers and stepped supervision cadence.
 # 129: preserve unlocked bookings with typed reasons in Rebalance (#5344).
-COMPILER_VERSION = 'cp-sat-129'
+# 130: post-midnight hours stay counted on a dated quota line's last night (#4669).
+# 138: candidate evidence and choices use the duty revision's effective eligibility mode (#6243).
+COMPILER_VERSION = 'cp-sat-138'
 PLANNING_LIMITS = {'max_sessions': 1500, 'max_people': 500, 'max_period_days': 31}
 
 

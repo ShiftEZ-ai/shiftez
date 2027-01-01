@@ -6,7 +6,7 @@ import {describeDayEntry,openPlacesOf,awayWords,dayTone,type DayEntry} from './s
 import {couldWords,mustWords} from './fix_list.js';
 import {LEVEL_WORDS} from './issue_marker.js';
 import {dateMarks,dateMarkWords} from './date_sets.js';
-import {fixCount,dayNumber,weekdayOf,dayKeys,type LayoutBoard} from './schedule_layout.js';
+import {fixCount,dayNumber,weekdayOf,dayKeys,waitMark,type LayoutBoard} from './schedule_layout.js';
 import {checkOver,waitingWords} from './planner_logic.js';
 import {tag} from './planner_rules.js';
 import type {DateSetMarker} from './types.js';
@@ -38,10 +38,10 @@ export function yearDay(list:readonly DayEntry[],show:YearShow,away:number,unche
     // Sessions, as every other layout counts them; an older server says only how many findings there are.
     const n=sum(e=>(e.sessions_to_fix??Math.min(e.sessions,Math.max(e.errors,e.places_open_mandatory??0)))+(e.away?.to_fix??0));
     const errors=sum(e=>e.errors);  // of the day itself, on no session
-    return n?{tone:'bad',level:4,count:n,words:`${gone}${n} to fix${also}`}:errors?{tone:'bad',level:4,count:0,words:gone+mustWords(errors)+also}:unchecked&&(waits||!stale)?{tone:'unchecked',level:0,count:0,words:unknown}:open?{tone:'better',level:1,count:0,words:plural(open,'open place')+also}:sum(e=>e.warnings)?{tone:'better',level:1,count:0,words:couldWords(sum(e=>e.warnings))+also}:stale?{tone:'unchecked',level:0,count:0,words:'nothing to fix'+also}:issued?{tone:'published',level:0,count:0,words:''}:{tone:'ok',level:1,count:0,words:'nothing to fix'};
+    return n?{tone:'bad',level:4,count:n,words:`${gone}${n} to fix${also}`}:errors?{tone:'bad',level:4,count:0,words:gone+mustWords(errors)+also}:unchecked&&!stale&&!waits?{tone:'unchecked',level:0,count:0,words:unknown}:open?{tone:'better',level:1,count:0,words:plural(open,'open place')+also}:sum(e=>e.warnings)?{tone:'better',level:1,count:0,words:couldWords(sum(e=>e.warnings))+also}:waits?{tone:'unchecked',level:0,count:0,words:unknown}:stale?{tone:'unchecked',level:0,count:0,words:'nothing to fix'+also}:issued?{tone:'published',level:0,count:0,words:''}:{tone:'ok',level:1,count:0,words:'nothing to fix'};
   }
   const need=sum(e=>e.places_needed??0),have=sum(e=>e.away?.places_filled??e.places_filled??0);
-  if(!need)return {tone:unchecked?'unchecked':issued?'published':'ok',level:0,count:0,words:unchecked&&(waits||!stale)?unknown:gone+plural(sum(e=>e.sessions),'session')+also};
+  if(!need)return {tone:waits||unchecked?'unchecked':issued?'published':'ok',level:0,count:0,words:waits||unchecked&&!stale?unknown:gone+plural(sum(e=>e.sessions),'session')+also};
   const words=`${gone}${have} of ${need} places filled${also}`;
   return open||have<need?{tone:'short',level:Math.max(1,Math.min(4,Math.ceil((1-have/need)*4))),count:Math.max(open,need-have),words}:waits||stale?{tone:'unchecked',level:0,count:0,words}:issued?{tone:'published',level:0,count:0,words:absent?words:words+' when published'}:{tone:'ok',level:have>need?3:2,count:0,words};
 }
@@ -62,7 +62,7 @@ export function daySummary(data:YearDays,day:string,o:{drafts:readonly string[];
     ...(own.length?[el('h3',{},'Your duties'),el('ul',{class:'wl-day-list'},...own.map(d=>el('li',{},el('strong',{},String(d.name)),el('small',{},`${formatTime(d.start,o.zone)}–${formatTime(d.end,o.zone)}`))))]:[]),
     ...(list.length?[el('h3',{},list.length===1?'Rota':'Rotas'),el('ul',{class:'wl-day-list'},...list.map(e=>{const s=source(e),open=openPlacesOf(e);
       return el('li',{},el('strong',{},s.name,' ',badge(s.kind==='draft'?statusLabel(s.status||'draft'):'Published',s.kind==='draft'?'draft':'ok')),
-        el('small',{},[plural(e.sessions,e.duties?'duty':'session',e.duties?'duties':'sessions'),...(o.checks?[awayWords(e.away?.people??0),open?plural(open,'open place'):'',e.errors?mustWords(e.errors):'',e.warnings?couldWords(e.warnings):'',s.kind==='draft'&&!s.checked?'Not checked yet':'',e.sessions_waiting?waitingWords(e.sessions_waiting):s.stale?'From the last check':'']:[])].filter(Boolean).join(' · ')),
+        el('small',{},[plural(e.sessions,e.duties?'duty':'session',e.duties?'duties':'sessions'),...(o.checks?[awayWords(e.away?.people??0),open?plural(open,'open place'):'',e.errors?mustWords(e.errors):'',e.warnings?couldWords(e.warnings):'',s.kind==='draft'&&!s.checked?'Not checked yet':'',e.sessions_waiting?waitingWords(e.sessions_waiting,checkOver(e.source)):s.stale?'From the last check':'']:[])].filter(Boolean).join(' · ')),
         o.checks&&e.issue?el('small',{},e.issue):null);}))]:[emptyLine('Not planned')]),
     el('div',{class:'actions'},step('Open the week','week','secondary'),step('Open the day','day','secondary'))];
 }
@@ -75,9 +75,11 @@ export function yearLayout(host:HTMLElement,b:LayoutBoard,data:YearDays,o:YearOp
   const narrow=Array.from({length:7},(_,i)=>new Intl.DateTimeFormat('en-GB',{weekday:'narrow',timeZone:'UTC'}).format(new Date(Date.UTC(2024,0,1+(b.weekStart+i)%7))));
   const start=o.create?nextToPlan(months,m=>data.sources.some(s=>s.starts_on<=m+'-31'&&(s.in_force_until||s.ends_on)>m+'-01'),b.today):'';
   const swatch=(cls:string)=>el('span',{class:'wl-yswatch '+cls,'aria-hidden':'true'}),entry=(n:HTMLElement,k:string,cls:string,words:string,order:number)=>key.mark(n,'y:'+k,swatch(cls),words,LEGEND_ORDER.state+order);
-  const root=el('div',{class:'wl-year'});
+  const root=el('div',{class:'wl-year'}),anyWaiting=Object.values(data.days).some(l=>l.some(e=>!!e.sessions_waiting));
   for(const month of months){
     const days=daysOfMonth(month),fix=days.reduce((n,d)=>n+yearDay(numbers(d),'fix',0).count,0);
+    let waits=0,waitSource='';
+    for(const d of days)for(const e of numbers(d))if(e.sessions_waiting){waits+=e.sessions_waiting;if(!waitSource||checkOver(e.source))waitSource=e.source;}
     const rotas=data.sources.filter(s=>(s.kind==='published'||s.kind==='draft')&&s.starts_on<=days.at(-1)!&&(s.in_force_until||s.ends_on)>days[0]);
     const open=el('button',{type:'button',class:'wl-ym-name','aria-label':`${monthName(month)}, open the month`},monthName(month));
     open.addEventListener('click',()=>b.go(days.includes(b.today)?b.today:days[0],'month'));
@@ -92,7 +94,7 @@ export function yearLayout(host:HTMLElement,b:LayoutBoard,data:YearDays,o:YearOp
       nameByShown(cell,[formatDate(day,b.zone),day===b.today?'today':'',marks?.length?dateMarkWords(marks):'',planned,x.words].filter(Boolean).join(', '));
       if(x.tone==='bad')entry(cell,'bad','bad','Day with something to fix',0);
       else if(x.tone==='better')entry(cell,'better','better',`${LEVEL_WORDS.could} or open places`,0.05);
-      else if(x.tone==='unchecked')entry(cell,'unchecked','unchecked',data.sources.some(s=>s.stale)?'Changed since the last check':'Not checked yet',0.4);
+      else if(x.tone==='unchecked')entry(cell,'unchecked','unchecked',data.sources.some(s=>s.stale)||anyWaiting?'Changed since the last check':'Not checked yet',0.4);
       else if(x.tone==='published')entry(cell,'published','published','Published',0.25);
       else if(x.tone==='short')entry(cell,'short','short l3','Open places',0.1);
       else if(x.tone==='ok')entry(cell,'ok','ok l2',show==='fill'?'Filled':'Nothing to fix',0.2);
@@ -107,7 +109,7 @@ export function yearLayout(host:HTMLElement,b:LayoutBoard,data:YearDays,o:YearOp
       buttons.set(day,cell);grid.append(cell);
     }
     root.append(el('section',{class:'wl-ym'+(b.days.some(d=>d.startsWith(month))&&b.days.length<=31?' on':''),'aria-label':monthName(month)},
-      el('div',{class:'wl-ym-head'},open,state,el('span',{class:'grow'}),o.checks===false?null:fixCount(key,fix),month===start?withIcon(button('Rota',()=>o.create!(month+'-01'),'secondary small',{'aria-label':`New rota for ${monthName(month)}`}),'plus'):null),grid));
+      el('div',{class:'wl-ym-head'},open,state,el('span',{class:'grow'}),o.checks===false?null:fixCount(key,fix),o.checks!==false&&waits?waitMark({id:waitSource,validation:{stale_shift_ids:['_']}},key,waits):null,month===start?withIcon(button('Rota',()=>o.create!(month+'-01'),'secondary small',{'aria-label':`New rota for ${monthName(month)}`}),'plus'):null),grid));
   }
   dayKeys(root,buttons,b.weekStart,buttons.has(b.today)?b.today:b.days.find(d=>buttons.has(d))||everyDay[0],day=>{announce(day.slice(0,4));b.go(day,'month');});
   const choices=YEAR_SHOWS.filter(([k])=>k!=='away'?o.checks!==false||k==='fill':!!b.away);

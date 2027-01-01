@@ -599,6 +599,8 @@ def test_diagnostics_exports_write_safe_audit_entries_and_refusals_write_none(h,
     """Every format of both diagnostics export routes writes exactly one schedule.export audit event containing safe
     metadata only (no names or finding texts, and target omitted on private drafts). Refusals (401/403/404/409/429)
     write zero audit entries."""
+    from .test_export_role_format_matrix import _ensure_print_asset_url
+    _ensure_print_asset_url(monkeypatch)
     secret_person = "Synthetic Secret Audit Person"
     secret_finding = "SECRET-FINDING-TEXT-NEVER-IN-AUDIT"
     with transaction(h.app.state.engine, write=True) as db:
@@ -642,6 +644,9 @@ def test_diagnostics_exports_write_safe_audit_entries_and_refusals_write_none(h,
         assert ev.target_id == shared["id"]
         assert ev.detail["format"] == fmt
         assert ev.detail["personal"] is False
+        assert ev.detail["target_scope"] == "department"
+        if fmt == "csv":
+            assert ev.detail["row_count"] == len(_parse_diagnostics_csv(r.content)[1])
         assert ev.detail["filters"] == {"level": "must", "sort": "new"}
         blob = json.dumps({"reason": ev.reason, "detail": ev.detail})
         assert secret_person not in blob and secret_finding not in blob
@@ -672,6 +677,7 @@ def test_diagnostics_exports_write_safe_audit_entries_and_refusals_write_none(h,
             assert ev.target_id == pub_id
             assert ev.detail["format"] == fmt
             assert ev.detail["personal"] is expected_personal
+            assert ev.detail["target_scope"] == ("personal" if expected_personal else "department")
             assert ev.detail["filters"] == {"level": "could"}
             blob = json.dumps({"reason": ev.reason, "detail": ev.detail})
             assert secret_person not in blob and secret_finding not in blob

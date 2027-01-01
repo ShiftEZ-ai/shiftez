@@ -106,7 +106,7 @@
 .wb-schedule .people-grid :is(.pg-hours,.pg-tot).over{color:inherit}
 .wg-tot{flex:1 1 0;min-width:0;display:flex;flex-direction:column;justify-content:center;gap:var(--space-1);padding:var(--space-1) var(--space-1-5);border:0;border-radius:0;background:none;color:inherit;font:inherit;text-align:end;cursor:pointer}
 .wg-tot+.wg-tot{border-inline-start:1px solid var(--line-soft)}
-.wg-tot:is(:hover,[aria-expanded=true]){background:var(--hover)}
+.wg-tot:is(:hover,[aria-expanded=true]){background:var(--hover)}:is(.wg-tot,button.wg-toth):focus-visible{outline-offset:-2px}
 .wg-tot>span{display:flex;align-items:center;justify-content:flex-end;gap:var(--space-0-5);white-space:nowrap}
 .wg-tot>span>svg{width:12px;height:12px}
 .wg-tot.over>span{color:var(--warn-text);font-weight:600}
@@ -115,8 +115,6 @@
 .wb-schedule .people-grid.wg-loads .pg-hours:has(>.wg-tot),.wg-loads .wg-toth{display:grid;grid-template-columns:var(--wg-each)}
 button.wg-toth{cursor:pointer}button.wg-toth:hover{background:var(--hover);color:var(--ink)}
 .wg-toth>span{flex:1 1 0;min-width:0;align-self:center;padding-inline:var(--space-0-5) var(--space-1-5);overflow-wrap:anywhere;text-align:end}
-.ld-all{--duty:var(--accent)}
-.ld+.ld,.ld>.ld{padding-block-start:var(--space-2);border-block-start:1px solid var(--line)}
 .ld-tip{padding:var(--space-3)}
 .ld-panel{display:grid;gap:var(--space-2-5);padding:var(--space-3)}
 .ld-acts{display:flex;gap:var(--space-2)}.ld-acts>*{flex:1}

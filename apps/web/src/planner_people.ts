@@ -435,9 +435,9 @@ export function peopleTimeline(ctx:Context,data:WorkspaceData,visible:Row[],hook
             'aria-label':label,title:match?label:undefined},
             ...(dressed?[]:[over?icon('alert'):null,q&&match?.period?el('small',{},'Rota quota '):null,
             el('span',{},mine.length||q?totalText(t.key,n,q?.amount):'—'),bar]));
-          const counted=(now:number)=>loadButton(personLoad(t.key,now,mine,{zone,src,services:ctx.catalogues.services||[],match}),mostOf(t.key),fullNameOf(person),()=>openDetails({kind:'person',id:person.id}));
-          if(dressed){const own=match?.row&&match.period?(t.key==='hours'?hoursIn(person.id):totalCount(t.key,mine,zone,src.times)):n;cell.removeAttribute('title');cell.removeAttribute('aria-label');cell.append(counted(own));
-            if(t.key==='hours')redrawHours.set(cell,now=>cell.replaceChildren(counted(now-n+own)));}
+          const counted=(now:number,drawn:number)=>loadButton(personLoad(t.key,now,mine,{zone,src,services:ctx.catalogues.services||[],match,drawn,stale:old.size>0}),mostOf(t.key),fullNameOf(person),()=>openDetails({kind:'person',id:person.id}));
+          if(dressed){const own=q?(t.key==='hours'?hoursIn(person.id):totalCount(t.key,mine,zone,src.times)):n;cell.removeAttribute('title');cell.removeAttribute('aria-label');cell.append(counted(own,own));
+            if(t.key==='hours')redrawHours.set(cell,now=>cell.replaceChildren(counted(now-n+own,own)));}
           if(over)key.mark(cell,'over',el('span',{class:'pg-tot-key','aria-hidden':'true'},icon('alert'),el('span',{class:'pg-bar over lg-bar'},el('span',{}))),'Over target');
           row.append(cell);
         }

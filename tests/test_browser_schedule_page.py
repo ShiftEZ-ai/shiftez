@@ -862,48 +862,110 @@ def test_the_last_column_counts_what_is_asked(browser, client_modules, tmp_path)
     assert page.faults == []
 
 
+MONTH = '1–31 Dec 2026'
+
+
+def bar_of(page, who):
+    return row_of(page, who).locator('xpath=following-sibling::*[contains(@class,"load")][1]')
+
+
 def test_the_bar_says_what_it_stands_for_and_is_drawn_as_asked(browser, client_modules, tmp_path):
     """Its card on hover and kept by a press: how much of the target, what is left or over, each duty, and what lowered it."""
     data, _ = halved()
-    who = sorted({p['person_id'] for x in data['sessions'] for p in x['participants']})
-    targets = [{'person_id': who[0], 'have': 30, 'amount': 36, 'period': '1–31 Dec 2026', 'full': 48, 'note': 'Reduced from 48 · 18 of 24 days'},
-               {'person_id': who[1], 'have': 50, 'amount': 40, 'period': '1–31 Dec 2026'}, {'person_id': who[2], 'have': 900, 'amount': 1000, 'period': '1 Nov – 31 Dec 2026'}]
+    targets = [{'person_id': 'p018', 'have': 204, 'amount': 216, 'period': MONTH, 'full': 288, 'note': 'Reduced from 288 · 18 of 24 days'},
+               {'person_id': 'p021', 'have': 279, 'amount': 270, 'period': MONTH}]
     url, _ = made(client_modules, tmp_path, data, targets=targets)
     context, page = read_page(browser, url)
     try:
         view_as(page, 'People', 'Month')
-        bars = page.locator('.g.staff > .load')
-        under, over = bars.filter(has_text='30 / 36'), bars.filter(has_text='50 / 40')
-        expect(under).to_have_count(1)
+        bars, under, over = page.locator('.g.staff > .load'), bar_of(page, 'Person 018'), bar_of(page, 'Person 021')
+        expect(under).to_have_text('204 / 216')
         expect(over.locator('b.over svg')).to_have_count(1)
         under.hover()
         card = page.get_by_role('tooltip')
-        expect(card.locator('.ld-top')).to_have_text('30of 36 h6 h left')
-        expect(card.locator('p')).to_have_text('Reduced from 48 · 18 of 24 days')
-        expect(card.locator('.ld-key > span').first).to_be_visible()
-        # What was taken off is hatched after the target.
+        expect(card.locator('.ld-of')).to_have_text(f'Hours · {MONTH} · 51 duties')
+        expect(card.locator('.ld-top')).to_have_text('204of 216 h12 h left')
+        expect(card.locator('p')).to_have_text('Reduced from 288 · 18 of 24 days')
+        # The target is of these very duties: they fill its bar. What was taken off is hatched after it.
+        expect(card.locator('.ld-key > b')).to_have_text(['124 h', '80 h'])
         expect(card.locator('.mix > s:not(.past)')).to_have_count(1)
-        # Hours the file does not hold are never painted as the duties it has.
-        bars.filter(has_text='900 / 1000').hover()
-        expect(card.locator('.ld-key > span').first).to_have_text('Not shown here')
         under.get_by_role('button').click()
         window = page.get_by_role('dialog')
-        expect(window.locator('.ld-top')).to_have_text('30of 36 h6 h left')
+        expect(window.locator('.ld-top')).to_have_text('204of 216 h12 h left')
         window.get_by_role('button', name=re.compile('^Open Person')).click()
         expect(window.locator('.cal')).to_be_visible()
-        expect(window.locator('.ld p')).to_have_text('Reduced from 48 · 18 of 24 days')
+        expect(window.locator('.ld p')).to_have_text('Reduced from 288 · 18 of 24 days')
         page.keyboard.press('Escape')
         # The head opens all there is to choose of the column.
         page.locator('.h.c9 .sorter').click()
         choose_in(page, 'Number', 'Left')
         page.keyboard.press('Escape')
-        assert sorted(x for x in bars.all_inner_texts() if 'left' in x or 'over' in x) == ['10 over', '100 left', '6 left']
+        expect(under).to_have_text('12 left')
+        expect(over).to_have_text('9 over')
         chosen(page, Show_as='Bar')
         assert set(bars.all_inner_texts()) <= {'', '0'} and bars.locator('.mix').count() > 1
         chosen(page, Show_as='Number')
         expect(bars.locator('.mix')).to_have_count(0)
         page.reload()
         expect(bars.locator('.mix')).to_have_count(0)
+    finally:
+        context.close()
+    assert page.faults == []
+
+
+def test_a_target_of_other_work_never_reads_as_the_duties_shown(browser, client_modules, tmp_path):
+    """A target of some duties only, or of days the file does not hold, keeps the check's own hours; the duties shown stand apart."""
+    data, _ = halved()
+    targets = [{'person_id': 'p018', 'have': 30, 'amount': 36, 'period': MONTH, 'some': True}, {'person_id': 'p019', 'have': 900, 'amount': 1000, 'period': '1 Nov – 31 Dec 2026'},
+               # Of some duties only: the same number is still not proof that it is these.
+               {'person_id': 'p021', 'have': 279, 'amount': 270, 'period': MONTH, 'some': True}]
+    url, _ = made(client_modules, tmp_path, data, targets=targets)
+    context, page = read_page(browser, url)
+    try:
+        view_as(page, 'People', 'Month')
+        for who, row, top, shown in (('Person 018', '30 / 36', '30of 36 h6 h left', '204h'), ('Person 019', '900 / 1000', '900of 1000 h100 h left', '245h'), ('Person 021', '279 / 270', '279of 270 h9 h over', '279h')):
+            expect(bar_of(page, who)).to_have_text(row)
+            assert 'Shown here: ' in bar_of(page, who).get_by_role('button').get_attribute('aria-label')
+            bar_of(page, who).hover()
+            card = page.get_by_role('tooltip').locator(':scope > .ld')
+
+            def apart(at, top=top, shown=shown):
+                expect(at.locator(':scope > .ld-top')).to_have_text(top)
+                expect(at.locator(':scope > .ld-key')).to_have_count(0)  # no duty is said to be in the target
+                expect(at.locator(':scope > .mix > i')).to_have_count(1)
+                expect(at.locator(':scope > .ld > .ld-of')).to_contain_text('Shown here · ')
+                expect(at.locator(':scope > .ld > .ld-top')).to_have_text(shown)
+                expect(at.locator(':scope > .ld > .ld-key')).to_have_count(1)
+            apart(card)
+            row_of(page, who).click()
+            apart(page.get_by_role('dialog').locator('.sec > .ld'))
+            page.keyboard.press('Escape')
+    finally:
+        context.close()
+    assert page.faults == []
+
+
+def test_without_hours_nobody_is_said_to_work_none(browser, client_modules, tmp_path):
+    """Hours left out of the file: a target says its own, and whoever has none has their duties counted, never nought hours."""
+    data, _ = halved()
+    parts = ['title', 'period', 'status', 'duty', 'service', 'time', 'people', 'targets']
+    url, _ = made(client_modules, tmp_path, data, parts=parts, targets=[{'person_id': 'p018', 'have': 204, 'amount': 216, 'period': MONTH}])
+    context, page = read_page(browser, url)
+    try:
+        assert not [x for x in held_by(tmp_path / 'page.html')['sessions'] if 'h' in x]
+        view_as(page, 'People', 'Month')
+        chosen(page, Count='Hours')
+        for who, row, cards in (('Person 018', '204 / 216', ['Hours · ' + MONTH, 'Duties']), ('Person 021', '—', ['Duties'])):
+            expect(bar_of(page, who)).to_have_text(row)
+            bar_of(page, who).hover()
+            expect(page.get_by_role('tooltip').locator('.ld-of')).to_have_text(cards)
+            expect(page.get_by_role('tooltip').locator('.ld-top > b').last).to_have_text('51' if who == 'Person 018' else '31')
+            row_of(page, who).click()
+            expect(page.get_by_role('dialog').locator('.ld-of')).to_have_text(cards)
+            expect(page.get_by_role('dialog')).not_to_contain_text('0 h')
+            page.keyboard.press('Escape')
+        expect(bar_of(page, 'Person 021').locator('.mix')).to_have_count(0)
+        assert 'Hours: not known, Duties: 31' in bar_of(page, 'Person 021').get_by_role('button').get_attribute('aria-label')
     finally:
         context.close()
     assert page.faults == []

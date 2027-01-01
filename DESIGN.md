@@ -1722,7 +1722,9 @@ and a desktop window narrowed below it gets the same rule at once.
   - What somebody works is one bar, here and at the end of a person's row in the Schedule (`load_bar.ts`, `load_bar.css`): pieces in their
     duties' colours, a line at the target, hatched where it is past it. It is a button: on hover a card says how much of what, what is left or
     over, and each duty; a press keeps the card and leads to the person. The head of the column chooses what is counted, bar, number or both,
-    and what the number says. A target the check lowered says from how much and for how many days (`targetNote`), never why.
+    and what the number says. A target the check lowered says from how much and for how many days (`targetNote`), never why. A target keeps the
+    check's own hours: the duties shown fill its bar only where it is of every duty (`countsEvery`) and the two come to the same, and stand apart
+    from it otherwise. Where the file has no hours, nobody is said to work none.
   - Columns are as wide as whole days allow: none stands cut at the edge, and nothing spills out of its box at any width.
   - The key opens beside the schedule, only with what is drawn, and says when the file was made; paper has it at the end.
   - Icons are the Schedule's (`wb_icons.ts`), colours and sizes its tokens, and role marks the department's own registry (`legendMark`),

@@ -2,8 +2,8 @@
  *  exported page), its card on hover, and the same card kept open by a press. Counts and targets come from planner_totals.ts. */
 import {el,hoverCard,icon,labelOf,opens,popover} from './dom.js';
 import {dutyColour,weekView} from './week_state.js';
-import {alsoPast,quotaOver,totalCount,totalName,type QuotaMatch,type TotalSource} from './planner_totals.js';
-import {loadBar,loadCard,loadNumber,loadText,loadWords,targetNote,type LoadPart,type LoadTarget,type PersonLoad} from './load_bar.js';
+import {alsoPast,countsEvery,quotaOver,totalCount,totalName,type QuotaMatch,type TotalSource} from './planner_totals.js';
+import {loadBar,loadCard,loadNumber,loadText,loadWords,targetNote,undivided,type LoadPart,type LoadTarget,type PersonLoad} from './load_bar.js';
 import {wbButton} from './wb_controls.js';
 import type {QuotaRow} from './quotas.js';
 import type {Row} from './types.js';
@@ -18,17 +18,21 @@ function partsOf(key:string,duties:readonly Duty[],zone:string,src:TotalSource,s
 const targetOf=(row:QuotaRow,over:boolean,m:QuotaMatch):LoadTarget=>{const {note,full}=targetNote(row),also=alsoPast(row.actual,m.also).replace(/^, /,'');
   return {amount:row.amount,over,...(m.period?{period:m.period}:{}),...(full?{full}:{}),...(note||also?{note:[note,also].filter(Boolean).join(' · ')}:{})};};
 
-/** `n`: the count over the days shown. A quota for those days is the bar's target; one for the whole rota stands under it in the
- *  card, with the rota's own count, for the two are not of the same days. */
-export function personLoad(key:string,n:number,duties:readonly Duty[],o:{zone:string;src:TotalSource;services:readonly Row[];match?:QuotaMatch}):{load:PersonLoad;over:boolean}{
-  const m=o.match,row=m?.row,name=totalName(key,o.src),unit=key==='hours'?'h':'',over=!!m?.over||quotaOver(row,m?.period?undefined:n),parts=partsOf(key,duties,o.zone,o.src,o.services);
-  return {over,load:{name,unit,have:n,parts,...(row&&!m!.period?{target:targetOf(row,over,m!)}:{}),
-    ...(row&&m!.period?{whole:{name:'Rota',unit,have:row.actual,parts:[{words:'',hue:'ld-all',n:1}],target:targetOf(row,over,m!)}}:{})}};}
+/** `n`: the count over the days shown; `drawn`: what it was when the check was read (a run going live moves it). A quota for those
+ *  days is the bar's target where it counts the same work. One that counts some of it, or that the check counted otherwise, keeps
+ *  the check's own pair of numbers, and the duties shown stand beside it; so does one for the whole rota. */
+export function personLoad(key:string,n:number,duties:readonly Duty[],o:{zone:string;src:TotalSource;services:readonly Row[];match?:QuotaMatch;drawn?:number;/** The draft moved on since its check. */stale?:boolean}):{load:PersonLoad;over:boolean}{
+  const m=o.match,row=m?.row,name=totalName(key,o.src),unit=key==='hours'?'h':'',parts=partsOf(key,duties,o.zone,o.src,o.services),shown:PersonLoad={name,unit,have:n,parts};
+  if(!row)return {over:!!m?.over,load:shown};
+  const same=!m!.period&&countsEvery(row)&&(!!o.stale||Math.abs(row.actual-(o.drawn??n))<.05),over=!!m!.over||quotaOver(row,same?n:undefined),target=targetOf(row,over,m!);
+  if(same)return {over,load:{...shown,target}};
+  const pair:PersonLoad={name:m!.period?'Rota':name,unit,have:row.actual,parts:undivided(),target};
+  return {over,load:m!.period?{...shown,also:pair}:{...pair,also:{...shown,name:'Shown here'}}};}
 
 /** One total of a person. `most`: the largest beside it, which a bar without a target is drawn against. */
 export function loadButton({load,over}:{load:PersonLoad;over:boolean},most:number,who:string,open:()=>void):HTMLElement{
   const look=weekView.look?.load,form=look?.form||'both',bare=!load.have&&!load.target,card=()=>loadCard(el,load);
-  const b=el('button',{type:'button',class:'wg-tot'+(over?' over':''),'aria-label':`${who}, ${loadWords(load)}${load.whole?', '+loadWords(load.whole):''}${over&&!load.target?.over?' · over target':''}`},
+  const b=el('button',{type:'button',class:'wg-tot'+(over?' over':''),'aria-label':`${who}, ${loadWords(load)}${over&&!load.target?.over&&!load.also?.target?.over?' · over target':''}`},
     form==='bar'&&!bare?null:el('span',{},over?icon('alert'):null,loadText(load,look?.number||'of')),form==='number'||bare?null:loadBar(el,load,most));
   opens(b,'dialog'); hoverCard(b,()=>[card()],280,{cls:'ld-tip'});
   b.addEventListener('click',e=>{e.stopPropagation();popover(b,(panel,close)=>{const go=(words:string,i:'user'|'gauge',act:()=>void)=>wbButton(words,i,()=>{close();act();});

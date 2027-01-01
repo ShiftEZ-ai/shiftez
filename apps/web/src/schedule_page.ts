@@ -6,7 +6,7 @@ import type {PageData,PageSession,PageSeat,PageSpan} from './page_data.js';
 import {csvText} from './csv_text.js';
 import {wbIcon,type WbIcon} from './wb_icons.js';
 import {markOf,plainWords,readyViews} from './ready_views.js';
-import {LOAD_FORMS,LOAD_NUMBERS,loadBar,loadCard,loadNumber,loadText,loadWords,type LoadForm,type LoadNumber,type LoadPart,type PersonLoad} from './load_bar.js';
+import {LOAD_FORMS,LOAD_NUMBERS,loadBar,loadCard,loadNumber,loadText,loadWords,undivided,type LoadForm,type LoadNumber,type LoadPart,type PersonLoad} from './load_bar.js';
 
 type Kid=Node|string|number|null|undefined|false|Kid[];
 type View='grid'|'staff'|'cover';
@@ -323,12 +323,15 @@ const counted=(who:Who,ds?:Set<number>)=>dutiesOf(who).filter(({s,w})=>s.x!=='cl
 function partsOf(mine:Duty[],by:(x:Duty)=>[string,string?],hue_:(x:Duty)=>string,n:(x:Duty)=>number,says:(n:number)=>string):LoadPart[]{
   const m=new Map<string,LoadPart&{times:number}>();for(const x of mine){const [words,note]=by(x);if(!words)continue;const k=words+'|'+(note||''),p=m.get(k)||{words,...(note?{note}:{}),hue:hue_(x),n:0,times:0};p.n+=n(x);p.times++;m.set(k,p);}
   return [...m.values()].map(p=>({...p,says:says(p.n)}));}
-const hueAt=(x:Duty)=>hue(x.s,x.w),byDuty=(x:Duty):[string,string?]=>[duty(x.s),service(x.s)],timesOf=(l:PersonLoad)=>l.parts.reduce((a,x)=>a+(x.times||0),0);
-/** Somebody's hours over the days asked for, against their target where the page has one. */
-function loadOf(who:Who,ds?:Set<number>):PersonLoad{const goal=goalOf.get(who.p),parts=partsOf(counted(who,D.goal?undefined:ds),byDuty,hueAt,x=>has.hours?hoursOf(x.s,x.w):1,n=>has.hours?loadNumber(n)+' h':''),rest=goal&&has.hours?goal[1]-parts.reduce((a,x)=>a+x.n,0):0;
-  // The check counts the whole rota: what this file does not hold is a part of its own, never one of the duties it has.
-  if(rest>.05)parts.push({words:'Not shown here',hue:'slate',n:rest,says:loadNumber(rest)+' h'});
-  return {name:'Hours',unit:'h',have:goal?goal[1]:has.hours?parts.reduce((a,x)=>a+x.n,0):0,parts,...(goal?{target:{amount:goal[2],over:goal[1]-goal[2]>1e-9,period:goal[3],...(goal[4]?{note:goal[4]}:{}),...(goal[5]?{full:goal[5]}:{})}}:{})};}
+const hueAt=(x:Duty)=>hue(x.s,x.w),byDuty=(x:Duty):[string,string?]=>[duty(x.s),service(x.s)],timesOf=(l:PersonLoad)=>(l.also||l).parts.reduce((a,x)=>a+(x.times||0),0);
+/** Somebody's hours over the days asked for, against their target where the page has one. The check counts a target's hours itself: they
+ *  are these duties' only where the target is of every duty and the two come to the same. Otherwise each stands on its own. Where the
+ *  page has no hours, only a target says any: whoever has none has their duties counted, never nought hours. */
+function loadOf(who:Who,ds?:Set<number>):PersonLoad{const goal=goalOf.get(who.p),mine=counted(who,D.goal?undefined:ds),parts=partsOf(mine,byDuty,hueAt,x=>has.hours?hoursOf(x.s,x.w):1,n=>has.hours?loadNumber(n)+' h':''),sum=parts.reduce((a,x)=>a+x.n,0);
+  const shown:PersonLoad=has.hours?{name:'Hours',unit:'h',have:sum,parts}:{name:'Duties',unit:'',have:mine.length,parts};
+  if(!goal)return has.hours?shown:{name:'Hours',unit:'h',have:0,parts:[],unknown:true,also:shown};
+  const {note,full,some}=goal[4]||{},target={amount:goal[2],over:goal[1]-goal[2]>1e-9,period:goal[3],...(note?{note}:{}),...(full?{full}:{})},same=has.hours&&!some&&Math.abs(sum-goal[1])<.05;
+  return {name:'Hours',unit:'h',have:goal[1],target,...(same?{parts}:{parts:undivided(),also:has.hours?{...shown,name:'Shown here'}:shown})};}
 /** What the last column counts of a person over the days asked for: a part for each duty, or its two kinds. */
 function sideOf(who:Who,ds:Set<number>):PersonLoad{const kind=SIDES.find(x=>x.key===U.side)||SIDES[1],two=kind.two?.();
   if(kind.key==='hours')return loadOf(who,ds);
@@ -340,7 +343,7 @@ function sideOf(who:Who,ds:Set<number>):PersonLoad{const kind=SIDES.find(x=>x.ke
 const twinOf=(l:PersonLoad)=>l.parts[0]?.hue==='one'?l.parts[0].n:0,isTwin=()=>!!SIDES.find(x=>x.key===U.side)?.two;
 const figures_=(l:PersonLoad):Kid[]=>isTwin()?l.parts.map(p=>el('b',{class:p.hue},p.says)):[el('b',{class:l.target?.over?'over':undefined},l.target?.over?icon('warn'):null,loadText(l,U.num))];
 /** A bar with nothing in it says its figure. */
-const drawnLoad=(l:PersonLoad,most:number,joined=false):Kid[]=>{const bare=!l.have&&!l.target,says=U.bar==='bar'&&!bare?null:figures_(l);return [U.bar==='number'||U.bar==='bar'&&bare?null:loadBar(el,l,most),says&&joined?el('span',{},says):says];};
+const drawnLoad=(l:PersonLoad,most:number,joined=false):Kid[]=>{const bare=!l.have&&!l.target,says=U.bar==='bar'&&!bare?null:figures_(l);return [U.bar==='number'||bare&&(U.bar==='bar'||l.unknown)?null:loadBar(el,l,most),says&&joined?el('span',{},says):says];};
 /** Its head: what is counted, one word or two, each beside its colour; it opens all there is to choose of the column. */
 const sideHead=():Kid=>{const kind=SIDES.find(x=>x.key===U.side)||SIDES[1],two=kind.two?.(),[r]=U.sorts.staff,by=U.side==='hours'?'hours':'side',on=r?.by===by;return el('button',{type:'button',class:'sorter'+(on?' on':''),'aria-haspopup':'dialog','data-tip':'Count, look and order',on:{click:(e:Event)=>openPanel('last',e.currentTarget as HTMLElement)}},two?[two[0],two[1]].map((w,i)=>el('span',{class:'twin'},el('i',{class:i?'two':'one'}),w)):kind.label,icon(on&&!r.desc?'up':'down'));};
 interface Team{k:string;sub:string;ps:Who[];/** People in the whole group. */n:number;/** The group is a supervision team and its supervisor heads the rows: their name is not said above them again. */led:boolean}

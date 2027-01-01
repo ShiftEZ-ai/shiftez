@@ -121,7 +121,7 @@ def test_the_file_is_closed_and_runs_only_its_own_program(client_modules):
     assert policy == f"default-src 'none'; script-src 'sha256-{digest}'; style-src 'unsafe-inline'; font-src data:; base-uri 'none'; form-action 'none'"
     assert re.findall(r'(?m)^\s*import\b.*| import\(', program) == ["import { csvText } from './csv_text.js';", "import { wbIcon } from './wb_icons.js';",
                                                                          "import { markOf, plainWords, readyViews } from './ready_views.js';",
-                                                                         "import { LOAD_FORMS, LOAD_NUMBERS, loadBar, loadCard, loadNumber, loadText, loadWords } from './load_bar.js';"]  # the build takes them in
+                                                                         "import { LOAD_FORMS, LOAD_NUMBERS, loadBar, loadCard, loadNumber, loadText, loadWords, undivided } from './load_bar.js';"]  # the build takes them in
     assert not re.search(r'innerHTML|outerHTML|insertAdjacentHTML|document\.write|\beval\b|new Function|\bfetch\b|XMLHttpRequest|WebSocket|sendBeacon|\.src\s*=|importScripts', program)
     assert [u for u in re.findall(r'https?://[^\s"\'`<>)]+', file) if u != 'http://www.w3.org/2000/svg'] == []
     assert out['holds']['counts'] == ['1 person', '1 session', '1 day'] and 'names' in out['holds']['holds']

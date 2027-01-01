@@ -130,3 +130,20 @@ def test_a_hidden_rank_stays_away_on_screen_and_on_paper(client_modules):
     assert got['open'] == [160, ['Junior', 'Senior']], got['open']
     for where in ('screen', 'paper'):  # p002 is on duty with p001, everybody else has none
         assert got[where] == {'people': ['p001'], 'groups': ['Senior']}, (where, got[where])
+
+
+def test_a_quota_of_other_work_never_reads_as_the_duties_shown(client_modules):
+    """Two duties of four hours. A quota of every duty is set against them; one of some duties, or that the check counted otherwise,
+    keeps the check's own pair, and the duties shown stand apart."""
+    got = _run_node(client_modules, SETUP + """
+      // A scope as the check writes one that limits nothing.
+      const whole={person_ids:['p002'],category_id:null,service_ids:[],location_id:null,weekdays:[0,1,2,3,4,5,6],start_time:'00:00',end_time:'24:00',conditions:null};
+      const row=(more)=>({policy_id:'q',person_id:'p002',metric:'scheduled_hours',comparison:'maximum',amount:6,actual:8,status:'above_maximum',starts_on:days[0],ends_on:'2026-10-07',assignment_type_ids:[],participation:[],scope:whole,...more});
+      const says=more=>{data.workspace.validation.quota_report={rows:[row(more)]};const b=draw().querySelector('.pg-row[data-row-person="p002"]').querySelectorAll('.wg-tot')[1];return [b.textContent.trim(),b.getAttribute('aria-label').split('Hours: ')[1],b.classList.contains('over')];};
+      const only=field=>({scope:{...whole,conditions:{match:'all',conditions:[{field,op:'any',values:['x']}]}}});
+      return {every:says({}),rank:says(only('category_ids')),clinic:says({...only('service_ids'),actual:4,status:'met'}),place:says({scope:{...whole,location_id:'l'},actual:4,status:'met'}),days:says({scope:{...whole,weekdays:[0]},actual:4,status:'met'}),morning:says({scope:{...whole,end_time:'12:00'},actual:4,status:'met'}),
+        kind:says({participation:['lead'],actual:4,status:'met'}),same:says(only('service_ids')),outside:says({actual:12})};""")
+    of_all, apart = ['8 / 6', '8 h of 6 · 2 h over', True], ['4 / 6', '4 h of 6 · 2 h left, Shown here: 8 h', False]
+    assert got['every'] == got['rank'] == of_all, got
+    assert got['clinic'] == got['place'] == got['kind'] == got['days'] == got['morning'] == apart, got
+    assert got['same'] == ['8 / 6', '8 h of 6 · 2 h over, Shown here: 8 h', True] and got['outside'] == ['12 / 6', '12 h of 6 · 6 h over, Shown here: 8 h', True], got

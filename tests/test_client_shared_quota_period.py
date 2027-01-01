@@ -355,3 +355,38 @@ def test_an_exported_target_says_when_it_is_of_some_duties_only(client_modules, 
     assert row['overtime'] == overtime
     target = run(client_modules, "t.pageTarget(i.row.person_id,i.row,'Own period')", {'row': row})
     assert target == {'person_id': P, 'have': row['actual'], 'amount': row['amount'], 'period': 'Own period', 'some': some}
+
+
+def test_two_changes_of_own_limit_need_a_whole_week_rule(client_modules):
+    def change(name, amount):
+        lines = [line(name + str(n), {'max': n}, span, named(P), **block('duties', 'week'))
+                 for n, span in [(amount, (None, 3)), (amount + 2, (3, None))]]
+        return {**rule(*lines), 'id': uid(name), 'name': name}
+
+    cases, expected = [], []
+    for worked, without, with_whole in [
+        ([], None, [[0, 7], False]),
+        (WORKED, None, [[4, 7], False]),
+        (list(range(6)), [None, True], [None, True]),  # Six duties break alpha's five.
+    ]:
+        report = rows_of([change('alpha', 3), change('beta', 4)], worked=worked)
+        whole = rows_of([rule(line('whole', {'max': 7}, **block('duties', 'week')))], worked=worked)
+        assert len(report['rows']) == 10
+        if worked == WORKED:
+            assert sorted((r['actual'], r['amount']) for r in report['rows'] if r['starts_on'] == on(0)) == [
+                (2, 3), (2, 4), (4, 5), (4, 6)]
+        for order in (1, -1):
+            for extra, want in (([], without), (whole['rows'], with_whole)):
+                cases.append(case(None, 'duties', rows=report['rows'][::order] + extra))
+                expected.append(want)
+    # Abort a cycle by counted work, independently of the machine's speed.
+    got = run(client_modules, """i.cases.map(c=>{
+      let reads=0;
+      const rows=c.rows.map(r=>({...r,get person_id(){
+        if(++reads>10*c.rows.length)throw Error('repeated quota scan');
+        return r.person_id;
+      }}));
+      const m=t.indexQuotas(rows,c.days,c.rota)(c.person,c.key);
+      return m?[m.row?[m.row.actual,m.row.amount]:null,!!m.over]:null;
+    })""", {'cases': cases})
+    assert got == expected

@@ -92,26 +92,46 @@ export function indexQuotas(rows:readonly QuotaRow[],days:readonly string[],rota
     const period=exact||part?'':(rotaPeriod||=dayRange(row.starts_on,lastIncludedDate(row.ends_on)));
     measures.set(key,over?{period,over,rank}:{row,period,rank});
   }
-  for(const measures of byPerson.values())for(const [key,m] of measures){
-    const row=m.row;if(!row||row.comparison==='minimum')continue;
+  /** A split without a breach leaves the total free for another rule. */
+  const finish=(m:QuotaMatch,key:string)=>{
+    const row=m.row;if(!row||row.comparison==='minimum')return true;
     const beside=ofRule(row).filter(r=>r.comparison===row.comparison&&quotaMeasure(r)===key&&r.starts_on===row.starts_on&&r.ends_on===row.ends_on);
     // Everybody's number counts only its own days where a person's own begins or ends inside the period.
     const ownLine=Array.isArray(row.scope?.person_ids)&&row.scope.person_ids.length>0;
     const ownLines=beside.filter(r=>Array.isArray(r.scope?.person_ids)&&r.scope.person_ids.length>0);
     const distinctOwnLines=new Set(ownLines.map(r=>r.line_id)).size>1;
     const split=ownLine&&distinctOwnLines&&ownLines.some(r=>
-      r.amount<row.amount&&!same(r,row) || row.actual===0&&r.amount>row.amount);
+      r.amount<row.amount&&!same(r,row) || row.actual===0&&r.amount!==row.amount);
     const brokenPart=quotaOver(row)&&beside.some(r=>!same(r,row)&&(r.actual>row.actual||r.actual===0&&ownLine&&Array.isArray(r.scope?.person_ids)&&r.scope.person_ids.length>0));
     if(split||brokenPart){
-      if(m.over||quotaOver(row)){delete m.row;m.over=true;}else measures.delete(key);
-      if(!m.over&&!quotaOver(row)){
-        const fallback=rows.find(r=>r.person_id===row.person_id&&r.policy_id!==row.policy_id&&quotaMeasure(r)===key
-          &&r.starts_on===first&&r.ends_on===until&&!quotaOver(r));
-        if(fallback)measures.set(key,{row:fallback,period:m.period,rank:m.rank});
-      }
-      continue;
+      if(!quotaOver(row))return false;
+      delete m.row;m.over=true;
+    }else m.also=[...new Set(beside.filter(r=>r.amount>row.amount&&same(r,row)&&!settled(r)).map(r=>r.amount))].sort((a,b)=>a-b);
+    return true;
+  };
+  const pending=new Map<QuotaMatch,Map<string,QuotaRow>>();
+  for(const measures of byPerson.values())for(const [key,m] of measures){
+    if(!finish(m,key))pending.set(m,new Map());
+  }
+  // One pass for all split totals. Try each other rule once, in report order, with its own best count.
+  if(pending.size)for(const row of rows){
+    if(row.starts_on!==first||row.ends_on!==until||quotaOver(row))continue;
+    const m=lookup(row.person_id,quotaMeasure(row));
+    if(!m?.row||row.policy_id===m.row.policy_id)continue;
+    const choices=pending.get(m);
+    if(!choices||others(row).length)continue;
+    const previous=choices.get(row.policy_id);
+    // Keep the first fallback on ties, but never take a part's count ahead of the whole one.
+    if(!previous||!same(row,previous)&&stricter(row,previous))choices.set(row.policy_id,row);
+  }
+  for(const [m,choices] of pending){
+    const original=m.row!,key=quotaMeasure(original);
+    let found=false;
+    for(const row of choices.values()){
+      m.row=row;
+      if(finish(m,key)){found=true;break;}
     }
-    m.also=[...new Set(beside.filter(r=>r.amount>row.amount&&same(r,row)&&!settled(r)).map(r=>r.amount))].sort((a,b)=>a-b);
+    if(!found)byPerson.get(original.person_id)!.delete(key);
   }
   return lookup;
 }

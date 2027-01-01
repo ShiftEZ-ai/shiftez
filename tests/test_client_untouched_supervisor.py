@@ -10,7 +10,7 @@ import pytest
 
 from tests.test_client_form_answers import FORM_DOM
 from tests.test_client_read_recovery import run
-from tests.test_client_supervisor_options import ACCOUNT, MOVE, ROTA_READING
+from tests.test_client_supervisor_options import ACCOUNT, MOVE, ROTA_READING, SUPERVISION
 
 SCRIPT = FORM_DOM + r"""
 globalThis.window=Object.assign(new EventTarget(),{setTimeout,clearTimeout,innerHeight:900,innerWidth:1440,scrollY:0});
@@ -76,6 +76,101 @@ def test_session_editor_and_planner_saves_send_an_untouched_supervisor_back(clie
     assert editor == {'trainee': 'attached', 'attached': None, 'other': None}
     assert added == {'trainee': 'attached', 'attached': None, 'other': None, 'added': None}
     assert replaced == {'trainee': 'attached', 'attached': None, 'added': None}
+
+
+RESTORED = SUPERVISION + ACCOUNT + r"""
+const {shiftForm}=await mod('forms.js'),{compareSessions}=await mod('duty_choice.js');
+ctx.catalogues.assignment_types[0].definition={};
+ctx.catalogues.assignment_types.push({id:'managed',name:'Managed',definition:{supervision:{require_pairing:true}}});
+const was=session('duty',[seat('s1'),seat('s3')]),now={...was,revision:2,participants:[seat('s1'),{...seat('s3'),fixed:true}]};
+const mine=session('duty',[...was.participants,{...seat('p1','trainee'),supervisor_person_id:'s3'}]);
+const typed=compareSessions(ctx,was,mine,now).merged(new Map());
+assert.equal(typed.participants.at(-1).id,'');
+const serve=globalThis.fetch,listing=hold();
+let attempts=0;
+globalThis.fetch=async(path,opts)=>{
+  if(path.startsWith('/api/people-picker?')&&++attempts===1){
+    const outcome=await listing.promise;
+    if(outcome==='drop')throw new TypeError('offline');
+    if(outcome==='missing')return json({sharing:true,has_more:false,saved_people:{s3:'Synthetic s3'},
+      people:people.filter(p=>p.id!=='s3').map(({id,display_name:name})=>({id,name}))});
+  }
+  return serve(path,opts);
+};
+shiftForm(ctx,{workspace,shifts:[now]},now,undefined,typed);await settle();
+const form=document.querySelector('form'),type=named(form,'Duty type');
+const row=form.querySelectorAll('.nested-card').at(-1),link=named(row,'Named supervisor');
+const masked=()=>{
+  assert.ok(link.disabled);
+  assert.doesNotMatch(link.parentElement.textContent,/Synthetic|Grant skill/);
+  assert.deepEqual(writes,[]);
+};
+masked();
+"""
+
+
+@pytest.mark.parametrize('during', ['ordinary', 'resume', 'switch', 'retry'])
+def test_restored_new_participant_keeps_typed_supervisor_until_the_people_list_arrives(client_modules, during):
+    run(client_modules, f"const during='{during}';" + RESTORED + r"""
+if(during==='resume'){
+  window.dispatchEvent(new Event('session-expired'));await settle();masked();
+  await adopt();
+}else if(during==='switch'){
+  change(type,'managed');await settle();masked();
+  change(type,'type');await settle();
+}
+masked();
+// Adopting the same account invalidates the old request. Neither a stale reply nor a failed read can supply choices.
+listing.send(during==='retry'?'drop':'ok');await settle();
+if(during==='retry'||during==='resume'){
+  masked();
+  await retry(form,'the people list');
+}
+assert.equal(named(row,'Participant').value,'p1');
+submit(form);await issued.promise;
+assert.deepEqual(writes[0].payload.participants.map(p=>[p.person_id,p.supervisor_person_id]),
+  [['s1',null],['s3',null],['p1','s3']]);
+assert.equal(link.value,'s3');
+""")
+
+
+def test_restored_new_participant_needs_a_current_managed_decision_and_can_clear(client_modules):
+    run(client_modules, RESTORED + r"""
+change(type,'managed');await settle();masked();
+listing.send();await settle();
+assert.equal(options.at(-1).trainee_person_id,'p1');
+assert.equal(link.value,'s3');assert.ok(link.selectedOptions[0].disabled);
+submit(form);await settle();assert.deepEqual(writes,[]);
+change(link,'');await settle();
+change(type,'type');await settle();
+submit(form);await issued.promise;
+assert.equal(writes[0].payload.participants.at(-1).supervisor_person_id,null);
+""")
+
+
+def test_restored_new_participant_cannot_resume_under_another_account(client_modules):
+    run(client_modules, RESTORED + r"""
+window.dispatchEvent(new Event('session-expired'));await settle();
+account={...ctx.me,identity_id:'other'};await adopt();
+listing.send();await settle();
+submit(form);await settle();masked();
+assert.deepEqual(options,[]);assert.deepEqual(previews,[]);
+""")
+
+
+def test_restored_new_link_cannot_use_another_seats_saved_nonmember(client_modules):
+    run(client_modules, RESTORED + r"""
+Object.defineProperty(N.prototype,'label',{get(){return this.textContent;}});
+globalThis.Option=function(label,value){return dom.el('option',{value},label);};
+N.prototype.add=function(o){this.append(o);};
+change(type,'managed');await settle();
+change(type,'type');await settle();
+listing.send('missing');await settle();
+assert.equal(attempts,1,'the masked placeholder is not a name to search for');
+assert.equal(link.value,'');assert.ok(!link.disabled);
+assert.ok(!link.options.some(o=>o.value==='s3'));
+assert.match(link.parentElement.textContent,/selection was cleared/);
+""")
 
 
 @pytest.mark.parametrize('kind', ['shift.create', 'shift.update', 'draft.move'])

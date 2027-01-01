@@ -1314,7 +1314,7 @@ export function shiftForm(ctx:Context,data:WorkspaceData,shift?:Row,like?:{shift
         leadInput.disabled=Boolean(block)&&!leadInput.checked;};
       person.input.addEventListener('change',syncLeads);leadInput.addEventListener('change',syncLeads);leadSyncs.push(syncLead);leadInputs.push(leadInput);syncLeads();
       // The inline switches name their person for screen readers; a named supervisor matters for trainees (or one already set).
-      let linkOwner=person.input.value;
+      let linkOwner=person.current();
       const replaced=()=>!!supervisor.input.value&&linkOwner!==person.input.value;
       for(const event of ['input','change'])supervisor.input.addEventListener(event,()=>{linkOwner=person.input.value;});
       const syncRow=()=>{

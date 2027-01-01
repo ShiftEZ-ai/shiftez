@@ -22,6 +22,14 @@ async function answer(request,id){
   request.resolve(Response.json({days:[{day:entries.day,lines:[{line_id:id,state:'active'}],incomplete:[]}]}));
   await turn();
 }
+async function partial(request){
+  let stream;
+  const response=new Response(new ReadableStream({start(controller){stream=controller;}}));
+  request.signal.addEventListener('abort',()=>stream.error(request.signal.reason),{once:true});
+  request.resolve(response);await turn();assert.ok(response.bodyUsed);
+  stream.enqueue(new TextEncoder().encode('{"days":['));
+  return stream;
+}
 function redraw(){body.replaceChildren(week.weekMap(ctx,desk,shown));}
 function buildPage(){
   const page=document.createElement('div');dom.buildingPage(page);
@@ -49,10 +57,40 @@ assert.deepEqual(rules(),['First rule']);
     'failure-before-mount': r"""
 await answer(requests[0],'first');
 const page=buildPage();
-requests[1].reject(new TypeError('offline'));await turn();
+const stream=await partial(requests[1]);stream.error(new TypeError('offline'));await turn();
 mount(page);assert.ok(button('Retry'));
 button('Retry').click();await answer(requests[2],'second');
 assert.deepEqual(rules(),['Second rule']);
+""",
+    'retry-focus': r"""
+// Deliver the sidebar mutation to the same observer that the Retry control installed.
+let watch;
+globalThis.MutationObserver=class{
+  constructor(run){this.run=run;}
+  observe(host){this.host=host;watch=this;}
+  disconnect(){watch=null;}
+};
+requests[0].reject(new TypeError('offline'));await turn();
+const retry=button('Retry');retry.focus();retry.click();
+requests[1].reject(new TypeError('offline'));await turn();
+assert.ok(watch.host===side());watch.run();
+assert.ok(document.activeElement===button('Retry')&&document.activeElement!==retry);
+button('Retry').click();await answer(requests[2],'no-match');
+assert.ok(watch.host===side());watch.run();
+assert.ok(document.activeElement===side());
+assert.equal(timers.size,0);
+""",
+    'leave-during-body': r"""
+const {getEventListeners}=await import('node:events');
+for(const leave of [api.leavePage,api.clearSessionState]){
+  const request=requests.at(-1),signal=api.pageReadSignal(),old=side(),before=old.textContent;
+  await partial(request);body.replaceChildren();leave();await turn();
+  assert.equal(request.signal.aborted,true);
+  assert.equal(getEventListeners(signal,'abort').length,0);
+  assert.equal(timers.size,0);
+  assert.equal(old.textContent,before);
+  if(leave===api.leavePage)redraw();
+}
 """,
     'abandoned-before-mount': r"""
 await answer(requests[0],'first');

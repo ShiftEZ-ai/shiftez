@@ -45,18 +45,26 @@ export function weekMap(ctx:Context,desk:RulesDesk,shown:readonly ShownRule[]):H
   let holding:ReadonlyMap<string,ReadonlySet<number>>|null=null,olderHolding:ReadonlyMap<string,ReadonlySet<number>>|null=null,asked='',unsettled='';
   const today=desk.list().data.day,weekday=(day:string)=>(new Date(day+'T00:00:00Z').getUTCDay()+6)%7,first=shiftDay(today,-((weekday(today)-weekOrder()[0]+7)%7));
   let request=0;
-  function ask(){const person=week.person;if(asked===person)return;asked=person;holding=null;olderHolding=null;unsettled='';
+  function ask(retrySide?:HTMLElement){const person=week.person;if(asked===person)return;asked=person;holding=null;olderHolding=null;unsettled='';
+    // Retry watches its sidebar for the answer so it can restore focus without moving the person's other controls.
+    const show=()=>{
+      if(retrySide?.parentElement!==root)return draw();
+      const [,side]=build();
+      retrySide.replaceChildren(...side.childNodes);
+    };
+    if(retrySide)show();
     // A return to the same person can have a newer read, even on this same map.
     const id=++request,session=sessionKey();
     const current=()=>request===id&&session===sessionKey()&&alive(root)&&week.lens==='person'&&week.person===person;
     void get<{days:{day:string;lines:{line_id:string|null;policy_id?:string;state:string;lifted?:boolean}[];incomplete:{name:string}[]}[]}>(`/api/policies/applies?person_id=${encodeURIComponent(person)}&day=${first}&days=7`).then(r=>{if(!current())return;
       // A line that an approved exception lifts does not hold for them on that day.
       const held=new Map<string,Set<number>>(),older=new Map<string,Set<number>>();for(const d of r.days)for(const l of d.lines)if(l.state!=='replaced'&&!l.lifted){const id=l.line_id||l.policy_id;if(id){const map=l.line_id?held:older;let days=map.get(id);if(!days)map.set(id,days=new Set());days.add(weekday(d.day));}}
-      holding=held;olderHolding=older;unsettled=openRulesWords([...new Set(r.days.flatMap(d=>d.incomplete.map(x=>x.name)))]);draw();
+      holding=held;olderHolding=older;unsettled=openRulesWords([...new Set(r.days.flatMap(d=>d.incomplete.map(x=>x.name)))]);show();
     }).catch(err=>{
       if(!current())return;
       asked='';
-      if(!sessionChanged(err))root.querySelector('.wr-week-side')?.replaceChildren(readFailed('the rules',err,()=>{if(current())draw();}));
+      const side=root.querySelector<HTMLElement>('.wr-week-side');
+      if(side&&!sessionChanged(err))side.replaceChildren(readFailed('the rules',err,()=>{if(current())ask(side);}));
     });}
   /** The lines that reach the clinic, or that hold for the person on a day of the week: one that begins or ends in it too. */
   const reaching=():{e:Entry;lines:RuleLine[]}[]=>week.lens==='clinic'?rows().map(x=>({e:x.e,lines:x.lines.filter(l=>holdsAt(l.where,{service_ids:week.clinic}))})).filter(x=>x.lines.length)

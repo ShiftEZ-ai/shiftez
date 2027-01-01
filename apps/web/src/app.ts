@@ -8,7 +8,7 @@ import {blueprintDriftBadge} from './blueprint_drift.js';
 import {lazy,preload,warm} from './lazy.js';
 import {noLimitNote,releasesCode,dimsCode,layoutsCode,yearCode,twoCode,billingCode,aiProviderCode,integrationsCode,signInConfigCode,organisationsCode} from './page_code.js';
 import {RANKED_OFF,RANKED_TURNS} from './balance_goal.js';
-import {watchJob,watchedJobs,ownChange,serverNow,checkSessionOnReturn,sessionHolds,sessionInDoubt,SIGN_IN_UNCHECKED} from './api.js';
+import {boundSessionId,companionChanged,retireWorkspace,workspaceChoices,watchJob,watchedJobs,ownChange,serverNow,checkSessionOnReturn,sessionHolds,sessionInDoubt,SIGN_IN_UNCHECKED} from './api.js';
 import {SIGNED_OUT_AT,LEGACY_SIGNED_OUT_AT,SIGNED_OUT_KEYS,SESSION_CHANNELS,stored,store} from './storage_names.js';
 import {formatBuildIdentity,formatCompactReleaseLabel,hasBuildCommitSkew,hasUnreadRelease,markReleaseSeen,maxReleaseVersion} from './release_seen.js';
 import {sameControl,type ControlKey} from './focus_key.js';
@@ -80,7 +80,7 @@ import type {RepeatedTime} from './repeated_times.js';
 let rankCodeClashes:ReadOutcome<RankCodeClash[]>|null=null;
 let plannerViewsLast:SavedView<any>[]=[];
 import {lostQuestion,textFile} from './text_file.js';
-import {notReadable,notAnswered,knowRevision,UnavailableChange,keptReads,forgetReads,probeWorkers,workersKnown,reprobeWorkers,serverChecking,transientRead,serverRefused,get,rotaMeta,rotaWhole,forgetRotaRead,forgetInflight,request,newest,background,freshBackground,leavePage,pageReadSignal,readsAsked,onUndone,undoInPlace,applyUndone,type Undone,command,READ_ONLY_COMMANDS,takeUndo,login,logout,instant,download,clearSessionState,readAfresh,ApiError,sessionChanged,ownErrors,sessionKey,savingNow,signingOutNow,readsDone,WITHDRAWN,knownRevision,onSessionReset,awaitingApproval,withdrawApprovals,identify,rotateIfDue,ROTATED,sessionRecovery,probeSession,guardDraftEdits,awaitJob,ROTA_DECISIONS,redoDraft,undoLatestDraft,serverHealth,automatic,ownSavingNow,ownUnconfirmedNow,unconfirmedRotaIds,unconfirmedMark,unconfirmedReceipts,settleUnconfirmed,clearUnconfirmedSave,stepSaveBlock,isStepBlockingSave,confirmingNow,savingWords,updatingNow,UPDATING_WORDS,openingPage,applyWrote,APPLY_CONFIRMED,clientHeaders,readOutcome,outcomeData,type ReadOutcome,committedCommand,SAVE_OUTCOME} from './api.js';
+import {notReadable,notAnswered,knowRevision,UnavailableChange,keptReads,forgetReads,probeWorkers,workersKnown,reprobeWorkers,serverChecking,transientRead,serverRefused,get,rotaMeta,rotaWhole,forgetRotaRead,forgetInflight,request,newest,background,freshBackground,leavePage,pageReadSignal,readsAsked,onUndone,undoInPlace,applyUndone,type Undone,command,READ_ONLY_COMMANDS,takeUndo,login,prepareLogout,instant,download,clearSessionState,readAfresh,ApiError,sessionChanged,ownErrors,sessionKey,savingNow,signingOutNow,readsDone,WITHDRAWN,knownRevision,onSessionReset,awaitingApproval,withdrawApprovals,identify,rotateIfDue,ROTATED,sessionRecovery,probeSession,guardDraftEdits,awaitJob,ROTA_DECISIONS,redoDraft,undoLatestDraft,serverHealth,automatic,ownSavingNow,ownUnconfirmedNow,unconfirmedRotaIds,unconfirmedMark,unconfirmedReceipts,settleUnconfirmed,clearUnconfirmedSave,stepSaveBlock,isStepBlockingSave,confirmingNow,savingWords,updatingNow,UPDATING_WORDS,openingPage,applyWrote,APPLY_CONFIRMED,clientHeaders,readOutcome,outcomeData,type ReadOutcome,committedCommand,SAVE_OUTCOME} from './api.js';
 import {brand,brandLogo,applyBranding,parseBranding,documentTitle} from './brand.js';
 import {bulkSelection,setBulkContext,registry,editRoles,collectionAction,commandConfirmation,type BulkAction,type SelectionValue} from './bulk.js';
 import {relatedPage,refreshRelated} from './bulk_children.js';
@@ -1416,6 +1416,87 @@ function syncSetupProgress(counts?:Record<string,number>){
     if(count)count.textContent=`${done}/${steps.length}`;
   }
 }
+const SWITCH_WORKSPACE='Switch organisation or department';
+/** No sign-out here. A different tab may already own the browser's new session. */
+function leaveWorkspace(){
+  retireWorkspace();
+  bootAttempt++;bootRead?.abort();endEarlyReads();
+  dropHoverCard();closePopover();closeDialogs();closeDock();
+  root.replaceChildren(bootScreen(el('h1',{},'Switching workspace…')));
+  forgetSession();clearAuthorizeRequest();
+  writeAddress('/',{state:{step:0}});
+  documentTitle('Switching workspace');
+}
+function workspaceNotice(message:string){
+  const reload=button('Reload',()=>location.reload(),'primary');
+  root.replaceChildren(el('main',{id:'main',class:'boot boot-failed'},brandLogo(),
+    el('h1',{},'Workspace'),note(message,'warning'),el('div',{class:'actions'},reload)));
+  documentTitle('Workspace');reload.focus();
+}
+function workspaceElsewhere(){
+  leaveWorkspace();
+  workspaceNotice('Your session changed in another tab. Reload to check your sign-in.');
+}
+function workspaceDialog(){
+  const account=me,generation=sessionKey(),id=boundSessionId();
+  if(!account||account.support)return;
+  if(!id){notify('Reload to check your sign-in before switching.','warning');return;}
+  const controller=new AbortController();
+  const {body}=showDialog(SWITCH_WORKSPACE,'',(body,_close,_tryClose,onClose)=>{
+    onClose(()=>controller.abort());
+    body.append(el('div',{role:'status'},'Loading departments…'));
+  });
+  const active=()=>body.isConnected&&!controller.signal.aborted&&sessionKey()===generation&&
+    me?.identity_id===account.identity_id&&me.department.id===account.department.id&&
+    me.organisation.id===account.organisation.id&&!me.support&&!resuming();
+  const failed=()=>{
+    if(!active())return;
+    if(companionChanged()){workspaceElsewhere();return;}
+    body.replaceChildren(note('Departments couldn’t be checked. Close and reopen to try again.','error'));
+  };
+  void workspaceChoices(account,controller.signal).then(({data,choose})=>{
+    if(!active())return;
+    const list=el('div',{class:'workspace-choices'}),status=el('div',{role:'status'});
+    let busy=false;
+    for(const org of data.organisations){
+      const group=el('section',{},el('h3',{},org.name));
+      for(const dept of org.departments){
+        if(dept.id===data.current.department_id){
+          group.append(el('div',{'aria-current':'true'},el('strong',{},dept.name),badge('Current','ok')));
+          continue;
+        }
+        const change=async()=>{
+          if(!active()||busy)return;
+          if(openSaveNow()||ownUnconfirmedNow()||reloadLoses()){
+            status.replaceChildren(note('Finish saving or discard your changes before switching.','warning'));return;
+          }
+          busy=true;
+          try{
+            const result=await choose({organisation_id:org.id,department_id:dept.id},()=>{
+              if(!active()||reloadLoses())throw new Error('Workspace changed');
+              leaveWorkspace();
+              clearOfflineDuties();forgetPhoneContinue();clearTableViews();forgetRecent();forgetPanelWidths();forgetDeviceMemory();
+            });
+            if(result==='superseded')return;
+            if(result==='switched'||result==='unknown'){
+              for(const channel of sessionChannels)channel.postMessage({replaced:id});
+            }
+            // A clean document reads /api/me and applies the destination's permissions, including billing-only Home.
+            if(result==='switched'){location.reload();return;}
+            workspaceNotice(result==='sign-in'?'Sign out and sign in again to use that department. Reload to return to your workspace.':
+              result==='denied'?'That department is no longer available. Reload to return to your workspace.':
+              'The switch couldn’t be confirmed. Reload to check your sign-in.');
+          }catch{failed();}
+        };
+        group.append(button(dept.name,change,'secondary',{'aria-label':dept.name+' · '+org.name}));
+      }
+      list.append(group);
+    }
+    body.replaceChildren(status,list);
+    list.querySelector('button')?.focus();
+  }).catch(failed);
+}
+
 function accountMenu(anchor:HTMLElement){
   popover(anchor,(panel,close)=>{
     // Escape closes the menu and folds the rail it opened from (LIVE-49); focus stays on the account button (APG menu button).
@@ -1446,6 +1527,7 @@ function accountMenu(anchor:HTMLElement){
           menuItem('My feedback','inbox',()=>{close();navigate('feedback');})]:[]),
         allowed('releases')?menuItem('What’s new','sparkle',()=>{close();navigate('releases');}):null,
         menuItem(`About ${brand().app_name}`,'help',()=>{close();aboutDialog();}),
+        me!.support?null:menuItem(SWITCH_WORKSPACE,'layers',()=>{close();workspaceDialog();},popup('dialog')),
         me!.account?menuItem('Change password','lock',()=>{close();changePasswordDialog(me!.account!.username);}):null,
         el('hr',{class:'menu-sep'}),
         menuItem('Sign out','logout',()=>{close();void signOut();},{class:'danger'})));
@@ -1463,7 +1545,8 @@ const signedOutSince=()=>{try{return SIGNED_OUT_KEYS.some(key=>{
   const at=localStorage.getItem(key)||'';return at!==ownSignOutAt&&Number(at)>=pageLoadedAt;});}catch{return false;}};
 // Tabs still on the previous bundle listen and post only on its channel until the transition ends.
 const sessionChannels=typeof BroadcastChannel==='undefined'?[]:SESSION_CHANNELS.map(name=>new BroadcastChannel(name));
-for(const channel of sessionChannels)channel.addEventListener('message',e=>{if(e.data==='signing-out'&&me)void signOut(false);});
+for(const channel of sessionChannels)channel.addEventListener('message',e=>{if(e.data==='signing-out'&&me)void signOut(false);
+  if(e.data?.replaced&&me&&e.data.replaced===boundSessionId())workspaceElsewhere();});
 /** The start-up screen while the app waits; like at start-up (startup.ts), a quick answer never flashes it. */
 function bootScreen(...content:HTMLElement[]){
   const shell=el('main',{id:'main',class:'boot starting',tabindex:-1,'aria-busy':'true'},brandLogo(),...content);
@@ -1471,6 +1554,13 @@ function bootScreen(...content:HTMLElement[]){
 }
 export async function signOut(tellTabs=true,why=''){
   if(signingOutNow())return;  // a second click: the sign-out under way answers it
+  if(companionChanged()){
+    const generation=sessionKey(),holds=await sessionHolds();
+    if(generation!==sessionKey())return;
+    if(holds===null){notify('Sign-in couldn’t be checked. Try signing out again when connected.','warning');return;}
+    if(!holds){workspaceElsewhere();return;}
+  }
+  const logout=prepareLogout();
   clearAuthorizeRequest();forgetSession();void signedOut();clearOfflineDuties();clearPrefs();try{localStorage.removeItem(ROTATED);}catch{/* nothing kept */}forgetPhoneContinue();clearTableViews();forgetRecent();forgetPanelWidths();forgetDeviceMemory();
   // Each name on its own: a refusal of one still tells the tabs that read the other (a restored tab still asks the server).
   ownSignOutAt=String(Date.now());try{localStorage.setItem(SIGNED_OUT_AT,ownSignOutAt);}catch{/* not kept */}

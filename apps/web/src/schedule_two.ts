@@ -2,7 +2,8 @@
  *  what differs marked. The page passes what it holds; comparing, words and marks live in schedule_compare.ts. */
 import {el,keepFocus,legend} from './dom.js';
 import {weekGrid,type WeekHooks} from './planner_week.js';
-import {compareLayout,draftPairing,THEIRS,type CompareMode,type CompareSide} from './schedule_compare.js';
+import {compareLayout,THEIRS,type CompareMode,type CompareSide} from './schedule_compare.js';
+import {draftPairing} from './schedule_facts.js';
 import {drawLayout,type LayoutsInput} from './schedule_layouts.js';
 import {draftMark} from './schedule_people.js';
 import type {DraftMarks} from './schedule_layout.js';

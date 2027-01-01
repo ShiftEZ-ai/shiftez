@@ -238,7 +238,6 @@ def build_agent_actor(db, identity, department, moment, grant_id):
     from .db import bind_organisation
     bind_organisation(db, actor.organisation_id)
     db.info['workspace_actor'] = actor
-    db.info['authenticated_actor'] = actor
     return actor
 
 
@@ -453,7 +452,16 @@ def _admit_activity(connection, expected, token, csrf, write, settings, arrived)
 
 def session_actor(db, token, csrf, settings) -> Actor:
     """Who a session belongs to, checked for a change, without binding the transaction to their organisation."""
-    return refuse_support_change(_response_authority(db, token, csrf, True, settings)[0])
+    db.info.pop('_session_authority', None)
+    actor = refuse_support_change(_response_authority(db, token, csrf, True, settings)[0])
+    db.info['_session_authority'] = (db.get_transaction(), actor)
+    return actor
+
+
+def authenticated_session_actor(db) -> Actor | None:
+    """Only the transaction that checked the session and CSRF token may reuse its authority."""
+    transaction, actor = db.info.get('_session_authority', (None, None))
+    return actor if transaction is not None and transaction is db.get_transaction() else None
 
 
 def refuse_support_change(actor):
@@ -496,7 +504,6 @@ def authenticate(db, token: str | None, csrf: str | None = None, write: bool = F
     from .db import bind_organisation
     bind_organisation(db, actor.organisation_id)
     db.info['workspace_actor'] = actor
-    db.info['authenticated_actor'] = actor
     return actor
 
 

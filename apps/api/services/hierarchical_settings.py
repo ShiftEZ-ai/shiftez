@@ -9,10 +9,11 @@ from sqlalchemy import select, text, tuple_
 from sqlalchemy.orm import Session
 
 from apps.api import models as m
-from apps.api.auth import Actor
+from apps.api.auth import authenticated_session_actor
 from apps.api.errors import require
 from packages.contracts.schemas import EffectiveHierarchicalSetting, HierarchyScope, HierarchyState, PERMISSIONS, valid_timezone
 from packages.domain.time import now, zone_info
+from .audit_log import record_event
 from .org_floors import projected_rows
 
 SYSTEM_SCOPE_ID = "system"
@@ -205,7 +206,7 @@ def upsert(
         if previous in effective:
             require(state == "locked" and compliance_floor_id == previous and value == row.value,
                     "SETTING_LOCKED", "An active compliance-floor lock cannot be changed", 409)
-    before = None if row is None else {"value": row.value, "state": row.state}
+    before_value, before_state = (row.value, row.state) if row else (None, None)
     if row is None:
         row = model(**key)
         db.add(row)
@@ -216,15 +217,13 @@ def upsert(
     row.overridden_at = None if state == "inherit" else now()
     row.updated_by = updated_by
     db.flush()
-    if audit and canonical in {"department", "location"} and organisation_id is not None:
-        department_id = ident if canonical == "department" else db.scalar(select(m.Location.department_id).where(m.Location.id == ident))
-        if department_id and updated_by:
-            db.add(m.AuditEvent(department_id=department_id, actor_id=updated_by,
-                                action="settings.override", target_id=row.id, reason=reason,
-                                correlation_id=correlation_id or m.uid(),
-                                detail={"setting_key": setting_key, "scope_type": canonical,
-                                        "scope_id": ident, "before": before,
-                                        "after": {"value": value, "state": state}}))
+    if audit and updated_by and canonical in {"department", "location"}:
+        department_id = ident if canonical == "department" else db.scalar(
+            select(m.Location.department_id).where(m.Location.id == ident))
+        actor = SimpleNamespace(identity_id=updated_by, department_id=department_id, organisation_id=organisation_id)
+        record_event(db, actor, "settings.override", target_id=row.id, reason=reason, correlation_id=correlation_id,
+                     changes={"value": (before_value, value), "state": (before_state, state)},
+                     detail={"setting_key": setting_key, "scope_type": canonical, "scope_id": ident})
     return row
 
 
@@ -239,16 +238,12 @@ def _coalesce_alias(label: str, primary: str | None, alias: str | None) -> str |
 
 
 def platform_upsert(db: Session, **kwargs) -> m.InstallationSetting:
-    """Explicit platform-only path for installation-wide settings.
-
-    The transaction-local marker is consumed by PostgreSQL RLS. Callers still
-    need the platform permission before entering this path.
-    """
+    """Allow installation writes only in the transaction that authenticated the operator."""
     require(kwargs.get("organisation_id") is None and kwargs.get("scope_type") == "system",
             "SETTING_SCOPE_INVALID", "Platform writes are only for system settings", 422)
-    actor = db.info.get("authenticated_actor")
+    actor = authenticated_session_actor(db)
     actor_id = kwargs.get("updated_by")
-    require(isinstance(actor, Actor), "SETTING_AUTH_REQUIRED",
+    require(actor is not None, "SETTING_AUTH_REQUIRED",
             "Platform writes require an authenticated platform actor", 403)
     require(isinstance(actor_id, str) and actor.identity_id == actor_id,
             "SETTING_AUTH_REQUIRED", "Platform writes must name the authenticated actor", 403)

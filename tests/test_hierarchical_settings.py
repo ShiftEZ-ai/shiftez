@@ -4,9 +4,10 @@ from datetime import UTC, date, datetime
 from functools import partial
 from sqlalchemy import select, text
 from sqlalchemy.exc import DBAPIError
+from sqlalchemy.orm import Session
 
 from apps.api import models as m
-from apps.api.auth import Actor
+from apps.api.auth import session_actor
 from apps.api.db import bind_organisation, transaction
 from apps.api.errors import Problem
 from apps.api.services.hierarchical_settings import Scope, platform_upsert, resolve, upsert
@@ -15,6 +16,11 @@ from packages.contracts import schemas as s
 from . import test_postgres_roles
 
 runtime = test_postgres_roles.runtime
+
+
+def _login(h, role="operator"):
+    client = h.client(role)
+    return partial(session_actor, token=client.cookies["rota_session"], csrf=client.cookies["rota_csrf"], settings=h.settings)
 
 
 def _active_floor(db, org, actor):
@@ -28,10 +34,10 @@ def _active_floor(db, org, actor):
 
 
 def test_hierarchy_inherits_and_keeps_provenance(h):
-    seed = h.seed
+    seed, authorise = h.seed, _login(h)
     with transaction(h.app.state.engine, write=True) as db:
         organisation_id, department_id = seed["organisation_id"], seed["department_id"]
-        actor_id = _set_platform_actor(db, seed)
+        actor_id = authorise(db).identity_id
         platform_upsert(db, organisation_id=None, scope_type="system", scope_id=None,
                         setting_key="timezone", value="UTC", state="override", updated_by=actor_id)
         bind_organisation(db, organisation_id)
@@ -49,8 +55,11 @@ def test_hierarchy_inherits_and_keeps_provenance(h):
         assert effective.value == "Etc/GMT+11"
         assert effective.inherited_from == f"organisation:{organisation_id}"
         assert effective.overridden_at is not None
-        assert db.scalar(select(m.AuditEvent).where(m.AuditEvent.target_id == changed.id,
-                                                    m.AuditEvent.action == "settings.override")) is not None
+        event = db.scalars(select(m.AuditEvent).filter_by(target_id=changed.id, action="settings.override")).one()
+        assert (event.organisation_id, event.department_id, event.actor_id) == (organisation_id, department_id, actor_id)
+        assert (event.outcome, event.schema_version, event.target_type) == ("success", 1, "settings")
+        assert event.before_summary == event.after_summary == {"fields": ["value", "state"]}
+        assert event.detail["changes"][0] == {"field": "value", "before": None, "after": "Etc/GMT+11"}
 
 
 def test_locked_compliance_floor_cannot_be_overridden(h):
@@ -75,10 +84,10 @@ def test_locked_compliance_floor_cannot_be_overridden(h):
 
 
 def test_locked_provenance_fits_every_hierarchy_scope(h):
-    seed = h.seed
+    seed, authorise = h.seed, _login(h)
     with transaction(h.app.state.engine, write=True) as db:
         org = seed["organisation_id"]
-        actor_id = _set_platform_actor(db, seed)
+        actor_id = authorise(db).identity_id
         floor = _active_floor(db, org, seed["identities"]["admin"])
         scopes = [
             ("system", None), ("organisation", org), ("location", seed["locations"][0]),
@@ -183,27 +192,17 @@ def test_system_writes_and_aliases_are_fail_closed(h):
 
 
 def test_hierarchy_input_contract_matches_lock_authority():
-    system = s.HierarchicalSettingInput.model_validate({
-        "scope_type": "system", "scope_id": "system", "setting_key": "timezone",
-        "value": "UTC", "state": "locked", "reason": "Platform default",
-    })
-    assert system.scope_id == "system"
-    tenant = s.HierarchicalSettingInput.model_validate({
-        "scope_type": "organisation", "scope_id": "00000000-0000-0000-0000-000000000001",
-        "setting_key": "timezone", "value": "UTC", "state": "locked",
-        "compliance_floor_id": "00000000-0000-0000-0000-000000000002", "reason": "Approved floor",
-    })
-    assert tenant.compliance_floor_id is not None
+    setting = partial(s.HierarchicalSettingInput, setting_key="timezone", value="UTC", state="locked", reason="Lock setting")
+    assert setting(scope_type="system", scope_id="system").scope_id == "system"
+    tenant = partial(setting, scope_type="organisation", scope_id=m.uid())
+    floor_id = m.uid()
+    assert tenant(compliance_floor_id=floor_id).compliance_floor_id == floor_id
     with pytest.raises(ValueError, match="compliance floor"):
-        s.HierarchicalSettingInput.model_validate({
-            "scope_type": "organisation", "scope_id": "00000000-0000-0000-0000-000000000001",
-            "setting_key": "timezone", "value": "UTC", "state": "locked", "reason": "Missing floor",
-        })
+        tenant()
 
 
 def test_tenant_context_is_required_for_hierarchy_reads_and_writes(h):
-    seed = h.seed
-    org = seed["organisation_id"]
+    org = h.seed["organisation_id"]
     with transaction(h.app.state.engine, write=True) as db:
         with pytest.raises(Problem, match="bound to this organisation"):
             resolve(db, org, "default_timezone")
@@ -226,42 +225,36 @@ def test_tenant_context_is_required_for_hierarchy_reads_and_writes(h):
 
 
 def test_platform_write_requires_authenticated_platform_actor_and_can_manage_system_locks(h):
-    seed = h.seed
-    actor = seed["identities"]["operator"]
-    with transaction(h.app.state.engine, write=True) as db:
+    authorise, admin = _login(h), _login(h, "admin")
+    operator = h.seed["identities"]["operator"]
+    with Session(h.app.state.engine) as db:
+        authorise(db)
+        db.rollback()
         with pytest.raises(Problem, match="authenticated platform actor"):
             platform_upsert(db, organisation_id=None, scope_type="system", scope_id=None,
-                            setting_key="timezone", value="UTC", state="override")
-        db.info["authenticated_actor"] = Actor(
-            seed["identities"]["admin"], seed["department_id"], seed["organisation_id"], "Synthetic admin",
-            frozenset({"admin"}), None, "test-session")
+                            setting_key="timezone", value="UTC", state="override", updated_by=operator)
+    with transaction(h.app.state.engine, write=True) as db:
+        write = partial(platform_upsert, db, organisation_id=None, scope_type="system", scope_id=None,
+                        setting_key="timezone", value="UTC", state="override", updated_by=operator)
+        with pytest.raises(Problem, match="authenticated platform actor"):
+            write()
+        admin_id = admin(db).identity_id
         with pytest.raises(Problem, match="lacks platform setting permission"):
-            platform_upsert(db, organisation_id=None, scope_type="system", scope_id=None,
-                            setting_key="timezone", value="UTC", state="override",
-                            updated_by=seed["identities"]["admin"])
-        _set_platform_actor(db, seed)
+            write(updated_by=admin_id)
+        assert authorise(db).identity_id == operator
         with pytest.raises(Problem, match="must name the authenticated actor"):
-            platform_upsert(db, organisation_id=None, scope_type="system", scope_id=None,
-                            setting_key="timezone", value="UTC", state="override",
-                            updated_by=seed["identities"]["admin"])
-        row = platform_upsert(db, organisation_id=None, scope_type="system", scope_id=None,
-                              setting_key="timezone", value="UTC", state="locked", updated_by=actor)
-        assert row.state == "locked"
-        row = platform_upsert(db, organisation_id=None, scope_type="system", scope_id=None,
-                              setting_key="timezone", value="Etc/GMT-2", state="override", updated_by=actor)
+            write(updated_by=admin_id)
+        assert write(state="locked").state == "locked"
+        row = write(value="Etc/GMT-2")
         assert row.state == "override" and row.value == "Etc/GMT-2"
-        bind_organisation(db, seed["organisation_id"])
+        with pytest.raises(Problem, match="Refresh your session"):
+            authorise(db, csrf="invalid")
+        with pytest.raises(Problem, match="authenticated platform actor"):
+            write()
+        authorise(db)
+        bind_organisation(db, h.seed["organisation_id"])
         with pytest.raises(Problem, match="tenant-bound"):
-            platform_upsert(db, organisation_id=None, scope_type="system", scope_id=None,
-                            setting_key="timezone", value="UTC", state="override", updated_by=actor)
-
-
-def _set_platform_actor(db, seed):
-    actor_id = seed["identities"]["operator"]
-    db.info["authenticated_actor"] = Actor(
-        actor_id, seed["department_id"], seed["organisation_id"], "Synthetic operator",
-        frozenset({"operator"}), None, "test-session")
-    return actor_id
+            write()
 
 
 @pytest.mark.postgres
@@ -271,7 +264,7 @@ def test_postgres_system_policy_tenant_isolation_and_locked_scopes(runtime, pg):
 
     engine = runtime.app.state.engine
     org = pg.seed["organisation_id"]
-    actor = pg.seed["identities"]["operator"]
+    actor, authorise = pg.seed["identities"]["operator"], _login(runtime)
     with transaction(pg.app.state.engine, write=True) as owner:
         other = second_organisation(owner, "synthetic-password-hash")
         owner.execute(text("""INSERT INTO installation_settings
@@ -280,7 +273,7 @@ def test_postgres_system_policy_tenant_isolation_and_locked_scopes(runtime, pg):
                     'override', CURRENT_TIMESTAMP)"""), {"id": "platform-only-setting", "value": '"secret"'})
     with transaction(engine, write=True) as db:
         assert not db.scalar(text("SELECT rolsuper OR rolbypassrls FROM pg_roles WHERE rolname = current_user"))
-        _set_platform_actor(db, pg.seed)
+        assert authorise(db).identity_id == actor
         platform_upsert(db, organisation_id=None, scope_type="system", scope_id=None,
                         setting_key="default_timezone", value="UTC", state="override", updated_by=actor)
         system_row = platform_upsert(db, organisation_id=None, scope_type="system", scope_id=None,
@@ -294,7 +287,7 @@ def test_postgres_system_policy_tenant_isolation_and_locked_scopes(runtime, pg):
                             setting_key="timezone", value="UTC", state="override")
         assert (error.value.status, error.value.code, error.value.message) == (
             403, "SETTING_AUTH_REQUIRED", "Platform writes require an authenticated platform actor")
-        _set_platform_actor(db, pg.seed)
+        assert authorise(db).identity_id == actor
         with pytest.raises(Problem) as error:
             platform_upsert(db, organisation_id=None, scope_type="system", scope_id=None,
                             setting_key="timezone", value="UTC", state="override", updated_by=actor)

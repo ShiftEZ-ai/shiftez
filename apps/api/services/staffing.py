@@ -1754,18 +1754,6 @@ _SHIFT_ONLY_SESSION_KINDS = frozenset({
 })
 
 
-def _policy_bundle(fast, policies):
-    """Keep each ordered policy list together with the facts prepared for that exact list."""
-    from packages.domain.ranked_turns import asks_for_ranked_turns
-    from packages.domain.validation import policy_group_tiers
-
-    base_ranked = fast.get('_has_ranked_turns')
-    has_ranked = (False if isinstance(base_ranked, tuple) and len(base_ranked) == 2
-                  and base_ranked[0] is fast.get('policies') and not base_ranked[1]
-                  else any(map(asks_for_ranked_turns, policies)))
-    return policies, counting_views(fast, policies), policy_group_tiers(policies), has_ranked
-
-
 class _ShiftPolicyScope:
     """Per-shift prefiltered policy views that preserve exact evaluation semantics while dropping
     policies scoped to unrelated clinics, services, locations, duty types, or date ranges."""
@@ -1988,6 +1976,9 @@ class _ShiftPolicyScope:
         return tuple(sorted(matched))
 
     def bundle(self, *, partial=False, extra_shifts=(), include_quotas=False, include_goals=False):
+        from packages.domain.ranked_turns import asks_for_ranked_turns
+        from packages.domain.validation import policy_group_tiers
+
         extra_w = self._extra_workload_for_shifts(extra_shifts)
         extra_s = () if partial else self._extra_shapes_for_shifts(extra_shifts)
         key = (partial, include_quotas, include_goals, extra_w, extra_s)
@@ -2011,7 +2002,14 @@ class _ShiftPolicyScope:
             if include_goals:
                 items.extend(self.goal_policies)
         items.sort(key=lambda pair: pair[0])
-        result = _policy_bundle(self.fast, [p for _, p in items])
+        policies = [p for _, p in items]
+        counted = counting_views(self.fast, policies)
+        tiers = policy_group_tiers(policies)
+        base_ranked = self.fast.get('_has_ranked_turns')
+        has_ranked = (False if isinstance(base_ranked, tuple) and len(base_ranked) == 2
+                      and base_ranked[0] is self.fast.get('policies') and not base_ranked[1]
+                      else any(map(asks_for_ranked_turns, policies)))
+        result = (policies, counted, tiers, has_ranked)
         self._bundles[key] = result
         return result
 
@@ -3047,7 +3045,7 @@ def _check_people(source, shift, replaced, candidates, best=False, index=None, *
     from zoneinfo import ZoneInfo
     from packages.domain.time import aware, week_start_of, zone_info
     from packages.domain.validation import (qualification_failures, is_trainee, PERSON_ROWS, index_person_rows,
-        trainee_intervals, attendance_blockers, rotation_blocks, available_for_coverage, blocking_restrictions, policy_applies,
+        trainee_intervals, attendance_blockers, policy_group_tiers, rotation_blocks, available_for_coverage, blocking_restrictions, policy_applies,
         pair_scope, pair_matches, forbidden_transition_concerns, forbidden_transition_pairs, named_people, rest_required_hours, shortest_rest_hours,
         workload_selected, workload_gaps, workload_weekend_violations, deciding, exception_for,
         effective_type_definition, joining_fields, NOT_PERSON_RULES)
@@ -3115,9 +3113,6 @@ def _check_people(source, shift, replaced, candidates, best=False, index=None, *
     # keep it across replacement pairs while the index remains request-local.
     trial_cache = index.setdefault('replacement_trial_cache', {})
     baseline_session_cache = index.setdefault('replacement_baseline_session_cache', {})
-    # Keep sharing assignment evidence, but give the person pass its own policy index.
-    # Otherwise each coverage pass evicts it before the next candidate.
-    person_trial_cache = {key: trial_cache.setdefault(key, {}) for key in ('people', 'quota_contributions')}
     policy_applies_cache = index['fast'].setdefault('_policy_applies_cache', {})
     session_caches = index.setdefault('replacement_session_caches', {})
 
@@ -4272,7 +4267,12 @@ def _check_people(source, shift, replaced, candidates, best=False, index=None, *
         pol_key = tuple(id(policy) for policy in reduced['policies'])
         policy_views = index.setdefault('replacement_policy_views', {})
         if pol_key not in policy_views:
-            policy_views[pol_key] = _policy_bundle(index['fast'], reduced['policies'])
+            # The validator binds line indexes and ranked-turn probes to the list object.
+            # Keep that object with the other facts for this exact ordered subset.
+            from packages.domain.ranked_turns import asks_for_ranked_turns
+            policies = reduced['policies']
+            ranked = index['has_ranked_turns'] and any(map(asks_for_ranked_turns, policies))
+            policy_views[pol_key] = policies, counting_views(index['fast'], policies), policy_group_tiers(policies), ranked
         policies, counted_pols, group_tiers, ranked = policy_views[pol_key]
         reduced.update(policies=policies, _active_policies=policies, _counted_policies=counted_pols,
                        _has_ranked_turns=(policies, ranked),
@@ -4307,8 +4307,8 @@ def _check_people(source, shift, replaced, candidates, best=False, index=None, *
                            'shifts': [target if row['id'] == shift['id'] else row for row in index['fast']['shifts']],
                            '_supervision_commitments': _trial_supervision_commitments(index['fast'], shift, candidate_participants)}
         trial = evaluate(trial_data, quota_source=quota_source, goal_source=goal_source,
-                         explain_findings=False, session_cache=session_caches.setdefault(pol_key, {}),
-                         trial_cache=person_trial_cache, include_fairness_goals=want_trial_goals)
+                         explain_findings=False, session_cache=session_cache_for(reduced['policies']),
+                         trial_cache=trial_cache, include_fairness_goals=want_trial_goals)
         # Quotas and goals keep their own shared baseline (base_quota).
         new = _placement_findings(baseline, trial, lambda: unchanged(
             {**base_trial, 'quota_subjects': ()}, 'candidate_baseline', finding_observations(base_quota)))

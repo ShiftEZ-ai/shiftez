@@ -4,10 +4,11 @@ from types import SimpleNamespace
 
 from apps.api.services import staffing
 from packages.contracts.schemas import FillOptionsInput
+from packages.domain import ranked_turns
 from tests.rota_strategies import DEPARTMENT, policy, snapshot, uid
 
 
-def test_fill_options_reuses_person_policy_index_without_changing_pages(monkeypatch):
+def test_fill_options_reuses_person_policy_views_without_changing_pages(monkeypatch):
     data = snapshot({'zone': 'UTC', 'first': '2027-06-14', 'people': 25,
                      'duties': [[0, 'day'], [1, 'day']], 'placed': [[0, 3]],
                      'cover': {'day': [1, 2]}, 'rules': [], 'leave': [[4, 1]]})
@@ -31,8 +32,14 @@ def test_fill_options_reuses_person_policy_index_without_changing_pages(monkeypa
     monkeypatch.setattr(staffing.m, 'now', lambda: datetime(2027, 6, 14, tzinfo=UTC))
     evaluate = staffing.evaluate
 
+    asks = ranked_turns.asks_for_ranked_turns
+
     def run(*, fresh):
-        pages, indexes = [], []
+        pages, views, probes = [], [], []
+
+        def ranked(rule):
+            probes.append(rule['id'])
+            return asks(rule)
 
         def trial(view, **kwargs):
             if not view.get('skip_coverage') or view.get('_staffing_baseline'):
@@ -40,19 +47,20 @@ def test_fill_options_reuses_person_policy_index_without_changing_pages(monkeypa
             if fresh:
                 policies = list(view['policies'])
                 view = {**view, 'policies': policies, '_active_policies': policies}
-            result = evaluate(view, **kwargs)
-            indexes.append(kwargs['trial_cache']['eval_policy_index'])
-            return result
+            views.append(view['policies'])
+            return evaluate(view, **kwargs)
 
+        monkeypatch.setattr(ranked_turns, 'asks_for_ranked_turns', ranked)
         monkeypatch.setattr(staffing, 'evaluate', trial)
         result = staffing.fill_options(None, actor, value, progress=pages.append)
-        return (pages, result), indexes
+        return (pages, result), views, len(probes)
 
-    expected, uncached = run(fresh=True)
-    actual, indexes = run(fresh=False)
+    expected, uncached, repeated = run(fresh=True)
+    actual, views, probes = run(fresh=False)
     assert actual == expected
     pages, final = actual
     monkeypatch.setattr(staffing, 'evaluate', evaluate)
+    monkeypatch.setattr(ranked_turns, 'asks_for_ranked_turns', asks)
     assert staffing.fill_options(None, actor, value) == final
     assert [page['evaluated_count'] for page in pages] == [1, 20]
     assert all(page['provisional_page'] for page in pages) and 'provisional_page' not in final
@@ -61,6 +69,7 @@ def test_fill_options_reuses_person_policy_index_without_changing_pages(monkeypa
     assert rows[uid('p0')]['status'] == 'ok'
     assert rows[uid('p3')]['findings'][0]['code'] == 'MAX_DUTIES'
     assert all(rows[uid(f'p{n}')]['status'] == 'blocked' for n in (3, 4, 5, 6))
-    assert len(indexes) == len(uncached) == len({id(i) for i in uncached}) > 20
-    assert len({tuple(p['id'] for p in entry[0]) for entry in indexes}) == 2
-    assert len({id(i) for i in indexes}) <= 3  # shared rules, named cap, then shared rules again
+    assert len(views) == len(uncached) == len({id(view) for view in uncached}) > 20
+    assert len({tuple(p['id'] for p in view) for view in views}) == 2
+    assert len({id(view) for view in views}) == 2
+    assert repeated - probes >= len(views)

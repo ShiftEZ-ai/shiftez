@@ -135,6 +135,21 @@ def test_overview_reports_release_workers_and_each_organisation(world):
     assert rows[h.seed["organisation_id"]]["jobs"]["failed_jobs_24h"] == 1
 
 
+def test_unclaimed_validation_expires_on_read_without_changing_its_stored_state(world):
+    h = world
+    with transaction(h.app.state.engine, write=True) as db:
+        check = m.Job(department_id=h.second["department_id"], workspace_id=h.second["workspace"],
+                      requested_by=h.second["identities"]["b_coordinator"], kind="validation", status="queued",
+                      created_at=m.now() - timedelta(seconds=h.settings.worker_heartbeat_max_age_seconds + 1),
+                      input_fingerprint="e" * 64, input_snapshot={"validation_request_key": "synthetic"})
+        db.add(check)
+    rows = h.get("operator", PATH)["organisations"]
+    jobs = next(row["jobs"] for row in rows if row["id"] == h.second["organisation_id"])
+    assert (jobs["queued"], jobs["failed_jobs_24h"]) == (1, 2)
+    with transaction(h.app.state.engine) as db:
+        assert db.get(m.Job, check.id).status == "queued"
+
+
 def test_usage_matches_the_billing_view_without_private_terms(world):
     plan = save_plan(world, name="Synthetic plan name", description="Synthetic private terms")
     choose(world, plan, trial=True)

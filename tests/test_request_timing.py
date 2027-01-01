@@ -284,7 +284,8 @@ def guard(monkeypatch, timing_app):
 
     app, _ = timing_app()
     settings = app.state.settings
-    dispatch, = (item.kwargs["dispatch"] for item in app.user_middleware if "dispatch" in item.kwargs)
+    dispatch, = (item.kwargs["dispatch"] for item in app.user_middleware
+                 if "dispatch" in item.kwargs and item.kwargs["dispatch"].__name__ == "guard")
 
     def request(path, *, method="GET", failure=None):
         scope = {
@@ -296,14 +297,17 @@ def guard(monkeypatch, timing_app):
                 (b"authorization", b"Bearer private-token"), (b"cookie", b"private-cookie=secret"),
             ],
         }
-        clock = iter([1.0, 1.125])
-        monkeypatch.setattr(main, "time", SimpleNamespace(monotonic=lambda: next(clock)))
+        now = 1.0
+        monkeypatch.setattr(main, "time", SimpleNamespace(monotonic=lambda: now))
 
         async def downstream(request):
+            nonlocal now
+            now += 0.125
             request.state.database.ms = 37.5
             request.state.database.write_lock_wait_ms = 12.5
             request.state.identity_id = "private-identity"
             request.state.department_id = "private-department"
+            request.state.organisation_id = "private-organisation"
             request.state.error_code = "private-code"
             # Neither the raw URL nor a downstream scope mutation is a trusted template.
             request.scope["route"] = SimpleNamespace(path="/private-scope")
@@ -318,6 +322,7 @@ def guard(monkeypatch, timing_app):
 
 @pytest.mark.parametrize(("path", "method", "failure", "message", "status", "route"), [
     ("/reset/synthetic-id", "GET", None, "http_request", 200, TEMPLATE),
+    ("/metrics", "GET", None, "http_request", 200, "/metrics"),
     ("/unknown-private", "GET", None, "http_request", 404, "unmatched"),
     ("/api/me", "GET", RuntimeError("private-error"), "http_request", 500, "/api/me"),
     ("/api/commands", "POST", ClientDisconnect(), "client_aborted", 499, "/api/commands"),

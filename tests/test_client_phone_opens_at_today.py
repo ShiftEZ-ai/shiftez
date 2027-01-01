@@ -14,7 +14,7 @@ READ = """
   if(input.linked)hooks.linkedDay=input.linked;if(input.badges===false)hooks.hidePlanningBadges=true;
   const draw=()=>{const box=dom.el('div',{},pw.dayAgenda(ctx,shifts,{unit:input.unit||'month',days:input.days,page:0,has_previous:false,has_next:false},()=>{},hooks,{data,...(input.add?{add(){}}:{})}));return box;};
   const root=draw(),row=root.querySelector('.ag-earlier'),out={rows:shown(root),says:row?.getAttribute('aria-label')||row?.textContent||'',marks:row?.querySelectorAll('.iss-mark').length||0,open:row?.querySelector('.ag-open')?.textContent||''};
-  if(row){row.click();out.opened=shown(root).map(r=>r[0]);out.again=shown(draw()).map(r=>r[0]);}
+  if(row){out.clock=row.querySelector('.wk-pending')?.getAttribute('aria-label')||'';row.click();out.opened=shown(root).map(r=>r[0]);out.again=shown(draw()).map(r=>r[0]);}
   return out;
 """
 
@@ -42,6 +42,13 @@ def test_the_month_opens_at_today_and_stays_open_once_opened(client_modules):
 def test_a_week_opens_at_today_too(client_modules):
     got = drawn(client_modules, '2026-10-06', [f'2026-10-{d:02}' for d in range(4, 11)], unit='week', add=True)
     assert [r[0] for r in got['rows']] == ['Earlier · 2 days', *[f'{d} Oct 2026' for d in range(6, 11)]]
+
+
+def test_earlier_keeps_the_session_count_on_the_clock(client_modules):
+    for ended, words in [(False, 'Checking'), (True, 'Not checked since the last change')]:
+        got = drawn(client_modules, '2026-10-06', changed=True, ended=ended)
+        assert got['clock'] == f'{words}: 2 sessions'
+        assert got['says'].split(' · ')[2] == words.lower()
 
 
 @pytest.mark.parametrize('today', ['2026-11-20', '2026-09-01', '2026-10-01'])

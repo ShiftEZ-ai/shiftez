@@ -239,9 +239,13 @@ def test_multipage_png_saves_only_the_chosen_page_and_keeps_dialog(browser, live
         expect(preview.locator('.export-page')).to_have_count(2)
         format_as(dialog, 'Image (PNG)')
         dialog.get_by_role('radiogroup', name='Image quality').get_by_role('radio', name=PRINT_IMAGE_DPI[96], exact=True).click()
+        expect(dialog.get_by_label('Page to save', exact=True)).to_have_value('all')
+        expect(dialog.get_by_role('status')).to_contain_text('2 pages (.zip) · 1123 × 794 px')
+        expect(dialog.get_by_role('button', name='Save images (.zip)', exact=True)).to_be_enabled()
         page.evaluate(RECORD_IMAGE)
         for number in (2, 1):
             dialog.get_by_label('Page to save', exact=True).select_option(str(number))
+            expect(dialog.get_by_role('status')).to_contain_text(f'Page {number} of 2 · 1123 × 794 px')
             head = preview.locator('.export-page').nth(number - 1).locator('.export-head').inner_text()
             with page.expect_download() as saved:
                 dialog.get_by_role('button', name='Save PNG', exact=True).click()
@@ -279,8 +283,9 @@ def test_multipage_png_all_pages_saves_one_zip_with_every_page(browser, live_ser
         dialog.get_by_role('radiogroup', name='Image quality').get_by_role(
             'radio', name=PRINT_IMAGE_DPI[96], exact=True).click()
         page_to_save = dialog.get_by_label('Page to save', exact=True)
-        expect(page_to_save.locator('option').last).to_have_text('All pages (.zip)')
-        expect(page_to_save).to_have_value('1')
+        expect(page_to_save.locator('option').first).to_have_text('All pages (.zip)')
+        expect(page_to_save).to_have_value('all')
+        expect(dialog.get_by_role('status')).to_contain_text('2 pages (.zip) · 1123 × 794 px')
 
         head = preview.locator('.export-page').first.locator('.export-head-main')
         title = head.locator('.export-title').inner_text()
@@ -288,9 +293,8 @@ def test_multipage_png_all_pages_saves_one_zip_with_every_page(browser, live_ser
         draft = head.locator('.export-status.draft')
         name = f'{title} {period}' + (f' ({draft.inner_text().lower()})' if draft.count() else '')
         expected = {f'{name} page {number}.png' for number in (1, 2)}
-        page_to_save.select_option('all')
         with page.expect_download() as saved:
-            dialog.get_by_role('button', name='Save PNG', exact=True).click()
+            dialog.get_by_role('button', name='Save images (.zip)', exact=True).click()
         assert len(downloads) == 1
         assert downloads[0] is saved.value
         assert saved.value.suggested_filename.endswith('.zip')

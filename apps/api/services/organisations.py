@@ -1,5 +1,6 @@
 """One way to make an organisation, for the first one (scripts/manage.py) and every later one (platform_organisations.py)."""
 from apps.api import models as m
+from apps.api.data_regions import DataRegions
 from apps.api.db import bind_organisation
 from apps.api.settings import (
     new_department_display_settings,
@@ -23,14 +24,17 @@ def new_department_defaults():
     }
 
 
-def provision(db, *, name, timezone, week_start, department_name, organisation_id=None):
+def provision(db, *, name, timezone, week_start, department_name, organisation_id=None,
+              regions: DataRegions | None = None, data_region=None):
     """Add an organisation and its first department with the default settings, and bind this unit of work to it."""
     from .contacts import seed as seed_contacts
     from .event_defaults import seed_department
     from .leave_types import seed as seed_leave_types
     from .scoring_defaults import seed as seed_scoring_defaults
 
-    organisation = m.Organisation(id=organisation_id or m.uid(), name=name, timezone=timezone, week_start=week_start)
+    key = (regions or DataRegions.from_env()).assign(data_region)
+    organisation = m.Organisation(id=organisation_id or m.uid(), name=name, data_region=key,
+                                  timezone=timezone, week_start=week_start)
     bind_organisation(db, organisation.id)
     db.add(organisation)
     db.flush()

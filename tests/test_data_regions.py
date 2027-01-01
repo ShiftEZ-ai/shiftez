@@ -1,0 +1,82 @@
+"""Deployment region policy and public contracts, without database or provider access."""
+import pytest
+from pydantic import ValidationError
+
+from apps.api.errors import Problem
+from apps.api.settings import Settings
+from packages.contracts import schemas as s
+
+ROWS = '[{"key":"north-1"},{"key":"south-2"},{"key":"retired","enabled":false}]'
+
+
+@pytest.fixture
+def configure(monkeypatch):
+    def load(storage=None, rows=None):
+        for key, value in (("ROTA_STORAGE_REGION", storage), ("ROTA_DATA_REGIONS", rows)):
+            if value is None:
+                monkeypatch.delenv(key, raising=False)
+            else:
+                monkeypatch.setenv(key, value)
+        return Settings.from_env().data_regions
+
+    return load
+
+
+def test_startup_rejects_an_unvalidated_registry():
+    with pytest.raises(RuntimeError, match="validated deployment region registry"):
+        Settings(data_regions={}).check()
+
+
+def test_single_region_default_and_existing_organisations(configure):
+    regions = configure()
+    assert regions.assign(None) == regions.assign("default") == "default"
+    assert regions.describe(None) == {"data_region": "default", "data_region_constraint": "deployment_storage"}
+    regions = configure("north-1", ROWS)
+    assert regions.assign(None) == regions.assign("north-1") == "north-1"
+    assert regions.describe(None) == regions.describe("north-1") == {
+        "data_region": "north-1", "data_region_constraint": "deployment_storage",
+    }
+    for stale in ("default", "south-2", "retired", "", "private.invalid"):
+        assert regions.describe(stale) == {"data_region": None, "data_region_constraint": "incompatible"}
+
+
+@pytest.mark.parametrize("storage,rows,reason", [
+    ("north-1", None, "together"), (None, ROWS, "together"),
+    ("", ROWS, "storage key"), ("north-1 ", ROWS, "storage key"),
+    ("north-1", "", "JSON array"), ("north-1", "null", "nonempty array"),
+    ("north-1", "[]", "nonempty array"), ("north-1", "{}", "nonempty array"),
+    ("north-1", '[{"key":"north-1"},{"key":"north-1"}]', "Duplicate region at row 2"),
+    ("north-1", '[{"key":"north-1","key":"south-2"}]', "duplicate field"),
+    ("north-1", '[{"key":"north-1","enabled":1}]', "invalid row 1"),
+    ("north-1", '[{"key":"north-1"},{"key":"secret.invalid"}]', "invalid row 2"),
+    ("north-1", '[{"key":"north-1","secret.invalid":"sensitive"}]', "invalid row 1"),
+    ("retired", ROWS, "enabled region"), ("unknown", ROWS, "enabled region"),
+])
+def test_reject_bad_config_without_echoing_values(configure, storage, rows, reason):
+    with pytest.raises(RuntimeError, match=reason) as caught:
+        configure(storage, rows)
+    assert "secret.invalid" not in str(caught.value) and "sensitive" not in str(caught.value)
+
+
+@pytest.mark.parametrize("key,status,code", [
+    ("unknown", 422, "UNKNOWN_DATA_REGION"),
+    ("retired", 422, "UNKNOWN_DATA_REGION"),
+    ("south-2", 409, "INCOMPATIBLE_DATA_REGION"),
+])
+def test_only_this_deployments_storage_can_be_assigned(configure, key, status, code):
+    with pytest.raises(Problem) as caught:
+        configure("north-1", ROWS).assign(key)
+    assert (caught.value.status, caught.value.code) == (status, code)
+
+
+@pytest.mark.parametrize("key", ["", "Upper", "space here", " key", "key ", "key/", "-key", "key-", "a" * 65, 1])
+def test_region_key_contract_rejects_noncanonical_keys(key):
+    with pytest.raises(ValidationError) as caught:
+        s.PlatformOrganisationCreate.model_validate({"data_region": key})
+    assert ("data_region",) in [e["loc"] for e in caught.value.errors()]
+
+
+@pytest.mark.parametrize("payload", [{"data_region": "elsewhere"}, {"settings": {"data_region": "elsewhere"}}])
+def test_settings_cannot_relabel_an_organisation(payload):
+    with pytest.raises(ValidationError):
+        s.OrganisationSettingsInput.model_validate({"reason": "Synthetic change", **payload})

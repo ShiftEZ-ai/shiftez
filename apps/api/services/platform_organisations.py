@@ -47,7 +47,7 @@ def _first_admins(db, organisation_ids):
             for organisation, ident in invited.items() if ident in accounts}
 
 
-def _rows(db, actor, organisations):
+def _rows(db, actor, organisations, regions):
     ids = [row.id for row in organisations]
     D, B, today = m.Department, m.RoleBinding, m.now().date()
     departments = dict(db.execute(select(D.organisation_id, func.count()).where(D.organisation_id.in_(ids))
@@ -60,6 +60,7 @@ def _rows(db, actor, organisations):
             or_(B.ends_on.is_(None), B.ends_on > today)).group_by(D.organisation_id))}
     admins = _first_admins(db, ids)
     return [s.PlatformOrganisation.model_validate(json_value({
+        **regions.describe(row.data_region),
         **{key: getattr(row, key) for key in ('id', 'name', 'timezone', 'week_start', 'paused_reason')},
         **{key: aware(value) if (value := getattr(row, key)) else None for key in ('created_at', 'paused_at')},
         'departments': departments.get(row.id, 0),
@@ -72,7 +73,7 @@ def _rows(db, actor, organisations):
     })) for row in organisations]
 
 
-def listing(db, actor, settings=None, *, search=None, cursor=None, limit=None):
+def listing(db, actor, settings, *, search=None, cursor=None, limit=None):
     require_permission(actor, PERMISSION)
     search = (search or '').strip()
     require(len(search) <= s.PLATFORM_ORGANISATION_LIMITS['max_search'], 'SEARCH_TOO_LONG', 'Search is too long', 422)
@@ -83,7 +84,8 @@ def listing(db, actor, settings=None, *, search=None, cursor=None, limit=None):
     count_query = select(func.count()).select_from(m.Organisation)
     if search:
         count_query = count_query.where(name_matches(m.Organisation.name, search))
-    return {'organisations': _rows(db, actor, page), 'total': db.scalar(count_query), 'next_cursor': next_cursor}
+    return {'organisations': _rows(db, actor, page, settings.data_regions),
+            'total': db.scalar(count_query), 'next_cursor': next_cursor}
 
 
 def _found(db, organisation_id, *, lock=False):
@@ -104,7 +106,8 @@ def detail(db, actor, organisation_id, settings):
         .where(m.Department.organisation_id == organisation.id, E.action.in_(EVENTS),
                or_(E.action != 'account.resend', E.detail['platform'].as_boolean().is_(True) & (E.target_id == first)))
         .order_by(E.created_at.desc(), E.id).limit(s.PLATFORM_ORGANISATION_LIMITS['events']))
-    return {'organisation': _rows(db, actor, [organisation])[0], 'pause_billed': invoices.pause_billed(db, organisation),
+    return {'organisation': _rows(db, actor, [organisation], settings.data_regions)[0],
+            'pause_billed': invoices.pause_billed(db, organisation),
             'events': [{'id': row.id, 'action': row.action, 'actor': None, 'reason': None,
                         'created_at': aware(row.created_at)} for row in events],
             'department_admins': possible_first_admins(db, actor, settings)
@@ -138,9 +141,10 @@ def _write(engine, authorise, organisation_id, operation, correlation_id):
     return retry_write(engine, run, context={'correlation_id': correlation_id})
 
 
-def _changed(db, actor, organisation):
+def _changed(db, actor, organisation, settings):
     db.flush()
-    return {'organisation': _rows(db, actor, [organisation])[0], 'one_time_link': db.info.pop('one_time_link', None)}
+    return {'organisation': _rows(db, actor, [organisation], settings.data_regions)[0],
+            'one_time_link': db.info.pop('one_time_link', None)}
 
 
 def create(engine, authorise, value, settings, correlation_id):
@@ -155,11 +159,15 @@ def create(engine, authorise, value, settings, correlation_id):
                 m.Department.organisation_id == made.id, m.AuditEvent.action == CREATED))
             require(maker == actor.identity_id and made.name == value.name, 'ORGANISATION_EXISTS',
                     'Another organisation already uses this id. Start again', 409)
-            return _changed(db, actor, made)
+            settings.data_regions.assign(value.data_region)
+            require(settings.data_regions.compatible(made.data_region), 'INCOMPATIBLE_DATA_REGION',
+                    'This organisation has a different storage assignment', 409)
+            return _changed(db, actor, made, settings)
         taken = db.scalar(select(m.Organisation.id).where(func.lower(m.Organisation.name) == value.name.lower()).limit(1))
         require(taken is None, 'ORGANISATION_NAME_TAKEN', 'Another organisation already has this name', 409)
         organisation, department = provision(db, organisation_id=value.id, name=value.name, timezone=value.timezone,
-                                             week_start=value.week_start, department_name=value.department_name)
+                                             week_start=value.week_start, department_name=value.department_name,
+                                             regions=settings.data_regions, data_region=value.data_region)
         inside = _acting_in(actor, department)
         invited = s.AccountInvite(**value.first_admin.model_dump(), roles=['admin', s.INSTALLATION_ADMIN_ROLE],
                                   reason=value.reason)
@@ -169,8 +177,8 @@ def create(engine, authorise, value, settings, correlation_id):
                              target_id=result['record']['id'], reason=value.reason, correlation_id=correlation_id,
                              detail={'platform': True}))
         _audit(db, actor.identity_id, department, CREATED, value.reason, correlation_id, target_label=organisation.name,
-               first_admin_identity_id=result['record']['id'])
-        return _changed(db, actor, organisation)
+               data_region=organisation.data_region, first_admin_identity_id=result['record']['id'])
+        return _changed(db, actor, organisation, settings)
     return _write(engine, authorise, value.id, operation, correlation_id)
 
 
@@ -206,7 +214,7 @@ def set_paused(engine, authorise, organisation_id, paused, reason, settings, cor
             require(has_break_glass(db, settings), 'BREAK_GLASS_REQUIRED',
                     'This organisation holds the only administrator who can sign in with a password. '
                     'Give an administrator of another organisation a password account first, then pause it', 409)
-        return _changed(db, actor, organisation)
+        return _changed(db, actor, organisation, settings)
     return _write(engine, authorise, organisation_id, operation, correlation_id)
 
 
@@ -246,5 +254,5 @@ def reissue_invitation(engine, authorise, organisation_id, reason, settings, cor
         link = issue_link(db, _acting_in(actor, department), identity.id, 'invite', settings)
         _audit(db, actor.identity_id, department, 'account.resend', reason, correlation_id, target_id=identity.id,
                link_id=link['id'])
-        return _changed(db, actor, organisation)
+        return _changed(db, actor, organisation, settings)
     return _write(engine, authorise, organisation_id, operation, correlation_id)

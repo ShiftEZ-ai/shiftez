@@ -23,6 +23,7 @@ from sqlalchemy import create_engine, func, inspect, select
 from sqlalchemy.engine import make_url
 from sqlalchemy.exc import DBAPIError, SQLAlchemyError
 from sqlalchemy.orm import Session
+from apps.api.data_regions import DataRegions
 from apps.api.settings import (Settings, new_department_session_limits,
                                new_department_timezone, refuse_test_flags, secret_from_env)
 from apps.api.db import make_engine, transaction
@@ -286,6 +287,7 @@ def demo_data(db, passwords=None, empty=False, *, timezone=None):
         raise RuntimeError("Refusing to seed a nonempty installation")
     credentials = passwords or {name: secrets.token_urlsafe(18) for name in ("admin", "coordinator", "approver", "credentialer", "staff", "operator", "auditor")}
     organisation = m.Organisation(name="Demonstration organisation · fictional data",
+                                  data_region=DataRegions.from_env().storage,
                                   timezone=new_department_timezone(timezone), week_start=6)
     db.add(organisation); db.flush()
     from apps.api.db import bind_organisation
@@ -598,8 +600,8 @@ def init_institution(settings, args, invite, confirmed):
                 if db.scalar(select(func.count()).select_from(m.Organisation)):
                     raise RuntimeError("Refusing to bootstrap a nonempty installation")
                 from apps.api.services.organisations import provision
-                _, dept = provision(db, name=args.organisation, timezone=args.timezone, week_start=args.week_start,
-                                    department_name=args.department)
+                org, dept = provision(db, name=args.organisation, timezone=args.timezone, week_start=args.week_start,
+                                      department_name=args.department, regions=settings.data_regions)
                 if args.weekend is not None:
                     dept.weekend_days = sorted(set(args.weekend))
                 actor = maintenance_identity(db, m, select)
@@ -609,7 +611,8 @@ def init_institution(settings, args, invite, confirmed):
                 _audit_seeded_roles(db, dept.id, actor.id, "setup", invite.reason, correlation_id)
                 db.add(m.AuditEvent(department_id=dept.id, actor_id=actor.id, action=BOOTSTRAP_AUDIT_ACTION,
                     target_id=receipt["record"]["id"], reason=invite.reason, correlation_id=correlation_id,
-                    detail={"receipt_id": receipt["receipt_id"], "link_id": receipt["link"]["id"], "maintenance": True}))
+                    detail={"receipt_id": receipt["receipt_id"], "link_id": receipt["link"]["id"],
+                            "data_region": org.data_region, "maintenance": True}))
                 # Flush bootstrap evidence before publishing the setup file.
                 db.flush()
                 write_link(lambda: receipt["one_time_link"])
@@ -673,6 +676,8 @@ def main():
         refuse_test_flags(os.getenv("ROTA_ENV", "development"))
         if args.action in {"init-demo", "init-institution"}:
             args.timezone = new_department_timezone(args.timezone)
+            if args.action == "init-demo":
+                DataRegions.from_env()
     except RuntimeError as exc:
         parser.error(str(exc))
     # Reject invalid bootstrap requests before any migration/database creation.

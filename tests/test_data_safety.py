@@ -811,6 +811,29 @@ def migration_upgrade_url(request, tmp_path):
         admin.dispose()
 
 
+def test_region_upgrade_keeps_existing_organisations_and_allows_previous_writers(migration_upgrade_url):
+    from .migration_support import historical_seed
+
+    config = manage.alembic_config(migration_upgrade_url)
+    command.upgrade(config, "0197_accounting_calendars")
+    engine = make_engine(migration_upgrade_url)
+    try:
+        with engine.begin() as db:
+            historical_seed(db)
+            organisations = Table("organisations", MetaData(), autoload_with=db)
+            before = dict(db.execute(organisations.select()).mappings().one())
+        command.upgrade(config, "pending_org_region")
+        with engine.begin() as db:
+            current = Table("organisations", MetaData(), autoload_with=db)
+            after = dict(db.execute(current.select()).mappings().one())
+            assert after == {**before, "data_region": None}
+            # Write through the old table definition during an expand/contract rollout.
+            db.execute(organisations.insert(), {**before, "id": m.uid(), "name": "Other synthetic organisation"})
+            assert db.execute(text("SELECT data_region FROM organisations")).scalars().all() == [None, None]
+    finally:
+        engine.dispose()
+
+
 def test_test_classification_backfill_copies_exact_suffix_matches_and_cascades(migration_upgrade_url):
     path = safety.VERSIONS / '0172_test_classification.py'
     assert safety.classification(path) == 'fill_only'

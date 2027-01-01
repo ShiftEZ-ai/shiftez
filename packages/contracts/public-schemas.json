@@ -131599,6 +131599,28 @@
     },
     "additionalProperties": false,
     "properties": {
+      "data_region": {
+        "anyOf": [
+          {
+            "maxLength": 64,
+            "minLength": 1,
+            "pattern": "^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$",
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Data Region"
+      },
+      "data_region_constraint": {
+        "enum": [
+          "deployment_storage",
+          "incompatible"
+        ],
+        "title": "Data Region Constraint",
+        "type": "string"
+      },
       "settings": {
         "$ref": "#/$defs/OrganisationSettings"
       },
@@ -131611,6 +131633,8 @@
       }
     },
     "required": [
+      "data_region",
+      "data_region_constraint",
       "settings",
       "departments"
     ],
@@ -134780,6 +134804,21 @@
         "title": "Name",
         "type": "string"
       },
+      "data_region": {
+        "anyOf": [
+          {
+            "maxLength": 64,
+            "minLength": 1,
+            "pattern": "^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$",
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Data Region"
+      },
       "timezone": {
         "maxLength": 80,
         "minLength": 1,
@@ -134825,6 +134864,28 @@
       "PlatformOrganisation": {
         "additionalProperties": false,
         "properties": {
+          "data_region": {
+            "anyOf": [
+              {
+                "maxLength": 64,
+                "minLength": 1,
+                "pattern": "^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Data Region"
+          },
+          "data_region_constraint": {
+            "enum": [
+              "deployment_storage",
+              "incompatible"
+            ],
+            "title": "Data Region Constraint",
+            "type": "string"
+          },
           "id": {
             "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
             "title": "Id",
@@ -134906,6 +134967,8 @@
           }
         },
         "required": [
+          "data_region",
+          "data_region_constraint",
           "id",
           "name",
           "timezone",
@@ -135022,6 +135085,28 @@
       "PlatformOrganisation": {
         "additionalProperties": false,
         "properties": {
+          "data_region": {
+            "anyOf": [
+              {
+                "maxLength": 64,
+                "minLength": 1,
+                "pattern": "^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Data Region"
+          },
+          "data_region_constraint": {
+            "enum": [
+              "deployment_storage",
+              "incompatible"
+            ],
+            "title": "Data Region Constraint",
+            "type": "string"
+          },
           "id": {
             "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
             "title": "Id",
@@ -135103,6 +135188,8 @@
           }
         },
         "required": [
+          "data_region",
+          "data_region_constraint",
           "id",
           "name",
           "timezone",
@@ -135256,6 +135343,28 @@
       "PlatformOrganisation": {
         "additionalProperties": false,
         "properties": {
+          "data_region": {
+            "anyOf": [
+              {
+                "maxLength": 64,
+                "minLength": 1,
+                "pattern": "^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Data Region"
+          },
+          "data_region_constraint": {
+            "enum": [
+              "deployment_storage",
+              "incompatible"
+            ],
+            "title": "Data Region Constraint",
+            "type": "string"
+          },
           "id": {
             "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
             "title": "Id",
@@ -135337,6 +135446,8 @@
           }
         },
         "required": [
+          "data_region",
+          "data_region_constraint",
           "id",
           "name",
           "timezone",

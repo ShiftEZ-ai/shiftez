@@ -13,6 +13,7 @@ from sqlalchemy import func, select, update
 
 from apps.api import models as m
 from apps.api.auth import digest
+from apps.api.data_regions import DataRegions
 from apps.api.db import transaction
 from apps.api.errors import Problem
 from apps.api.main import create_app
@@ -21,6 +22,7 @@ from apps.worker.main import oldest_queued_job
 from packages.contracts import schemas as s
 from packages.domain.time import aware
 from scripts import manage
+from .conftest import grant_branding_editor
 from .test_accounts import PASSWORD, anonymous, sign_in, token_of
 from .test_agent_oauth import enable, swap_token, tokens_for
 from .test_agent_transport import call
@@ -95,7 +97,11 @@ def test_a_new_organisation_is_ready_for_its_invited_administrator(harbour):
     assert me["organisation"]["id"] == organisation and me["organisation"]["timezone"] == "Europe/Dublin"
     assert {"admin", s.INSTALLATION_ADMIN_ROLE} <= set(me["roles"]) and "operator" not in me["roles"]
     assert client.get("/api/access").status_code == 200
+    assert "data_region" not in me["organisation"]
+    overview = client.get("/api/organisation").json()
+    assert overview["data_region"] == "default" and overview["data_region_constraint"] == "deployment_storage"
     row = listed(h)[organisation]
+    assert row["data_region"] == "default" and row["data_region_constraint"] == "deployment_storage"
     assert (row["name"], row["departments"], row["sign_ins"], row["own"], row["paused_at"]) == (
         "Harbour Logistics (test)", 1, 1, False, None)
     assert row["last_sign_in_at"] and row["first_admin"]["accepted_at"] and "email" not in row["first_admin"]
@@ -104,6 +110,63 @@ def test_a_new_organisation_is_ready_for_its_invited_administrator(harbour):
     assert client.get("/api/catalogues").json()["leave_types"]
     text = client.get("/api/access").text + client.get("/api/directory").text
     assert h.seed["organisation_id"] not in text and "Fictional" not in text
+
+
+def test_region_selection_is_bound_to_storage_and_replay(platform, owner_engine):
+    h = platform
+    regions = DataRegions(storage="north-1", rows=({"key": "north-1"}, {"key": "south-2"}))
+    h.settings = replace(h.settings, data_regions=regions)
+    h.app = create_app(h.settings, engine=h.app.state.engine)
+    request = value(data_region="north-1")
+    users = h.users.read_bytes()
+    for key, status, code in [("south-2", 409, "INCOMPATIBLE_DATA_REGION"), ("unknown", 422, "UNKNOWN_DATA_REGION"),
+                              ("north/1", 422, "SCHEMA_INVALID")]:
+        assert refusal(h, body={**request, "data_region": key}, status=status) == code
+    assert h.users.read_bytes() == users and request["id"] not in listed(h)
+
+    made = post(h, body=request)
+    assert made["organisation"]["data_region"] == "north-1"
+    assert made["organisation"]["data_region_constraint"] == "deployment_storage"
+    assert "south-2" not in json.dumps(made)
+    assert post(h, body=request) == {**made, "one_time_link": None}
+    assert post(h, body={**request, "data_region": None}) == {**made, "one_time_link": None}
+    users = h.users.read_bytes()
+    assert refusal(h, body={**request, "data_region": "south-2"}, status=409) == "INCOMPATIBLE_DATA_REGION"
+    assert refusal(h, body={**request, "data_region": "unknown"}, status=422) == "UNKNOWN_DATA_REGION"
+    assert h.users.read_bytes() == users
+    with transaction(owner_engine) as db:
+        assert db.get(m.Organisation, request["id"]).data_region == "north-1"
+        event = db.scalars(select(m.AuditEvent).where(m.AuditEvent.target_id == request["id"],
+                                                     m.AuditEvent.action == "organisation.create")).one()
+        assert event.detail["data_region"] == "north-1"
+    accept(h, made["one_time_link"])
+    client, status = sign_in(h, "avery.quill", PASSWORD)
+    assert status == 200
+    overview = client.get("/api/organisation").json()
+    assert overview["data_region"] == "north-1" and "south-2" not in json.dumps(overview)
+    assert h.get("operator", f"{PATH}/{request['id']}")["organisation"]["data_region"] == "north-1"
+
+
+def test_incompatible_stored_region_never_relabels_or_leaks_to_another_organisation(harbour, owner_engine):
+    h, organisation, client = harbour
+    with transaction(owner_engine, write=True) as db:
+        db.get(m.Organisation, organisation).data_region = "stale-private-key"
+        db.get(m.Organisation, h.seed["organisation_id"]).data_region = None
+    grant_branding_editor(h)
+    own = h.get("admin", "/api/organisation")
+    assert own["data_region"] == "default" and own["data_region_constraint"] == "deployment_storage"
+    assert "stale-private-key" not in json.dumps(own) and organisation not in json.dumps(own)
+    overview = client.get("/api/organisation")
+    assert overview.status_code == 200 and "stale-private-key" not in overview.text
+    assert overview.json()["data_region"] is None and overview.json()["data_region_constraint"] == "incompatible"
+    rows = listed(h)
+    assert rows[organisation]["data_region"] is None and rows[organisation]["data_region_constraint"] == "incompatible"
+    assert rows[h.seed["organisation_id"]]["data_region"] == "default"
+    assert "stale-private-key" not in json.dumps(rows)
+    assert refusal(h, body=value(id=organisation), status=409) == "INCOMPATIBLE_DATA_REGION"
+    with transaction(owner_engine) as db:
+        assert db.get(m.Organisation, organisation).data_region == "stale-private-key"
+        assert db.get(m.Organisation, h.seed["organisation_id"]).data_region is None
 
 
 def test_platform_list_is_cursor_paged_and_hides_administrator_identity(harbour):

@@ -25,6 +25,10 @@ from packages.domain.worker_contract import OUTBOX_STATES
 ID = Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")]
 Sha256 = Annotated[str, StringConstraints(pattern=r'^[a-f0-9]{64}$')]
 Name = Annotated[str, StringConstraints(min_length=1, max_length=160)]
+# Public deployment key. Its value never selects a connection or a provider.
+DATA_REGION_LENGTH = 64
+DataRegion = Annotated[str, StringConstraints(min_length=1, max_length=DATA_REGION_LENGTH, strip_whitespace=False,
+                                              pattern=r'^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$')]
 # A short code for dense grids and print (people, ranks, duty types, services, locations): A-Z and 0-9, up to 6; '' = none.
 ShortCode = Annotated[str, StringConstraints(max_length=6, pattern=r'^[A-Z0-9]{0,6}$')]
 Email = Annotated[str, StringConstraints(pattern=r"^[^@\s\"]+@[^@\s\"]+\.[^@\s\"]+$", max_length=254)]
@@ -9931,7 +9935,13 @@ class OrganisationDepartment(Schema):
     admins: list[str]
 
 
-class OrganisationOverview(Schema):
+class OrganisationRegion(Schema):
+    """Only compatible assignments expose a key. A mismatch requires operator investigation."""
+    data_region: DataRegion | None
+    data_region_constraint: Literal["deployment_storage", "incompatible"]
+
+
+class OrganisationOverview(OrganisationRegion):
     settings: OrganisationSettings
     departments: list[OrganisationDepartment]
 
@@ -9986,6 +9996,7 @@ class PlatformOrganisationCreate(Schema):
     request finds the organisation it already made."""
     id: ID
     name: Annotated[Name, StringConstraints(strip_whitespace=True)]
+    data_region: DataRegion | None = None
     timezone: Annotated[str, StringConstraints(min_length=1, max_length=80), AfterValidator(valid_timezone)]
     week_start: int = Field(ge=0, le=6, strict=True)
     department_name: Annotated[Name, StringConstraints(strip_whitespace=True)]
@@ -10000,7 +10011,7 @@ class PlatformOrganisationAdmin(Schema):
     invite_expires_at: AwareDatetime | None
 
 
-class PlatformOrganisation(Schema):
+class PlatformOrganisation(OrganisationRegion):
     id: ID
     name: str
     timezone: str

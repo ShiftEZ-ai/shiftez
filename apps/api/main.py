@@ -5701,7 +5701,7 @@ def create_app(settings: Settings | None = None, engine=None):
     def organisation_overview(request: Request):
         from .services import organisation_settings
         with transaction(engine) as db:
-            return organisation_settings.overview(db, actor_for(request, db))
+            return organisation_settings.overview(db, actor_for(request, db), settings.data_regions)
 
     @app.get("/api/organisation/members", response_model=s.OrganisationMembers)
     def organisation_members(request: Request):

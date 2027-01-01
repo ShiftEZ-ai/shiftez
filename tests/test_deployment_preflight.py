@@ -28,7 +28,7 @@ def clean_env(monkeypatch):
         'DATABASE_URL', 'DATABASE_URL_FILE', 'ROTA_ENV', 'PUBLIC_ORIGIN', 'ROTA_IMAGE',
         'ROTA_ALLOW_DISPOSABLE_TEST_DB', 'ROTA_ALLOW_TEST_ROLES', 'FMUC_DATA_KEY', 'FMUC_DATA_KEY_FILE',
         'ROTA_IDENTITY_USERS_FILE', 'ROTA_COMMON_PASSWORDS_FILE', 'ROTA_PASSWORD_LOGIN_ENABLED',
-        'ROTA_PASSWORD_LOGIN_PROGRESSIVE_DELAY',
+        'ROTA_PASSWORD_LOGIN_PROGRESSIVE_DELAY', 'ROTA_STORAGE_REGION', 'ROTA_DATA_REGIONS',
         'OIDC_ISSUER', 'OIDC_CLIENT_ID', 'OIDC_CLIENT_SECRET', 'OIDC_CLIENT_SECRET_FILE',
         'OIDC_REDIRECT_URI', 'OIDC_ALLOWED_HOSTS',
     ):
@@ -613,6 +613,7 @@ def test_init_demo_audits_every_role_grant(tmp_path, monkeypatch, empty):
     try:
         with transaction(engine) as db:
             assert db.scalar(select(m.Organisation.timezone)) == timezone
+            assert db.scalar(select(m.Organisation.data_region)) == 'default'
             bindings, events = assert_seeded_role_audit(db, 'demo')
             install_admin, = [binding for binding in bindings if binding.role == INSTALLATION_ADMIN_ROLE]
             admin, = [binding for binding in bindings if binding.role == 'admin']
@@ -740,7 +741,8 @@ def test_first_admin_can_set_a_password_and_sign_in_on_a_new_installation(
         origin = "https://rota.test"
         production_env(monkeypatch, users, database_url=url, origin=origin, data_key=secrets.token_hex(32),
                        ROTA_COMMON_PASSWORDS_FILE=str(common_passwords_file), FORWARDED_ALLOW_IPS="192.0.2.18",
-                       ROTA_DEFAULT_TIMEZONE="Etc/GMT-11")
+                       ROTA_DEFAULT_TIMEZONE="Etc/GMT-11", ROTA_STORAGE_REGION="north-1",
+                       ROTA_DATA_REGIONS='[{"key":"north-1"}]')
 
         def bootstrap(output=None):
             argv = ["manage.py", "init-institution",
@@ -804,6 +806,7 @@ def test_first_admin_can_set_a_password_and_sign_in_on_a_new_installation(
                 bindings, events = assert_seeded_role_audit(db, 'setup')
                 assert {binding.role for binding in bindings} == {'admin', INSTALLATION_ADMIN_ROLE}
                 marker = db.scalars(select(m.AuditEvent).where(m.AuditEvent.action == manage.BOOTSTRAP_AUDIT_ACTION)).one()
+                assert db.scalar(select(m.Organisation.data_region)) == marker.detail["data_region"] == "north-1"
                 assert all(binding.identity_id == marker.target_id for binding in bindings)
                 assert all(event.correlation_id == marker.correlation_id and event.actor_id == marker.actor_id for event in events)
 

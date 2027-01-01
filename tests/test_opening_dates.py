@@ -202,20 +202,22 @@ def test_large_shared_edit_queues_the_full_check_once(h, monkeypatch):
     assert result['closed_count'] == 4
 
 
-def test_opening_projection_needs_positive_per_day_omission_source(h):
-    from apps.api import models as m, snapshots
-    from apps.api.db import transaction
-    from apps.api.services.series_dates import project_opening_dates
-
+def omitted_openings(h):
     dates = date_set(h, '2026-10-04', '2026-10-05')
     calendar = opening(h, dates)
     selected = pattern(h, usual_assignees_fixed=False)
     draft = h.command('coordinator', 'workspace.create', {'name': 'Omitted openings',
         'starts_on': '2026-10-04', 'ends_on': '2026-10-06', 'series_ids': [selected['id']]})['workspace']
-    with transaction(h.app.state.engine) as db:
-        data = snapshots.domain_snapshot(db, db.get(m.Workspace, draft['id']))
+    data = h.snapshot(draft)
     assert not data['shifts']
     proposed = {**data, 'date_sets': {**data['date_sets'], dates['id']: {**dates, 'entries': []}}}
+    return data, proposed, selected, dates, calendar
+
+
+def test_opening_projection_needs_positive_per_day_omission_source(h):
+    from apps.api.services.series_dates import project_opening_dates
+
+    data, proposed, selected, dates, calendar = omitted_openings(h)
 
     def proof(snapshot, series, day, set_id, *, calendar_id):
         return (series['id'], day.isoformat(), set_id, calendar_id) == (

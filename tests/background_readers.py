@@ -26,6 +26,7 @@ READERS = {
     'main.process_one': 'main loop',
     'main.dispatch_pending': 'main loop',
     'main.dispatch_due': 'main loop',
+    'main._dispatch_organisation': 'main loop',
     'main.catch_up_dropped_alerts': 'main loop',
     'main.due_cover_checks': 'main loop',
     'main.switched_off_jobs': 'main loop',

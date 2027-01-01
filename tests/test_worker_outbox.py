@@ -1,20 +1,24 @@
 """Bounded outbox batches preserve recipient privacy, retries and delivery evidence."""
 from datetime import date, timedelta
 from time import perf_counter, process_time
+from types import SimpleNamespace
 import threading
 import time
 import uuid
 
 import pytest
-from sqlalchemy import func, select
-from sqlalchemy import insert
+from sqlalchemy import func, insert, select, text
 
 from apps.api import live, models as m
 from apps.api.db import retry_write, transaction
-from apps.api.services import announcements
+from apps.api.services import announcements, audiences, event_delivery, events as event_service
 from apps.api.version import build
-from apps.worker import main as worker
+from apps.worker import cover_alerts, main as worker
+from packages.domain.time import aware
+from tests.clock_support import freeze_clock
+from tests.test_email_delivery import configuration
 from tests.test_performance_budget import python_budget
+from tests.test_event_delivery import scheduled
 
 
 def enqueue(h, count):
@@ -173,6 +177,188 @@ def test_batch_leaves_events_after_limit_for_next_pass(h):
         states = [row.state for row in db.scalars(select(m.Outbox))]
         assert states.count('available_in_app') == states.count('queued') == 2
         assert db.scalar(select(func.count()).select_from(m.Notification)) == 6
+
+
+def test_a_failed_notice_does_not_hold_back_the_next_notice(h, monkeypatch, caplog):
+    engine = h.app.state.engine
+    first, bad, last = enqueue(h, 3)
+    original = worker.deliver_notifications
+    attempts = []
+
+    def fail_at_commit(db, event, **kwargs):
+        original(db, event, **kwargs)
+        if event.id == bad:
+            # The violation survives RELEASE SAVEPOINT and surfaces only at the outer COMMIT.
+            db.execute(text("PRAGMA defer_foreign_keys = ON"))
+            db.add(m.Notification(outbox_id=bad, identity_id='missing-identity', title='Synthetic', message='Private'))
+            db.flush()
+            attempts.append(db.info['rota_organisation_id'])
+
+    monkeypatch.setattr(worker, 'deliver_notifications', fail_at_commit)
+    assert worker.dispatch_pending(engine) == {h.seed['department_id']}
+    assert attempts == [h.seed['organisation_id']] * 2
+    assert 'notice_batch_rolled_back' in caplog.messages
+    with transaction(engine) as db:
+        failed = db.get(m.Outbox, bad)
+        assert (failed.state, failed.attempts, failed.last_error) == ('retry', 1, 'IntegrityError')
+        assert all(db.get(m.Outbox, ident).state == 'available_in_app' for ident in (first, last))
+        assert dict(db.execute(select(m.Notification.outbox_id, func.count()).group_by(
+            m.Notification.outbox_id)).all()) == {first: 3, last: 3}
+
+
+def test_a_database_timeout_does_not_charge_a_notice(h, monkeypatch):
+    engine = h.app.state.engine
+    first, last = enqueue(h, 2)
+    original = worker.deliver_notifications
+
+    def timeout(db, event, **kwargs):
+        original(db, event, **kwargs)
+        if event.id == last:
+            raise worker.DatabaseWriteTimeout()
+
+    monkeypatch.setattr(worker, 'deliver_notifications', timeout)
+    with pytest.raises(worker.DatabaseWriteTimeout):
+        worker.dispatch_pending(engine)
+    with transaction(engine) as db:
+        assert [db.get(m.Outbox, ident).attempts for ident in (first, last)] == [0, 0]
+        assert db.scalar(select(m.Notification.id)) is None
+
+
+def test_unknown_notice_kind_fails_closed_without_recipients(h, caplog):
+    engine = h.app.state.engine
+    bad, good = enqueue(h, 2)
+    private = 'synthetic-private-kind'
+    with transaction(engine, write=True) as db:
+        db.get(m.Outbox, bad).kind = private
+    worker.dispatch_pending(engine)
+    with transaction(engine) as db:
+        row = db.get(m.Outbox, bad)
+        assert (row.state, row.attempts, row.last_error) == ('failed', 1, 'UNKNOWN_OUTBOX_KIND')
+        planner = h.seed['identities']['approver']
+        assert worker.recipients_of(db, row, None, {planner: {'approver'}}) == set()
+        assert set(db.scalars(select(m.Notification.outbox_id))) == {good}
+        assert not db.scalar(select(m.Outbox.id).where(m.Outbox.kind.in_(['push', 'email'])))
+    assert private not in repr([record.__dict__ for record in caplog.records])
+
+
+def test_cover_alert_check_keeps_retrying_until_the_duty_starts(h, monkeypatch):
+    engine = h.app.state.engine
+    now = m.now()
+    freeze_clock(monkeypatch, lambda: now)
+    start = now + timedelta(seconds=40)
+    good, = enqueue(h, 1)
+    with transaction(engine, write=True) as db:
+        row = m.Outbox(department_id=h.seed['department_id'], event_key='cover-retry-test',
+                       kind=cover_alerts.cover.KIND, attempts=4,
+                       payload={'publication_id': 'synthetic-publication', 'shift_id': 'synthetic-shift',
+                                'duty_start': start.isoformat(), 'lead_hours': 2, 'every_rule': True})
+        db.add(row)
+        db.flush()
+        event_id = row.id
+
+    def unavailable(db, department_id, references):
+        raise RuntimeError('synthetic check')
+
+    monkeypatch.setattr(cover_alerts.cover, 'current_duties', unavailable)
+    for attempts, wait in [(5, 32), (6, 8)]:
+        worker.dispatch_pending(engine)
+        with transaction(engine) as db:
+            row = db.get(m.Outbox, event_id)
+            assert (row.state, row.attempts, row.last_error) == ('retry', attempts, 'RuntimeError')
+            assert aware(row.next_attempt_at) == now + timedelta(seconds=wait)
+        now += timedelta(seconds=wait)
+    worker.dispatch_pending(engine)
+    with transaction(engine) as db:
+        assert db.get(m.Outbox, event_id).state == 'superseded'
+        assert set(db.scalars(select(m.Notification.outbox_id))) == {good}
+
+
+def test_malformed_cover_check_does_not_poison_batch_or_retry_forever(h):
+    engine = h.app.state.engine
+    bad, good = enqueue(h, 2)
+    with transaction(engine, write=True) as db:
+        row = db.get(m.Outbox, bad)
+        row.kind, row.attempts = cover_alerts.cover.KIND, 4
+        row.payload = {'duty_start': 'invalid'}
+    worker.dispatch_pending(engine)
+    with transaction(engine) as db:
+        assert db.get(m.Outbox, bad).state == 'failed'
+        assert set(db.scalars(select(m.Notification.outbox_id))) == {good}
+
+
+def test_repeating_event_delivery_is_bounded_and_resumes(h, monkeypatch):
+    engine = h.app.state.engine
+    configuration(h)
+    monkeypatch.setattr(event_delivery, 'EVENT_OCCURRENCE_BATCH_SIZE', 2)
+    event_id, ids = scheduled(h, occurrences=5)
+    with transaction(engine, write=True) as db:
+        parent = db.scalar(select(m.Outbox).where(m.Outbox.kind == 'event'))
+        parent.next_attempt_at = m.now()
+        parent_id = parent.id
+        for item in db.scalars(select(m.EventOccurrence).where(m.EventOccurrence.event_id == event_id)):
+            item.data = {**item.data, 'also_email': True,
+                         'type': {**item.data['type'], 'notify_inbox': item.id != ids[1]}}
+        db.get(m.Department, h.seed['department_id']).events_checked_on = date.max
+    loads, facts = [], audiences.recipient_facts
+
+    def observe(db, department_id, **kwargs):
+        loads.append(department_id)
+        return facts(db, department_id, **kwargs)
+
+    monkeypatch.setattr(audiences, 'recipient_facts', observe)
+    for page, count in enumerate((2, 4, 5), 1):
+        assert worker.dispatch_pending(engine) == {h.seed['department_id']}
+        assert loads == [h.seed['department_id']] * page
+        with transaction(engine) as db:
+            row = db.get(m.Outbox, parent_id)
+            assert (row.state, row.attempts) == (('queued', 0) if count < 5 else ('available_in_app', 1))
+            assert (event_delivery.CURSOR in row.payload) == (count < 5)
+            assert 'occurrence_ids' not in row.payload
+            assert list(db.scalars(select(m.Notification.source_id))) == [ids[0]]
+            assert set(db.scalars(select(m.AnnouncementReceipt.event_occurrence_id).where(
+                m.AnnouncementReceipt.delivered_at.is_not(None)))) == set(ids[:count]) - {ids[1]}
+            assert sorted(db.scalars(select(m.EmailDelivery.event_occurrence_id))) == sorted(ids[:count])
+
+
+def test_edit_during_delivery_carries_only_unsent_and_changed_occurrences(h, monkeypatch):
+    engine = h.app.state.engine
+    monkeypatch.setattr(event_delivery, 'EVENT_OCCURRENCE_BATCH_SIZE', 2)
+    event_id, ids = scheduled(h, occurrences=5)
+    with transaction(engine, write=True) as db:
+        parent = db.scalar(select(m.Outbox).where(m.Outbox.kind == 'event'))
+        parent.next_attempt_at = m.now()
+        parent.payload = {**parent.payload, 'occurrence_ids': ids[:4]}
+    worker.dispatch_pending(engine)
+    with transaction(engine, write=True) as db:
+        event = db.get(m.Event, event_id)
+        event.revision += 1
+        actor = SimpleNamespace(department_id=event.department_id, identity_id=h.seed['identities']['coordinator'])
+        event_delivery.queue(db, actor, event, [ids[0]])
+        updated = db.scalar(select(m.Outbox).where(m.Outbox.event_key == f'event:{event_id}:2'))
+        assert set(updated.payload['occurrence_ids']) == {ids[0], ids[2], ids[3]}
+
+
+def test_event_reconcile_skips_one_invalid_stored_event(h, monkeypatch, caplog):
+    engine = h.app.state.engine
+    freeze_clock(monkeypatch, aware('2026-10-03T07:00:00Z'))
+    event_id, [occurrence] = scheduled(h)
+    private = 'synthetic-private-value'
+    with transaction(engine, write=True) as db:
+        good = db.get(m.Event, event_id)
+        bad = m.Event(department_id=good.department_id, event_type_id=good.event_type_id, heading=private,
+                      start=good.start, end=good.end, place=good.place, occurrence_data={'type': {'ends_on': private}})
+        db.add(bad)
+        db.flush()
+        bad_id = bad.id
+        db.get(m.Department, good.department_id).events_checked_on = None
+    with transaction(engine, write=True) as db:
+        assert event_service.reconcile(db, h.seed['organisation_id']) == {h.seed['department_id']}
+    with transaction(engine) as db:
+        assert db.get(m.Department, h.seed['department_id']).events_checked_on == date(2026, 10, 3)
+        assert set(db.scalars(select(m.AnnouncementReceipt.event_occurrence_id))) == {occurrence}
+    [warning] = [r for r in caplog.records if r.message == 'event_reconcile_event_failed']
+    assert (warning.event_id, warning.error_code) == (bad_id, 'ValidationError')
+    assert private not in repr(warning.__dict__)
 
 
 @pytest.mark.postgres

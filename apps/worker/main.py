@@ -26,7 +26,7 @@ from sqlalchemy.orm import defer, load_only
 from sqlalchemy.orm.attributes import set_committed_value
 from apps.api import models as m
 from apps.api.auth import Actor, current_roles, department_roles, roles_of
-from apps.api.services import duty_reminders, generation_sequence, published_cover_alerts
+from apps.api.services import duty_reminders, event_delivery, generation_sequence, published_cover_alerts
 from apps.api.services import last_word
 from apps.api.services.archive_effect import on_final, withheld
 from apps.api.services.common import may_name_swap
@@ -68,6 +68,7 @@ from packages.domain.time import aware
 from packages.domain.solver_resume import paused_cycle_collection
 from packages.domain.worker_contract import JOB_LEASE_SECONDS
 from packages.contracts import schemas as s
+from packages.contracts.notification_audiences import PARENT_NOTICE_KINDS
 from packages.contracts.schemas import AutoscheduleBestScore, FEEDBACK_LIMITS, REQUEST_STAGE_LABELS, RecoveryWait
 from apps.process_memory import memory_probe as _memory_probe, release_memory
 from . import organisation_faults
@@ -486,7 +487,9 @@ def swaps_summary(publication, assignment_id):
 
 
 def recipients_of(db, event, publication, roles, identities=None):
-    """Who is told about an event. Planners hear about everything; staff only about what involves them."""
+    """Also used when checking a previously queued push or email just before sending."""
+    if event.kind not in PARENT_NOTICE_KINDS:
+        return set()
     if event.kind == duty_reminders.KIND:
         iid = event.payload['recipient_id']
         return {iid} if 'staff' in roles.get(iid, ()) and (identities is None or iid in identities) else set()
@@ -630,9 +633,7 @@ def publication_labels(db, publication):
 def deliver_notifications(db, event, *, roles=None, identities=None, cover_duty=None):
     from apps.api.services import notification_audience
     if event.kind == "event":
-        from apps.api.services import event_delivery
-        event_delivery.deliver(db, event)
-        return
+        return event_delivery.deliver(db, event)
     content = _get(db, m.DepartmentContent, event.payload.get("content_id")) if event.kind == "announcement" else None
     if event.kind == "announcement" and (content is None or content.kind != "link"):
         from apps.api.services import announcements, audiences
@@ -811,8 +812,7 @@ def dispatch_due(engine):
         bound = organisation_engine(engine, organisation_id)
         cover, remind = checks.get(organisation_id, ()), reminders.get(organisation_id, ())
         try:
-            departments |= (retry_write(bound, lambda db: dispatch_batch(db, limit, cover_checks=cover, reminders=remind))
-                            if cover or remind else retry_write(bound, dispatch_batch))
+            departments |= _dispatch_organisation(bound, limit, cover, remind, started)
         except Exception as exc:
             if organisation_faults.failed(engine, 'notices', organisation_id, exc, 'notice_dispatch_failed',
                                           one_may_fill_the_disk=True):
@@ -840,10 +840,51 @@ def swap_notice_outdated(db, event):
     return row is not None and (effective_status(db, row) not in AGREED_STATES or cannot_be_approved(db, row))
 
 
-def dispatch_batch(db, limit=None, *, cover_checks=(), reminders=()):
-    """One organisation's bounded transaction, retaining per-event savepoints and retry evidence.
+def _dispatch_organisation(bound, limit, cover, remind, started):
+    """Keep shared reads on the normal path. A deferred constraint can fail only at commit,
+    after all parent savepoints succeeded. Retry that batch in separate, re-claimed transactions."""
+    try:
+        return (retry_write(bound, lambda db: dispatch_batch(db, limit, cover_checks=cover, reminders=remind))
+                if cover or remind else retry_write(bound, dispatch_batch))
+    except SQLAlchemyError as exc:
+        if organisation_faults.everyones(exc):
+            raise
+        log.warning('notice_batch_rolled_back', extra={'error_code': type(exc).__name__})
 
-    The transaction names the organisation. One that names none yet takes the organisation that waited longest."""
+    departments, candidates = retry_write(bound, lambda db: _prepare_dispatch(db, limit, cover, remind))
+    for candidate in candidates:
+        if time.monotonic() - started >= DISPATCH_SECONDS:
+            break
+        # The lock was released at commit. A concurrent worker, edit or Undo wins.
+        query = _due_parents(bound.get_execution_options()['rota_organisation_id']).where(
+            m.Outbox.id == candidate.id, m.Outbox.revision == candidate.revision)
+        try:
+            departments |= retry_write(bound, lambda db, query=query: _deliver_parents(db, list(db.scalars(query))))
+        except SQLAlchemyError as exc:
+            if organisation_faults.everyones(exc):
+                raise
+            code = type(exc).__name__
+
+            def mark(db, query=query, code=code):
+                event = db.scalar(query)
+                if event is None:
+                    return set()
+                _notice_failed(db, event, code)
+                return {event.department_id}
+
+            departments |= retry_write(bound, mark)
+    return departments
+
+
+def _due_parents(organisation_id):
+    return (select(m.Outbox).where(
+        m.Outbox.department_id.in_(select(m.Department.id).where(m.Department.organisation_id == organisation_id)),
+        m.Outbox.state.in_(["queued", "retry"]), m.Outbox.kind.not_in(('email', 'push', 'push_test')),
+        m.Outbox.payload["audience_pending"].as_boolean().is_not(True), not_paused(m.Outbox.department_id),
+        m.Outbox.next_attempt_at <= m.now()).order_by(m.Outbox.created_at).with_for_update(skip_locked=True))
+
+
+def _prepare_dispatch(db, limit, cover_checks, reminders):
     if limit is None:
         limit = (db.get_bind().get_execution_options().get("rota_write_settings") or Settings()).worker_batch_size
     require_current_schema(db)
@@ -852,7 +893,7 @@ def dispatch_batch(db, limit=None, *, cover_checks=(), reminders=()):
     if organisation_id is None:
         organisation_id = next(iter(organisations_to_notify(db)), None)
         if organisation_id is None:
-            return set()
+            return set(), []
         bind_organisation(db, organisation_id)
     from . import cover_alerts
     if cover_checks:
@@ -862,37 +903,70 @@ def dispatch_batch(db, limit=None, *, cover_checks=(), reminders=()):
     reconciled = announcements.reconcile(db, organisation_id)
     event_departments = event_service.reconcile(db, organisation_id)
     reconciled |= event_departments
-    events = list(db.scalars(select(m.Outbox).where(
-        m.Outbox.department_id.in_(select(m.Department.id).where(m.Department.organisation_id == organisation_id)),
-        m.Outbox.state.in_(["queued", "retry"]), m.Outbox.kind.not_in(('email', 'push', 'push_test')),
-        m.Outbox.payload["audience_pending"].as_boolean().is_not(True), not_paused(m.Outbox.department_id),
-        m.Outbox.next_attempt_at <= m.now()).order_by(m.Outbox.created_at).limit(limit).with_for_update(skip_locked=True)))
+    for department in reconciled:
+        live.signal(db, department, scope="inbox", id=department)
+        if department in event_departments:
+            live.signal(db, department, scope="catalogue", id="events")
+            live.signal(db, department, scope="availability")
+    return reconciled, list(db.scalars(_due_parents(organisation_id).limit(limit)))
+
+
+def dispatch_batch(db, limit=None, *, cover_checks=(), reminders=()):
+    """One organisation's locked batch, with a complete nested transaction per parent."""
+    departments, events = _prepare_dispatch(db, limit, cover_checks, reminders)
+    return departments | _deliver_parents(db, events)
+
+
+def _notice_failed(db, event, code):
+    from . import cover_alerts
+    event.attempts += 1
+    now = m.now()
+    deadline = cover_alerts.retry_until(event) if event.kind == published_cover_alerts.KIND else None
+    if code == 'UNKNOWN_OUTBOX_KIND':
+        event.state = 'failed'
+    elif deadline is not None:
+        event.state = 'retry' if now < deadline else 'superseded'
+    else:
+        event.state = 'failed' if event.attempts >= 5 else 'retry'
+    event.last_error = code
+    delay = timedelta(seconds=min(3600, 2 ** min(event.attempts, 12)))
+    event.next_attempt_at = min(now + delay, deadline) if deadline else now + delay
+    event.revision += 1
+    log.warning('outbox_dispatch_failed', extra={'outbox_id': event.id, 'attempts': event.attempts,
+                                                  'state': event.state, 'error_code': code})
+    live.signal(db, event.department_id, scope='inbox', id=event.department_id)
+
+
+def _deliver_parents(db, events):
+    from . import cover_alerts
     cover_duties = cover_alerts.prepare(db, events)
-    recipients, departments = {}, set(reconciled)
+    recipients, departments = {}, set()
     for event in events:
         try:
-            if event.kind == duty_reminders.KIND:
-                # Fresh per event, just before its own Inbox insert: an earlier event in this batch cannot
-                # carry a stale assignment, consent or lead, and a failed check retries only this event.
-                with db.begin_nested():
-                    cover_duties[event.id] = duty_reminders.resolve(
-                        db, event.department_id, {event.id: event.payload}).get(event.id)
-            cover_duty = cover_duties.get(event.id)
-            if isinstance(cover_duty, Exception):
-                raise cover_duty
-            if ((event.kind == published_cover_alerts.KIND and (cover_duty is None or aware(cover_duty.shift.start) <= m.now()))
-                    or (event.kind == duty_reminders.KIND and (cover_duty is None or aware(event.payload['duty_start']) <= m.now()))
-                    or withheld(db, event)
-                    or (event.kind == 'swap' and swap_notice_outdated(db, event))):
-                event.state, event.last_error = 'superseded', None
-                event.revision += 1
-                continue
-            if last_word.waits(db, event):
-                event.next_attempt_at = m.now() + timedelta(seconds=1)
-                continue
             with db.begin_nested():
+                if event.kind not in PARENT_NOTICE_KINDS:
+                    _notice_failed(db, event, 'UNKNOWN_OUTBOX_KIND')
+                    departments.add(event.department_id)
+                    continue
+                cover_duty = cover_duties.get(event.id)
+                if event.kind == duty_reminders.KIND:
+                    # Fresh for each reminder: a previous delivery cannot carry stale consent or assignment.
+                    cover_duty = duty_reminders.resolve(db, event.department_id, {event.id: event.payload}).get(event.id)
+                if isinstance(cover_duty, Exception):
+                    raise cover_duty
+                if ((event.kind == published_cover_alerts.KIND and (cover_duty is None or aware(cover_duty.shift.start) <= m.now()))
+                        or (event.kind == duty_reminders.KIND and (cover_duty is None or aware(event.payload['duty_start']) <= m.now()))
+                        or withheld(db, event)
+                        or (event.kind == 'swap' and swap_notice_outdated(db, event))):
+                    event.state, event.last_error = 'superseded', None
+                    event.revision += 1
+                    continue
+                if last_word.waits(db, event):
+                    event.next_attempt_at = m.now() + timedelta(seconds=1)
+                    continue
+                occurrences = None
                 if event.kind in {"announcement", "event"}:
-                    deliver_notifications(db, event)
+                    occurrences = deliver_notifications(db, event)
                 elif event.kind == duty_reminders.KIND:
                     # One recipient: read its roles now rather than the department's batch-wide bindings.
                     iid = event.payload['recipient_id']
@@ -914,28 +988,20 @@ def dispatch_batch(db, limit=None, *, cover_checks=(), reminders=()):
                 with db.begin_nested():
                     pwa.queue_for_event(db, event)
                 from .email_delivery import queue
-                queue(db, event)
-            event.state, event.last_error = "available_in_app", None
-            event.attempts += 1
+                queue(db, event, occurrences=occurrences)
+                if event.kind == 'event' and event_delivery.CURSOR in event.payload and occurrences:
+                    # Progress is not a failed try. The cursor commits with receipts and both child queues.
+                    event.state, event.last_error = 'queued', None
+                else:
+                    event.state, event.last_error = 'available_in_app', None
+                    event.attempts += 1
+                event.revision += 1
+                live.signal(db, event.department_id, scope="inbox", id=event.id)
         except Exception as exc:
             if organisation_faults.everyones(exc):
-                raise  # it says nothing about this notice: no try is counted, and the whole batch is delivered again
-            # No private payloads or raw exception messages enter operator-visible logs.
-            event.attempts += 1
-            event.state = "failed" if event.attempts >= 5 else "retry"
-            event.last_error = type(exc).__name__
-            event.next_attempt_at = m.now() + timedelta(seconds=min(3600, 2 ** event.attempts))
-            log.warning("outbox_dispatch_failed", extra={"outbox_id": event.id, "kind": event.kind, "attempts": event.attempts,
-                                                         "state": event.state, "error_code": event.last_error})
-        event.revision += 1
+                raise  # No attempt is charged for a fault of the whole database.
+            _notice_failed(db, event, type(exc).__name__)
         departments.add(event.department_id)
-        live.signal(db, event.department_id, scope="inbox", id=event.id)
-    for department in departments:
-        if department in reconciled:
-            live.signal(db, department, scope="inbox", id=department)
-        if department in event_departments:
-            live.signal(db, department, scope="catalogue", id="events")
-            live.signal(db, department, scope="availability")
     return departments
 
 

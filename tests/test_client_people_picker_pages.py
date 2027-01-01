@@ -50,6 +50,8 @@ async function scenario(change) {
     return Response.json({people:rows.slice(start,start+3),sharing:false,has_more:start+3<rows.length});
   };
   const scope=m.peoplePickerScope('ws'),field=scope.picker('Participant'),day='2026-10-06';
+  document.body??=new N('body');
+  document.body.append(scope.status);
   await scope.load(day);
   let blocked=false;
   try{scope.requireReady(day)}catch{blocked=true}

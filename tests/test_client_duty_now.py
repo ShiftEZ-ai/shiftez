@@ -392,7 +392,8 @@ const {DUTY_FIELDS,keep}=await import(PLANNER_WEEK.replace('planner_week','duty_
 console.log(JSON.stringify({session:Object.keys(DUTY_FIELDS),person:Object.keys(keep({}))}));process.exit(0);
 """)
     # The reason of an override belongs to one press of Assign, not to the session that another planner may have changed.
-    asked = set(s.ShiftEdit.model_fields) - {'workspace_id', 'shift_id', 'override_reason'}
+    asked = set(s.ShiftEdit.model_fields) - {'workspace_id', 'shift_id', 'override_reason', 'override_assignment_id'}
+    assert asked == set(s.ShiftInput.model_fields)
     assert asked <= set(got['session']) and set(s.ParticipantInput.model_fields) == set(got['person'])
     assert set(got['session']) - asked == {'cancelled', 'locked'}
 

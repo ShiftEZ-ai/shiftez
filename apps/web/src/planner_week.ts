@@ -402,7 +402,7 @@ export function sessionSummary(ctx:Context,shift:Row,o:{validation?:Row|null;/**
         partial?el('small',{class:'muted'},partial):''),...[o.person?.(p)].filter((n):n is Node=>!!n)];}):emptyLine('No people assigned'));
   if(o.checks!==false){
     // Its checks inline (not behind a disclosure): the findings of the rota's last check on this session.
-    const found=findingsNow(held).filter(f=>f.shift_id===shift.id),waits=outOfDate(held).has(String(shift.id));
+    const found=sessionFindings,waits=outOfDate(held).has(String(shift.id));
     // While only the window is in (kept), the last check's findings show as such: nothing changed, the rest is loading.
     box.append(el('h3',{class:'wk-h3'},'Checks'),!o.validation?el('p',{class:'muted'},'Not checked yet'):waits?el('div',{},el('p',{class:'muted wk-waits'},waitMark(held),' '+checkWords(held)),found.length?issueList(found.map(f=>findingIssue(f,f.person_id?o.name(f.person_id):'')),{limit:12}):''):o.kept?el('div',{},el('p',{class:'muted'},'From the last check'),
         found.length?issueList(found.map(f=>findingIssue(f,f.person_id?o.name(f.person_id):'')),{limit:12}):''):o.fresh===false?el('p',{class:'muted'},'The rota changed since the last check.'):
@@ -946,7 +946,8 @@ export function plannerPanels(ctx:Context,data:WorkspaceData,period:Period,hooks
   if(hooks.open)return {root,redraw,openPanel,rulesFor};
   if(panel&&panel.workspace!==w.id){panel=null;panelOpener='';}
   function rulesFor(s:Row){
-    const key=`${w.id}:${held().workspace.revision}:${s.id}`;
+    const current=held().workspace;
+    const key=`${w.id}:${current.revision}:${s.id}:${current.validation?.fingerprint||''}:${current.validation?.scope||''}`;
     if(!ruleCache.has(key))ruleCache.set(key,get<Row>(`/api/workspaces/${w.id}/shifts/${s.id}/rules`).catch(e=>{ruleCache.delete(key);throw e;}));
     return ruleCache.get(key)!;
   }
@@ -2730,8 +2731,8 @@ export function workFacts(mine:Duty[],s:Row,dayOf:(s:Row)=>string,weekFrom:numbe
 /** A saved revision and the mandatory issue count, when known. A receipt without current rows
  *  needs a fresh read before drawing the panel or reporting any check result. */
 type Saved={issues:number|null;revision:number;reread?:boolean};
-async function saveParticipants(w:Row,shift:Row,participants:Row[],overrideReason='',fingerprint='',said=''):Promise<Saved>{
-  const payload={workspace_id:w.id,shift_id:shift.id,assignment_type_id:shift.assignment_type_id,location_id:shift.location_id,service_ids:shift.service_ids,start:shift.start,end:shift.end,attributes:shift.attributes||{},participants,...(overrideReason?{override_reason:overrideReason}:{})};
+async function saveParticipants(w:Row,shift:Row,participants:Row[],overrideReason='',fingerprint='',said='',assignment=''):Promise<Saved>{
+  const payload={workspace_id:w.id,shift_id:shift.id,assignment_type_id:shift.assignment_type_id,location_id:shift.location_id,service_ids:shift.service_ids,start:shift.start,end:shift.end,attributes:shift.attributes||{},participants,...(overrideReason?{override_reason:overrideReason}:{}),...(assignment?{override_assignment_id:assignment}:{})};
   const saved=await command<Row>('shift.update',payload,undefined,w.revision,fingerprint||undefined);
   if(said)nameSaved(said);
   if(saved.workspace_reread_required===true)return {issues:null,revision:Number(saved.workspace.revision),reread:true};
@@ -2831,8 +2832,60 @@ function sessionPanel(ctx:Context,data:WorkspaceData,shift:Row,state:Panel,hooks
   // The fill panel's one status slot (its height kept when empty): Saving…, then the whole-rota check behind its edit.
   const slot=el('p',{class:'wk-save-slot',role:'status'},own&&(serverChecking(data.workspace.validation)||!!hooks.checking)&&!hooks.checkEnded?.()?'Saved · checking the rest of the rota…':'');
   if(state.kind==='fill')body.append(slot);
+  // The same action in the whole session and on the selected person's card. Only the server decides
+  // whether a reason can help. A changed input requires a fresh decision, never an automatic retry.
+  const holders=new Map<string,{p:Row;holder:HTMLElement}>();
+  let activeReason:{opener:HTMLButtonElement;host:HTMLElement}|undefined;
+  function reasonAction(p:Row){
+    if(!hooks.editable||behind||shift.locked||isClosed(shift)||heldFixed(hooks,p)||!p.id||p.override_reason)return null;
+    const holder=el('span',{hidden:true});
+    holders.set(p.person_id,{p,holder});
+    return holder;
+  }
+  function offerReasons(result:Row){
+    if(!result.fresh||!result.source_fingerprint)return;
+    for(const row of result.people as Row[]){
+      const place=holders.get(row.person_id);
+      if(!place||row.override_allowed!==true)continue;
+      const {p,holder}=place;
+      const name=fullNameOf(people.get(p.person_id))||'this person';
+      const opener=button('Give reason',()=>info.leave(()=>{
+        if(activeReason){
+          if(activeReason.host.getAttribute('aria-busy')==='true')return;
+          const same=activeReason.opener===opener;
+          activeReason.opener.setAttribute('aria-expanded','false');
+          activeReason.host.remove();activeReason=undefined;
+          if(same)return;
+        }
+        const line=holder.closest('.wk-people>li');
+        const host=el(line?'li':'div',{class:'wk-cands'});
+        activeReason={opener,host};opener.setAttribute('aria-expanded','true');
+        const form=reasonForm(name,async(reason,form)=>{
+          if(host.getAttribute('aria-busy')==='true')return;
+          host.setAttribute('aria-busy','true');
+          const input=form.querySelector('input')!,submit=form.querySelector('button')!;
+          input.readOnly=submit.disabled=true;
+          try{
+            const saved=await ownErrors(()=>saveParticipants(w,shift,shift.participants.map(keep),reason,result.source_fingerprint,'',p.id));
+            panelSaved(hooks,state,saved,{workspace:w.id,kind:'session',shift:shift.id,flash:`Reason saved for ${name}.`});
+          }catch(error){
+            host.removeAttribute('aria-busy');
+            input.readOnly=submit.disabled=false;
+            form.querySelector('.wk-override-error')!.textContent=(error as Error).message;
+            input.focus();
+          }
+        },true);
+        host.append(el('strong',{},`Keep ${name} on this session`),form);
+        (line||holder).after(host);
+        form.querySelector('input')!.focus();
+      }),'secondary small',{'aria-expanded':'false','aria-label':`Give reason for ${name}`});
+      holder.hidden=false;holder.append(opener);
+    }
+  }
   if(state.kind==='session'){
-    body.append(sessionSummary(ctx,shift,{rota:data.workspace.id,validation:data.workspace.validation as Row|undefined,name:id=>fullNameOf(people.get(id)),code:id=>hooks.name(people.get(id)),refresh:hooks.refresh,fresh}));
+    body.append(sessionSummary(ctx,shift,{rota:data.workspace.id,validation:data.workspace.validation as Row|undefined,name:id=>fullNameOf(people.get(id)),code:id=>hooks.name(people.get(id)),refresh:hooks.refresh,fresh,person:reasonAction}));
+    if(holders.size&&findingsNow(w).some(f=>findingAppliesTo(f,shift.id)&&f.severity==='error'&&holders.has(f.person_id)))
+      info.rulesFor(shift).then(offerReasons).catch(error=>body.append(note((error as Error).message,'error',error)));
     return aside;
   }
   // SW3-A-15: a double booking's own fix is taking the person off one session; closing a session stays beside it.
@@ -2855,10 +2908,11 @@ function sessionPanel(ctx:Context,data:WorkspaceData,shift:Row,state:Panel,hooks
     if(others.length)body.append(el('p',{class:'wk-also'},el('span',{class:'muted'},'Also on this session: '),...others.flatMap((x,i)=>{
       const b=el('button',{type:'button',class:'link-button'},fullNameOf(people.get(x.person_id))||'Someone');b.addEventListener('click',()=>info.open({kind:'person',shift:shift.id,assignment:x.id}));
       return i?[', ',b]:[b];})));
-    const problems=findingsNow(data.workspace).filter(f=>f.shift_id===shift.id&&f.person_id===p.person_id);
+    const problems=findingsNow(data.workspace).filter(f=>findingAppliesTo(f,shift.id)&&f.person_id===p.person_id);
     // The one issue list (issue_marker.ts issueList): the D78 icon, the plain words, Open all in Fix list.
     if(problems.length)body.append(el('h3',{class:'wk-h3'},'Needs attention'),issueList(problems.map(f=>findingIssue(f)),{limit:6}),
       editable&&problems.some(f=>f.severity==='error')?el('div',{class:'actions'},button('Find a replacement',()=>info.open({kind:'fill',shift:shift.id,replace:p.id}),'primary small')):'');
+    const reason=reasonAction(p);if(reason)body.append(reason);
     const shortcuts=hooks.menu?.({shift,person_id:p.person_id,day:toLocal(shift.start,ctx.me.organisation.timezone).slice(0,10)})||[];
     if(shortcuts.length)body.append(el('h3',{class:'wk-h3'},'Change for '+fullNameOf(person)),el('div',{class:'menu-list wk-shortcuts',role:'menu','aria-label':'Changes for '+fullNameOf(person)},...shortcuts.map(m=>menuItem(m.label,m.icon,m.run,{},m.hint||''))));
     const rules=el('ul',{class:'rk-rules','aria-label':'Rules applied to this assignment'},el('li',{class:'rk-none'},skeleton('line','Loading the rules that apply…')));
@@ -2866,6 +2920,7 @@ function sessionPanel(ctx:Context,data:WorkspaceData,shift:Row,state:Panel,hooks
     const whyKey=legend('Key');  // the rows' state and issue marks
     body.append(el('div',{class:'wk-h3-row'},el('h3',{class:'wk-h3'},'Rules applied here'),all),rules,whyKey.root);
     info.rulesFor(shift).then(result=>{
+      offerReasons(result);
       const mine=result.people.find((x:Row)=>x.person_id===p.person_id);
       const rows=(mine?.rules||[]) as Row[];
       // The same rule rows as the planner's rules panel: which rule wins, their number, and ways to change it.

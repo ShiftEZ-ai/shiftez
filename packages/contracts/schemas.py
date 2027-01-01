@@ -8200,6 +8200,13 @@ class ShiftEdit(ShiftInput):
     workspace_id: ID
     shift_id: ID
     override_reason: Reason | None = None
+    override_assignment_id: ID | None = None
+
+    @model_validator(mode="after")
+    def targeted_reason(self):
+        if self.override_assignment_id and not self.override_reason:
+            raise ValueError("Enter a reason for keeping this person on the duty")
+        return self
 
 
 class ClosureSourceAbsence(Schema):
@@ -14992,7 +14999,7 @@ def _bulk_action_fields(key, name, action):
     if key == 'people':
         exclude.add('person_id')
     if key in {'sessions', 'issues'}:
-        exclude.update({'workspace_id', 'shift_id', 'shift_ids', 'keys'})
+        exclude.update({'workspace_id', 'shift_id', 'shift_ids', 'keys', 'override_assignment_id'})
     if kind == 'availability.record':
         exclude.add('leave_type')  # legacy free text; new forms choose the existing leave-type reference
         exclude.update(ProvenanceProjection.model_fields)  # where a record came from is the writer's to state, not a form choice

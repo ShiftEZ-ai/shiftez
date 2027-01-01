@@ -100,9 +100,7 @@ def _edits_a_group(versions, identity_id):
                for row in versions)
 
 
-def may_edit(db, actor, workspace):
-    """Whether guard_change_authority can admit any change by this person (the read twin of its access and group
-    checks). Whether one particular edit lies within a scoped planner's groups is still decided by the command."""
+def _edit_access(db, actor, workspace):
     if workspace.department_id != actor.department_id:
         return False
     try:
@@ -111,8 +109,32 @@ def may_edit(db, actor, workspace):
         if error.code in ('NOT_FOUND', 'DRAFT_OWNER_ONLY'):
             return False
         raise
-    return unrestricted(db, actor, access) or _edits_a_group(
-        load_groups(db, actor.department_id, starts_on=workspace.starts_on, ends_on=workspace.ends_on), actor.identity_id)
+    return access
+
+
+def may_edit(db, actor, workspace):
+    """Can this person edit anything here? The command still checks each assignment."""
+    access = _edit_access(db, actor, workspace)
+    return bool(access) and (unrestricted(db, actor, access) or _edits_a_group(
+        load_groups(db, actor.department_id, starts_on=workspace.starts_on, ends_on=workspace.ends_on), actor.identity_id))
+
+
+def _edits_assignment(resolver, actor, shift, participant):
+    primary = resolver.primary(participant['person_id'], shift, participant)
+    return primary is not None and actor.identity_id in primary['editor_identity_ids']
+
+
+def reason_editors_scope(db, actor, workspace, data, shift):
+    """People this editor can give a reason on this duty, using the same primary group as the write."""
+    access = _edit_access(db, actor, workspace)
+    if not access:
+        return set()
+    if unrestricted(db, actor, access):
+        return {p['person_id'] for p in shift['participants']}
+    versions = load_groups(db, actor.department_id, starts_on=workspace.starts_on, ends_on=workspace.ends_on)
+    resolver = _live_group_resolver(db, workspace, data, versions)
+    return {p['person_id'] for p in shift['participants'] if not p.get('fixed')
+            and _edits_assignment(resolver, actor, shift, p)}
 
 
 def validate_editors(db, actor, identities):
@@ -301,6 +323,16 @@ def guard_change_authority(db, actor, workspace, before, *, review_rejection=Fal
                                           after=after, session_definitions=session_definitions)
 
 
+def _authority_shift(shift):
+    # A reason changes the booking even if the editable fields and times are identical.
+    from .planner_tools import normalise_shift
+    result = normalise_shift(shift)
+    reasons = {p['person_id']: p.get('override_reason') for p in shift['participants']}
+    for person in result['participants']:
+        person['override_reason'] = reasons[person['person_id']]
+    return result
+
+
 def _guard_scoped_change_authority(db, actor, workspace, before, *, review_rejection=False, after=None,
                                    session_definitions=False):
     """Check scoped edit authority after checking access and unrestricted authority."""
@@ -321,7 +353,6 @@ def _guard_scoped_change_authority(db, actor, workspace, before, *, review_rejec
     require(not session_definitions, 'SESSION_DEFINITION_AUTHORITY',
             'Only the Rota Coordinator can change session definitions', 403)
     from apps.api.snapshots import domain_snapshot, workspace_content
-    from .planner_tools import normalise_shift
     current = deepcopy(after) if after is not None else workspace_content(db, workspace)
     # `_baseline_id` marks a replaced draft baseline (Use all defaults and its Undo or Redo), even with no entries.
     require(all(before['workspace'].get(key) == current['workspace'].get(key) for key in
@@ -332,7 +363,7 @@ def _guard_scoped_change_authority(db, actor, workspace, before, *, review_rejec
     require(old.keys() == new.keys(), 'SESSION_DEFINITION_AUTHORITY', 'Only the Rota Coordinator can add or remove session definitions', 403)
     deltas = []
     for sid in old:
-        left, right = normalise_shift(old[sid]), normalise_shift(new[sid])
+        left, right = _authority_shift(old[sid]), _authority_shift(new[sid])
         a, b = left.pop('participants'), right.pop('participants')
         left.pop('series_modified', None)
         right.pop('series_modified', None)
@@ -342,6 +373,9 @@ def _guard_scoped_change_authority(db, actor, workspace, before, *, review_rejec
             if previous.get(pid) != proposed.get(pid):
                 require(bool((previous.get(pid) or {}).get('fixed')) == bool((proposed.get(pid) or {}).get('fixed')),
                         'SESSION_DEFINITION_AUTHORITY', 'Only the Rota Coordinator can change fixed assignments', 403)
+                if (previous.get(pid) or {}).get('fixed'):
+                    require(previous[pid]['override_reason'] == proposed[pid]['override_reason'],
+                            'SESSION_DEFINITION_AUTHORITY', 'Only the Rota Coordinator can change fixed assignments', 403)
                 deltas.extend((pid, shift, person) for shift, person in
                     ((old[sid], previous.get(pid)), (new[sid], proposed.get(pid))) if person is not None)
     data = domain_snapshot(db, workspace, include_fairness=False)
@@ -357,9 +391,8 @@ def _guard_scoped_change_authority(db, actor, workspace, before, *, review_rejec
             primary = resolver.primary(person_id, interval)
             require(primary is not None and actor.identity_id in primary['editor_identity_ids'],
                     'GROUP_ADJUSTMENT_SCOPE', 'This adjustment affects another group or the Rota Coordinator', 403)
-    for person_id, shift, participant in deltas:
-        primary = resolver.primary(person_id, shift, participant)
-        require(primary is not None and actor.identity_id in primary['editor_identity_ids'],
+    for _, shift, participant in deltas:
+        require(_edits_assignment(resolver, actor, shift, participant),
                 'GROUP_EDIT_AUTHORITY', 'This assignment belongs to another group or the Rota Coordinator', 403)
     return data, new, deltas
 
@@ -381,12 +414,11 @@ def require_change_authority(db, actor, workspace, before, *, after=None, sessio
         before_digest = snapshot_hash(before)
         if cached[3] == before_digest:
             from apps.api.snapshots import workspace_content
-            from .planner_tools import normalise_shift
             current = after if after is not None else workspace_content(db, workspace)
             new = {row['id']: row for row in current['shifts']}
             previous = cached[4][1]
             # Automatic pairing and other later mutations must not inherit authority for a different proposal.
-            if new.keys() == previous.keys() and all(normalise_shift(new[sid]) == normalise_shift(previous[sid])
+            if new.keys() == previous.keys() and all(_authority_shift(new[sid]) == _authority_shift(previous[sid])
                     for sid in new) and all(current['workspace'].get(key) == before['workspace'].get(key) for key in
                     ('starts_on', 'ends_on', 'replaces_publication_id', 'context_draft_id', 'accepted_issues', 'rule_adjustments',
                      'target_overrides', 'input_entries')) and before.get('_baseline_id') == current.get('_baseline_id'):

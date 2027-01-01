@@ -49,6 +49,13 @@ def update(h, workspace, rows, payload):
     reason, and changes nothing. (A new duty may overlap: the draft then shows the conflict.)"""
     changed = [{**row, **payload, 'id': row['id']} if row['id'] == payload['shift_id'] else row for row in rows]
     if double_booked(changed) <= double_booked(rows):
+        from apps.api.services.planner_tools import normalise_shift
+        if all(normalise_shift(a) == normalise_shift(b) for a, b in zip(rows, changed, strict=True)):
+            # A randomly repeated edit is reason-only. Check the refusal, then exercise the ordinary no-op and its Undo.
+            refused = h.command('coordinator', 'shift.update', payload, None, workspace['revision'], status=422)
+            assert refused['error']['code'] == 'EDIT_INVALID' and 'one person' in refused['error']['message']
+            assert content(h.detail(workspace)['shifts']) == content(rows)
+            payload.pop('override_reason')
         return command(h, workspace, 'shift.update', payload)
     refused = h.command('coordinator', 'shift.update', payload, None, workspace['revision'], status=422)
     assert refused['error']['code'] == 'EDIT_INVALID', refused
@@ -111,6 +118,7 @@ def patient(h):
     return h
 
 
+@example([('create', DAYS[0], CLOCKS[0], [0]), ('move', 0, DAYS[0], CLOCKS[0])])
 @example([('create', DAYS[3], CLOCKS[0], [0]), ('create', DAYS[0], CLOCKS[0], [0]), ('move', 1, DAYS[0], CLOCKS[0])])
 @example([('create', DAYS[0], CLOCKS[0], [0]), ('create', DAYS[0], CLOCKS[0], [0, 1]), ('staff', 1, [0], True), ('move', 0, DAYS[0], CLOCKS[1])])
 @settings(profile(6), suppress_health_check=list(HealthCheck))  # each example has its own rota in one database

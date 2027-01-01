@@ -23,6 +23,7 @@ KINDS = {
     'rule-proposal',
     # who an announcement or event reached, and its email
     'receipts', 'email',
+    'console-jobs',
 }
 
 

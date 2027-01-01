@@ -271,6 +271,7 @@ type Saved={fairness:View};
 // (scope workspace, an auto-schedule's jobs) keeps it. shortcut: 24 newest answers in each; past that, the oldest read again.
 const FOLLOWS_DRAFTS=/^\/api\/(?:home\/rotas\?|fairness\/goals(?:\?|$)|fairness\/distribution\?(?:.*&)?goal_id=)/;
 const DRAFT_READS:KeptReadOptions={keepScopes:[],cap:24},PUBLISHED_READS:KeptReadOptions={keepScopes:['workspace','jobs'],cap:24};
+const EXPOSURE_LIMIT=30;
 const readsOf=(path:string)=>FOLLOWS_DRAFTS.test(path)?DRAFT_READS:PUBLISHED_READS;
 /** The page's one read of a URL: kept, or shared while on its way. (Exported for tests/test_client_fairness_reads.py.) */
 export const fairnessRead=(path:string):Promise<Row>=>keptRead<Row>(path,signal=>request<Row>(path,{signal}),readsOf(path)).p;
@@ -861,15 +862,25 @@ export async function fairnessPage(ctx:Context,target:HTMLElement,links:Fairness
       if(url===grouped&&grouped!==plain){answers.set(plain,answers.get(grouped)!);wanted.add(plain);}}
     if(need('trends'))Promise.all(['overtime_duties','lead_turns'].map(metric=>read('/api/fairness/distribution?'+query({...common,...work,metric}))))
       .then(([o,l])=>done('trends',()=>trendsSection(o,l,first,last),()=>[o,l].map(d=>[inAll(d),d]).filter(([n])=>n).map(([n,d])=>countUnit(n as number,(d as Row).unit)).join(' · '))).catch(fail('trends'));
-    if(need('exposure'))read('/api/fairness/exposure?'+query({rows:tree(view.rows),cols:tree(view.cols),pairing:view.pairing,...work,starts_on:first,ends_on:last}))
-      .then(x=>{
+    if(need('exposure')){
+      const path='/api/fairness/exposure?'+query({rows:tree(view.rows),cols:tree(view.cols),pairing:view.pairing,...work,starts_on:first,ends_on:last});
+      // Keep an older server's in-flight full read across redraws with the same filters.
+      wanted.add(path);
+      read(path+'&limit='+EXPOSURE_LIMIT).then(async x=>{
+        if(!live()||!alive(root))return;
+        // Older projections omit the peak, which can lie outside both displayed axes.
+        if(x.maximum==null&&(x.total_rows>x.rows.length||x.total_cols>x.cols.length)){
+          x=await read(path);
+          if(!live()||!alive(root))return;
+        }
         let most=0;
         done('exposure',()=>{
           const section=exposureSection(x,first,last);
           most=section.most;
           return section.children;
         },()=>most?`Most together: ${plural(most,'session')}`:'');
-      }).catch(fail('exposure'));
+      }).catch(e=>{if(alive(root))fail('exposure')(e);});
+    }
     // A goal's figures are asked for once the goals have answered: one on its way for these dates may be this draw's too.
     const aimed='/api/fairness/distribution?'+query(common)+'&goal_id=',mayAim=!!(auto||goalPick);
     for(const answers of [keptAnswers(DRAFT_READS),keptAnswers(PUBLISHED_READS)]){const kept=new Set([...wanted].map(p=>answers.get(p)));
@@ -1239,30 +1250,33 @@ export async function fairnessPage(ctx:Context,target:HTMLElement,links:Fairness
     const pairing=select('Together means',[{value:'present',label:'On the same session'},{value:'supervised',label:'Named supervisor'}],view.pairing);
     pairing.input.addEventListener('change',()=>change({pairing:pairing.input.value as View['pairing']}));
     let rows=x.rows as Row[],cols=x.cols as Row[],cells=x.cells as number[][];
-    // Rank both axes and answer the folded heading over all pairs. Only the heat scale uses the visible grid.
-    const CAP=30,allRows=rows.length,allCols=cols.length,colTotals=cols.map(()=>0);
-    let most=0;
-    let totals=cells.map(row=>{
-      let total=0;
-      for(let j=0;j<row.length;j++){
-        const value=row[j];
-        total+=value;colTotals[j]+=value;most=Math.max(most,value);
-      }
-      return total;
-    });
-    const capped=allRows>CAP||allCols>CAP;
-    let max=most;
-    if(capped){
-      const ri=rows.map((_,i)=>i).sort((a,b)=>totals[b]-totals[a]).slice(0,CAP),cj=cols.map((_,j)=>j).sort((a,b)=>colTotals[b]-colTotals[a]).slice(0,CAP);
+    const allRows=x.total_rows??rows.length,allCols=x.total_cols??cols.length;
+    let totals=x.row_totals as number[],most=x.maximum??0;
+    // Only a full legacy answer needs local ranking. Keep its name/id order on ties.
+    if(rows.length>EXPOSURE_LIMIT||cols.length>EXPOSURE_LIMIT){
+      const colTotals=cols.map(()=>0);
+      totals=cells.map(row=>{
+        let total=0;
+        for(let j=0;j<row.length;j++){
+          const value=row[j];
+          total+=value;colTotals[j]+=value;most=Math.max(most,value);
+        }
+        return total;
+      });
+      const top=(sums:number[])=>sums.map((_,i)=>i).sort((a,b)=>sums[b]-sums[a]).slice(0,EXPOSURE_LIMIT);
+      const ri=top(totals),cj=top(colTotals);
       rows=ri.map(i=>rows[i]);cols=cj.map(j=>cols[j]);cells=ri.map(i=>cj.map(j=>cells[i][j]));totals=ri.map(i=>totals[i]);
-      max=0;
-      for(const row of cells)for(const value of row)max=Math.max(max,value);
-    }
+    }else totals??=cells.map(row=>row.reduce((sum,v)=>sum+v,0));
+    const capped=rows.length<allRows||cols.length<allCols;
+    // Only visible cells set the heat scale. The folded answer covers the entire selection.
+    let max=0;
+    for(const row of cells)for(const value of row)max=Math.max(max,value);
+    most=Math.max(most,max);
     const title=titled('Exposure','About Exposure','Sessions together, rows with columns. Choose a number to see the sessions.');
-    const capNote=capped&&max?el('small',{class:'muted fx-cap'},`Most together: ${rows.length} × ${cols.length} of ${allRows} × ${allCols}`):'';
+    const capNote=capped&&most?el('small',{class:'muted fx-cap'},`Most together: ${rows.length} × ${cols.length} of ${allRows} × ${allCols}`):'';
     const h=el('div',{class:'fx-head'},title,capNote,
       el('div',{class:'fx-head-tools'},planner?conf('rows','Rows'):'',conf('cols','Columns'),pairing.wrap));
-    if(!max)return {most,children:[h,empty(!rows.length||!cols.length?'Nobody to compare':'No sessions together','',null,'people')]};
+    if(!max)return {most,children:[h,empty(!rows.length||!cols.length?'Nobody to compare':most?'No sessions together in the pairs shown':'No sessions together','',null,'people')]};
     const key=legend();
     // A level's sessions: level k holds the values in ((k-1)/5·max, k/5·max].
     const level=(v:number)=>Math.max(1,Math.ceil(v/max*5));

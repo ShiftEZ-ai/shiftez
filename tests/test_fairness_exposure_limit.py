@@ -6,9 +6,34 @@ import pytest
 from sqlalchemy import insert
 
 from apps.api import models as m
+from apps.api.auth import Actor
 from apps.api.db import transaction
+from apps.api.services import fairness
 
 from tests.test_backend_scale import measure, scale_department
+
+
+def test_maximum_precedes_ranking_but_follows_both_axes_and_staff_scope(monkeypatch):
+    # The busiest row and column have no sessions together. Larger values outside
+    # either selected axis must not affect the maximum, even if returned by sums.
+    people = {p: {'display_name': 'Same name'} for p in 'abc'}
+    values = {('a', 'b'): 4, ('a', 'c'): 4, ('b', 'a'): 6, ('c', 'a'): 1,
+              ('a', 'outside'): 80, ('outside', 'a'): 90}
+    monkeypatch.setattr(fairness, 'department_data', lambda *_: {'people': people, 'locations': {}})
+    monkeypatch.setattr(fairness, 'matching', lambda *_: list(reversed(people)))
+    monkeypatch.setattr(fairness, 'sums', lambda *args, **kwargs: values)
+
+    def read(role, limit=None):
+        actor = Actor('identity', 'department', 'org', '', frozenset({role}), 'a', 'session')
+        return fairness.exposure(None, actor, starts_on=date(2026, 10, 1), ends_on=date(2026, 11, 1), limit=limit)
+
+    full, top = read('coordinator'), read('coordinator', 1)
+    assert full['cells'] == [[0, 4, 4], [6, 0, 0], [1, 0, 0]]
+    assert top['cells'] == [[0]] and top['row_totals'] == [8]
+    assert full['maximum'] == top['maximum'] == 6
+    staff = read('staff', 1)
+    assert staff['maximum'] == 4 and staff['row_totals'] == [8]
+    assert staff['cells'] == [[4]] and staff['cols'][0]['person_id'] == 'b'
 
 
 @pytest.fixture(scope='module')
@@ -41,6 +66,7 @@ def test_department_exposure_payload_and_query_budget(exposure_measurement):
     assert limited['rows'] == full['rows'][:30] and limited['cols'] == full['cols'][:30]
     assert limited['cells'] == [row[:30] for row in full['cells'][:30]]
     assert limited['row_totals'] == [0] * 30
+    assert limited['maximum'] == full['maximum'] == 0
     assert measured['limit_30']['cells'] == 900
     assert measured['limit_30']['payload_bytes'] < 12_000
     assert measured['limit_30']['payload_bytes'] < measured['full']['payload_bytes'] / 10
@@ -71,6 +97,7 @@ def test_top_exposure_preserves_full_axes_totals_and_cells(paired_exposure, pair
     assert [r['person_id'] for r in limited['cols']] == [a, c]
     assert limited['cells'] == [[50 * multiplier, 10 * multiplier], [0, 30 * multiplier]]
     assert limited['row_totals'] == [60 * multiplier, 40 * multiplier]
+    assert full['maximum'] == limited['maximum'] == 50 * multiplier
     assert full['row_totals'] == [sum(row) for row in full['cells']]
     assert h.get('coordinator', path + '&limit=3') == full
 
@@ -83,14 +110,18 @@ def test_top_exposure_counts_only_matching_audiences_and_private_rows(paired_exp
     assert only_a['total_rows'] == 1 and only_a['total_cols'] == 3
     assert only_a['rows'][0]['person_id'] == a and only_a['cols'][0]['person_id'] == c
     assert only_a['cells'] == [[30]] and only_a['row_totals'] == [40]
+    assert only_a['maximum'] == 30
     only_c = h.get('coordinator', path + '&cols=' + who.replace(a, c))
     assert only_c['total_rows'] == 3 and only_c['total_cols'] == 1
     assert only_c['rows'][0]['person_id'] == a and only_c['cols'][0]['person_id'] == c
     assert only_c['cells'] == [[30]] and only_c['row_totals'] == [30]
+    assert only_c['maximum'] == 30
     staff = h.get('staff', path)
     assert staff == only_a
+    assert h.get('staff', path + '&cols=' + who.replace(a, b))['maximum'] == 10
     empty = h.get('staff', path + '&rows=' + who.replace(a, b))
     assert empty['total_rows'] == 0 and empty['rows'] == empty['cells'] == empty['row_totals'] == []
+    assert empty['maximum'] == 0
 
 
 @pytest.mark.parametrize('limit', ['0', '501', '-1', '1.5', 'invalid'])

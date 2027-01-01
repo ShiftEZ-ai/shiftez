@@ -5,12 +5,15 @@ import json
 from pathlib import Path
 import subprocess
 
+import pytest
+
 from tests.test_client_empty_picker_next_steps import PICKER_DOM
 
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def _run_fairness(client_modules, *, planner: bool, row_count: int, col_count: int, hidden_peak: bool = False):
+def _run_fairness(client_modules, *, planner: bool, row_count: int, col_count: int,
+                  hidden_peak: bool = False, server='full'):
     script = (
         PICKER_DOM
         + r"""
@@ -58,6 +61,24 @@ if(HIDDEN_PEAK){
   cells[478][479]=9;
 }
 const expPayload={rows:rowPeople,cols:colPeople,cells};
+const server=SERVER,reads=[];
+let resume;
+async function exposure(url){
+  const params=Object.fromEntries(new URL(url,'https://example.org').searchParams);
+  const attempt=reads.push(params);
+  if(server==='full')return json(expPayload);
+  if(server==='retry-full'&&attempt===2||server==='retry-limit'&&attempt===1)return new Response(null,{status:500});
+  if(server==='shared'&&attempt===2)await new Promise(r=>{resume=r;});
+  if(!params.limit)return json(expPayload);
+  if(server==='detach'||server==='redraw'&&attempt===1)await new Promise(r=>{resume=r;});
+  // The server ranks the busy row and column first. Their intersection is 4, not the global 9.
+  const order=first=>[first,...Array.from({length:30},(_,i)=>i).filter(i=>i!==first)];
+  const ri=order(2),cj=order(3);
+  return json({rows:ri.map(i=>rowPeople[i]),cols:cj.map(j=>colPeople[j]),
+    cells:ri.map(i=>cj.map(j=>server==='zero-visible'?0:cells[i][j])),
+    row_totals:ri.map(i=>cells[i].reduce((a,b)=>a+b,0)),total_rows:ROW_COUNT,total_cols:COL_COUNT,
+    maximum:['bounded','zero-visible','retry-limit'].includes(server)||server==='redraw'&&attempt>1?9:undefined});
+}
 let drill;
 const emptyDist={metric:'duties',unit:'duties',basis:'reference',share_by:'available_days',people:[]};
 const goalsPayload={workspace:{id:'w-1',name:'October',starts_on:'2026-10-01',ends_on:'2026-11-01',status:'published'},schedule:null,score_trend:[],goals:[]};
@@ -67,7 +88,7 @@ globalThis.fetch=async path=>{
   if(u.startsWith('/api/home/rotas'))return json({workspaces:[goalsPayload.workspace]});
   if(u.startsWith('/api/fairness/goals'))return json(goalsPayload);
   if(u.startsWith('/api/fairness/distribution'))return json(emptyDist);
-  if(u.startsWith('/api/fairness/exposure'))return json(expPayload);
+  if(u.startsWith('/api/fairness/exposure'))return exposure(u);
   if(u.startsWith('/api/fairness/sessions?')){
     drill=Object.fromEntries(new URL(u,'https://example.org').searchParams);
     return json({starts_on:drill.starts_on,ends_on:drill.ends_on,publications:[]});
@@ -90,6 +111,16 @@ const pageCtx={
 };
 await fairnessMod.fairnessPage(pageCtx,target,{});
 await settle();
+const retry=target.querySelector('[data-section=exposure]')?.querySelector('.read-failed')?.querySelector('button');
+if(retry){retry.click();await settle();}
+if(server==='detach'){target.remove();resume();await settle();}
+if(server==='redraw'||server==='shared'){
+  // A period change invalidates exposure. A measure change keeps exactly the same URL.
+  const [from,to]=server==='redraw'?['last_12_months','last_3_months']:['duties','hours'];
+  const control=target.querySelectorAll('select').find(n=>n.value===from);
+  control.value=to;control.dispatchEvent(new Event('change'));
+  await settle();resume();await settle();
+}
 
 const sec=target.querySelector('[data-section=exposure]');
 const head=sec?.querySelector('.fx-head');
@@ -138,6 +169,7 @@ if(colsBtn){
 }
 
 console.log(JSON.stringify({
+  reads,retry:!!retry,
   folded,expanded:fold?.attrs['aria-expanded'],drill,
   answer:head?.querySelector('.fx-answer')?.textContent,
   empty:sec?.querySelector('.empty-state')?.querySelector('h2')?.textContent,
@@ -167,6 +199,7 @@ process.exit(0);
         .replace('FAIRNESS_URL', json.dumps((client_modules / 'fairness.js').as_uri()))
         .replace('IS_PLANNER', 'true' if planner else 'false')
         .replace('HIDDEN_PEAK', 'true' if hidden_peak else 'false')
+        .replace('SERVER', json.dumps(server))
         .replace('ROW_COUNT', str(row_count))
         .replace('COL_COUNT', str(col_count))
     )
@@ -218,8 +251,15 @@ def test_capped_staff_exposure_heatmap_offers_only_the_columns_picker(client_mod
     assert got['rowsPopoverOpened'] is False and got['colsPopoverOpened'] is True
 
 
-def test_large_exposure_uses_all_pairs_for_summary_and_only_visible_pairs_for_heat(client_modules):
-    got = _run_fairness(client_modules, planner=True, row_count=480, col_count=480, hidden_peak=True)
+@pytest.mark.parametrize('server,limits', [
+    ('full', ['30']), ('bounded', ['30']), ('legacy', ['30', None]), ('shared', ['30', None]),
+    ('retry-limit', ['30', '30']), ('retry-full', ['30', None, None]),
+])
+def test_large_exposure_uses_all_pairs_for_summary_and_only_visible_pairs_for_heat(client_modules, server, limits):
+    got = _run_fairness(client_modules, planner=True, row_count=480, col_count=480, hidden_peak=True, server=server)
+    assert [q.get('limit') for q in got['reads']] == limits
+    assert got['retry'] == server.startswith('retry-')
+    assert all(dict(q, limit='30') == got['reads'][0] for q in got['reads'])
     assert (got['heatRows'], got['heatCols']) == (30, 30)
     assert got['capText'] == 'Most together: 30 × 30 of 480 × 480'
     assert got['folded'] and got['answer'] == 'Most together: 9 sessions'
@@ -228,6 +268,26 @@ def test_large_exposure_uses_all_pairs_for_summary_and_only_visible_pairs_for_he
     assert got['expanded'] == 'true'
     assert got['drill']['metric'] == 'pair_exposure'
     assert (got['drill']['person_id'], got['drill']['other_person_id']) == ('r-3', 'r-4')
+
+
+def test_exposure_discloses_when_only_omitted_pairs_have_sessions(client_modules):
+    got = _run_fairness(client_modules, planner=True, row_count=480, col_count=480, hidden_peak=True,
+                        server='zero-visible')
+    assert got['answer'] == 'Most together: 9 sessions'
+    assert got['capText'] == 'Most together: 30 × 30 of 480 × 480'
+    assert got['empty'] == 'No sessions together in the pairs shown'
+    assert got['legendCount'] == 0 and got['heatRows'] == 0
+
+
+@pytest.mark.parametrize('server', ['detach', 'redraw'])
+def test_stale_exposure_never_starts_a_legacy_full_read(client_modules, server):
+    got = _run_fairness(client_modules, planner=True, row_count=480, col_count=480, hidden_peak=True, server=server)
+    assert all(q.get('limit') == '30' for q in got['reads'])
+    if server == 'detach':
+        assert len(got['reads']) == 1 and got['heatRows'] == 0
+    else:
+        assert len(got['reads']) == 2 and got['reads'][0]['starts_on'] != got['reads'][1]['starts_on']
+        assert got['firstTotal'] == '34'
 
 
 def test_exposure_with_only_rows_capped_keeps_tie_order(client_modules):

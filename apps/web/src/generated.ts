@@ -268,6 +268,15 @@ export type AllocationRoundScope = {
   "count_bucket"?: Array<Array<string>> | null;
 };
 
+export type ApprovalWarning = {
+  "code": "NO_ELIGIBLE_APPROVER";
+  "step_key": string;
+  "role": "approver" | "programme_lead";
+  "is_next_step": boolean;
+  "message": string;
+  "suggestion"?: string | null;
+};
+
 export type AssignmentTypeInput = {
   "starts_on": string;
   "ends_on"?: string | null;
@@ -4193,6 +4202,12 @@ export type LookLayers = {
 export type LookSort = {
   "key": string;
   "dir": "asc" | "desc";
+};
+
+export type MandatoryCompensation = {
+  "date_set_id": string;
+  "participation": "staff" | "trainee" | "supervisor";
+  "overtime_rate_bps": number;
 };
 
 export type MaxDuties = {
@@ -9334,6 +9349,7 @@ export type TypeDefinition = {
   "resources"?: Array<ResourceRequirement>;
   "supervision"?: Supervision | null;
   "lead"?: TeamLead | null;
+  "mandatory_compensation"?: MandatoryCompensation | null;
   "workload_credit_per_hour"?: number;
   "session_units"?: number;
   "session_unit_basis"?: "fixed" | "proportional";

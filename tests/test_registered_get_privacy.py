@@ -201,6 +201,9 @@ def test_every_registered_get_has_a_public_contract_or_requires_sign_in(h, tmp_p
                 assert response.status_code == 200 and response.json() == {'status': 'ready'}
             elif template == '/health/service':
                 assert response.status_code == 503 and response.json() == {'status': 'unavailable'}
+            elif template == '/metrics':
+                # Internal telemetry is deliberately absent unless a deployment token is configured.
+                assert response.status_code == 404 and not response.content
             elif template == '/auth/callback':
                 assert response.status_code == 303 and response.headers['location'] == '/?signin_error=expired'
                 assert not response.content and 'rota_session' not in response.cookies

@@ -343,3 +343,15 @@ def test_the_live_hours_of_a_run_name_the_next_number_once_it_is_broken(client_m
       const said=[32,40].map(n=>{{m.paintHours(document.createElement('div'),h,n,match.row,match.period,match.also);return h.getAttribute('aria-label');}});
       console.log(JSON.stringify(said));""")
     assert got == ['Hours: 32 h of 16 · over target', f'Hours: 40 h of 16{also} · over target']
+
+
+@pytest.mark.parametrize('overtime,some', [('include', False), ('only', True), ('exclude', True)])
+def test_an_exported_target_says_when_it_is_of_some_duties_only(client_modules, overtime, some):
+    """From the check's own row: overtime alone, or all but it, is marked in the file even where the number is the same."""
+    limit = block('scheduled_hours', 'week')
+    limit['settings']['block_quota']['overtime'] = overtime
+    policy = rule(line('all', {'max': 40}, **limit))
+    row = next(r for r in rows_of([policy])['rows'] if r['person_id'] == P)
+    assert row['overtime'] == overtime
+    target = run(client_modules, "t.pageTarget(i.row.person_id,i.row,'Own period')", {'row': row})
+    assert target == {'person_id': P, 'have': row['actual'], 'amount': row['amount'], 'period': 'Own period', 'some': some}

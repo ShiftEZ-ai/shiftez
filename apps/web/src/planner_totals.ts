@@ -5,6 +5,7 @@ import {addDays,isWeekend} from './planner_logic.js';
 import {timeOfDayAt} from './times_of_day.js';
 import {participantSessionUnits} from './schedule_data.js';
 import {alsoOver} from './findings.js';
+import {targetNote} from './load_bar.js';
 import type {QuotaRow,ScopeTree} from './quotas.js';
 import type {Row} from './types.js';
 
@@ -120,10 +121,12 @@ const ofPerson=(t:ScopeTree|null|undefined):boolean=>!t||(t.conditions?t.conditi
 const unset=(v:unknown)=>v===null||v===undefined||v===false||Array.isArray(v)&&!v.length;
 /** A scope written out as the whole week, all day long, is no limit. */
 const wholeWeek=(k:string,v:unknown)=>k==='weekdays'?Array.isArray(v)&&new Set(v).size===7:k==='start_time'?v==='00:00':k==='end_time'&&v==='24:00';
-/** Whether a quota counts every duty of whoever it is for. One of some duties (a clinic's, a weekday's) is never set against all of
+/** Whether a quota counts every duty of whoever it is for. One of some duties (a clinic's, a weekday's, overtime alone or all but it) is never set against all of
  *  them; anything not known to be of the person alone counts as such a limit. */
-export const countsEvery=(r:QuotaRow)=>unset(r.assignment_type_ids)&&unset(r.participation)
+export const countsEvery=(r:QuotaRow)=>r.overtime==='include'&&unset(r.assignment_type_ids)&&unset(r.participation)
   &&Object.entries(r.scope||{}).every(([k,v])=>k==='conditions'?ofPerson(v as ScopeTree|null):unset(v)||wholeWeek(k,v)||OF_PERSON.has(k)||OF_PERSON.has(k+'s'));
+/** A target as the exported page has it: the check's own pair, what lowered it, and whether it is of some duties only. */
+export const pageTarget=(person_id:string,row:QuotaRow,period:string)=>({person_id,have:row.actual,amount:row.amount,period,...targetNote(row),some:!countsEvery(row)});
 const settled=(r:QuotaRow)=>r.status==='excepted'||r.status==='unresolved';
 const same=(a:QuotaRow,b:QuotaRow)=>Math.abs(a.actual-b.actual)<1e-6;
 /** Two maximums of one rule for the same days (a limit that changes inside a week): the one that counts more work comes

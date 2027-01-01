@@ -122,9 +122,8 @@ export function scheduleGrid(ctx:Context,data:WorkspaceData,visible:Row[],days:s
   const quotaOf=totals?indexQuotas(data.workspace.validation?.quota_report?.rows||[],days,data.workspace):null,breaches=table&&axes.rows==='person'?personBreaches(data.workspace):null;
   /** Draws a person's totals. `n`: what each counts. A row that is one part of the person's duties (a group of sessions)
    *  is not set against their quotas. */
-  const stale=outOfDate(data.workspace).size>0||!hasCheck(data.workspace);
-  const drawTotals=(cell:HTMLElement,pid:string,n:Record<string,number>,duties:{shift:Row;p:Row}[],drawn=n)=>{
-    const who=named(people.get(pid)),loads=totals!.map(t=>({key:t.key,...personLoad(t.key,n[t.key],duties,{zone,src,services:ctx.catalogues.services||[],drawn:drawn[t.key],stale,match:group&&!personDim(group)?undefined:quotaOf!(pid,t.key)})}));
+  const drawTotals=(cell:HTMLElement,pid:string,n:Record<string,number>,duties:{shift:Row;p:Row}[],drawn=n,moved=false)=>{
+    const who=named(people.get(pid)),loads=totals!.map(t=>({key:t.key,...personLoad(t.key,n[t.key],duties,{zone,src,services:ctx.catalogues.services||[],drawn:drawn[t.key],moved,match:group&&!personDim(group)?undefined:quotaOf!(pid,t.key)})}));
     cell.replaceChildren(...loads.map(x=>loadButton(x,mostOf(x.key),who,()=>openDetails({kind:'person',id:pid}))));
     cell.classList.toggle('over',loads.some(x=>x.over));};
   /** A total's largest of anyone shown. */
@@ -353,7 +352,7 @@ export function scheduleGrid(ctx:Context,data:WorkspaceData,visible:Row[],days:s
   (grid as LiveHost).live={ready:()=>drawNext(jobs.length),cover:id=>checked?cover.get(id):undefined,more:moreKey,
     ...(openCells.size?{open:(id:string,n:number)=>{const s=sessions.get(id);if(s){openOf.set(id,n);drawOpen(dayOf(s));}}}:{}),
     ...(totals?{totals:(cell:HTMLElement,duties:number,hours:number)=>{const at=totalsAt.get(cell);if(!at)return;
-      if('duties' in at.n)at.n.duties+=duties;if('hours' in at.n)at.n.hours+=hours;drawTotals(cell,at.pid,at.n,at.duties,at.drawn);
+      if('duties' in at.n)at.n.duties+=duties;if('hours' in at.n)at.n.hours+=hours;drawTotals(cell,at.pid,at.n,at.duties,at.drawn,true);
       const id=cell.closest<HTMLElement>('.pg-row')?.dataset.group||'';
       for(const h of new Set([heads.get(id),heads.get(id.split(' › ')[0])]))if(h?.hours){h.hours.sum+=hours;h.hours.at.textContent=hoursWords(h.hours.sum);}}}:{}),
     name:(id,cell,n,chip)=>{const s=sessions.get(id),label=cellLabel.get(cell)||'';if(!s)return label;

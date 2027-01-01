@@ -329,7 +329,8 @@ export function peopleTimeline(ctx:Context,data:WorkspaceData,visible:Row[],hook
     hostLegend(grid,key);  // the rule map's exception marks in this grid are this key's entries
     (grid as LiveHost).stamp=(n,s,p)=>{if(s===null){openKey(n);return;}const x=shiftOf.get(s);if(x)stampChip(n,x,p);};
     (grid as LiveHost).quotaOf=quotaOf;
-    const redrawHours=new WeakMap<HTMLElement,(n:number)=>void>();if(dressed)(grid as LiveHost).hours=(cell,n)=>redrawHours.get(cell)?.(n);
+    const redrawHours=new WeakMap<HTMLElement,(n:number)=>void>();if(dressed){(grid as LiveHost).hours=(cell,n)=>redrawHours.get(cell)?.(n);(grid as LiveHost).moved=pid=>{for(const f of unlisted.get(pid)||[])f();unlisted.delete(pid);};}
+    const unlisted=new Map<string,(()=>void)[]>();
     grid.append(el('div',{class:'pg-row pg-head',role:'row'},el('div',{class:'pg-name',role:'columnheader'},plural(people.length,'person','people')),
       ...days.map(d=>{const we=isWeekend(d);return tag((n=>(we&&markWeekend(key,n),d===today&&markToday(key,n),n))(el('div',{class:'pg-day'+(we?' weekend':'')+(d===today?' today':'')+ctxCls(d),role:'columnheader','aria-label':formatDate(d,zone)},el('small',{},new Intl.DateTimeFormat('en-GB',{weekday:days.length>10?'narrow':'short',timeZone:'UTC'}).format(new Date(d+'T12:00:00Z'))),el('span',{},String(Number(d.slice(8)))))),{kind:'day',label:dayTitle(d),day:d,days:[d],shifts:visible.filter(s=>toLocal(s.start,zone).slice(0,10)===d).map(s=>s.id)},{pin:true});}),
       ...totals.map(t=>el('div',{class:totalClass(t.key),role:'columnheader'},dressed?loadHead([totalName(t.key,src)]):totalName(t.key,src)))));
@@ -435,9 +436,10 @@ export function peopleTimeline(ctx:Context,data:WorkspaceData,visible:Row[],hook
             'aria-label':label,title:match?label:undefined},
             ...(dressed?[]:[over?icon('alert'):null,q&&match?.period?el('small',{},'Rota quota '):null,
             el('span',{},mine.length||q?totalText(t.key,n,q?.amount):'—'),bar]));
-          const counted=(now:number,drawn:number)=>loadButton(personLoad(t.key,now,mine,{zone,src,services:ctx.catalogues.services||[],match,drawn,stale:old.size>0}),mostOf(t.key),fullNameOf(person),()=>openDetails({kind:'person',id:person.id}));
+          const counted=(now:number,drawn:number,moved=false)=>{const x=personLoad(t.key,now,mine,{zone,src,services:ctx.catalogues.services||[],match,drawn,moved});cell.classList.toggle('over',x.over);return loadButton(x,mostOf(t.key),fullNameOf(person),()=>openDetails({kind:'person',id:person.id}));};
           if(dressed){const own=q?(t.key==='hours'?hoursIn(person.id):totalCount(t.key,mine,zone,src.times)):n;cell.removeAttribute('title');cell.removeAttribute('aria-label');cell.append(counted(own,own));
-            if(t.key==='hours')redrawHours.set(cell,now=>cell.replaceChildren(counted(now-n+own,own)));}
+            unlisted.set(person.id,[...(unlisted.get(person.id)||[]),()=>cell.replaceChildren(counted(t.key==='hours'?Number(cell.dataset.hours)-n+own:own,own,true))]);
+            if(t.key==='hours')redrawHours.set(cell,now=>cell.replaceChildren(counted(now-n+own,own,true)));}
           if(over)key.mark(cell,'over',el('span',{class:'pg-tot-key','aria-hidden':'true'},icon('alert'),el('span',{class:'pg-bar over lg-bar'},el('span',{}))),'Over target');
           row.append(cell);
         }

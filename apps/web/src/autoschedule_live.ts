@@ -90,7 +90,7 @@ const OVER_ENTRY=/^k\d+:over$/,overEntry=new WeakMap<HTMLElement,string>(),HOURS
  *  the key lists it (the redraw at Done keys every mark). */
 export function paintHours(grid:HTMLElement,h:HTMLElement,now:number,q:QuotaRow|undefined,period='',also:readonly number[]=[]){
   const amount=h.dataset.target?Number(h.dataset.target):undefined,of=Number(h.dataset.of)||1,over=q?quotaOver(q,now):h.classList.contains('over');
-  const redraw=(grid as LiveHost).hours;if(redraw){redraw(h,now);h.classList.toggle('over',over);return;}
+  const redraw=(grid as LiveHost).hours;if(redraw){redraw(h,now);return;}
   const text=h.querySelector(':scope>span:not(.pg-bar)');if(text)text.textContent=totalText('hours',now,amount);
   h.querySelector<HTMLElement>('.pg-bar>span')?.style.setProperty('--fill',String(Math.min(1,Math.max(0,now/of))));
   const label=totalLabel(HOURS,'hours',now,amount,over,period,also);
@@ -130,7 +130,7 @@ export function peopleView(grid:LiveHost,c:Ctx):View{
     if(n<=0){chip?.remove();return;}
     if(!chip){chip=el('span',{class:'pg-chip pg-open'},el('b',{}));stampAs(grid,chip,null);cell.prepend(chip);}
     chip.dataset.open=String(n);chip.firstElementChild!.textContent='+'+n;nudge(chip,m);};
-  const work=(p:string,s:string,sign:number)=>{const h=hours.get(p);if(!h)return;
+  const work=(p:string,s:string,sign:number)=>{if(cellOf(p,s))grid.moved?.(p);const h=hours.get(p);if(!h)return;
     const match=h.dataset.target?grid.quotaOf?.(p,'hours'):undefined;
     // The rota total also includes changes on days outside this page.
     if(match?.row&&match.period){
@@ -249,7 +249,8 @@ export type LiveGrid={
  *  through the grid's own key; `s` null: an open place). */
 export type LiveHost=HTMLElement&{live?:LiveGrid;stamp?:(node:Element,s:string|null,p:string)=>void;
   /** The same indexed quota and period used to draw each People total. */quotaOf?:ReturnType<typeof indexQuotas>;
-  /** Draws a person's hours anew where the grid has its own look for them. */hours?:(cell:HTMLElement,n:number)=>void};
+  /** Draws a person's hours anew where the grid has its own look for them. */hours?:(cell:HTMLElement,n:number)=>void;
+  /** A person's duties changed in the days shown, whatever their totals come to: no total lists the old ones as its parts. */moved?:(person:string)=>void};
 const pairsOf=(op:Op):[[string,string][],[string,string][]]=>op.t==='fill'?[[],[[op.s,op.p]]]:op.t==='leave'?[[[op.s,op.p]],[]]
   :op.t==='shift'?[[[op.from,op.p]],[[op.to,op.p]]]:op.t==='person'?[[[op.s,op.from]],[[op.s,op.to]]]:[[[op.s1,op.a],[op.s2,op.b]],[[op.s1,op.b],[op.s2,op.a]]];
 

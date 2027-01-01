@@ -259,12 +259,12 @@ export function drawnPeople(s:Row):{shown:Row[];hidden:string[]}{
   const v=weekView.personView,first=new Set(weekView.matchPeople),given=(s.participants||[]) as Row[];
   // SW3-A-31: the people searched come first, so a cell's "+N more" never hides a match.
   const all=first.size?[...given.filter(p=>first.has(p.person_id)),...given.filter(p=>!first.has(p.person_id))]:given;
-  const here=v&&v.display!=='duty'?v.people.filter(id=>all.some(p=>p.person_id===id)):[];
-  // A session none of them is on matched another way, or Show › whole duty: it is drawn whole.
-  if(!v||!here.length)return {shown:all,hidden:[]};
-  const keep=new Set(here.flatMap(id=>shownPeople(all,id,v.display)));
-  const shown=all.filter(p=>keep.has(p));
-  return {shown,hidden:shown.length===all.length?[]:[...new Set(all.filter(p=>!shown.includes(p)).map(p=>p.person_id as string))]};
+  if(!v||v.display==='duty'||!v.people.length)return {shown:all,hidden:[]};
+  const shown=shownPeople(all,v.people,v.display);
+  if(shown.length===all.length)return {shown:all,hidden:[]};
+  const keep=new Set(shown),hidden=new Set<string>();
+  for(const p of all)if(!keep.has(p))hidden.add(p.person_id);
+  return {shown,hidden:[...hidden]};
 }
 /** A grouping level's order: 1 A → Z (the default), −1 Z → A. */
 export const groupWay=(dim:string)=>weekView.groupSort.some(([k,d])=>k===dim&&d==='desc')?-1:1;

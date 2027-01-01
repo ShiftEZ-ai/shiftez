@@ -87,10 +87,11 @@ def period_of(day: date, settings, week_start: int):
 
 def locked(db, department_id, first: date, last: date, *, standing=False):
     """Return the name of a submitted (or approved, published) rota settling preferences on these days, if any."""
-    return neutral_rota_name(db.scalar(select(m.Workspace.name).where(
+    row = db.execute(select(m.Workspace.id, m.Workspace.name).where(
         m.Workspace.department_id == department_id, m.Workspace.archived_at.is_(None),
         m.Workspace.status.in_(("submitted", "approved") if standing else SETTLED),
-        m.Workspace.starts_on <= last, m.Workspace.ends_on > first).limit(1)))
+        m.Workspace.starts_on <= last, m.Workspace.ends_on > first).limit(1)).first()
+    return neutral_rota_name(db, row) if row else None
 
 
 def require_wish_person(actor, person_id):
@@ -338,7 +339,7 @@ def list_wishes(db, actor, start: date | None, end: date | None, person_id: str 
     settled = [row for row in closed if start and end and row.starts_on < end and row.ends_on > start]
     amendment_labels = {row.id: row.name for row in settled if row.base_publication_id is not None}
     swap_names = rota_names(db, actor.roles, actor.person_id, amendment_labels) if amendment_labels else {}
-    names = {row.id: swap_names.get(row.id, neutral_rota_name(row.name)) for row in settled}
+    names = {row.id: swap_names.get(row.id, row.name) for row in settled}
     standing_ids = [w.id for w in rows if w.repeat]
     return {"wishes": [{**wish_record(w, actor), "locked": any(a <= (date.fromisoformat(w.repeat['ends_on']) if w.repeat and w.repeat.get('ends_on') else
                     date.max if w.repeat else w.last_day) and w.first_day < b and

@@ -155,6 +155,7 @@ def test_close_sessions_review_on_a_phone(browser, live_server, h):
             for session, code in [(ready, 'EXTERNAL_ROTATION'), (mixed, 'UNAVAILABLE')]:
                 session['away'] = [{'person_id': h.seed['people'][0], 'code': code,
                                     'start': session['start'], 'end': session['end']}]
+            kept['auto_close_review'] = 'Check supervision across these sessions before closing.'
             source = kept['required_by'][0]
             kept['required_by'] = [
                 {**source, 'kind': kind, 'rule_id': None, 'name': name, 'line': None, 'minimum': minimum, 'pooled': False}
@@ -167,7 +168,8 @@ def test_close_sessions_review_on_a_phone(browser, live_server, h):
         _, panel = open_panel(page)
         expect(panel).to_contain_text('— On rotation')
         expect(panel).to_contain_text('— Away')
-        for label in ['Staffing minimum applies · Duty staffing: at least 2 people',
+        for label in ['Check supervision across these sessions before closing.',
+                      'Staffing minimum applies · Duty staffing: at least 2 people',
                       'Skill required · Duty skill: at least 1 qualified person',
                       'Supervision required · Trainee supervision: at least 2 qualified supervisors',
                       'Team lead required · Duty lead: at least 1 qualified team lead']:

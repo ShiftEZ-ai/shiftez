@@ -76,6 +76,26 @@ def test_repeated_downloads_reuse_causes_across_formats_but_audit_each_request(e
 
 
 @pytest.mark.unit
+def test_warm_export_rechecks_root_name_before_rendering_title_and_filename(export_case):
+    case = export_case
+    root = "Ward · swap week"
+    case.workspace.name = f"{root} · swap Synthetic peer"
+    case.db.execute = Mock()
+    case.db.execute.return_value.all.side_effect = [[(case.workspace.id, root)], []]
+
+    verified = case.download(export_format="html")
+    unverified = case.download(export_format="html")
+    assert root.encode() in verified.body
+    assert "Ward-swap-week" in verified.headers["content-disposition"]
+    assert "Ward — Reconciled diagnostics".encode() in unverified.body
+    assert "rota-diagnostics-Ward-2026" in unverified.headers["content-disposition"]
+    for response in (verified, unverified):
+        assert b"Synthetic peer" not in response.body
+        assert "Synthetic-peer" not in response.headers["content-disposition"]
+    case.builds.assert_called_once()
+
+
+@pytest.mark.unit
 @pytest.mark.parametrize("fmt", ["csv", "html", "xlsx"])
 def test_export_matches_full_fix_list_bytes_and_headers(export_case, monkeypatch, fmt):
     case = export_case

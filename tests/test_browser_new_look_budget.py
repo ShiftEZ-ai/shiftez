@@ -1,16 +1,24 @@
 """The new Rules page and the new Schedule's Day view within DESIGN.md's page budgets on a large department: the largest
 part of the page is painted within 2.5 s of loading its address, and the first press is answered within 200 ms. Both are
 the browser's own figures (largest-contentful-paint, event timing), taken five times; the middle one counts. There is no
-allowance for a slow machine: the nightly report gives the machine's own speed beside a failure."""
+allowance for a slow machine: the nightly report gives the machine's own speed beside a failure.
+
+Golden clinics also report single-sample navigation and assignment times to visible DOM at three sizes.
+These observations have no pass/fail time budget."""
+import json
 from statistics import median
 
 import pytest
 from playwright.sync_api import expect
 
+from scripts.golden_department import day
+
+from .browser_seed import storage_state
 from .synthetic_departments import seed_synthetic
-from .test_browser import PAGE_LOAD_MS, browser, live_server, reads_settled, sign_in  # noqa: F401
+from .test_browser import PAGE_LOAD_MS, browser, live_server, loaded_page, new_context, open_app, reads_settled, sign_in  # noqa: F401
 from .test_browser_frontend_budget import department  # noqa: F401 -- a fixture
 from .test_browser_rule_catalogue import flag
+from .test_browser_schedule import checked
 
 pytestmark = [pytest.mark.browser, pytest.mark.wall_benchmark]
 LCP_MS = 2500
@@ -83,3 +91,127 @@ def test_the_new_day_view_opens_and_shows_a_session_within_its_budget(browser, l
         record_property('sessions', sessions.count())
     finally:
         context.close()
+
+
+# Clocked installs Playwright's virtual performance.now(). Native marks and resource entries
+# share Chromium's navigation time origin. Stop at visible DOM, before Playwright's next poll.
+WATCH_DOM = """(selector, click = true) => {
+  const now = () => new PerformanceMark('sample').startTime;
+  window.sample = null;
+  function watch(start) {
+    const observer = new MutationObserver(() => {
+      const node = document.querySelector(selector);
+      if (!node?.getClientRects().length || !node.checkVisibility({visibilityProperty: true})) return;
+      observer.disconnect();
+      window.sample = {start, end: now()};
+    });
+    observer.observe(document, {subtree: true, childList: true,
+      attributeFilter: ['data-loaded-view', 'data-reading', 'aria-busy', 'hidden']});
+  }
+  if (click) window.addEventListener('click', () => watch(now()), {once: true, capture: true});
+  else {
+    const entries = [];
+    const resources = new PerformanceObserver(list => entries.push(...list.getEntries()));
+    resources.observe({type: 'resource', buffered: true});
+    window.timings = () => [...entries, ...resources.takeRecords()];
+    watch(0);
+  }
+}"""
+
+
+def visible_ms(page, selector):
+    expect(page.locator(selector).first).to_be_visible(timeout=PAGE_LOAD_MS)
+    sample = page.wait_for_function('() => window.sample', timeout=PAGE_LOAD_MS).json_value()
+    assert sample['end'] > sample['start']
+    return round(sample['end'] - sample['start'], 1)
+
+
+def assign_twice(page, targets, record_property):
+    """Time from the actual clicks. Report redraws too, including a fallback that keeps zero cells."""
+    put = '.wg-bench .wg-pbody:not([aria-busy=true]) button.wg-put[aria-label^="Put "]'
+    saved = {}
+    for index, shift in enumerate(targets, 1):
+        gap = page.locator(f'.wk-grid .pchip.gap[data-shift="{shift}"]').first
+        expect(page.locator(put)).to_have_count(0)
+        page.evaluate(WATCH_DOM, put)
+        gap.click()
+        record_property(f'tray_{index}_ms', visible_ms(page, put))
+        button = page.locator(put).first
+        person = button.evaluate("b => b.closest('[data-bench-person]').dataset.benchPerson")
+        # The optimistic Saving pill has no assignment id. Wait for this person's committed chip.
+        chip = f'.wk-grid .pchip[data-assignment][data-shift="{shift}"][data-person="{person}"]'
+        page.evaluate("""() => {
+          const view = document.querySelector('#schedule-view');
+          window.beforeSave = {view, cells: [...view.querySelectorAll('.wk-cell[data-session]')]};
+        }""")
+        page.evaluate(WATCH_DOM, chip)
+        with page.expect_response(lambda r: r.url.endswith('/api/commands') and
+                                  r.request.post_data_json['kind'] == 'shift.update', timeout=60000) as response:
+            button.click()
+        assert response.value.ok
+        record_property(f'save_{index}_ms', visible_ms(page, chip))
+        reads_settled(page)
+        result = page.evaluate("""() => {
+          const {view, cells} = window.beforeSave;
+          const reply = window.timings().find(r => r.startTime >= window.sample.start &&
+            new URL(r.name).pathname === '/api/commands');
+          return {same: view === document.querySelector('#schedule-view'), total: cells.length,
+                  response_to_dom_ms: reply && Math.round((window.sample.end - reply.responseEnd) * 10) / 10,
+                  kept: cells.filter(c => c.isConnected).length};
+        }""")
+        assert result['total'] > 1
+        assert result.get('response_to_dom_ms', -1) >= 0, result
+        for key, value in result.items():
+            record_property(f'save_{index}_{key}', value)
+        saved[shift] = person
+        everyone = page.locator('.wg-bench').get_by_role('button', name='Everyone', exact=True)
+        if everyone.is_visible():
+            everyone.click()
+    return saved
+
+
+@pytest.mark.parametrize('size', ['s', 'm', 'l'])
+def test_golden_clinic_routes_and_consecutive_saves(browser, live_server, h, record_property, size):  # noqa: F811
+    """Fresh signed-in contexts (browser cold, server shared), then two edits in the same Week."""
+    flag(h, legacy=False)
+    clinic = seed_synthetic(h, size, 'clinic', seed=0)
+    draft = checked(h, clinic.receipt['workspace'])
+    sessions = clinic.sessions()
+    assert len(sessions) == clinic.spec['session_count']
+    record_property('sessions', len(sessions))
+    # Wednesday has two places so the next edit also exercises leaving the filtered People tray.
+    targets = [sessions['clinic-0-mid', day(offset)]['id'] for offset in (2, 3)]
+    auth = storage_state(live_server, h.client('coordinator').cookies, harness=h, role='coordinator')
+    assert auth is not None
+    grid = '#schedule-view:not([data-reading])'
+    edit = f"{day(2)}?edit={draft['id']}&look=new"
+    routes = [
+        ('month', f'schedule/month/{edit}', f'{grid} .wl-month .wl-line[data-session]'),
+        ('people_days', f'schedule/people/{edit}', f'{grid} .people-grid [data-row-person]'),
+        ('settings', 'configuration', '.setup-steps'),
+        ('requests', 'requests', '.requests .dt-body[aria-busy=false]'),
+        ('rules', 'rules?look=new', '.wr-item[data-rule]'),
+        ('people', 'people', 'tbody tr[data-row]'),
+        ('home', 'home', '.home-needs :is(.home-needs-list, .home-clear)'),
+        ('week', f'schedule/week/{edit}', f'{grid} .wk-grid .pchip.gap[data-shift="{targets[0]}"]'),
+    ]
+    for name, route, content in routes:
+        selector = f'#main[data-loaded-view="{loaded_page(route)}"] {content}'
+        context = new_context(browser, storage_state=auth, todays_look=False)
+        try:
+            context.add_init_script(f'({WATCH_DOM})({json.dumps(selector)}, false)')
+            page = open_app(context, live_server, route)
+            record_property(f'cold_{name}_ms', visible_ms(page, selector))
+            scripts = page.evaluate("""() => window.timings().filter(r =>
+              r.responseEnd <= window.sample.end && new URL(r.name).pathname.endsWith('.js')).length""")
+            assert scripts > 0
+            record_property(f'cold_{name}_scripts', scripts)
+            expect(page.locator('#main [role=alert]')).to_have_count(0)
+            if name == 'week':
+                reads_settled(page)
+                saved = assign_twice(page, targets, record_property)
+        finally:
+            context.close()
+    actual = {s['id']: [p['person_id'] for p in s['participants']] for s in h.detail(draft)['shifts']}
+    for shift in targets:
+        assert actual[shift] == [saved[shift]]

@@ -268,6 +268,15 @@ export type AllocationRoundScope = {
   "count_bucket"?: Array<Array<string>> | null;
 };
 
+export type ApprovalWarning = {
+  "code": "NO_ELIGIBLE_APPROVER";
+  "step_key": string;
+  "role": "approver" | "programme_lead";
+  "is_next_step": boolean;
+  "message": string;
+  "suggestion"?: string | null;
+};
+
 export type AssignmentTypeInput = {
   "starts_on": string;
   "ends_on"?: string | null;
@@ -4202,6 +4211,12 @@ export type LookSort = {
   "dir": "asc" | "desc";
 };
 
+export type MandatoryCompensation = {
+  "date_set_id": string;
+  "participation": "staff" | "trainee" | "supervisor";
+  "overtime_rate_bps": number;
+};
+
 export type MaxDuties = {
   "kind": "max_duties";
   "maximum": number;
@@ -5649,6 +5664,7 @@ export type ProgrammeMembershipInput = {
   "ends_on": string;
   "external"?: boolean;
   "home_programme"?: string;
+  "training_years"?: Array<TrainingYearPeriod>;
 };
 
 export type PromoteAdjustmentInput = {
@@ -9278,6 +9294,12 @@ export type TraineeNoteInput = {
   "body": string;
 };
 
+export type TrainingYearPeriod = {
+  "year": number;
+  "starts_on": string;
+  "ends_on": string;
+};
+
 export type TravelBuffer = {
   "kind": "travel_buffer";
   "from_location_id": string;
@@ -9303,6 +9325,7 @@ export type TypeDefinition = {
   "resources"?: Array<ResourceRequirement>;
   "supervision"?: Supervision | null;
   "lead"?: TeamLead | null;
+  "mandatory_compensation"?: MandatoryCompensation | null;
   "workload_credit_per_hour"?: number;
   "session_units"?: number;
   "session_unit_basis"?: "fixed" | "proportional";
@@ -9906,6 +9929,7 @@ export const FAIRNESS_SESSIONS_LIMIT = 500 as const;
 export const AUTH_ACTIVITY_RANGE_MAX_DAYS = 366 as const;
 export const SELF_APPROVED_RECENT_DAYS = 30 as const;
 export const TIGHT_TURNAROUND_DEFAULT_HOURS = 12 as const;
+export const TRAINING_YEAR_LIMITS = {"max_year": 99, "max_periods": 100} as const;
 export const ORG_FLOOR_ALLOWED_KINDS = ["max_consecutive_days", "max_consecutive_weekends", "max_duties", "max_hours", "min_rest", "restriction"] as const;
 export const ROTATION_BLOCK_UNITS = ["weeks", "months"] as const;
 export const GOAL_WINDOWS = {"duties": {"period": "rolling", "period_months": 12, "period_days": null}, "hours": {"period": "rolling", "period_months": 12, "period_days": null}, "session_units": {"period": "rolling", "period_months": 12, "period_days": null}, "weekends": {"period": "rolling", "period_months": 12, "period_days": null}, "overtime_duties": {"period": "rolling", "period_months": 12, "period_days": null}, "overtime_hours": {"period": "rolling", "period_months": 12, "period_days": null}, "lead_turns": {"period": "rolling", "period_months": 12, "period_days": null}, "supervision": {"period": "rolling", "period_months": 12, "period_days": null}, "pair_exposure": {"period": "rolling", "period_months": 12, "period_days": null}, "workload": {"period": "rota"}} as const;

@@ -24,7 +24,8 @@ def failed(db, department_id, kind='request', code='SYNTHETIC_SECRET'):
     return row.id
 
 
-def test_operator_dead_letters_are_redacted_scoped_and_idempotent(h):
+@pytest.mark.parametrize('action', ['replay', 'discard'])
+def test_operator_dead_letters_are_redacted_scoped_and_idempotent(h, action):
     with transaction(h.app.state.engine, write=True) as db:
         visible = failed(db, h.seed['department_id'])
         other = m.Department(organisation_id=h.seed['organisation_id'], name='Other synthetic department')
@@ -35,25 +36,30 @@ def test_operator_dead_letters_are_redacted_scoped_and_idempotent(h):
     response = client.get(URL)
     assert [row['id'] for row in response.json()['outbox']] == [visible]
     assert response.json()['outbox'][0]['error_code'] == 'WORKER_FAILURE'
-    assert all(marker not in response.text for marker in ('private content', 'SYNTHETIC_SECRET', '@example.test'))
-    path = f'{URL}/outbox/{visible}/replay'
+    path = f'{URL}/outbox/{visible}/{action}'
     assert h.client('coordinator').get(URL).status_code == 403
     assert h.client('coordinator').post(path + '?expected_revision=1').status_code == 403
     assert client.post(path.replace(visible, hidden) + '?expected_revision=1').status_code == 404
     assert client.post(path).status_code == 428
     assert client.post(path + '?expected_revision=2').status_code == 409
-    replay = client.post(path + '?expected_revision=1')
-    assert replay.status_code == 200 and replay.json()['state'] == 'queued'
+    result = client.post(path + '?expected_revision=1')
+    assert result.status_code == 200 and result.json()['state'] == ('queued' if action == 'replay' else 'failed')
     assert client.post(path + '?expected_revision=1').status_code == 409
     assert client.get(URL).json()['outbox'] == []
+    shown, = h.get('auditor', f'/api/audit?group=system&target_id={visible}')['events']
+    assert shown['summary'] == action + 'ed a failed item'
+    for marker in ('private content', 'SYNTHETIC_SECRET', '@example.test'):
+        assert marker not in response.text + result.text + str(shown)
     with transaction(h.app.state.engine) as db:
         event, = db.scalars(select(m.AuditEvent).where(m.AuditEvent.target_id.in_([visible, hidden])))
-        assert event.target_id == visible and event.action == 'dead_letter.replay'
+        assert event.id == shown['id'] and event.target_id == visible and event.action == 'dead_letter.' + action
         assert event.department_id == h.seed['department_id'] and event.actor_id == h.seed['identities']['operator']
-        assert event.detail == {'kind': 'outbox', 'from_revision': 1} and event.correlation_id
+        assert event.detail == {'kind': 'outbox', 'from_revision': 1} and event.reason == 'Operator ' + action
+        assert event.correlation_id == result.headers['X-Correlation-ID']
         assert db.get(m.Outbox, hidden).revision == 1
         row = db.get(m.Outbox, visible)
-        assert row.revision == 2 and row.attempts == 0 and row.dead_lettered_at is None
+        assert row.revision == 2 and row.attempts == (0 if action == 'replay' else 4)
+        assert (row.dead_lettered_at is None) == (action == 'replay')
 
 
 def test_only_one_operator_wins_and_a_new_failure_cannot_be_replayed_by_an_old_request(h):
@@ -83,6 +89,40 @@ def test_only_one_operator_wins_and_a_new_failure_cannot_be_replayed_by_an_old_r
             assert event.actor_id == h.seed['identities']['second']
             row.state, row.dead_lettered_at, row.revision = 'failed', m.now(), 3
     assert clients[0].post(f'{URL}/outbox/{item}/replay?expected_revision=1').status_code == 409
+
+
+@pytest.mark.parametrize('legacy', [False, True])
+def test_only_consumer_supported_test_pushes_can_retry(ready, legacy):  # noqa: F811
+    from apps.worker.push_delivery import finish
+    from .test_pwa_push import claims, subscribe
+    h = ready
+    item = h.command('staff', 'push.test', {'installation_id': subscribe(h)[0]['installation_id'],
+                                           'reason': 'Synthetic test'})['outbox_id']
+    claim, = claims(h)
+    with transaction(h.app.state.engine, write=True) as db:
+        assert finish(db, claim, 413, None, 1)
+        row = db.get(m.Outbox, item)
+        assert row.kind == 'push' and row.state == 'failed' and row.dead_lettered_at
+        revision = row.revision
+        if legacy:
+            row.kind = 'push_test'
+    if legacy:
+        path = f'{URL}/outbox/{item}/replay?expected_revision={revision}'
+        assert h.client('operator').post(path).status_code == 409
+    h.command('operator', 'outbox.retry', {'reason': 'Retry test'}, item, revision, status=409 if legacy else 200)
+    with transaction(h.app.state.engine) as db:
+        row = db.get(m.Outbox, item)
+        actions = list(db.scalars(select(m.AuditEvent.action).where(m.AuditEvent.target_id == item)))
+        if legacy:
+            assert (row.state, row.revision, row.attempts, actions) == ('failed', revision, 1, [])
+            assert row.dead_lettered_at and row.dead_letter_reason == 'PUSH_PROVIDER_413'
+            return
+        assert actions == ['outbox.retry'] and row.state == 'queued'
+    retry, = claims(h)
+    with transaction(h.app.state.engine, write=True) as db:
+        assert finish(db, retry, 201, None, 1)
+        row = db.get(m.Outbox, item)
+        assert row.state == 'sent' and row.attempts == 2 and row.dead_lettered_at is None
 
 
 @pytest.mark.parametrize('code,status', [(next(iter(TIMED_DUTY_UNCONFIRMED.values())), 409), ('GRAPH_THROTTLED', 429)])

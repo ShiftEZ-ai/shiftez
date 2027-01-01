@@ -22,6 +22,7 @@ from apps.api.errors import Problem
 from apps.api.services import pwa, announcements, audiences, email_audiences, email_messages, event_delivery, mailboxes, published_cover_alerts
 from apps.api.services.email_settings import sender_allowed
 from apps.api.services.independence import today
+from apps.api.services.dead_letters import clear_outbox_failure, mark_outbox_failure
 from apps.api.services.organisation_pause import not_paused
 from apps.api.settings import env_alias, int_env_alias, secret_from_env_alias
 from packages.contracts import schemas as s
@@ -43,18 +44,6 @@ class DeliveryError(Exception):
         super().__init__(code)
         self.asked = asked  # whether the provider may have been asked to send
         self.code, self.retry, self.retry_after, self.draft = code, retry, retry_after, draft
-
-
-def _mark_dead_letter(row, reason):
-    """Persist terminal delivery failures at every transition, including pre-send failures."""
-    row.first_failed_at = row.first_failed_at or m.now()
-    row.dead_lettered_at = m.now()
-    row.dead_letter_reason = reason
-
-
-def _clear_dead_letter(row):
-    """A row that recovered or was sent is no longer a poison job."""
-    row.first_failed_at = row.dead_lettered_at = row.dead_letter_reason = None
 
 
 def _source(db, parent, *, occurrence_id=None, occurrence_revision=None):
@@ -128,7 +117,7 @@ def _queue_recipient(db, parent, source, mode, sender_id, identity, person, acco
         state="queued" if address else "failed", error_code=None if address else "EMAIL_ADDRESS_MISSING"))
     if not address:
         child.state, child.last_error = "failed", "EMAIL_ADDRESS_MISSING"
-        _mark_dead_letter(child, child.last_error)
+        mark_outbox_failure(child, child.last_error)
 
 
 def queue(db, parent):
@@ -520,9 +509,9 @@ def _after_fault(engine, outbox_id, exc, *, organisation_id=None):
                 child.state = 'sent' if accepted else 'failed' if over else 'retry'
                 child.last_error = None if accepted else 'EMAIL_DELIVERY_ERROR'
                 if child.state == 'failed':
-                    _mark_dead_letter(child, child.last_error)
+                    mark_outbox_failure(child, child.last_error)
                 else:
-                    _clear_dead_letter(child)
+                    clear_outbox_failure(child)
                 child.next_attempt_at = m.now() + timedelta(seconds=min(3600, 30 * 2 ** child.attempts))
                 child.revision += 1
                 if delivery is not None:
@@ -569,7 +558,7 @@ def _dispatch_one(engine, settings, department_id, fence, asked, taken):
         delivery = db.scalar(select(m.EmailDelivery).where(m.EmailDelivery.outbox_id == fenced.id))
         # These updates commit only with the result. A crash or ambiguous database write preserves the fence.
         child.state, child.last_error = 'queued', None
-        _clear_dead_letter(child)
+        clear_outbox_failure(child)
         delivery.state, delivery.error_code = 'queued', None
         return dispatch(db, settings, children=[child], asked=asked)
 
@@ -586,10 +575,10 @@ def _lift_fence(db, event_id, revision):
     child.next_attempt_at = m.now() + timedelta(seconds=_retry_delay(config, child.attempts))
     if child.attempts < config.max_attempts:
         child.state, delivery.state = 'retry', 'queued'
-        _clear_dead_letter(child)
+        clear_outbox_failure(child)
     child.last_error = delivery.error_code = 'EMAIL_DELIVERY_ERROR'
     if child.state == 'failed':
-        _mark_dead_letter(child, child.last_error)
+        mark_outbox_failure(child, child.last_error)
     child.revision += 1
     delivery.revision += 1
 
@@ -621,7 +610,7 @@ def dispatch(db, settings, limit=200, department_id=None, *, children=None, aske
         delivery = deliveries.get(child.id)
         if delivery is None:
             child.state, child.last_error = "failed", "EMAIL_DELIVERY_MISSING"
-            _mark_dead_letter(child, child.last_error)
+            mark_outbox_failure(child, child.last_error)
             child.revision += 1
             continue
         department = db.get(m.Department, child.department_id)
@@ -683,7 +672,7 @@ def dispatch(db, settings, limit=200, department_id=None, *, children=None, aske
                 send(db, delivery, message, config, settings)
                 _ACCEPTED.add(child.id)
             child.state, child.last_error = "sent", None
-            _clear_dead_letter(child)
+            clear_outbox_failure(child)
             delivery.state, delivery.error_code, delivery.sent_at = "sent", None, m.now()
         except Exception as exc:
             if isinstance(exc, DeliveryError):
@@ -711,9 +700,9 @@ def dispatch(db, settings, limit=200, department_id=None, *, children=None, aske
                           if error.retry and not retry else error.code)
             child.last_error = delivery.error_code = final_code
             if child.state == "failed":
-                _mark_dead_letter(child, final_code)
+                mark_outbox_failure(child, final_code)
             else:
-                _clear_dead_letter(child)
+                clear_outbox_failure(child)
             log.warning("email_delivery_failed", extra={"outbox_id": child.id, "error_code": error.code,
                         "attempts": child.attempts, "state": child.state})
         child.revision += 1

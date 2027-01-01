@@ -58,7 +58,7 @@ from apps.api.services.generation_resume import (clear_candidate_evidence, clear
                                                  attempts_left, damaged_search_control,
                                                  generation_search_receipt, search_seconds, checkpoint_belongs, proposal_digest)
 from apps.api.services.generation_scope import require_generation_sessions_in_scope
-from apps.api.services.dead_letters import mark_job_dead_letter
+from apps.api.services.dead_letters import clear_outbox_failure, mark_job_dead_letter, mark_outbox_failure
 from apps.api.services.job_slots import (CHECK_KINDS, INTERACTIVE_KINDS, check_slot_limit, expire_validation, expired_lease,
                                          queued_job_admission)
 from packages.domain.generation import generate
@@ -917,7 +917,7 @@ def dispatch_batch(db, limit=None, *, cover_checks=(), reminders=()):
                 from .email_delivery import queue
                 queue(db, event)
             event.state, event.last_error = "available_in_app", None
-            event.first_failed_at = event.dead_lettered_at = event.dead_letter_reason = None
+            clear_outbox_failure(event)
             event.attempts += 1
         except Exception as exc:
             if organisation_faults.everyones(exc):
@@ -927,11 +927,9 @@ def dispatch_batch(db, limit=None, *, cover_checks=(), reminders=()):
             event.state = "failed" if event.attempts >= 5 else "retry"
             event.last_error = type(exc).__name__
             if event.state == "failed":
-                event.first_failed_at = event.first_failed_at or m.now()
-                event.dead_lettered_at = m.now()
-                event.dead_letter_reason = event.last_error
+                mark_outbox_failure(event, event.last_error)
             else:
-                event.first_failed_at = event.dead_lettered_at = event.dead_letter_reason = None
+                clear_outbox_failure(event)
             event.next_attempt_at = m.now() + timedelta(seconds=min(3600, 2 ** event.attempts))
             log.warning("outbox_dispatch_failed", extra={"outbox_id": event.id, "kind": event.kind, "attempts": event.attempts,
                                                          "state": event.state, "error_code": event.last_error})

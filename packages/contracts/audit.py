@@ -87,6 +87,7 @@ _KINDS = {
     'department_content': ('notice', 'notices', 'people', 'info', 'seen remind'),
     'bulk': ('bulk change', 'bulk changes', 'system', 'neutral', 'apply stage staged.drop staged.expire'),
     'issues': ('rota issue', 'rota issues', 'rotas', 'draft', 'resolve'),
+    'dead_letter': ('failed item', 'failed items', 'system', 'neutral', 'discard replay'),
     'outbox': ('notification', 'notifications', 'system', 'neutral', 'retry'),
     'draft': ('rota', 'rotas', 'rotas', 'draft', 'swap move'),
     'schedule': ('rota', 'rotas', 'rotas', 'draft', 'export'),
@@ -145,9 +146,9 @@ _VERBS = {
     'auto': 'started auto-scheduling for', 'benchmark': 'compared',
     'enabled': 'changed AI availability for', 'key': 'replaced the key for',
     'rollback': 'rolled back', 'share': 'shared', 'designate': 'designated', 'archive_due': 'archived',
-    'merge': 'merged', 'change': 'changed', 'changes': 'changed', 'submit': 'submitted',
+    'merge': 'merged', 'change': 'changed', 'changes': 'changed', 'replay': 'replayed',
     'adopt': 'adopted', 'resync': 'proposed a re-sync for',
-    'withdraw': 'withdrew', 'provider': 'changed', 'system': 'updated', 'subscribe': 'subscribed',
+    'provider': 'changed', 'system': 'updated', 'subscribe': 'subscribed',
     'unsubscribe': 'unsubscribed', 'rotate': 'rotated', 'resume': 'resumed',
 }
 AUDIT_ACTION_CATALOGUE = {

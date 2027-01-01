@@ -21,6 +21,7 @@ from apps.api.schema import require_current_schema
 from apps.api.settings import WORKER_IDLE_MAX_SECONDS
 from apps.api.services import branding, notifications, published_cover_alerts, pwa
 from apps.api.services import pwa_transport as transport
+from apps.api.services.dead_letters import clear_outbox_failure, mark_outbox_failure
 from apps.api.services.organisation_pause import not_paused
 from packages.contracts.notification_audiences import TIMED_DUTY_UNCONFIRMED
 from packages.domain.time import aware
@@ -37,20 +38,9 @@ def _sendable(event, delivery):
         and event.state == 'failed' and event.last_error == TIMED_DUTY_UNCONFIRMED[delivery.event_id])
 
 
-def _mark_dead_letter(event, reason, *, failed_at=None):
-    failed_at = failed_at or m.now()
-    event.first_failed_at = event.first_failed_at or failed_at
-    event.dead_lettered_at = event.dead_lettered_at or failed_at
-    event.dead_letter_reason = reason
-
-
-def _clear_dead_letter(event):
-    event.first_failed_at = event.dead_lettered_at = event.dead_letter_reason = None
-
-
 def _cancel(event, delivery, reason):
     event.state, event.last_error, delivery.failure_code = 'superseded', reason, reason
-    _clear_dead_letter(event)
+    clear_outbox_failure(event)
     event.revision += 1
 
 
@@ -219,7 +209,7 @@ def claim_batch(db, settings, event_ids):
             # Persist the marker in this claim transaction before the terminal state
             # is committed, so a crash before the send cannot lose the dead letter.
             reason = TIMED_DUTY_UNCONFIRMED[delivery.event_id]
-            _mark_dead_letter(event, reason)
+            mark_outbox_failure(event, reason, failed_at=event.dead_lettered_at)
             event.state, event.last_error = 'failed', reason
         subscription.last_attempt_at = m.now()
         prepared.append({'outbox_id': event.id, 'department_id': delivery.department_id, 'generation': lease.generation,
@@ -300,9 +290,9 @@ def finish(db, claim, status, retry_after, duration_ms, *, unsent_because=None):
             provider = db.get(m.PushProviderState, (claim['origin'], claim['key_id']))
             provider.paused = True
     if event.state == 'failed':
-        _mark_dead_letter(event, event.last_error or outcome)
+        mark_outbox_failure(event, event.last_error or outcome, failed_at=event.dead_lettered_at)
     else:
-        _clear_dead_letter(event)
+        clear_outbox_failure(event)
     delivery.service_status, delivery.failure_code = status, None if outcome == 'accepted' else outcome
     delivery.revision += 1; event.revision += 1
     from apps.api import live
@@ -386,7 +376,7 @@ def _send_claimed(engine, settings, claim, asked):
                 event.attempts -= 1
                 if delivery.event_id in TIMED_DUTY_UNCONFIRMED:
                     event.state, event.last_error = 'retry', denied
-                    _clear_dead_letter(event)
+                    clear_outbox_failure(event)
                     event.revision += 1
             lease.until = m.now()
         retry_write(engine, cancel)

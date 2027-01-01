@@ -9,6 +9,7 @@ from apps.api.serialization import json_value
 from packages.contracts import schemas as s
 from packages.contracts.notification_audiences import TIMED_DUTY_UNCONFIRMED
 from packages.domain.time import aware
+from . import audit_log
 from .common import expected, scoped
 from .job_slots import CHECK_NOT_STARTED
 
@@ -30,6 +31,16 @@ def mark_job_dead_letter(job, code, *, failed_at):
     job.first_failed_at = job.first_failed_at or failed_at
     job.dead_lettered_at = job.dead_lettered_at or failed_at
     job.terminal_failure_code = code
+
+
+def mark_outbox_failure(row, reason, *, failed_at=None):
+    row.dead_lettered_at = failed_at or m.now()
+    row.first_failed_at = row.first_failed_at or row.dead_lettered_at
+    row.dead_letter_reason = reason
+
+
+def clear_outbox_failure(row):
+    row.first_failed_at = row.dead_lettered_at = row.dead_letter_reason = None
 
 
 def _record(row):
@@ -74,6 +85,7 @@ def retry_outbox(db, actor, row):
     """Shared by the command bus and dead-letter replay, under the same row lock."""
     require(row.state == 'failed' and row.dead_letter_reason != DISCARDED, 'OUTBOX_STATE',
             'Only a failed, undiscarded event can be retried', 409)
+    require(row.kind != 'push_test', 'OUTBOX_STATE', 'Legacy test pushes cannot be retried', 409)
     errors = {row.last_error, row.dead_letter_reason}
     require(errors.isdisjoint(TIMED_DUTY_UNCONFIRMED.values()), 'OUTBOX_STATE',
             'The provider may have accepted this alert. Retrying could send it twice', 409)
@@ -88,7 +100,7 @@ def retry_outbox(db, actor, row):
                 'OUTBOX_STATE', 'This email cannot be safely retried', 409)
         delivery.state, delivery.error_code = 'queued', None
         delivery.revision += 1
-    if row.kind in ('push', 'push_test'):
+    if row.kind == 'push':
         delivery = db.scalar(select(m.PushDelivery).where(m.PushDelivery.outbox_id == row.id,
             m.PushDelivery.department_id == actor.department_id).with_for_update())
         require(delivery and delivery.accepted_at is None and aware(delivery.expires_at) > m.now()
@@ -97,7 +109,7 @@ def retry_outbox(db, actor, row):
     else:
         row.attempts = 0
     row.state, row.last_error, row.next_attempt_at = 'queued', None, m.now()
-    row.first_failed_at = row.dead_lettered_at = row.dead_letter_reason = None
+    clear_outbox_failure(row)
     row.revision += 1
 
 
@@ -134,7 +146,6 @@ def change(db, actor, kind, item_id, action, expected_revision, correlation_id, 
         details['replacement_id'] = create_job(db, actor, command, settings)['job']['id']
         row.dead_lettered_at = None
         row.revision += 1
-    db.add(m.AuditEvent(department_id=actor.department_id, actor_id=actor.identity_id,
-        action='dead_letter.' + action, target_id=item_id, reason='Operator ' + action, detail=details,
-        correlation_id=correlation_id))
+    audit_log.record_event(db, actor, 'dead_letter.' + action, target_id=item_id, reason='Operator ' + action,
+                           detail=details, correlation_id=correlation_id)
     return {**_record(row), **({'replacement_id': details['replacement_id']} if 'replacement_id' in details else {})}

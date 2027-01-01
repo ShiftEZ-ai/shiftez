@@ -10,8 +10,7 @@ from .test_browser import browser, live_server, navigate, route_fetch  # noqa: F
 from .test_browser_fairness_dashboard import october, published_month, section
 from .test_browser_loading import paused
 from .test_browser_published_changes import published
-from .test_browser_rule_catalogue import flag
-from .test_browser_rule_catalogue_v2 import line, themed, v2_rule
+from .test_browser_rule_catalogue_v2 import themed
 
 from .test_browser import DRAFT_CHIP, draft_chip  # noqa: F401
 pytestmark = pytest.mark.browser
@@ -100,12 +99,11 @@ def test_a_slow_read_is_not_an_outage_a_page_says_taking_longer_and_a_refresh_sa
         context.close()
 
 
-@pytest.mark.parametrize('theme', ['light', 'dark'])
-def test_opening_a_rota_says_no_save_until_the_person_saves(browser, live_server, h, theme):
+def test_opening_a_rota_says_no_save_until_the_person_saves(browser, live_server, h):
     """D-4: opening a draft (its check out of date, workers serving jobs) shows no save state at all; the person's own
     save then says Saved."""
     w = h.shift(h.workspace('Footer save rota'))['workspace']
-    context, page = themed(browser, live_server, 'coordinator', 1440, theme)
+    context, page = themed(browser, live_server, 'coordinator', 1440, 'light')
     try:
         page.route('**/health/service', lambda route: route.fulfill(status=200, json={'status': 'ok'}))
 

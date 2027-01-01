@@ -13,7 +13,7 @@ def _evaluate(client_modules, expression, payload):
     script = (
         f"const m=await import({json.dumps((client_modules / 'rule_catalogue.js').as_uri())});"
         f"const d=await import({json.dumps((client_modules / 'dom.js').as_uri())});"
-        f"const g=await import({json.dumps((client_modules / 'generated.js').as_uri())});"
+        f"const g=await import({json.dumps((client_modules / 'generated_tables.js').as_uri())});"
         "d.setWeekStart(6);"
         f"const p=JSON.parse(process.argv[1]);console.log(JSON.stringify({expression}));"
     )
@@ -49,6 +49,16 @@ def _tree(client_modules, anchor, exception, replaces=None):
         "instead:m.replacedWords(g.RULE_CATALOGUE_V2.find(e=>e.id==='workload_limit'),x.item,[p.anchor,p.exception],p.replaces)}))",
         {'anchor': anchor, 'exception': exception, 'replaces': replaces},
     )
+
+
+def test_exceptions_are_ordered_with_one_read_of_each_who(client_modules):
+    """300 person lines after their anchor, in the order they were given; how specific each is was read per comparison."""
+    lines = [_maximum(5), *({**_maximum(3, who=_person(f'p{n}')), 'id': f'x{n}'} for n in range(300))]
+    out = _evaluate(client_modules, """(()=>{const real=JSON.stringify;let texts=0;JSON.stringify=(...a)=>{texts++;return real(...a);};
+        const e=g.RULE_CATALOGUE_V2.find(e=>e.id==='workload_limit');
+        try{const t=m.exceptionTree(e,[...p.slice(1),p[0]],x=>x);return {texts,ids:t.map(x=>x.item.id),under:t.map(x=>x.under)};}finally{JSON.stringify=real;}})()""", lines)
+    assert out['ids'] == [line['id'] for line in lines] and out['under'] == [False] + [True] * 300
+    assert out['texts'] <= 3 * len(lines), out['texts']
 
 
 def test_same_bound_requires_matching_line_settings_and_strength(client_modules):
@@ -101,6 +111,28 @@ def test_replacement_words_follow_only_the_servers_listed_numbers(client_modules
     assert words == ('≤ 5 duties per calendar week' if case == 'present' else '')
     assert '2' not in words
     assert not any(level in words for level in ('Must', 'Prefer', 'mandatory', 'medium'))
+
+
+@pytest.mark.parametrize('period,said', [
+    ({'kind': 'block', 'starts_on': '2027-06-14', 'ends_on': '2027-06-28'}, 'the whole period'), ({'kind': 'calendar_week'}, 'the whole week'),
+    ({'kind': 'calendar_month'}, 'the whole month'), ({'kind': 'fixed', 'days': 14}, 'all 14 days'), ({'kind': 'rolling', 'days': 7}, 'all 7 days'), ({'kind': 'day'}, ''),
+], ids=lambda value: value['kind'] if isinstance(value, dict) else '')
+def test_a_number_with_dates_says_when_it_counts_the_whole_period(client_modules, period, said):
+    """Three duties from Thursday to Saturday in place of everyone's five count all work of the week, month or block where they are the last
+    number there. The dates' tip says so, and the hint under the date fields. Not where the dates say everything: nobody else's number holds on the other days."""
+    dates = {'starts_on': '2027-06-17', 'ends_on': '2027-06-20'}
+    everyone, own = {**_maximum(5), 'period': period}, {**_maximum(3, who=_person()), 'period': period}
+    clinic = {'match': 'all', 'conditions': [{'field': 'service_ids', 'values': ['s1']}]}
+    later = {**own, 'id': 'later', 'starts_on': '2027-06-20', 'ends_on': '2027-06-26'}
+    whole = [[everyone, {**own, **dates}], [later, {**own, **dates}]]
+    silent = [[everyone, own], [{**everyone, **dates}, {**own, **dates}], [everyone, {**own, **dates, 'where': clinic}], [{**own, **dates}],
+              [{**later, 'who': _person('p2')}, {**own, **dates}], [{**everyone, 'numbers': {'min': {'value': 1, 'level': 'medium'}}}, {**own, **dates}],
+              [own, {**everyone, **dates}], [{**everyone, 'period': {'kind': 'rolling', 'days': 3}}, {**own, **dates}]]
+    if period['kind'] == 'block':  # a block of its own, or one that its dates cover
+        silent += [[everyone, {**own, **dates, 'period': {**period, **dates}}], [everyone, {**own, 'starts_on': '2027-06-01'}]]
+    words = _evaluate(client_modules,
+        "p.map(lines=>m.countsWhole(g.RULE_CATALOGUE_V2.find(e=>e.id==='workload_limit'),lines[lines.length-1],lines))", [*whole, *silent])
+    assert words == [f'The last number counts {said}' if said else ''] * len(whole) + [''] * len(silent)
 
 
 def test_replacement_words_have_one_server_driven_producer():

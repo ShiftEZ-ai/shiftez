@@ -1,7 +1,7 @@
 /** A record list as one short line each: colour, name, at most two chips, one number and small marks on the right. The
  *  usual answer is silent (in force, in person, any location), so what is set stands out; a unit is in the heading, once. */
 import {button,el,icon,type IconName} from './dom.js';
-import {placesOf,staffNeeded} from './forms.js';
+import {placesOf,staffNeeded} from './form_facts.js';
 import type {Row} from './types.js';
 
 /** The lists drawn this way. The columns the line stands for stay in Properties, Filter, Group and Sort. */

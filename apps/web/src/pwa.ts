@@ -6,6 +6,7 @@
 import {el,button,iconButton,icon,notify,showDialog,brandEmblem,type Child} from './dom.js';
 import {get,command,ApiError,onSessionReset,sessionChanged,sessionKey,SESSION_CHANGED_MESSAGE} from './api.js';
 import {brand} from './brand.js';
+import {setBadge} from './badge.js';
 import {PWA_DETAIL_LEVELS,type PwaEventChannels,type PwaInstallationSummary,type PwaStatus,type DutyReminderRange} from './generated.js';
 
 // ---- Device-local memory: offers dismissed with Not now (D31: never repeated) and this device's installation hint.
@@ -349,12 +350,6 @@ export async function toggleTabAlerts(){
   if(permission!=='granted'){notify('Alerts are blocked for this site in the browser settings.','warning');return;}
   store(TAB_ALERTS,'on');
   notify('Desktop alerts are on when push delivery is enabled.');
-}
-
-// ---- The icon number (D30): the unread inbox count, the bell's number.
-export function setBadge(unread:number){
-  const n=navigator as Navigator&{setAppBadge?:(n:number)=>Promise<void>;clearAppBadge?:()=>Promise<void>};
-  (unread>0?n.setAppBadge?.(unread):n.clearAppBadge?.())?.catch(()=>{});
 }
 
 /** An alert's address (/n/{id}) as the notification it opens, after sign-in and access checks on the server; null when

@@ -412,9 +412,9 @@ def test_person_names_on_chips_are_drawn_by_the_one_person_pill():
     # person_pill.ts draws a pill's name (.pchip-name) and its narrow forms (.pl-narrow, .pl-tight, picked by the cell's
     # width), so a chip drawn by hand keeps its full label in a narrow cell (UX live verify row 4: the Week's published
     # grey chips). The other hand-made names are not people's (a duty code, a sample) or are a lane's: AUTOSCHED-UX owns
-    # autoschedule_live.ts (its live preview retypes the name in place), LABEL-PROPS view_settings.ts (the label preview).
+    # autoschedule_live.ts (its live preview retypes the name in place), LABEL-PROPS label_editor.ts (the label preview).
     ratchet(r"class:\s*['\"`]pchip-name['\"`]", {'person_pill.ts'},
-            {'autoschedule_live.ts': 1, 'forms.ts': 1, 'schedule.ts': 1, 'view_settings.ts': 1})
+            {'autoschedule_live.ts': 1, 'forms.ts': 1, 'label_editor.ts': 1, 'schedule.ts': 1})
     ratchet(r"['\"`][^'\"`]*\bpl-(?:narrow|tight)\b", {'person_pill.ts'}, {})
 
 
@@ -513,7 +513,7 @@ def test_one_resize_observer():
 
 # Pages whose answers outlive a rebuild keep them only in api.ts keptRead (QA-115/118); `available` is the session's
 # one capability check (does the server have the timeline), not an answer cache.
-KEPT_READERS = ('fairness.ts', 'rules_explained.ts', 'person_timeline.ts', 'rule_simplify.ts', 'branding_settings.ts', 'fix_list.ts')
+KEPT_READERS = ('fairness.ts', 'rules_explained.ts', 'person_timeline.ts', 'rule_simplify.ts', 'branding_settings.ts', 'fix_facts.ts')
 OWN_CACHE_ALLOWED = {('person_timeline.ts', 'available')}
 
 
@@ -624,10 +624,12 @@ def test_one_collator_orders_every_list_and_choices_by_name():
     collator (dom.ts `collator`) and one comparison of choices by name (`byLabel`). A second collator, or choices
     sorted by their label another way, is a second order."""
     every = [(p, p.read_text(encoding='utf-8')) for p in sorted(SRC.glob('*.ts')) if p.name != 'generated.ts']
-    assert [p.name for p, text in every for _ in range(text.count('Intl.Collator('))] == ['dom.ts']
+    # schedule_page.ts is the program inside a saved page: it cannot load dom.ts, so it holds the same collator again.
+    found = {p.name: re.findall(r'Intl[.]Collator[(]([^)]*)[)]', text.replace(' ', '')) for p, text in every if 'Intl.Collator(' in text}
+    assert found == dict.fromkeys(('dom.ts', 'schedule_page.ts'), ['undefined,{numeric:true}']), found
     other = [f'{p.name}:{line_of(text, m.start())}' for p, text in every for m in re.finditer(r'label[.]localeCompare', text)]
     assert not other, other
-    forms = (SRC / 'forms.ts').read_text(encoding='utf-8')
+    forms = (SRC / 'form_facts.ts').read_text(encoding='utf-8')
     # peopleChoices is the one place the order of people is set: by name, each with its rank and that rank's place in
     # the department's rank order (the categories catalogue as served). The one picker draws a single choice flat and a
     # multiple choice in rank sections (picker.ts), so no caller sorts the list again.

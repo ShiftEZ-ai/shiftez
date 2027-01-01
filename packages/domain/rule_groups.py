@@ -25,7 +25,7 @@ from datetime import date
 from packages.contracts import schemas
 from packages.contracts.schemas import (LINE_KINDS, LINE_SETTINGS, PER_PERSON_FIELD, PER_PERSON_KINDS, RULE_GROUP_PROBLEMS,
                                         PolicyDefinition, PolicyInput, line_field)
-from .conditions import INHERITED_LEVEL, OUTRANKED, OVERRIDDEN, OWN_LINE, _requirements, absolute_values, active_rules, effective_severity, has_each, has_session_lines, level_selector, source_index
+from .conditions import INHERITED_LEVEL, OUTRANKED, OVERRIDDEN, OWN_LINE, _requirements, absolute_values, active_rules, effective_severity, flat_lines, has_each, has_session_lines, level_selector, source_index
 from .conditions import supervisor_condition
 from .quotas import window_blocks
 
@@ -87,6 +87,11 @@ def _key(*parts):
     return json.dumps(parts, sort_keys=True, default=str)
 
 
+def proposed_merges(policies):
+    """The rules a waiting proposal already joins: no other change is offered for them meanwhile."""
+    return {i for p in policies if p['status'] == 'proposed' for i in p['definition'].get('merged_ids') or []}
+
+
 def _groupable(p, waiting):
     d = p['definition']
     return (p['status'] == 'active' and p.get('active', True) and p['id'] not in waiting and not d.get('per_person')
@@ -118,7 +123,7 @@ def plan(policies, labels=None, week_start=0, held=()):
     'programmes' and 'services' ids to names (left out of group names). `week_start` is the department's first weekday.
     Each group: {shape, rule_ids, name, kind, payload | (problem_code, problem), ...}."""
     labels = labels or {}
-    waiting = {i for p in policies if p['status'] == 'proposed' for i in p['definition'].get('merged_ids') or []}
+    waiting = proposed_merges(policies)
     pool, joinable = [], []
     for p in policies:
         # Approved volunteer requests identify the exact line. A new
@@ -154,7 +159,8 @@ def plan(policies, labels=None, week_start=0, held=()):
                         code = 'different_group_checks'
             except ValueError as error:
                 code = 'invalid_group_settings'
-                logger.warning('Rule grouping failed for rules %s: %s', ids, error, extra={'rule_ids': ids, 'problem_code': code})
+                logger.warning('Rule grouping failed for rules %s', ids, extra={
+                    'rule_ids': ids, 'problem_code': code, 'error_type': type(error).__name__})
             if code:
                 problems.append({'shape': shape, 'rule_ids': ids, 'kind': members[0]['kind'], 'name': payload['name'],
                                  'problem_code': code, 'problem': RULE_GROUP_PROBLEMS[code]})
@@ -720,21 +726,10 @@ def _repeat_lines(block_lists, week_start):
 
 # Proof -----------------------------------------------------------------------------------------------------------------
 
-def _flat(lines):
-    """Groups that must all hold inside lines that must all hold are those lines (and a one-line group is its line)."""
-    out = []
-    for line in lines:
-        if 'conditions' in line and line.get('count') != 'each' and (line.get('match', 'all') == 'all' or len(line['conditions']) == 1):
-            out += _flat(line['conditions'])
-        else:
-            out.append(line)
-    return out
-
-
 def _canonical_scope(scope):
     """Who and what a rule copy checks, as a sorted set of requirement lines plus its days and hours."""
     lines = []
-    for line in _flat(_requirements(scope)):
+    for line in flat_lines(_requirements(scope)):
         if 'conditions' in line:
             lines.append(json.dumps(line, sort_keys=True))
         elif (line.get('value') is not None and line.get('op', 'any') not in {'any', 'all', 'none'}
@@ -804,7 +799,7 @@ def _person_scope(scope):
     keep = {k: v for k, v in scope.items() if k not in SESSION_KEYS + ('weekdays', 'start_time', 'end_time', 'conditions')}
     tree = scope.get('conditions')
     if tree:
-        lines = [c for c in _flat(tree['conditions'] if tree.get('count') != 'each' and tree.get('match', 'all') == 'all' else [tree])
+        lines = [c for c in flat_lines(tree['conditions'] if tree.get('count') != 'each' and tree.get('match', 'all') == 'all' else [tree])
                  if 'conditions' in c or c['field'] not in SESSION_FIELDS | {OUTRANKED, OWN_LINE, INHERITED_LEVEL}]
         if lines:
             keep['conditions'] = {'match': 'all', 'conditions': lines}
@@ -819,14 +814,14 @@ def _canonical_copy(c, copies, id_map):
     tree = scope.get('conditions')
     if tree:
         lines = []
-        for line in _flat(tree['conditions'] if tree.get('count') != 'each' and tree.get('match', 'all') == 'all' else [tree]):
+        for line in flat_lines(tree['conditions'] if tree.get('count') != 'each' and tree.get('match', 'all') == 'all' else [tree]):
             if 'conditions' in line or absolute_values(line) is None:
                 lines.append(line)
             elif line['field'] in (OWN_LINE, OUTRANKED):
                 lines.append({'field': '~replaced_by', 'op': 'none', 'values': [json.dumps(_who_wins(copies, line, id_map))]})
             elif line['field'] == OVERRIDDEN:
                 lines.append({**{key: value for key, value in line.items() if key != 'value'},
-                              'values': sorted(id_map.get(v, v) for v in absolute_values(line))})
+                              'values': sorted(id_map.get(v.partition('#')[0], v.partition('#')[0]) + ''.join(v.partition('#')[1:]) for v in absolute_values(line))})
             elif line['field'] == INHERITED_LEVEL:
                 lines.append({'field': '~inherited_level', 'op': line.get('op', 'any'),
                               'values': sorted(json.dumps(_level_meaning(copies, value), sort_keys=True)
@@ -851,6 +846,10 @@ def expanded_copies(copies, id_map=None, week_start=0, select=None):
         hi = max(c['definition']['rule']['ends_on'] for c in quotas)
         workspace = {'department_id': quotas[0].get('department_id'), 'starts_on': lo, 'ends_on': hi}
         quotas = applicable_policies({'workspace': workspace, 'organisation': {'week_start': week_start}, 'policies': quotas})
+        # A line beside others may count periods in which it never holds: those say nothing.
+        quotas = [c for c in quotas if not c.get('_lines_together')
+                  or str(c.get('starts_on') or '') < c['definition']['rule']['ends_on']
+                  and c['definition']['rule']['starts_on'] < str(c.get('ends_on') or '9999-12-31')]
     spans = {}
     for c in [c for c in copies if c['definition']['rule']['kind'] != 'block_quota'] + quotas:
         d = c['definition']
@@ -1101,7 +1100,7 @@ def goal_conversions(policies, services=None):
     back); one that also sets a priority stays (`keeps`), and its balancing is set to none by whoever reviews it.
     `services` maps clinic ids to {'mode': 'physical' | 'virtual'}."""
     services = services or {}
-    waiting = {i for p in policies if p['status'] == 'proposed' for i in p['definition'].get('merged_ids') or []}
+    waiting = proposed_merges(policies)
     out = []
     for p in policies:
         if p['status'] != 'active' or not p.get('active', True) or p['id'] in waiting:
@@ -1241,7 +1240,7 @@ def overtime_switch_on(policies, week_start=0):
         authority, _ = overtime_authority(rows, rows, department, ())
         in_force_by_department[department] = {pin for entry in authority for pin in entry['pins']}
     by_id = {p['id']: p for p in policies}
-    waiting = {i for p in policies if p['status'] == 'proposed' for i in p['definition'].get('merged_ids') or []}
+    waiting = proposed_merges(policies)
     out = []
     for p in active:
         rule = p['definition']['rule']
@@ -1329,7 +1328,7 @@ def duplicates(policies, held=(), week_start=0):
     (`expanded`, with the copies' ids read as the kept rule's); what changes is that a break was reported, and an
     advisory one counted in the score and by auto-schedule, once per copy. `held`: rules a person exception names
     (never retired here)."""
-    waiting = {i for p in policies if p['status'] == 'proposed' for i in p['definition'].get('merged_ids') or []}
+    waiting = proposed_merges(policies)
     sets = {}
     for p in policies:
         if p['status'] != 'active' or not p.get('active', True) or p['id'] in waiting:
@@ -1568,7 +1567,7 @@ def simplify(policies, labels=None, week_start=0, held=(), today=None, rotas=(),
     of every rota not discarded; `services`: clinic ids to {'mode': ...}. Returns (groups, changes): groups are proven
     identical (the same checks, `expanded`); changes carry `was` and `now`, and ended rules `retire: True`."""
     labels, today = labels or {}, str(today or clock_now().date())
-    waiting = {i for p in policies if p['status'] == 'proposed' for i in p['definition'].get('merged_ids') or []}
+    waiting = proposed_merges(policies)
     groups, changes, pool = [], [], []
     for p in policies:
         if p['status'] != 'active' or not p.get('active', True) or p['id'] in set(held) | waiting:

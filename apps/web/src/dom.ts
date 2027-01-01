@@ -6,11 +6,11 @@ import type {NotPerson,Catalogues} from './types.js';
 import type {TableViewDefaults} from './generated.js';
 import {ApiError,notReadable,UnavailableChange,get,onSessionReset,sessionChanged,sessionKey,takeUndo,unexpectedError,savingWords,awaitingApproval,staffingApprovalWaiting,withdrawApprovals,redoable,redoDraft,ownErrors,maybeSavedKind,foundMeanwhile,savedAfterAll,ownSavesSent,SAVED_AFTER_ALL,SAVED_WITHOUT_EDITS,STILL_UNCONFIRMED,detailWords,type Undone} from './api.js';
 import {fieldRules,dateInput,dateTimeInput,timeInput,dayOf,showDay,dateController,dateValue,watchDateForm,lastIncludedDate} from './date_picker.js';
-import {busy,dropOffPage,LIVE_CLEAR_MS,observeSize,retrying,say,READ_TIMEOUT,sizeMounted} from './loading.js';
+import {busy,dropOffPage,LIVE_CLEAR_MS,observeSize,retrying,say,READ_TIMEOUT,setSizeBatch,sizeMounted} from './loading.js';
 import {tableColumnMenus} from './table_menu.js';
 import {recordError,unisolated} from './feedback_context.js';
 import {PRIVATE} from './feedback_capture.js';
-import {WEEKEND_START_DEFAULT,WEEKEND_DAYS_DEFAULT,BULK_COLLECTIONS,CAPABILITIES,PERMISSIONS,ROLE_NAMES,ROLE_LABELS,HONORIFIC_DEFAULTS,NAME_PARTICLE_DEFAULTS} from './generated.js';
+import {WEEKEND_START_DEFAULT,WEEKEND_DAYS_DEFAULT,CAPABILITIES,PERMISSIONS,ROLE_NAMES,ROLE_LABELS,HONORIFIC_DEFAULTS,NAME_PARTICLE_DEFAULTS,PERSON_CODE_MAX} from './generated.js';
 import {staleFault} from './stale_bundle.js';
 import {brand,brandKnown,brandLogo,emblemImage} from './brand.js';
 const iconPaths = {
@@ -238,13 +238,12 @@ export function autoCode(displayName: string): string {
   return (given.length>=2 ? given[0][0]+given[1][0]+fam[0] : (given[0]||last)[0]+(fam[0]||'')+(fam[1]||'')).toUpperCase().replace(/[^\p{L}\p{N}]/gu,'');
 }
 /** The saved-code contract's length, so an automatic code is one a person could also save. */
-const CODE_MAX=BULK_COLLECTIONS.people.fields.short_code.schema.maxLength;
 /** Clash candidates in order: the base, a later family letter, a digit, then the first letter and a number as long as
  *  the contract allows (about 100,000 per initial). Lazy: a crowd of look-alike names costs only what it uses. */
 function* codeCandidates(base: string, fam: string) {
   const two = base.slice(0,2);
   yield base; for (const c of fam.slice(2)) yield two+c; for (const d of '23456789') yield two+d;
-  for (let n = 10; 1+String(n).length <= CODE_MAX; n++) yield base[0]+n;
+  for (let n = 10; 1+String(n).length <= PERSON_CODE_MAX; n++) yield base[0]+n;
 }
 /** Codes for a whole department: saved codes win, then automatic codes, with clashes resolved by using a later
  * family letter (Pavel Cooper RAL, Clara Lewis RAS) and, failing that, a number. */
@@ -356,6 +355,8 @@ const DEFAULT_LEGEND_MARKS=[
   {kind:'mark',key:'ot',short:'OT',label:'Overtime',colour:'amber',on:true,order:3},
 ] as const satisfies readonly LegendMarkItem[];
 export type MarkKey=typeof DEFAULT_LEGEND_MARKS[number]['key'];
+/** Someone from outside, as every sheet and the saved page mark them; no department changes this one. */
+export const EXTERNAL_MARK:LegendItem=Object.freeze({kind:'mark',key:'ext',short:'E',label:'External',colour:'slate',on:true,order:4});
 /** Immutable defaults for the shared legend mark registry (one source for marks and legends). */
 export const LEGEND_MARK_DEFAULTS:readonly Readonly<LegendMarkItem>[]=Object.freeze(DEFAULT_LEGEND_MARKS.map(m=>Object.freeze({...m})));
 const DEFAULT_MARK_BY_KEY=new Map<string,Readonly<LegendMarkItem>>(LEGEND_MARK_DEFAULTS.map(m=>[m.key,m]));
@@ -527,8 +528,11 @@ export function legend(label='Legend'){
   let queued=false;
   const syncLive=()=>{live.clear();for(const [k,v] of items)live.set(k,v);};
   const schedule=()=>{if(!queued){queued=true;queueMicrotask(()=>{if(queued)paint();});}};  // painted already when a successor asked first
-  const entry=(k:string,i:LegendEntry):Node[]=>{
-    const words=[i.mark,el('span',{class:'lg-words'},i.label),...(i.use?.note?[el('small',{class:'lg-note'},i.use.note)]:[])],u=i.use;
+    const entry=(k:string,i:LegendEntry):Node[]=>{
+    // Keep long explanations available when the one-line key has to collapse behind "+N".
+    // The visible copy may still be shortened by the layout, while the tooltip and accessible
+    // name retain the complete safety explanation.
+    const words=[i.mark,el('span',{class:'lg-words','data-tip':i.label},i.label),...(i.use?.note?[el('small',{class:'lg-note'},i.use.note)]:[])],u=i.use;
     if(!u?.hover&&!u?.act)return words;
     const b=el('button',{type:'button',class:'lg-act',...(u.aria?{'aria-label':u.aria}:{})},...words);
     for(const [on,off] of [['mouseenter','mouseleave'],['focus','blur']] as const){
@@ -545,7 +549,7 @@ export function legend(label='Legend'){
     key,item.label,item.order,markSig(item.mark),item.use?.note||'',item.use?.aria||'',!!(item.use?.hover||item.use?.act)]));
   // One line below its view reviewed: the entries that don't fit, the last first, go behind the one "+N",
   // which lists every entry. The first entry always stays; print shows them all (app.css).
-  let width=-1,renderedSignature:string|null=null,wasVisible=false,wasPrint=false;
+  let width=-1,renderedSignature:string|null=null,wasVisible=false,wasPrint=false,hasOverflowDom=false;
   // D-057: an open "+N" list stays open when its key is refitted or redrawn. It moves to the "+N" of the key now in its
   // place (this one, or the same key of an area redrawn under the same data-redraw-key: the Schedule's rota, view and
   // period) and lists that key's entries; it closes when nothing is hidden there any more.
@@ -569,6 +573,7 @@ export function legend(label='Legend'){
     }
     root.hidden=willBeHidden;
     root.replaceChildren(...ordered.map(([k,i])=>el('li',{'data-lg-entry':`${id}:${k}`,'data-lg-k':k},...entry(k,i))));
+    hasOverflowDom=false;
     renderedSignature=nextSignature;
     fit(undefined,true);
   };
@@ -585,19 +590,27 @@ export function legend(label='Legend'){
       // The width its entries were fitted to: a shown key whose clientWidth differs has a refit due (tests/legend_guard.py).
       root.dataset.lgWidth=String(width);
       if(!width)return;
-      root.querySelector(':scope>.lg-more')?.remove();
-      const lis=[...root.querySelectorAll<HTMLElement>(':scope>li[data-lg-entry]')];for(const l of lis)l.hidden=false;
+      const lis=[...root.querySelectorAll<HTMLElement>(':scope>li[data-lg-entry]')];
+      if(hasOverflowDom){
+        root.querySelector(':scope>.lg-more')?.remove();
+        for(const l of lis)if(l.hidden)l.hidden=false;
+        hasOverflowDom=false;
+      }
       const list=()=>lis.map(l=>{const k=l.dataset.lgK||'',i=live.get(k);return i?el('span',{class:'lg-pop'},...entry(k,{...i,mark:i.mark.cloneNode(true) as HTMLElement})):'';});
       let keep:(()=>HTMLElement|null)|undefined;
       // Read once, with the widest "+N" it can need: a read after each entry it hides would lay the whole page out again.
       if(lis.length<2||root.scrollWidth<=width+1)return;
       const mark=el('span',{class:'lg-more-mark','aria-hidden':'true'}),said=(n:number)=>{const more=overflowMore(n,['legend item','legend items'],{all:live.size,title:label,list,keep:keep??=successor()});mark.textContent=more.textContent;more.replaceChildren(mark);return more;};
-      const last=el('li',{class:'lg-more'},said(lis.length-1));root.append(last);
+      const last=el('li',{class:'lg-more'},said(lis.length-1));root.append(last);hasOverflowDom=true;
       const box=root.getBoundingClientRect(),ends=[...lis,last].map(l=>{const r=l.getBoundingClientRect();return [r.left-box.left,r.right-box.left];}),at=ends.length-1;
       const more=ends[at][1]-ends[at-1][1],edge=ends[0][0];let shown=lis.length;
       while(shown>1&&ends[shown-1][1]+more+edge>width+1)shown--;
       const put=()=>{lis.forEach((l,i)=>{l.hidden=i>=shown;});last.replaceChildren(said(lis.length-shown));};put();
-      while(shown>1&&root.scrollWidth>width+1){shown--;put();}  // what no box says, one at a time
+      // Single-pass rect math is already exact in real browsers when rects are distinct; only re-read scrollWidth if
+      // geometry was unavailable/degenerate (e.g. headless DOM shims) or still overflows after hiding.
+      if(more<=0||shown===lis.length||ends[shown-1][1]+more+edge>width){
+        while(shown>1&&root.scrollWidth>width+1){shown--;put();}
+      }
     });
   };
   legendFits.set(root,(force=false)=>queued||force?paint(force):fit(undefined,false));
@@ -699,6 +712,33 @@ const begins=(text:string,words:string)=>text.startsWith(words)&&!/^[\p{L}\p{N}]
 export const shownName=(shown:unknown[],more='')=>{const words=shown.map(x=>String(x??'').trim()).filter(x=>x&&x!=='—'),seen=words.join(', ');
   if(!seen||!more||begins(more,seen))return more||seen;
   return `${seen}: ${begins(more,words[0])?more.slice(words[0].length).replace(/^[\s,:·]+/,''):more}`;};
+const wordsIn=(text:string)=>text.toLowerCase().match(/[\p{L}\p{N}]+/gu)||[],spoken=new WeakMap<Element,string>();
+/** Names a finished control by what is written on it (shownName), read from the control itself, so the two never part: its
+ *  words in order, then `more`; `more` alone when it begins with them. The space it puts between the parts is what a reader
+ *  hears. `whole`: how many of the first parts are one ("Sun", "27"), and the words to use when nothing else is shown. */
+export function nameByShown<T extends HTMLElement>(n:T,more:string|null|undefined,whole?:{parts:number;words:string}):T{
+  more=more||'';  // nothing beside what it shows: a name, never the end of the whole drawing
+  const parts:string[]=[],shorter:string[]=[];let pill=[0,1];  // where a pill's own name stands among them
+  const read=(at:Node)=>{let before=false,last='';for(const c of [...at.childNodes]){
+    if((c as Element).matches?.('.pchip-alt')){shorter.push((c.textContent||'').trim());continue;}
+    if((c as Element).matches?.('.sr-only,[hidden]'))continue;
+    const had=parts.length,own=(c as Element).matches?.('.pchip-name');if(c.childNodes?.length)read(c);else{const words=(c.textContent||'').trim();if(wordsIn(words).length)parts.push(words);}
+    if(own)pill=[had,parts.length-had];
+    const text=c.textContent||'';if(parts.length>had){if(before&&!/\s$/.test(last)&&!/^\s/.test(text))(c as Element).before?.(document.createTextNode(' '));before=true;}last=text||last;}};
+  read(n);spoken.set(n,more);
+  const narrow=shorter.filter(Boolean).map(form=>[...parts.slice(0,pill[0]),form,...parts.slice(pill[0]+pill[1])].join(' '));
+  if(!more&&!parts.length)return n;
+  if(whole)parts.splice(0,whole.parts,parts.slice(0,whole.parts).join(' '));
+  const shown=wordsIn(parts.join(' ')),begins=(text:string)=>{const said=wordsIn(text);return shown.every((w,i)=>said[i]===w);};
+  const name=!more?parts.join(', '):begins(more)?more:whole&&begins(whole.words)?whole.words:/^\p{L}/u.test(parts[0])&&!whole?shownName(parts,more):`${parts.join(', ')}: ${more}`;
+  // In a narrow cell a pill shows a shorter form instead, or only the person's code (person_pill.ts): said last, so what is
+  // seen is always in the name, and who listens hears the name in full first.
+  const has=(text:string)=>{const said=wordsIn(name),words=wordsIn(text);return said.some((_,i)=>words.every((w,k)=>said[i+k]===w));};
+  n.setAttribute('aria-label',[name,...narrow.filter(x=>!has(x))].join(', '));
+  return n;
+}
+/** What nameByShown was given beside the shown words, for a control whose words change later; undefined: named otherwise. */
+export const saidBeside=(n:Element)=>spoken.get(n);
 /** The one avatar (audit C19): a person's initials in a disc, beside their name (so hidden from screen readers).
  *  `cls`: its variant (app.css .avatar.duty, .muted, .me). tests/test_name_guard.py keeps it the only one. */
 export const avatar=(name:string,cls='')=>el('span',{class:'avatar'+(cls?' '+cls:''),'aria-hidden':'true'},initials(name));
@@ -710,9 +750,9 @@ export const agree=(n:number,one='needs',many='need')=>n===1?one:many;
  *  before the words, `tip` (the shared tooltip), `as:'button'` for a badge that opens something (pass `onclick`), and
  *  any other attribute (`data-*`, `aria-*`, `id`). */
 export type BadgeTone=Tone|''|`duty-${string}`;
-export type BadgeOptions={icon?:IconName|null;tip?:string;as?:'button'}&Record<string,unknown>;
-export const badge=(value:string,tone:BadgeTone='',cls='',{icon:glyph,tip,as,...attrs}:BadgeOptions={})=>
-  el(as||'span',{...(as?{type:'button'}:{}),...attrs,class:['badge',tone,cls].filter(Boolean).join(' '),'data-tip':tip||undefined},glyph?icon(glyph):null,value.replaceAll('_',' '));
+export type BadgeOptions={icon?:IconName|null;tip?:string;as?:'button';verbatim?:boolean}&Record<string,unknown>;
+export const badge=(value:string,tone:BadgeTone='',cls='',{icon:glyph,tip,as,verbatim,...attrs}:BadgeOptions={})=>
+  el(as||'span',{...(as?{type:'button'}:{}),...attrs,class:['badge',tone,cls].filter(Boolean).join(' '),'data-tip':tip||undefined},glyph?icon(glyph):null,verbatim?value:value.replaceAll('_',' '));
 export const selfApprovedBadge=()=>badge('Self-approved','warn','audit-self');
 /** Explicit read-only marker for a screen or tab where this role holds no write actions. */
 export const viewOnlyBadge=(tip?:string)=>badge('View only','neutral','view-only-badge',{icon:'eye',...(tip?{tip}:{}),'data-view-only':''});
@@ -956,8 +996,69 @@ export const desktopNotice=(page:string,actions?:Node|null)=>el('section',{class
  *  such as Add, the setup step from `missingSetup`, or Clear search. `cls` keeps a screen's own hook. The only
  *  muted "No ..." line; tests/test_web_empty_states.py refuses hand-written ones. */
 export const emptyLine=(text:string,action?:Node|null,cls='')=>el('p',{class:'muted empty-line'+(cls?' '+cls:'')},text,...(action?[' ',action]:[]));
+/** Toggle a CSS class safely, supporting lightweight DOM stubs that lack `classList` or `classList.toggle`. */
+export function toggleClass(el:Element|null|undefined,name:string,on:boolean):void{
+  const cl=el?.classList;
+  if(!cl)return;
+  if(typeof cl.toggle==='function')cl.toggle(name,on);
+  else if(on)cl.add?.(name);
+  else cl.remove?.(name);
+}
+/** Sync compact button-count classes on a `.section-head .actions` row so CSS needs no `:has(>.button~.button)`. */
+export function syncSectionHeadActions(actions:HTMLElement){
+  let buttons=0;
+  if(actions?.children){
+    for(const child of actions.children)if(child?.classList?.contains?.('button'))buttons++;
+  }
+  toggleClass(actions,'has-2-buttons',buttons>=2);
+  toggleClass(actions,'has-3-buttons',buttons>=3);
+}
 /** `title` is the section's name, or its `helpHeading` when an explanation waits behind "?". */
-export const sectionHead = (title: string|HTMLElement, description?: string, ...actions: Child[]) => el('div',{class:'section-head'},el('div',{},typeof title==='string'?el('h2',{},title):title,description ? el('p',{class:'muted'},description) : null),el('div',{class:'actions'},...actions.map(a=>a instanceof Element?compact(a):a)));
+export const sectionHead = (title: string|HTMLElement, description?: string, ...actions: Child[]) => {
+  const row=el('div',{class:'actions'},...actions.map(a=>a instanceof Element?compact(a):a));
+  syncSectionHeadActions(row);
+  return el('div',{class:'section-head'},el('div',{},typeof title==='string'?el('h2',{},title):title,description ? el('p',{class:'muted'},description) : null),row);
+};
+/** Sync explicit layout classes on `#main.page-contained` and its wrapper divs so Rules scrolls inside `#main` without broad `:has()` descendants. */
+export function syncContainedLayout(main:HTMLElement|null){
+  if(!main)return;
+  const qsa=(n:Element|null|undefined,s:string)=>typeof n?.querySelectorAll==='function'?n.querySelectorAll(s):[];
+  const qs=<T extends Element=HTMLElement>(n:Element|null|undefined,s:string):T|null=>typeof n?.querySelector==='function'?n.querySelector<T>(s):null;
+  if(!main.classList?.contains?.('page-contained')){
+    main.classList?.remove?.('has-rt','has-lines','has-lines-scroll','has-contained-extra');
+    for(const n of qsa(main,'.wraps-rt,.wraps-lines,.wraps-lines-any,.has-table-scroll'))n.classList?.remove?.('wraps-rt','wraps-lines','wraps-lines-any','has-table-scroll');
+    return;
+  }
+  for(const n of qsa(main,'.wraps-rt,.wraps-lines,.wraps-lines-any'))n.classList?.remove?.('wraps-rt','wraps-lines','wraps-lines-any');
+  const rt=qs<HTMLElement>(main,'.rt');
+  const lineTable=qs<HTMLElement>(main,':scope>div>div>[data-table=rule-line-db]');
+  const lineBody=qs<HTMLElement>(lineTable,':scope>.dt-body');
+  const hasLineScroll=!!qs(lineBody,':scope>.table-scroll');
+  const hasExtra=!!qs(main,':scope>div>div>:is(.rc-waiting,.rl-sec,.notice)');
+  toggleClass(main,'has-rt',!!rt);
+  toggleClass(main,'has-lines',!!lineTable);
+  toggleClass(main,'has-lines-scroll',hasLineScroll);
+  toggleClass(main,'has-contained-extra',hasExtra);
+  if(rt){
+    // Matches .page-contained :is(div:has(>.rt),div:has(>div>.rt)) and .page-contained>div:has(>div>div>.rt) (up to 3 wrappers during background redraw).
+    let p=rt.parentElement,depth=0;
+    while(p&&p!==main&&depth<3){if(p.tagName==='DIV')p.classList?.add?.('wraps-rt');p=p.parentElement;depth++;}
+  }
+  if(lineTable){
+    toggleClass(lineTable,'has-table-scroll',hasLineScroll);
+    if(lineBody)toggleClass(lineBody,'has-table-scroll',hasLineScroll);
+    if(hasLineScroll){
+      let p=lineTable.parentElement,depth=0;
+      while(p&&p!==main&&depth<2){
+        if(p.tagName==='DIV'){
+          p.classList?.add?.('wraps-lines-any');
+          if(!hasExtra)p.classList?.add?.('wraps-lines');
+        }
+        p=p.parentElement;depth++;
+      }
+    }
+  }
+}
 /** The icon for an action, from its first word: every header and toolbar button gets one from this single list. */
 const ACTION_ICONS:[RegExp,IconName][]=[
   [/^(add|new|create|record|give|grant|authorise|invite|propose|request)\b/i,'plus'],[/^(submit|send|post|publish)\b/i,'send'],
@@ -981,21 +1082,41 @@ export function compact<T extends Element>(b:T,name?:IconName):T{
 // Weakly: an entry (its stop closes over the caller's `clipped`, and so the whole view that built the row) must never
 // keep a page left behind alive until the next fitRow call sweeps it (live refreshes grew by an old view each, HEAP).
 const fittedRows=new Set<WeakRef<HTMLElement>>(),fitting=new WeakMap<HTMLElement,{born:number;seen?:boolean;stop:()=>void}>();
-export function fitRow(row:HTMLElement,steps=['tight','tighter'],clipped=()=>row.scrollWidth>row.clientWidth+1){
+export function fitRow(row:HTMLElement,steps=['tight','tighter'],clipped=()=>row.scrollWidth>row.clientWidth+1,after?:(stillClipped:boolean)=>void){
   // Rows from earlier pages stop being watched: on the page once (laid out, or attached by the end of the task that
   // built them) and now gone, or never on it within half a minute. A page left before its first frame (a busy
   // browser) is never laid out, so being attached counts too.
   const now=performance.now();
   for(const ref of fittedRows){const r=ref.deref(),f=r&&fitting.get(r);
     if(!r||!f)fittedRows.delete(ref);else if(!r.isConnected&&(r.dataset.fitted||f.seen||now-f.born>30000)){f.stop();fittedRows.delete(ref);fitting.delete(r);}}
-  const fit=()=>plannerPutBack.fit(()=>{row.classList.remove(...steps);for(const step of steps){if(!clipped())return;row.classList.add(step);}});
+  let lastWidth=-1,dirty=true,fitFrame=0;
+  const runFit=(measuredWidth?:number)=>{
+    if(!row.isConnected)return;
+    if(!dirty&&measuredWidth!==undefined&&measuredWidth===lastWidth)return;
+    if(measuredWidth!==undefined)lastWidth=measuredWidth;
+    dirty=false;
+    plannerPutBack.fit(()=>{
+      after?.(false);
+      let anyStep=false;
+      for(const step of steps)if(row.classList.contains(step)){anyStep=true;break;}
+      if(anyStep)row.classList.remove(...steps);
+      for(const step of steps){if(!clipped())return;row.classList.add(step);}
+      if(after&&clipped())after(true);
+    });
+  };
+  const scheduleFit=()=>{
+    dirty=true;
+    if(typeof requestAnimationFrame!=='function'){runFit();return;}
+    if(fitFrame)return;
+    fitFrame=requestAnimationFrame(()=>{fitFrame=0;runFit();});
+  };
   // Any report means the row's container was laid out (shown), including the last one when the page removed it.
-  const kids=new MutationObserver(fit);
+  const kids=new MutationObserver(scheduleFit);
   // A ResizeObserver reports every observed element once after its first layout: the first fit happens then, without
   // forcing a layout of the page that is still being built.
   // Relabelled or newly visible actions must refit too; ignore the fitting classes to avoid observing our own work.
-  const unsize=observeSize(row.parentElement||row,()=>{row.dataset.fitted='1';if(row.isConnected)fit();});kids.observe(row,{childList:true,subtree:true,characterData:true,attributes:true,attributeFilter:['hidden']});
-  const entry={born:now,seen:row.isConnected,stop:()=>{unsize();kids.disconnect();}};fitting.get(row)?.stop();fitting.set(row,entry);fittedRows.add(new WeakRef(row));
+  const unsize=observeSize(row.parentElement||row,(_el,size)=>{row.dataset.fitted='1';if(row.isConnected)runFit(size.width);});kids.observe(row,{childList:true,subtree:true,characterData:true,attributes:true,attributeFilter:['hidden']});
+  const entry={born:now,seen:row.isConnected,stop:()=>{if(fitFrame){if(typeof cancelAnimationFrame==='function')cancelAnimationFrame(fitFrame);fitFrame=0;}unsize();kids.disconnect();}};fitting.get(row)?.stop();fitting.set(row,entry);fittedRows.add(new WeakRef(row));
   if(!entry.seen)setTimeout(()=>{entry.seen=row.isConnected;},0);
 }
 /** The latest reading of a typed or pasted text (Paste names, Paste from Excel): `start()` begins one and outdates
@@ -1129,10 +1250,7 @@ const tethers=new WeakMap<HTMLElement,{arrow:HTMLElement;anchor:HTMLElement;mark
  *  is-pointed: a ring, for hover cards) and a small arrow on the panel's edge points at it, on whichever side the panel
  *  opened (below, above, left or right). Call again after re-placing; untether() when the panel closes. */
 export function tether(panel:HTMLElement,anchor:HTMLElement,mark='is-open'){
-  let t=tethers.get(panel);
-  if(!t){t={arrow:el('span',{class:'pop-arrow','aria-hidden':'true'}),anchor,mark};tethers.set(panel,t);}
-  if(t.anchor!==anchor)t.anchor.classList.remove(t.mark);
-  t.anchor=anchor;anchor.classList.add(mark);
+  const t=tie(panel,anchor,mark);
   // The panel's laid-out box: its opening animation (a small shift and scale about the centre) is taken back out.
   const cs=getComputedStyle(panel),r=panel.getBoundingClientRect(),m=cs.transform&&cs.transform!=='none'?new DOMMatrix(cs.transform):null;
   const w=panel.offsetWidth,h=panel.offsetHeight,left=r.left+r.width/2-(m?.e||0)-w/2,top=r.top+r.height/2-(m?.f||0)-h/2,right=left+w,bottom=top+h;
@@ -1149,6 +1267,16 @@ export function tether(panel:HTMLElement,anchor:HTMLElement,mark='is-open'){
   // A panel in the top layer (a native popover) needs its arrow there too, shown after it so it paints on top.
   if(panel.matches(':popover-open')&&!arrow.matches(':popover-open')){arrow.setAttribute('popover','manual');(arrow as HTMLElement&{showPopover:()=>void}).showPopover();}
 }
+/** The tie itself, before anything is measured: the mark, and the arrow put in beside its panel. Together they style the page
+ *  once; put in after the panel was measured, the arrow styled it a second time. */
+export function tie(panel:HTMLElement,anchor:HTMLElement,mark='is-open'){
+  let t=tethers.get(panel);
+  if(!t){t={arrow:el('span',{class:'pop-arrow','aria-hidden':'true'}),anchor,mark};tethers.set(panel,t);if(panel.isConnected)panel.after(t.arrow);}
+  if(t.anchor!==anchor)t.anchor.classList.remove(t.mark);
+  t.anchor=anchor;anchor.classList.add(mark);return t;
+}
+/** The arrow alone, for a panel about to leave the page (untether() then takes the mark off its anchor). */
+export function dropArrow(panel:HTMLElement){tethers.get(panel)?.arrow.remove();}
 export function untether(panel:HTMLElement){const t=tethers.get(panel);if(!t)return;t.anchor.classList.remove(t.mark);t.arrow.remove();tethers.delete(panel);}
 /** How a panel sits against what opened it (placeNear). `placement`: below (default), below-end (right edges aligned),
  *  above-start (above while it fits), center (centred under or over it: hover help) or beside (right, else left, else
@@ -1254,7 +1382,9 @@ export function placeNear(panel:HTMLElement,anchor:HTMLElement|(()=>HTMLElement)
   const track=()=>{if(done)return;if(!alive()){dispose();return;}
     if(dirty||box(target().getBoundingClientRect())!==at)place();follow=requestAnimationFrame(track);};
   function dispose(){if(done)return;done=true;ungrow();cancelAnimationFrame(follow);removeEventListener('resize',place);if(mark)untether(panel);}
-  place();ungrow=observeSize(panel,()=>{dirty=true;});addEventListener('resize',place);follow=requestAnimationFrame(track);
+  if(mark&&target().isConnected&&!panel.classList.contains('sheet'))tie(panel,target(),mark);
+  place();if(mark&&!at)untether(panel);  // nothing to point at yet
+  ungrow=observeSize(panel,()=>{dirty=true;});addEventListener('resize',place);follow=requestAnimationFrame(track);
   return {place,dispose};
 }
 /** The put-back of the Schedule's scroll after a redraw (app.ts plannerScroll sets `end` while one is in force): ended by
@@ -1264,6 +1394,7 @@ export function placeNear(panel:HTMLElement,anchor:HTMLElement|(()=>HTMLElement)
  *  made where the put-back was would keep the page it was for (#4993). */
 export const noPutBack=()=>{};
 export const plannerPutBack={end:noPutBack,fit:(measure:()=>void)=>measure()};
+setSizeBatch(run=>plannerPutBack.fit(run));
 declare global {interface HTMLElementTagNameMap {'planner-scroll-box':HTMLElement}}
 export const PLANNER_BOX_CHANGE='planner-box-change';
 export type PlannerScrollAxes={top?:number;left?:number};
@@ -1280,7 +1411,7 @@ if(typeof customElements!=='undefined'&&!customElements.get('planner-scroll-box'
   class PlannerScrollBox extends HTMLElement{
     static observedAttributes=['style','class','hidden'];
     private changed(){this.dispatchEvent(new Event(PLANNER_BOX_CHANGE));}
-    attributeChangedCallback(){if(this.isConnected)this.changed();}
+    attributeChangedCallback(_name:string,oldValue:string|null,newValue:string|null){if(oldValue!==newValue&&this.isConnected)this.changed();}
     connectedCallback(){this.changed();}
     disconnectedCallback(){this.changed();}
   }
@@ -1396,8 +1527,10 @@ export function popover(anchor: HTMLElement, build: (panel: HTMLElement, close: 
     }
     const had = panel.contains(document.activeElement), to = state.anchor;
     if (state.key && pendingAdopt?.key === state.key) pendingAdopt = null;
-    childMenu?.close(false); g.dispose(); placer?.dispose();
-    untether(panel); panel.remove(); to.setAttribute('aria-expanded','false'); openPopover = null;
+    childMenu?.close(false);
+    // First: the browser styles the page at once when what holds the focus goes, with whatever was changed before that.
+    // The arrow before its panel: an element after a leaving popover makes the browser style the whole page.
+    dropArrow(panel); panel.remove(); g.dispose(); placer?.dispose(); untether(panel); pendingMenuFlushes.delete(panel); to.setAttribute('aria-expanded','false'); openPopover = null;
     closeOrphanPicker();
     document.removeEventListener('keydown', onKey, true); document.removeEventListener('pointerdown', onDown, true);
     // Its button may have been redrawn meanwhile (or is a moment later): the focus goes to its replacement, as for a dialog.
@@ -1427,7 +1560,7 @@ export function popover(anchor: HTMLElement, build: (panel: HTMLElement, close: 
   placer = placeNear(panel, () => state.anchor, {placement: options.placement}, () => {
     if (openPopover?.node !== panel) return false;
     if (options.keep) {
-      if (opened && !rehome() && !(awaited && awaited.key === state.key)) { close(); return false; }
+      if (opened && !rehome() && !(awaited && awaited.key === state.key)) { if (!state.dirty()) close(); return false; }
       return true;
     }
     if (state.key && opened && !state.anchor.isConnected && !alive(state.anchor)) {
@@ -1436,10 +1569,10 @@ export function popover(anchor: HTMLElement, build: (panel: HTMLElement, close: 
         adoptPopover(p.key, p.anchor);
         return true;
       }
-      if (!(awaited && awaited.key === state.key)) { close(); return false; }
+      if (!(awaited && awaited.key === state.key)) { if (!state.dirty()) close(); return false; }
       return true;
     }
-    if (!state.key && opened && !state.anchor.isConnected && (panel.matches('[role=menu]') || panel.querySelector('[role=menu]'))) { close(); return false; }
+    if (!state.key && opened && !state.anchor.isConnected && (panel.matches('[role=menu]') || panel.querySelector('[role=menu]'))) { if (!state.dirty()) close(); return false; }
     return true;
   });
   state.place = placer.place;
@@ -1466,7 +1599,7 @@ export function closeOrphanPopover() {
     // Only an awaited key: a keyless popover (undefined) never matches no adoption awaited.
     if (awaited && awaited.key === openPopover.key && !(next && next.key === openPopover.key && next.anchor.isConnected)) pendingAdopt = next;
     else if (next && next.key === openPopover.key && next.anchor.isConnected) adoptPopover(next.key, next.anchor);
-    else openPopover.close();
+    else if (!openPopover.dirty()) openPopover.close();
   }
   closeOrphanPicker();
 }
@@ -1480,7 +1613,7 @@ export function awaitAdoption(key: string): () => void {
     if (awaited !== mine) return;
     awaited = null;
     // After the new button's own hand-over (a microtask queued when it was built); one waiting for a frame is pendingAdopt's.
-    queueMicrotask(() => { if (openPopover?.key === key && awaited?.key !== key && !openPopover.anchor.isConnected && pendingAdopt?.key !== key && !openPopover.rehome()) openPopover.close(); });
+    queueMicrotask(() => { if (openPopover?.key === key && awaited?.key !== key && !openPopover.anchor.isConnected && pendingAdopt?.key !== key && !openPopover.rehome() && !openPopover.dirty()) openPopover.close(); });
   };
 }
 /** A screen redrew itself while its popover was open: the popover stays open and now belongs to the new button.
@@ -1702,6 +1835,23 @@ let childMenu:{node:HTMLElement;anchor:HTMLElement;close:(back:boolean)=>void}|n
 const menuSources=new WeakMap<Element,(anchor:HTMLElement,close:()=>void)=>MenuEntry[]>();
 const keptMenuPanels=new WeakSet<HTMLElement>();
 const menuRefreshes=new WeakMap<HTMLElement,()=>boolean>();
+const pendingMenuFlushes=new WeakMap<HTMLElement,()=>boolean>();
+let handingOver=false;
+const runDeferredMenu=(panel:HTMLElement)=>{
+  const flush=pendingMenuFlushes.get(panel);
+  if(!flush)return;
+  pendingMenuFlushes.delete(panel);
+  flush();
+};
+/** Defers a kept popover's DOM rebuild while a press is held inside `panel`, coalescing to the latest refresh and
+ *  allowing `handOver` to flush it synchronously if that press completes as a click. Returns true when deferred. */
+export function deferPopoverRefresh(panel:HTMLElement,flush:()=>boolean):boolean{
+  if(handingOver||!pressing(panel))return false;
+  const queued=pendingMenuFlushes.has(panel);
+  pendingMenuFlushes.set(panel,flush);
+  if(!queued)whenPressEnds(panel,()=>runDeferredMenu(panel));
+  return true;
+}
 /** The menus opened inside `host` (a list, a grid) that stay open across a redraw (menu()'s `keep`): `source` gives a
  *  menu button's items for its record as it is now, [] when it has none. The host on the page answers, so a kept menu
  *  never runs an item built from an earlier draw's record. */
@@ -1713,14 +1863,28 @@ export function refreshMenu(host?:Element):boolean{
   if(host&&!host.contains(openPopover.anchor))return false;
   return menuRefreshes.get(openPopover.node)?.()??false;
 }
+const menuItemLabel=(b:HTMLElement)=>b.querySelector(':scope>span:not(.hint)')?.textContent??null;
 /** An item of a kept popover (popover/menu `keep`) pressed in the instant between a redraw replacing its button and the
- *  hand-over: the hand-over happens now and the same item of the menu as it is now runs, or the menu closes. True when
- *  the press was handled so (the caller then runs nothing of its own, built from an earlier draw). */
+ *  hand-over, or while a refresh waited for the press to end: the hand-over happens now and the same item of the menu
+ *  as it is now runs, or the menu closes. True when the press was handled so (the caller then runs nothing of its own,
+ *  built from an earlier draw). */
 export function handOver(item:HTMLElement):boolean{
-  const open=openPopover;if(!open?.node.contains(item)||alive(open.anchor))return false;
-  const key=item.getAttribute('data-view-key');
-  const again=open.rehome()?[...open.node.querySelectorAll<HTMLElement>('[role^=menuitem]')].find(b=>key?b.getAttribute('data-view-key')===key:b.textContent===item.textContent):null;
-  if(again&&again!==item)again.click();else open.close();return true;
+  const open=openPopover;if(!open?.node.contains(item))return false;
+  const flush=pendingMenuFlushes.get(open.node);
+  if(alive(open.anchor)&&!flush)return false;
+  const key=item.getAttribute('data-view-key'),label=menuItemLabel(item);
+  const was=handingOver;handingOver=true;
+  let ok=false;
+  try{
+    if(flush){pendingMenuFlushes.delete(open.node);ok=flush();}
+    if(!alive(open.anchor))ok=open.rehome();
+  }finally{handingOver=was;}
+  const all=ok?[...open.node.querySelectorAll<HTMLElement>('[role^=menuitem]')]:[];
+  const again=(key?all.find(b=>b.getAttribute('data-view-key')===key):null)
+    ||all.find(b=>b.textContent===item.textContent)
+    ||(label?all.find(b=>menuItemLabel(b)===label):null)
+    ||null;
+  if(again&&again!==item&&!(again as HTMLButtonElement).disabled&&!again.hasAttribute('disabled'))again.click();else open.close();return true;
 }
 /** After a kept menu's items were built again: the focus back on the item named `at` (the first one if it is gone). */
 export function refocusItem(box:HTMLElement,at:string|null){
@@ -1740,11 +1904,14 @@ export function menu(anchor:HTMLElement,label:string,items:MenuEntry[]|((close:(
   opens(anchor,o.head?'dialog':'menu');
   const atEnd=openAtEnd;openAtEnd=false;
   const armPrefix=o.keep?`menu:${++menuSeq}\0`:'';
-  let box:HTMLElement|null=null,shut=()=>{};
-  const refresh=(next:HTMLElement)=>{
+  let box:HTMLElement|null=null,panelNode:HTMLElement|null=null,shut=()=>{};
+  const sourceOf=(next:HTMLElement)=>{
     let source:((anchor:HTMLElement,close:()=>void)=>MenuEntry[])|undefined;
     for(let n:Element|null=next;n&&!source;n=n.parentElement)source=menuSources.get(n);
-    const entries=source?source(next,shut):[];if(!box||!entries.length){if(armPrefix)disarmKey(armPrefix);return false;}
+    return source;
+  };
+  const applyRefresh=(entries:MenuEntry[])=>{
+    if(!box||!entries.length){if(armPrefix)disarmKey(armPrefix);return false;}
     const active=document.activeElement instanceof HTMLElement&&box.contains(document.activeElement)?document.activeElement:null;
     const at=active?.textContent??null,wasArmed=!!active?.classList.contains('armed');
     const viewKey=active?.closest<HTMLElement>('[data-view-key]')?.getAttribute('data-view-key')||null;
@@ -1755,6 +1922,32 @@ export function menu(anchor:HTMLElement,label:string,items:MenuEntry[]|((close:(
     const keyed=viewKey?[...box.querySelectorAll<HTMLElement>('[data-view-key]')].find(b=>b.getAttribute('data-view-key')===viewKey&&!b.matches(':disabled,[aria-disabled=true]')):null;
     if(armedItem)armedItem.focus();else if(keyed)keyed.focus();else refocusItem(box,at);
     return true;
+  };
+  const flushPending=()=>{
+    if(!panelNode||openPopover?.node!==panelNode||!panelNode.isConnected)return false;
+    const liveNext=alive(openPopover.anchor)?openPopover.anchor
+      :(o.keep?document.querySelector<HTMLElement>(o.keep)||pageBuilding?.querySelector<HTMLElement>(o.keep)||null:null);
+    if(!liveNext||!alive(liveNext)){if(armPrefix)disarmKey(armPrefix);shut();return false;}
+    if(liveNext!==openPopover.anchor){
+      openPopover.anchor.setAttribute('aria-expanded','false');openPopover.anchor.classList.remove('is-open');
+      openPopover.anchor=liveNext;liveNext.setAttribute('aria-expanded','true');openPopover.place();
+    }
+    const source=sourceOf(liveNext);
+    const entries=source?source(liveNext,shut):[];
+    if(!applyRefresh(entries)){shut();return false;}
+    return true;
+  };
+  const refresh=(next:HTMLElement)=>{
+    const source=sourceOf(next);
+    const entries=source?source(next,shut):[];
+    if(!box||!entries.length){
+      if(panelNode)pendingMenuFlushes.delete(panelNode);
+      if(armPrefix)disarmKey(armPrefix);
+      return false;
+    }
+    if(panelNode&&deferPopoverRefresh(panelNode,flushPending))return true;
+    if(panelNode)pendingMenuFlushes.delete(panelNode);
+    return applyRefresh(entries);
   };
   const keep=o.keep?()=>{
     const next=document.querySelector<HTMLElement>(o.keep!)||pageBuilding?.querySelector<HTMLElement>(o.keep!)||null;
@@ -1774,7 +1967,7 @@ export function menu(anchor:HTMLElement,label:string,items:MenuEntry[]|((close:(
   const parent=openPopover?.node.contains(anchor)?openPopover.node:null;
   if(!parent){
     const close=popover(anchor,(panel,close)=>{
-      shut=close;
+      panelNode=panel;shut=close;
       if(o.head){panel.append(el('div',{class:'dt-pop-label'},o.head),box=el('div',{class:'menu-list',role:'menu','aria-label':label},...list(close)));}
       else{
         // A plain action menu is the popup itself, not a dialog holding one.
@@ -1789,7 +1982,7 @@ export function menu(anchor:HTMLElement,label:string,items:MenuEntry[]|((close:(
   childMenu?.close(false);
   const panel=el('div',{class:'popover menu-list',role:'menu','aria-label':label});
   if(o.cls)panel.classList.add(...o.cls.split(' ').filter(Boolean));
-  const close=(back:boolean)=>{if(childMenu?.node!==panel)return;childMenu=null;placer.dispose();panel.remove();anchor.setAttribute('aria-expanded','false');if(back)anchor.focus();};
+  const close=(back:boolean)=>{if(childMenu?.node!==panel)return;childMenu=null;dropArrow(panel);panel.remove();placer.dispose();anchor.setAttribute('aria-expanded','false');if(back)anchor.focus();};
   panel.append(...list(()=>close(false)));
   panel.addEventListener('keydown',e=>{if(e.key==='Tab'){e.preventDefault();close(true);}});
   (parent.parentElement||document.body).append(panel);anchor.setAttribute('aria-expanded','true');
@@ -1840,10 +2033,15 @@ export function overflowMore(n:number,noun:MoreNoun,o:{all?:number;of?:string;ac
   if(o.list)moreLists.set(b,{list:o.list,all:o.all});
   if(o.list||o.open)b.addEventListener('click',e=>{e.stopPropagation();if(o.open){o.open();return;}
     let shown:HTMLElement|null=null;
-    const keep=o.keep&&(()=>{const next=o.keep!(),to=next&&moreLists.get(next);if(!shown||!to)return null;
+    const applyFill=(next:HTMLElement)=>{const to=moreLists.get(next);if(!shown||!to)return false;
       const had=shown.contains(document.activeElement);fill(shown,to.list,to.all);
       if(had&&!shown.contains(document.activeElement)){const first=shown.querySelector<HTMLElement>('button');if(first)first.focus();else{shown.tabIndex=-1;shown.focus({preventScroll:true});}}
-      return next;});
+      return true;};
+    const flushFill=()=>{if(!shown||!shown.isConnected||!o.keep)return false;
+      const next=o.keep();if(!next||!applyFill(next)){closePopover();return false;}return true;};
+    const keep=o.keep&&(()=>{const next=o.keep!(),to=next&&moreLists.get(next);if(!shown||!to)return null;
+      if(deferPopoverRefresh(shown,flushFill))return next;
+      return applyFill(next)?next:null;});
     popover(b,panel=>{shown=panel;panel.classList.add('pill-pop');fill(panel,o.list!,o.all);},{label:`All ${many}`,keep});});
   return b;
 }
@@ -1923,6 +2121,8 @@ let helpFromFocus=false;
 /** Focus given back by the app (a panel closed) opens no help card on that control until focus or the pointer leaves it
  *  (SI-01: the card stayed over the grid after Esc closed the session panel). */
 export function focusQuietly(n:HTMLElement){dismissedHover=n;n.focus({preventScroll:true});}
+/** Whether this control's help is kept shut: a redraw that replaces the control keeps it shut on the new one. */
+export const helpKeptShut=(n:HTMLElement|null)=>!!n&&n===dismissedHover;
 export function dropHoverCard(){
   window.clearTimeout(hoverTimer);window.clearTimeout(hoverLeaveTimer);hoverWatch?.disconnect();hoverWatch=null;
   if(hoverNode){
@@ -2058,7 +2258,8 @@ export function enhanceTooltips(){
   document.addEventListener('pointermove',e=>{
     if(e.pointerType!=='mouse'){pointer=null;suppressHoverAt=null;return;}
     pointer={x:e.clientX,y:e.clientY};
-    if(suppressHoverAt&&!samePoint(suppressHoverAt,e.clientX,e.clientY))suppressHoverAt=null;
+    // It moves again, within the thing it rested on too: no pointerover comes for that one, so its card is asked for here.
+    if(suppressHoverAt&&!samePoint(suppressHoverAt,e.clientX,e.clientY)){suppressHoverAt=null;const c=hoverContent(e.target);if(c&&!c.focusOnly)showHover(c);}
   },{passive:true});
   // Focus keeps help only when focus is what shows it: keyboard focus, or an explanation-only button. A control focused by
   // its own click keeps hover help only under the pointer, so help never opens or stays after the pointer has left.
@@ -2146,7 +2347,11 @@ let clause:{text:string;at:number}|null=null;
 export const toastClause=(text:string)=>{clause=text?{text,at:Date.now()}:null;};
 const isUndoRedoAction=(label?:string)=>label==='Undo'||label==='Redo';
 const toastDismiss=new WeakMap<HTMLElement,(restack?:boolean)=>void>();
-export function notify(message: string, tone = 'success', action?: {label:string; run:()=>unknown; saves?:boolean}, error?: unknown, next?: {label:string; run:(trigger:HTMLButtonElement)=>unknown}, options?: {undoOnWarning?:boolean; supersedesUndo?:boolean; group?:string; /** Never fades: its caller takes it away (the returned function), or the person does. */ stay?:boolean}) {
+/** Whether the page on screen shows the last save, answered once it does or will not (app.ts); null: it does already, or
+ *  the page is not one that is drawn again for it. */
+let saveDrawn:()=>Promise<boolean>|null=()=>null;
+export const onSaveDrawn=(ask:()=>Promise<boolean>|null)=>{saveDrawn=ask;};
+export function notify(message: string, tone = 'success', action?: {label:string; run:()=>unknown; saves?:boolean}, error?: unknown, next?: {label:string; run:(trigger:HTMLButtonElement)=>unknown}, options?: {undoOnWarning?:boolean; supersedesUndo?:boolean; group?:string; /** Never fades: its caller takes it away (the returned function), or the person does. */ stay?:boolean; /** Has no dismiss button and keeps the message open until the caller's action removes it (held changes). */ decides?:boolean}) {
   // An action the person declined (a draft guard's Keep) or left (PAGE_LEFT), or another account's: nothing to say, as
   // reportError. Without this, every save path that notifies its own error showed an empty red message.
   if (tone === 'error' && sessionChanged(error)) return;
@@ -2157,6 +2362,9 @@ export function notify(message: string, tone = 'success', action?: {label:string
   const runUndo=():Promise<unknown>=>undo!.run().then(done=>notifyWaiting(done.map(d=>d.result))||notifyUndone(done,undo!.done||'Undone. The previous values are back.'),
     e=>notify((e as Error).message,'error',(e as {retry?:boolean}).retry?{label:'Try again',run:runUndo,saves:true}:undefined,e));
   if (undo) action = {label:'Undo', run:runUndo};
+  // Never "saved" beside the grid from before it: the message is in the tray at once, for all that finds messages there (a
+  // lost role takes its Undo, a newer change its place), and is seen, heard and timed once the changed page is shown.
+  const drawn=undo||options?.supersedesUndo?saveDrawn():null;
   // maintenance: a save that could not be confirmed offers to read the rota again (app.ts), never a blind retry.
   if (tone === 'error' && !action && (error as {code?:string}|undefined)?.code === 'SAVE_UNCONFIRMED') action = {label:'Check the rota', run:()=>window.dispatchEvent(new CustomEvent('rota-recheck'))};
   if (tone === 'error') {recordError(message,'message shown');staleFault(error);const r=reporter(error);if(!action&&r)action={label:REPORT_PROBLEM,run:()=>r.report(unisolated(message))};}
@@ -2169,6 +2377,7 @@ export function notify(message: string, tone = 'success', action?: {label:string
   if(old)whenPressEnds(tray,()=>toastDismiss.get(old)?.(false));  // not from under a finger that holds its button
   const item = el('div',{class:`toast ${tone}${action||next?' with-action':''}`,role: tone === 'error' ? 'alert' : 'status',...(group?{'data-group':group,'data-more':more}:{})},tone === 'error' || tone === 'warning' ? icon('alert') : null,el('span',{},message,more?` · ${more} more`:null));
   let timer = 0;
+  if(drawn){item.hidden=true;item.dataset.waits='';}
   // WCAG 2.4.3: a message closing (Undo, Dismiss, its timeout) with focus in it gives focus back to where it came from.
   const done=(restack=true)=>{window.clearTimeout(timer);const had=item.contains(document.activeElement);item.remove();if(restack)scheduleStackToasts(tray);if(had)backFromTray();};
   toastDismiss.set(item,done);
@@ -2178,6 +2387,7 @@ export function notify(message: string, tone = 'success', action?: {label:string
   // Other actions (Retry a read, Open…) close their message at once, as before.
   let working=false;const SAVE_EVENTS=['rota-saving','rota-save-checking','rota-saved'];
   if(action){const run=action.run,first=action.label===REPORT_PROBLEM,b=button(action.label,()=>{if(first){const r=run();done();return r;}
+    if(options?.decides)return run();
     if(!(action!.saves??['Undo','Redo'].includes(action!.label))){done();return run();}
     const r=run();if(!(r instanceof Promise)){done();return r;}
     const had=item.contains(document.activeElement);
@@ -2189,7 +2399,7 @@ export function notify(message: string, tone = 'success', action?: {label:string
     b.classList.remove('button');item.append(b);}
   // A next step beside the Undo (e.g. "Assign A in the fill panel" after saving without A): it closes the message.
   if(next){const b=button(next.label,()=>{done();return next.run(b);},'toast-action');b.classList.remove('button');item.append(b);}
-  item.append(iconButton('Dismiss message','close',()=>done(),{class:'bare toast-close'}));
+  if(!options?.decides)item.append(iconButton('Dismiss message','close',()=>done(),{class:'bare toast-close'}));
   // When draft history advances (supersedesUndo), dismiss older Undo/Redo toasts so only the current message offers an
   // action. When a new undoable save lands, dismiss any stale Redo toast without stripping Undo from earlier
   // independent committed changes (D42).
@@ -2211,8 +2421,12 @@ export function notify(message: string, tone = 'success', action?: {label:string
   let left = tone === 'error' ? 14000 : action ? 10000 : 7000, since = Date.now(), paused = false;
   // Behind a phone's open keyboard nobody can read it: it stays until the keyboard has closed.
   const expire = () => { if (keyboardOpen()) timer = window.setTimeout(expire, 3000); else whenPressEnds(tray, () => { if (!working) done(); }); };
+  const time = () => { since = Date.now(); if (!options?.stay) timer = window.setTimeout(expire, left); };
+  if (drawn) { const session = sessionKey(); void drawn.catch(() => false).then(fresh => { if (session !== sessionKey()) item.remove(); if (!item.isConnected) return;
+    if (!fresh) { item.classList.remove(tone); item.classList.add('warning'); if (tone !== 'warning') item.prepend(icon('alert')); item.querySelector(':scope>span')!.append(' This page isn’t up to date yet.'); }
+    tray.prepend(item); item.hidden = false; delete item.dataset.waits; scheduleStackToasts(tray); time(); }); }  // the newest only now
+  else time();
   if (options?.stay) return done;
-  timer = window.setTimeout(expire, left);
   const pause = () => { if (paused) return; paused = true; window.clearTimeout(timer); left -= Date.now() - since; };
   const resume = () => { if (working || !paused || item.matches(':hover') || item.contains(document.activeElement)) return;
     paused = false; since = Date.now(); left = Math.max(left, 3000); timer = window.setTimeout(expire, left); };
@@ -2248,8 +2462,8 @@ function placeTray(tray:HTMLElement){
   trayWatch=new MutationObserver(()=>{if(!host.isConnected||!(host as HTMLDialogElement).open)placeTray(tray);});
   trayWatch.observe(host.parentElement,{childList:true});trayWatch.observe(host,{attributes:true,attributeFilter:['open']});
 }
-/** A closing dialog hands its toasts and the live regions (announce) to whatever is underneath (call after close(),
- *  before remove(); every path that closes or removes a modal calls it). */
+/** A closing dialog hands its toasts and the live regions (announce) to whatever is underneath (call once it is closed or
+ *  out of the page; every path that closes or removes a modal calls it). */
 export function releaseToasts(dialog:HTMLElement){const tray=dialog.querySelector<HTMLElement>('#toast-tray');if(tray)placeTray(tray);
   for(const live of liveRegions.values())if(live.parentElement===dialog)topModal().append(live);}
 /** Keep the thrown message plain. Only the toast needs the name boundaries. */
@@ -2280,7 +2494,7 @@ function stackToasts(tray:Element){
   if(pressing(tray)){whenPressEnds(tray,replaceTray);return;}  // a message never moves under a held button
   // One that lands on a button held down on the page lets its release through to that button.
   if(pressing(document.body)){(tray as HTMLElement).style.setProperty('pointer-events','none');whenPressEnds(document.body,takePresses);}
-  const max=phoneQuery.matches?innerHeight<480?1:2:3,items=[...tray.children] as HTMLElement[];
+  const max=phoneQuery.matches?innerHeight<480?1:2:3,items=([...tray.children] as HTMLElement[]).filter(t=>t.dataset.waits===undefined);
   let shown=0;
   // The message focus is in stays shown (WCAG 2.2.1), even when newer ones arrive.
   for(const t of items){if(shown<max||t.contains(document.activeElement)){t.hidden=false;shown++;}else if(t.classList.contains('with-action')){if(!t.hidden)t.hidden=true;}else t.remove();}
@@ -2321,12 +2535,12 @@ function stackToasts(tray:Element){
   (tray as HTMLElement).style.setProperty('bottom',lift?`${lift+8}px`:'');
   (tray as HTMLElement).style.setProperty('right',left<innerWidth?`${innerWidth-left+20}px`:'');
   (tray as HTMLElement).style.setProperty('max-width',left<innerWidth?`${Math.max(200,left-40)}px`:'');
-  const root=document.documentElement?.style;
-  if(root){
-    const clearance=!inDialog&&shown?`${Math.ceil(trayHeight)+16}px`:'';
-    if(clearance)root.setProperty('--toast-clearance',clearance);
-    else root.removeProperty('--toast-clearance');
-  }
+  const clearance=!inDialog&&shown?`${Math.ceil(trayHeight)+16}px`:'',put=(n:HTMLElement,name:string,v:string)=>{
+    if(n.style.getPropertyValue(name)!==v)if(v)n.style.setProperty(name,v);else n.style.removeProperty(name);};
+  // The window gets a plain property and only what reads the room gets a value everything in it inherits: any custom
+  // property written on the root, even one that is not inherited, styles the whole page again.
+  if(document.documentElement?.style)put(document.documentElement,'scroll-padding-bottom',clearance&&`calc(var(--scroll-pad-bottom) + ${clearance})`);
+  for(const n of document.querySelectorAll<HTMLElement>('#main,.app-footer'))put(n,'--toast-clearance',n.id!=='main'||n.matches('.page-contained')?clearance:'');
   // A dialog shorter than the screen leaves the messages their place beside it.
   if(under&&inDialog&&host.getBoundingClientRect().bottom<=innerHeight-(lift?lift+8:12)-trayHeight)under=null;
   makeRoom(under,under?Math.ceil(trayHeight)+24:0,tray);  // with a gap on both sides, also under a page's key
@@ -2505,6 +2719,7 @@ export const buildingPage=(content:HTMLElement|null,into:HTMLElement|null=null)=
   if(!content&&shown?.isConnected){
     // The legend can paint off-page. Fit it on mount before the first resize callback.
     fitLegends(shown);
+    if(footerOwed){const slot=footerOwed;footerOwed=null;fitFooter(slot);}
     for(const w of waiters){if(w.node.isConnected)w.run();else w.abandon?.();}
     endDrawings(x=>x.shown||!x.page||x.page===prev);
   }else giveUp(prev,waiters);
@@ -2642,8 +2857,12 @@ function wirePresses(){
   const run=(b:HTMLElement|null,e:Event)=>{const act=b&&!(b as HTMLButtonElement).disabled&&b.getAttribute('aria-disabled')!=='true'?footerActs.get(b):undefined;
     if(!act)return false;try{const r=act(e as MouseEvent);if(r instanceof Promise)r.catch(reportError);}catch(error){reportError(error);}return true;};
   const page=()=>location.hash.split(/[/?]/)[0];
-  const begin=(id:number,target:EventTarget|null)=>{const node=target instanceof Element?target.closest<HTMLElement>('[data-footer-act],button,a[href],summary,label,input:is([type=checkbox],[type=radio])'):null;
+  const begin=(id:number,target:EventTarget|null)=>{const node=target instanceof Element?target.closest<HTMLElement>('[data-footer-act],button,a[href],summary,label,input:is([type=checkbox],[type=radio]),.dt-edit,.dt-open'):null;
     if(!node)return;
+    if(node.matches('.dt-edit,.dt-open')&&target instanceof Element){
+      const inner=target.closest('input,select,textarea,details,.dt-editor');
+      if(inner&&node.contains(inner))return;
+    }
     const press:Press={node,key:node.dataset.footerAct||'',box:node.getBoundingClientRect(),page:page()};presses.set(id,press);watchPresses();
     setTimeout(()=>{if(presses.get(id)===press&&!press.late){press.late=true;releaseWaits();}},HOLD_LIMIT);};
   /** A press let go over `over` (`here`: where it was made). True when it was settled here: the browser's click, if one
@@ -2748,7 +2967,7 @@ export function liftFooterStatus(content:HTMLElement){
   if(own&&count&&!own.querySelector('.dt-count')){own.prepend(...(status?[count,status]:[count]));if(extra)own.append(extra);}
   slot.replaceChildren(...(own?[own]:count?[footerStatus(count,status,extra)]:[]));
   liftedSlot.set(slot,{own,anchor,count:lifted});
-  watchFooter(slot);
+  watchFooter(slot,!!pageBuilding&&!pageBuilding.isConnected&&pageBuilding.contains(content));
 }
 /* Footer overflow reviewed: the screen's status shows every item inline while it fits; as the
  * width shrinks, items that no longer fit (the last first) go behind the key button, which then reads "? +N" and lists
@@ -2777,9 +2996,11 @@ function fitFooter(slot:HTMLElement){plannerPutBack.fit(()=>{
   const rest=items.slice(1).reverse();let hidden=0;
   for(const n of rest)if(phone&&!main(n)){n.classList.add(OVER);hidden++;}
   paintKey(hidden);
-  status.classList.add('measuring');
-  for(const n of rest){if(status.offsetWidth<=slot.clientWidth)break;if(!n.classList.contains(OVER)){n.classList.add(OVER);paintKey(++hidden);}}
-  status.classList.remove('measuring');
+  if(rest.length){
+    status.classList.add('measuring');
+    for(const n of rest){if(status.offsetWidth<=slot.clientWidth)break;if(!n.classList.contains(OVER)){n.classList.add(OVER);paintKey(++hidden);}}
+    status.classList.remove('measuring');
+  }
   if(focused&&key&&!key.hidden)key.focus({preventScroll:true});
 });}
 /** The key button's popover lists the hidden items (moved in while it is open, back in place when it closes). */
@@ -2796,36 +3017,95 @@ function lendOverflow(key:HTMLElement,panel:HTMLElement){
 // One observer follows the current footer's status (counts and health update in place); the key's own "+N" is not a
 // change. Width changes come through the status footer's ResizeObserver (trackStatusFooter).
 let footerFrame=0;
-const fitLater=()=>{cancelAnimationFrame(footerFrame);footerFrame=requestAnimationFrame(()=>{
-  const slot=document.querySelector<HTMLElement>('.app-footer .page-status');if(slot)fitFooter(slot);footerChanges?.takeRecords();});};
+const fitLater=()=>{if(typeof cancelAnimationFrame==='function')cancelAnimationFrame(footerFrame);footerFrame=requestAnimationFrame(()=>{
+  const slot=document.querySelector<HTMLElement>('.app-footer .page-status');if(slot)fitFooter(slot);if(typeof footerChanges?.takeRecords==='function')footerChanges.takeRecords();});};
 // The key's own "+N" and the auto-schedule run strip's ticking clock (fixed widths) are not changes to fit again.
 const inKey=(n:Node)=>!!(n instanceof Element?n:n.parentElement)?.closest('.footer-key,.asl-strip');
 const footerChanges=typeof MutationObserver==='undefined'?null:new MutationObserver(records=>{if(records.some(r=>!inKey(r.target)))fitLater();});
-function watchFooter(slot:HTMLElement){
+let footerOwed:HTMLElement|null=null;
+function watchFooter(slot:HTMLElement,building=false){
   footerChanges?.disconnect();footerChanges?.observe(slot,{childList:true,subtree:true,characterData:true});
-  fitFooter(slot);
+  // A page still being built is fitted once it is shown, with everything else that measures it: now, the browser would
+  // lay out the page it replaces. Updates to a mounted footer (e.g. in-place Schedule patches) coalesce into the next
+  // animation frame so they never force a synchronous mid-commit layout of the entire grid.
+  if(building)footerOwed=slot;else{footerOwed=null;if(typeof requestAnimationFrame==='function')fitLater();else fitFooter(slot);}
 }
-let statusFooterStops:(()=>void)[]=[];
+/** A variable on the page's root, written only when it changes: every element inherits it, so a write (even removing one
+ *  that is not set) styles the whole page again. */
+function rootVar(name:string,value:string){const root=document.documentElement.style;
+  if(root.getPropertyValue(name)===value)return;if(value)root.setProperty(name,value);else root.removeProperty(name);}
+const ROOM_VARS=['--status-footer-height','--topbar-height','--bottom-actions-height','--sticky-key-height','--planner-toolbar-height'] as const;
+/** The heights a page had last at this window width: its next draw starts from them, so it is styled once and not again
+ *  when its bars are measured (trackStatusFooter corrects one that differs). `page`: its view, and the Schedule's own. */
+const roomsKnown=new Map<string,string[]>();let roomKey='';
+export function expectRoom(page:string){roomKey=`${page}|${innerWidth}`;
+  roomsKnown.get(roomKey)?.forEach((height,i)=>rootVar(ROOM_VARS[i],height));}
+const trackedFooterStops=new Map<Element,()=>void>();
+const trackedHeights=new WeakMap<Element,number>();
+type FooterTrackState={footer:HTMLElement;topbar:HTMLElement|null;bars:HTMLElement[];legends:HTMLElement[];tools:HTMLElement|null;page:string};
+let footerTrackState:FooterTrackState|null=null;
+let footerPlaceOwed=false,footerPlaceFit=false;
+const placeTrackedFooter=(footerChanged:boolean)=>{
+  const state=footerTrackState;
+  if(!state)return;
+  plannerPutBack.fit(()=>{
+    const cur=footerTrackState;
+    if(!cur)return;
+    if(footerChanged)fitLater();
+    // Resolve sticky/fixed legend after layout (never synchronously during commit) and always measure live rects.
+    const key=cur.legends.find(k=>k.isConnected&&!k.hidden&&['sticky','fixed'].includes(getComputedStyle(k).position));
+    const tall=(n:HTMLElement|null|undefined)=>n?.isConnected&&!n.hidden?n.getBoundingClientRect().height:0;
+    const heights=[tall(cur.footer),cur.topbar?tall(cur.topbar):null,Math.max(0,...cur.bars.map(tall)),tall(key),tall(cur.tools)];
+    ROOM_VARS.forEach((name,i)=>{if(heights[i]!==null)rootVar(name,`${heights[i]}px`);});
+    if(cur.page){
+      roomsKnown.set(cur.page,ROOM_VARS.map(name=>document.documentElement.style.getPropertyValue(name)));
+      cur.page='';
+    }
+    const tray=document.querySelector('#toast-tray');if(tray)scheduleStackToasts(tray);
+  });
+};
+const placeFooterOnce=(isFooter:boolean)=>{
+  if(isFooter)footerPlaceFit=true;
+  if(footerPlaceOwed)return;
+  footerPlaceOwed=true;
+  queueMicrotask(()=>{const fc=footerPlaceFit;footerPlaceOwed=false;footerPlaceFit=false;placeTrackedFooter(fc);});
+};
 /** One observer follows the current shell's wrapped header, footer and action bars. */
 export function trackStatusFooter(footer:HTMLElement|null){
-  for(const stop of statusFooterStops)stop();statusFooterStops=[];
-  if(!footer){document.documentElement.style.removeProperty('--status-footer-height');document.documentElement.style.removeProperty('--bottom-actions-height');document.documentElement.style.removeProperty('--topbar-height');document.documentElement.style.removeProperty('--sticky-key-height');document.documentElement.style.removeProperty('--planner-toolbar-height');return;}
+  const page=roomKey;roomKey='';  // the page just shown; a shell or skeleton drawn between pages keeps nothing
+  if(!footer){
+    for(const stop of trackedFooterStops.values())stop();
+    trackedFooterStops.clear();
+    footerTrackState=null;
+    for(const name of ROOM_VARS)rootVar(name,'');return;
+  }
   const topbar=document.querySelector<HTMLElement>('.topbar'),bars=[...document.querySelectorAll<HTMLElement>('.selection-bar,.auto-foot')];
-  // The Planner's key, pinned at the bottom (app.css .page-planner .view-legend): what is scrolled into view stops above it.
-  const key=[...document.querySelectorAll<HTMLElement>('.page-planner .view-legend')]
-    .find(k=>['sticky','fixed'].includes(getComputedStyle(k).position));
+  const legends=[...document.querySelectorAll<HTMLElement>('.page-planner .view-legend')];
   // The Planner's toolbar, pinned under the top bar while the page scrolls: the schedule's own sticky heads stack under it.
   const tools=document.querySelector<HTMLElement>('.page-planner .planner-main>.planner-toolbar');
-  const place=()=>plannerPutBack.fit(()=>{fitLater();document.documentElement.style.setProperty('--status-footer-height',`${footer.getBoundingClientRect().height}px`);
-    if(topbar)document.documentElement.style.setProperty('--topbar-height',`${topbar.getBoundingClientRect().height}px`);
-    document.documentElement.style.setProperty('--bottom-actions-height',`${Math.max(0,...bars.map(bar=>bar.getBoundingClientRect().height))}px`);
-    document.documentElement.style.setProperty('--sticky-key-height',`${key?.isConnected?key.getBoundingClientRect().height:0}px`);
-    document.documentElement.style.setProperty('--planner-toolbar-height',`${tools?.isConnected?tools.getBoundingClientRect().height:0}px`);
-    const tray=document.querySelector('#toast-tray');if(tray)scheduleStackToasts(tray);});
-  // The observer's first report (after layout) places them; measuring now would force a layout of the whole new page.
-  // Several boxes report in one frame: placed once, after them all.
-  let owed=false;const placeOnce=()=>{if(owed)return;owed=true;queueMicrotask(()=>{owed=false;place();});};
-  statusFooterStops=[footer,...bars,...(topbar?[topbar]:[]),...(key?[key]:[]),...(tools?[tools]:[])].map(node=>observeSize(node,placeOnce));
+  const nextNodes:Element[]=[footer,...bars,...(topbar?[topbar]:[]),...legends,...(tools?[tools]:[])];
+  footerTrackState={footer,topbar,bars,legends,tools,page};
+  // Keep existing observers for unchanged shell nodes so replacing a hidden #selection-bar during an in-place patch
+  // does not re-fire ResizeObserver/place across footer, topbar, legend, and toolbar, while always reading live state.
+  const nextSet=new Set(nextNodes);
+  let removedVisible=false;
+  for(const [node,stop] of [...trackedFooterStops]){
+    if(!nextSet.has(node)){
+      if((trackedHeights.get(node)??1)>0)removedVisible=true;
+      stop();
+      trackedFooterStops.delete(node);
+    }
+  }
+  for(const node of nextNodes){
+    if(trackedFooterStops.has(node))continue;
+    trackedFooterStops.set(node,observeSize(node,(el,size)=>{
+      const prev=trackedHeights.get(el);
+      trackedHeights.set(el,size.height);
+      if(prev===size.height&&(el as HTMLElement).hidden&&size.height===0)return;
+      placeFooterOnce(el===footerTrackState?.footer);
+    }));
+  }
+  if(page||removedVisible)placeFooterOnce(!!page);
 }
 // A reversible save the screen did not report: say so, with Undo.
 if (typeof window !== 'undefined') window.addEventListener('undo-unclaimed', e => notify(String((e as CustomEvent).detail) + '.'));
@@ -2958,6 +3238,17 @@ const valueOf = (c: Control) => c instanceof HTMLInputElement && (c.type === 'ch
 const guarded = new WeakMap<HTMLElement,() => boolean>();
 /** Whether anything guarded on the page (a dialog, a popover, a side panel) holds unsaved changes. */
 export const guardedDirty = () => [...document.querySelectorAll<HTMLElement>('[data-guarded]')].some(root => guarded.get(root)?.());
+/** The press now handled opens a form whose code is still coming (lazy.ts). What it returns opens the form when that has
+ *  come: the control pressed is disabled by then and has lost the focus, and still counts as where the form was opened from. */
+let laterPress: WeakRef<Event> | undefined, laterFrom: Element | null = null;
+export const openedLater = () => {
+  const press = (globalThis as {event?: Event}).event;
+  laterPress = press ? new WeakRef(press) : undefined;
+  let from: Element | null = globalThis.document?.activeElement ?? null;
+  return <R>(open: () => R): R => { laterFrom = from; from = null; try { return open(); } finally { laterFrom = null; } };
+};
+/** Where the form or panel now opening was opened from. */
+export const pressedFrom = () => (laterFrom?.isConnected && focusLost() ? laterFrom : document.activeElement) as HTMLElement | null;
 export function guard(root: HTMLElement, close: () => void, formsOnly = false) {
   const initial = new Map<Element, string>(), touched = new Set<Element>();
   let bar: HTMLElement | null = null, afterClose=close;
@@ -2983,7 +3274,7 @@ export function guard(root: HTMLElement, close: () => void, formsOnly = false) {
     const b = (e.target as Element).closest('button');
     // Opening a separate form (e.g. Add rank from a person's panel) is not an edit to this panel.
     const opened=document.activeElement?.closest('dialog[open],.dock-panel');
-    if(opened&&!root.contains(document.activeElement))return;
+    if(e===laterPress?.deref()||opened&&!root.contains(document.activeElement))return;
     // A form's submit button ("Add location type") saves; pressing it, even when the browser refuses an empty form, is no edit.
     if (b && root.contains(b) && counts(b) && b.type !== 'submit' && (b.hasAttribute('aria-pressed') || /^(add|remove|move)\b/i.test(b.getAttribute('aria-label') || b.textContent?.trim() || ''))) touched.add(b);
   });
@@ -3139,6 +3430,8 @@ export function validationSummary(form: HTMLFormElement): string {
 export function missingProblem(c: Control): string {
   const name = c.dataset.noun || fieldName(c);  // data-noun: where the label is no thing to choose ("Swap with")
   // Mid-sentence the label starts lower case, unless it starts with an acronym ("GMC number").
+  // A date's label is often one small word ("From"): the message says which date.
+  if (c.classList?.contains('date-text')) { const edge = /^(effective )?(from|until|to)\b/i.exec(name)?.[2].toLowerCase(); if (edge) return edge === 'from' ? 'Choose a start date' : 'Choose an end date'; }
   const noun = name && !/^[A-Z]{2}/.test(name) ? name.charAt(0).toLowerCase() + name.slice(1) : name;
   const article = noun ? aOrAn(noun) : '';
   const choice = c instanceof HTMLSelectElement || c.type === 'radio' || c.type === 'checkbox' || c.type === 'hidden' || !!c.closest('.pick-field,.pick');
@@ -3348,7 +3641,7 @@ export type Choice={value:string;label:string;group?:string;hint?:string;keyword
  *  changes nothing. */
 export function distinct(choices:Choice[]):Choice[]{
   const same=new Map<string,Choice[]>();
-  for(const c of choices)if(c.value!==''){const k=c.label.trim().toLocaleLowerCase();same.set(k,[...(same.get(k)||[]),c]);}
+  for(const c of choices)if(c.value!==''){const k=c.label.trim().toLocaleLowerCase(),l=same.get(k);if(l)l.push(c);else same.set(k,[c]);}
   const repeats=[...same.values()].filter(xs=>xs.length>1);if(!repeats.length)return choices;
   const next=new Map<Choice,Choice>();
   const both=(c:Choice)=>[c.group,c.hint].filter(Boolean).join(' · ');
@@ -3364,7 +3657,7 @@ export function distinct(choices:Choice[]):Choice[]{
     }
     const keys=ordered.map(both),partial=ordered.every((_,i)=>keys[i])&&new Set(keys).size>1;
     const bucket=new Map<string,Choice[]>();
-    if(partial)ordered.forEach((o,i)=>bucket.set(keys[i],[...(bucket.get(keys[i])||[]),o]));
+    if(partial)ordered.forEach((o,i)=>{const l=bucket.get(keys[i]);if(l)l.push(o);else bucket.set(keys[i],[o]);});
     xs.forEach((c,i)=>{const o=ordered[i];
       if(!partial){next.set(c,{...o,label:`${o.label} · ${i+1}`});return;}
       const k=keys[i],tied=bucket.get(k)!;
@@ -3472,14 +3765,14 @@ const guards=new WeakMap<HTMLDialogElement,ReturnType<typeof guard>>();
  *  click on the backdrop go through the unsaved-changes guard (`tryClose`). `onClose` runs once, as it closes by any
  *  way (Cancel, Escape, the browser, leaving the page): the native `close` event comes a task later, after the next
  *  page may already own the state a dialog puts back. */
-export function showDialog(title: string, description: string, build: (body:HTMLElement, close:()=>void, tryClose:()=>void, onClose:(run:()=>void)=>void) => void) {
+export function showDialog(title: Child | Child[], description: string, build: (body:HTMLElement, close:()=>void, tryClose:()=>void, onClose:(run:()=>void)=>void) => void) {
   const opener=openerOf(document.activeElement as HTMLElement|null);
   const titleId=`dialog-title-${++fieldSequence}`;
   const dialog=el('dialog',{class:'dialog','aria-labelledby':titleId});
   dialogOpeners.set(dialog,opener);
   const closing:(()=>void)[]=[];let closed=false;
   // Its toasts (and their Undo) move to whatever is underneath before the dialog goes.
-  const close=()=>{if(closed)return;closed=true;g.dispose();if(dialog.open)dialog.close();releaseToasts(dialog);dialog.remove();returnFocus(opener);for(const run of closing)run();};
+  const close=()=>{if(closed)return;closed=true;g.dispose();takeAway(dialog);returnFocus(opener);for(const run of closing)run();};
   closers.set(dialog,close);
   const g=guard(dialog,close);guards.set(dialog,g);
   const body=el('div',{class:'dialog-body'});
@@ -3500,6 +3793,9 @@ export function showDialog(title: string, description: string, build: (body:HTML
   dialog.showModal();focusFirst(dialog,body);
   return {dialog,body,close,tryClose:g.tryClose,tryCloseThen:g.tryCloseThen};
 }
+/** Takes a modal off the page. Out first, then closed: a modal makes everything under it inert, and closing it in place
+ *  styled the whole page once to give the focus back and once more to take the dialog out. The caller returns the focus. */
+export function takeAway(dialog:HTMLDialogElement){dialog.remove();releaseToasts(dialog);if(dialog.open)dialog.close();}
 /** Close one modal dialog cleanly through its registered closer (disposing its dirty guard and releasing toasts). */
 export function closeDialog(d:HTMLDialogElement){(closers.get(d)||(()=>{d.close();releaseToasts(d);d.remove();}))();}
 /** Going to another page closes the dialogs left open on the previous one, each through its own close (its `onClose`
@@ -3657,8 +3953,10 @@ function focusRegion(from:Element|null):HTMLElement|null{
 /** A redraw put a fresh #main in place of the one that held the focus: the new one holds it (WCAG 2.4.3), never the
  *  document. The person moved nothing, so a focus still on its way back to a redrawn opener (returnFocus) stays on it. */
 let mainRedrawn=false;
+let stopReturnFocus:(()=>void)|null=null;
 export function focusRedrawnMain(main:HTMLElement){mainRedrawn=true;try{main.focus({preventScroll:true});}finally{mainRedrawn=false;}}
 export function returnFocus(o:Opener|null,fallbackEl?:HTMLElement|null){
+  stopReturnFocus?.();
   if(!o){
     if(fallbackEl&&restable(fallbackEl)){focusBack(fallbackEl);return;}
     if(focusLost())document.querySelector<HTMLElement>('#main')?.focus({preventScroll:true});
@@ -3684,24 +3982,69 @@ export function returnFocus(o:Opener|null,fallbackEl?:HTMLElement|null){
   }
   // The opener may be redrawn or re-enabled a moment later (a polled panel, a list refreshed after a save, an async button):
   // follow it to its replacement, as long as the person has not moved the focus meanwhile.
-  const watch=new MutationObserver(()=>{if(!lost())return;const t=pick();if(!t)return;watch.disconnect();focusBack(t);});
+  // Whether what holds the focus is still shown takes a layout: asked once a frame, not after every change to the page.
+  stopReturnFocus?.();
+  let frame=0;const look=()=>{frame=0;if(!lost())return;const t=pick();if(!t)return;stop();focusBack(t);};
+  const watch=new MutationObserver(()=>{const a=document.activeElement;
+    if(!a?.isConnected||a===document.body||a===region?.deref()||typeof requestAnimationFrame!=='function')look();else if(!frame)frame=requestAnimationFrame(look);});
   watch.observe(document.body,{childList:true,subtree:true,attributes:true,attributeFilter:['disabled','hidden','inert']});
-  const stop=()=>{watch.disconnect();document.removeEventListener('focusin',moved);};
+  let timer=0;
+  const stop=()=>{if(stopReturnFocus===stop)stopReturnFocus=null;window.clearTimeout(timer);watch.disconnect();if(frame)cancelAnimationFrame(frame);document.removeEventListener('focusin',moved);};
   const moved=()=>{if(mainRedrawn)region=new WeakRef(document.activeElement as HTMLElement);else stop();};
-  document.addEventListener('focusin',moved);window.setTimeout(stop,15000);
+  stopReturnFocus=stop;
+  document.addEventListener('focusin',moved);timer=window.setTimeout(stop,15000);
 }
-/** Focusable controls remembered across an in-place toolbar or collection redraw (keepFocus). */
-export const FOCUS_CONTROLS='button,a[href],input:not([type=hidden]),select,textarea';
+/** What a redraw gives the focus back to (keepFocus): controls, a handle that sets a width, a grid's own cells. */
+export const FOCUS_CONTROLS='button,a[href],input:not([type=hidden]),select,textarea,[role=separator][tabindex],[role=columnheader][tabindex],[role=rowheader][tabindex],[role=gridcell][tabindex]';
 /** The stable ids a repeated row carries (a duty chip, a session in the grid, a table row, a rule, an issue, a cause). */
 const ROW_KEYS=['data-assignment','data-shift','data-row','data-rule','data-issue','data-cause'];
+/** What a button opens (data-details: a session, a day, a person) names it as surely as a key of its own. */
+const stableKey=(n:HTMLElement)=>n.getAttribute('data-focus-key')??n.getAttribute('data-details');
 export const controlKey=(n:HTMLElement):ControlKey=>({kind:n.getAttribute('role')||n.tagName.toLowerCase()+(n.tagName==='INPUT'?':'+(n as HTMLInputElement).type:''),
   name:(n.getAttribute('aria-label')||(n as HTMLInputElement).labels?.[0]?.textContent||n.textContent||'').trim(),
   row:(r=>r?ROW_KEYS.map(k=>r.getAttribute(k)).find(Boolean)||'':'')(n.closest(ROW_KEYS.map(k=>`[${k}]`).join(','))),
-  ...(n.hasAttribute('data-focus-key')?{key:n.getAttribute('data-focus-key')!}:{})});
+  ...(k=>k===null?{}:{key:k})(stableKey(n))});
 const textInput=(n:HTMLElement|null):n is HTMLInputElement|HTMLTextAreaElement=>!!n&&(n.tagName==='INPUT'||n.tagName==='TEXTAREA');
 /** Swap part of the page that may hold keyboard focus (a toolbar, collection or planner area redrawn in place):
  *  a focused control hands focus to its live replacement by stable key, kind and name (focus_key.ts sameControl)
  *  instead of dropping it to the page. A text field keeps its caret; a cause row without controls keeps its cause. */
+function findControlFast(key:ControlKey):HTMLElement|undefined{
+  const esc=(s:string)=>typeof CSS!=='undefined'&&typeof CSS.escape==='function'?CSS.escape(s):s;
+  // Step 1: exact stable key lookup across document (O(1) vs scanning thousands of grid controls).
+  if(key.key){
+    const ek=esc(key.key);
+    const byKey=[...document.querySelectorAll<HTMLElement>(`[data-focus-key="${ek}"],[data-details="${ek}"]`)]
+      .filter(n=>n.matches?.(FOCUS_CONTROLS));
+    if(byKey.length){
+      const keys=byKey.map(controlKey);
+      const matched=keys.flatMap((k,i)=>k.kind===key.kind&&k.key===key.key?[i]:[]);
+      const keyInRow=key.row?matched.filter(i=>keys[i].row===key.row):[];
+      if(keyInRow.length===1)return byKey[keyInRow[0]];
+      if(!keyInRow.length&&matched.length===1)return byKey[matched[0]];
+    }
+  }
+  // Step 2: row-scoped lookup (data-assignment, data-shift, etc.) before full-document scan.
+  if(key.row){
+    const er=esc(key.row);
+    const rowSel=ROW_KEYS.map(k=>`[${k}="${er}"]`).join(',');
+    const rows=[...document.querySelectorAll<HTMLElement>(rowSel)];
+    if(rows.length){
+      const inRows:HTMLElement[]=[];
+      const seen=new Set<HTMLElement>();
+      for(const r of rows){
+        if(r.matches?.(FOCUS_CONTROLS)&&!seen.has(r)){seen.add(r);inRows.push(r);}
+        for(const c of r.querySelectorAll<HTMLElement>(FOCUS_CONTROLS))if(!seen.has(c)){seen.add(c);inRows.push(c);}
+      }
+      if(inRows.length){
+        const keys=inRows.map(controlKey);
+        const same=keys.flatMap((k,i)=>k.kind===key.kind&&k.name===key.name&&k.row===key.row?[i]:[]);
+        if(same.length)return inRows[same[0]];
+      }
+    }
+  }
+  const found=[...document.querySelectorAll<HTMLElement>(FOCUS_CONTROLS)];
+  return found[sameControl(key,found.map(controlKey))];
+}
 export function keepFocus(old:Element,swap:()=>void){
   const a=document.activeElement as HTMLElement|null,inside=!!a&&old.contains(a),had=inside&&a.matches?.(FOCUS_CONTROLS)?a:null;
   const causeId=inside?a.closest<HTMLElement>('[data-cause]')?.getAttribute('data-cause')||null:null;
@@ -3709,8 +4052,7 @@ export function keepFocus(old:Element,swap:()=>void){
   swap();
   const cur=document.activeElement;
   if((!had&&!causeId)||a?.isConnected||(cur&&cur!==document.body&&cur!==a))return;
-  const found=[...document.querySelectorAll<HTMLElement>(FOCUS_CONTROLS)];
-  let next=had?found[sameControl(key!,found.map(controlKey))]:undefined;
+  let next=had?findControlFast(key!):undefined;
   if(!next&&causeId){
     const row=[...old.querySelectorAll<HTMLElement>('[data-cause]')].find(n=>n.getAttribute('data-cause')===causeId)
       ||[...document.querySelectorAll<HTMLElement>('[data-cause]')].find(n=>n.getAttribute('data-cause')===causeId);
@@ -3770,7 +4112,7 @@ export function historyDialog(title:string,valueLabel:string,read:(offset:number
     body.append(out,problem,more);void page().catch(failed);});
 }
 type RefusalAction=(error:unknown,close:()=>void)=>HTMLButtonElement|undefined;
-export function formDialog(title: string, description: string, build: (form:HTMLFormElement)=>()=>Promise<void>, submitLabel='Save', refusalAction?:RefusalAction) {
+export function formDialog(title: Child | Child[], description: string, build: (form:HTMLFormElement)=>()=>Promise<void>, submitLabel='Save', refusalAction?:RefusalAction) {
   return showDialog(title,description,(body,close,tryClose)=>formInto(body,close,tryClose,build,submitLabel,refusalAction));
 }
 /** A refusal in the server's own words. A schema refusal ("Review the highlighted fields") names no field this form can
@@ -3919,10 +4261,10 @@ export function formInto(body:HTMLElement,close:()=>void,tryClose:()=>void,build
       // The one busy button (loading.ts): disabled at once, a spinner and "Saving…" only past 300 ms (no flash).
       const hadFocus=document.activeElement===submit,restoreFocus=pressFocus(submit),done=busy(submit,submit.dataset.busy||'Saving…');error.replaceChildren();
       // The form says any refusal itself (its error line below): the app's generic conflict message stays quiet (ownErrors).
-      const sentBefore=ownSavesSent(),end=holdWhileSent(form);let sentValues='';
+      const sentBefore=ownSavesSent(),end=holdWhileSent(form);let sentValues='',refusal:unknown=null;
       try {if(unsure&&await settled())return;
         if(!settlesItself.has(form)){sentValues=values();touched=false;}
-        await ownErrors(save);form.dispatchEvent(new Event('rota-form-saved',{bubbles:true}));close();} catch(e) {
+        await ownErrors(save);form.dispatchEvent(new Event('rota-form-saved',{bubbles:true}));close();} catch(e) {refusal=e;
         // Several saves from one press have no single receipt: such a form stays as it was. A refusal of this press, an ended
         // session above all, says nothing about an earlier one: that is still asked about.
         if(ownSavesSent()===sentBefore+1&&!settlesItself.has(form)&&maybeSavedKind(e))unsure={error:e,values:sentValues};
@@ -3943,7 +4285,8 @@ export function formInto(body:HTMLElement,close:()=>void,tryClose:()=>void,build
           error.replaceChildren(said); error.scrollIntoView({block:'nearest'});
           if(action&&hadFocus)action.focus({preventScroll:true});}} /* an empty message: the form already shows why */ finally {await done();end();
         if(form.dataset.submitReason)disabledWhy(submit,form.dataset.submitReason);
-        restoreFocus();}
+        if(!form.closest('[data-parked-forms]'))restoreFocus();
+        if(refusal)form.dispatchEvent(new CustomEvent('rota-form-refused',{detail:{error:refusal,said:((refusal as Error).message&&refusalWords(refusal,form))||error.textContent||form.querySelector('.notice')?.textContent||''}}));}
     });body.append(form);
 }
 /** Forms in steps. Nodes marked data-step (or, failing that, each .form-section after the basics) become steps, then
@@ -4008,7 +4351,7 @@ function addStepRail(form:HTMLFormElement,body:HTMLElement){
 }
 /** Confirm an action. Governed decisions need a typed reason; routine ones (`routine`) take an optional note.
  *  `final` (irreversible, e.g. publish) also makes the last button a two-step armed() confirm. */
-export function confirmAction(title: string, description: string, run:(reason:string)=>Promise<void>, label='Confirm', intro?: Node, routine=false, final=false, reasonLabel='Reason', preserveNote=false) {
+export function confirmAction(title: Child | Child[], description: string, run:(reason:string)=>Promise<void>, label='Confirm', intro?: Node, routine=false, final=false, reasonLabel='Reason', preserveNote=false) {
   const d=formDialog(title,description,form=>{if(intro)form.append(intro);const reason=area(reasonLabel,'',routine?2:3);reason.input.maxLength=500;
     // An optional note says so once: markFields' cue when the intro has required fields, else its placeholder.
     if(!routine){reason.input.required=true;reason.input.minLength=3;}else if(!form.querySelector('[required]'))reason.input.placeholder='Optional note, recorded in the history';
@@ -4019,8 +4362,14 @@ export function confirmAction(title: string, description: string, run:(reason:st
 export const routineReason=(text:string,routine=true)=>routine&&text.trim().length<3?'Routine update':text.trim();
 // Date formatting is hot on big rotas (tens of thousands of calls): formatters are built once per zone and
 // results are remembered, bounded so memory stays small.
-const formatters=new Map<string,Intl.DateTimeFormat>();
-const formatter=(kind:string,zone:string,options:Intl.DateTimeFormatOptions,locale:string)=>{const key=kind+'|'+zone;let f=formatters.get(key);if(!f){f=new Intl.DateTimeFormat(locale,{...options,timeZone:zone});formatters.set(key,f);}return f;};
+const dateFormatterCache=new Map<string,Intl.DateTimeFormat>();
+export const dateFormatter=(kind:string,zone:string,options:Intl.DateTimeFormatOptions,locale?:string)=>{
+  const entries=Object.entries(options).filter(([,v])=>v!==undefined).sort(([a],[b])=>a<b?-1:a>b?1:0);
+  const key=JSON.stringify([kind,locale||'',zone,entries]);
+  let f=dateFormatterCache.get(key);
+  if(!f){if(dateFormatterCache.size>=500)dateFormatterCache.clear();f=new Intl.DateTimeFormat(locale,{...options,timeZone:zone});dateFormatterCache.set(key,f);}
+  return f;
+};
 const results=new Map<string,string>();
 const remember=(key:string,make:()=>string)=>{let v=results.get(key);if(v===undefined){if(results.size>50000)results.clear();v=make();results.set(key,v);}return v;};
 /** "Sun 4 Oct" (or "Sun 4 Oct 2026" with `year`), built from parts so it reads the same in every browser: some ICU
@@ -4029,14 +4378,14 @@ const remember=(key:string,make:()=>string)=>{let v=results.get(key);if(v===unde
 export function formatDay(value: string, zone=departmentTimeZone(), year=false): string {
   if(value.length===10)zone='UTC';  // a plain day is a calendar day: zones apply to instants only (UTC+14 would show the next day)
   return remember('w|'+zone+'|'+year+'|'+value,()=>{
-    const parts=formatter(year?'dayYear':'day',zone,{weekday:'short',day:'numeric',month:'short',...(year?{year:'numeric'}:{})},'en-GB')
+    const parts=dateFormatter(year?'dayYear':'day',zone,{weekday:'short',day:'numeric',month:'short',...(year?{year:'numeric'}:{})},'en-GB')
       .formatToParts(new Date(value.length===10?value+'T12:00:00Z':value)),part=(t:string)=>parts.find(p=>p.type===t)?.value||'';
     return [part('weekday'),part('day'),part('month').slice(0,3),year?part('year'):''].filter(Boolean).join(' ');});
 }
 export function formatDate(value: string, zone=departmentTimeZone()): string {
   if(value.length===10)zone='UTC';  // a plain day keeps its calendar day in every zone
   return remember('d|'+zone+'|'+value,()=>{  // "4 Sep 2026": three-letter months, as formatDay (some ICU versions say "Sept")
-    const parts=formatter('date',zone,{day:'numeric',month:'short',year:'numeric'},'en-GB').formatToParts(new Date(value.length===10?value+'T12:00:00Z':value)),part=(t:string)=>parts.find(p=>p.type===t)?.value||'';
+    const parts=dateFormatter('date',zone,{day:'numeric',month:'short',year:'numeric'},'en-GB').formatToParts(new Date(value.length===10?value+'T12:00:00Z':value)),part=(t:string)=>parts.find(p=>p.type===t)?.value||'';
     return `${part('day')} ${part('month').slice(0,3)} ${part('year')}`;});
 }
 /** Calendar days, both included: "4 Oct 2026", "4–10 Oct 2026", "28 Dec 2026 – 3 Jan 2027". */
@@ -4098,10 +4447,10 @@ export const dateUnits=(parts:string[],className=''):HTMLElement=>el('span',{cla
   ...parts.flatMap((part,i)=>[i?' ':'',el('span',{},part)]));
 /** A stored instant as the department reads it: "1 Nov 2026 00:30" in its own timezone (never UTC). */
 export const departmentDateTime=(value:string)=>{const zone=departmentTimeZone();return formatDate(value,zone)+' '+formatTime(value,zone);};
-export function formatTime(value: string, zone:string): string {return remember('t|'+zone+'|'+value,()=>formatter('time',zone,{hour:'2-digit',minute:'2-digit',hour12:false},'en-GB').format(new Date(value)));}
+export function formatTime(value: string, zone:string): string {return remember('t|'+zone+'|'+value,()=>dateFormatter('time',zone,{hour:'2-digit',minute:'2-digit',hour12:false},'en-GB').format(new Date(value)));}
 export function toLocal(value:string,zone:string):string {
   return remember('l|'+zone+'|'+value,()=>{
-    const parts=formatter('local',zone,{year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hourCycle:'h23'},'en-CA').formatToParts(new Date(value));
+    const parts=dateFormatter('local',zone,{year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hourCycle:'h23'},'en-CA').formatToParts(new Date(value));
     const get=(key:string)=>parts.find(p=>p.type===key)!.value;return `${get('year')}-${get('month')}-${get('day')}T${get('hour')}:${get('minute')}`;});
 }
 
@@ -4117,9 +4466,9 @@ export type RoleName=typeof ROLE_NAMES[number];
 /** Access gates use generated capability keys; role names live only in the contract data. */
 export const CAPABILITY={
   STAFF:'ui.staff',COORDINATOR:'ui.coordinator',APPROVER:'ui.approver',CREDENTIALER:'ui.credentialer',
-  ADMIN:'ui.admin',AUDITOR:'ui.auditor',PROGRAMME_LEAD:'ui.programme_lead',OPERATOR:'ui.operator',
+  ADMIN:'ui.admin',AUDITOR:'ui.auditor',BILLING:'ui.billing',PROGRAMME_LEAD:'ui.programme_lead',OPERATOR:'ui.operator',
   PUBLICATIONS_READ_TEAM:'publications.read_team',FAIRNESS_READ_TEAM:'fairness.read_team',ACCESS_SYSTEM_ROLES:'access.system_roles',ACCESS_INSTALLATION_ADMIN:'access.installation_admin',
-  SYSTEM_OPERATIONS:'system.operations',SYSTEM_AUTH_SUMMARY:'system.auth_summary',AGENT_CALLS_READ:'agent_calls.read',AUDIT_READ:'audit.read',FEEDBACK_READ_ALL:'feedback.read_all',CATALOGUE_READ:'catalogue.read',
+  SYSTEM_OPERATIONS:'system.operations',SYSTEM_AUTH_SUMMARY:'system.auth_summary',AGENT_CALLS_READ:'agent_calls.read',SUPPORT_DECIDE:'support.decide',AUDIT_READ:'audit.read',FEEDBACK_READ_ALL:'feedback.read_all',CATALOGUE_READ:'catalogue.read',
   RULES_PAGE:'ui.rules',RULES_READ:'rules.read',
 } as const satisfies Record<string,Capability>;
 /** Who reads published rotas and downloads their files (Insights › Exports, Home's calendar file): staff for their own
@@ -4175,6 +4524,7 @@ export const tabStrip=(label:string,cls:string,activation?:Activation)=>el('div'
 export function tabs(label:string,items:[string,Child,()=>Node][],initial='',onSelect?:(key:string)=>void,
   o:{activation?:Activation;cls?:string;panelsCls?:string}={}):HTMLElement{
   const id='tabs-'+(++fieldSequence),list=tabStrip(label,o.cls||'rule-tabs page-tabs',o.activation),body=el('div',{class:o.panelsCls||'tab-panels'});
+  if(items.length>=9)list.classList?.add?.('is-crowded');
   const entries=items.map(([key,text,build])=>{
     const tab=el('button',{type:'button',role:'tab',id:`${id}-${key}-tab`,'aria-controls':`${id}-${key}`,'aria-selected':'false'},text);
     const panel=el('div',{role:'tabpanel',id:`${id}-${key}`,'aria-labelledby':`${id}-${key}-tab`,tabindex:0,hidden:true});

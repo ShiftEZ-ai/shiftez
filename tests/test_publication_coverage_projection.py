@@ -1,10 +1,12 @@
 """Coverage needs current evaluation and visible duty IDs, without a full issued-rota projection."""
+import copy
 from types import SimpleNamespace
 
 import pytest
 
 from apps.api import main as api, models as m
 from apps.api.db import transaction
+from apps.api.services import published_coverage
 from packages.domain.validation import evaluate, finding_observations
 from .test_bulk import preview as bulk_preview
 from .test_catalogue_preview import preview as catalogue_preview
@@ -125,11 +127,11 @@ def edit_clinic(h, **changes):
 def test_live_refresh_after_an_unread_catalogue_edit_keeps_the_check_and_refreshes_input_changes(h, monkeypatch):
     saved, credential = draft_with_late_qualifications(h)
     path = '/api/publications/' + h.publish(saved['workspace'])['publication_id'] + '/coverage'
-    calls, original = [], api.evaluate
+    calls, original = [], published_coverage.evaluate
     def counted(*args, **kwargs):
         calls.append(True)
         return original(*args, **kwargs)
-    monkeypatch.setattr(api, 'evaluate', counted)
+    monkeypatch.setattr(published_coverage, 'evaluate', counted)
     reader = h.client('coordinator')
     first = reader.get(path)
     issued = first.json()
@@ -181,7 +183,7 @@ def test_check_ignores_every_field_its_reuse_key_leaves_out(h):
                 row[field] = 'Synthetic edited elsewhere' if field == 'description' else 9999
                 dropped += 1
     edited['input_manifest'] = {**edited['input_manifest'], 'dirty_hint': {'input_revision': 9999}}
-    assert dropped >= 6 and {'services', 'organisation', '_live_safety_departments'} <= data.keys()
+    assert dropped >= 6 and 'people' in CHECK_UNREAD and {'services', 'organisation', '_live_safety_departments'} <= data.keys()
     assert check_key(edited, toolchain) == check_key(data, toolchain)
     assert data == kept  # the key reads the snapshot without changing it
     result = evaluate(data)
@@ -197,11 +199,10 @@ def test_publication_coverage_preserves_operator_and_staff_rows_without_copying_
     publication = published_rota(h)
     visible = {row["id"] for row in h.get("staff", f"/api/publications/{publication}")["snapshot"]["shifts"]}
     copies = []
-    deepcopy = api.copy.deepcopy
     def counted(value):
         copies.append(value)
-        return deepcopy(value)
-    monkeypatch.setattr(api, "copy", SimpleNamespace(deepcopy=counted))
+        return copy.deepcopy(value)
+    monkeypatch.setattr(api, "copy", SimpleNamespace(deepcopy=counted), raising=False)
     path = f"/api/publications/{publication}/coverage"
     operator = h.get("coordinator", path)["evaluation"]
     staff = h.get("staff", path)["evaluation"]
@@ -256,11 +257,11 @@ def test_coverage_projection_reuses_across_apps_and_invalidates_inputs(pg, monke
             db.add(publication)
             db.flush()
             path = f'/api/publications/{publication.id}/coverage'
-        calls, original = [], api.evaluate
+        calls, original = [], published_coverage.evaluate
         def counted(*args, **kwargs):
             calls.append(True)
             return original(*args, **kwargs)
-        monkeypatch.setattr(api, 'evaluate', counted)
+        monkeypatch.setattr(published_coverage, 'evaluate', counted)
         pg.client('coordinator')
         initial, cold = measure(pg, 'coverage-cold', lambda: pg.get('coordinator', path))
         other_app = api.create_app(pg.settings)

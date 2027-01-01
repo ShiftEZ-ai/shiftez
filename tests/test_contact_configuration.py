@@ -6,7 +6,7 @@ from types import SimpleNamespace
 from time import perf_counter
 
 import pytest
-from sqlalchemy import MetaData, Table, event, select
+from sqlalchemy import MetaData, Table, select
 
 from apps.api import models as m
 from apps.api.auth import Actor, effective_roles
@@ -18,6 +18,7 @@ from packages.contracts import schemas as s
 from tests.governance_support import identity, second_department
 from tests.migration_support import current_seed_columns
 from tests.test_data_safety import session_limits_database
+from . import once_a_minute
 
 pytestmark = pytest.mark.postgres
 
@@ -38,7 +39,7 @@ def undo(h, result):
     return h.command('admin', action['kind'], action['payload'], action.get('target_id'), action.get('expected_revision'))
 
 
-@pytest.mark.parametrize('role', s.ROLE_NAMES)
+@pytest.mark.parametrize('role', s.DEPARTMENT_MEMBER_ROLES)
 def test_each_role_sees_only_configured_types_and_no_history_values(pg, role):
     person = pg.seed['people'][1]
     identity(pg, 'contact_reader', [role])
@@ -182,7 +183,7 @@ def test_open_contact_defaults_require_a_chosen_role_when_restricted(pg):
     assert [c['value'] for c in pg.get('installation_contact_reader', card)['contacts']] == ['5550100']
 
 
-@pytest.mark.parametrize('role', s.ROLE_NAMES)
+@pytest.mark.parametrize('role', s.DEPARTMENT_MEMBER_ROLES)
 def test_seeded_pager_dials_directly_without_one_tap(pg, role):
     identity(pg, f'pager_reader_{role}', [role])
     person = pg.seed['people'][1]
@@ -305,12 +306,12 @@ def test_directory_150_people_uses_batched_contact_queries(pg):
             statements.append(statement)
         with transaction(pg.app.state.engine) as db:
             people = [record(p) for p in db.scalars(select(m.Person).limit(count))]
-            event.listen(pg.app.state.engine, 'before_cursor_execute', listened)
+            once_a_minute.listen(pg.app.state.engine, listened)
             begin = perf_counter()
             try:
                 result = visible_people(db, actor, people)
             finally:
-                event.remove(pg.app.state.engine, 'before_cursor_execute', listened)
+                once_a_minute.remove(pg.app.state.engine, listened)
             print(f'contacts people={count} queries={len(statements)} elapsed={perf_counter()-begin:.4f}s')
         assert len(result) == count
         counts.append(len(statements))
@@ -610,6 +611,7 @@ def test_preview_and_bulk_undo_respect_current_contact_visibility(pg):
     result = pg.command('coordinator', 'catalogue.bulk_update', {'catalogue': 'people',
         'items': [{'id': person, 'revision': before['revision']}], 'set': {'title': 'Synthetic title'},
         'reason': 'Synthetic bulk edit'}, key=key)
+    assert {'work_email', 'work_phone', 'work_extension', 'pager'} <= result['previous_values'][0].keys()
     assert result['previous_values'][0]['work_phone'] == '5550183'
     pg.configure('contact_types', {**{k: typ[k] for k in s.ContactTypeInput.model_fields},
         'visibility': {'mode': 'self_and_admins'}}, typ['id'], typ['revision'])

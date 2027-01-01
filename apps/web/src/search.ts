@@ -7,7 +7,8 @@
  * case folds by Unicode lowercase unless case_sensitive, exact compares one whole field, no fuzzy or accent folding.
  */
 import {get} from './api.js';
-import {BULK_COLLECTIONS,SEARCH_COLLECTIONS,SEARCH_DEFAULTS,SEARCH_ENTITY_KINDS,SEARCH_MODES,SEARCH_SCOPES,type SearchEntityKind,type SearchOptions,type SearchReference} from './generated.js';
+import {SEARCH_COLLECTIONS,SEARCH_DEFAULTS,SEARCH_ENTITY_KINDS,SEARCH_MODES,SEARCH_SCOPES,type SearchEntityKind,type SearchOptions,type SearchReference} from './generated.js';
+import {BULK_COLLECTIONS} from './generated_tables.js';
 
 export type {SearchEntityKind,SearchOptions,SearchReference};
 export type SearchScope=NonNullable<SearchOptions['scope']>;

@@ -19,9 +19,14 @@ export const isoDay=(date:Date)=>date.toISOString().slice(0,10);
 // Configured weekend: Friday and Saturday (JS getUTCDay 5 and 6).
 /** A department weekend day (Configuration › Department details). */
 export const isWeekend=(day:string)=>WEEKEND_DAYS.includes((new Date(day+'T12:00:00Z').getUTCDay()+6)%7);
-/** The days a copy of sessions may start on: every copy, its overnight end too, lies inside the rota (the server's
- *  OUTSIDE_WORKSPACE). `first` and `last` are the first and last day the sessions take. `day`: a week later when that
- *  fits, else the day after, else the nearest day that does; '' when the sessions fill the rota. */
+/** The first and last day on which these sessions start. A night belongs to the day it starts on. */
+export function startDays(sessions:{start:string}[],zone:string):[string,string]|[]{
+  const days=sessions.map(s=>toLocal(s.start,zone).slice(0,10)).sort();
+  return days.length?[days[0],days[days.length-1]]:[];
+}
+/** The days a copy of sessions may start on: every copy starts on a day of the rota, its last night may end after it (the
+ *  server's OUTSIDE_WORKSPACE). `first` and `last`: see `startDays`. `day`: a week later when that fits, else the day
+ *  after, else the nearest day that does; '' when the sessions fill the rota. */
 export function copyDays(rota:{starts_on:string;ends_on:string},first:string,last:string,nextMonth:string):{min:string;max:string;day:string;presets:[string,string][]}{
   const span=Math.round((Date.parse(last)-Date.parse(first))/864e5),min=rota.starts_on,max=addDays(rota.ends_on,-1-span);
   const fits=(d:string)=>d>=min&&d<=max&&d!==first;
@@ -46,12 +51,25 @@ export function membershipCovers(rows:{starts_on:string;ends_on:string}[],start:
 }
 const monthNumber=(day:string)=>Number(day.slice(0,4))*12+Number(day.slice(5,7))-1;
 
-/** Does this interval touch the local day, or any day through the optional inclusive last day? */
-export function touchesDay(shift:Row,day:string,zone:string,through=day):boolean{
+/** Inclusive local `[firstDay, lastDay]` bounds an interval touches in `zone` (midnight-exclusive end does not add a day). */
+export function sessionDayBounds(shift:Row,zone:string):[string,string]{
   // Convert end minus one millisecond so a midnight-exclusive end does not add a day.
   const first=toLocal(shift.start,zone).slice(0,10);
   const last=toLocal(new Date(Date.parse(shift.end)-1).toISOString(),zone).slice(0,10);
+  return [first,last];
+}
+
+/** Does this interval touch the local day, or any day through the optional inclusive last day? */
+export function touchesDay(shift:Row,day:string,zone:string,through=day):boolean{
+  const [first,last]=sessionDayBounds(shift,zone);
   return first<=through&&day<=last;
+}
+
+/** Does this interval touch any local day in `days`, converting its bounds once instead of per day? */
+export function touchesAnyDay(shift:Row,days:readonly string[],zone:string):boolean{
+  if(!days.length)return false;
+  const [first,last]=sessionDayBounds(shift,zone);
+  return days.some(d=>first<=d&&d<=last);
 }
 
 /** How much of the rota one view shows. Every layout pages through the rota in these steps. */
@@ -87,7 +105,9 @@ export function pageOf(workspace:Row,range:PlanRange,day:string,weekStart=6){
 }
 
 export function filterShifts(shifts:PlannerSession[],catalogues:Catalogues,filters:PlannerViewDefinition){
-  const label=(kind:string,id:string)=>labelOf((catalogues[kind]||[]).find(row=>row.id===id));
+  // Each record's name once per search, not a walk of its list per session and person.
+  const names=new Map<string,Map<string,Row>>();
+  const label=(kind:string,id:string)=>{let by=names.get(kind);if(!by){names.set(kind,by=new Map());for(const row of catalogues[kind]||[])if(!by.has(row.id))by.set(row.id,row);}return labelOf(by.get(id));};
   const search=(filters.search||'').toLocaleLowerCase();
   return shifts.filter(shift=>(!filters.location_id||shift.location_id===filters.location_id)
     &&(!filters.assignment_type_id||shift.assignment_type_id===filters.assignment_type_id)
@@ -99,7 +119,13 @@ export function filterShifts(shifts:PlannerSession[],catalogues:Catalogues,filte
 
 /** A session nobody works: closed by a coordinator (cancelled), or closed because every usual assignee of its recurring
  *  session is away for all of it (`closed`, derived by the server: packages/domain/recurrence.py series_state). */
-export const isClosed=(s:Row)=>!!(s.cancelled||s.closed);
+export const isClosed=(s:Row)=>!!(s.cancelled||s.closed||((s.capacity_absence as Row|undefined)?.closed_session));
+export type CapacityAbsenceState='closed_session'|'unavailable_staff'|'closed_person_capacity'|'unfilled_capacity';
+/** Server-computed capacity-slot state. The browser only projects the canonical result. */
+export const capacityAbsenceProjection=(s:Row):{state:CapacityAbsenceState;session_state:string;slots:Row[]}|null=>{
+  const p=s.capacity_absence as Row|undefined;
+  return p&&typeof p.state==='string'&&Array.isArray(p.slots)?p as unknown as {state:CapacityAbsenceState;session_state:string;slots:Row[]}:null;
+};
 export {ABSENCE_CODES,assignedOn};
 /** Live blocking conflicts belong to the duty. A supplemental leave read can confirm more about the viewer.
  *  When participants are present, ignore unassigned usual-team absence entries (those are shown separately via usualAbsenceWords). */
@@ -118,10 +144,10 @@ export const absentFrom=(s:Row,status:string,findings:readonly object[]=[])=>{
   return out;};
 /** Who on a session is away (absentFrom), for a view that draws no struck-through name: how many, who in words, and how
  *  many of them no finding names. The server sends absences with every read and save, so this never waits for a check. */
-export function awayOn(s:Row,status:string,findings:readonly Row[],name:(id:string)=>string,except?:string|null):{count:number;short:string;words:string;unsaid:number}|null{
+export function awayOn(s:Row,status:string,findings:readonly Row[],name:(id:string)=>string,except?:string|null):{ids:string[];count:number;short:string;words:string;unsaid:number}|null{
   const ids=isClosed(s)?[]:[...absentFrom(s,status,findings)].filter(id=>id!==except);if(!ids.length)return null;
   const said=new Set(findings.filter(f=>ABSENCE_CODES.includes(String(f.code))).map(f=>String(f.person_id)));
-  return {count:ids.length,short:`${ids.length} away`,words:`${ids.map(name).join(', ')} away`,unsaid:ids.filter(id=>!said.has(id)).length};}
+  return {ids,count:ids.length,short:`${ids.length} away`,words:`${ids.map(name).join(', ')} away`,unsaid:ids.filter(id=>!said.has(id)).length};}
 /** A person's error findings that keep them from filling a place (packages/domain/validation.py rule_coverage_people),
  *  beside the absences absentFrom reads; and how paper says it, without the reason: beside their name on a draft, as a number
  *  beside the count on published paper, which may hang on a wall. */
@@ -245,11 +271,23 @@ export const waitsForCheck=(w:Checked,s:Row)=>!isClosed(s)&&(neverChecked(w)&&!s
 export const findingsNow=(w:Checked)=>heldCheck(w).findings;
 /** The coverage rows that may be shown now (heldCheck). */
 export const coverageNow=(w:Checked)=>heldCheck(w).coverage;
+/** Coverage rows by session, indexed once per draw (rows without a shift_id are skipped). */
+export function coverageIndex(rows:readonly Row[]):Map<string,Row[]>{
+  const byShift=new Map<string,Row[]>();
+  for(const r of rows){
+    const raw=r.shift_id;
+    if(raw==null||raw==='')continue;
+    const k=String(raw),l=byShift.get(k);
+    if(l)l.push(r);else byShift.set(k,[r]);
+  }
+  return byShift;
+}
 const rowsBySession=new WeakMap<object,Map<string,Row[]>>();
 /** One session's coverage rows that may be shown now, looked up: a layout asks for every cell. */
 export function coverageRowsOf(w:Checked,id:unknown):readonly Row[]{
+  if(id==null||id==='')return [];
   const rows=coverageNow(w);let by=rowsBySession.get(rows);
-  if(!by){rowsBySession.set(rows,by=new Map());for(const r of rows){const k=String(r.shift_id),l=by.get(k);if(l)l.push(r);else by.set(k,[r]);}}
+  if(!by)rowsBySession.set(rows,by=coverageIndex(rows));
   return by.get(String(id))||[];}
 export const checkWords=(w:Checked)=>heldCheck(w).ended?'Not checked since the last change':'Checking';
 export const waitSays=(w:Checked,n=1)=>n>1?`${checkWords(w)}: ${n} sessions`:checkWords(w);

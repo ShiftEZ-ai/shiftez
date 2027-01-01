@@ -84,6 +84,10 @@ def test_quota_proration_explanation_names_each_basis_and_selected_weekdays(clie
         {'configured_amount': 3, 'amount': 2, 'working_days': 5, 'full_working_days': 5, 'kept_days': 2, 'counted_days': 3},
         {'configured_amount': 3, 'amount': 2, 'working_days': 4, 'full_working_days': 5, 'kept_days': 2, 'counted_days': 3},
         {'status': 'zero', 'configured_amount': 3, 'amount': 0, 'working_days': 5, 'full_working_days': 5, 'kept_days': 0, 'counted_days': 3},
+        {'configured_amount': 5, 'amount': 3, 'working_days': 3, 'full_working_days': 4, 'earlier_days': 1,
+         'earlier_amount': 2},
+        {'configured_amount': 1, 'amount': 1, 'working_days': 3, 'full_working_days': 5, 'weekdays': [0, 3],
+         'unmatched_days': 4},
     ]
     result = _run(
         client_modules,
@@ -110,6 +114,9 @@ def test_quota_proration_explanation_names_each_basis_and_selected_weekdays(clie
         {'prorated': ' (prorated: 4 of 5 days, 2 of 3 days this rule counts)',
          'calc': '3 prorated by working days and the days this rule counts'},
         {'prorated': ' (no counted days, 0 of 3 days this rule counts)', 'calc': '3 · no counted days · 0'},
+        {'prorated': ' (prorated: 3 of 4 days, after 1 earlier with 2)', 'calc': '5 prorated by working days'},
+        {'prorated': ' (3 of 5 days on Mon, Thu, 4 without a duty this rule counts)',
+         'calc': '1 prorated by working days on Mon, Thu'},
     ]
 
 

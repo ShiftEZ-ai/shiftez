@@ -133,7 +133,7 @@ def test_ping_renews_the_lease_and_response_start_failure_releases_it(h, monkeyp
         raise OSError("Synthetic disconnected response")
 
     async def scenario():
-        request = Request({"type": "http", "path": "/api/events",
+        request = Request({"type": "http", "method": "GET", "path": "/api/events",
                            "headers": [(b"cookie", f"rota_session={cookie}".encode())]}, receive)
         response = await endpoint(request)
         body = response.body_iterator

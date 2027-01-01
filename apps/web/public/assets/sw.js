@@ -12,8 +12,18 @@ const FILES = __SHELL_FILES__;
 self.addEventListener('install', event => {
   event.waitUntil(caches.open(SHELL).then(async cache => {
     const kept = new Set((await cache.keys()).map(r => new URL(r.url).pathname));
-    const failed = (await Promise.allSettled(FILES.filter(f => !kept.has(f)).map(f => cache.add(f)))).find(r => r.status === 'rejected');
-    if (failed) throw failed.reason;  // only after every other file is stored
+    const todo = FILES.filter(f => !kept.has(f));
+    let failed = null;
+    // Cap background precaching to 2 concurrent requests so cold first-visit API and active-page module fetches
+    // are not starved behind a 100+ file install burst, while still storing every other file on a partial failure.
+    const worker = async () => {
+      while (todo.length) {
+        const file = todo.shift();
+        try { await cache.add(file); } catch (err) { if (!failed) failed = err; }
+      }
+    };
+    await Promise.all(Array.from({length: Math.min(2, todo.length)}, worker));
+    if (failed) throw failed;  // only after every other file is stored
   }).then(() => self.skipWaiting()));
 });
 self.addEventListener('activate', event => {

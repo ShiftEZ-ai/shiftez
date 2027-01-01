@@ -42,6 +42,9 @@ SERVICE_HEALTH_URL="${DEPLOY_SERVICE_HEALTH_URL:-}"
 CONFIRM_DESTRUCTIVE="${CONFIRM_DESTRUCTIVE:-}"
 NO_PULL=0
 
+# Only the agent check needs the synthetic account, never docker, curl or other smoke scripts.
+export -n AGENT_ACCESS_USERNAME AGENT_ACCESS_PASSWORD
+
 TARGET_SHA256=""
 PRIOR_SHA256=""
 PRIOR_SCHEMA_REV=""
@@ -207,6 +210,13 @@ check_smoke() {
     --samples "${SMOKE_SAMPLES}" </dev/null
 }
 
+check_agent_access() {
+  [[ -n "${AGENT_ACCESS_BASE_URL:-}" ]] || return 0
+  AGENT_ACCESS_USERNAME="${AGENT_ACCESS_USERNAME:-}" AGENT_ACCESS_PASSWORD="${AGENT_ACCESS_PASSWORD:-}" \
+    "${PYTHON_BIN}" -m scripts.check_agent_access --base-url "${SMOKE_BASE_URL}" \
+      --expected-commit "${EXPECTED_COMMIT}" "$@" </dev/null
+}
+
 check_service_health_url() {
   [[ -n "${SERVICE_HEALTH_URL}" ]] || return 0
   local response="" code=""
@@ -216,9 +226,9 @@ check_service_health_url() {
     log "Service health URL probe failed (HTTP '${code:-err}')."
     return 1
   fi
-  if ! "${PYTHON_BIN}" -c 'import json, sys; sys.exit(json.loads(sys.argv[1])["status"] != "ready")' \
+  if ! "${PYTHON_BIN}" -c 'import json, sys; payload=json.loads(sys.argv[1]); sys.exit(payload.get("status") != "ready" or bool(payload.get("faults")))' \
     "${response%$'\n'*}" </dev/null 2>/dev/null; then
-    log "Service health URL did not report status 'ready'."
+    log "Service health URL did not report status 'ready' or reported non-empty faults."
     return 1
   fi
 }
@@ -459,10 +469,20 @@ main() {
     die "service-health-url must be a valid http(s) URL without whitespace."
   fi
 
+  case "${DEPLOY_AGENT_ACCESS_REQUIRED-false}" in
+    true|false) ;;
+    *) die "DEPLOY_AGENT_ACCESS_REQUIRED must be true or false." ;;
+  esac
+  if [[ "${DEPLOY_AGENT_ACCESS_REQUIRED-false}" == true || -n "${!AGENT_ACCESS_@}" ]]; then
+    [[ -n "${SMOKE_BASE_URL}" && -n "${AGENT_ACCESS_BASE_URL:-}" ]] || \
+      die "Agent access requires both the smoke and agent origins."
+  fi
+
   if [[ -n "${SMOKE_BASE_URL}" ]]; then
     [[ "${SMOKE_BASE_URL}" =~ ^https?://[^[:space:]]+$ ]] || die "smoke-base-url must be a valid http(s) URL without whitespace."
     [[ -n "${EXPECTED_COMMIT}" ]] || die "expected-commit is required when smoke-base-url is set."
     [[ -f "${SMOKE_SCRIPT}" ]] || die "Smoke script not found: ${SMOKE_SCRIPT}"
+    check_agent_access --check-config || die "Agent access configuration check failed."
   fi
 
   local confirm_args=()
@@ -609,6 +629,7 @@ main() {
 
   check_health_url || rollback_to_prior "post-swap /health/ready probe failed"
   check_smoke || rollback_to_prior "post-swap synthetic smoke gate failed"
+  check_agent_access || rollback_to_prior "post-swap agent access check failed"
   soak_check || rollback_to_prior "post-cutover soak check failed"
 
   record_active_digest

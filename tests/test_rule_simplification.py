@@ -202,7 +202,9 @@ def test_rule_group_problem_reports_a_fixed_reason_for_invalid_settings(monkeypa
         assert 'payload' not in problem
         assert problem['problem_code'] == 'invalid_group_settings'
         assert problem['problem'] == 'Review the rule settings before grouping these rules'
-    assert 'Synthetic invalid group settings' in caplog.text
+    assert 'Synthetic invalid group settings' not in caplog.text
+    assert any(record.message.startswith('Rule grouping failed for rules ')
+               and record.error_type == 'ValueError' for record in caplog.records)
 
 
 def test_overtime_rules_switched_on_and_off_never_share_one_rule():

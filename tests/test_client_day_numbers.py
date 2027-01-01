@@ -67,7 +67,7 @@ const scheduleCache={drafts:new Map(),windows:new Map()},plannerMemo=null,me={id
 let autoCheckKey='',autoChecking=false,checkExplicit=false,checkStarted=0,checkStop=null,checkCancelled='',checkUnstarted='',
   checkSync=false,checkJob=null,checkDueTimer=0,checkSettleTimer=0,renderSerial=1,renderedSerial=1,redrawOwed=false,
   refreshFailed=false,heldRenderSerial=0,drawFailure=null,checkLost='',viewed='w1',patches=true;
-const manualRequests=new Map(),checksEnded=new Set(),checkGone='',checkTaken=new Set(),checkOwed=new Map(),checkSettled=new Map(),
+const checkEndWaits=()=>false,manualRequests=new Map(),checksEnded=new Set(),checkGone='',checkTaken=new Set(),checkOwed=new Map(),checkSettled=new Map(),
   fixCache=new Map(),saveCheckClock={since:()=>0,clear:()=>{}},drawnDrafts=new Map(),
   serverChecking=()=>true,workersKnown=()=>true,probeWorkers=()=>{},reprobeWorkers=()=>Promise.resolve(),
   ownSavingNow=()=>false,keepCheckRow=()=>{},forgetReads=()=>{},inputsMoved=()=>false,forgetWholeRead=()=>{},

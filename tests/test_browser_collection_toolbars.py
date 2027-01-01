@@ -372,8 +372,9 @@ def test_long_list_search_draws_once_per_pause_and_server_search_draws_once(brow
         page.route(f'**/api/table-views?table={list_id}', lambda route: held.append(route))
         fixture = mount(page, list_id, rows=400)
         wait_held(page, held)
-        count_draws = """() => {window.bodyDraws = 0; new MutationObserver(list => {for (const m of list) if (m.addedNodes.length) window.bodyDraws++;})
-          .observe(document.querySelector('#fixture .dt-body'), {childList: true});}"""
+        # A draw writes the list once, whether it keeps rows in place or not: every write of one draw comes in one report.
+        count_draws = """() => {window.bodyDraws = 0; new MutationObserver(list => {if (list.some(m => m.addedNodes.length)) window.bodyDraws++;})
+          .observe(document.querySelector('#fixture .dt-body'), {childList: true, subtree: true});}"""
         page.evaluate(count_draws)
         fixture.get_by_role('searchbox').press_sequentially('row 001')
         held[0].continue_()

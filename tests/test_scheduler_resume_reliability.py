@@ -8,7 +8,7 @@ import threading
 
 import pytest
 from ortools.sat.python import cp_model
-from sqlalchemy import event, null, select, update
+from sqlalchemy import null, select, update
 
 from apps.api import models as m
 from apps.api.db import retry_write, transaction
@@ -20,6 +20,7 @@ from packages.domain.generation_outcome import generation_outcome
 from packages.domain.solver_control import Cancelled
 from tests.test_autoschedule_budget_worker import generation_job
 from tests.test_autoschedule_budget_api import budget_h, start
+from . import once_a_minute
 
 
 @pytest.mark.parametrize('result_status', sorted(RESUMABLE_GENERATION_RESULTS))
@@ -91,7 +92,7 @@ def test_heartbeat_does_not_reread_large_payloads_and_backfills_legacy_metadata_
     statements = []
     def capture(_connection, _cursor, statement, _parameters, _context, _many):
         statements.append(statement)
-    event.listen(engine, 'before_cursor_execute', capture)
+    once_a_minute.listen(engine, capture)
     try:
         assert retry_write(engine, lambda db: worker.heartbeat_job(db, claim, {'stage': 'finding'}))
         if legacy:
@@ -105,7 +106,7 @@ def test_heartbeat_does_not_reread_large_payloads_and_backfills_legacy_metadata_
             {'stage': 'improving', 'search_elapsed_seconds': 2}))
         assert_narrow_lease(statements)
     finally:
-        event.remove(engine, 'before_cursor_execute', capture)
+        once_a_minute.remove(engine, capture)
     with transaction(engine) as db:
         row = db.get(m.Job, job_id)
         assert row.read_metadata == job_read_metadata(snapshot, result)
@@ -129,11 +130,11 @@ def test_real_outer_lease_renewal_does_not_load_raw_payloads(budget_h, monkeypat
         assert renewed.wait(5), 'The real lease monitor never completed a renewal'
         assert not cancelled()
         return {'status': 'needs_more_time', 'additions': [], 'removals': []}
-    event.listen(engine, 'before_cursor_execute', capture)
+    once_a_minute.listen(engine, capture)
     try:
         assert worker.process_one(engine, scheduler=solving)
     finally:
-        event.remove(engine, 'before_cursor_execute', capture)
+        once_a_minute.remove(engine, capture)
     assert_narrow_lease(statements)
     with transaction(engine) as db:
         row = db.get(m.Job, job_id)
@@ -402,3 +403,66 @@ def test_cancelled_restore_stops_reconstructing_variables(monkeypatch):
     with pytest.raises(Cancelled):
         solver_resume.restore(state, 'key', check=cancelled)
     assert made == [0]
+
+
+def test_pack_field_avoids_plain_copy_and_streams_large_preparation_pieces():
+    import tracemalloc
+
+    model = cp_model.CpModel()
+    x = model.new_bool_var('x')
+    # Clean JSON-only trees are returned directly by _plain() with zero container copies.
+    rows = [
+        {'shift_id': f's-{i % 100}', 'person_id': f'p-{i % 50}', 'label': 'عيادة "أ"\\سطر\n\t\u2028',
+         'tags': ['weekday', 'day'], 'score': 1.5, 'ok': True, 'note': None}
+        for i in range(4_000)
+    ]
+    assert solver_resume._plain(rows) is rows
+    # Transient keys trigger copy-on-write only along the modified path without mutating the caller.
+    mixed = [{'clean': [1, 2]}, {'_transient': object(), '_scoped_cover_key': 'kept', 'nested': {'_drop': 1, 'v': 2}}]
+    cleaned = solver_resume._plain(mixed)
+    assert cleaned is not mixed and cleaned[0] is mixed[0]
+    assert cleaned[1] == {'_scoped_cover_key': 'kept', 'nested': {'v': 2}}
+    assert '_transient' in mixed[1] and '_drop' in mixed[1]['nested']
+    # Non-plain values or non-str keys still fall back to pack(), even alongside transient keys.
+    for non_plain in (
+        {'_transient': object(), (1, 2): 'tuple-key'},
+        {'_transient': object(), 'var': x},
+        {'_transient': object(), 'items': {1, 2}},
+        defaultdict(list, {'a': [1]}),
+    ):
+        with pytest.raises(solver_resume._NotPlain):
+            solver_resume._plain(non_plain)
+
+    # Full preparation with large JSON table, large tuple-keyed mapping (list), and large str-keyed mapping (deep dict).
+    choices = {(f's-{i // 50}', f'p-{i % 50}'): x for i in range(2_500)}
+    str_map = {f'k-{i}': x for i in range(2_500)}
+    prepared = {'model': model, 'candidate_evidence': rows, 'mixed': mixed, 'choices': choices, 'str_map': str_map}
+    rows_before = deepcopy(rows[:5])
+
+    gc.collect()
+    tracemalloc.start()
+    try:
+        t0 = tracemalloc.get_traced_memory()[0]
+        packed_rows = solver_resume.pack_field(rows)
+        t1_cur, t1_peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+    # Peak overhead above the serialized JSON string must stay well below a full deep copy of `rows`.
+    assert (t1_peak - t1_cur) < max(500_000, (t1_cur - t0) // 2)
+
+    state = solver_resume.prepared_state('stream-key', prepared)
+    assert state['prepared']['mapping']['candidate_evidence'] == packed_rows
+    raw_json = json.dumps(state, ensure_ascii=False, separators=(',', ':'))
+    pieces = list(solver_resume._json_pieces(state))
+    assert ''.join(pieces) == raw_json
+    assert max(map(len, pieces)) < len(raw_json) // 4
+
+    encoded = solver_resume.compress_state(state)
+    decompressed = solver_resume.decompress_state(encoded)
+    assert decompressed == state
+    restored = solver_resume.restore(decompressed, 'stream-key')
+    assert restored['candidate_evidence'] == rows
+    assert restored['mixed'] == [{'clean': [1, 2]}, {'_scoped_cover_key': 'kept', 'nested': {'v': 2}}]
+    assert len(restored['choices']) == 2_500 and len(restored['str_map']) == 2_500
+    assert rows[:5] == rows_before
+    assert '_transient' in mixed[1] and '_drop' in mixed[1]['nested']

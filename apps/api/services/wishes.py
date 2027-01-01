@@ -13,7 +13,8 @@ from collections import defaultdict
 from math import isfinite
 from types import SimpleNamespace
 from zoneinfo import ZoneInfo
-from sqlalchemy import and_, delete, func, select, or_
+from sqlalchemy import and_, case, delete, false, func, inspect, select, or_
+from sqlalchemy.orm import defer
 from packages.contracts import schemas as s
 from packages.domain.time import aware
 from packages.domain.weekends import weekend_shape
@@ -98,17 +99,18 @@ def require_wish_person(actor, person_id):
 
 def unnamed_weekend(db, actor, value, row):
     """The weekend fields a preference leaves out: a saved weekend preference keeps its own, any other takes the
-    department's. An update that sends null (Undo of an older row) stores null."""
+    department's. An update that sends null (Undo of an older row) stores null. A whole weekend has two days or more, so
+    where the weekend is one day the preference has to say which."""
     keys = ('weekend_start', 'weekend_days')
     left_out = [key for key in keys if (getattr(value, key) is None if row is None else key not in value.model_fields_set)]
     if not left_out:
         return {}
-    minimum = 2 if value.kind == 'whole_weekends' else 1
     if row is not None and row.kind in s.WEEKEND_WISH_KINDS:
-        own = {'weekend_start': row.weekend_start,
-               'weekend_days': None if row.weekend_days is None else max(row.weekend_days, minimum)}
+        own = {'weekend_start': row.weekend_start, 'weekend_days': row.weekend_days}
     else:
-        own = weekend_shape(db.get(m.Department, actor.department_id).weekend_days, minimum)
+        own = weekend_shape(db.get(m.Department, actor.department_id).weekend_days)
+    require(value.kind != 'whole_weekends' or own['weekend_days'] != 1, 'WEEKEND_NEEDED',
+            'Choose the two days of the weekend: the weekend here is one day')
     return {key: own[key] for key in left_out}
 
 
@@ -317,10 +319,11 @@ def list_wishes(db, actor, start: date | None, end: date | None, person_id: str 
             m.StaffWish.repeat['ends_on'].as_string().is_(None), m.StaffWish.repeat['ends_on'].as_string() >= start.isoformat()))))
     if end:
         query = query.where(m.StaffWish.first_day < end)
-    department = db.get(m.Department, actor.department_id)
-    settings = scoring(db, actor.department_id)
-    # Keep the row alive so usage's snapshot lookup reuses the session identity map.
-    organisation = db.get(m.Organisation, actor.organisation_id)
+    # Keep department and organisation alive in one join so usage's snapshot lookup reuses the session identity map.
+    department, organisation = db.execute(select(m.Department, m.Organisation)
+        .join(m.Organisation, m.Organisation.id == m.Department.organisation_id)
+        .where(m.Department.id == actor.department_id)).one()
+    settings = s.GenerationOptions.model_validate(department.generation_defaults or {}).scoring
     week_start = organisation.week_start
     rows = list(db.scalars(query.order_by(m.StaffWish.first_day, m.StaffWish.created_at, m.StaffWish.seq).limit(2001)))
     partial = len(rows) > 2000
@@ -328,11 +331,15 @@ def list_wishes(db, actor, start: date | None, end: date | None, person_id: str 
     people = {person_id} if person_id else {w.person_id for w in rows}
     # Days of submitted (or later) rotas: wishes there are settled and the screen offers no change.
     workspace = scoped(db, m.Workspace, workspace_id, actor) if workspace_id else None
-    closed = db.execute(select(m.Workspace.starts_on, m.Workspace.ends_on, m.Workspace.status, m.Workspace.name, m.Workspace.id).where(
+    closed = db.execute(select(m.Workspace.starts_on, m.Workspace.ends_on, m.Workspace.status, m.Workspace.name,
+                               m.Workspace.id, m.Workspace.base_publication_id).where(
         m.Workspace.department_id == actor.department_id, m.Workspace.archived_at.is_(None),
         m.Workspace.status.in_(SETTLED))).all()
     settled = [row for row in closed if start and end and row.starts_on < end and row.ends_on > start]
-    names = rota_names(db, actor.roles, actor.person_id, {row.id: row.name for row in settled})
+    amendment_labels = {row.id: row.name for row in settled if row.base_publication_id is not None}
+    swap_names = rota_names(db, actor.roles, actor.person_id, amendment_labels) if amendment_labels else {}
+    names = {row.id: swap_names.get(row.id, neutral_rota_name(row.name)) for row in settled}
+    standing_ids = [w.id for w in rows if w.repeat]
     return {"wishes": [{**wish_record(w, actor), "locked": any(a <= (date.fromisoformat(w.repeat['ends_on']) if w.repeat and w.repeat.get('ends_on') else
                     date.max if w.repeat else w.last_day) and w.first_day < b and
                     (not w.repeat or status in ('submitted', 'approved')) for a, b, status, *_ in closed)} for w in rows],
@@ -340,8 +347,8 @@ def list_wishes(db, actor, start: date | None, end: date | None, person_id: str 
             # same overlap `locked` refuses (a rota's ends_on is exclusive).
             "settled": [{"name": names[row.id], "starts_on": row.starts_on.isoformat(), "ends_on": row.ends_on.isoformat()}
                         for row in settled],
-            "overrides": [record(o) for o in db.scalars(select(m.WishOverride).where(
-                m.WishOverride.wish_id.in_([w.id for w in rows])))],
+            "overrides": ([record(o) for o in db.scalars(select(m.WishOverride).where(
+                m.WishOverride.wish_id.in_(standing_ids)))] if standing_ids else []),
             "budget_points": settings.wish_budget_points, "period": settings.wish_period, "week_start": week_start,
             "max_points": MAX_POINTS, "partial": partial,
             "type_settings": s.WishSettings.model_validate(
@@ -349,8 +356,10 @@ def list_wishes(db, actor, start: date | None, end: date | None, person_id: str 
             "usage": usage(db, actor.department_id, person_id, start, end, settings, week_start, workspace) if person_id and start and end else [],
             "multipliers": multipliers(db, actor.department_id, people, settings),
             # Staff have no catalogue access: the duty types a wish can name travel with the list.
-            "duty_types": [{"id": t.id, "name": t.name} for t in db.scalars(select(m.AssignmentType).where(
-                m.AssignmentType.department_id == actor.department_id, m.AssignmentType.active.is_(True)).order_by(m.AssignmentType.name))]}
+            "duty_types": [{"id": tid, "name": tname} for tid, tname in db.execute(select(
+                m.AssignmentType.id, m.AssignmentType.name).where(
+                m.AssignmentType.department_id == actor.department_id,
+                m.AssignmentType.active.is_(True)).order_by(m.AssignmentType.name)).all()]}
 
 
 def usage(db, department_id, person_id, start: date, end: date, settings, week_start, workspace=None):
@@ -394,6 +403,100 @@ def multipliers(db, department_id, people, settings, before=None):
     return out
 
 
+def _own_publication_wishes(db, workspace):
+    """Read a published/superseded workspace's own issued wishes without loading full snapshot/validation blobs.
+
+    Returns `(found, wishes)` where `wishes` is `None` for a legacy publication whose snapshot predates wishes.
+    """
+    from apps.api.snapshots import holds_escaped_nul
+    from .schedule import in_force_snapshot
+    P = m.Publication
+    whole = or_(P.effective_until.is_not(None), holds_escaped_nul(db, P.snapshot))
+    row = db.execute(select(P, whole, case((~whole, P.snapshot['wishes']))).where(
+        P.workspace_id == workspace.id, P.department_id == workspace.department_id
+    ).options(defer(P.snapshot), defer(P.validation))).first()
+    if row is None:
+        return False, None
+    pub, opens, wishes = row
+    if opens:
+        if 'snapshot' in inspect(pub).unloaded:
+            db.scalars(select(P).where(
+                P.id == pub.id, P.department_id == workspace.department_id
+            ).options(defer(P.validation))).all()
+        if not isinstance(pub.snapshot, dict) or not isinstance(pub.snapshot.get('wishes'), list):
+            return True, None
+        wishes = in_force_snapshot(db, pub).get('wishes')
+        return True, wishes if isinstance(wishes, list) else None
+    return True, wishes if isinstance(wishes, list) else None
+
+
+def _issued_reservations(db, department_ids, lo, hi, base_id, replaces_id, replaces_on):
+    """Each rota in force in [lo, hi) with the wishes it reserves, without opening whole snapshots.
+
+    A rota a later one cuts short settles its wishes again from its own duties, so it needs the whole snapshot, as does
+    one PostgreSQL cannot look inside. Those are opened together, in one query."""
+    from apps.api.snapshots import holds_escaped_nul
+    from .schedule import current_publications, in_force_snapshot, until
+    P = m.Publication
+    departments = list(department_ids)
+    whole = or_(P.effective_until.is_not(None), holds_escaped_nul(db, P.snapshot))
+    query = current_publications(db, departments, lo, hi, light=True, as_query=True)
+    if base_id:
+        query = query.where(P.id != base_id)
+    if replaces_id:
+        whole = or_(whole, P.id == replaces_id)
+    rows = db.execute(query.add_columns(whole, case((~whole, P.snapshot['wishes'])))).all()
+    if unopened := [pub.id for pub, opens, _ in rows if opens and 'snapshot' in inspect(pub).unloaded]:
+        db.scalars(select(P).where(
+            P.id.in_(unopened), P.department_id.in_(departments)
+        ).options(defer(P.validation))).all()
+    reservations = []
+    for pub, opens, wishes in rows:
+        if replaces_id and pub.id == replaces_id:
+            pub = SimpleNamespace(id=pub.id, snapshot=pub.snapshot, department_id=pub.department_id,
+                starts_on=pub.starts_on, ends_on=pub.ends_on, effective_until=min(until(pub), replaces_on),
+                created_at=pub.created_at)
+        if opens:
+            reserved = (in_force_snapshot(db, pub).get('wishes')
+                        if isinstance(pub.snapshot, dict) and isinstance(pub.snapshot.get('wishes'), list) else None)
+        else:
+            reserved = wishes
+        reservations.append((pub, reserved if isinstance(reserved, list) else []))
+    return reservations
+
+
+def _settled_workspace_reservations(db, department_ids, lo, hi):
+    """Submitted or approved rotas in [lo, hi) that recorded their wish reservation, without loading full blobs."""
+    from apps.api.snapshots import holds_escaped_nul
+    W, P = m.Workspace, m.Publication
+    departments = list(department_ids)
+    is_pg = db.get_bind().dialect.name == 'postgresql'
+    has_nul = and_(W.validation.is_not(None), holds_escaped_nul(db, W.validation)) if is_pg else false()
+    wishes_col = case((~has_nul, W.validation['wishes'])) if is_pg else W.validation['wishes']
+    rows = db.execute(select(
+        W.id, W.starts_on, W.ends_on, W.submitted_at, W.created_at, has_nul, wishes_col,
+    ).outerjoin(P, P.workspace_id == W.id).where(
+        W.department_id.in_(departments), W.archived_at.is_(None),
+        W.status.in_(SETTLED), P.id.is_(None), W.starts_on < hi, W.ends_on > lo,
+    )).all()
+    fallback = {}
+    if nul_ids := [wid for wid, *_rest, opens, _ in rows if opens]:
+        fallback = dict(db.execute(select(W.id, W.validation).where(
+            W.id.in_(nul_ids), W.department_id.in_(departments),
+        )).all())
+    reservations = []
+    for wid, starts_on, ends_on, submitted_at, created_at, opens, wishes in rows:
+        if opens:
+            validation = fallback.get(wid)
+            wishes = validation.get('wishes') if isinstance(validation, dict) else None
+        if not isinstance(wishes, list):
+            continue  # shortcut: older checks expand live until revalidation records their allocation.
+        reservations.append((SimpleNamespace(
+            starts_on=starts_on, ends_on=ends_on, effective_until=None,
+            created_at=submitted_at or created_at), wishes))
+    return reservations
+
+
 def snapshot_wishes(db, department_ids, workspace, until=None, *, wish_debt_cap=None, person_id=None, report=None,
                     scoring_settings=None):
     """The only standing expansion and budget allocation point, shared by all evaluators and usage.
@@ -407,12 +510,11 @@ def snapshot_wishes(db, department_ids, workspace, until=None, *, wish_debt_cap=
     # Published preferences are evidence, even after their standing defaults are edited or withdrawn.
     legacy = False
     if getattr(workspace, 'status', None) in ('published', 'superseded') and report is None:
-        publication = db.scalar(select(m.Publication).where(m.Publication.workspace_id == workspace.id))
-        if publication and 'wishes' in publication.snapshot:
-            from .schedule import in_force_snapshot
-            return [dict(w) for w in in_force_snapshot(db, publication)['wishes'] if w['first_day'] < end.isoformat()
+        found, own_wishes = _own_publication_wishes(db, workspace)
+        if own_wishes is not None:
+            return [dict(w) for w in own_wishes if w['first_day'] < end.isoformat()
                     and w['last_day'] >= workspace.starts_on.isoformat()]
-        legacy = publication is not None
+        legacy = found
     department = db.get(m.Department, workspace.department_id)
     settings = scoring_settings if scoring_settings is not None else scoring(db, workspace.department_id)
     if wish_debt_cap is not None:
@@ -480,28 +582,13 @@ def snapshot_wishes(db, department_ids, workspace, until=None, *, wish_debt_cap=
     candidates = defaultdict(list)
     frozen_keys, frozen_output_ids, closed_days = set(), set(), set()
     # Reserve settled charges once; edits elsewhere cannot fund or reclaim occurrences on closed days.
-    from .schedule import current_publications, in_force_snapshot, until as publication_until
-    reservations = current_publications(db, department_ids, lo, hi)
-    for settled in db.scalars(select(m.Workspace).outerjoin(m.Publication,
-            m.Publication.workspace_id == m.Workspace.id).where(
-            m.Workspace.department_id.in_(department_ids), m.Workspace.archived_at.is_(None),
-            m.Workspace.status.in_(SETTLED), m.Publication.id.is_(None),
-            m.Workspace.starts_on < hi, m.Workspace.ends_on > lo)):
-        if settled.validation is None or 'wishes' not in settled.validation:
-            continue  # shortcut: older checks expand live until revalidation records their allocation.
-        reservations.append(SimpleNamespace(id=None, snapshot=settled.validation,
-            starts_on=settled.starts_on, ends_on=settled.ends_on, effective_until=None,
-            created_at=settled.submitted_at or settled.created_at))
-    for publication in reservations:
-        if base_id and publication.id == base_id:
-            continue
-        if replaces_id and publication.id == replaces_id:
-            publication = SimpleNamespace(id=publication.id, snapshot=publication.snapshot,
-                department_id=publication.department_id, starts_on=publication.starts_on, ends_on=publication.ends_on,
-                effective_until=min(publication_until(publication), replaces_on), created_at=publication.created_at)
+    from .schedule import until as publication_until
+    reservations = _issued_reservations(db, department_ids, lo, hi, base_id, replaces_id, replaces_on)
+    reservations.extend(_settled_workspace_reservations(db, department_ids, lo, hi))
+    for publication, reserved in reservations:
         first, last = max(lo, publication.starts_on), min(hi, publication_until(publication))
         closed_days.update(first + timedelta(days=i) for i in range((last - first).days))
-        for wish in in_force_snapshot(db, publication).get('wishes', []):
+        for wish in reserved:
             if person_id and wish['person_id'] != person_id:
                 continue
             wish_first = max(first, date.fromisoformat(wish['first_day']))

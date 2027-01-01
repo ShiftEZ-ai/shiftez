@@ -815,17 +815,28 @@ def assignment_reply_available(db, command, *, workspace=None, row=None, service
     if command.kind != 'shift.update':
         return False
     value = s.ShiftEdit.model_validate(command.payload)
+    # Only admission lacks a workspace. Its heartbeat is cached for this transaction, never for the writer.
+    if workspace is None and not background_checks_available(db):
+        return False
     if row is None:
         row = db.execute(select(
             m.Shift.workspace_id, m.Shift.type_revision, m.Shift.assignment_type_id,
             m.Shift.location_id, m.Shift.start, m.Shift.end, m.Shift.attributes,
         ).where(m.Shift.id == value.shift_id)).first()
+    revision = (select(m.AssignmentType.revision).where(m.AssignmentType.id == value.assignment_type_id)
+                if assignment_type is None else None)
     if workspace is None:
-        workspace = db.execute(select(m.Workspace.id, m.Workspace.base_publication_id)
-                               .where(m.Workspace.id == value.workspace_id)).first()
-    typ_revision = (assignment_type.revision if assignment_type is not None
-                    else db.scalar(select(m.AssignmentType.revision).where(m.AssignmentType.id == value.assignment_type_id)))
-    if not (row and workspace and typ_revision is not None and row.workspace_id == workspace.id
+        # Read the workspace and type together so structural edits cost no extra round trip.
+        query = select(m.Workspace.id, m.Workspace.base_publication_id).where(m.Workspace.id == value.workspace_id)
+        if revision is not None:
+            query = query.add_columns(revision.scalar_subquery().label('type_revision'))
+        workspace = db.execute(query).first()
+        if workspace is None:
+            return False
+        typ_revision = workspace.type_revision if revision is not None else assignment_type.revision
+    else:
+        typ_revision = db.scalar(revision) if revision is not None else assignment_type.revision
+    if not (row and typ_revision is not None and row.workspace_id == workspace.id
             and not workspace.base_publication_id and typ_revision == row.type_revision
             and value.assignment_type_id == row.assignment_type_id
             and row.location_id == value.location_id and aware(row.start) == value.start and aware(row.end) == value.end

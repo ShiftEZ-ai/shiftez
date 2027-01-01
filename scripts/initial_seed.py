@@ -13,6 +13,7 @@ import json
 import os
 from pathlib import Path
 import sys
+from types import SimpleNamespace
 from typing import Literal
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -33,6 +34,7 @@ except ImportError:  # The released image can run this operator bundle mounted a
     import system_command
 
 SEEDS = Path(__file__).resolve().parent / "seeds"
+SEED_AUDIT_ACTION = "installation.seed"
 
 
 class SeedRecord(s.Schema):
@@ -88,7 +90,7 @@ def load(engine, settings, version, reason):
     checksum = hashlib.sha256(raw).hexdigest()
     with transaction(engine, write=True) as db:
         require_current_schema(db)
-        applied = db.scalar(select(m.AuditEvent).where(m.AuditEvent.action == "installation.seed"))
+        applied = db.scalar(select(m.AuditEvent).where(m.AuditEvent.action == SEED_AUDIT_ACTION))
         if applied:
             if applied.detail.get("version") != version or applied.detail.get("sha256") != checksum:
                 raise RuntimeError("Refusing a different seed on an initialized installation")
@@ -146,8 +148,16 @@ def load(engine, settings, version, reason):
             system_command.apply(db, identity, department, [{"kind": "rule.propose",
                                  "payload": {**payload, "reason": reason}}], correlation, settings)
         detail = {"version": version, "sha256": checksum, "counts": {"catalogues": len(seed.catalogues), "rule_templates": len(seed.rules)}}
-        db.add(m.AuditEvent(department_id=department.id, actor_id=identity.id, action="installation.seed",
-                            target_id=department.id, reason=reason, detail=detail, correlation_id=correlation))
+        evidence = dict(target_id=department.id, reason=reason, detail=detail, correlation_id=correlation)
+        # Only a mounted kit can outpace the image's action catalogue and recorder.
+        mounted = Path(__file__).resolve().parent != MIGRATIONS.parent / "scripts"
+        if mounted and SEED_AUDIT_ACTION not in getattr(s, "AUDIT_ACTION_CATALOGUE", {}):
+            db.add(m.AuditEvent(department_id=department.id, actor_id=identity.id, action=SEED_AUDIT_ACTION, **evidence))
+        else:
+            from apps.api.services.audit_log import record_event
+
+            actor = SimpleNamespace(identity_id=identity.id, department_id=department.id, organisation_id=org.id)
+            record_event(db, actor, SEED_AUDIT_ACTION, target_type="department", **evidence)
         return {"status": "applied", "department_id": department.id, **detail}
 
 

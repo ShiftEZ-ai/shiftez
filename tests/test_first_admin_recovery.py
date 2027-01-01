@@ -13,11 +13,11 @@ from apps.api import models as m
 from apps.api.auth import Actor, _session_roles
 from apps.api.db import make_engine, transaction
 from apps.api.errors import Problem
-from apps.api.services import access, accounts
+from apps.api.services import access, accounts, audit_log
 from apps.api.services.independence import today
 from apps.api.settings import Settings
 from packages.contracts import schemas as s
-from scripts import manage
+from scripts import manage, system_command
 
 
 @pytest.fixture(scope="module")
@@ -215,6 +215,44 @@ def assert_recovery_recorded(installation, output, reason="Replace unusable setu
         assert event.reason == reason
         assert event.detail == {"link_id": latest.id, "maintenance": True}
         assert replacement.rsplit("/", 1)[1] not in json.dumps(event.detail)
+
+
+@pytest.mark.parametrize("action", ["installation.bootstrap", "account.resend"])
+def test_first_admin_events_keep_only_verified_setup_evidence(installation, action):
+    output = installation.reissue("replacement")
+    assert_recovery_recorded(installation, output)
+    with transaction(installation.engine) as db:
+        event = db.scalars(select(m.AuditEvent).where(m.AuditEvent.action == action)).one()
+        actor = db.get(m.Identity, event.actor_id)
+        assert actor.disabled and actor.issuer == system_command.MAINTENANCE_ISSUER
+        assert actor.subject == system_command.MAINTENANCE_SUBJECT
+        assert event.department_id == installation.department_id
+        assert event.organisation_id == installation.organisation_id
+        assert (event.target_type, event.target_id) == ("account", installation.first_admin_id)
+        assert (event.outcome, event.schema_version) == ("success", 1)
+        assert event.correlation_id and event.request_id == event.trace_id == event.correlation_id
+        assert event.ip_address is event.user_agent is event.support_grant_id is event.impersonator_id is None
+        assert event.before_summary is event.after_summary is None
+        invite = db.scalars(select(m.AuditEvent).where(m.AuditEvent.action == "account.invite")).one()
+        if action == "installation.bootstrap":
+            assert event.correlation_id == invite.correlation_id
+            assert event.reason == "Initialize test installation"
+            assert event.detail == {
+                "receipt_id": invite.detail["receipt_id"], "link_id": installation.original_link_id, "maintenance": True,
+            }
+        else:
+            assert event.correlation_id != invite.correlation_id
+
+
+def test_recovery_audit_failure_preserves_original_invitation(installation, monkeypatch):
+    def refuse_event(db, actor, action, **kwargs):
+        assert action == "account.resend"
+        raise RuntimeError("Cannot record replacement")
+
+    monkeypatch.setattr(audit_log, "record_event", refuse_event)
+    with pytest.raises(RuntimeError, match="Cannot record replacement"):
+        installation.reissue("failed")
+    assert_recovery_unchanged(installation, "failed")
 
 
 def assert_in_app_resend_succeeded(installation, result, link_url):

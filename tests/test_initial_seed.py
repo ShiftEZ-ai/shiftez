@@ -1,5 +1,6 @@
 """Explicit configuration bootstrap, safe repeats and atomic refusal; no operational data."""
 from datetime import date
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -46,15 +47,22 @@ def count(db, model):
     return db.scalar(select(func.count()).select_from(model))
 
 
-def test_mounted_seed_bundle_retains_a_predecessor_runtimes_defaults(installation, monkeypatch):
+def test_mounted_seed_bundle_retains_a_predecessor_runtimes_defaults(installation, monkeypatch, tmp_path):
     engine, settings = installation
-    monkeypatch.delattr(m, "InstallationSetting")
-    monkeypatch.delattr(initial_seed.deployment_settings, "new_department_timezone")
-    monkeypatch.delattr(initial_seed.deployment_settings, "new_department_session_limits")
     # Execute the mounted script anew: an unconditional import would fail before load can run.
-    bundle = runpy.run_path(str(ROOT / "scripts/initial_seed.py"))
-    monkeypatch.setitem(bundle["load"].__globals__, "SEEDS", initial_seed.SEEDS)
-    result = bundle["load"](engine, settings, 1, REASON)
+    kit_script = tmp_path / "kit" / "initial_seed.py"
+    kit_script.parent.mkdir()
+    shutil.copyfile(ROOT / "scripts/initial_seed.py", kit_script)
+    with monkeypatch.context() as predecessor:
+        predecessor.delattr(m, "InstallationSetting")
+        predecessor.delattr(initial_seed.deployment_settings, "new_department_timezone")
+        predecessor.delattr(initial_seed.deployment_settings, "new_department_session_limits")
+        predecessor.delitem(initial_seed.s.AUDIT_ACTION_CATALOGUE, "installation.seed")
+        predecessor.setattr(sys, "path", sys.path.copy())
+        bundle = runpy.run_path(str(kit_script))
+        predecessor.setitem(bundle["load"].__globals__, "SEEDS", initial_seed.SEEDS)
+        result = bundle["load"](engine, settings, 1, REASON)
+    assert initial_seed.load(engine, settings, 1, REASON) == {**result, "status": "already_applied"}
     with transaction(engine) as db:
         department = db.get(m.Department, result["department_id"])
         assert db.get(m.Organisation, department.organisation_id).timezone == "Etc/GMT-2"
@@ -62,6 +70,42 @@ def test_mounted_seed_bundle_retains_a_predecessor_runtimes_defaults(installatio
             m.Department.__table__.c.session_idle_minutes.default.arg,
             m.Department.__table__.c.session_max_hours.default.arg)
         assert count(db, m.AuditEvent) == result["counts"]["catalogues"] + result["counts"]["rule_templates"] + 1
+        marker = db.scalars(select(m.AuditEvent).where(m.AuditEvent.action == "installation.seed")).one()
+        assert marker.schema_version is None and marker.organisation_id is None
+
+
+def test_seed_audits_department_and_exact_configuration_evidence(installation, synthetic_initial_seed):
+    engine, settings = installation
+    raw = (synthetic_initial_seed / "production-v1.json").read_bytes()
+    seed = json.loads(raw)
+    result = initial_seed.load(engine, settings, 1, REASON)
+    with transaction(engine) as db:
+        event = db.scalars(select(m.AuditEvent).where(m.AuditEvent.action == "installation.seed")).one()
+        actor = db.scalars(select(m.Identity)).one()
+        department = db.scalars(select(m.Department)).one()
+        assert actor.disabled and event.actor_id == actor.id
+        assert event.department_id == department.id and event.organisation_id == department.organisation_id
+        assert (event.target_type, event.target_id) == ("department", department.id)
+        assert (event.outcome, event.schema_version) == ("success", 1)
+        assert event.request_id == event.trace_id == event.correlation_id == "initial-seed-v1"
+        assert event.ip_address is event.user_agent is event.support_grant_id is event.impersonator_id is None
+        assert event.before_summary is event.after_summary is None
+        assert event.reason == REASON
+        assert event.detail == {
+            "version": 1, "sha256": hashlib.sha256(raw).hexdigest(),
+            "counts": {"catalogues": len(seed["catalogues"]), "rule_templates": len(seed["rules"])},
+        }
+        assert result == {"status": "applied", "department_id": department.id, **event.detail}
+
+
+def test_unregistered_seed_action_fails_closed_in_current_image(installation, monkeypatch):
+    engine, settings = installation
+    monkeypatch.delitem(initial_seed.s.AUDIT_ACTION_CATALOGUE, "installation.seed")
+    with pytest.raises(ValueError, match="Register 'installation.seed'"):
+        initial_seed.load(engine, settings, 1, REASON)
+    with transaction(engine) as db:
+        for model in (m.Organisation, m.Department, m.Identity, m.Policy, m.AuditEvent, m.CommandReceipt):
+            assert count(db, model) == 0, model.__name__
 
 
 def test_seed_without_a_timezone_inherits_the_installation_default(installation, synthetic_initial_seed, monkeypatch):

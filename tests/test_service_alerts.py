@@ -4,12 +4,14 @@ import json
 import logging
 from pathlib import Path
 
+import pytest
 from sqlalchemy import select
 import yaml
 
 from apps.api import models as m
 from apps.api.auth import authenticate
 from apps.api.db import transaction
+from apps.api.errors import Problem
 from apps.api.services import monitors
 from packages.contracts import schemas as s
 from .test_monitor_events import EVENTS, REASON, configure, external, post
@@ -47,6 +49,28 @@ def test_rule_catalogue_routes_to_bounded_sources_and_runbooks():
         body = notification(labels={'alertname': rule['alert'], **rule['labels']})
         _, source, state, _ = monitors.parse_payload(json.dumps(body))
         assert (source, state) == ('slo:' + rule['alert'], 'down')
+
+
+def test_generic_monitor_preserves_provider_truncation_metadata():
+    event = {'truncatedAlerts': 0, 'source': 'synthetic', 'state': 'down'}
+    parsed = monitors.parse_payload(json.dumps(event))
+    assert parsed[:3] == (event, 'synthetic', 'down')
+    assert monitors.parse_payload(json.dumps(event, sort_keys=True)) == parsed
+
+
+def test_generic_fields_cannot_bypass_service_alert_validation():
+    generic = {'source': 'synthetic', 'state': 'down'}
+    for event in (
+        {**generic, 'source': 'slo:ShiftEZApiErrors', 'truncatedAlerts': 0},
+        {**generic, 'alerts': [], 'truncatedAlerts': 0},
+        {**generic, 'alerts': [], 'version': '4'},
+        {**generic, 'groupKey': PRIVATE, 'version': '4'},
+        {**generic, **notification(), 'truncatedAlerts': 1},
+        {**generic, **notification(), 'version': '5'},
+    ):
+        with pytest.raises(Problem) as error:
+            monitors.parse_payload(json.dumps(event))
+        assert (error.value.status, error.value.code) == (422, 'MONITOR_EVENT_INVALID')
 
 
 def test_service_alert_lifecycle_deduplicates_and_discards_private_evidence(h, caplog):

@@ -7,7 +7,7 @@ groups:
             absent(up{job="shiftez-api"})
             or up{job="shiftez-api"} == 0
             or (up{job="shiftez-api"} unless on(job,instance) http_requests_total{job="shiftez-api"})
-            or (up{job="shiftez-api"} unless on(job,instance) http_request_duration_seconds_bucket{job="shiftez-api",le="1"})
+            or (up{job="shiftez-api"} unless on(job,instance) http_request_duration_seconds_bucket{job="shiftez-api",le=~"1|1[.]0"})
             or (up{job="shiftez-api"} unless on(job,instance) http_request_duration_seconds_bucket{job="shiftez-api",le="+Inf"})
             or (up{job="shiftez-api"} unless on(job,instance) db_pool_utilization{job="shiftez-api"})
           ) > 0
@@ -24,7 +24,7 @@ groups:
         annotations: {runbook: 'infra/service/runbook.md#api'}
       - alert: ShiftEZApiSlow
         expr: |
-          sum(rate(http_request_duration_seconds_bucket{job="shiftez-api",route=~"/api/.*",le="1"}[5m]))
+          sum(rate(http_request_duration_seconds_bucket{job="shiftez-api",route=~"/api/.*",le=~"1|1[.]0"}[5m]))
           / sum(rate(http_request_duration_seconds_bucket{job="shiftez-api",route=~"/api/.*",le="+Inf"}[5m])) < 0.95
           and sum(increase(http_request_duration_seconds_bucket{job="shiftez-api",route=~"/api/.*",le="+Inf"}[5m])) >= 100
         for: 5m

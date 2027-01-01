@@ -117,6 +117,36 @@ tests:
       - expr: 'ALERTS{alertname=~".*(Unknown|Missing)"}'
         eval_time: 15m
         exp_samples: []
+  # Prometheus 3 normalizes the one-second bucket to "1.0" on ingestion.
+  - interval: 1m
+    input_series:
+      - series: 'up{job="shiftez-api"}'
+        values: '1+0x22'
+      - series: 'http_requests_total{job="shiftez-api",route="/api/example",status_class="2xx"}'
+        values: '0+100x22'
+      - series: 'db_pool_utilization{job="shiftez-api",pool="default"}'
+        values: '0.5+0x22'
+      - series: 'http_request_duration_seconds_bucket{job="shiftez-api",route="/api/example",le="1.0"}'
+        values: '0+90x10 1000+100x11'
+      - series: 'http_request_duration_seconds_bucket{job="shiftez-api",route="/api/example",le="+Inf"}'
+        values: '0+100x15 stale'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: ShiftEZApiTelemetryMissing
+        exp_alerts: []
+      - eval_time: 10m
+        alertname: ShiftEZApiSlow
+        exp_alerts:
+          - exp_labels: {service: shiftez, severity: ticket}
+            exp_annotations: {runbook: 'infra/service/runbook.md#api'}
+      - eval_time: 15m
+        alertname: ShiftEZApiSlow
+        exp_alerts: []
+      - eval_time: 22m
+        alertname: ShiftEZApiTelemetryMissing
+        exp_alerts:
+          - exp_labels: {service: shiftez, severity: page}
+            exp_annotations: {runbook: 'infra/service/runbook.md#telemetry'}
   - interval: 1m
     input_series:
       - series: 'up{job="shiftez-ready"}'

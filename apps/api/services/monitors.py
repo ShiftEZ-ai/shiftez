@@ -90,8 +90,10 @@ def parse_payload(raw):
     try:
         payload = json.loads(raw, parse_constant=invalid_constant)
         require(isinstance(payload, dict), "MONITOR_EVENT_INVALID", "A JSON monitor event is required")
-        if "truncatedAlerts" in payload or ("groupKey" in payload and "version" in payload) or (
-                "alerts" in payload and payload.get("version") == "4"):
+        # A provider may report truncatedAlerts alone as ordinary monitor evidence.
+        if (("truncatedAlerts" in payload and payload.keys() & {"alerts", "groupKey", "version"})
+                or ("groupKey" in payload and "version" in payload)
+                or ("alerts" in payload and payload.get("version") == "4")):
             payload = _service_alert(payload)
             source, state, event_id = payload["source"], payload["state"], payload["event_id"]
         elif "monitor_status" in payload and not ("source" in payload and "state" in payload):

@@ -113,7 +113,8 @@ from .request_leave_provenance import UNAVAILABLE_SAFE_MESSAGE, UNRESOLVED_SAFE_
 # 138: remembered qualifications distinguish regular and extra-cover duty revisions (#6243).
 # 150: check lead nominations and handovers in each attendee's booked mode (#6256).
 # 153: quota windows include earlier shared drafts beyond the direct context (#6090).
-ENGINE_VERSION = "manual-core-153"
+# 154: verify weekly and ranked supervision against the actual bookings (#6254).
+ENGINE_VERSION = "manual-core-154"
 STAFFING_RULE_KINDS = frozenset({'minimum_cover', 'maximum_participants'})
 LEAVE_BUFFER_KINDS = frozenset({'approved_leave', 'recorded_leave'})
 OVER_MAXIMUM = {"MAXIMUM_PARTICIPANTS", "SCOPED_PARTICIPANT_LIMIT"}
@@ -190,7 +191,7 @@ def policy_group_tiers(policies):
     return tiers
 
 
-def grouped_rule_findings(findings, policies, *, tiers=None):
+def grouped_rule_findings(findings, policies, *, tiers=None, retained=None, gap_keys=None):
     """One visible rule/person/window issue, retaining every independently checked line."""
     from .rota_summary import issue_key
 
@@ -210,24 +211,46 @@ def grouped_rule_findings(findings, policies, *, tiers=None):
                 ('low', 'medium', 'high', 'critical').index(detail.get('rule_strength') or 'medium'), deficit)
 
     groups, result = {}, []
-    for finding in (observation for finding in findings for observation in
-                    (finding_observations({'findings': [finding]}) if finding['code'] in codes else [finding])):
-        if finding['code'] not in codes or not finding.get('rule_id'):
-            result.append(finding)
-            continue
-        if policies:
-            existing_detail = finding.get('detail') or {}
-            tier = tiers.get((finding['rule_id'], existing_detail.get('line'), existing_detail.get('slot')), 1)
-            if existing_detail.get('rule_tier') != tier:
-                detail = dict(existing_detail)
-                detail['rule_tier'] = tier
-                finding = {**finding, 'detail': detail}
-        # Match the stored/selected issue identity; independently clipped ends remain in the observations.
-        key = issue_key(finding)
-        if key not in groups:
-            groups[key] = []
-            result.append(groups[key])
-        groups[key].append(finding)
+    # A collision must be able to replay the original list in full.
+    verify_gaps = gap_keys is not None and retained is not None and isinstance(findings, list)
+    for row in findings:
+        if (verify_gaps and row['code'] == 'SCOPED_COVERAGE_GAP' and row.get('rule_id')
+                and retained.get(id(row)) is row):
+            # Prove this whole group (including every child key) with the current policies once.
+            # A different primary, tier, missing key or split group takes the ordinary path.
+            if id(row) not in gap_keys:
+                grouped = grouped_rule_findings([row], policies, tiers=tiers)
+                detail = row.get('detail') or {}
+                # Regrouping appends the children last, even for stored JSON in a different field order.
+                ordered = not detail.get('derived_findings') or next(reversed(detail)) == 'derived_findings'
+                unchanged = ordered and materialize_finding_keys(grouped) == [row]
+                gap_keys[id(row)] = issue_key(row) if unchanged else None
+            if key := gap_keys[id(row)]:
+                # Reserve its exact position. On a collision in either order, regroup all observations.
+                if key in groups:
+                    return grouped_rule_findings(findings, policies, tiers=tiers)
+                groups[key] = None
+                result.append(row)
+                continue
+        for finding in (finding_observations({'findings': [row]}) if row['code'] in codes else [row]):
+            if finding['code'] not in codes or not finding.get('rule_id'):
+                result.append(finding)
+                continue
+            if policies:
+                existing_detail = finding.get('detail') or {}
+                tier = tiers.get((finding['rule_id'], existing_detail.get('line'), existing_detail.get('slot')), 1)
+                if existing_detail.get('rule_tier') != tier:
+                    detail = dict(existing_detail)
+                    detail['rule_tier'] = tier
+                    finding = {**finding, 'detail': detail}
+            # Match the stored/selected issue identity; independently clipped ends remain in the observations.
+            key = issue_key(finding)
+            if key not in groups:
+                groups[key] = []
+                result.append(groups[key])
+            elif groups[key] is None:
+                return grouped_rule_findings(findings, policies, tiers=tiers)
+            groups[key].append(finding)
     for n, group in enumerate(result):
         if not isinstance(group, list):
             continue
@@ -238,14 +261,15 @@ def grouped_rule_findings(findings, policies, *, tiers=None):
     return result
 
 
-def checked_findings(findings, data, *, retained=None):
+def checked_findings(findings, data, *, retained=None, gap_keys=None):
     """The findings a check returns, grouped and with their published `finding_key`.
 
     Whole, partial and quota checks all return through here. Grouping alone also reads stored checks, which it must
     not rewrite.
     """
     return materialize_finding_keys(
-        grouped_rule_findings(findings, data['policies'], tiers=data.get('_policy_group_tiers')),
+        grouped_rule_findings(findings, data['policies'], tiers=data.get('_policy_group_tiers'),
+                              retained=retained, gap_keys=gap_keys),
         retained=retained)
 
 
@@ -2154,6 +2178,20 @@ def week_parts(data, policy, entries):
     return sorted(rows, key=lambda row: (row[2], row[3])) if split else entries
 
 
+def _matching_people(data, scope):
+    """Share the necessary names, never the dated answer, between policy and restriction checks."""
+    cache = data.policy_meta if type(data) is EvaluationSnapshot else data.get('_policy_applies_cache')
+    if cache is None:
+        return named_people(scope)
+    key = 'named_people', id(scope)
+    entry = cache.get(key)
+    if entry is None or entry[0] is not scope:
+        entry = scope, named_people(scope)
+        if len(cache) < _EVAL_CACHE_LIMIT:
+            cache[key] = entry
+    return entry[1]
+
+
 def policy_applies(data, policy, person_id, shift, a, b):
     day = None
     if shift is not None and COUNTED in shift:
@@ -2177,9 +2215,11 @@ def policy_applies(data, policy, person_id, shift, a, b):
     if day is not None:
         sid = sid, day
     key = (sid, a, b, person_id is None) if entry[1] else (sid, a, b, person_id)
-    if key not in entry[2]:
-        entry[2][key] = _policy_applies(data, policy, person_id, shift, a, b)
-    return entry[2][key]
+    answers = entry[2]
+    answer = answers.get(key)
+    if answer is None:
+        answer = answers[key] = _policy_applies(data, policy, person_id, shift, a, b)
+    return answer
 
 
 def cross_department_workload_policy(data, policy):
@@ -2215,20 +2255,21 @@ def workload_focal_entries(data, policy, person_id, entries, focus, *, matcher=N
 def _policy_applies(data, policy, person_id, shift, a, b):
     if policy["status"] != "active":
         return False
-    if setup_excludes(data, policy, shift):
-        return False
+    scope = policy["definition"]["scope"]
     if person_id is not None:
-        named = named_people(policy["definition"]["scope"])
+        named = _matching_people(data, scope)
         if named is not None and person_id not in named:
             return False
-    if not within_dates(policy, a, b, data["organisation"]["timezone"]):
+    if setup_excludes(data, policy, shift):
+        return False
+    zone = data["organisation"]["timezone"]
+    if not within_dates(policy, a, b, zone):
         return False
     department = type_department(data, shift)
     if department is None or policy["department_id"] != department:
         return False
-    scope = policy["definition"]["scope"]
-    a = max(a, _midnight(policy['starts_on'], data['organisation']['timezone'])) if policy.get('starts_on') else a
-    b = min(b, _midnight(policy['ends_on'], data['organisation']['timezone'])) if policy.get('ends_on') else b
+    a = max(a, _midnight(policy['starts_on'], zone)) if policy.get('starts_on') else a
+    b = min(b, _midnight(policy['ends_on'], zone)) if policy.get('ends_on') else b
     rule = policy.get('definition', {}).get('rule')
     if policy.get('_outrank_whole_window') and shift is not None and isinstance(rule, dict):
         window = outrank_window(data, rule, a, b)
@@ -2237,9 +2278,17 @@ def _policy_applies(data, policy, person_id, shift, a, b):
     return scope_applies(data, scope, person_id, shift, a, b)
 
 
+def _scope_services(scope):
+    selected = scope.get('service_ids') or ((scope['service_id'],) if scope.get('service_id') else ())
+    return frozenset(selected) if selected else None
+
+
+def _services_match(selected, shift):
+    return not selected or not selected.isdisjoint(shift['service_ids'])
+
+
 def service_scope_matches(scope, shift):
-    selected = scope.get('service_ids') or ([scope['service_id']] if scope.get('service_id') else [])
-    return not selected or bool(set(selected).intersection(shift['service_ids']))
+    return _services_match(_scope_services(scope), shift)
 
 
 def person_scope_ids(scope):
@@ -2301,36 +2350,37 @@ def session_matches(data, scope, shift):
         mkey = id(scope)
         entry = sm_meta.get(mkey)
         if entry is None or entry[0] is not scope:
+            from .conditions import _reads_only_setup
             tree = scope_tree(scope)
             has_sess = has_session_lines(tree)
-            pure_static = (not has_sess) or _pure_static_session_tree(tree)
-            entry = (scope, tree, has_sess, pure_static, {} if pure_static else None)
+            static = not has_sess or _reads_only_setup(tree)
+            entry = (scope, tree, has_sess, {} if static else None,
+                     scope.get('assignment_type_id'), _scope_services(scope))
             if len(sm_meta) < 4096:
                 sm_meta[mkey] = entry
-        if entry[3] and not ('_date_projection' in shift and shift['_date_projection']):
-            if type(data) is EvaluationSnapshot:
-                s_hit = data.session_sigs.get(id(shift))
-                if s_hit is not None and s_hit[0] is shift:
-                    sig, ancestors = s_hit[1], s_hit[2]
-                else:
-                    ancestors = (tuple(ancestor_ids(data, shift["location_id"]))
-                                 if shift.get("location_id") and data.get("locations") else ())
-                    sig = (shift['assignment_type_id'], tuple(shift['service_ids']), ancestors)
-                    if len(data.session_sigs) < _SCOPE_CACHE_LIMIT:
-                        data.session_sigs[id(shift)] = (shift, sig, ancestors)
+        _, tree, has_sess, sig_cache, type_id, services = entry
+        if sig_cache is not None and not shift.get('_date_projection'):
+            if type_id and type_id != shift['assignment_type_id']:
+                return False
+            if not _services_match(services, shift):
+                return False
+            # Plain views must follow live location parent edits on every lookup.
+            signatures = data.session_sigs if type(data) is EvaluationSnapshot else None
+            s_hit = signatures.get(id(shift)) if signatures is not None else None
+            if s_hit is not None and s_hit[0] is shift:
+                sig, ancestors = s_hit[1], s_hit[2]
             else:
-                # Compute live ancestor chain so in-place or copied location parent edits never return a stale match.
-                ancestors = (tuple(ancestor_ids(data, shift["location_id"]))
-                             if shift.get("location_id") and data.get("locations") else ())
+                # The room itself is an ancestor even when the catalogue is empty.
+                room = shift.get('location_id')
+                ancestors = tuple(ancestor_ids(data, room)) if room and 'locations' in data else ()
                 sig = (shift['assignment_type_id'], tuple(shift['service_ids']), ancestors)
-            sig_cache = entry[4]
+                if signatures is not None and len(signatures) < _SCOPE_CACHE_LIMIT:
+                    signatures[id(shift)] = (shift, sig, ancestors)
             hit = sig_cache.get(sig)
             if hit is not None:
                 return hit
-            res = (service_scope_matches(scope, shift)
-                   and (not scope.get("location_id") or scope["location_id"] in ancestors)
-                   and (not scope.get("assignment_type_id") or scope["assignment_type_id"] == shift["assignment_type_id"])
-                   and (not entry[2] or conditions_match(data, entry[1], None, shift, None, None)))
+            res = ((not scope.get("location_id") or scope["location_id"] in ancestors)
+                   and (not has_sess or conditions_match(data, tree, None, shift, None, None)))
             if len(sig_cache) < 4096:
                 sig_cache[sig] = res
             return res
@@ -2366,21 +2416,31 @@ def scope_intervals(data, scope, person_id, a, b):
     cache = data.get('_scope_interval_cache')
     if cache is None:
         return _scope_intervals(data, scope, person_id, a, b)
-    index = data.get('_scope_membership_index')
-    if index is not None and any(scope.get(field) and not index.get((field, person_id, scope[field]))
-                                 for field in ('programme_id', 'rotation_type_id')):
-        return []
-    # Only immutable solver preparation opts in. The cache belongs to that
-    # snapshot, never to a person, request, database session or later edit.
-    key = (tuple(scope.get('weekdays', range(7))), scope.get('start_time', '00:00'),
-           scope.get('end_time', '24:00'), scope.get('programme_id'), scope.get('rotation_type_id'),
-           person_id if scope.get('programme_id') or scope.get('rotation_type_id') else None, a, b)
-    if key not in cache:
-        result = _scope_intervals(data, scope, person_id, a, b)
-        if len(cache) >= _EVAL_CACHE_LIMIT:
-            return result
+    # Only the immutable snapshot keeps the scope by identity. Equal clocks and memberships
+    # still share one answer even when independently authored scopes select them.
+    meta = data.policy_meta if type(data) is EvaluationSnapshot else None
+    entry = meta.get(('intervals', id(scope))) if meta is not None else None
+    if entry is None or entry[0] is not scope:
+        selection = (tuple(scope.get('weekdays', range(7))), scope.get('start_time', '00:00'),
+                     scope.get('end_time', '24:00'), scope.get('programme_id'), scope.get('rotation_type_id'))
+        if meta is not None and len(meta) < _EVAL_CACHE_LIMIT:
+            meta['intervals', id(scope)] = scope, selection
+    else:
+        selection = entry[1]
+    _, _, _, programme, rotation = selection
+    if programme or rotation:
+        index = data.get('_scope_membership_index')
+        if index is not None and ((programme and not index.get(('programme_id', person_id, programme)))
+                                  or (rotation and not index.get(('rotation_type_id', person_id, rotation)))):
+            return []
+    key = (selection, person_id if programme or rotation else None, a, b)
+    hit = cache.get(key)
+    if hit is not None:
+        return list(hit)
+    result = _scope_intervals(data, scope, person_id, a, b)
+    if len(cache) < _EVAL_CACHE_LIMIT:
         cache[key] = tuple(result)
-    return list(cache[key])
+    return result
 
 
 def _scope_intervals(data, scope, person_id, a, b):
@@ -2673,7 +2733,7 @@ def applicable_restriction_intervals(data, policy, pid, shift, a, b):
     if policy["status"] != "active":
         return
     scope = policy['definition']['scope']
-    named = named_people(scope)
+    named = _matching_people(data, scope)
     if named is not None and pid not in named:
         return
     if shift is not None and setup_excludes(data, policy, shift):
@@ -4976,7 +5036,7 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
              trial_cache=None, workload_hours_cache=None, quota_source=None, quota_goals=False, goal_source=None,
              include_fairness_goals=True, draft_assignment_save=False, _skip_rounds=None, _round_proof=None,
              allocation_round_source=None, apply_round_source=None, _ranked_proof=None, previous_scope=None,
-             session_focus=None, _person_blockers_only=False) -> dict:
+             session_focus=None, _person_blockers_only=False, _placement_gap_keys=None) -> dict:
     """`session_cache`: private to assignment-copy trials on one otherwise immutable snapshot.
     Reuse unchanged sessions' checks; department reports remain fresh.
     Internal decision/score trials may omit cause/hint decoration; all constraint checks still run.
@@ -7158,7 +7218,8 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
         data, data['shifts'], ranked, raw_policies, add, check, proof=_ranked_proof)
     retained_findings = ({id(f): f for f in partial['previous']['findings']}
                          if complete_partial and isinstance(partial['previous'].get('findings'), list) else None)
-    findings = checked_findings(without_replaced_older(findings), data, retained=retained_findings)
+    findings = checked_findings(without_replaced_older(findings), data, retained=retained_findings,
+                                gap_keys=_placement_gap_keys)
     check()
     if '_published_session_checks' in data:
         checked = data['_published_session_checks']

@@ -1906,13 +1906,18 @@ export type DateSetAdjustmentInput = {
   "reason": string;
   "entry_id": string;
   "year": number;
-  "override": DateSetOverride | null;
+  "override": DateSetOverride | DateSetCancellation | null;
 };
 
 export type DateSetCalendarRule = {
   "date_set_id": string;
   "entry_names"?: Array<string>;
   "windows"?: Array<OpeningWindow>;
+};
+
+export type DateSetCancellation = {
+  "year": number;
+  "cancelled": true;
 };
 
 export type DateSetCopyInput = {
@@ -1934,7 +1939,7 @@ export type DateSetEntry = {
   "last_day_of_month"?: boolean;
   "start_year"?: number | null;
   "fixed_duration"?: boolean;
-  "overrides"?: Array<DateSetOverride>;
+  "overrides"?: Array<DateSetOverride | DateSetCancellation>;
 };
 
 export type DateSetEntryDeleteInput = {
@@ -4366,6 +4371,11 @@ export type NamedInput = {
   "description"?: string;
 };
 
+export type NewOrganisationTimezone = {
+  "value": string;
+  "locked": boolean;
+};
+
 export type NotificationAudienceGroup = {
   "reason": "on_rota" | "coordinator" | "approver" | "has_wish";
   "count": number;
@@ -5515,7 +5525,7 @@ export type PlatformOrganisationChanged = {
 export type PlatformOrganisationCreate = {
   "id": string;
   "name": string;
-  "timezone": string;
+  "timezone"?: string;
   "week_start": number;
   "department_name": string;
   "first_admin": PlatformFirstAdmin;
@@ -5539,6 +5549,7 @@ export type PlatformOrganisationEvent = {
 
 export type PlatformOrganisationList = {
   "organisations": Array<PlatformOrganisation>;
+  "creation_timezone": NewOrganisationTimezone;
   "total": number;
   "next_cursor"?: string | null;
 };

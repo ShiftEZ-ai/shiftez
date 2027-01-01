@@ -2964,9 +2964,25 @@ class CalendarOverride(Schema):
         return opening_windows_are_disjoint(value)
 
 
+DateSetYear = Annotated[int, Field(ge=1, le=9999, strict=True)]
+
+
+class DateSetCancellation(Schema):
+    year: DateSetYear
+    cancelled: Literal[True]
+
+    @field_validator('cancelled', mode='before')
+    @classmethod
+    def explicit_cancellation(cls, value):
+        # Literal[True] alone also accepts the number 1.
+        if value is not True:
+            raise ValueError('Cancellation requires the boolean true')
+        return value
+
+
 class DateSetOverride(Schema):
     """The recurrence's native year: Hijri for a Hijri repeat, Gregorian otherwise."""
-    year: int = Field(ge=1, le=9999, strict=True)
+    year: DateSetYear
     first_day: date
     last_day: date
 
@@ -2975,6 +2991,9 @@ class DateSetOverride(Schema):
         if self.last_day < self.first_day:
             raise ValueError('The last day must be on or after the first day')
         return self
+
+
+DateSetYearOverride = DateSetOverride | DateSetCancellation
 
 
 class DateSetEntry(Schema):
@@ -2986,7 +3005,7 @@ class DateSetEntry(Schema):
     last_day_of_month: bool = False
     start_year: int | None = Field(default=None, ge=1, le=9999, strict=True)
     fixed_duration: bool = False
-    overrides: list[DateSetOverride] = Field(default_factory=list, max_length=500)
+    overrides: list[DateSetYearOverride] = Field(default_factory=list, max_length=500)
 
     @model_validator(mode='after')
     def valid_dates(self):
@@ -3027,8 +3046,8 @@ class DateSetEntryDeleteInput(DateSetDeleteInput):
 
 
 class DateSetAdjustmentInput(DateSetEntryDeleteInput):
-    year: int = Field(ge=1, le=9999, strict=True)
-    override: DateSetOverride | None
+    year: DateSetYear
+    override: DateSetYearOverride | None
 
     @model_validator(mode='after')
     def same_year(self):
@@ -10096,16 +10115,32 @@ class PlatformFirstAdmin(Schema):
     email: Email
 
 
+OrganisationTimezone = Annotated[str, StringConstraints(min_length=1, max_length=80), AfterValidator(valid_timezone)]
+
+
+class NewOrganisationTimezone(Schema):
+    value: OrganisationTimezone
+    locked: bool
+
+
 class PlatformOrganisationCreate(Schema):
     """A new organisation with its first department and administrator. The caller chooses the id, so a repeated
     request finds the organisation it already made."""
     id: ID
     name: Annotated[Name, StringConstraints(strip_whitespace=True)]
-    timezone: Annotated[str, StringConstraints(min_length=1, max_length=80), AfterValidator(valid_timezone)]
+    timezone: OrganisationTimezone | None = Field(default_factory=lambda: None, exclude_if=lambda value: value is None)
     week_start: int = Field(ge=0, le=6, strict=True)
     department_name: Annotated[Name, StringConstraints(strip_whitespace=True)]
     first_admin: PlatformFirstAdmin
     reason: Reason
+
+    @field_validator("timezone", mode="before", json_schema_input_type=OrganisationTimezone)
+    @classmethod
+    def supplied_timezone(cls, value):
+        # Only an omitted field inherits. Legacy clients must still send an IANA name when supplying it.
+        if value is None:
+            raise ValueError("Omit the time zone to use the installation default")
+        return value
 
 
 class PlatformOrganisationAdmin(Schema):
@@ -10133,6 +10168,7 @@ class PlatformOrganisation(Schema):
 
 class PlatformOrganisationList(Schema):
     organisations: list[PlatformOrganisation]
+    creation_timezone: NewOrganisationTimezone
     total: int
     next_cursor: str | None = None
 

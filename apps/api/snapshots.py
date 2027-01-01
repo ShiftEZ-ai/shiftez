@@ -1945,6 +1945,22 @@ def prepared_snapshot_inputs(db, org):
     return value
 
 
+def pending_group_inputs(db, org):
+    """Use only the shift writer's raw catalogue, never the draft overlay or detached admission."""
+    memo = db.info.get('_assignment_reply_inputs')
+    if memo is None or not db.info.get('_assignment_reply'):
+        return snapshot_inputs(db, org)
+    from .db import inputs_moved
+    # Flush before trusting the guard's read. An observed draft can move the inputs, and
+    # repeated mutations in one transaction need not increment the revision a second time.
+    if inputs_moved(db, org.id) or (org.id in memo and memo[org.id]['organisation'] != record(org)):
+        memo.pop(org.id, None)
+    inputs = prepared_snapshot_inputs(db, org)
+    # Admission may have seeded the same ids from the draft's captured versions.
+    _seed_snapshot_privacy(db, inputs)
+    return inputs
+
+
 def _snapshot_policy_where(db, department_ids, binding_where):
     """Current rules plus the retired rows their lineage or a frozen binding still reaches."""
     from sqlalchemy import literal_column, null, union_all
@@ -3726,11 +3742,15 @@ def domain_snapshot(db, workspace, *args, edit_sources=None, _known_own_shifts=N
     """Reuse detached preparation inputs only after checking current relational currency."""
     value = _domain_snapshot_cached(db, workspace, *args, edit_sources=edit_sources,
                                     _known_own_shifts=_known_own_shifts, **kwargs)
-    from .services.finding_privacy import seed_policy_cache
     if isinstance(value, dict):
-        seed_policy_cache(db, value.get('policies'))
-        seed_policy_cache(db, value.get('scheduling_facts'))
+        _seed_snapshot_privacy(db, value)
     return value
+
+
+def _seed_snapshot_privacy(db, value):
+    from .services.finding_privacy import seed_policy_cache
+    seed_policy_cache(db, value.get('policies'))
+    seed_policy_cache(db, value.get('scheduling_facts'))
 
 
 def _domain_snapshot_cached(db, workspace, *args, edit_sources=None, _known_own_shifts=None, **kwargs):

@@ -1308,7 +1308,7 @@ def changed(db, actor, workspace, before, reason, *, content_changed=True, undoa
         if access_record(db, workspace)['purpose'] == 'integrated':
             # Group provenance still uses the canonical dated Conditions inputs, without fairness or scoring.
             org = db.get(m.Organisation, db.get(m.Department, workspace.department_id).organisation_id)
-            group_data = {**data, **snapshots.snapshot_inputs(db, org)}
+            group_data = {**data, **snapshots.pending_group_inputs(db, org)}
             record_group_changes(db, workspace, change, before, group_data)
     else:
         record_group_changes(db, workspace, change, before, data)

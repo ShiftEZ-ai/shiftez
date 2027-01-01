@@ -11506,8 +11506,12 @@ class SolverConflictExplanation(Schema):
     boundary: str
 
 
+SOLVER_STATUSES = ('OPTIMAL', 'FEASIBLE', 'INFEASIBLE', 'UNKNOWN', 'MODEL_INVALID')
+SolverStatus = Literal[SOLVER_STATUSES]
+
+
 class GenerationOutcome(Schema):
-    status: Literal['OPTIMAL', 'FEASIBLE', 'INFEASIBLE', 'UNKNOWN']
+    status: SolverStatus
     candidate: Literal['valid', 'with_gaps', 'none']
     strict_status: Literal['INFEASIBLE'] | None = None
     optimality_proven: bool = False
@@ -11700,7 +11704,7 @@ class JobResult(BaseModel):
     """Shared job outcome fields; engine-specific proposal and evidence fields are retained."""
     model_config = ConfigDict(extra='allow')
     status: str
-    solver_status: Literal['OPTIMAL', 'FEASIBLE', 'INFEASIBLE', 'UNKNOWN'] = 'UNKNOWN'
+    solver_status: SolverStatus = 'UNKNOWN'
     score: float | None = Field(default=None, ge=0, le=100, allow_inf_nan=False)
     generation_outcome: GenerationOutcome | None = Field(default=None, exclude_if=lambda value: value is None)
     summary: GenerationSummary | None = Field(default=None, exclude_if=lambda value: value is None)
@@ -12054,7 +12058,7 @@ class ContinuationPreviewInput(Schema):
 
 class ContinuationPreview(Schema):
     status: Literal['feasible', 'requirements_conflict', 'inconclusive']
-    solver_status: Literal['OPTIMAL', 'FEASIBLE', 'INFEASIBLE', 'UNKNOWN']
+    solver_status: SolverStatus
     earlier_revision: int
     later_revision: int
 

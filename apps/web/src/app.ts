@@ -4815,9 +4815,9 @@ type BaselineDrift=RefreshPlan|{error:unknown};
 const baselineDriftCache=new Map<string,BaselineDrift|Promise<BaselineDrift>>();
 const EVIDENCE_PAGE=50;
 // Asked afresh: after a refresh or an Undo, never the answer to a read already on its way for the earlier baseline.
-const readBaselineEvidence=(rotaId:string,{source,mode}:EvidenceFilter,offset:number)=>freshBackground<WorkspaceBaselineDependenciesPage>(
+const readBaselineEvidence=(rotaId:string,{source,mode}:EvidenceFilter,offset:number,pageToken?:string)=>freshBackground<WorkspaceBaselineDependenciesPage>(
   `/api/workspaces/${encodeURIComponent(rotaId)}/baseline/dependencies?${new URLSearchParams({limit:String(EVIDENCE_PAGE),offset:String(offset),
-    ...(source?{source_family:source}:{}),...(mode?{mode}:{})})}`);
+    ...(source?{source_family:source}:{}),...(mode?{mode}:{}),...(pageToken?{page_token:pageToken}:{})})}`);
 /** Row names come only from what this account already holds: its lists, its department and its organisation. */
 const evidenceRecord=(list:string,id:string):Row|undefined=>[me!.department,me!.organisation].find((r:Row)=>r.id===id)||find(list,id);
 const evidenceNames:EvidenceNames={record:evidenceRecord,singular:singularOf,
@@ -4871,7 +4871,7 @@ function baselineEvidenceDialog(w:Row){
         if(!left&&foot.contains(document.activeElement))list.focus({preventScroll:true});
         more.hidden=!left;foot.hidden=none||!shown.textContent;
       };
-      const reader=evidenceReader((f,offset)=>readBaselineEvidence(id,f,offset),
+      const reader=evidenceReader((f,offset,token)=>readBaselineEvidence(id,f,offset,token),
         e=>sessionChanged(e)?'ignore':e instanceof ApiError&&e.code==='BASELINE_MISSING'?'missing':'failed',draw);
       const start=()=>{if(baseline)void reader.show(filter);else reader.none();};
       source.input.addEventListener('change',()=>{filter.source=source.input.value;void reader.show(filter);});

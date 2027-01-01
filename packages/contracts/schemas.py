@@ -2397,7 +2397,10 @@ class AuditRow(Schema):
     department_id: ID
     actor_id: ID
     action: str
+    target_type: str | None = None
     target_id: ID | None
+    outcome: Literal["success", "denied", "failure"] | None = None
+    schema_version: int | None = None
     reason: str
     detail: dict[str, Any]
     correlation_id: str
@@ -7690,6 +7693,7 @@ class WorkspaceBaselineDependenciesPage(Schema):
     has_more: bool
     manifest: WorkspaceBaselineManifest | None = None
     manifest_state: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    page_token: str | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class BaselineRuleChange(Schema):

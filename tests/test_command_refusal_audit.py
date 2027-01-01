@@ -24,6 +24,7 @@ from apps.api import commands, db as database, models as m
 from apps.api.errors import Problem
 from apps.api.services import command_refusals
 from tests.test_planner_preview_writer import _cancel_the_trial_shift, _remember_deadlines
+from . import once_a_minute
 
 BOTH = pytest.mark.parametrize('h', ['sqlite', pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
 REASON = 'Synthetic private reason'
@@ -54,8 +55,8 @@ def _statements(engine, prefix='INSERT INTO AUDIT_EVENTS', marker=None):
     def count(_conn, _cursor, statement, parameters, *_):
         if statement.lstrip().upper().startswith(prefix) and (marker is None or marker in repr(parameters)):
             sent.append(statement)
-    event.listen(engine, 'before_cursor_execute', count)
-    return sent, lambda: event.remove(engine, 'before_cursor_execute', count)
+    once_a_minute.listen(engine, count)
+    return sent, lambda: once_a_minute.remove(engine, count)
 
 
 def _failing(moment, failure, times=1):
@@ -132,6 +133,36 @@ def test_a_duplicate_append_of_the_same_refusal_stores_one_minimal_event(h):
     assert detail['error_code'] == 'FORBIDDEN'
     assert detail['command_kind'] == commands.logged_command_kind('shift.action')
     assert REASON not in repr(detail)
+
+
+@BOTH
+def test_early_invite_refusal_keeps_only_known_roles_and_no_submitted_label(h):
+    response = h.command('staff', 'account.invite', {
+        'display_name': 'Synthetic private name', 'email': 'private@example.test',
+        'username': 'private', 'roles': ['auditor', 'Synthetic private role', {}], 'reason': REASON,
+    }, status=403)
+    assert response['error']['code'] == 'FORBIDDEN'
+    with database.transaction(h.app.state.engine) as db:
+        event = db.scalars(select(m.AuditEvent).where(
+            m.AuditEvent.correlation_id == response['correlation_id'], m.AuditEvent.action == 'command.refused')).one()
+        assert event.outcome == 'denied' and event.detail['error_code'] == 'FORBIDDEN'
+        assert event.detail['roles'] == ['auditor'] and 'target_label' not in event.detail
+        assert 'Synthetic private' not in repr(event.detail)
+        event_id = event.id
+    projected = h.get('auditor', f'/api/audit/{event_id}')
+    assert projected['outcome'] == 'denied' and 'Synthetic private' not in repr(projected)
+
+
+@BOTH
+def test_a_legacy_refusal_actor_without_envelope_fields_still_writes(h):
+    args, ident = _refusal(h)
+    assert command_refusals.record_refusal(*args) is True
+    with database.transaction(h.app.state.engine) as db:
+        event = db.scalar(select(m.AuditEvent).where(m.AuditEvent.id == ident))
+    assert (event.action, event.target_type, event.target_id, event.outcome) == (
+        'command.refused', 'command', None, 'denied')
+    assert (event.organisation_id, event.impersonator_id, event.support_grant_id, event.schema_version) == (
+        None, None, None, 1)
 
 
 @BOTH

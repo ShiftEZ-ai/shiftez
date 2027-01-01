@@ -5,7 +5,7 @@ from sqlite3 import SQLITE_BUSY, SQLITE_LOCKED
 from sqlalchemy import case, delete, select, text
 from sqlalchemy.exc import OperationalError, SQLAlchemyError, TimeoutError as PoolTimeout
 from apps.api import models as m
-from apps.api.db import request_database, sqlite_no_busy_wait
+from apps.api.db import read_side_write, request_database, sqlite_no_busy_wait
 from apps.api.settings import Settings
 from apps.api.workspace_baselines import workspace_generation_defaults
 from packages.domain.input_manifest import advice_cache_hint, digest
@@ -22,9 +22,8 @@ log = logging.getLogger('rota.read_projections')
 def source_identity(db):
     held = db.info.setdefault('read_projection_inputs', {})
     if 'source' not in held:
-        from .catalogue_proof_identity import identity
-        source = identity()
-        held['source'] = source['source_digest'] if source else None
+        from . import catalogue_proof_identity
+        held['source'] = catalogue_proof_identity._STARTUP_SOURCE
     return held['source']
 
 
@@ -60,7 +59,8 @@ def fingerprint_stamp(db, workspace, *, context_hint=None):
     from .events import projection_expiry
 
     stamp = input_stamp(db, workspace, context_hint=context_hint)
-    department = db.get(m.Department, workspace.department_id)
+    held = db.info.setdefault('read_projection_inputs', {})
+    department = held.get((m.Department, workspace.department_id)) or db.get(m.Department, workspace.department_id)
     return digest([FINGERPRINT_VERSION, stamp, _baseline_hint(db, workspace),
                    projection_expiry(db, department.organisation_id), *advice_cache_hint(workspace.status).values()])
 
@@ -100,7 +100,7 @@ def _store(db, audience, kind, values, stamps, seen):
             # Releasing an outermost SAVEPOINT would commit the cache before the caller commits.
             if not raw.in_transaction:
                 connection.exec_driver_sql('BEGIN')
-            with sqlite_no_busy_wait(connection), connection.begin_nested():
+            with read_side_write(connection), sqlite_no_busy_wait(connection), connection.begin_nested():
                 connection.execute(statement)
         except OperationalError as exc:
             # The low byte is the primary result code, including for SQLITE_BUSY_SNAPSHOT.
@@ -130,7 +130,7 @@ def _store_postgres(engine, audience, kind, values, stamps, seen, *, deferred=Fa
                 # too); options set on the connection apply after it, before the store's transaction begins.
                 connection.execution_options(postgresql_readonly=False,
                                              isolation_level=engine.dialect.default_isolation_level)
-            with connection.begin():
+            with read_side_write(connection), connection.begin():
                 # Bound the only possible wait (a concurrent insert of the same new row) like a command lock wait.
                 settings = engine.get_execution_options().get('rota_write_settings') or Settings()
                 connection.execute(text("SELECT set_config('lock_timeout', :value, true)"),
@@ -182,7 +182,7 @@ def department_audience(db, actor, audience_values=(), *, shared_body=False):
         from packages.contracts.schemas import PERMISSIONS
         reader = sorted(name for name, roles in PERMISSIONS.items() if actor.permits(*roles))
         return digest([actor.department_id, reader, shared_only, *audience_values])
-    return digest([actor.identity_id, actor.person_id, sorted(actor.roles), shared_only, *audience_values])
+    return digest([actor.identity_id, actor.person_id, sorted(actor.roles), bool(actor.support_grant_id), shared_only, *audience_values])
 
 
 def cached_department(db, actor, kind, stamp, build, *, audience_values=(), anchor=None, audience=None):
@@ -236,7 +236,7 @@ def cached(db, workspaces, kind, stamps, build=None, *, build_many=None, audienc
         memo.update({(kind, wid, stamps[wid]): value for wid, value in acquire(missing).items()})
         return {wid: memo[(kind, wid, stamps[wid])] if (kind, wid, stamps[wid]) in memo else rows[wid][1]
                 for wid in workspaces}
-    if db.connection().info.get('rota_write') or db.new or db.dirty:
+    if db.connection().info.get('rota_write') or db.new or db.dirty or db.deleted:
         return acquire(workspaces)
     if audience is None:
         actor = db.info.get('workspace_actor')
@@ -244,13 +244,31 @@ def cached(db, workspaces, kind, stamps, build=None, *, build_many=None, audienc
                           if actor else None)
         if kind in {'fingerprint', 'feasibility_fingerprint', 'summary_check_v2'}:
             audience = CANONICAL_AUDIENCE
+    # Clean reads can ask for the same projection repeatedly within one transaction
+    # (for instance a batch read followed by a single-workspace lookup). Key by
+    # individual (audience, kind, wid, stamp) with defensive copies so callers
+    # decorating returned payloads cannot poison later hits or shared caches.
+    memoize = not db.info.get('_planner_preview') and not db.info.get('_planning_preparation')
+    projection_memo = db.info.setdefault('_read_projection_memo', {}) if memoize else None
+    if projection_memo is not None:
+        unmemoized = list(dict.fromkeys(
+            wid for wid in workspaces if (audience, kind, wid, stamps[wid]) not in projection_memo))
+    else:
+        unmemoized = list(dict.fromkeys(workspaces))
+    if not unmemoized:
+        return {wid: deepcopy(projection_memo[audience, kind, wid, stamps[wid]]) for wid in workspaces}
     C = m.WorkspaceReadProjection
     rows = {wid: (stamp, value) for wid, stamp, value in db.execute(select(C.workspace_id, C.stamp, C.value).where(
-        C.workspace_id.in_(workspaces), C.audience == audience, C.kind == kind))}
-    missing = sorted(wid for wid in workspaces if wid not in rows or rows[wid][0] != stamps[wid])
+        C.workspace_id.in_(unmemoized), C.audience == audience, C.kind == kind))}
+    missing = sorted(wid for wid in unmemoized if wid not in rows or rows[wid][0] != stamps[wid])
     if reuse:
         stale.update((wid, rows[wid][1]) for wid in missing if wid in rows)
     values = acquire(missing) if missing else {}
-    if values:
+    if values and memoize:
         _store(db, audience, kind, values, stamps, {wid: rows[wid][0] for wid in values if wid in rows})
+    if projection_memo is not None:
+        for wid in unmemoized:
+            value = values[wid] if wid in values else rows[wid][1]
+            projection_memo[audience, kind, wid, stamps[wid]] = deepcopy(value)
+        return {wid: deepcopy(projection_memo[audience, kind, wid, stamps[wid]]) for wid in workspaces}
     return {wid: (values[wid] if wid in values else rows[wid][1]) for wid in workspaces}

@@ -56,13 +56,32 @@ export async function readDuties(workspaceId:string,was:Row[],days?:{from:string
   const to=[...was.map(s=>day(s.end)||day(s.start)),day(days?.to)].filter(Boolean).sort().at(-1)||from;
   if(from){
     try{
-      for(let offset=0;;){
-        const page=await get<Row>(`/api/workspaces/${encodeURIComponent(workspaceId)}/parts?part=shifts&start=${addDays(from,-1)}&end=${addDays(to,2)}&offset=${offset}`,{fresh:true});
+      const basePath=`/api/workspaces/${encodeURIComponent(workspaceId)}/parts?part=shifts&start=${addDays(from,-1)}&end=${addDays(to,2)}`;
+      const takePage=(page:Row)=>{
         // The oldest page counts: sent with it, a save is refused if anything moved in between.
         if(light&&typeof page.revision==='number')workspace.revision=workspace.revision?Math.min(workspace.revision,page.revision):page.revision;
         take((page.items||[]) as Row[]);
-        if(found()&&!days||!page.has_more||!page.limit)break;
-        offset+=Number(page.limit);
+      };
+      const p0=await get<Row>(`${basePath}&offset=0`,{fresh:true});
+      takePage(p0);
+      if(!(found()&&!days)&&p0.has_more&&p0.limit){
+        const limit=Number(p0.limit),total=Number(p0.total||0);
+        let offset=limit,last=p0;
+        if(total>limit&&days){
+          const offsets:number[]=[];
+          for(let o=limit;o<total;o+=limit)offsets.push(o);
+          const pages=await Promise.all(offsets.map(o=>get<Row>(`${basePath}&offset=${o}`,{fresh:true})));
+          for(const page of pages){takePage(page);last=page;}
+          offset=offsets[offsets.length-1]+limit;
+        }
+        if(!(found()&&!days)&&last.has_more){
+          for(;;){
+            const page=await get<Row>(`${basePath}&offset=${offset}`,{fresh:true});
+            takePage(page);
+            if(found()&&!days||!page.has_more||!page.limit)break;
+            offset+=Number(page.limit);
+          }
+        }
       }
       if(found())return result();
     }catch(e){
@@ -81,6 +100,8 @@ export const draftEnded=(error:unknown)=>error instanceof ApiError&&error.status
 /** A refusal that no change of the values can answer: the rota has left the draft stage, or this account may not edit it. */
 export const rotaClosed=(error:unknown)=>!(error instanceof ApiError)?'':draftEnded(error)?NOT_DRAFT
   :error.status===403&&error.code==='FORBIDDEN'?`Your access to this rota has changed. ${checkSchedule}`:'';
+/** Whether a refusal sentence already states that the rota is closed to edits (stage changed, access lost, or signed out). */
+export const closedWords=(said:string)=>/no longer a draft|access to this rota|not available any more|signed out|sign in again/i.test(said);
 
 /** The one answer to "the rota has moved on": go on with what was typed or pressed, let the person decide, or nothing can
  *  be saved here any more. `said` names what changed ("the start and the people on it"); '' when a session is gone. `explain` puts a failed read in the form's own words. */
@@ -89,7 +110,7 @@ export type DutyAnswer=
   |{answer:'go';workspace:Row;duties:Row[];near:Row[]}
   |{answer:'ask';workspace:Row;changed:DutyChange[];said:string}
   |{answer:'closed';said:string};
-export async function dutyNow(workspaceId:string,was:Row[],days?:{from:string;to:string},explain:(error:unknown)=>unknown=error=>error,light=false):Promise<DutyAnswer>{
+export async function dutyNow(workspaceId:string,was:Row[],days?:{from:string;to:string},explain:(error:unknown)=>unknown=error=>error,light=false,same?:(was:Row,now:Row)=>boolean):Promise<DutyAnswer>{
   let read;
   try{read=await readDuties(workspaceId,was,days,light);}
   catch(caught){
@@ -101,7 +122,7 @@ export async function dutyNow(workspaceId:string,was:Row[],days?:{from:string;to
   }
   const {workspace,duties,near}=read;
   if(workspace?.status!=='draft')return {answer:'closed',said:NOT_DRAFT};
-  const changed=was.map((s,i)=>({was:s,now:duties[i],fields:duties[i]?changedFields(s,duties[i]!):[]})).filter(c=>!c.now||c.fields.length);
+  const changed=was.map((s,i)=>({was:s,now:duties[i],fields:duties[i]?(same?.(s,duties[i]!) ? [] : changedFields(s,duties[i]!)):[]})).filter(c=>!c.now||c.fields.length);
   if(!changed.length)return {answer:'go',workspace,duties:duties as Row[],near};
   const fields=[...new Set(changed.flatMap(c=>c.fields))];
   return {answer:'ask',workspace,changed,said:changed.some(c=>!c.now)?'':namesWords(fields.map(f=>DUTY_FIELDS[f].said))};

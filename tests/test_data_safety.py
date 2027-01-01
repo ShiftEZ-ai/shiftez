@@ -153,7 +153,7 @@ OWNER_KEY = "op.create_foreign_key('fk_items_group', 'items', 'groups', ['group_
     (postgres_upgrade(f'op.execute({OWNER_POLICY.replace("PERMISSIVE", "RESTRICTIVE")!r})\n'), 'destructive'),
     (postgres_upgrade(f'op.execute({OWNER_POLICY.replace(", true)", ")")!r})\n'), 'destructive'),
     (postgres_upgrade(f'op.execute({OWNER_POLICY.replace("SELECT 1", "SELECT nextval(1)")!r})\n'), 'destructive'),
-    (postgres_upgrade("op.execute('ALTER TABLE items ENABLE ROW LEVEL SECURITY')\n"), 'destructive'),
+    (postgres_upgrade("op.execute('ALTER TABLE items ENABLE ROW LEVEL SECURITY')\n"), 'additive'),
     (postgres_upgrade(OWNER_POLICY_SQL + "op.add_column('items', sa.Column('note', sa.Text(), nullable=True))\n"),
      'destructive'),
     (postgres_upgrade(OWNER_POLICY_SQL) + "else:\n    op.execute('SELECT 1')\n", 'destructive'),
@@ -165,8 +165,9 @@ OWNER_KEY = "op.create_foreign_key('fk_items_group', 'items', 'groups', ['group_
         'enables-row-security', 'branch-changes-columns', 'sqlite-branch', 'schema-named-setting-reader',
         'catalog-named-setting-reader'])
 def test_postgres_only_permissive_policies_alone_are_additive(tmp_path, body, expected):
-    # Permissive policies only widen what row security admits; enabling or narrowing it, or a key that validates
-    # stored rows, stays a reviewed step.
+    # Permissive policies only widen what row security admits. Enabling it is
+    # additive when the table is created in this same migration. Narrowing it
+    # or adding a key that validates stored rows stays a reviewed step.
     path = check_revision(tmp_path, 'current', None, CHECK_TABLE + body, kind=expected)
     assert safety.analyze(path)['class'] == expected
     assert not safety.declaration_errors(path)
@@ -259,7 +260,7 @@ def test_insertion_order_migration_preserves_rows_guards_and_legacy_ties(session
             seed = historical_seed(db)
             ids = [str(uuid.UUID(int=i, version=4)) for i in (900, 100)]
             db.execute(m.AuditEvent.__table__.insert(), [dict(id=ident, department_id=seed['department_id'],
-                actor_id=seed['identities']['admin'], action='test.retained', target_id=seed['people'][0],
+                actor_id=seed['identities']['admin'], action='command.refused', target_id=seed['people'][0],
                 created_at=datetime(2026, 10, 3, tzinfo=timezone.utc),
                 reason='Preserved evidence', detail={}, correlation_id='historical-tie') for ident in ids])
         old = MetaData()
@@ -291,12 +292,15 @@ def test_insertion_order_migration_preserves_rows_guards_and_legacy_ties(session
         with transaction(engine, write=True) as db:
             rows = list(db.scalars(select(m.AuditEvent).order_by(m.AuditEvent.seq)))
             assert [row.id for row in rows if row.id in ids] == sorted(ids)
+            assert [(row.action, row.outcome, row.schema_version) for row in rows if row.id in ids] == [
+                ('command.refused', None, None), ('command.refused', None, None)]
             last = db.scalar(select(m.RecordInsertion.seq).order_by(m.RecordInsertion.seq.desc()).limit(1))
             fresh = m.AuditEvent(department_id=seed['department_id'], actor_id=seed['identities']['admin'],
                 action='test.new', reason='New event after backfill', detail={}, correlation_id='after-migration')
             db.add(fresh)
             db.flush()
             assert fresh.seq > last
+            assert fresh.outcome is None and fresh.schema_version is None
         with pytest.raises(DBAPIError, match='immutable evidence'):
             with engine.begin() as db:
                 db.execute(text("UPDATE audit_events SET reason='changed'"))
@@ -1676,7 +1680,8 @@ def test_installation_admin_migration_preserves_rows_and_seeds_once(session_limi
 
         with transaction(engine) as db:
             grants = list(db.scalars(select(m.RoleBinding).where(m.RoleBinding.role == INSTALLATION_ADMIN_ROLE)))
-            audit = list(db.scalars(select(m.AuditEvent).where(m.AuditEvent.correlation_id == revision)))
+            events = Table('audit_events', MetaData(), autoload_with=db.connection())
+            audit = list(db.execute(select(events).where(events.c.correlation_id == revision)))
             assert list(db.execute(binding.select().where(binding.c.role != INSTALLATION_ADMIN_ROLE)
                                    .order_by(binding.c.id))) == original
             if populated:
@@ -2270,6 +2275,7 @@ def test_pre_deploy_backup_survives_later_backups_for_keep_all_days(tmp_path):
 # Evidence (publications, audit_events, review_decisions, definition_history, command_receipts, swap_events, source
 # evidence) is additionally protected by database triggers (migrations 0002/0004/0005/0019) and never deleted in code.
 ALLOWED_BULK = {'Assignment', 'ShiftService', 'Shift', 'PublicationChangeList', 'RateLimit', 'OIDCFlow',  # draft-workspace rows (triggers block published), expired counters and expired one-time sign-in flows
+                'JobFeasibilityResult',  # discard only the failed attempt's staged proof; another attempt or job remains
                 'WishLedger',  # derived wish points per publication, rebuilt when an amendment supersedes it (wishes and outcomes stay)
                 'FairnessLedger',  # derived fairness counts, rebuilt from the immutable publications they are computed from
                 'MailboxConnection', 'MailboxOAuthFlow',  # owner-approved M4: revoke encrypted mailbox credentials; expire single-use consent flows, never email or receipt evidence
@@ -2279,11 +2285,12 @@ ALLOWED_BULK = {'Assignment', 'ShiftService', 'Shift', 'PublicationChangeList', 
                 'TestClassification', 'PersonTestClassification',  # audited sign-in command or person snapshot retains each change
                 'AgentCall',  # bounded expiry of agent call metadata under the deployment retention setting
                 'AuthLoginEvent'}  # explicit owner-approved security review: bounded authentication-only retention, at least one day; other audit evidence never expires
-ALLOWED_ROW = {'apps/api/services/catalogue.py': 2,      # Audited unchanged creations/rotation attachments, and their provenance links; definition history is retained
+ALLOWED_ROW = {'apps/api/services/catalogue.py': 3,      # Audited unchanged creations/rotation attachments, and their provenance links; definition history is retained. A location closure taken back (a planning input; its values stay in audit_events)
                'apps/api/services/github_integrations.py': 1,  # owner-requested credential revocation; receipts/audit remain
                'apps/api/services/planner_tools.py': 1,  # owner deletes a saved planner view
                'apps/api/services/planning.py': 1,       # series reconcile in a draft; selected draft removal uses the reviewed bulk Shift/Assignment/ShiftService path above
                'apps/api/services/mailboxes.py': 4,      # revoked consent tokens and unusable OAuth flows, including flows with ended sessions
+               'apps/api/services/releases.py': 1,       # Undo of a feature rollout: platform configuration; the audit log keeps what it was
                'apps/api/services/rule_catalogue.py': 1,  # an acknowledgement taken back (its snapshot stays in definition_history)
                'apps/api/services/table_views.py': 1,    # owner deletes a saved table view
                'apps/api/services/tags.py': 1}           # a record leaves a tag (a reference row; its snapshot stays in definition_history)

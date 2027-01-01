@@ -1,12 +1,15 @@
 import time
+import uuid
+from datetime import time as clock_time
 
 from .workspace_access import shared_clause
 from bisect import bisect_right
 from datetime import date, timedelta
+from itertools import chain
 import re
 from types import SimpleNamespace as Line
 
-from sqlalchemy import and_, func, or_, select, tuple_
+from sqlalchemy import Integer, String, and_, cast, func, literal, literal_column, null, or_, select, tuple_, union_all
 from sqlalchemy.orm import aliased
 from packages.contracts import schemas as s
 from packages.domain.conditions import (TAG_FIELDS, absolute_values, tag_scope, with_tags, check_definition_count_budget,
@@ -15,13 +18,14 @@ from packages.domain.validation import evaluate, finding_observations
 from packages.domain.feasibility import unchanged_input_issues
 from packages.domain.solver_rules import definition_issues, COMPILER_VERSION
 from packages.domain.rule_map import numeric_limit
-from packages.domain.rule_lines import mandatory_safety_copies, trainee_place_editor_definition, weakens_safety_rules
+from packages.domain.rule_lines import (cross_policy_rule_findings, mandatory_safety_copies,
+                                        trainee_place_editor_definition, weakens_safety_rules, tier)
 from packages.domain.rule_serialization import stored_definition
 from apps.api import models as m
-from apps.api.auth import department_person, require_catalogue_read, require_permission, require_role, person_access, current_roles
+from apps.api.auth import department_person, require_catalogue_read, require_role, person_access, current_roles
 from apps.api.errors import require
 from apps.api.serialization import CHECK_SUMMARY, record, records_many, json_value
-from apps.api.snapshots import (DomainSnapshot, domain_snapshot, fingerprint, feasibility_fingerprints,
+from apps.api.snapshots import (DomainSnapshot, domain_snapshot, feasibility_fingerprints,
                                 snapshot_hash, snapshot_inputs, tag_data)
 from .common import scoped, expected, bump_inputs, history, history_many, history_version
 from .date_sets import check_policy_references
@@ -64,12 +68,50 @@ def policy_versions(db, actor, rows):
         return []
     ids = {row['id'] for row in rows}
     identity_ids = {row[key] for row in rows for key in ('approved_by', 'created_by') if row.get(key)}
-    mapped = set(db.scalars(select(m.SourceMapping.target_id).where(m.SourceMapping.department_id == actor.department_id,
-        m.SourceMapping.target_kind == 'policies', m.SourceMapping.target_id.in_(ids))))
     markers = {row['id']: match[1] for row in rows if (match := re.search(r'; archive ([0-9a-f]{64})', row.get('source') or ''))}
-    archives = set(db.scalars(select(m.ReferenceImport.archive_sha256).where(
-        m.ReferenceImport.department_id == actor.department_id,
-        m.ReferenceImport.archive_sha256.in_(set(markers.values()))))) if markers else set()
+    v2_ids = {row['id'] for row in rows if row.get('_v2_source')}
+    # Keep all policy-version provenance in one batched UNION ALL read. The
+    # adoption arm carries immutable blueprint provenance alongside the origin
+    # source-mapping, archive, and identity arms.
+    arms = [select(
+        literal('m').label('k'), m.SourceMapping.target_id.label('v1'),
+        cast(null(), String(36)).label('v2'), cast(null(), String(255)).label('v3'),
+        cast(null(), String(64)).label('v4')).where(
+        m.SourceMapping.department_id == actor.department_id,
+        m.SourceMapping.target_kind == 'policies', m.SourceMapping.target_id.in_(ids))]
+    if markers:
+        arms.append(select(
+            literal('a').label('k'), m.ReferenceImport.archive_sha256.label('v1'),
+            cast(null(), String(36)).label('v2'), cast(null(), String(255)).label('v3'),
+            cast(null(), String(64)).label('v4')).where(
+            m.ReferenceImport.department_id == actor.department_id,
+            m.ReferenceImport.archive_sha256.in_(set(markers.values()))))
+    if not v2_ids and identity_ids:
+        arms.append(select(
+            literal('i').label('k'), m.Identity.id.label('v1'),
+            m.Identity.display_name.label('v2'), m.Identity.issuer.label('v3'),
+            cast(null(), String(64)).label('v4')).where(m.Identity.id.in_(identity_ids)))
+    arms.append(select(
+        literal('p').label('k'), m.PolicyBlueprintAdoption.policy_id.label('v1'),
+        m.PolicyBlueprintAdoption.blueprint_id.label('v2'),
+        cast(m.PolicyBlueprintAdoption.blueprint_revision, String(255)).label('v3'),
+        m.PolicyBlueprintAdoption.blueprint_content_hash.label('v4')).where(
+        m.PolicyBlueprintAdoption.department_id == actor.department_id,
+        m.PolicyBlueprintAdoption.policy_id.in_(ids)))
+    mapped, archives, identities, adoptions = set(), set(), {}, {}
+    for kind, v1, v2, v3, v4 in db.execute(arms[0] if len(arms) == 1 else union_all(*arms)):
+        if kind == 'm':
+            mapped.add(v1)
+        elif kind == 'a':
+            archives.add(v1)
+        elif kind == 'i':
+            identities[v1] = (v2, v3)
+        else:
+            adoptions[v1] = {
+                'blueprint_id': v2,
+                'blueprint_revision': int(v3),
+                'blueprint_content_hash': v4,
+            }
     evidence, revisions, reasons, previous, stamps = {}, {}, {}, {}, {}
     H = m.DefinitionHistory
     histories = list(db.execute(select(
@@ -100,7 +142,6 @@ def policy_versions(db, actor, rows):
                     conversions[(destination['id'], 1, by)] = json_value(at)
     # A v2 source row is a projection, so its copied approved_by belongs to the
     # retired v1 source. Resolve its own conversion or fact approval instead.
-    v2_ids = {row['id'] for row in rows if row.get('_v2_source')}
     fact_approvals = {}
     if v2_ids:
         fact_rows = db.scalars(select(m.SchedulingFact).where(
@@ -116,10 +157,12 @@ def policy_versions(db, actor, rows):
                     C.approved_by.is_not(None), C.approved_at.is_not(None))
                 .order_by(C.approved_at.desc(), C.id.desc())):
             conversion_approvals.setdefault(source_id, (by, json_value(at)))
-    identity_ids.update(by for by, _ in fact_approvals.values() if by)
-    identity_ids.update(by for by, _ in conversion_approvals.values() if by)
-    identities = {id_: (name, issuer) for id_, name, issuer in db.execute(select(
-        m.Identity.id, m.Identity.display_name, m.Identity.issuer).where(m.Identity.id.in_(identity_ids)))}
+    if v2_ids:
+        identity_ids.update(by for by, _ in fact_approvals.values() if by)
+        identity_ids.update(by for by, _ in conversion_approvals.values() if by)
+        if identity_ids:
+            identities = {id_: (name, issuer) for id_, name, issuer in db.execute(select(
+                m.Identity.id, m.Identity.display_name, m.Identity.issuer).where(m.Identity.id.in_(identity_ids)))}
     for policy_id, revision, by, at, saved_by, status, reason, transition in histories:
         reasons.setdefault(policy_id, reason)
         prior = previous.get(policy_id)
@@ -155,6 +198,14 @@ def policy_versions(db, actor, rows):
         inputs = {'policies': dept_policies, 'source_bindings': source_bindings}
         authority, _ = overtime_authority(inputs, inputs, actor.department_id, ())
         overtime_in_force = {pin for entry in authority for pin in entry['pins']}
+    blueprint_ids = {adoption['blueprint_id'] for adoption in adoptions.values()}
+    blueprints = {}
+    compute_drift = None
+    if blueprint_ids and getattr(actor, 'organisation_id', None):
+        from .org_blueprints import compute_blueprint_drift as compute_drift
+        blueprints = {bp.id: bp for bp in db.scalars(select(m.OrganisationPolicyBlueprint).where(
+            m.OrganisationPolicyBlueprint.organisation_id == actor.organisation_id,
+            m.OrganisationPolicyBlueprint.id.in_(blueprint_ids)))}
     result = []
     for row in rows:
         at = None
@@ -176,9 +227,14 @@ def policy_versions(db, actor, rows):
                              if overtime_in_force is not None and row.get('status') == 'active'
                              and row.get('active', True) and definition['rule'].get('kind') == 'allocation_overtime'
                              else None)
-        result.append({**row, 'definition': trainee_place_editor_definition(definition),
+        adoption = adoptions.get(row['id'])
+        provenance_row = {**row, **adoption} if adoption else row
+        drift = (compute_drift(provenance_row, blueprints.get(adoption['blueprint_id']))
+                 if compute_drift and adoption else None)
+        result.append({**provenance_row, 'definition': trainee_place_editor_definition(definition),
                        'approved_by_name': identities.get(approval_by, (None, None))[0],
                        'approved_at': at, 'reason': reason,
+                       **({'blueprint_drift': drift} if drift is not None else {}),
                        **({'overtime_missing_limits': [i for i in required_overtime if i not in overtime_in_force]}
                           if required_overtime else {}),
                        **({'effective_severity': severity, 'severity_reason': s.SAFETY_MANDATORY_REASON}
@@ -285,6 +341,29 @@ def condition_references(db, actor, tree, tags=True, *, reference_rows=None):
 def policy_references(db, actor, definition, *, reference_rows=None):
     reference_rows = {} if reference_rows is None else reference_rows
     scope = definition.scope
+    # Role-equivalence evidence is stored inside the policy definition, so every
+    # referenced tenant record must be checked before the JSON can be persisted.
+    for equivalence in definition.role_equivalence_policies:
+        scoped(db, m.Category, equivalence.target_rank_id, actor)
+        for service_id in equivalence.service_ids:
+            scoped(db, m.Service, service_id, actor)
+        for duty_type_id in equivalence.duty_type_ids:
+            scoped(db, m.AssignmentType, duty_type_id, actor)
+        for location_id in equivalence.location_ids:
+            scoped(db, m.Location, location_id, actor)
+        source = equivalence.source_evidence
+        for category_id in source.category_ids:
+            scoped(db, m.Category, category_id, actor)
+        for capability_id in source.capability_ids:
+            scoped(db, m.Capability, capability_id, actor)
+        if source.conditions is not None:
+            condition_references(db, actor, source.conditions, reference_rows=reference_rows)
+        if source.tags:
+            rows = list(db.scalars(select(m.Tag).where(
+                m.Tag.department_id == actor.department_id,
+                func.lower(m.Tag.name).in_({tag.lower() for tag in source.tags}))))
+            require({row.name.lower() for row in rows} == {tag.lower() for tag in source.tags}, 'NOT_FOUND',
+                    'Record not found', 404)
     direct_people = []
     if isinstance(definition.rule, s.AllocationPreference):
         direct_people = definition.rule.supervisor_ids
@@ -368,6 +447,8 @@ def policy_references(db, actor, definition, *, reference_rows=None):
     if isinstance(definition.rule, s.ForbiddenTransition):
         for type_id in definition.rule.from_type_ids + definition.rule.to_type_ids:
             scoped(db, m.AssignmentType, type_id, actor)
+    for attr in ('from_where', 'to_where', 'adjust_when', 'first_where', 'second_where'):
+        condition_references(db, actor, getattr(definition.rule, attr, None), reference_rows=reference_rows)
     # Keep the complete reference union alive while scoped() applies the usual
     # organisation/department checks in each line's original order.
     chosen = [row.settings or s.LineSettings() for row in definition.per_person]
@@ -420,7 +501,8 @@ def override_checks(db, actor, definition):
             continue
         numeric = numeric_limit(theirs.rule.model_dump())
         require(numeric, "OVERRIDE_NOT_ALLOWED",
-                f"“{other.name}” cannot be replaced: only advisory rules (when this rule is advisory too) and numeric limits can be")
+                f"“{other.name}” cannot be replaced by this rule. "
+                "Deselect it under “Replaces these rules” and check again. Mandatory limits still apply.")
         require(definition.rule.kind == kind and (kind != "block_quota" or definition.rule.comparison == "maximum"), "OVERRIDE_KIND",
                 f"A limit can only be replaced by the same kind of limit; “{other.name}” is a {kind.replace('_', ' ')} rule")
         require(theirs.severity == "advisory" or definition.severity == "mandatory", "OVERRIDE_SEVERITY",
@@ -438,6 +520,34 @@ def reads_retired_policies(data):
         fact['data'].get('goal_ref') or (fact['data'].get('line') or {}).get('source_bindings')
         for fact in data.get('scheduling_facts') or ()
         if fact.get('status', 'active') == 'active' and fact.get('on', True)))
+
+
+def _retired_policy_is_referenced(data, policy):
+    """Keep only retired policy rows that live facts or bindings actually name."""
+    target = policy.get('id')
+
+    def binding_references(value):
+        if not isinstance(value, dict):
+            return False
+        if value.get('policy_id') == target or value.get('source_policy_id') == target:
+            return True
+        destinations = value.get('destinations') or ()
+        return any(isinstance(destination, dict) and destination.get('id') == target
+                   for destination in destinations)
+
+    for raw in data.get('source_bindings') or ():
+        if binding_references(raw) or binding_references(raw.get('data') if isinstance(raw, dict) else None):
+            return True
+    for fact in data.get('scheduling_facts') or ():
+        if fact.get('status', 'active') != 'active' or not fact.get('on', True):
+            continue
+        fact_data = fact.get('data') or {}
+        if binding_references(fact_data.get('goal_ref')):
+            return True
+        line = fact_data.get('line') or {}
+        if any(binding_references(pin) for pin in (line.get('source_bindings') or {}).values()):
+            return True
+    return False
 
 
 def people_data(db, actor, day, *, last=None, whole=None):
@@ -490,45 +600,67 @@ def people_period(db, actor, first, last):
     return people_data(db, actor, first, last=last)
 
 
-def week_for_person(db, actor, person_id, first, days=7):
+def week_for_person(db, actor, person_id, first, days=7, *, workspace_id=None, context=None, include_trace=False):
     """The lines that hold for a person on each of these days: the answer of rules_for_person for one day after another.
     `lifted`: an approved exception lifts it that day. The people are read once, two days longer for a duty that
     runs into the next."""
     end = first + timedelta(days=days + 2)
     loaded = people_data(db, actor, first, last=end, whole=person_id)[0], end
-    answers = [rules_for_person(db, actor, person_id, first + timedelta(days=n), partial=True, loaded=loaded) for n in range(days)]
+    answers = [rules_for_person(db, actor, person_id, first + timedelta(days=n), partial=True, loaded=loaded,
+                                workspace_id=workspace_id, context=context, include_trace=include_trace)
+               for n in range(days)]
     return {'person_id': person_id, 'days': [{'day': answer['day'], 'incomplete': answer['incomplete'], 'lines': [
         {'policy_id': row['policy_id'], 'line_id': (row['own_line'] or {}).get('id'), 'state': 'holds' if row['applies'] else 'replaced',
-         **({'lifted': True} if row.get('exception', {}).get('whole') else {})} for row in answer['rules']]} for answer in answers]}
+         **({'lifted': True} if row.get('exception', {}).get('whole') else {})} for row in answer['rules']],
+        **({'context': answer['context'], 'trace': answer['trace']} if 'trace' in answer else {})} for answer in answers]}
 
 
-def sessions_past_midnight(db, actor, day, zone):
+def sessions_past_midnight(db, actor, day, zone, *, publications=None, recurring_series=None, prefetched_overnight=None):
     """Sessions that begin on this day and run into the next: in published rotas and the drafts this reader may see, and
     recurring sessions, which also know the nights of a rota nobody has made yet."""
-    from packages.domain.recurrence import expand_dated, stored_series_definition
+    from packages.domain.recurrence import expand_dated, inactive, stored_series_definition
     from packages.domain.time import aware, local_midnight
-    from .schedule import LIVE, current_publications
-    from .schedule_view import published_shifts
-    from ..snapshots import shift_records
+    from .schedule import LIVE, current_publications, in_force_clause, until
+    from ..snapshots import frozen_series_states, shift_records
     a, b = local_midnight(day, zone), local_midnight(day + timedelta(days=1), zone)
     rows = []
     if actor.permits(*s.PERMISSIONS['schedule.read_team']):
-        publications = current_publications(db, [actor.department_id], day, day + timedelta(days=1), light=True)
-        rows += [row for row in published_shifts(db, publications, zone, a, b) if not row['cancelled']]
-        rows += shift_records(db, db.scalars(select(m.Shift).join(m.Workspace, m.Workspace.id == m.Shift.workspace_id).where(
-            m.Workspace.department_id == actor.department_id, m.Workspace.status.in_(LIVE), m.Workspace.archived_at.is_(None),
-            m.Shift.cancelled.is_(False), m.Shift.start >= a, m.Shift.start < b, m.Shift.end > b)))
-    for series in db.scalars(select(m.RecurringSeries).where(
-            m.RecurringSeries.department_id == actor.department_id, m.RecurringSeries.active.is_(True), m.RecurringSeries.starts_on <= day,
-            or_(m.RecurringSeries.ends_on.is_(None), m.RecurringSeries.ends_on > day))):
-        definition = stored_series_definition(series.definition)
-        rows += [{'id': series.id, '_quota_subject_context': True, 'assignment_type_id': series.assignment_type_id, 'location_id': series.location_id,
-                  'service_ids': definition.service_ids, 'start': times['start'], 'end': times['end']}
+        pubs = (current_publications(db, [actor.department_id], day, day + timedelta(days=1), light=True)
+                if publications is None else [p for p in publications if p.starts_on < day + timedelta(days=1) and until(p) > day])
+        if prefetched_overnight is not None:
+            overnight = prefetched_overnight
+        else:
+            draft_scope = and_(m.Workspace.department_id == actor.department_id, m.Workspace.status.in_(LIVE), m.Workspace.archived_at.is_(None))
+            scope = or_(draft_scope, *(in_force_clause(p, zone) for p in pubs)) if pubs else draft_scope
+            overnight = list(db.scalars(select(m.Shift).join(m.Workspace, m.Workspace.id == m.Shift.workspace_id).where(
+                scope, m.Shift.cancelled.is_(False), m.Shift.start >= a, m.Shift.start < b, m.Shift.end > b)))
+        by_pub_ws = {p.workspace_id: p for p in pubs}
+        pub_shifts = [sh for sh in overnight if sh.workspace_id in by_pub_ws]
+        draft_shifts = [sh for sh in overnight if sh.workspace_id not in by_pub_ws]
+        if pub_shifts:
+            grouped = {}
+            for row in shift_records(db, pub_shifts, include_participants=False):
+                grouped.setdefault(row['workspace_id'], []).append(row)
+            for wid, items in grouped.items():
+                pub = by_pub_ws[wid]
+                rows += [{**row, 'publication_id': pub.id} for row in frozen_series_states(items, pub) if not inactive(row)]
+        if draft_shifts:
+            rows += shift_records(db, draft_shifts, include_participants=False)
+    series_iter = recurring_series if recurring_series is not None else db.scalars(select(m.RecurringSeries).where(
+        m.RecurringSeries.department_id == actor.department_id, m.RecurringSeries.active.is_(True), m.RecurringSeries.starts_on <= day,
+        or_(m.RecurringSeries.ends_on.is_(None), m.RecurringSeries.ends_on > day)))
+    for series in series_iter:
+        get = series.__getitem__ if isinstance(series, dict) else lambda k: getattr(series, k)
+        definition = stored_series_definition(get('definition'))
+        rows += [{'id': get('id'), '_quota_subject_context': True, 'assignment_type_id': get('assignment_type_id'),
+                  'location_id': get('location_id'), 'service_ids': definition.service_ids, 'start': times['start'], 'end': times['end']}
                  for times in expand_dated(definition, day, day + timedelta(days=1), [])]
     return [row for row in rows if a <= aware(row['start']) < b < aware(row['end'])]
 
 
-def rules_for_person(db, actor, person_id, day, *, partial=False, loaded=None):
+def rules_for_person(db, actor, person_id, day, *, partial=False, loaded=None, workspace_id=None,
+                     context=None, include_trace=False, person=None, shared_publications=None,
+                     shared_exceptions=None, prefetched=None, prefetched_overnight=None):
     """Which active department rule applies to a person on a day, with the number they get and why: their own line
     of a rule template, the rule's conditions, or another rule that replaces it for them. A line that applies only
     because a duty runs into the next day also has `until`, when that duty ends. All lines share one budget of sessions
@@ -538,15 +670,48 @@ def rules_for_person(db, actor, person_id, day, *, partial=False, loaded=None):
     names the rules with such a line. A reader who does not know that field never takes a part for the whole. `scope`
     says whom and where the deciding line is for, as written.
     `loaded`: (people_data with all of this person, the day it ends before), read once for several days (week_for_person)."""
-    from packages.domain.conditions import ScopeContextLimit, active_rules
+    from packages.domain.conditions import ScopeContextLimit, active_rules, change_points
     from packages.domain.person_day import holds_on_day, night_duties, night_duty
-    from packages.domain.quotas import MAX_SUBJECT_CONTEXTS
-    from packages.domain.time import aware, local_midnight, zone_info
+    from packages.domain.quotas import MAX_SUBJECT_CONTEXTS, counted_periods, period_bounds
+    from packages.domain.rule_map import session_side
+    from packages.domain.time import aware, local_midnight, week_start_of, zone_info
     from packages.domain.validation import exception_for, index_person_rows, person_active_for_interval, workload_windows
     require_catalogue_read(actor, 'policies')
-    person = scoped(db, m.Person, person_id, actor)
-    zone = db.get(m.Organisation, actor.organisation_id).timezone
-    nights = sessions_past_midnight(db, actor, day, zone)
+    person = person if person is not None else scoped(db, m.Person, person_id, actor)
+    workspace = scoped(db, m.Workspace, workspace_id, actor) if workspace_id else None
+    if workspace is not None:
+        require(workspace.starts_on <= day < workspace.ends_on, 'NOT_FOUND', 'Record not found', 404)
+    if context:
+        # Validate every supplied foreign key through the tenant-scoped lookup.
+        for ident, model in ((context.get('service_id'), m.Service),
+                             (context.get('location_id'), m.Location),
+                             (context.get('assignment_type_id'), m.AssignmentType)):
+            if ident:
+                scoped(db, model, ident, actor)
+        if context.get('time') is not None:
+            try:
+                clock_time.fromisoformat(context['time'])
+            except (TypeError, ValueError):
+                require(False, 'VALUE_INVALID', 'time must be HH:MM', 422)
+    organisation = db.get(m.Organisation, actor.organisation_id)
+    zone = organisation.timezone
+    if prefetched is not None:
+        rule_rows = prefetched
+    else:
+        rule_sources = {
+            'policies': (m.Policy, m.Policy.department_id == actor.department_id),
+            'floors': (m.OrganisationComplianceFloor, and_(m.OrganisationComplianceFloor.organisation_id == actor.organisation_id, m.OrganisationComplianceFloor.status == 'active')),
+            'recurring_series': (m.RecurringSeries, and_(m.RecurringSeries.department_id == actor.department_id, m.RecurringSeries.active.is_(True),
+                                                         m.RecurringSeries.starts_on <= day, or_(m.RecurringSeries.ends_on.is_(None), m.RecurringSeries.ends_on > day))),
+        }
+        rule_order = {'floors': (m.OrganisationComplianceFloor.starts_on, m.OrganisationComplianceFloor.id)}
+        if shared_exceptions is None:
+            rule_sources['exceptions'] = (m.PolicyException, and_(m.PolicyException.department_id == actor.department_id,
+                                                                  m.PolicyException.person_id == person.id, m.PolicyException.status == 'approved'))
+            rule_order['exceptions'] = (m.PolicyException.starts_on, m.PolicyException.seq)
+        rule_rows = records_many(db, rule_sources, order_by=rule_order)
+    nights = sessions_past_midnight(db, actor, day, zone, publications=shared_publications,
+                                    recurring_series=rule_rows['recurring_series'], prefetched_overnight=prefetched_overnight)
     # The people are read to the end of the longest of those duties.
     last = max([day + timedelta(days=1), *(aware(row['end']).astimezone(zone_info(zone)).date() for row in nights)]) + timedelta(days=1)
     if loaded is not None and last <= loaded[1]:
@@ -554,20 +719,31 @@ def rules_for_person(db, actor, person_id, day, *, partial=False, loaded=None):
     else:
         data, a, _ = people_data(db, actor, day, last=last, whole=person.id)
     b = local_midnight(day + timedelta(days=1), zone)
-    data["people"][person.id] = record(person)
+    data["people"] = {**data["people"], person.id: record(person)}
     if not person_active_for_interval(data, person.id, a, b):
         return {"person_id": person.id, "day": day.isoformat(), "rules": [], **({"incomplete": []} if partial else {})}
-    policies = [record(p) for p in db.scalars(select(m.Policy).where(m.Policy.department_id == actor.department_id))]
-    data["policies"] = [p for p in policies if not p["definition"].get("workspace_id")]
+    from .org_floors import projected_rows as project_org_floors
+    policies = list(rule_rows['policies'])
+    policies.extend(project_org_floors(rule_rows['floors'], as_of=day))
+    data["policies"] = [p for p in policies if not p["definition"].get("workspace_id") or
+                         workspace is not None and p["definition"].get("workspace_id") == workspace.id]
+    if workspace is not None and workspace.rule_adjustments:
+        from packages.domain.rule_map import adjusted_rules
+        data["policies"] = [adjusted_rules(p, workspace.rule_adjustments) for p in data["policies"]]
+        data["policies"] = [p for p in data["policies"] if p is not None]
+    if context:
+        # The condition evaluator synthesizes possible sessions. Restrict those
+        # sessions to the requested context while retaining its normal hierarchy.
+        data['_applies_context'] = {key: value for key, value in context.items() if value is not None}
     data.pop('_catalogue_v2_materialized', None)
     policies = [p for p in with_tags(data, explain=True)["policies"] if p['status'] == 'active']
+    data['_asked_days'] = day, day + timedelta(days=1)
     data["policies"] = active_rules(policies, context=data)
     data['_person_rows'] = index_person_rows(data)
     data['_line_index_cache'], data['_person_dates_cache'] = {}, {}
     data['_quota_subject_context_budget'] = [MAX_SUBJECT_CONTEXTS]
-    data['exceptions'] = [record(e) for e in db.scalars(select(m.PolicyException).where(
-        m.PolicyException.department_id == actor.department_id, m.PolicyException.person_id == person.id,
-        m.PolicyException.status == 'approved').order_by(m.PolicyException.starts_on, m.PolicyException.seq))]
+    data['exceptions'] = ([e for e in shared_exceptions if e['status'] == 'approved']
+                          if shared_exceptions is not None else rule_rows['exceptions'])
     plain = active_rules(policies, overrides=False, context=data)
     names = {p["id"]: p["name"] for p in policies}
     duties, until, answers, incomplete = night_duties(data, nights, day, a, b), {}, {}, []
@@ -601,7 +777,7 @@ def rules_for_person(db, actor, person_id, day, *, partial=False, loaded=None):
                 days = timedelta(days=rule['window_days'])
                 lo, hi = min(a - days, local_midnight(day - days, zone)), max(reach + days, local_midnight(day + timedelta(days=1) + days, zone))
             else:
-                periods = workload_windows(a, reach, rule, zone, data['organisation']['week_start'])
+                periods = workload_windows(a, reach, rule, zone, week_start_of(data))
                 lo, hi = min(p[0] for p in periods), max(p[1] for p in periods)
         elif rule['kind'] == 'restriction':
             hi = end
@@ -612,6 +788,46 @@ def rules_for_person(db, actor, person_id, day, *, partial=False, loaded=None):
             lo = hi = None
         whole = lo is not None and exception_for(data, copy, person.id, lo, hi) is not None
         return {'exception': {**{key: found[key] for key in ('id', 'starts_on', 'ends_on')}, 'whole': whole}}
+    def beside(copy, mine):
+        """Other numbers of the rule that hold on another day of the week or period this day counts in: work on both days counts for each."""
+        rule, day_after, found = copy['definition']['rule'], timedelta(days=1), []
+        if '_counted_scope' not in copy or rule['kind'] not in ('max_hours', 'max_duties', 'block_quota'):
+            return ''  # in a run of days or weekends the last one has the number
+        if rule['kind'] == 'block_quota':
+            periods = [period_bounds(p, zone) for p in counted_periods(data, copy, person.id, a, b)]
+        elif rule['window'] == 'rolling':
+            periods = [(local_midnight(day - timedelta(days=rule['window_days'] - 1), zone), local_midnight(day + timedelta(days=rule['window_days']), zone))]
+        else:
+            periods = workload_windows(a, b, rule, zone, week_start_of(data))
+        others = [c for c in mine if c is not copy and '_counted_scope' in c and c['kind'] == copy['kind'] and not matched(c)]
+        edges = [local_midnight(date.fromisoformat(str(c[key])), zone) for c in mine for key in ('starts_on', 'ends_on') if c.get(key)]
+        for c in others:
+            days = {x for lo, hi in periods for x in (lo, *change_points(data, person.id, lo, hi), *(edge for edge in edges if lo < edge < hi))}
+            if any(holds_on_day(data, c, person.id, x, local_midnight(x.astimezone(zone_info(zone)).date() + day_after, zone)) for x in sorted(days)):
+                line = c.get('template_line')
+                found.append(f"line {line['line'] + 1}" if line and line.get('id') else 'another number of theirs' if line else 'the rule’s own number')
+        period = 'week' if rule.get('window') == 'week' or rule.get('window_alignment') == 'calendar_week' else 'period'
+        counts = ('the one of the last day they work counts all the work, the one before it only its own days' if '_others' in copy
+                  else 'if they work on both, each number counts all the work')
+        return f". On other days of this {period} {' and '.join(dict.fromkeys(found))} holds: {counts}" if found else ''
+    # Populate the complete answer cache before selecting a copy or producing a
+    # trace.  A lazy ``next(filter(...))`` leaves later copies unevaluated, which
+    # the trace then misreports as not matching instead of preserving unknown,
+    # both-apply and outranked semantics.
+    if include_trace or context or workspace_id:
+        for copy in [*data['policies'], *plain]:
+            matched(copy)
+
+    def rota_adjusted(copy, policy):
+        return bool(copy.get('rota_adjusted') or workspace and any(row.get('policy_id') == policy['id'] for row in workspace.rule_adjustments))
+
+    def rule_source_surface(copy, policy):
+        if policy.get('org_floor'):
+            return 'org_floor'
+        if rota_adjusted(copy, policy):
+            return 'rota_adjustment'
+        return 'catalogue'
+
     result = []
     for policy in sorted(policies, key=lambda p: p["name"].casefold()):
         mine = [c for c in data["policies"] if c["id"] == policy["id"]]
@@ -624,8 +840,9 @@ def rules_for_person(db, actor, person_id, day, *, partial=False, loaded=None):
                 line, (extra, words) = c["template_line"], night(c)
                 result.append({"policy_id": policy["id"], "name": policy["name"], "kind": c["kind"], "severity": c["definition"]["severity"],
                                "applies": True, "rule": c["definition"]["rule"], "scope": line_scope(c), "own_line": line, "overridden_by": [], "overrides": [],
+                               "source_surface": rule_source_surface(c, policy),
                                **extra, **lifted(c), "why": words + f"Line {line['line'] + 1} of this rule: its {line['slot'].replace('+', ' and ')}"
-                                      + (" (safety: every line that holds applies)" if safety else " (the most specific line that sets it)")})
+                                      + (" (safety: every line that holds applies)" if safety else " (the most specific line that sets it)") + beside(c, mine)})
             if unknown(mine):
                 incomplete.append(left)
             continue
@@ -643,21 +860,74 @@ def rules_for_person(db, actor, person_id, day, *, partial=False, loaded=None):
             continue
         winners = [o["id"] for o in policies if o["id"] in winners]
         line, (extra, words) = base.get("template_line"), night(base)
-        why = words + ("Replaced for this person by " + ", ".join(f"“{names[w]}”" for w in winners) if hit is None
+        replaced = "Replaced for this person by " + ", ".join(f"“{names[w]}”" for w in winners)
+        if any("_counted_scope" in c for c in mine) and any(session_side(o["definition"]) for o in policies if o["id"] in winners):
+            replaced += ". In a period or run of days that also has other work, this limit still holds and counts this work"
+        why = words + (replaced if hit is None
                else f"Line {line['line'] + 1} of this rule (the most specific line that holds for them)" if line and line.get("id")
                else "Their own number in this rule’s per-person table" if line
                else "Matches this rule’s conditions" + (" (not listed in its per-person table)" if policy["definition"].get("per_person") else ""))
+        why += beside(base, mine) if hit is not None else ''
         result.append({"policy_id": policy["id"], "name": policy["name"], "kind": base["kind"], "severity": base["definition"]["severity"],
                        "applies": hit is not None, "rule": base["definition"]["rule"], "scope": line_scope(base), "own_line": line,
+                       "source_surface": rule_source_surface(base, policy),
                        "overridden_by": winners if hit is None else [], "overrides": policy["definition"].get("overrides") or [],
                        **extra, **(lifted(base) if hit is not None else {}), "why": why})
-    return {"person_id": person.id, "day": day.isoformat(), "rules": result, **({"incomplete": incomplete} if partial else {})}
+    response = {"person_id": person.id, "day": day.isoformat(), "rules": result, **({"incomplete": incomplete} if partial else {})}
+    if include_trace or context or workspace_id:
+        response['context'] = {'workspace_id': workspace_id, **(context or {})}
+        selected = {(row['policy_id'], (row.get('own_line') or {}).get('id')) for row in result}
+        trace = []
+        for policy in sorted(policies, key=lambda p: p['id']):
+            copies = [copy for copy in data['policies'] if copy['id'] == policy['id']]
+            source_lines = {line.get('id'): line for line in policy.get('definition', {}).get('rule', {}).get('lines', [])}
+            matching = [copy for copy in copies if answers.get(id(copy)) is True]
+            winner_ids = {line_id for policy_id, line_id in selected if policy_id == policy['id'] and line_id}
+            for copy in sorted(copies, key=lambda item: ((item.get('template_line') or {}).get('line', 0),
+                                                          (item.get('template_line') or {}).get('slot', ''),
+                                                          item.get('id', ''))):
+                line = copy.get('template_line', {}).get('line') if copy.get('template_line') else None
+                line_id = (copy.get('template_line') or {}).get('id')
+                exception = lifted(copy).get('exception') or {} if answers.get(id(copy)) is True else {}
+                answer = answers.get(id(copy))
+                if answer is None:
+                    status, rejected = 'unknown_context', 'applicability is unresolved with the supplied context'
+                elif answer is not True:
+                    status, rejected = 'not_matching_context', 'does not match person, date, or supplied context'
+                elif rota_adjusted(copy, policy):
+                    status, rejected = 'adjusted_by_rota', None
+                elif exception:
+                    status, rejected = 'lifted_by_exception', None
+                elif copy.get('inherited_from_publication_id'):
+                    status, rejected = 'inherited', None
+                elif line_id in winner_ids or (line_id is None and any(
+                        row['policy_id'] == policy['id'] and row.get('applies') for row in result)):
+                    status, rejected = ('both_apply' if len(matching) > 1 else 'winning'), None
+                else:
+                    status, rejected = 'outranked', 'a more specific matching line applies'
+                scope = line_scope(copy)
+                trace.append({'status': status, 'policy_id': policy['id'], 'line_id': line_id,
+                              'rule_name': policy['name'], 'kind': copy.get('kind'),
+                              'tier': tier(source_lines.get(line_id) or {}),
+                              'scope': scope, 'where_summary': scope.get('where') or scope,
+                              'source_surface': 'org_floor' if policy.get('org_floor') else
+                                                ('rota_adjustment' if status == 'adjusted_by_rota' else
+                                                ('exception' if status == 'lifted_by_exception' else
+                                                 ('person_quota' if policy['definition']['rule']['kind'] != 'catalogue' else 'catalogue'))),
+                              'outranked_by': sorted(winner_ids) if status == 'outranked' else [],
+                              'inherited_from': copy.get('inherited_from_publication_id'),
+                              'unresolved': status == 'unknown_context',
+                              'matched_predicates': [key for key, value in (context or {}).items() if value is not None and
+                                                     key != 'time'], 'rejected_reason': rejected})
+        response['trace'] = trace
+    return response
 
 
 def line_scope(copy):
     """Who, where, days and hours as they were written: a tag by its id (read with `with_tags(explain=True)`), and
     without the conditions precedence adds for the checks."""
-    from packages.domain.conditions import INTERNAL
+    from packages.domain.conditions import INTERNAL, read_for
+    copy = read_for(copy)[0]
     def kept(node):
         if 'conditions' not in node:
             return None if node.get('field') in INTERNAL else node
@@ -718,7 +988,9 @@ def policy_reach(db, actor, day, workspace_id=None, starts_on=None, ends_on=None
             query = query.where(m.Policy.status.in_(('active', 'proposed')))
         policies = seeded_rows(db, [record(p) for p in db.scalars(query)])
         data['policies'] = [p for p in policies if not p['definition'].get('workspace_id')]
-        policies = [p for p in with_tags(data)['policies'] if p['status'] in ('active', 'proposed')]
+        retained = reads_retired_policies(data)
+        policies = [p for p in with_tags(data)['policies']
+                    if p['status'] in ('active', 'proposed') or retained and _retired_policy_is_referenced(data, p)]
     require(a < b, 'REACH_PERIOD', 'The end date must be after the start date', 422)
     selected = [p for p in policies if policy_id is None or p['id'] == policy_id]
     validation_selected = selected
@@ -751,7 +1023,9 @@ def policy_reach(db, actor, day, workspace_id=None, starts_on=None, ends_on=None
             'workspace_id': workspace_id}
 
 
-def check_policy(db, actor, definition, *, preview=True, stored_quota=False):
+def check_policy(db, actor, definition, *, preview=True, stored_quota=False, reach_details=True,
+                 lifecycle_candidate=None, replaces_ids=(), activating=False):
+    """`reach_details`: False leaves out whom the rule reaches, which only the full reply shows; both refuse the same."""
     require_catalogue_read(actor, 'policies')
     require_role(actor, "coordinator", "admin", "approver")
     issues = _activation_phase(db, 'compile', definition_issues, definition, stored_quota=stored_quota)
@@ -763,21 +1037,89 @@ def check_policy(db, actor, definition, *, preview=True, stored_quota=False):
         def validate():
             value = s.PolicyDefinition.model_validate(definition, context={"stored_quota": stored_quota})
             policy_references(db, actor, value)
+            dumped = value.model_dump(mode='json')
+            candidate = lifecycle_candidate or {
+                'id': 'preview', 'revision': 1, 'department_id': actor.department_id,
+                'organisation_id': actor.organisation_id, 'status': 'proposed', 'active': True,
+                'starts_on': None, 'ends_on': None,
+                'definition': dumped,
+            }
+            candidate = {**candidate, 'definition': dumped, 'organisation_id': actor.organisation_id}
+            candidate_workspace_id = dumped.get('workspace_id')
+            visible_workspace_ids = set(db.scalars(select(m.Workspace.id).where(
+                m.Workspace.department_id == actor.department_id,
+                m.Workspace.archived_at.is_(None),
+                or_(shared_clause(), m.Workspace.created_by == actor.identity_id))))
+            policy_rows = []
+            for row in db.scalars(select(m.Policy).where(
+                    m.Policy.department_id == actor.department_id,
+                    m.Policy.status.in_(('active', 'proposed')))):
+                policy = {**record(row), 'organisation_id': actor.organisation_id}
+                row_workspace_id = (policy.get('definition') or {}).get('workspace_id')
+                if row_workspace_id is not None and (
+                        row_workspace_id != candidate_workspace_id or row_workspace_id not in visible_workspace_ids):
+                    continue
+                policy_rows.append(policy)
+            if lifecycle_candidate is None:
+                matches = [row for row in policy_rows if row.get('definition') == candidate['definition']]
+                if len(matches) == 1:
+                    existing = matches[0]
+                    candidate = {**candidate, 'id': existing['id'],
+                                 'revision': existing.get('revision', 1),
+                                 'starts_on': existing.get('starts_on'),
+                                 'ends_on': existing.get('ends_on')}
+            policy_rows = [row for row in policy_rows if row.get('id') != candidate.get('id')]
+            from .org_floors import active_rows as active_floor_rows
+            lifecycle_rows = [*policy_rows, *active_floor_rows(db, actor.organisation_id)]
+            lifecycle = cross_policy_rule_findings(
+                [*lifecycle_rows, candidate], candidate_id=candidate['id'],
+                tenant_id=actor.organisation_id, department_id=actor.department_id,
+                workspace_id=candidate_workspace_id,
+                replaces_ids=tuple(replaces_ids) + tuple(dumped.get('overrides') or ()))
+            lifecycle = [finding for finding in lifecycle
+                         if candidate['id'] in (finding['predecessor_id'], finding['successor_id'])]
+            result['lifecycle_findings'] = lifecycle
+            if preview:
+                blocking = [finding for finding in lifecycle
+                            if finding['category'] in {'duplicate', 'precedence_conflict', 'weakens_mandatory_floor'}]
+            else:
+                # A weaker copy can coexist with a stricter mandatory rule. Runtime
+                # evaluation still binds the strictest applicable floor, so activation
+                # must reject only a narrow weakening of a broader predecessor (or an
+                # immutable organisation floor). Preview continues to report every
+                # lifecycle warning for operators.
+                candidate_scope = (dumped.get('scope') or {}) if isinstance(dumped, dict) else {}
+                person_copy = bool(candidate_scope.get('person_id') or candidate_scope.get('person_ids'))
+                blocking = [finding for finding in lifecycle
+                            if finding['category'] == 'weakens_mandatory_floor'
+                            and (finding.get('predecessor_org_floor')
+                                 or (finding.get('predecessor_strictly_broader')
+                                     and (not person_copy or finding.get('explicit_replacement'))))]
+            if blocking:
+                issues.extend({
+                    'code': f"RULE_LIFECYCLE_{finding['category'].upper()}",
+                    'message': 'This rule conflicts with an effective predecessor or mandatory floor',
+                    **finding,
+                } for finding in blocking)
+                result['compatible'] = False
             if not preview:
                 # Activation needs the admission checks; reach details belong to the operator's preview.
-                check_definition_count_budget({'tags': tag_data(db, [actor.department_id])}, value.model_dump(mode='json'))
+                check_definition_count_budget({'tags': tag_data(db, [actor.department_id])}, dumped)
                 return result
-            from packages.domain.rule_map import reach
             people = people_data(db, actor, independence.today(db, actor.department_id))
             data, a, b = people
             result["people_now"] = people_now(db, actor, value.scope.model_dump(mode="json"), people)
-            preview_record = {'id': 'preview', 'department_id': actor.department_id, 'status': 'active', 'active': True,
-                              'starts_on': None, 'ends_on': None, 'definition': value.model_dump(mode='json')}
-            check_definition_count_budget(data, preview_record['definition'])
+            check_definition_count_budget(data, dumped)
+            from packages.domain.rule_map import reach
+            preview_record = {'id': candidate['id'], 'department_id': actor.department_id, 'status': 'active', 'active': True,
+                              'starts_on': candidate.get('starts_on'), 'ends_on': candidate.get('ends_on'),
+                              'definition': dumped}
             data['policies'] = [preview_record]
             # This preview contains only the proposed rule, without other rules' source bindings.
             data['_catalogue_v2_materialized'] = True
-            result['reach_details'] = reach(data, with_tags(data)['policies'], a, b, details=True)['details'].get('preview', {'lines': []})
+            found = reach(data, with_tags(data)['policies'], a, b, details=True, refusals=not reach_details)['details']
+            if reach_details:
+                result['reach_details'] = found.get(candidate['id'], {'lines': []})
             return result
         result = _activation_phase(db, 'validation', validate)
     return result
@@ -818,17 +1160,30 @@ def require_policy_version(db, actor, *definitions, retained=(), converted=False
             'Propose v2 catalogue lines or person scheduling facts in a converted department', 409)
 
 
-def create_policy(db, actor, command, catalogue=False):
+def create_policy(db, actor, command, catalogue=False, blueprint_provenance=None):
     require_role(actor, "coordinator", "admin")
     value = s.PolicyInput.model_validate(command.payload)
     from apps.api.errors import require_compatible_overtime_lines, require_compatible_supervision
     require_compatible_supervision(command.payload)
     require_compatible_overtime_lines(command.payload)
+    inherited_provenance = {}
     if value.definition.replaces_id:
-        previous = scoped(db, m.Policy, value.definition.replaces_id, actor).definition
+        previous_row = scoped(db, m.Policy, value.definition.replaces_id, actor)
+        previous = previous_row.definition
         require_compatible_supervision(previous)
         require(s.QUOTA_PRORATION_WRITES or not s.has_quota_policy(previous['rule']),
                 'QUOTA_READ_ONLY', s.QUOTA_PRORATION_READ_ONLY)
+        if blueprint_provenance is None:
+            previous_adoption = db.scalar(select(m.PolicyBlueprintAdoption).where(
+                m.PolicyBlueprintAdoption.department_id == actor.department_id,
+                m.PolicyBlueprintAdoption.policy_id == previous_row.id,
+            ))
+            if previous_adoption is not None:
+                inherited_provenance = {
+                    'blueprint_id': previous_adoption.blueprint_id,
+                    'blueprint_revision': previous_adoption.blueprint_revision,
+                    'blueprint_content_hash': previous_adoption.blueprint_content_hash,
+                }
     require(not s.duty_relative_dates(value.definition), 'DUTY_RELATIVE_DATE', s.DUTY_RELATIVE_REASON, 422)
     require(value.definition.rule.kind != 'handover_overlap', 'USE_RULE_CATALOGUE',
             'Change handover overlap in Rules', 422)
@@ -840,7 +1195,14 @@ def create_policy(db, actor, command, catalogue=False):
     require(catalogue or value.definition.rule.kind != "catalogue", "USE_RULE_CATALOGUE", "Propose catalogue rules from the rule catalogue", 422)
     require_policy_version(db, actor, value.definition.model_dump(mode='json'))
     # The writer is held here: only what admits the rule, never the editor's preview of whom it reaches.
-    checked = check_policy(db, actor, value.definition, preview=False)
+    candidate_id = str(uuid.uuid4())
+    checked = check_policy(db, actor, value.definition, preview=False, lifecycle_candidate={
+        'id': candidate_id, 'revision': 1, 'department_id': actor.department_id,
+        'organisation_id': actor.organisation_id, 'status': 'proposed', 'active': True,
+        'starts_on': value.starts_on.isoformat(),
+        'ends_on': value.ends_on.isoformat() if value.ends_on else None,
+        'definition': value.definition.model_dump(mode='json'),
+    })
     require(checked['compatible'], "SOLVER_RULE_INCOMPATIBLE",
             "Adjust the highlighted rule settings before saving", 422, checked['issues'])
     values = value.model_dump()
@@ -849,14 +1211,27 @@ def create_policy(db, actor, command, catalogue=False):
         from .scoring_defaults import seed_line_ids
         sources = value.definition.merged_ids + ([value.definition.replaces_id] if value.definition.replaces_id else [])
         values['definition']['seeded_line_ids'] = sorted(seed_line_ids(db, sources))
-    row = m.Policy(department_id=actor.department_id, kind=value.definition.rule.kind,
+    provenance = blueprint_provenance if blueprint_provenance is not None else inherited_provenance
+    row = m.Policy(id=candidate_id, department_id=actor.department_id, kind=value.definition.rule.kind,
                     status="proposed", created_by=actor.identity_id, **values)
     db.add(row)
     db.flush()
+    if provenance:
+        db.add(m.PolicyBlueprintAdoption(
+            organisation_id=actor.organisation_id,
+            department_id=actor.department_id,
+            policy_id=row.id,
+            blueprint_id=provenance['blueprint_id'],
+            blueprint_revision=provenance['blueprint_revision'],
+            blueprint_content_hash=provenance['blueprint_content_hash'],
+        ))
+        db.flush()
     history(db, actor, "policy", row, value.source)
     from .common import outbox
     outbox(db, actor, f"rule:{row.id}:{row.revision}", "rule", {"policy_id": row.id})
-    return {"record": record(row), "message": "Proposed policy saved; it is not active until independently approved."}
+    return {"record": {**record(row), **provenance} if provenance else record(row),
+            "lifecycle_findings": checked.get('lifecycle_findings', []),
+            "message": "Proposed policy saved; it is not active until independently approved."}
 
 
 def policy_impact(db, actor, policy, *, details=True, acknowledge_unresolved=False, workspaces=None, retired_ids=(),
@@ -885,6 +1260,7 @@ def policy_impact(db, actor, policy, *, details=True, acknowledge_unresolved=Fal
     from apps.api.snapshots import activation_shared_inputs
     shared = (activation_shared_inputs(db, db.get(m.Organisation, actor.organisation_id))
               if workspaces else None)
+    from .planning import complete_check
     quota_only = not details and all(p.definition['rule']['kind'] == 'block_quota' for p in policies)
     receipt_fast_path = (not details and not retired_ids and len(policies) == 1 and
                          not policies[0].definition.get('replaces_id') and
@@ -916,6 +1292,9 @@ def policy_impact(db, actor, policy, *, details=True, acknowledge_unresolved=Fal
                                    shared_inputs=shared, scope_interval_cache={}, include_fairness=not quota_only,
                                    **({"keep_override_adjustments": True} if compare else {}))
             # Matching facts stay immutable for this check; never share its answers across rotas or commands.
+            if (details and not compare and _checked_without(workspace.validation, policy_ids)
+                    and complete_check(workspace.validation, data, data['department'].get('generation_defaults'))):
+                continue  # The rota's own check read these exact inputs and found nothing under these rules.
             data.update(_policy_applies_cache={}, _policy_applies_people=True, _workload_matches_cache={}, _skip_rounds=True)
             result = evaluate(data, quota_only=True) if quota_only else evaluate(data)
             from packages.domain.conditions import active_rules
@@ -945,6 +1324,12 @@ def policy_impact(db, actor, policy, *, details=True, acknowledge_unresolved=Fal
                 del data
     del shared
     return impact
+
+
+def _checked_without(check, rule_ids):
+    """Whether a saved check has no finding of these rules, in its rows or in what they group."""
+    return isinstance(check, dict) and isinstance(check.get('findings'), list) and not any(
+        row.get('rule_id') in rule_ids for row in chain(check['findings'], finding_observations(check)))
 
 
 def _compared_findings(db, workspace, shared, after):
@@ -990,13 +1375,10 @@ def require_context_receipts(db, actor, pending, decisions, *, source_records=No
     source_hashes = {p.id: snapshot_hash(source_records[p.id] if source_records is not None else record(p)) for p in policies}
     checked_hashes = {p.id: snapshot_hash(checked_records[p.id] if checked_records is not None else {**record(p), 'status': 'active'})
                       for p in policies}
-    safety_ids = {p.id for p in policies if s.safety_rule(
-        (checked_records[p.id].get('definition', p.definition) if checked_records is not None else p.definition) or {})}
-    safety_selectors = {}
-    if safety_ids:
-        from apps.api.workspace_baselines import safety_selector_currency
-        selector_currency = safety_selector_currency(db, actor)
-        safety_selectors = dict.fromkeys(safety_ids, selector_currency)
+    from apps.api.workspace_baselines import safety_selector_currencies
+    safety_selectors = safety_selector_currencies(db, actor, {
+        p.id: (checked_records[p.id].get('definition', p.definition) if checked_records is not None else p.definition) or {}
+        for p in policies})
     jobs = [scoped(db, m.Job, ident, actor, options=CHECK_RECEIPT) for ident in {i for d in decisions for i in d.check_job_ids}]
     from apps.api.snapshots import FEASIBILITY_RECEIPT_MANIFEST
     receipt_rows = db.execute(select(m.Job.id, m.Job.seq, *FEASIBILITY_RECEIPT_MANIFEST)
@@ -1238,7 +1620,8 @@ def _activation_inputs(db, actor, commands):
             rule_numbers.require_number(db, actor, policy, sources)
             require(seed_line_ids(db, sources) <= set(policy.definition.get('seeded_line_ids') or []),
                     'STALE_REVISION', 'This rule changed since it was proposed; reload and propose it again', 409)
-        checked = check_policy(db, actor, policy.definition, preview=False)
+        checked = check_policy(db, actor, policy.definition, preview=False, lifecycle_candidate=record(policy),
+                               replaces_ids=value.replaces_ids, activating=True)
         require(checked['compatible'], "SOLVER_RULE_INCOMPATIBLE",
                 "Adjust the rule settings before activation", 422, checked['issues'])
         pending.append((policy, value.reason))
@@ -1560,7 +1943,10 @@ def restore_proposal(db, actor, command):
         current = catalogue_version(db, actor, policy.definition["rule"]["id"], "active")
         require(current is None or current.id in (policy.definition.get("merged_ids") or []), "STALE_REVISION",
                 "This rule changed since you opened it; reload and try again", 409)
-        rule_numbers.require_number(db, actor, policy, policy.definition.get("merged_ids") or ([current.id] if current else []))
+        from types import SimpleNamespace
+        restored = SimpleNamespace(id=policy.id, starts_on=policy.starts_on, ends_on=policy.ends_on,
+                                   active=previous.snapshot["active"], definition=policy.definition)
+        rule_numbers.require_number(db, actor, restored, policy.definition.get("merged_ids") or ([current.id] if current else []))
         if db.info.get("bulk"):
             # Release any earlier waiting proposal in the database before restoring this one.
             db.flush()
@@ -1576,10 +1962,10 @@ def activate_many(db, actor, command):
     return activate_policies(db, actor, _activation_commands(command))
 
 
-def transition_approval_state(db, actor, policy, *, excluded=(), signer=None):
+def transition_approval_state(db, actor, policy, *, excluded=(), signer=None, include_creator=False):
     """Replay eligible votes, or one signer's votes for Undo even if their authority changed."""
     proposers = set(excluded)
-    if policy.created_by:
+    if policy.created_by and not include_creator:
         proposers.add(independence.person_key(db, policy.created_by))
     kind = "policy_transition_approval"
     H = m.DefinitionHistory
@@ -1627,24 +2013,46 @@ def transition_approvals_required(configured, policy, action):
     return max(configured, 2) if action == 'retire' and _safety_retirement(policy) else configured
 
 
+def _retirement_effects(restoring, *, retirement_reason=None):
+    return {"restoring": [(old.id, old.revision) for old, _ in restoring],
+            "retirement_reason": retirement_reason}
+
+
+def retirement_decision_hash(restoring, *, retirement_reason=None):
+    return snapshot_hash(_retirement_effects(restoring, retirement_reason=retirement_reason))
+
+
 def transition_approval(db, actor, policy, action, reason, effects, *, excluded=(), minimum=1, start_only=False):
     configured = db.get(m.Department, actor.department_id).policy_retire_approvals_required
     view = record(policy)
     required = max(minimum, transition_approvals_required(configured, view, action))
-    proposers = set(excluded)
-    if policy.created_by:
-        proposers.add(independence.person_key(db, policy.created_by))
+    explicit_excluded = set(excluded)
+    proposers = set(explicit_excluded)
+    creator_person = independence.person_key(db, policy.created_by) if policy.created_by else None
+    if creator_person:
+        proposers.add(creator_person)
     reviewer = independence.person_key(db, actor.identity_id)
     safety = s.safety_rule(policy.definition)
-    if action == 'retire' and reviewer in proposers and _safety_retirement(view):
+    safety_multi_approval = action == 'retire' and required >= 2 and _safety_retirement(view)
+    creator_can_approve = (
+        safety_multi_approval
+        and creator_person is not None
+        and reviewer == creator_person
+        and reviewer not in explicit_excluded
+    )
+    if action == 'retire' and reviewer in proposers and _safety_retirement(view) and not creator_can_approve:
         _require_independent_safety_change(True)
-    independence.ensure(db, actor, "rule.activate", reviewer not in proposers,
-        "The rule proposer cannot approve its retirement or restoration", reason, policy.id,
-        allow_self_approval=required == 1 and (
-            not safety or independence.permission_for(db, actor, "rule.activate") is not None))
+    if creator_can_approve:
+        require("approver" in current_roles(db, actor.identity_id, actor.department_id), "ROLE_REQUIRED",
+                "An approver role is required to record a safety-rule retirement approval", 403)
+    else:
+        independence.ensure(db, actor, "rule.activate", reviewer not in proposers,
+            "You created this rule, so another distinct approver is required", reason, policy.id,
+            allow_self_approval=required == 1 and (
+                not safety or independence.permission_for(db, actor, "rule.activate") is not None))
     if not start_only and (trial := db.info.get("bulk", {}).get("policy_undo_trial")):
         trial["required"] = max(trial["required"], required)
-        trial["excluded"].update(proposers)
+        trial["excluded"].update(explicit_excluded if safety_multi_approval else proposers)
         trial["effects"].append(effects)
         return None
     if not start_only and (approval := db.info.get("bulk", {}).get("policy_undo_approval")):
@@ -1652,16 +2060,37 @@ def transition_approval(db, actor, policy, action, reason, effects, *, excluded=
     if required == 1:
         return None
     decision_hash = snapshot_hash(effects)
-    last_revision, votes = transition_approval_state(db, actor, policy, excluded=excluded)
+    last_revision, votes = transition_approval_state(db, actor, policy, excluded=excluded,
+                                                     include_creator=safety_multi_approval)
     approved = {key[1]: row.actor_id for key, row in votes.items()
         if key[0] == action and row.snapshot["decision_hash"] == decision_hash}
     recorded_vote = {}
     if not start_only or not approved:
-        require(reviewer not in approved, "DUPLICATE_REVIEWER", "Each approval must represent a different person", 409)
+        require(reviewer not in approved, "DUPLICATE_REVIEWER",
+                f"You already recorded {len(approved)} of {required} approvals", 409)
+        from apps.api.version import release_evidence
+        definition = policy.definition if isinstance(policy.definition, dict) else {}
+        scope = definition.get("scope") if isinstance(definition.get("scope"), dict) else {}
+        from packages.domain.input_manifest import digest
+        approval_evidence = {
+            "release": release_evidence(),
+            "rule": {
+                "version": policy.revision, "revision": policy.revision,
+                "effective": {"starts_on": policy.starts_on.isoformat(),
+                              "ends_on": policy.ends_on.isoformat() if policy.ends_on else None},
+                "scope_digest": digest(scope),
+                "predecessor_ids": sorted({ident for ident in (definition.get("replaces_id"), *(definition.get("merged_ids") or ())) if isinstance(ident, str)}),
+                "successor_ids": [],
+                "impact_summary": {"action": action, "kind": policy.kind,
+                                   "severity": definition.get("severity"),
+                                   "safety": bool(s.safety_rule(definition))},
+                "source": {"kind": "policy", "id": policy.id},
+            },
+        }
         db.add(m.DefinitionHistory(department_id=actor.department_id, kind="policy_transition_approval", object_id=policy.id,
             object_revision=last_revision + 1,
             snapshot={"policy_revision": policy.revision, "action": action, "decision_hash": decision_hash,
-                      "approved_by": actor.identity_id}, actor_id=actor.identity_id, reason=reason,
+                      "approved_by": actor.identity_id, "approval_evidence": approval_evidence}, actor_id=actor.identity_id, reason=reason,
             batch_id=db.info.get("bulk", {}).get("batch_id")))
         approved[reviewer] = actor.identity_id
         if start_only:
@@ -1671,22 +2100,159 @@ def transition_approval(db, actor, policy, action, reason, effects, *, excluded=
             **recorded_vote}
 
 
+def _project_pending_retirement(votes, required, policy_revision, *, decision_hash=None):
+    groups = {}
+    for (action, person), row in votes.items():
+        if action != "retire":
+            continue
+        group_hash = row.snapshot.get("decision_hash")
+        approved, latest = groups.setdefault(group_hash, ({}, 0))
+        approved[person] = row.actor_id
+        groups[group_hash] = (approved, max(latest, row.object_revision))
+    incomplete = [
+        (latest, group_hash, approved)
+        for group_hash, (approved, latest) in groups.items()
+        if 0 < len(approved) < required
+    ]
+    if not incomplete:
+        return None
+    if decision_hash is not None:
+        chosen = next((approved for _, group_hash, approved in incomplete if group_hash == decision_hash), None)
+    else:
+        _, _, chosen = max(incomplete, key=lambda item: (item[0], item[1] or ""))
+    if not chosen:
+        return None
+    return {
+        "action": "retire",
+        "approvals_received": len(chosen),
+        "approvals_required": required,
+        "approved_by": sorted(chosen.values()),
+        "policy_revision": policy_revision,
+    }
+
+
+def pending_transition_approvals(db, actor, policies, *, decision_hashes=None):
+    """Return current incomplete retirement votes keyed by policy id in batched queries."""
+    active_policies = [policy for policy in policies if policy.status == "active"]
+    if not active_policies:
+        return {}
+    configured = db.get(m.Department, actor.department_id).policy_retire_approvals_required
+    candidates = {}
+    for policy in active_policies:
+        view = record(policy)
+        required = transition_approvals_required(configured, view, "retire")
+        if required >= 2:
+            candidates[policy.id] = (policy, required, _safety_retirement(view))
+    if not candidates:
+        return {}
+    H = m.DefinitionHistory
+    kind = "policy_transition_approval"
+    by_policy = {policy_id: [] for policy_id in candidates}
+    base_query = select(H).where(
+        H.department_id == actor.department_id,
+        H.kind == kind,
+    ).order_by(H.object_id, H.object_revision)
+    chunk_size = common.sql_in_read_chunk_size(db)
+    for batch in common.chunked_ids(sorted(candidates), chunk_size, db=db):
+        for row in db.scalars(base_query.where(H.object_id.in_(batch))):
+            policy, _, _ = candidates[row.object_id]
+            if row.snapshot.get("policy_revision") == policy.revision:
+                by_policy[row.object_id].append(row)
+    pending_new = [
+        row for row in db.new
+        if isinstance(row, H) and row.department_id == actor.department_id and row.kind == kind
+        and row.object_id in candidates
+    ]
+    for row in sorted(pending_new, key=lambda item: item.object_revision):
+        policy, _, _ = candidates[row.object_id]
+        if row.snapshot.get("policy_revision") == policy.revision:
+            by_policy[row.object_id].append(row)
+    with_rows = {pid: rows for pid, rows in by_policy.items() if rows}
+    if not with_rows:
+        return {}
+    voter_ids = set()
+    identity_ids = set()
+    for pid, rows in with_rows.items():
+        policy, _, include_creator = candidates[pid]
+        if policy.created_by and not include_creator:
+            identity_ids.add(policy.created_by)
+        for row in rows:
+            voter = row.snapshot["approved_by"] if row.snapshot.get("withdrawn") else row.actor_id
+            voter_ids.add(voter)
+            identity_ids.add(voter)
+    identities = {}
+    for batch in common.chunked_ids(sorted(identity_ids), chunk_size, db=db):
+        for ident in db.scalars(select(m.Identity).where(m.Identity.id.in_(batch))):
+            identities[ident.id] = ident
+    for row in db.new:
+        if isinstance(row, m.Identity) and row.id in identity_ids:
+            identities[row.id] = row
+
+    def _person_key(ident_id):
+        ident = identities.get(ident_id)
+        return "person:" + ident.person_id if ident and ident.person_id else "identity:" + ident_id
+
+    from apps.api.auth import roles_of
+    roles_by_voter = {}
+    for batch in common.chunked_ids(sorted(voter_ids), chunk_size, db=db):
+        roles_by_voter.update(roles_of(db, actor.department_id, batch))
+    hashes = decision_hashes or {}
+    result = {}
+    for pid, rows in with_rows.items():
+        policy, required, include_creator = candidates[pid]
+        proposers = set()
+        if policy.created_by and not include_creator:
+            proposers.add(_person_key(policy.created_by))
+        approved = {}
+        for row in rows:
+            value = row.snapshot
+            voter = value["approved_by"] if value.get("withdrawn") else row.actor_id
+            ident = identities.get(voter)
+            person = _person_key(voter)
+            key = (value["action"], person)
+            if value.get("withdrawn"):
+                if (key in approved and approved[key].actor_id == voter
+                        and approved[key].snapshot["decision_hash"] == value["decision_hash"]):
+                    approved.pop(key)
+            elif (ident is not None and not ident.disabled and person not in proposers
+                    and "approver" in roles_by_voter.get(voter, frozenset())):
+                approved[key] = row
+        pending = _project_pending_retirement(
+            approved, required, policy.revision, decision_hash=hashes.get(pid))
+        if pending is not None:
+            result[pid] = pending
+    return result
+
+
+def pending_transition_approval(db, actor, policy, *, decision_hash=None):
+    """Return the current incomplete retirement vote, if one is recorded for this revision."""
+    hashes = {policy.id: decision_hash} if decision_hash is not None else None
+    return pending_transition_approvals(db, actor, [policy], decision_hashes=hashes).get(policy.id)
+
+
 def withdraw_transition_approval(db, actor, command, *, activation_vote=None):
     """Withdraw one's own pending vote, or the exact vote bound to an authorized activation Undo."""
     require_role(actor, "approver")
     value = s.Decision.model_validate(command.payload)
     policy = scoped(db, m.Policy, command.target_id, actor)
     action = {"active": "retire", "retired": "restore"}.get(policy.status)
+    configured = db.get(m.Department, actor.department_id).policy_retire_approvals_required
+    include_creator = (
+        action == "retire"
+        and transition_approvals_required(configured, record(policy), action) >= 2
+        and _safety_retirement(record(policy))
+    )
     if activation_vote is None:
         expected(policy, command.expected_revision)
-        last_revision, votes = transition_approval_state(db, actor, policy)
+        last_revision, votes = transition_approval_state(db, actor, policy, include_creator=include_creator)
         vote = next((row for key, row in votes.items() if key[0] == action and row.actor_id == actor.identity_id), None)
         require(vote is not None, "WORKFLOW_STATE", "There is no approval of yours waiting to withdraw", 409)
     else:
         if action != "retire":
             return None
         signer, revision = activation_vote
-        last_revision, votes = transition_approval_state(db, actor, policy, signer=signer)
+        last_revision, votes = transition_approval_state(db, actor, policy, signer=signer,
+                                                         include_creator=include_creator)
         vote = next((row for key, row in votes.items() if key[0] == action and row.object_revision == revision), None)
         if vote is None:
             return None
@@ -1748,7 +2314,7 @@ def policy_transition(db, actor, command, *, start_retirement=False):
         nothing=retirement_reason is not None and value.brings_back is None,
         own_only=bool((db.info.get("bulk") or {}).get("undo_source")))
     approval = transition_approval(db, actor, policy, "retire", value.reason,
-        {"restoring": [(old.id, old.revision) for old, _ in restoring], "retirement_reason": retirement_reason},
+        _retirement_effects(restoring, retirement_reason=retirement_reason),
         minimum=2 if start_retirement else 1, start_only=start_retirement)
     if approval and (start_retirement or not approval["complete"]):
         return {"record": record(policy), "impact": [], "restored_ids": [], "restored": [], "approval": approval}
@@ -2296,10 +2862,6 @@ def before_retirement(db, actor, policy):
     return states_before_retirement(db, actor, [policy])[policy.id]
 
 
-def approved_active_before_retirement(db, actor, policy):
-    return before_retirement(db, actor, policy).snapshot["active"]
-
-
 def restore_receipt_reply(db, actor, result):
     """Reconstruct the transient retired rows from the direct command's audited input revisions. Replay must
     use those immutable versions in merged order, even after subsequent edits or a writer switch."""
@@ -2377,6 +2939,9 @@ def restore_policy(db, actor, policy, reason, shown=None):
 def create_exception(db, actor, value):
     """A proposed exception for one person to one rule (approved separately); its record."""
     require_role(actor, "coordinator")
+    from .org_floors import active_rows as active_org_floors
+    require(value.policy_id not in {row['id'] for row in active_org_floors(db, actor.organisation_id)},
+            'ORG_FLOOR_EXCEPTION', 'Organisation compliance floors cannot have person exceptions', 409)
     row = db.scalar(select(m.Policy).where(m.Policy.id == value.policy_id, m.Policy.department_id == actor.department_id))
     if row is None:
         from . import scheduling_facts
@@ -2530,8 +3095,8 @@ def grouping_inputs(db, actor):
     # waiting catalogue rule takes over).
     taken = {i for p in rows if p["kind"] == "catalogue" for i in p["definition"].get("merged_ids") or []}
     rows = [p for p in rows if p["kind"] != "catalogue" and p["id"] not in taken]
-    named = lambda cls, attr="name": {r.id: getattr(r, attr) for r in db.scalars(select(cls).where(cls.department_id == actor.department_id))}
-    labels = {"people": {p.id: p.display_name for p in db.scalars(select(m.Person).where(m.Person.organisation_id == organisation.id))},
+    named = lambda cls: dict(db.execute(select(cls.id, cls.name).where(cls.department_id == actor.department_id)).all())
+    labels = {"people": dict(db.execute(select(m.Person.id, m.Person.display_name).where(m.Person.organisation_id == organisation.id)).all()),
               "programmes": named(m.Programme), "services": named(m.Service)}
     return rows, labels, organisation.week_start
 

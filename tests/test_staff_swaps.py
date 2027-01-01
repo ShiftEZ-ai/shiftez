@@ -1,3 +1,4 @@
+from . import once_a_minute
 from .clock_support import freeze_clock
 from datetime import date, datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
@@ -13,10 +14,11 @@ from sqlalchemy.exc import DBAPIError, IntegrityError
 from apps.api import models as m
 from apps.api import auth
 from apps.api.db import transaction
+from apps.api.services import published_changes
 from tests.outbox_support import process_one_after_undo as process_one
 from packages.contracts.schemas import AssignmentSource, ROLE_NAMES
 from packages.domain.time import aware
-from .governance_support import identity, swap_automation, transition
+from .governance_support import assert_neutral_offer_error, identity, swap_automation, swap_refusal, transition
 from .unit_seed import (
     PgTemplatePool,
     SqliteScenarioPool,
@@ -117,10 +119,10 @@ def manual_swap_workflow(request):
     _disable_swap_automation(h)
 
 
-def _build_source_pair(h, third=False):
+def _build_source_pair(h, third=False, **workspace):
     identity(h, "staff_two", ["staff"], h.seed["people"][1])
     identity(h, "staff_three", ["staff"], h.seed["people"][2])
-    w = fast_shift(h, fast_workspace(h))["workspace"]
+    w = fast_shift(h, fast_workspace(h, **workspace))["workspace"]
     w = fast_shift(h, w, "2026-10-05T08:00:00+02:00", "2026-10-05T12:00:00+02:00", people=[h.seed["people"][1]])["workspace"]
     if third:
         w = fast_shift(h, w, "2026-10-06T08:00:00+02:00", "2026-10-06T12:00:00+02:00", people=[h.seed["people"][2]])["workspace"]
@@ -427,13 +429,33 @@ def test_cap_can_exceed_old_limit_and_is_department_scoped(h):
         require_offer_capacity(db, other.id, h.seed['identities']['staff'])
 
 
-def test_undo_replacing_open_consent_does_not_need_capacity_after_cap_is_lowered(h):
-    row, _ = accepted(h, third=True)
-    h.command('staff', 'swap.offer', {'publication_id': row['publication_id'], 'assignment_id': row['first_assignment_id'],
-        'recipient_person_id': h.seed['people'][2], 'expires_at': (m.now() + timedelta(days=1)).isoformat(),
-        'reason': 'Another invitation before lowering the cap'})
+@pytest.mark.parametrize('same_duty', [False, True], ids=['another duty', 'the same duty, from before the update'])
+def test_undo_replacing_open_consent_does_not_need_capacity_after_cap_is_lowered(h, monkeypatch, same_duty):
+    """The person has a second offer open. It can be for the agreed duty itself only if an earlier release stored it
+    (issue 4834): Undo of the agreement works there too, and agreeing again ends that offer."""
+    from apps.api.services import swaps
+    for role, person in (('staff_two', 1), ('staff_three', 2)):
+        identity(h, role, ['staff'], h.seed['people'][person])
+    w = fast_shift(h, fast_workspace(h))['workspace']
+    for day, person in ((5, 1), (6, 2), (7, 0)):
+        w = fast_shift(h, w, f'2026-10-0{day}T08:00:00+02:00', f'2026-10-0{day}T12:00:00+02:00', people=[h.seed['people'][person]])['workspace']
+    pid = fast_publish(h, w)['publication_id']
+    shifts = h.get('coordinator', '/api/publications/' + pid)['snapshot']['shifts']
+    first, second, _, another = [s['participants'][0]['id'] for s in sorted(shifts, key=lambda s: s['start'])]
+    row = transition(h, offered(h, pid, first), 'counteroffer', 'staff_two', {'assignment_id': second, 'reason': 'I offer this exact duty'})['swap']
+    row = transition(h, row, 'confirm')['swap']
+    with monkeypatch.context() as earlier:
+        if same_duty:
+            earlier.setattr(swaps, 'require_unpromised', lambda *_args, **_kwargs: None)
+        other = h.command('staff', 'swap.offer', {'publication_id': pid, 'assignment_id': first if same_duty else another,
+            'recipient_person_id': h.seed['people'][2], 'expires_at': (m.now() + timedelta(days=1)).isoformat(),
+            'reason': 'Another invitation before lowering the cap'})['swap']
     swap_settings(h, swap_open_offer_cap=1)
-    assert transition(h, row, 'undo')['swap']['effective_status'] == 'counteroffered'
+    again = transition(h, row, 'undo')['swap']
+    state = lambda: h.get('staff', '/api/swaps/' + other['id'])['swap']['effective_status']
+    assert (again['effective_status'], state()) == ('counteroffered', 'offered')
+    assert transition(h, again, 'confirm')['swap']['status'] == 'accepted'
+    assert state() == ('withdrawn' if same_duty else 'offered')
 
 
 def test_expired_offers_free_capacity(h, monkeypatch):
@@ -544,11 +566,13 @@ def test_consent_is_rechecked_before_preparation_without_saving_half_amendment(h
     row, source = accepted(h, kind)
     if state == "stale":
         other = h.workspace("Concurrent ordinary amendment", base=row["publication_id"])
-        h.publish(other)
+        with monkeypatch.context() as earlier:  # an earlier release left it so; now it goes on or ends (issue 4801)
+            earlier.setattr(published_changes, "continue_swaps", lambda *_args: None)
+            h.publish(other)
     elif state == "access_revoked":
         h.command("admin", "identity.disable", {"reason": "Recipient access revoked"}, h.seed["identities"]["staff_two"], 1)
     else:
-        expired_now = m.now() + timedelta(days=1, seconds=5)
+        expired_now = min(aware(shift["start"]) for shift in source["shifts"]) + timedelta(seconds=5)
         freeze_clock(monkeypatch, lambda: expired_now)
     count = len(h.get("coordinator", "/api/workspaces")["workspaces"])
     assert h.get("coordinator", "/api/swaps/" + row["id"])["swap"]["effective_status"] == state
@@ -840,9 +864,11 @@ def test_dated_leaver_cannot_take_a_duty_on_or_after_their_inactive_date(h, side
         refusal = h.command('staff', 'swap.offer', {'publication_id': pid, 'assignment_id': first,
             'recipient_person_id': recipient, 'expires_at': (m.now() + timedelta(days=1)).isoformat(),
             'reason': 'Return duty after the leaving date'}, status=422)
-    assert refusal['error']['code'] == 'SWAP_INELIGIBLE'
-    assert [f['code'] for f in refusal['error']['details']['findings']] == ['NOT_ELIGIBLE']
-    assert refusal['error']['message'].startswith('The person taking this duty is not eligible')
+    assert_neutral_offer_error(refusal['error'])
+    if side == 'proposer':
+        exact = swap_refusal(h, pid, first, recipient)
+        assert [f['code'] for f in exact['findings']] == ['NOT_ELIGIBLE']
+        assert exact['message'].startswith('The person taking this duty is not eligible')
 
 
 @pytest.mark.parametrize('days,state', [(1, 'offered'), (0, 'access_revoked')])
@@ -871,7 +897,7 @@ def test_joiner_cannot_take_a_duty_before_their_rank_starts(h):
         'recipient_person_id': joiner, 'expires_at': (m.now() + timedelta(days=1)).isoformat(),
         'reason': 'Duty before the rank starts'}, status=422)
     assert refusal['error']['code'] == 'SWAP_INELIGIBLE'
-    assert [f['code'] for f in refusal['error']['details']['findings']] == ['NOT_ELIGIBLE']
+    assert [f['code'] for f in refusal['error']['details']['findings']] == ['COLLEAGUE_NOT_FREE']
 
 
 @pytest.mark.parametrize('zone', ['Etc/GMT-10', 'Etc/GMT+10'])  # ten hours ahead of UTC, then ten hours behind
@@ -901,7 +927,7 @@ def test_leaving_cutover_uses_the_department_local_day_not_the_utc_day(h, monkey
     assert give(before, 200)['swap']['recipient_person_id'] == leaver  # ends at local midnight
     refusal = give(after, 422)['error']  # starts at local midnight
     assert refusal['code'] == 'SWAP_INELIGIBLE'
-    assert [f['code'] for f in refusal['details']['findings']] == ['NOT_ELIGIBLE']
+    assert [f['code'] for f in refusal['details']['findings']] == ['COLLEAGUE_NOT_FREE']
     for moment, active in zip(instants, (True, False)):
         freeze_clock(monkeypatch, moment)
         monkeypatch.setattr(auth, 'now', lambda moment=moment: moment)
@@ -932,7 +958,11 @@ def test_leaving_date_saved_mid_swap_refuses_each_later_step(h, step, side):
                'prepare': lambda: transition(h, row, 'prepare', 'coordinator', status=422)}[step]()['error']
     # Participants get the swap eligibility refusal; the coordinator's draft gets the full validator result.
     assert refusal['code'] == ('SWAP_INVALID' if step == 'prepare' else 'SWAP_INELIGIBLE')
-    assert {f['code'] for f in refusal['details']['findings']} & {'NOT_ELIGIBLE', 'PERSON_INACTIVE'}
+    codes = {f['code'] for f in refusal['details']['findings']}
+    if (step, side) in {('counteroffer', 'proposer'), ('confirm', 'recipient')}:  # about the other person
+        assert codes == {'COLLEAGUE_NOT_FREE'}
+    else:
+        assert codes & {'NOT_ELIGIBLE', 'PERSON_INACTIVE'}
     assert h.get('coordinator', '/api/swaps/' + row['id'])['swap']['status'] == row['status']
 
 
@@ -943,7 +973,7 @@ def test_recipient_options_batch_eligibility_at_department_scale_and_deduplicate
     def read(_conn, _cursor, statement, _params, _context, _many):
         if statement.lstrip().upper().startswith('SELECT'):
             reads.append(statement)
-    event.listen(h.app.state.engine, 'before_cursor_execute', read)
+    once_a_minute.listen(h.app.state.engine, read)
     try:
         small = h.get('staff', '/api/swaps/options')
         small_reads = len(reads)
@@ -952,7 +982,7 @@ def test_recipient_options_batch_eligibility_at_department_scale_and_deduplicate
         large = h.get('staff', '/api/swaps/options')
         assert len(reads) <= small_reads + 2  # no role/person queries per recipient
     finally:
-        event.remove(h.app.state.engine, 'before_cursor_execute', read)
+        once_a_minute.remove(h.app.state.engine, read)
     assert len(small['recipients']) == 2
     assert {r['id'] for r in large['recipients']} == set(h.seed['people'][1:] + added)
     assert not large['recipients_partial']

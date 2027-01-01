@@ -1,5 +1,6 @@
 """Planner-owned views and read-only, revision-bound comparison/impact tools."""
 import copy
+import math
 from collections import defaultdict
 from sqlalchemy import func, select
 from apps.api import models as m
@@ -12,6 +13,7 @@ from packages.domain.generation import MANIFEST as GENERATION_LIMITS
 from packages.domain.rota_summary import normalized_check
 from packages.domain.time import aware
 from .common import scoped, expected
+from .duty_types import visible_changes
 from . import table_views
 
 MAX_SHIFTS = GENERATION_LIMITS['max_sessions']
@@ -45,13 +47,28 @@ def clock_projected_inputs(db, workspace):
 
 
 def assignment_stamp(db, workspace, shift_id):
-    from apps.api.snapshots import _baseline_hint
+    from apps.api.snapshots import _baseline_hint, _in_write_transaction, remember_verified_baseline
     from .read_projections import input_stamp
 
-    if workspace.base_publication_id or clock_projected_inputs(db, workspace):
+    has_blockers = baseline_hint = stamp_token = None
+    if hasattr(db, 'info') and not _in_write_transaction(db):
+        stamp_meta = (db.info.get('_staffing_stamp_meta') or {}).get(
+            (workspace.id, workspace.revision, workspace.content_revision))
+        if stamp_meta is not None:
+            has_blockers, baseline_hint, stamp_token = stamp_meta
+    if has_blockers is None:
+        prepared = db.info.get('_prepared_edit') if hasattr(db, 'info') else None
+        if prepared is not None and prepared.rota == (workspace.id, workspace.revision):
+            remember_verified_baseline(db, workspace, *prepared.sources['draft_inputs'])
+            department = db.get(m.Department, workspace.department_id)
+            org = db.get(m.Organisation, department.organisation_id) if department is not None else None
+            if org is not None and org.availability_revision == prepared.stamp.get('availability_revision'):
+                has_blockers = prepared.has_recurring_blockers
+    if workspace.base_publication_id or (clock_projected_inputs(db, workspace) if has_blockers is None else has_blockers):
         return None
-    return s.ASSIGNMENT_STAMP_PREFIX + snapshot_hash([workspace.id, shift_id, _baseline_hint(db, workspace),
-                                                     input_stamp(db, workspace)])
+    hint = _baseline_hint(db, workspace) if baseline_hint is None else baseline_hint
+    token = input_stamp(db, workspace) if stamp_token is None else stamp_token
+    return s.ASSIGNMENT_STAMP_PREFIX + snapshot_hash([workspace.id, shift_id, hint, token])
 
 
 def command_key(command):
@@ -111,9 +128,67 @@ def list_views(db, actor):
     return {"views": [table_views.view_record(row, actor) for row in rows[:maximum]], "partial": len(rows) > maximum}
 
 
+_REQUIRED_SHIFT_FIELDS = ("assignment_type_id", "type_revision", "type_snapshot", "location_id",
+                          "cancelled", "locked", "attributes", "series_id")
+_PARTICIPANT_FIELDS = frozenset(s.ParticipantInput.model_fields)
+
+
+def _same_stored_value(left, right, depth=0):
+    """Only identical plain JSON. Participant ordering hashes distinguish True, 1, 1.0 and signed zero."""
+    kind = type(left)
+    if kind is not type(right):
+        return False
+    if kind is str or kind is bool or left is None:
+        return left == right
+    # Leave unusually large integers and deep or cyclic containers to the normal copier and JSON encoder.
+    if kind is int:
+        return left == right and left.bit_length() <= 64
+    if kind is float:
+        return math.isfinite(left) and left.hex() == right.hex()
+    if depth >= 32:
+        return False
+    if kind is dict:
+        return len(left) == len(right) and all(
+            type(k) is str and type(other) is str and k == other and _same_stored_value(a, b, depth + 1)
+            for (k, a), (other, b) in zip(left.items(), right.items(), strict=True))
+    if kind is list:
+        return len(left) == len(right) and all(_same_stored_value(a, b, depth + 1)
+                                               for a, b in zip(left, right, strict=True))
+    return False
+
+
+def _stored_interval(row):
+    if type(row) is not dict or type(row.get("start")) is not str or type(row.get("end")) is not str:
+        return False
+    try:
+        aware(row["start"])
+        aware(row["end"])
+    except (ValueError, OverflowError):
+        return False
+    return True
+
+
+def identical_stored_shift(left, right):
+    """Prove both normalisations succeed and match. Fall back on any non-storage shape."""
+    if not _same_stored_value(left, right) or not _stored_interval(left):
+        return False
+    if not all(key in left for key in _REQUIRED_SHIFT_FIELDS):
+        return False
+    services, people = left.get("service_ids"), left.get("participants")
+    if type(services) is not list or not all(type(key) is str for key in services) or type(people) is not list:
+        return False
+    # Missing inputs need the normaliser's schema defaults. Stored assignments have all the fields.
+    for person in people:
+        if not _stored_interval(person) or not _PARTICIPANT_FIELDS <= person.keys() or type(person["person_id"]) is not str:
+            return False
+        segments = person["segments"]
+        if type(segments) is not list or not all(_stored_interval(part) for part in segments):
+            return False
+    return True
+
+
 def normalise_shift(shift):
-    result = {key: copy.deepcopy(shift[key]) for key in ("assignment_type_id", "type_revision", "type_snapshot",
-        "location_id", "cancelled", "locked", "attributes", "series_id")}
+    result = {key: copy.deepcopy(shift[key]) for key in _REQUIRED_SHIFT_FIELDS}
     result.update({"series_revision": shift.get("series_revision"), "occurrence_on": shift.get("occurrence_on"),
                    "series_snapshot": copy.deepcopy(shift.get('series_snapshot')),
                    "series_modified": shift.get("series_modified", False),
@@ -284,7 +359,8 @@ def compare(db, actor, workspace_id, other_id, limit=100, offset=0):
         # Each rota's score from its last check (None when never checked); the dialog shows the deltas.
         "scores": {"before": score_summary(db, before, current=before_token),
                    "after": score_summary(db, after, current=after_token), "detail": score_detail(db, before, after)},
-        "changes": result["changes"][offset:offset+limit], "total": total, "limit": limit, "offset": offset,
+        "changes": visible_changes(actor, result["changes"][offset:offset+limit]),
+        "total": total, "limit": limit, "offset": offset,
         "has_more": offset + limit < total})
     return result
 
@@ -324,6 +400,8 @@ def assert_precondition(db, actor, command):
     if command.expected_fingerprint.startswith(s.ASSIGNMENT_STAMP_PREFIX):
         require(command.kind == 'shift.update', 'UNSUPPORTED_PRECONDITION', 'Use an assignment stamp to edit a session')
         workspace = scoped(db, m.Workspace, workspace_id(command), actor)
+        if (parents := db.info.get('_request_parents')) is not None:
+            parents[m.Workspace, workspace.id] = workspace
         require(assignment_stamp(db, workspace, command.payload.get('shift_id')) == command.expected_fingerprint,
                 'STALE_PREVIEW', 'The rota or scheduling inputs changed. Check who can work the session again.', 409)
         return
@@ -369,12 +447,13 @@ def trial_stands(db, actor, workspace, trial):
             and all(prepared_event_currency_matches(db, events) for events in trial.events))
 
 
-def preview_reply(source_fingerprint, before, after, validation, counts, left_out=None):
+def preview_reply(source_fingerprint, before, after, validation, counts, result):
     return json_value({"preview": True, "committed": False, "source_revision": before["workspace"]["revision"],
         "source_fingerprint": source_fingerprint, "validation": validation,
         "impact": difference(before["shifts"], after), "counts": counts,
-        # Recurring sessions that would not be added (planning.series_left_out): said before the save, not only after it.
-        **({} if left_out is None else {"left_out": left_out}),
+        # What would not be added or copied (planning.series_left_out, copy_left_out): said before the save, not only after it.
+        # And which start or end is the first of a time that comes twice (planning.session_repeats).
+        **{key: result[key] for key in ("left_out", "repeated_times") if result.get(key) is not None},
         "message": "Nothing has been saved. Apply with the same revision and source fingerprint to revalidate atomically."},
         copy_containers=False)
 
@@ -397,7 +476,7 @@ def conclude_trial(db, actor, workspace, trial, checks):
     # The trial's own rows are gone, so a conflict names the session it saw, not the stored one.
     validation = finding_actions(db, actor, validation, trial=(workspace.id, trial.sessions))
     return preview_reply(result['source_fingerprint'], before, trial_sessions(before, result), validation, result['counts'],
-                         result['left_out'])
+                         result)
 
 
 def preview(db, actor, command, plan=None, *, replay=False):
@@ -444,8 +523,8 @@ def preview(db, actor, command, plan=None, *, replay=False):
         result = methods[command.kind](db, actor, command)
         counts = {k: v for k, v in result.items() if k.endswith("_count")}
         if trial is not None and trial.before is not None and trial.conclusions:
-            trial.reply = {'source_fingerprint': source_fingerprint, 'counts': counts, 'left_out': result.get('left_out'),
-                           **{key: result[key] for key in ('shifts', 'removed_shift_ids')}}
+            trial.reply = {'source_fingerprint': source_fingerprint, 'counts': counts,
+                           **{key: result.get(key) for key in ('left_out', 'repeated_times', 'shifts', 'removed_shift_ids')}}
             plan['trial'] = trial
             *pending, last = db.info['_planning_preparation']['pending_checks']
             raise planning_preparation.ComputePreparation(*last, final=True, pending=pending)
@@ -464,4 +543,4 @@ def preview(db, actor, command, plan=None, *, replay=False):
             for key in flags:
                 db.info.pop(key, None)
             db.info.update(previous)
-    return preview_reply(source_fingerprint, before, after, validation, counts, result.get('left_out'))
+    return preview_reply(source_fingerprint, before, after, validation, counts, result)

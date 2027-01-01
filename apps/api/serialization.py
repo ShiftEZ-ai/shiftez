@@ -1,9 +1,12 @@
 from collections.abc import Mapping
+from collections import OrderedDict
 from datetime import date, datetime
 from copy import deepcopy
 import json
+import gzip
 import logging
 import math
+from threading import Lock
 from fastapi.encoders import jsonable_encoder
 from fastapi.responses import JSONResponse, Response
 from pydantic import ValidationError
@@ -12,10 +15,11 @@ from sqlalchemy.inspection import inspect
 from packages.contracts.schemas import (AutoscheduleAnimationSettings, GENERATION_STOP_REASONS, GenerationOptions,
                                         GenerationScope, JobInput,
                                         OFFLINE_DUTIES_TTL_HOURS_DEFAULT, OFFLINE_DUTIES_TTL_HOURS_LIMITS,
+                                        PUBLISHED_CHANGE_DEFAULTS,
                                         PRINT_MIN_SCALE_DEFAULT, PRINT_MIN_SCALE_LIMITS,
                                         ProposalReconciliation, SCHEDULE_DETAIL_FIELDS, WishSettings)
 from packages.domain.time import aware
-from packages.domain.rota_summary import normalized_check, normalized_score
+from packages.domain.rota_summary import normalized_check, normalized_score, public_check
 from packages.domain.serialization import PLAIN, json_default, json_value
 from packages.domain.generation_scope import selected_session_ids
 from packages.domain.generation_outcome import GENERATION_RUN_ERROR_RESULTS, coupled_witness, unvalidated_checkpoint
@@ -23,7 +27,7 @@ from packages.domain.input_manifest import digest
 
 
 CHECK_SUMMARY = ('valid', 'error_count', 'warning_count', 'evaluated_at', 'fingerprint', 'engine_version', 'scope',
-                 'stale_since', 'stale_shift_ids', 'counted_shift_ids')
+                 'stale_since', 'stale_shift_ids', 'counted_shift_ids', 'stopping_count')
 # What the page draws of a score (score.ts: the pill and "Why this score"). The rest, every lost point and rule weight,
 # grows with the rota; it stays on the rota's own check.
 SCORE_SUMMARY = ('score', 'uncapped_score', 'blocking_count', 'publishable', 'gate', 'components', 'why')
@@ -41,7 +45,7 @@ JOB_INPUT_FIELDS = ('generation_engine', 'strict_weekly_rounds', 'generation_opt
                     'quota_policy_limit', 'planning_group_version_id', 'planning_group_id', 'lookahead', 'planning_context',
                     'proof_scope', 'completion', 'planning_population', 'generation_session_ids', 'generation_manifest', 'continuation',
                     'planner_command_kind', 'planner_source_fingerprint', 'planner_expected_revision', 'fill_options',
-                    '_deferred_generation', 'sequence_bound')
+                    '_deferred_generation', 'sequence_bound', '_linked_quota')
 
 
 def json_array_rows(db, value, name, *, strings=False):
@@ -90,14 +94,177 @@ def projection_json_value(value):
     return jsonable_encoder(value)
 
 
-def fast_json_response(value, *, headers=None):
-    """Serialize already-projected dicts/lists directly without a full-tree copy."""
+def fast_json_bytes(value):
+    """Serialize already-projected dicts/lists to UTF-8 JSON bytes without a full-tree copy."""
     try:
-        body = json.dumps(value, default=json_default, ensure_ascii=False,
+        return json.dumps(value, default=json_default, ensure_ascii=False,
                           allow_nan=False, separators=(",", ":")).encode("utf-8")
     except TypeError:
-        return JSONResponse(projection_json_value(value), headers=headers)
-    return Response(content=body, media_type="application/json", headers=headers)
+        return json.dumps(projection_json_value(value), ensure_ascii=False,
+                          allow_nan=False, separators=(",", ":")).encode("utf-8")
+
+
+def fast_json_response(value, *, headers=None):
+    """Serialize already-projected dicts/lists directly without a full-tree copy."""
+    return Response(content=fast_json_bytes(value), media_type="application/json", headers=headers)
+
+
+# Full workspace responses are immutable for the ETag that authorized them. Keep a
+# small byte cache so polling the same rota does not rebuild or re-encode its
+# multi-megabyte shift projection. Keys are scoped by (engine_ref, pool_ref,
+# organisation_id, department_id, workspace_id, view, tag), so a changed workspace,
+# tenant, reader, or disposed engine pool cannot reuse old bytes.
+_WORKSPACE_JSON_CACHE: OrderedDict[tuple, tuple[bytes, bytes | None]] = OrderedDict()
+_WORKSPACE_JSON_LOCK = Lock()
+_WORKSPACE_JSON_BYTES = 0
+_WORKSPACE_JSON_ENTRY_LIMIT = 32
+_WORKSPACE_JSON_MAX_BYTES = 64 * 1024 * 1024
+
+
+def workspace_cache_key(db, actor, workspace_id, view, tag):
+    """Return an engine-, pool-, tenant-, workspace-, view-, and ETag-scoped byte-cache key."""
+    from .db import engine_cache_refs
+    return (*engine_cache_refs(db), actor.organisation_id, actor.department_id, workspace_id, view, tag)
+
+
+def _workspace_entry_bytes(entry):
+    body, compressed = entry
+    return len(body) + (len(compressed) if compressed is not None else 0)
+
+
+def _prune_dead_workspace_json_entries():
+    global _WORKSPACE_JSON_BYTES
+    from .db import EngineRef
+    for existing in list(_WORKSPACE_JSON_CACHE):
+        if any(isinstance(part, EngineRef) and part() is None for part in existing[:2]):
+            evicted = _WORKSPACE_JSON_CACHE.pop(existing, None)
+            if evicted is not None:
+                _WORKSPACE_JSON_BYTES -= _workspace_entry_bytes(evicted)
+
+
+def _merge_vary(headers, token="Accept-Encoding"):
+    existing_key = next((key for key in headers if key.lower() == "vary"), None)
+    if existing_key is None:
+        headers["Vary"] = token
+        return
+    parts = [part.strip() for part in str(headers[existing_key]).split(",") if part.strip()]
+    if not any(part.lower() == token.lower() for part in parts):
+        parts.append(token)
+        headers[existing_key] = ", ".join(parts)
+
+
+def workspace_json_response(value, *, cache_key, headers=None, gzip_accepted=False):
+    """Return a bounded cached workspace JSON response for an immutable ETag."""
+    global _WORKSPACE_JSON_BYTES
+    with _WORKSPACE_JSON_LOCK:
+        _prune_dead_workspace_json_entries()
+        cached = _WORKSPACE_JSON_CACHE.get(cache_key)
+        if cached is not None:
+            _WORKSPACE_JSON_CACHE.move_to_end(cache_key)
+    if cached is None:
+        body = fast_json_bytes(value)
+        compressed = gzip.compress(body, compresslevel=4, mtime=0) if gzip_accepted and len(body) >= 1024 else None
+        entry = (body, compressed)
+        entry_bytes = _workspace_entry_bytes(entry)
+        store_entry = entry if entry_bytes <= _WORKSPACE_JSON_MAX_BYTES else (
+            (body, None) if len(body) <= _WORKSPACE_JSON_MAX_BYTES else None
+        )
+        if store_entry is not None:
+            store_bytes = _workspace_entry_bytes(store_entry)
+            with _WORKSPACE_JSON_LOCK:
+                _prune_dead_workspace_json_entries()
+                previous = _WORKSPACE_JSON_CACHE.pop(cache_key, None)
+                if previous is not None:
+                    _WORKSPACE_JSON_BYTES -= _workspace_entry_bytes(previous)
+                _WORKSPACE_JSON_CACHE[cache_key] = store_entry
+                _WORKSPACE_JSON_BYTES += store_bytes
+                while (_WORKSPACE_JSON_CACHE
+                       and (len(_WORKSPACE_JSON_CACHE) > _WORKSPACE_JSON_ENTRY_LIMIT
+                            or _WORKSPACE_JSON_BYTES > _WORKSPACE_JSON_MAX_BYTES)):
+                    _, evicted = _WORKSPACE_JSON_CACHE.popitem(last=False)
+                    _WORKSPACE_JSON_BYTES -= _workspace_entry_bytes(evicted)
+        cached = entry
+    return _workspace_cached_response(cached, cache_key=cache_key, headers=headers, gzip_accepted=gzip_accepted)
+
+
+def cached_workspace_json_response(*, cache_key, headers=None, gzip_accepted=False):
+    """Return cached workspace bytes before rebuilding the read projection, if present."""
+    with _WORKSPACE_JSON_LOCK:
+        _prune_dead_workspace_json_entries()
+        cached = _WORKSPACE_JSON_CACHE.get(cache_key)
+        if cached is not None:
+            _WORKSPACE_JSON_CACHE.move_to_end(cache_key)
+    return (None if cached is None else
+            _workspace_cached_response(cached, cache_key=cache_key, headers=headers, gzip_accepted=gzip_accepted))
+
+
+def _workspace_cached_response(cached, *, cache_key, headers, gzip_accepted):
+    global _WORKSPACE_JSON_BYTES
+    body, compressed = cached
+    response_headers = dict(headers or {})
+    if len(body) >= 1024:
+        _merge_vary(response_headers, "Accept-Encoding")
+    if gzip_accepted and len(body) >= 1024:
+        if compressed is None:
+            compressed = gzip.compress(body, compresslevel=4, mtime=0)
+            with _WORKSPACE_JSON_LOCK:
+                _prune_dead_workspace_json_entries()
+                current = _WORKSPACE_JSON_CACHE.get(cache_key)
+                if current is not None and current[0] is body and current[1] is None:
+                    if len(body) + len(compressed) <= _WORKSPACE_JSON_MAX_BYTES:
+                        _WORKSPACE_JSON_CACHE[cache_key] = (body, compressed)
+                        _WORKSPACE_JSON_CACHE.move_to_end(cache_key)
+                        _WORKSPACE_JSON_BYTES += len(compressed)
+                        while len(_WORKSPACE_JSON_CACHE) > 1 and _WORKSPACE_JSON_BYTES > _WORKSPACE_JSON_MAX_BYTES:
+                            _, evicted = _WORKSPACE_JSON_CACHE.popitem(last=False)
+                            _WORKSPACE_JSON_BYTES -= _workspace_entry_bytes(evicted)
+        response_headers["Content-Encoding"] = "gzip"
+        _merge_vary(response_headers, "Accept-Encoding")
+        response_headers["Content-Length"] = str(len(compressed))
+        body = compressed
+    return Response(content=body, media_type="application/json", headers=response_headers)
+
+
+def clear_workspace_json_cache():
+    """Clear process-local workspace response bytes after an application lifecycle reset."""
+    global _WORKSPACE_JSON_BYTES
+    with _WORKSPACE_JSON_LOCK:
+        _WORKSPACE_JSON_CACHE.clear()
+        _WORKSPACE_JSON_BYTES = 0
+
+
+def invalidate_workspace_json_cache(engine, *, organisation_id=None, workspace_id=None):
+    """Drop process-local workspace response bytes for one engine (optionally scoped to one org or workspace)."""
+    global _WORKSPACE_JSON_BYTES
+    from .db import EngineRef, unwrap_engine
+    with _WORKSPACE_JSON_LOCK:
+        if not _WORKSPACE_JSON_CACHE:
+            return
+        root = unwrap_engine(engine)
+        for existing in list(_WORKSPACE_JSON_CACHE):
+            if len(existing) < 3 or not isinstance(existing[0], EngineRef):
+                continue
+            if existing[0]() is None or (isinstance(existing[1], EngineRef) and existing[1]() is None):
+                evicted = _WORKSPACE_JSON_CACHE.pop(existing, None)
+                if evicted is not None:
+                    _WORKSPACE_JSON_BYTES -= _workspace_entry_bytes(evicted)
+                continue
+            if (existing[0]() is root
+                    and (organisation_id is None or existing[2] == organisation_id)
+                    and (workspace_id is None or (len(existing) > 4 and existing[4] in (workspace_id, None)))):
+                evicted = _WORKSPACE_JSON_CACHE.pop(existing, None)
+                if evicted is not None:
+                    _WORKSPACE_JSON_BYTES -= _workspace_entry_bytes(evicted)
+
+
+def response_model_value(model, value):
+    """The validated answer of a route that declares several response models, so it is not read against each of them.
+
+    A value this model refuses goes back as it is: the route's own declaration then decides, as before."""
+    try:
+        return model.model_validate(value)
+    except ValidationError:
+        return value
 
 
 def generation_options_record(options):
@@ -147,10 +314,16 @@ def compact_reply(result):
     return result
 
 
+# Home, personal sign-in activity and bulk history share these projections. The durable
+# envelope is private unless the audit view explicitly selects a public field.
+AUDIT_ENVELOPE_FIELDS = ('organisation_id', 'impersonator_id', 'support_grant_id', 'target_type', 'outcome',
+                         'ip_address', 'user_agent', 'request_id', 'trace_id', 'schema_version',
+                         'before_summary', 'after_summary')
 _RECORD_EXCLUSIONS = {
+    'audit_events': AUDIT_ENVELOPE_FIELDS,
     'publications': ('calendar_lineage',),
     'push_subscription_versions': ('endpoint_ciphertext', 'endpoint_digest', 'p256dh_ciphertext', 'auth_ciphertext'),
-    'organisations': ('paused_at', 'paused_reason'),
+    'organisations': ('paused_at', 'paused_reason', 'pause_billed'),
     'jobs': ('resume_state', 'resume_checkpoint', 'read_metadata', 'result_summary', 'worker_id', 'supersedes'),
     'rotations': ('mentor_id',),
     'requests': ('private_undo_note',),
@@ -165,7 +338,7 @@ _RECORD_EXCLUSIONS = {
     'feedback_reports': ('screenshot', 'screenshot_media_type'),
     # Draft configuration entries hold department values outside any catalogue's read scope; the item read is
     # the one scoped reader (issue 195).
-    'workspaces': ('input_entries',),
+    'workspaces': ('input_entries', 'series_selection'),
 }
 
 
@@ -205,6 +378,11 @@ def _record_plan(cls, exclude):
     return plan
 
 
+# Words typed about a person's leave or request. They live only on the record's own row, where removing a leaver's details
+# clears them, never in stores that cannot be rewritten: command receipts, definition history and saved rota inputs.
+TYPED_LEAVE_TEXT = ('private_reason', 'source_ref')
+
+
 def record(row, exclude=(), *, replaced=()):
     """`replaced` fields keep their place as None, unread and unconverted; the caller sets each before use."""
     table, specs = _record_plan(type(row), exclude if type(exclude) is tuple else tuple(exclude))
@@ -240,6 +418,11 @@ def offline_duties_ttl_hours(display):
     return ttl if type(ttl) is int and limits['minimum'] <= ttl <= limits['maximum'] else 0
 
 
+def published_change_settings(display):
+    """What stops a change to a published rota here; a value nobody saved is the default."""
+    return {key: value if type(value := (display or {}).get(key)) is bool else default for key, default in PUBLISHED_CHANGE_DEFAULTS.items()}
+
+
 def _finish_record(table, value, row=None):
     if table == 'requests' and 'withdrawn_approval' in (value.get('details') or {}):
         value['details'] = {key: part for key, part in value['details'].items() if key != 'withdrawn_approval'}
@@ -257,6 +440,8 @@ def _finish_record(table, value, row=None):
     if table == "rotations":
         # Bulk rows were detached and never loaded the attachment relationship.
         value['mentor_id'] = row.attachment_mentor_id if row is not None else None
+        if not value.get('include_service_ids') and value.get('service_id'):
+            value['include_service_ids'] = [value['service_id']]
     if table == 'publications' and 'validation' in value:
         value['validation'] = without_round_evidence(value['validation'])
     if table == 'workspaces' and 'validation' in value:
@@ -279,7 +464,7 @@ def _finish_record(table, value, row=None):
         # expose only lifecycle metadata and keep the full state server-side.
         if isinstance(value.get('archive_state'), dict):
             value['archive_state'] = {key: value['archive_state'][key] for key in (
-                'status', 'content_revision', 'visibility', 'purpose') if key in value['archive_state']}
+                'status', 'content_revision', 'visibility', 'purpose', 'worked', 'taken') if key in value['archive_state']}
     if table == 'departments' and 'generation_defaults' in value:
         value['generation_defaults'] = generation_defaults_record(value['generation_defaults'])
     if table == 'departments' and 'wish_settings' in value:
@@ -297,6 +482,7 @@ def _finish_record(table, value, row=None):
             else PRINT_MIN_SCALE_DEFAULT
         )
         value['offline_duties_ttl_hours'] = offline_duties_ttl_hours(ds)
+        value.update(published_change_settings(ds))
     return value
 
 
@@ -315,21 +501,34 @@ def records_many(db, sources, *, exclude=None, order_by=None, execution_options=
     return result
 
 
+def active_closure_links(linked):
+    """`linked`: which sessions. The status is a constant, so PostgreSQL still binds one session array for the whole read."""
+    from sqlalchemy import literal_column
+    from .models import CapacitySlotAbsenceClosure as Closure
+    return linked & (Closure.status == literal_column("'active'"))
+
+
 def shift_link_rows(db, ids, *, include_participants, execution_options=None):
-    """Read clinics and public assignment records in one typed statement."""
+    """Read clinics and public assignment records in one typed statement.
+
+    Yields (session, clinic, None), (session, None, assignment), and (session, None, None) for a session with
+    capacity-slot closures, so that only a session that has some is read again for them."""
     from sqlalchemy import Date, DateTime, any_, bindparam, null, union_all
     from sqlalchemy.dialects.postgresql import ARRAY
-    from .models import Assignment, ShiftService
+    from .models import Assignment, CapacitySlotAbsenceClosure as Closure, ShiftService
 
     if db.get_bind().dialect.name == 'postgresql':
         shift_ids = bindparam('shift_ids', ids, type_=ARRAY(ShiftService.shift_id.type))
         links = ShiftService.shift_id == any_(shift_ids)
         participant_links = Assignment.shift_id == any_(shift_ids)
+        closure_links = active_closure_links(Closure.shift_id == any_(shift_ids))
     else:
         links = ShiftService.shift_id.in_(ids)
         participant_links = Assignment.shift_id.in_(ids)
+        closure_links = active_closure_links(Closure.shift_id.in_(ids))
     if not include_participants:
-        query = select(ShiftService.shift_id, ShiftService.service_id).where(links)
+        query = union_all(select(ShiftService.shift_id, ShiftService.service_id).where(links),
+                          select(Closure.shift_id, null()).where(closure_links))
         for shift_id, service_id in db.execute(query.execution_options(**(execution_options or {}))):
             yield shift_id, service_id, None
         return
@@ -346,16 +545,18 @@ def shift_link_rows(db, ids, *, include_participants, execution_options=None):
         shift_index = keys.index('shift_id')
         assign_cols = tuple(getattr(Assignment, key) for key in keys)
         service_cols = tuple(ShiftService.shift_id if key == 'shift_id' else null() for key in keys)
-        plan = (keys, dt_pairs, date_pairs, shift_index, assign_cols, service_cols)
+        closure_cols = tuple(Closure.shift_id if key == 'shift_id' else null() for key in keys)
+        plan = (keys, dt_pairs, date_pairs, shift_index, assign_cols, service_cols, closure_cols)
         _SHIFT_LINK_PLAN['assignment'] = plan
-    keys, dt_pairs, date_pairs, shift_index, assign_cols, service_cols = plan
-    assignments = select(*assign_cols, null()).where(participant_links)
+    keys, dt_pairs, date_pairs, shift_index, assign_cols, service_cols, closure_cols = plan
+    assignments = select(*assign_cols, null(), null()).where(participant_links)
     # Keep the assignment columns first in the UNION so results use their SQLAlchemy types.
-    services = select(*service_cols, ShiftService.service_id).where(links)
-    rows = db.execute(union_all(assignments, services).execution_options(**(execution_options or {}))).all()
+    services = select(*service_cols, ShiftService.service_id, null()).where(links)
+    closures = select(*closure_cols, null(), Closure.id).where(closure_links)
+    rows = db.execute(union_all(assignments, services, closures).execution_options(**(execution_options or {}))).all()
     for row in rows:
-        shift_id, service_id = row[shift_index], row[-1]
-        if service_id is not None:
+        shift_id, service_id, closure_id = row[shift_index], row[-2], row[-1]
+        if service_id is not None or closure_id is not None:
             yield shift_id, service_id, None
             continue
         value = dict(zip(keys, row))
@@ -880,6 +1081,14 @@ def unfrozen_generation_request(snapshot, result=None, *, require_frozen=False):
                 or isinstance(snapshot.get('shifts'), list) and job_ids(snapshot.get('focus_ids')))
 
 
+def linked_quota(snapshot):
+    """The only draft evidence needed for a generation input predating manifests."""
+    workspace = snapshot.get('workspace')
+    return 'quota_context' in snapshot and (
+        snapshot.get('context_draft') is not None
+        or isinstance(workspace, Mapping) and workspace.get('context_draft_id') is not None)
+
+
 def job_read_metadata(snapshot, result):
     # Always recorded (None when not recoverable), so a detail read never reloads the frozen input to find it again.
     from .services.generation_sequence import BINDING
@@ -889,6 +1098,8 @@ def job_read_metadata(snapshot, result):
     snapshot = {**snapshot, 'run_context': job_run_context(snapshot) if 'workspace' in snapshot else None}
     if snapshot.get(BINDING):
         snapshot['sequence_bound'] = True
+    if 'input_manifest' not in snapshot and snapshot.get('generation_engine') is not None:
+        snapshot['_linked_quota'] = linked_quota(snapshot)
     if 'input_manifest' in snapshot:
         saved = snapshot['input_manifest']
         # A present manifest of any other shape (null included) projects as an empty one, which the shared
@@ -1137,13 +1348,118 @@ def schedule_projection(data):
     return {**data, 'workspace': workspace, 'shifts': shifts}
 
 
+_COMPACT_SHIFT_CORE_FIELDS = (
+    'id', 'assignment_type_id', 'location_id', 'service_ids',
+    'start', 'end', 'participants', 'cancelled',
+)
+_COMPACT_PARTICIPANT_CORE_FIELDS = ('id', 'person_id', 'start', 'end')
+_EMPTY_LIST_MARKER = ('__empty_list__',)
+_EMPTY_DICT_MARKER = ('__empty_dict__',)
+
+
+def _compact_default_token(value):
+    if value is None or (type(value) is bool and not value) or (type(value) is str and not value):
+        return (type(value), value)
+    if type(value) is list and not value:
+        return _EMPTY_LIST_MARKER
+    return _EMPTY_DICT_MARKER if type(value) is dict and not value else None
+
+
+def _compact_default_value(token):
+    return [] if token is _EMPTY_LIST_MARKER else {} if token is _EMPTY_DICT_MARKER else token[1]
+
+
+def _pick_row_defaults(rows, *, exclude=()):
+    """Select dominant null/false/empty defaults for non-core keys present on 100% of rows."""
+    if len(rows) < 2:
+        return {}
+    common = set(rows[0]).difference(exclude)
+    for row in rows[1:]:
+        common &= row.keys()
+        if not common:
+            return {}
+    defaults = {}
+    for key in sorted(common):
+        counts = {}
+        for row in rows:
+            if (tok := _compact_default_token(row[key])) is not None:
+                counts[tok] = counts.get(tok, 0) + 1
+        if counts:
+            best_tok, best_count = max(counts.items(), key=lambda item: item[1])
+            if best_count >= 2:
+                defaults[key] = best_tok
+    return defaults
+
+
+def compact_shifts_payload(data, *, field='shifts'):
+    """Opt-in lossless compact wire encoding for shift lists (`?wire=compact` / `X-Shift-Wire: compact`).
+
+    Keeps core shift and participant fields in their canonical JSON shape/types (never integer-indexing IDs
+    or omitting core fields), deduplicates repeated `type_snapshot` and `series_snapshot` objects,
+    and omits non-core null/false/empty defaults present on every row. Caller data is never mutated.
+    """
+    rows = data.get(field) if isinstance(data, dict) else None
+    if not isinstance(rows, list) or not rows:
+        return data
+    types, type_idx, series, series_idx = [], {}, [], {}
+
+    def intern(value, table, index):
+        key = fast_json_bytes(value)
+        if (idx := index.get(key)) is None:
+            idx = len(table)
+            table.append(value)
+            index[key] = idx
+        return idx
+
+    staged, all_participants = [], []
+    for shift in rows:
+        out = {}
+        for key, value in shift.items():
+            if key == 'type_snapshot' and type(value) is dict:
+                out['_t'] = intern(value, types, type_idx)
+            elif key == 'series_snapshot' and type(value) is dict:
+                out['_s'] = intern(value, series, series_idx)
+            elif key == 'participants' and type(value) is list and value:
+                p_list = []
+                for p in value:
+                    if type(p) is dict:
+                        p_out = dict(p)
+                        p_list.append(p_out)
+                        all_participants.append(p_out)
+                    else:
+                        p_list.append(p)
+                out['participants'] = p_list
+            else:
+                out[key] = value
+        staged.append(out)
+
+    defaults_tok = _pick_row_defaults(staged, exclude=_COMPACT_SHIFT_CORE_FIELDS)
+    p_defaults_tok = _pick_row_defaults(all_participants, exclude=_COMPACT_PARTICIPANT_CORE_FIELDS)
+    if p_defaults_tok:
+        for shift in staged:
+            if type(parts := shift.get('participants')) is list and parts:
+                shift['participants'] = [
+                    {pk: pv for pk, pv in p.items() if pk not in p_defaults_tok or _compact_default_token(pv) != p_defaults_tok[pk]}
+                    if type(p) is dict else p for p in parts]
+    compact_rows = ([{k: v for k, v in s.items() if k not in defaults_tok or _compact_default_token(v) != defaults_tok[k]}
+                     for s in staged] if defaults_tok else staged)
+    wire = {'v': 1, 'field': field}
+    if types:
+        wire['types'] = types
+    if series:
+        wire['series'] = series
+    if defaults_tok:
+        wire['defaults'] = {k: _compact_default_value(tok) for k, tok in defaults_tok.items()}
+    if p_defaults_tok:
+        wire['p_defaults'] = {k: _compact_default_value(tok) for k, tok in p_defaults_tok.items()}
+    return {**data, field: compact_rows, '_shift_wire': wire}
+
+
 def without_round_evidence(check):
-    # Never pass a retained or cached named allocation through a general read.
+    # Never pass internal check keys or a retained/cached named allocation through a general read or refusal.
     if not isinstance(check, dict):
         return check
-    value = {key: item for key, item in check.items()
-             if key not in ('weekly_rounds', 'rejected_rounds', '_rounds_pending', 'ranked_turns', 'rejected_turns',
-                            '_ranked_pending')}
+    value = public_check(check)
     for key in ('validation', 'original_validation', 'reconciliation'):
         if key in value:
             value[key] = without_round_evidence(value[key])

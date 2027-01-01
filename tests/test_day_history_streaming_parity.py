@@ -35,9 +35,16 @@ def bulk_edits(db, actor, workspace_id):
                            .order_by(m.ChangeSet.created_at.desc(), m.ChangeSet.seq.desc()).limit(60)))
     people = dict(db.execute(select(m.Person.id, m.Person.display_name).where(
         department_person(actor.organisation_id, actor.department_id))).all())
+    from apps.api.change_snapshots import ADDED_SHIFT_IDS_KEY, DELTA_FORMAT, SNAPSHOT_FORMAT_KEY
     after, steps = {x['id']: x for x in workspace_content(db, workspace)['shifts']}, []
     for change in sets:
-        before = {x['id']: x for x in change.before_snapshot.get('shifts', [])}
+        snap = change.before_snapshot
+        if snap.get(SNAPSHOT_FORMAT_KEY) == DELTA_FORMAT:
+            added = set(snap.get(ADDED_SHIFT_IDS_KEY) or ())
+            before = {sid: row for sid, row in after.items() if sid not in added}
+            before.update({x['id']: x for x in snap.get('shifts', [])})
+        else:
+            before = {x['id']: x for x in snap.get('shifts', [])}
         steps.append((change, before, after))
         after = before
 
@@ -343,7 +350,7 @@ def test_sixty_kept_rotas_are_never_in_memory_for_one_day(request, monkeypatch, 
         answer(h, path)
     ids, sessions = results
     assert [tuple(x) for x in ids] == [(row['id'], row['start'])]
-    assert len(sessions) == 60 and {value['id'] for _, value in sessions} == {row['id']}
+    assert len(sessions) == 60 and {entry[1]['id'] for entry in sessions} == {row['id']}
 
     def peak(find, *args):
         tracemalloc.start()

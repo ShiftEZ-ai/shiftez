@@ -400,7 +400,8 @@ def test_queued_validation_coalesces_without_loading_job_inputs(harness):
     h = harness
     w = h.shift(h.workspace())['workspace']
     engine = h.app.state.engine
-    actor = SimpleNamespace(department_id=h.seed['department_id'], identity_id=h.seed['identities']['coordinator'])
+    actor = SimpleNamespace(department_id=h.seed['department_id'], organisation_id=h.seed['organisation_id'],
+                            identity_id=h.seed['identities']['coordinator'])
     with transaction(engine, write=True) as db:
         workspace = db.get(m.Workspace, w['id'])
         current = {'fingerprint': 'f' * 64, 'validation_basis': 'current',
@@ -431,7 +432,8 @@ def test_queued_validation_publishes_a_worker_job_wake(harness, monkeypatch):
 
     h = harness
     w = h.shift(h.workspace())['workspace']
-    actor = SimpleNamespace(department_id=h.seed['department_id'], identity_id=h.seed['identities']['coordinator'])
+    actor = SimpleNamespace(department_id=h.seed['department_id'], organisation_id=h.seed['organisation_id'],
+                            identity_id=h.seed['identities']['coordinator'])
     signals = []
 
     monkeypatch.setattr(jobs.live, 'signal',
@@ -591,9 +593,9 @@ def test_redo_placement_check_is_bounded_however_many_sessions_it_puts_back(harn
 
         def listen(_connection, _cursor, statement, *_):
             text = ' '.join(statement.split())
-            # A per-session read binds one id; the batched array form (= ANY) reads every session at once.
-            single_id = 'FROM shift_services WHERE shift_services.shift_id =' in text or 'WHERE shifts.id =' in text
-            if single_id and '= ANY' not in text:
+            # A per-session read binds one id (`= ?`, `= %(name)s`). A batched read compares a list or, in its
+            # visibility check, another column (`shifts.id = assignments.shift_id`).
+            if re.search(r'(FROM shift_services WHERE shift_services\.shift_id|WHERE shifts\.id) = (\?|%\()', text):
                 single.append(text)
         event.listen(h.app.state.engine, 'before_cursor_execute', listen)
         try:

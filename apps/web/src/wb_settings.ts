@@ -5,16 +5,19 @@ import {conditionBuilder,conditionsText,type BuilderOptions,type ConditionField}
 import {splitFilter,type SearchOptionsSpec} from './table_view.js';
 import {timeInput} from './date_picker.js';
 import {FORM_NAMES,ITEM_DRAWS,PROPERTY_FORMS,PROPERTY_NAMES,propertiesOf,type ItemSurface,type PropKey} from './schedule_item.js';
-import {labelBody} from './view_settings.js';
+import {labelBody} from './label_editor.js';
 import type {LabelPart} from './person_label.js';
 import {totalsOf} from './planner_totals.js';
+import {LOAD_FORMS,LOAD_NUMBERS,type LoadForm,type LoadNumber} from './load_bar.js';
 import {LABEL_PART_DEFINITIONS,PLANNER_COLOUR_TAG_LIMIT,PLANNER_PERSON_DISPLAYS,PLANNER_TEAM_ROWS_DEFAULT,PLANNER_TEAM_ROWS_LIMIT,PLANNER_TOTALS_LIMIT,type Conditions,type PersonLabel,type PlannerTotal,type ViewProperty} from './generated.js';
-import {RANGE_NAMES,type SchedRange} from './schedule.js';
+import {RANGE_NAMES} from './schedule_data.js';
+import type {SchedRange} from './schedule.js';
 import {TIME_AXES} from './schedule_dimensions.js';
 import type {Row} from './types.js';
 import {isWbIcon,wbIcon,type WbIcon} from './wb_icons.js';
 import {attempt,chipChoice,chipToggle,colourPicker,dragList,eyeButton,groupHead,iconPicker,segmentRow,selectRow,settingsRow,sliderRow,tiles,toggleRow,valueMark,wbButton,wbIconButton} from './wb_controls.js';
-import {STATUS_FILTERS,takenBy,WB_DIMS,wbDim,type Dims} from './wb_dims.js';
+import {STATUS_FILTERS,takenBy,WB_DIMS,wbDim} from './wb_dim_defs.js';
+import type {Dims} from './wb_dims.js';
 import {canonical,setAxis,setLayout,setRange,swapAxes,type Density,type Hue,type RulesView,type ScheduleView,type SortField,type WbDim,type WbView} from './wb_view.js';
 import type {ViewStore} from './wb_store.js';
 
@@ -134,7 +137,7 @@ export function settingsPanel(store:ViewStore<any>,host:SettingsHost):HTMLElemen
   const label=()=>S().label||host.label?.now()||{parts:['short'],separator:'dot',honorific:'dr'} as PersonLabel;
   const nameParts=(Object.entries(LABEL_PART_DEFINITIONS) as [LabelPart,{label:string;role:string}][]).filter(([,d])=>d.role==='name');
   const headCount=()=>[...Object.values(S().head),...Object.values(S().rowHead)].filter(Boolean).length;
-  const filterPart=(get:()=>Conditions|null,set:(v:any,next:Conditions|null)=>void)=>{const b=conditionBuilder(host.fields(),get(),{context:'filter',startEmpty:true,...host.builder});b.root.classList.add('wb-filter');
+  const filterPart=(keep:string,get:()=>Conditions|null,set:(v:any,next:Conditions|null)=>void)=>{const b=conditionBuilder(host.fields(),get(),{context:'filter',startEmpty:true,...host.builder,keep:`wb-${store.page}-${keep}`});b.root.classList.add('wb-filter');
     b.root.addEventListener('change',()=>quietly(v=>set(v,b.read())));return b.root;};
   const reorder=(keys:string[])=>store.change((v:any)=>{v.ownOrder=keys;if('groupOrder' in v)v.groupOrder='own';});
   const groupRows=()=>{const v=store.view,d=host.dims?.(),sessions=host.sessions?.()||[],counts=new Map<string,number>();
@@ -182,7 +185,7 @@ export function settingsPanel(store:ViewStore<any>,host:SettingsHost):HTMLElemen
     filter(b){const v=S();
       if(host.planner)b.append(el('div',{class:'wb-chips'},...STATUS_FILTERS.map(s=>chipToggle(s.name,v.status.includes(s.key),on=>setS(x=>{x.status=on?[...x.status,s.key]:x.status.filter(k=>k!==s.key);if(x.status.length<2)x.statusMatch='any';}),{icon:s.icon,lead:null}))),
         ...(v.status.length>1?[segmentRow<'any'|'all'>('Match',[['any','Any of these'],['all','All of these']],v.statusMatch,k=>setS(x=>{x.statusMatch=k;}))]:[]));
-      b.append(filterPart(()=>S().filter,(x,next)=>{x.filter=next;}));
+      b.append(filterPart('filter',()=>S().filter,(x,next)=>{x.filter=next;}));
       if(personPicked(v))b.append(groupHead('Show'),segmentRow<ScheduleView['personDisplay']>('Show',Object.entries(PLANNER_PERSON_DISPLAYS) as [ScheduleView['personDisplay'],string][],v.personDisplay,k=>setS(x=>{x.personDisplay=k;})));
       b.append(result());},
     sort(b){sortPage(b,(people()?['name','rank','code','duties','hours']:['time','service','type','location','code','hours',...(S().layout==='list'?['people']:[]),...(host.planner?['trouble','filled']:[])]) as SortField[]);},
@@ -210,7 +213,7 @@ export function settingsPanel(store:ViewStore<any>,host:SettingsHost):HTMLElemen
       if(v.colour!=='none')b.append(settingsRow('Icons and colours','palette',wbDim(v.colour==='rank'||v.colour==='part'||v.colour==='service'||v.colour==='type'?v.colour:'type').label,()=>go('icons')));
       if(v.colour==='tag')tagOrder(b);
       b.append(groupHead('Colour when'),...v.colourRules.map((r,i)=>el('div',{class:'wb-rule'},el('div',{class:'wb-inline'},colourPicker(`Colour ${i+1}`,r.hue,h=>setS(x=>{x.colourRules[i].hue=h;})),wbIconButton('Remove this colour rule','x',()=>setS(x=>{x.colourRules.splice(i,1);}),{size:14,cls:'small'})),
-          filterPart(()=>S().colourRules[i]?.when||null,(x,next)=>{if(x.colourRules[i])x.colourRules[i].when=next||{match:'all',conditions:[]};}))),
+          filterPart(`colour-${i}`,()=>S().colourRules[i]?.when||null,(x,next)=>{if(x.colourRules[i])x.colourRules[i].when=next||{match:'all',conditions:[]};}))),
         wbButton('Add a colour rule','plus',()=>setS(x=>{x.colourRules.push({hue:'violet',when:{match:'all',conditions:[]}});}),{kind:'link'}),el('p',{class:'wb-note'},'The first rule that fits colours a duty. Coral is kept for problems.'));},
     icons(b){const v=S(),d=host.dims?.();if(!d)return;const dims=(['type','service','location','rank','part'] as WbDim[]).filter(k=>host.planner||k!=='rank');if(!dims.includes(iconsFor))iconsFor=dims[0];
       b.append(selectRow('Icons and colours for',dims.map(k=>({value:k,label:wbDim(k).many})),iconsFor,k=>{iconsFor=k as WbDim;picking='';draw();}));
@@ -235,7 +238,8 @@ export function settingsPanel(store:ViewStore<any>,host:SettingsHost):HTMLElemen
       b.append(toggleRow('Show supervision teams','network',!!p.on,on=>toggleProp('supervisor',on)));if(!p.on)return;
       if(surfaceOf(v)!=='chip')b.append(groupHead('Drawn as'),teamForms());if(v.teamRows===0)return;
       b.append(sliderRow('Trainees shown',{min:1,max:PLANNER_TEAM_ROWS_LIMIT,value:v.teamRows},n=>quietly(x=>{x.teamRows=n;})),el('p',{class:'wb-note'},'The rest are behind “+N”. Press it to see everyone.'));},
-    totals(b){const t=host.totals;if(!t)return;const list=totalsOf(S().totals).filter(x=>t.name(x.key)),set=(next:PlannerTotal[])=>setS(v=>{v.totals=canonical(totalsOf(next))===canonical(totalsOf(null))?null:next;});
+    totals(b){const t=host.totals;if(!t)return;const v=S();b.append(segmentRow<LoadForm>('Show as',LOAD_FORMS,v.totalForm,k=>setS(x=>{x.totalForm=k;})),...(v.totalForm==='bar'?[]:[segmentRow<LoadNumber>('Number',LOAD_NUMBERS,v.totalNumber,k=>setS(x=>{x.totalNumber=k;}))]),groupHead('Count'));
+      const list=totalsOf(S().totals).filter(x=>t.name(x.key)),set=(next:PlannerTotal[])=>setS(v=>{v.totals=canonical(totalsOf(next))===canonical(totalsOf(null))?null:next;});
       b.append(dragList('Totals',list.map(x=>({key:x.key,name:t.name(x.key),off:x.on===false,row:[el('span',{class:'wb-order-name truncate'},t.name(x.key),t.hint(x.key)?el('small',{},t.hint(x.key)):null),eyeButton(t.name(x.key),x.on!==false,on=>set(list.map(y=>y===x?{...y,on}:y)))]})),keys=>set(moveTo(list,keys,x=>x.key))));
       const more=t.choices().filter(c=>!list.some(x=>x.key===c.value));
       if(more.length&&list.length<PLANNER_TOTALS_LIMIT)b.append(selectRow('Add a total',[{value:'',label:'Choose'},...more],'',k=>{if(k)set([...list,{key:k,on:true}]);}));},
@@ -264,7 +268,7 @@ export function settingsPanel(store:ViewStore<any>,host:SettingsHost):HTMLElemen
       settingsRow('Filter','filter',filterWords(store,host.fields(),host.groupWords),()=>go('filter')),settingsRow('Group','layers',rulesGroupName(v)||'None',()=>go('group')),...(v.mode!=='rules'?[]:[settingsRow('Sort','arrow-up-down',v.sort.map(s=>sortName(s.key)).join(', '),()=>go('sort'))]),el('hr',{}),
       settingsRow('Details','eye',`${Object.values(v.show).filter(Boolean).length} shown`,()=>go('details')),...(v.layout==='ladder'?[settingsRow('Side list','list','',()=>go('nav'))]:[]),...(v.layout==='table'&&host.columns?[settingsRow('Columns','columns-3',v.columnsShown.hidden.length?`${v.columnsShown.hidden.length} hidden`:'',()=>go('columns'))]:[]),
       ...(v.layout==='week'?[]:[toggleRow('Which rule applies?','user-check',v.side.on,on=>setR(x=>{x.side.on=on;}))]));},
-    filter(b){const v=R();b.append(el('div',{class:'wb-chips'},...QUICK_RULES.map(q=>chipToggle(q.name,v.quick.includes(q.key),on=>setR(x=>{x.quick=on?[...x.quick,q.key]:x.quick.filter(k=>k!==q.key);}),{icon:q.icon}))),filterPart(()=>R().filter,(x,next)=>{x.filter=next;}),result());},
+    filter(b){const v=R();b.append(el('div',{class:'wb-chips'},...QUICK_RULES.map(q=>chipToggle(q.name,v.quick.includes(q.key),on=>setR(x=>{x.quick=on?[...x.quick,q.key]:x.quick.filter(k=>k!==q.key);}),{icon:q.icon}))),filterPart('filter',()=>R().filter,(x,next)=>{x.filter=next;}),result());},
     group(b){const settle=R().mode!=='rules';b.append(settle?chipChoice<string>('Group by',[['issue','Issue'],['none','None']],R().group==='none'?'none':'issue',k=>setR(x=>{x.group=k==='none'?'none':'topic';x.ownOrder=[];x.hiddenGroups=[];x.shut=[];})):chipChoice<RulesView['group']>('Group by',[['topic','Topic'],['family','Family'],['strength','Strength'],['state','State'],['none','None']],R().group,k=>setR(x=>{x.group=k;x.ownOrder=[];x.hiddenGroups=[];x.shut=[];})),...(R().group==='none'?[]:groupRows()));},
     sort(b){sortPage(b,host.sorts||['name','lines','reach','attention']);},
     details(b){const v=R();for(const [k,name,i] of [['reach','People reached','users'],['strength','Strength','shield-check'],['when','Days and dates','calendar'],['where','Clinics and places','map-pin'],['replaces','Number it replaces','undo-2'],['note','Note','pencil'],['question','The question it answers','info']] as [keyof RulesView['show'],string,WbIcon][])b.append(toggleRow(name,i,v.show[k],on=>setR(x=>{x.show[k]=on;})));},

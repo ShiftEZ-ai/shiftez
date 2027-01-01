@@ -1,4 +1,4 @@
-from sqlalchemy import or_, select, update
+from sqlalchemy import literal, or_, select, update
 from sqlalchemy import inspect
 from collections import OrderedDict
 from copy import deepcopy
@@ -9,8 +9,51 @@ from weakref import WeakKeyDictionary
 from apps.api import models as m
 from apps.api.auth import person_access
 from apps.api.errors import require
-from apps.api.serialization import record
+from apps.api.serialization import TYPED_LEAVE_TEXT, record
 from packages.domain.time import local_midnight
+
+
+SQL_IN_READ_CHUNK_SIZE = 5_000
+
+def sql_in_read_chunk_size(db=None):
+    """Return a safe, large batch size for read-only IN queries.
+
+    Write workers keep their configured batch size. Read queries can use one
+    statement for ordinary pages while staying below SQLite/PostgreSQL bind limits.
+    """
+    return SQL_IN_READ_CHUNK_SIZE
+
+
+def chunked_ids(values, size=None, *, db=None):
+    """Yield bounded ID batches, respecting the configured write chunk size."""
+    values = list(dict.fromkeys(values))
+    if not values:
+        return
+    explicit_size = size is not None
+    if size is None:
+        settings = db.get_bind().get_execution_options().get("rota_write_settings") if db is not None else None
+        size = getattr(settings, "bulk_chunk_size", 500)
+    if not explicit_size and db is not None and db.get_bind().dialect.name == "sqlite":
+        # bulk_chunk_size is a write/worker setting. SQLite 3.32+ accepts up to
+        # 32,766 bound parameters, so ordinary reads use an explicit size when
+        # they need large IN lists rather than shrinking all callers here.
+        size = min(size, 500)
+    size = max(1, int(size))
+    for index in range(0, len(values), size):
+        yield values[index:index + size]
+
+
+def query_in_chunks(db, query, column, values, *, size=None):
+    """Execute a query with an IN predicate in dialect-safe batches and concatenate rows."""
+    if size is None:
+        size = sql_in_read_chunk_size(db)
+    rows = []
+    for batch in chunked_ids(values, size, db=db):
+        rows.extend(db.execute(query.where(column.in_(batch))))
+    return rows
+
+# A statement takes 65,535 values. One rota holds at most 1,500 sessions, but any number of rotas can lie around it.
+NAMED_PER_READ = 10_000
 
 CATALOGUES = {
     "contact_types": m.ContactType,
@@ -27,10 +70,11 @@ CATALOGUES = {
     "mentorships": m.Mentorship,
     "programme_calendar_entries": m.ProgrammeCalendarEntry,
     "rotation_templates": m.RotationTemplate,
+    "rotation_type_service_grants": m.RotationTypeServiceGrant,
 }
 # Training records: admins, coordinators and programme leads keep them (commands.command_roles, catalogue.write_catalogue).
 PROGRAMME_CATALOGUES = frozenset({"rotation_types", "programmes", "cohorts", "rotations", "programme_memberships", "mentorships",
-                                  "programme_calendar_entries", "rotation_templates"})
+                                  "programme_calendar_entries", "rotation_templates", "rotation_type_service_grants"})
 
 
 def is_department_content_write(kind, payload):
@@ -52,17 +96,66 @@ def may_name_swap(roles, person_id, swap_people):
     return bool(set(roles) & set(SWAP_NAME_READERS)) or (person_id is not None and person_id in swap_people)
 
 
-def neutral_rota_name(name):
-    """The rota label without the swappers' names that amendments stored before SW3-C-07 (new ones store none)."""
-    return str(name).partition(SWAP_SUFFIX)[0] if name else name
+def neutral_rota_names(db, labels):
+    """Only a matching root (non-amendment, non-swap) workspace can vouch for words after the separator.
+
+    Follow same-department base_publication_id chains in one query, capped in depth.
+    A missing root, inconsistent swap link, or unmatched stored copy keeps the conservative cut.
+    """
+    result = dict(labels)
+    ambiguous = [wid for wid, name in result.items() if name and SWAP_SUFFIX in name]
+    if not ambiguous:
+        return result
+    W, P, S = m.Workspace, m.Publication, m.SwapRequest
+    chain = select(
+        W.id.label("requested"), W.id, W.department_id, W.base_publication_id, W.name,
+        literal(0).label("depth"),
+    ).where(W.id.in_(ambiguous)).cte(recursive=True)
+    c = chain.c
+    chain = chain.union_all(
+        select(c.requested, W.id, W.department_id, W.base_publication_id, W.name, (c.depth + 1).label("depth"))
+        .select_from(chain)
+        .outerjoin(S, (S.workspace_id == c.id) & (S.department_id == c.department_id))
+        .join(P, (P.id == c.base_publication_id) & (P.department_id == c.department_id))
+        .join(W, (W.id == P.workspace_id) & (W.department_id == c.department_id))
+        .where(
+            c.base_publication_id.is_not(None),
+            c.depth < 64,
+            S.id.is_(None) | (S.publication_id == c.base_publication_id),
+        )
+    )
+    own = dict(db.execute(
+        select(chain.c.requested, chain.c.name)
+        .outerjoin(S, (S.workspace_id == chain.c.id) & (S.department_id == chain.c.department_id))
+        .where(chain.c.base_publication_id.is_(None), S.id.is_(None))
+    ).all())
+    for wid in ambiguous:
+        name, source = result[wid], own.get(wid)
+        if source and (name == source or name.startswith(source + SWAP_SUFFIX)):
+            result[wid] = source
+        else:
+            result[wid] = name.partition(SWAP_SUFFIX)[0]
+    return result
 
 
-def neutral_notification_title(title):
-    """A stored publication title ("<rota> · swap A ↔ B published") without the names; the outcome is kept."""
+def neutral_rota_name(db, workspace):
+    if not workspace.name or SWAP_SUFFIX not in workspace.name:
+        return workspace.name
+    return neutral_rota_names(db, {workspace.id: workspace.name})[workspace.id]
+
+
+def neutral_notification_title(title, own_name=None):
+    """Keep only verified rota words and known publication wording, even for cut legacy labels."""
     if not title or SWAP_SUFFIX not in title:
         return title
-    outcome = next((end for end in (" published", " was replaced", " changed") if title.endswith(end)), "")
-    return neutral_rota_name(title) + outcome
+    for before, after in (("", " published"), ("", " was replaced"), ("Your duties in ", " changed"),
+                          ("Your duty in ", " goes on")):
+        if title.startswith(before) and title.endswith(after):
+            label = title[len(before):-len(after)]
+            if own_name and (label == own_name or label.startswith(own_name + SWAP_SUFFIX)):
+                return before + own_name + after
+    outcome = next((end for end in (" published", " was replaced", " changed", " goes on") if title.endswith(end)), "")
+    return title.partition(SWAP_SUFFIX)[0] + outcome
 
 
 def shortened(text, room):
@@ -76,7 +169,7 @@ def rota_names(db, roles, person_id, labels):
     A swap amendment says who swapped (from the owning swap row, never the stored label) only to the swap reviewers
     and the two swappers; everyone else reads the rota's own name.
     """
-    labels = dict(labels)
+    labels = neutral_rota_names(db, labels)
     swaps = {row.workspace_id: row for row in db.scalars(select(m.SwapRequest).where(
         m.SwapRequest.workspace_id.in_(labels)))} if labels else {}
     swaps = {wid: row for wid, row in swaps.items()
@@ -85,7 +178,7 @@ def rota_names(db, roles, person_id, labels):
     people = dict(db.execute(select(m.Person.id, m.Person.display_name).where(m.Person.id.in_(ids))).all()) if ids else {}
 
     def label(workspace_id, name):
-        base, row = neutral_rota_name(name), swaps.get(workspace_id)
+        base, row = name, swaps.get(workspace_id)
         if row is None:
             return base
         # Words, not an arrow: they keep who gives before who takes in whatever letters the names are written.
@@ -156,8 +249,8 @@ def scoped(db, cls, object_id, actor, *, options=(), include_withdrawn=False, de
             require(db.scalar(select(cls.id).where(cls.id == row.id, visible)) is not None,
                     "NOT_FOUND", "Record not found", 404)
     if isinstance(row, m.Workspace):
-        from .workspace_access import require_visible
-        require_visible(db, actor, row)
+        from .workspace_access import check_visible
+        check_visible(db, actor, row)
     if isinstance(row, m.Job) and row.kind in {'merge_preview', 'merge_apply'}:
         require(row.requested_by == actor.identity_id, 'NOT_FOUND', 'Record not found', 404)
     return row
@@ -262,7 +355,7 @@ def history_many(db, actor, entries, *, snapshot_extra=None, immediate=False, co
 
 
 def _history_snapshot(row):
-    return record(row, exclude=("private_reason",) if isinstance(row, m.Availability) else ())
+    return record(row, exclude=TYPED_LEAVE_TEXT if isinstance(row, m.Availability) else ())
 
 
 def history_version(db, actor, kind, object_id, revision=None):
@@ -297,15 +390,15 @@ def materialise_defaults(row):
 UNDO_GRACE_SECONDS = 10
 
 
-def supersede_outbox(db, actor, keys, *, prefixes=()):
+def supersede_outbox(db, actor, keys, *, prefixes=(), states=("queued", "retry")):
     """An inverse can cancel only undispatched events, retaining their outbox evidence."""
     keys = {keys} if isinstance(keys, str) else set(keys)
     with db.no_autoflush:
         stored = list(db.scalars(select(m.Outbox).where(m.Outbox.department_id == actor.department_id,
             or_(m.Outbox.event_key.in_(keys), *(m.Outbox.event_key.startswith(prefix) for prefix in prefixes)),
-            m.Outbox.state.in_(["queued", "retry"])))) if keys or prefixes else []
+            m.Outbox.state.in_(states)))) if keys or prefixes else []
     rows = [row for row in [*stored, *db.new] if isinstance(row, m.Outbox)
-        and row.department_id == actor.department_id and row.state in (None, "queued", "retry")
+        and row.department_id == actor.department_id and row.state in (None, *states)
         and (row.event_key in keys or row.event_key.startswith(tuple(prefixes)))]
     for row in rows:
         row.state = "superseded"

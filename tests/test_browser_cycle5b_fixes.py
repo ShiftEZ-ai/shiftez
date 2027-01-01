@@ -6,7 +6,7 @@ import re
 import pytest
 from playwright.sync_api import expect
 
-from .test_browser import browser, live_server, navigate, pick_view, route_fetch  # noqa: F401
+from .test_browser import browser, live_server, navigate, pick_view, route_fetch, cover_cells  # noqa: F401
 from .test_browser_fairness_dashboard import published_month, section
 from .test_browser_published_changes import local_today
 from .test_browser_rule_catalogue_v2 import themed
@@ -78,6 +78,7 @@ def test_fairness_opens_on_the_rota_in_focus(browser, live_server, h):
         context.close()
 
 
+@pytest.mark.both_looks
 def test_a_skill_shortfall_is_an_open_place_in_the_grid_counts(browser, live_server, h):
     """R-2 (BE-FIX-B coverage contract): two people on a session that needs two, one of them lacking the required
     skill: the check says 1 of 2 places filled (places_*). The Coverage view counts that, not the basic headcount 2/2."""
@@ -95,8 +96,8 @@ def test_a_skill_shortfall_is_an_open_place_in_the_grid_counts(browser, live_ser
         page.route(re.compile(r'.*/api/workspaces/' + w['id'] + r'(\?.*)?$'), places)
         navigate(page, f"schedule/week/{w['starts_on']}?edit={w['id']}")
         pick_view(page, 'Coverage')
-        cell = page.locator('.cov-cell').filter(has_text='1/2')
+        cell = cover_cells(page).filter(has_text='1/2')
         expect(cell).to_have_count(1)
-        expect(page.locator('.cov-cell.full')).to_have_count(0)
+        expect(cover_cells(page, 'full')).to_have_count(0)
     finally:
         context.close()

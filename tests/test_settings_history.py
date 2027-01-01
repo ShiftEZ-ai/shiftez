@@ -1,5 +1,5 @@
 """One settings history: who may read which section, nothing from elsewhere, no secret, and no value it was not told."""
-from datetime import date, datetime, timedelta, timezone
+from datetime import UTC, date, datetime, timedelta, timezone
 import importlib.util
 import json
 from pathlib import Path
@@ -13,6 +13,7 @@ from apps.api.db import transaction
 from apps.api.services import github_integrations, settings_history
 from packages.contracts import schemas as s
 from packages.domain import time as domain_time
+from . import once_a_minute
 from .conftest import grant_branding_editor
 from .governance_support import identity
 from .test_organisation_isolation import OTHER
@@ -438,15 +439,14 @@ def test_pages_follow_one_another_without_a_gap_or_a_repeat(h, monkeypatch):
 
 
 def test_a_long_history_takes_the_same_few_queries(h):
-    from sqlalchemy import event
     def count():
         seen = []
         listen = lambda *args: seen.append(args[2])
-        event.listen(h.app.state.engine, 'before_cursor_execute', listen)
+        once_a_minute.listen(h.app.state.engine, listen)
         try:
             h.get('admin', PATH + '?limit=100')
         finally:
-            event.remove(h.app.state.engine, 'before_cursor_execute', listen)
+            once_a_minute.remove(h.app.state.engine, listen)
         return len(seen)
     for cap in range(1, 4):
         save(h, swap_open_offer_cap=cap)
@@ -732,7 +732,6 @@ def test_a_page_reads_only_the_display_versions_it_needs_however_many_there_are(
 
 def test_an_organisation_of_thousands_of_departments_asks_no_more_of_the_database(on_each):
     """The organisation is a condition in the query, never a list of its departments; only the page's own are named."""
-    from sqlalchemy import event
     h = on_each
     grant_branding_editor(h)
     count, engine = 4000, h.app.state.engine
@@ -748,11 +747,11 @@ def test_an_organisation_of_thousands_of_departments_asks_no_more_of_the_databas
 
         def listen(_connection, _cursor, statement, parameters, _context, _many):
             seen.append((statement, len(parameters)))
-        event.listen(engine, 'before_cursor_execute', listen)
+        once_a_minute.listen(engine, listen)
         try:
             page = h.get('admin', f'{PATH}?section=branding&limit=3' + (f'&cursor={cursor}' if cursor else ''))
         finally:
-            event.remove(engine, 'before_cursor_execute', listen)
+            once_a_minute.remove(engine, listen)
         return page, seen
 
     with transaction(engine, write=True) as db:
@@ -771,7 +770,7 @@ def test_an_organisation_of_thousands_of_departments_asks_no_more_of_the_databas
     assert max(bound for _, bound in many + further) <= 20
 
 
-HISTORY_TABLES = ('definition_history', 'notification_policy_versions', 'planning_settings_versions')
+HISTORY_TABLES = ('definition_history', 'notification_policy_versions', 'planning_settings_versions', 'audit_events')
 
 
 def history_rows_read(engine, ask):
@@ -779,12 +778,25 @@ def history_rows_read(engine, ask):
     from sqlalchemy import event
     read, scans = dict.fromkeys(HISTORY_TABLES, 0), []
 
+    def bitmap_indexes(node):
+        found = []
+        for child in node.get('Plans', []):
+            if child.get('Node Type') == 'Bitmap Index Scan':
+                found.append(child.get('Index Name'))
+            elif not child.get('Relation Name'):
+                found.extend(bitmap_indexes(child))
+        return found
+
     def walk(node):
         table = node.get('Relation Name')
         if table in read:
             rows = sum(node.get(key, 0) for key in ('Actual Rows', 'Rows Removed by Filter', 'Rows Removed by Index Recheck'))
             read[table] += rows * node['Actual Loops']
-            scans.append((table, node['Node Type'], node.get('Index Name'), rows * node['Actual Loops']))
+            if node['Node Type'] == 'Bitmap Heap Scan':
+                for index in bitmap_indexes(node) or [None]:
+                    scans.append((table, node['Node Type'], index, rows * node['Actual Loops']))
+            else:
+                scans.append((table, node['Node Type'], node.get('Index Name'), rows * node['Actual Loops']))
         for child in node.get('Plans', []):
             walk(child)
 
@@ -812,7 +824,8 @@ def test_a_page_reads_as_little_of_a_long_history_as_of_a_short_one(runtime, pg)
         db.flush()
         homes = [h.seed['department_id'], *(row.id for row in siblings)]
     shared = {'d': homes[0], 'o': h.seed['organisation_id'], 'a': h.seed['identities']['admin'], 'r': REASON, 'homes': homes,
-              'kinds': [*settings_history.DEPARTMENT_KINDS], 'policy': json.dumps(s.NotificationPolicy().model_dump(mode='json'))}
+              'kinds': [*settings_history.DEPARTMENT_KINDS], 'sign_in': [*settings_history.SIGN_IN_ACTIONS],
+              'policy': json.dumps(s.NotificationPolicy().model_dump(mode='json'))}
     # One save a minute, turning through the kinds, and for the shared settings through the departments.
     said_by = ("timestamptz '2020-01-01' + n * interval '1 minute', CAST(:a AS text), CAST(:r AS text) "
                'FROM generate_series(CAST(:first AS int), CAST(:last AS int)) n')
@@ -837,6 +850,11 @@ def test_a_page_reads_as_little_of_a_long_history_as_of_a_short_one(runtime, pg)
             for table, definition, column, value in versions:
                 db.execute(text(f'INSERT INTO {table} (id, revision, department_id, definition, {column}created_at, actor_id, reason) '
                                 f'SELECT gen_random_uuid()::text, n, CAST(:d AS text), {definition}, {value}{said_by}'), values)
+            db.execute(text("INSERT INTO audit_events (id, revision, department_id, target_id, action, detail, correlation_id, "
+                            "created_at, actor_id, reason) SELECT gen_random_uuid()::text, 1, "
+                            f"{anywhere}, 'environment', (CAST(:sign_in AS text[]))[n % 3 + 1], "
+                            "json_build_object('changed_fields', json_build_array('remember_me_days'), 'revision', n), "
+                            f"'synthetic-' || n::text, {said_by}"), values)
         with engine.connect().execution_options(isolation_level='AUTOCOMMIT') as db:
             for table in HISTORY_TABLES:
                 db.execute(text('ANALYZE ' + table))
@@ -845,7 +863,8 @@ def test_a_page_reads_as_little_of_a_long_history_as_of_a_short_one(runtime, pg)
                 kept = {kind: ident for kind, ident in db.execute(text('SELECT kind, id FROM definition_history WHERE object_revision = :n'), {'n': n})}
                 own = next(ident for kind, ident in kept.items() if kind in settings_history.DEPARTMENT_KINDS)
                 policy, planning = (db.scalar(text(f'SELECT id FROM {table} WHERE revision = :n'), {'n': n}) for table, *_ in versions)
-                return on_from({0: own, 1: kept['organisation_settings'], 2: policy, 3: planning, 4: kept['application_branding']})
+                sign_in = db.scalar(text("SELECT id FROM audit_events WHERE target_id = 'environment' AND (detail->>'revision')::int = :n"), {'n': n})
+                return on_from({0: own, 1: kept['organisation_settings'], 2: policy, 3: planning, 4: kept['application_branding'], 5: sign_in})
             places = (('first', None), ('middle', on(last // 2)), ('start', on(110)))
         for place, cursor in places:
             page, read, scans = history_rows_read(h.app.state.engine, lambda: h.get('admin', PATH + '?limit=30' + (f'&cursor={cursor}' if cursor else '')))
@@ -863,6 +882,173 @@ def test_a_page_reads_as_little_of_a_long_history_as_of_a_short_one(runtime, pg)
         assert all(rows <= 1 for rows in by_id) and (place != 'first' or not by_id), (place, scans)
         assert {index for table, _, index, _ in scans if table == 'definition_history'} - {'definition_history_pkey'} == {
             'uq_definition_history_department_object_revision'}, (place, scans)
+        audit_by_id = [rows for table, _, index, rows in scans if (table, index) == ('audit_events', 'audit_events_pkey')]
+        assert all(rows <= 1 for rows in audit_by_id) and (place != 'first' or not audit_by_id), (place, scans)
+        audit_indexes = {index for table, _, index, _ in scans if table == 'audit_events'} - {'audit_events_pkey'}
+        assert audit_indexes and audit_indexes <= {'ix_audit_events_target_action_at', 'ix_audit_events_department_action_at'}, (place, scans)
+
+
+def test_audited_history_matches_full_sort_across_ties_actions_targets_and_pages(on_each, monkeypatch):
+    """Equal timestamps (larger than a batch), multiple actions/targets/departments, and NULL targets all paginate in
+    the exact same `(created_at, seq, id)` descending order as a full sort."""
+    h = on_each
+    grant_branding_editor(h)
+    monkeypatch.setattr(settings_history, 'BATCH', 3)
+    start = datetime(2026, 1, 5, 9, tzinfo=UTC)
+    tie_at = start + timedelta(minutes=10)
+    with transaction(h.app.state.engine, write=True) as db:
+        sibling = m.Department(organisation_id=h.seed['organisation_id'], name='Synthetic sibling')
+        db.add(sibling)
+        db.flush()
+        provider_a = m.AiProviderProfile(department_id=h.seed['department_id'], name='Synthetic A', kind='openai_chat',
+                                         model='synthetic-a', base_url='https://example.com/a', enabled=True,
+                                         created_by=h.seed['identities']['operator'])
+        provider_b = m.AiProviderProfile(department_id=h.seed['department_id'], name='Synthetic B', kind='openai_chat',
+                                         model='synthetic-b', base_url='https://example.com/b', enabled=True,
+                                         created_by=h.seed['identities']['operator'])
+        db.add_all([provider_a, provider_b])
+        db.flush()
+        dept_ids = (h.seed['department_id'], sibling.id)
+        provider_targets = (provider_a.id, provider_b.id, h.seed['department_id'], None)
+        actor_id = h.seed['identities']['admin']
+
+        def add_event(department_id, target_id, action, at, detail):
+            row = m.AuditEvent(
+                id=str(uuid4()), department_id=department_id, actor_id=actor_id, action=action, target_id=target_id,
+                reason=REASON, detail=detail, correlation_id=f'corr-{uuid4().hex[:8]}', created_at=at,
+            )
+            db.add(row)
+            db.flush()
+
+        # 1. Sign-in (shared across sibling departments, 3 actions, tie group of 12 > BATCH=3 plus distinct times).
+        for step in range(24):
+            at = tie_at if 6 <= step < 18 else start + timedelta(minutes=step)
+            dept = dept_ids[step % 2]
+            action = settings_history.SIGN_IN_ACTIONS[step % len(settings_history.SIGN_IN_ACTIONS)]
+            add_event(dept, 'environment', action, at, {'changed_fields': ['remember_me_days'], 'revision': step + 1})
+
+        # 2. AI provider (multiple targets including None + department_id + profiles, 5 actions, tie group > BATCH).
+        ai_actions = tuple(settings_history.AI_FIELDS)
+        for step in range(20):
+            at = tie_at if 5 <= step < 15 else start + timedelta(minutes=step)
+            add_event(h.seed['department_id'], provider_targets[step % len(provider_targets)], ai_actions[step % len(ai_actions)], at, {})
+
+        # 3. Integrations (target_id IS NULL, 2 actions, tie group > BATCH).
+        gh_actions = tuple(settings_history.GITHUB_FIELDS)
+        for step in range(16):
+            at = tie_at if 4 <= step < 12 else start + timedelta(minutes=step)
+            add_event(h.seed['department_id'], None, gh_actions[step % len(gh_actions)], at, {})
+
+    def expected_ids(actions, department_ids, targets):
+        spot = settings_history._spot(m.AuditEvent)
+        with transaction(h.app.state.engine) as db:
+            return db.scalars(
+                select(m.AuditEvent.id)
+                .where(
+                    m.AuditEvent.department_id.in_(department_ids),
+                    m.AuditEvent.action.in_(actions),
+                    settings_history._targets_match(m.AuditEvent.target_id, targets),
+                )
+                .order_by(*(column.desc() for column in spot))
+            ).all()
+
+    cases = (
+        ('admin', 'sign_in', settings_history.SIGN_IN_ACTIONS, dept_ids, ('environment',)),
+        ('operator', 'ai_provider', tuple(settings_history.AI_FIELDS), (h.seed['department_id'],), provider_targets),
+        ('operator', 'integrations', tuple(settings_history.GITHUB_FIELDS), (h.seed['department_id'],), (None,)),
+    )
+    for role, section, actions, depts, targets in cases:
+        want = expected_ids(actions, depts, targets)
+        assert len(want) >= 16
+        for limit in (1, 2, 3, 5, 30):
+            whole, cursor = [], None
+            while True:
+                page = h.get(role, f'{PATH}?section={section}&limit={limit}' + (f'&cursor={cursor}' if cursor else ''))
+                whole += page['entries']
+                cursor = page['next_cursor']
+                if not cursor:
+                    break
+            assert [entry['id'] for entry in whole] == want, (section, limit)
+
+
+def test_audited_history_reads_bounded_index_batches_at_scale(h):
+    """Hundreds vs thousands of sign-in and integration audit saves keep page 1 & page 2 bounded on
+    `ix_audit_events_target_action_at` with no full-table sort."""
+    from sqlalchemy import event
+    grant_branding_editor(h)
+    engine = h.app.state.engine
+    start = datetime(2026, 1, 5, 9, tzinfo=UTC)
+    with transaction(engine, write=True) as db:
+        siblings = [m.Department(organisation_id=h.seed['organisation_id'], name=f'Synthetic sibling {n}') for n in range(3)]
+        db.add_all(siblings)
+        db.flush()
+        homes = [h.seed['department_id'], *(row.id for row in siblings)]
+
+    def seed_audit(first, last):
+        sign_in_rows = [
+            {
+                'id': str(uuid4()), 'revision': 1, 'department_id': homes[n % len(homes)],
+                'actor_id': h.seed['identities']['admin'], 'target_id': 'environment',
+                'action': settings_history.SIGN_IN_ACTIONS[n % len(settings_history.SIGN_IN_ACTIONS)],
+                'reason': REASON, 'detail': {'changed_fields': ['remember_me_days'], 'revision': n},
+                'correlation_id': f'synth-si-{n}', 'created_at': start + timedelta(seconds=n),
+            }
+            for n in range(first, last)
+        ]
+        gh_actions = tuple(settings_history.GITHUB_FIELDS)
+        gh_rows = [
+            {
+                'id': str(uuid4()), 'revision': 1, 'department_id': h.seed['department_id'],
+                'actor_id': h.seed['identities']['operator'], 'target_id': None,
+                'action': gh_actions[n % len(gh_actions)], 'reason': REASON, 'detail': {},
+                'correlation_id': f'synth-gh-{n}', 'created_at': start + timedelta(seconds=n),
+            }
+            for n in range(first, last)
+        ]
+        with transaction(engine, write=True) as db:
+            db.execute(insert(m.AuditEvent), sign_in_rows + gh_rows)
+
+    def inspect_pages(role, section):
+        plans = []
+
+        def listen(connection, _cursor, statement, parameters, _context, _many):
+            if statement.startswith('SELECT') and 'FROM audit_events' in statement:
+                raw = connection.connection.cursor()
+                try:
+                    plan = [row[3] for row in raw.execute('EXPLAIN QUERY PLAN ' + statement, parameters).fetchall()]
+                finally:
+                    raw.close()
+                plans.append((statement, plan))
+
+        event.listen(engine, 'before_cursor_execute', listen)
+        try:
+            page1 = h.get(role, f'{PATH}?section={section}&limit=30')
+            page2 = h.get(role, f"{PATH}?section={section}&limit=30&cursor={page1['next_cursor']}")
+        finally:
+            event.remove(engine, 'before_cursor_execute', listen)
+        assert len(page1['entries']) == 30 and len(page2['entries']) == 30
+        assert not ({e['id'] for e in page1['entries']} & {e['id'] for e in page2['entries']})
+        for statement, plan in plans:
+            joined = ' | '.join(plan)
+            assert any(
+                index in joined
+                for index in (
+                    'ix_audit_events_target_action_at',
+                    'ix_audit_events_department_action_at',
+                    'sqlite_autoindex_audit_events_1',
+                )
+            ), (statement, plan)
+            if 'created_at=?' not in joined:
+                assert 'USE TEMP B-TREE FOR ORDER BY' not in joined, (statement, plan)
+        return len(plans)
+
+    seed_audit(0, 200)
+    short_si = inspect_pages('admin', 'sign_in')
+    short_gh = inspect_pages('operator', 'integrations')
+    seed_audit(200, 2000)
+    long_si = inspect_pages('admin', 'sign_in')
+    long_gh = inspect_pages('operator', 'integrations')
+    assert long_si <= short_si and long_gh <= short_gh, (short_si, long_si, short_gh, long_gh)
 
 
 def stored(h, model):
@@ -1178,3 +1364,82 @@ def test_settings_in_force_without_a_version_of_their_own_close_no_history(on_ea
                                    object_id=department.id, object_revision=department.revision, created_at=start + timedelta(minutes=5),
                                    snapshot=json.loads(json.dumps(record(department), default=str))))
     assert latest_offers(h, 'display') == [None, None]
+
+
+@pytest.mark.parametrize('section,model,spoil', [
+    ('notifications', m.NotificationPolicyVersion, {'event_defaults': {'synthetic.retired': {'push': 'on', 'email': 'off'}}}),
+    ('scheduling_groups', m.PlanningSettingsVersion, {'archive_after_days': 0}),
+])
+def test_a_version_that_is_not_valid_today_closes_no_history(on_each, section, model, spoil):
+    """An older release may have stored what is refused today. Its row says "changed", without values and without a way
+    back to it; so does the next one, which has nothing to compare with. Every other row says what it said."""
+    h, (a, b) = on_each, WAYS[section]
+    for value in (a, b, a):
+        write(h, section, value)
+    before = [entry for entry in entries(h, section=section) if entry['changes']]
+    last, valid = stored(h, model)[-1], stored(h, model)[-2].definition
+    with transaction(h.app.state.engine, write=True) as db:
+        previous = last.id
+        for step, definition in enumerate(({**valid, **spoil}, valid), 1):
+            row = model(department_id=h.seed['department_id'], actor_id=h.seed['identities']['admin'], reason=REASON, definition=definition,
+                        previous_id=previous, revision=last.revision + step, created_at=last.created_at + timedelta(seconds=step))
+            db.add(row)
+            db.flush()
+            previous = row.id
+    after = [entry for entry in entries(h, section=section) if entry['changes']]
+    assert [said(entry) for entry in after[:2]] == [{section: 'changed'}] * 2
+    assert not after[0].get('undo') and not after[1].get('undo')  # the latest would go back to the one that is not valid
+    assert len(before) > 1 and [(entry['id'], entry['changes']) for entry in after[2:]] == [(entry['id'], entry['changes']) for entry in before]
+    assert after[2]['undo'] and not after[2]['undo']['latest']  # the last valid one before it can come back
+    redo(h, 'admin', after[2]['undo'])
+    assert held(h, section) == a
+    assert {entry['id'] for entry in after[:2]} <= {entry['id'] for entry in entries(h)}
+
+
+def test_notification_settings_come_back_by_the_rule_of_a_save(on_each):
+    """Email alerts are refused without department email, whether they are saved or brought back."""
+    h = on_each
+    event = next(row['id'] for row in s.PWA_NOTIFICATION_EVENTS if not row['required'] and row['id'] != s.DUTY_REMINDER_EVENT_ID)
+
+    def email(ready):
+        with transaction(h.app.state.engine, write=True) as db:
+            db.get(m.Department, h.seed['department_id']).email_settings = s.EmailSettings(smtp_enabled=True,
+                sender_address='rota@example.org', smtp_host='relay.example.org').model_dump(mode='json') if ready else {}
+
+    def policy(channel, status=200):
+        return h.command('admin', 'notification.policy.update', {'department_id': h.seed['department_id'], 'push_enabled': True,
+            'event_defaults': {event: {'push': 'inherit', 'email': channel}}, 'reason': REASON},
+            revision=h.get('staff', '/api/me/notification-preferences')['policy_revision'], status=status)
+    email(True)
+    policy('off')
+    policy('on')
+    policy('off')
+    email(False)
+    turned_on = [entry for entry in entries(h, section='notifications') if entry['changes']][1]
+    saved = policy('on', status=409)
+    back = h.command('admin', turned_on['undo']['kind'], {**turned_on['undo']['payload'], 'reason': REASON},
+                     turned_on['undo']['target_id'], turned_on['undo']['expected_revision'], status=409)
+    assert back['error'] == saved['error'] and back['error']['code'] == 'EMAIL_NOT_CONFIGURED'
+    assert stored(h, m.NotificationPolicyVersion)[-1].definition['event_defaults'][event]['email'] == 'off'
+
+
+@pytest.mark.parametrize('options', [{}, {'search_minutes': 7}, {'mode': 'fill_gaps', 'scoring': {'wish_budget_points': 9}}])
+def test_a_score_setting_changes_priorities_and_strengths_only(on_each, options):
+    """Saved or brought back: every other stored option is as it was, and one left open stays open."""
+    h = on_each
+    with transaction(h.app.state.engine, write=True) as db:
+        db.get(m.Department, h.seed['department_id']).generation_defaults = options
+
+    def rest():
+        with transaction(h.app.state.engine) as db:
+            kept = db.get(m.Department, h.seed['department_id']).generation_defaults
+        parts = set(s.ScoreSettingsDefinition.model_fields)
+        return ({key: value for key, value in kept.items() if key != 'scoring'},
+                {key: value for key, value in kept['scoring'].items() if key not in parts}), kept['scoring']['weights']['fairness']
+    expected = {key: value for key, value in options.items() if key != 'scoring'}, options.get('scoring', {})
+    usual = s.ScoreSettingsDefinition().model_dump(mode='json')
+    done = h.command('admin', 'score.settings', {'definition': {**usual, 'weights': {**usual['weights'], 'fairness': 41}}, 'reason': REASON},
+                     h.seed['department_id'], None)
+    assert rest() == (expected, 41)
+    redo(h, 'admin', done['undo'])
+    assert rest() == (expected, usual['weights']['fairness'])

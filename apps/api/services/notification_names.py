@@ -5,6 +5,7 @@ The event, or the record it points to, says who is meant; the sentence says wher
 (an announcement, an event, a reason) is passed on as it is."""
 from functools import partial
 import re
+from types import SimpleNamespace
 
 from sqlalchemy import select
 
@@ -15,21 +16,27 @@ SWAP_STEP = {"exchange": {"offered": ("Swap offered", "{a} offered a duty to {b}
              "counteroffer": ("Swap: duty offered in return", "{b} offered a duty in return. Confirmation from {a} is still needed."),
              "confirm": ("Swap agreed", "{a} and {b} agreed the pair. The published duties change only after review and publication."),
              "prepare": ("Swap rota change in review", "The swap between {a} and {b} is waiting for approval."),
+             "supervisor": ("Swap: supervisor changed", "The supervisor changed in the swap between {a} and {b}. It is waiting for approval."),
+             "prepare_again": ("Swap needs approval again", "The swap between {a} and {b} is waiting for approval again: another change was made meanwhile. The swap itself is the same."),
              "prepare_refused": ("Swap needs coordinator attention", "The agreed swap between {a} and {b} could not be prepared automatically. A coordinator can read the reason and arrange the amendment."),
              "publish_refused": ("Swap needs coordinator attention", "The swap between {a} and {b} was approved but could not be published automatically. A coordinator can read the reason; published duties have not changed."),
              "published": ("Swap published", "The swap between {a} and {b} is now in the published rota."),
              "withdraw": ("Swap withdrawn", "The swap between {a} and {b} was withdrawn."),
              "reject": ("Swap declined", "The swap between {a} and {b} was closed without changes."),
+             "superseded": ("Swap ended", "The swap between {a} and {b} ended because one of its duties is now part of another agreed swap. The published duties have not changed."),
              "reopened": ("Swap step undone", "A step on the swap between {a} and {b} was undone; the swap is open again where it was before.")},
              "give": {"offered": ("Give-away offered", "{a} offered a duty to {b}. {b} can accept without offering a duty in return."),
              "accept": ("Give-away accepted by recipient", "{b} accepted the duty from {a}. Confirmation from {a} is still needed."),
              "confirm": ("Give-away agreed", "{a} and {b} agreed the duty transfer. The published duty changes only after review and publication."),
              "prepare": ("Give-away rota change in review", "The duty transfer from {a} to {b} is waiting for approval."),
+             "supervisor": ("Give-away: supervisor changed", "The supervisor changed in the duty transfer from {a} to {b}. It is waiting for approval."),
+             "prepare_again": ("Give-away needs approval again", "The duty transfer from {a} to {b} is waiting for approval again: another change was made meanwhile. The transfer itself is the same."),
              "prepare_refused": ("Give-away needs coordinator attention", "The agreed duty transfer from {a} to {b} could not be prepared automatically. A coordinator can read the reason and arrange the amendment."),
              "publish_refused": ("Give-away needs coordinator attention", "The duty transfer from {a} to {b} was approved but could not be published automatically. A coordinator can read the reason; the published duty has not changed."),
              "published": ("Give-away published", "The duty transfer from {a} to {b} is now in the published rota."),
              "withdraw": ("Give-away withdrawn", "The give-away from {a} to {b} was withdrawn."),
              "reject": ("Give-away declined", "The give-away from {a} to {b} was closed without changes."),
+             "superseded": ("Give-away ended", "The give-away from {a} to {b} ended because the duty is now part of another agreed swap. The published duties have not changed."),
              "reopened": ("Give-away step undone", "A step on the give-away from {a} to {b} was undone; the give-away is open again where it was before.")}}
 
 # How an earlier release wrote a step. A stored message keeps those words, so a sentence changed above moves here.
@@ -49,13 +56,16 @@ def swap_text(text, a, b):
     return _earlier_swap_text(text, a, b).replace("Confirmation from you is still needed.", "You need to confirm.")
 
 
+# The answer to an open offer, for whoever made it (worker.describe). The one name stands first.
+OPEN_ANSWER = "{} answered your open offer. "
 # The one name in the other sentences of worker.describe: (field, what stands before it, the name, what follows).
 NAMED = tuple((field, re.compile(pattern, re.DOTALL)) for field, pattern in (
     ("title", r"(Absence approved for |Leave or absence (?:removed|recorded) for |Weekly unavailability to approve for "
               r"|New [^\n]+? request from )(.+)()"),
     ("title", r"()(.+)( can't make this duty| decided their own work"
               r"|'s (?:weekly unavailability was (?:approved|declined)|[^']+ request was [^']+))"),
-    ("message", r"()(.+?)( sent it back to draft(?:\. |: “).*)")))
+    ("message", r"()(.+?)( sent it back to draft(?:\. |: “).*)"),
+    ("message", r"()(.+?)(" + re.escape(OPEN_ANSWER.format("")) + r"Your duty: .*)")))
 
 
 def _swap(message, kind, step, pair, names, gone, reader):
@@ -103,10 +113,16 @@ def _one_name(note, kind, payload, name):
 def current_labels(db, rows, reader):
     """notification id -> its changed words, for the rows of notifications._rows. One query for all of them, and a second
     one only where somebody in a swap has left."""
+    from . import published_limit_notices
+
     meant = {}
     for note, kind, payload, _, _, _, _, proposer, recipient, swap_kind, event_key, requested_for, acted in rows:
         payload = payload or {}
         if kind in ("announcement", "event"):
+            continue
+        if kind == "review" and payload.get("action") == published_limit_notices.ACTION:
+            if ids := {row.get("person_id") for row in payload.get("breaches") or ()} - {None}:
+                meant[note.id] = (ids, note, kind, payload, (), None, "", None)
             continue
         pair = (proposer, recipient) if swap_kind else ()
         one = None if pair else acted if kind in ("self_approval", "returned") else requested_for or payload.get("person_id")
@@ -116,5 +132,13 @@ def current_labels(db, rows, reader):
     meant = {ident: row for ident, row in meant.items() if row[0] & gone.keys()}
     others = set().union(*(row[0] for row in meant.values())) - gone.keys()
     names = {**gone, **(dict(db.execute(select(m.Person.id, m.Person.display_name).where(m.Person.id.in_(others))).all()) if others else {})}
-    return {ident: _swap(note.message, swap_kind, step, pair, names, gone, reader) if pair else _one_name(note, kind, payload, gone[one])
+    def of_pair(note, kind, payload, pair, swap_kind, step):
+        shown = _swap(note.message, swap_kind, step, pair, names, gone, reader)
+        return shown or (_one_name(note, kind, payload, gone[pair[1]]) if pair[1] in gone else {})
+    def of_row(note, kind, payload, pair, swap_kind, step, one):
+        if kind == "review" and payload.get("action") == published_limit_notices.ACTION:
+            return {"message": published_limit_notices.describe(
+                db, SimpleNamespace(department_id=None, payload=payload), names=names)[1]}
+        return of_pair(note, kind, payload, pair, swap_kind, step) if pair else _one_name(note, kind, payload, gone[one])
+    return {ident: of_row(note, kind, payload, pair, swap_kind, step, one)
             for ident, (_, note, kind, payload, pair, swap_kind, step, one) in meant.items()}

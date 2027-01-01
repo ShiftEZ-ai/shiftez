@@ -25,6 +25,11 @@ _PROBLEM_DECORATIONS = frozenset({
     'boundary', 'candidates', 'available_person_ids', 'capability_name', 'requirement_name', 'name',
     'cause', 'fix_hints', 'proration', 'display', 'causes', 'timing', 'people', 'sessions',
     'finding_key', 'evidence_state',  # Derived from the fields compared here.
+    # Lead rejection drill-down is presentation metadata. It changes as the
+    # checked attendees or their evidence changes, while the LEAD_GAP remains
+    # the same obligation.
+    'lead_rejection_dimensions', 'lead_tier_summary', 'lead_candidate_count',
+    'lead_rejected_candidate_count',
 })
 
 
@@ -144,6 +149,9 @@ def _comparison_parts(row, *, aggregate_coverage=False, citation_sensitive=False
             if required in values and available in values:
                 add_measure(values, required, available, direction)
                 break
+    if code == 'SUPERVISION_GAP' and {'trainees', 'qualified_supervisors'} <= detail.keys():
+        # Beside the supervisors asked for: fewer trainees, or one supervisor more, is the same gap and no deeper.
+        add_measure(detail, 'trainees', 'qualified_supervisors', 1)
     if code == 'BALANCE_PAIR' and 'partners' in detail:
         partners = detail.pop('partners')
         deficits = {}
@@ -439,11 +447,17 @@ def check(snapshot, *, progress=None, cancelled=None):
             if (expected != actual or result['status'] == 'requirements_conflict' and not result.get('diagnostics')
                     or context is not None and (context.get('complete') is not True or context.get('limit_exceeded'))):
                 comparison.update(comparison_complete=False, no_new_problems=False)
-        # Fair share history and the alternate safety selector view are derived from each rule set.
+        # Fair share history, earlier supervision and the alternate safety selector view are derived from each rule set.
         # Compare the actual inputs, including both location ancestries and the underlying input stamps.
-        non_rules = lambda data: {k: v for k, v in data.items() if k not in {
-            'policies', 'scheduling_facts', 'quota_context', 'fingerprint', 'input_manifest', 'fairness_history',
-            '_current_safety_scope_inputs'}}
+        def non_rules(data):
+            inputs = {k: v for k, v in data.items() if k not in {
+                'policies', 'scheduling_facts', 'quota_context', 'fingerprint', 'input_manifest', 'fairness_history',
+                'continuity_history', '_current_safety_scope_inputs'}}
+            # The quota determines the read window. Still compare every linked draft and revision it loaded.
+            if context := inputs.get('context_draft'):
+                inputs['context_draft'] = {k: v for k, v in context.items() if k != 'quota_since'}
+            return inputs
+
         baseline_inputs, proposed_inputs = (snapshot[phase] for phase in ('baseline', 'proposed'))
         scope_key = '_current_safety_scope_inputs'
         scope_changed = (scope_key in baseline_inputs and scope_key in proposed_inputs

@@ -6,7 +6,7 @@ import type {Row} from './types.js';
 import {TEAM_PROBLEM_WORDS} from './generated.js';
 import type {PlanningExclusion,PlanningRecordReference,PeriodReadiness,PlanningContextInput,ReadinessShortfall,RequirementEvidence,FindingObservationSummary,FindingFixHint} from './generated.js';
 import {dockPanel} from './side_panel.js';  // lists are docked panels (UX › controls C26)
-import {measureWords} from './rule_catalogue.js';
+import {measureWords} from './rule_words.js';
 
 /** Why someone is ruled out, keyed by the contract's typed codes (a new code fails the build here). */
 export const EXCLUSION_WORDS:Record<PlanningExclusion['code'],string>={UNAVAILABLE:'Recorded unavailability',RESTRICTION:'Active scheduling restriction',
@@ -18,6 +18,14 @@ export const EXCLUSION_WORDS:Record<PlanningExclusion['code'],string>={UNAVAILAB
 const EVIDENCE_WORDS:Record<EvidenceState,string>={unknown:'Not recorded',confirmed_ineligible:'Ruled out'};
 type EvidenceState=NonNullable<PlanningExclusion['evidence_state']>;
 const evidenceWord=(state?:EvidenceState|null)=>state?EVIDENCE_WORDS[state]:'';
+const EFFECTIVE_STATE_WORDS:Record<NonNullable<PlanningExclusion['effective_state']>,string>={
+  current:'Current record',future:'Future record',historical:'Historical record',inactive:'Inactive record',missing:'Missing record',
+};
+const effectiveStateWord=(state?:PlanningExclusion['effective_state']|null)=>state?EFFECTIVE_STATE_WORDS[state]:'';
+const effectiveStateCountsWord=(counts?:Partial<Record<NonNullable<PlanningExclusion['effective_state']>,number>>|null)=>Object.entries(counts||{})
+  .filter(([,count])=>count)
+  .map(([state,count])=>`${count} ${EFFECTIVE_STATE_WORDS[state as keyof typeof EFFECTIVE_STATE_WORDS]||state}`)
+  .join(', ');
 const RECORD_WORDS:Record<PlanningRecordReference['collection'],string>={memberships:'Membership',eligibilities:'Clinic eligibility',grants:'Capability',rotations:'Rotation',availability:'Absence',programme_memberships:'Programme membership'};
 
 /** Whether a stored run still fits its rota. Only the server says an auto-schedule result is current
@@ -41,10 +49,11 @@ export const SHORTFALL_WORDS:Record<ReadinessShortfall['code'],string>={
   RECURRING_SESSIONS_ENDED:'Recurring sessions end too early',
   SUPERVISED_MINIMUM_SHORTFALL:'Too few supervised places',
   PERSON_MINIMUM_SHORTFALL:'Too few sessions for a personal minimum',
+  MINIMUM_ABOVE_MAXIMUM:'A minimum is above a maximum',
 };
 function shortfallLine(row:ReadinessShortfall,name:Name){
   const labels=(kind:string,ids:string[])=>ids.map(id=>name(kind,id)).join(', ');
-  const numbers=`Needs ${row.required} ${measureWords(row.metric,row.required)} · at most ${row.possible} possible`;
+  const numbers=row.maximum?.text||`Needs ${row.required} ${measureWords(row.metric,row.required)} · at most ${row.possible} possible`;
   return el('li',{},[
     labels('people',row.person_ids),labels('assignment_types',row.assignment_type_ids),labels('recurring_series',row.series_ids),
     labels('policies',row.rule_ids),spanLabel(row.starts_on+'T00:00:00Z',row.ends_on+'T00:00:00Z','UTC'),numbers,
@@ -102,7 +111,8 @@ export function readinessRegion(o:{workspace:string;input:()=>PlanningContextInp
       const poolBlock=pool.length?[el('p',{},el('strong',{},'Incomplete active candidate records')),
         el('ul',{class:'why-list','aria-label':'Candidate pool record gaps'},...pool.map(g=>{
           const fc=failureClassBadge(g.failure_class);
-          return el('li',{},...(fc?[fc,' ']:[]),[plural(g.people,'person','people'),EXCLUSION_WORDS[g.code],evidenceWord(g.evidence_state),
+          return el('li',{},...(fc?[fc,' ']:[]),[plural(g.people,'person','people'),EXCLUSION_WORDS[g.code],effectiveStateWord(g.effective_state),
+            effectiveStateCountsWord(g.effective_state_counts),evidenceWord(g.evidence_state),
             g.service_id?o.name('services',g.service_id):'',g.assignment_type_id?o.name('assignment_types',g.assignment_type_id):'',
             ownerRolesText(g.owner_roles),g.remediation_path||''].filter(Boolean).join(' · '));
         }))]:[];
@@ -110,7 +120,8 @@ export function readinessRegion(o:{workspace:string;input:()=>PlanningContextInp
       out.replaceChildren(read,...(shortfalls?[shortfalls]:[]),...poolBlock,el('p',{},el('strong',{},`Recorded for the people already assigned · ${plural(r.sessions,'session')}`)),
         r.groups.length?el('ul',{class:'why-list'},...r.groups.map(g=>{
           const fc=failureClassBadge(g.failure_class);
-          return el('li',{},...(fc?[fc,' ']:[]),[plural(g.people,'person','people'),EXCLUSION_WORDS[g.code],evidenceWord(g.evidence_state),g.service_id?o.name('services',g.service_id):'',
+          return el('li',{},...(fc?[fc,' ']:[]),[plural(g.people,'person','people'),EXCLUSION_WORDS[g.code],effectiveStateWord(g.effective_state),
+            evidenceWord(g.evidence_state),g.service_id?o.name('services',g.service_id):'',
             o.name('assignment_types',g.assignment_type_id),span(g.start,g.end,o.zone),
             ownerRolesText(g.owner_roles),g.remediation_path||''].filter(Boolean).join(' · '));
         })):emptyLine('Nothing recorded rules them out.'),

@@ -3,7 +3,6 @@ import asyncio
 from copy import deepcopy
 
 import pytest
-from sqlalchemy import event
 
 from apps.api import models as m
 from apps.api.db import transaction
@@ -13,9 +12,10 @@ from packages.domain import cp_sat, generation
 from packages.domain.generation_scope import planning_population_people, union_population
 from packages.domain.input_manifest import manifest
 from packages.domain.validation import evaluate
-from packages.domain.rota_summary import rota_summary
+from packages.domain.rota_summary import generation_fix_lists, rota_summary
 from tests.test_block_quotas import quota
 from tests.test_generation_population import scope, create, apply, result
+from . import once_a_minute
 from .unit_seed import PgTemplatePool, SqliteScenarioPool, fast_shift, fast_workspace, restore_scenario
 
 
@@ -146,6 +146,10 @@ def test_solver_and_validator_enforce_only_population_minima(h, solver):
     assert {a['participant']['person_id'] for a in generated['additions']} == {inside}
     assert not any(f['code'] == 'QUOTA_BELOW_MINIMUM' for f in generated['validation']['findings'])
     assert {r['person_id'] for r in generated['validation']['quota_report']['rows']} == {inside}
+    projection = generation_fix_lists(data, generated)
+    assert projection['fix_list_before']['summary']['must'] > 0
+    assert projection['fix_list_after']['summary']['must'] == 0
+    assert not projection.get('fix_list_fallback')
 
 
 @pytest.mark.parametrize('h', ['sqlite', pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
@@ -176,11 +180,11 @@ def test_applied_union_query_undo_redo_and_unrestricted_absorption(h, monkeypatc
     def capture(conn, cursor, statement, parameters, context, executemany):
         if 'FROM jobs' in statement:
             statements.append(statement)
-    event.listen(h.app.state.engine, 'before_cursor_execute', capture)
+    once_a_minute.listen(h.app.state.engine, capture)
     try:
         data = h.snapshot(w)
     finally:
-        event.remove(h.app.state.engine, 'before_cursor_execute', capture)
+        once_a_minute.remove(h.app.state.engine, capture)
     assert planning_population_people(data) == {first, second}
     assert len(statements) == 1 and ('JSON_EXTRACT' in statements[0] or ' -> ' in statements[0] or ' #> ' in statements[0])
     assert h.get('coordinator', f'/api/workspaces/{w["id"]}/summary')['population_note'].startswith('Checked for: 2 people')
@@ -301,3 +305,26 @@ def test_department_scale_population_apply_preserves_authorised_cover_gap_budget
                     if f.get('severity') == 'error' and f.get('code') == 'SCOPED_COVERAGE_GAP'
                     and f.get('rule_id') == gap_rule['id']]
     assert len(after_errors) == 5
+
+
+def test_no_change_selected_run_keeps_the_saved_drafts_quota_findings_and_score(h):
+    inside, outside = h.seed['people'][:2]
+    quota(h, scope={'person_id': outside}, comparison='minimum', amount=1)
+    w = fast_shift(h, fast_workspace(h), people=[inside])['workspace']
+    data = h.snapshot(w)
+    draft = evaluate(data)
+    assert [f['code'] for f in draft['findings'] if f['severity'] == 'error'] == ['QUOTA_BELOW_MINIMUM']
+    data['generation_scope'] = scope('person_ids', inside)
+    run = cp_sat.generate(data, 10, workers=1)
+    assert run['status'] == 'candidate_feasible' and run['validation']['valid']
+    assert not run['additions'] and not run['removals']
+    assert run['summary']['score_before'] == run['summary']['score_saved']
+    assert run['summary']['score_saved']['blocking_count'] == 1
+    projection = generation_fix_lists(data, run)
+    assert not projection.get('fix_list_fallback')
+    assert projection['score_delta'] == 0
+    for side in ('fix_list_before', 'fix_list_after'):
+        shown = projection[side]
+        assert shown['summary']['must'] == 1
+        assert [(e['code'], e['person_id']) for c in shown['causes'] if c['level'] == 'must'
+                for e in c['evidence']] == [('QUOTA_BELOW_MINIMUM', outside)]

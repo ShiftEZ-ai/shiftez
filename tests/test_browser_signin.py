@@ -403,6 +403,21 @@ def test_token_rotation_is_stamped_only_when_it_succeeds(browser, live_server, h
         context.close()
 
 
+def test_a_refused_token_rotation_opens_the_sign_in_with_its_reason(browser, live_server, h):
+    """The server refuses the key at the start: said at once, not at the first save."""
+    _role_ready(h, "staff")
+    context, page = sign_in(browser, live_server, "staff")
+    try:
+        page.evaluate("localStorage.setItem('rota.rotated', '1')")
+        page.route("**/auth/refresh", lambda route: route.fulfill(
+            status=403, json={"error": {"code": "CSRF_FAILED", "message": "Refresh your session before saving"}}))
+        page.reload()
+        expect(page.get_by_text("Your sign-in needs renewing.")).to_be_visible(timeout=20000)
+        expect(page.get_by_role("button", name=re.compile(r"^Account menu, "))).to_have_count(0)
+    finally:
+        context.close()
+
+
 def test_institutional_only_server_keeps_remember_me_on_its_button(browser, live_server):
     def institutional_only(route):
         reply = route_fetch(route)
@@ -793,6 +808,7 @@ def return_to_recovery(page, events):
     }""", events)
 
 
+@pytest.mark.full_browser  # The mocked redirect to the provider fails once; only the whole browser then loads the page again by itself.
 @pytest.mark.parametrize("method", ["password", "provider", "provider-department", "focus"])
 @pytest.mark.parametrize("account", ["same", "different"])
 def test_session_recovery_keeps_edits_only_for_the_same_account(browser, live_server, h, method, account):

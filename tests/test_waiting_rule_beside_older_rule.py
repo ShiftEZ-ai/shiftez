@@ -10,7 +10,7 @@ import pytest
 from apps.api import models as m
 from apps.api.db import transaction
 from packages.domain.conditions import active_rules
-from .governance_support import retire_rule, transition
+from .governance_support import assert_neutral_offer_error, retire_rule, swap_refusal, transition
 from .test_rule_catalogue_api import approve, propose
 from .test_rule_catalogue_v2_api import preview, proposed
 
@@ -135,7 +135,7 @@ def test_the_order_of_the_two_approvals_does_not_matter(h):
 
 @databases
 def test_the_conversion_stays_blocked_before_and_after_approval_until_the_rule_is_gone(h):
-    """The one thing the approval settles for later: a waiting rule and a native rule both block the conversion."""
+    """A waiting rule still blocks conversion; an approved v2 rule is skipped idempotently instead of blocking."""
     def blocked():
         return {row['reason_code'] for row in preview(h, proof=False)['blocked']}
 
@@ -143,7 +143,10 @@ def test_the_conversion_stays_blocked_before_and_after_approval_until_the_rule_i
     h.policy(WEEKLY_CAP)
     assert blocked() == {'pending_proposals'}
     approved = activate(h, waiting)['record']
-    assert blocked() == {'already_converted'}
+    plan = preview(h, proof=False)
+    assert plan['blocked'] == []
+    assert [(row['rule_id'], row['classification']) for row in plan['skipped']] == [
+        (approved['id'], 'skipped_already_v2')]
     retire_rule(h, approved, 'Independent retirement')
     assert blocked() == set()
 
@@ -223,13 +226,13 @@ def test_a_refused_new_rule_offers_no_conversion_that_would_be_blocked(h):
     waiting, rota = waiting_rest(h), short_rest(h)
     one_rota = h.policy({'kind': 'min_rest', 'hours': 8}, workspace_id=rota['id'])
     expected = f'"{one_rota["name"]}" is stored in the older form. Retire it, then propose this rule again.'
-    # A one-rota rule never moves, and a department with its own version 2 rule cannot be converted.
+    # A live one-rota rule never moves; an already-v2 rule is skipped so moving the older rule is offered.
     assert propose(h, 'workload_limit', [], catalogue_version=2, status=409)['error']['message'] == expected
     activate(h, waiting)
     retire_rule(h, one_rota, 'Independent retirement')
     cap = h.policy(WEEKLY_CAP)
-    assert propose(h, 'workload_limit', [], catalogue_version=2, status=409)['error']['message'] == expected.replace(
-        one_rota['name'], cap['name'])
+    assert propose(h, 'workload_limit', [], catalogue_version=2, status=409)['error']['message'] == refusal(
+        cap, move=True)
 
 
 def refused(h, entry, current=None, lines=()):
@@ -304,7 +307,7 @@ def test_the_conversion_is_offered_exactly_where_its_own_preview_goes_through(h,
     if block:
         block(h, older)
     blocked = preview(h)['blocked']
-    assert bool(blocked) == (blocker != 'nothing')
+    assert bool(blocked) == (blocker not in {'nothing', 'overtime_without_people'})
     assert refused(h, 'workload_limit') == refusal(older, move=not blocked)
 
 
@@ -314,7 +317,7 @@ def test_a_line_entry_beside_a_native_rule_waits_for_its_own_older_rule_only(h):
     activate(h, waiting_rest(h))
     older = approve(h, propose(h, 'allocation_order', [line], settings={'allocation_preference': {'priority': 0}})['record'])
     h.policy(WEEKLY_CAP)
-    assert refused(h, 'allocation_order', older) == refusal(older)
+    assert refused(h, 'allocation_order', older) == refusal(older, move=True)
     retire_rule(h, older, 'As the refusal says')
     assert propose(h, 'allocation_order', [], catalogue_version=2, on=False)['record']['status'] == 'proposed'
 
@@ -377,8 +380,9 @@ def test_a_swap_that_would_break_the_approved_rule_is_refused(swap_time, h):
     activate(h, waiting)
     assert version(h) == 1
     refused = h.command('staff', 'swap.offer', offer, status=422)['error']
-    assert refused['code'] == 'SWAP_INELIGIBLE'
-    assert {f['code'] for f in refused['details']['findings']} == {'MIN_REST'}
+    assert_neutral_offer_error(refused)
+    exact = swap_refusal(h, pid, offer['assignment_id'], offer['recipient_person_id'])
+    assert {f['code'] for f in exact['findings']} == {'MIN_REST'}
 
 
 @pytest.mark.parametrize('state', STATES)
@@ -392,7 +396,7 @@ def test_an_older_rule_stays_on_the_page_and_stops_no_waiting_rule_in_any_state(
     assert version(h) == 1 and on_the_page(h, older)
     assert activate(h, waiting)['record']['status'] == 'active'
     assert version(h) == 1 and on_the_page(h, older)
-    assert refused(h, 'workload_limit') == refusal(older)
+    assert refused(h, 'workload_limit') == refusal(older, move=True)
     if state == 'off':  # switched on again beside the newer rule: both are in force
         again = approve(h, propose(h, 'rest_between_duties', [number(8)], policy_id=older['id'], revision=older['revision'])['record'])
         with transaction(h.app.state.engine) as db:

@@ -1,6 +1,7 @@
 """Department contact configuration, audited values and the single contact disclosure policy."""
 import re
 from datetime import date
+from types import SimpleNamespace
 from typing import Annotated
 from urllib.parse import quote
 from zoneinfo import ZoneInfo
@@ -11,7 +12,7 @@ from sqlalchemy import event, select
 from apps.api import models as m
 from apps.api.auth import department_person, person_access
 from apps.api.errors import require
-from apps.api.serialization import record
+from apps.api.serialization import record, records_many
 from packages.contracts import schemas as s
 from .audit_log import erased_people
 from .common import expected, history, scoped, bump_inputs
@@ -151,21 +152,55 @@ def _batch_anonymised(db, actor, person):
     return person.id in stored[actor.department_id] or person.id in db.info.get('anonymised_people', ())
 
 
-def visible_contacts(db, actor, people, *, include_empty=False):
+def _contact_people_and_removed(db, actor, people):
+    """Resolve department-scoped people, unshared legacy eligibility, and erased status in one read."""
+    other = select(m.Department.id).where(
+        m.Department.organisation_id == actor.organisation_id,
+        m.Department.id != actor.department_id,
+        department_person(actor.organisation_id, m.Department.id)).correlate(m.Person).exists()
+    # Second barrier (D67): person.anonymise empties the stored values and keeps the rows and earlier evidence. A
+    # removed person's contacts stay hidden here whatever a stored row holds.
+    erased = erased_people(actor.organisation_id, people)
+    rows = db.execute(select(m.Person.id, ~other, m.Person.id.in_(erased)).where(
+        m.Person.id.in_(people), department_person(actor.organisation_id, actor.department_id))).all()
+    scoped = {pid for pid, _, _ in rows}
+    if '' in people:  # Import previews use an empty person to resolve contact-type defaults.
+        scoped.add('')
+    unshared = {pid for pid, is_unshared, _ in rows if is_unshared}
+    removed = ({pid for pid, _, is_removed in rows if is_removed}
+               | db.info.get('anonymised_people', set()).intersection(people))
+    return scoped, unshared, removed
+
+
+def visible_contacts(db, actor, people, *, include_empty=False, prefetched=None):
     """Batched reads independent of the number of people; never trust a stored contact projection."""
     people = {p['id']: p for p in people}
     result = {pid: [] for pid in people}
     if not people:
         return result
-    today = m.now().astimezone(ZoneInfo(db.get(m.Organisation, actor.organisation_id).timezone)).date()
-    configured = types(db, actor)
-    scoped, legacy = contact_people(db, actor, people)
-    # Second barrier (D67): person.anonymise empties the stored values and keeps the rows and earlier evidence. A
-    # removed person's contacts stay hidden here whatever a stored row holds.
-    removed = anonymised(db, actor, people.keys())
-    values = contact_rows(db, actor, scoped)
+    if prefetched is not None:
+        acquired = prefetched
+        tz = (prefetched['organisation'][0]['timezone'] if prefetched.get('organisation')
+              else db.get(m.Organisation, actor.organisation_id).timezone)
+    else:
+        acquired = records_many(db, {
+            'organisation': (m.Organisation, m.Organisation.id == actor.organisation_id),
+            'types': (m.ContactType, m.ContactType.department_id == actor.department_id),
+            'rows': (m.PersonContact, (m.PersonContact.department_id == actor.department_id)
+                     & m.PersonContact.person_id.in_(people)),
+        })
+        tz = acquired['organisation'][0]['timezone']
+    require(len(acquired['types']) <= 2000, 'CATALOGUE_LIMIT', 'Page the contact type catalogue before adding more types', 409)
+    today_iso = m.now().astimezone(ZoneInfo(tz)).date().isoformat()
+    configured = [SimpleNamespace(**row) for row in sorted(
+        acquired['types'], key=lambda r: (r['sort_order'], r['name'], r['id']))]
+    scoped, legacy, removed = _contact_people_and_removed(db, actor, people)
+    values = {(row['person_id'], row['contact_type_id']): SimpleNamespace(**row)
+              for row in acquired['rows'] if row['person_id'] in scoped}
     for typ in configured:
-        if not typ.active or typ.starts_on > today or typ.ends_on is not None and typ.ends_on <= today:
+        starts_on = typ.starts_on.isoformat() if isinstance(typ.starts_on, date) else typ.starts_on
+        ends_on = typ.ends_on.isoformat() if isinstance(typ.ends_on, date) else typ.ends_on
+        if not typ.active or starts_on > today_iso or ends_on is not None and ends_on <= today_iso:
             continue
         for pid, person in people.items():
             if pid not in scoped or pid in removed:

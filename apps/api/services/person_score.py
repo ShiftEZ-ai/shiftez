@@ -2,10 +2,11 @@
 
 from packages.domain.recurrence import inactive
 from sqlalchemy import select
+from sqlalchemy.orm import defer
 
 from apps.api import models as m
 from apps.api.errors import require
-from apps.api.snapshots import context_draft_hint, domain_snapshot
+from apps.api.snapshots import checked_context_hint, context_draft_hint, domain_snapshot
 from packages.domain.input_manifest import digest, toolchain
 from apps.api.settings import quota_policy_limit
 from packages.domain.conditions import counting_key
@@ -67,7 +68,9 @@ def contributions(db, actor, person_id, workspace_id=None, open_limit=20, open_o
             .order_by(m.Workspace.starts_on.desc(), m.Workspace.created_at.desc(), m.Workspace.seq.desc()).limit(1))
     publication = db.scalar(current_publications(db, [actor.department_id], as_query=True).order_by(None)
         .order_by(m.Publication.starts_on.desc(), m.Publication.sequence.desc(), m.Publication.id).limit(1))
-    published = db.get(m.Workspace, publication.workspace_id) if publication else None
+    # An issued score is read from its publication, never from the check its rota still stores.
+    published = db.get(m.Workspace, publication.workspace_id, options=(
+        defer(m.Workspace.validation), defer(m.Workspace.review_snapshot))) if publication else None
     return {'person_id': person_id,
             'draft': _record(db, actor, person, draft, None, open_limit, open_offset) if draft else None,
             'published': _record(db, actor, person, published, publication, open_limit, open_offset)
@@ -128,7 +131,7 @@ def _record(db, actor, person, workspace, publication, limit, offset):
     org = db.get(m.Organisation, actor.organisation_id)
     fresh = bool(check) and (bool(publication) or (
         dirty.get('content_revision') == workspace.content_revision
-        and dirty.get('context_draft') == context_draft_hint(db, workspace).get('context_draft')
+        and dirty.get('context_draft') == checked_context_hint(context_draft_hint(db, workspace), dirty).get('context_draft')
         and manifest.get('components', {}).get('toolchain') == digest(toolchain(quota_policy_limit()))))
     current_data = None
     person_facts = ((manifest.get('sources') or {}).get(f'people:{person_id}') or {}).get('facts') or {}
@@ -225,7 +228,7 @@ def _record(db, actor, person, workspace, publication, limit, offset):
                            'score_delta': round(after['score'] - opportunity_score, 1),
                            **({'supervision': candidates[0]['supervision']} if team and candidates[0].get('supervision') else {})})
     return {'workspace_id': workspace.id, 'publication_id': publication.id if publication else None,
-            'name': neutral_rota_name(workspace.name), 'starts_on': workspace.starts_on.isoformat(), 'ends_on': workspace.ends_on.isoformat(),
+            'name': neutral_rota_name(db, workspace), 'starts_on': workspace.starts_on.isoformat(), 'ends_on': workspace.ends_on.isoformat(),
             'basis': 'issued_publication' if publication else 'stored_draft_check', 'fresh': fresh,
             'score': issued.get('score') if team else None,
             'person_score': person_score,

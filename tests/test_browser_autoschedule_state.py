@@ -424,6 +424,7 @@ def test_redo_of_an_applied_proposal_refreshes_the_footer(browser, cp_server, h)
         context.close()
 
 
+@pytest.mark.full_browser  # The shell reports alerts as denied, and the settings then show other controls.
 def test_an_unrelated_message_during_a_slow_refresh_cannot_take_a_draft_edits_undo(browser, cp_server, h):
     """Review #586: Apply suggestions, the refresh after it is held, then Account › Notifications › Turn off (tab alerts). The applied
     suggestions keep their own Undo; "Desktop alerts are off." offers none (its Undo would have removed the rota edit)."""
@@ -693,6 +694,11 @@ def test_apply_patches_the_draft_without_reading_the_whole_app(browser, cp_serve
             open_scheduling(page)
             panel = page.locator('#auto-panel')
             _proposal(page, h, panel)
+            # Let the initial deferred rule-map read and any pre-Apply reads settle before
+            # recording requests so they cannot land ahead of Apply's POST /api/commands.
+            page.locator('.planner-main').dispatch_event('pointerover')
+            expect(page.locator('.planner-main')).to_have_attribute('data-rk-rules', re.compile(r'^\d+$'))
+            reads_settled(page, held['**/api/events*'])
             reads, callers = [], _api_callers(page)
             page.on('request', lambda r: reads.append((r.method, r.url.split('/api/')[-1].split('?')[0])) if '/api/' in r.url else None)
             held.hold('**/api/pulse')

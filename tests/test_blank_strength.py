@@ -48,6 +48,9 @@ INPUT_ONLY = {
     'other counts': (1, 'other_counts_per_period', 'max', {'block_quota': {**WEEK, 'metric': 'weekends'}}, (3, 2, 1)),
     'weekends in a row': (1, 'weekends_in_a_row', 'max', {}, (3, 2, 1)),
     'weekends in a row, 2': (2, 'weekends_in_a_row', 'max', {}, (3, 2, 1)),
+    'same-day pairs': (2, 'day_pairing_limit', 'max',
+                       {'day_pairing_limit': {'first_start_time': '00:00', 'first_end_time': '12:00',
+                                              'second_start_time': '12:00', 'second_end_time': '24:00'}}, (3, 2, 1)),
     'supervision continuity': (2, 'supervision_continuity', 'min', {}, (3, 2, 1)),
     'a share cap': (2, 'fair_share', 'apply', {'balance_goal': {'metric': 'duties', 'distribution': 'share', 'share_bound': 'maximum', 'target_share': 0.5,
                                                                 'within': {'match': 'all', 'conditions': [{'field': 'assignment_type_ids', 'op': 'any', 'values': [DAY]}]}}}, (None,) * 3),
@@ -299,7 +302,7 @@ def test_the_tables_name_every_family_that_can_hold_a_must():
     tried = {(version, entry) for version, entry, *_ in ALL.values()}
     can = {(version, entry['id']) for version, entries in ((1, RULE_CATALOGUE), (2, _V2_ENTRIES.values())) for entry in entries
            if 'mandatory' in entry['levels'] and any(not slot['advisory'] and slot['kind'] not in NEVER_OVERRIDDEN for slots in entry['numbers'].values() for slot in slots)}
-    # Allocation order lets advice replace a place; absence closure names no people.
+    # Allocation order has a file of its own (test_order_must_holds.py); absence closure names no people.
     assert can - tried == {(2, 'allocation_order'), (2, 'absence_closure')}
 
 

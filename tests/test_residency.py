@@ -1,5 +1,6 @@
 """Residency: rotation board, plans from blocks, copy forward, rotation change requests decided by a programme lead,
 leave decided by a programme lead, notes on trainees and external rotators. Fixtures are fictional."""
+from . import once_a_minute
 from .clock_support import freeze_clock
 import pytest
 from datetime import date
@@ -482,7 +483,6 @@ def test_coordinator_lead_request_eligibility_matches_bulk_decision(database, re
 @pytest.mark.parametrize("database", ["h", pytest.param("pg", marks=pytest.mark.postgres)])
 def test_requests_decision_eligibility_uses_bounded_queries(database, request):
     from datetime import datetime, timedelta, timezone
-    from sqlalchemy import event
     from apps.api import models as m
     from apps.api.db import transaction
     h, p, c, types, people, blocks = setup_residency(request.getfixturevalue(database))
@@ -500,7 +500,7 @@ def test_requests_decision_eligibility_uses_bounded_queries(database, request):
         if statement.lstrip().upper().startswith("SELECT"):
             selects.append(statement)
 
-    event.listen(h.app.state.engine, "before_cursor_execute", count_select)
+    once_a_minute.listen(h.app.state.engine, count_select)
     try:
         h.get("coordinator_lead", "/api/requests/all?limit=1")
         small = len(selects)
@@ -508,7 +508,7 @@ def test_requests_decision_eligibility_uses_bounded_queries(database, request):
         large = h.get("coordinator_lead", "/api/requests/all?limit=100")
         assert len(selects) <= small + 2, (small, len(selects))
     finally:
-        event.remove(h.app.state.engine, "before_cursor_execute", count_select)
+        once_a_minute.remove(h.app.state.engine, count_select)
     assert len(large["items"]) == 100 and all(row["can_decide"] for row in large["items"])
 
 
@@ -1028,6 +1028,74 @@ def test_copy_overflow_and_unknown_filters_are_rejected(r):
     h.get("programme_lead", "/api/rotation-board?start=2026-10-01&end=2026-11-01&programme_id=" + str(uuid.uuid4()), status=404)
 
 
+def test_training_years_are_dated_programme_metadata_only(r):
+    from datetime import datetime
+    from packages.domain.validation import qualified
+    h, p, _, _, people, _ = r
+    pid = h.configure("people", {"display_name": "Synthetic unranked trainee"})["record"]["id"]
+    base = {"person_id": pid, "programme_id": p["id"], "starts_on": "2026-07-01", "ends_on": "2028-07-01"}
+    member = h.configure("programme_memberships", base, role="coordinator")["record"]
+    assert member["training_years"] == []
+    workspace = h.shift(h.workspace())["workspace"]
+
+    def decisions():
+        data = h.snapshot(workspace)
+        duty = data["shifts"][0]
+        assert all("training_years" not in m for m in data["programme_memberships"])
+        return [qualified(data, person, duty, duty["type_snapshot"]["definition"],
+                          datetime.fromisoformat(duty["start"]), datetime.fromisoformat(duty["end"]))
+                for person in (people[0], pid)]
+
+    assert decisions() == [True, False]
+    first = {"year": 3, "starts_on": "2026-07-01", "ends_on": "2026-10-05"}
+    second = {"year": 5, "starts_on": "2026-10-05", "ends_on": "2027-07-01"}
+    change = {**base, "training_years": [second, first]}
+    for role in ("staff", "credentialer"):
+        h.configure("programme_memberships", change, member["id"], member["revision"], role=role, status=403)
+    saved = h.configure("programme_memberships", change, member["id"], member["revision"], role="programme_lead")["record"]
+    assert saved["training_years"] == [first, second]
+    assert decisions() == [True, False]
+
+    def years(start, end):
+        board = h.get("programme_lead", f"/api/rotation-board?start={start}&end={end}")
+        return next(m["training_years"] for m in board["memberships"] if m["id"] == member["id"])
+
+    assert years("2026-10-04", "2026-10-05") == [first]
+    assert years("2026-10-05", "2026-10-06") == [second]
+    assert years("2026-10-04", "2026-10-06") == [first, second]
+    assert years("2027-07-01", "2027-07-02") == []
+    other, _, _ = other_programme(h, people[0])
+    h.configure("programme_memberships", change, saved["id"], saved["revision"], role="other_lead", status=403)
+    shortened = {**base, "ends_on": second["starts_on"]}
+    denied = h.configure("programme_memberships", shortened, saved["id"], saved["revision"],
+                         role="other_lead", status=403)
+    assert denied["error"]["code"] == "FORBIDDEN"
+    assert "training year" not in str(denied).lower()
+    invalid = h.configure("programme_memberships", shortened, saved["id"], saved["revision"],
+                          role="programme_lead", status=422)
+    assert "Training year 5" in invalid["error"]["details"][0]["message"]
+    h.configure("programme_memberships", {**base, "programme_id": other["id"]}, saved["id"], saved["revision"], status=422)
+    legacy = h.configure("programme_memberships", base, saved["id"], saved["revision"])["record"]
+    assert legacy["training_years"] == [first, second]
+    cleared = h.configure("programme_memberships", {**base, "training_years": []}, legacy["id"], legacy["revision"])
+    assert cleared["record"]["training_years"] == []
+
+
+def test_training_years_require_positive_integers_and_disjoint_membership_dates():
+    from uuid import uuid4
+    base = {"person_id": str(uuid4()), "programme_id": str(uuid4()), "starts_on": "2026-07-01", "ends_on": "2028-07-01"}
+    period = {"year": 1, "starts_on": "2026-07-01", "ends_on": "2027-07-01"}
+    repeat = {**period, "starts_on": "2027-07-01", "ends_on": "2028-07-01"}
+    assert [p.year for p in s.ProgrammeMembershipInput(**base, training_years=[period, repeat]).training_years] == [1, 1]
+    for invalid in (0, -1, 1.5, True, "3", s.TRAINING_YEAR_LIMITS["max_year"] + 1):
+        with pytest.raises(s.ValidationError):
+            s.ProgrammeMembershipInput(**base, training_years=[{**period, "year": invalid}])
+    for periods in ([period, {**repeat, "starts_on": "2027-06-30"}], [{**period, "starts_on": "2026-06-30"}],
+                    [{**period, "ends_on": "2026-07-01"}], [{**repeat, "ends_on": "2028-07-02"}]):
+        with pytest.raises(s.ValidationError):
+            s.ProgrammeMembershipInput(**base, training_years=periods)
+
+
 def test_external_rotators_use_canonical_rank_eligibility_protection_and_fairness(r):
     from datetime import date
     from packages.domain.fairness import member_days
@@ -1067,7 +1135,7 @@ def test_plan_and_notes_batch_reads_at_department_scale_on_postgresql(r, monkeyp
 
 def check_plan_and_notes_batch_reads_at_department_scale(r, monkeypatch):
     from datetime import date
-    from sqlalchemy import event, select, func
+    from sqlalchemy import select, func
     from apps.api import models as m
     from apps.api.db import transaction
     h, p, c, types, people, blocks = r
@@ -1089,7 +1157,7 @@ def check_plan_and_notes_batch_reads_at_department_scale(r, monkeypatch):
     def count_select(connection, cursor, statement, parameters, context, executemany):
         if statement.lstrip().upper().startswith("SELECT"):
             selects.append(statement)
-    event.listen(h.app.state.engine, "before_cursor_execute", count_select)
+    once_a_minute.listen(h.app.state.engine, count_select)
     try:
         result = plan(h, c, ids, blocks)
         plan_reads = len(selects)
@@ -1097,7 +1165,7 @@ def check_plan_and_notes_batch_reads_at_department_scale(r, monkeypatch):
         notes = h.get("programme_lead", f"/api/people/{people[0]}/trainee-notes")["notes"]
         note_reads = len(selects)
     finally:
-        event.remove(h.app.state.engine, "before_cursor_execute", count_select)
+        once_a_minute.remove(h.app.state.engine, count_select)
     assert len(result["created"]) == 300 and plan_reads < 40
     assert len(notes) == 150 and note_reads < 20
     with transaction(h.app.state.engine) as db:
@@ -1106,7 +1174,7 @@ def check_plan_and_notes_batch_reads_at_department_scale(r, monkeypatch):
     nxt = h.configure("cohorts", {"name": "Synthetic next cohort", "programme_id": p["id"],
         "starts_on": "2027-07-01", "ends_on": "2028-07-01"})["record"]
     selects.clear()
-    event.listen(h.app.state.engine, "before_cursor_execute", count_select)
+    once_a_minute.listen(h.app.state.engine, count_select)
     try:
         copied = h.command("programme_lead", "rotation.copy", {"starts_on": "2026-10-01", "ends_on": "2026-12-01",
             "person_ids": ids, "cohort_id": nxt["id"], "reason": REASON})
@@ -1116,7 +1184,7 @@ def check_plan_and_notes_batch_reads_at_department_scale(r, monkeypatch):
             for r in copied["created"]], "reason": REASON})
         remove_reads = len(selects)
     finally:
-        event.remove(h.app.state.engine, "before_cursor_execute", count_select)
+        once_a_minute.remove(h.app.state.engine, count_select)
     assert len(copied["created"]) == 300 and copy_reads < 40, copy_reads
     print('rotation reads', {'plan': plan_reads, 'notes': note_reads, 'copy': copy_reads, 'remove': remove_reads})
     assert removed["removed"] == 300 and remove_reads < 40, remove_reads

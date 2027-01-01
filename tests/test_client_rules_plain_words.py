@@ -43,6 +43,15 @@ console.log(JSON.stringify(text.split('\\n')));process.exit(0);"""
     ]
 
 
+def test_v2_rule_missing_from_v1_catalogue_keeps_canonical_reach_for_its_header(client_modules):
+    script = f"""const m=await import({json.dumps((client_modules / 'rule_catalogue.js').as_uri())});
+const e=m.unlistedEntry({{not_on_catalogue:[{{id:'p-v2',reach:7}}]}},
+  {{id:'p-v2',status:'active',definition:{{rule:{{kind:'catalogue',id:'workload_limit',catalogue_version:2}}}}}});
+console.log(JSON.stringify({{people:e?.people||0}}));"""
+    out = subprocess.run(['node', '--input-type=module', '-e', script], capture_output=True, text=True, check=True, timeout=20)
+    assert json.loads(out.stdout) == {'people': 7}
+
+
 def _rank_line():
     return {'id': 'l1', 'who': {'match': 'all', 'conditions': [{'field': 'category_ids', 'op': 'any', 'values': ['k1']}]},
             'where': None, 'numbers': {'max': {'value': 5, 'level': 'mandatory'}}, 'measure': 'duties',
@@ -69,7 +78,7 @@ globalThis.fetch=async p=>{{const u=new URL(String(p),'http://x/'),scoped=u.sear
   if(run.change)Object.assign(reply.rules[0],run.change);
   return new Response(JSON.stringify({{...reply,...run.reply}}),{{status:200}});}};
 const m=await import({json.dumps((client_modules / 'rule_catalogue.js').as_uri())});
-const g=await import({json.dumps((client_modules / 'generated.js').as_uri())});
+const g={{...await import({json.dumps((client_modules / 'generated.js').as_uri())}),...await import({json.dumps((client_modules / 'generated_tables.js').as_uri())})}};
 const v=await import({json.dumps((client_modules / 'rule_view.js').as_uri())});
 const pk=await import({json.dumps((client_modules / 'rules_pack.js').as_uri())});
 const p=JSON.parse(process.argv[1]),cat=g.RULE_CATALOGUE_V2,base=cat.find(e=>e.id==='workload_limit'),[o1,o2]=cat.filter(e=>e.id!=='workload_limit');
@@ -334,7 +343,7 @@ def _strength_pack(client_modules, runs, applied=None):
     for rule in rules:
         rule['applied'] = (applied or {}).get(rule['key'], rule['applied'])
     script = _STRENGTH_SCRIPT
-    for marker, module in (('__RC__', 'rule_catalogue.js'), ('__GEN__', 'generated.js'), ('__VIEW__', 'rule_view.js'),
+    for marker, module in (('__RC__', 'rule_catalogue.js'), ('__GEN__', 'generated_tables.js'), ('__VIEW__', 'rule_view.js'),
                            ('__PACK__', 'rules_pack.js')):
         script = script.replace(marker, json.dumps((client_modules / module).as_uri()))
     payload = json.dumps({'rules': rules, 'summaries': summaries, 'runs': runs})

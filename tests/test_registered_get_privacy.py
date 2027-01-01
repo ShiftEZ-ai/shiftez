@@ -5,15 +5,17 @@ import json
 
 from fastapi.testclient import TestClient
 import pytest
-from sqlalchemy import event, insert, select
+from sqlalchemy import insert, select
 from starlette.routing import Match, Mount, Route, WebSocketRoute
 
 from apps.api import main, models as m
 from apps.api.db import transaction
+from apps.api.public_api import _json_schema, _openapi
 from apps.api.services.agent_oauth import AUTHORIZE, RESOURCE_METADATA, SERVER_METADATA
 from packages.contracts.agent_access import AGENT_PATH
 from packages.contracts import schemas as s
 from packages.domain.time import local_midnight
+from . import once_a_minute
 from .conftest import TEST_PASSWORD
 from .governance_support import identity
 from .test_organisation_isolation import OTHER, create_sibling_department
@@ -50,6 +52,12 @@ QUERY_SAMPLES = {
 PUBLIC_SHELLS = dict.fromkeys(('/', '/n/{token}', '/invite/{token}', '/reset/{token}'), SHELL)
 PUBLIC_MANIFESTS = {'/assets/manifest.webmanifest', '/api/pwa/manifest.webmanifest'}
 PUBLIC_PNGS = {'/api/pwa/icons/{artifact_id}.png', '/api/pwa/apple-touch-icon.png'}
+PUBLIC_V2_MISSING = {
+    "/assets-v2",
+    "/assets-v2/{asset_path:path}",
+    "/v2",
+    "/v2/{rest:path}",
+}
 
 
 def refused(response, status, code, message=None, *, case):
@@ -71,6 +79,8 @@ def test_every_registered_get_has_a_public_contract_or_requires_sign_in(h, tmp_p
     (tmp_path / 'index.html').write_bytes(SHELL)
     (tmp_path / 'sw.js').write_bytes(SCRIPT)
     monkeypatch.setattr(main, 'WEB', tmp_path)
+    from apps.api.services import branding as branding_service
+    monkeypatch.setattr(branding_service, 'asset_url', lambda name: f'/assets/{name}')
     monkeypatch.delenv('ROTA_BUILD_COMMIT', raising=False)
     app = main.create_app(h.settings, engine=h.app.state.engine)
 
@@ -79,13 +89,17 @@ def test_every_registered_get_has_a_public_contract_or_requires_sign_in(h, tmp_p
     other = h.workspace('Synthetic comparison draft')['id']
     person = h.seed['people'][0]
     samples = {
-        **dict.fromkeys(('batch_id', 'consent_id', 'content_id', 'conversion_id', 'entry_id', 'event_id', 'exception_id',
-                         'fact_id', 'image_id', 'import_id', 'job_id', 'notification_id', 'occurrence_id', 'policy_id',
-                         'publication_id', 'report_id', 'request_id', 'result_id', 'sequence_id', 'series_id', 'swap_id'),
+        **dict.fromkeys(
+            ('batch_id', 'consent_id', 'content_id', 'conversion_id', 'entry_id',
+             'event_id', 'exception_id', 'fact_id', 'image_id', 'import_id',
+             'job_id', 'notification_id', 'occurrence_id', 'policy_id',
+             'publication_id', 'report_id', 'request_id', 'result_id',
+             'sequence_id', 'series_id', 'swap_id'),
                         MISSING_ID),
         'catalogue_id': 'people_per_session', 'day': '2026-10-05', 'kind': 'services', 'object_id': h.seed['services'][0],
         'operation_key': MISSING_ID, 'organisation_id': h.seed['organisation_id'], 'person_id': person, 'shift_id': shift,
         'token': MISSING_TOKEN, 'workspace_id': workspace['id'],
+        'asset_path': 'missing.js', 'rest': 'missing',
     }
     queries = {**QUERY_SAMPLES, '/api/workspaces/{workspace_id}/compare': {'other_id': other},
                '/api/fairness/sessions': {'person_id': person}, '/api/policies/applies': {'person_id': person},
@@ -95,11 +109,18 @@ def test_every_registered_get_has_a_public_contract_or_requires_sign_in(h, tmp_p
         '/auth/oidc/departments': ('OIDC_UNCONFIGURED', 'Institutional sign-in is not available'),
         '/api/account-links/{token}': ('LINK_INVALID', None),
         '/api/branding/images/{image_id}': ('NOT_FOUND', 'Branding image not found'),
+        '/api/v1/branding/images/{image_id}': ('NOT_FOUND', 'Branding image not found'),
         '/calendar/{token}.ics': ('NOT_FOUND', 'Calendar not found'),
         **dict.fromkeys((SERVER_METADATA, RESOURCE_METADATA, RESOURCE_METADATA + AGENT_PATH, AUTHORIZE,
                          '/api/agent-consents/{consent_id}'), ('NOT_FOUND', 'Agent access is unavailable')),
     }
-    contracts = {'/auth/config': s.AuthConfig, '/api/branding': s.BrandingPublic}
+    contracts = {'/auth/config': s.AuthConfig, '/api/branding': s.BrandingPublic, '/api/v1/branding': s.BrandingPublic}
+    public_documents = {
+        '/api/v1': {'version': 'v1', 'status': 'stable', 'openapi': '/api/v1/openapi.json', 'schemas': '/api/v1/schemas.json'},
+        '/api/v1/health': {'status': 'ok', 'version': main.__version__},
+        '/api/v1/openapi.json': _openapi(),
+        '/api/v1/schemas.json': _json_schema(),
+    }
     mounts = {'/assets': '/assets/sample.js'}
     assert all(isinstance(route, (Mount, Route, WebSocketRoute)) for route in app.routes), 'Unclassified router'
     assert {route.path for route in app.routes if isinstance(route, Mount)} == mounts.keys()
@@ -107,26 +128,42 @@ def test_every_registered_get_has_a_public_contract_or_requires_sign_in(h, tmp_p
               or (isinstance(route, Route) and (route.methods is None or 'GET' in route.methods))]
     registered = {route.path for route in routes}
     assert len(routes) == len(registered), 'Duplicate GET registrations can shadow a route'
-    assert (queries.keys() | public_errors.keys() | contracts.keys() | mounts.keys() | PUBLIC_SHELLS.keys()
-            | PUBLIC_PNGS | PUBLIC_MANIFESTS | {'/sw.js', '/health/live', '/health/ready', '/health/service',
-                                              '/auth/callback'}) <= registered
+    assert (
+        queries.keys() | public_errors.keys() | contracts.keys() | public_documents.keys() | mounts.keys()
+        | PUBLIC_SHELLS.keys()
+        | PUBLIC_PNGS
+        | PUBLIC_MANIFESTS
+        | {
+            '/sw.js', '/health/live', '/health/ready', '/health/service',
+            '/auth/callback',
+        }
+    ) <= registered
 
-    with TestClient(app, base_url=h.settings.public_origin, follow_redirects=False) as client:
-        # The health contract can be checked with a warm application and without a running worker.
+    with TestClient(
+        app, base_url=h.settings.public_origin, follow_redirects=False
+    ) as client:
+        # Check the health contract with a warm application and no worker.
         for route in routes:
             template = route.path
-            path = mounts[template] if isinstance(route, Mount) else template.format_map(samples)
+            path = mounts[template] if isinstance(route, Mount) else template.replace(
+                '{asset_path:path}', '{asset_path}'
+            ).replace('{rest:path}', '{rest}').format_map(samples)
             scope = {'type': 'http', 'method': 'GET', 'path': path, 'root_path': ''}
             assert next(r for r in routes if r.matches(scope)[0] is Match.FULL) is route, template
             response = client.get(path, params=queries.get(template))
             if template == AGENT_PATH:
                 assert response.status_code == 404 and not response.content and not response.cookies
+            elif template in PUBLIC_V2_MISSING:
+                assert response.status_code == 404
+                assert response.json()['error']['code'] == 'WEB_V2_NOT_BUILT'
             elif template in public_errors:
                 code, message = public_errors[template]
                 refused(response, 404, code, message, case=template)
             elif template in contracts:
                 assert response.status_code == 200 and set(response.json()) == set(contracts[template].model_fields), template
                 contracts[template].model_validate(response.json())
+            elif template in public_documents:
+                assert response.status_code == 200 and response.json() == public_documents[template], template
             elif template in PUBLIC_MANIFESTS:
                 assert response.status_code == 200 and response.headers['content-type'] == 'application/manifest+json'
                 value = response.json()
@@ -159,6 +196,9 @@ def test_every_registered_get_has_a_public_contract_or_requires_sign_in(h, tmp_p
                 assert response.status_code == 200 and response.json() == {'status': 'ready'}
             elif template == '/health/service':
                 assert response.status_code == 503 and response.json() == {'status': 'unavailable'}
+            elif template == '/metrics':
+                # Internal telemetry is deliberately absent unless a deployment token is configured.
+                assert response.status_code == 404 and not response.content
             elif template == '/auth/callback':
                 assert response.status_code == 303 and response.headers['location'] == '/?signin_error=expired'
                 assert not response.content and 'rota_session' not in response.cookies
@@ -301,12 +341,12 @@ def test_availability_list_query_count_is_bounded_for_a_150_person_month(pg):
         assert all('private_reason' not in sql for sql in statements if 'from availability' in sql)
         return len(statements)
 
-    event.listen(engine, 'before_cursor_execute', count_sql)
+    once_a_minute.listen(engine, count_sql)
     try:
         small = read(before, month, person_ids[:1])
         large = read(month, next_month, person_ids)
     finally:
-        event.remove(engine, 'before_cursor_execute', count_sql)
+        once_a_minute.remove(engine, count_sql)
     assert large <= small + 1, (small, large)
 
 
@@ -438,6 +478,10 @@ def test_read_families_respect_role_and_department(scope_data):
         status, code = (404, 'NOT_FOUND') if role in PLANNERS else (403, 'FORBIDDEN')
         refused(client.get(other_workspace_path), status, code, case=(role, other_workspace_path))
 
+        if role == s.BILLING_ROLE:
+            for path, params in (('/api/content', {}), ('/api/events', {'once': 'true'})):
+                refused(client.get(path, params=params), 403, 'FORBIDDEN', case=(role, path))
+            continue
         content = client.get('/api/content')
         assert content.status_code == 200 and [row['id'] for row in content.json()['items']] == [local_notice['id']], role
         assert other_notice['description'] not in content.text

@@ -7,7 +7,7 @@ import type {Conditions} from './generated.js';
 import {wbIcon,type WbIcon} from './wb_icons.js';
 import {attempt,iconPicker,segmentRow,tiles,toggleRow,wbButton,wbIconButton} from './wb_controls.js';
 import {setLayout,scheduleDefaults,type ScheduleView,type ViewMeta} from './wb_view.js';
-import {STATUS_FILTERS,WB_DIMS} from './wb_dims.js';
+import {STATUS_FILTERS,WB_DIMS} from './wb_dim_defs.js';
 import {copyLink,daysHidden,filterWords,layoutsFor,onSettings,openSettings,QUICK_RULES,rulesGroupName,saveAs,settingsPage,sortName,treeWords,type ToolsHost} from './wb_settings.js';
 import type {TabStyle,ViewStore} from './wb_store.js';
 
@@ -68,7 +68,7 @@ export function viewTabs(store:ViewStore<any>,o:{planner?:boolean}={}):HTMLEleme
     panel.append(el('h2',{class:'wb-pop-title'},'New view'),el('div',{class:'wb-name'},name),tiles('Layout',layoutsFor(store.page,!!o.planner).map(l=>({key:l.key as string,label:l.label,icon:l.icon,tip:l.tip})),null,k=>{
       const l=layoutsFor(store.page,!!o.planner).find(x=>x.key===k)!;let part:Record<string,unknown>={layout:k};
       if(store.page==='schedule'){const v=scheduleDefaults();setLayout(v,k as ScheduleView['layout']);v.axes={};part=v as unknown as Record<string,unknown>;}
-      const said=name.value.trim()||l.label;close();attempt(()=>store.add(said,l.icon,part));},{action:true}));},{label:'New view'});}
+      const said=name.value.trim()||l.label;close();attempt(()=>store.add(said,l.icon,part));},{action:true}));},{label:'New view',edits:true});}
 
   function viewMenu(anchor:HTMLElement){popover(anchor,(panel,close)=>{panel.classList.add('wb-pop','wb-view-menu');
     let picking=false;
@@ -109,8 +109,11 @@ const pendingSearch=new WeakMap<ViewStore<any>,string>();
 export function viewTools(store:ViewStore<any>,host:ToolsHost):HTMLElement{
   const bar=el('div',{class:'wb-tools',role:'group','aria-label':'View'}),save=el('div',{class:'wb-save'});
   const input=panelSearch(host.search.label,host.search.placeholder||'Search');input.maxLength=120;input.dataset.focusKey='wb:search';
-  let wait=0;const send=()=>{clearTimeout(wait);wait=0;const value=pendingSearch.get(store)??input.value.trim();pendingSearch.delete(store);if(value!==store.view.search)store.change((v:any)=>{v.search=value;});};
-  input.addEventListener('input',()=>{pendingSearch.set(store,input.value.trim());clearTimeout(wait);wait=window.setTimeout(send,250);});input.addEventListener('keydown',e=>{if(e.key==='Enter')send();});input.addEventListener('blur',()=>{if(wait)send();});
+  let wait=0,frame=0;
+  const cancelPending=()=>{clearTimeout(wait);wait=0;if(frame){cancelAnimationFrame(frame);frame=0;}};
+  const send=()=>{cancelPending();const value=pendingSearch.get(store);if(value===undefined)return;if(value===store.view.search||store.change((v:any)=>{v.search=value;}))pendingSearch.delete(store);};
+  const sendAfterPaint=()=>{cancelPending();if(typeof requestAnimationFrame==='function'){frame=requestAnimationFrame(()=>{frame=0;wait=window.setTimeout(send,0);});}else wait=window.setTimeout(send,0);};
+  input.addEventListener('input',()=>{pendingSearch.set(store,input.value.trim());cancelPending();wait=window.setTimeout(send,250);});input.addEventListener('keydown',e=>{if(e.key==='Enter')sendAfterPaint();});input.addEventListener('blur',()=>{if(wait||frame)send();});
   const options=host.search.options?searchOptionControls({...host.search.options,value:()=>store.view.searchOptions||undefined,set:next=>void store.change((v:any)=>{v.searchOptions=next||null;})},input,send,'wb-search-options'):null;
   const box=el('div',{class:'wb-search'},...(options?.nodes||[wbIcon('search')]),input);
   const tool=(page:string,label:string,glyph:WbIcon)=>{const words=el('span',{class:'truncate'}),b=el('button',{type:'button',class:'wb-ib wb-tool','data-page':page,'data-focus-key':'wb:tool:'+page},wbIcon(glyph),words);
@@ -128,7 +131,7 @@ export function viewTools(store:ViewStore<any>,host:ToolsHost):HTMLElement{
     save.replaceChildren(...(store.dirty?[...(m.gone?[]:[wbIconButton('Undo changes to this view','rotate-ccw',()=>store.discard())]),
       m.canEdit&&!m.changed&&!m.locked?wbButton(m.scope==='department'&&!m.builtin&&!m.gone?'Save for everyone':'Save',null,()=>store.save(),{kind:'primary'}):wbButton('Save as new',null,()=>saveAs(store),{kind:'primary'})]:[]));
     if(at&&!save.contains(document.activeElement))returnFocus(openerOf(save.querySelector('button')||main.b));};
-  const off=store.on(sync),offPanel=onSettings(store,sync);untilLeft(bar,()=>{off();offPanel();});
+  const off=store.on(sync),offLeaving=store.leaving(send),offPanel=onSettings(store,sync);untilLeft(bar,()=>{off();offLeaving();offPanel();});
   sync();return bar;
 }
 /** What is hidden, in words, and the way to show it: never a list that only looks short. */

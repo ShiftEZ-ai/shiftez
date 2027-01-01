@@ -88,3 +88,101 @@ def test_prepared_trials_recompute_weekly_staffing_selection_for_reduced_shift_v
     full = validation.evaluate(prepared)
     assert [f for f in full['findings'] if f['code'] == 'SCOPED_COVERAGE_GAP' and f['shift_id'] == peer['id']]
     assert validation.evaluate({**prepared, 'shifts': [peer], 'focus_ids': [peer['id']]}) == expected
+
+
+def person_limits(data):
+    """Limits on what one person works, tight enough that people other than the moved one already break them."""
+    return [{**copy.deepcopy(data['policies'][0]), 'id': f'00000000-0000-4000-9000-00000000000{number}', 'name': rule['kind'],
+             'definition': {'severity': severity, 'scope': {}, 'rule': rule}} for number, (severity, rule) in enumerate((
+                 ('mandatory', {'kind': 'min_rest', 'hours': 40}),
+                 ('advisory', {'kind': 'max_hours', 'hours': 8, 'window': 'week'}),
+                 ('advisory', {'kind': 'max_duties', 'maximum': 1, 'window': 'week'})))]
+
+
+def test_score_trials_on_an_indexed_check_recheck_only_the_moved_person(monkeypatch):
+    """Why scores a person on several sessions: each trial keeps everyone else's findings and scores the same."""
+    data = department()
+    data['policies'] += person_limits(data)
+    prepared = validation.prepare_assignment_trials(data)
+    checked = validation.evaluate(prepared, explain_findings=False, session_parts=True)
+    assert checked['_person_parts']
+    before = copy.deepcopy(checked)
+    base = score.schedule_score(prepared, checked, limit=0)
+    moves = [(data['shifts'][index], pid) for index, pid in zip((0, 40, 80), list(data['people'])[:3])]
+    full = [score.placement_effects(prepared, checked, shift['id'], [pid], base_score=base) for shift, pid in moves]
+    calls, real = [], validation.workload_selected
+    monkeypatch.setattr(validation, 'workload_selected', lambda data, policy, pid, entries: (
+        calls.append(pid), real(data, policy, pid, entries))[1])
+    partial = {'complete': True, 'assignment_only': True, 'previous': checked}
+    trial_cache = {}
+    actual = [score.placement_effects({**prepared, '_partial': partial}, checked, shift['id'], [pid],
+                                      base_score=base, trial_cache=trial_cache) for shift, pid in moves]
+    assert actual == full
+    assert checked == before
+    assert calls and set(calls) <= {pid for _, pid in moves}
+
+
+def test_placement_trials_share_fixed_inputs_and_keep_each_supervision_and_wish_result(monkeypatch):
+    from packages.domain import date_sets, generation
+    from tests.test_domain_validation_large_scale_speed import _multi_clinic_department, _policy
+
+    data, clinics, staff = _multi_clinic_department(n_clinics=3, people_per_clinic=5, n_days=3)
+    target = data['shifts'][1]
+    supervisor, _, trainee, candidate, _ = staff[clinics[1]]
+    target['participants'][1]['supervisor_person_id'] = supervisor
+    data['policies'].append(_policy('Extra hours', data['department']['id'], {'kind': 'allocation_overtime'},
+                                    scope={'person_id': candidate}, severity='advisory'))
+    data['wishes'] = [{'id': pid, 'person_id': pid, 'kind': kind, 'first_day': '2026-03-25',
+                       'last_day': '2026-03-25', 'weight': 1}
+                      for pid, kind in ((supervisor, 'prefer_on'), (candidate, 'prefer_off'))]
+    proposal = {'participation': 'trainee', 'supervisor_person_id': supervisor, 'overtime': True}
+    added = {'id': 'why-' + candidate, 'shift_id': target['id'], 'person_id': candidate,
+             'start': target['start'], 'end': target['end'], **proposal}
+    original = copy.deepcopy(data)
+    checked = validation.evaluate(data, session_parts=True, explain_findings=False)
+    base = score.schedule_score(data, checked, limit=0)
+    expected, full_results = {}, {}
+    for pid, wishes in ((supervisor, [{'text': 'on duty Wed 25 Mar', 'granted': True}]),
+                        (candidate, [{'text': 'off Wed 25 Mar', 'granted': False}]), (trainee, [])):
+        seats = [p for p in target['participants'] if p['person_id'] != pid]
+        if pid == candidate:
+            seats.append(added)
+        fresh = {**data, 'shifts': [dict(s, participants=seats) if s is target else s for s in data['shifts']]}
+        check = validation.evaluate(fresh, explain_findings=False)
+        after = score.schedule_score(fresh, check, limit=0)
+        full_results[pid] = check, after
+        effect = score.score_effect(after, base) if pid == candidate else score.score_effect(base, after)
+        expected[pid] = {**effect, 'wishes': wishes}
+
+    calls, trial_results = Counter(), []
+    for module, name in ((generation, 'overtime_authority'), (date_sets, 'prepare_date_sets'),
+                         (validation, 'evaluate'), (validation, 'qualification_failures'), (score, 'schedule_score')):
+        real = getattr(module, name)
+
+        def counted(*args, _real=real, _name=name, **kwargs):
+            calls[_name] += 1
+            result = _real(*args, **kwargs)
+            if _name == 'schedule_score':
+                trial_results.append((args[1], result))
+            return result
+
+        monkeypatch.setattr(module, name, counted)
+    prepared = validation.prepare_assignment_trials(data)
+    prepared['_partial'] = {'complete': True, 'assignment_only': True, 'previous': checked}
+    prepared['_supervision_commitments'] = validation.supervision_commitments(prepared)
+    commitments = copy.deepcopy(prepared['_supervision_commitments'])
+    trial_cache = {}
+    for repeat, order in enumerate((list(expected), list(reversed(expected)))):
+        calls.clear()
+        trial_results.clear()
+        actual = score.placement_effects(prepared, checked, target['id'], order, base_score=base,
+                                         proposals={candidate: proposal}, trial_cache=trial_cache)
+        assert actual == expected
+        assert trial_results == [full_results[pid] for pid in order]
+        # Reversing the same trials can reuse the dated qualifications from the first pass.
+        qualifications = calls.pop('qualification_failures', 0)
+        assert qualifications == 0 if repeat else qualifications > 0
+        assert calls == {'overtime_authority': 1, 'prepare_date_sets': 1, 'evaluate': 3, 'schedule_score': 3}
+        assert prepared['_supervision_commitments'] == commitments
+        assert '_allocation_index' not in prepared
+    assert data == original

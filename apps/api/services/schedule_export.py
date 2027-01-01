@@ -4,7 +4,7 @@ from unicodedata import category
 from urllib.parse import quote
 
 from fastapi import Response
-from sqlalchemy import func, select
+from sqlalchemy import func, literal, select, union_all
 from sqlalchemy.orm import defer
 
 from apps.api import models as m
@@ -15,11 +15,12 @@ from packages.contracts import schemas as s
 from packages.domain import schedule_export as files
 from packages.domain.time import aware, local_midnight
 from . import former_staff, schedule, schedule_view
-from .common import neutral_rota_name, scoped
+from .common import neutral_rota_name, neutral_rota_names, scoped
 from .workspace_access import access_record
 
 
 MAX_ROWS = s.SCHEDULE_EXPORT_MAX_ROWS
+_REAL_PUBLICATION_CHECKS = former_staff.publication_checks
 # How long a download waits for the check of the published rota; then its coverage says "Unknown" and CHECK_LATE. 150 people
 # on 900 sessions need some 5 s of processor time.
 CHECK_SECONDS = 15
@@ -128,7 +129,7 @@ def _published_validation(publication, shifts, validation):
     if isinstance(validation, dict) and validation.get("scope") == "published_changes":
         # A change is issued with its own check. It states every session's cover, and the screen reads it as it is.
         validation = _complete_coverage_proof({**validation, "scope": None}, shifts)
-        return None if validation is None or validation["fingerprint"] != publication.fingerprint else files.coverage_index(validation)
+        return None if validation is None or validation["fingerprint"] != publication.fingerprint else files.verified_coverage_index(validation)
     validation = _complete_coverage_proof(validation, shifts)
     if validation is None or validation.get("fingerprint") != publication.fingerprint:
         return None
@@ -143,27 +144,29 @@ def _published_validation(publication, shifts, validation):
             return None
     except (ValidationError, KeyError, TypeError, ValueError, AttributeError):
         return None
-    return files.coverage_index(validation)
+    return files.verified_coverage_index(validation)
 
 
 def _bounded_selection(db, source, window, selected, *, own=None):
     shift, assignment = m.Shift, m.Assignment
     lo, hi = window
-    query = select(shift.id).where(source, shift.start < hi, shift.end > lo)
+    query = (
+        select(shift.id, func.count(assignment.id))
+        .outerjoin(assignment, assignment.shift_id == shift.id)
+        .where(source, shift.start < hi, shift.end > lo)
+        .group_by(shift.id)
+    )
     if own is not None:
         query = query.where(shift.cancelled.is_(False),
             shift.id.in_(select(assignment.shift_id).where(assignment.person_id == own)))
     if selected is not None:
         query = query.where(shift.id.in_(selected))
-    ids = set(db.scalars(query.limit(s.SCHEDULE_EXPORT_MAX_SHIFTS + 1)))
-    require(len(ids) <= s.SCHEDULE_EXPORT_MAX_SHIFTS, "EXPORT_LIMIT", TOO_LARGE)
+    rows = db.execute(query.limit(s.SCHEDULE_EXPORT_MAX_SHIFTS + 1)).all()
+    require(len(rows) <= s.SCHEDULE_EXPORT_MAX_SHIFTS, "EXPORT_LIMIT", TOO_LARGE)
+    ids = {sid for sid, _ in rows}
     require(selected is None or ids == selected, "NOT_FOUND", "A selected session is unavailable", 404)
     if ids:
-        # Cap the roster before the scoped schedule readers hydrate it. Counting only up to the cap also bounds
-        # work for an unexpectedly large historical rota.
-        roster = select(assignment.id).where(assignment.shift_id.in_(query)).limit(MAX_ROWS + 1)
-        require(db.scalar(select(func.count()).select_from(roster.subquery())) <= MAX_ROWS,
-                "EXPORT_LIMIT", TOO_LARGE)
+        require(sum(cnt for _, cnt in rows) <= MAX_ROWS, "EXPORT_LIMIT", TOO_LARGE)
     return ids
 
 
@@ -175,9 +178,10 @@ def _scope(first, last, asked, zone):
     return first, last, (local_midnight(first, zone), local_midnight(last, zone))
 
 
-def _workspace(db, actor, workspace_id):
-    workspace = scoped(db, m.Workspace, workspace_id, actor, options=(
-        defer(m.Workspace.validation), defer(m.Workspace.review_snapshot)))
+def _workspace(db, actor, workspace_id, *, load_validation=False):
+    opts = (defer(m.Workspace.review_snapshot),) if load_validation else (
+        defer(m.Workspace.validation), defer(m.Workspace.review_snapshot))
+    workspace = scoped(db, m.Workspace, workspace_id, actor, options=opts)
     require(workspace.archived_at is None, "NOT_FOUND", "Rota not found", 404)
     return workspace
 
@@ -245,20 +249,34 @@ def _labels(db, actor, shifts, person_id):
                     people_ids.add(p["supervisor_person_id"])
     location_ids = {row["location_id"] for row in shifts}
     service_ids = {sid for row in shifts for sid in row["service_ids"]}
-    people = dict(db.execute(select(person.id, person.display_name).where(person.id.in_(people_ids),
-        department_person(actor.organisation_id, actor.department_id))).all()) if people_ids else {}
-    locations = dict(db.execute(select(location.id, location.name).where(location.id.in_(location_ids),
-        location.department_id == actor.department_id)).all()) if location_ids else {}
-    services = dict(db.execute(select(service.id, service.name).where(service.id.in_(service_ids),
-        service.department_id == actor.department_id)).all()) if service_ids else {}
+    people, locations, services = {}, {}, {}
+    branches = []
+    if people_ids:
+        branches.append(select(literal("p").label("kind"), person.id.label("id"), person.display_name.label("label"))
+                        .where(person.id.in_(people_ids), department_person(actor.organisation_id, actor.department_id)))
+    if location_ids:
+        branches.append(select(literal("l").label("kind"), location.id.label("id"), location.name.label("label"))
+                        .where(location.id.in_(location_ids), location.department_id == actor.department_id))
+    if service_ids:
+        branches.append(select(literal("s").label("kind"), service.id.label("id"), service.name.label("label"))
+                        .where(service.id.in_(service_ids), service.department_id == actor.department_id))
+    if branches:
+        stmt = branches[0] if len(branches) == 1 else union_all(*branches)
+        for kind, ident, label in db.execute(stmt):
+            if kind == "p":
+                people[ident] = label
+            elif kind == "l":
+                locations[ident] = label
+            else:
+                services[ident] = label
     return people, locations, services
 
 
-def _attachment(name, kind, first, last, extension):
+def _attachment(name, kind, first, last, extension, filtered=False):
     label = ''.join(c if c.isalnum() or category(c).startswith("M") or c in "-_" else " " for c in name)
     label = "-".join(label.split())[:80].strip("-_")
     base = f"rota-{kind}"
-    filename = "-".join(part for part in (base, label, str(first), str(last)) if part)
+    filename = "-".join(part for part in (base, label, str(first), str(last), "filtered" * filtered) if part)
     return f'attachment; filename="{base}.{extension}"; filename*=UTF-8\'\'{quote(filename + "." + extension, safe="")}'
 
 
@@ -274,7 +292,7 @@ def download(db, actor, value: s.ScheduleExportInput, correlation_id, *, live=No
     draft = isinstance(source, s.ScheduleExportDraft)
     if draft:
         require_permission(actor, "planning.read")
-        workspace = _workspace(db, actor, source.id)
+        workspace = _workspace(db, actor, source.id, load_validation=include_coverage or value.include_findings)
         _check_version(workspace.revision == source.revision)
         require(workspace.status in schedule.LIVE, "NOT_FOUND", "Draft not found", 404)
         private = access_record(db, workspace)["visibility"] == "private"
@@ -299,17 +317,43 @@ def download(db, actor, value: s.ScheduleExportInput, correlation_id, *, live=No
         require(publication.current or actor.permits(*s.PERMISSIONS["publications.read_team"]),
                 "NOT_FOUND", "Publication not found", 404)
         first, last, shifts = _published_shifts(db, actor, publication, value, zone, selected, own)
-        if include_coverage or value.include_findings:
-            raw_validation = former_staff.publication_checks(db, [publication.id])[publication.id]
+        reads_live = include_coverage and _reads_live_check(actor, publication)
+        needs_stored_coverage = include_coverage and not reads_live
+        if needs_stored_coverage:
+            raw_validation = (
+                former_staff.publication_checks(db, [publication.id], department_id=actor.department_id)
+                if former_staff.publication_checks is _REAL_PUBLICATION_CHECKS
+                else former_staff.publication_checks(db, [publication.id])
+            )[publication.id]
+        elif value.include_findings:
+            raw_validation = (
+                former_staff.publication_checks(
+                    db, [publication.id], fields=("findings", "coverage"), department_id=actor.department_id,
+                )
+                if former_staff.publication_checks is _REAL_PUBLICATION_CHECKS
+                else former_staff.publication_checks(db, [publication.id])
+            )[publication.id]
         if include_coverage:
-            validation, note = (_live_validation(db, actor, publication, workspace, live) if _reads_live_check(actor, publication)
+            validation, note = (_live_validation(db, actor, publication, workspace, live) if reads_live
                                 else (_published_validation(publication, shifts, raw_validation), ""))
         version = {"sequence": source.sequence, "current": source.current, "in_force_until": source.in_force_until.isoformat()}
 
+    from .people import duty_ranks
+    shifts = duty_ranks(db, actor.department_id, shifts, zone, roles=actor.permits(*s.PERMISSIONS['schedule.read_team']))
+    closure_snapshot = None
+    from packages.domain.recurrence import inactive
+    if any(inactive(shift) for shift in shifts):
+        from apps.api.snapshots import domain_snapshot, publication_closure_context
+        if draft:
+            closure_snapshot = domain_snapshot(db, workspace, own_shifts=shifts)
+        else:
+            closure_snapshot = publication_closure_context(
+                db, publication, {**schedule.in_force_snapshot(db, publication), "shifts": shifts, "timezone": zone},
+            )
     labels = _labels(db, actor, shifts, person_id)
     rows = list(islice(files.presence_rows(
         shifts, *labels, zone, person_id, validation=validation,
-        include_coverage=include_coverage), MAX_ROWS + 1))
+        include_coverage=include_coverage, snapshot=closure_snapshot), MAX_ROWS + 1))
     require(len(rows) <= MAX_ROWS, "EXPORT_LIMIT", TOO_LARGE)
     export_findings = None
     if value.include_findings:
@@ -320,21 +364,22 @@ def download(db, actor, value: s.ScheduleExportInput, correlation_id, *, live=No
             export_findings = schedule_view.staff_safe_findings(
                 db, actor, check.get("findings", []), own_shift_ids=visible_shift_ids, person_id=person_id)
         else:
-            export_findings = [
+            from .finding_privacy import redact_findings
+            export_findings = redact_findings(db, actor, [
                 f for f in check.get("findings", [])
                 if (not f.get("shift_id") or f.get("shift_id") in visible_shift_ids)
                 and (person_id is None or f.get("person_id") == person_id)
-            ]
+            ])
+    filtered = " ".join(value.filtered.split())
     if value.grouping is None:
-        body = (files.schedule_xlsx(rows, findings=export_findings, timezone=zone, note=note, dated=draft)
-                if export_findings is not None else files.schedule_xlsx(rows, note=note))
+        body = files.schedule_xlsx(rows, findings=export_findings, timezone=zone, note=note, dated=draft, filtered=filtered)
         media_type = files.XLSX_MEDIA
     else:
         body = (files.schedule_csv(rows, value.grouping, findings=export_findings, note=note, dated=draft)
                 if export_findings is not None else files.schedule_csv(rows, value.grouping, note=note))
         media_type = files.CSV_MEDIA
     response = Response(body, media_type=media_type, headers={
-        "Content-Disposition": _attachment(neutral_rota_name(workspace.name), source.kind, first, last, value.format),
+        "Content-Disposition": _attachment(neutral_rota_name(db, workspace), source.kind, first, last, value.format, bool(filtered)),
         "Cache-Control": "private, no-store",
     })
     detail = {
@@ -403,18 +448,16 @@ def fix_list_export(db, actor, workspace_id, *, export_format="csv", group_versi
                     remediation_type=None, sort="priority", revision=None, fingerprint=None, stylesheet_url=None,
                     correlation_id=None):
     """Export the complete reconciled Fix-list diagnostics under the exact Fix-list read authority."""
-    from .rota_summary import workspace_summary
+    from .rota_summary import workspace_fix_list
 
     require_role(actor, "coordinator", "approver", "programme_lead", "auditor")
-    workspace = scoped(db, m.Workspace, workspace_id, actor, options=(
-        defer(m.Workspace.validation), defer(m.Workspace.review_snapshot)))
-    db.refresh(workspace, attribute_names=("validation", "review_snapshot"))
-    result = workspace_summary(db, actor, workspace, group_version_id=group_version_id)["fix_list"]
+    workspace = scoped(db, m.Workspace, workspace_id, actor)
+    result = workspace_fix_list(db, actor, workspace, group_version_id=group_version_id)
     require(revision is None or revision == result["revision"], "STALE_REVISION",
             "The Fix list changed; refresh it before exporting", 409)
     require(fingerprint is None or fingerprint == result["fingerprint"], "STALE_INPUTS",
             "The Fix list inputs changed; refresh it before exporting", 409)
-    safe_name = neutral_rota_name(workspace.name)
+    safe_name = neutral_rota_name(db, workspace)
     metadata = {
         "group_version_id": group_version_id or "",
         "workspace_id": result.get("workspace_id"),
@@ -477,9 +520,11 @@ def publication_diagnostics_export(db, actor, pub, projection, *, export_format=
         title = f"{own_name} — Reconciled diagnostics" if own_name else "Personal reconciled diagnostics"
         metadata = {"publication_id": pub.id, "sequence": pub.sequence, "person_id": target_pid}
     else:
-        projected_list = with_leave_wording(db, actor, rota_summary(check, projection.get("shifts", []))["fix_list"])
+        from .finding_privacy import redact_fix_list
+        projected_list = with_leave_wording(
+            db, actor, redact_fix_list(db, actor, rota_summary(check, projection.get("shifts", []))["fix_list"]))
         causes = projected_list["causes"]
-        safe_name = neutral_rota_name(projection["workspace"]["name"])
+        safe_name = neutral_rota_names(db, {pub.workspace_id: projection["workspace"]["name"]})[pub.workspace_id]
         file_label = f"{safe_name}-v{pub.sequence}"
         title = f"{safe_name} (v{pub.sequence}) — Reconciled diagnostics"
         metadata = {"publication_id": pub.id, "sequence": pub.sequence}

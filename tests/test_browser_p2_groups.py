@@ -13,7 +13,7 @@ from playwright.sync_api import expect
 from packages.contracts.schemas import ROLE_NAMES
 from .browser_seed import seeded
 from .test_browser import auto_setup, browser, live_server, sign_in, navigate, condition, pick, expect_loaded, open_scheduling  # noqa: F401
-from .test_browser import fix_pill
+from .test_browser import fix_pill, holding, reads_settled, wait_held
 from .test_browser_operator_role_coverage import all_roles  # noqa: F401
 from .test_browser_cp_sat import cp_server  # noqa: F401 (one fixture: server and in-test worker both on CP-SAT)
 from .governance_support import identity
@@ -265,6 +265,39 @@ def test_a_rota_coordinator_makes_a_shared_draft_the_rota(browser, live_server, 
         context.close()
 
 
+@pytest.mark.parametrize('configured', ['coordinator', 'admin'])
+def test_open_rota_tools_follows_late_coordinator_settings(browser, live_server, h, configured):
+    from .test_planning_groups_drafts import settings
+    settings(h, coordinator_identity_ids=[h.seed['identities'][configured]])
+    w = h.shift(h.workspace('December rota'))['workspace']
+    context, page = sign_in(browser, live_server, 'coordinator', DESKTOP)
+    try:
+        with holding(page) as held:
+            planning = '**/api/planning-settings'
+            held.hold(planning)
+            navigate(page, f"planner/{w['id']}")
+            wait_held(page, held[planning])
+            reads_settled(page, held[planning])
+            page.get_by_role('button', name='Rota tools').click()
+            menu = page.get_by_role('menu', name='Rota tools')
+            sibling = menu.get_by_role('menuitem', name='Print or export…')
+            sibling.focus()
+            designate = menu.get_by_role('menuitem', name='Make this the rota…')
+            expect(designate).to_have_count(0)
+            with page.expect_response(planning) as reply:
+                held.release(planning)
+            assert reply.value.ok
+            reads_settled(page)
+            expect(sibling).to_be_focused()
+            if configured == 'coordinator':
+                designate.click()
+                expect(page.get_by_role('dialog', name='Make December rota the rota')).to_be_visible()
+            else:
+                expect(designate).to_have_count(0)
+    finally:
+        context.close()
+
+
 # ---- maintenance · merge a private draft (P2-BE, real API) ----
 
 @seeded
@@ -380,6 +413,9 @@ def test_a_both_changed_conflict_takes_yours_only_when_chosen(browser, live_serv
         expect(choice.get_by_role('radio', name='Rota’s')).to_have_attribute('aria-checked', 'true')
         expect(panel.get_by_role('button', name='Merge 0 changes')).to_be_disabled()
         choice.get_by_role('radio', name='Yours').click()
+        # The first preview checked the rota's side: the other one is checked before it can be merged.
+        panel.get_by_role('button', name='Check again').click()
+        worked(panel, h)
         merge(panel, h, 'Merge 1 change')
         expect(page.get_by_text(f'1 change merged into {rota["name"]}.')).to_be_visible()
         assert not h.detail(rota)['shifts'][0]['participants'][0].get('team_lead')
@@ -396,21 +432,21 @@ def test_a_merge_whose_rota_changed_while_it_waited_fails_closed_and_keeps_the_d
         panel = open_merge(page, draft, h, navigate_to_draft=False)
         yours = panel.get_by_role('region', name='Need a look').get_by_role('radio', name='Yours')
         yours.click()
+        panel.get_by_role('button', name='Check again').click()
+        worked(panel, h)
         panel.get_by_role('button', name='Merge 1 change').click()
         expect(panel.locator('.merge-foot')).to_contain_text('Waiting to start')
         h.shift(rota, start=shift['start'], end=shift['end'], people=[], role='admin')  # the target moves on meanwhile
         run_jobs(h)
-        failed = panel.locator('.merge-error')
-        expect(failed).to_contain_text('The draft or the rota changed meanwhile. Preview the merge again.')
-        expect(yours).to_have_attribute('aria-checked', 'true')
-        expect(panel.get_by_role('button', name='Merge 1 change')).to_be_enabled()
+        # Refused, it reads the new state by itself and keeps the choice.
+        expect(panel.locator('.merge-foot')).to_be_hidden()
+        worked(panel, h)
+        expect(panel.locator('.notice.warning')).to_have_text('The draft or the rota changed meanwhile. Nothing was merged. This is how it stands now.')
         shot(page, 'g3-merge-failed-desktop-light')
         kept_shift = next(x for x in h.detail(rota)['shifts'] if x['id'] == shift['id'])
         assert [(p['person_id'], p.get('team_lead')) for p in kept_shift['participants']] == [(mine, True)]  # nothing merged
         kept = h.get('coordinator', '/api/workspaces/' + draft['id'])['workspace']
         assert kept['visibility'] == 'private' and not kept['archived_at']
-        failed.get_by_role('button', name='Preview again').click()
-        worked(panel, h)
         expect(panel.get_by_role('region', name='Need a look').get_by_role('radio', name='Yours')).to_have_attribute('aria-checked', 'true')
         expect(panel.get_by_role('button', name='Merge 1 change')).to_be_enabled()
     finally:
@@ -448,10 +484,12 @@ def test_a_merge_whose_scope_changed_says_so_and_keeps_the_review(browser, live_
         expect(merge).to_be_enabled()
         add_group(h, people=[h.seed['people'][1]], primary_priority=20)  # group versions changed: the preview is stale
         merge.click()
-        # Refused when queued, or failed closed by the worker: said where the button is either way.
-        expect(panel.locator('.merge-foot .long-work, .merge-error')).to_be_visible()
+        # Refused when queued, or failed closed by the worker: either way the panel reads the new state by itself.
+        expect(panel).to_contain_text('Waiting to start')
         run_jobs(h)
-        expect(panel.locator('.merge-error .notice')).to_be_visible()
+        expect(panel.locator('.merge-foot')).to_be_hidden()
+        worked(panel, h)
+        expect(panel.locator('.notice.warning')).to_contain_text('Nothing was merged.')
         expect(merge).to_be_enabled()
         assert h.detail(rota)['shifts'][0]['participants'] == []
     finally:

@@ -131,3 +131,90 @@ def test_policy_reference_guard_uses_shared_reader_for_models_and_flat_projectio
             policies.condition_references(db, viewer, s.Conditions.model_validate({"conditions": [
                 literal("category_ids", h.seed["services"][0], shape, negative=True)]}))
         assert refused.value.status == 404
+
+
+def test_tag_usage_walks_a_rule_again_only_for_the_tags_its_words_name(h, monkeypatch):
+    rows = [h.configure("tags", {"name": f"Usage team {number}", "labels": ["people"]})["record"] for number in range(6)]
+    for chosen in (literal("tags", rows[1]["name"].upper(), "legacy"), literal("person_ids", rows[2]["id"], "legacy")):
+        h.policy({"kind": "min_rest", "hours": 11}, {"conditions": {"conditions": [chosen]}})
+    from apps.api.db import transaction
+    walked, original = [], tags.lines_naming
+    with transaction(h.app.state.engine) as db:
+        listed = [db.get(m.Tag, row["id"]) for row in rows]
+        policies = [policy.definition for policy in db.query(m.Policy).where(
+            m.Policy.department_id == h.seed["department_id"], m.Policy.status.in_(("active", "proposed")))]
+        expected = {tag.id: [n for n in (original(policy, tag) for policy in policies) if n] for tag in listed}
+        monkeypatch.setattr(tags, "lines_naming", lambda definition, tag: walked.append(tag.id) or original(definition, tag))
+        found = tags.usage(db, h.seed["department_id"], listed)
+    assert found == {ident: {"lines": sum(counts), "rules": len(counts)} for ident, counts in expected.items()}
+    assert found[rows[1]["id"]] == found[rows[2]["id"]] == {"lines": 1, "rules": 1}
+    assert walked == [rows[1]["id"], rows[2]["id"]]
+
+
+def _policy_projection(definitions):
+    return SimpleNamespace(info={}, new=(), dirty=(), deleted=(), scalars=lambda query: iter(definitions))
+
+
+def test_unrelated_policies_do_not_add_lookups_per_tag():
+    probes = 0
+
+    class TagId(str):
+        def __hash__(self):
+            nonlocal probes
+            probes += 1
+            return super().__hash__()
+
+    listed = [SimpleNamespace(id=TagId(f"id-{i}"), name=f"Team {i}") for i in range(10)]
+    definitions = [literal("person_ids", "id-3", "raw")]
+    db = _policy_projection(definitions)
+    expected = tags.usage(db, "dept", listed)
+    initial = probes
+    definitions.extend({"scope": {"tags": [f"Other {i}"]}} for i in range(100))
+    probes = 0
+    found = tags.usage(db, "dept", listed)
+    assert probes == initial
+    assert found == expected
+    assert found["id-3"] == {"lines": 1, "rules": 1}
+
+
+def test_tag_usage_keeps_single_key_matches_in_order_without_sorting(monkeypatch):
+    listed = [SimpleNamespace(id="a", name="Alpha"), SimpleNamespace(id="b", name="Beta"),
+              SimpleNamespace(id="same", name="Same"), SimpleNamespace(id="unused", name="Unused")]
+    definitions = [{"tags": ["BETA", "beta", "same"]}, literal("person_ids", "a", "raw")] * 2
+    sorts = []
+
+    def track_sort(items):
+        sorts.append(items)
+        return sorted(items)
+
+    monkeypatch.setattr(tags, "sorted", track_sort, raising=False)
+    found = tags.usage(_policy_projection(definitions), "dept", listed)
+    assert found["a"] == found["b"] == found["same"] == {"lines": 2, "rules": 2}
+    assert found["unused"] == {"lines": 0, "rules": 0}
+    assert not sorts
+
+
+def test_tag_usage_counts_matching_positions_once_in_policy_order(monkeypatch):
+    listed = [SimpleNamespace(id="id-b", name="Straße"), SimpleNamespace(id="id-a", name="Équipe")]
+    mixed = {"tags": ["ÉQUIPE", "équipe", "id-a"], "who": literal("person_ids", "id-a", "wrapped")}
+    definitions = [
+        literal("tags", "ÉQUIPE", "wrapped_list"),
+        mixed,
+        {"field": "tags", "value": {"kind": "relative", "token": "id-a"}},
+        {"tags": ["STRASSE"]},
+        dict(mixed),
+        literal("tags", "STRAẞE", "legacy"),
+        literal("person_ids", "id-a", "raw"),
+    ]
+    positions = {id(definition): i for i, definition in enumerate(definitions)}
+    walked, original = [], tags.lines_naming
+
+    def count(definition, tag):
+        walked.append((tag.id, positions[id(definition)]))
+        return original(definition, tag)
+
+    monkeypatch.setattr(tags, "lines_naming", count)
+    found = tags.usage(_policy_projection(definitions), "dept", listed)
+    assert list(found) == ["id-b", "id-a"]
+    assert found == {"id-b": {"lines": 1, "rules": 1}, "id-a": {"lines": 8, "rules": 4}}
+    assert walked == [("id-b", 5), ("id-a", 0), ("id-a", 1), ("id-a", 2), ("id-a", 4), ("id-a", 6)]

@@ -501,8 +501,10 @@ def test_a_blank_strength_that_is_advice_is_never_told_as_the_line_that_wins(h, 
         ('person', 6, None, who('person_ids', h.seed['people'][0])))]
     found = h.client('coordinator').post('/api/rules/catalogue/workload_limit/check', json={'catalogue_version': 2, 'lines': lines}).json()
     assert found['issues'] == [] and found['duplicates'] == []
-    # The check of a new line first writes its blank strength out, as that of the line it narrows: the rank's, whenever that begins.
-    assert found['lines'][2]['numbers']['max']['level'] == middle
+    # When the rank line is already active, a new blank strength fills in as that constant level; when the rank line
+    # begins later with a different strength, the blank strength stays None so it follows everyone until then (#4644).
+    expected_level = None if since is not None and since > 0 and middle != 'mandatory' else middle
+    assert found['lines'][2]['numbers']['max']['level'] == expected_level
     assert (2 in {w for x in found['overlaps'] if x['line'] == 0 for w in x['winners']}) is (middle == 'mandatory')
     assert (lines[0]['id'] in str(found['line_replaces'].get(lines[2]['id']))) is (middle == 'mandatory')
     policy = {**rule(*lines, entry='workload_limit'), 'department_id': h.seed['department_id']}
@@ -539,3 +541,583 @@ def test_a_blank_no_limit_clears_a_must_only_with_no_advice_between_them(h, midd
     assert broken(policy) is not cleared
     told = _line_replaces(policy, {x['id']: {'a'} for x in lines}).get(lines[-1]['id'], [])
     assert (lines[0]['id'] in {x['replaced_line_id'] for x in told}) is cleared
+
+
+# ---- Disjoint minimums that only together exceed a maximum (#4555) ---------------------------------------------------
+
+RANK_A, RANK_B, RANK_C, RANK_D = (is_('category_ids', f'rank{k}') for k in ('a', 'b', 'c', 'd'))
+
+
+def test_disjoint_minimums_that_only_together_exceed_a_maximum_are_named():
+    # Smallest case from #4555: rank A >= 2, rank B >= 2, everyone <= 3 at one clinic.
+    here = {'where': tree(CLINIC)}
+    policy = rule(
+        line('rank a', least=2, who=tree(RANK_A), **here),
+        line('rank b', least=2, who=tree(RANK_B), **here),
+        line('max 3', most=3, **here),
+    )
+    [one] = cannot_be_met(policy, DATA, TODAY)
+    assert one['message'] == 'Cannot be met: line 1 at least 2 and line 2 at least 2 need 4; line 3 at most 3'
+    assert one['need'] == 4 and one['others'] == [{'line': 2, 'limit': 3}]
+    assert one['needs'] == [{'line': 0, 'number': 'min', 'need': 2}, {'line': 1, 'number': 'min', 'need': 2}]
+    assert not one['later']
+    assert [changes(c) for c in one['choices']] == [
+        ('raise', [(2, 'max', 3, 4)]),
+        ('lower', [(0, 'min', 2, 1)]),
+        ('lower', [(1, 'min', 2, 1)]),
+    ]
+    for choice in one['choices']:
+        assert cannot_be_met(after(policy, choice), DATA, TODAY) == []
+
+    # Equal sum (2 + 2 <= 4) can be met: nothing is said.
+    assert cannot_be_met(rule(
+        line('rank a', least=2, who=tree(RANK_A), **here),
+        line('rank b', least=2, who=tree(RANK_B), **here),
+        line('max 4', most=4, **here),
+    ), DATA, TODAY) == []
+
+    # Smaller still: at least 1, at least 1, at most 1 -> cannot lower either to 0, so only raise is offered.
+    smaller = rule(
+        line('rank a', least=1, who=tree(RANK_A), **here),
+        line('rank b', least=1, who=tree(RANK_B), **here),
+        line('max 1', most=1, **here),
+    )
+    [one] = cannot_be_met(smaller, DATA, TODAY)
+    assert one['message'] == 'Cannot be met: line 1 at least 1 and line 2 at least 1 need 2; line 3 at most 1'
+    assert [changes(c) for c in one['choices']] == [('raise', [(2, 'max', 1, 2)])]
+    assert cannot_be_met(after(smaller, one['choices'][0]), DATA, TODAY) == []
+
+
+def test_three_or_more_disjoint_minimums_and_more_than_six_lines():
+    # Three disjoint ranks: one warning naming all three, never three separate pairs.
+    three = rule(
+        line('a', least=2, who=tree(RANK_A)),
+        line('b', least=2, who=tree(RANK_B)),
+        line('c', least=2, who=tree(RANK_C)),
+        line('max 5', most=5),
+    )
+    [one] = cannot_be_met(three, DATA, TODAY)
+    assert one['message'] == 'Cannot be met: line 1 at least 2, line 2 at least 2 and line 3 at least 2 need 6; line 4 at most 5'
+    assert [changes(c) for c in one['choices']] == [
+        ('raise', [(3, 'max', 5, 6)]),
+        ('lower', [(0, 'min', 2, 1)]),
+        ('lower', [(1, 'min', 2, 1)]),
+        ('lower', [(2, 'min', 2, 1)]),
+    ]
+    # Gap of 2 (6 vs 4): lowering any single line to 0 is disallowed, so only raising to 6 is offered.
+    gap2 = rule(
+        line('a', least=2, who=tree(RANK_A)),
+        line('b', least=2, who=tree(RANK_B)),
+        line('c', least=2, who=tree(RANK_C)),
+        line('max 4', most=4),
+    )
+    [one] = cannot_be_met(gap2, DATA, TODAY)
+    assert one['message'] == 'Cannot be met: line 1 at least 2, line 2 at least 2 and line 3 at least 2 need 6; line 4 at most 4'
+    assert [changes(c) for c in one['choices']] == [('raise', [(3, 'max', 4, 6)])]
+
+    # More than six disjoint ranks cap at six in the sentence, while data names them all.
+    many = rule(*(line(f'r{i}', least=1, who=tree(is_('category_ids', f'r-{i}'))) for i in range(8)), line('max 5', most=5))
+    [one] = cannot_be_met(many, DATA, TODAY)
+    assert one['message'] == 'Cannot be met: line 1 at least 1, line 2 at least 1, line 3 at least 1, line 4 at least 1, line 5 at least 1, line 6 at least 1 and 2 more need 8; line 9 at most 5'
+    assert len(one['needs']) == 8
+
+
+@pytest.mark.parametrize('name,lines', [
+    ('disjoint multi-rank sets under union max', [
+        line('ab', least=2, who=tree(is_('category_ids', 'ranka', 'rankb'))),
+        line('cd', least=2, who=tree(is_('category_ids', 'rankc', 'rankd'))),
+        line('abcd', most=3, who=tree(is_('category_ids', 'ranka', 'rankb', 'rankc', 'rankd'))),
+    ]),
+    ('disjoint named people without tags', [
+        line('p12', least=2, who=tree(is_('person_ids', 'p1', 'p2'))),
+        line('p34', least=2, who=tree(is_('person_ids', 'p3', 'p4'))),
+        line('max 3', most=3),
+    ]),
+    ('logical complement on tag', [
+        line('with', least=2, who=tree({'field': 'tags', 'op': 'any', 'values': ['part-time']})),
+        line('without', least=2, who=tree({'field': 'tags', 'op': 'none', 'values': ['part-time']})),
+        line('max 3', most=3),
+    ]),
+    ('rank with tag beside another rank', [
+        line('a-tag', least=2, who=tree(RANK_A, {'field': 'tags', 'op': 'any', 'values': ['part-time']})),
+        line('b', least=2, who=tree(RANK_B)),
+        line('max 3', most=3),
+    ]),
+    ('nested room and site under everywhere', [
+        line('room', least=2, who=tree(RANK_A), where=tree(is_('location_ids', ROOM))),
+        line('site', least=2, who=tree(RANK_B), where=tree(is_('location_ids', SITE))),
+        line('max 3', most=3),
+    ]),
+    ('clinic and everywhere under clinic', [
+        line('a', least=2, who=tree(RANK_A), where=tree(CLINIC)),
+        line('b', least=2, who=tree(RANK_B)),
+        line('max 3', most=3, where=tree(CLINIC)),
+    ]),
+])
+def test_other_proven_disjoint_multi_minimum_cases_are_named(name, lines):
+    [one] = cannot_be_met(rule(*lines), DATA, TODAY)
+    assert one['message'] == 'Cannot be met: line 1 at least 2 and line 2 at least 2 need 4; line 3 at most 3', name
+
+
+@pytest.mark.parametrize('name,lines,extra_data', [
+    ('rank beside programme', [
+        line('a', least=2, who=tree(RANK_A)),
+        line('p', least=2, who=tree(is_('programme_ids', 'prog-1'))),
+        line('max 3', most=3),
+    ], None),
+    ('rank beside skill', [
+        line('a', least=2, who=tree(RANK_A)),
+        line('s', least=2, who=tree(is_('capability_ids', 'skill-1'))),
+        line('max 3', most=3),
+    ], None),
+    ('rank beside tag', [
+        line('a', least=2, who=tree(RANK_A)),
+        line('t', least=2, who=tree({'field': 'tags', 'op': 'any', 'values': ['part-time']})),
+        line('max 3', most=3),
+    ], None),
+    ('rank beside named people', [
+        line('a', least=2, who=tree(RANK_A)),
+        line('p', least=2, who=tree(is_('person_ids', 'p1', 'p2'))),
+        line('max 3', most=3),
+    ], None),
+    ('two programmes', [
+        line('p1', least=2, who=tree(is_('programme_ids', 'prog-1'))),
+        line('p2', least=2, who=tree(is_('programme_ids', 'prog-2'))),
+        line('max 3', most=3),
+    ], None),
+    ('two skills', [
+        line('s1', least=2, who=tree(is_('capability_ids', 'skill-1'))),
+        line('s2', least=2, who=tree(is_('capability_ids', 'skill-2'))),
+        line('max 3', most=3),
+    ], None),
+    ('two tags', [
+        line('t1', least=2, who=tree({'field': 'tags', 'op': 'any', 'values': ['night']})),
+        line('t2', least=2, who=tree({'field': 'tags', 'op': 'any', 'values': ['part-time']})),
+        line('max 3', most=3),
+    ], None),
+    ('two rotation types', [
+        line('r1', least=2, who=tree(is_('rotation_type_ids', 'rot-1'))),
+        line('r2', least=2, who=tree(is_('rotation_type_ids', 'rot-2'))),
+        line('max 3', most=3),
+    ], None),
+    ('two cohorts', [
+        line('c1', least=2, who=tree(is_('cohort_ids', 'coh-1'))),
+        line('c2', least=2, who=tree(is_('cohort_ids', 'coh-2'))),
+        line('max 3', most=3),
+    ], None),
+    ('overlapping multi-rank sets {A,B} and {B,C}', [
+        line('ab', least=2, who=tree(is_('category_ids', 'ranka', 'rankb'))),
+        line('bc', least=2, who=tree(is_('category_ids', 'rankb', 'rankc'))),
+        line('max 3', most=3),
+    ], None),
+    ('overlapping named people {p1,p2} and {p2,p3}', [
+        line('p12', least=2, who=tree(is_('person_ids', 'p1', 'p2'))),
+        line('p23', least=2, who=tree(is_('person_ids', 'p2', 'p3'))),
+        line('max 3', most=3),
+    ], None),
+    ('two tags expanded in person_ids', [
+        line('tag1', least=2, who=tree(is_('person_ids', 'tag1', 'p1'))),
+        line('tag2', least=2, who=tree(is_('person_ids', 'tag2', 'p2'))),
+        line('max 3', most=3),
+    ], {**DATA, 'tags': {uid('tag1'): {'name': 'T1', 'members': {'people': [uid('p1')]}},
+                         uid('tag2'): {'name': 'T2', 'members': {'people': [uid('p2')]}}}}),
+    ('OR branch with tag beside rank', [
+        line('a-or-tag', least=2, who=tree(RANK_A, {'field': 'tags', 'op': 'any', 'values': ['night']}, match='any')),
+        line('b', least=2, who=tree(RANK_B)),
+        line('max 3', most=3),
+    ], None),
+    ('disjoint clinics under universal max', [
+        line('a', least=2, who=tree(RANK_A), where=tree(CLINIC)),
+        line('b', least=2, who=tree(RANK_B), where=tree(is_('service_ids', 'clinic-2'))),
+        line('max 3', most=3),
+    ], None),
+    ('clinic and duty type under universal max (may never meet)', [
+        line('a', least=2, who=tree(RANK_A), where=tree(CLINIC)),
+        line('b', least=2, who=tree(RANK_B), where=tree(WARD)),
+        line('max 3', most=3),
+    ], None),
+    ('disjoint weekdays', [
+        line('a', least=2, who=tree(RANK_A), weekdays=[0]),
+        line('b', least=2, who=tree(RANK_B), weekdays=[1]),
+        line('max 3', most=3),
+    ], None),
+    ('pairwise overlapping weekdays with no common day', [
+        line('a', least=2, who=tree(RANK_A), weekdays=[0, 1]),
+        line('b', least=2, who=tree(RANK_B), weekdays=[1, 2]),
+        line('c', least=2, who=tree(RANK_C), weekdays=[0, 2]),
+        line('max 5', most=5),
+    ], None),
+    ('disjoint hours', [
+        line('a', least=2, who=tree(RANK_A), start_time='08:00', end_time='12:00'),
+        line('b', least=2, who=tree(RANK_B), start_time='12:00', end_time='18:00'),
+        line('max 3', most=3),
+    ], None),
+    ('disjoint dates', [
+        line('a', least=2, who=tree(RANK_A), ends_on='2026-11-10'),
+        line('b', least=2, who=tree(RANK_B), starts_on='2026-11-10'),
+        line('max 3', most=3),
+    ], None),
+    ('maximum does not count one of the ranks', [
+        line('a', least=2, who=tree(RANK_A)),
+        line('b', least=2, who=tree(RANK_B)),
+        line('max a', most=3, who=tree(RANK_A)),
+    ], None),
+    ('pooled minimum excluded', [
+        line('a', least=2, who=tree(RANK_A), where=tree(CLINIC), settings={'minimum_cover': {'aggregation': 'service_group'}}),
+        line('b', least=2, who=tree(RANK_B), where=tree(CLINIC)),
+        line('max 3', most=3, where=tree(CLINIC)),
+    ], None),
+    ('count each excluded', [
+        line('a', least=2, who=tree(is_('category_ids', 'ranka', 'rankc', count='each'))),
+        line('b', least=2, who=tree(RANK_B)),
+        line('max 3', most=3),
+    ], None),
+])
+def test_non_disjoint_or_non_coinciding_minimums_claim_nothing(name, lines, extra_data):
+    assert cannot_be_met(rule(*lines), extra_data or DATA, TODAY) == [], name
+
+
+def test_multi_minimum_dates_targets_multiple_maximums_and_choice_guards():
+    # Future start date prefix on one minimum line.
+    dated = rule(
+        line('a', least=2, who=tree(RANK_A)),
+        line('b', least=2, who=tree(RANK_B), starts_on='2027-01-01'),
+        line('max 3', most=3),
+    )
+    [one] = cannot_be_met(dated, DATA, TODAY)
+    assert one['message'] == 'Cannot be met from 1 Jan 2027: line 1 at least 2 and line 2 at least 2 need 4; line 3 at most 3'
+    assert one['later'] and one['first_day'] == '2027-01-01'
+    [on_day] = cannot_be_met(dated, DATA, date(2027, 1, 1))
+    assert on_day['message'] == 'Cannot be met: line 1 at least 2 and line 2 at least 2 need 4; line 3 at most 3' and not on_day['later']
+
+    # Target (prefers) + mandatory min; target is never lowered below its own line's min.
+    with_target = rule(
+        line('a', least=2, who=tree(RANK_A)),
+        {'id': uid('b-target'), 'who': tree(RANK_B), 'numbers': {'min': {'value': 1, 'level': 'mandatory'}, 'target': {'value': 2, 'level': 'high'}}},
+        line('max 3', most=3),
+    )
+    [one] = cannot_be_met(with_target, DATA, TODAY)
+    assert one['message'] == 'Cannot be met: line 1 at least 2 and line 2 prefers 2 need 4; line 3 at most 3'
+    assert [changes(c) for c in one['choices']] == [
+        ('raise', [(2, 'max', 3, 4)]),
+        ('lower', [(0, 'min', 2, 1)]),
+        ('lower', [(1, 'target', 2, 1)]),
+    ]
+    # Target with excess pushing below its own min is not offered as a lower choice.
+    tight_target = rule(
+        line('a', least=3, who=tree(RANK_A)),
+        {'id': uid('b-tight'), 'who': tree(RANK_B), 'numbers': {'min': {'value': 2, 'level': 'mandatory'}, 'target': {'value': 3, 'level': 'high'}}},
+        line('max 4', most=4),
+    )
+    # Mandatory mins alone already need 3 + 2 = 5 > 4, so the mandatory conflict is reported (not target).
+    # Neither raising to 5 nor lowering a min settles line 2's target of 3 (3 + 3 = 6 > 5, 2 + 3 = 5 > 4), so no fix is offered.
+    [one] = cannot_be_met(tight_target, DATA, TODAY)
+    assert one['message'] == 'Cannot be met: line 1 at least 3 and line 2 at least 2 need 5; line 3 at most 4'
+    assert one['choices'] == []
+
+    # Multiple maximums in the way: raise changes all of them.
+    multi_max = rule(
+        line('a', least=3, who=tree(RANK_A), where=tree(CLINIC)),
+        line('b', least=2, who=tree(RANK_B), where=tree(CLINIC)),
+        line('max 4', most=4, where=tree(CLINIC)),
+        line('max 3 mon', most=3, where=tree(CLINIC), weekdays=[0]),
+    )
+    [one] = cannot_be_met(multi_max, DATA, TODAY)
+    assert one['message'] == 'Cannot be met: line 1 at least 3 and line 2 at least 2 need 5; line 4 at most 3, line 3 at most 4'
+    assert [changes(c) for c in one['choices']] == [
+        ('raise', [(2, 'max', 4, 5), (3, 'max', 3, 5)]),
+        ('lower', [(0, 'min', 3, 1)]),
+    ]
+    for choice in one['choices']:
+        assert cannot_be_met(after(multi_max, choice), DATA, TODAY) == []
+
+    # Branch-and-bound finds {A} + {B} = 4 > 3 even when {A,B} = 3 has the highest single need.
+    overlap_beats_greedy = rule(
+        line('ab', least=3, who=tree(is_('category_ids', 'ranka', 'rankb'))),
+        line('a', least=2, who=tree(RANK_A)),
+        line('b', least=2, who=tree(RANK_B)),
+        line('max 3', most=3),
+    )
+    [one] = cannot_be_met(overlap_beats_greedy, DATA, TODAY)
+    assert one['message'] == 'Cannot be met: line 2 at least 2 and line 3 at least 2 need 4; line 4 at most 3'
+
+    # One line alone exceeding max beside a disjoint minimum: ONE warning with sum 6, never an invalid raise-to-4 fix.
+    one_over = rule(
+        line('a', least=4, who=tree(RANK_A)),
+        line('b', least=2, who=tree(RANK_B)),
+        line('max 3', most=3),
+    )
+    [one] = cannot_be_met(one_over, DATA, TODAY)
+    assert one['message'] == 'Cannot be met: line 1 at least 4 and line 2 at least 2 need 6; line 3 at most 3'
+    assert [changes(c) for c in one['choices']] == [('raise', [(2, 'max', 3, 6)]), ('lower', [(0, 'min', 4, 1)])]
+    for choice in one['choices']:
+        assert cannot_be_met(after(one_over, choice), DATA, TODAY) == []
+
+    # Choice guard: another may-meet maximum (Ward max 2) withholds both raise and lower; Ward max 3 allows lower only.
+    base = [
+        line('a', least=2, who=tree(RANK_A), where=tree(CLINIC)),
+        line('b', least=2, who=tree(RANK_B), where=tree(CLINIC)),
+        line('max 3', most=3, where=tree(CLINIC)),
+    ]
+    [blocked] = cannot_be_met(rule(*base, line('ward max 2', most=2, where=tree(WARD))), DATA, TODAY)
+    assert blocked['choices'] == []
+    [lower_only] = cannot_be_met(rule(*base, line('ward max 3', most=3, where=tree(WARD))), DATA, TODAY)
+    assert [c['kind'] for c in lower_only['choices']] == ['lower', 'lower']
+
+    # Choice guard: another may-meet disjoint minimum (rank C at Ward) withholds both raise-to-4 and lower-to-1.
+    [blocked_min] = cannot_be_met(rule(*base, line('c ward', least=2, who=tree(RANK_C), where=tree(WARD))), DATA, TODAY)
+    assert blocked_min['choices'] == []
+    # A disjoint minimum at a different clinic does NOT block choices at this clinic.
+    [clear_min] = cannot_be_met(rule(*base, line('c other', least=2, who=tree(RANK_C), where=tree(is_('service_ids', 'other-clinic')))), DATA, TODAY)
+    assert [c['kind'] for c in clear_min['choices']] == ['raise', 'lower', 'lower']
+
+    # Team leads support disjoint minimums too.
+    [leads] = cannot_be_met(rule(
+        line('a', least=2, who=tree(RANK_A)),
+        line('b', least=2, who=tree(RANK_B)),
+        line('max 3', most=3),
+        entry='team_leads',
+    ), DATA, TODAY)
+    assert leads['message'] == 'Cannot be met: line 1 at least 2 and line 2 at least 2 need 4; line 3 at most 3'
+
+
+def test_choices_are_withheld_when_a_fix_still_leaves_another_multi_minimum_conflict():
+    # Exact 4-line repro: raising line 4 from 1 to 3 still leaves line 1 (3) + line 2 (3) = 6 > line 3 (5).
+    # Lowering line 1 from 3 to 1 settles both findings (1 <= 1 and 1 + 3 = 4 <= 5), so only lower is offered.
+    raise_blocked = rule(
+        line('rank a tue', least=3, who=tree(RANK_A), weekdays=[1]),
+        line('rank b pm', least=3, who=tree(RANK_B), start_time='12:00', end_time='18:00'),
+        line('max 5', most=5),
+        line('max 1 am', most=1, start_time='08:00', end_time='12:00'),
+    )
+    pair, multi = cannot_be_met(raise_blocked, DATA, TODAY)
+    assert pair['message'] == 'Cannot be met: line 1 at least 3; line 4 at most 1'
+    assert multi['message'] == 'Cannot be met: line 1 at least 3 and line 2 at least 3 need 6; line 3 at most 5'
+    assert [changes(c) for c in pair['choices']] == [('lower', [(0, 'min', 3, 1)])]
+    assert cannot_be_met(after(raise_blocked, pair['choices'][0]), DATA, TODAY) == []
+    assert multi['choices'] == []
+
+    # Sibling lower-candidate case (pairwise): lowering line 1 to 1 still leaves line 1 (1) + line 2 (5) = 6 > line 3 (5).
+    lower_blocked_pair = rule(
+        line('rank a tue', least=3, who=tree(RANK_A), weekdays=[1]),
+        line('rank b pm', least=5, who=tree(RANK_B), start_time='12:00', end_time='18:00'),
+        line('max 5', most=5),
+        line('max 1 am', most=1, start_time='08:00', end_time='12:00'),
+    )
+    pair2, multi2 = cannot_be_met(lower_blocked_pair, DATA, TODAY)
+    assert pair2['message'] == 'Cannot be met: line 1 at least 3; line 4 at most 1'
+    assert multi2['message'] == 'Cannot be met: line 1 at least 3 and line 2 at least 5 need 8; line 3 at most 5'
+    assert pair2['choices'] == [] and multi2['choices'] == []
+
+    # Sibling lower-candidate case (multi-minimum): on finding 1 (line 1 + line 2 > line 4), lowering line 1 to 2 or
+    # lowering line 2 to 1 or raising line 4 to 5 all still leave line 1 + line 3 > line 5 unresolved.
+    # On finding 2 (line 1 + line 3 > line 5), only lowering line 1 from 3 to 1 settles both findings.
+    lower_blocked_multi = rule(
+        line('rank a tue', least=3, who=tree(RANK_A), weekdays=[1]),
+        line('rank b am', least=2, who=tree(RANK_B), start_time='08:00', end_time='12:00'),
+        line('rank c pm', least=4, who=tree(RANK_C), start_time='12:00', end_time='18:00'),
+        line('max 4 am', most=4, start_time='08:00', end_time='12:00'),
+        line('max 5 pm', most=5, start_time='12:00', end_time='18:00'),
+    )
+    am_conflict, pm_conflict = cannot_be_met(lower_blocked_multi, DATA, TODAY)
+    assert am_conflict['message'] == 'Cannot be met: line 1 at least 3 and line 2 at least 2 need 5; line 4 at most 4'
+    assert pm_conflict['message'] == 'Cannot be met: line 1 at least 3 and line 3 at least 4 need 7; line 5 at most 5'
+    assert am_conflict['choices'] == []
+    assert [changes(c) for c in pm_conflict['choices']] == [('lower', [(0, 'min', 3, 1)])]
+    assert cannot_be_met(after(lower_blocked_multi, pm_conflict['choices'][0]), DATA, TODAY) == []
+
+    # Sibling may-meet case: Ward max 5 may meet Clinic lines 1 and 2, so raising Clinic max 1 to 3 is withheld.
+    may_meet_blocked = rule(
+        line('rank a tue', least=3, who=tree(RANK_A), where=tree(CLINIC), weekdays=[1]),
+        line('rank b pm', least=3, who=tree(RANK_B), where=tree(CLINIC), start_time='12:00', end_time='18:00'),
+        line('ward max 5', most=5, where=tree(WARD)),
+        line('max 1 am', most=1, where=tree(CLINIC), start_time='08:00', end_time='12:00'),
+    )
+    [pair_mm] = cannot_be_met(may_meet_blocked, DATA, TODAY)
+    assert [changes(c) for c in pair_mm['choices']] == [('lower', [(0, 'min', 3, 1)])]
+
+    # Sibling 3-way extra disjoint case: lowering line 2 ({B,C,D}) from 3 to 2 still leaves A (2) + C (2) + D (2) = 6 > 4.
+    three_way = rule(
+        line('a', least=2, who=tree(RANK_A)),
+        line('bcd', least=3, who=tree(is_('category_ids', 'rankb', 'rankc', 'rankd'))),
+        line('c', least=2, who=tree(RANK_C)),
+        line('d', least=2, who=tree(RANK_D)),
+        line('max 4', most=4),
+    )
+    f_pair, f_triple = cannot_be_met(three_way, DATA, TODAY)
+    assert f_pair['choices'] == []
+    assert [changes(c) for c in f_triple['choices']] == [('raise', [(4, 'max', 4, 6)])]
+    assert cannot_be_met(after(three_way, f_triple['choices'][0]), DATA, TODAY) == []
+
+    # Healthy independent conflicts in separate clinics still offer their own fixes cleanly.
+    other_clinic = is_('service_ids', 'other-clinic')
+    independent = rule(
+        line('c1 a', least=2, who=tree(RANK_A), where=tree(CLINIC)),
+        line('c1 b', least=2, who=tree(RANK_B), where=tree(CLINIC)),
+        line('c1 max', most=3, where=tree(CLINIC)),
+        line('c2 a', least=2, who=tree(RANK_A), where=tree(other_clinic)),
+        line('c2 b', least=2, who=tree(RANK_B), where=tree(other_clinic)),
+        line('c2 max', most=3, where=tree(other_clinic)),
+    )
+    c1, c2 = cannot_be_met(independent, DATA, TODAY)
+    assert [c['kind'] for c in c1['choices']] == ['raise', 'lower', 'lower']
+    assert [c['kind'] for c in c2['choices']] == ['raise', 'lower', 'lower']
+
+
+def test_disjoint_minimums_surface_in_check_proposal_approver_attention_and_explained_view(h):
+    rank_a = h.seed['category']
+    rank_b = h.configure('categories', {'name': 'Synthetic Rank B', 'starts_on': '2020-01-01'})['record']['id']
+    here = tree({'field': 'service_ids', 'op': 'any', 'values': [h.seed['services'][0]]})
+    draft = h.shift(h.workspace())['workspace']
+    lines = [
+        line('rank-a', least=2, who=tree({'field': 'category_ids', 'op': 'any', 'values': [rank_a]}), where=here),
+        line('rank-b', least=2, who=tree({'field': 'category_ids', 'op': 'any', 'values': [rank_b]}), where=here),
+        line('max-3', most=3, where=here),
+    ]
+    ids = [x['id'] for x in lines]
+    expected_msg = 'Cannot be met: line 1 at least 2 and line 2 at least 2 need 4; line 3 at most 3'
+
+    checked = h.client('coordinator').post('/api/rules/catalogue/people_per_session/check', json={'catalogue_version': 2, 'lines': lines}).json()
+    [said] = [x for x in checked['warnings'] if x['kind'] == 'impossible']
+    assert said['message'] == expected_msg
+    assert said['needs'] == [{'line': 0, 'line_id': ids[0], 'number': 'min', 'need': 2},
+                             {'line': 1, 'line_id': ids[1], 'number': 'min', 'need': 2}]
+    assert said['others'] == [{'line_id': ids[2], 'limit': 3}]
+    assert [c['kind'] for c in said['choices']] == ['raise', 'lower', 'lower']
+    # Strictly a warning, never a refusal.
+    assert not checked['issues'] and not checked['duplicates']
+
+    # Proposing succeeds and the approver sees the exact warning.
+    waiting = propose(h, 'people_per_session', lines, catalogue_version=2)['record']
+    asked = next(e for e in h.get('approver', '/api/rules/catalogue?version=2')['entries'] if e['id'] == 'people_per_session')['proposed']
+    assert [x['message'] for x in asked['check']['warnings'] if x['kind'] == 'impossible'] == [expected_msg]
+    record = approve(h, waiting)
+    assert record['status'] == 'active' and [x['id'] for x in record['definition']['rule']['lines']] == ids
+
+    # Needs attention shows one impossible issue naming all three lines, with three valid fixes.
+    page = h.get('coordinator', '/api/rules/catalogue?version=2')
+    [issue] = [x for x in page['attention'] if x['kind'] == 'impossible']
+    assert issue['rule_id'] == record['id'] and issue['line_ids'] == ids and issue['lines'] == [0, 1, 2]
+    assert issue['facts'] == {'number': 'min', 'need': 4, 'needs': [{'number': 'min', 'need': 2}, {'number': 'min', 'need': 2}], 'limits': [3]}
+    assert [f['kind'] for f in issue['fixes']] == ['raise', 'lower', 'lower']
+    for fix in issue['fixes']:
+        assert attention([fixed(record, fix)], {ids[0]: {'a'}, ids[1]: {'b'}, ids[2]: {'a', 'b'}}, date.fromisoformat(page['day']), data=DATA) == []
+
+    # Rules explained (standalone and workspace) names all three lines and counts the matching shift.
+    for url in (f"/api/rules-explained?at={page['day']}", f"/api/workspaces/{draft['id']}/rules-explained"):
+        view = h.get('coordinator', url)
+        [conflict] = [x for x in view['conflicts'] if x['kind'] == 'cannot_be_met']
+        assert conflict['sentence'].endswith(f': {expected_msg[0].lower()}{expected_msg[1:]}.')
+        assert conflict['line_ids'] == ids and conflict['line_refs'] == [1, 2, 3]
+        if draft['id'] in url:
+            assert conflict['reach']['sessions_count'] == 1
+
+
+def test_disjoint_minimums_scale_stays_fast_on_many_ranks_and_overlapping_sets(monkeypatch):
+    import packages.domain.rule_conflicts as rc
+    from packages.domain.rule_conflicts import _Rule, _answer
+
+    calls = {'best_clique': 0, 'exceeds_cap': 0, 'prove_disjoint': 0, 'day_together': 0}
+    for target, attr, key in (
+        (rc, '_best_clique', 'best_clique'),
+        (rc, '_exceeds_cap', 'exceeds_cap'),
+        (_Rule, '_prove_disjoint', 'prove_disjoint'),
+        (_Rule, 'day_together', 'day_together'),
+    ):
+        real = getattr(target, attr)
+
+        def counted(*args, _real=real, _key=key, **kwargs):
+            calls[_key] += 1
+            return _real(*args, **kwargs)
+        counted.__name__ = attr
+        monkeypatch.setattr(target, attr, counted)
+
+    # 50 disjoint ranks across 5 clinics (255 lines): singleton peeling solves each clinic in one clique pass
+    # and caches disjointness proofs across clinics (50 * 49 / 2 unique pairs, not 5x).
+    _answer.cache_clear()
+    clinics = [is_('service_ids', f'c-{c}') for c in range(5)]
+    lines = [line(f'r-{c}-{r}', least=1, who=tree(is_('category_ids', f'rank-{r}')), where=tree(clinics[c]))
+             for c in range(5) for r in range(50)]
+    lines += [line(f'max-{c}', most=10, where=tree(clinics[c])) for c in range(5)]
+    said = cannot_be_met(rule(*lines), DATA, TODAY)
+    assert len(said) == 5 and all(len(x['needs']) == 50 and x['need'] == 50 for x in said)
+    assert calls['best_clique'] == 5 and calls['exceeds_cap'] == 5
+    assert calls['prove_disjoint'] <= 3 * (50 * 49 // 2)
+    assert calls['day_together'] <= 255
+
+    # Adversarial overlapping rank pairs {r_i, r_j}: deduplication and bounded search keep work small.
+    _answer.cache_clear()
+    for key in calls:
+        calls[key] = 0
+    adv_lines = [line(f'p-{i}', least=2, who=tree(is_('category_ids', f'r-{i % 12}', f'r-{(i + 1) % 12}'))) for i in range(40)]
+    adv_lines.append(line('max-3', most=3))
+    adv = cannot_be_met(rule(*adv_lines), DATA, TODAY)
+    assert len(adv) == 2 and all(x['need'] == 12 for x in adv)
+    assert calls['best_clique'] <= 12 and calls['exceeds_cap'] <= 12
+    assert calls['prove_disjoint'] <= 3 * (12 * 11 // 2)
+    assert calls['day_together'] <= 20
+
+
+def test_disjoint_minimums_and_offered_choices_agree_with_the_real_rota_check(h):
+    """Across combinations of two distinct ranks (nobody holds both), every named multi-minimum conflict fails for all
+    head-count mixes on a matching session, and every offered choice leaves a valid mix for every session."""
+    rank_a = h.seed['category']
+    rank_b = h.configure('categories', {'name': 'Synthetic Rank B Rota', 'starts_on': '2020-01-01'})['record']['id']
+    base, people, kinds = rota(h)
+    # Build four eligible people in `base` (2 in rank_a, 2 in rank_b; nobody holds both ranks).
+    template = people[0]
+    elig_rows = [r for r in base['eligibilities'] if r['person_id'] == template]
+    mem_rows = [r for r in base['memberships'] if r['person_id'] == template]
+    group_a, group_b = [], []
+    for label, rank_id, dest in (('a1', rank_a, group_a), ('a2', rank_a, group_a), ('b1', rank_b, group_b), ('b2', rank_b, group_b)):
+        pid = uid('rota-' + label)
+        base['people'][pid] = {**base['people'][template], 'id': pid, 'display_name': f'Synthetic {label}'}
+        base['eligibilities'].extend({**r, 'id': uid(f'elig-{label}-{i}'), 'person_id': pid} for i, r in enumerate(elig_rows))
+        base['memberships'].extend({**r, 'id': uid(f'mem-{label}-{i}'), 'person_id': pid, 'category_id': rank_id} for i, r in enumerate(mem_rows))
+        dest.append(pid)
+    mixes = [group_a[:a] + group_b[:b] for a in range(len(group_a) + 1) for b in range(len(group_b) + 1)]
+
+    def any_valid_mix(policy):
+        """Per shift, whether at least one (rank_a, rank_b) mix satisfies every line of `policy`."""
+        ok_by_shift = {s['id']: False for s in base['shifts']}
+        for staff in mixes:
+            data = {**deepcopy(base), 'policies': [policy]}
+            for s in data['shifts']:
+                place(data, s['id'], staff)
+            failed = {f['shift_id'] for f in finding_observations(evaluate(data)) if f.get('rule_id') == policy['id']}
+            for sid in ok_by_shift:
+                if sid not in failed:
+                    ok_by_shift[sid] = True
+        return ok_by_shift
+
+    clinic0 = {'field': 'service_ids', 'op': 'any', 'values': [h.seed['services'][0]]}
+    named = settled = 0
+    for seed in range(12):
+        rnd = Random(100 + seed)
+        lines = [
+            line('a', least=rnd.randint(1, 2), who=tree({'field': 'category_ids', 'op': 'any', 'values': [rank_a]}),
+                 where=tree(clinic0), weekdays=sorted(rnd.sample(range(7), rnd.choice([5, 7])))),
+            line('b', least=rnd.randint(1, 2), who=tree({'field': 'category_ids', 'op': 'any', 'values': [rank_b]}),
+                 where=tree(clinic0), weekdays=sorted(rnd.sample(range(7), rnd.choice([5, 7])))),
+            line('max', most=rnd.randint(1, 3), where=tree(clinic0)),
+        ]
+        if rnd.random() < 0.5:
+            lines.append(line('extra', most=rnd.randint(1, 3), where=tree({'field': 'assignment_type_ids', 'op': 'any', 'values': [kinds[0]]})))
+        policy = {**rule(*lines), 'department_id': h.seed['department_id'], 'revision': 1}
+        found_list = cannot_be_met(policy, base, date(2026, 10, 4))
+        ok = any_valid_mix(policy)
+        multi = [x for x in found_list if 'needs' in x]
+        if multi:
+            from packages.domain.rule_conflicts import session_meets
+            named += 1
+            mins = [m['line'] for m in multi[0]['needs']]
+            maxs = [o['line'] for o in multi[0]['others']]
+            for s in base['shifts']:
+                if any(session_meets(policy, (*mins, n), base, s) for n in maxs):
+                    assert not ok[s['id']], (seed, s['id'], multi, ok)
+            for choice in multi[0]['choices']:
+                changed = after(policy, choice)
+                assert cannot_be_met(changed, base, date(2026, 10, 4)) == [], (seed, choice)
+                assert all(any_valid_mix(changed).values()), (seed, choice, lines)
+                settled += 1
+    assert named >= 4 and settled >= 4

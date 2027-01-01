@@ -13,7 +13,7 @@ from collections import Counter
 from datetime import date, datetime
 from pathlib import Path
 
-from sqlalchemy import Date, DateTime, delete, event, func, select
+from sqlalchemy import Date, DateTime, delete, func, select
 
 from apps.api import models as m
 from apps.api.db import transaction
@@ -341,10 +341,12 @@ def test_department_interactive_paths(interactive_paths_measurement, request):
     expected_work = ([768], Counter(expand_dated=30, materialise_occurrence=768),
                      Counter(snapshot_inputs=1, external_sessions=768, external_assignments=2304))
     # A prepared write reconstructs the candidate in each transaction; the pure validation is reused, computed between
-    # transactions with no lock held. Adding also reuses the preparation's snapshots while no input has moved.
+    # transactions with no lock held. Creation reuses the prepared baseline's snapshot inputs while no input has moved,
+    # and adding reuses the preparation's snapshots too.
     prepared_work = (expected_work[0], *(Counter({key: value * 2 for key, value in part.items()})
                                        for part in expected_work[1:]))
-    assert observations['create_checks'] == prepared_work
+    assert observations['create_checks'] == (expected_work[0], prepared_work[1],
+                                             prepared_work[2] - Counter(snapshot_inputs=1))
     copied = observations['copied']
     assert copied['setup']['created'] == 768 and copied['validation']['valid']
     assert observations['copy_checks'] == ([768], Counter())
@@ -422,11 +424,11 @@ def test_revalidation_reuses_department_policy_context(h):
 
     with transaction(h.app.state.engine, write=True) as db:
         row = db.get(m.Workspace, workspace['id'])
-        event.listen(h.app.state.engine, 'before_cursor_execute', department_read)
+        once_a_minute.listen(h.app.state.engine, department_read)
         try:
             result = revalidate(db, row)
         finally:
-            event.remove(h.app.state.engine, 'before_cursor_execute', department_read)
+            once_a_minute.remove(h.app.state.engine, department_read)
     assert result['valid'] and result['score']['score'] == 100
     assert len(reads) == 1, 'Snapshot, swap scope and score reuse one department policy context'
 
@@ -537,9 +539,8 @@ def test_recurring_creation_reuses_immutable_snapshot_inputs(h, monkeypatch):
     assert response.status_code == 200, response.text
     result = response.json()
     assert result['setup']['created'] == 1
-    # Preparation and the authoritative writer are separate transactions; each acquires its own raw inputs once.
-    assert len(calls) == 2
-    assert calls[0][0] is not calls[1][0]
+    # Preparation acquires raw inputs once and the authoritative writer reuses the prepared baseline while no input has moved.
+    assert len(calls) == 1
     assert all(data == frozen for data, frozen in calls), 'Template and final checking leave raw inputs unchanged'
     validation = h.detail(result['workspace'])['workspace']['validation']
     canonical = h.snapshot(result['workspace'])

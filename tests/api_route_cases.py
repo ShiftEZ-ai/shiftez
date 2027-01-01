@@ -5,7 +5,7 @@ tests/test_api_valid_write_route_sweep.py refuses it for everyone else first."""
 from dataclasses import dataclass, field
 
 from apps.api import models as m
-from apps.api.db import transaction
+from apps.api.db import bind_organisation, transaction
 from packages.contracts import schemas as s
 from .api_command_cases import (DATA_KEY_ATTR, REASON, at, catalogue_rule, closable, draft, proposal, relation, residency, scoring,
                                 service, with_accounts)
@@ -35,6 +35,19 @@ def route(*keys):
 
 
 # ---- Sign-in and accounts ----
+
+@route('POST /api/v1/commands')
+def _(h, method, path):
+    from .api_command_cases import CASES
+    kind = 'notification.ack_all'
+    change = CASES[kind](h, kind)
+    return Send(change.role, {'kind': kind, 'payload': change.payload})
+
+
+@route('POST /api/ui-preference')
+def _(h, method, path):
+    return Send('staff', {'ui': 'auto'})
+
 
 @route('HEAD /auth/session', 'POST /auth/refresh', 'POST /auth/logout')
 def _(h, method, path):
@@ -89,6 +102,27 @@ def _(h, method, path):
     return Send('operator', options={'content': raster(), 'headers': {'content-type': 'image/png'}})
 
 
+@route('POST /api/billing/checkout', 'POST /api/billing/checkout/refresh')
+def _(h, method, path):
+    from apps.api.services import payment_providers as providers
+    from .test_billing_invoices import set_up
+    from .test_billing_online_payment import connect
+    from .test_billing_plans import choose, save_plan
+    object.__setattr__(h.settings, DATA_KEY_ATTR, '17' * 32)
+    set_up(h)
+    choose(h, save_plan(h))
+    connect(h)
+    patches = ((providers.Moyasar, 'open_page', lambda self, page: providers.Page('synthetic', 'https://pay.example.test/1')),
+               (providers.Moyasar, 'look_up', lambda self, reference: providers.Outcome((providers.Received('synthetic', 1, 'SAR'),), True)))
+    if path.endswith('refresh'):
+        from datetime import timedelta
+        with transaction(h.app.state.engine, write=True) as db:
+            db.add(m.BillingCheckout(organisation_id=h.seed['organisation_id'], provider='moyasar', live=False, token='synthetic', url='',
+                                     opened_by=h.seed['identities']['billing'],
+                                     reference='synthetic', amount_minor=1, currency='SAR', expires_at=m.now() + timedelta(hours=1)))
+    return Send('billing', patches=patches)
+
+
 @route('PUT /api/organisation/feature-flags/{flag_key}')
 def _(h, method, path):
     from datetime import date
@@ -98,6 +132,212 @@ def _(h, method, path):
             db.add(m.RoleBinding(identity_id=h.seed['identities'][name], department_id=department,
                                  role=s.INSTALLATION_ADMIN_ROLE, starts_on=date(2020, 1, 1)))
     return Send('admin', {'enabled': True, 'note': 'Synthetic pilot'}, path={'flag_key': 'pilot_planner'})
+
+
+@route('POST /api/organisation/compliance-floors')
+def _(h, method, path):
+    return Send('local_installation_admin', {
+        'name': 'Synthetic minimum rest floor',
+        'kind': 'min_rest',
+        'starts_on': '2026-10-04',
+        'definition': {'rule': {'kind': 'min_rest', 'hours': 11}},
+        'reason': REASON,
+    })
+
+
+@route('POST /api/organisation/compliance-floors/{floor_id}/activate',
+       'POST /api/organisation/compliance-floors/{floor_id}/retire',
+       'POST /api/organisation/compliance-floors/{floor_id}/restore')
+def _(h, method, path):
+    from datetime import date
+    status = 'proposed' if path.endswith('activate') else ('active' if path.endswith('retire') else 'retired')
+    with transaction(h.app.state.engine, write=True) as db:
+        row = m.OrganisationComplianceFloor(
+            organisation_id=h.seed['organisation_id'],
+            name='Synthetic minimum rest floor',
+            kind='min_rest',
+            status=status,
+            definition={'schema_version': 1, 'scope': {}, 'severity': 'mandatory', 'strength': 'medium',
+                        'balance_between_people': True, 'exception_allowed': False,
+                        'rule': {'kind': 'min_rest', 'hours': 11},
+                        'overrides': [], 'per_person': [], 'listed_only': False},
+            starts_on=date(2026, 10, 4),
+            proposed_by=h.seed['identities']['sibling_installation_admin'],
+            approved_by=None if status == 'proposed' else h.seed['identities']['local_installation_admin'],
+            retired_at=m.now() if status == 'retired' else None,
+        )
+        db.add(row)
+        db.flush()
+        floor_id = row.id
+    return Send('local_installation_admin', path={'floor_id': floor_id})
+
+
+@route('POST /api/capacity-slot-absence-closures', 'PATCH /api/capacity-slot-absence-closures/{closure_id}',
+       'DELETE /api/capacity-slot-absence-closures/{closure_id}')
+def _(h, method, path):
+    person = h.seed['people'][0]
+    _, shift = draft(h, people=[person])
+    body = {'shift_id': shift['id'], 'person_id': person, 'capacity_slot_key': person, 'closure_scope': 'person_capacity',
+            'reason': REASON, 'effective_start': shift['start'], 'effective_end': shift['end']}
+    if method == 'POST':
+        return Send('coordinator', body)
+    saved = h.client('coordinator').post(path.removesuffix('/{closure_id}'), json=body)
+    assert saved.status_code == 200, saved.text
+    row = saved.json()['record']
+    return Send('coordinator', {**body, 'status': 'ended'} if method == 'PATCH' else None,
+                params={'expected_revision': row['revision']}, path={'closure_id': row['id']})
+
+
+def _seed_policy_blueprint(h, *, status='published', revision=1, hours=11,
+                           grant_sibling_org_admin=False, adopt_in_departments=()):
+    from datetime import date
+    from apps.api.services.org_blueprints import content_hash
+    definition = {
+        'schema_version': 1, 'scope': {}, 'severity': 'mandatory', 'strength': 'medium',
+        'balance_between_people': True, 'exception_allowed': False,
+        'rule': {'kind': 'min_rest', 'hours': hours},
+        'overrides': [], 'per_person': [], 'listed_only': False,
+    }
+    digest = content_hash('min_rest', definition)
+    with transaction(h.app.state.engine, write=True) as db:
+        grants = [('admin', h.seed['department_id']), ('b_admin', h.seed['neighbours']['organisation']['department_id'])]
+        if grant_sibling_org_admin:
+            grants.append(('sibling_admin', h.seed['neighbours']['sibling']['department_id']))
+        for name, department in grants:
+            db.add(m.RoleBinding(identity_id=h.seed['identities'][name], department_id=department,
+                                 role=s.INSTALLATION_ADMIN_ROLE, starts_on=date(2020, 1, 1)))
+        now = m.now()
+        bp = m.OrganisationPolicyBlueprint(
+            organisation_id=h.seed['organisation_id'],
+            name='Synthetic rest blueprint',
+            description='Synthetic minimum rest template',
+            rule_kind='min_rest',
+            definition_json=definition,
+            status=status,
+            revision=revision,
+            content_hash=digest,
+            published_revision=revision if status == 'published' else None,
+            published_content_hash=digest if status == 'published' else None,
+            created_by=h.seed['identities']['admin'],
+            updated_by=h.seed['identities']['admin'],
+            published_by=h.seed['identities']['admin'] if status == 'published' else None,
+            published_at=now if status == 'published' else None,
+        )
+        db.add(bp)
+        db.flush()
+        for dept_id, adopted_rev, adopted_hours, policy_status in adopt_in_departments:
+            pol_def = {**definition, 'rule': {'kind': 'min_rest', 'hours': adopted_hours}}
+            pol_hash = content_hash('min_rest', pol_def)
+            policy = m.Policy(
+                department_id=dept_id,
+                name='Synthetic rest blueprint',
+                kind='min_rest',
+                definition=pol_def,
+                status=policy_status,
+                owner='Department',
+                source='Adopted from synthetic blueprint',
+                starts_on=date(2026, 10, 4),
+                active=True,
+                created_by=h.seed['identities']['coordinator'],
+                approved_by=h.seed['identities']['approver'] if policy_status == 'active' else None,
+            )
+            db.add(policy)
+            db.flush()
+            db.add(m.PolicyBlueprintAdoption(
+                organisation_id=h.seed['organisation_id'],
+                department_id=dept_id,
+                policy_id=policy.id,
+                blueprint_id=bp.id,
+                blueprint_revision=adopted_rev,
+                blueprint_content_hash=pol_hash,
+            ))
+        db.flush()
+        return bp.id
+
+
+@route('POST /api/organisation/policy-blueprints')
+def _(h, method, path):
+    from datetime import date
+    with transaction(h.app.state.engine, write=True) as db:
+        for name, department in (('admin', h.seed['department_id']),
+                                 ('sibling_admin', h.seed['neighbours']['sibling']['department_id']),
+                                 ('b_admin', h.seed['neighbours']['organisation']['department_id'])):
+            db.add(m.RoleBinding(identity_id=h.seed['identities'][name], department_id=department,
+                                 role=s.INSTALLATION_ADMIN_ROLE, starts_on=date(2020, 1, 1)))
+    return Send('admin', {
+        'name': 'Synthetic standard rest',
+        'description': 'Synthetic copy-on-adopt rest blueprint',
+        'rule_kind': 'min_rest',
+        'definition_json': {'rule': {'kind': 'min_rest', 'hours': 11}},
+        'reason': REASON,
+    })
+
+
+@route('PUT /api/organisation/policy-blueprints/{blueprint_id}')
+def _(h, method, path):
+    bp_id = _seed_policy_blueprint(h, status='draft', revision=1, hours=11)
+    return Send('admin', {
+        'name': 'Synthetic standard rest v2',
+        'description': 'Revised synthetic rest blueprint',
+        'rule_kind': 'min_rest',
+        'definition_json': {'rule': {'kind': 'min_rest', 'hours': 12}},
+        'expected_revision': 1,
+        'reason': REASON,
+    }, path={'blueprint_id': bp_id})
+
+
+@route('POST /api/organisation/policy-blueprints/{blueprint_id}/publish',
+       'POST /api/organisation/policy-blueprints/{blueprint_id}/archive')
+def _(h, method, path):
+    status = 'draft' if path.endswith('publish') else 'published'
+    bp_id = _seed_policy_blueprint(h, status=status, revision=1, hours=11)
+    return Send('admin', path={'blueprint_id': bp_id})
+
+
+@route('POST /api/organisation/policy-blueprints/{blueprint_id}/preview-adopt')
+def _(h, method, path):
+    bp_id = _seed_policy_blueprint(h, status='published', revision=1, hours=11)
+    return Send('coordinator', {}, path={'blueprint_id': bp_id})
+
+
+@route('POST /api/organisation/policy-blueprints/{blueprint_id}/adopt')
+def _(h, method, path):
+    bp_id = _seed_policy_blueprint(
+        h, status='published', revision=1, hours=11,
+        adopt_in_departments=[(h.seed['neighbours']['sibling']['department_id'], 1, 11, 'active')],
+    )
+    return Send('coordinator', {}, path={'blueprint_id': bp_id})
+
+
+@route('POST /api/organisation/policy-blueprints/{blueprint_id}/resync')
+def _(h, method, path):
+    bp_id = _seed_policy_blueprint(
+        h, status='published', revision=2, hours=12,
+        adopt_in_departments=[(h.seed['department_id'], 1, 11, 'active')],
+    )
+    return Send('coordinator', {}, path={'blueprint_id': bp_id})
+
+
+@route('PUT /api/releases/{version}')
+def _(h, method, path):
+    return Send('operator', {'expected_revision': None, 'title': 'Synthetic release', 'summary': 'Synthetic notes', 'items': [],
+                             'published': True}, path={'version': '0.0.1'})
+
+
+@route('PUT /api/feature-rollouts/{flag_key}')
+def _(h, method, path):
+    return Send('operator', {'expected_revision': None, 'name': 'Synthetic feature', 'stage': 'gradual', 'percent': 10},
+                path={'flag_key': 'synthetic_feature'})
+
+
+@route('DELETE /api/feature-rollouts/{flag_key}')
+def _(h, method, path):
+    with transaction(h.app.state.engine, write=True) as db:
+        row = m.FeatureRollout(flag_key='synthetic_feature', name='Synthetic feature')
+        db.add(row)
+        db.flush()
+        rollout_id = row.id
+    return Send('operator', None, path={'flag_key': 'synthetic_feature'}, params={'rollout_id': rollout_id, 'expected_revision': 1})
 
 
 @route('POST /api/platform/organisations')
@@ -117,6 +357,46 @@ def _(h, method, path):
     if path.endswith('reactivate'):
         post(h, f"/{made['id']}/pause")
     return Send('operator', {'reason': REASON}, path={'organisation_id': made['id']})
+
+
+def support_grant(h, there, asker, *, approved=False):
+    """A department of one organisation, asked for by someone of another."""
+    from datetime import timedelta
+    with transaction(h.app.state.engine, write=True) as db:
+        bind_organisation(db, there['organisation_id'])
+        grant = m.SupportGrant(department_id=there['department_id'], requested_by=h.seed['identities'][asker],
+                               reason=REASON, hours=4)
+        if approved:
+            grant.decided_by, grant.decided_at = h.seed['identities']['b_admin'], m.now()
+            grant.expires_at = m.now() + timedelta(hours=4)
+        db.add(grant)
+        db.flush()
+        return {'organisation_id': there['organisation_id'], 'grant_id': grant.id}
+
+
+@route('POST /api/platform/organisations/{organisation_id}/support', 'POST /api/platform/organisations/{organisation_id}/support/{grant_id}/end',
+       'POST /api/platform/organisations/{organisation_id}/support/{grant_id}/open')
+def _(h, method, path):
+    there = h.seed['neighbours']['organisation']
+    if path.endswith('support'):
+        return Send('operator', {'department_id': there['department_id'], 'hours': 4, 'reason': REASON},
+                    path={'organisation_id': there['organisation_id']})
+    ids = support_grant(h, there, 'operator', approved=path.endswith('open'))
+    return Send('operator', {'reason': REASON} if path.endswith('end') else None, path=ids)
+
+
+@route('POST /api/support-access/{grant_id}/{decision}')
+def _(h, method, path):
+    return Send('admin', {'reason': REASON}, path={'grant_id': support_grant(h, h.seed, 'b_admin')['grant_id'], 'decision': 'approve'})
+
+
+@route('POST /api/platform/organisations/{organisation_id}/payments')
+def _(h, method, path):
+    from .test_billing_invoices import payment, set_up
+    from .test_billing_plans import choose, save_plan
+    set_up(h)
+    choose(h, save_plan(h))
+    return Send('operator', payment(h, 57500), path={'organisation_id': h.seed['organisation_id']})
 
 
 @route('PUT /api/system/monitor-integration')
@@ -157,6 +437,20 @@ def _(h, method, path):
 def _(h, method, path):
     from .api_command_cases import CASES
     return Send('coordinator', path={'staged_id': CASES['bulk.staged.drop'](h, 'bulk.staged.drop').target})
+
+
+@route('POST /api/bulk/jobs/{job_id}/cancel')
+def _(h, method, path):
+    from datetime import timedelta
+    with transaction(h.app.state.engine, write=True) as db:
+        bulk_job = m.BulkJob(
+            organisation_id=h.seed['organisation_id'], department_id=h.seed['department_id'],
+            requested_by=h.seed['identities']['coordinator'], idempotency_key='synthetic-route-sweep-bulk-job',
+            total_items=1, chunk_size=1, total_chunks=1, request_payload={'items': []},
+            expires_at=m.now() + timedelta(days=1), result_summary={'chunks': []})
+        db.add(bulk_job)
+        db.flush()
+    return Send('coordinator', path={'job_id': bulk_job.id})
 
 
 # ---- Previews of a change ----

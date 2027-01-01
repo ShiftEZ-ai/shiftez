@@ -12,7 +12,7 @@ from zoneinfo import ZoneInfo
 
 from fastapi.testclient import TestClient
 import pytest
-from sqlalchemy import event, select
+from sqlalchemy import select
 
 from apps.api import models as m
 from apps.api.db import transaction
@@ -20,6 +20,7 @@ from packages.contracts import schemas as s
 from packages.domain import schedule_export as files
 from packages.domain.input_manifest import FORMAT
 from packages.domain.validation import ENGINE_VERSION, check_contracts
+from . import once_a_minute
 from .clock_support import freeze_clock
 from .conftest import TEST_PASSWORD
 from .governance_support import add_department_people, identity
@@ -130,7 +131,7 @@ def test_workbook_and_grouped_csv_share_one_scoped_presence_projection(h):
                        "fields": [{"key": "note", "label": "Plan note", "kind": "text",
                                    "visibility": "planners", "export": True}]},
     })["record"]["id"]
-    workspace = h.workspace('فريق " / \\ sample\r\nX-Example: value · swap Synthetic peer name')
+    workspace = h.workspace('فريق " / \\ sample\r\nX-Example: value · swap week')
     start, end = "2026-10-04T08:00:00+03:00", "2026-10-04T12:00:00+03:00"
     made = h.command("coordinator", "shift.create", {
         "workspace_id": workspace["id"], "assignment_type_id": duty_type,
@@ -162,7 +163,7 @@ def test_workbook_and_grouped_csv_share_one_scoped_presence_projection(h):
     assert fallback == 'attachment; filename="rota-draft.xlsx"'
     filename = unquote(encoded)
     assert "فريق-sample" in filename and not set('/\\:"\r\n') & set(filename)
-    assert "Synthetic-peer-name" not in filename
+    assert "swap-week" in filename
     assert "x-example" not in reply.headers
     workbook = workbook_rows(reply.content)
     assert list(workbook) == ["Schedule"]
@@ -340,11 +341,11 @@ def test_current_checked_export_has_batched_database_reads(h):
     def observe(conn, cursor, sql, bindings, context, executemany):
         statements.append(sql)
 
-    event.listen(h.app.state.engine, "before_cursor_execute", observe)
+    once_a_minute.listen(h.app.state.engine, observe)
     try:
         response = download(h, "coordinator", draft_source(checked), format="xlsx", grouping=None)
     finally:
-        event.remove(h.app.state.engine, "before_cursor_execute", observe)
+        once_a_minute.remove(h.app.state.engine, observe)
     assert len(statements) < 80, f"One current-check download made {len(statements)} SQL statements"
     assert [len(rows) for rows in workbook_rows(response.content).values()] == [1]
 
@@ -656,11 +657,11 @@ def test_month_export_has_batched_database_reads(h):
     def observe(conn, cursor, sql, bindings, context, executemany):
         statements.append(sql)
 
-    event.listen(engine, "before_cursor_execute", observe)
+    once_a_minute.listen(engine, observe)
     try:
         response = download(h, "coordinator", draft_source(workspace), format="xlsx", grouping=None)
     finally:
-        event.remove(engine, "before_cursor_execute", observe)
+        once_a_minute.remove(engine, observe)
     assert len(statements) < 80, f"One rota download made {len(statements)} SQL statements"
     assert len(response.content) < 1_000_000
     assert [len(rows) for rows in workbook_rows(response.content).values()] == [2000]
@@ -714,3 +715,143 @@ def test_findings_in_the_workbook_have_the_departments_clock_too():
     dated = {**finding, "start": "2026-10-04", "end": ""}
     rows = workbook_rows(files.schedule_xlsx([], findings=[finding, dated], timezone="Europe/Oslo"))["Findings"]
     assert [(r["Start"], r["End"]) for r in rows] == [("2026-10-25 02:30", "2026-10-25 08:00"), ("2026-10-04", "")]
+
+
+def test_what_a_filter_leaves_out_never_moves_a_table_a_program_reads():
+    """Excel says it on a sheet of its own: the schedule's sheet is the same, byte for byte, and the app's own score check reads it
+    as before."""
+    from apps.api.services import score_check_parser
+    at = datetime(2026, 10, 4, 8, tzinfo=timezone.utc)
+    shift = {"id": "s", "start": at.isoformat(), "end": (at + timedelta(hours=4)).isoformat(), "type_snapshot": {"name": "Early", "definition": {}}, "location_id": "l", "service_ids": [],
+             "participants": [{"id": "a", "person_id": "p", "start": at.isoformat(), "end": (at + timedelta(hours=4)).isoformat()}]}
+    rows = list(files.presence_rows([shift], {"p": "Alex"}, {"l": "Room"}, {}, "UTC"))
+    whole = files.schedule_xlsx(rows, findings=[])
+    for line in ("Clinic A · 2 of 5 sessions", "=1+1 · 2 of 5 sessions", "＝1+1", "<b> & \"x\""):
+        content = files.schedule_xlsx(rows, findings=[], filtered=line)
+        with ZipFile(BytesIO(content)) as book, ZipFile(BytesIO(whole)) as plain:
+            assert book.read("xl/worksheets/sheet1.xml") == plain.read("xl/worksheets/sheet1.xml")
+            said = ET.fromstring(book.read("xl/worksheets/sheet2.xml"))
+            names = [sheet.attrib["name"] for sheet in ET.fromstring(book.read("xl/workbook.xml")).findall(".//{*}sheet")]
+        assert names == ["Schedule", "Filtered", "Findings"] and not said.findall(".//{*}f")
+        assert ["".join(cell.itertext()) for cell in said.findall(".//{*}c")] == ["Filtered", line]
+        read, before = (score_check_parser.prepare_score_check_file(data, "rota.xlsx") for data in (content, whole))
+        assert read.sheets["Schedule"] == before.sheets["Schedule"]
+    assert files.schedule_xlsx(rows, filtered="") == files.schedule_xlsx(rows)
+
+
+def test_a_download_of_a_filtered_view_says_so_in_its_name_and_its_data_keeps_its_columns(h, publication):
+    source, _, _, other = publication
+    line = "Synthetic clinic\r\n · 1 of 2 sessions"
+    named = lambda response: re.search(r"filename\*=UTF-8''(\S+)", response.headers["content-disposition"])[1]
+    filtered, whole = download(h, "coordinator", source, shift_ids=[other], filtered=line), download(h, "coordinator", source, shift_ids=[other])
+    assert filtered.content == whole.content
+    assert named(filtered) == named(whole).replace(".csv", "-filtered.csv") and "clinic" not in named(filtered)
+    book = download(h, "coordinator", source, format="xlsx", grouping=None, shift_ids=[other], filtered=line)
+    assert named(book).endswith("-filtered.xlsx") and workbook_rows(book.content)["Filtered"] == [{"Filtered": "Synthetic clinic · 1 of 2 sessions"}]
+    assert "Filtered" not in workbook_rows(download(h, "coordinator", source, format="xlsx", grouping=None).content)
+    download(h, "coordinator", source, filtered="x" * (s.SCHEDULE_EXPORT_FILTERED_MAX + 1), status=422)
+    assert events(h) and not any("Synthetic clinic" in str(event.detail) for event in events(h))  # a name in a filter stays out of the audit
+
+
+def test_a_filtered_file_of_an_old_check_says_both(h):
+    """What is left out never hides that nothing is known of the cover: the one is on its own sheet, the other in the table."""
+    draft = h.shift(h.workspace("Synthetic checked draft"), people=[h.seed["people"][0]])["workspace"]
+    draft = h.shift(draft, "2026-10-05T08:00:00+02:00", "2026-10-05T12:00:00+02:00", people=[h.seed["people"][0]])["workspace"]
+    checked = h.lifecycle(draft, "validate")["workspace"]
+    kept = h.detail(checked)["shifts"][0]["id"]
+    book = lambda: workbook_rows(download(h, "coordinator", draft_source(checked), format="xlsx", grouping=None, shift_ids=[kept], filtered="Clinic A · 1 of 2 sessions").content)
+    now = book()
+    h.policy({"kind": "min_rest", "hours": 11})  # the check no longer holds
+    old = book()
+    assert [{coverage_of(row) for row in file["Schedule"]} for file in (now, old)] == [{"Covered"}, {"Unknown"}]
+    assert "Coverage" in now["Schedule"][0] and "Coverage (not checked since the last change)" in old["Schedule"][0]
+    assert now["Filtered"] == old["Filtered"] == [{"Filtered": "Clinic A · 1 of 2 sessions"}]
+
+
+def test_a_finding_names_a_person_only_where_the_schedule_beside_it_does(h, publication, monkeypatch):
+    """One of the days asked for names both; one of a day with the colleague alone names no one else. The number is last."""
+    source, _, both, other = publication
+    mine, peer = h.seed["people"][:2]
+    from apps.api.services import former_staff
+    found = [{"code": "MAX_DUTIES", "severity": "warning", "message": "Synthetic", "shift_id": None, "person_id": pid,
+              "start": "2026-10-04T06:00:00+00:00", "end": "2026-10-11T06:00:00+00:00"} for pid in (mine, peer)]
+    stored = former_staff.publication_checks
+    monkeypatch.setattr(former_staff, "publication_checks", lambda db, ids: {
+        key: {**check, "findings": found} for key, check in stored(db, ids).items()})
+    with transaction(h.app.state.engine) as db:
+        names = [db.get(m.Person, pid).display_name for pid in (mine, peer)]
+    for scope, said in (({}, names), ({"shift_ids": [other]}, ["", names[1]]), ({"person_id": peer}, [names[1]])):
+        book = workbook_rows(download(h, "coordinator", source, format="xlsx", grouping=None, include_findings=True, **scope).content)
+        assert [row["Person"] for row in book["Findings"]] == said
+        text = download(h, "coordinator", source, include_findings=True, **scope).content.decode("utf-8-sig")
+        lines = list(csv.reader(StringIO(text, newline="")))
+        at = lines.index(["Validation findings"]) + 1
+        assert [dict(zip(lines[at], row))["Person"] for row in lines[at + 1:]] == said
+        assert lines[0][-1] == lines[at][-1] == list(book["Schedule"][0])[-1] == list(book["Findings"][0])[-1] == "Session ID"
+        assert mine not in text and peer not in text
+
+
+@pytest.mark.parametrize("role", ["staff", "coordinator", "approver", "programme_lead", "auditor", "admin"])
+def test_the_names_in_the_findings_are_those_of_the_schedule_beside_them(h, publication, monkeypatch, role):
+    """For a published rota and for a draft, in both files. One finding is about somebody on none of these duties: no name."""
+    if role not in h.seed["identities"]:
+        identity(h, role, [role])
+    source, _, both, other = publication
+    draft = h.shift(h.workspace("Synthetic draft"), "2026-10-07T08:00:00+03:00", "2026-10-07T12:00:00+03:00", people=h.seed["people"][:2])
+    duty, draft = draft["shift_id"], h.lifecycle(draft["workspace"], "validate")["workspace"]
+    mine, peer, elsewhere = h.seed["people"]
+    with transaction(h.app.state.engine) as db:
+        name = {pid: db.get(m.Person, pid).display_name for pid in h.seed["people"]}
+    assert len(set(name.values())) == 3
+
+    def about(*pairs):
+        return [{"code": "MAX_DUTIES", "severity": "warning", "message": "Synthetic", "shift_id": sid, "person_id": pid,
+                 "start": "2026-10-04T06:00:00+00:00", "end": "2026-10-11T06:00:00+00:00"} for sid, pid in pairs]
+
+    from apps.api.services import former_staff
+    stored = former_staff.publication_checks
+    monkeypatch.setattr(former_staff, "publication_checks", lambda db, ids: {
+        key: {**check, "findings": about((both, mine), (both, peer), (other, peer), (None, elsewhere))} for key, check in stored(db, ids).items()})
+    with transaction(h.app.state.engine, write=True) as db:
+        row = db.get(m.Workspace, draft["id"])
+        row.validation = {**row.validation, "findings": about((duty, mine), (duty, peer), (None, elsewhere))}
+
+    own = role == "staff"
+    for asked, said in ((source, [(both, name[mine])] if own else [(both, name[mine]), (both, name[peer]), (other, name[peer]), ("", "")]),
+                        (draft_source(draft), None if own else [(duty, name[mine]), (duty, name[peer]), ("", "")])):
+        if said is None:
+            download(h, role, asked, include_findings=True, status=403)
+            continue
+        text = download(h, role, asked, include_findings=True).content.decode("utf-8-sig")
+        lines = list(csv.reader(StringIO(text, newline="")))
+        at = next(i for i, line in enumerate(lines) if line and line[0].startswith("Validation findings"))
+        table = [[dict(zip(head, line)) for line in part] for head, part in ((lines[0], lines[1:at - 1]), (lines[at + 1], lines[at + 2:]))]
+        book = workbook_rows(download(h, role, asked, format="xlsx", grouping=None, include_findings=True).content)
+        for schedule, findings in (table, (book["Schedule"], next(rows for sheet, rows in book.items() if sheet.startswith("Findings")))):
+            assert [(row["Session ID"], row["Person"]) for row in findings] == said
+            assert {row["Person"] for row in findings} - {""} == {row["Person"] for row in schedule}
+        everything = text + str(book)
+        assert not [value for value in (*h.seed["people"], name[elsewhere], *([name[peer]] if own else [])) if value in everything]
+
+
+def test_schedule_export_filename_strips_legacy_swap_names_from_amendment(h):
+    base = h.shift(h.workspace("Ward · swap week"), "2026-10-04T08:00:00+03:00", "2026-10-04T12:00:00+03:00",
+                   people=[h.seed["people"][0]])["workspace"]
+    pub = h.publish(base)
+    with transaction(h.app.state.engine, write=True) as db:
+        amend = m.Workspace(
+            department_id=h.seed["department_id"], created_by=h.seed["identities"]["coordinator"],
+            last_edited_by=h.seed["identities"]["coordinator"],
+            name="Ward · swap week · swap Synthetic peer name",
+            starts_on=db.get(m.Workspace, base["id"]).starts_on,
+            ends_on=db.get(m.Workspace, base["id"]).ends_on,
+            base_publication_id=pub["publication_id"],
+        )
+        db.add(amend)
+        db.flush()
+        amend_id = amend.id
+    reply = download(h, "coordinator", draft_source(h.detail(amend_id)["workspace"]), format="xlsx", grouping=None)
+    _, encoded = reply.headers["content-disposition"].split("; filename*=UTF-8''")
+    filename = unquote(encoded)
+    assert "Ward-swap-week" in filename
+    assert "Synthetic-peer-name" not in filename

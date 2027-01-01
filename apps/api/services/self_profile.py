@@ -5,12 +5,13 @@ from apps.api import models as m
 from apps.api.auth import person_access, require_role
 from apps.api.errors import require
 from apps.api.serialization import json_value
+from packages.contracts import schemas as s
 
 LIMIT = 2000  # Same bounded catalogue ceiling; never return a silently incomplete history.
 
 
 def profile(db, actor):
-    require_role(actor, 'staff')
+    require_role(actor, 'staff', s.BILLING_ROLE)
     require(bool(actor.person_id), 'PERSON_REQUIRED', 'Your account is not linked to a person', 403)
     person = person_access(db, actor, actor.person_id)
     data = {}
@@ -28,7 +29,7 @@ def profile(db, actor):
         ('eligibilities', m.Eligibility, {'service_id'}),
         ('grants', m.CapabilityGrant, {'capability_id', 'service_id', 'revoked'}),
         ('programme_memberships', m.ProgrammeMembership, {'programme_id'}),
-        ('rotations', m.Rotation, {'cohort_id', 'service_id', 'rotation_type_id', 'department_available'}),
+        ('rotations', m.Rotation, {'cohort_id', 'service_id', 'include_service_ids', 'exclude_service_ids', 'rotation_type_id', 'department_available'}),  # noqa: E501
     ):
         data[name] = read(cls, dated | fields, cls.person_id == person.id)
     data['mentorships'] = read(m.Mentorship, dated | {'mentor_id', 'programme_id', 'assignment_type_ids', 'service_ids', 'strength'},

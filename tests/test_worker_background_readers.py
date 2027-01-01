@@ -5,20 +5,27 @@ from datetime import timedelta
 import pytest
 from sqlalchemy import select
 
-from apps.api import models as m
+from apps.api import metrics, models as m
 from apps.api.db import transaction
 from apps.api.main import create_app
+from apps.api.services import published_changes
 from apps.api.services.read_projection_warming import warm_all, warm_process
-from apps.worker import main as worker, score_check
+from apps.worker import email_delivery, main as worker, score_check
+from apps.worker.metrics_server import refresh_worker_gauges
 from apps.worker.orderly_stop import OrderlyStop
 from packages.contracts.tenancy import JOB_PAYLOADS
 from packages.domain import cp_sat
 from packages.domain.solver_control import Cancelled
+from packages.domain.time import aware
 from . import test_catalogue_proof_jobs_rc12 as proof, test_generation_sequence as sequence, test_score_check_ai as reading
-from .background_readers import READERS, opens_the_database, watched
+from .background_readers import READERS, guard_published_rotas, opens_the_database, watched
+from .clock_support import freeze_clock
+from .governance_support import transition
 from .test_current_label_in_answers import start_job
 from .test_postgres_roles import runtime  # noqa: F401 (the worker's own connection)
+from .test_open_offer_continuation import change_published_by_a_person, give
 from .test_staff_swaps import _build_source_pair
+from .test_email_delivery import configuration, queued, source
 
 
 def test_every_background_reader_is_listed():
@@ -62,6 +69,20 @@ def work(h, engine):
 
 
 @pytest.mark.postgres
+def test_metrics_scrape_counts_work_with_the_worker_role(h, runtime):  # noqa: F811
+    queue(h, 'validation')
+    with transaction(h.app.state.engine, write=True) as db:
+        db.add(m.Outbox(department_id=h.seed['department_id'], kind='email', state='retry',
+                        event_key='synthetic-metrics-retry', payload={}))
+    with watched(runtime.worker_engine) as seen:
+        refresh_worker_gauges(runtime.worker_engine, worker.WORKER_ID)
+    seen.check('metrics scrape')
+    output = metrics.REGISTRY.render().splitlines()
+    assert 'worker_queue_depth{queue="jobs"} 1' in output
+    assert 'worker_delivery_backlog{channel="email",state="retry"} 1' in output
+
+
+@pytest.mark.postgres
 def test_a_run_names_its_organisation_first(h, runtime, monkeypatch):  # noqa: F811
     """A run that meets a conflict, its follow-up that shows a schedule with gaps, and one that breaks off."""
     engine = runtime.worker_engine
@@ -69,6 +90,8 @@ def test_a_run_names_its_organisation_first(h, runtime, monkeypatch):  # noqa: F
     def generate(draft, **options):
         h.command('coordinator', 'job.create', {'workspace_id': draft, 'kind': 'generation', **options},
                   revision=h.detail(draft)['workspace']['revision'])
+    real_generate = cp_sat.generate
+    monkeypatch.setattr(cp_sat, 'generate', lambda *args, **kwargs: real_generate(*args, **{**kwargs, 'deterministic': True}))
     with watched(engine) as seen:
         queue(h, 'generation')
         work(h, engine)
@@ -168,3 +191,85 @@ def test_starting_up_names_an_organisation_first(h, runtime):  # noqa: F811
         warm_process(runtime.worker_engine)
         assert warm_all(runtime.worker_engine, settings=h.settings) == 1
     seen.check('start')
+
+
+@pytest.mark.postgres
+def test_email_recovery_names_its_organisation_first(h, runtime, monkeypatch):  # noqa: F811
+    """Email recovery and the result-store probe run under the worker's organisation-bound login."""
+    configuration(h)
+    _, parent = source(h)
+    assert queued(h, parent) == 1
+    with transaction(h.app.state.engine) as db:
+        outbox_id = db.scalar(select(m.EmailDelivery.outbox_id).where(m.EmailDelivery.department_id == h.seed['department_id']))
+    monkeypatch.setattr(email_delivery, 'dispatch', lambda *args, **kwargs: set())
+    with watched(runtime.worker_engine) as seen:
+        assert worker.database_answers(runtime.worker_engine)
+        assert worker.departments_with_email(runtime.worker_engine)
+        email_delivery._after_fault(runtime.worker_engine, outbox_id, RuntimeError('synthetic'))
+        with transaction(h.app.state.engine, write=True) as db:
+            db.get(m.Outbox, outbox_id).next_attempt_at = m.now()
+        taken = []
+        fence, asked = [], []
+        email_delivery._dispatch_one(runtime.worker_engine, h.settings, h.seed['department_id'], fence, asked, taken)
+    seen.check('email recovery')
+    assert taken == [(outbox_id, h.seed['organisation_id'])]
+
+
+def agreed_give_away(h, monkeypatch):
+    """The first person's duty for the second one, agreed and in review, and the duty of a third person."""
+    day_before = m.now() - timedelta(days=1)  # an offer runs for a day and has to end before the duty begins
+    freeze_clock(monkeypatch, lambda: day_before)
+    publication, first, _, source = _build_source_pair(h, third=True)
+    row = give(h, publication, first, recipient=h.seed['people'][1])
+    row = transition(h, transition(h, row, 'accept', 'staff_two')['swap'], 'confirm')['swap']
+    assert row['status'] == 'reviewing'
+    duties = sorted(source['shifts'], key=lambda shift: shift['start'])
+    return publication, row, duties
+
+
+@pytest.mark.postgres
+def test_an_agreed_swap_is_carried_on_and_watched_in_its_organisation(h, runtime, monkeypatch):  # noqa: F811
+    """The worker's own login checks it, prepares its change again and reminds its approver."""
+    engine = runtime.worker_engine
+    publication, row, duties = agreed_give_away(h, monkeypatch)
+    work(h, engine)
+    change_published_by_a_person(h, publication, duties[2]['participants'][0]['id'], person_id=h.seed['people'][0])
+    soon = aware(duties[0]['start']) - timedelta(hours=1)
+    guard_published_rotas(h.app.state.engine)
+    with watched(engine) as seen:
+        work(h, engine)
+        freeze_clock(monkeypatch, lambda: soon)
+        worker._agreed_swaps_watched.pop(engine, None)
+        assert worker.watch_agreed_swaps(engine) == 1
+    seen.check('agreed swaps')
+    with transaction(h.app.state.engine) as db:
+        again = db.scalar(select(m.SwapRequest).where(m.SwapRequest.reopened_from_id == row['id']))
+        assert again.status == 'reviewing' and db.get(m.Workspace, again.workspace_id).status == 'submitted'
+
+
+@pytest.mark.postgres
+def test_swaps_that_ended_earlier_are_told_in_their_organisation(h, runtime, monkeypatch):  # noqa: F811
+    engine = runtime.worker_engine
+    publication, _, duties = agreed_give_away(h, monkeypatch)
+    with monkeypatch.context() as earlier:
+        earlier.setattr(published_changes, 'continue_swaps', lambda *_args: None)
+        change_published_by_a_person(h, publication, duties[2]['participants'][0]['id'], person_id=h.seed['people'][0])
+    guard_published_rotas(h.app.state.engine)
+    with watched(engine) as seen:
+        worker._ended_earlier_due[engine] = 0
+        assert worker.tell_swaps_ended_earlier(engine) == 2
+    seen.check('swaps ended earlier')
+
+
+@pytest.mark.postgres
+def test_published_limit_notices_are_checked_in_their_organisation(h, runtime, monkeypatch):  # noqa: F811
+    from .test_published_limit_notices import IN_FORCE_NOW, publish_broken
+
+    engine = runtime.worker_engine
+    freeze_clock(monkeypatch, lambda: IN_FORCE_NOW)
+    publish_broken(h, monkeypatch, 'new rank')
+    guard_published_rotas(h.app.state.engine)
+    with watched(engine) as seen:
+        worker._published_limit_notices_due[engine] = 0
+        assert worker.tell_published_limit_notices(engine) == 1
+    seen.check('published limit notices')

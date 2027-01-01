@@ -78,13 +78,14 @@ def test_absence_closure_schema_and_v2_catalogue_authoring(h):
 
     defaults = s.AbsenceClosurePolicy(kind='absence_closure')
     assert (defaults.allow_closure, defaults.auto_close,
-            defaults.exclude_from_workload_targets, defaults.block_when_mandatory_cover_affected) == (
-        True, False, True, True)
+            defaults.exclude_from_workload_targets, defaults.block_when_mandatory_cover_affected,
+            defaults.mandatory_cover_block_scope) == (True, False, True, True, 'external_only')
 
     entry = V2_CATALOGUE_BY_ID['absence_closure']
     assert entry['authorable'] is True
     assert set(entry['line_settings']['absence_closure']) == {
-        'allow_closure', 'auto_close', 'exclude_from_workload_targets', 'block_when_mandatory_cover_affected'
+        'allow_closure', 'auto_close', 'exclude_from_workload_targets', 'block_when_mandatory_cover_affected',
+        'mandatory_cover_block_scope'
     }
 
     # Propose and activate via the v2 rule catalogue endpoint (scoped by where + effective dates).
@@ -317,6 +318,7 @@ def test_opt_in_auto_closure_reconcile_undo_reopen_mandatory_cover_gate_and_draf
         auto_close=True,
         exclude_from_workload_targets=True,
         block_when_mandatory_cover_affected=True,
+        mandatory_cover_block_scope='all_mandatory',
     )
 
     before_changes = changes(h, w)
@@ -442,6 +444,37 @@ def test_series_expand_auto_closes_when_opt_in_policy_already_active(h):
     assert shift['auto_closed'] is True
     assert shift['closure_policy_id'] == auto_policy['id']
     assert shift['closure_source_absences'][0]['person_id'] == one
+
+
+def test_closure_scope_ignores_own_staffing_and_companion_cover_but_keeps_bundled_series_open(h):
+    one, two, _ = h.seed['people']
+    auto_policy = _absence_policy(h, allow_closure=True, auto_close=True,
+                                  block_when_mandatory_cover_affected=True)
+    h.policy({'kind': 'minimum_cover', 'minimum': 1, 'when_person_ids': [one]},
+             scope={'service_ids': [h.seed['services'][0]]})
+
+    solo = _series_with_type(h, 'Solo clinician clinic', 1, [one], 0)
+    away_all_week(h, one)
+    solo_workspace = materialise(h, solo, h.workspace())
+    [solo_shift] = h.detail(solo_workspace)['shifts']
+    assert solo_shift['cancelled'] is True
+    assert solo_shift['auto_closed'] is True
+
+    bundled = _series_with_type(h, 'Bundled clinician clinic', 0, [one, two], 0)
+    w = materialise(h, bundled, h.workspace())
+    [open_shift] = h.detail(w)['shifts']
+    assert open_shift['cancelled'] is False
+
+    away_all_week(h, two)
+    reconciled = h.command('coordinator', 'workspace.reconcile_closures', {
+        'workspace_id': w['id'],
+    }, target=w['id'], revision=w['revision'])
+    [closed_shift] = h.detail(reconciled['workspace'])['shifts']
+    assert closed_shift['cancelled'] is True
+    assert closed_shift['auto_closed'] is True
+    assert closed_shift['closure_policy_id'] == auto_policy['id']
+    assert not any(f['code'] == 'RESOURCE_CAPACITY' and f.get('shift_id') == closed_shift['id']
+                   for f in reconciled['workspace']['validation']['findings'])
 
 
 def test_workload_target_exclusion_toggle_in_quotas_and_fairness(h):
@@ -576,3 +609,81 @@ def test_distinction_between_closures_coverage_gaps_covered_usual_absences_and_c
     assert by_id[closed_id][status_col] == 'Cancelled'
     assert by_id[gap_id][status_col] == 'Unassigned'
     assert by_id[wed_shift['id']][coverage_col] == 'Covered usual absence'
+
+
+def test_supervised_auto_closure_preview_reconcile_and_generation_agree(h):
+    from tests.test_apply_keeps_typed_reason import supervised
+
+    _, usual, backup, typ = supervised(h, minimum=1)
+    away_all_week(h, usual)
+    session = _series_with_type(h, 'Supervised Monday', 0, [usual], 0, type_id=typ,
+                                usual_assignees_fixed=False)
+    w = materialise(h, session, h.workspace())
+    _absence_policy(h, auto_close=True)
+    url = f"/api/workspaces/{w['id']}/closure-proposal?starts_on=2026-10-05&ends_on=2026-10-06"
+    before = changes(h, w)
+    [kept] = h.get('coordinator', url)['sessions']
+    assert not kept['auto_close_eligible'] and kept['auto_close_blocker'] == 'alternate_supervisor'
+    result = h.command('coordinator', 'workspace.reconcile_closures', {'workspace_id': w['id']},
+                       target=w['id'], revision=w['revision'])
+    assert result['closed_shift_ids'] == [] and changes(h, w) == before
+
+    away_all_week(h, backup)
+    h.policy({'kind': 'minimum_cover', 'minimum': 1},
+             scope={'category_ids': [h.seed['trainee_category']], 'service_ids': [h.seed['services'][0]]})
+    [ready] = h.get('coordinator', url)['sessions']
+    assert ready['auto_close_eligible'] and ready['shift_id'] == kept['shift_id']
+    assert changes(h, w) == before
+    job = h.command('coordinator', 'job.create', {'workspace_id': w['id'], 'kind': 'generation'},
+                    revision=w['revision'])
+    assert job['auto_closed_shift_ids'] == [ready['shift_id']]
+    [closed] = h.detail(w)['shifts']
+    assert closed['auto_closed'] and closed['cancelled'] and not closed['participants']
+
+
+@pytest.mark.parametrize('keep_open', [False, True])
+def test_pre_generation_closure_respects_selection_and_never_expands_an_empty_result(h, keep_open):
+    usual = h.seed['people'][0]
+    typ = _zero_min_type(h)
+    away_all_week(h, usual)
+    w = h.workspace()
+    for weekday in (0, 1):
+        w = materialise(h, _series_with_type(h, f'Optional {weekday}', weekday, [usual], 0, type_id=typ), w)
+    selected, untouched = h.detail(w)['shifts']
+    remaining = h.shift(w, '2026-10-07T08:00:00+02:00', '2026-10-07T12:00:00+02:00', people=[], typ=typ)
+    w = remaining['workspace']
+    _absence_policy(h, auto_close=True)
+    ids = [selected['id'], remaining['shift_id']] if keep_open else [selected['id']]
+    reply = h.command('coordinator', 'job.create', {
+        'workspace_id': w['id'], 'kind': 'generation', 'session_ids': ids,
+    }, revision=w['revision'], status=200 if keep_open else 422)
+    by_id = {s['id']: s for s in h.detail(w)['shifts']}
+    assert by_id[untouched['id']] == untouched
+    assert not by_id[remaining['shift_id']]['cancelled']
+    with transaction(h.app.state.engine) as db:
+        if keep_open:
+            assert reply['auto_closed_shift_ids'] == [selected['id']]
+            assert by_id[selected['id']]['cancelled']
+            snap = db.get(m.Job, reply['job']['id']).input_snapshot
+            assert snap['generation_session_ids'] == [remaining['shift_id']]
+            assert snap['generation_request']['session_ids'] == snap['generation_session_ids']
+        else:
+            assert reply['error']['code'] == 'INVALID_SCOPE'
+            assert by_id[selected['id']] == selected
+            assert db.scalar(select(m.Job.id).where(m.Job.workspace_id == w['id'], m.Job.kind == 'generation')) is None
+
+
+def test_pre_generation_rechecks_the_population_after_closure(h):
+    usual = h.seed['people'][0]
+    typ = _zero_min_type(h)
+    away_all_week(h, usual)
+    w = materialise(h, _series_with_type(h, 'Optional Monday', 0, [usual], 0, type_id=typ), h.workspace())
+    _absence_policy(h, auto_close=True)
+    before = h.detail(w)['shifts']
+    reply = h.command('coordinator', 'job.create', {
+        'workspace_id': w['id'], 'kind': 'generation',
+        'generation_scope': {'conditions': {'conditions': [{'field': 'person_ids', 'values': [usual]}]}},
+    }, revision=w['revision'], status=422)
+    assert reply['error']['code'] == 'INVALID_SCOPE'
+    assert 'No people match' in reply['error']['message']
+    assert h.detail(w)['shifts'] == before

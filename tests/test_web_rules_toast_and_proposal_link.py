@@ -48,15 +48,15 @@ def test_toast_tray_and_rules_scroll_clearance_css_rules():
         'scroll-padding-bottom:var(--toast-clearance,var(--space-0))}'
     ) in CSS
     assert (
-        '#main.page-contained:not(:has(>div>div>:is(.rc-waiting,.rl-sec,.notice)))'
+        '#main.page-contained.has-lines-scroll:not(.has-contained-extra)'
         '>div>div>[data-table=rule-line-db]>.dt-body>.table-scroll{'
         'min-height:0;max-height:none;'
         'padding-bottom:var(--toast-clearance,var(--space-0));'
         'scroll-padding-bottom:var(--toast-clearance,var(--space-0))}'
     ) in CSS
     assert (
-        '.page.page-contained:where(:has(>div>div>:is(.rc-waiting,.rl-sec,.notice)))'
-        ':where(:has(.rt,[data-table=rule-line-db])){'
+        '.page.page-contained:where(.has-contained-extra)'
+        ':where(.has-rt,.has-lines){'
         'padding-bottom:calc(var(--space-10) + var(--toast-clearance,var(--space-0)))}'
     ) in CSS
     assert 'var(--toast-clearance,0px)' in CSS
@@ -124,7 +124,7 @@ function runCase({innerWidth, innerHeight, phone, inDialog, footer, legends, pan
   const children = Array.from({length: toasts}, () => makeBox({rect: {top: 0, bottom: 56, left: 0, right: 400, height: 56}}));
   const tray = makeBox({rect: {top: 0, bottom: trayHeight, left: 0, right: 400, height: trayHeight}, parent: host, children});
   stackToasts(tray);
-  return { tray: tray.style.dump(), clearance: rootStyle.getPropertyValue('--toast-clearance') };
+  return { tray: tray.style.dump(), clearance: rootStyle.getPropertyValue('scroll-padding-bottom').replace(/^calc\(var\(--scroll-pad-bottom\) \+ (.*)\)$/, '$1') };
 }
 
 const desktopRules = runCase({

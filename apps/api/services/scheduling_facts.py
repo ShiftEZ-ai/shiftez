@@ -5,7 +5,7 @@ from typing import get_args
 from sqlalchemy import false, or_, select
 from packages.contracts import schemas as s
 from packages.domain.conditions import absolute_values, active_rules, check_definition_count_budget, with_tags, scope_applies
-from packages.domain.rule_lines import (counting_attention, expand, fact_policy, fair_share_goal_settings,
+from packages.domain.rule_lines import (ambiguous_counts, counting_attention, expand, fact_policy, fair_share_goal_settings,
                                         weakens_scheduling_fact_safety)
 from packages.domain.rule_serialization import stored_definition
 from packages.domain.solver_rules import definition_issues
@@ -227,7 +227,8 @@ def propose(db, actor, command):
     kinds, _ = _family(command)
     value = s.SchedulingFactInput.model_validate(command.payload)
     require(not s.duty_relative_dates(value.line), 'DUTY_RELATIVE_DATE', s.DUTY_RELATIVE_REASON, 422)
-    from .rule_catalogue import _block_start, already_ended, keep_overtime_pins, with_blocks
+    from packages.domain.rule_lines import with_blocks
+    from .rule_catalogue import _block_start, already_ended, keep_overtime_pins
     given, today = value.line.model_dump(mode='json', exclude_unset=True), independence.today(db, actor.department_id)
     first, _ = _block_start(None, {'id': value.catalogue_id, 'settings': {}, 'catalogue_version': value.catalogue_version}, given, today)
     [line] = with_blocks(value.catalogue_id, {}, [given], today, value.catalogue_version, first)
@@ -271,6 +272,13 @@ def propose(db, actor, command):
     if inherited_default:
         require(value.on, "FACT_SOURCE_DEFAULT", "This fact retains an inherited rule default; change its reviewed source rule before disabling it")
         value.line.source_default = s.RuleLine.model_validate(inherited_default)
+    from packages.contracts.rule_catalogue import counting_change, counting_conflict
+    rule, own = {"id": value.catalogue_id, "catalogue_version": value.catalogue_version}, value.line.model_dump(mode="json")
+    ambiguous = counting_conflict(rule, own)
+    require(ambiguous is None, "AMBIGUOUS_COUNT", ambiguous or "", 422)
+    changed = counting_change({"id": previous.data["catalogue_id"], "catalogue_version": previous.data.get("catalogue_version", 2)},
+                              previous.data["line"], rule, own) if previous else None
+    require(changed is None, "COUNTING_MODE_CHANGE", changed or "", 422)
     ended = already_ended(given, line, today)
     require(ended is None, 'LIMIT_ALREADY_ENDED', ended or '', 422)
     require_available_proposal(db, actor, value, previous)
@@ -660,7 +668,8 @@ def read_person_facts(db, actor, person_id, on=None):
     from packages.contracts.rule_catalogue import workload_fields
     for row in rows:
         if row['status'] in ('active', 'proposed') and row.get('on', True):
-            row['counting_attention'] = counting_attention(fact_policy(row))
+            policy = fact_policy(row)
+            row['counting_attention'] = [*counting_attention(policy), *ambiguous_counts(policy)]
         if row["data"]["catalogue_id"] == "workload_limit":
             line = row["data"]["line"]
             row["data"] = {**row["data"], "line": {**line, **workload_fields(
@@ -669,7 +678,6 @@ def read_person_facts(db, actor, person_id, on=None):
     if isinstance(day, str):
         day = date.fromisoformat(day)
     data, a, b = people_data(db, actor, day)
-    data.update(scheduling_inputs(db, [actor.department_id]))
     data["policies"] = [record(r) for r in db.scalars(select(m.Policy).where(
         m.Policy.department_id == actor.department_id))
         if not r.definition.get("workspace_id")]

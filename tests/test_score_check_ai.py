@@ -672,3 +672,44 @@ def test_provider_http_contract_receipts_and_logs_keep_keys_private(h, monkeypat
         assert SECRET not in json.dumps([r.result for r in receipts])
         assert SECRET not in json.dumps([e.detail for e in events])
     assert SECRET not in caplog.text
+
+
+def test_a_file_waits_unread_while_its_organisation_is_paused(h):
+    queued_file(h)
+
+    def pause(paused_at):
+        with transaction(h.app.state.engine, write=True) as db:
+            db.get(m.Organisation, h.seed['organisation_id']).paused_at = paused_at
+
+    pause(m.now())
+    assert worker.score_check_pending(h.app.state.engine) is None
+    with transaction(h.app.state.engine, write=True) as db:
+        assert worker.claim_job(db, h.seed['organisation_id']) is None  # paused after the look
+    pause(None)
+    assert worker.score_check_pending(h.app.state.engine) == h.seed['organisation_id']
+
+
+def test_ai_quota_rechecked_before_worker_claim_and_next_connection_test(h):
+    from .test_billing_plans import choose, save_plan
+
+    saved = profile(h, enabled=True)
+    enable(h)
+
+    def queue():
+        return command(h, 'ai_provider.test', {'reason': 'Quota test'}, saved['id'], saved['revision'])['job']
+
+    first = queue()
+    with transaction(h.app.state.engine, write=True) as db:
+        db.get(m.ScoreCheckExtractionJob, first['id']).state = 'completed'
+    second = queue()
+    choose(h, save_plan(h, limits={'ai_jobs': 1}), trial=True)
+    with transaction(h.app.state.engine, write=True) as db:
+        claim = worker.claim_job(db, h.seed['organisation_id'])
+        assert claim['failure_log'] == {'job_id': second['id'], 'error_code': 'ENTITLEMENT_QUOTA_EXCEEDED'}
+        assert db.get(m.ScoreCheckExtractionJob, second['id']).state == 'failed'
+        assert db.scalar(select(m.AiCall.id)) is None
+    with pytest.raises(Problem) as denied:
+        queue()
+    assert (denied.value.status, denied.value.code) == (429, 'ENTITLEMENT_QUOTA_EXCEEDED')
+    assert denied.value.details['used'] == 1
+    assert h.get('billing', '/api/billing/usage')['by_kind_status'] == {'score_check': {'completed': 1}}

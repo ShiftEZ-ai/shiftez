@@ -52,7 +52,7 @@ def propose(db, actor, duty, value, reason):
     require(not _current(latest, duty), 'PROPOSAL_WAITING',
             'A staffing change for this duty type is already waiting for approval. Review or decline it in Rules.', 409)
     entry = _append(db, actor, duty, latest, reason, {'status': 'proposed', 'source_revision': duty.revision,
-        'proposer': independence.person_key(db, actor.identity_id), 'value': value.model_dump(mode='json')})
+        'proposer': independence.person_key(db, actor.identity_id), 'value': value})
     proposal = _summary(entry)
     return {'record': record(duty), 'staffing_proposal': proposal, 'affected_count': 0,
             'undo': {'kind': 'policy.decline', 'target_id': entry.id, 'expected_revision': entry.object_revision,

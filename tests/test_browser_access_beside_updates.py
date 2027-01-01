@@ -16,7 +16,7 @@ from .test_browser_session_address import FRAMES
 
 pytestmark = pytest.mark.browser
 HOLDS = ['unconfirmed', 'saving', 'checking', 'manual-check', 'whole-loading', 'redraw', 'press']  # dom.ts STEP_HOLD_PRIORITY
-HOLD_STEP = """async reasons => {const {addStepHold} = await import(document.querySelector('script[type=module]').src.replace(/app\\.js.*$/, 'dom.js'));
+HOLD_STEP = """async reasons => {const {addStepHold} = await import(document.querySelector('script[type=module]').src.replace(/[^/]*$/, 'dom.js'));
     for (const reason of reasons) addStepHold(document.querySelector('.rota-decisions [data-rota-step]'), reason, {why: 'Waits: ' + reason, shown: true});}"""
 
 
@@ -155,7 +155,7 @@ def test_an_unconfirmed_save_is_still_said_and_checked_after_a_lost_role(browser
     reader = Reader(browser, live_server, h, 'staff', 'coordinator', 'approver')
     page = reader.page
     w = draft(h, page)
-    page.evaluate("""async id => {const {beginSaveHold} = await import(document.querySelector('script[type=module]').src.replace(/app\\.js.*$/, 'api.js'));
+    page.evaluate("""async id => {const {beginSaveHold} = await import(document.querySelector('script[type=module]').src.replace(/[^/]*$/, 'api.js'));
         beginSaveHold('shift.update', [id]).unconfirm();}""", w['id'])
     check = page.locator('.planner-bar .check-rota-btn')
     expect(check).to_be_visible()

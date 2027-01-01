@@ -36,11 +36,17 @@ from .test_browser_ux_audit_b2 import pin_schedule_changes
 pytestmark = pytest.mark.browser
 
 
+def whole(preview):
+    """Page 1 is shown at once and the others join it: wait until all are there, for a test that counts or reads them."""
+    expect(preview.locator('.export-page').first).to_be_visible()
+    expect(preview).not_to_have_attribute('aria-busy', 'true')
+
+
 def open_export(page):
     planner_tool(page, 'Export…')
     dialog = page.get_by_role('dialog', name='Print or export', exact=True)
     preview = dialog.get_by_role('img', name='Preview of the pages', exact=True)
-    expect(preview.locator('.export-page').first).to_be_visible()
+    whole(preview)
     return dialog, preview
 
 
@@ -147,9 +153,14 @@ def test_export_pages_the_view_and_saves_pdf_and_png(browser, live_server, h, tm
         # The settings stay for the session: the next dialog opens with them.
         dialog, preview = open_export(page)
         expect(dialog.get_by_label('Paper', exact=True)).to_have_value('a3')
-        # PNG: one image per page; only a single-page document completes the dialog.
+        # PNG: one image for a single page, or every page as one ZIP by default when there are several pages.
         dialog.get_by_role('radiogroup', name='Format').get_by_role('radio', name='Image (PNG)', exact=True).click()
+        expect(dialog.get_by_role('status')).to_contain_text(' px')
         page_count = preview.locator('.export-page').count()
+        if page_count > 1:
+            expect(dialog.get_by_label('Page to save', exact=True)).to_have_value('all')
+            expect(dialog.get_by_role('button', name='Save images (.zip)', exact=True)).to_be_enabled()
+            dialog.get_by_label('Page to save', exact=True).select_option('1')
         with page.expect_download() as download:
             dialog.get_by_role('button', name='Save PNG', exact=True).click()
         assert download.value.suggested_filename.endswith('.png')
@@ -2237,8 +2248,8 @@ def test_making_images_progress_and_cancel_produces_zero_downloads(browser, live
         expect(preview.locator('.export-page')).to_have_count(2)
         dialog.get_by_role('radiogroup', name='Format').get_by_role('radio', name='Image (PNG)', exact=True).click()
         dialog.get_by_role('radiogroup', name='Image quality').get_by_role('radio', name=s.PRINT_IMAGE_DPI[96], exact=True).click()
-        dialog.get_by_label('Page to save', exact=True).select_option('all')
-        dialog.get_by_role('button', name='Save PNG', exact=True).click()
+        expect(dialog.get_by_label('Page to save', exact=True)).to_have_value('all')
+        dialog.get_by_role('button', name='Save images (.zip)', exact=True).click()
         # Single cancellable progress line tracks each page ("Making images · i of N").
         page.wait_for_function('() => window.__pngHold.length === 1')
         expect(dialog.get_by_role('status')).to_have_text('Making images · 1 of 2')

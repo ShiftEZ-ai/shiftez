@@ -23,11 +23,14 @@ BOTH = pytest.mark.parametrize("h", ["sqlite", pytest.param("postgresql", marks=
 # The approved live input contract (issue 195, Q7) and the live safety overlay. Each live family says why.
 LIVE_BY_NATURE = {
     "people": "person facts", "memberships": "rank memberships", "eligibilities": "clinic eligibility",
-    "grants": "skill grants", "programme_memberships": "programme memberships", "mentorships": "mentorships",
-    "rotations": "rotations", "closures": "operational closures", "scheduling_facts": "scheduling facts",
+    "grants": "skill grants", "rotation_type_service_grants": "rotation-scoped service grants",
+    "programme_memberships": "programme memberships", "mentorships": "mentorships",
+    "rotations": "rotations", "closures": "operational closures",
+    "capacity_slot_absence_closures": "one rota's closed capacity slots, read with its own sessions", "scheduling_facts": "scheduling facts",
     "type_lead_ownership": "lead ownership", "programme_calendar_entries": "protected-time facts source",
     "workspaces": "other rotas", "planning_group_versions": "other rotas' planning groups",
     "organisation": "organisation identity", "department_ids": "organisation identity",
+    "organisation_compliance_floors": "organisation compliance floors",
     "publications": "publications", "staff_wishes": "wishes", "wish_overrides": "wishes",
     "rotation_attachments": "rotations", "fairness_ledger": "fairness ledger", "wish_ledger": "wish ledger",
     "availability": "leave", "requests": "leave and other requests", "availability_patterns": "weekly unavailability",
@@ -45,7 +48,7 @@ EXPECTED_V2_CONFIGURED = {
 EXPECTED_V2_STORED = {
     **EXPECTED_V2_CONFIGURED, "organisation": dict, "department_ids": list, "people": dict,
     **dict.fromkeys(("closures", "eligibilities", "grants", "memberships", "mentorships", "programme_memberships",
-                     "rotations", "scheduling_facts", "type_lead_ownership"), list),
+                     "rotation_type_service_grants", "rotations", "scheduling_facts", "type_lead_ownership"), list),
 }
 # Issue 195 gave catalogue conversions a payload key of their own after the format was fixed.
 EXPECTED_V2_LATER = {"catalogue_conversions": list}
@@ -492,18 +495,19 @@ _LIVE_PERSON_FACTS = {"_person_rows", "_safety_person_tags"}
 APPROVED_SIDE_EFFECTS = {
     "categories": {"_duty_categories", "_current_safety_scope_inputs"},
     "capabilities": {"_duty_capabilities", "_current_safety_scope_inputs"},
-    "locations": {"_current_locations", "_live_validity_changes", "_current_safety_scope_inputs"},
+    "locations": {"_current_locations", "_duty_places", "_live_validity_changes", "_current_safety_scope_inputs"},
     "location_types": {"_live_validity_changes"},
     "services": {"_live_validity_changes", "_current_safety_scope_inputs"},
     "types": {"_live_validity_changes", "_current_safety_scope_inputs"},
-    "resource_pools": {"_live_validity_changes"},
-    "programmes": {"_current_safety_scope_inputs"},
+    "resource_pools": {"_duty_places", "_live_validity_changes"},
+    "programmes": {"_duty_programmes", "_current_safety_scope_inputs"},
     "cohorts": {"_current_safety_scope_inputs"},
     "rotation_types": {"_current_safety_scope_inputs"},
     "date_sets": {"_current_safety_scope_inputs"},
     "tags": {"_current_safety_scope_inputs", "_safety_person_tags"},
     # Current mandatory and safety rules join the draft's captured rules; exceptions to other rules are live.
-    "policies": {"policies", *_STALENESS},
+    # The draft names the captured rules that were replaced since, as Submit no longer reads their ordinary limits.
+    "policies": {"policies", "_older_rules", *_STALENESS},
     "exceptions": {"exceptions", *_STALENESS},
     "source_bindings": _STALENESS,
     "policy_seed_lines": _STALENESS,

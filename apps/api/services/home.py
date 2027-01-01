@@ -22,7 +22,7 @@ from packages.domain.time import aware
 from packages.domain.finding_causes import DUTIES_DURING_APPROVED_LEAVE
 from . import audit_log, availability, independence, reviews, schedule, scheduling_facts, published_operational
 from .independence import person_key, my_actions, active_permissions
-from .common import neutral_rota_name, rota_names
+from .common import neutral_rota_names, rota_names
 from .conditional_reads import EMPTY_ROW_REVISION_STAMP, row_revision_stamp
 from apps.api.settings import Settings
 from packages.domain.input_manifest import digest
@@ -55,7 +55,7 @@ def _recent_change_groups(db, scope, limit):
 _HOME_CACHE: OrderedDict[tuple, dict] = OrderedDict()
 _HOME_CACHE_LOCK = Lock()
 _HOME_CACHE_LIMIT = 128
-_HOME_PROJECTION_VERSION = 25
+_HOME_PROJECTION_VERSION = 27
 
 
 def _pending_acknowledgements(actor, today):
@@ -174,10 +174,94 @@ def expiring_credentials(db, actor):
                        for kind, item_id, end, size, person_id, _ in rows]}
 
 
+def _home_scalar_counts(db, actor, dept, today, now, pending_requests, review_workspace_id,
+                        has_pending_acknowledgements, approval_context):
+    """Run every independent Home scalar COUNT(*) in one SQL statement."""
+    can, P, I, E = actor.permits, m.Person, m.Identity, m.AuditEvent
+    from .support_access import waiting_count
+
+    def count_sq(cls, *where):
+        return select(func.count()).select_from(cls).where(cls.department_id == dept, *where).scalar_subquery()
+
+    counts = {}
+    if can("coordinator", "approver", "programme_lead", "auditor"):
+        counts["rotas"] = count_sq(m.Workspace, m.Workspace.archived_at.is_(None))
+    counts["waiting"] = select(func.count()).select_from(pending_requests.subquery()).scalar_subquery()
+    if can(*PERMISSIONS["support.decide"]):
+        counts["support_waiting"] = waiting_count(actor)
+    aux = {}
+    if can("approver"):
+        pending_facts = scheduling_facts.pending_query(db, actor, decidable=True)
+        counts["waiting_facts"] = select(func.count()).select_from(pending_facts.subquery()).scalar_subquery()
+        Po, Pe = m.Policy, m.PolicyException
+        self_actions = my_actions(db, actor, context=approval_context)
+        my_ids = ({actor.identity_id, *(db.scalars(select(I.id).where(I.person_id == actor.person_id)) if actor.person_id else ())}
+                  if 'rule.activate' not in self_actions else ())
+        policy_others = (Po.status == "proposed", *(() if 'rule.activate' in self_actions else (Po.created_by.not_in(my_ids),)))
+        counts["proposed_rules"] = count_sq(Po, *policy_others)
+        exc_where = (Pe.department_id == dept, Pe.status == "proposed",
+                     *(() if 'exception.approve' in self_actions else (independence.subject_independent(
+                         db, actor, (Pe.person_id,), Pe.created_by, sql=True),)))
+        counts["proposed_exceptions"] = count_sq(Pe, *exc_where[1:])
+        aux.update(pending_facts=pending_facts, policy_others=policy_others, exc_where=exc_where)
+    if can("coordinator"):
+        AP, Sw = m.AvailabilityPattern, m.SwapRequest
+        from . import swaps
+        counts["patterns"] = count_sq(AP, AP.status == "proposed", availability.decision_scope(db, actor, AP, approval_context=approval_context))
+        agreed = (Sw.status.in_(swaps.AGREED_STATES), swaps.live_until_clause() > now, Sw.publication_id.in_(schedule.current_ids(db, dept)),
+                  *((or_(Sw.workspace_id.is_(None), Sw.workspace_id != review_workspace_id),) if review_workspace_id else ()))
+        counts["swaps_to_apply"] = count_sq(Sw, *agreed)
+        aux["agreed_swaps"] = agreed
+    if actor.person_id:
+        Sw = m.SwapRequest
+        for_me = (Sw.expires_at > now, Sw.publication_id.in_(schedule.current_ids(db, dept)),
+                  or_(and_(Sw.status == "offered", Sw.recipient_person_id == actor.person_id),
+                      and_(Sw.status == "counteroffered", Sw.proposer_person_id == actor.person_id)))
+        counts["my_swaps"] = count_sq(Sw, *for_me)
+        aux["for_me_swaps"] = for_me
+    if has_pending_acknowledgements:
+        from . import audiences
+        ack = audiences.visible_content(db, actor, today, _pending_acknowledgements(actor, today))
+        counts["acknowledgements"] = select(func.count()).select_from(ack.subquery()).scalar_subquery()
+        aux["acknowledgements"] = ack
+    if can("admin", "credentialer"):
+        from .people import current_relationship, department_people_on
+        El = m.Eligibility
+        eligible = select(El.id).where(El.person_id == P.id, El.department_id == dept, *current_relationship(El, today)).exists()
+        counts["no_eligibility"] = select(func.count()).select_from(P).where(*department_people_on(actor, today), ~eligible).scalar_subquery()
+    if can("admin", "coordinator"):
+        from .people import current_rank_memberships, department_people_on
+        Cat = m.Category
+        has_rank = current_rank_memberships(dept, today).join(Cat, Cat.id == m.Membership.category_id).where(
+            Cat.department_id == dept, Cat.active.is_(True), Cat.starts_on <= today, Cat.ends_on.is_(None) | (Cat.ends_on > today)).exists()
+        counts["no_rank"] = select(func.count()).select_from(P).where(*department_people_on(actor, today), ~has_rank).scalar_subquery()
+    if can("admin"):
+        counts["no_hours"] = count_sq(m.Service, m.Service.active.is_(True), m.Service.calendar_id.is_(None))
+    if can(*PERMISSIONS["feedback.triage"]):
+        counts["feedback"] = count_sq(m.FeedbackReport, m.FeedbackReport.status == "new")
+    if can("programme_lead"):
+        Rot = m.Rotation
+        from .training import catalogue_scope
+        counts["rotations_soon"] = count_sq(Rot, or_(Rot.starts_on.between(today, today + timedelta(days=13)),
+            Rot.ends_on.between(today + timedelta(days=1), today + timedelta(days=14))), catalogue_scope(db, actor, "rotations", Rot))
+    if can(*PERMISSIONS["system.operations"]):
+        counts["failed_notifications"] = count_sq(m.Outbox, m.Outbox.state == "failed")
+        counts["failed_runs"] = count_sq(m.Job, m.Job.status == "failed", m.Job.completed_at > now - timedelta(days=1))
+    own_audit = () if can(*PERMISSIONS["audit.read"]) else (E.actor_id == actor.identity_id,)
+    counts["self_approved"] = count_sq(
+        E, E.created_at > now - timedelta(days=SELF_APPROVED_RECENT_DAYS), E.detail["self_approved"].as_string().is_not(None), *own_audit)
+    keys = list(counts)
+    return dict(zip(keys, db.execute(select(*(counts[k] for k in keys))).one())), aux
+
+
 def _home_uncached(db, actor, *, max_days, now, has_pending_acknowledgements):
-    org = db.get(m.Organisation, actor.organisation_id)
+    # Keep department and organisation alive on the call stack so downstream db.get() calls reuse the identity map.
+    department, org = db.execute(select(m.Department, m.Organisation)
+        .join(m.Organisation, m.Organisation.id == m.Department.organisation_id)
+        .where(m.Department.id == actor.department_id)).one()
+    zone = org.timezone
     review_expires_at = None
-    today = now.astimezone(ZoneInfo(org.timezone)).date()
+    today = now.astimezone(ZoneInfo(zone)).date()
     dept = actor.department_id
     can = actor.permits
     items = []
@@ -186,15 +270,14 @@ def _home_uncached(db, actor, *, max_days, now, has_pending_acknowledgements):
         if count:
             items.append((priority, {"key": key, "count": count, **extra}))
 
-    def count(cls, *where):
-        return db.scalar(select(func.count()).select_from(cls).where(cls.department_id == dept, *where)) or 0
-
+    # Load self-approval permissions once for all authority checks in this Home render.
+    approval_context = {'permissions': independence.active_permissions(db, dept, day=today), 'now': now}
+    shared_current_pubs = None
     rotas = None
     review_rotas = []
     review_workspace_id = None
     if can("coordinator", "approver", "programme_lead", "auditor"):
         W = m.Workspace
-        rotas = count(W, W.archived_at.is_(None))
         # Live rotas only (a handful); their stored check says what is left without loading any session.
         # Drafts near today; a rota waiting for review or publishing whatever its month (the Schedule offers it too).
         # ponytail: rotas left submitted or approved are read without a date bound; cap them if a department keeps dozens.
@@ -209,7 +292,9 @@ def _home_uncached(db, actor, *, max_days, now, has_pending_acknowledgements):
                                               and_(W.ends_on > near_since, W.starts_on < near_until)))
             .order_by(W.starts_on, W.id)))
         drafts = [w for w in live if w.status == "draft"]
-        names = rota_names(db, actor.roles, actor.person_id, {w.id: w.name for w in live})
+        amendment_labels = {w.id: w.name for w in live if w.base_publication_id is not None}
+        swap_names = rota_names(db, actor.roles, actor.person_id, amendment_labels) if amendment_labels else {}
+        names = {w.id: swap_names.get(w.id, w.name) for w in live}
         from .rota_summary import NO_CHECK_JOB, checking_workspaces
         checking = checking_workspaces(db, [w.id for w in live])
         from .workspace_reads import stored_checks
@@ -251,27 +336,37 @@ def _home_uncached(db, actor, *, max_days, now, has_pending_acknowledgements):
             for w in blocking:
                 add(10, "blocking", checked[w.id][1], **first([w]))
             A, S, R, P = m.Assignment, m.Shift, m.RequestRecord, m.Person
-            conflicts = availability.impact_duties(dept, R.start, R.end).join(R, R.person_id == A.person_id).where(
-                S.workspace_id.in_([w.id for w in drafts]), W.status == "draft", R.department_id == dept, R.status == "approved",
-                R.counts_as_unavailable.is_(True), R.end > now, A.end > now,
-                ~published_operational.amendment_duplicate(db, dept, now))
-            inactive_ids = inactive_series_shift_ids(db, select(S.id).where(S.workspace_id.in_([w.id for w in drafts]), S.end > now))
-            if inactive_ids:
-                conflicts = conflicts.where(S.id.not_in(inactive_ids))
-            n = db.scalar(conflicts.with_only_columns(func.count(A.id.distinct()))) or 0
+            if drafts:
+                conflict_filters = [S.workspace_id.in_([w.id for w in drafts]), W.status == "draft", R.department_id == dept,
+                                    R.status == "approved", R.counts_as_unavailable.is_(True), R.end > now, A.end > now]
+                if any(w.base_publication_id is not None for w in drafts):
+                    from packages.domain.overlap import overlap_dates
+                    shared_current_pubs = schedule.current_publications(db, [dept], overlap_dates(now, now, zone)[0], light=True)
+                    conflict_filters.append(~published_operational.amendment_duplicate(db, dept, now, pubs=shared_current_pubs, zone=zone))
+                # Draft duties never close through absence (D38) and impact_duties already excludes cancelled shifts.
+                conflicts = availability.impact_duties(dept, R.start, R.end).join(R, R.person_id == A.person_id).where(*conflict_filters)
+                n, archived = db.execute(conflicts.with_only_columns(func.count(A.id.distinct()), schedule.any_archived(dept))).one()
+                schedule.know_archived(db, dept, archived)
+            else:
+                n, conflicts = 0, None
+            samples = db.execute(
+                conflicts.with_only_columns(P.display_name, A.person_id, A.id, A.start, A.end, W.id.label("working_id"), W.name, S.id, func.min(R.id))
+                .join(P, P.id == A.person_id).group_by(A.id, P.display_name, A.start, A.end, W.id, W.name, S.id, S.start)
+                .order_by(S.start, A.id).limit(5)).all() if n else []
+            sample_names = neutral_rota_names(db, {row.working_id: row.name for row in samples})
             add(15, "leave_conflicts", n, classification=DUTIES_DURING_APPROVED_LEAVE, sample=[{
                 "person": person, "person_id": person_id, "assignment_id": assignment_id,
                 "start": aware(start).isoformat(), "end": aware(end).isoformat(),
-                "rota_id": rota_id, "rota_name": neutral_rota_name(rota_name), "shift_id": shift_id, "request_id": request_id,
-            } for person, person_id, assignment_id, start, end, rota_id, rota_name, shift_id, request_id in db.execute(
-                conflicts.with_only_columns(P.display_name, A.person_id, A.id, A.start, A.end, W.id, W.name, S.id, func.min(R.id))
-                .join(P, P.id == A.person_id).group_by(A.id, P.display_name, A.start, A.end, W.id, W.name, S.id, S.start)
-                .order_by(S.start, A.id).limit(5))] if n else [])
+                "rota_id": rota_id, "rota_name": sample_names[rota_id], "shift_id": shift_id, "request_id": request_id,
+            } for person, person_id, assignment_id, start, end, rota_id, rota_name, shift_id, request_id in samples])
             stale = [w for w in live if w.id in outdated]
             add(30, "resubmit", len(stale), **first(stale))
-            flags = schedule.flags(db, dept, live)
-            overlapping = [w for w in live if (flags.get(w.id) or {}).get("drafts") or (flags.get(w.id) or {}).get("publications")]
+            flags = schedule.flags(db, dept, live) if live else {}
+            overlapping = [w for w in live if any((flags.get(w.id) or {}).get(kind) for kind in ("drafts", "publications", "archived"))]
             add(35, "overlap", len(overlapping), **first(overlapping))
+            from .archive_effect import unanswered
+            archived = unanswered(db, actor)
+            add(67, "archived_worked", len(archived), sample=archived)
             ready = [w for w in drafts if checked[w.id][0] and not checked[w.id][1] and not checked[w.id][2] and checked[w.id][3]]
             add(70, "ready_to_submit", len(ready), **first(ready))
             unchecked = [w for w in drafts if not checked[w.id][0]]
@@ -280,7 +375,7 @@ def _home_uncached(db, actor, *, max_days, now, has_pending_acknowledgements):
             returned = [w for w in drafts if w.return_note]
             from .people import visible_identity_references
             returned_refs = visible_identity_references(
-                db, actor, [(w.return_note or {}).get("by") for w in returned[:2]], include_unaffiliated=True)
+                db, actor, [(w.return_note or {}).get("by") for w in returned[:2]], include_unaffiliated=True) if returned else {}
             add(12, "returned", len(returned), sample=[{
                 "rota_id": w.id, "rota_name": names[w.id],
                 "returned_at": (w.return_note or {}).get("at"),
@@ -294,13 +389,13 @@ def _home_uncached(db, actor, *, max_days, now, has_pending_acknowledgements):
             # Route seats and the shared independence predicate both govern actionable reviews.
             mine = []
             from apps.api.auth import held_roles
-            context = {'held': held_roles(db, actor.identity_id, actor.department_id),
-                       'permissions': active_permissions(db, actor.department_id), 'now': now}
+            if any(w.status == 'submitted' and w.id not in outdated for w in live):
+                approval_context['held'] = held_roles(db, actor.identity_id, actor.department_id, day=today)
             used_delegations = set()
             for w in live:
                 if w.status != 'submitted' or w.id in outdated:
                     continue
-                progress = reviews.viewer_progress(db, actor, w, stale_inputs=False, context=context)
+                progress = reviews.viewer_progress(db, actor, w, stale_inputs=False, context=approval_context)
                 if progress['can_decide']:
                     mine.append(w)
                     used_delegations.update(reviewer['delegation_id'] for step in progress['steps']
@@ -338,34 +433,36 @@ def _home_uncached(db, actor, *, max_days, now, has_pending_acknowledgements):
         # One approved absence already explains the operational overlap for its
         # session; keep one server-owned Home cause and Replace action.
         absence_sessions = absence.pop('session_filter')
-        operational = published_operational.home_attention(db, actor, exclude_sessions=absence_sessions)
+        operational = published_operational.home_attention(
+            db, actor, exclude_sessions=absence_sessions, pubs=shared_current_pubs, zone=zone)
         if operational:
             items.append((15, operational))
         items.append((15, absence))
     else:
-        operational = published_operational.home_attention(db, actor)
+        operational = published_operational.home_attention(db, actor, pubs=shared_current_pubs, zone=zone)
         if operational:
             items.append((15, operational))
 
-    P, I = m.Person, m.Identity
-    # Own decisions appear only with the same explicit permission enforced by the command.
-    my_ids = {actor.identity_id, *(db.scalars(select(I.id).where(I.person_id == actor.person_id)) if actor.person_id else ())}
-    R = m.RequestRecord
-    pending_requests = availability.pending_request_decisions(db, actor)
-    waiting = db.scalar(select(func.count()).select_from(pending_requests.subquery())) or 0
+    P, R, E = m.Person, m.RequestRecord, m.AuditEvent
+    pending_requests = availability.pending_request_decisions(db, actor, approval_context=approval_context)
+    vals, aux = _home_scalar_counts(db, actor, dept, today, now, pending_requests, review_workspace_id,
+                                    has_pending_acknowledgements, approval_context)
+    if "rotas" in vals:
+        rotas = vals["rotas"] or 0
+    waiting = vals.get("waiting") or 0
+    add(14, "support_requests", vals.get("support_waiting") or 0)
     add(25, "requests", waiting, sample=[{"person": n, "person_id": pid, "kind": k, "start": aware(a).isoformat(), "end": aware(b).isoformat()}
         for k, a, b, n, pid in db.execute(pending_requests.with_only_columns(R.kind, R.start, R.end, P.display_name, R.person_id)
             .join(P, P.id == R.person_id).order_by(R.start, R.id).limit(2))] if waiting else [])
     if can("approver"):
-        pending = scheduling_facts.pending_query(db, actor, decidable=True)
-        waiting_facts = db.scalar(select(func.count()).select_from(pending.subquery())) or 0
+        pending = aux["pending_facts"]
+        waiting_facts = vals.get("waiting_facts") or 0
         add(26, "scheduling_facts", waiting_facts, sample=[scheduling_facts.approval_item(db, actor, row,
             lambda pid: db.get(P, pid).display_name) for row in db.scalars(pending.order_by(
                 m.SchedulingFact.created_at, m.SchedulingFact.seq).limit(2))] if waiting_facts else [])
         Po, Pe = m.Policy, m.PolicyException
-        self_actions = my_actions(db, actor)
-        others = (Po.status == "proposed", *(() if 'rule.activate' in self_actions else (Po.created_by.not_in(my_ids),)))
-        proposed = count(Po, *others)
+        others = aux["policy_others"]
+        proposed = vals.get("proposed_rules") or 0
         proposals = list(db.execute(select(Po.id, Po.name, Po.created_by, Po.definition).where(
             Po.department_id == dept, *others).order_by(Po.created_at, Po.seq).limit(50)).all()) if proposed else []
         sampled = proposals[:3]
@@ -383,67 +480,28 @@ def _home_uncached(db, actor, *, max_days, now, has_pending_acknowledgements):
             reach=combined_reach,
             sample_reaches=sample_reaches,
             link_target=("#rules?source=" + proposals[0].id if proposed == 1 else "#rules?status=waiting") if proposals else None)
-        exceptions = (Pe.department_id == dept, Pe.status == "proposed",
-                      *(() if 'exception.approve' in self_actions else (independence.subject_independent(
-                          db, actor, (Pe.person_id,), Pe.created_by, sql=True),)))
-        exception = db.execute(select(Pe.id, Pe.policy_id).where(*exceptions)
-                               .order_by(Pe.created_at, Pe.seq).limit(1)).first()
-        add(66, "exceptions", count(Pe, *exceptions[1:]),
+        exc_count = vals.get("proposed_exceptions") or 0
+        exception = db.execute(select(Pe.id, Pe.policy_id).where(*aux["exc_where"])
+                               .order_by(Pe.created_at, Pe.seq).limit(1)).first() if exc_count else None
+        add(66, "exceptions", exc_count,
             link_target=f"#rules?source={exception.policy_id}&exception={exception.id}" if exception else None)
     if can("coordinator"):
-        AP = m.AvailabilityPattern
-        add(45, "patterns", count(AP, AP.status == "proposed", availability.decision_scope(db, actor, AP)))
-        S = m.SwapRequest
-        agreed = (S.status.in_(("accepted", "reviewing")), S.expires_at > now)
-        if review_workspace_id:
-            # The review row opens its first amendment. Other swaps still need their own entry.
-            agreed += (or_(S.workspace_id.is_(None), S.workspace_id != review_workspace_id),)
-        add(50, "swaps_to_apply", count(S, *agreed), sample=swap_sample(db, dept, agreed))
+        add(45, "patterns", vals.get("patterns") or 0)
+        swaps_to_apply = vals.get("swaps_to_apply") or 0
+        add(50, "swaps_to_apply", swaps_to_apply, sample=swap_sample(db, dept, aux["agreed_swaps"]) if swaps_to_apply else [])
     if actor.person_id:
-        # shortcut: open, unexpired swaps by stored status; a swap made stale by a newer publication still counts until opened.
-        S = m.SwapRequest
-        for_me = (S.expires_at > now, or_(and_(S.status == "offered", S.recipient_person_id == actor.person_id),
-                                          and_(S.status == "counteroffered", S.proposer_person_id == actor.person_id)))
-        add(15, "my_swaps", count(S, *for_me), sample=swap_sample(db, dept, for_me))
-
-    if has_pending_acknowledgements:
-        from . import audiences
+        my_swaps = vals.get("my_swaps") or 0
+        add(15, "my_swaps", my_swaps, sample=swap_sample(db, dept, aux["for_me_swaps"]) if my_swaps else [])
+    if "acknowledgements" in aux:
         C = m.DepartmentContent
-        acknowledgements = audiences.visible_content(db, actor, today, _pending_acknowledgements(actor, today))
-        pending_count = db.scalar(select(func.count()).select_from(acknowledgements.subquery())) or 0
+        pending_count = vals.get("acknowledgements") or 0
         add(12, "acknowledgements", pending_count, sample=[{"content_id": content_id, "name": name}
-            for content_id, name in db.execute(acknowledgements.with_only_columns(C.id, C.name)
+            for content_id, name in db.execute(aux["acknowledgements"].with_only_columns(C.id, C.name)
                 .order_by(C.name, C.id).limit(2))] if pending_count else [])
-
-    current = lambda cls: and_(cls.department_id == dept, cls.starts_on <= today, or_(cls.ends_on.is_(None), cls.ends_on > today))
-    if can("admin", "credentialer"):
-        from .people import current_relationship, department_people_on
-        people = select(func.count()).select_from(m.Person).where(*department_people_on(actor, today))
-        E = m.Eligibility
-        eligible = select(E.id).where(E.person_id == m.Person.id, E.department_id == dept,
-                                      *current_relationship(E, today)).exists()
-        add(55, "no_eligibility", db.scalar(people.where(~eligible)) or 0)
-    if can("admin", "coordinator"):
-        from .people import current_people_counts
-        add(56, "no_rank", current_people_counts(db, actor, today)['people_without_current_rank'])
-    if can("admin"):
-        add(57, "no_hours", count(m.Service, m.Service.active.is_(True), m.Service.calendar_id.is_(None)))
-    if can(*PERMISSIONS["feedback.triage"]):
-        add(58, "feedback", count(m.FeedbackReport, m.FeedbackReport.status == "new"))
-    if can("programme_lead"):
-        R = m.Rotation
-        from .training import catalogue_scope
-        add(85, "rotations_soon", count(R, or_(R.starts_on.between(today, today + timedelta(days=13)),
-                                               R.ends_on.between(today + timedelta(days=1), today + timedelta(days=14))),
-                                       catalogue_scope(db, actor, "rotations", R)))
-    if can(*PERMISSIONS["system.operations"]):
-        add(5, "failed_notifications", count(m.Outbox, m.Outbox.state == "failed"))
-        add(6, "failed_runs", count(m.Job, m.Job.status == "failed", m.Job.completed_at > now - timedelta(days=1)))
+    for prio, key in ((55, "no_eligibility"), (56, "no_rank"), (57, "no_hours"), (58, "feedback"),
+                      (85, "rotations_soon"), (5, "failed_notifications"), (6, "failed_runs"), (90, "self_approved")):
+        add(prio, key, vals.get(key) or 0)
     recent = []
-    E = m.AuditEvent
-    # Audit readers count the department's self-approved decisions; anyone else their own (what /api/audit lets them read).
-    own = () if can(*PERMISSIONS["audit.read"]) else (E.actor_id == actor.identity_id,)
-    add(90, "self_approved", count(E, E.created_at > now - timedelta(days=SELF_APPROVED_RECENT_DAYS), E.detail["self_approved"].as_string().is_not(None), *own))
     if can(*PERMISSIONS["audit.read"]):
         # Each command is one change, even when a batch writes one event per request. Separate later Undos of the
         # same batch by correlation; single-record events keep their own row. Count before taking the latest 40.

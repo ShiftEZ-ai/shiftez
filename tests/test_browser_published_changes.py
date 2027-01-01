@@ -22,6 +22,7 @@ from packages.domain.time import now as clock_now
 from .governance_support import identity
 from .test_browser import browser, live_server, route_fetch, sign_in  # noqa: F401
 from .test_browser_schedule import show
+from .test_older_problems_stop import switch_older_problems
 
 pytestmark = pytest.mark.browser
 SHOTS = os.getenv('PUBLISHED_CHANGES_SHOTS')  # a folder: B1/B2 states per size and theme, for review against the mockups
@@ -168,7 +169,11 @@ def test_replace_picks_reviews_and_sends_with_urgent_only_when_a_route_is_active
         page.get_by_role('menuitem', name='Replace…').click()
         expect(panel.get_by_role('heading', name='Replace Staff 01(test)')).to_be_visible()
         expect(panel.get_by_role('button', name='Back to session')).to_be_visible()
-        expect(panel.get_by_role('radio', name='Sick')).to_have_attribute('aria-checked', 'true')
+        expect(panel.get_by_role('radiogroup', name='Choose before assigning')).to_be_visible()
+        expect(panel.get_by_role('radio', checked=True)).to_have_count(0)
+        expect(panel.get_by_role('button', name='Assign Staff 03(test)')).to_be_disabled()
+        expect(panel.get_by_role('button', name='Assign Keiko Stone', exact=True)).to_be_disabled()
+        assert not fake.sent
         # One primary: the first who passes every rule; every Assign says whom.
         expect(panel.locator('.wk-cand .button.primary')).to_have_count(1)
         expect(panel.get_by_role('button', name='Assign Staff 03(test)')).to_have_class(re.compile('primary'))
@@ -184,7 +189,7 @@ def test_replace_picks_reviews_and_sends_with_urgent_only_when_a_route_is_active
         expect(scope).to_have_attribute('data-tip', re.compile('This checks the sessions you changed'))
         expect(scope).to_have_attribute('data-tip', re.compile('availability, eligibility, required skills, supervision, team lead or cover rules now affect'))
         expect(scope).to_have_attribute('data-tip', re.compile('All other sessions keep their published checks'))
-        expect(panel.locator('.change-summary')).to_contain_text('Staff 01(test) · leave')
+        expect(panel.locator('.change-summary')).to_contain_text('Staff 01(test) · Absence will be recorded · leave')
         expect(panel.locator('.change-summary')).to_contain_text('Staff 03(test)')
         expect(page.locator('.pc-chip')).to_have_text('1 change · not sent')
         expect(panel.get_by_role('radio', name=re.compile('^Urgent'))).to_have_count(1 if urgent else 0)
@@ -207,6 +212,164 @@ def test_replace_picks_reviews_and_sends_with_urgent_only_when_a_route_is_active
         page.locator('.toast').get_by_role('button', name='Undo').click()
         expect(page.locator('.pc-chip')).to_have_text('1 change · not sent')
         assert fake.sent[-1][0] == 'publication.changes.withdraw' and set(fake.sent[-1][1]) == {'reason'}
+    finally:
+        context.close()
+
+
+@pytest.mark.parametrize(('choice', 'reason', 'summary'), [
+    ('غير غائب', None, 'لن يُسجّل غياب جديد'),
+    ('مرض', 'sick', 'سيُسجّل الغياب · مرض'),
+])
+def test_replacement_choice_and_approval_in_arabic(browser, live_server, h, choice, reason, summary):
+    tomorrow, _ = published(h)
+    context, page = sign_in(browser, live_server, 'coordinator', DESKTOP)
+    rtl = "document.documentElement.lang='ar';document.documentElement.dir='rtl'"
+    try:
+        panel = open_session(page, h, tomorrow)
+        page.evaluate(rtl)
+        panel.get_by_role('button', name='Change Staff 01(test) on this session').click()
+        page.get_by_role('menuitem', name='Replace…').click()
+        group = panel.get_by_role('radiogroup', name='اختر قبل الإسناد')
+        expect(group).to_have_css('direction', 'rtl')
+        expect(group.get_by_role('radio', checked=True)).to_have_count(0)
+        assign = panel.get_by_role('button', name='Assign Staff 03(test)')
+        expect(assign).to_be_disabled()
+        group.get_by_role('radio', name=choice, exact=True).click()
+        with page.expect_request(lambda r: r.url.endswith('/api/commands')
+                                 and r.post_data_json['kind'] == 'publication.change') as made:
+            assign.click()
+        payload = made.value.post_data_json['payload']
+        if reason:
+            assert payload['absence_reason'] == reason
+        else:
+            assert 'absence_reason' not in payload
+        expect(panel.locator('.change-summary')).to_contain_text(summary)
+        with page.expect_response(lambda r: r.url.endswith('/api/commands')
+                                  and r.request.post_data_json['kind'] == 'publication.changes.submit') as sent:
+            panel.get_by_role('button', name='Send for approval').click()
+        workspace = sent.value.json()['workspace']['id']
+    finally:
+        context.close()
+    context, page = sign_in(browser, live_server, 'approver', DESKTOP)
+    try:
+        page.evaluate(rtl)
+        show(page, f'schedule?approve={workspace}')
+        changes = page.get_by_role('dialog', name='Approve changes').get_by_role('region', name='ما الذي سيتغيّر؟')
+        expect(changes).to_have_css('direction', 'rtl')
+        expect(changes).to_contain_text(summary)
+    finally:
+        context.close()
+
+
+def test_a_change_beside_an_older_problem_can_be_sent_from_the_dialog_and_from_the_list(browser, live_server, h):
+    """The real server: a stricter rest came after publication. It is shown beside the change and does not hold it back."""
+    first, second, third = h.seed['people']
+    typ = h.configure('assignment_types', {'name': 'Short duty', 'starts_on': '2020-01-01', 'definition': {'requirements': [{'minimum': 0}]}})['record']['id']
+    today = local_today()
+    day = today + timedelta(days=2)
+    w = h.workspace('Older problems rota', today.isoformat(), (today + timedelta(days=14)).isoformat())
+    for on, hours, people in ((day, ('08', '12'), (first, second)), (day, ('20', '23'), (first,)), (day + timedelta(days=1), ('08', '12'), (first,))):
+        start, end = (f'{on.isoformat()}T{hour}:00:00+02:00' for hour in hours)
+        w = h.shift(w, start=start, end=end, typ=typ, people=[{'person_id': p, 'start': start, 'end': end} for p in people])['workspace']
+    publication = h.publish(w)['publication_id']
+    h.policy({'kind': 'min_rest', 'hours': 10})
+    early = min(h.get('coordinator', '/api/publications/' + publication)['snapshot']['shifts'], key=lambda s: s['start'])['id']
+
+    def pending():
+        return [c for c in h.get('coordinator', f'/api/publications/{publication}/pending-changes')['changes'] if c['status'] != 'withdrawn']
+    context, page = sign_in(browser, live_server, 'coordinator', DESKTOP)
+
+    def menu():
+        show(page, f'schedule/week/{day.isoformat()}')
+        page.locator(f'#schedule-view .pchip[data-shift="{early}"][data-person="{first}"]:visible').first.click()
+        panel = page.locator('.dock-panel')
+        panel.get_by_role('button', name='Change Staff 01(test) on this session').click()
+        return panel
+    try:
+        panel = menu()
+        page.get_by_role('menuitem', name='Replace…').click()
+        panel.get_by_role('radio', name='Not absent').click()
+        panel.get_by_role('button', name='Assign Staff 03(test)').click()
+        send = panel.get_by_role('button', name='Send for approval')
+        expect(send).to_be_enabled()
+        # The rule's own name says nothing here: how long the rest is says what is wrong, beside who and when.
+        expect(panel.locator('.pc-check')).to_contain_text(re.compile(r'Synthetic rule .* · Staff 01\(test\) · 9 h rest \(needs 10 h\) · '))
+        expect(panel.get_by_text(re.compile('fix these findings before sending'))).to_have_count(0)
+        panel.get_by_role('button', name='Discard').click()
+        expect(panel.get_by_role('button', name='Change Staff 01(test) on this session')).to_be_visible()
+        assert not pending()
+
+        panel = menu()
+        page.get_by_role('menuitem', name='Mark absent · Sick').click()
+        expect(page.locator('.toast').filter(has_text='Staff 01(test) marked absent')).to_be_visible()
+        page.locator('.pc-chip').click()
+        changes = page.locator('.dock-panel.pc-panel')
+        expect(changes.locator('.pc-changes li')).to_have_count(1)
+        expect(changes.locator('.pc-changes li')).not_to_contain_text('must fix')
+        changes.get_by_role('button', name='Send 1 change for approval').click()
+        expect(page.locator('.pc-chip')).to_contain_text('waiting')
+        assert [c['status'] for c in pending()] == ['submitted']
+    finally:
+        context.close()
+
+
+@pytest.mark.parametrize('size', ['desktop', 'phone'])
+def test_the_approver_and_the_list_name_every_mandatory_problem_and_its_session(browser, live_server, h, size):
+    """The real server. An older short rest is named to the approver, with who, when and which rule. With the setting on, a
+    colleague's leave stops the list although no change touches them: it is named there and opens their session."""
+    first, second, third = h.seed['people']
+    typ = h.configure('assignment_types', {'name': 'Short duty', 'starts_on': '2020-01-01', 'definition': {'requirements': [{'minimum': 0}]}})['record']['id']
+    today = local_today()
+    day, view = today + timedelta(days=2), PHONE if size == 'phone' else DESKTOP
+    w = h.workspace('Older problems rota', today.isoformat(), (today + timedelta(days=14)).isoformat())
+    for on, hours, people in ((day, ('08', '12'), (first, second)), (day, ('20', '23'), (first,)), (day + timedelta(days=1), ('08', '12'), (first,)),
+                              (day + timedelta(days=2), ('08', '12'), (second,))):
+        start, end = (f'{on.isoformat()}T{hour}:00:00+02:00' for hour in hours)
+        w = h.shift(w, start=start, end=end, typ=typ, people=[{'person_id': p, 'start': start, 'end': end} for p in people])['workspace']
+    publication = h.publish(w)['publication_id']
+    h.policy({'kind': 'min_rest', 'hours': 10})
+    rows = sorted(h.get('coordinator', '/api/publications/' + publication)['snapshot']['shifts'], key=lambda s: s['start'])
+
+    def replace(row, revision=None):
+        seat, = (p['id'] for p in row['participants'] if p['person_id'] == first)
+        return h.command('coordinator', 'publication.change', {'kind': 'replace', 'shift_id': row['id'], 'assignment_id': seat, 'person_id': third,
+                                                               'reason': 'Change of plan'}, target=publication, revision=revision)
+    sent = h.command('coordinator', 'publication.changes.submit', {'reason': 'Review it'}, target=publication,
+                     revision=replace(rows[0])['workspace']['revision'])['workspace']
+    context, page = sign_in(browser, live_server, 'approver', view)
+    try:
+        page.goto(f"{live_server}/#planner/{sent['id']}")
+        page.get_by_role('button', name='Approve changes', exact=True).click()
+        form = page.get_by_role('dialog', name='Approve changes', exact=True)
+        older = form.get_by_role('region', name='Does not stop this change')
+        expect(older).to_contain_text('Already in the published rota')
+        expect(older).to_contain_text('Staff 01(test)')
+        shot(page, '4952-approve', size, 'light')
+        older.get_by_role('button', name='Show evidence').click()
+        expect(older.get_by_role('table')).to_contain_text('Staff 01(test)')
+        older.scroll_into_view_if_needed()
+        shot(page, '4952-approve-evidence', size, 'light')
+    finally:
+        context.close()
+    h.command('coordinator', 'publication.changes.withdraw', {'reason': 'Take it back'}, target=publication,
+              revision=h.get('coordinator', f'/api/publications/{publication}/pending-changes')['workspace']['revision'])
+    switch_older_problems(h, True)
+    away = day + timedelta(days=2)
+    h.command('coordinator', 'availability.record', {'person_id': second, 'kind': 'recorded_leave', 'start': f'{away.isoformat()}T00:00:00+02:00',
+                                                     'end': f'{away.isoformat()}T23:00:00+02:00', 'private_reason': 'PRIVATE LEAVE'})
+    context, page = sign_in(browser, live_server, 'coordinator', view)
+    try:
+        show(page, f'schedule/week/{day.isoformat()}')
+        page.locator('.pc-chip').click()
+        changes = page.locator('.dock-panel.pc-panel')
+        stops = changes.get_by_role('region', name='What must be fixed before sending')
+        expect(stops).to_contain_text('Staff 02(test)')
+        expect(stops).not_to_contain_text('PRIVATE')
+        expect(changes.get_by_role('button', name='Send 1 change for approval')).to_be_disabled()
+        shot(page, '4952-list', size, 'light')
+        stops.get_by_role('button').filter(has_text='Staff 02(test)').first.click()
+        expect(page.locator('.dock-panel')).to_contain_text('Staff 02(test)')
+        shot(page, '4952-list-opened', size, 'light')
     finally:
         context.close()
 
@@ -239,6 +402,7 @@ def test_whoever_replaces_somebody_shows_their_own_role_and_a_trainee_their_chos
         panel.get_by_role('button', name=f'Change {leaving} on this session').click()
         page.get_by_role('menuitem', name='Replace…').click()
         expect(panel.get_by_role('heading', name=f'Replace {leaving}')).to_be_visible()
+        panel.get_by_role('radio', name='Not absent').click()
         return panel, panel.locator('.change-summary')
 
     try:
@@ -252,7 +416,8 @@ def test_whoever_replaces_somebody_shows_their_own_role_and_a_trainee_their_chos
         panel, summary = replace(1, 'Fictional Colleague')
         card = panel.locator('.wk-cand').filter(has_text='Fictional Trainee')
         expect(card.get_by_role('button', name=re.compile('^Assign'))).to_have_count(0)  # two may supervise: one is chosen first
-        card.get_by_label('Who supervises Fictional Trainee', exact=True).select_option(second)
+        for supervisor in (first, second):  # the list stays: another one can be chosen until Assign
+            card.get_by_label('Who supervises Fictional Trainee', exact=True).select_option(supervisor)
         card.get_by_role('button', name=re.compile('^Assign Fictional Trainee')).click()
         expect(panel.get_by_text('Passes every check')).to_be_visible()
         expect(summary).to_contain_text('Fictional Trainee · Trainee · supervised by Staff 02(test)')
@@ -282,6 +447,7 @@ def test_replace_review_names_must_fix_findings_and_blocks_sending(browser, live
         panel = open_session(page, h, tomorrow)
         panel.get_by_role('button', name='Change Staff 01(test) on this session').click()
         page.get_by_role('menuitem', name='Replace…').click()
+        panel.get_by_role('radio', name='Not absent').click()
         panel.get_by_role('button', name='Assign Staff 03(test)').click()
         expect(panel.get_by_text('2 must-fix findings: fix these findings before sending the changes.', exact=True)).to_be_visible()
         expect(panel.get_by_role('button', name='Send for approval')).to_be_disabled()
@@ -402,7 +568,7 @@ def test_a_team_reader_who_is_also_staff_sees_the_day_headers_must_fix_in_the_du
     identity(h, username, roles, person=pair[0])
     context, page = sign_in(browser, live_server, username, PHONE)
     try:
-        words = FINDING_MESSAGES['NOT_ELIGIBLE']
+        words = FINDING_MESSAGES['ELIGIBILITY_MISSING']
         show(page, f'schedule/week/{tomorrow.isoformat()}')
         # The day's heading first (the phone sheet then covers the day): both findings, Must fix.
         day = page.locator('#schedule-view h3').get_by_role('button', name=re.compile(r'\. 2 issues\. Must fix: ' + re.escape(words)))
@@ -428,6 +594,7 @@ def test_a_coordinator_replaces_someone_from_a_phone(browser, live_server, h):
         panel = page.locator('.dock-panel')
         panel.get_by_role('button', name='Change Staff 01(test) on this session').click()
         page.get_by_role('menuitem', name='Replace…').click()
+        panel.get_by_role('radio', name='Not absent').click()
         panel.get_by_role('button', name='Assign Staff 03(test)').click()
         expect(panel.get_by_role('button', name='Send for approval')).to_be_visible()
         assert page.evaluate('() => document.documentElement.scrollWidth <= document.documentElement.clientWidth + 1')
@@ -444,6 +611,7 @@ def review_urgent(page, h, day, fake):
     panel = open_session(page, h, day)
     panel.get_by_role('button', name='Change Staff 01(test) on this session').click()
     page.get_by_role('menuitem', name='Replace…').click()
+    panel.get_by_role('radio', name='Not absent').click()
     panel.get_by_role('button', name='Assign Staff 03(test)').click()
     expect(panel.get_by_role('radio', name=re.compile('^Urgent'))).to_be_checked()
     return panel
@@ -502,6 +670,7 @@ def test_send_waits_while_offline_and_keeps_the_change(browser, live_server, h):
         panel = open_session(page, h, tomorrow)
         panel.get_by_role('button', name='Change Staff 01(test) on this session').click()
         page.get_by_role('menuitem', name='Replace…').click()
+        panel.get_by_role('radio', name='Not absent').click()
         panel.get_by_role('button', name='Assign Staff 03(test)').click()
         send = panel.get_by_role('button', name='Send for urgent approval')
         expect(send).to_be_enabled()
@@ -528,6 +697,7 @@ def test_render_published_changes_states(browser, live_server, h, size, theme):
         page.get_by_role('menuitem', name='Replace…').click()
         expect(panel.get_by_role('button', name='Assign Staff 03(test)')).to_be_visible()
         shot(page, 'b1-replace-on-published--pick', size, theme)
+        panel.get_by_role('radio', name='Not absent').click()
         panel.get_by_role('button', name='Assign Staff 03(test)').click()
         send = panel.get_by_role('button', name='Send for urgent approval')
         expect(send).to_be_visible()

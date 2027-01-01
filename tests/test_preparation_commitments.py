@@ -213,5 +213,14 @@ def test_staffing_commitments_refresh_when_an_indexed_seat_moves(monkeypatch):
     shift = data['shifts'][0]
     person = next(pid for pid in data['people'] if pid not in {p['person_id'] for p in shift['participants']})
     staffing.move_seat(index, shift, shift['participants'][0], person)
-    assert len(calls) == 2
+    assert len(calls) == 1
     assert index['fast']['_supervision_commitments'] == original(index['fast'])
+    # Moving a person's only shift prunes their empty entry so commitments stay identical to a fresh scan.
+    sole_shift = next(s for s in data['shifts'] if any(len(index['duties'].get(p['person_id'], ())) == 1 for p in s['participants']))
+    sole_seat = next(p for p in sole_shift['participants'] if len(index['duties'].get(p['person_id'], ())) == 1)
+    sole_old = sole_seat['person_id']
+    other = next(pid for pid in data['people'] if pid not in {p['person_id'] for p in sole_shift['participants']})
+    staffing.move_seat(index, sole_shift, sole_seat, other)
+    assert len(calls) == 1
+    assert sole_old not in index['fast']['_supervision_commitments']
+    assert dict(index['fast']['_supervision_commitments']) == dict(original(index['fast']))

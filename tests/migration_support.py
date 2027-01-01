@@ -1,6 +1,6 @@
 """Seed historical schemas directly, or bridge current ORM fixtures while preserving the old schema."""
 from contextlib import contextmanager
-from datetime import date, datetime, timezone
+from datetime import UTC, date, datetime
 from uuid import uuid4
 
 import sqlalchemy as sa
@@ -8,13 +8,16 @@ from sqlalchemy import inspect
 from sqlalchemy.schema import CreateColumn
 
 from apps.api import models as m
-from packages.contracts.schemas import INSTALLATION_ADMIN_ROLE, ROLE_NAMES
+from packages.contracts.schemas import BILLING_ROLE, INSTALLATION_ADMIN_ROLE, ROLE_NAMES
+
+
+HISTORICAL_CREATED_AT = datetime(2026, 1, 1, tzinfo=UTC)
 
 
 def add_historical_admin(connection, department_id, identity_id=None, *, organisation_id=None):
     """Give a historical fixture an active administrator, adding a department and identity if needed."""
     metadata = sa.MetaData()
-    base = {'revision': 1, 'created_at': datetime(2026, 1, 1, tzinfo=timezone.utc)}
+    base = {'revision': 1, 'created_at': HISTORICAL_CREATED_AT}
 
     def insert(table_name, **fields):
         table = sa.Table(table_name, metadata, autoload_with=connection)
@@ -56,11 +59,19 @@ def without_installation_admin_backfill(snapshot, columns=None):
     return retained
 
 
+def historical_audit(db, **values):
+    """Insert only columns present at the revision under test, before the audit envelope."""
+    audit = sa.Table('audit_events', sa.MetaData(), autoload_with=db.connection())
+    ident = str(uuid4())
+    db.execute(audit.insert().values(id=ident, revision=1, created_at=HISTORICAL_CREATED_AT, **values))
+    return ident
+
+
 def historical_seed(db):
     """Seed through a Session or a plain Connection; a Connection skips the current ORM's session hooks."""
     connection = db if isinstance(db, sa.engine.Connection) else db.connection()
     metadata = sa.MetaData()
-    base = {'revision': 1, 'created_at': datetime(2026, 1, 1, tzinfo=timezone.utc)}
+    base = {'revision': 1, 'created_at': HISTORICAL_CREATED_AT}
 
     def insert(table_name, **values):
         table = sa.Table(table_name, metadata, autoload_with=connection)
@@ -76,8 +87,8 @@ def historical_seed(db):
               for number in range(3)]
     identities = {}
     for role in ROLE_NAMES:
-        if role == INSTALLATION_ADMIN_ROLE:
-            continue  # It is introduced by the migration that only current databases have.
+        if role in {INSTALLATION_ADMIN_ROLE, BILLING_ROLE}:
+            continue  # They are introduced by migrations that only current databases have.
         identities[role] = insert('identities', issuer='historical-test', subject=role, display_name=f'Historical {role} (test)',
                                   disabled=False, person_id=people[0] if role == 'staff' else None)
         insert('role_bindings', identity_id=identities[role], department_id=department, role=role,

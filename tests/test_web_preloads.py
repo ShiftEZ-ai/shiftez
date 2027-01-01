@@ -11,7 +11,7 @@ from scripts import preload_web
 from scripts.preload_web import add_preloads, module_names, stamp_commit
 from packages.web_assets import bundle_directory, bundle_version
 
-pytestmark = pytest.mark.invariant(guards=("apps/web/", "tests/test_browser"))
+pytestmark = [pytest.mark.integration, pytest.mark.invariant(guards=("apps/web/", "tests/test_browser"))]
 ROOT = Path(__file__).resolve().parents[1]
 PUBLIC = '<!doctype html><meta name="rota-web-commit" content=""><title>Fixture</title><script type="module" src="/assets/app.js"></script>'
 
@@ -175,8 +175,10 @@ def test_the_shipped_bundle_is_a_few_minified_files_each_compressed_twice():
     import json
     dist = ROOT / 'apps/web/dist'
     bundle = bundle_directory(dist)
-    start = ['app.js', 'startup.js', 'app.css', 'schedule_teams.css', *module_names(dist)]
+    start = ['start.js', 'startup.js', 'app.css', 'schedule_teams.css', *module_names(dist)]
     assert len(start) <= 20, start
+    start += {'app.js', *module_names(dist, entry='app.js')} - set(start)
+    start = [name for name in start if (bundle / name).stat().st_size > 200]  # a smaller one has nothing to gain
     for name in start:
         file = bundle / name
         zipped, smaller = (file.with_name(name + suffix).read_bytes() for suffix in ('.gz', '.br'))
@@ -191,3 +193,73 @@ def test_the_shipped_bundle_is_a_few_minified_files_each_compressed_twice():
 def test_browser_probes_never_import_an_unversioned_module():
     sources = [*(ROOT / 'tests').glob('test_browser*.py'), ROOT / 'tests/collection_fixture.py']
     assert not [p.name for p in sources if re.search(r"\bimport\(['\"]/assets/", p.read_text())]
+
+
+def test_the_page_names_the_apps_files_and_the_schedules_apart_from_what_everyone_gets():
+    """startup.ts asks for the app's files on a device that is signed in, and a coordinator's desktop for the Schedule's
+    (lazy.ts preload): each list is the whole import graph less what was asked for already."""
+    dist = ROOT / 'apps/web/dist'
+    html = (dist / 'index.html').read_text(encoding='utf-8')
+    everyone = {'start.js', *module_names(dist)}
+    app, schedule = (set(re.search(f'<meta name="{name}" content="([^"]+)">', html).group(1).split())
+                     for name in ('rota-app', 'rota-schedule'))
+    assert app == {'app.js', *module_names(dist, entry='app.js')} - everyone
+    opened = [path.name for name in ('planner_pages', 'wb_schedule', 'wb_dims')
+              for path in bundle_directory(dist).glob(f'{name}-????????.js')]
+    assert len(opened) == 3
+    assert schedule == {file for name in opened for file in (name, *module_names(dist, entry=name))} - everyone - app
+
+
+def test_cold_boot_js_chunk_count_stays_within_waterfall_ceiling(client_modules, tmp_path):
+    """Cold page boots stay within a tight JS file ceiling (preventing 90+ chunk HTTP/1.1 waterfalls) in both
+    the local --module-files build and the production image build while keeping non-Schedule pages deferred."""
+    import shutil
+
+    def check_dist(dist, label, check_brotli_cap=False):
+        bundle = bundle_directory(dist)
+        html = (dist / 'index.html').read_text(encoding='utf-8')
+        signin = {'startup.js', 'start.js', *module_names(dist)}
+        app_meta = set(re.search(r'<meta name="rota-app" content="([^"]+)">', html).group(1).split())
+        sched_meta = set(re.search(r'<meta name="rota-schedule" content="([^"]+)">', html).group(1).split())
+        home = signin | app_meta
+        sched_week = home | sched_meta
+
+        def closure(prefix):
+            matches = list(bundle.glob(f'{prefix}-????????.js'))
+            assert len(matches) == 1, f'{label}: expected 1 {prefix} chunk, got {matches}'
+            entry = matches[0].name
+            return {entry, *module_names(dist, entry=entry)}
+
+        sched_month = sched_week | closure('schedule_layouts')
+        settings_alone = home | closure('config_pages')
+        settings_with_preload = sched_week | closure('config_pages')
+        requests_alone = home | closure('requests')
+        requests_with_preload = sched_week | closure('requests')
+
+        assert len(signin) <= 4, f'{label}: sign-in JS files={sorted(signin)}'
+        assert len(home) <= 6, f'{label}: home JS files={sorted(home)}'
+        assert len(sched_week) <= 12, f'{label}: schedule week JS files={sorted(sched_week)}'
+        assert len(sched_month) <= 12, f'{label}: schedule month JS files={sorted(sched_month)}'
+        assert len(settings_alone) <= 9, f'{label}: settings JS files={sorted(settings_alone)}'
+        assert len(settings_with_preload) <= 12, f'{label}: settings+preload JS files={sorted(settings_with_preload)}'
+        assert len(requests_alone) <= 9, f'{label}: requests JS files={sorted(requests_alone)}'
+        assert len(requests_with_preload) <= 12, f'{label}: requests+preload JS files={sorted(requests_with_preload)}'
+
+        # Lazy deferral invariants: sign-in never pulls app.js; settings never statically imports Schedule entries.
+        assert 'app.js' not in signin
+        assert not any(n.startswith(('planner_pages-', 'wb_schedule-')) for n in settings_alone), sorted(settings_alone)
+
+        if check_brotli_cap:
+            br_bytes = sum(
+                (bundle / f'{n}.br').stat().st_size if (bundle / f'{n}.br').is_file() else (bundle / n).stat().st_size
+                for n in sched_week
+            )
+            assert br_bytes < 1350 * 1024, f'{label}: schedule Brotli bytes regressed ({br_bytes})'
+
+    check_dist(ROOT / 'apps/web/dist', 'local(--module-files)')
+
+    prod = tmp_path / 'prod'
+    shutil.copytree(ROOT / 'apps/web/public', prod)
+    subprocess.run(['node', 'scripts/bundle_web.mjs', str(client_modules), str(prod)], cwd=ROOT, check=True, timeout=120)
+    add_preloads(prod)
+    check_dist(prod, 'prod', check_brotli_cap=True)

@@ -74,7 +74,7 @@ def test_per_account_caches_are_forgotten_on_session_reset():
 
 
 def test_schedule_leave_uses_the_shared_cache_cleared_on_session_reset():
-    schedule = (SRC / "schedule.ts").read_text(encoding="utf-8")
+    schedule = (SRC / "schedule_data.ts").read_text(encoding="utf-8")
     start = schedule.index("export function scheduleLeave(")
     assert "return keptRead(" in schedule[start:schedule.index("\n}", start)]
 
@@ -83,13 +83,20 @@ def test_schedule_leave_uses_the_shared_cache_cleared_on_session_reset():
     assert "forgetKept()" in reset
     forget = api.split("const forgetKept=", 1)[1].splitlines()[0]
     assert "keptGroups.values()" in forget
-    assert all(f"g.{name}.clear()" in forget for name in ("entries", "running", "queued"))
+    assert "g.entries.clear()" in forget and "g.running.clear()" in forget
+    # A queued read now lives on the entry itself. Reset must discard that entry and its predecessor.
+    group = api.split("type KeptGroup=", 1)[1].splitlines()[0]
+    assert "entries:Map<string,KeptEntry<" in group and "queued" not in group
+    keep = api.split("function keepAnswer<T>(", 1)[1].split("\n}", 1)[0]
+    assert "ahead=o.queueBehindInFlight?g.running.get(key)" in keep
+    assert re.search(r"const entry:KeptEntry<T>=\{[^}]*queued:!!ahead", keep)
+    assert "g.entries.set(key,entry)" in keep
 
 
 def test_sign_in_screen_clears_the_session():
     app = (SRC / "app.ts").read_text(encoding="utf-8")
-    show_login = app[app.index("async function showLogin("):]
-    assert "forgetSession()" in show_login[:show_login.index("\nasync function ", 1)]
+    show_login = (SRC / "sign_in.ts").read_text(encoding="utf-8").split("async function showLogin(")[1]
+    assert "forgetSession()" in show_login and "signInFor({boot,bootFailure,forgetSession," in app
     forget = app[app.index("function forgetSession("):]
     body = forget[:forget.index("\n/**")]
     assert "clearSessionState()" in body

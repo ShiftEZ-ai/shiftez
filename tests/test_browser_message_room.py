@@ -12,6 +12,7 @@ from .test_browser_requests import new_request, published
 from .test_browser_rule_catalogue import catalogue_rule, flag, line
 
 pytestmark = pytest.mark.browser
+ACKNOWLEDGE = 'I acknowledge: A required notice'
 FRAMES = '() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)))'
 # Every page a phone opens (app.ts paths, `phone`), for an employee and for who runs the rota.
 PAGES = {'staff': ['home', 'inbox', 'requests', 'schedule/month', 'schedule/week', 'people', 'insights', 'feedback'],
@@ -38,11 +39,15 @@ LAST = """root => {const all = [...root.querySelectorAll('button,a[href]')].filt
     all.sort((a, b) => a.getBoundingClientRect().bottom - b.getBoundingClientRect().bottom); return all.at(-1);}"""
 # From the end, scrolled up a little at a time, until a press on the middle of the control reaches it: no message lies there, nor
 # a bar of the page. A card's own words lie over its open button and pass the press on.
-REACHED = """async n => {const card = n.closest('li,article,.dt-card') || n, frame = () => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)));
-    let s = n.parentElement; while (s && !(s.scrollHeight > s.clientHeight + 1 && /auto|scroll/.test(getComputedStyle(s).overflowY))) s = s.parentElement;
-    s ||= document.scrollingElement;
-    for (let step = 0; step < 20; step++) {const r = n.getBoundingClientRect(), hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+REACHED = """async root => {const last = """ + LAST + """, frame = () => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)));
+    let n;
+    for (let step = 0; step < 20; step++) {
+        if (!n?.isConnected) n = last(root);  // a live redraw can replace the control between frames
+        if (!n) return false;
+        const card = n.closest('li,article,.dt-card') || n, r = n.getBoundingClientRect(), hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
         if (hit && (n.contains(hit) || card.contains(hit))) return true;
+        let s = n.parentElement; while (s && !(s.scrollHeight > s.clientHeight + 1 && /auto|scroll/.test(getComputedStyle(s).overflowY))) s = s.parentElement;
+        s ||= document.scrollingElement;
         s.scrollTop -= 16; await frame();}
     return false;}"""
 
@@ -52,10 +57,10 @@ def box(control):
 
 
 def home_drawn(page, held=()):
-    """Every card of Home shows its content. A card draws a little after its reply (its waiting state stays at least 400 ms), and
-    the cards below it move then, message or not: reads_settled alone is too early to say what a message moved."""
+    """The current page has drawn after its reads. Home cards draw a little after their reply, and other pages can have the
+    same waiting markers: reads_settled alone is too early to measure layout."""
     reads_settled(page, held)
-    page.wait_for_function("() => document.querySelector('#main .home-card') && !document.querySelector('#main :is(.loading,[data-waiting],[aria-busy=true])')")
+    page.wait_for_function("() => {const main=document.querySelector('#main'); return main && (main.querySelector('.home-card') || main.children.length) && !main.querySelector(':is(.loading,[data-waiting],[aria-busy=true])');}")
     page.evaluate(FRAMES)
 
 
@@ -84,7 +89,7 @@ def test_every_phone_pages_last_control_can_be_pressed_while_messages_show(brows
             navigate(page, key)
             if text:
                 page.evaluate('size => {document.documentElement.style.fontSize = size;}', text)
-            reads_settled(page)
+            home_drawn(page)
             for words in (['Swap rota change in review'], ['Swap rota change in review', 'Your leave request was sent to the approver']):
                 page.evaluate("() => document.querySelectorAll('#toast-tray .toast-close').forEach(b => b.click())")
                 page.evaluate(SAY, words)
@@ -97,7 +102,7 @@ def test_every_phone_pages_last_control_can_be_pressed_while_messages_show(brows
                 checked.add(key)
                 if found['covered']:
                     problems[f'{key}, {len(words)}'] = found['covered']
-                if not main.evaluate_handle(LAST).as_element().evaluate(REACHED):
+                if not main.evaluate(REACHED):
                     problems[f'{key}, {len(words)}'] = 'the last control cannot be reached'
         assert not problems
         assert checked >= {'home', 'inbox', 'requests'}, checked
@@ -106,8 +111,8 @@ def test_every_phone_pages_last_control_can_be_pressed_while_messages_show(brows
         navigate(page, 'home')
         page.evaluate(SAY, ['Swap rota change in review'])
         to_end(page, page.locator('#main'))
-        page.get_by_role('button', name='I acknowledge: A required notice', exact=True).click()
-        expect(page.get_by_role('button', name='I acknowledge: A required notice', exact=True)).to_have_count(0)
+        page.get_by_role('button', name=ACKNOWLEDGE, exact=True).click()
+        expect(page.get_by_role('button', name=ACKNOWLEDGE, exact=True)).to_have_count(0)
     finally:
         context.close()
 
@@ -120,7 +125,7 @@ def test_nothing_on_the_page_moves_when_a_message_arrives_or_leaves(browser, liv
         main = page.locator('#main')
         end = 'document.scrollingElement.scrollHeight'
         to_end(page, main)
-        acknowledge = page.get_by_role('button', name='I acknowledge: A required notice', exact=True)
+        acknowledge = page.get_by_role('button', name=ACKNOWLEDGE, exact=True)
         before, height = box(acknowledge), page.evaluate(end)
         page.evaluate(SAY, ['Swap rota change in review'])
         page.evaluate(FRAMES)
@@ -195,7 +200,7 @@ def test_a_page_that_never_scrolled_gives_the_room_back_when_the_message_goes(br
         page.evaluate('() => scrollTo(0, 0)')
         end = 'document.scrollingElement.scrollHeight'
         height = page.evaluate(end)
-        first, last = page.locator('#main').locator('button:visible, a[href]:visible').first, page.get_by_role('button', name='I acknowledge: A required notice', exact=True)
+        first, last = page.locator('#main').locator('button:visible, a[href]:visible').first, page.get_by_role('button', name=ACKNOWLEDGE, exact=True)
         page.evaluate(SAY, ['Swap rota change in review'])
         page.evaluate(FRAMES)
         assert page.evaluate(end) > height
@@ -222,7 +227,7 @@ def test_a_sheets_last_controls_stay_reachable_under_messages(browser, live_serv
         to_end(page, sheet)
         found = sheet.evaluate(CONTROLS)
         assert found['controls'] and not found['covered'], found
-        assert sheet.evaluate_handle(LAST).as_element().evaluate(REACHED)
+        assert sheet.evaluate(REACHED)
     finally:
         context.close()
 
@@ -289,7 +294,10 @@ def test_a_refusal_that_stays_keeps_its_room_until_it_is_closed(browser, live_se
             to_end(page, main)
             found = main.evaluate(CONTROLS)
             assert found['messages'] == 1 and found['controls'] and not found['covered'], found
-            main.evaluate_handle(LAST).as_element().click(trial=True)
+            # A background Home refresh can replace the notice while Playwright checks stability.
+            # Verify it really is bottommost, then follow that exact button through the redraw.
+            assert main.evaluate(f"root => ({LAST})(root).getAttribute('aria-label')") == ACKNOWLEDGE
+            main.get_by_role('button', name=ACKNOWLEDGE, exact=True).click(trial=True)
             expect(page.locator('[data-message-room]')).to_have_count(1)
 
         clear()

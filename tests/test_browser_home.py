@@ -19,12 +19,45 @@ from .governance_support import identity, route
 from .test_review_routes import submitted
 from .test_browser import route_fetch, browser, live_server, sign_in, navigate, expect_loaded, restart_app  # noqa: F401
 from .test_home import agreed_home_swap, big_department
+from .unit_seed import SqliteScenarioPool
 
 pytestmark = pytest.mark.browser
 SHOTS = os.getenv('HOME_SCREENSHOTS')  # a folder: save one screenshot per role, size and theme for review
 PHONE = {'width': 390, 'height': 844}
 DESKTOP = {'width': 1440, 'height': 1000}
 PLANNERS = ('admin', 'coordinator', 'approver', 'programme', 'auditor')
+
+
+def _preauth_roles(harness):
+    """Create reusable synthetic browser sessions in the immutable scenario template."""
+    for role in ('admin', 'approver', 'auditor', 'coordinator', 'credentialer', 'operator', 'staff'):
+        harness.client(role)
+
+
+@pytest.fixture(scope='module')
+def _home_sqlite_pool(tmp_path_factory, database_template):
+    """Build the migrated synthetic seed once for the Home browser cluster."""
+    template_path, seed = database_template
+    pool = SqliteScenarioPool(tmp_path_factory.mktemp('browser-home'), template_path, seed, base_setup=_preauth_roles)
+    try:
+        yield pool
+    finally:
+        pool.close()
+
+
+@pytest.fixture
+def h(_home_sqlite_pool):
+    """Restore a pristine seeded harness for each Home browser case."""
+    harness = _home_sqlite_pool.prepare_test()
+
+    def cached_scenario(build, *args, **kw):
+        if not harness._pristine:
+            return build(harness, *args, **kw)
+        key = (build, args, tuple(sorted(kw.items())))
+        return _home_sqlite_pool.restore(key, lambda template: build(template, *args, **kw))
+
+    harness.cached_scenario = cached_scenario
+    return harness
 
 
 def local_today():
@@ -271,8 +304,8 @@ def test_every_role_desktop_and_phone_light_and_dark(browser, live_server, h, ro
             yesterday = (local_today() - timedelta(days=1)).strftime('%a')
             expect(today.locator('.home-strip-clinic')).to_have_text(['Continuity clinic', 'Review clinic'])
             row = today.locator('.home-strip-row').filter(has_text='Continuity clinic')
-            for label, on in ((f'{yesterday} 22:00–06:00', 1), ('08:00–12:00', 2), ('17:00–21:00', 1)):  # the night names its day
-                expect(row.get_by_role('button', name=re.compile(rf'^{on}, {label}: Continuity clinic, .*, {on} on duty: Staff .*\. Open in Schedule$'))).to_have_count(1)
+            for label, on, suffix in ((f'{yesterday} 22:00–06:00', 1, ''), ('08:00–12:00', 2, ''), ('17:00–21:00', 0, ', 1 away')):  # the night names its day
+                expect(row.get_by_role('button', name=re.compile(rf'^{on}, {label}: Continuity clinic, .*, {on} on duty: Staff .*{suffix}\. Open in Schedule$'))).to_have_count(1)
             expect(row.locator('.rp.person')).to_have_count(2)
             expect(today.locator('.home-strip-row').filter(has_text='Review clinic').locator('.home-strip-now')).to_have_text('From 13:00')
             expect(today).not_to_contain_text(re.compile(r'\d+/\d+'))
@@ -326,7 +359,7 @@ def test_journeys_open_the_right_page(browser, live_server, h):
         expect_loaded(page, 'schedule')
         assert draft()['id'] in page.url
         navigate(page, 'home')
-        page.locator('.home-today').get_by_role('button', name='Open in Schedule →').click()
+        page.locator('.home-today').get_by_role('button', name='Open in Schedule', exact=True).click()
         expect_loaded(page, 'schedule')
         assert local_today().isoformat() in page.url
     finally:
@@ -504,7 +537,7 @@ def test_open_places_today_show_as_a_dashed_chip(browser, live_server, h):
         page.route('**/api/schedule/sessions?**', gap)
         page.reload()  # a fresh read (no remembered ETag)
         expect_loaded(page, 'home')
-        chip = page.locator('.home-today .rp.open')
+        chip = page.locator('.home-today .rp.open[data-tip^="1 open"]')
         expect(chip).to_have_count(1)
         expect(chip).to_have_text(re.compile(r'^1 open · \d\d:\d\d$'))
     finally:

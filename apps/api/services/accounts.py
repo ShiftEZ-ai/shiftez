@@ -18,7 +18,7 @@ from apps.api.session_activity import POLICY_HISTORY
 from apps.api.errors import Problem, require, unique_violation
 from apps.api.identity_store import IdentityStoreError, store_for
 from apps.api.serialization import record
-from .access import (department_identities, has_protected_explicit_role, in_department_only, organisation_identities,
+from .access import (has_protected_explicit_role, in_department_only, managed_identity_scope, organisation_identities,
                      require_role_change, require_sign_in, require_sign_in_manager, require_unlinked_person)
 from .agent_grants import lock_agent_identity, revoke_identity_grants
 from .common import expected, history
@@ -140,8 +140,6 @@ def managed(db, actor, identity_id, need_account=True, *, organisation_wide=True
     require(identity is not None, "NOT_FOUND", "Sign-in not found", 404)
     require_sign_in(identity)
     bindings = require_sign_in_manager(db, actor, identity_id, organisation_wide=organisation_wide)
-    require(bindings or db.scalar(select(m.Identity.id).where(m.Identity.id == identity_id, department_identities(actor))),
-            "NOT_FOUND", "Sign-in not found", 404)
     account = db.scalar(select(m.Account).where(m.Account.identity_id == identity_id))
     if need_account:
         require(account is not None, "ACCOUNT_NOT_MANAGED",
@@ -158,7 +156,12 @@ def account_command(db, actor, command, settings):
                 "ended": end_sessions(db, actor.identity_id, keep=actor.session_id, actor=actor)}
     require_role(actor, "admin")
     if kind == "account.invite":
-        return invite(db, actor, s.AccountInvite.model_validate(command.payload), settings)
+        value = s.AccountInvite.model_validate(command.payload)
+        try:
+            return invite(db, actor, value, settings)
+        except Problem as error:
+            error.audit_target_label = value.display_name
+            raise
     if kind == "account.test_classification":
         value = s.AccountTestClassification.model_validate(command.payload)
         identity, _ = managed(db, actor, command.target_id, need_account=False)

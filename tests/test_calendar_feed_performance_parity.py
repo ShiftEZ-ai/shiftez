@@ -9,7 +9,7 @@ from datetime import date, datetime, timedelta
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import JSON, and_, column, event, func, select, true
+from sqlalchemy import JSON, and_, column, func, select, true
 
 from apps.api import models as m
 from apps.api.auth import PASSWORDS
@@ -18,6 +18,7 @@ from apps.api.services import calendar_feeds
 from apps.api.services.schedule import current_publications, in_force_shifts
 from packages.domain.reports import publication_duty_ids
 from packages.domain.time import aware, local_midnight
+from . import once_a_minute
 from .conftest import TEST_PASSWORD
 from .test_organisation_isolation import OTHER, second_organisation
 
@@ -326,11 +327,11 @@ def snapshot_reads(h, reader, person):
     engine = h.app.state.engine
     with transaction(engine) as db:
         pubs = current_publications(db, [h.seed['department_id']], light=True)
-        event.listen(engine, 'before_cursor_execute', executed)
+        once_a_minute.listen(engine, executed)
         try:
             reader(db, pubs, person, ZONE)
         finally:
-            event.remove(engine, 'before_cursor_execute', executed)
+            once_a_minute.remove(engine, executed)
         assert len(statements) == 2
         if engine.dialect.name == 'postgresql':
             plans = [db.connection().exec_driver_sql('EXPLAIN (ANALYZE, VERBOSE, FORMAT JSON) ' + sql, values).scalar()
@@ -383,3 +384,47 @@ def test_snapshot_reads_do_not_grow_with_a_persons_duties(request, backend):
     assert 0 < one == many <= 3 * 3, 'A fixed number of reads for each of the three rotas in the chain'
     # The same meter sees the previous reader open a snapshot again for every duty.
     assert snapshot_reads(rotas.h, previous_publication_calendars, rotas.other) >= 3 * duties
+
+
+@pytest.mark.parametrize('backend', BACKENDS)
+def test_amendment_refresh_skips_history_but_rechecks_detail_usage_and_access(request, backend):
+    rotas = Rotas(request.getfixturevalue(backend))
+    h, engine = rotas.h, rotas.h.app.state.engine
+    span, previous = ('2026-10-04', '2026-10-11'), None
+    first = rotas.duty('2026-10-05T08:00:00+02:00', rotas.me, rotas.other)
+    for version in range(8):
+        mine = first if not version else rotas.duty('2026-10-05T10:00:00+02:00', rotas.me, rotas.other,
+                                                    lineage_id=first['id'])
+        previous = rotas.issue(*span, [mine, rotas.duty('2026-10-06T08:00:00+02:00', rotas.other)],
+                               current=version == 7, supersedes=previous)
+    history = []
+
+    def executed(conn, cursor, statement, parameters, context, many):
+        if 'feed_shift' in statement:
+            history.append(statement)
+
+    once_a_minute.listen(engine, executed)
+    try:
+        with TestClient(h.app, base_url=h.settings.public_origin) as client:
+            cold = client.get(rotas.path)
+            assert cold.status_code == 200 and uids(cold, rotas.me) == [own_uid(first, rotas.me)]
+            assert len(history) == 1
+            with transaction(engine, write=True) as db:
+                feed = db.scalar(select(m.CalendarFeed).where(m.CalendarFeed.person_id == rotas.me))
+                feed.last_used_at = None
+                revision, ident = feed.revision, feed.id
+            tag = {'If-None-Match': cold.headers['etag']}
+            repeat = client.get(rotas.path, headers=tag)
+            assert repeat.status_code == 304 and not repeat.content and repeat.headers['etag'] == tag['If-None-Match']
+            with transaction(engine) as db:
+                assert db.get(m.CalendarFeed, ident).last_used_at is not None
+            assert client.get(rotas.path).content == cold.content
+            settings = h.command('staff', 'calendar_feed.settings', {'detail': 'generic'}, revision=revision)
+            changed = client.get(rotas.path, headers=tag)
+            assert changed.status_code == 200 and changed.headers['etag'] != cold.headers['etag']
+            assert 'SUMMARY:Duty' in changed.text and rotas.other not in changed.text
+            h.command('staff', 'calendar_feed.revoke', {}, revision=settings['revision'])
+            assert client.get(rotas.path, headers={'If-None-Match': changed.headers['etag']}).status_code == 404
+            assert len(history) == 1, 'Only the cold poll reads the eight linked snapshots'
+    finally:
+        once_a_minute.remove(engine, executed)

@@ -6,7 +6,7 @@ import {
   bidi, bootEmblem, button, el, emptyLine, formatDay, formatDutySpan, formatTime, icon, legend, toLocal,
 } from './dom.js';
 import {OFFLINE_DUTIES_TTL_HOURS_LIMITS} from './generated.js';
-import {dutyPlaceWords} from './schedule_item.js';
+import {dutyPlaceWords} from './session_place.js';
 import type {Me, Row} from './types.js';
 
 export const OFFLINE_DUTIES_KEY = 'rota.offline.duties.v1';

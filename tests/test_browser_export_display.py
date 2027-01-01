@@ -18,7 +18,7 @@ from .browser_seed import seeded
 from .test_browser import (browser, live_server, sign_in, navigate, planner_tool, toolbar,  # noqa: F401
                            close_popover, filter_by, view_settings, fonts_ready, show_names)
 from .test_browser_qa_planner import checked_rota, settled
-from .test_browser_schedule_export import open_export, preset
+from .test_browser_schedule_export import open_export, preset, whole
 from .test_browser_final_shared_controls import capture
 from .test_browser_schedule_team_pills import full_names
 
@@ -87,6 +87,9 @@ def screen_state(page):
     return page.wait_for_function('''() => {
         const view = document.querySelector('#schedule-view');
         if (!view?.getClientRects().length) return false;
+        // The browser lays out the rows of People with its next frame, and innerText leaves out what is not laid out.
+        const row = view.querySelector('[data-row-person]'), at = row?.getBoundingClientRect();
+        if (at && at.bottom > 0 && at.top < innerHeight && !row.innerText.trim()) return false;
         return {
             label: view.getAttribute('aria-label'), text: view.innerText,
             sessions: [...view.querySelectorAll('[data-session]')].map(n => n.dataset.session),
@@ -236,9 +239,15 @@ def test_multipage_png_saves_only_the_chosen_page_and_keeps_dialog(browser, live
         expect(preview.locator('.export-page')).to_have_count(2)
         format_as(dialog, 'Image (PNG)')
         dialog.get_by_role('radiogroup', name='Image quality').get_by_role('radio', name=PRINT_IMAGE_DPI[96], exact=True).click()
+        expect(dialog.get_by_label('Page to save', exact=True)).to_have_value('all')
+        # The previous download's confirmation also has role=status while the next page is selected.
+        summary = dialog.locator('.export-actions').get_by_role('status')
+        expect(summary).to_contain_text('2 pages (.zip) · 1123 × 794 px')
+        expect(dialog.get_by_role('button', name='Save images (.zip)', exact=True)).to_be_enabled()
         page.evaluate(RECORD_IMAGE)
         for number in (2, 1):
             dialog.get_by_label('Page to save', exact=True).select_option(str(number))
+            expect(summary).to_contain_text(f'Page {number} of 2 · 1123 × 794 px')
             head = preview.locator('.export-page').nth(number - 1).locator('.export-head').inner_text()
             with page.expect_download() as saved:
                 dialog.get_by_role('button', name='Save PNG', exact=True).click()
@@ -276,8 +285,9 @@ def test_multipage_png_all_pages_saves_one_zip_with_every_page(browser, live_ser
         dialog.get_by_role('radiogroup', name='Image quality').get_by_role(
             'radio', name=PRINT_IMAGE_DPI[96], exact=True).click()
         page_to_save = dialog.get_by_label('Page to save', exact=True)
-        expect(page_to_save.locator('option').last).to_have_text('All pages (.zip)')
-        expect(page_to_save).to_have_value('1')
+        expect(page_to_save.locator('option').first).to_have_text('All pages (.zip)')
+        expect(page_to_save).to_have_value('all')
+        expect(dialog.get_by_role('status')).to_contain_text('2 pages (.zip) · 1123 × 794 px')
 
         head = preview.locator('.export-page').first.locator('.export-head-main')
         title = head.locator('.export-title').inner_text()
@@ -285,9 +295,8 @@ def test_multipage_png_all_pages_saves_one_zip_with_every_page(browser, live_ser
         draft = head.locator('.export-status.draft')
         name = f'{title} {period}' + (f' ({draft.inner_text().lower()})' if draft.count() else '')
         expected = {f'{name} page {number}.png' for number in (1, 2)}
-        page_to_save.select_option('all')
         with page.expect_download() as saved:
-            dialog.get_by_role('button', name='Save PNG', exact=True).click()
+            dialog.get_by_role('button', name='Save images (.zip)', exact=True).click()
         assert len(downloads) == 1
         assert downloads[0] is saved.value
         assert saved.value.suggested_filename.endswith('.zip')
@@ -530,6 +539,7 @@ def test_export_axes_properties_density_and_wrapping_reach_searchable_output(bro
         expect(preview.locator('.wk-grid')).to_have_class(re.compile(r'\bcompact\b'))
         capture(page, tmp_path, 'export-axes-properties-wrap')
         page.evaluate('() => { window.print = () => {}; }')
+        whole(preview)
         count = preview.locator('.export-page').count()
         dialog.get_by_role('button', name='Print…', exact=True).click()
         expect(page.locator('#export-print .export-page')).to_have_count(count)

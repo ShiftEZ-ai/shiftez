@@ -1,7 +1,7 @@
 {
   "id": "A-REST-01",
   "check": "check_rest",
-  "revision": 4,
+  "revision": 5,
   "title": "Rest (11h night boundary)",
   "intent": "Minimum rest binds through a late people tag and through an unchanged tag whose programme becomes effective.",
   "pressure": "Clinician 1 has a fixed overnight night and the highest allocation preference for the evening clinic; two other clinicians can cover.",
@@ -12,7 +12,9 @@
     "condition.programme_ids": ["tag_member_authority"],
     "kind.min_rest.hours": [
       "boundary"
-    ]
+    ],
+    "kind.min_rest.from_where": ["directional"],
+    "kind.min_rest.to_where": ["directional"]
   },
   "commands": [
     {
@@ -314,6 +316,35 @@
       "revision": "$rest.revision"
     },
     {
+      "key": "directional_rest",
+      "role": "coordinator",
+      "kind": "policy.create",
+      "payload": {
+        "name": "Directional rest (golden binding pressure)",
+        "owner": "Golden scenario reviewer",
+        "source": "Synthetic reviewed expectation; directional session scopes",
+        "starts_on": "2027-01-01",
+        "definition": {
+          "rule": {
+            "kind": "min_rest",
+            "hours": 11,
+            "from_where": {"conditions": [{"field": "assignment_type_ids", "op": "any", "values": ["$night_type"]}]},
+            "to_where": {"conditions": [{"field": "assignment_type_ids", "op": "any", "values": ["$early_type"]}]}
+          },
+          "scope": {"person_id": "$p0"},
+          "severity": "mandatory"
+        }
+      }
+    },
+    {
+      "key": "directional_rest_active",
+      "role": "approver",
+      "kind": "policy.activate",
+      "target": "$directional_rest",
+      "revision": "$directional_rest.revision",
+      "payload": {"reason": "Independent synthetic scenario approval"}
+    },
+    {
       "key": "bait",
       "role": "coordinator",
       "kind": "policy.create",
@@ -405,6 +436,7 @@
     ],
     "programme_authority": {"captured": "2027-01-06", "current": "2027-01-02"},
     "tag_member_authority": {"programme": "programme"},
+    "directional": {"code": "MIN_REST", "person": "p0", "session": "early"},
     "counterfactual": {
       "code": "MIN_REST",
       "person": "p0",

@@ -37,6 +37,8 @@ GUARD_SETTLED = (
     "  const reported = () => new Promise(r => { const own = new ResizeObserver(() => { own.disconnect(); r(); });\n"
     "    own.observe(document.documentElement); });\n"
     "  for (let n = 0; n < 2; n++) { await reported(); await frame(); }\n"
+    # The schedule's side panel slides in, and again when a width changes its place: measured where it comes to stand.
+    "  await Promise.allSettled([...document.querySelectorAll('.rk-panel')].flatMap(p => p.getAnimations()).map(a => a.finished));\n"
     "  const fitted = " + KEY_FITTED + ";\n"
     "  const refitDue = () => [...document.querySelectorAll('.view-legend')].some(k => k.clientWidth && !fitted(k)) ||\n"
     "    [...document.querySelectorAll('.planner-bar,.page-actions')].some(b => b.clientWidth && !b.dataset.fitted);\n"
@@ -145,6 +147,10 @@ class Guard:
         page.keyboard.press('Shift')  # keyboard modality: a focused control draws its :focus-visible ring
         for width in CHECK_WIDTHS:
             page.set_viewport_size({'width': width, 'height': 900})
+            if page.locator('#main.page').count():
+                page.evaluate('() => new Promise(r => requestAnimationFrame(r))')
+                expect(page.locator('#main.page[data-loaded-view]')).to_have_count(1, timeout=20000)
+                wait_for_checks(page)
             for scheme in ('dark', 'light'):
                 page.emulate_media(color_scheme=scheme)
                 focus = scheme == 'light'  # ring geometry does not change with the theme
@@ -375,6 +381,25 @@ def sweep(browser, live_server, h, role, *, prepared=None):
             out.write('\n'.join(lines) + '\n')
         return
     assert not lines, '\n'.join(lines)
+
+
+def test_home_subtitle_fits_beside_the_greeting(browser, adversarial_server):
+    """The long department name stays readable alongside the greeting at both desktop widths."""
+    origin, _, _ = adversarial_server
+    context, page = sign_in(browser, origin, 'coordinator', route='home')
+    try:
+        title = page.locator('.topbar h1')
+        subtitle = page.locator('.topbar .page-sub')
+        expect(subtitle).to_contain_text('Extended Hours Department (North)')
+        fonts_ready(page)
+        for width in (1024, 1440):
+            page.set_viewport_size({'width': width, 'height': 900})
+            for label in (title, subtitle):
+                expect(label).to_be_visible()
+                assert label.evaluate('e => e.scrollWidth <= e.clientWidth + 1'), (width, label)
+            assert page.locator('.topbar').evaluate('e => e.scrollWidth <= e.clientWidth + 1'), width
+    finally:
+        context.close()
 
 
 def test_sign_in_page(browser, live_server):
@@ -630,5 +655,44 @@ def test_a_menu_item_shows_its_whole_label_and_hint_without_breaking_a_word(brow
                                               'It has no number to make stricter here; the department rule changes with approval.',
                                               '3 changes'])
         assert problems == [], problems
+    finally:
+        context.close()
+
+
+def test_rules_topbar_wraps_cleanly_beside_docked_panel_and_opens_blueprints(browser, live_server, h):
+    """Regression for #5722 + #5720: at 1024 px with a docked rule panel narrowing .workspace-shell to 360 px, the Rules
+    topbar wraps its page actions onto row 2 without overflowing header.topbar, keeps the heading whole and zero inline
+    [style] attributes, restores single-row layout on close, and keeps Blueprints clickable."""
+    h.policy({'kind': 'maximum_participants', 'maximum': 3}, scope={'service_ids': [h.seed['services'][0]]})
+    context, page = sign_in(browser, live_server, 'admin', viewport={'width': 1024, 'height': 900})
+    try:
+        navigate(page, 'rules')
+        wait_for_checks(page)
+        topbar = page.locator('header.topbar')
+        expect(topbar).not_to_have_class(re.compile(r'\bactions-wrapped\b'))
+
+        # Opening a rule docks its side panel, shrinking the work column to 360 px.
+        page.locator('#main .rule-item .rl-text').first.click()
+        expect(page.locator('.dock-panel')).to_be_visible()
+        expect(topbar).to_have_class(re.compile(r'\bactions-wrapped\b'))
+        assert page.locator('header.topbar [style]').count() == 0
+        page.mouse.move(160, 1)
+        page.keyboard.press('Shift')
+        for scheme in ('dark', 'light'):
+            page.emulate_media(color_scheme=scheme)
+            found = page.evaluate(GUARD_SETTLED, {'allow': list(ALLOW), 'focus': scheme == 'light'})
+            assert not found, (scheme, found)
+
+        # Blueprints remains fully clickable from the wrapped Rules topbar and opens Policy blueprints cleanly.
+        page.locator('header.topbar .page-actions').get_by_role('button', name='Blueprints', exact=True).click()
+        panel = page.locator('.dock-panel')
+        expect(panel).to_be_visible()
+        expect(panel.get_by_role('heading', name='Policy blueprints', exact=True)).to_be_visible()
+        assert panel.locator('[style]').count() == 0
+
+        # Closing the docked panel restores single-row layout.
+        page.keyboard.press('Escape')
+        expect(page.locator('.dock-panel')).to_have_count(0)
+        expect(topbar).not_to_have_class(re.compile(r'\bactions-wrapped\b'))
     finally:
         context.close()

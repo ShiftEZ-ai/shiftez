@@ -1,11 +1,20 @@
 /** How a person is named (SSOT, D75): every screen names people through `personLabel` — the Schedule with its view's
  *  label, every other screen with the effective default (`personName`) — and every name's words come from `nameWords`
  *  (dom.ts) under the department's title and particle rules. The full name is always in the accessible name. */
-import {bidi,button,el,hoverCard,labelOf,nameWords,uniqueCodes,autoCode,departmentToday} from './dom.js';
+import {bidi,button,el,hoverCard,labelOf,nameWords,uniqueCodes,autoCode,departmentToday,dayRange} from './dom.js';
+import {lastIncludedDate} from './date_picker.js';
+import type {TrainingYearPeriod} from './generated.js';
 import {LABEL_PARTS,LABEL_PART_DEFINITIONS,LABEL_SEPARATORS,type PersonLabel} from './generated.js';
 import type {Row} from './types.js';
 
 export type LabelPart=typeof LABEL_PARTS[number];
+/** Membership dates are already visible beside this label. Show narrower periods explicitly. */
+export function trainingYearText(m:Row):string{
+  return ((m.training_years||[]) as TrainingYearPeriod[]).map(p=>{
+    const dates=p.starts_on===m.starts_on&&p.ends_on===m.ends_on?'':' · '+dayRange(p.starts_on,lastIncludedDate(p.ends_on));
+    return `Training year ${p.year}${dates}`;
+  }).join(' · ');
+}
 type Facts={level?:string;code?:string;programme?:string};
 /** Registered once by app.ts: its catalogue lists (people, memberships, ranks), a person by id, and the label a screen
  *  without its own view uses (the person's own choice, else the department's). The facts a label reads (current rank,
@@ -40,8 +49,8 @@ export const forgetNames=()=>{codeCache=null;nowCache.clear();narrowCache=null;}
 export function labelFacts(person:Row|undefined):Facts{return person?{level:namesNow('memberships',person.id).at(-1)||'',code:shortCode(person),
   programme:namesNow('programme_memberships',person.id).join(', ')}:{level:'',code:'',programme:''};}
 /** Every person name opens the one person hub (app.ts registers it); without it, People opens on them. */
-let opener:((personId:string,label:string)=>void)|null=null;
-export const onPersonOpen=(open:(personId:string,label:string)=>void)=>{opener=open;};
+let opener:((personId:string,label:string,from:HTMLElement)=>void)|null=null;
+export const onPersonOpen=(open:(personId:string,label:string,from:HTMLElement)=>void)=>{opener=open;};
 /** What a person's name shows on hover and keyboard focus (person_summary.ts registers it): their main facts. Without it,
  *  the full name. One card for a name wherever it is drawn; a phone has no hover and a tap opens the full card. */
 let summary:((target:HTMLElement,personId:string,full:string)=>Node[])|null=null;
@@ -58,7 +67,7 @@ export const shownName=(shown:unknown[],more:string)=>`${shown.map(x=>String(x??
 /** A person's name as a link to their hub; a label that is not the full name carries it in its accessible name and tip. */
 export function personLink(personId:string,label:string,navigate:(path:string)=>unknown,known=''){
   // `known`: the full name the reply carried, for a reader whose lists do not hold this person.
-  const full=fullNameOf(source.person(personId)||{id:'',revision:0,display_name:known||label}),b=button(label,()=>opener?opener(personId,full):navigate('people?open='+encodeURIComponent(personId)),'',{class:'link-button person-link'});
+  const full=fullNameOf(source.person(personId)||{id:'',revision:0,display_name:known||label}),b:HTMLButtonElement=button(label,()=>opener?opener(personId,full,b):navigate('people?open='+encodeURIComponent(personId)),'',{class:'link-button person-link'});
   b.replaceChildren(bidi(label));
   if(spokenName(label,full)!==label){b.setAttribute('aria-label',spokenName(label,full));b.dataset.tip=full;}
   return describePerson(b,personId,full);

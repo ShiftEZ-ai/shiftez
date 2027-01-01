@@ -281,7 +281,7 @@ TABLES = {
     "workspace_merge_proposals": Table(DEPARTMENT, "payload"),
     "workspace_read_projections": Table(WORKSPACE, "value"),
     "workspaces": Table(DEPARTMENT,
-        "validation review_snapshot target_overrides rule_adjustments input_entries accepted_issues "
+        "validation review_snapshot target_overrides rule_adjustments input_entries series_selection accepted_issues "
         "archive_state return_note"),
 }
 

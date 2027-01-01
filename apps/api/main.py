@@ -2315,18 +2315,26 @@ def create_app(settings: Settings | None = None, engine=None):
 
     @app.post("/api/catalogue/preview")
     def catalogue_preview(command: s.Command, request: Request):
-        from .services.catalogue_preview import StaleBeforeCapture, build_preview, capture_before, prepare_preview, evaluate_preview
+        from .services.catalogue_preview import (
+            StaleBeforeCapture, build_preview, capture_before, date_set_edit, evaluate_preview, prepare_preview, preview_dates,
+        )
         postgres = engine.dialect.name == 'postgresql'
         reader = engine.execution_options(isolation_level='REPEATABLE READ', postgresql_readonly=True) if postgres else engine
 
+        def reader_actor(db):
+            if not postgres:
+                db.execute(text('BEGIN'))
+            db.info['_request_parents'] = {}
+            return actor_for(request, db, write=True)
+
         def capture_and_trial(*, skip_contact_snapshots):
             with transaction(reader) as db:
-                if not postgres:
-                    db.execute(text('BEGIN'))
-                db.info['_request_parents'] = {}
-                before = capture_before(db, actor_for(request, db, write=True), command,
-                                        skip_contact_snapshots=skip_contact_snapshots)
+                before = capture_before(db, reader_actor(db), command, skip_contact_snapshots=skip_contact_snapshots)
             return retry_write(engine, lambda db: prepare_preview(db, actor_for(request, db, write=True), command, before, settings))
+
+        if date_set_edit(command):
+            with transaction(reader) as db:
+                return preview_dates(db, reader_actor(db), command)
 
         def prepare():
             prepared = capture_and_trial(skip_contact_snapshots=True)
@@ -3271,7 +3279,7 @@ def create_app(settings: Settings | None = None, engine=None):
         """Sessions of a draft whose usual people are all away, to review before one Close (`shift.action` cancel).
         Read only: nothing closes until the planner applies. Leave reasons follow the department's display setting."""
         from .snapshots import domain_snapshot
-        from .services.planning import require_open_draft
+        from .services.planning import _department_has_absence_closure_policy, require_open_draft
         from .services.planning_groups import unrestricted
         from .services.workspace_access import require_edit
         from packages.domain import recurrence
@@ -3297,7 +3305,10 @@ def create_app(settings: Settings | None = None, engine=None):
                 shift.cancelled.is_(False), shift.locked.is_(False)))
             sessions = []
             if finish is not None:
-                data = domain_snapshot(db, workspace, coverage_window=(start, aware(finish)),
+                # Automatic decisions need the same duty history as reconciliation
+                # (rest and workload limits can reach outside the displayed window).
+                window = None if _department_has_absence_closure_policy(db, workspace.department_id) else (start, aware(finish))
+                data = domain_snapshot(db, workspace, coverage_window=window,
                                        include_objectives=False, include_fairness=False, include_manifest=False)
                 sessions = recurrence.closure_proposal(data, start, end)
             return disclose_leave(db, actor, {"workspace_id": workspace.id, "starts_on": starts_on.isoformat(),

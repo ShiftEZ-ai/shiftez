@@ -1022,7 +1022,7 @@ export function plannerPanels(ctx:Context,data:WorkspaceData,period:Period,hooks
 }
 /** Sessions by their local day, in the list's order: built once per draw, so a day's header or cell reads its bucket
  *  instead of scanning every session again (a Month asked ~35 days × every session, per header and per cell). */
-function byDayOf(list:readonly Row[],dayOf:(s:Row)=>string):Map<string,Row[]>{
+export function byDayOf(list:readonly Row[],dayOf:(s:Row)=>string):Map<string,Row[]>{
   const out=new Map<string,Row[]>();for(const s of list){const d=dayOf(s),l=out.get(d);if(l)l.push(s);else out.set(d,[s]);}return out;
 }
 /** Findings by session, session + person, and applicable session (including authorised shared-pool scope),

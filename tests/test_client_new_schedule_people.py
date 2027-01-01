@@ -42,6 +42,65 @@ def test_a_large_department_draws_in_batches_and_the_live_view_finds_every_row(c
     assert '160 people' in got['heading'] and '12 h' in got['heading'] and '16 h' in got['after'], got
 
 
+def test_daily_staffing_and_open_places_do_linear_work_before_the_first_batch(client_modules):
+    """Count session start reads during the real draw, before the live view requests the remaining rows."""
+    got = _run_node(client_modules, SETUP + """
+      days.splice(0,days.length,...Array.from({length:14},(_,i)=>`2026-10-${String(5+i).padStart(2,'0')}`));
+      data.workspace.ends_on='2026-10-19';
+      let reads=0;
+      shifts.length=0;
+      const coverage=[],headers=[];
+      for(let i=0;i<360;i++){
+        const d=i%12,s=shift('d'+i,days[d],[]),start=s.start;
+        Object.defineProperty(s,'start',{get(){reads++;return start;}});
+        shifts.push(s);
+        coverage.push({shift_id:s.id,required:1+d,available_eligible:0});
+      }
+      data.workspace.validation={findings:[],coverage};
+      pw.weekView.look.table.day=(_,day,t)=>headers.push([day,t&&[t.have,t.need]]);
+      const g=draw(),beforeReady=reads,first=rows(g).length;
+      const open=g.querySelectorAll('.pg-open-row [data-day]').map(c=>[c.dataset.day,c.textContent]);
+      g.live.ready();
+      return {beforeReady,headers,open,first,all:rows(g).length};""")
+    days = [f'2026-10-{d:02}' for d in range(5, 19)]
+    needs = [30 * n for n in range(1, 13)] + [0, 0]
+    assert got['headers'] == [[day, [0, n] if n else None] for day, n in zip(days, needs, strict=True)]
+    assert got['open'] == [[day, f'+{n}' if n else ''] for day, n in zip(days, needs, strict=True)]
+    assert 0 < got['first'] <= 40 and got['all'] == 160
+    # Range check, duty units, open units and day grouping. A single per-day scan adds 14 more passes.
+    assert got['beforeReady'] <= 4 * 360, got['beforeReady']
+
+
+def test_open_places_follow_local_days_and_live_changes_even_during_search(client_modules):
+    got = _run_node(client_modules, SETUP + """
+      ctx.me.organisation.timezone='America/New_York';
+      shifts[1].start=at(days[1],2); // Still Monday locally, alongside s1.
+      shifts.push({...shift('context',days[0],[]),context:true},{...shift('closed',days[0],[]),closed:true});
+      data.workspace.validation={findings:[],coverage:shifts.map((s,i)=>({
+        shift_id:s.id,required:[4,1,3,9,9][i],available_eligible:s.participants.length}))};
+      const headers=[];
+      pw.weekView.look.table.day=(_,day,t)=>headers.push([day,t.have,t.need]);
+      const g=draw({find:'S001'}),cells=()=>g.querySelectorAll('.pg-open-row [data-day]').map(c=>c.textContent);
+      const initial=cells(),all=headers.splice(0);
+      pw.weekView.onlyOpen=true;
+      draw({find:'S001'}); // The filtered draw drops s2. The first grid can still receive its live changes.
+      g.live.open('s1',0);const filled=cells();
+      g.live.open('s2',3);g.live.open('s1',1);g.live.open('context',8);
+      const target=g.querySelector('.pg-open-row .pg-open');
+      target.getBoundingClientRect=()=>({width:0,height:0});
+      globalThis.requestAnimationFrame=()=>1;
+      N.prototype.focus=function(){document.activeElement=this;};
+      for(const click of g.on.click)click({target});
+      const listed=document.querySelectorAll('.popover li').map(li=>[li.querySelector('button').dataset.session,li.querySelector('b').textContent]);
+      return {all,filtered:headers,people:rows(g),initial,filled,after:cells(),listed};""")
+    assert got['all'] == [['2026-10-05', 3, 5], ['2026-10-06', 0, 3]]
+    assert got['filtered'] == [['2026-10-05', 2, 4], ['2026-10-06', 0, 3]]
+    assert got['people'] == ['p001']
+    assert got['initial'] == ['+2', '+3'] and got['filled'] == ['', '+3']
+    assert got['after'] == ['+4', '+3']
+    assert got['listed'] == [['s1', '+1'], ['s2', '+3']]
+
+
 def test_a_search_shows_only_the_people_it_finds(client_modules):
     got = _run_node(client_modules, SETUP + """
       const said=q=>rows(draw({find:q}));const none=draw({find:'zz'});

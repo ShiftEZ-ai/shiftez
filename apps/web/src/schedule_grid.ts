@@ -3,7 +3,7 @@
  *  Timeline and every Counts layout; its items are the one item renderer's (schedule_item.ts), as every layout's are.
  *  Dimensions: schedule_dimensions.ts. */
 import {bidi,el,legend,nameByShown,saidBeside,type Legend,LEGEND_ORDER,popover,formatDate,formatTime,toLocal,plural,hoverCard,labelOf,icon,departmentToday} from './dom.js';
-import {coverOf,placeRow,groupWay,scheduleWidths,colourRule,type WeekHooks,markWeekend,markToday,roving,attachMenu,openPlaces,markOpen,emptyRow,showPairs,waitMark} from './planner_week.js';
+import {byDayOf,coverOf,placeRow,groupWay,scheduleWidths,colourRule,type WeekHooks,markWeekend,markToday,roving,attachMenu,openPlaces,markOpen,emptyRow,showPairs,waitMark} from './planner_week.js';
 import {dutyColour,weekView,collapsed,shownGroups} from './week_state.js';
 import {propertiesOf,sessionCode,shiftPlace,itemParts,itemNodes,itemWords,itemHead,itemSaysWords,ITEM_DRAWS} from './schedule_item.js';
 import {leaveLayer,rotationLayer,personBreaches,breachTag,peopleView,findsPerson,tagChips,dutyIssues,dutyProblems,awayProblems,supervisorOn} from './planner_people.js';
@@ -68,7 +68,9 @@ export function scheduleGrid(ctx:Context,data:WorkspaceData,visible:Row[],days:s
   // A session's own values (duty type, service, location) come from every session shown, held or not, so an open duty
   // has its column or row (and an auto-schedule run filling it has a place to show it); a person's need someone on it.
   // Published context sessions are read-only (never filled by a run), so only the draft's count.
-  const open:Unit[]=byPerson&&!hits?shown.filter(s=>!s.context).map(s=>({s,pid:'',day:dayOf(s)})):[];
+  const dressed=!!table&&!!time&&axes.columns==='day',needsOpenUnits=byPerson&&!hits;
+  const ownSessions=dressed||needsOpenUnits?shown.filter(s=>!s.context):[];
+  const open:Unit[]=needsOpenUnits?ownSessions.map(s=>({s,pid:'',day:dayOf(s)})):[];
   const columns:Bucket[]=time?time.list:[...new Set([...units,...(personDim(axes.columns)?[]:open)].flatMap(colsOf))].sort(byValue).map(v=>({key:v,head:v,sub:'',label:v,weekend:false}));
   // Group › Then by › row; a unit with several values (two tags) is in each.
   const tree=new Map<string,Map<string,Map<string,Line>>>();
@@ -110,7 +112,8 @@ export function scheduleGrid(ctx:Context,data:WorkspaceData,visible:Row[],days:s
   // A weekend or today column's shading is that entry in the key, on its head and every cell (every mark has one).
   const shade=<E extends Element>(n:E,b:Bucket):E=>{if(b.weekend)markWeekend(key,n);if(b.today)markToday(key,n);return n;};
   const ctxCls=(b:Bucket)=>(b.weekend?' weekend':'')+(b.today?' today':'')+(time&&axes.columns==='day'&&data.context&&(b.key<data.workspace.starts_on||b.key>=data.workspace.ends_on)?' sd-ctx':'');
-  const dressed=!!table&&!!time&&axes.columns==='day';
+  // Headers and open places share the day's sessions even during a person search. Only the open counts change live.
+  const inDay=dressed?byDayOf(ownSessions,dayOf):null,ownOn=(day:string)=>inDay?.get(day)||[];
   const lastHead=axes.rows==='person'?'Hours':'Total';
   // The new Schedule's people rows end in the view's own totals (as People's do), each against the person's quota.
   const src={times:timesOfDay(ctx.me.department),types:ctx.catalogues.assignment_types||[]};
@@ -134,7 +137,7 @@ export function scheduleGrid(ctx:Context,data:WorkspaceData,visible:Row[],days:s
   grid.append(el('div',{class:'pg-row pg-head'+(dressed?' wk-head':''),role:'row'},el('div',{class:'pg-name',role:'columnheader'},[group&&dimWord(group),sub&&dimWord(sub),rowsWord.label].filter(Boolean).join(' · ')),
     ...columns.map(c=>{
       if(!dressed)return dayCell(c);
-      const n=shade(el('div',{class:'pg-day wk-day'+ctxCls(c),role:'columnheader','aria-label':c.label}),c),own=shown.filter(s=>!s.context&&dayOf(s)===c.key),t=fill(own);
+      const n=shade(el('div',{class:'pg-day wk-day'+ctxCls(c),role:'columnheader','aria-label':c.label}),c),own=ownOn(c.key),t=fill(own);
       table!.day(n,c.key,checked&&own.length&&weekView.staffing?{have:t.have,need:t.need,short:t.short,over:!t.short&&t.over,pct:t.pct,fix:own.filter(s=>broken.has(s.id)).length,waiting:waiting(own,key)}:null,days.length>7);return n;}),
     el('div',{class:'pg-hours',role:'columnheader'},totals?totals.map((t,i)=>i?totalName(t.key,src).toLowerCase():totalName(t.key,src)).join(' · '):lastHead)));
   scheduleWidths(grid,{row:grid.querySelector<HTMLElement>(':scope>.pg-head>.pg-name'),col:grid.querySelector<HTMLElement>(':scope>.pg-head>.pg-day'),colKey:time?'date':'cell'});
@@ -281,7 +284,7 @@ export function scheduleGrid(ctx:Context,data:WorkspaceData,visible:Row[],days:s
     return shut;};
   // The places still open each day, above the people: a count opens its sessions (as People's row says, today's look).
   const openCells=new Map<string,HTMLElement>(),openOf=new Map<string,number>();
-  const openOn=(day:string)=>shown.filter(s=>!s.context&&dayOf(s)===day&&openOf.get(s.id));
+  const openOn=(day:string)=>ownOn(day).filter(s=>openOf.get(s.id));
   const listOpen=(b:HTMLElement,day:string)=>popover(b,panel=>panel.append(el('div',{class:'popover-head'},el('strong',{},'Open places'),el('small',{},formatDate(day,'UTC'))),
     el('ul',{class:'tl-day'},...openOn(day).map(s=>el('li',{},el('button',{type:'button',class:'link-button grow','data-session':s.id},`${s.type_snapshot.name} · ${labelOf((ctx.catalogues.services||[]).find(x=>x.id===s.service_ids?.[0]))||shiftPlace(ctx,s)}`),
       el('span',{class:'muted mono'},`${formatTime(s.start,zone)}–${formatTime(s.end,zone)}`),el('b',{},'+'+openOf.get(s.id)))))),{label:'Open places, '+formatDate(day,'UTC'),placement:'below'});
@@ -292,8 +295,8 @@ export function scheduleGrid(ctx:Context,data:WorkspaceData,visible:Row[],days:s
     const b=el('button',{type:'button',class:'pg-chip pg-open','data-open':n,'aria-label':`${formatDate(day,'UTC')}: ${plural(n,'open place')}`},el('b',{},'+'+n));
     markOpen(key,b,el('span',{class:'pg-chip pg-open lg-mark','aria-hidden':'true'},el('b',{},'+1')));
     node.replaceChildren(b);node.setAttribute('aria-label',b.getAttribute('aria-label')!);};
-  if(table&&axes.rows==='person'&&time&&axes.columns==='day'&&!counts){
-    for(const s of shown)if(!s.context){const n=openPlaces(cover.get(s.id));if(n)openOf.set(s.id,n);}
+  if(dressed&&axes.rows==='person'&&!counts){
+    for(const s of ownSessions){const n=openPlaces(cover.get(s.id));if(n)openOf.set(s.id,n);}
     if(openOf.size){
       grid.append(el('div',{class:'pg-row pg-open-row',role:'row'},el('div',{class:'pg-name',role:'rowheader'},el('strong',{class:'truncate'},'Open places')),
         ...columns.map(c=>{const n=shade(el('div',{class:'pg-cell'+ctxCls(c),role:'gridcell','data-day':c.key}),c);openCells.set(c.key,n);return n;}),el('div',{class:'pg-hours',role:'gridcell'})));

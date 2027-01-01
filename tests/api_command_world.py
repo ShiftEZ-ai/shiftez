@@ -24,6 +24,7 @@ from .governance_support import add_department_people, identity
 from .test_organisation_isolation import OTHER, create_sibling_department, second_organisation
 from .test_postgres_roles import apply_grants
 from .unit_seed import _backup_sqlite
+from .two_api_processes import serving
 
 LOCAL, SIBLING = 'local_', 'sibling_'
 NONMEMBER = 'sweep_nonmember'
@@ -83,8 +84,9 @@ class CommandWorld:
     def __init__(self, setup, api, cookies):
         self.setup, self.api, self.cookies = setup, api, dict(cookies)
         self._stack = ExitStack()
+        app = self._stack.enter_context(serving(api.app, api.settings))
         self._transport = self._stack.enter_context(
-            TestClient(api.app, base_url=api.settings.public_origin, follow_redirects=False))
+            TestClient(app, base_url=api.settings.public_origin, follow_redirects=False))
 
     def client(self, name):
         if name in self.setup.clients:  # the session the case prepared its records with

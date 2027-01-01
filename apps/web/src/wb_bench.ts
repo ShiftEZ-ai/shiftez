@@ -336,17 +336,18 @@ export function peopleBench(h:BenchHost,top?:number):HTMLElement{
     grid.querySelector('.followed')?.classList.remove('followed');let r=row();while(!r&&whole){whole();r=row();}if(!r)return;
     r.classList.add('followed');const top=r.offsetTop-ROW,end=r.offsetTop+r.offsetHeight-scroller.clientHeight;
     if(scroller.scrollTop>top)scroller.scrollTop=top;else if(scroller.scrollTop<end)scroller.scrollTop=end;};
-  const press=(e:Event)=>{if(!alive(scroller)){h.grid.removeEventListener('click',press);return;}
+  const main=h.grid;
+  const press=(e:Event)=>{if(!alive(scroller)){main.removeEventListener('click',press);return;}
     done=null;root.querySelector('.wg-done')?.remove();
     const id=options.follow&&(e.target as Element).closest<HTMLElement>('.pchip[data-person]')?.dataset.person;
     if(id&&people.has(id)){followed=id;show(id);}};
-  h.grid.addEventListener('click',press);
+  main.addEventListener('click',press);
   root.append(grip(root),bar);if(!folded){const line=doneLine();if(line)root.append(line);root.append(scroller);roving(grid,scroller);}
   root.classList.toggle('folded',folded);root.classList.toggle('right',options.pos==='right');root.style.setProperty('--wg-share',String(options.height/100));root.style.setProperty('--wg-side',options.width+'px');
   // When fixing: out of the way until a place or somebody to cover is chosen.
   root.hidden=options.on==='auto'&&!place&&!cover;
   // The same columns as the grid above, and they scroll sideways together.
-  const main=h.grid;let lastCols='',lastWidth='';
+  let lastCols='',lastWidth='';
   const follow=(measuredWidth?:number)=>{const at=main.parentElement;if(!at||!alive(scroller))return;
     const cols=getComputedStyle(main).gridTemplateColumns;
     if(cols&&cols!=='none'&&cols!==lastCols){lastCols=cols;grid.style.setProperty('--wg-cols',cols);}
@@ -360,18 +361,29 @@ export function peopleBench(h:BenchHost,top?:number):HTMLElement{
   queueMicrotask(()=>{const at=main.parentElement;if(!at||gone.signal.aborted)return;let from:HTMLElement|null=null;
     const join=(a:HTMLElement,b:HTMLElement)=>a.addEventListener('scroll',()=>{if(from===a){from=null;return;}if(b.scrollLeft!==a.scrollLeft){from=b;b.scrollLeft=a.scrollLeft;}},{passive:true,signal:gone.signal});
     join(at,scroller);join(scroller,at);if(at.scrollLeft)scroller.scrollLeft=at.scrollLeft;});
-  const dispose=()=>{gone.abort();unsize();h.grid.removeEventListener('click',press);};
+  const dispose=()=>{gone.abort();unsize();main.removeEventListener('click',press);};
   redraws.set(root,()=>{dispose();const was=place||cover?0:scroller.scrollTop,fresh=peopleBench(h,was);keepFocus(root,()=>root.replaceWith(fresh));fresh.querySelector('.wg-pscroll')?.scrollTo({top:was});});
+  const replaceBench=(nextHost:BenchHost)=>{
+    dispose();
+    const was=place||cover?0:scrollY,fresh=peopleBench(nextHost,was);
+    keepFocus(root,()=>root.replaceWith(fresh));
+    if(was)fresh.querySelector('.wg-pscroll')?.scrollTo({top:was});
+    return fresh;
+  };
   benchPatchers.set(root,(nextHost,affectedPeople)=>{
     if(!root.isConnected){dispose();return null;}
+    if(root.hidden&&options.on==='auto'&&!place&&!cover){indexData(nextHost);return root;}
+    // Only an already drawn Everyone list can reuse rows. A replacement indexes the new rota itself.
+    if(place||cover||folded||done||search!==everyone||!affectedPeople)return replaceBench(nextHost);
     const prevAway=away();
-    const prevDutyCounts=affectedPeople&&options.sort==='few'?new Map([...affectedPeople].map(pid=>[pid,load(pid).duties])):null;
+    // A change to the away list or an affected person already on it both require a redraw.
+    if(prevAway.size&&[...affectedPeople].some(pid=>prevAway.has(pid)))return replaceBench(nextHost);
+    const prevDutyCounts=options.sort==='few'?new Map([...affectedPeople].map(pid=>[pid,load(pid).duties])):null;
     indexData(nextHost);
     const nextAway=away();
     const sameAway=prevAway.size===nextAway.size&&[...prevAway].every(([k,v])=>nextAway.get(k)===v);
-    const changedOrder=prevDutyCounts?[...prevDutyCounts].filter(([pid,n])=>load(pid).duties!==n).map(([pid])=>pid):[];
-    if(root.hidden&&options.on==='auto'&&!place&&!cover)return root;
-    if(!place&&!cover&&!folded&&!done&&search===everyone&&sameAway&&affectedPeople&&[...affectedPeople].every(pid=>!nextAway.has(pid))){
+    if(sameAway){
+      const changedOrder=prevDutyCounts?[...prevDutyCounts].filter(([pid,n])=>load(pid).duties!==n).map(([pid])=>pid):[];
       const canReorderInPlace=()=>{
         if(!changedOrder.length)return true;
         if(!more)return true;
@@ -434,11 +446,7 @@ export function peopleBench(h:BenchHost,top?:number):HTMLElement{
       if(was)scroller.scrollTop=was;
       return root;
     }
-    dispose();
-    const was=place||cover?0:scrollY,fresh=peopleBench(nextHost,was);
-    keepFocus(root,()=>root.replaceWith(fresh));
-    if(was)fresh.querySelector('.wg-pscroll')?.scrollTo({top:was});
-    return fresh;
+    return replaceBench(nextHost);
   });
   if(top!==undefined)start();
   return root;

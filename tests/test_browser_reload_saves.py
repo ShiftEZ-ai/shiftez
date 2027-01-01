@@ -14,6 +14,7 @@ from .test_browser_access_pages import Reader, keep_messages
 from .test_browser_audit_schedule_resize import DESKTOP, _rules_rota, _wait_planner_ready
 from .test_browser_planner import _two_strengths_rota
 from .test_browser_render_serial_pages import CATALOGUES
+from .test_browser_save_maybe_stored import closure_awaiting_check, no_receipt_can_be_read
 
 pytestmark = pytest.mark.browser
 
@@ -154,7 +155,10 @@ def test_a_reload_gives_way_to_a_save_that_was_not_saved(browser, live_server, h
         page.route('**/reconcile-closures?*', lambda route: closures.append(route))
         revision = h.detail(rota)['workspace']['revision']
         if end == 'unknown':
-            page.evaluate("id => {window.importBundle('api.js').then(m => m.reconcileClosures(id, new URLSearchParams({expected_revision: 1}))).catch(() => 0);}", rota['id'])
+            # The lock advances the draft. A readable missing receipt would now prove the closure was not saved.
+            no_receipt_can_be_read(page)
+            page.evaluate("""([id, expected_revision]) => {window.importBundle('api.js').then(m =>
+                m.reconcileClosures(id, new URLSearchParams({expected_revision}))).catch(() => 0);}""", [rota['id'], revision])
             wait_held(page, closures)
         page.evaluate(SAID_LOCK, [rota['id'], [second] if end == 'unknown' else [first, second], revision])
         wait_held(page, held)
@@ -162,7 +166,11 @@ def test_a_reload_gives_way_to_a_save_that_was_not_saved(browser, live_server, h
         leave(page)
         expect(page.locator('#toast-tray')).to_contain_text(WAITS, timeout=15000)
         if end == 'unknown':
-            closures.pop().abort('failed')
+            closure = closures.pop()
+            key = closure.request.headers['idempotency-key']
+            with page.expect_response(lambda r: r.url.endswith('/api/commands/' + key)) as receipt:
+                closure.abort('failed')
+            assert receipt.value.status == 503
             reason = page.locator('.planner-bar .check-rota-btn')
         else:
             held.pop().fulfill(status=500 if end == 'fault' else 422, json={'error': {'code': 'SYNTHETIC', 'message': 'Synthetic refusal.'}})
@@ -176,6 +184,7 @@ def test_a_reload_gives_way_to_a_save_that_was_not_saved(browser, live_server, h
         expect(again).to_be_enabled()
         assert page.evaluate('() => window.sameDocument') is True and asked == []
         assert {s['id']: s['locked'] for s in h.detail(rota)['shifts']} == {first: False, second: True}
+        assert not closures
         again.click()
         page.wait_for_function('() => !window.sameDocument')
         assert asked == (['beforeunload'] if end == 'unknown' else [])  # as on main: the browser's question
@@ -269,13 +278,15 @@ def test_leaving_the_tab_asks_only_while_a_save_is_open_or_unconfirmed(browser, 
         assert page.evaluate('() => window.leaveGuards.size') == guards  # nothing keeps the page out of the back/forward cache
         leaves()
 
-        page.route('**/reconcile-closures?*', lambda route: route.abort('failed'))
-        page.evaluate("id => window.importBundle('api.js').then(m => m.reconcileClosures(id, new URLSearchParams({expected_revision: 1})).catch(() => 0))", rota['id'])
+        keys = closure_awaiting_check(page, h.detail(rota)['workspace'])
         check = page.locator('.planner-bar .check-rota-btn')
         expect(check).to_be_visible()
         stays()
-        check.click()
+        with page.expect_response(lambda r: r.url.endswith('/api/commands/' + keys[0])) as late:
+            check.click()
+        assert late.value.status == 404 and late.value.json()['error']['code'] == 'RECEIPT_NOT_FOUND'
         expect(check).to_have_count(0, timeout=15000)
+        assert len(keys) == 1
         assert page.evaluate('() => window.leaveGuards.size') == guards
         leaves()
     finally:

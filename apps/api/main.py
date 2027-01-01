@@ -3877,9 +3877,9 @@ def create_app(settings: Settings | None = None, engine=None):
                                'quota_report', '_session_parts', 'contracts', 'score_dependencies')) or None
         if view == "schedule":
             from .serialization import schedule_projection
-            data = schedule_projection(data)
-        if wire_mode == "compact":
-            data = compact_shifts_payload(data, field="shifts", shared=shared_snapshots)
+            data = schedule_projection(data, compact=wire_mode == "compact", shared=shared_snapshots)
+        elif wire_mode == "compact":
+            data = compact_shifts_payload(data)
         from .serialization import workspace_json_response
         return workspace_json_response(data, cache_key=cache_key, headers=cached, gzip_accepted=gzip_accepted)
 

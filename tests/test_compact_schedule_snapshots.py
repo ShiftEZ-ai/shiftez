@@ -1,4 +1,4 @@
-"""Stored snapshot reuse stops at the boundary of one read-only Schedule response."""
+"""Compact Schedule reads share snapshots but own each projected shift and participant."""
 from collections import Counter
 import json
 from types import SimpleNamespace
@@ -118,7 +118,10 @@ def test_schedule_bytes_after_labels_permissions_and_wishes(monkeypatch, role, t
         assert [s['participants'][0]['wish_effects'] for s in data['shifts']] == [
             [{'wish_id': 'wish', 'effect': 'against'}], [{'wish_id': 'wish', 'effect': 'against'}], []]
         assert all(row['type_snapshot'] == json.loads(DUTY) for row in source)
-        return fast_json_bytes(compact_shifts_payload(schedule_projection(data), shared=shared))
+        expected = compact_shifts_payload(schedule_projection(data), shared=shared)
+        result = schedule_projection(data, compact=True, shared=shared)
+        assert fast_json_bytes(result) == fast_json_bytes(expected)
+        return fast_json_bytes(result)
 
     expected = response(False)
     result = response(True)
@@ -126,6 +129,79 @@ def test_schedule_bytes_after_labels_permissions_and_wishes(monkeypatch, role, t
     assert (b'mandatory_compensation' in result) == (role == 'coordinator')
     assert b'private' not in result and b'series_snapshot' not in result
     assert [t['name'] for t in json.loads(result)['_shift_wire']['types']] == ['Café', 'Night']
+
+
+@pytest.mark.parametrize('shared', [False, True])
+def test_schedule_stages_each_occurrence_before_reading_the_next(monkeypatch, shared):
+    duty = json.loads(DUTY)
+    parts = [{'id': 'p', 'source_actor_id': 'private', 'locked': False, 'attributes': {}}]
+    row = {'participants': parts, 'series_snapshot': {}, 'type_snapshot': duty, 'locked': False, 'id': 'a'}
+    rows = [row, row, {**row, 'type_snapshot': dict(reversed(duty.items())), 'locked': 0, 'id': 'b'}]
+    check = {'coverage': [{'availability_basis': 'private', 'scheduled': 1}], 'weekly_rounds': ['private']}
+    data = {'workspace': {'validation': check}, 'shifts': rows}
+    before = fast_json_bytes(data)
+    if not shared:
+        data = json.loads(before)
+    plain = schedule_projection(data)
+    expected = compact_shifts_payload(plain)
+    calls = []
+
+    def encode(value):
+        calls.append(value)
+        return fast_json_bytes(value)
+
+    def source():
+        yield data['shifts'][0]
+        # Staging must not materialise the entire plain Schedule first.
+        assert calls == [duty]
+        yield from data['shifts'][1:]
+
+    monkeypatch.setattr(serialization, 'fast_json_bytes', encode)
+    result = schedule_projection({**data, 'shifts': source()}, compact=True, shared=shared)
+    assert len(calls) == (2 if shared else 3)
+    assert fast_json_bytes(result) == fast_json_bytes(expected)
+    assert result['workspace']['validation'] == {'coverage': [{'scheduled': 1}]}
+    assert b'private' not in fast_json_bytes(result)
+    first, second, last = result['shifts']
+    assert list(first) == ['participants', '_t', 'id']
+    assert first is not second and first['participants'] is not second['participants']
+    assert first['participants'][0] is not second['participants'][0]
+    assert first['participants'][0] == {'id': 'p'}
+    assert last['_t'] == 1 and type(last['locked']) is int
+    assert fast_json_bytes(data) == before
+
+
+def test_empty_compact_schedule_still_projects_the_check_without_a_wire_table():
+    check = {'coverage': [], 'input_manifest': {'private': True}}
+    data = {'workspace': {'validation': check}, 'shifts': []}
+    result = schedule_projection(data, compact=True, shared=True)
+    assert result == {'workspace': {'validation': {'coverage': []}}, 'shifts': []}
+    assert result['shifts'] is not data['shifts']
+    assert check['input_manifest'] == {'private': True}
+
+
+@pytest.mark.parametrize('field', ['items', 'shifts'])
+def test_compact_defaults_keep_the_staged_rows_and_leave_inputs_untouched(monkeypatch, field):
+    participant = {'id': 'p', 'fixed': False, 'segments': []}
+    shift = {'id': 's', 'participants': [participant, None], 'locked': False, 'series_snapshot': {}}
+    data = {field: [shift, shift]}
+    before = fast_json_bytes(data)
+    staged = []
+    pick = serialization._pick_row_defaults
+
+    def observe(rows, **options):
+        staged.append(list(rows))
+        return pick(rows, **options)
+
+    monkeypatch.setattr(serialization, '_pick_row_defaults', observe)
+    result = compact_shifts_payload(data, field=field)
+    assert fast_json_bytes(data) == before
+    assert result['_shift_wire'] == {'v': 1, 'field': field, 'series': [{}], 'defaults': {'locked': False},
+                                    'p_defaults': {'fixed': False, 'segments': []}}
+    for i, row in enumerate(result[field]):
+        assert row == {'id': 's', 'participants': [{'id': 'p'}, None], '_s': 0}
+        assert row is staged[0][i]
+        assert row['participants'][0] is staged[1][i]
 
 
 @pytest.mark.parametrize('raw', ['{"bad"', '{"n":NaN}'])
@@ -148,13 +224,20 @@ def test_compact_schedule_get_shares_only_on_the_read_only_path(h, monkeypatch):
     client = h.client('coordinator')
     path = f"/api/workspaces/{workspace['id']}?view=schedule"
     shared = []
+    projected_wire = []
 
     def observe(db, workspace_id, **options):
         rows = snapshots.full_shifts(db, workspace_id, **options)
         shared.append(rows[0]['type_snapshot'] is rows[1]['type_snapshot'])
         return rows
 
+    def project(data, **options):
+        result = schedule_projection(data, **options)
+        projected_wire.append('_shift_wire' in result)
+        return result
+
     monkeypatch.setattr(workspace_detail, 'full_shifts', observe)
+    monkeypatch.setattr(serialization, 'schedule_projection', project)
     # Warm the fingerprint independently of the three byte-cache entries below.
     assert client.get(f"/api/workspaces/{workspace['id']}?view=compact").status_code == 200
     plain = client.get(path)
@@ -167,3 +250,4 @@ def test_compact_schedule_get_shares_only_on_the_read_only_path(h, monkeypatch):
     cached = client.get(path, headers={'X-Shift-Wire': 'compact', 'If-None-Match': compact.headers['etag']})
     assert cached.status_code == 304 and not cached.content
     assert shared == [False, False, True]
+    assert projected_wire == [False, True]

@@ -123,6 +123,25 @@ def test_named_people_are_read_once_for_policy_and_restrictions(monkeypatch):
     assert calls == [scope]
 
 
+@pytest.mark.parametrize('snapshot', [False, True])
+@pytest.mark.parametrize('rooms', [('B', 'A'), ('A', 'B')])
+@pytest.mark.parametrize('flat', [False, True])
+def test_mixed_session_matches_room_without_catalogue_rows(snapshot, rooms, flat):
+    data = {'organisation': {'timezone': 'UTC'}, 'locations': {}}
+    view = prepared(data, snapshot=snapshot)
+    lines = [{'field': 'person_ids', 'op': 'any', 'values': ['p']}]
+    scope = {'conditions': {'match': 'all', 'conditions': lines}}
+    if flat:
+        scope['location_id'] = 'A'
+        lines.append({'field': 'assignment_type_ids', 'op': 'any', 'values': ['t']})
+    else:
+        lines.append({'field': 'location_ids', 'op': 'any', 'values': ['A']})
+    for room in rooms:
+        shift = {'assignment_type_id': 't', 'service_ids': [], 'location_id': room}
+        assert v.session_matches(data, scope, shift) is (room == 'A')
+        assert v.session_matches(view, scope, shift) is (room == 'A')
+
+
 def test_mixed_session_filter_reuses_setup_but_reads_current_safety_locations(monkeypatch):
     shift = {'id': 'a', 'assignment_type_id': 't', 'service_ids': ['first', 'second'], 'location_id': 'room'}
     scope = {'service_id': 'second', 'location_id': 'wing', 'conditions': {'match': 'all', 'conditions': [

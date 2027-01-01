@@ -2324,21 +2324,18 @@ def session_matches(data, scope, shift):
                 return False
             if not _services_match(services, shift):
                 return False
-            if type(data) is EvaluationSnapshot:
-                s_hit = data.session_sigs.get(id(shift))
-                if s_hit is not None and s_hit[0] is shift:
-                    sig, ancestors = s_hit[1], s_hit[2]
-                else:
-                    ancestors = (tuple(ancestor_ids(data, shift["location_id"]))
-                                 if shift.get("location_id") and data.get("locations") else ())
-                    sig = (shift['assignment_type_id'], tuple(shift['service_ids']), ancestors)
-                    if len(data.session_sigs) < _SCOPE_CACHE_LIMIT:
-                        data.session_sigs[id(shift)] = (shift, sig, ancestors)
+            # Plain views must follow live location parent edits on every lookup.
+            signatures = data.session_sigs if type(data) is EvaluationSnapshot else None
+            s_hit = signatures.get(id(shift)) if signatures is not None else None
+            if s_hit is not None and s_hit[0] is shift:
+                sig, ancestors = s_hit[1], s_hit[2]
             else:
-                # Compute live ancestor chain so in-place or copied location parent edits never return a stale match.
-                ancestors = (tuple(ancestor_ids(data, shift["location_id"]))
-                             if shift.get("location_id") and data.get("locations") else ())
+                # The room itself is an ancestor even when the catalogue is empty.
+                room = shift.get('location_id')
+                ancestors = tuple(ancestor_ids(data, room)) if room and 'locations' in data else ()
                 sig = (shift['assignment_type_id'], tuple(shift['service_ids']), ancestors)
+                if signatures is not None and len(signatures) < _SCOPE_CACHE_LIMIT:
+                    signatures[id(shift)] = (shift, sig, ancestors)
             hit = sig_cache.get(sig)
             if hit is not None:
                 return hit

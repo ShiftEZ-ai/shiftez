@@ -87,6 +87,22 @@ def test_a_name_in_two_compared_drafts_has_the_persons_own_card(client_modules):
     assert got['still'] == [None, None], got
 
 
+def test_an_open_place_is_pressed_by_planners_and_read_by_staff(client_modules):
+    """Both looks: the number is the same; only who chooses somebody for the place gets something to press."""
+    got = _run_node(client_modules, SETUP + """
+      N.prototype.contains=function(n){for(;n;n=n.parentElement)if(n===this)return true;return false;};
+      pw.weekView.look=null;const cover={shift_id:'s1',required:4,scheduled:2,available_eligible:2,places_needed:4,places_filled:2,places_open:2,status:'gap'},plan={...data,shifts:[shifts[0]],
+        workspace:{...data.workspace,status:'published',validation:{findings:[],coverage:[cover,{...cover,shift_id:'s3',required:2,scheduled:0,available_eligible:0,places_needed:2,places_filled:0}]}}};
+      const marks=(root,cls)=>root.querySelectorAll(cls).filter(n=>!n.classList.contains('lg-mark')).map(n=>[n.tagName.toLowerCase(),n.getAttribute('aria-label')]);
+      const week=checks=>marks(pw.weekGrid(ctx,plan,plan.shifts,{days,page:0,has_previous:false,has_next:false,unit:'week'},()=>{},
+        {...hooks,checks,proposal:null,editable:false,fresh:true,selected:new Set(),onSelect(){},refresh:async()=>{},dnd:n=>n}),'.gap');
+      const board=checks=>marks(dom.el('div',{},...spl.sessionPeople({ctx,data:plan,sessions:plan.shifts,days,today:days[0],zone:'UTC',weekStart:0,
+        legend:dom.legend(),tint:()=>'',open(){},hooks:{...hooks,checks}},shifts[2])),'.wl-gap');
+      return {week:[week(true),week(false)],board:[board(true),board(false)]};""")
+    assert [[tag for tag, _ in marks] for look in got.values() for marks in look] == [['button'], ['span'], ['button'], ['span']], got
+    assert got['board'][1][0][1] == '2 open places' and got['week'][1][0][1].startswith('2 open places on '), got
+
+
 def test_paper_lists_everybody_as_the_screen_does_and_offers_nothing_to_press(client_modules):
     got = _run_node(client_modules, SETUP + """
       let look=pw.weekView.look;const none=[],empty=()=>sg.scheduleGrid(ctx,data,none,days,{rows:'person',columns:'day',group:'none',subgroup:'none',cells:'codes'},0,

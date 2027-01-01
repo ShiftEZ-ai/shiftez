@@ -6,7 +6,7 @@ import re
 import pytest
 from playwright.sync_api import expect
 from apps.api.version import __version__
-from .test_browser import browser, live_server, sign_in, navigate, toolbar, close_popover, press_escape, fonts_ready  # noqa: F401
+from .test_browser import browser, live_server, sign_in, navigate, toolbar, close_popover, press_escape, fonts_ready, unfold  # noqa: F401
 from .test_browser_operator_footer import wait_for_held_route
 
 pytestmark = pytest.mark.browser
@@ -575,6 +575,7 @@ def test_search_placeholders_fit_without_clipping(browser, live_server, h, width
     try:
         for route in ('people', 'schedule/people/2026-10-12?edit=none', 'rules'):
             navigate(page, route)
+            unfold(page)  # a phone's Schedule keeps its search behind one button
             boxes = page.locator('#main input.dt-search:visible')
             expect(boxes.first).to_be_visible()
             clipped = boxes.evaluate_all("""inputs => {

@@ -192,6 +192,116 @@ def test_consent_is_first_session_bound_and_always_has_an_explicit_decision(h, t
 
 
 @pytest.mark.parametrize("backend", ["h", pytest.param("pg", marks=pytest.mark.postgres)])
+def test_pending_agent_connection_requests_match_account_department_and_organisation(request, backend, tmp_path):
+    h = request.getfixturevalue(backend)
+    enable(h, tmp_path)
+    initiating = h.client("staff")
+    identity(h, "other_consent_reader", ["staff"], h.seed["people"][1])
+    other_account = h.client("other_consent_reader")
+
+    path = consent_path(browser_start(h, initiating))
+    with transaction(h.app.state.engine) as db:
+        consent = db.get(m.AgentConsent, path.rsplit("/", 1)[1])
+        assert (consent.organisation_id, consent.department_id, consent.identity_id) == (
+            h.seed["organisation_id"], h.seed["department_id"], h.seed["identities"]["staff"])
+        original_session, original_used = consent.session_id, consent.used_at
+
+    for response in (other_account.get(path), other_account.post(path, json={"allow": True}),
+                     other_account.post(path, json={"allow": False})):
+        assert response.status_code == 404
+        assert response.json()["error"]["code"] == "AGENT_CONSENT_EXPIRED"
+    with transaction(h.app.state.engine) as db:
+        consent = db.get(m.AgentConsent, path.rsplit("/", 1)[1])
+        assert (consent.session_id, consent.used_at) == (original_session, original_used)
+
+    details = initiating.get(path)
+    assert details.status_code == 200
+    decision = initiating.post(path, json={"allow": True})
+    assert decision.status_code == 200
+
+
+@pytest.mark.parametrize("backend", ["h", pytest.param("pg", marks=pytest.mark.postgres)])
+def test_pending_agent_connection_requests_follow_a_department_change(request, backend, tmp_path):
+    h = request.getfixturevalue(backend)
+    enable(h, tmp_path)
+    initiating = h.client("staff")
+    with transaction(h.app.state.engine, write=True) as db:
+        department = m.Department(organisation_id=h.seed["organisation_id"], name="Synthetic consent department")
+        db.add(department)
+        db.flush()
+        department.agent_access_enabled = True
+        db.add(m.RoleBinding(identity_id=h.seed["identities"]["staff"], department_id=department.id,
+                             role="staff", starts_on=date(2020, 1, 1)))
+        db.flush()
+    path = consent_path(browser_start(h, initiating))
+    with transaction(h.app.state.engine, write=True) as db:
+        session = db.scalar(select(m.Session).where(m.Session.token_hash == digest(initiating.cookies["rota_session"])))
+        session.department_id = department.id
+
+    for response in (initiating.get(path), initiating.post(path, json={"allow": True}),
+                     initiating.post(path, json={"allow": False})):
+        assert response.status_code == 404
+        assert response.json()["error"]["code"] == "AGENT_CONSENT_EXPIRED"
+    with transaction(h.app.state.engine) as db:
+        consent = db.get(m.AgentConsent, path.rsplit("/", 1)[1])
+        assert consent.session_id is None and consent.used_at is None
+
+
+@pytest.mark.parametrize("backend", ["h", pytest.param("pg", marks=pytest.mark.postgres)])
+def test_pending_agent_connection_requests_follow_another_organisation(request, backend, tmp_path):
+    h = request.getfixturevalue(backend)
+    enable(h, tmp_path)
+    initiating = h.client("staff")
+    with transaction(h.app.state.engine, write=True) as db:
+        organisation = m.Organisation(name="Synthetic consent organisation", timezone="UTC")
+        db.add(organisation)
+        db.flush()
+        department = m.Department(organisation_id=organisation.id, name="Synthetic consent department",
+                                  agent_access_enabled=True)
+        person = m.Person(organisation_id=organisation.id, display_name="Synthetic consent person", active=True)
+        db.add_all([department, person])
+        db.flush()
+        foreign = m.Identity(issuer="local-development", subject="other_consent_organisation",
+                             display_name="Fictional other consent organisation",
+                             password_hash=db.get(m.Identity, h.seed["identities"]["staff"]).password_hash,
+                             person_id=person.id)
+        db.add(foreign)
+        db.flush()
+        db.add(m.RoleBinding(identity_id=foreign.id, department_id=department.id, role="staff",
+                             starts_on=date(2020, 1, 1)))
+        db.flush()
+    other_organisation = h.client("other_consent_organisation")
+
+    path = consent_path(browser_start(h, initiating))
+    for response in (other_organisation.get(path), other_organisation.post(path, json={"allow": True}),
+                     other_organisation.post(path, json={"allow": False})):
+        assert response.status_code == 404
+        assert response.json()["error"]["code"] == "AGENT_CONSENT_EXPIRED"
+    with transaction(h.app.state.engine) as db:
+        consent = db.get(m.AgentConsent, path.rsplit("/", 1)[1])
+        assert consent.session_id is None and consent.used_at is None
+
+
+@pytest.mark.parametrize("backend", ["h", pytest.param("pg", marks=pytest.mark.postgres)])
+def test_pending_agent_connection_requests_without_scope_fail_closed(request, backend, tmp_path):
+    h = request.getfixturevalue(backend)
+    enable(h, tmp_path)
+    initiating = h.client("staff")
+    path = consent_path(browser_start(h, initiating))
+    with transaction(h.app.state.engine, write=True) as db:
+        consent = db.get(m.AgentConsent, path.rsplit("/", 1)[1])
+        consent.organisation_id = consent.department_id = consent.identity_id = None
+
+    for response in (initiating.get(path), initiating.post(path, json={"allow": True}),
+                     initiating.post(path, json={"allow": False})):
+        assert response.status_code == 404
+        assert response.json()["error"]["code"] == "AGENT_CONSENT_EXPIRED"
+    with transaction(h.app.state.engine) as db:
+        consent = db.get(m.AgentConsent, path.rsplit("/", 1)[1])
+        assert consent.session_id is None and consent.used_at is None
+
+
+@pytest.mark.parametrize("backend", ["h", pytest.param("pg", marks=pytest.mark.postgres)])
 def test_expired_consent_is_pruned_in_bounded_batches(request, backend, tmp_path, monkeypatch):
     h = request.getfixturevalue(backend)
     moment = freeze_clock(monkeypatch)
@@ -1046,3 +1156,13 @@ def test_department_switch_hides_consent_before_fetching_client_metadata(h, tmp_
     h.app.state.agent_clients = {}
     monkeypatch.setattr(oidc, "public_json", lambda *args, **kwargs: pytest.fail("Unexpected metadata fetch"))
     assert urlsplit(browser_start(h)).fragment == "agent-consent?error=off"
+
+
+def test_requested_resource_rejects_fragments_and_normalizes_valid_uris(monkeypatch):
+    assert oauth.requested_resource("HTTPS://Agent.Example.Test/agent/") == "https://agent.example.test/agent"
+    assert oauth.requested_resource("https://agent.example.test/agent#fragment") is None
+    assert oauth.requested_resource("https://agent.example.test/agent?scope=read") is None
+    # Verify requested_resource itself rejects fragments even if agent_clients.uri allows them.
+    monkeypatch.setattr(agent_clients, "uri", urlsplit)
+    assert oauth.requested_resource("https://agent.example.test/agent#fragment") is None
+    assert oauth.requested_resource("HTTPS://Agent.Example.Test/agent/") == "https://agent.example.test/agent"

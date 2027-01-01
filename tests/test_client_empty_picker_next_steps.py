@@ -220,6 +220,33 @@ console.log(JSON.stringify({
     assert got['noDraftBtns'] == ['New rota'], got
 
 
+def test_remote_picker_status_describes_search_and_failure_before_results(client_modules):
+    """Screen readers hear the same pending or failed state that the picker shows visually."""
+    got = run(client_modules, r"""
+const {openPicker}=await mod('picker.js');
+const timers=new Map();let nextTimer=0;
+window.setTimeout=(fn,ms)=>{const id=++nextTimer;timers.set(id,{fn,ms});return id;};
+window.clearTimeout=id=>timers.delete(id);
+const flush=ms=>{for(const [id,t] of [...timers])if(t.ms===ms){timers.delete(id);t.fn();}};
+const main=document.createElement('main');body.append(main);
+const anchor=document.createElement('button');main.append(anchor);
+let pending;
+const lookup=()=>new Promise((resolve,reject)=>{pending={resolve,reject};});
+openPicker(anchor,main,{label:'People',choices:[],multiple:false,selected:new Set(),onPick(){},lookup,lookupOnly:true});
+const search=document.querySelector('.picker-search'),status=document.querySelectorAll('[role=status]').find(n=>n.classList.contains('sr-only'));
+const announced=()=>status.childNodes.at(-1)?.textContent||'';
+search.value='Synthetic';search.dispatchEvent(new Event('input',{bubbles:true}));
+flush(150);flush(400);
+const waiting=announced();
+pending.reject(new Error('offline'));await settle();flush(400);
+const failed=announced();
+search.value='Synthetic';search.dispatchEvent(new Event('input',{bubbles:true}));
+flush(150);pending.resolve([{value:'p1',label:'Synthetic Person'}]);await settle();flush(400);
+const answered=announced();
+console.log(JSON.stringify({waiting,failed,answered}));process.exit(0);""")
+    assert got == {'waiting': 'Searching…', 'failed': 'Could not search. Type again to retry.', 'answered': '1 result'}
+
+
 def test_app_wires_empty_rota_and_recurring_pickers_to_shared_helpers():
     app = (WEB / 'app.ts').read_text(encoding='utf-8')
     mat = app[app.index('function seriesMaterialise('):app.index('function seriesFollowing(')]

@@ -23,7 +23,7 @@ class N extends EventTarget {
     this.readOnly = false;
     this.required = false;
     this._customValidity = '';
-    this.style = {setProperty() {}, removeProperty() {}};
+    this.style = {setProperty() {}, removeProperty() {}, getPropertyValue() { return ''; }};
     const self = this;
     this.classList = {
       add(...c) { for (const x of c) if (!self._cls().includes(x)) self.attrs.class = [...self._cls(), x].join(' '); },

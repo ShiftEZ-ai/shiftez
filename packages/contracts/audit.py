@@ -12,8 +12,9 @@ AUDIT_TONES = frozenset({'ok', 'warn', 'err', 'info', 'draft', 'neutral'})
 
 # Prefix: singular, plural, group, colour (shared badge Tone), supported actions. Wording is independent of private payloads.
 _KINDS = {
-    'workspace': ('rota', 'rotas', 'rotas', 'draft', 'create submit approve publish validate undo redo reopen archive restore delete_draft archive_due designate merge.apply merge.preview baseline.capture baseline.refresh.preview baseline.refresh.apply share rule_adjust target_override resolve_overlap context reconcile_closures input.preview input.use_default input.keep input.use_all_defaults'),
+    'workspace': ('rota', 'rotas', 'rotas', 'draft', 'create submit approve publish validate undo redo reopen archive restore worked delete_draft archive_due designate merge.apply merge.preview baseline.capture baseline.refresh.preview baseline.refresh.apply share rule_adjust target_override resolve_overlap context reconcile_closures input.preview input.use_default input.keep input.use_all_defaults'),
     'shift': ('session', 'sessions', 'rotas', 'draft', 'create update action copy undo_batch'),
+    'capacity_closure': ('closed place', 'closed places', 'people', 'info', 'create update remove'),
     'publication': ('publication', 'publications', 'rotas', 'draft', 'publish change change.undo changes.prepare changes.submit changes.withdraw'),
     'job': ('check', 'checks', 'rotas', 'draft', 'create cancel add_time continue stop_keep_best dismiss attach release'),
     'generation': ('auto-schedule result', 'auto-schedule results', 'rotas', 'draft', 'apply'),
@@ -24,13 +25,24 @@ _KINDS = {
     'department': ('department setting', 'department settings', 'config', 'warn', 'create settings display display.restore bulk_settings sessions leave_balance_settings'),
     'score': ('score setting', 'score settings', 'config', 'warn', 'settings settings.rollback'),
     'organisation': ('organisation setting', 'organisation settings', 'organisation', 'warn', 'settings create pause reactivate'),
+    'organisation.compliance_floor': ('organisation compliance floor', 'organisation compliance floors', 'organisation', 'warn', 'propose activate retire restore'),
+    'organisation.policy_blueprint': ('organisation policy blueprint', 'organisation policy blueprints', 'organisation', 'warn', 'create update publish archive adopt resync'),
+    'support': ('support access', 'support access', 'organisation', 'warn', 'request approve decline end open leave'),
     'feature_flag': ('feature flag', 'feature flags', 'organisation', 'warn', 'update'),
+    'feature_rollout': ('feature rollout', 'feature rollouts', 'system', 'neutral', 'update delete'),
+    'release_note': ('release note', 'release notes', 'system', 'neutral', 'update'),
+    'billing.plan': ('plan', 'plans', 'organisation', 'warn', 'save choose'),
+    'billing.settings': ('invoice setting', 'invoice settings', 'system', 'warn', 'save'),
+    'billing.details': ('billing detail', 'billing details', 'organisation', 'warn', 'save'),
+    'organisation.payment': ('payment', 'payments', 'organisation', 'warn', 'record'),
+    'billing.provider': ('payment provider', 'payment providers', 'system', 'warn', 'save'),
+    'billing.subscription': ('subscription', 'subscriptions', 'organisation', 'warn', 'end resume'),
     'branding': ('application branding', 'application branding', 'organisation', 'warn', 'update undo image_upload'),
     'membership': ('rank', 'ranks', 'config', 'warn', 'create end update_dates undo_create bulk_create withdraw restore'),
     'programme_membership': ('programme membership', 'programme memberships', 'config', 'warn', 'withdraw restore'),
     'eligibility': ('eligibility', 'eligibilities', 'config', 'warn', 'create end extend update_dates undo_create bulk_create programme withdraw restore'),
     'grant': ('capability', 'capabilities', 'config', 'warn', 'create revoke restore update_dates undo_create bulk_create'),
-    'closure': ('closure', 'closures', 'config', 'warn', 'create'),
+    'closure': ('closure', 'closures', 'config', 'warn', 'create update remove'),
     'tag': ('tag', 'tags', 'config', 'warn', 'members member_add member_remove'),
     'date_set': ('date set', 'date sets', 'config', 'warn', 'adjust copy_next_year delete import entry.create entry.update entry.delete'),
     'staff_import': ('staff import', 'staff imports', 'config', 'warn', 'preview apply undo'),
@@ -74,7 +86,7 @@ _KINDS = {
     'event': ('event', 'events', 'people', 'info', 'occurrence.update rsvp'),
     'event_types': ('event type', 'event types', 'config', 'warn', 'import_defaults'),
     'department_content': ('notice', 'notices', 'people', 'info', 'seen remind'),
-    'bulk': ('bulk change', 'bulk changes', 'system', 'neutral', 'apply stage staged.drop staged.expire'),
+    'bulk': ('bulk change', 'bulk changes', 'system', 'neutral', 'apply stage staged.drop staged.expire job.queued job.cancel_requested job.completed job.partial job.failed job.cancelled'),
     'issues': ('rota issue', 'rota issues', 'rotas', 'draft', 'resolve'),
     'outbox': ('notification', 'notifications', 'system', 'neutral', 'retry'),
     'draft': ('rota', 'rotas', 'rotas', 'draft', 'swap move'),
@@ -90,11 +102,12 @@ _VERBS = {
     'export': 'exported',
     'import_reference': 'imported',
     'create': 'added', 'create_many': 'added', 'bulk_create': 'added', 'update': 'changed', 'bulk_update': 'changed',
-    'update_dates': 'changed the dates of', 'publish': 'published', 'approve': 'approved', 'submit': 'submitted',
+    'update_dates': 'changed the dates of', 'publish': 'published', 'approve': 'approved', 'request': 'requested', 'open': 'opened', 'leave': 'left', 'submit': 'submitted',
     'validate': 'checked', 'capture': 'captured', 'reject': 'returned', 'retire': 'retired', 'activate': 'activated', 'activate_many': 'activated',
     'propose': 'proposed', 'revoke': 'revoked', 'grant': 'granted', 'disable': 'disabled', 'enable': 'enabled', 'bind': 'bound',
     'link_person': 'changed the linked person of',
-    'end': 'ended', 'record': 'recorded', 'cancel': 'closed', 'decide': 'decided', 'decide_many': 'decided', 'action': 'updated',
+    'end': 'ended', 'record': 'recorded', 'cancel': 'closed', 'cancel_requested': 'requested cancellation of',
+    'decide': 'decided', 'decide_many': 'decided', 'action': 'updated',
     'leave_balance_settings': 'updated', 'settings': 'updated', 'bulk_settings': 'updated', 'display': 'updated', 'offer': 'offered', 'counteroffer': 'offered a duty in return for',
     'accept': 'accepted', 'confirm': 'confirmed', 'withdraw': 'withdrew', 'prepare': 'prepared a rota change for',
     'rule_adjust': 'changed a rule for', 'target_override': 'changed a target for',
@@ -104,7 +117,8 @@ _VERBS = {
     'unacknowledge': 'undid acknowledgement of', 'seen': 'read', 'remind': 'sent reminders for', 'expand': 'added sessions from',
     'reconcile': 'updated', 'reconcile_closures': 'reconciled automatic closures for', 'sign_in': 'signed in on', 'sign_out': 'signed out on', 'session_revoke': 'ended',
     'members': 'changed the members of', 'member_add': 'added a member to', 'member_remove': 'removed a member from',
-    'restore': 'restored', 'restore_proposal': 'restored the proposal for', 'reopen': 'reopened', 'archive': 'archived', 'delete_draft': 'deleted',
+    'queued': 'queued', 'completed': 'completed', 'partial': 'partly completed', 'failed': 'failed', 'cancelled': 'cancelled',
+    'restore': 'restored', 'restore_proposal': 'restored the proposal for', 'reopen': 'reopened', 'archive': 'archived', 'worked': 'said whether people worked', 'delete_draft': 'deleted',
     'retire_pending': 'approved a pending retirement of', 'restore_pending': 'approved a pending restoration of',
     'withdraw_approval': 'withdrew an approval to retire or restore',
     'pause': 'paused', 'reactivate': 'reactivated',
@@ -130,11 +144,12 @@ _VERBS = {
     'set_default': 'changed the default for', 'set_tabs': 'arranged the tabs of',
     'upload': 'uploaded', 'add_files': 'added files to', 'update_source': 'changed a file in',
     'remove_source': 'removed a file from', 'restore_source': 'restored a file in',
-    'time': 'changed time for', 'profile': 'changed the provider for', 'discard': 'discarded', 'save': 'saved',
+    'time': 'changed time for', 'profile': 'changed the provider for', 'discard': 'discarded', 'save': 'saved', 'choose': 'chose',
     'auto': 'started auto-scheduling for', 'benchmark': 'compared',
     'enabled': 'changed AI availability for', 'key': 'replaced the key for',
     'rollback': 'rolled back', 'share': 'shared', 'designate': 'designated', 'archive_due': 'archived',
     'merge': 'merged', 'change': 'changed', 'changes': 'changed', 'submit': 'submitted',
+    'adopt': 'adopted', 'resync': 'proposed a re-sync for',
     'withdraw': 'withdrew', 'provider': 'changed', 'system': 'updated', 'subscribe': 'subscribed',
     'unsubscribe': 'unsubscribed', 'rotate': 'rotated', 'resume': 'resumed',
 }
@@ -158,6 +173,8 @@ AUDIT_ACTION_CATALOGUE['command.refused'] = {
 # One action of a kind can reach further than the rest of it. Removing a person's sign-in stays with their department.
 for _action in ('department.create', 'auth.config.update', 'auth.config.undo', 'auth.config.reset'):
     AUDIT_ACTION_CATALOGUE[_action]['group'] = ORGANISATION_AUDIT_GROUP
+# The plans on offer belong to the installation, not to the organisation whose log holds the entry.
+AUDIT_ACTION_CATALOGUE['billing.plan.save']['group'] = 'system'
 for _action in ('organisation.create', 'organisation.pause', 'organisation.reactivate'):
     AUDIT_ACTION_CATALOGUE[_action] |= {'noun': 'organisation', 'plural': 'organisations'}
 _INVALID_AUDIT_TONES = {

@@ -222,6 +222,12 @@ def _above_limit(data, pid):
     return finding(data, 'QUOTA_ABOVE_MAXIMUM')
 
 
+def _minimum_above_maximum(data, pid):
+    quota(data, pid, amount=2)
+    quota(data, pid, comparison='maximum', amount=0)['id'] = uid('maximum')
+    return finding(data)
+
+
 def _later_place_first(data, pid):
     """The earlier place asks for two and has one; the later place is filled already."""
     people = [{'id': _id(f'res-{n}'), 'name': f'Resident {n}'} for n in (1, 2, 3)]
@@ -272,7 +278,8 @@ def test_each_open_earlier_place_has_one_card_whatever_later_places_are_used():
 
 CASES = {'no_candidate_sessions': _no_sessions, 'no_eligible_people': _not_eligible, 'capacity_short': _capacity_short,
          'person_unavailable': _on_leave, 'empty_population': _nobody_in_scope, 'partial_window': _part_of_period,
-         'unfilled': _unfilled, 'above_limit': _above_limit, 'allocation_order_skipped': _later_place_first}
+         'unfilled': _unfilled, 'above_limit': _above_limit, 'maximum_below_minimum': _minimum_above_maximum,
+         'allocation_order_skipped': _later_place_first}
 
 
 @pytest.mark.parametrize('code', get_args(s.FindingCauseCode))

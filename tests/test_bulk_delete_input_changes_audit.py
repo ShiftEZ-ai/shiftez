@@ -505,7 +505,7 @@ def test_leave_type_only_edit_records_and_attributes_the_availability(h):
 
 @pytest.mark.parametrize('source,recorded', [
     ('rotation_leave_availability', 'availability'), ('types', 'assignment_types'),
-    ('_duty_capabilities', 'capabilities'), ('_duty_categories', 'categories')])
+    ('_duty_capabilities', 'capabilities'), ('_duty_categories', 'categories'), ('_duty_programmes', 'programmes')])
 def test_sources_named_differently_by_the_audit_find_their_actor(h, source, recorded):
     ident, actor = uuid.uuid4().hex, h.seed['identities']['coordinator']
 
@@ -547,3 +547,138 @@ def test_display_only_edits_record_no_scheduling_change(h):
         db.flush()
         input_changes.record_bulk_changes(db, updated=[(db.get(m.Shift, shift['id']), ('cancellation_reason',), 9)])
         assert db.info['_input_changes'] == {}
+
+
+def test_location_closure_mutations_record_and_attribute_input_changes(h):
+    w = h.shift(h.workspace(), people=[])['workspace']
+    location_id = h.seed['locations'][0]
+    base = {'location_id': location_id, 'start': '2026-10-05T08:00:00+02:00',
+            'end': '2026-10-05T12:00:00+02:00', 'reason': 'Synthetic closure for audit test'}
+
+    job_create = completed_proposal(h, w, [])
+    created = h.command('coordinator', 'closure.create', base)['record']
+    create_refs = _ref_map(_latest_audit_changes(h, 'closure.create'))
+    assert ('closures', created['id']) in create_refs
+    body = h.get('coordinator', f"/api/jobs/{job_create['id']}/input-changes")
+    row, = [item for item in body['changes'] if item['kind'] == 'closures']
+    assert (row['id'], row['change']) == (created['id'], 'added')
+    assert row['actor']['id'] == h.seed['identities']['coordinator']
+    assert row['attribution_complete'] is True and body['attribution_complete'] is True
+
+    job_update = completed_proposal(h, w, [])
+    updated = h.command('admin', 'closure.update', {**base, 'end': '2026-10-05T14:00:00+02:00'},
+                        target=created['id'], revision=created['revision'])['record']
+    update_refs = _ref_map(_latest_audit_changes(h, 'closure.update'))
+    assert update_refs.get(('closures', created['id'])) == updated['revision']
+    body = h.get('coordinator', f"/api/jobs/{job_update['id']}/input-changes")
+    row, = [item for item in body['changes'] if item['kind'] == 'closures']
+    assert (row['id'], row['change']) == (created['id'], 'changed')
+    assert row['actor']['id'] == h.seed['identities']['admin']
+    assert row['attribution_complete'] is True and body['attribution_complete'] is True
+
+    job_remove = completed_proposal(h, w, [])
+    h.command('coordinator', 'closure.remove', {'reason': 'Reopen room for audit test'},
+              target=created['id'], revision=updated['revision'])
+    remove_refs = _ref_map(_latest_audit_changes(h, 'closure.remove'))
+    assert remove_refs.get(('closures', created['id'])) == updated['revision']
+    body = h.get('coordinator', f"/api/jobs/{job_remove['id']}/input-changes")
+    row, = [item for item in body['changes'] if item['kind'] == 'closures']
+    assert (row['id'], row['change']) == (created['id'], 'removed')
+    assert row['actor']['id'] == h.seed['identities']['coordinator']
+    assert row['attribution_complete'] is True and body['attribution_complete'] is True
+
+
+def test_tag_membership_edits_record_tag_id_and_attribute_input_changes(h):
+    p0, p1 = h.seed['people'][:2]
+    tag = h.command('admin', 'catalogue.create', {
+        'catalogue': 'tags', 'value': {'name': 'Synthetic audit tag', 'labels': ['people', 'services']},
+        'reason': 'Create synthetic tag for audit test',
+    })['record']
+    w = h.shift(h.workspace(), people=[])['workspace']
+    person = next(row for row in h.get('admin', '/api/catalogues?include=people')['people'] if row['id'] == p0)
+
+    # Person-side tag add (tags.sync_person -> add_member without modifying m.Tag).
+    job_add = completed_proposal(h, w, [])
+    person = h.command('admin', 'catalogue.update', {
+        'catalogue': 'people',
+        'value': {'display_name': person['display_name'], 'tags': [*(person.get('tags') or []), tag['name']]},
+        'reason': 'Add person to tag for audit test',
+    }, target=p0, revision=person['revision'])['record']
+    add_refs = _ref_map(_latest_audit_changes(h, 'catalogue.update'))
+    assert ('tags', tag['id']) in add_refs
+    assert any(kind == 'tag_members' for kind, _ in add_refs)
+    body = h.get('coordinator', f"/api/jobs/{job_add['id']}/input-changes")
+    tag_row, = [item for item in body['changes'] if item['kind'] == 'tags' and item['id'] == tag['id']]
+    assert tag_row['actor']['id'] == h.seed['identities']['admin']
+    assert tag_row['attribution_complete'] is True and body['attribution_complete'] is True
+
+    # Person-side tag remove (tags.sync_person -> remove_member without modifying m.Tag).
+    job_remove = completed_proposal(h, w, [])
+    person = h.command('admin', 'catalogue.update', {
+        'catalogue': 'people',
+        'value': {'display_name': person['display_name'],
+                  'tags': [name for name in person.get('tags') or [] if name != tag['name']]},
+        'reason': 'Remove person from tag for audit test',
+    }, target=p0, revision=person['revision'])['record']
+    remove_refs = _ref_map(_latest_audit_changes(h, 'catalogue.update'))
+    assert ('tags', tag['id']) in remove_refs
+    assert any(kind == 'tag_members' for kind, _ in remove_refs)
+    body = h.get('coordinator', f"/api/jobs/{job_remove['id']}/input-changes")
+    tag_row, = [item for item in body['changes'] if item['kind'] == 'tags' and item['id'] == tag['id']]
+    assert tag_row['actor']['id'] == h.seed['identities']['admin']
+    assert tag_row['attribution_complete'] is True and body['attribution_complete'] is True
+
+    # Tag-side membership edit (tag.members) preserves the concrete tag revision alongside tag_members.
+    job_member = completed_proposal(h, w, [])
+    updated_tag = h.command('coordinator', 'tag.members', {
+        'add': [{'kind': 'people', 'id': p1}], 'remove': [],
+        'reason': 'Add person to tag for audit test',
+    }, target=tag['id'], revision=tag['revision'])['record']
+    member_refs = _ref_map(_latest_audit_changes(h, 'tag.members'))
+    assert member_refs.get(('tags', tag['id'])) == updated_tag['revision']
+    assert any(kind == 'tag_members' for kind, _ in member_refs)
+    body = h.get('coordinator', f"/api/jobs/{job_member['id']}/input-changes")
+    tag_row, = [item for item in body['changes'] if item['kind'] == 'tags' and item['id'] == tag['id']]
+    assert tag_row['actor']['id'] == h.seed['identities']['coordinator']
+    assert tag_row['attribution_complete'] is True and body['attribution_complete'] is True
+
+
+def test_bulk_delete_and_record_bulk_changes_cover_closures_and_tag_members(h):
+    tag = h.command('admin', 'catalogue.create', {
+        'catalogue': 'tags', 'value': {'name': 'Synthetic bulk tag', 'labels': ['services']},
+        'reason': 'Create synthetic tag for bulk audit test',
+    })['record']
+    h.command('coordinator', 'tag.members', {
+        'add': [{'kind': 'services', 'id': h.seed['services'][0]}], 'remove': [],
+        'reason': 'Add service for bulk audit test',
+    }, target=tag['id'], revision=tag['revision'])
+    closure = h.command('coordinator', 'closure.create', {
+        'location_id': h.seed['locations'][0], 'start': '2026-10-05T08:00:00+02:00',
+        'end': '2026-10-05T12:00:00+02:00', 'reason': 'Synthetic closure for bulk audit test',
+    })['record']
+
+    with transaction(h.app.state.engine, write=True) as db:
+        member = db.scalar(select(m.TagMember).where(m.TagMember.tag_id == tag['id']))
+        assert member is not None
+        member_id, member_rev = member.id, member.revision
+        db.info['_track_input_changes'] = True
+        input_changes.bulk_delete(db, m.LocationClosure, m.LocationClosure.id == closure['id'])
+        input_changes.bulk_delete(db, m.TagMember, m.TagMember.id == member_id)
+        refs = _ref_map(list(db.info['_input_changes'].values()))
+        assert refs.get(('closures', closure['id'])) == closure['revision']
+        assert refs.get(('tag_members', member_id)) == member_rev
+        assert ('tags', tag['id']) in refs
+
+    with transaction(h.app.state.engine, write=True) as db:
+        db.info['_track_input_changes'] = True
+        db.info['_input_changes'] = {('tags', tag['id']): {'kind': 'tags', 'id': tag['id'], 'revision': 7}}
+        synthetic_member = m.TagMember(id=uuid.uuid4().hex, revision=2, department_id=h.seed['department_id'],
+                                       tag_id=tag['id'], kind='services', member_id=h.seed['services'][0])
+        synthetic_closure = m.LocationClosure(id=uuid.uuid4().hex, revision=3, department_id=h.seed['department_id'],
+                                              location_id=h.seed['locations'][0], start=m.now(), end=m.now(),
+                                              reason='Synthetic')
+        input_changes.record_bulk_changes(db, deleted=(synthetic_member, synthetic_closure))
+        refs = _ref_map(list(db.info['_input_changes'].values()))
+        assert refs.get(('closures', synthetic_closure.id)) == 3
+        assert refs.get(('tag_members', synthetic_member.id)) == 2
+        assert refs.get(('tags', tag['id'])) == 7

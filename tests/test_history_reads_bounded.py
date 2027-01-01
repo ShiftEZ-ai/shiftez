@@ -133,15 +133,15 @@ def test_published_rota_names_are_read_once_and_only_for_whom_they_are_listed(h)
 
 def test_cover_alerts_are_looked_for_once_a_minute_and_again_while_some_are_found(h, monkeypatch):
     looks, found, engine = [], [], h.app.state.engine
-    monkeypatch.setattr(cover_alerts, 'due_checks', lambda db, now, limit: looks.append(now) or list(found))
-    look = lambda seconds: worker.due_cover_checks(engine, None, START + timedelta(seconds=seconds), 10)
+    monkeypatch.setattr(cover_alerts, 'due_checks', lambda db, organisation, now, limit: looks.append(now) or list(found))
+    look = lambda seconds: worker.due_cover_checks(engine, START + timedelta(seconds=seconds), 10)
     for second in range(60):
-        assert look(second) == []
+        assert look(second) == {}
     assert looks == [START]
     found.append({'event_key': 'synthetic'})
-    assert look(60) == look(61) == found  # the minute an alert is due, and every pass until none is left
+    assert look(60) == look(61) == {h.seed['organisation_id']: found}  # the minute an alert is due, and every pass until none is left
     found.clear()
-    assert look(62) == look(63) == []
+    assert look(62) == look(63) == {}
     assert len(looks) == 4
 
 

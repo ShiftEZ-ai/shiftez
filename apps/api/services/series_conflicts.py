@@ -2,6 +2,7 @@
 from bisect import bisect_right
 from collections import defaultdict
 from datetime import date, timedelta
+from itertools import zip_longest
 from types import SimpleNamespace
 from zoneinfo import ZoneInfo
 from sqlalchemy import and_, or_, select
@@ -15,9 +16,9 @@ from packages.domain.overlap import evaluate_overlaps, merged_windows, overlap_e
 from packages.domain.recurrence import (MAX_PREVIEW_DAYS, expand_dated, occurrence_endpoints, occurrence_timing,
                                        series_edit_defaults, stored_series_definition)
 from packages.domain.validation import maximum_duration_minutes
-from packages.domain.time import (LocalTimeUnresolved, aware, configured_wall_duration,
-                                  local_midnight, local_minute_instants, local_stamp)
-from .common import scoped, expected
+from packages.domain.time import (LocalTimeUnresolved, aware, configured_duration_matches, configured_duration_refusal, configured_wall_duration, duration_refusal,
+                                  local_midnight, local_minute_instants, local_stamp, repeated_time, within_duty_duration_limit)
+from .common import NAMED_PER_READ, scoped, expected
 from .leave_disclosure import overlap_labels
 from .schedule import LIVE, current_publications, in_force_clause
 
@@ -33,11 +34,19 @@ def cancel_actions(db, actor, conflicts, *, trial=None):
     dates = {date.fromisoformat(str(row[prefix + 'occurrence_on'])) for row in conflicts for prefix in ('', 'other_')
              if row.get(prefix + 'occurrence_on')}
     virtual = any(str(sid).startswith('series:') for sid in shift_ids)
-    selection = m.Shift.id.in_(shift_ids)
-    if virtual and dates and series_ids:
-        selection = or_(selection, and_(m.Shift.series_id.in_(series_ids), m.Shift.occurrence_on.in_(dates)))
-    shifts = {row.id: row for row in db.execute(select(m.Shift.id, m.Shift.workspace_id, m.Shift.series_id,
-        m.Shift.occurrence_on, m.Shift.start, m.Shift.locked, m.Shift.cancelled).where(selection))} if shift_ids else {}
+    from .planning import chunks
+
+    def batches(ids):
+        return chunks(sorted(ids), NAMED_PER_READ)
+
+    shifts = {}
+    # One read finds the named sessions and those of the named series, so an ordinary department needs no second one.
+    for ids, templates in zip_longest(batches(shift_ids), batches(series_ids) if virtual and dates else ()):
+        named = [m.Shift.id.in_(ids)] if ids else []
+        if templates:
+            named.append(and_(m.Shift.series_id.in_(templates), m.Shift.occurrence_on.in_(dates)))
+        shifts.update((row.id, row) for row in db.execute(select(m.Shift.id, m.Shift.workspace_id, m.Shift.series_id,
+            m.Shift.occurrence_on, m.Shift.start, m.Shift.locked, m.Shift.cancelled).where(or_(*named))))
     if trial is not None:
         draft_id, sessions = trial
         days = {day.isoformat() for day in dates}
@@ -46,14 +55,14 @@ def cancel_actions(db, actor, conflicts, *, trial=None):
             'id', 'workspace_id', 'series_id', 'occurrence_on', 'start', 'locked', 'cancelled')})) for row in sessions
             if row['id'] in shift_ids or virtual and row['series_id'] in series_ids and row['occurrence_on'] in days)
     workspace_ids = {row.workspace_id for row in shifts.values()}
-    workspaces = {row.id: row for row in db.execute(select(m.Workspace.id, m.Workspace.department_id,
-        m.Workspace.status, m.Workspace.archived_at, m.Workspace.base_publication_id).where(
-            m.Workspace.id.in_(workspace_ids)))} if workspace_ids else {}
-    series = {row.id: row for row in db.execute(select(m.RecurringSeries.id, m.RecurringSeries.revision).where(
-        m.RecurringSeries.department_id == actor.department_id, m.RecurringSeries.id.in_(series_ids)))} if series_ids else {}
-    current = dict(db.execute(current_publications(db, {w.department_id for w in workspaces.values()},
-        workspace_ids=workspace_ids, as_query=True).with_only_columns(
-        m.Publication.workspace_id, m.Publication.effective_until).order_by(None)).all()) if virtual and workspace_ids else {}
+    workspaces = {row.id: row for ids in batches(workspace_ids) for row in db.execute(select(m.Workspace.id,
+        m.Workspace.department_id, m.Workspace.status, m.Workspace.archived_at, m.Workspace.base_publication_id).where(
+            m.Workspace.id.in_(ids)))}
+    series = {row.id: row for ids in batches(series_ids) for row in db.execute(select(m.RecurringSeries.id,
+        m.RecurringSeries.revision).where(m.RecurringSeries.department_id == actor.department_id, m.RecurringSeries.id.in_(ids)))}
+    current = {wid: until for ids in (batches(workspace_ids) if virtual else ()) for wid, until in db.execute(
+        current_publications(db, {w.department_id for w in workspaces.values()}, workspace_ids=ids, as_query=True).with_only_columns(
+            m.Publication.workspace_id, m.Publication.effective_until).order_by(None))}
     zone = db.get(m.Organisation, actor.organisation_id).timezone if current else None
     by_occurrence, cancellable = {}, {}
     coordinator, admin = actor.permits('coordinator'), actor.permits('admin')
@@ -101,9 +110,6 @@ def cancel_actions(db, actor, conflicts, *, trial=None):
     return result
 
 
-NAMED_PER_READ = 10_000
-
-
 def neighbour_duties(db, actor, findings, own, trial=None):
     """Names the duty of another rota that a rest, next-day or overlap finding is about: its type and times, and that
     rota's name and days. The stored finding holds only ids, and a planner has to know where to go. Other departments'
@@ -123,7 +129,6 @@ def neighbour_duties(db, actor, findings, own, trial=None):
         return lambda row: None
     from .planning import chunks
     S, W = m.Shift, m.Workspace
-    # One rota holds at most 1,500 sessions, but any number of rotas can lie around it, and a statement takes 65,535 values.
     rows = {row.id: row for batch in chunks(sorted(ids), NAMED_PER_READ) for row in db.execute(
         select(S.id, S.workspace_id, W.name, W.starts_on, W.ends_on, S.start, S.end,
                S.type_snapshot['name'].as_string().label('duty')).join(W, W.id == S.workspace_id).where(
@@ -169,7 +174,8 @@ def finding_actions(db, actor, validation, *, own=(), trial=None):
             updates['derived_findings'] = [project(child) for child in detail['derived_findings']]
         return {**row, 'detail': {**detail, **updates}} if updates else row
 
-    return {**validation, 'findings': [project(row) for row in findings]}
+    from .finding_privacy import redact_validation
+    return redact_validation(db, actor, {**validation, 'findings': [project(row) for row in findings]})
 
 
 def session_actions(db, actor, shifts, *, disclose=True, own_only=False):
@@ -215,7 +221,8 @@ def possible_peer_intervals(definition, day, type_definition, organisation_zone)
 
     wall = configured_wall_duration(type_definition)
     wall_zone = ZoneInfo(organisation_zone)
-    limit = timedelta(minutes=maximum_duration_minutes(type_definition))
+    maximum = maximum_duration_minutes(type_definition)
+    limit = timedelta(minutes=maximum)
     ends = defaultdict(list)
     for end in sorted(choices(endpoints[1])):
         key = end.astimezone(wall_zone).replace(tzinfo=None) if wall is not None else None
@@ -223,7 +230,12 @@ def possible_peer_intervals(definition, day, type_definition, organisation_zone)
     for start in choices(endpoints[0]):
         key = start.astimezone(wall_zone).replace(tzinfo=None) + wall if wall is not None else None
         candidates = ends.get(key, ())
-        offset = bisect_right(candidates, start + limit)
+        # Clocks that go back during the duty let its real length pass the limit by that time, two hours in one zone. With
+        # a short limit, ends just before the change do not fit although later ones do.
+        repeated = repeated_time(start, start + limit + timedelta(hours=3), organisation_zone)
+        offset = bisect_right(candidates, start + limit + repeated)
+        while repeated and offset and not within_duty_duration_limit(start, candidates[offset - 1], maximum, organisation_zone):
+            offset -= 1
         if offset and candidates[offset - 1] > start:
             # For this start, all shorter permitted intervals are contained in this one.
             yield start, candidates[offset - 1]
@@ -247,8 +259,6 @@ def preview_many(db, actor, items, *, disclose=True, check_on=None, retained_ids
     for name, cls in {'services': m.Service, 'locations': m.Location, 'types': m.AssignmentType,
                       'resource_pools': m.ResourcePool, 'operating_calendars': m.OperatingCalendar}.items():
         data[name] = {row.id: record(row) for row in db.scalars(select(cls).where(cls.department_id.in_(department_ids)))}
-    data['people'] = {pid: {'id': pid, 'display_name': name} for pid, name in db.execute(
-        select(m.Person.id, m.Person.display_name).where(m.Person.organisation_id == org.id))}
     data['rotations'] = [record(row) for row in db.scalars(select(m.Rotation).where(m.Rotation.department_id.in_(department_ids)))]
     from .date_sets import data as date_set_data
     data['date_sets'] = date_set_data(db, department_ids)
@@ -457,6 +467,16 @@ def preview_many(db, actor, items, *, disclose=True, check_on=None, retained_ids
                                     for start, end in proposed_windows[i] for lo, hi in intervals)
     # Closure needs every evaluated duty's full envelope, including peers starting before a DST change.
     availability_windows = merged_windows((aware(row['start']), aware(row['end'])) for row in [*stored, *virtual])
+    # Conflict previews only need names and availability for people who can participate in an evaluated duty. Avoid
+    # materialising unrelated organisation members while preserving names for proposed assignees and saved participants.
+    from packages.domain.recurrence import usual_assignee_ids
+
+    people_ids = {pid for item in items for pid in item.value.definition.default_person_ids}
+    people_ids.update(participant['person_id'] for row in [*stored, *virtual] for participant in row.get('participants', ()))
+    people_ids.update(pid for row in stored for pid in usual_assignee_ids(row))
+    data['people'] = {pid: {'id': pid, 'display_name': name} for pid, name in db.execute(
+        select(m.Person.id, m.Person.display_name).where(m.Person.organisation_id == org.id,
+                                                        m.Person.id.in_(people_ids)))}
     availability = {row.id: record(row, exclude=('private_reason',)) for query in bounded_queries(
         select(m.Availability).where(m.Availability.person_id.in_(data['people']),
         m.Availability.retracted.is_(False), m.Availability.counts_as_unavailable.is_(True)),
@@ -487,8 +507,25 @@ def preview_many(db, actor, items, *, disclose=True, check_on=None, retained_ids
         [row for rows in grouped for row in rows]), disclose=disclose))
     return {'items': [{'index': index, 'series_id': item.series_id, 'occurrences': occurrences[index],
         'timezone': item.value.definition.timezone, 'conflicts': [next(decorated) for _ in grouped[index]],
-        **time_issues[index], 'conflict_check_incomplete': incomplete[index]}
+        **time_issues[index], 'conflict_check_incomplete': incomplete[index],
+        'invalid_duration_reasons': duration_reasons(item.value.definition, data['types'][item.value.assignment_type_id],
+                                                     time_issues[index], org.timezone)}
         for index, item in enumerate(items)], 'conflict_token': token}
+
+
+def duration_reasons(definition, duty_type, timing, zone):
+    """Why each refused date does not fit: its length, the limit and the duty type that sets it, in one sentence. A date
+    whose chosen time does not fit counts as unresolved, so that the choice stays open: it gets its reason too."""
+    reasons, settings = {}, duty_type['definition']
+    maximum = maximum_duration_minutes(settings)
+    for named in dict.fromkeys([*timing['invalid_duration_dates'], *(issue['occurrence_on'] for issue in timing['unresolved_times'])]):
+        day = date.fromisoformat(named)
+        for row in expand_dated(definition, day, day + timedelta(days=1), [], invalid_choice_dates=set()):
+            if not within_duty_duration_limit(row['start'], row['end'], maximum, zone):
+                reasons[named] = duration_refusal(duty_type['name'], row['start'], row['end'], maximum, zone)
+            elif not configured_duration_matches(settings, row['start'], row['end'], zone):
+                reasons[named] = configured_duration_refusal(duty_type['name'], settings)
+    return reasons
 
 
 def complete_series_timezone(db, actor, value, saved=None):

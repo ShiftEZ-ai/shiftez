@@ -1,10 +1,13 @@
-import {probeValidity,el,field,select,check,button,sparkline,duration,durationField,helpButton,attachHelp,badge,statusTone,type DurationField,type Tone} from './dom.js';
+import {probeValidity,el,field,select,check,button,sparkline,duration,durationField,helpButton,attachHelp,badge,statusTone,unavailableNote,type DurationField,type Tone} from './dom.js';
 import {serverNow} from './api.js';
-import {RETRY_AFTER} from './loading.js';
+import {lazy} from './lazy.js';
+import {RETRY_AFTER,settle,skeleton} from './loading.js';
 import {runHandedOver,runHandedOverWords,runSilent,runSilentWords,runWaits,runWaitsWords} from './run_watch.js';
 import {GENERATION_TIME_FIELDS,AUTOSCHEDULE_ANIMATION_DEFAULTS,AUTOSCHEDULE_ANIMATION_LIMITS,AUTOSCHEDULE_ANIMATION_CHOICES,type AutoscheduleAnimationSettings,type AutoscheduleBigMoveSettings,type AutoscheduleLiveEvent,type AutoscheduleLivePair,type AutoscheduleProgress,GENERATION_PROGRESS_STAGES,GENERATION_SEARCH_FINISHED_STAGES,GENERATION_WEIGHT_PRESETS,SCORE_WEIGHT_LABELS,GENERATION_STOP_FIELDS,GENERATION_CONFLICT_CHOICES,type GenerationOptions,type RotaSummary} from './generated.js';
 import type {Row} from './types.js';
 
+/** A run as it is watched, and its preview in the settings: loaded when one is shown. */
+export const liveCode=lazy(()=>import('./autoschedule_live.js'));
 // What the department's defaults (Configuration › Auto-schedule & scoring, autoschedule_settings.ts) and one run (the
 // Schedule's Auto-schedule panel) share: the presets, the choices' names, the time and stop fields and their words.
 const WEIGHTS=Object.entries(SCORE_WEIGHT_LABELS) as [string,string][];
@@ -219,9 +222,15 @@ export function searchClock(job:Row){
 export function liveSolution(job:Row):{seq:number;pairs:LivePair[]}|null{
   const s=(job.progress as AutoscheduleProgress|undefined)?.solution;return s?{seq:s.seq,pairs:pairs(s.pairs)}:null;
 }
-/** A step awaited for a view that may have gone meanwhile (another rota, a redraw): its value while `fresh()` still
- *  holds; otherwise it never settles, so nothing after it runs for the view that is gone. */
-export const whileFresh=(fresh:()=>boolean)=><T>(step:Promise<T>):Promise<T>=>step.then(v=>fresh()?v:new Promise<T>(()=>{}));
+/** A step awaited for a view that may have gone meanwhile (another rota, a redraw). */
+export class StaleViewError extends Error {
+  constructor(){super('View is no longer current');this.name='StaleViewError';}
+}
+export const isStaleViewError=(error:unknown): error is StaleViewError=>error instanceof StaleViewError;
+export const whileFresh=(fresh:()=>boolean)=><T>(step:Promise<T>):Promise<T>=>step.then(v=>{
+  if(fresh())return v;
+  throw new StaleViewError();
+});
 /** A run's stage (job.progress.stage) in the contract's words (GENERATION_PROGRESS_STAGES, the one source of labels). */
 const stageLabel=(stage:string)=>(GENERATION_PROGRESS_STAGES as Record<string,string>)[stage]||stage;
 /** The run's steps in order, each with the stages it covers; the footer reads "n/5 <label>" (Done is the fifth). */
@@ -262,8 +271,12 @@ export function animationFields(initial:AnimationSettings,onChange:(value:Animat
   const numbers=[rows,flights,rate,speed];
   // The preview plays what is typed while it is valid; the saved settings otherwise.
   const shown=()=>numbers.every(f=>probeValidity(f.input))?value():initial;
-  const stage=el('div',{class:'asl-preview-stage'});let replay:(()=>void)|null=null,wait=0;
-  const play=()=>{if(replay)replay();else void import('./autoschedule_live.js').then(m=>{replay=m.preview(stage,shown);});};
+  const stage=el('div',{class:'asl-preview-stage'});let replay:(()=>void)|null=null,asked=false,wait=0;
+  // The stage keeps the preview's room from the start (app.css); its code is asked for once the stage is seen, or Play preview.
+  const play=()=>{if(replay){replay();return;}if(asked)return;asked=true;
+    const coming=skeleton('line','Loading the preview…');stage.replaceChildren(coming);
+    void liveCode.load().then(async m=>{await settle(coming);replay=m.preview(stage,shown);},
+      error=>{asked=false;stage.replaceChildren(unavailableNote('the preview',error,{retry:play,what:'the preview',compact:true}));});};
   const sync=()=>{hybrid.disabled=mode.input.value!=='hybrid';};
   const changed=()=>{sync();onChange(value());window.clearTimeout(wait);wait=window.setTimeout(play,300);};
   for(const f of [mode,big,small,step])f.input.addEventListener('change',changed);

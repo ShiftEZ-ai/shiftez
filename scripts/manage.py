@@ -104,7 +104,7 @@ def check_duplicate_prechecks(db, pending, fresh):
             if required and unproved and not fresh:
                 raise ValueError('unproved pending migration may change unique expression index inputs before creation')
         except ValueError as exc:
-            raise SystemExit(f'Refusing migration {step.revision}: {exc}') from None
+            raise SystemExit(f'MIGRATION_DUPLICATE_PRECHECK_FAILED: Refusing migration {step.revision}: {exc}') from None
         if fresh:
             continue  # There are no retained rows to check on a fresh database.
         for tokens, query in queries:
@@ -114,9 +114,9 @@ def check_duplicate_prechecks(db, pending, fresh):
                 with db.exec_driver_sql(query) as result:
                     duplicate = result.fetchone() is not None
             except SQLAlchemyError:
-                raise SystemExit(f'Refusing migration {step.revision}: could not run duplicate pre-check') from None
+                raise SystemExit(f'MIGRATION_DUPLICATE_PRECHECK_FAILED: Refusing migration {step.revision}: could not run duplicate pre-check') from None
             if duplicate:
-                raise SystemExit(f'Refusing migration {step.revision}: duplicate rows found by pre-check')
+                raise SystemExit(f'MIGRATION_DUPLICATE_PRECHECK_FAILED: Refusing migration {step.revision}: duplicate rows found by pre-check')
 
 
 def _sqlite_migration_inspection_url(url):
@@ -241,7 +241,7 @@ def _check_pending_migrations(db, script, confirmed):
     current = MigrationContext.configure(db).get_current_heads()
     fresh = not current and not (set(inspect(db).get_table_names()) - {"alembic_version"})
     if len(current) > 1:
-        raise SystemExit(f"Refusing: the database records several migration heads {list(current)}; repair it first")
+        raise SystemExit(f"MIGRATION_MULTI_HEAD: Refusing: the database records several migration heads {list(current)}; repair it first")
     base = current[0] if current else None
     try:
         pending = list(reversed(list(script.iterate_revisions("heads", base or "base"))))
@@ -252,25 +252,25 @@ def _check_pending_migrations(db, script, confirmed):
         if compatible:
             print(f"Database head: {base}, newer than this release and recorded as compatible with it; nothing to migrate")
             return []
-        raise SystemExit(f"Refusing: the database is at migration {base}, which this image does not contain. The database "
+        raise SystemExit(f"MIGRATION_DATABASE_HEAD_UNSUPPORTED: Refusing: the database is at migration {base}, which this image does not contain. The database "
                          "is newer than this release; deploying it would be a downgrade. Deploy the matching or a newer release.") from None
     with scan_cache():
         invalid = {r.revision: errors for r in pending if (errors := safety.declaration_errors(r.path))}
         if invalid:
-            raise SystemExit(f"Refusing migration SAFETY_CLASS declarations: {invalid}. "
+            raise SystemExit(f"MIGRATION_DECLARATION_INVALID: Refusing migration SAFETY_CLASS declarations: {invalid}. "
                              "Correct the declaration or review the changed source; see docs/release/data-safety.md")
         false = {r.revision: errors for r in pending if (errors := safety.compatibility_errors(script, r.revision))}
         if false:
-            raise SystemExit(f"Refusing migration compatibility statements: {false}")
+            raise SystemExit(f"MIGRATION_COMPATIBILITY_FAILED: Refusing migration compatibility statements: {false}")
         unsafe = {r.revision: issues for r in pending if (issues := safety.unreviewed(r.path))}
         if unsafe:
-            raise SystemExit(f"Refusing destructive migration(s) without DESTRUCTIVE_REVIEWED: {unsafe}. See docs/release/data-safety.md")
+            raise SystemExit(f"MIGRATION_UNREVIEWED_DESTRUCTIVE: Refusing destructive migration(s) without DESTRUCTIVE_REVIEWED: {unsafe}. See docs/release/data-safety.md")
         need = [r.revision for r in pending if safety.needs_confirmation(r.path)]
         missing = [r for r in need if r not in confirmed]
         if fresh:
             print("fresh database: destructive confirmations not required")
         if missing and not fresh and os.getenv("ROTA_ENV") == "production":
-            raise SystemExit(f"Refusing: {missing} are reviewed DESTRUCTIVE migrations. Confirm a fresh verified backup, read "
+            raise SystemExit(f"MIGRATION_CONFIRMATION_MISSING: Refusing: {missing} are reviewed DESTRUCTIVE migrations. Confirm a fresh verified backup, read "
                              f"their DESTRUCTIVE_REVIEWED notes, then rerun with --confirm-destructive {','.join(missing)} "
                              f"(deploy: FMUC_CONFIRM_DESTRUCTIVE={','.join(missing)})")
         check_duplicate_prechecks(db, pending, fresh)
@@ -600,6 +600,8 @@ def init_institution(settings, args, invite, confirmed):
                 from apps.api.services.organisations import provision
                 _, dept = provision(db, name=args.organisation, timezone=args.timezone, week_start=args.week_start,
                                     department_name=args.department)
+                if args.weekend is not None:
+                    dept.weekend_days = sorted(set(args.weekend))
                 actor = maintenance_identity(db, m, select)
                 correlation_id = m.uid()
                 [receipt] = apply(db, actor, dept, [{"kind": "account.invite", "payload": invite.model_dump(mode="json")}],
@@ -620,7 +622,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("action", choices=["migrate", "check-migrations", "init-demo", "init-institution",
                         "reissue-first-admin", "grant-operator", "reactivate-organisation", "init-production-seed", "rebuild-fairness",
-                        "check-rule-dates"])
+                        "check-rule-dates", "sync-release-notes",
+                        "publish-release-notes"])
     parser.add_argument("--confirm-destructive", default="", metavar="REV[,REV]",
                         help="Production: allow these exact reviewed destructive revisions to run")
     parser.add_argument("--database-url", default=secret_from_env("DATABASE_URL", "sqlite:///./var/rota.db"))
@@ -635,6 +638,36 @@ def main():
     parser.add_argument("--output", type=Path, help="New file in a private directory for the setup link or operator receipt")
     parser.add_argument("--timezone", help="IANA timezone for bootstrap, overriding the install default")
     parser.add_argument("--week-start", type=int, choices=range(7), default=6, help="Institution calendar: Monday=0 through Sunday=6")
+    parser.add_argument(
+        "--stdin",
+        action="store_true",
+        help=(
+            "Read a single JSON payload (<= 256 KiB) from stdin for "
+            "publish-release-notes"
+        ),
+    )
+    parser.add_argument(
+        "--release-id",
+        help="Runtime release version (CalVer or SemVer) for publish-release-notes",
+    )
+    parser.add_argument(
+        "--commit-sha", help="40-hex Git commit SHA for publish-release-notes"
+    )
+    parser.add_argument("--title", help="Release title for publish-release-notes")
+    parser.add_argument(
+        "--summary", default="", help="Optional summary for publish-release-notes"
+    )
+    parser.add_argument(
+        "--items-json",
+        type=Path,
+        help="JSON items list or release note object for publish-release-notes",
+    )
+    parser.add_argument(
+        "--published-at",
+        help="Optional ISO-8601 UTC timestamp for publish-release-notes",
+    )
+    parser.add_argument("--weekend", type=int, nargs="+", choices=range(7), metavar="DAY",
+                        help="The department's weekend days, Monday=0 through Sunday=6 (without it: 4 5, Friday and Saturday)")
     args = parser.parse_args()
     try:
         refuse_test_flags(os.getenv("ROTA_ENV", "development"))
@@ -697,6 +730,118 @@ def main():
         return
     if args.action == "check-rule-dates":
         check_rule_dates(args.database_url)
+        return
+    if args.action == "sync-release-notes":
+        from apps.api.schema import require_current_schema
+        from apps.api.services.releases import sync_bundled_notes_for_engine
+        engine = make_engine(args.database_url)
+        try:
+            with transaction(engine) as db:
+                require_current_schema(db)
+            print(json.dumps(sync_bundled_notes_for_engine(engine), sort_keys=True))
+        finally:
+            engine.dispose()
+        return
+    if args.action == "publish-release-notes":
+        from apps.api.schema import require_current_schema
+        from apps.api.services.releases import publish_release_notes_for_engine
+
+        max_stdin_bytes = 256 * 1024
+        allowed_keys = frozenset({
+            "release_id", "commit_sha", "title", "summary", "items", "published_at",
+        })
+        if args.stdin:
+            if any((
+                args.release_id,
+                args.commit_sha,
+                args.title,
+                args.summary,
+                args.items_json,
+                args.published_at,
+            )):
+                parser.error(
+                    "publish-release-notes --stdin cannot be combined with "
+                    "--release-id, --commit-sha, --title, --summary, "
+                    "--items-json or --published-at"
+                )
+            raw_bytes = sys.stdin.buffer.read(max_stdin_bytes + 1)
+            if len(raw_bytes) > max_stdin_bytes:
+                parser.error(
+                    f"publish-release-notes --stdin payload exceeds "
+                    f"{max_stdin_bytes} bytes"
+                )
+            try:
+                payload = json.loads(raw_bytes.decode("utf-8"))
+            except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+                parser.error(f"Could not parse --stdin JSON payload: {exc}")
+            if not isinstance(payload, dict):
+                parser.error("--stdin payload must be a JSON object")
+            extra_keys = sorted(set(payload) - allowed_keys)
+            if extra_keys:
+                parser.error(
+                    f"Unexpected keys in --stdin payload: {', '.join(extra_keys)}"
+                )
+            release_id = payload.get("release_id")
+            commit_sha = payload.get("commit_sha")
+            title = payload.get("title", "")
+            summary = payload.get("summary", "")
+            items = payload.get("items")
+            published_at = payload.get("published_at")
+            if not isinstance(release_id, str) or not isinstance(commit_sha, str):
+                parser.error(
+                    "--stdin payload requires string 'release_id' and 'commit_sha'"
+                )
+            if not isinstance(title, str) or not isinstance(summary, str):
+                parser.error("--stdin payload 'title' and 'summary' must be strings")
+            if not isinstance(items, list):
+                parser.error("--stdin payload requires list 'items'")
+            if published_at is not None and not isinstance(published_at, str):
+                parser.error("--stdin payload 'published_at' must be a string or null")
+        else:
+            if not (
+                args.release_id and args.commit_sha and args.title and args.items_json
+            ):
+                parser.error(
+                    "publish-release-notes requires --stdin or --release-id, "
+                    "--commit-sha, --title and --items-json"
+                )
+            try:
+                raw_items = json.loads(args.items_json.read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError) as exc:
+                parser.error(f"Could not read --items-json: {exc}")
+            if isinstance(raw_items, dict) and isinstance(raw_items.get("items"), list):
+                items = raw_items["items"]
+            elif isinstance(raw_items, list):
+                items = raw_items
+            else:
+                parser.error(
+                    "--items-json must contain a JSON list or an object with 'items'"
+                )
+            release_id = args.release_id
+            commit_sha = args.commit_sha
+            title = args.title
+            summary = args.summary or ""
+            published_at = args.published_at
+
+        engine = make_engine(args.database_url)
+        try:
+            if items:
+                with transaction(engine) as db:
+                    require_current_schema(db)
+            result = publish_release_notes_for_engine(
+                engine,
+                release_id=release_id.strip(),
+                commit_sha=commit_sha.strip(),
+                title=title,
+                summary=summary,
+                items=items,
+                published_at=published_at,
+            )
+            print(json.dumps(result, sort_keys=True))
+        except (ValueError, ValidationError) as exc:
+            parser.error(str(exc))
+        finally:
+            engine.dispose()
         return
     if args.action == "reissue-first-admin":
         if args.output is None:

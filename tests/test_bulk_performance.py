@@ -9,6 +9,7 @@ from sqlalchemy.orm import Session
 
 from apps.api import models as m
 from apps.api.db import transaction
+from . import once_a_minute
 
 
 pytestmark = pytest.mark.postgres
@@ -69,7 +70,7 @@ def measured(h, label, operation, seconds, timings, *, department_table=None):
             department_reads.append(1)
 
     event.listen(Session, "after_flush", flushed)
-    event.listen(h.app.state.engine, "before_cursor_execute", queried)
+    once_a_minute.listen(h.app.state.engine, queried)
     gc.collect()  # Exclude earlier fixtures' garbage; collection stays enabled during the operation.
     started, cpu_started = perf_counter(), process_time()
     try:
@@ -78,7 +79,7 @@ def measured(h, label, operation, seconds, timings, *, department_table=None):
         cpu_elapsed = process_time() - cpu_started
     finally:
         event.remove(Session, "after_flush", flushed)
-        event.remove(h.app.state.engine, "before_cursor_execute", queried)
+        once_a_minute.remove(h.app.state.engine, queried)
     print("bulk performance", {label: elapsed, "cpu_seconds": cpu_elapsed, "budget": budget(seconds),
                                "selects": queries.count("SELECT"), "flushes": len(flushes),
                                "department_reads": len(department_reads)})

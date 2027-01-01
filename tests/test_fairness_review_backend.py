@@ -29,6 +29,28 @@ def test_lead_turn_history_reads_flagged_leaders_across_published_snapshots():
     assert snapshots == frozen
 
 
+@pytest.mark.parametrize('counted', [True, False], ids=['closure-counted', 'closure-excluded'])
+def test_lead_turns_of_a_closure_kept_in_the_targets_count_in_the_rota_and_in_history(counted):
+    """A led duty that an absence closed is a turn only while the closure policy keeps it in the workload targets."""
+    from apps.api.services.fairness import publication_facts
+
+    held, closed = duty(1, 5, [A, B]), duty(2, 12, [A, B])
+    held['participants'][0]['team_lead'] = closed['participants'][1]['team_lead'] = True
+    closed['closed'] = True
+    data = world([held, closed])
+    closure = policy({'metric': 'duties'})
+    closure.update(id=uid(600), definition=PolicyDefinition.model_validate({'rule': {
+        'kind': 'absence_closure', 'exclude_from_workload_targets': not counted}}).model_dump(mode='json'))
+    goal = policy({'metric': 'lead_turns', 'period': 'month'})
+    data['policies'] = [closure, goal]
+    values, _ = f.planned(data, goal, who=[A, B])
+    assert {pid: values.get(pid, 0) for pid in (A, B)} == {A: 1, B: int(counted)}
+    facts = publication_facts(None, goal['department_id'], ['lead_turns'], date(2026, 10, 1), date(2026, 11, 1), [A, B],
+        snapshots=[('published', {'timezone': 'UTC', 'shifts': [held, closed]})], policy=goal, data=data)
+    assert facts == [('published', A, None, date(2026, 10, 5), 1.0),
+                     *([('published', B, None, date(2026, 10, 12), 1.0)] if counted else [])]
+
+
 def catalogue(lines, *, pooled=False):
     definition = PolicyDefinition.model_validate({
         'balance_between_people': pooled,

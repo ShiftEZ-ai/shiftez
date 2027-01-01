@@ -77,9 +77,8 @@ def posted(page):
 @pytest.mark.parametrize('name,kind', [('Run auto-schedule', 'generation'), ('Check the whole rota', 'validation')])
 def test_an_auto_schedule_button_sends_its_command_once_when_the_panel_reads_again_during_the_press(browser, cp_server, h, name, kind, pointer):
     w = _seed_sunday_and_monday(h, 'Held panel')
-    context, page = sign_in(browser, cp_server, 'coordinator', viewport={'width': 1440, 'height': 1000}, has_touch=pointer == 'touch')
+    context, page = sign_in(browser, cp_server, 'coordinator', viewport={'width': 1440, 'height': 1000}, has_touch=pointer == 'touch', route=f"planner/{w['id']}")
     try:
-        open_rota(page, w['id'])
         open_scheduling(page)
         panel = page.locator('#auto-panel')
         button = panel.get_by_role('button', name=name, exact=True)
@@ -102,9 +101,8 @@ def test_an_auto_schedule_button_sends_its_command_once_when_the_panel_reads_aga
 @pytest.mark.parametrize('pointer', ['mouse', 'touch', 'keyboard'])
 def test_continue_never_continues_another_run_that_took_its_place_during_the_press(browser, cp_server, h, pointer):
     workspace, first = needs_more_time_run(h, 'Continue replaced')
-    context, page = sign_in(browser, cp_server, 'coordinator', viewport={'width': 1440, 'height': 900}, has_touch=pointer == 'touch')
+    context, page = sign_in(browser, cp_server, 'coordinator', viewport={'width': 1440, 'height': 900}, has_touch=pointer == 'touch', route=f"planner/{workspace['id']}")
     try:
-        open_rota(page, workspace['id'])
         open_scheduling(page)
         go = page.locator('#auto-panel [data-run-continue]')
         expect(go).to_be_visible()
@@ -208,7 +206,8 @@ DUTY = '.wk-grid button.pchip'
 
 @contextmanager
 def late_cover(browser, live_server, h, pointer):
-    """The published week with its cover still being read: `draw()` lets the answer in, which draws the week again."""
+    """The published week with its cover still being read: `draw()` lets the answer in, which draws the week again. The
+    answer has news: one that only repeats the check stored at publication leaves the week as it is."""
     people = h.seed['people'][:2]
     w = h.workspace('Published week', '2026-10-11', '2026-10-18')
     for day in range(11, 15):
@@ -229,6 +228,10 @@ def late_cover(browser, live_server, h, pointer):
 
             def draw():
                 with page.expect_response(COVERAGE) as reply:
+                    while held[COVERAGE]:
+                        route = held[COVERAGE].pop()
+                        response = route_fetch(route)
+                        route.fulfill(response=response, json={**response.json(), 'rules_note': 'Synthetic note.'})
                     held.release(COVERAGE)
                 reply.value.finished()
                 reads_settled(page)
@@ -1319,9 +1322,8 @@ def test_a_top_bar_button_held_down_does_nothing_once_the_access_is_withdrawn(br
 
 def test_the_news_that_a_run_did_not_start_waits_for_no_press_and_stays(browser, cp_server, h):
     w = _seed_sunday_and_monday(h, 'Refused start')
-    context, page = sign_in(browser, cp_server, 'coordinator', viewport={'width': 1440, 'height': 900})
+    context, page = sign_in(browser, cp_server, 'coordinator', viewport={'width': 1440, 'height': 900}, route=f"planner/{w['id']}")
     try:
-        open_rota(page, w['id'])
         open_scheduling(page)
         panel = page.locator('#auto-panel')
         with holding(page) as held:
@@ -1428,3 +1430,94 @@ def test_what_a_colleague_changed_in_the_same_session_waits_for_a_held_button(de
         expect(page.locator('.toast').filter(has_text='This session changed meanwhile.')).to_be_visible()
     page.wait_for_function('n => !n.isConnected', arg=node) if not typed else None
     assert page.evaluate('window.clicks') == 1
+
+
+@pytest.mark.parametrize('pointer', ['mouse', 'touch', 'keyboard'])
+def test_a_held_menu_entry_counts_when_a_refresh_redraws_the_page_during_the_press(browser, live_server, h, pointer):
+    """Issue #5098: holding a press on an entry of an open kept menu (Schedule → Rota tools → Print or export…)
+    while an in-flight refresh arrives and redraws the opener defers rebuilding the menu items until release so the
+    action runs on the first release with zero lost-press notice."""
+    w = h.shift(h.workspace('Held menu entry'), people=h.seed['people'][:1])['workspace']
+    context, page = sign_in(browser, live_server, 'coordinator', viewport={'width': 1440, 'height': 900}, has_touch=pointer == 'touch', route=f"planner/{w['id']}")
+    try:
+        reads_settled(page)
+        ws_read = re.compile(rf'/api/workspaces/{re.escape(w["id"])}(\?|$)')
+        with holding(page) as held:
+            held.hold(EVENTS)
+            page.reload()
+            tools = page.locator('.planner-bar').get_by_role('button', name='Rota tools', exact=True)
+            expect(tools).to_be_visible()
+            reads_settled(page)
+            wait_held(page, held[EVENTS])
+            old_tools = tools.element_handle()
+            # Start a refresh before opening the menu and hold its workspace read until the menu entry is held down.
+            held.hold(ws_read)
+            h.shift(w, start='2026-10-07T08:00:00+02:00', end='2026-10-07T12:00:00+02:00', people=[])
+            held[EVENTS].pop().fulfill(status=200, content_type='text/event-stream', body=live_change(page, h, w))
+            wait_held(page, held[ws_read])
+            tools.click()
+            menu = page.get_by_role('menu', name='Rota tools', exact=True)
+            item = menu.get_by_role('menuitem', name='Print or export…', exact=True)
+            expect(item).to_be_visible()
+            held_item = item.element_handle()
+            press = Press(page, pointer, item)
+            pause_clock(page)
+            held.release(ws_read)
+            wait_until(page, lambda: not old_tools.evaluate('n => n.isConnected') or step_clock(page), 'the top bar never redrew')
+            reads_settled_in_press(page)
+            # The kept menu re-anchored to the replacement opener without ripping out the held entry.
+            assert held_item.evaluate('n => n.isConnected')
+            expect(menu).to_be_visible()
+            press.release()
+            page.clock.resume()
+            expect(page.get_by_role('dialog', name='Print or export', exact=True)).to_be_visible(timeout=15000)
+            expect(page.locator('#toast-tray .toast').filter(has_text='The page changed while you pressed, so nothing was done.')).to_have_count(0)
+    finally:
+        context.close()
+
+
+@pytest.mark.parametrize('pointer', ['mouse', 'touch'])
+def test_a_held_press_on_an_empty_table_row_survives_shared_datatable_refresh(browser, live_server, h, pointer):
+    """Issue #5587: holding a press on an empty part of a .dt-open row on People while an async table.refresh()
+    arrives (with no per-screen whenPressEnds wrapper) defers the table redraw until release so the row opens on the
+    first release with zero lost-press notice."""
+    context, page = sign_in(browser, live_server, 'admin', viewport={'width': 1440, 'height': 900}, has_touch=pointer == 'touch')
+    try:
+        navigate(page, 'people')
+        expect(page.locator('[data-table="people"] tbody tr.dt-open[data-row]').first).to_be_visible()
+        reads_settled(page)
+        # Trigger People's background /api/access load (which calls table.refresh() directly) and hold it in flight,
+        # then return to the Active table so rows are visible when the answer lands.
+        access_url = re.compile(r'.*/api/access$')
+        with holding(page) as held:
+            held.hold(access_url)
+            saved_btn = page.locator('[data-table="people"] .dt-saved')
+            saved_btn.click()
+            page.get_by_role('menuitemradio', name='Needs account invite', exact=True).click()
+            wait_held(page, held[access_url])
+            saved_btn.click()
+            page.get_by_role('menuitemradio', name='Active staff by rank', exact=True).click()
+            rows = page.locator('[data-table="people"] tbody tr.dt-open[data-row]')
+            expect(rows.first).to_be_visible()
+            first_row = rows.first
+            first_name = first_row.locator('td[data-col="name"] strong').inner_text()
+            # Press an empty part of a non-interactive cell in the row (not a button, link, or checkbox).
+            cell = first_row.locator('td[data-col]:not(.dt-edit)').last
+            held_row = first_row.element_handle()
+            tbody = page.locator('[data-table="people"] tbody')
+            tbody.evaluate("n => n.dataset.drawn = 'before'")
+            press = Press(page, pointer, cell)
+            pause_clock(page)
+            with page.expect_response(access_url) as reply:
+                held.release(access_url)
+            reply.value.finished()
+            reads_settled_in_press(page)
+            assert held_row.evaluate('n => n.isConnected')
+            expect(tbody).to_have_attribute('data-drawn', 'before')
+            press.release()
+            page.clock.resume()
+            expect(page.locator('.dock-panel')).to_contain_text(first_name)
+            expect(page.locator('[data-table="people"] tbody')).not_to_have_attribute('data-drawn', 'before')
+            expect(page.locator('#toast-tray .toast').filter(has_text='The page changed while you pressed, so nothing was done.')).to_have_count(0)
+    finally:
+        context.close()

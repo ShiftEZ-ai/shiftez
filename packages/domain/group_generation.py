@@ -7,6 +7,7 @@ from .rota_summary import generation_fix_lists
 from .input_manifest import digest
 from .score import saved_draft, saved_rota_score
 from .solver_summary import summarise
+from .work_limits import rota_work_limits
 from .generation_outcome import GENERATION_RUN_ERROR_RESULTS, generation_outcome, score_value, solver_status
 
 
@@ -31,7 +32,7 @@ def completion_receipt(snapshot):
         'input_fingerprint': snapshot['fingerprint'], 'witness_hash': None}}
 
 
-def generate(snapshot, solve, *, control=None):
+def generate(snapshot, solve, *, control=None, save_validated=None):
     joint = deepcopy(snapshot)
     joint.pop('lookahead', None)
     joint['_group_witness_population'] = joint.pop('planning_population')
@@ -71,6 +72,8 @@ def generate(snapshot, solve, *, control=None):
 
     if not (feasible or witness and diagnostic):
         return without_proposal('needs_more_time' if status in {'candidate_feasible', 'candidate_with_gaps'} else status)
+    if control is not None:
+        control.phase('validation')
     check()
     completion['witness_hash'] = digest({key: result[key] for key in ('additions', 'removals')})
     shifts = {s['id']: s for s in snapshot['shifts']}
@@ -88,7 +91,13 @@ def generate(snapshot, solve, *, control=None):
     if len(additions) != own_decisions:
         completion.update(status='INFEASIBLE' if strict == 'INFEASIBLE' else 'UNKNOWN', witness_hash=None)
         return without_proposal('needs_more_time')
-    proposed = {**result, 'additions': additions, 'removals': removals}
+    # Only carry run facts across the projection. Evidence, scores and explanations
+    # from the joint roster may describe placements outside this group's authority.
+    proposed = {key: result[key] for key in ('algorithm_version', 'solver_version', 'input_fingerprint',
+        'weighted_status', 'effective_options', 'solver_workers', 'first_solution_seconds', 'stop_reason',
+        'score_completed', 'diagnostic_continued', 'conflict') if key in result}
+    proposed.update(additions=additions, removals=removals, diagnostic_proposal=diagnostic,
+                    solver_status=solver_status(result))
     actual = overlay(snapshot, proposed, list(range(len(additions))), list(range(len(removals))))
     actual['_check_budget'] = check
     checked = evaluate(actual, allocation_round_source=snapshot)
@@ -100,7 +109,12 @@ def generate(snapshot, solve, *, control=None):
                     'candidate_with_gaps')
     check()
     if control is not None:
-        control.validated_result = {**proposed, **meta, 'summary': {}, 'score_completed': False}
+        control.validated_result = {**proposed, **meta, 'summary': {}, 'score_completed': False,
+                                    'score': None, 'summary_partial': True}
+        if save_validated is not None:
+            save_validated(control.validated_result)
+        control.phase('summary')
+        control.stage('summarizing')
     summary = summarise(actual, checked, [], set(selected_session_ids(snapshot)))
     scoring = snapshot.get('generation_defaults', snapshot.get('generation_options'))
     # The joint solve starts with the draft's applied passes. The comparison above
@@ -113,11 +127,10 @@ def generate(snapshot, solve, *, control=None):
     score_saved = (saved_rota_score({**actual, **snapshot.get('score_context', {}), 'shifts': actual['shifts']},
                                     checked, scoring) if additions or removals else dict(score_before))
     check()
-    summary.update(score_before=score_before, score_saved=score_saved, score=score_saved)
+    summary.update(score_before=score_before, score_saved=score_saved, score=score_saved, work_limits=rota_work_limits(actual))
     proposed['summary'] = summary
     proposed.update(generation_fix_lists({**snapshot, '_check_budget': check}, proposed,
         stopped=lambda: bool(control and (control.search_control() or {}).get('stop'))))
     final = {**proposed, **meta}
-    final['solver_status'] = solver_status(final)
     final['score'] = score_value(final)
     return {**final, 'generation_outcome': generation_outcome(final)}

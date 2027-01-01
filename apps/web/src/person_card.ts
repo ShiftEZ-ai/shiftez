@@ -10,12 +10,13 @@ import {teamGroups} from './planner_teams.js';
 import {teamView,rankOn} from './team_view.js';
 import {personPill} from './person_pill.js';
 import {personLink,personName} from './person_label.js';
-import {activeOn,type Context} from './forms.js';
-import {appliesWords} from './rule_view.js';
+import {type Context} from './forms.js';
+import {activeOn} from './form_facts.js';
+import {appliesWords} from './rule_numbers.js';
 import {contactAutocomplete,contactTypeLabel,contactVisibleTo} from './contacts.js';
 import {lastIncludedDate} from './date_picker.js';
 import {tagChips,whoChips} from './person_chips.js';
-import {hoursNow,unitQuota,PERIOD_WORDS} from './person_hours.js';
+import {hoursNow,unitQuota,PERIOD_WORDS,sessionUnitWords} from './person_hours.js';
 import {awayLines,cardFacts,cardCurrent,cardRead,dutyWords} from './person_summary.js';
 import {CONTACT_KIND_ACTIONS,type PersonCard,type PersonCardDuty,type VisibleContact,type ContactTypeInput} from './generated.js';
 import type {Row} from './types.js';
@@ -34,22 +35,25 @@ const ACTIONS:Record<NonNullable<typeof CONTACT_KIND_ACTIONS[keyof typeof CONTAC
 const actionOf=(c:VisibleContact)=>{const a=CONTACT_KIND_ACTIONS[c.kind as keyof typeof CONTACT_KIND_ACTIONS],x=a?ACTIONS[a]:null;
   return x&&c.dial_target?.startsWith(x.scheme)?x:null;};
 const num=(n:number)=>String(Math.round(n*10)/10);
-const unitNum=(n:number)=>String(Math.round(n*100)/100);
 
 /** The cards on the page. An open card outlives the redraws around it (side_panel.ts keepDock), so it follows its own
  *  answer: once that is forgotten (a live change, a save) or the department's day turns, it reads again in place; a burst
  *  is one read. When the session changes it is emptied at once, and reads again only for the same account in the same
  *  department (a sign-in over the page); anybody else's page starts afresh without it. */
-type Mounted={check:()=>void;clear:()=>void};
-const mounted=new Set<Mounted>(),TOGETHER=300;
+export type PersonReadWatcher={check:()=>void;clear:()=>void};
+const mounted=new Set<PersonReadWatcher>(),TOGETHER=300;
 let due=0,clock=0,day='';
 const checkSoon=()=>{if(!due&&mounted.size)due=window.setTimeout(()=>{due=0;for(const m of [...mounted])m.check();
   if(!mounted.size){window.clearInterval(clock);clock=0;}},TOGETHER);};
 if(typeof window!=='undefined')for(const change of ['reads-forgotten','rota-saved'])window.addEventListener(change,checkSoon);
 if(typeof window!=='undefined')window.addEventListener('rota-session-changed',()=>{for(const m of mounted)m.clear();checkSoon();});
-function mount(m:Mounted){
+function mount(m:PersonReadWatcher){
   mounted.add(m);day||=departmentToday();
   clock||=window.setInterval(()=>{const now=departmentToday();if(now!==day){day=now;checkSoon();}},15_000);
+}
+/** Register a person-page reader with the same live-change batching as the open person card. */
+export function watchPersonRead(m:PersonReadWatcher){
+  mount(m);return ()=>{mounted.delete(m);if(!mounted.size&&clock){window.clearInterval(clock);clock=0;}};
 }
 
 export function personCard(ctx:Context,p:Row,hooks:CardHooks={}):HTMLElement{
@@ -75,12 +79,12 @@ export function personCard(ctx:Context,p:Row,hooks:CardHooks={}):HTMLElement{
       drawn='';
     }finally{reading=false;if(again||over()||shown&&!cardCurrent(p.id,shown)&&!box.querySelector(':scope>.pc-failed'))checkSoon();}  // changed while it was read
   };
-  const m:Mounted={check:()=>{if(!box.isConnected||who()!==owner){mounted.delete(m);return;}
+  const m:PersonReadWatcher={check:()=>{if(!box.isConnected||who()!==owner){mounted.delete(m);return;}
     if(document.querySelector('dialog.login-resume')){checkSoon();return;}  // whoever signs in over the page is not known yet
     if(reading){again=true;return;}
     if(!shown||!cardCurrent(p.id,shown))void load();},
     clear:()=>{shown=null;drawn='';box.replaceChildren();}};
-  mount(m);void load();return box;
+  watchPersonRead(m);void load();return box;
 }
 /** Swaps part of an open panel: the control in use keeps the focus; when it is gone with the change, the focus goes to the
  *  panel's open tab (without tabs: its first control), never to the page behind. */
@@ -91,7 +95,7 @@ export function swapInPanel(part:HTMLElement,swap:()=>void){
   if(next)focusQuietly(next);
 }
 /** The new card in the old one's place: keyboard focus and the panel's scroll place stay. */
-function swapCard(box:HTMLElement,next:(Node|string)[]){
+export function swapCard(box:HTMLElement,next:(Node|string)[]){
   const scroller=box.closest<HTMLElement>('.dock-body'),at=scroller?.scrollTop;
   swapInPanel(box,()=>box.replaceChildren(...next));
   if(scroller&&at)scroller.scrollTop=at;
@@ -159,10 +163,10 @@ function hoursFacts(card:PersonCard,zone:string,person:string):HTMLElement[]{
       over?el('span',{class:'pc-over'},icon('alert'),el('span',{class:'sr-only'},'Over the limit by '),`+${num(h.hours-h.maximum!)}`):null,bar,el('small',{},h.period)));
   }
   const period=card.workload?.periods.find(x=>x.key==='this_rota')||card.workload?.periods.find(x=>x.key==='this_month');
-  if(period&&typeof period.totals.session_units==='number'&&period.totals.session_units){
+  if(period&&typeof period.totals.session_units==='number'){
     const target=unitQuota(period,person)?.amount;
-    const units=unitNum(period.totals.session_units);
-    out.push(el('div',{class:'pc-num small'},el('b',{},units),el('span',{},`${target!=null?`/ ${unitNum(target)} `:''}${units==='1'&&target==null?'session':'sessions'}`),el('small',{},PERIOD_WORDS[period.key])));
+    const units=sessionUnitWords(period.totals.session_units),space=units.indexOf(' ');
+    out.push(el('div',{class:'pc-num small'},el('b',{},units.slice(0,space)),el('span',{},units.slice(space)+(target!=null?` / ${sessionUnitWords(target)}`:'')),el('small',{},PERIOD_WORDS[period.key])));
   }
   return out;
 }
@@ -206,13 +210,12 @@ function contactRows(ctx:Context,p:Row,name:string,contacts:VisibleContact[],typ
     &&!shown.some(c=>c.contact_type_id===t.id));
   if(!shown.length&&!empty.length)return {list:null,add:null};
   const copy=async(c:VisibleContact)=>{try{await navigator.clipboard.writeText(c.value);notify('Copied.');}catch{notify(`Copying is blocked here. ${c.name} ${c.value}`,'info');}};
-  // Like a native contact card: label over the value (tap it to copy), then Copy and the kind's action on the right.
+  // Like a native contact card: label over the value (tap it to copy), then the kind's action on the right.
   const row=(c:VisibleContact)=>{const t=types.find(x=>x.id===c.contact_type_id),act=actionOf(c),label=contactTypeLabel(c);
     const value=el('button',{type:'button',class:'pc-value','aria-label':`Copy ${label} ${c.value}`,'data-tip':'Copy'},el('small',{},label),el('span',{class:'mono'},...breakable(c.value)));
     value.addEventListener('click',()=>void copy(c));
     return el('li',{class:'pc-contact'},value,el('span',{class:'pc-contact-actions'},
       c.can_edit&&t?opensForm(iconButton('Edit '+label,'edit',()=>contactForm(p,[t],own,c),{class:'pc-act pc-quiet'})):'',
-      iconButton('Copy '+label,'copy',()=>void copy(c),{class:'pc-act'}),
       act?el('a',{class:'icon-button pc-act pc-dial',href:c.dial_target!,'aria-label':`${act.verb} ${name}, ${label} ${c.value}`,'data-tip':`${act.verb} ${label}`},icon(act.icon)):''));};
   return {list:shown.length?el('ul',{class:'pc-contacts','aria-label':'Contact'},...shown.map(row)):null,
     add:empty.length?formButton('Add contact',()=>contactForm(p,empty,own),'',{class:'link-button'}):null};

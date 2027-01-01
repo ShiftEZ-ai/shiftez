@@ -1,6 +1,7 @@
 """M4 public backend contracts and synthetic end-to-end provider acceptance."""
 from email import message_from_bytes, policy
 from datetime import timedelta
+from zoneinfo import ZoneInfo
 
 import pytest
 from pydantic import ValidationError
@@ -9,12 +10,12 @@ from sqlalchemy import inspect, select
 from apps.api import models as m
 from apps.api.db import transaction
 from apps.api.errors import Problem
-from apps.api.services import mailboxes
+from apps.api.services import email_messages, mailboxes
 from tests.outbox_support import process_one_after_undo as process_one
 from packages.contracts import schemas as s
 from .governance_support import identity
 from .test_email_delivery import smtp
-from .test_events import event, event_type, input_of, occurrences
+from .test_events import event, event_type, input_of, occurrences, value
 from .test_events import repeat
 
 
@@ -113,6 +114,16 @@ def test_draft_bcc_addresses_fallback_missing_and_to_setting(h):
     assert changed['To'] == 'account@example.test' and changed['Bcc'] is None
 
 
+def test_event_email_distinguishes_both_sides_of_a_repeated_hour():
+    assert email_messages._local_event_span('2026-10-25T00:30:00Z', '2026-10-25T01:30:00Z', ZoneInfo('Europe/London')) == (
+        '25 Oct 2026 01:30 UTC+01:00 – 25 Oct 2026 01:30 UTC+00:00')
+
+
+def test_event_email_preserves_seconds_and_local_dates_across_midnight():
+    assert email_messages._local_event_span('2026-10-04T18:14:45Z', '2026-10-04T18:15:15Z', ZoneInfo('Asia/Kathmandu')) == (
+        '04 Oct 2026 23:59:45 UTC+05:45 – 05 Oct 2026 00:00:15 UTC+05:45')
+
+
 def test_event_draft_matches_feed_uid_and_override_details(h):
     staff_address(h)
     row = event(h)
@@ -124,6 +135,11 @@ def test_event_draft_matches_feed_uid_and_override_details(h):
     uid = f"UID:event-{occurrence['id']}@rota.invalid"
     assert uid in feed and uid in invite.get_content()
     assert invite.get_param('method') == 'REQUEST'
+    for body in ('plain', 'html'):
+        prose = mail.get_body(preferencelist=(body,)).get_content()
+        assert '04 Oct 2026 09:00 UTC+02:00 – 04 Oct 2026 10:00 UTC+02:00' in prose
+        assert '2026-10-04T07:00' not in prose
+    assert 'DTSTART:20261004T070000Z' in invite.get_content() and 'DTEND:20261004T080000Z' in invite.get_content()
     changed = h.command('coordinator', 'event.occurrence.update', {'value': input_of(row, heading='Changed occurrence'),
         'reason': 'Synthetic changed occurrence'}, occurrence['id'], occurrence['revision'])['occurrence']
     mail = parsed(h.client('coordinator').get(f"/api/events/{changed['id']}/draft.eml"))
@@ -348,3 +364,19 @@ def test_maintained_event_sender_still_requires_organiser_and_configured_modes(h
     settings(h, smtp_enabled=False)
     rejected = sender_update(h, scope, current, {'description': 'Modes must still permit this sender'}, status=409)
     assert rejected['error']['code'] == 'EMAIL_SENDER_MODE'
+
+
+def test_an_event_with_its_own_sender_is_still_cancelled_after_a_mode_is_turned_off(h):
+    both = {'smtp_enabled': True, 'smtp_host': '127.0.0.1', 'sender_address': 'department@example.test',
+            'm365_enabled': True, 'm365_tenant_id': 'tenant.example', 'm365_client_id': 'client'}
+    settings(h, **both)
+    row = event(h, also_email=True, email_sender='smtp')
+    settings(h, **{**both, 'm365_enabled': False})
+    occurrence = occurrences(h)[0]
+    changed = h.command('coordinator', 'event.occurrence.update', {'value': input_of(row, cancelled=True),
+        'reason': 'Synthetic cancellation'}, occurrence['id'], occurrence['revision'])['occurrence']
+    assert changed['cancelled']
+    # A new choice still needs both.
+    refused = h.command('coordinator', 'catalogue.create', {'catalogue': 'events', 'reason': 'Synthetic event',
+        'value': value(event_type(h), email_sender='smtp')}, status=409)
+    assert refused['error']['code'] == 'EMAIL_SENDER_MODE'

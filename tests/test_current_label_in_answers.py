@@ -12,7 +12,7 @@ from types import SimpleNamespace
 import uuid
 
 import pytest
-from sqlalchemy import event, select
+from sqlalchemy import select
 
 from apps.api import main, models as m
 from apps.api.db import transaction
@@ -23,6 +23,7 @@ from apps.api.serialization import CANDIDATE_EVIDENCE_REF
 from apps.worker import main as worker
 from packages.contracts.tenancy import JOB_PAYLOADS
 from packages.domain.candidate_evidence import candidate_evidence
+from . import once_a_minute
 from .api_command_cases import at
 from .governance_support import identity
 from .test_api_get_role_privacy_sweep import GET_EXPECTATIONS
@@ -122,6 +123,7 @@ READ_ELSEWHERE = {
     'operation': 'test_a_job_in_the_reply_to_a_command', 'receipt_result': 'test_a_job_in_the_reply_to_a_command',
     'pending': 'test_changes_that_are_no_longer_open',
     'download': 'test_former_staff_label.test_published_answers_and_downloads_show_the_current_label',
+    '_stored_findings': 'test_publication_validation_narrow_reads.test_timeline_stored_findings_relabels_removed_staff',
 }
 # Rotas that are still being planned have a rule of their own (former_staff.published_check).
 NOT_PUBLISHED = {('/api/workspaces/{workspace_id}', state) for state in ('draft', 'submitted')} | {
@@ -578,6 +580,8 @@ WRITTEN = (
     ('exchange', 'counteroffer', '{b} offered a duty in return. Confirmation from {a} is still needed.'),
     ('exchange', 'confirm', '{a} and {b} agreed the pair. The published duties change only after review and publication.'),
     ('exchange', 'prepare', 'The swap between {a} and {b} is waiting for approval.'),
+    ('exchange', 'supervisor', 'The supervisor changed in the swap between {a} and {b}. It is waiting for approval.'),
+    ('exchange', 'prepare_again', 'The swap between {a} and {b} is waiting for approval again: another change was made meanwhile. The swap itself is the same.'),
     ('exchange', 'prepare_refused', 'The agreed swap between {a} and {b} could not be prepared automatically. A coordinator can read the reason and arrange the amendment.'),
     ('exchange', 'publish_refused', 'The swap between {a} and {b} was approved but could not be published automatically. A coordinator can read the reason; published duties have not changed.'),
     ('exchange', 'published', 'The swap between {a} and {b} is now in the published rota.'),
@@ -589,12 +593,16 @@ WRITTEN = (
     ('give', 'accept', '{b} accepted the duty from {a}. Confirmation from {a} is still needed.'),
     ('give', 'confirm', '{a} and {b} agreed the duty transfer. The published duty changes only after review and publication.'),
     ('give', 'prepare', 'The duty transfer from {a} to {b} is waiting for approval.'),
+    ('give', 'supervisor', 'The supervisor changed in the duty transfer from {a} to {b}. It is waiting for approval.'),
+    ('give', 'prepare_again', 'The duty transfer from {a} to {b} is waiting for approval again: another change was made meanwhile. The transfer itself is the same.'),
     ('give', 'prepare_refused', 'The agreed duty transfer from {a} to {b} could not be prepared automatically. A coordinator can read the reason and arrange the amendment.'),
     ('give', 'publish_refused', 'The duty transfer from {a} to {b} was approved but could not be published automatically. A coordinator can read the reason; the published duty has not changed.'),
     ('give', 'published', 'The duty transfer from {a} to {b} is now in the published rota.'),
     ('give', 'withdraw', 'The give-away from {a} to {b} was withdrawn.'),
     ('give', 'reject', 'The give-away from {a} to {b} was closed without changes.'),
     ('give', 'reopened', 'A step on the give-away from {a} to {b} was undone; the give-away is open again where it was before.'),
+    ('exchange', 'superseded', 'The swap between {a} and {b} ended because one of its duties is now part of another agreed swap. The published duties have not changed.'),
+    ('give', 'superseded', 'The give-away from {a} to {b} ended because the duty is now part of another agreed swap. The published duties have not changed.'),
     ('give', 'another', 'A swap between {a} and {b} changed.'))
 
 
@@ -658,6 +666,9 @@ ABOUT_ONE = (
     ('title', 'New availability for overtime request from {a}'), ('title', "{a} can't make this duty"), ('title', '{a} decided their own work'),
     ('message', '{a} sent it back to draft. Open Schedule to change it, check it and submit it again.'),
     ('message', '{a} sent it back to draft: “Synthetic”. Open Schedule to change it, check it and submit it again.'),
+    ('message', '{a} answered your open offer. Your duty: Clinic · Tue 20 Oct 2026 08:00–12:00. You need to confirm by Mon 19 Oct 2026 08:00.'),
+    ('message', '{a} answered your open offer. Your duty: Clinic · Tue 20 Oct 2026 08:00–12:00. In return: Clinic · Wed 21 Oct 2026 08:00–12:00. '
+                'You need to confirm by Mon 19 Oct 2026 08:00.'),
     ('message', '2 published duties affected for {a}. Clinic · Tue 20 Oct 2026 08:00–12:00. Open Schedule to arrange cover.'))
 
 
@@ -675,7 +686,7 @@ def test_a_new_sentence_about_a_person_is_listed_above():
     places = [ast.unparse(node) for node in ast.walk(ast.parse(inspect.getsource(worker.describe)))
               if isinstance(node, ast.Call) and getattr(node.func, 'id', '') == '_name'
               or isinstance(node, ast.Attribute) and node.attr == 'display_name' or isinstance(node, ast.Constant) and node.value == 'by_name']
-    assert len(places) == 14, 'Add the new sentence to ABOUT_ONE and names.NAMED, then count it here'
+    assert len(places) == 15, 'Add the new sentence to ABOUT_ONE and names.NAMED, then count it here'
 
 
 def test_a_sentence_that_can_be_read_in_two_ways():
@@ -713,11 +724,11 @@ def test_a_full_inbox_takes_no_query_for_each_message(h):
         statements = []
         listen = lambda *values: statements.append(values[2])
         client = h.client('coordinator')
-        event.listen(h.app.state.engine, 'before_cursor_execute', listen)
+        once_a_minute.listen(h.app.state.engine, listen)
         try:
             found = client.get('/api/notifications?limit=100').json()['notifications']
         finally:
-            event.remove(h.app.state.engine, 'before_cursor_execute', listen)
+            once_a_minute.remove(h.app.state.engine, listen)
         counts[name] = (len(found), len(statements))
 
     rows = [('absence_approved', f'synthetic:{index}', {'person_id': people[index % 2]}, ('coordinator',)) for index in range(100)]
@@ -735,14 +746,14 @@ def test_a_full_inbox_takes_no_query_for_each_message(h):
 
     def listen(*values):
         statements.append(values[2])
-    event.listen(h.app.state.engine, 'before_cursor_execute', listen)
+    once_a_minute.listen(h.app.state.engine, listen)
     try:
         with transaction(h.app.state.engine) as db:
             rows = [(SimpleNamespace(**{**vars(pair), 'id': str(index)}), 'swap', {}, None, None, None, None, *people, 'exchange',
                      'swap:synthetic:withdraw', None, None) for index in range(100)]
             shown = names.current_labels(db, rows, None)
     finally:
-        event.remove(h.app.state.engine, 'before_cursor_execute', listen)
+        once_a_minute.remove(h.app.state.engine, listen)
     assert len(shown) == 100 and not any(FIRST in words['message'] for words in shown.values())
     assert len([one for one in statements if one.lstrip().upper().startswith('SELECT')]) == 2, statements
 

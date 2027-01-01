@@ -26,13 +26,19 @@ def pool(tmp_path_factory, database_template):
         pool.close()
 
 
-def issue(h, *, overlap=False):
+def name_people(h):
+    people = dict(zip(('First', 'Second', 'Third'), h.seed['people'], strict=True))
     with transaction(h.app.state.engine, write=True) as db:
-        for pid, name in zip(h.seed['people'], ['First', 'Second', 'Third'], strict=True):
+        for name, pid in people.items():
             person = db.get(m.Person, pid)
             person.display_name = name
             person.work_phone = 'Private contact'
             person.short_code = name[:2]
+    return people
+
+
+def issue(h, *, overlap=False):
+    name_people(h)
     w = fast_shift(h, fast_workspace(h, 'Published example'))['workspace']
     day = '2026-10-04' if overlap else '2026-10-05'
     w = fast_shift(h, w, f'{day}T09:00:00+02:00', f'{day}T12:00:00+02:00',
@@ -166,6 +172,45 @@ def test_preview_rechecks_clock_and_safety_revisions(issued, monkeypatch):
     assert len({value['fingerprint'] for value in (later, active, ended)}) == 3
 
 
+def approve_and_publish(h, sent):
+    approved = h.command('approver', 'workspace.approve', {
+        'reason': 'Independent review of the uncovered place',
+        'decisions': [{'item_id': item['id'], 'kind': item['kind'], 'accept': True,
+                       'evidence_hash': item['source']['evidence_hash']} for item in sent['review_items']]},
+        sent['workspace']['id'], sent['workspace']['revision'], hydrate_validation=False)
+    return fast_lifecycle(h, approved['workspace'], 'publish')['publication_id']
+
+
+@pytest.mark.parametrize('recorded, outstanding', [(2, 3), (3, 2)])
+def test_recorded_absence_leaves_only_the_outstanding_row_to_select(pool, recorded, outstanding):
+    h = pool.prepare_test()
+    people = name_people(h)
+    w = fast_shift(h, fast_workspace(h), people=h.seed['people'][:2])['workspace']
+    publication = fast_publish(h, w)['publication_id']
+    shift, = h.get('coordinator', '/api/publications/' + publication)['snapshot']['shifts']
+    content = download(h, published_source(h, publication))
+    data = edited(content, I2='Absent', I3='Absent')
+    original = preview(h, data)
+    assert [r['related_rows'] for r in original['changed']] == [[2, 3], [2, 3]]
+    names = cells(content)
+    person = people[names[f'G{recorded}']]
+    place, = [p for p in shift['participants'] if p['person_id'] == person]
+    changed = h.command('coordinator', 'publication.change', {
+        'kind': 'absence', 'shift_id': shift['id'], 'assignment_id': place['id'],
+        'reason': 'Record one absence'}, target=publication, hydrate_validation=False)
+    sent = h.command('coordinator', 'publication.changes.submit', {'reason': 'Review this absence'},
+                     target=publication, revision=changed['workspace']['revision'], hydrate_validation=False)
+    successor = approve_and_publish(h, sent)
+    result = preview(h, data)
+    assert result['target']['id'] == successor and result['stage_blocker'] is None
+    assert result['held'] == result['issues'] == []
+    done, = result['recorded']
+    todo, = result['changed']
+    assert (done['row'], done['related_rows'], done['required_decision']) == (recorded, [recorded], None)
+    assert (todo['row'], todo['related_rows'], todo['required_decision']) == (outstanding, [outstanding], 'absence_category')
+    assert (done['before'], todo['before']) == (names[f'G{recorded}'], names[f'G{outstanding}'])
+
+
 def test_uploaded_absence_remains_recorded_through_intermediate_publications(issued):
     h, source, shifts = issued
     content = download(h, source)
@@ -187,12 +232,7 @@ def test_uploaded_absence_remains_recorded_through_intermediate_publications(iss
         sent = h.command('coordinator', 'publication.changes.submit', {'reason': 'Review this published change'},
                          target=publication, revision=changed['workspace']['revision'], hydrate_validation=False)
         assert preview(h, data)['stage_blocker'] == 'pending_review'
-        approved = h.command('approver', 'workspace.approve', {
-            'reason': 'Independent review of the uncovered place',
-            'decisions': [{'item_id': item['id'], 'kind': item['kind'], 'accept': True,
-                           'evidence_hash': item['source']['evidence_hash']} for item in sent['review_items']]},
-            sent['workspace']['id'], sent['workspace']['revision'], hydrate_validation=False)
-        publication = fast_lifecycle(h, approved['workspace'], 'publish')['publication_id']
+        publication = approve_and_publish(h, sent)
         shifts = h.get('coordinator', '/api/publications/' + publication)['snapshot']['shifts']
     final = preview(h, data)
     assert final['source'] == {**source, 'current': False} and final['target']['id'] == publication
@@ -239,6 +279,9 @@ def test_screen_releases_only_linked_replacements_and_holds_open_swaps(pool):
     transfer = edited(content, I2='Replace', H2='Third', **join)
     single = preview(h, edited(content, **join))
     assert single['held'][0]['code'] == 'cover_overlap'
+    double = preview(h, edited(content, I2='Replace', H2='Third', I3='Extra', H3='Third'))
+    assert not double['changed']
+    assert [(r['row'], r['code']) for r in double['held']] == [(2, 'cover_overlap'), (3, 'cover_overlap')]
     both = preview(h, transfer)
     assert [row['related_rows'] for row in both['changed']] == [[2, 3], [2, 3]]
     with transaction(h.app.state.engine, write=True) as db:
@@ -250,6 +293,24 @@ def test_screen_releases_only_linked_replacements_and_holds_open_swaps(pool):
     assert not guarded['changed'] and guarded['held'][0]['code'] == 'swap_pending'
     assert guarded['held'][1]['code'] in ('linked_hold', 'cover_overlap')
     assert 'Private swap reason' not in str(guarded)
+
+
+def test_linked_absence_waits_for_valid_cover_and_required_lead_handover(pool):
+    from .test_team_lead import END, START, lead_type
+
+    h = pool.prepare_test()
+    people = name_people(h)
+    lead = {'person_id': people['First'], 'start': START, 'end': END, 'team_lead': True}
+    w = fast_shift(h, fast_workspace(h), START, END, people=[lead, people['Second']], typ=lead_type(h))['workspace']
+    publication = fast_publish(h, w)['publication_id']
+    content = download(h, published_source(h, publication))
+    first, second = (2, 3) if cells(content)['G2'] == 'First' else (3, 2)
+    for cover, code in [('Second', 'covering_already_assigned'), ('Third', 'handover_required')]:
+        data = edited(content, **{f'I{first}': 'Replace', f'H{first}': cover, f'I{second}': 'Absent'})
+        result = preview(h, data)
+        assert result['changed'] == result['issues'] == []
+        assert {r['before']: r['code'] for r in result['held']} == {'First': code, 'Second': 'linked_hold'}
+        assert [r['related_rows'] for r in result['held']] == [[2, 3], [2, 3]]
 
 
 def test_live_absence_excludes_cover_without_disclosing_why(issued):

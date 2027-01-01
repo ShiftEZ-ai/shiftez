@@ -190,7 +190,11 @@ def _candidates(db, actor, publication):
 
 def _link_transfers(proposals, current):
     """A replacement can free someone for an overlapping duty only if both rows go together."""
-    parent = {p.row: p.related_rows[0] for p in proposals}
+    # Recorded rows are already in force. Keep them visible on their own, even when
+    # the first row of a group was recorded. All outstanding rows still go together.
+    first_outstanding, parent = {}, {}
+    for p in proposals:
+        parent[p.row] = p.row if p.status == 'recorded' else first_outstanding.setdefault(p.related_rows[0], p.row)
 
     def root(row):
         while row != parent[row]:

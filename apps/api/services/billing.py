@@ -82,6 +82,11 @@ def _view(row, day):
                           period_ends_on=ends, ends_on=row.ends_on).model_dump(mode='json')
 
 
+def usage(db, organisation_id, day, limits):
+    return {key: {'used': _count(db, organisation_id, key, day), 'limit': limits.get(key)}
+            for key in s.PLAN_LIMITS}
+
+
 def overview(db, actor):
     require_permission(actor, 'billing.manage')
     day = local_today(db, actor.department_id)
@@ -94,8 +99,7 @@ def overview(db, actor):
     plans = db.scalars(select(m.BillingPlan).where(m.BillingPlan.available.is_(True)).order_by(
         m.BillingPlan.currency, m.BillingPlan.price_minor, m.BillingPlan.name, m.BillingPlan.id))
     return {'status': status(row, day), 'subscription': _view(row, day), 'today': day, 'auto_schedule_runs': runs,
-            'usage': {key: {'used': _count(db, actor.organisation_id, key, day), 'limit': limits.get(key)}
-                      for key in s.PLAN_LIMITS},
+            'usage': usage(db, actor.organisation_id, day, limits),
             'trial_available': row is None, 'plans': [_plan(plan) for plan in plans]}
 
 

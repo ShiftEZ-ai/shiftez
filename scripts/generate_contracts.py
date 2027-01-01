@@ -40,6 +40,7 @@ CLASSES = [s.DisplaySettingsRestore, s.PersonPropertiesInput, s.ContactTypeInput
            s.MonitorEventList, s.MonitorEventReceipt, s.SystemStatusFiles, s.AuthLoginDayBucket, s.AuthLoginSummary, s.WorkerSlotUsage,
            s.EventTypeInput, s.EventInput, s.EventOccurrenceEdit, s.EventRSVP, s.EventOccurrenceRow, s.EventOccurrenceList, s.ScheduleEventRow,
            s.EventReceiptList, s.CalendarFeedChangeInput, s.CalendarFeedSettingsInput, s.EmailSettingsInput]
+CLASSES += [s.ConsoleOverview]
 CLASSES += [s.AvailabilityUpdate, s.AvailabilityUndoUpdate, s.RelationshipUpdateDates, s.BulkSettings, s.BulkSettingsInput,
             s.BulkApply, s.BulkApplyResult, s.BulkItem, s.BulkChange, s.BulkSelection, s.BulkResolved, s.BulkCollections,
             s.BulkPreview, s.BulkRowsInput, s.BulkRows, s.BulkStageInput, s.BulkStagedRow, s.BulkStagedList]
@@ -226,6 +227,7 @@ def render():
     content += "export const RULES_NOT_KNOWN = " + json.dumps(s.RULES_NOT_KNOWN) + " as const;\n"
     content += "export const LIVE_RECHECK_BASIS = " + json.dumps(s.LIVE_RECHECK_BASIS) + " as const;\n"
     content += "export const DRAFT_CONFIG_DEFAULTS = " + json.dumps(s.DRAFT_CONFIG_DEFAULTS) + " as const;\n"
+    content += "export const CONSOLE_LIMITS = " + json.dumps(s.CONSOLE_LIMITS) + " as const;\n"
     content += "export const DRAFT_CONFIG_LIMITS = " + json.dumps(s.DRAFT_CONFIG_LIMITS) + " as const;\n"
     content += "export const ABSENCE_CATEGORIES = " + json.dumps(list(s.ABSENCE_CATEGORIES)) + " as const;\n"
     content += "export const ABSENCE_REPORT_LABEL = " + json.dumps(s.ABSENCE_REPORT_LABEL) + ";\n"

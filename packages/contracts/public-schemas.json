@@ -58845,6 +58845,414 @@
     "title": "EmailSettingsInput",
     "type": "object"
   },
+  "ConsoleOverview": {
+    "$defs": {
+      "ConsoleBuild": {
+        "additionalProperties": false,
+        "properties": {
+          "version": {
+            "title": "Version",
+            "type": "string"
+          },
+          "deployed_release_id": {
+            "title": "Deployed Release Id",
+            "type": "string"
+          },
+          "commit": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Commit"
+          },
+          "image_digest": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Image Digest"
+          }
+        },
+        "required": [
+          "version",
+          "deployed_release_id",
+          "commit",
+          "image_digest"
+        ],
+        "title": "ConsoleBuild",
+        "type": "object"
+      },
+      "ConsoleDelivery": {
+        "additionalProperties": false,
+        "properties": {
+          "due": {
+            "title": "Due",
+            "type": "integer"
+          },
+          "lag_seconds": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Lag Seconds"
+          },
+          "retrying": {
+            "title": "Retrying",
+            "type": "integer"
+          },
+          "failed_enqueued_24h": {
+            "title": "Failed Enqueued 24H",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "due",
+          "lag_seconds",
+          "retrying",
+          "failed_enqueued_24h"
+        ],
+        "title": "ConsoleDelivery",
+        "type": "object"
+      },
+      "ConsoleJobs": {
+        "additionalProperties": false,
+        "properties": {
+          "queued": {
+            "title": "Queued",
+            "type": "integer"
+          },
+          "oldest_queued_job_age_seconds": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Oldest Queued Job Age Seconds"
+          },
+          "running": {
+            "title": "Running",
+            "type": "integer"
+          },
+          "expired_running_job_leases": {
+            "title": "Expired Running Job Leases",
+            "type": "integer"
+          },
+          "running_jobs_without_lease_start": {
+            "title": "Running Jobs Without Lease Start",
+            "type": "integer"
+          },
+          "jobs_waiting_for_recovery": {
+            "title": "Jobs Waiting For Recovery",
+            "type": "integer"
+          },
+          "failed_jobs_24h": {
+            "title": "Failed Jobs 24H",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "queued",
+          "oldest_queued_job_age_seconds",
+          "running",
+          "expired_running_job_leases",
+          "running_jobs_without_lease_start",
+          "jobs_waiting_for_recovery",
+          "failed_jobs_24h"
+        ],
+        "title": "ConsoleJobs",
+        "type": "object"
+      },
+      "ConsoleOrganisation": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Id",
+            "type": "string"
+          },
+          "paused": {
+            "title": "Paused",
+            "type": "boolean"
+          },
+          "jobs": {
+            "$ref": "#/$defs/ConsoleJobs"
+          },
+          "delivery": {
+            "$ref": "#/$defs/ConsoleDelivery"
+          },
+          "plan": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/ConsolePlan"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "paused",
+          "jobs",
+          "delivery",
+          "plan"
+        ],
+        "title": "ConsoleOrganisation",
+        "type": "object"
+      },
+      "ConsolePlan": {
+        "additionalProperties": false,
+        "properties": {
+          "plan_id": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Plan Id"
+          },
+          "status": {
+            "enum": [
+              "none",
+              "trial",
+              "trial_ended",
+              "active",
+              "ended"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "usage": {
+            "$ref": "#/$defs/PlanUsages"
+          }
+        },
+        "required": [
+          "plan_id",
+          "status",
+          "usage"
+        ],
+        "title": "ConsolePlan",
+        "type": "object"
+      },
+      "ConsoleRateLimits": {
+        "additionalProperties": false,
+        "properties": {
+          "active_counters": {
+            "title": "Active Counters",
+            "type": "integer"
+          },
+          "peak_hits": {
+            "title": "Peak Hits",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "active_counters",
+          "peak_hits"
+        ],
+        "title": "ConsoleRateLimits",
+        "type": "object"
+      },
+      "ConsoleWorkerState": {
+        "additionalProperties": false,
+        "properties": {
+          "worker_liveness": {
+            "enum": [
+              "running",
+              "not_responding",
+              "never_seen"
+            ],
+            "title": "Worker Liveness",
+            "type": "string"
+          },
+          "worker_health": {
+            "enum": [
+              "healthy",
+              "unknown"
+            ],
+            "title": "Worker Health",
+            "type": "string"
+          },
+          "worker_health_reason": {
+            "anyOf": [
+              {
+                "enum": [
+                  "never_seen",
+                  "stale",
+                  "unreported_version"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Worker Health Reason"
+          },
+          "worker_last_seen_age_seconds": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Worker Last Seen Age Seconds"
+          },
+          "workers_running": {
+            "title": "Workers Running",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "worker_liveness",
+          "worker_health",
+          "worker_health_reason",
+          "worker_last_seen_age_seconds",
+          "workers_running"
+        ],
+        "title": "ConsoleWorkerState",
+        "type": "object"
+      },
+      "PlanUsage": {
+        "additionalProperties": false,
+        "properties": {
+          "used": {
+            "title": "Used",
+            "type": "integer"
+          },
+          "limit": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Limit"
+          }
+        },
+        "required": [
+          "used",
+          "limit"
+        ],
+        "title": "PlanUsage",
+        "type": "object"
+      },
+      "PlanUsages": {
+        "additionalProperties": false,
+        "properties": {
+          "people": {
+            "$ref": "#/$defs/PlanUsage"
+          },
+          "departments": {
+            "$ref": "#/$defs/PlanUsage"
+          }
+        },
+        "required": [
+          "people",
+          "departments"
+        ],
+        "title": "PlanUsages",
+        "type": "object"
+      }
+    },
+    "additionalProperties": false,
+    "properties": {
+      "observed_at": {
+        "format": "date-time",
+        "title": "Observed At",
+        "type": "string"
+      },
+      "build": {
+        "$ref": "#/$defs/ConsoleBuild"
+      },
+      "environment": {
+        "enum": [
+          "development",
+          "test",
+          "production"
+        ],
+        "title": "Environment",
+        "type": "string"
+      },
+      "database_backend": {
+        "enum": [
+          "sqlite",
+          "postgresql"
+        ],
+        "title": "Database Backend",
+        "type": "string"
+      },
+      "operational_faults": {
+        "additionalProperties": {
+          "type": "integer"
+        },
+        "title": "Operational Faults",
+        "type": "object"
+      },
+      "worker_state": {
+        "$ref": "#/$defs/ConsoleWorkerState"
+      },
+      "rate_limits": {
+        "$ref": "#/$defs/ConsoleRateLimits"
+      },
+      "organisations": {
+        "items": {
+          "$ref": "#/$defs/ConsoleOrganisation"
+        },
+        "title": "Organisations",
+        "type": "array"
+      },
+      "next_after_id": {
+        "anyOf": [
+          {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Next After Id"
+      }
+    },
+    "required": [
+      "observed_at",
+      "build",
+      "environment",
+      "database_backend",
+      "operational_faults",
+      "worker_state",
+      "rate_limits",
+      "organisations",
+      "next_after_id"
+    ],
+    "title": "ConsoleOverview",
+    "type": "object"
+  },
   "AvailabilityUpdate": {
     "additionalProperties": false,
     "properties": {

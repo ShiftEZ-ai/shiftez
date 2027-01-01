@@ -267,6 +267,10 @@ def operator_job_history(db, actor, job_status, *, workspace_id=None, status=Non
     )
 
 
+def outbox_due(now):
+    return and_(m.Outbox.state.in_(("queued", "retry")), m.Outbox.next_attempt_at <= now)
+
+
 def observe(db, actor, backend, environment, offset=0, state=None, kind=None, q=None, *, collection_filter=None):
     require_permission(actor, "system.operations")
     require(0 <= offset <= 1_000_000, "INVALID_OFFSET", "Invalid outbox pagination offset")
@@ -292,7 +296,7 @@ def observe(db, actor, backend, environment, offset=0, state=None, kind=None, q=
         return dict.fromkeys(known, 0) | {row[0]: row[1] for row in rows}
 
     # A queue's counts and its oldest age come from one statement, so they always describe the same moment.
-    due = and_(m.Outbox.state.in_(("queued", "retry")), m.Outbox.next_attempt_at <= now)
+    due = outbox_due(now)
     outbox_rows = by_state(m.Outbox, m.Outbox.state,
                            func.count(case((due, 1))), func.min(case((due, m.Outbox.next_attempt_at))))
     due_since = min((row[3] for row in outbox_rows if row[3] is not None), default=None)

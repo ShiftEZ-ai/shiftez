@@ -5998,6 +5998,12 @@ def create_app(settings: Settings | None = None, engine=None):
         return retry_write(engine, lambda db: support_access.decide(
             db, actor_for(request, db, write=True), grant_id, decision, data.reason, request.state.correlation_id))
 
+    @app.get("/api/console/overview", response_model=s.ConsoleOverview)
+    def console_overview(request: Request, after_id: s.ID | None = None,
+                         limit: int = Query(s.CONSOLE_LIMITS["organisations"], ge=1, le=s.CONSOLE_LIMITS["organisations"])):
+        from .services import operator_console
+        return operator_console.overview(engine, lambda db: actor_for(request, db), settings, after_id=after_id, limit=limit)
+
     @app.get("/api/operations")
     def operations(request: Request, offset: int = 0, state: str | None = Query(None, max_length=200),
                    kind: str | None = Query(None, max_length=2000), q: str | None = Query(None, max_length=200),

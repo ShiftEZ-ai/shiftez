@@ -121,6 +121,7 @@ def test_an_approval_opens_one_department_to_read_and_nothing_to_change(inside):
     text_ = client.get("/api/audit").text + client.get("/api/me").text
     assert h.seed["department_id"] not in text_
     # The console, the approval itself and every kind of change are closed to it.
+    assert code(client.get("/api/console/overview"), 403) == "FORBIDDEN"
     assert code(client.get(PATH), 403) == "FORBIDDEN" and code(client.get(OURS), 403) == "FORBIDDEN"
     refused = [client.post(f"{OURS}/{grant['id']}/approve", json={"reason": REASON}),
                client.post(f"{PATH}/{organisation}/pause", json={"reason": REASON}),

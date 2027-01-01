@@ -68,6 +68,9 @@ def test_compiled_bulk_paste_and_limits_behave_at_runtime(client_modules):
 const dateField = {key: 'starts_on', label: 'Starts on', kind: 'date', editable: true};
 out.dateWithTime = pasteMod.unreadWhy(dateField, '2026-12-30T09:00');
 out.readDate = pasteMod.readValue(dateField, '30/12/2026')?.value || null;
+const number = {kind: 'number'};
+out.numbers = ['1,234.5', '-.25', '0', '1,2', ',', '0x10', '1e999', '  '].map(s => pasteMod.readValue(number, s));
+out.required = pasteMod.readValue({...number, required: true}, '');
 let sentBody;
 globalThis.fetch = async (path, init) => { sentBody = JSON.parse(init.body); return new Response(JSON.stringify({rows: [], count: 0}), {headers: {'Content-Type': 'application/json'}}); };
 await bulkMod.bulkRows({collection: 'people', where: {filters: {id: ['p1']}}}, {columns: [], limit: 1});
@@ -76,6 +79,8 @@ out.bulkRowsBody = sentBody;
     )
     assert out['dateWithTime'] == 'has a time: enter only the day'
     assert out['readDate'] == '2026-12-30'
+    assert out['numbers'] == [{'value': 1234.5}, {'value': -0.25}, {'value': 0}, None, None, None, None, None]
+    assert out['required'] is None
     assert 'include_ids' not in out['bulkRowsBody']
     assert out['bulkRowsBody']['selection']['where']['filters']['id'] == ['p1']
 
@@ -376,3 +381,50 @@ out.recordBlank = [
 
     # Structured/blank recordText values all agree on the single em dash.
     assert out['recordBlank'] == ['—', '—', '—', '—', '—']
+
+
+def test_bulk_editor_number_cell_keeps_invalid_text_and_explains_the_error(client_modules):
+    """Only an intentional empty edit stages a clear. A correction stages the parsed number."""
+    out = _run_node(
+        client_modules,
+        {'bulkMod': 'bulk.js', 'sheetMod': 'sheet.js'},
+        r"""
+bulkMod.setBulkContext({conditionFields: () => [], choices: () => undefined, permits: () => true, labelOf: (_, id) => id});
+const row = {id: 'p1', revision: 1, display_name: 'Staff 01(test)', directory_order: 12};
+const grid = sheetMod.sheetGrid({collection: 'people', table: 'number-error', rows: [row], columns: ['directory_order', 'title'], refresh: () => {}});
+document.body.append(grid);
+const numberCell = grid.querySelector('td[aria-colindex="2"]');
+const key = (target, key) => target.dispatchEvent(Object.assign(new Event('keydown', {bubbles: true, cancelable: true}), {key}));
+const changes = () => sheetMod.stagedItems('people').items.flatMap(row => row.changes);
+numberCell.dispatchEvent(new Event('focusin', {bubbles: true}));
+key(numberCell, 'Enter');
+const input = grid.querySelector('.cellbar').querySelector('input');
+out.mode = input.getAttribute('inputmode');
+out.invalid = ['letters', '0x10', '1,2', '1.5', '  '].map(text => {
+  input.value = text;
+  key(input, 'Tab');
+  return input.isConnected && document.activeElement === input && input.value === text && !changes().length;
+});
+out.error = document.querySelector('#toast-tray')?.textContent ?? '';
+input.value = '1,234';
+key(input, 'Enter');
+out.corrected = changes();
+key(numberCell, 'Enter');
+const reopened = grid.querySelector('.cellbar').querySelector('input');
+reopened.value = '';
+key(reopened, 'Enter');
+out.cleared = changes();
+key(numberCell, 'ArrowRight');
+key(document.activeElement, 'Enter');
+const title = grid.querySelector('.cellbar').querySelector('input');
+title.value = '  Staff  ';
+key(title, 'Enter');
+out.title = changes().find(c => c.field === 'title');
+""",
+    )
+    assert out['invalid'] == [True] * 5, out
+    assert out['mode'] == 'decimal'
+    assert 'Directory order: enter a valid value.' in out['error'], out
+    assert out['corrected'] == [{'field': 'directory_order', 'how': 'set', 'value': 1234}]
+    assert out['cleared'] == [{'field': 'directory_order', 'how': 'clear'}]
+    assert out['title'] == {'field': 'title', 'how': 'set', 'value': '  Staff  '}

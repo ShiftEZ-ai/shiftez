@@ -1,6 +1,6 @@
 """Read-only, bounded CSV/XLSX extraction; no workbook code or formula is executed.
 
-Supported layouts: named person/date/code columns (optional clinic and times),
+Supported layouts: complete sessions, named person/date/code columns (optional clinic and times),
 people down rows with dates across columns, and the transposed grid. Dates use
 ISO, unambiguous day/month/year, or named months; day numbers need one known
 month. A grid cell is one duty code, optionally ``code @ clinic``. Complex cells
@@ -25,11 +25,19 @@ from difflib import SequenceMatcher
 from pathlib import PurePath
 from xml.etree import ElementTree as ET
 
-from packages.contracts.schemas import SCORE_CHECK_LIMITS
+from packages.contracts.schemas import MAX_SHIFT_SERVICES, MAX_WORKSPACE_DAYS, SCORE_CHECK_LIMITS, validate_duty_end_date
 from packages.domain.validation import person_active_on
 from .staff_import import match_key
 
 
+REFERENCE_SHEET = 'Reference'
+TEMPLATE_VERSION = '1'
+REFERENCE_SECTIONS = {
+    'People': ('name', 'short code'),
+    'Duty Types': ('name', 'default start', 'default end'),
+    'Locations': ('name',),
+    'Services / Clinics': ('name',),
+}
 MAX_FILE_BYTES = SCORE_CHECK_LIMITS['file_bytes']
 MAX_EXPANDED_BYTES = 40 * 1024 * 1024
 MAX_PART_BYTES = 10 * 1024 * 1024
@@ -395,23 +403,58 @@ def day_grid_ranges(header, rows, person_column):
     return ranges, [{'code': code, 'days': days} for code, days in codes.items()], findings
 
 
-def match_score_check_label(value, candidates):
-    """Suggest an existing record; duplicates/ties never select an arbitrary ID."""
-    key = match_key(value)
-    scores = {}
+_TIE_MARGIN = .05
+
+
+def _alias_index(candidates):
+    """Keep candidate rows, since even two rows for one ID can have different cutovers."""
+    by_length = {}
     for item in candidates:
-        if not item.get('id') or item.get('active') is False:
+        if not item.get('id'):
             continue
         aliases = [item.get(k, '') for k in ('display_name', 'name', 'short_code', 'code', 'staff_number', 'rota_name')]
         aliases += list(item.get('rota_aliases') or []) + list(item.get('aliases') or [])
-        keys = [match_key(alias) for alias in aliases if isinstance(alias, str) and alias.strip()]
-        score = max((SequenceMatcher(None, key, alias, autojunk=False).ratio() for alias in keys), default=0)
-        scores[str(item['id'])] = max(scores.get(str(item['id']), 0), score)
+        for alias in aliases:
+            if isinstance(alias, str) and (key := match_key(alias)):
+                by_length.setdefault(len(key), {}).setdefault(key, []).append(item)
+    return by_length
+
+
+def match_score_check_label(value, candidates):
+    """Suggest an existing record; duplicates/ties never select an arbitrary ID."""
+    return _match_label(value, _alias_index(c for c in candidates if c.get('active') is not False))
+
+
+def _match_label(value, by_length, day=None):
+    def eligible_ids(items):
+        return [str(item['id']) for item in items if day is None or
+                person_active_on(item.get('active', True), item.get('inactive_from'), day)]
+
+    key = match_key(value)
+    n = len(key)
+    exact = eligible_ids(by_length.get(n, {}).get(key, ()))
+    scores = dict.fromkeys(exact, 1.0)
+    for length, aliases in by_length.items():
+        if exact:
+            # SequenceMatcher scores 2 * matching characters / total length.
+            # Distinct strings of equal length must miss at least one character.
+            most_matches = n - 1 if n == length else min(n, length)
+            if 2 * most_matches / (n + length) < 1 - _TIE_MARGIN:
+                continue
+        for alias, items in aliases.items():
+            if alias == key:
+                continue
+            ids = eligible_ids(items)
+            if not ids:
+                continue
+            score = SequenceMatcher(None, key, alias, autojunk=False).ratio()
+            for ident in ids:
+                scores[ident] = max(scores.get(ident, 0), score)
     ranked = sorted(scores.items(), key=lambda entry: (-entry[1], entry[0]))
     if not key or not ranked or ranked[0][1] < .6:
         return {'suggested_id': None, 'confidence': 0.0, 'reason': 'No sufficiently similar existing record'}
     ident, score = ranked[0]
-    if len(ranked) > 1 and ranked[1][1] >= score - .05:
+    if len(ranked) > 1 and ranked[1][1] >= score - _TIE_MARGIN:
         return {'suggested_id': None, 'confidence': min(round(score, 3), .89),
                 'reason': 'Several existing records match; choose one explicitly'}
     return {'suggested_id': ident, 'confidence': 1.0 if score == 1 else min(round(score, 3), .89),
@@ -496,7 +539,58 @@ def person_match_days(assignments):
     return days
 
 
-def parse_score_check_file(data, filename=None, *, file_ref=None, people=(), duty_types=(), clinics=(),
+def _reference(prepared):
+    sheets = [cells for name, cells in prepared.sheets.items() if name.casefold() == REFERENCE_SHEET.casefold()]
+    if len(sheets) > 1:
+        raise ScoreCheckParseError('Use only one Reference sheet')
+    if not sheets:
+        return {}
+    cells, keys = sheets[0], ('shiftez_template_version', 'period_start', 'period_end', 'seed_basis', 'seed_fingerprint')
+    if not any(cells.get((i, 1)) in keys for i in range(1, len(keys) + 1)):
+        return {}
+    metadata = {cells.get((i, 1)): cells.get((i, 2), '') for i in range(1, len(keys) + 1)}
+    if metadata.keys() != set(keys) or metadata.get(keys[0]) != TEMPLATE_VERSION:
+        raise ScoreCheckParseError('Incomplete or unsupported Reference template metadata')
+    start, end = (_date(metadata[k]) for k in keys[1:3])
+    if not start or not end or not 0 < (end - start).days <= MAX_WORKSPACE_DAYS:
+        raise ScoreCheckParseError('Invalid Reference period')
+    if metadata['seed_basis'] not in {'workspace', 'publication', 'recurring_series', 'blank'} or not re.fullmatch(
+            '[a-f0-9]{64}', metadata['seed_fingerprint']):
+        raise ScoreCheckParseError('Invalid Reference seed metadata')
+    rows = {}
+    for (row, col), value in cells.items():
+        rows.setdefault(row, {})[col] = value
+    if any(item['cell_ref'].rsplit('!', 1)[0].casefold() == REFERENCE_SHEET.casefold() for item in prepared.unparsed
+           ) or any(max(rows[i]) > 2 for i in range(1, len(keys) + 1)):
+        raise ScoreCheckParseError('Unexpected Reference metadata or unreadable cells')
+    index = len(keys) + 1
+    for title, columns in REFERENCE_SECTIONS.items():
+        if (index in rows or rows.get(index + 1) != {1: title}
+                or rows.get(index + 2) != dict(enumerate(columns, 1))):
+            raise ScoreCheckParseError('Unexpected Reference section layout')
+        index += 3
+        while index in rows:
+            values = rows[index]
+            if (1 not in values or max(values) > len(columns)
+                    or title == 'Duty Types' and any(not _clock(v) for c, v in values.items() if c > 1)):
+                raise ScoreCheckParseError('Unexpected Reference data row')
+            index += 1
+    if max(rows) >= index:
+        raise ScoreCheckParseError('Unexpected rows after the Reference sections')
+    return {'starts_on': start.isoformat(), 'ends_on': end.isoformat(),
+            'seed_basis': metadata['seed_basis'], 'seed_fingerprint': metadata['seed_fingerprint']}
+
+
+def _session_headers(values):
+    names = {col: match_key(value).replace(' ', '_') for col, value in values.items()}
+    keys = set(names.values())
+    markers = {'session_id', 'services', 'state', 'end_date'}
+    if 'date' not in keys or not keys & markers or not any(_header(v) == 'duty_code' for v in values.values()):
+        return {}
+    return {col: key for col, key in names.items() if key in markers or key == 'location'}
+
+
+def parse_score_check_file(data, filename=None, *, file_ref=None, people=(), duty_types=(), clinics=(), locations=(),
                            period_start=None, period_end=None, group=''):
     """Return the shared RotaExtraction shape, without persisting or applying suggestions."""
     prepared = data if isinstance(data, PreparedScoreCheckFile) else prepare_score_check_file(data, filename, file_ref=file_ref)
@@ -504,10 +598,14 @@ def parse_score_check_file(data, filename=None, *, file_ref=None, people=(), dut
     period_end = date.fromisoformat(period_end) if isinstance(period_end, str) else period_end
     if period_start and period_end and period_end <= period_start:
         raise ScoreCheckParseError('The exclusive extraction end must be after its start')
-    result = {key: [] for key in ('files', 'people', 'duty_codes', 'clinics', 'assignments', 'unparsed', 'warnings')}
+    result = {key: [] for key in ('files', 'people', 'duty_codes', 'clinics', 'locations', 'sessions', 'assignments', 'unparsed', 'warnings')}
+    metadata = _reference(prepared)
     result['unparsed'] = list(prepared.unparsed)
-    blocked = {item['cell_ref'] for item in prepared.unparsed}
-    declared = {key: {} for key in ('people', 'duty_codes', 'clinics')}
+    blocked = {item['cell_ref'] for item in result['unparsed']}
+    declared = {key: {} for key in ('people', 'duty_codes', 'clinics', 'locations')}
+    sessions, seats, references = {}, set(), set()
+    services = [c for c in clinics if c.get('kind') != 'location']
+    locations = locations or [c for c in clinics if c.get('kind') == 'location']
 
     def unparsed(ref, value, reason):
         if ref not in blocked:
@@ -516,10 +614,11 @@ def parse_score_check_file(data, filename=None, *, file_ref=None, people=(), dut
             blocked.add(ref)
 
     def declare(kind, value, ref):
+        if (kind, value, ref) in references:
+            return
+        references.add((kind, value, ref))
         if value in declared[kind]:
-            item = declared[kind][value]
-            if ref not in item['cell_refs']:
-                item['cell_refs'].append(ref)
+            declared[kind][value]['cell_refs'].append(ref)
             return
         if len(declared[kind]) >= 10000:
             raise ScoreCheckParseError('The spreadsheet has too many distinct people, duty codes or clinics')
@@ -529,7 +628,8 @@ def parse_score_check_file(data, filename=None, *, file_ref=None, people=(), dut
             declared[kind][value] = item
             result[kind].append(item)
             return
-        candidates = duty_types if kind == 'duty_codes' else clinics
+        candidates = {'duty_codes': duty_types, 'locations': locations,
+                      'clinics': services if result['coverage_basis'] == 'complete_sessions' else clinics}[kind]
         match = match_score_check_label(value, candidates)
         item.update(confidence=match['confidence'], reason=match['reason'])
         if kind == 'duty_codes':
@@ -537,17 +637,74 @@ def parse_score_check_file(data, filename=None, *, file_ref=None, people=(), dut
             candidate = next((c for c in duty_types if str(c.get('id')) == match['suggested_id']), {})
             if match['confidence'] == 1:
                 item['kind'] = candidate.get('kind') if candidate.get('kind') in ('duty', 'leave', 'off', 'other') else 'duty'
+        elif kind == 'locations':
+            item.update(as_written=value, suggested_location_id=match['suggested_id'])
         else:
             item['as_written'] = value
-            candidate = next((c for c in clinics if str(c.get('id')) == match['suggested_id']), {})
+            candidate = next((c for c in candidates if str(c.get('id')) == match['suggested_id']), {})
             location = candidate.get('kind') == 'location'
             item['suggested_location_id'] = match['suggested_id'] if location else None
             item['suggested_service_id'] = None if location else match['suggested_id']
         declared[kind][value] = item
         result[kind].append(item)
 
+    def record_session(get, cell, ref, day, flags):
+        code, person = get('duty_code'), get('person')
+        start, end = get('start'), get('end')
+        location = get('location')
+        labels = [v.strip() for v in get('services').split(';') if v.strip()]
+        state = match_key(get('state')) or 'scheduled'
+        if not person and any((flags or {}).values()):
+            unparsed(ref, code, 'Overtime and team lead need a person')
+            return
+        if state not in {'scheduled', 'cancelled'}:
+            unparsed(cell('state'), get('state'), 'State must be scheduled or cancelled')
+            return
+        if (len(labels) > MAX_SHIFT_SERVICES or len(set(labels)) != len(labels) or
+                any(len(v) > 160 for v in [*labels, location, get('session_id')])):
+            unparsed(ref, code, f'Use up to {MAX_SHIFT_SERVICES} distinct services and labels of at most 160 characters')
+            return
+        if get('clinic'):
+            unparsed(cell('clinic'), get('clinic'), 'Use the services column for complete sessions')
+            return
+        end_day = _date(get('end_date')) if get('end_date') else None
+        try:
+            if get('end_date') and end_day is None:
+                raise ValueError('Use YYYY-MM-DD for the end date')
+            validate_duty_end_date(day, end_day, start, end)
+        except ValueError as error:
+            unparsed(cell('end_date'), get('end_date'), str(error))
+            return
+        attrs = dict(date=day.isoformat(), start=start or None, end=end or None, duty_code=code,
+                     location=location or None, services=labels, state=state)
+        if end_day:
+            attrs['end_date'] = end_day.isoformat()
+        sid = get('session_id') or 'auto-' + hashlib.sha256(json.dumps(attrs, sort_keys=True).encode()).hexdigest()
+        if sid in sessions and sessions[sid] != attrs:
+            unparsed(cell('session_id') if get('session_id') else ref, sid,
+                     'Repeated session_id disagrees on session fields')
+            return
+        seat = sid, match_key(person)
+        if person and seat in seats:
+            unparsed(cell('person'), person, 'A person may appear only once per session_id')
+            return
+        if sid not in sessions:
+            if len(sessions) >= SCORE_CHECK_LIMITS['assignments']:
+                raise ScoreCheckParseError('The spreadsheet exceeds the extracted session limit')
+            sessions[sid] = attrs
+            result['sessions'].append({'file_ref': prepared.file_ref, 'cell_ref': ref, 'session_id': sid, **attrs})
+        if location:
+            declare('locations', location, cell('location'))
+        for label in labels:
+            declare('clinics', label, cell('services'))
+        seats.add(seat)
+        return dict(session_id=sid, location=location or None, services=labels, end_date=attrs.get('end_date'))
+
     file_dates, file_layouts, file_rows, file_groups = [], [], 0, set()
     for sheet, source_cells in prepared.sheets.items():
+        if metadata and sheet.casefold() == REFERENCE_SHEET.casefold():
+            continue
+        complete = False
         cells = {coord: value for coord, value in source_cells.items()
                  if f'{sheet}!{_column(coord[1])}{coord[0]}' not in blocked}
         rows = {}
@@ -564,14 +721,19 @@ def parse_score_check_file(data, filename=None, *, file_ref=None, people=(), dut
                         inferred_group = value.split(':', 1)[1].strip()
         layouts = []
         for row, values in list(rows.items())[:30]:
+            extra = _session_headers(values)
             fields = {}
             duplicate = False
             for col, value in values.items():
-                name = _header(value)
+                name = extra.get(col) or _header(value)
                 if name in fields:
                     duplicate = True
                 if name:
                     fields[name] = col
+            if extra:
+                complete = True
+                layouts.append(('sessions_list', row, fields, duplicate))
+                break
             if 'person' in fields and 'date' in fields and ('duty_code' in fields or {'start', 'end'} <= fields.keys()):
                 layouts.append(('sessions_list', row, fields, duplicate))
                 break
@@ -586,13 +748,21 @@ def parse_score_check_file(data, filename=None, *, file_ref=None, people=(), dut
                 if any(later_dates):
                     layouts.append(('days_by_people', row, (fields.get('date', 1), {c: v for c, v in values.items() if c != fields.get('date', 1)}), duplicate))
                     break
+        basis = 'complete_sessions' if complete else 'assignments_only'
+        if not rows:
+            continue
+        if result.setdefault('coverage_basis', basis) != basis:
+            raise ScoreCheckParseError('Upload complete sessions and assignment-only sheets as separate files')
         sheet_dates, read_rows = [], set()
 
         def assignment(person, day_value, code, clinic, ref, person_ref, start='', end='', flags=None,
-                       date_ref=None, clinic_ref=None):
+                       date_ref=None, clinic_ref=None, *, complete=complete, month=month, source_cells=source_cells,
+                       sheet_dates=sheet_dates, get=None, cell=None):
             day = day_value if isinstance(day_value, date) else _date(day_value, month)
-            if not person or len(person) > 160 or not code or len(code) > 160 or len(clinic) > 160:
-                unparsed(ref, source_cells.get(_coordinates(ref.rsplit('!', 1)[1]), code), 'Person and one duty code are required (maximum 160 characters each)')
+            if (not complete and not person) or len(person) > 160 or not code or len(code) > 160 or len(clinic) > 160:
+                unparsed(ref, source_cells.get(_coordinates(ref.rsplit('!', 1)[1]), code),
+                         'A duty type is required and labels cannot exceed 160 characters' if complete else
+                         'Person and one duty code are required (maximum 160 characters each)')
                 return
             if not day:
                 unparsed(date_ref or ref, day_value, 'Date is unreadable or ambiguous; use YYYY-MM-DD')
@@ -606,19 +776,26 @@ def parse_score_check_file(data, filename=None, *, file_ref=None, people=(), dut
             if bool(start) != bool(end) or (start and (not _clock(start) or not _clock(end))):
                 unparsed(ref, f'{start}–{end}', 'Provide both start and end in HH:MM format')
                 return
-            if re.search(r'[;|\n]', code):
+            if not complete and re.search(r'[;|\n]', code):
                 unparsed(ref, code, 'Multiple duty codes in one cell need manual review')
                 return
-            declare('people', person, person_ref)
+            details = {}
+            if complete:
+                details = record_session(get, cell, ref, day, flags)
+                if details is None:
+                    return
+            sheet_dates.append(day)
             declare('duty_codes', code, ref)
+            if not person:
+                return
+            declare('people', person, person_ref)
             if clinic:
                 declare('clinics', clinic, clinic_ref or ref)
             if len(result['assignments']) >= SCORE_CHECK_LIMITS['assignments']:
                 raise ScoreCheckParseError('The spreadsheet exceeds the extracted assignment limit')
             result['assignments'].append({'file_ref': prepared.file_ref, 'cell_ref': ref,
                 'person': person, 'date': day.isoformat(), 'duty_code': code, 'clinic': clinic,
-                'start': start or None, 'end': end or None, **(flags or {})})
-            sheet_dates.append(day)
+                'start': start or None, 'end': end or None, **(flags or {}), **details})
 
         if layouts:
             layout, header_row, fields, duplicate = layouts[0]
@@ -631,13 +808,21 @@ def parse_score_check_file(data, filename=None, *, file_ref=None, people=(), dut
                         continue
                     read_rows.add(row)
                     if layout == 'sessions_list':
-                        get = lambda name: values.get(fields.get(name), '')
-                        if any(f'{sheet}!{_column(col)}{row}' in blocked for col in fields.values()):
+                        def get(name, values=values, fields=fields):
+                            return values.get(fields.get(name), '')
+
+                        def cell(name, sheet=sheet, fields=fields, row=row):
+                            return f'{sheet}!{_column(fields[name])}{row}'
+
+                        if any(cell(name) in blocked for name in fields):
                             continue
-                        if not any(get(name) for name in ('person', 'date', 'duty_code', 'start', 'end')):
+                        if not complete and not any(get(name) for name in ('person', 'date', 'duty_code', 'start', 'end')):
                             continue
-                        code = get('duty_code') or (f"{get('start')}–{get('end')}" if get('start') and get('end') else '')
-                        ref = f'{sheet}!{_column(fields.get("duty_code", fields["person"]))}{row}'
+                        code = get('duty_code')
+                        if not complete and not code and get('start') and get('end'):
+                            code = f"{get('start')}–{get('end')}"
+                        ref = cell('duty_code') if code and 'duty_code' in fields else cell('person') if get('person') else (
+                            f'{sheet}!{_column(next(iter(values)))}{row}')
                         flags = {}
                         invalid_flag = False
                         for flag in ('team_lead', 'overtime'):
@@ -648,9 +833,9 @@ def parse_score_check_file(data, filename=None, *, file_ref=None, people=(), dut
                             flags[flag] = val in ('yes', 'true', '1')
                         if not invalid_flag:
                             assignment(get('person'), get('date'), code, get('clinic'), ref,
-                                       f'{sheet}!{_column(fields["person"])}{row}', get('start'), get('end'), flags,
-                                       date_ref=f'{sheet}!{_column(fields["date"])}{row}',
-                                       clinic_ref=f'{sheet}!{_column(fields["clinic"])}{row}' if get('clinic') else None)
+                                       cell('person') if get('person') else ref, get('start'), get('end'), flags,
+                                       date_ref=cell('date') if get('date') else ref,
+                                       clinic_ref=cell('clinic') if get('clinic') else None, get=get, cell=cell)
                     else:
                         axis_col, axis_values = fields
                         if layout == 'people_by_days':
@@ -683,15 +868,20 @@ def parse_score_check_file(data, filename=None, *, file_ref=None, people=(), dut
                 result['warnings'].append({'file_ref': prepared.file_ref, 'message': f'{sheet}: group exceeds 160 characters; choose a shorter group'})
             else:
                 file_groups.add(inferred_group)
+    if not file_layouts and not result['unparsed']:
+        raise ScoreCheckParseError('Upload a schedule alongside the Reference sheet')
+    result.setdefault('coverage_basis', 'assignments_only')
+    if metadata and result['coverage_basis'] == 'complete_sessions':
+        if file_dates and (min(file_dates).isoformat() < metadata['starts_on'] or
+                           max(file_dates).isoformat() >= metadata['ends_on']):
+            raise ScoreCheckParseError('A session is outside the Reference period')
+    else:
+        metadata = {}
     match_days = person_match_days(result['assignments'])
-    candidates_by_day = {}
+    people_index = _alias_index(people) if match_days else {}
     for item in result['people']:
         label = item['as_written']
-        day = match_days[label]
-        if day not in candidates_by_day:
-            candidates_by_day[day] = [{**p, 'active': True} for p in people
-                                      if person_active_on(p.get('active', True), p.get('inactive_from'), day)]
-        match = match_score_check_label(label, candidates_by_day[day])
+        match = _match_label(label, people_index, match_days[label])
         item.update(suggested_person_id=match['suggested_id'], confidence=match['confidence'], reason=match['reason'])
     if len(file_groups) > 1:
         result['warnings'].append({'file_ref': prepared.file_ref, 'message': 'Sheets contain different groups; choose a group explicitly'})
@@ -700,5 +890,5 @@ def parse_score_check_file(data, filename=None, *, file_ref=None, people=(), dut
         'layout': file_layouts[0] if len(set(file_layouts)) == 1 else 'other',
         'rows_read': file_rows, 'confidence': 1.0 if file_dates and not result['unparsed'] and not result['warnings'] else (.5 if file_dates else 0.0),
         'starts_on': min(file_dates).isoformat() if file_dates else None,
-        'ends_on': (max(file_dates) + timedelta(days=1)).isoformat() if file_dates and max(file_dates) < date.max else None})
+        'ends_on': (max(file_dates) + timedelta(days=1)).isoformat() if file_dates and max(file_dates) < date.max else None, **metadata})
     return result

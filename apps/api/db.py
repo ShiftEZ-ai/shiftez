@@ -129,6 +129,7 @@ class RequestDatabase:
     ms: float = 0.0
     # The handler declares whether the user asked to save, independent of its SQL transactions.
     write_intent: bool = False
+    idempotency_replayed: bool = False
     activity_at: datetime | None = None
     has_session_cookie: bool = False
 

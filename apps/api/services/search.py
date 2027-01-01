@@ -216,10 +216,12 @@ def _models():
 
 
 def _build_text_fields(cls):
+    from apps.api.serialization import AUDIT_ENVELOPE_FIELDS
     from .bulk_selection import PRIVATE
+    excluded = AUDIT_ENVELOPE_FIELDS if cls is m.AuditEvent else ()
     return tuple(column.key for column in cls.__table__.columns
         if isinstance(column.type, String) and not column.foreign_keys and column.key not in {
-            *PRIVATE, 'id', 'department_id', 'organisation_id', 'subject', 'subject_normalized', 'issuer',
+            *PRIVATE, *excluded, 'id', 'department_id', 'organisation_id', 'subject', 'subject_normalized', 'issuer',
             'username_normalized', 'email_normalized', 'source_key', 'correlation_id', 'operation_key', 'token_hash',
             'event_key'})
 

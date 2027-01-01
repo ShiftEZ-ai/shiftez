@@ -83,6 +83,13 @@ PUBLIC_ROUTES: dict[tuple[str, str], str] = {
     ("POST", "/api/system/monitor-events"): "monitor_webhook",
     # A payment provider's notice: its unguessable address is not found, and what was paid is asked of the provider.
     ("POST", "/api/billing/notices/{organisation_id}/{token}"): "public_404",
+    # Versioned public API discovery and branding contract.
+    ("GET", "/api/v1"): "public_api_info",
+    ("GET", "/api/v1/health"): "public_api_health",
+    ("GET", "/api/v1/branding"): "branding",
+    ("GET", "/api/v1/branding/images/{image_id}"): "public_404",
+    ("GET", "/api/v1/openapi.json"): "public_api_openapi",
+    ("GET", "/api/v1/schemas.json"): "public_api_schemas",
 }
 
 QUERY_SAMPLES: dict[str, dict[str, str]] = {
@@ -212,6 +219,9 @@ def test_every_registered_route_all_methods_signed_out(h, tmp_path, monkeypatch)
             if http_method not in {"GET", "HEAD", "OPTIONS"}:
                 kwargs["headers"] = origin_headers
                 kwargs["json"] = {}
+            if key == ("POST", "/api/v1/commands"):
+                kwargs["headers"] = {**origin_headers, "Idempotency-Key": "signed-out-command"}
+                kwargs["json"] = {"kind": "notification.ack_all"}
             response = client.request(http_method, path, **kwargs)
             body = text_body(response)
 
@@ -224,7 +234,7 @@ def test_every_registered_route_all_methods_signed_out(h, tmp_path, monkeypatch)
                 # Note: FastAPI validates JSON bodies before entering handlers on some POST/PUT/DELETE routes;
                 # if a route returns 422 before auth, verify it still leaks no data and mutates nothing,
                 # and for GET/HEAD/DELETE without body it MUST be 401.
-                if http_method in {"GET", "HEAD"}:
+                if http_method in {"GET", "HEAD"} or key == ("POST", "/api/v1/commands"):
                     _refused_auth(response, key)
                 else:
                     assert response.status_code in {401, 422}, (key, response.status_code, body[:200])
@@ -269,6 +279,14 @@ def test_every_registered_route_all_methods_signed_out(h, tmp_path, monkeypatch)
             elif kind == "branding":
                 assert response.status_code == 200
                 s.BrandingPublic.model_validate(response.json())
+            elif kind == "public_api_info":
+                assert response.status_code == 200 and response.json()["version"] == "v1", key
+            elif kind == "public_api_health":
+                assert response.status_code == 200 and response.json()["status"] == "ok", key
+            elif kind == "public_api_openapi":
+                assert response.status_code == 200 and response.json()["openapi"] == "3.1.0", key
+            elif kind == "public_api_schemas":
+                assert response.status_code == 200 and "Command" in response.json()["schemas"], key
             elif kind == "public_404":
                 assert response.status_code == 404, key
             elif kind == "oidc_unconfigured":

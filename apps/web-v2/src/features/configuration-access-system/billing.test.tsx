@@ -1,9 +1,10 @@
 // @vitest-environment jsdom
 import '@testing-library/jest-dom/vitest'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { cleanup, fireEvent, render, screen, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
 import { App } from '../../App'
+import { queryClient } from '../../core/query/client'
 import { normalizeSession } from '../../core/auth/session'
 import { Lane2Route } from './index'
 import { CAPABILITY, type BillingAccount, type BillingOverview, type Subscription } from '../../contracts/types'
@@ -48,7 +49,7 @@ function openBilling(data = overview, refused = false) {
     }
   })
   render(<App />)
-  return { requests, events }
+  return { requests, events, refuseNextRead: () => { refused = true } }
 }
 
 it('isolates phone entry, keeps read refusals on the page and retries explicitly', async () => {
@@ -63,6 +64,17 @@ it('isolates phone entry, keeps read refusals on the page and retries explicitly
   const palette = within(screen.getByRole('listbox'))
   expect(palette.getAllByRole('button')).toHaveLength(1)
   expect(palette.getByRole('button')).toHaveTextContent('Plan & billing')
+})
+
+it('removes cached account data and actions when a later read is refused', async () => {
+  const { refuseNextRead } = openBilling()
+  expect(await screen.findByText('Old name')).toBeVisible()
+  refuseNextRead()
+  await act(async () => { await queryClient.invalidateQueries() })
+  expect(await screen.findByRole('alert')).toHaveTextContent('Account unavailable')
+  expect(screen.queryByText('Old name')).toBeNull()
+  expect(screen.queryByRole('button', { name: 'Billing details' })).toBeNull()
+  expect(screen.queryByRole('button', { name: 'Choose Example' })).toBeNull()
 })
 
 const current: Subscription = {

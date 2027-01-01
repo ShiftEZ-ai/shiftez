@@ -50,10 +50,20 @@ def signed_in(browser_instance, origin, username, path, viewport=None, *, sign_i
 
 def test_v2_billing_access_and_navigation(browser, live_server, h):  # noqa: F811
     save_plan(h, name="Synthetic monthly plan")
+    identity(h, "plans_only", ["billing"])
     identity(h, "mixed_plans", ["staff", "billing"], person=h.seed["people"][0])
-    with signed_in(browser, live_server, "billing", "/v2") as (page, seen):
+    with signed_in(browser, live_server, "plans_only", "/v2") as (page, seen):
         expect(page.get_by_role("heading", name="Plan & billing")).to_be_visible()
         expect(page.get_by_role("navigation", name="Primary").get_by_role("link")).to_have_text(["Plan & billing"])
+        account = page.get_by_role("button", name="Account", exact=True)
+        account.click()
+        expect(page.get_by_role("menuitem")).to_have_text(["Sign out"])
+        account.click()
+        page.get_by_role("button", name="Command palette").click()
+        palette = page.get_by_role("dialog", name="Command palette")
+        expect(palette.get_by_role("button")).to_have_count(1)
+        expect(palette.get_by_role("button")).to_contain_text("Plan & billing")
+        page.keyboard.press("Escape")
         page.get_by_role("button", name="Billing details").click()
         page.get_by_label("Invoice name").fill("Synthetic buyer")
         page.get_by_label("Reason").fill("x")
@@ -67,12 +77,13 @@ def test_v2_billing_access_and_navigation(browser, live_server, h):  # noqa: F81
         expect(page.get_by_text("Synthetic buyer", exact=True)).to_be_visible()
         page.goto(live_server + "/v2/#/schedule")
         expect(page.get_by_role("alert")).to_contain_text("do not have access")
+        expect(page.get_by_text("Synthetic buyer", exact=True)).to_have_count(0)
         page.goto(live_server + "/v2/#configuration/plan-and-billing")
         expect(page.get_by_text("Synthetic monthly plan", exact=True)).to_be_visible()
         reads_settled(page)
         assert {path for path in seen if path.startswith("/api/")} == CUSTOMER | {"/api/me", "/api/commands"}
 
-    with signed_in(browser, live_server, "billing", "/v2/configuration/billing", PHONE) as (page, seen):
+    with signed_in(browser, live_server, "plans_only", "/v2/configuration/billing", PHONE) as (page, seen):
         expect(page.get_by_text("Synthetic buyer", exact=True)).to_be_visible()
         page.get_by_role("button", name="Open navigation").click()
         expect(page.get_by_role("navigation", name="Mobile primary").get_by_role("link")).to_have_text(["Plan & billing"])

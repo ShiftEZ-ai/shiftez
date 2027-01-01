@@ -5,7 +5,7 @@ half-open intervals, and all returned plans and reports are immutable snapshots.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from datetime import UTC, date, datetime, time, timedelta
 import hashlib
 import json
@@ -72,6 +72,7 @@ class UnplannedGap:
     starts_on: date | datetime
     ends_on: date | datetime
     side: str
+    code: str = field(default="unplanned_gap", init=False)
 
     def __post_init__(self) -> None:
         if self.starts_on >= self.ends_on:
@@ -81,12 +82,20 @@ class UnplannedGap:
 
 
 @dataclass(frozen=True, slots=True)
+class ContinuitySegment:
+    starts_on: date | datetime
+    ends_on: date | datetime
+    period_id: str
+
+
+@dataclass(frozen=True, slots=True)
 class ContinuityWindow:
     lookback: tuple[date | datetime, date | datetime]
     lookahead: tuple[date | datetime, date | datetime]
     covering_periods: tuple[SchedulePeriodRef, ...]
     unplanned_gaps: tuple[UnplannedGap, ...]
     incomplete_context: bool
+    segments: tuple[ContinuitySegment, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -363,45 +372,35 @@ def _horizons(value: Any) -> tuple[int, int]:
     return int(lookback), int(lookahead)
 
 
-def _periods_for_boundary(start: Any, end: Any, target: SchedulePeriodRef,
-                          periods: Sequence[SchedulePeriodRef]) -> tuple[SchedulePeriodRef, ...]:
-    candidates = [p for p in periods if _same_scope(target, p) and p.period_id != target.period_id
-                  and p.status in {"published", "draft"} and p.lane == "primary"
-                  and _overlaps(start, end, p.starts_on, p.ends_on)]
+def _boundary_segments(start, end, target, periods, side):
+    """Keep the winning slices. A draft can win on both sides of an amendment."""
+    from heapq import heappop, heappush
+
+    candidates = sorted((p for p in periods if _same_scope(target, p) and p.period_id != target.period_id
+                         and p.status in {"published", "draft"} and p.lane == "primary"
+                         and _overlaps(start, end, p.starts_on, p.ends_on)), key=lambda p: p.starts_on)
     boundaries = {start, end}
     for period in candidates:
-        if start < period.starts_on < end:
-            boundaries.add(period.starts_on)
-        if start < period.ends_on < end:
-            boundaries.add(period.ends_on)
+        boundaries.update((max(start, period.starts_on), min(end, period.ends_on)))
     ordered = sorted(boundaries)
-    selected: list[SchedulePeriodRef] = []
+    segments, gaps, active = [], [], []
+    index = 0
     for left, right in zip(ordered, ordered[1:], strict=False):
-        covering = [p for p in candidates if p.starts_on <= left and right <= p.ends_on]
-        if not covering:
+        while index < len(candidates) and candidates[index].starts_on <= left:
+            p = candidates[index]
+            heappush(active, (p.status != "published", p.ends_on, p.period_id))
+            index += 1
+        while active and active[0][1] <= left:
+            heappop(active)
+        if not active:
+            gaps.append(UnplannedGap(left, right, side))
             continue
-        published = [p for p in covering if p.status == "published"]
-        chosen = min(published or covering, key=lambda p: (p.ends_on, p.period_id))
-        if chosen not in selected:
-            selected.append(chosen)
-    return tuple(selected)
-
-
-def _gaps(start: Any, end: Any, side: str, selected: Sequence[SchedulePeriodRef]) -> tuple[UnplannedGap, ...]:
-    relevant = sorted((p for p in selected if _overlaps(start, end, p.starts_on, p.ends_on)),
-                      key=lambda p: (p.starts_on, p.ends_on, p.period_id))
-    gaps: list[UnplannedGap] = []
-    cursor = start
-    for period in relevant:
-        if period.starts_on > cursor:
-            gaps.append(UnplannedGap(cursor, min(period.starts_on, end), side))
-        if period.ends_on > cursor:
-            cursor = min(period.ends_on, end)
-        if cursor >= end:
-            break
-    if cursor < end:
-        gaps.append(UnplannedGap(cursor, end, side))
-    return tuple(gaps)
+        winner = active[0][2]
+        if segments and segments[-1].period_id == winner and segments[-1].ends_on == left:
+            segments[-1] = replace(segments[-1], ends_on=right)
+        else:
+            segments.append(ContinuitySegment(left, right, winner))
+    return segments, gaps
 
 
 def resolve_continuity_window(target: SchedulePeriodRef, active_rule_horizons: Any,
@@ -413,12 +412,13 @@ def resolve_continuity_window(target: SchedulePeriodRef, active_rule_horizons: A
         raise ValueError("continuity horizons must be non-negative")
     lookback = (target.starts_on - timedelta(days=lookback_days), target.starts_on)
     lookahead = (target.ends_on, target.ends_on + timedelta(days=lookahead_days))
-    periods = tuple(department_periods)
-    selected = _periods_for_boundary(*lookback, target, periods) + tuple(
-        p for p in _periods_for_boundary(*lookahead, target, periods)
-        if p not in _periods_for_boundary(*lookback, target, periods))
-    gaps = _gaps(*lookback, "lookback", selected) + _gaps(*lookahead, "lookahead", selected)
-    return ContinuityWindow(lookback, lookahead, selected, gaps, bool(gaps))
+    periods = {p.period_id: p for p in department_periods if _same_scope(target, p)}
+    earlier, before = _boundary_segments(*lookback, target, periods.values(), "lookback")
+    later, after = _boundary_segments(*lookahead, target, periods.values(), "lookahead")
+    segments = (*earlier, *later)
+    selected = tuple(periods[pid] for pid in dict.fromkeys(s.period_id for s in segments))
+    gaps = (*before, *after)
+    return ContinuityWindow(lookback, lookahead, selected, gaps, bool(gaps), segments)
 
 
 def evaluate_context_staleness(stamp: ValidationDependencyStamp,

@@ -268,6 +268,15 @@ export type AllocationRoundScope = {
   "count_bucket"?: Array<Array<string>> | null;
 };
 
+export type ApprovalWarning = {
+  "code": "NO_ELIGIBLE_APPROVER";
+  "step_key": string;
+  "role": "approver" | "programme_lead";
+  "is_next_step": boolean;
+  "message": string;
+  "suggestion"?: string | null;
+};
+
 export type AssignmentTypeInput = {
   "starts_on": string;
   "ends_on"?: string | null;

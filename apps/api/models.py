@@ -2164,11 +2164,11 @@ def delivery_switches(db, department_id, department=None):
     from .services import pwa
     department = department or db.get(Department, department_id)
     email = (department.email_settings or {}) if department else {}
-    return {
-        'smtp': email.get('smtp_enabled', False),
-        'microsoft': email.get('m365_enabled', False),
-        'push': pwa.system(db)[0].enabled and pwa.policy(db, department_id)[0]['push_enabled'],
-    }
+    return {**email_switches(email), 'push': pwa.system(db)[0].enabled and pwa.policy(db, department_id)[0]['push_enabled']}
+
+
+def email_switches(email):
+    return {'smtp': email.get('smtp_enabled', False), 'microsoft': email.get('m365_enabled', False)}
 
 
 @event.listens_for(OrmSession, "before_flush")

@@ -254,23 +254,26 @@ def queue_notifications(db, parent):
         sender_id = db.scalar(select(m.Publication.published_by).where(
             m.Publication.id == parent.payload['publication_id'], m.Publication.department_id == parent.department_id))
     done = set(db.scalars(select(m.EmailDelivery.identity_id).where(m.EmailDelivery.source_outbox_id == parent.id)))
-    count = 0
+    deliveries = []
     for note, identity, person, account in contacts:
         event_id = pwa.classify_event(parent, identity, roles.get(identity.id, ()))
         pref = prefs.get(identity.id)
         pref_value = pwa.preference_value(pref.definition if pref else {})
-        allowed = parent.kind == 'subscription_dunning' or pwa.channel_allowed(
-            db, parent.department_id, identity.id, event_id, 'email', policy_value=policy, pref_value=pref_value)
+        allowed = (s.BILLING_ROLE in roles.get(identity.id, ()) if parent.kind == 'subscription_dunning'
+                   else pwa.channel_allowed(db, parent.department_id, identity.id, event_id, 'email',
+                                            policy_value=policy, pref_value=pref_value))
         if identity.disabled or identity.id in done or not allowed:
             continue
-        child = m.Outbox(department_id=parent.department_id, kind='email', event_key=f'notification-email:{note.id}',
+        child = m.Outbox(id=m.uid(), department_id=parent.department_id, kind='email', event_key=f'notification-email:{note.id}',
                          payload={'notification_id': note.id, 'event_id': event_id})
-        db.add(child); db.flush()
-        db.add(m.EmailDelivery(department_id=parent.department_id, outbox_id=child.id, source_outbox_id=parent.id,
+        db.add(child)
+        deliveries.append(m.EmailDelivery(department_id=parent.department_id, outbox_id=child.id, source_outbox_id=parent.id,
             identity_id=identity.id, person_id=person.id if person else None, sender_identity_id=sender_id,
             sender_mode=config.default_sender, address=email_messages._address(identity, person, account), state='queued'))
-        count += 1
-    return count
+    if deliveries:
+        db.flush()  # Insert every child before its delivery FK, once per event.
+        db.add_all(deliveries)
+    return len(deliveries)
 
 
 def _eligible_notification(db, delivery, parent, child):

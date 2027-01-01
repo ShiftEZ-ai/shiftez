@@ -1,7 +1,7 @@
 """The notification loop never scans subscriptions. Main housekeeping visits one bounded page at a time."""
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
-from datetime import timedelta
+from datetime import UTC, date, datetime, timedelta
 from threading import Barrier
 from types import SimpleNamespace
 
@@ -17,7 +17,8 @@ from apps.worker import main as worker
 from apps.worker.orderly_stop import OrderlyStop
 from .background_readers import watched
 from .test_postgres_roles import runtime  # noqa: F401
-from .test_subscription_lifecycle import seeded_subscription
+from .clock_support import freeze_clock
+from .test_subscription_lifecycle import billing_recipient, seeded_subscription
 
 
 @pytest.mark.parametrize("process", [lifecycle.process_due, lifecycle.process_outbox])
@@ -111,13 +112,18 @@ def accounts(h, number):
     first = h.seed["organisation_id"]
     seeded_subscription(h, state="past_due")
     with transaction(h.app.state.engine, write=True) as db:
+        billing_recipient(db, h)
         plan = lifecycle.subscription(db, first).plan_id
         organisations = [m.Organisation(name=f"Synthetic account {i}") for i in range(number - 1)]
         db.add_all(organisations)
         db.flush()
         ids = sorted([first, *(org.id for org in organisations)])
         for org in organisations:
-            db.add(m.Department(organisation_id=org.id, name="Synthetic department", **new_department_session_limits()))
+            department = m.Department(organisation_id=org.id, name="Synthetic department", **new_department_session_limits())
+            recipient = m.Identity(issuer="synthetic", subject=org.id, display_name="Billing")
+            db.add_all([department, recipient])
+            db.flush()
+            db.add(m.RoleBinding(department_id=department.id, identity_id=recipient.id, role="billing", starts_on=date(2020, 1, 1)))
             db.add(m.OrganisationSubscription(organisation_id=org.id, plan_id=plan, terms={}, started_on=m.now().date(),
                                               activated_on=m.now().date(), lifecycle_state="past_due"))
         for own in ids:
@@ -204,6 +210,7 @@ def test_schedule_batch_skips_issued_disabled_and_future_but_no_overdue_rows(h):
     ident = seeded_subscription(h, state="past_due")
     now = m.now()
     with transaction(engine, write=True) as db:
+        billing_recipient(db, h)
         db.get(m.OrganisationSubscription, ident).lifecycle_changed_at = now - timedelta(seconds=10)
         lifecycle.configure_schedule(db, own, name="off", delay_seconds=0, enabled=False)
         schedules = [lifecycle.configure_schedule(db, own, name=str(i), delay_seconds=i).id for i in (1, 2, 3, 4, 10, 11)]
@@ -254,26 +261,6 @@ def test_foreign_reference_cannot_authorise_a_handoff(h, field):
         assert db.scalar(select(m.Outbox.id).where(m.Outbox.kind == "subscription_dunning")) is None
 
 
-def test_retry_after_failed_handoff_is_due_once(h, monkeypatch):
-    engine, (own,) = h.app.state.engine, accounts(h, 1)
-    now = m.now()
-
-    def fail(db, item):
-        raise ValueError("synthetic handoff failure")
-
-    with monkeypatch.context() as patch, transaction(engine, write=True) as db:
-        patch.setattr(lifecycle, "_enqueue_dunning_delivery", fail)
-        assert lifecycle.process_due(db, organisation_id=own, now=now) == 2
-    with transaction(engine, write=True) as db:
-        assert lifecycle.process_due(db, organisation_id=own, now=now + timedelta(seconds=1)) == 0
-        assert lifecycle.process_due(db, organisation_id=own, now=now + timedelta(seconds=2)) == 1
-        assert lifecycle.process_due(db, organisation_id=own, now=now + timedelta(seconds=3)) == 0
-        item, = db.scalars(select(m.SubscriptionDunningOutbox))
-        assert (item.state, item.attempts, item.last_error) == ("sent", 2, None)
-        event, = db.scalars(select(m.Outbox).where(m.Outbox.kind == "subscription_dunning"))
-        assert event.payload["dedupe_key"] == item.dedupe_key
-
-
 @pytest.mark.parametrize("state", ["active", "trialing", "restricted", "suspended"])
 def test_housekeeping_leaves_paid_accounts_live_trials_and_manual_holds_alone(h, state):
     engine, own = h.app.state.engine, h.seed["organisation_id"]
@@ -285,3 +272,92 @@ def test_housekeeping_leaves_paid_accounts_live_trials_and_manual_holds_alone(h,
         row = lifecycle.subscription(db, own)
         assert (row.lifecycle_state, row.lifecycle_sequence, row.dunning_sequence) == (state, 0, None)
         assert db.scalar(select(m.SubscriptionDunningOutbox.id)) is None
+
+
+@pytest.mark.parametrize("zone,day", [("Pacific/Kiritimati", date(2031, 1, 2)), ("Pacific/Honolulu", date(2031, 1, 1))])
+def test_retry_uses_the_supplied_instant_on_the_organisation_day(h, monkeypatch, zone, day):
+    midnight = datetime(2031, 1, 1, 10, tzinfo=UTC)
+    before = freeze_clock(monkeypatch, midnight - timedelta(seconds=2))
+    own, dept = h.seed["organisation_id"], h.seed["department_id"]
+    seeded_subscription(h, state="past_due")
+    with transaction(h.app.state.engine, write=True) as db:
+        db.get(m.Organisation, own).timezone = zone
+        lifecycle.configure_schedule(db, own, name="Immediate", delay_seconds=0)
+        old, new, revoked, disabled = [m.Identity(issuer="synthetic", subject=str(i), display_name="Billing")
+                                       for i in range(4)]
+        disabled.disabled = True
+        db.add_all([old, new, revoked, disabled])
+        db.flush()
+        for person in (old, new, revoked, disabled):
+            db.add(m.RoleBinding(department_id=dept, identity_id=person.id, role="billing", revoked=person is revoked,
+                                 starts_on=day - timedelta(days=1) if person is old else day,
+                                 ends_on=day if person is old else None))
+        original = lifecycle._enqueue_dunning_delivery
+        attempted = []
+
+        def fail_after_insert(*args):
+            original(*args)
+            attempted.extend(db.scalar(select(m.Outbox.payload).where(m.Outbox.kind == "subscription_dunning"))["recipient_ids"])
+            raise ValueError("rollback page")
+
+        with monkeypatch.context() as patch:
+            patch.setattr(lifecycle, "_enqueue_dunning_delivery", fail_after_insert)
+            assert lifecycle.process_due(db, organisation_id=own, now=before) == 2
+        assert attempted == [old.id]
+    with transaction(h.app.state.engine, write=True) as db:
+        assert lifecycle.process_due(db, organisation_id=own, now=before + timedelta(seconds=1)) == 0
+        assert lifecycle.process_outbox(db, organisation_id=own, now=midnight) == 1
+        assert lifecycle.process_due(db, organisation_id=own, now=midnight + timedelta(seconds=1)) == 0
+        item, = db.scalars(select(m.SubscriptionDunningOutbox))
+        assert (item.state, item.attempts, item.last_error) == ("sent", 2, None)
+        event, = db.scalars(select(m.Outbox).where(m.Outbox.kind == "subscription_dunning"))
+        assert event.payload["dedupe_key"] == item.dedupe_key
+        assert event.payload["recipient_ids"] == [new.id]
+        assert event.next_attempt_at.replace(tzinfo=UTC) == midnight
+        assert lifecycle.current_recipients(db, event) == set()
+        freeze_clock(monkeypatch, midnight)
+        assert lifecycle.current_recipients(db, event) == {new.id}
+
+
+def test_empty_audience_retries_without_claiming_delivery(h, monkeypatch):
+    now = freeze_clock(monkeypatch, datetime(2031, 2, 1, tzinfo=UTC))
+    own = h.seed["organisation_id"]
+    seeded_subscription(h, state="past_due")
+    with transaction(h.app.state.engine, write=True) as db:
+        lifecycle.configure_schedule(db, own, name="Immediate", delay_seconds=0)
+        lifecycle.process_due(db, organisation_id=own)
+        item, = db.scalars(select(m.SubscriptionDunningOutbox))
+        assert (item.state, item.last_error) == ("failed", "DUNNING_NO_RECIPIENTS")
+        assert db.scalar(select(m.Outbox.id).where(m.Outbox.kind == "subscription_dunning")) is None
+        recipient = billing_recipient(db, h)
+        assert lifecycle.process_due(db, organisation_id=own, now=now + timedelta(seconds=2)) == 1
+        event, = db.scalars(select(m.Outbox).where(m.Outbox.kind == "subscription_dunning"))
+        assert item.state == "sent" and event.payload["recipient_ids"] == [recipient.id]
+
+
+def test_sparse_departments_and_overlapping_grants_resume_across_transactions(h, monkeypatch):
+    now = freeze_clock(monkeypatch, datetime(2031, 2, 1, tzinfo=UTC))
+    engine, own = h.app.state.engine, h.seed["organisation_id"]
+    seeded_subscription(h, state="past_due")
+    with transaction(engine, write=True) as db:
+        db.add_all(m.Department(organisation_id=own, name=f"Sparse {i}", **new_department_session_limits()) for i in range(6))
+        people = [m.Identity(issuer="synthetic", subject=str(i), display_name="Billing") for i in range(5)]
+        db.add_all(people)
+        db.flush()
+        departments = list(db.scalars(select(m.Department.id).where(m.Department.organisation_id == own).order_by(m.Department.id)))
+        expected = [(departments[3], person.id) for person in people] + [(departments[-1], people[0].id)]
+        for dept, person in [*expected, *expected]:
+            db.add(m.RoleBinding(department_id=dept, identity_id=person, role="billing", starts_on=now.date()))
+        lifecycle.configure_schedule(db, own, name="Immediate", delay_seconds=0)
+    previous = 0
+    for _ in range(8):
+        with transaction(engine, write=True) as db:
+            lifecycle.process_due(db, organisation_id=own, limit=2)
+            events = list(db.scalars(select(m.Outbox).where(m.Outbox.kind == "subscription_dunning")))
+            assert all(event.payload["recipient_ids"] for event in events)
+            sent = [(event.department_id, person) for event in events for person in event.payload["recipient_ids"]]
+            assert 0 <= len(sent) - previous <= 2
+            previous = len(sent)
+    assert sorted(sent) == sorted(expected)
+    with transaction(engine) as db:
+        assert db.scalar(select(m.SubscriptionDunningOutbox.state)) == "sent"

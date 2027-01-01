@@ -490,10 +490,7 @@ def swaps_summary(publication, assignment_id):
 def recipients_of(db, event, publication, roles, identities=None):
     """Who is told about an event. Planners hear about everything; staff only about what involves them."""
     if event.kind == "subscription_dunning":
-        targets = set(event.payload.get("recipient_ids", ()))
-        if identities is not None:
-            targets &= set(identities)
-        return {iid for iid in targets if s.BILLING_ROLE in roles.get(iid, ())}
+        return subscription_lifecycle.current_recipients(db, event)
     if event.kind == duty_reminders.KIND:
         iid = event.payload['recipient_id']
         return {iid} if 'staff' in roles.get(iid, ()) and (identities is None or iid in identities) else set()
@@ -651,10 +648,13 @@ def deliver_notifications(db, event, *, roles=None, identities=None, cover_duty=
             contexts[key] = audiences.recipient_context(db, *key)
         announcements.deliver(db, event, recipient_context=contexts[key])
         return
-    if roles is None:
+    if roles is None and event.kind != "subscription_dunning":
         roles = department_roles(db, event.department_id)
     publication = _get(db, m.Publication, event.payload.get("publication_id")) if event.kind == "publication" else None
     targets = recipients_of(db, event, publication, roles, identities)
+    if event.kind == "subscription_dunning" and not targets:
+        event.state, event.last_error = "superseded", None
+        return
     if publication is None:
         targets = notification_audience.filter_recipients(db, event, targets, identities,
             live_publication_id=cover_duty.publication_id if cover_duty is not None else None)
@@ -979,7 +979,6 @@ def dispatch_batch(db, limit=None, *, cover_checks=(), reminders=()):
                 raise cover_duty
             if ((event.kind == published_cover_alerts.KIND and (cover_duty is None or aware(cover_duty.shift.start) <= m.now()))
                     or (event.kind == duty_reminders.KIND and (cover_duty is None or aware(event.payload['duty_start']) <= m.now()))
-                    or (event.kind == "subscription_dunning" and not subscription_lifecycle.reminder_current(db, event.payload))
                     or withheld(db, event)
                     or (event.kind == 'swap' and swap_notice_outdated(db, event))):
                 event.state, event.last_error = 'superseded', None
@@ -989,8 +988,11 @@ def dispatch_batch(db, limit=None, *, cover_checks=(), reminders=()):
                 event.next_attempt_at = m.now() + timedelta(seconds=1)
                 continue
             with db.begin_nested():
-                if event.kind in {"announcement", "event"}:
+                if event.kind in {"announcement", "event", "subscription_dunning"}:
                     deliver_notifications(db, event)
+                    if event.kind == "subscription_dunning" and event.state == "superseded":
+                        event.revision += 1
+                        continue
                 elif event.kind == duty_reminders.KIND:
                     # One recipient: read its roles now rather than the department's batch-wide bindings.
                     iid = event.payload['recipient_id']

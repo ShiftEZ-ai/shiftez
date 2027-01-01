@@ -73,6 +73,7 @@ def test_repeated_past_due_transitions_keep_one_occurrence_but_reentry_starts_on
         assert lifecycle.enqueue_due(db, h.seed["organisation_id"], now=m.now()) == 1
         assert lifecycle.enqueue_due(db, h.seed["organisation_id"], now=m.now()) == 0
         first = db.scalar(select(m.SubscriptionDunningOutbox))
+        billing_recipient(db, h)
         first_key = first.dedupe_key
         assert first_key == f"{subscription_id}:{entered.isoformat()}:{first.schedule_id}"
 
@@ -90,6 +91,7 @@ def test_repeated_past_due_transitions_keep_one_occurrence_but_reentry_starts_on
 def test_dunning_hands_off_to_notification_outbox(h):
     subscription_id = seeded_subscription(h, state="past_due")
     with transaction(h.app.state.engine, write=True) as db:
+        billing_recipient(db, h)
         row = db.get(m.OrganisationSubscription, subscription_id)
         row.lifecycle_changed_at = m.now() - timedelta(hours=1)
         lifecycle.configure_schedule(db, h.seed["organisation_id"], name="hour", delay_seconds=3600)
@@ -137,8 +139,8 @@ def test_dunning_outbox_creates_billing_notification(h):
         assert notifications.unread_total(db, actor) == 0
 
 
-@pytest.mark.parametrize("recovered", [False, True])
-def test_email_dunning_uses_configured_provider_handoff(h, monkeypatch, recovered):
+@pytest.mark.parametrize("change", [None, "recovered", "revoked", "disabled", "before_dispatch"])
+def test_email_dunning_uses_configured_provider_handoff(h, monkeypatch, change):
     subscription_id = seeded_subscription(h, state="past_due")
     with transaction(h.app.state.engine, write=True) as db:
         department = db.get(m.Department, h.seed["department_id"])
@@ -146,7 +148,10 @@ def test_email_dunning_uses_configured_provider_handoff(h, monkeypatch, recovere
             "smtp_enabled": True, "smtp_host": "127.0.0.1", "smtp_starttls": False,
             "sender_address": "billing@example.test", "sender_name": "Synthetic Billing",
         }
-        billing_recipient(db, h)
+        recipient = billing_recipient(db, h)
+        db.add(m.RoleBinding(identity_id=recipient.id, department_id=department.id, role="staff", starts_on=date(2020, 1, 1)))
+        grant = db.scalar(select(m.RoleBinding).where(
+            m.RoleBinding.identity_id == recipient.id, m.RoleBinding.role == s.BILLING_ROLE))
         row = db.get(m.OrganisationSubscription, subscription_id)
         row.lifecycle_changed_at = m.now() - timedelta(hours=1)
         lifecycle.configure_schedule(db, h.seed["organisation_id"], name="hour", delay_seconds=3600,
@@ -154,17 +159,31 @@ def test_email_dunning_uses_configured_provider_handoff(h, monkeypatch, recovere
         lifecycle.enqueue_due(db, h.seed["organisation_id"], now=m.now())
         lifecycle.process_outbox(db, organisation_id=h.seed["organisation_id"], now=m.now())
         from apps.worker import email_delivery, main as worker
+        from apps.api.services import pwa
+        if change == "before_dispatch":
+            grant.revoked = True
         worker.dispatch_batch(db)
         child = db.scalar(select(m.Outbox).where(m.Outbox.kind == "email"))
+        event = db.scalar(select(m.Outbox).where(m.Outbox.kind == "subscription_dunning"))
+        note = db.scalar(select(m.Notification).where(m.Notification.outbox_id == event.id))
+        if change == "before_dispatch":
+            assert child is note is None and event.state == "superseded"
+            return
+        assert pwa.notification_reaches(db, note)
         assert child is not None
         assert db.scalar(select(m.EmailDelivery).where(m.EmailDelivery.outbox_id == child.id)) is not None
         sent = []
         monkeypatch.setattr(email_delivery, "send", lambda _db, delivery, *_args: sent.append(delivery.address))
-        if recovered:
+        if change == "revoked":
+            grant.revoked = True
+        elif change == "disabled":
+            recipient.disabled = True
+        elif change == "recovered":
             lifecycle.transition(db, h.seed["organisation_id"], "active", "recovered")
+        assert pwa.notification_reaches(db, note) is (change is None)
         email_delivery.dispatch(db, h.settings)
         delivery = db.scalar(select(m.EmailDelivery).where(m.EmailDelivery.outbox_id == child.id))
-        if recovered:
+        if change:
             assert sent == [] and delivery.error_code == "EMAIL_ACCESS_ENDED"
         else:
             assert sent == ["billing-recipient@example.test"]

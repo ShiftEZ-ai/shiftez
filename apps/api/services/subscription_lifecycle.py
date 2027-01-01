@@ -2,9 +2,10 @@
 from datetime import timedelta
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import or_, select
+from sqlalchemy import insert, or_, select
 
 from apps.api import models as m
+from apps.api.auth import _local_today
 from apps.api.db import bind_organisation
 from apps.api.errors import require
 from packages.contracts.schemas import BILLING_ROLE
@@ -200,7 +201,7 @@ def _enqueue_due(db, row, current_time, limit):
         created += 1
         if schedule.target_state != current and schedule.target_state in ALLOWED_TRANSITIONS[current]:
             transition(db, organisation_id, schedule.target_state, f"dunning-transition:{key}",
-                       reason=f"Dunning schedule {schedule.name}", scheduled=True)
+                       reason=f"Dunning schedule {schedule.name}", scheduled=True, occurred_at=current_time)
     return created
 
 
@@ -210,42 +211,78 @@ def current_occurrence(subscription_id, sequence):
                                 sub.dunning_sequence == sequence).exists()
 
 
-def reminder_current(db, payload):
-    return db.scalar(select(current_occurrence(payload["subscription_id"], payload.get("dunning_sequence"))))
+def _billing_grants(day):
+    grant = m.RoleBinding
+    return select(grant.department_id, grant.identity_id).join(m.Identity, m.Identity.id == grant.identity_id).where(
+        grant.role == BILLING_ROLE, grant.revoked.is_(False), grant.starts_on <= day,
+        or_(grant.ends_on.is_(None), grant.ends_on > day), m.Identity.disabled.is_(False))
 
 
-def _enqueue_dunning_delivery(db, item):
-    """Bridge one dunning item into the durable notification/email outbox."""
-    departments = set(db.scalars(select(m.Department.id).where(m.Department.organisation_id == item.organisation_id)))
-    if not departments:
-        raise RuntimeError("DUNNING_NO_DELIVERY_BOUNDARY")
-    day, roles = m.now().date(), m.RoleBinding
-    recipients = {department: [] for department in departments}
-    for department, identity in db.execute(select(roles.department_id, roles.identity_id).join(
-            m.Identity, m.Identity.id == roles.identity_id).where(
-            roles.department_id.in_(departments), roles.role == BILLING_ROLE, roles.revoked.is_(False),
-            roles.starts_on <= day, or_(roles.ends_on.is_(None), roles.ends_on > day), m.Identity.disabled.is_(False))):
-        recipients[department].append(identity)
-    prefix = f"subscription-dunning:{item.dedupe_key}:"
-    sent = set(db.scalars(select(m.Outbox.event_key).where(
-        m.Outbox.department_id.in_(departments), m.Outbox.event_key.in_([prefix + d for d in departments]))))
-    for department, targets in recipients.items():
-        key = prefix + department
-        if key not in sent:
-            db.add(m.Outbox(department_id=department, event_key=key, kind="subscription_dunning",
-                            payload={**item.payload, "recipient_ids": targets, "subscription_id": item.subscription_id,
-                                     "schedule_id": item.schedule_id, "dedupe_key": item.dedupe_key}, next_attempt_at=m.now()))
-    db.flush()
+def current_recipients(db, event, identity_id=None):
+    """Recheck the named recipients, including the source tenant and occurrence, at delivery time."""
+    ids = event.payload.get("recipient_ids", ())
+    if not ids or (identity_id is not None and identity_id not in ids):
+        return set()
+    day = _local_today(db, event.department_id)
+    if day is None:
+        return set()
+    own = select(m.Department.organisation_id).where(m.Department.id == event.department_id).scalar_subquery()
+    current = current_occurrence(event.payload["subscription_id"], event.payload.get("dunning_sequence")).where(
+        m.OrganisationSubscription.organisation_id == own)
+    grant = m.RoleBinding
+    return set(db.scalars(_billing_grants(day).with_only_columns(grant.identity_id).where(
+        grant.department_id == event.department_id, grant.identity_id.in_([identity_id] if identity_id else ids),
+        current).distinct()))
+
+
+def _enqueue_dunning_delivery(db, item, current_time, day, limit):
+    """Commit a keyset position with its events. Even a page of empty departments advances."""
+    payload = dict(item.payload)
+    department, identity, delivered = payload.pop("audience_cursor", (None, None, False))
+    dept, grant = m.Department, m.RoleBinding
+    query = select(dept.id, dept.email_settings).where(dept.organisation_id == item.organisation_id)
+    if department:
+        query = query.where(dept.id >= department if identity else dept.id > department)
+    departments = db.execute(query.order_by(dept.id).limit(limit + 1)).all()
+    settings = dict(departments[:limit])
+    audience = _billing_grants(day).where(grant.department_id.in_(list(settings)))
+    if identity:
+        audience = audience.where(or_(grant.department_id > department, grant.identity_id > identity))
+    # Overlapping grants count once, including at the page boundary.
+    people = db.execute(audience.distinct().order_by(grant.department_id, grant.identity_id).limit(limit + 1)).all()
+    groups = {}
+    for dept_id, recipient in people[:limit]:
+        groups.setdefault(dept_id, []).append(recipient)
+    if groups:
+        # Bulk insert bypasses the per-department ORM hook. Dunning never sends push.
+        db.execute(insert(m.Outbox.__table__), [{
+            "department_id": key, "kind": "subscription_dunning", "next_attempt_at": current_time,
+            "event_key": f"subscription-dunning:{item.id}:{key}:{targets[0]}",
+            "payload": {**payload, "recipient_ids": targets, "subscription_id": item.subscription_id,
+                        "schedule_id": item.schedule_id, "dedupe_key": item.dedupe_key,
+                        "delivery_at_enqueue": {**m.email_switches(settings[key] or {}), "push": False}},
+        } for key, targets in groups.items()])
+    if len(people) > limit:
+        after = list(people[limit - 1])
+    elif len(departments) > limit:
+        after = [departments[limit - 1].id, None]
+    else:
+        item.payload = payload
+        return "sent" if delivered or groups else "failed"
+    item.payload = {**payload, "audience_cursor": [*after, delivered or bool(groups)]}
+    return "queued"
 
 
 def process_outbox(db, *, organisation_id: str, now=None, limit=DUNNING_BATCH):
     """Mark sent only after the durable notification handoff succeeds."""
-    if _dunning_timezone(db, organisation_id, limit) is None:
+    timezone = _dunning_timezone(db, organisation_id, limit)
+    if timezone is None:
         return 0
-    return _process_outbox(db, organisation_id, now or m.now(), limit)
+    current_time = now or m.now()
+    return _process_outbox(db, organisation_id, current_time, current_time.astimezone(ZoneInfo(timezone)).date(), limit)
 
 
-def _process_outbox(db, organisation_id, current_time, limit):
+def _process_outbox(db, organisation_id, current_time, day, limit):
     item = m.SubscriptionDunningOutbox
     occurrence = current_occurrence(item.subscription_id, item.payload["dunning_sequence"].as_integer()).where(
         m.OrganisationSubscription.organisation_id == organisation_id)
@@ -253,7 +290,11 @@ def _process_outbox(db, organisation_id, current_time, limit):
     owned = select(schedule.id).where(schedule.organisation_id == organisation_id, schedule.id == item.schedule_id).exists()
     query = select(item, occurrence & owned).where(
         item.organisation_id == organisation_id, item.state.in_(("queued", "failed")), item.next_attempt_at <= current_time)
-    rows = db.execute(query.order_by(item.next_attempt_at, item.id).limit(limit).with_for_update()).all()
+    limit = min(limit, DUNNING_BATCH)
+    rows = db.execute(query.order_by(item.next_attempt_at, item.attempts, item.id).limit(limit)
+                      .with_for_update().execution_options(populate_existing=True)).all()
+    # Share one audience budget across due schedules, giving each a turn even during a large fan-out.
+    page = limit // max(1, len(rows))
     processed = 0
     for row, current in rows:
         if not current:
@@ -261,12 +302,13 @@ def _process_outbox(db, organisation_id, current_time, limit):
             continue
         try:
             with db.begin_nested():
-                _enqueue_dunning_delivery(db, row)
-            row.state, row.attempts, row.last_error = "sent", row.attempts + 1, None
+                row.state = _enqueue_dunning_delivery(db, row, current_time, day, page)
+            row.last_error = "DUNNING_NO_RECIPIENTS" if row.state == "failed" else None
         except Exception as exc:
-            row.attempts += 1
-            row.state = "failed"
-            row.last_error = type(exc).__name__[:500]
+            row.state, row.last_error = "failed", type(exc).__name__[:500]
+        row.attempts += 1
+        row.next_attempt_at = current_time
+        if row.state == "failed":
             row.next_attempt_at = current_time + timedelta(seconds=min(3600, 2 ** min(row.attempts, 12)))
         processed += 1
     return processed
@@ -285,9 +327,10 @@ def process_due(db, *, organisation_id: str, now=None, limit=DUNNING_BATCH):
     current = effective_state(row)
     if current == "trialing" and row.trial_ends_on and local_day >= row.trial_ends_on:
         target = "trial_ended" if trial_without_debt(db, row) else "past_due"
-        transition(db, organisation_id, target, f"trial-expired:{row.trial_ends_on.isoformat()}", reason="Trial ended")
+        transition(db, organisation_id, target, f"trial-expired:{row.trial_ends_on.isoformat()}",
+                   reason="Trial ended", occurred_at=current_time)
     elif current == "active" and row.ends_on and local_day >= row.ends_on:
         transition(db, organisation_id, "closed", f"subscription-ended:{row.ends_on.isoformat()}",
-                   reason="Subscription ended")
+                   reason="Subscription ended", occurred_at=current_time)
     created = _enqueue_due(db, row, current_time, limit)
-    return created + _process_outbox(db, organisation_id, current_time, limit)
+    return created + _process_outbox(db, organisation_id, current_time, local_day, limit)

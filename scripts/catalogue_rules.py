@@ -122,6 +122,11 @@ def main():
         engine.dispose()
 
 
+def _audit_reason(reason):
+    # Dispatch validates the trimmed reason. Preserve exact CLI spelling for replay whenever it fits.
+    return reason if len(reason) <= m.AuditEvent.reason.type.length else reason.strip()
+
+
 def _v2_command(db, actor, raw, key=None):
     """The operator CLI uses the same command, receipt and scoped audit transaction."""
     from apps.api.auth import require_role
@@ -129,6 +134,7 @@ def _v2_command(db, actor, raw, key=None):
     from apps.api.errors import require
     from apps.api.schema import require_current_schema
     from apps.api.serialization import json_value
+    from apps.api.services.audit_log import record_event
     from apps.api.settings import Settings
     from apps.api.snapshots import snapshot_hash
     from packages.contracts.schemas import Command
@@ -152,9 +158,11 @@ def _v2_command(db, actor, raw, key=None):
     result['receipt_id'] = m.uid()
     db.add(m.CommandReceipt(id=result['receipt_id'], department_id=actor.department_id, actor_id=actor.identity_id,
                             command_kind=command.kind, required_roles=allowed, key=key, payload_hash=payload_hash, result=result))
-    db.add(m.AuditEvent(department_id=actor.department_id, actor_id=actor.identity_id, action=command.kind,
-                       target_id=command.target_id or result.get('record', {}).get('id'), reason=command.payload['reason'],
-                       detail={'receipt_id': result['receipt_id'], 'payload_fields': sorted(command.payload)}, correlation_id=key))
+    # A receipt key can be longer than the audit correlation, request and trace IDs.
+    correlation = key if len(key) <= m.AuditEvent.correlation_id.type.length else result['receipt_id']
+    record_event(db, actor, command.kind, target_id=command.target_id or result.get('record', {}).get('id'),
+                 reason=_audit_reason(command.payload['reason']), correlation_id=correlation,
+                 detail={'receipt_id': result['receipt_id'], 'payload_fields': sorted(command.payload)})
     live.announce(db, actor.department_id, command.kind, command.payload, result, target_id=command.target_id)
     db.flush()
     return result
@@ -170,10 +178,13 @@ def v2(db, actor, args):
                                                             m.CommandReceipt.key == args.idempotency_key))
         if existing:
             kind = 'rule.migrate_to_catalogue' if action == 'propose' else 'rule.catalogue.' + action
-            audit = db.scalar(select(m.AuditEvent).where(m.AuditEvent.actor_id == actor.identity_id,
-                                                        m.AuditEvent.correlation_id == args.idempotency_key))
+            audit = db.scalar(select(m.AuditEvent).where(
+                m.AuditEvent.actor_id == actor.identity_id, m.AuditEvent.department_id == actor.department_id,
+                m.AuditEvent.correlation_id.in_((args.idempotency_key, existing.id)),
+                m.AuditEvent.detail['receipt_id'].as_string() == existing.id))
             require(existing.department_id == actor.department_id and existing.command_kind == kind and audit
-                    and audit.reason == args.reason and (not args.conversion or audit.target_id == args.conversion),
+                    and audit.reason in (args.reason, _audit_reason(args.reason))
+                    and (not args.conversion or audit.target_id == args.conversion),
                     'IDEMPOTENCY_CONFLICT', 'This key was used for another conversion command', 409)
             authorize_receipt(db, actor, existing)
             print(json.dumps(existing.result, default=str, indent=1) if args.json else existing.result.get('message', 'Previous command receipt returned.'))

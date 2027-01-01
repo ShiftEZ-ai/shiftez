@@ -9,6 +9,7 @@ from apps.api import models as m
 from apps.api.db import transaction
 from apps.api.errors import Problem
 from apps.api.serialization import record
+from packages.contracts.audit import AUDIT_GROUP_ACTIONS
 from packages.domain.rule_serialization import stored_definition
 from packages.domain.validation import evaluate
 from scripts.repair_rule_definitions import run
@@ -62,7 +63,18 @@ def test_repair_dry_run_append_only_history_and_idempotence(h):
     assert len(history) == len(before['definition_history']) + 1
     assert len(after['audit_events']) == len(before['audit_events']) + 1
     audit = next(row for row in after['audit_events'] if row['action'] == 'policy.repair_private_metadata')
-    assert audit['detail'] == {'rules': preview['rules']} and audit['actor_id'] == h.seed['identities']['admin']
+    assert audit['actor_id'] == h.seed['identities']['admin']
+    assert audit['department_id'] == h.seed['department_id']
+    assert audit['action'] in AUDIT_GROUP_ACTIONS['rules']
+    with transaction(h.app.state.engine) as db:
+        stored = db.get(m.AuditEvent, audit['id'])
+        assert stored.organisation_id == h.seed['organisation_id']
+        assert stored.outcome == 'success' and stored.schema_version == 1
+        assert stored.request_id == stored.trace_id == stored.correlation_id and stored.correlation_id
+    assert audit['target_id'] is None and audit['reason'] == 'Private rule metadata repair: Owner-authorized metadata cleanup'
+    assert audit['detail'] == {'rules': preview['rules']} == {'rules': [
+        {'id': rule['id'], 'from_revision': original['revision'], 'to_revision': updated['revision']}]}
+    assert 'never print this' not in str(audit)
     assert execute(h, apply=True, reason='Repeated metadata cleanup')['count'] == 0
     assert state(h) == after
 

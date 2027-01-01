@@ -19,6 +19,7 @@ from apps.api.auth import require_role  # noqa: E402
 from apps.api.db import make_engine, transaction  # noqa: E402
 from apps.api.errors import Problem, require  # noqa: E402
 from apps.api.serialization import record  # noqa: E402
+from apps.api.services.audit_log import record_event  # noqa: E402
 from apps.api.services.common import bump_inputs, history_many  # noqa: E402
 from apps.api.services.scheduling_facts import guard_goal_change  # noqa: E402
 from apps.api.settings import secret_from_env  # noqa: E402
@@ -83,9 +84,8 @@ def repair(db, actor, *, apply=False, reason=''):
         row.revision += 1
     history_many(db, actor, [('policy', row, repair_reason) for row, _ in changes])
     bump_inputs(db, actor)
-    db.add(m.AuditEvent(department_id=actor.department_id, actor_id=actor.identity_id,
-        action='policy.repair_private_metadata', target_id=None, reason=repair_reason,
-        detail={'rules': result['rules']}, correlation_id=str(uuid.uuid4())))
+    record_event(db, actor, 'policy.repair_private_metadata', reason=repair_reason,
+                 detail={'rules': result['rules']}, correlation_id=str(uuid.uuid4()))
     live.announce(db, actor.department_id, 'policy.repair_private_metadata')
     return result
 

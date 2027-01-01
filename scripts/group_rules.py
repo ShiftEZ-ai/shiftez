@@ -396,7 +396,7 @@ def run_as(db, role, department, command, correlation_id, settings):
     """One product command as a baseline system identity, with its command receipt and audit event (as the HTTP bus)."""
     from apps.api.commands import dispatch
     from apps.api.serialization import json_value
-    from apps.api.services.audit_log import event_action
+    from apps.api.services.audit_log import event_action, record_event
     from apps.api.snapshots import snapshot_hash
     from packages.contracts import schemas as s
     identity = system_identity(db, role)
@@ -409,12 +409,10 @@ def run_as(db, role, department, command, correlation_id, settings):
     receipt_id = m.uid()
     db.add(m.CommandReceipt(id=receipt_id, department_id=department.id, actor_id=identity.id, command_kind=command.kind,
                             required_roles=BASELINE[role][2], key="baseline-" + uuid.uuid4().hex, payload_hash=snapshot_hash(canonical), result=result))
-    db.add(m.AuditEvent(department_id=department.id, actor_id=identity.id,
-                        action=event_action(command.kind, result), target_id=command.target_id,
-                        reason=str(command.payload.get("reason", command.kind))[:500],
-                        detail={"receipt_id": receipt_id, "payload_fields": sorted(command.payload), "baseline": True,
-                                **({"approval": result["approval"]} if result.get("approval") else {})},
-                        correlation_id=correlation_id))
+    record_event(db, actor, event_action(command.kind, result), target_id=command.target_id,
+                 reason=str(command.payload.get("reason", command.kind))[:500], correlation_id=correlation_id,
+                 detail={"receipt_id": receipt_id, "payload_fields": sorted(command.payload), "baseline": True,
+                         **({"approval": result["approval"]} if result.get("approval") else {})})
     live.announce(db, department.id, command.kind, command.payload, result, target_id=command.target_id)
     db.flush()
     return result

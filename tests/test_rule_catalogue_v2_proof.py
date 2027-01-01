@@ -389,10 +389,15 @@ def test_bounded_deterministic_cp_sat_and_greedy_candidates_remain_equal(h, monk
     assert proof['identical']
 
 
-def test_v2_cli_commands_have_receipts_and_idempotent_retry(h, capsys):
+@pytest.mark.parametrize(('key', 'reason'), [
+    ('catalogue-v2-cli-retry-test', 'CLI department conversion review'),
+    ('k' * 128, ' ' + 'x' * 500 + ' '),
+], ids=['ordinary', 'maximum-length'])
+def test_v2_cli_commands_have_receipts_and_idempotent_retry(h, capsys, key, reason):
     from sqlalchemy import func, select
     from apps.api import models as m
     from apps.api.db import transaction
+    from apps.api.errors import Problem
     from scripts.catalogue_rules import v2
     from scripts.group_rules import actor_for
     h.policy({'kind': 'max_duties', 'maximum': 5})
@@ -403,7 +408,7 @@ def test_v2_cli_commands_have_receipts_and_idempotent_retry(h, capsys):
         plan, proof, result = v2(db, actor_for(db, 'coordinator'), args)
         assert result is None and proof['identical'] and plan['plan_hash']
         assert db.scalar(select(func.count()).select_from(m.CatalogueConversion)) == before
-    args.propose, args.reason, args.idempotency_key = True, 'CLI department conversion review', 'catalogue-v2-cli-retry-test'
+    args.propose, args.reason, args.idempotency_key = True, reason, key
     with transaction(h.app.state.engine, write=True) as db:
         _, _, first = v2(db, actor_for(db, 'coordinator'), args)
         assert first['receipt_id']
@@ -411,8 +416,20 @@ def test_v2_cli_commands_have_receipts_and_idempotent_retry(h, capsys):
         again = v2(db, actor_for(db, 'coordinator'), args)
         assert again == first
         assert db.scalar(select(func.count()).select_from(m.CatalogueConversion)) == before + 1
-        assert db.scalar(select(func.count()).select_from(m.CommandReceipt).where(m.CommandReceipt.key == args.idempotency_key)) == 1
-        assert db.scalar(select(func.count()).select_from(m.AuditEvent).where(m.AuditEvent.correlation_id == args.idempotency_key)) == 1
+        receipt = db.scalars(select(m.CommandReceipt).where(m.CommandReceipt.key == key)).one()
+        audit = db.scalars(select(m.AuditEvent).where(m.AuditEvent.action == 'rule.migrate_to_catalogue')).one()
+        assert audit.organisation_id == h.seed['organisation_id']
+        assert audit.department_id == receipt.department_id == h.seed['department_id']
+        assert audit.actor_id == receipt.actor_id == h.seed['identities']['coordinator']
+        assert audit.target_type == 'rule' and audit.target_id == first['record']['id']
+        assert audit.reason == reason.strip() and audit.outcome == 'success' and audit.schema_version == 1
+        assert audit.request_id == audit.trace_id == audit.correlation_id == (key if len(key) <= 64 else receipt.id)
+        assert receipt.id == first['receipt_id']
+        assert audit.detail == {'receipt_id': receipt.id, 'payload_fields': ['plan_hash', 'reason', 'version']}
+        args.reason += ' changed'
+        with pytest.raises(Problem) as conflict:
+            v2(db, actor_for(db, 'coordinator'), args)
+        assert conflict.value.code == 'IDEMPOTENCY_CONFLICT'
     capsys.readouterr()
 
 

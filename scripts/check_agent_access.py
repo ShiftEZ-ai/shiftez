@@ -11,7 +11,7 @@ import hashlib
 import os
 import secrets
 from dataclasses import dataclass, field
-from datetime import date
+from datetime import date, datetime
 from urllib.parse import parse_qs, urlsplit
 from uuid import UUID
 
@@ -21,6 +21,8 @@ from mcp.client.streamable_http import streamable_http_client
 
 from packages.contracts.agent_access import AGENT_PATH, EMPLOYEE_READ
 from packages.contracts.agent_tools import PROTOCOL_VERSION, TOOLS
+from packages.contracts.schemas import CalendarDuty
+from packages.domain.time import local_midnight, overlaps
 from scripts.deploy_smoke import normalize_expected_commit, validate_base_url, validate_health_payload
 
 
@@ -147,7 +149,36 @@ async def _read_schedule(config, token, transport):
             schedule = await agent.call_tool("my_schedule", {"start": config.start, "end": config.end})
             if schedule.is_error or not isinstance((schedule.structured_content or {}).get("events"), list):
                 raise AgentAccessCheckError("MCP schedule read failed")
-            return schedule.structured_content["events"]
+            return schedule.structured_content
+
+
+def _has_published_duty(config, schedule):
+    # my_schedule binds the calendar to the signed-in employee. Use its local dates, not the host's zone.
+    try:
+        person, = schedule["people"]
+        person_id = person["id"]
+        start, end = date.fromisoformat(config.start), date.fromisoformat(config.end)
+        if schedule["starts_on"] != start.isoformat() or schedule["ends_on"] != end.isoformat():
+            return False
+        lo, hi = local_midnight(start, schedule["timezone"]), local_midnight(end, schedule["timezone"])
+    except (KeyError, TypeError, ValueError, OverflowError):
+        return False
+    if not isinstance(person_id, str) or not person_id.strip() or lo >= hi:
+        return False
+    for event in schedule["events"]:
+        if not isinstance(event, dict) or event.get("kind") != "duty":
+            continue
+        try:
+            duty = CalendarDuty.model_validate(event, strict=True)
+            if duty.state != "published" or duty.person_id != person_id or not duty.shift_id.strip():
+                continue
+            a, b = datetime.fromisoformat(duty.start), datetime.fromisoformat(duty.end)
+            if a.tzinfo and b.tzinfo and a < b and overlaps(lo, hi, a, b):
+                return True
+        except (ValueError, OverflowError):
+            # Invalid events provide no evidence. Never include validation details in deployment logs.
+            continue
+    return False
 
 
 async def _check_commit(http, expected):
@@ -158,7 +189,7 @@ async def _check_commit(http, expected):
         raise AgentAccessCheckError("The agent endpoint is not on the expected commit")
 
 
-async def run(config: CheckConfig, *, transport=None, expected_commit=None):
+async def run(config: CheckConfig, *, transport=None, expected_commit=None, require_published_duty=False):
     async with httpx2.AsyncClient(base_url=config.origin, headers={"Origin": config.origin}, transport=transport,
                                   timeout=20, trust_env=False) as http:
         if expected_commit:
@@ -172,10 +203,12 @@ async def run(config: CheckConfig, *, transport=None, expected_commit=None):
         http.headers["X-CSRF-Token"] = csrf
         try:
             token = await _oauth_token(http, config)
-            events = await _read_schedule(config, token, transport)
+            schedule = await _read_schedule(config, token, transport)
             if expected_commit:
                 await _check_commit(http, expected_commit)
-            return events
+            if require_published_duty and not _has_published_duty(config, schedule):
+                raise AgentAccessCheckError("No qualifying published duty in the requested schedule")
+            return schedule["events"]
         finally:
             _check(await http.post("/auth/logout"), "Sign-out")
 
@@ -193,7 +226,7 @@ def main(argv=None):
         config = config_from_env(origin)
         expected = normalize_expected_commit(args.expected_commit)
         if not args.check_config:
-            asyncio.run(run(config, expected_commit=expected))
+            asyncio.run(run(config, expected_commit=expected, require_published_duty=True))
     except AgentAccessCheckError as exc:
         parser.error(str(exc))
     except Exception as exc:

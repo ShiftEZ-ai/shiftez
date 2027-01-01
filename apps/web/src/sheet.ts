@@ -1,4 +1,4 @@
-import {el,icon,button,formButton,desktopNotice,withIcon,armed,field,area,select,check,multiPick,popover,menuItem,empty,note,notify,announce,plural,formatDate,departmentDateTime,footerStatus,liftFooterStatus,alive,phoneQuery,labelOf,departmentToday,EMPTY_DASH,type Choice} from './dom.js';
+import {el,icon,button,formButton,popup,whenPageMounts,desktopNotice,withIcon,armed,field,area,select,check,multiPick,popover,menuItem,empty,note,notify,announce,plural,formatDate,departmentDateTime,footerStatus,liftFooterStatus,alive,phoneQuery,labelOf,departmentToday,EMPTY_DASH,type Choice} from './dom.js';
 import type {Catalogues} from './types.js';
 import {dateValue,lastDayIncluded,lastIncludedDate} from './date_picker.js';
 import {request,instant,onSessionReset,sessionChanged} from './api.js';
@@ -8,12 +8,13 @@ import {skeleton} from './loading.js';
 import {PERMISSIONS,type Conditions} from './generated.js';
 import {BULK_COLLECTIONS,TABLE_CONDITION_DEFINITIONS} from './generated_tables.js';
 import {pasteDialog,readValue,LEAVE_IMPORT_NOTE,type AddRows} from './sheet_paste.js';
+import {leaveChanges} from './leave_return.js';
 import {parseTable,toTable,joinValues} from './table_text.js';
 import {bulkContext,bulkSettings,bulkRows,canRead,nounOf,lineSelection,LAST_DAY,editAction} from './bulk.js';
 import {runBulk,openChange,switchesOff,type BulkBody} from './bulk_change.js';
 import {recordText,isStructured} from './record_text.js';
 import {openPicker} from './picker.js';
-import {popup} from './dom.js';  // what a button opens (UX › controls S4)
+import {sessionKey} from './api.js';
 
 // ---- The registry (design §3.2a): record types, their fields and related columns, from generated contracts ----
 type Spec={label:string;kind:'date'|'multi'|'scalar';how:readonly string[];required:boolean;nullable:boolean;schema:any};
@@ -547,7 +548,7 @@ const fitted=new WeakSet<HTMLElement>();
  * it is the shared collection (`dataTable`: saved views, search, Filter with As of, Group, Sort, View with the columns)
  * shown as a Sheet, plus Paste from Excel.
  */
-export function bulkEditorPage(target:HTMLElement,ctx:Context){
+export function bulkEditorPage(target:HTMLElement,ctx:Context,excel:'availability'|'rotations'|null=null){
   setSheetContext(ctx);
   // Operator screens are desktop-only (mobile-scope decision 2026-10-09): a phone-sized window shows the notice, also
   // when the window narrows after the page was drawn.
@@ -557,6 +558,12 @@ export function bulkEditorPage(target:HTMLElement,ctx:Context){
   if(phoneQuery.matches){target.append(desktopNotice('Bulk editor'));if(target.isConnected)liftFooterStatus(target);return;}
   const types=sheetTypes();
   if(!types.length){target.append(empty('No record types to edit','Record types appear here once the department has some to change.',null,'grid'));if(target.isConnected)liftFooterStatus(target);return;}
+  // A link opens one permitted list without changing the remembered record type.
+  const session=sessionKey(),address=location.hash;
+  const canAmendLeave=(key:string)=>key==='availability'&&roleOk(PERMISSIONS['availability.import']);
+  let requested=excel&&!ctx.me.support&&types.some(t=>t.key===excel)&&
+    (excel==='availability'?canAmendLeave(excel):roleOk(editAction(excel)?.roles))?excel:null;
+  if(requested)editorType=requested;
   // Opens on the type used last (this browser), else People, else the first one this person may change (SY-02).
   if(!types.some(t=>t.key===editorType)){let last='';try{last=localStorage.getItem(LAST_TYPE)||'';}catch{/* not kept */}
     // A read-only role opens on People (a list with rows), not on the first type (often empty).
@@ -589,6 +596,9 @@ export function bulkEditorPage(target:HTMLElement,ctx:Context){
     const key=editorType,e=REGISTRY[key],fields=sheetFields(key,rows),noun=nounOf(key);
     const changes=!!rows.length&&roleOk(editAction(key)?.roles)&&fields.some(f=>f.editable);
     const canPaste=changes||!!addFields(key);
+    const openPaste=()=>paste(key,changes?fields.filter(f=>f.kind!=='other'):[]);
+    const amendLeave=canAmendLeave(key)?()=>leaveChanges(stagedOf(key),run=>runBulk({
+      ...run,collection:key,noun,review:true,title:'Review leave changes',verb:'apply',onDone:()=>load()})):null;
     const definitions=(TABLE_CONDITION_DEFINITIONS as unknown as Record<string,Record<string,{value_kind:string;operand_field?:string}>>)[key]||{};
     const isPermissions=key==='eligibilities'&&!!e.status?.options?.length;
     const statusOptions=isPermissions?e.status!.options:[],statusLabels=statusOptions.map(o=>o.label);
@@ -649,10 +659,18 @@ export function bulkEditorPage(target:HTMLElement,ctx:Context){
       controls:[typeButton()],
       // Structured columns (who / where, rule lines, details) are neither typed nor pasted: their own editors change them.
       // Changing rows matches them, so it needs some; adding rows does not.
-      actions:canPaste?[withIcon(formButton('Paste from Excel',()=>paste(key,changes?fields.filter(f=>f.kind!=='other'):[]),'secondary small'),'clipboard')]:[],
+      actions:canPaste?[withIcon(formButton('Paste from Excel',openPaste,'secondary small'),'clipboard'),
+        ...(amendLeave?[formButton('Leave changes from Excel',amendLeave,'secondary small')]:[])]:[],
       empty:[`No ${noun[1]} yet`,'']});
     host.replaceChildren(table!.root);
     if(host.isConnected)liftFooterStatus(host);
+    if(requested===key&&canPaste){
+      const open=requested==='availability'?amendLeave:openPaste;
+      requested=null;
+      whenPageMounts(table!.root,()=>{
+        if(session===sessionKey()&&location.hash===address&&editorType===key&&!phoneQuery.matches)open?.();
+      });
+    }
   }
   /** Record type (artboard B1): the registry's types grouped, each with its count, in the shared picker (picker.ts). */
   function typeButton(){

@@ -1,8 +1,7 @@
-import { useEffect, useState } from "react";
-import { getSessionSignal } from "../../core/api/client";
+import { useState } from "react";
 import type { Session } from "../../core/auth/session";
 import { t } from "../../core/i18n";
-import { listenForChanges } from "../../core/live/events";
+import { useAccessExpired } from "../../core/live/events";
 import { Button, Dialog } from "../../ui/primitives";
 import { canExportRota, canUseWorkingCopy, RotaReport } from "./RotaReport";
 import { WorkbookReturn } from "./WorkbookReturn";
@@ -16,19 +15,7 @@ export function ExcelTools({ session }: { session: Session }) {
 function ScopedTools({ session }: { session: Session }) {
   const [exportOpen, setExportOpen] = useState(false);
   const [returnOpen, setReturnOpen] = useState(false);
-  const [expired, setExpired] = useState(false);
-  useEffect(() => {
-    const expire = () => setExpired(true);
-    const signal = getSessionSignal();
-    signal.addEventListener("abort", expire);
-    const stop = listenForChanges(changes => {
-      if (changes?.some(change => change.scope === "access")) expire();
-    }, expire);
-    return () => {
-      signal.removeEventListener("abort", expire);
-      stop();
-    };
-  }, []);
+  const expired = useAccessExpired();
 
   if (expired) return <p role="alert">{t("excelAccessChanged")}</p>;
   return <>

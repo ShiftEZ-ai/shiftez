@@ -1,4 +1,5 @@
 import { createContext, createElement, useContext, useEffect, useState, type ReactNode } from 'react'
+import { ROLE_NAMES } from '../../contracts/types'
 import type { ApiPath, UiPreferenceInput } from '../../contracts/openapi'
 import { request, clearSession, getLatestSessionId, getSessionSignal, switchSession } from '../api/client'
 
@@ -9,6 +10,7 @@ export type Session = {
   orgId: string
   deptId?: string
   capabilities: Capability[]
+  roles?: (typeof ROLE_NAMES)[number][]
   billingOnly?: boolean
   supportMode?: boolean
   displayName?: string
@@ -30,6 +32,7 @@ export function normalizeSession(payload: unknown): Session {
   const value = payload && typeof payload === 'object' ? payload as SessionPayload : {}
   const organisation = value.organisation ?? value.organization
   const department = value.department
+  const roles = value.roles
   const capabilities = value.permissions ?? value.capabilities
   const support = value.support && typeof value.support === 'object' ? value.support as SessionPayload : undefined
   const id = stringValue(value.user_id) ?? stringValue(value.userId) ?? stringValue(value.identity_id) ?? stringValue(value.id) ?? ''
@@ -40,6 +43,7 @@ export function normalizeSession(payload: unknown): Session {
     personId: stringValue(value.person_id) ?? stringValue(value.personId),
     orgId,
     deptId,
+    roles: Array.isArray(roles) ? ROLE_NAMES.filter(role => roles.includes(role)) : [],
     capabilities: Array.isArray(capabilities) ? capabilities.filter((item): item is string => typeof item === 'string') : [],
     billingOnly: Boolean(value.billing_only ?? value.billingOnly),
     supportMode: Boolean(value.support_mode ?? value.supportMode ?? support?.active ?? support?.expires_at),
@@ -94,13 +98,28 @@ export async function switchUiPreference(preference: UiPreferenceInput['ui']) {
   })
 }
 
-export async function switchToClassic(destination?: { id: string; day: string; changes: boolean } | { swapId: string }) {
+const classicImports = {
+  requests: '/#requests?import=excel',
+  availability: '/#system/bulk?list=availability&import=excel',
+  rotations: '/#system/bulk?list=rotations&import=excel',
+  bulk: '/#system/bulk',
+} as const
+export type ClassicImport = keyof typeof classicImports
+
+type ClassicDestination = { id: string; day: string; changes: boolean } | { swapId: string } | { excel: ClassicImport }
+
+function classicUrl(destination?: ClassicDestination) {
+  if (!destination) return '/'
+  if ('excel' in destination) return classicImports[destination.excel]
+  if ('swapId' in destination) return `/#requests?open=${encodeURIComponent(destination.swapId)}`
+  return `/#schedule/week/${encodeURIComponent(destination.day)}?edit=none&source=${encodeURIComponent(destination.id)}${destination.changes ? '&panel=changes' : ''}`
+}
+
+export async function switchToClassic(destination?: ClassicDestination) {
   const session = getSessionSignal()
   await switchUiPreference('v1')
   if (session.aborted) return
-  const url = !destination ? '/' : 'swapId' in destination
-    ? `/#requests?open=${encodeURIComponent(destination.swapId)}`
-    : `/#schedule/week/${encodeURIComponent(destination.day)}?edit=none&source=${encodeURIComponent(destination.id)}${destination.changes ? '&panel=changes' : ''}`
+  const url = classicUrl(destination)
   // At the feature-flagged root, a hash-only navigation would keep the v2 shell alive.
   if (window.location.pathname === '/') {
     window.history.replaceState(null, '', url)

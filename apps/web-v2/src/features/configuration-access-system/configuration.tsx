@@ -5,6 +5,7 @@ import { scopedKey } from '../../core/query/client';
 import { pushToast } from '../../core/ui/toast';
 import { Bdi, UnsavedGuard } from '../../ui/clinical';
 import { Button, Input, StatusBadge, ToastTray } from '../../ui/primitives';
+import { ExcelImport } from '../../ui/shared/ExcelImport';
 import { CollectionPage } from '../../ui/shared/CollectionPage';
 import { DataTable } from '../../ui/shared/DataTable';
 import { DetailsPanel } from '../../ui/shared/RecordDetail';
@@ -187,9 +188,12 @@ export function SettingsSection({
       <CollectionPage
         title={descriptor.label}
         actions={
-          <StatusBadge status={writable ? 'info' : 'neutral'}>
-            {writable ? 'Editable' : 'Read only'}
-          </StatusBadge>
+          <>
+            {descriptor.kind === 'board' && <ExcelImport area="rotations" dirty={dirty} />}
+            <StatusBadge status={writable ? 'info' : 'neutral'}>
+              {writable ? 'Editable' : 'Read only'}
+            </StatusBadge>
+          </>
         }
       >
         {query.isLoading ? <p role="status">Loading settings…</p> : null}
@@ -362,15 +366,18 @@ export function CollectionCatalogue({
         />
       }
       actions={
-        <Button
-          onClick={() => {
-            openCreate();
-          }}
-          disabled={!canCreate}
-          disabledWhy="You do not have permission to create records"
-        >
-          New {descriptor.singular}
-        </Button>
+        <>
+          {descriptor.kind === 'rotations' && <ExcelImport area="rotations" />}
+          <Button
+            onClick={() => {
+              openCreate();
+            }}
+            disabled={!canCreate}
+            disabledWhy="You do not have permission to create records"
+          >
+            New {descriptor.singular}
+          </Button>
+        </>
       }
     >
       {query.isLoading ? <p role="status">Loading records…</p> : null}

@@ -39,7 +39,7 @@ from . import reviews, swaps, schedule
 from .planning_preparation import command_compute, command_evaluate, command_id, command_time
 from .planning_groups import may_edit, require_change_authority
 from .rule_masks import rule_masks
-from .series_selection import select_following
+from .series_selection import clear_omissions, select_following
 from .wishes import SETTLED, require_no_override_overlap
 
 MANUAL_PLACEMENT_BLOCKERS = frozenset({'PERSON_INACTIVE', 'UNAVAILABLE', 'EXTERNAL_ROTATION', 'RESTRICTION'})
@@ -2564,6 +2564,16 @@ def clear_shift_participants(db, ids):
         input_changes.bulk_delete(db, m.Assignment, m.Assignment.shift_id.in_(chunk))
 
 
+def remove_selected_shifts(db, workspace, rows):
+    removed = defaultdict(list)
+    for row in rows.values():
+        if row.series_id and row.occurrence_on:
+            removed[row.series_id].append(row.occurrence_on)
+    for series_id, days in removed.items():
+        clear_omissions(workspace, series_id, days, manual=True)
+    remove_shifts(db, rows)
+
+
 def remove_shifts(db, ids):
     clear_shift_participants(db, ids)
     for chunk in chunks(sorted(set(ids))):
@@ -3014,12 +3024,13 @@ def create_workspace(db, actor, command, settings, *, trial=False):
         require(series.active, 'SERIES_INACTIVE', 'Choose active recurring templates')
         definition = stored_series_definition(series.definition)
         start, end = max(workspace.starts_on, series.starts_on), min(workspace.ends_on, series.ends_on or workspace.ends_on)
-        occurrences = series_occurrences(template_data, series, definition, start, end)
+        omissions = {}
+        occurrences = series_occurrences(template_data, series, definition, start, end, omissions=omissions)
         if fault := series_left_out(db, actor, series, definition, occurrences):
             left_out.append(fault)
             continue
         select_following(selection, series, definition, workspace.starts_on, workspace.ends_on,
-                         has_sessions=bool(occurrences))
+                         omissions=omissions, materialised=[row['occurrence_on'] for row in occurrences])
         for occurrence in occurrences:
             row = materialise_occurrence(db, actor, workspace, series, definition, occurrence, template_data, batch=batch)
             row.series_revision = series.revision
@@ -3969,7 +3980,7 @@ def shift_action(db, actor, command):
     require(value.action == 'unlock' or not any(row.locked for row in rows.values()),
             'ASSIGNMENT_LOCKED', 'Unlock before changing a locked session', 409)
     if value.action == 'remove':
-        remove_shifts(db, rows)
+        remove_selected_shifts(db, workspace, rows)
         return changed(db, actor, workspace, before, value.reason)
     released = {sid for sid, _ in unavailable if sid in rows}
     if value.action == 'release_unavailable':
@@ -4800,7 +4811,8 @@ def redo(db, actor, command):
                    defer_assignments=bool(db.info.get('_assignment_reply')))
 
 
-def series_occurrences(snapshot, series, definition, start, end, *, time_issues=None, invalid_choice_dates=None):
+def series_occurrences(snapshot, series, definition, start, end, *, time_issues=None, invalid_choice_dates=None,
+                       omissions=None):
     """Date-set openings filter templates through the same calendar evaluator as validation."""
     from .time_resolution import require_series_times
     if start >= end:
@@ -4811,7 +4823,7 @@ def series_occurrences(snapshot, series, definition, start, end, *, time_issues=
     try:
         occurrences = expand_dated(definition, start, end, issues, invalid_choice_dates=invalid_choice_dates)
         usable = usable_occurrences(snapshot, series.location_id, series.assignment_type_id, definition,
-                                    occurrences, issues, invalid_dates)
+                                    occurrences, issues, invalid_dates, omissions=omissions)
         issues.sort(key=lambda issue: (issue['occurrence_on'], issue['field'] == 'end'))
         if time_issues is None:
             from .series_conflicts import duration_reasons
@@ -4895,16 +4907,17 @@ def expand_series(db, actor, command):
         require(all(r.occurrence_on is not None and r.series_revision is not None for r in previous),
                 "SERIES_LINEAGE_UNKNOWN", "Legacy instances have unknown template provenance. Edit them individually; do not infer occurrence identities.", 409)
         require(all(r.series_revision == series.revision for r in previous)
-                and all(rev == series.revision for rev in selection.get(series.id, {}).values()),
+                and all(rev == series.revision for rev in selection.get(series.id, {}).get('revisions', {}).values()),
                 "SERIES_CHANGED", "The template changed. Use the reviewed following-occurrence update instead of duplicating old instances.", 409)
         existing = {r.occurrence_on for r in previous}
-        occurrences = [row for row in series_occurrences(template_data, series, definition, start, end)
-                       if row['occurrence_on'] not in existing]
+        omissions = {}
+        planned = series_occurrences(template_data, series, definition, start, end, omissions=omissions)
+        occurrences = [row for row in planned if row['occurrence_on'] not in existing]
         if fault := series_left_out(db, actor, series, definition, occurrences):
             left_out.append(fault)
             continue
         select_following(selection, series, definition, workspace.starts_on, workspace.ends_on,
-                         has_sessions=bool(previous or occurrences))
+                         omissions=omissions, materialised=existing.union(row['occurrence_on'] for row in occurrences))
         for occurrence in occurrences:
             day = occurrence['occurrence_on']
             row = materialise_occurrence(db, actor, workspace, series, definition, occurrence, template_data, batch=batch)
@@ -4988,13 +5001,15 @@ def reconcile_series(db, actor, command):
     definition = stored_series_definition(series.definition)
     start, end = max(value.from_on, series.starts_on), min(workspace.ends_on, series.ends_on or workspace.ends_on)
     template_data = snapshots.take_precondition(db, workspace).get('data') or domain_snapshot(db, workspace)
-    occurrences = series_occurrences(template_data, series, definition, start, end) if series.active else []
+    omissions = {}
+    occurrences = (series_occurrences(template_data, series, definition, start, end, omissions=omissions)
+                   if series.active else [])
     planned = {row['occurrence_on']: row for row in occurrences}
     # Refuse ambiguity even if a future recurrence definition permits >1 per day.
     require(len(planned) == len(occurrences), "SERIES_AMBIGUOUS", "An occurrence date must have one unambiguous session", 409)
     selection = dict(workspace.series_selection or {})
     select_following(selection, series, definition, value.from_on, workspace.ends_on,
-                     has_sessions=bool(selected or planned))
+                     omissions=omissions, materialised=planned, replacing=selected)
     selection_changed = selection != (workspace.series_selection or {})
     if selection_changed:
         workspace.series_selection = selection

@@ -1,13 +1,16 @@
 """The draft remembers reviewed templates even when the calendar suppressed every session."""
 from datetime import date
+from types import SimpleNamespace
 
 import pytest
 
 from apps.api import models as m
 from apps.api.db import transaction
-from apps.api.services.series_selection import selected_revision
+from apps.api.services.planning import series_occurrences
+from apps.api.services.series_selection import clear_omissions, omitted_by, select_following, selected_revision
 from apps.api.snapshots import domain_snapshot
-from .test_date_set_calendars import date_set, opening
+from packages.contracts.schemas import SeriesDefinition
+from .test_date_set_calendars import _explicit_override_snapshot, _opening_calendar, date_set, opening
 from .test_resources_calendars import update
 from .test_series_left_out import expand
 from .test_series_reconciliation import REASON, amend_template, reconcile, template
@@ -22,10 +25,67 @@ def history(h, w, action):
     return h.command('coordinator', 'workspace.' + action, {'reason': REASON}, w['id'], w['revision'])['workspace']
 
 
+def test_competing_closures_and_explicit_overrides_have_no_single_set_proof():
+    fixture = _explicit_override_snapshot(service_calendar='clinic')
+    data, series = fixture['snapshot'], fixture['series']
+    definition = SeriesDefinition(timezone='Etc/GMT-2', anchor='2026-10-04', service_ids=series.service_ids,
+        days=[{'weekday': 6, 'start_time': '08:00', 'end_time': '12:00'}])
+    data['date_sets'] = {'holiday': {'name': 'Dates', 'entries': [
+        {'id': 'entry', 'name': 'Holiday', 'first_day': '2026-10-04', 'last_day': '2026-10-04'}]}}
+    data['department']['operating_calendar_id'] = 'department'
+    for key in ('clinic', 'department'):
+        calendar = _opening_calendar(key)
+        calendar['definition']['date_set_rules'] = [{'date_set_id': 'holiday', 'windows': []}]
+        data['operating_calendars'][key] = calendar
+    for override in (False, True):
+        if override:
+            data['department']['operating_calendar_id'] = None
+            data['operating_calendars']['clinic']['definition']['overrides'] = [{'on': '2026-10-04', 'windows': []}]
+        proof = {}
+        assert series_occurrences(data, series, definition, date(2026, 10, 4), date(2026, 10, 5),
+                                  omissions=proof) == []
+        assert proof == {}
+
+
+def test_later_rule_cannot_claim_a_missing_session_or_reuse_consumed_proof():
+    series = SimpleNamespace(id='series', revision=1)
+    day, end = date(2026, 10, 4), date(2026, 10, 5)
+    selection = {}
+    workspace = SimpleNamespace(series_selection=selection)
+    data = {'workspace': {'status': 'draft', 'starts_on': day.isoformat(), 'ends_on': end.isoformat()},
+            '_series_selection': selection}
+    for source in ('original', 'another'):
+        select_following(selection, series, None, day, end, omissions={day.isoformat(): [source, 'clinic']},
+                         materialised=[])
+        assert omitted_by(data, vars(series), day, source, calendar_id='clinic') == (source == 'original')
+        if source == 'original':
+            clear_omissions(workspace, series.id, [day])
+            after = {**data, '_series_selection': workspace.series_selection}
+            assert not omitted_by(after, vars(series), day, source, calendar_id='clinic')
+            assert omitted_by(data, vars(series), day, source, calendar_id='clinic')
+
+
+def test_cached_snapshot_sees_selection_only_edit(h):
+    series = template(h, days=(6,))
+    opening(h, date_set(h))
+    w = expand(h, h.workspace(), series)['workspace']
+    with transaction(h.app.state.engine, write=True) as db:
+        workspace = db.get(m.Workspace, w['id'])
+        saved, workspace.series_selection = workspace.series_selection, {}
+        sources = {}
+        before = domain_snapshot(db, workspace, edit_sources=sources)
+        workspace.series_selection = saved
+        reused = domain_snapshot(db, workspace, edit_sources=sources)
+        fresh = domain_snapshot(db, workspace)
+        assert before['_series_selection'] == {}
+        assert reused['_series_selection'] == fresh['_series_selection'] == saved
+        assert selected_revision(reused, series['id'], date(2026, 10, 4)) == series['revision']
+
+
 def test_create_remembers_only_requested_series_across_calendar_refresh(h):
     chosen, other = template(h, days=(6,)), template(h, days=(0,))
     holiday = date_set(h, last='2026-10-05')
-    opening(h, holiday)
+    calendar = opening(h, holiday)
     made = h.command('coordinator', 'workspace.create', {'name': 'Closed dates', 'starts_on': '2026-10-04',
         'ends_on': '2026-10-11', 'series_ids': [chosen['id'], chosen['id']]})
     w = made['workspace']
@@ -34,6 +94,13 @@ def test_create_remembers_only_requested_series_across_calendar_refresh(h):
     assert set(data['_series_selection']) == {chosen['id']}
     assert selected_revision(data, chosen['id'], date(2026, 10, 4)) == chosen['revision']
     assert selected_revision(data, other['id'], date(2026, 10, 5)) is None
+    day = date(2026, 10, 4)
+    assert omitted_by(data, chosen, day, holiday['id'], calendar_id=calendar['id'])
+    assert not omitted_by(data, chosen, day, holiday['id'])
+    assert not omitted_by(data, chosen, day, holiday['id'], calendar_id='another')
+    assert not omitted_by(data, chosen, day, 'another', calendar_id=calendar['id'])
+    assert not omitted_by(data, {**chosen, 'revision': chosen['revision'] + 1}, day,
+                          holiday['id'], calendar_id=calendar['id'])
     update(h, 'date_sets', holiday, entries=[])
     refreshed = h.refresh_draft_baseline(w)
     assert snapshot(h, refreshed)['_series_selection'] == data['_series_selection']
@@ -41,6 +108,23 @@ def test_create_remembers_only_requested_series_across_calendar_refresh(h):
     assert result['created_count'] == 1
     row, = h.detail(result['workspace'])['shifts']
     assert (row['series_id'], row['occurrence_on']) == (chosen['id'], '2026-10-04')
+    assert not omitted_by(snapshot(h, result['workspace']), chosen, day, holiday['id'], calendar_id=calendar['id'])
+
+
+def test_manual_removal_cannot_turn_into_opening_proof_on_refresh(h):
+    series = template(h, days=(6, 0))
+    holiday = date_set(h, first='2026-10-05', last='2026-10-05')
+    calendar = opening(h, holiday)
+    w = expand(h, h.workspace(), series)['workspace']
+    row, = h.detail(w)['shifts']
+    removed = h.command('coordinator', 'shift.action', {'workspace_id': w['id'], 'shift_ids': [row['id']],
+        'action': 'remove', 'reason': REASON}, revision=w['revision'])['workspace']
+    update(h, 'date_sets', holiday, entries=[dict(holiday['entries'][0], first_day='2026-10-04')])
+    refreshed = h.refresh_draft_baseline(removed)
+    assert expand(h, refreshed, series, status=409)['error']['code'] == 'NO_NEW_OCCURRENCES'
+    data = snapshot(h, refreshed)
+    assert not omitted_by(data, series, date(2026, 10, 4), holiday['id'], calendar_id=calendar['id'])
+    assert omitted_by(data, series, date(2026, 10, 5), holiday['id'], calendar_id=calendar['id'])
 
 
 def test_empty_expansion_is_a_single_undoable_edit_and_rejects_stale_revisions(h):
@@ -96,13 +180,14 @@ def test_last_session_removed_and_restored_without_changing_another_series(h):
     w = expand(h, h.workspace(), chosen, other)['workspace']
     first, untouched = h.detail(w)['shifts']
     holiday = date_set(h)
-    opening(h, holiday)
+    calendar = opening(h, holiday)
     refreshed = h.refresh_draft_baseline(w)
     removed = reconcile(h, refreshed, chosen, from_on='2026-10-04')
     assert removed['removed_count'] == 1
     w = removed['workspace']
     assert h.detail(w)['shifts'] == [untouched]
     assert selected_revision(snapshot(h, w), chosen['id'], date(2026, 10, 4)) == chosen['revision']
+    assert omitted_by(snapshot(h, w), chosen, date(2026, 10, 4), holiday['id'], calendar_id=calendar['id'])
     moved = dict(holiday['entries'][0], first_day='2026-10-09', last_day='2026-10-09')
     update(h, 'date_sets', holiday, entries=[moved])
     restored = reconcile(h, h.refresh_draft_baseline(w), chosen, from_on='2026-10-04')

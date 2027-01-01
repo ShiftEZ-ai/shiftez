@@ -2261,6 +2261,14 @@ def has_overtime_offers(snapshot):
     return False
 
 
+def _refresh_workspace(result, workspace):
+    result['workspace'] = record(workspace, exclude=('validation', 'review_snapshot'))
+    if workspace.status == 'draft':
+        result['_series_selection'] = json_value(workspace.series_selection)
+    else:
+        result.pop('_series_selection', None)
+
+
 def _snapshot_context(db, workspace, *, operational=False, policy_overrides=None, fact_overrides=None,
                       current_scheduling=False, current_safety=False,
                       mandatory_rules=True, current_mandatory=False, current_openings=False,
@@ -2432,11 +2440,9 @@ def _snapshot_context(db, workspace, *, operational=False, policy_overrides=None
     if current_safety:
         # Also a department that did not exist yet when the rota was published: people can have a duty there now.
         department_ids = snapshot_department_ids(db, org.id)
-    result.update({"workspace": record(workspace, exclude=("validation", "review_snapshot")), "department": record(department),
-                   "operational": operational,
+    _refresh_workspace(result, workspace)
+    result.update({"department": record(department), "operational": operational,
                    "quota_policy_limit": quota_policy_limit()})
-    if workspace.status == 'draft':
-        result['_series_selection'] = json_value(workspace.series_selection)
     from .workspace_baselines import CAPTURED_GENERATION_STATES, frozen_department_settings, workspace_generation_defaults
     department_settings = result['department']
     if baseline is not None:
@@ -2781,7 +2787,7 @@ def _edit_snapshot_context(db, workspace, sources, options, own_shifts=None):
     if held is not None and held[0] == key:
         cached_result, cached_settings = held[1]
         result = DomainSnapshot(_baseline_inputs_view(cached_result), read_quality=dict(cached_result.read_quality))
-        result['workspace'] = record(workspace, exclude=('validation', 'review_snapshot'))
+        _refresh_workspace(result, workspace)
         return result, dict(cached_settings), *held[2]
     result, department_settings, *context = _snapshot_context(
         db, workspace, **{**options, 'shared_inputs': sources['shared_inputs']},

@@ -1214,13 +1214,90 @@ console.log(JSON.stringify({out,replay,control}));
     assert got['control'] == [True, {'rev': 5, 'label': 'Clinic A', 'flags': 0, 'current': True}, 0]
 
 
-def test_marked_reply_invalidates_fix_lists_and_a_late_read_cannot_restore_them(client_modules):
+def fix_list_reads(client_modules):
     source = (client_modules / 'app.js').read_text(encoding='utf-8')
-    freshness = ''.join(cut(source, rf'\n(const {name} ?=.*?;)\n(?=const )') + '\n' for name in ('fixInputs', 'freshFix', 'readFix'))
-    run(client_modules, ''.join(app_fn(source, name) for name in ('forgetDraftFixes', 'applyFixReply', 'fixListFor')) + freshness + r"""
-const me={organisation:{input_revision:1}};
-const {readFixList,forgetFixList,lastFixList,heldFixList,fixSummaryOf,fixDeltaOf,deltaWords}=await mod('fix_list.js');
-const fixCache=new Map(),fixReading=new Map(),fixKey=String,settleDone=()=>{},fixPanelRota='w';
+    names = ('fixCache', 'fixInputs', 'freshFix', 'readFix', 'fixKey', 'fixReading')
+    reads = ''.join(cut(source, rf'\n(const {name} = [^\n]*;)\n') + '\n' for name in names)
+    return reads + ''.join(app_fn(source, name) for name in ('forgetDraftFixes', 'applyFixReply', 'fixListFor', 'settleDone')) + r"""
+const me={organisation:{input_revision:1}},fixFocus=null,fixPanelRota='w';
+const {readFixList,forgetFixList,lastFixList,heldFixList,fixSummaryOf,fixDeltaOf,deltaWords,applyFixDelta,agrees}=await mod('fix_list.js');
+"""
+
+
+def test_overtaken_fix_list_read_cannot_cache_another_revision(client_modules):
+    run(client_modules, fix_list_reads(client_modules) + r"""
+const summary={must:0,could:0,checked_at:'2026-10-08T10:00:00Z'};
+const result=(fingerprint,revision=7)=>json({workspace_id:'w',revision,causes:[],summary,fingerprint});
+const draft=revision=>({workspace:{id:'w',revision,validation_current:true,validation:{fingerprint:'prior'}}});
+async function race(data,{detach=false,delayedRevision=7}={}){
+  const started=hold(),delayed=hold();
+  let reads=0;
+  globalThis.fetch=async path=>{
+    assert.match(path,/workspaces\/w\/fix-list\?view=lean$/);
+    if(++reads===1){started.send();return delayed.promise;}
+    return result('fresh');
+  };
+  assert.equal(lastFixList('w'),null);
+  const pending=fixListFor('w',data);
+  await started.promise;
+  const original=fixReading.get('w');
+  assert.ok(original);
+  if(detach)forgetFixList('w',6);
+  api.readAfresh();
+  const winner=await readFix('w');
+  assert.equal(fixReading.get('w'),original);
+  assert.equal(winner.revision,7);
+  delayed.send(result('prior',delayedRevision));
+  if(data?.workspace.revision===6&&!detach)await assert.rejects(pending,/Fix list changed/);
+  else assert.equal(await pending,winner);
+  assert.equal(lastFixList('w'),winner);
+  assert.equal(fixReading.size,0);
+  if(data?.workspace.revision===6)assert.equal(fixCache.size,0);
+  else {
+    assert.equal(fixCache.get('w').list,winner);
+    assert.equal(await fixListFor('w',data),winner);
+  }
+  assert.equal(reads,2);
+  forgetDraftFixes('w');
+}
+let fixDraws=0;
+await race(draft(6));
+await race(draft(6),{delayedRevision:6}); // Even a matching late response cannot make the winner fit.
+await race(draft(7)); // A fresh check supersedes the old fingerprint on the same draft.
+await race(null);
+await race(draft(6),{detach:true}); // Detached callers still receive the newer list without caching it as revision 6.
+""")
+
+
+def test_replayed_fix_patch_cannot_use_a_newer_drafts_cache_key(client_modules):
+    run(client_modules, fix_list_reads(client_modules) + r"""
+const scheduleCache={drafts:new Map()};
+let fixDraws=0;
+const summary={must:0,could:0,checked_at:'2026-10-08T10:00:00Z'};
+const prior={revision:6,fingerprint:'before',checked_at:summary.checked_at};
+globalThis.fetch=async()=>json({workspace_id:'w',...prior,causes:[],summary});
+const reply={workspace:{id:'w',revision:7},fix_list_delta:{base:prior,summary,fingerprint:'after',
+  changed:[],cleared:[],new:[],lean_patch:{rows:[],patches:{},causes:[]}}};
+for(const revision of [8,7]){
+  await fixListFor('w',{workspace:{id:'w',revision:6}});
+  const draft={workspace:{id:'w',revision}};
+  scheduleCache.drafts.set('w',draft);
+  applyFixReply(reply);
+  if(revision===8){
+    assert.equal(fixCache.size,0);
+    assert.equal(lastFixList('w'),null);
+  }else{
+    const next=await fixListFor('w',draft);
+    assert.equal(next.revision,7);
+    assert.equal(next.fingerprint,'after');
+    assert.equal(lastFixList('w'),next);
+  }
+}
+""")
+
+
+def test_marked_reply_invalidates_fix_lists_and_a_late_read_cannot_restore_them(client_modules):
+    run(client_modules, fix_list_reads(client_modules) + r"""
 let fixDraws=0,reads=0;
 const older=hold(),started=hold(),summary={must:1,could:0,checked_at:'earlier'};
 const result=revision=>json({workspace_id:'w',revision,causes:[],summary});

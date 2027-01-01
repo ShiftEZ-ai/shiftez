@@ -8331,6 +8331,9 @@ function applyFixReply(r:Row|null|undefined){
   const was=fixCache.get(id)?.list||lastFixList(id);
   // The first lean read may still be in flight, with no list to patch yet.
   if(!was||!d?.complete){forgetDraftFixes(id,rev);return;}
+  // patchDraft leaves a newer draft intact when an older edit receipt is replayed.
+  const patched=scheduleCache.drafts.get(id)?.workspace;
+  if(patched&&patched.revision!==rev){forgetDraftFixes(id,rev);return;}
   const inputs=fixInputs.get(was),replyInputs=r?.delta?.current_input_revision;
   const inputsStale=inputs!==undefined&&((typeof replyInputs==='number'&&inputs<replyInputs)
     ||(typeof inputsNow==='function'&&inputs<inputsNow()));
@@ -8355,7 +8358,6 @@ function applyFixReply(r:Row|null|undefined){
   // maintenance (one source): keyed exactly as fixListFor and heldFixSummary key the draft this reply patched (rota-saved's
   // patchDraft ran first), so the footer, its popover and the panel all read this list; a complete check that lands
   // later has another stamp, so it is read, never taken for this edit's list.
-  const patched=scheduleCache.drafts.get(id)?.workspace;
   fixReading.delete(id);
   fixCache.set(id,{key:patched?fixKey(patched.revision,patched.validation as Row|undefined)
     :fixKey((r as Row)?.workspace?.revision,((r as Row)?.validation||(r as Row)?.workspace?.validation) as Row|undefined),list:now});
@@ -8526,12 +8528,14 @@ const fixReading=new Map<string,{key:string;inputs:number;read:Promise<FixList>}
 async function fixListFor(id:string,data:WorkspaceData|null,force=false):Promise<FixList>{
   // The rota's revision and its check's stamp (evaluated_at, and `scope` while only an edit's sessions were checked): the
   // complete check landing changes it; an edit's own revision is the delta's (never the client's checking flag).
-  const key=fixKey(data?.workspace.revision,data?.workspace.validation as Row|undefined);
+  const revision=data?.workspace.revision,key=fixKey(revision,data?.workspace.validation as Row|undefined);
   const now=fixCache.get(id),inputs=inputsNow();if(now?.key===key&&!force&&freshFix(now.list))return now.list;
   // Two draws asking at once share one read (the capture saw the second send an ETag the first had replaced).
   const pending=fixReading.get(id);if(pending?.key===key&&pending.inputs>=inputs&&!force)return pending.read;
   const read=readFix(id,data?.workspace).then(l=>{
     if(fixReading.get(id)?.read!==read)return freshFix(fixCache.get(id)?.list)||l;
+    // A detached read can hand its caller the newer list, but the key still names the original draft.
+    if(revision!=null&&l.revision!==revision)return l;
     fixCache.set(id,{key,list:l});settleDone(id,l);return l;})
     .finally(()=>{if(fixReading.get(id)?.read===read)fixReading.delete(id);});
   fixReading.set(id,{key,inputs,read});return read;

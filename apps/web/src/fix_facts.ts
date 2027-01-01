@@ -234,16 +234,16 @@ const fitsDraft=(l:FixList,w?:Row|null,pageList?:FixList)=>(!w?.id||l.workspace_
  *  they get the newer list already held, else it is read again. A rota that keeps changing stops after `again` reads. */
 export const readFixList=(id:string,group?:string|null,w?:Row|null,again=3):Promise<FixList>=>{
   const path=fixPath(id,group),slot:FixSlot=held.get(id)||{issued:0,accepted:0};
-  const order=group?0:++slot.issued;
+  const order=group?0:++slot.issued,revision=w?.revision;
   if(!group)held.set(id,slot);
   return get<FixListLean>(path+'view=lean').then(lean=>{
     if(!group&&slot!==held.get(id)){const now=held.get(id)?.list;if(now)return now;if(again>0)return readFixList(id,group,w,again-1);throw new Error(CHANGED);}
     // A later read or exact edit can finish first, even with the same revision and counts.
-    if(!group&&slot.list&&order<slot.accepted)return slot.list;
-    const l=hydrateLeanFixList(id,group,lean);
+    const winner=!group&&order<slot.accepted&&slot.list;
+    const l=winner||hydrateLeanFixList(id,group,lean);
     // A fresh read can legitimately supersede an earlier check of this revision.
-    if(l.workspace_id!==id||w?.revision!=null&&l.revision!==w.revision)throw new Error(CHANGED);
-    if(!group){slot.list=l;slot.accepted=order;}return l;});
+    if(l.workspace_id!==id||revision!=null&&l.revision!==revision)throw new Error(CHANGED);
+    if(!group&&!winner){slot.list=l;slot.accepted=order;}return l;});
 };
 /** The Fix list this page last read for the rota, while it is still the check `s` describes (F-10: the footer popover
  *  opens on it at once instead of reading it again). */

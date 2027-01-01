@@ -9,7 +9,7 @@ from sqlalchemy.orm import Session
 
 from apps.api import models as m
 from apps.api.auth import Actor
-from apps.api.db import bind_organisation
+from apps.api.db import OrganisationContextError, bind_organisation
 from apps.api.errors import Problem
 from apps.api.services import organisation_export as recovery
 from apps.api.settings import Settings, env_alias_names
@@ -35,14 +35,15 @@ def _actor(h, *, organisation=None, department=None, role="operator"):
                  organisation or h.seed["organisation_id"], "Synthetic", frozenset({role}), None, m.uid())
 
 
-def _source(engine, actor, settings):
+def _source(engine, actor, settings, *, operator=None):
     # Model a lost tenant with a rollback. Its pre-existing platform identity
     # and the neighbouring organisation remain live throughout the drill.
     with Session(engine) as db:
         bind_organisation(db, actor.organisation_id)
         db.add(m.Organisation(id=actor.organisation_id, name="Recovered"))
         db.flush()
-        db.add(m.Department(id=actor.department_id, organisation_id=actor.organisation_id, name="Clinic"))
+        db.add(m.Department(id=actor.department_id, organisation_id=actor.organisation_id, name="Clinic",
+                            email_settings={"smtp_enabled": True, "m365_enabled": True}))
         db.flush()
         db.add(m.Person(organisation_id=actor.organisation_id, display_name="Synthetic member"))
         db.add(m.RoleBinding(identity_id=actor.identity_id, department_id=actor.department_id,
@@ -53,18 +54,43 @@ def _source(engine, actor, settings):
         db.add(m.CommandReceipt(department_id=actor.department_id, actor_id=actor.identity_id,
                                 command_kind="organisation.export", key=m.uid(), payload_hash=m.uid(),
                                 required_roles=[INSTALLATION_ADMIN_ROLE], result={"envelope": "prior-export"}))
+        db.add(m.SupportGrant(department_id=actor.department_id, requested_by=actor.identity_id,
+                              decided_by=actor.identity_id, decided_at=now(), expires_at=now() + timedelta(hours=1),
+                              hours=1, reason="synthetic-private-support"))
+        db.add(m.IntegrationCredential(department_id=actor.department_id, kind="github_issues",
+                                       connected_by=actor.identity_id, repo="synthetic/example",
+                                       token_hint="test", token_ciphertext=b"synthetic-private-token"))
+        db.add(m.BulkJob(organisation_id=actor.organisation_id, department_id=actor.department_id,
+                         requested_by=actor.identity_id, idempotency_key=m.uid(), total_items=1,
+                         chunk_size=1, total_chunks=1, expires_at=now() + timedelta(days=1),
+                         request_payload={"change": "synthetic-private-bulk"}))
+        parent, child = m.uid(), m.uid()
+        for key, kind, state in ((parent, "announcement", "queued"), (child, "email", "retry")):
+            db.add(m.Outbox(id=key, department_id=actor.department_id, event_key=m.uid(), kind=kind,
+                            state=state, payload={"message": "synthetic-private-send"}))
+        db.flush()
+        db.add(m.DepartmentContent(department_id=actor.department_id, name="News",
+                                   starts_on=now().date(), sent_outbox_id=parent))
+        db.add(m.EmailDelivery(department_id=actor.department_id, identity_id=actor.identity_id,
+                               outbox_id=child, source_outbox_id=parent, sender_mode="smtp"))
         db.add(m.AiProviderProfile(department_id=actor.department_id, created_by=actor.identity_id,
                                    kind="openai_chat", name="Test", model="test", base_url="https://example.invalid",
                                    enabled=True, key_ciphertext="synthetic-private-key", key_saved_at=now()))
         db.flush()
         path = actor.organisation_id + "/reports/one.csv"
         artifact = recovery.create_export_artifact(db, actor, settings, files=[(path, b"synthetic-file")])
-        content = recovery.open_export_artifact(db, actor, settings, artifact)
+        content = recovery.open_export_artifact(db, operator or actor, settings, artifact)
         assert set(content["tables"]) == {key for key, item in tenancy.TABLES.items()
                                           if item.owner.kind == "organisation"}
         assert content["tables"]["people"]["count"] == 1
         assert content["tables"]["role_bindings"]["count"] == 1
-        assert content["tables"]["sessions"]["rows"] == content["tables"]["command_receipts"]["rows"] == []
+        for name in ("sessions", "command_receipts", "support_grants", "integration_credentials",
+                     "email_deliveries", "bulk_jobs"):
+            assert content["tables"][name]["rows"] == []
+        assert content["tables"]["departments"]["rows"][0]["email_settings"] == {
+            "smtp_enabled": False, "m365_enabled": False}
+        assert {row["id"]: row["state"] for row in content["tables"]["outbox"]["rows"]} == {
+            parent: "superseded", child: "superseded"}
         assert "synthetic-private" not in repr(content) and "prior-export" not in repr(content)
         profile, = content["tables"]["ai_provider_profiles"]["rows"]
         assert profile["key_ciphertext"] is profile["key_saved_at"] is None and not profile["enabled"]
@@ -89,7 +115,7 @@ def test_operator_restore_beside_active_tenant_under_runtime_role(runtime, setti
     operator = _actor(runtime)
     source = _actor(runtime, organisation=m.uid(), department=m.uid(), role=INSTALLATION_ADMIN_ROLE)
     before = _neighbour(engine, operator)
-    artifact, content = _source(engine, source, settings)
+    artifact, content = _source(engine, source, settings, operator=operator)
     assert operator.organisation_id not in repr(content)
     target = m.uid()
     with Session(engine) as db, db.begin():
@@ -104,7 +130,16 @@ def test_operator_restore_beside_active_tenant_under_runtime_role(runtime, setti
         assert db.scalar(select(m.AiProviderProfile.enabled).where(
             m.AiProviderProfile.department_id == source.department_id)) is False
         assert db.scalar(select(m.Person.display_name).where(m.Person.organisation_id == target)) == "Synthetic member"
-        event = db.scalars(select(m.AuditEvent).where(m.AuditEvent.department_id == source.department_id)).one()
+        assert db.get(m.Organisation, target).paused_at is not None
+        announcement = db.scalars(select(m.DepartmentContent).where(
+            m.DepartmentContent.department_id == source.department_id)).one()
+        assert db.get(m.Outbox, announcement.sent_outbox_id).state == "superseded"
+        for model in (m.Session, m.CommandReceipt, m.SupportGrant, m.IntegrationCredential, m.EmailDelivery, m.BulkJob):
+            assert db.scalar(select(model.id).where(model.department_id == source.department_id)) is None
+        events = db.scalars(select(m.AuditEvent).where(m.AuditEvent.department_id == source.department_id)
+                            .order_by(m.AuditEvent.seq)).all()
+        assert [event.action for event in events] == ["organisation.pause", "organisation.restore"]
+        event = events[-1]
         assert (event.actor_id, event.action, event.target_id) == (operator.identity_id, "organisation.restore", target)
         assert event.detail == {key: artifact[key] for key in ("artifact_id", "expires_at", "content_sha256")}
     assert _neighbour(engine, operator) == before
@@ -199,8 +234,86 @@ def test_refuse_corruption_foreign_keys_and_missing_tables(h, settings, monkeypa
 
 
 def test_refuse_unsafe_declared_file_paths():
-    for path in ("foreign/name", "self/../name", "self/./name", "self//name", "self/", "self/foo\\bar"):
+    source = m.uid()
+    for path in ("foreign/name", *(source + "/" + suffix for suffix in (
+            "../name", "./name", "/name", "", "foo\\bar", "foo\x00bar", "C:/file"))):
         with pytest.raises(ValueError, match="file"):
-            recovery._files("self", [(path, b"data")])
+            recovery._files(source, [(path, b"data")])
     with pytest.raises(ValueError, match="duplicate"):
-        recovery._files("self", [("self/name", b"one"), ("self/name", b"two")])
+        recovery._files(source, [(source + "/name", b"one"), (source + "/name", b"two")])
+
+
+def _sealed(settings, source, *, with_file=False, unsafe=None):
+    """Authenticated synthetic input, independent of the exporter’s filters."""
+    tables = recovery._inventory()
+    parts = {}
+    for name, table in tables.items():
+        rows = []
+        if name == "organisations":
+            rows.append({**dict.fromkeys(table.c.keys()), "id": source})
+        if unsafe and name == unsafe[0]:
+            rows.append({**dict.fromkeys(table.c.keys()), **unsafe[1]})
+        parts[name] = {"rows": rows, "count": len(rows), "sha256": recovery._digest(rows)}
+    files = recovery._files(source, [(source + "/report", b"data")]) if with_file else {}
+    content = {"organisation_id": source, "tables": parts, "files": files}
+    instant = now()
+    metadata = {"format": recovery.EXPORT_FORMAT, "organisation_id": source, "artifact_id": m.uid(),
+                "created_at": instant.isoformat(), "expires_at": (instant + timedelta(hours=1)).isoformat(),
+                "content_sha256": recovery._digest(content)}
+    envelope = recovery.encrypt_secret(recovery._canonical(content), "organisation-export:" + recovery._canonical(metadata),
+                                       settings)
+    return {**metadata, "envelope": envelope}
+
+
+def test_invalid_prefixes_refused_before_database_access(settings):
+    source = "c023a2c1-2ad1-4231-b1bc-b8fbb57a6b0d"
+    actor = Actor(m.uid(), m.uid(), m.uid(), "Synthetic", frozenset({"operator"}), None, m.uid())
+    artifacts = [_sealed(settings, source, with_file=flag) for flag in (True, False)]
+    for invalid in ("", " ", ".", "..", "../escape", "/absolute", "a/b", "a\\b", source + "\x00",
+                    source.upper(), source.replace("-", ""), 123):
+        with pytest.raises(OrganisationContextError):
+            recovery.create_export_artifact(None, replace(actor, organisation_id=invalid), settings)
+        with pytest.raises(OrganisationContextError):
+            recovery.restore_organisation(None, actor, settings, _sealed(settings, invalid), target_organisation_id=m.uid())
+        for artifact in artifacts:
+            with pytest.raises(OrganisationContextError):
+                recovery.restore_organisation(None, actor, settings, artifact, target_organisation_id=invalid)
+
+
+@pytest.mark.parametrize(("name", "fields"), [
+    ("support_grants", {}), ("agent_grants", {}), ("command_receipts", {}), ("sessions", {}),
+    ("bulk_jobs", {}), ("email_deliveries", {}), ("integration_credentials", {}),
+    ("ai_provider_profiles", {"enabled": False, "key_ciphertext": "private"}),
+    ("outbox", {"state": "queued"}), ("outbox", {"state": "retry"}),
+    ("departments", {"email_settings": {"smtp_enabled": True}}),
+    ("score_check_extraction_jobs", {"state": "running"}), ("jobs", {"status": "queued", "input_snapshot": {}}),
+])
+def test_authenticated_unsafe_rows_refused_before_read_or_restore(settings, name, fields):
+    actor = Actor(m.uid(), m.uid(), m.uid(), "Synthetic", frozenset({"operator"}), None, m.uid())
+    artifact = _sealed(settings, actor.organisation_id, unsafe=(name, fields))
+    for operation in (recovery.open_export_artifact, recovery.restore_organisation):
+        with pytest.raises(recovery.OrganisationExportError, match=f"Non-portable data in {name}"):
+            operation(None, actor, settings, artifact)
+
+
+def test_new_credential_columns_must_be_excluded_or_cleared():
+    for name, table in recovery._inventory().items():
+        if name in recovery._NON_PORTABLE:
+            continue
+        for column in table.c:
+            if (column.name.endswith(("_ciphertext", "_token", "_token_hash", "_secret", "_password"))
+                    or column.name.startswith("encrypted_") or column.name in {"token", "token_hash", "password_hash"}):
+                assert recovery._DISCONNECTED.get(name, {}).get(column.name, "unhandled") is None, str(column)
+
+
+def test_delivery_history_survives_but_queued_payloads_and_consumer_tokens_do_not():
+    from apps.api.services.jobs import _FILL_OPTIONS_CONSUMERS
+
+    for state in ("sent", "available_in_app", "superseded"):
+        event = {"state": state, "payload": {"event": "retained"}}
+        assert recovery._disconnect("outbox", event) == event
+    queued = {"state": "retry", "payload": {"event": "private"}, "last_error": "private"}
+    assert recovery._disconnect("outbox", queued) == {"state": "superseded", "payload": {}, "last_error": None}
+    job = {"status": "succeeded", "input_snapshot": {_FILL_OPTIONS_CONSUMERS: [{"token_hash": "private"}], "inputs": []}}
+    assert recovery._disconnect("jobs", job) == {"status": "succeeded", "input_snapshot": {"inputs": []}}
+    assert _FILL_OPTIONS_CONSUMERS in job["input_snapshot"]

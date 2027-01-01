@@ -18,7 +18,7 @@ from sqlalchemy.exc import IntegrityError
 from apps.api import models as m
 from apps.api.auth import require_role
 from apps.api.data_crypto import decrypt_secret, encrypt_secret
-from apps.api.db import bind_organisation
+from apps.api.db import bind_organisation, require_organisation_id
 from apps.api.errors import require
 from packages.contracts import tenancy
 from packages.contracts.schemas import INSTALLATION_ADMIN_ROLE, SYSTEM_ROLES
@@ -32,14 +32,15 @@ EXPORT_FORMAT = 1
 # bearer capabilities, transient delivery state, or arbitrary command responses
 # (which can themselves contain a previous export). Keep their inventory entries.
 _NON_PORTABLE = {
-    "account_links", "agent_tokens", "billing_checkouts", "calendar_feeds", "command_receipts",
+    "account_links", "agent_calls", "agent_grants", "agent_tokens", "billing_checkouts",
+    "bulk_jobs", "bulk_staged", "calendar_feeds", "command_receipts", "email_deliveries",
     "integration_credentials", "mailbox_connections", "mailbox_oauth_flows", "monitor_integrations",
     "push_installations", "push_enrollments", "push_subscription_versions", "push_deliveries",
-    "push_attempts", "push_transport_leases", "sessions", "session_activity",
+    "push_attempts", "push_transport_leases", "sessions", "session_activity", "support_grants",
 }
 _DISCONNECTED = {
     "ai_provider_profiles": {"key_ciphertext": None, "key_saved_at": None, "enabled": False},
-    "score_check_extraction_jobs": {"claim_token": None},
+    "score_check_extraction_jobs": {"claim_token": None, "lease_expires_at": None},
 }
 
 
@@ -76,14 +77,37 @@ def _decode(column, value):
 
 
 def _files(organisation_id, files):
+    require_organisation_id(organisation_id)
     parts = {}
     for path, raw in files:
         if (not isinstance(path, str) or not path.startswith(f"{organisation_id}/")
                 or any(part in {"", ".", ".."} for part in path.split("/"))
-                or "\\" in path or "\x00" in path or path in parts or not isinstance(raw, bytes)):
+                or "\\" in path or ":" in path or "\x00" in path or path in parts or not isinstance(raw, bytes)):
             raise OrganisationExportError("Invalid or duplicate organisation file")
         parts[path] = {"sha256": hashlib.sha256(raw).hexdigest(), "content": _encode(raw)}
     return parts
+
+
+def _disconnect(name, row):
+    # Announcements and notifications reference the outbox even after a send
+    # has been cancelled. Keep the key, never a resumable delivery or payload.
+    if name == "outbox" and row["state"] not in {"sent", "available_in_app", "superseded"}:
+        return {**row, "state": "superseded", "payload": {}, "last_error": None}
+    if name == "departments":
+        config = row["email_settings"]
+        if config.get("smtp_enabled") or config.get("m365_enabled"):
+            return {**row, "email_settings": {**config, "smtp_enabled": False, "m365_enabled": False}}
+    if name == "score_check_extraction_jobs" and row["state"] in {"queued", "running"}:
+        return {**row, "state": "cancelled"}
+    if name == "jobs":
+        from .jobs import _FILL_OPTIONS_CONSUMERS
+        if _FILL_OPTIONS_CONSUMERS in row["input_snapshot"]:
+            snapshot = row["input_snapshot"].copy()
+            del snapshot[_FILL_OPTIONS_CONSUMERS]
+            row = {**row, "input_snapshot": snapshot}
+        if row["status"] in {"queued", "running"}:
+            return {**row, "status": "cancelled", "worker_id": None, "heartbeat_at": None}
+    return row
 
 
 def _inventory():
@@ -115,6 +139,8 @@ def _snapshot(db, organisation_id, files, *, readback=False):
             columns = [literal(reset[c.name]).label(c.name) if c.name in reset else c for c in table.c]
             result = db.execute(select(*columns).where(_scope(tables, name, organisation_id)))
             rows = [{c.name: _encode(value) for c, value in zip(table.c, row, strict=True)} for row in result]
+            if not readback:
+                rows = [_disconnect(name, row) for row in rows]
         rows.sort(key=_canonical)
         parts[name] = {"rows": rows, "count": len(rows), "sha256": _digest(rows)}
     if parts["organisations"]["count"] != 1:
@@ -132,14 +158,14 @@ def _validated_rows(content, tables):
         data = part["rows"]
         if len(data) != part["count"] or _digest(data) != part["sha256"]:
             raise OrganisationExportError(f"Checksum mismatch for table {name}")
-        reset = _DISCONNECTED.get(name, {})
-        if (data and name in _NON_PORTABLE) or any(
-            row.get(key) != value for row in data for key, value in reset.items()
-        ):
-            raise OrganisationExportError(f"Non-portable data in {name}")
         names = {column.name for column in table.c}
         if any(row.keys() != names for row in data):
             raise OrganisationExportError(f"Column inventory mismatch for table {name}")
+        reset = _DISCONNECTED.get(name, {})
+        if (data and name in _NON_PORTABLE) or any(
+            _disconnect(name, row) != row or any(row[key] != value for key, value in reset.items()) for row in data
+        ):
+            raise OrganisationExportError(f"Non-portable data in {name}")
         rows[name] = [{col.key: _decode(col, row[col.name]) for col in table.c} for row in data]
     if len(rows["organisations"]) != 1:
         raise OrganisationExportError("Expected exactly one organisation")
@@ -281,29 +307,41 @@ def _open(actor, settings, artifact):
     return content
 
 
+def _verified_artifact(actor, settings, artifact):
+    content = _open(actor, settings, artifact)
+    files = [(path, base64.b64decode(part["content"], validate=True)) for path, part in content["files"].items()]
+    if _files(content["organisation_id"], files) != content["files"]:
+        raise OrganisationExportError("File checksum mismatch")
+    tables = _inventory()
+    return content, tables, _validated_rows(content, tables), files
+
+
 def open_export_artifact(db, actor, settings, artifact):
     """Audit access before returning plaintext to a trusted recovery caller."""
-    content = _open(actor, settings, artifact)
-    bind_organisation(db, actor.organisation_id)
-    _audit(db, actor, "organisation.export.read", artifact, content["organisation_id"])
+    content, tables, rows, _ = _verified_artifact(actor, settings, artifact)
+    _dependencies(tables, rows)
+    source = content["organisation_id"]
+    bind_organisation(db, source)
+    if source != actor.organisation_id:
+        department = db.scalar(select(m.Department.id).where(
+            m.Department.organisation_id == source).order_by(m.Department.id).limit(1))
+        if department is None:
+            raise OrganisationExportError("Export read requires a source department for audit")
+        actor = replace(actor, organisation_id=source, department_id=department, person_id=None)
+    _audit(db, actor, "organisation.export.read", artifact, source)
     return content
 
 
 def restore_organisation(db, actor, settings, artifact, *, target_organisation_id=None):
-    """Insert only into an empty tenant slot. Return verified files for post-commit promotion."""
-    content = _open(actor, settings, artifact)
+    """Recover paused into an empty tenant slot. Promote verified files after commit, before reactivation."""
+    content, tables, rows, files = _verified_artifact(actor, settings, artifact)
     source = content["organisation_id"]
     target = source if target_organisation_id is None else target_organisation_id
     if target != source:
         require_role(actor, *SYSTEM_ROLES)
     bind_organisation(db, target)
-    tables = _inventory()
-    rows = _validated_rows(content, tables)
     if db.scalar(select(m.Organisation.id).where(m.Organisation.id == target)):
         raise OrganisationExportError("Restore target already exists")
-    files = [(path, base64.b64decode(part["content"], validate=True)) for path, part in content["files"].items()]
-    if _files(source, files) != content["files"]:
-        raise OrganisationExportError("File checksum mismatch")
     staged = {target + path[len(source):]: data for path, data in files}
     if target != source:
         rows["organisations"][0]["id"] = target
@@ -342,6 +380,9 @@ def restore_organisation(db, actor, settings, artifact, *, target_organisation_i
             departments = sorted(row["id"] for row in rows["departments"])
             if not departments:
                 raise OrganisationExportError("Restore requires a department for audit")
+            if organisation.paused_at is None:
+                from .platform_organisations import change_state
+                change_state(db, actor.identity_id, target, True, "Pending recovery verification", artifact["artifact_id"])
             audit_actor = replace(actor, organisation_id=target, department_id=departments[0])
             _audit(db, audit_actor, "organisation.restore", artifact, target)
     except IntegrityError as exc:

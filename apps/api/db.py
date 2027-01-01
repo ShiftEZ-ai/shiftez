@@ -2119,15 +2119,20 @@ def _set_organisation(connection, organisation_id):
         raise OrganisationContextError("The connection already carries another organisation")
 
 
-def bind_organisation(db, organisation_id):
-    """Fix the session's organisation for row security. The current transaction and each one the session begins
-    after a commit or rollback set it locally, so a pooled connection never carries it into its next checkout."""
+def require_organisation_id(organisation_id):
+    """Only the canonical stored UUID can identify an organisation or its file prefix."""
     try:
         valid = isinstance(organisation_id, str) and str(uuid.UUID(organisation_id)) == organisation_id
     except ValueError:
         valid = False
     if not valid:
         raise OrganisationContextError("The organisation context must be one stored organisation id")
+
+
+def bind_organisation(db, organisation_id):
+    """Fix the session's organisation for row security. The current transaction and each one the session begins
+    after a commit or rollback set it locally, so a pooled connection never carries it into its next checkout."""
+    require_organisation_id(organisation_id)
     bound = db.info.get("rota_organisation_id")
     if bound not in (None, organisation_id):
         raise OrganisationContextError("This unit of work is already bound to another organisation")

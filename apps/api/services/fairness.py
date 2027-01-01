@@ -1147,11 +1147,15 @@ def period(starts_on, ends_on):
     return first, last
 
 
+def _matching_bounds(first, last, zone):
+    return local_midnight(first, zone), local_midnight(last, zone)
+
+
 def matching(data, tree, first, last):
     zone = data['organisation']['timezone']
     if tree:  # a tag in a filter line reads as its members, as in rules
         tree = tag_scope(data, {'conditions': tree})['conditions']
-    return f.people_matching(data, tree, None, local_midnight(first, zone), local_midnight(last, zone))
+    return f.people_matching(data, tree, None, *_matching_bounds(first, last, zone))
 
 
 def names(data, ids):
@@ -1450,6 +1454,25 @@ def distribution(db, actor, metric='duties', who=None, type_ids=None, service_id
         inputs, meta = None, None
     skip_audience = (audience and _read_only(db) and meta is not None
                      and meta.get('published_count') == 0 and not meta.get('has_overtime'))
+
+    def response(rows, grouped):
+        months = defaultdict(float)
+        for row in rows:
+            for month, value in row['months'].items():
+                months[month] += value
+        return {'metric': metric, 'unit': f.UNITS[metric], 'starts_on': first.isoformat(), 'ends_on': last.isoformat(),
+                'people': rows, 'basis': 'reference_offered' if needs_offers else 'reference_available_days',
+                'share_by': 'offered' if needs_offers else 'available_days',
+                'months': {k: round(v, 2) for k, v in sorted(months.items())},
+                'group_kind': None if not group_by else 'work' if group_by in SESSION_GROUPS else 'people',
+                'groups': grouped}
+
+    # With no duties to compare, only an explicit audience can retain people. Keep all filter validation below.
+    if (skip_audience and metric in f.LEDGER_KEY and who is None and group_by is None
+            and not (type_ids or service_ids or location_ids)):
+        # Even an empty comparison needs a period representable in the organisation's time zone.
+        _matching_bounds(first, last, meta['timezone'])
+        return response([], [])
     load_offers = metric not in f.WISH_METRICS and not skip_audience
     data = department_data(db, actor, first, last, include_offers=load_offers, _meta=meta)
     rule = metric_rule(metric, type_ids, service_ids, location_ids=places(data['locations'], location_ids, within),
@@ -1525,7 +1548,7 @@ def distribution(db, actor, metric='duties', who=None, type_ids=None, service_id
                     monthly[pid][day.strftime('%Y-%m')] += value
     if available is None:
         available = sums(db, actor.department_id, [f.AVAILABLE], first, last, people)
-    offered = f.offered_amounts(data, first, last, people=people) if metric in ('overtime_duties', 'overtime_hours') else None
+    offered = f.offered_amounts(data, first, last, people=people) if needs_offers else None
     totals = {pid: sum(monthly[pid].values()) for pid in people}
     basis = available if offered is None else offered
     total, days = sum(totals.values()), sum(basis.values())
@@ -1543,16 +1566,8 @@ def distribution(db, actor, metric='duties', who=None, type_ids=None, service_id
                      'months': dict(sorted(monthly[pid].items()))})
     if not sees_everyone(actor):
         rows = [r for r in rows if r['person_id'] == actor.person_id]
-    months = defaultdict(float)
-    for r in rows:
-        for month, value in r['months'].items():
-            months[month] += value
-    return {'metric': metric, 'unit': f.UNITS[metric], 'starts_on': first.isoformat(), 'ends_on': last.isoformat(), 'people': rows,
-            'basis': 'reference_available_days' if offered is None else 'reference_offered',
-            'share_by': 'available_days' if offered is None else 'offered',
-            'months': {k: round(v, 2) for k, v in sorted(months.items())},
-            'group_kind': None if not group_by else 'work' if group_by in SESSION_GROUPS else 'people',
-            'groups': groups(data, rows, group_by, first, last, per_group) if group_by and sees_everyone(actor) else []}
+    grouped = groups(data, rows, group_by, first, last, per_group) if group_by and sees_everyone(actor) else []
+    return response(rows, grouped)
 
 
 def _department_members(data):

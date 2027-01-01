@@ -3,7 +3,7 @@ import {SIGNED_OUT,endRecovery,resuming,sayExpired,showLogin as showSignIn,signI
 import {segment} from './segment.js';
 import {feedbackAhead,feedbackForm,feedbackPage,installFeedback,openFeedback,SHORTCUT as FEEDBACK_KEY} from './feedback_open.js';
 import {publishedPaper,nameOnce,ofTeam,timelineItems,notChecked,proofSaid,scheduleLook,rulesLook,workloadAnswer,answerLine,layoutOfView,samePrint,highlightFocus,placeLimit,scheduleEmpty,findsPerson,whomShown,organisationSection,teamLayout,openSession,coverOf,sessionSummary,assignCandidate,inlineFill,removeAssignment,toggleHelp,helpOpen,closeWeekPanel,leaveWeekPanel,stopAsking,queueFill,plannerPanels,resolveQueue,startResolve,plannerSessions,scheduleNav,layered,calendarDays,dayTimeline,scheduleGrid,refreshPeople,bulkImpactDialog,canDropMoveTarget,dropWords,comparePanel,moveAssignmentDialog,scheduleView,patchScheduleView,mountRules,selectTicked,openRotaRules,openRotaRulesFor,hasPendingRulePanel,unpin,pin as pinRules,highlightRule,publishedSession,supervisorFields,openChanges,changesChip,markChanges,loadChanges,sessionChangesSignature,replaceNext,stagedCoverage,changedSessions,markDiff,openAmendment,viewSettings,fixListPage,fixPanelNodes,fixPills,fixGate,fixRow,fixLevel,reviewItemsOf,reviewedWithRota,outcome,breaksNote,runFacts,resultHead,strictlyCurrent,candidateOptimality,readyWords,scoreTile,tile as statTile,scoreChange as statChange,runFindings,runDid,relaxedApart,draftFindingsThen,borrowedNote,clashCard,isClash,inputsChanged,rechecked,drifted,driftNote,driftChangesAction,nothingApplied,applyNeedsReview,nothingAppliedWords,allocationQualityHeld,allocationQualityMessage,allocationQualityError,allocationReview,adjustForRotaDialog,solverReceipt,solverRationale,outsideGroupLine,placeShortages,otherDiagnostics,keptExisting,nothingWhy,fairShareStopWords,candidateReview,scoreReview,rankedTurnDetails,openReconciliationPanel,closureProposalPanel,checkIssues,checkSection,checkAge,draftConfigPanel,newPrivateDraft,shareDraft,designateDraft,rotaCoordinators,mergePanel,lifecycleItem,lifecycleItems,lifecycleOf,archivedLine,archivedRotas,restoreRota,exportDialog,buildPrintData,scoreCheckPage,issuesPage,reviewPanel,approvalDialog,staffingDialog,draftImpact,scorePill,scoreWhy,shownScore,scoreDelta,timesOfDay,ruleCataloguePage,mountOrganisationFloors,organisationFloors,readRuleCatalogue,relaxForPerson,promoteAdjustment,simplifyPanel,conversions,conversion,dutyStaffingReviews,allLimits,levelBadge,limitPill,numbersEl,numbersBlock,perWords,whoShort,whereShort,whoWhen,plainLines,exceptionList,exceptionsEditor,ruleDetails,overtimeCapFor,quotaPeriod,lineSessions,orderedLines,catalogueDiffNodes,retireConfirmation,restoreConfirmation,perPersonEditor,spreadFields,departmentSection,displaySection,sessionsSection,historyButton,brandingSection,autoscheduleSection,schedulingGroupsPage,aiProviderPage,integrationsPage,signInConfigPage,notificationPolicyPage,systemDeliveryPage,connectedAgentsPage,probeAdminAgentGrants,recentAgentCallsSection,tagsPage,rotationBoard,recurringSessions,timesOfDayPage,leaveAllowanceSettings,dateSetColumns,dateSetDates,entrySummary,importDateSet,copyDateSet,loadUpcoming,labelBody,routingPage,linkDialog,inviteDialog,onboardingPanel,accessPeopleEmptyState,orderSignInIdentities,signInStatusRank,signInCell,signInDetailsText,signInPersonText,staffImportSection,bulkEditorPage,protectedTimeRule,personProfilePanels,personSections,personTabs,profileSection,profileRow,peopleTimeline,configurationImpact,coverConfirmation,notifyPublishedImpact,openRulesWords,copyNumbers,availabilityFields,setRuleNumber,fairnessPage,insightsStack,nothingPublished,insightsPeriod,setInsightsMonth,workloadEmptyLine,exportDownloadRow,personalCalendarExportRow,wishesPanel,planningOf,requestsPage,timelineAvailable,healthStrip,changePasswordDialog,notificationsPanel,sheetStagedCount,forgetLastBatch,endStalePreview,resetFairness,restoreFairnessViews,restoreRulesViews,restoreRulesScroll,requestsWaiting,refreshRequests,readRulesAhead,accountPages,configCode,consentPages,insightsCode,peopleCode,plannerCode,requestsCode,rulesCode,eventsCode,closuresCode,emailCode,monitorCode,archivedHolds,archivedTaken,restoreRefused,saidWithRestore,supportBar,supportCode,drawnPeople} from './page_code.js';
-import {calendarProtectionPanel,catalogueForm,workspaceForm,draftContextForm,shiftForm,relationshipForm,programmeEligibilityForm,policyForm,exceptionForm,availabilityForm,runBulk,openChange,openStaged,ruleReview,forms,bulkChanges,provideSheet,announcementReceipts,emailPanel,blueprintsPanel,excelPanel} from './openers.js';
+import {calendarProtectionPanel,catalogueForm,workspaceForm,draftContextForm,shiftForm,relationshipForm,programmeEligibilityForm,policyForm,exceptionForm,availabilityForm,runBulk,openChange,openStaged,ruleReview,forms,bulkChanges,provideSheet,announcementReceipts,emailPanel,blueprintsPanel,excelPanel,draftExcelPanel} from './openers.js';
 import {blueprintDriftBadge} from './blueprint_drift.js';
 import {lazy,preload,warm} from './lazy.js';
 import {noLimitNote,releasesCode,dimsCode,layoutsCode,yearCode,twoCode,billingCode,aiProviderCode,integrationsCode,signInConfigCode,organisationsCode} from './page_code.js';
@@ -80,7 +80,7 @@ import type {RepeatedTime} from './repeated_times.js';
 let rankCodeClashes:ReadOutcome<RankCodeClash[]>|null=null;
 let plannerViewsLast:SavedView<any>[]=[];
 import {lostQuestion,textFile} from './text_file.js';
-import {notReadable,notAnswered,knowRevision,UnavailableChange,keptReads,forgetReads,probeWorkers,workersKnown,reprobeWorkers,serverChecking,transientRead,serverRefused,get,rotaMeta,rotaWhole,forgetRotaRead,forgetInflight,request,newest,background,freshBackground,leavePage,pageReadSignal,readsAsked,onUndone,undoInPlace,applyUndone,type Undone,command,READ_ONLY_COMMANDS,takeUndo,login,logout,instant,download,clearSessionState,readAfresh,ApiError,sessionChanged,ownErrors,sessionKey,savingNow,signingOutNow,readsDone,WITHDRAWN,knownRevision,onSessionReset,awaitingApproval,withdrawApprovals,identify,rotateIfDue,ROTATED,sessionRecovery,probeSession,guardDraftEdits,awaitJob,ROTA_DECISIONS,redoDraft,undoLatestDraft,serverHealth,automatic,ownSavingNow,ownUnconfirmedNow,unconfirmedRotaIds,unconfirmedMark,unconfirmedReceipts,settleUnconfirmed,clearUnconfirmedSave,stepSaveBlock,isStepBlockingSave,confirmingNow,savingWords,updatingNow,UPDATING_WORDS,openingPage,applyWrote,APPLY_CONFIRMED,clientHeaders,readOutcome,outcomeData,type ReadOutcome,committedCommand,SAVE_OUTCOME} from './api.js';
+import {draftGridSource,notReadable,notAnswered,knowRevision,UnavailableChange,keptReads,forgetReads,probeWorkers,workersKnown,reprobeWorkers,serverChecking,transientRead,serverRefused,get,rotaMeta,rotaWhole,forgetRotaRead,forgetInflight,request,newest,background,freshBackground,leavePage,pageReadSignal,readsAsked,onUndone,undoInPlace,applyUndone,type Undone,command,READ_ONLY_COMMANDS,takeUndo,login,logout,instant,download,clearSessionState,readAfresh,ApiError,sessionChanged,ownErrors,sessionKey,savingNow,signingOutNow,readsDone,WITHDRAWN,knownRevision,onSessionReset,awaitingApproval,withdrawApprovals,identify,rotateIfDue,ROTATED,sessionRecovery,probeSession,guardDraftEdits,awaitJob,ROTA_DECISIONS,redoDraft,undoLatestDraft,serverHealth,automatic,ownSavingNow,ownUnconfirmedNow,unconfirmedRotaIds,unconfirmedMark,unconfirmedReceipts,settleUnconfirmed,clearUnconfirmedSave,stepSaveBlock,isStepBlockingSave,confirmingNow,savingWords,updatingNow,UPDATING_WORDS,openingPage,applyWrote,APPLY_CONFIRMED,clientHeaders,readOutcome,outcomeData,type ReadOutcome,committedCommand,SAVE_OUTCOME} from './api.js';
 import {brand,brandLogo,applyBranding,parseBranding,documentTitle} from './brand.js';
 import {bulkSelection,setBulkContext,registry,editRoles,collectionAction,commandConfirmation,type BulkAction,type SelectionValue} from './bulk.js';
 import {relatedPage,refreshRelated} from './bulk_children.js';
@@ -5873,7 +5873,7 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
           item('Exchange two assignments','swap',withDraft(d=>swapDialog(d)))]:[]),...(permits(CAPABILITY.COORDINATOR)?[item('Change a published rota…','edit',()=>void changePublished())]:[])),
         ...section('Share',...(draft&&w.visibility==='private'?[item('Share with schedulers…','eye',()=>shareDraft(w,refresh))]:[]),
           ...(!w.archived_at&&w.status==='draft'&&w.visibility==='shared'&&w.purpose!=='integrated'&&rotaCoordinatorIds?.includes(me!.identity_id)?[item('Make this the rota…','calendar',()=>designateDraft(w,refresh))]:[]),
-          ...publishedTools(free,false)),
+          ...publishedTools(free,false,draft?w:undefined)),
         // Archive or Delete draft comes last on its own: the rota's own read (whole or compact) names it in
         // allowed_actions, so a rota past the list's first page has it too (rota_lifecycle.ts).
         ...((life=>life.length?['separator' as const,...life]:[])(lifecycleItems(w,item,()=>{workspaceId='';return refresh();},false,w.archived_at?['workspace.restore']:[]))),
@@ -7516,7 +7516,7 @@ function exportView(){
 }
 /** Published rota tools (the old Published rota page): print, change, earlier versions. Each tool's `phone` says whether a
  *  phone offers it, read like the route table's `phone` flags (DESIGN.md § Phone scope), never by the role mix. */
-function publishedTools(item:(label:string,glyph:IconName,run:()=>unknown)=>HTMLElement,change=true):HTMLElement[]{
+function publishedTools(item:(label:string,glyph:IconName,run:()=>unknown)=>HTMLElement,change=true,draft?:Row):HTMLElement[]{
   const mayAmend=change&&permits(CAPABILITY.COORDINATOR);
   const permitted=()=>view==='schedule'&&desktopNow()&&!me?.support&&may('planning.draft');
   // The export source is resolved after the toolbar is drawn. Read it when the menu opens and again on press.
@@ -7525,11 +7525,19 @@ function publishedTools(item:(label:string,glyph:IconName,run:()=>unknown)=>HTML
     return rota&&!rota.archived&&rota.source.kind==='published'&&rota.source.current?rota:null;
   };
   const reviewChanges=(source:string,day:string)=>navigate(routeHash('schedule',['week',day],{edit:'none',source,panel:'changes'}).slice(1));
-  function bringExcelBack(){excelPanel('preview',permitted,current,reviewChanges);}
+  const currentDraft=()=>{
+    const rota=exportServerState.rota;
+    return draft&&manualAllowed(draft)&&rota?.source.kind==='draft'&&rota.source.id===draft.id?rota:null;
+  };
+  const published=()=>excelPanel('preview',permitted,current,reviewChanges,bringDraft);
+  function bringDraft(){return draftExcelPanel({mode:'review',permitted,refresh,published});}
+  const bringExcelBack=change?published:bringDraft;
+  const workingCopy=change?()=>excelPanel('download',permitted,current,reviewChanges):
+    ()=>draftExcelPanel({mode:'download',permitted,refresh,current:currentDraft,day:planDay});
   const tools:{label:string,glyph:IconName,run:()=>unknown,may:boolean,phone:boolean,disabledReason?:string}[]=[
     // One entry for paper (SR-11): one dialog for this view or another, PDF, PNG or CSV, and the published sheet.
     {label:'Print or export…',glyph:'printer',run:exportView,may:true,phone:true},
-    {label:TERMS.workInExcel+'…',glyph:'download',run:()=>excelPanel('download',permitted,current,reviewChanges),may:change&&permitted()&&!!current(),phone:false},
+    {label:TERMS.workInExcel+'…',glyph:'download',run:workingCopy,may:permitted()&&!!(change?current():currentDraft()),phone:false},
     {label:TERMS.bringChangesBack+'…',glyph:'upload',run:bringExcelBack,may:permitted(),phone:false},
     {label:'Subscribe in my calendar…',glyph:'calendar',run:subscriptionDialog,may:!!me?.person_id,phone:true},
     // An amendment is planner editing, which stays on the desktop; a phone changes a duty through Replace… and Mark absent.
@@ -13089,12 +13097,13 @@ function checkObserved(id:string,revision:number){
 let generationApplyEpoch=0;
 /** The rota and revision last read again because a run was applied after the draft on screen (SW3-A-05): once each. */
 let behindRead='';
+type ProposalDraft=Pick<WorkspaceData,'workspace'|'current_fingerprint'>;
 /** The rota's latest auto-schedule run left a proposal that still fits it (not applied, discarded or out of date). */
-function proposalWaiting(data:WorkspaceData):boolean{return !!waitingJob(data);}
+function proposalWaiting(data:ProposalDraft):boolean{return !!waitingJob(data);}
 /** SX-25: a finished run that proposes no change (nothing added, nothing removed) is not a proposal to review. */
 const nothingToApply=(j:Row)=>{const r=j.result;return !!r&&(r.change_count===0||Array.isArray(r.additions)&&Array.isArray(r.removals)&&!r.additions.length&&!r.removals.length);};
 /** That run's job (from the rota's confirmed job list), or undefined: current only when the server says so (`currency`). */
-function waitingJob(data:WorkspaceData):Row|undefined{
+function waitingJob(data:ProposalDraft):Row|undefined{
   const held=confirmedJobs(data.workspace.id),j=held?jobsOf(held).find(x=>x.kind==='generation'):undefined;
   return j&&j.status==='succeeded'&&!j.sequence_bound&&!nothingToApply(j)&&!currency(j,data.current_fingerprint)&&!dismissedJobs.has(j.id)&&['complete','partial'].includes(j.outcome)?j:undefined;
 }
@@ -13113,14 +13122,14 @@ function openAutoAt(id:string,step:number){
   workspaceId=id;draftNone=false;navigate(routeHash('schedule',[schedView,planDay],{edit:id}).slice(1));
 }
 /** Opens the waiting proposal's review (Auto-schedule, its result step) on this rota's schedule: the one way to it. */
-const reviewProposal=(data:WorkspaceData)=>reviewLatestRun(data.workspace.id);
+const reviewProposal=(data:ProposalDraft)=>reviewLatestRun(data.workspace.id);
 /** The waiting proposal said in one place on the Schedule: one footer pill that opens its review (the Auto-schedule
  *  button carries the same mark). Gone once it is applied, discarded or out of date. */
 function proposalPill(data:WorkspaceData){
   const b=el('button',{type:'button',class:'health-pill info proposal-pill','aria-label':'Auto-schedule proposal ready · review it','data-ctip':'Proposal ready · review it'},icon('sparkle'),el('span',{class:'label'},' Proposal ready'));
   footerAct(b,'proposal',()=>reviewProposal(data));return b;
 }
-const proposalShown=(data:WorkspaceData)=>data.workspace.status==='draft'&&!data.workspace.archived_at&&permits(CAPABILITY.COORDINATOR)&&proposalWaiting(data);
+const proposalShown=(data:ProposalDraft)=>data.workspace.status==='draft'&&!data.workspace.archived_at&&permits(CAPABILITY.COORDINATOR)&&proposalWaiting(data);
 /** After the jobs are read: the button's mark and the footer pill follow them (the bar was drawn before the read). */
 function markProposal(data:WorkspaceData){
   const waiting=proposalShown(data),b=document.querySelector<HTMLButtonElement>('.auto-button'),pills=document.querySelector('.app-footer .health-pills');
@@ -13129,7 +13138,7 @@ function markProposal(data:WorkspaceData){
   if(waiting&&pills)pills.prepend(proposalPill(data));
 }
 /** The rota's job list with explicit loaded/empty/unavailable outcome: never mistakes an unread list for no waiting proposal. */
-async function readJobs(data:WorkspaceData,opts?:{fresh?:boolean}):Promise<ReadOutcome<Row>|null>{
+async function readJobs(data:ProposalDraft,opts?:{fresh?:boolean}):Promise<ReadOutcome<Row>|null>{
   if(!permits(CAPABILITY.COORDINATOR)||data.workspace.status!=='draft')return null;
   if(!opts?.fresh&&lastJobs?.id===data.workspace.id&&lastJobs.activity===seenActivity&&lastJobs.outcome.status!=='unavailable')return lastJobs.outcome;
   const woke=panelWakes,last=lastJobs?.id===data.workspace.id?outcomeData(lastJobs.outcome):undefined;
@@ -13149,7 +13158,7 @@ const proposalNote=(data:WorkspaceData,done:()=>void=()=>{},retry?:()=>void)=>{
 };
 // Proposals the coordinator chose to let go out of date by editing the draft: asked once each.
 const letStale=new Set<string>();
-const askProposalEdit=(data:WorkspaceData,job:Row)=>new Promise<boolean>(resolve=>{let said=false;const answer=(yes:boolean)=>{if(!said){said=true;resolve(yes);}};
+const askProposalEdit=(data:ProposalDraft,job:Row)=>new Promise<boolean>(resolve=>{let said=false;const answer=(yes:boolean)=>{if(!said){said=true;resolve(yes);}};
   // SW-07: an edit after the run does not throw it away (maintenance reconciles it: "Check again and apply"), as an edit
   // during the run does; the question only lets the coordinator look at the proposal first.
   showDialog('Edit the draft now?','The waiting auto-schedule proposal was made from the draft as it is now. After this edit it is checked again before you apply it: what still fits is kept.',(body,close,_t,onClose)=>{
@@ -13161,7 +13170,10 @@ const askProposalEdit=(data:WorkspaceData,job:Row)=>new Promise<boolean>(resolve
 guardDraftEdits(async(kind,payload,target)=>{
   const items=kind==='bulk.apply'?((payload.items||[]) as Row[]).map(i=>i.payload?.workspace_id).filter(Boolean):[];
   // A session edit names its session, not its rota: it is the open draft's only when made on the Schedule.
-  const id=String(payload.workspace_id||items[0]||(kind.startsWith('workspace.')?target:'')||(kind!=='bulk.apply'&&view==='schedule'?workspaceId:'')||''),data=scheduleCache.drafts.get(id);
+  const grid=draftGridSource(kind,payload);
+  const id=String(grid?.id||payload.workspace_id||items[0]||(kind.startsWith('workspace.')?target:'')||(kind!=='bulk.apply'&&view==='schedule'?workspaceId:'')||'');
+  // A returned grid may belong to a different draft, even while viewing a publication.
+  const data=scheduleCache.drafts.get(id)??(grid?await rotaMeta(id):undefined);
   if(!data||data.workspace.status!=='draft'||data.workspace.archived_at||!permits(CAPABILITY.COORDINATOR))return true;
   let outcome:ReadOutcome<Row>|null=lastJobs?.id===data.workspace.id&&lastJobs.activity===seenActivity&&lastJobs.outcome.status!=='unavailable'?lastJobs.outcome:await readJobs(data);
   if(outcome?.status==='unavailable'){

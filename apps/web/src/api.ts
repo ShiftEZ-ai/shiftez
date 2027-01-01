@@ -87,6 +87,7 @@ function sessionRecoveryWords(kind:string,payload:Record<string,unknown>,index?:
 // Bulk commands inherit the common changes, but a row may supply its own kind and additional changes. A selection names
 // its records by collection: every change to the sessions collection is a session change, whatever its action is called.
 function bulkSession(payload:Record<string,unknown>,index?:number){
+  if(draftGridSource('bulk.apply',payload))return true;
   const {selection,source_selection,common,items:rows,changes,item_kind}=payload as Partial<BulkApply>;
   const items=Array.isArray(rows)?rows:[];
   const matches=(item?:BulkItem)=>{
@@ -877,10 +878,14 @@ const UNCONFIRMED_ALL='*';
 /** The bulk item kinds whose `target_id` is a rota. Every other row is named by its own record: a person, a rule, a role, and
  *  for the other session changes the session (the server finds its rota: bulk.py _prepare_workspace_items). */
 const BULK_ROTA_TARGETS=new Set<unknown>(['shift.create','shift.undo_batch']);
+// A workbook's bulk command holds the draft in its reviewed source. The server alone expands it into shift items.
+export const draftGridSource=(kind:string,payload:Record<string,unknown>)=>
+  kind==='bulk.apply'?(payload as Partial<BulkApply>).draft_grid?.source:undefined;
 /** The rotas a command names. None: a save of unknown outcome may concern any of them (UNCONFIRMED_ALL). */
 const commandRotas=(kind:string,payload:Record<string,unknown>,target_id?:string):string[]=>{
   const ids=new Set<string>();
   const add=(v:unknown)=>{if(typeof v==='string'&&v)ids.add(v);};
+  add(draftGridSource(kind,payload)?.id);
   add(payload.workspace_id);
   add(payload.rota_id);
   add(payload.source_workspace_id);
@@ -1198,7 +1203,7 @@ export function command<T=any>(kind:string,payload:Record<string,unknown>={},tar
     if(blocked)return Promise.reject(new ApiError(blocked.kind==='unconfirmed'?'SAVE_UNCONFIRMED':'SAVE_IN_PROGRESS',blocked.words,0));
   }
   const undo=kind==='workspace.undo'||kind==='workspace.redo';
-  const id=payload.workspace_id??(kind.startsWith('workspace.')?target_id:undefined);
+  const id=draftGridSource(kind,payload)?.id??payload.workspace_id??(kind.startsWith('workspace.')?target_id:undefined);
   return countedSave<T>(kind,payload,target_id,async token=>{
     const turn=before?await before():undefined;
     if(typeof id!=='string'||!id||!DRAFT_EDITS.has(kind)&&!undo)

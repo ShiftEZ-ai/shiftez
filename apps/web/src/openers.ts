@@ -13,6 +13,7 @@ export const catalogueForm=forms.opens('catalogueForm');
 export const excelPanel=lazy(()=>import('./schedule_excel.js')).opens('excelPanel');
 export const coverConfirmation=lazy(()=>import('./configuration_impact.js')).opens('coverConfirmation');
 export const draftContextForm=forms.opens('draftContextForm');
+export const draftExcelPanel=lazy(()=>import('./draft_excel.js')).opens('draftExcelPanel');
 export const exceptionForm=forms.opens('exceptionForm');
 export const policyForm=forms.opens('policyForm');
 export const programmeEligibilityForm=forms.opens('programmeEligibilityForm');

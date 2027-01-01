@@ -3199,7 +3199,7 @@ async function drawPage(live=false,readsBefore?:number,denied?:unknown){
     if(serial===renderSerial){quietRenderSerial=frameShown||keep&&quiet?serial:0;deferredPlannerBar=null;}
     const content=el('div',{});buildingPage(content);const renderer:Record<string,(target:HTMLElement)=>Promise<void>>={
     home:t=>{const phone=phoneLite();return homePage(ctx(),t,{shown:homeNow,openNotice,openCatalogue:k=>setupOpeners().catalogue(k),auditWords,selfApproved:selfApprovedPanel,subscription:calendarVisit(),readDutyCalendar,phone,fixList:id=>openIssues(id),reviewCount:setScheduleReviews,setupProgress:(rotas,counts)=>{if(rotas!==null)rotaTotal=rotas;syncSetupProgress(counts);},allowed:pageAllowed()});},
-    schedule:t=>{activeSchedulePatch={serial,keep,quiet,waited,navigated:changedPage||location.hash!==renderedHash,commit:null};return schedulePage(t,serial);},
+    schedule:t=>{activeSchedulePatch={serial,keep,quiet,waited,commit:null};return schedulePage(t,serial);},
     // A redraw that lands after another address was set (its hashchange still to come) or read never writes over it.
     requests:t=>requestsPage(ctx(),t,{query:routeQuery,setQuery:q=>{if(view!=='requests'||location.hash!==routeSeen)return;
       routeQuery=q;writeAddress(routeHash(view,routeParts,q));},
@@ -5084,7 +5084,7 @@ const tabsPage:{redraw:()=>void;state:import('./wb_page.js').PageState}={redraw:
   show:(d,id,first)=>{applyPlannerView(d.planner||undefined,d.conditions,first?routeQuery:undefined);setTableColumns('planner-list',{hidden:d.hidden||[],order:d.order||[],wrap:d.wrap||[],...(d.widths?{widths:d.widths}:{})});plannerViewId=id;plannerPreset='';},
   opened:id=>{if(id===plannerViewId)return;plannerViewId=id;plannerPreset='';}}};
 let scheduleDrawRev=0;
-interface SchedulePatchCtx{serial:number;keep:boolean;quiet:boolean;waited:boolean;navigated:boolean;commit:(()=>boolean)|null}
+interface SchedulePatchCtx{serial:number;keep:boolean;quiet:boolean;waited:boolean;commit:(()=>boolean)|null}
 let activeSchedulePatch:SchedulePatchCtx|null=null;
 const takeSchedulePatch=(serial:number)=>{if(activeSchedulePatch?.serial!==serial)return null;const fn=activeSchedulePatch.commit;activeSchedulePatch=null;return fn;};
 const dropSchedulePatch=(serial:number)=>{if(activeSchedulePatch?.serial===serial)activeSchedulePatch=null;};
@@ -5958,7 +5958,7 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
   // Kept in its own block scope (and cleared on fallthrough) so schedulePage's closure context never retains a
   // previous render's DOM nodes across full redraws (SH-01 / test_browser_schedule_memory.py).
   const patchCtx=activeSchedulePatch?.serial===mySerial?activeSchedulePatch:null;
-  if(patchCtx?.keep&&!patchCtx.navigated&&!weekView.forPrint&&!!draftData&&!!whole&&!windowDraft&&!reading&&!!w&&!w.archived_at&&!source&&!sideBySide&&!proposal&&!schedulingSettings.open&&!hasPendingRulePanel(w.id)&&!routeShift&&!routeShifts.length&&!routeQuery.get('replace')&&!causeFocus&&!stopNow&&!missingFilterNow&&!liveUnavailable&&!(failed&&!draftData)){
+  if(patchCtx?.keep&&!patchCtx.quiet&&!patchCtx.waited&&!weekView.forPrint&&!!draftData&&!!whole&&!windowDraft&&!reading&&!!w&&!w.archived_at&&!source&&!sideBySide&&!proposal&&!schedulingSettings.open&&!hasPendingRulePanel(w.id)&&!routeShift&&!routeShifts.length&&!routeQuery.get('replace')&&!causeFocus&&!stopNow&&!missingFilterNow&&!liveUnavailable&&!(failed&&!draftData)){
     const liveBody=document.querySelector<HTMLElement>('#main .planner-body');
     const liveMainCol=liveBody&&!liveBody.querySelector(':scope>.rk-panel')?liveBody.querySelector<HTMLElement>(':scope>.planner-main'):null;
     const liveView=liveMainCol?.querySelector<HTMLElement>(':scope>#schedule-view')||null;

@@ -368,7 +368,7 @@ export async function rotationBoard(target:HTMLElement,deps:BoardDeps,releasePop
   }
   function drag():DragSpec|undefined{
     if(!board.can_plan&&!deps.mine||phoneQuery.matches)return undefined;  // phones read; changes are made on a wide screen
-    return {movable:(bar,row)=>board.rotations.some(r=>r.id===bar)&&(board.can_plan&&!deps.mine||row===ctx.me.person_id),
+    return {movable:(bar,row)=>rotationsOf(row).some(r=>r.id===bar)&&(board.can_plan&&!deps.mine||row===ctx.me.person_id),
       preview:async c=>{if((c.action==='create'||c.action==='template')&&!cohortFor(c.row,c.start,c.end))return {ok:false,lines:[{text:'No cohort for this trainee then: add them to a programme cohort first',tone:'error'}]};
         const x=await request<TimelinePreview>('/api/timeline/preview',{method:'POST',body:JSON.stringify(input(c))});
         return {ok:x.can_apply,lines:[...x.conflicts.map(f=>({text:f.message,tone:f.severity==='error'?'error' as const:'warn' as const})),

@@ -325,7 +325,9 @@ function partsOf(mine:Duty[],by:(x:Duty)=>[string,string?],hue_:(x:Duty)=>string
   return [...m.values()].map(p=>({...p,says:says(p.n)}));}
 const hueAt=(x:Duty)=>hue(x.s,x.w),byDuty=(x:Duty):[string,string?]=>[duty(x.s),service(x.s)],timesOf=(l:PersonLoad)=>l.parts.reduce((a,x)=>a+(x.times||0),0);
 /** Somebody's hours over the days asked for, against their target where the page has one. */
-function loadOf(who:Who,ds?:Set<number>):PersonLoad{const goal=goalOf.get(who.p),parts=partsOf(counted(who,D.goal?undefined:ds),byDuty,hueAt,x=>has.hours?hoursOf(x.s,x.w):1,n=>has.hours?loadNumber(n)+' h':'');
+function loadOf(who:Who,ds?:Set<number>):PersonLoad{const goal=goalOf.get(who.p),parts=partsOf(counted(who,D.goal?undefined:ds),byDuty,hueAt,x=>has.hours?hoursOf(x.s,x.w):1,n=>has.hours?loadNumber(n)+' h':''),rest=goal&&has.hours?goal[1]-parts.reduce((a,x)=>a+x.n,0):0;
+  // The check counts the whole rota: what this file does not hold is a part of its own, never one of the duties it has.
+  if(rest>.05)parts.push({words:'Not shown here',hue:'slate',n:rest,says:loadNumber(rest)+' h'});
   return {name:'Hours',unit:'h',have:goal?goal[1]:has.hours?parts.reduce((a,x)=>a+x.n,0):0,parts,...(goal?{target:{amount:goal[2],over:goal[1]-goal[2]>1e-9,period:goal[3],...(goal[4]?{note:goal[4]}:{}),...(goal[5]?{full:goal[5]}:{})}}:{})};}
 /** What the last column counts of a person over the days asked for: a part for each duty, or its two kinds. */
 function sideOf(who:Who,ds:Set<number>):PersonLoad{const kind=SIDES.find(x=>x.key===U.side)||SIDES[1],two=kind.two?.();

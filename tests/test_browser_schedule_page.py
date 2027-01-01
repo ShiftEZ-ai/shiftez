@@ -867,7 +867,7 @@ def test_the_bar_says_what_it_stands_for_and_is_drawn_as_asked(browser, client_m
     data, _ = halved()
     who = sorted({p['person_id'] for x in data['sessions'] for p in x['participants']})
     targets = [{'person_id': who[0], 'have': 30, 'amount': 36, 'period': '1–31 Dec 2026', 'full': 48, 'note': 'Reduced from 48 · 18 of 24 days'},
-               {'person_id': who[1], 'have': 50, 'amount': 40, 'period': '1–31 Dec 2026'}]
+               {'person_id': who[1], 'have': 50, 'amount': 40, 'period': '1–31 Dec 2026'}, {'person_id': who[2], 'have': 900, 'amount': 1000, 'period': '1 Nov – 31 Dec 2026'}]
     url, _ = made(client_modules, tmp_path, data, targets=targets)
     context, page = read_page(browser, url)
     try:
@@ -883,6 +883,9 @@ def test_the_bar_says_what_it_stands_for_and_is_drawn_as_asked(browser, client_m
         expect(card.locator('.ld-key > span').first).to_be_visible()
         # What was taken off is hatched after the target.
         expect(card.locator('.mix > s:not(.past)')).to_have_count(1)
+        # Hours the file does not hold are never painted as the duties it has.
+        bars.filter(has_text='900 / 1000').hover()
+        expect(card.locator('.ld-key > span').first).to_have_text('Not shown here')
         under.get_by_role('button').click()
         window = page.get_by_role('dialog')
         expect(window.locator('.ld-top')).to_have_text('30of 36 h6 h left')

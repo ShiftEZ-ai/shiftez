@@ -182,6 +182,21 @@ def test_recorded_use_selects_callers_that_no_import_shows(small):
     assert select(["apps/api/service.py"], small, known, budget=10)["tests/test_client.py"] == "full"
 
 
+@pytest.mark.parametrize("budget", [0, 2, 5, 20, 1000])
+def test_an_extra_guard_never_takes_the_place_of_another_test(small, monkeypatch, budget):
+    """#6130 and #6365 would have lost an access test and a direct importer to guards that used the same budget."""
+    add(small, {f"tests/test_near_{number}.py": "import apps.api.service\n" for number in range(20)})
+    guard, known = "tests/test_service.py", history({"apps/api/service.py": ["tests/test_client.py"]}, files=small.tests)
+    without = select(["apps/api/service.py"], small, known, budget)
+    # The change's own test, and as long as the whole budget: as an ordinary test it would come first.
+    add(small, {guard: "import apps.api.service\n"})
+    known["files"][guard] = {"seconds": max(budget, 1), "unit": 0}
+    assert budget != 20 or len(select(["apps/api/service.py"], small, known, budget)) < len(without)
+    monkeypatch.setattr(ci_select_tests, "EXTRA_GUARDS", {guard: ("apps/api/",)})
+    assert select(["apps/api/service.py"], small, known, budget) == {**without, guard: "full"}
+    assert guard not in select(["README.md"], small, known, budget)
+
+
 def test_changed_tests_always_run_and_deleted_tests_never(small):
     chosen = select(["tests/test_unrelated.py", "tests/test_browser_page.py", "tests/test_deleted.py"], small, history(), budget=0)
     assert chosen["tests/test_unrelated.py"] == chosen["tests/test_browser_page.py"] == "full"

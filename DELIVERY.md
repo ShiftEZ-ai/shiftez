@@ -54,7 +54,7 @@ Repository or organisation variables size the runs:
 - `CI_ORG_CONCURRENCY` (unset): the organisation's limit on concurrent jobs. When set, a full run takes `CI_ORG_CONCURRENCY - busy and queued jobs - CI_PR_BUFFER` workers, from 90 up to the smaller of `CI_ORG_CONCURRENCY` and 256. It counts this repository's jobs only. If the value is invalid or GitHub does not answer in time, the run uses `CI_MAIN_MAX_WORKERS`. A pull request that runs every test has no token to count jobs with, so it takes `CI_ORG_CONCURRENCY - CI_PR_BUFFER`, from 90 up to `CI_MAIN_MAX_WORKERS`, and never more than `CI_ORG_CONCURRENCY`.
 - `CI_PR_BUFFER` (16): the runners such a run leaves free for pull requests. A push to `release/*` leaves none, so a hotfix takes every free runner; it never cancels a running pull request.
 
-Mark a guard that every pull request must run with `pytest.mark.invariant`. With `guards=(...)`, its integration layer runs only when a path with one of those prefixes changes. A guard that reads every test file needs `guards=("tests/",)`.
+Mark a guard that every pull request must run with `pytest.mark.invariant`. With `guards=(...)`, its integration layer runs only when a path with one of those prefixes changes. A guard that reads every test file needs `guards=("tests/",)`. These guards count towards the time budget of an ordinary pull request. A short guard that must not take the place of another test belongs in `EXTRA_GUARDS` in `scripts/ci_select_tests.py` instead, without the marker: it runs on top of the budget when one of its paths changes.
 
 ### Speed & Skew Budgets
 

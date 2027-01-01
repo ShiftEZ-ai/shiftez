@@ -1,6 +1,6 @@
 """The lists that name the guards, the full-run paths and the counter tests match this checkout.
 
-Every pull request runs these: marking a guard, moving its path or renaming a listed file breaks a list whose change
+Every ready pull request runs these, as one of EXTRA_GUARDS: marking a guard, moving its path or renaming a listed file breaks a list whose change
 names no file of the selector. The plans themselves are checked in tests/test_ci_select_tests.py, which takes minutes."""
 import ast
 from pathlib import Path
@@ -13,12 +13,11 @@ from scripts.ci_review_gate import CRITICAL_PATHS, names_on
 from scripts.ci_select_tests import Repository, invariant_guards, select
 from scripts.ci_shard_tests import matrix, plan_shards
 
-pytestmark = pytest.mark.invariant
 ROOT = Path(__file__).resolve().parents[1]
 ALWAYS = {f"tests/test_{name}.py" for name in (
     "mandatory_safety_rules", "postgres_markers", "mandatory_duty_runs", "golden_coverage", "tenancy_ownership",
     "web_design", "version", "no_control_characters", "route_screens",
-    "legacy_prefix_guard", "agent_access_check", "ci_guard_lists")}
+    "legacy_prefix_guard", "agent_access_check")}
 SOLVER = {"tests/test_cp_sat_generation.py", "tests/test_golden_scenarios.py", "tests/test_cross_rota_scoped_rest_safety.py"}
 ISOLATION, DATA_SAFETY = "tests/test_organisation_isolation.py", "tests/test_data_safety.py"
 ISOLATION_BACKGROUND = "tests/test_organisation_isolation_background.py"
@@ -194,6 +193,29 @@ def test_perf_counter_guards_exist_are_non_browser_and_have_non_timing_tests(rep
             )
         ]
         assert core_tests, f"{path} has no non-timing core tests"
+
+
+def test_extra_guards_exist_and_no_other_list_runs_them_within_the_budget(repository):
+    for path, prefixes in ci_select_tests.EXTRA_GUARDS.items():
+        assert path in repository.tests and not ci_shard_tests.is_browser(path), path
+        assert invariant_guards(repository.text[path]) is None and path not in ci_select_tests.PERF_COUNTER_GUARDS, path
+        assert isinstance(prefixes, tuple) and prefixes, path
+        for prefix in prefixes:
+            assert any(ROOT.glob(prefix.rstrip("/") + "*")), f"{prefix} guards nothing ({path})"
+
+
+LISTS, HAS = "tests/test_ci_guard_lists.py", {"tests/test_css_has_selector_guard.py", "tests/test_web_has_selectors.py"}
+V2_CONTRACTS = "tests/v2/test_gate_0c_prep.py"  # Static checks compares only the contracts of apps/web.
+
+
+@pytest.mark.parametrize("changed,expected", [
+    ("apps/web/public/assets/app.css", HAS), ("apps/web/public/assets/schedule_teams.css", HAS),
+    ("apps/api/main.py", {V2_CONTRACTS}), ("packages/contracts/rule_catalogue.py", {V2_CONTRACTS}),
+    ("apps/web-v2/src/contracts/types.ts", {V2_CONTRACTS}), ("apps/web/src/home.ts", set()), ("README.md", set()),
+])
+def test_extra_guards_run_for_what_they_check_even_without_a_budget(repository, seed, changed, expected):
+    chosen = select([changed], repository, seed, budget=0)
+    assert {path for path in ci_select_tests.EXTRA_GUARDS if chosen.get(path) == "full"} == expected | {LISTS}
 
 
 WEB_PERF_COUNTERS = {

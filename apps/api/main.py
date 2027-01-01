@@ -861,17 +861,23 @@ def create_app(settings: Settings | None = None, engine=None):
     def logout(request: Request, background_tasks: BackgroundTasks):
         request.state.database.write_intent = True
         def revoke(db):
+            # Decide which pair is current after any in-flight rotation has committed.
+            token = request.cookies.get(cookie_name)
+            session = db.scalar(select(m.Session).where(
+                m.Session.token_hash == digest(token), m.Session.revoked.is_(False)).with_for_update()) if token else None
             try:
                 # A pause keeps sessions for later, so this one must end now or it would return with the organisation.
                 actor = actor_for(request, db, write=True, paused_too=True, support_too=True)
             except Problem as refused:
                 # A session an administrator ended still signs out here: its browser must ask the provider for fresh sign-in.
-                session = refused.status == 401 and ended_session(db, request.cookies.get(cookie_name),
-                    request.headers.get("x-csrf-token"), request.headers.get(session_header))
+                session = refused.status == 401 and ended_session(
+                    db, token, request.headers.get("x-csrf-token"), request.headers.get(session_header),
+                    correlation_id=request.state.correlation_id)
                 if not session:
                     raise
             else:
-                session = db.scalar(select(m.Session).where(m.Session.id == actor.session_id).with_for_update())
+                require(session is not None and session.id == actor.session_id,
+                        "SESSION_EXPIRED", "Your session has ended; sign in again", 401)
                 revoke_session(session, cleanup=False)
                 session_event(db, session, actor.person_id, "auth.sign_out",
                               correlation_id=request.state.correlation_id)
@@ -5998,7 +6004,8 @@ def create_app(settings: Settings | None = None, engine=None):
     def open_support(organisation_id: s.ID, grant_id: s.ID, request: Request):
         from .services import support_access
         return moved_session(support_access.open_session(engine, platform_writer(request), organisation_id, grant_id,
-                                                         settings, request.state.correlation_id))
+                                                         settings, request.state.correlation_id,
+                                                         presented_token=request.cookies[cookie_name]))
 
     @app.post("/api/support-access/leave", response_model=s.LoginResponse)
     def leave_support(request: Request):
@@ -6009,7 +6016,8 @@ def create_app(settings: Settings | None = None, engine=None):
         def operation(db):
             actor = actor_for(request, db, write=True, support_too=True)
             ended["session_id"] = actor.session_id
-            return support_access.leave(db, actor, settings, request.state.correlation_id)
+            return support_access.leave(db, actor, settings, request.state.correlation_id,
+                                        presented_token=request.cookies[cookie_name])
 
         try:
             values = retry_write(engine, operation)

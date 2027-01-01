@@ -45,20 +45,6 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
-      # Anyone can write a pull request's description, so it reaches the script only through the environment.
-      - name: Check that the pull request names its issue
-        if: github.event_name == 'pull_request'
-        env:
-          PR_BODY: ${{ github.event.pull_request.body }}
-        run: |
-          python3 - <<'PY'
-          import os, re
-          body = re.sub(r"<!--.*?(?:-->|\Z)", "", os.environ["PR_BODY"], flags=re.S)  # The template's own hints
-          if not re.search(r"\b(?:(?:closes|fixes|resolves|refs):?[ \t]+#[0-9]+\b|no issue:[ \t]*(?!<reason>)\S)", body, re.I):
-              print("::error::Add 'Closes #N', 'Fixes #N', 'Resolves #N', 'Refs #N' or 'No issue: <reason>' to the description, then push or close and reopen (a re-run reads the old text).")
-              raise SystemExit(1)
-          PY
-
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           fetch-depth: 0

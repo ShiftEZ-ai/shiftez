@@ -3043,7 +3043,7 @@ export function benchFill(hooks:WeekHooks,w:Row,shift:Row,replace='',leaver=''){
 let blockedSerial=0,alsoSerial=0,lockWhySerial=0;
 export function candidateList(o:{result:Row;list:HTMLElement;search:HTMLInputElement;code:(personId:string)=>string;replace:boolean;issue?:FillIssue;
   assign:(c:Row,overrideReason?:string,form?:HTMLFormElement)=>void;supervisorPick?:(c:Row,plan:StaffingSupervisionPlan,redraw:()=>void)=>HTMLElement;
-  breakable?:(c:Row)=>boolean;onSearch?:(q:string)=>void;
+  assignBlockedBy?:()=>string;breakable?:(c:Row)=>boolean;onSearch?:(q:string)=>void;
   /** How many who fit are shown before "Show all N" (the session panel 8; the Fix list's fix in place fewer). */
   limit?:number;
   /** The Fix list's fix in place: each card says the server's one short reason (fill-options reason_short) instead of
@@ -3074,8 +3074,9 @@ export function candidateList(o:{result:Row;list:HTMLElement;search:HTMLInputEle
       // Several qualified supervisors on the session: one is chosen here, then this person is checked again with them.
       const plan=c.supervision as StaffingSupervisionPlan|null|undefined,choose=!!plan&&!plan.proposal&&plan.choices.length>0,open=choose||!!plan?.choice_required,paired=open?'':supervisedBy(c),roles=handoverFields(c,render);
       // "Add with a warning": an advisory finding only; breaking a mandatory rule is a different, armed button (SR-13).
+      const why=o.assignBlockedBy?.();
       const assign=choose||handoverOpen(c)?null:button(tone==='ok'?'Assign':'Assign with warning',()=>o.assign(c),tone==='ok'?primary?'primary small':'secondary small':'secondary small warn',
-        {'aria-label':tone==='ok'?`Assign ${nameOf(c)}`:`Assign ${nameOf(c)} with a warning`,...(o.brief?{'data-busy':'Saving…'}:{})});
+        {disabled:!!why,why:why||'','aria-label':tone==='ok'?`Assign ${nameOf(c)}`:`Assign ${nameOf(c)} with a warning`,...(o.brief?{'data-busy':'Saving…'}:{})});
       const reason=o.brief&&c.reason_short?String(c.reason_short):'';
       return el('div',{class:'wk-cand '+tone},el('div',{class:'wk-cand-top'},avatar(nameOf(c),'duty'),el('strong',{},nameOf(c)),assign),
         reason?el('div',{class:'wk-reason-row'},el('p',{class:'wk-reason'+(tone==='warn'?' warn':''),'data-ctip':reason},reason),others(c)?moreReasons(c,1,nameOf(c),['warning','warnings']):null):tone==='ok'?el('ul',{class:'wk-facts'},...(paired?[el('li',{},'With '+paired)]:[]),...facts(c).map((t,i)=>el('li',{class:i===0&&shortRest(c)?'warn':'','data-tip':i===0&&shortRest(c)?SHORT_REST:undefined},t)),resolves(c),leavesGap(c)?el('li',{class:'warn'},NOT_ALONE):null):

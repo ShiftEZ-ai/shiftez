@@ -327,13 +327,23 @@ def sole_organisation(db):
     return ids[0] if len(ids) == 1 else None
 
 
-def settings_owner(db):
+def settings_owner(db, legacy='legacy'):
     """Only a demonstrably single installation can read its legacy rows. Unrouted requests get defaults."""
     bound = db.info.get('rota_organisation_id')
     sole = sole_organisation(db)
     if sole and bound in (None, sole):
-        return 'legacy'
+        return legacy
     return bound
+
+
+def settings_record(db, legacy, singleton, scoped, lock):
+    owner = settings_owner(db, singleton)
+    if owner == singleton:
+        return db.get(legacy, singleton, with_for_update=lock, populate_existing=lock)
+    if owner:
+        query = select(scoped).where(scoped.organisation_id == owner)
+        return db.scalar(query.with_for_update().execution_options(populate_existing=True) if lock else query)
+    return None
 
 
 def login_host(db, organisation_id):

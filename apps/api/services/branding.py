@@ -14,7 +14,7 @@ from apps.api.auth import require_role
 from apps.api.errors import Problem, require
 from apps.api.serialization import record
 from apps.api.schema import require_current_schema
-from .access import may_change_shared_settings, settings_owner, shared_settings_role
+from .access import may_change_shared_settings, settings_owner, settings_record, shared_settings_role
 from .common import expected, history
 MAX_FILE_BYTES = s.BRANDING_IMAGE_LIMITS['file_bytes']
 MAX_IMAGE_PIXELS = s.BRANDING_IMAGE_LIMITS['image_pixels']
@@ -33,18 +33,11 @@ def require_editor(db, actor):
 
 
 def branding_key(db):
-    owner = settings_owner(db)
-    return SINGLETON if owner == 'legacy' else owner
+    return settings_owner(db, SINGLETON)
 
 
 def configuration(db, *, lock=False):
-    key = branding_key(db)
-    if key == SINGLETON:
-        return db.get(m.ApplicationBranding, SINGLETON, with_for_update=lock, populate_existing=lock)
-    if key:
-        query = select(m.OrganisationBranding).where(m.OrganisationBranding.organisation_id == key)
-        return db.scalar(query.with_for_update().execution_options(populate_existing=True) if lock else query)
-    return None
+    return settings_record(db, m.ApplicationBranding, SINGLETON, m.OrganisationBranding, lock)
 
 
 def settings(db):

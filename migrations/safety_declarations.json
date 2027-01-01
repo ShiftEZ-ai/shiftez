@@ -912,9 +912,9 @@
     "sha256": "7e136286fe541624e7b1629a6c38c250474e6e8ecad2cbaaf0637a6f9b1616e9",
     "review": "Adds separate empty installation and tenant settings tables with forced row security. A unique index on organisation and floor id supports the composite tenant foreign key. Existing rows are unchanged. Forward recovery retains both tables and the index."
   },
-  "0221_organisation_auth_branding": {
+  "0222_organisation_auth_branding": {
     "class": "destructive",
     "review": "Creates empty tenant override and discovery relations and adds a nullable flow scope digest. Existing singleton settings and rows are preserved, with row-level security on tenant-owned override relations.",
-    "sha256": "c2893d45ba7933b52c52c39df446f63980ece710d7dbccc2dee27a9047cd0e15"
+    "sha256": "d8abb0aaa680024ac4b23c3bdfa9bdc2f58248d77ecebf7ed2b8e0a7de9d95f1"
   }
 }

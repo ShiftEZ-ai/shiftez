@@ -8,7 +8,7 @@ from sqlalchemy import select, text
 from sqlalchemy.exc import DBAPIError
 
 from apps.api import models as m, oidc
-from apps.api.db import bind_organisation, transaction
+from apps.api.db import bind_organisation, organisation_engine, transaction
 from apps.api.data_crypto import decrypt_secret, encrypt_secret
 from apps.api.errors import Problem
 from apps.api.serialization import record
@@ -85,8 +85,7 @@ def test_scoped_admin_test_reset_undo_and_runtime_rls(routed, monkeypatch):
     assert a.post(PATH + "/test-connection", json={"expected_revision": 1}).json()["ok"]
     assert seen == [FIRST + "/auth/callback"]
     assert a.request("DELETE", PATH, json=payload(expected_revision=1)).status_code == 200
-    with transaction(h.app.state.engine) as db:
-        bind_organisation(db, h.seed["organisation_id"])
+    with transaction(organisation_engine(h.app.state.engine, h.seed["organisation_id"])) as db:
         ciphertext = auth_configuration.configuration(db).previous["secret_ciphertext"]
     for suffix in ("csv", "jsonl"):
         audit = a.get(f"/api/audit.{suffix}?action=auth")
@@ -94,14 +93,12 @@ def test_scoped_admin_test_reset_undo_and_runtime_rls(routed, monkeypatch):
         assert all(v not in audit.text for v in (SECRET, ciphertext, "secret_ciphertext", "hospital-staff-subject", "first.example"))
     assert a.post(PATH + "/undo", json=payload(expected_revision=2)).json()["client_secret_set"]
     assert b.get(PATH).json() == initial
-    with transaction(h.app.state.engine) as db:
-        bind_organisation(db, h.seed["organisation_id"])
+    with transaction(organisation_engine(h.app.state.engine, h.seed["organisation_id"])) as db:
         row = auth_configuration.configuration(db)
         assert row.secret_ciphertext == ciphertext and SECRET not in ciphertext and ciphertext != "unreadable"
         assert auth_configuration.effective(db, h.settings, secret=True).oidc_client_secret == SECRET
     if h.app.state.engine.dialect.name == "postgresql":
-        with transaction(h.app.state.engine) as db:
-            bind_organisation(db, other["organisation_id"])
+        with transaction(organisation_engine(h.app.state.engine, other["organisation_id"])) as db:
             assert db.scalar(text("SELECT row_security_active('organisation_auth_configurations')"))
             assert db.scalar(select(m.OrganisationAuthConfiguration.id)) is None
             assert db.scalars(select(m.OrganisationAuthDomain.hostname)).all() == ["second.example"]
@@ -119,8 +116,7 @@ def test_branding_assets_history_and_defaults(routed):
     h.command("admin", "branding.update", change, revision=1)
     h.command(OTHER + "admin", "branding.update", change, revision=1, status=404)
     h.command(OTHER + "admin", "branding.update", names(app_name="Second only"), revision=1)
-    with transaction(h.app.state.engine) as db:
-        bind_organisation(db, h.seed["organisation_id"])
+    with transaction(organisation_engine(h.app.state.engine, h.seed["organisation_id"])) as db:
         assert email_messages.acknowledgement(db, h.settings, "/n/example") == {
             "acknowledge_url": FIRST + "/n/example", "short_name": "First team"}
     with TestClient(h.app, base_url=FIRST) as a, TestClient(h.app, base_url=SECOND) as b:
@@ -139,7 +135,6 @@ def test_branding_assets_history_and_defaults(routed):
 
 def test_password_choice_rechecks_destination_policy(routed):
     h, owner, other, sibling = routed
-    assert h.client("admin").put(PATH, json=provider(h)).status_code == 200
     with transaction(owner, write=True) as db:
         db.add(m.RoleBinding(identity_id=h.seed["identities"]["staff"], department_id=other["department_id"],
                              role="staff", starts_on=date(2020, 1, 1)))
@@ -150,8 +145,10 @@ def test_password_choice_rechecks_destination_policy(routed):
         assert response.status_code == 409 and "rota_session" not in client.cookies
         assert {d["id"] for d in response.json()["error"]["details"]["departments"]} == {
             h.seed["department_id"], other["department_id"]}
-        assert client.post("/auth/login", json={**login, "department_id": other["department_id"]}).status_code == 200
-        assert client.get("/api/me").json()["organisation"]["id"] == other["organisation_id"]
+        assert h.client("admin").put(PATH, json=provider(h, mode="institutional_only", institutional_bindings=[])).status_code == 200
+        for request in (login, {**login, "department_id": other["department_id"]}):
+            assert client.post("/auth/login", json=request).status_code == 200
+            assert client.get("/api/me").json()["organisation"]["id"] == other["organisation_id"]
         assert client.post("/auth/login", json={**login, "department_id": h.seed["department_id"]}).status_code == 401
     with TestClient(h.app, base_url=FIRST, headers={"origin": FIRST}) as client:
         admin = {**login, "username": "admin"}

@@ -1,6 +1,6 @@
 """Identifier aliases, connection throttling and bounded remembered sessions."""
 from dataclasses import replace
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 
 import pytest
 from fastapi.testclient import TestClient
@@ -108,7 +108,7 @@ def test_local_account_collision_cannot_route_to_institutional_identity(h, tmp_p
 
 
 @pytest.mark.parametrize("database", DATABASES)
-@pytest.mark.parametrize("state", ["active", "disabled", "revoked", "future", "expired", "roleless", "unbound",
+@pytest.mark.parametrize("state", ["active", "disabled", "revoked", "future", "expired", "paused", "roleless", "unbound",
                                   "wrong_issuer", "off", "ambiguous"])
 def test_identify_routes_bound_provider_identity_without_managed_account(
         request, database, state, tmp_path, monkeypatch, common_passwords_file):
@@ -136,6 +136,8 @@ def test_identify_routes_bound_provider_identity_without_managed_account(
             grant.starts_on = m.now().date() + timedelta(days=1)
         elif state == "expired":
             grant.ends_on = m.now().date()
+        elif state == "paused":
+            db.get(m.Organisation, h.seed["organisation_id"]).paused_at = m.now()
         elif state == "ambiguous":
             db.add(m.Identity(issuer=identity.issuer, subject=identity.subject.upper(), display_name="Other (test)"))
         db.add(m.AuthConfiguration(id="environment", data=config.model_dump(mode="json")))
@@ -271,6 +273,123 @@ def test_institutional_only_rejects_ordinary_local_password(h, tmp_path):
         assert response.status_code == 401 and response.json()["error"]["code"] == "INVALID_LOGIN"
     with transaction(h.app.state.engine) as db:
         assert db.scalar(select(func.count()).select_from(m.Session)) == 0
+
+
+def test_password_policy_by_signin_mode():
+    bound, other = m.uid(), m.uid()
+    for mode, expected in (("password_only", (False, False)), ("both", (True, False)),
+                           ("institutional_only", (True, True))):
+        config = provider(bound, mode)
+        assert tuple(auth_configuration.password_requires_admin(config, key) for key in (bound, other)) == expected
+
+
+def tenant_policies(engine, first, second, policy):
+    from apps.api.db import organisation_engine
+    for owner in (first, second):
+        with transaction(organisation_engine(engine, owner), write=True) as db:
+            db.add(m.OrganisationAuthConfiguration(organisation_id=owner, data=policy.model_dump(mode="json")))
+
+
+@pytest.mark.parametrize("mode", ["both", "institutional_only"])
+@pytest.mark.parametrize("credential", ["managed", "legacy"])
+def test_password_recovery_uses_the_selected_active_department(h, tmp_path, monkeypatch, mode, credential):
+    moment = freeze_clock(monkeypatch, datetime(2026, 4, 8, 18, tzinfo=UTC))
+    if credential == "managed":
+        settings, _, identity_id = provision(h, tmp_path)
+        identifier, password = USERNAME, PASSWORD
+    else:
+        settings = replace(h.settings, password_login_progressive_delay=False)
+        identity_id = h.seed["identities"]["staff"]
+        identifier, password = "staff", TEST_PASSWORD
+    engine = h.app.state.engine
+    with transaction(engine, write=True) as db:
+        db.add(m.AuthConfiguration(id="environment", data=provider(identity_id, mode).model_dump(mode="json")))
+    assert auth.identifier_method(engine, identifier, "testclient", settings) == {"method": "institutional"}
+    with transaction(engine, write=True) as db:
+        org = m.Organisation(name="Recovery organisation (test)", timezone="Asia/Tokyo", paused_at=moment)
+        db.add(org)
+        db.flush()
+        department = m.Department(organisation_id=org.id, name="Recovery department (test)")
+        db.add(department)
+        db.flush()
+        org_id, recovery_id = org.id, department.id
+        db.add(m.RoleBinding(identity_id=identity_id, department_id=recovery_id, role="admin",
+                             starts_on=moment.date()))
+
+    tenant_policies(engine, h.seed["organisation_id"], org_id, provider(identity_id, mode))
+
+    def sign_in(department_id=None):
+        return attempt(h, settings, identifier, password, department_id=department_id)
+
+    def refused(department_id=None):
+        result = sign_in(department_id)
+        assert isinstance(result, Problem)
+        assert (result.status, result.code, result.details) == (401, "INVALID_LOGIN", None)
+
+    refused()
+    refused(h.seed["department_id"])
+    refused(recovery_id)
+    for name in (identifier, "unknown"):
+        assert auth.identifier_method(engine, name, "testclient", settings) == {"method": "password"}
+    with transaction(engine) as db:
+        assert not auth_configuration.local_password_admin(db, db.get(m.Identity, identity_id), settings)
+    with transaction(engine, write=True) as db:
+        db.get(m.Organisation, org_id).paused_at = None
+    refused(h.seed["department_id"])
+    assert auth.identifier_method(engine, identifier, "testclient", settings) == {"method": "password"}
+    with transaction(engine) as db:
+        assert db.scalar(select(func.count()).select_from(m.Session).where(m.Session.identity_id == identity_id)) == 0
+    explicit, automatic = sign_in(recovery_id), sign_in()
+    with transaction(engine) as db:
+        for result in (explicit, automatic):
+            assert not isinstance(result, Problem)
+            session = db.get(m.Session, result["session_id"])
+            assert (session.department_id, session.auth_method) == (recovery_id, "password")
+
+
+@pytest.mark.parametrize("database", DATABASES)
+def test_password_department_choices_use_local_grant_dates(request, database, tmp_path, monkeypatch):
+    h = request.getfixturevalue(database)
+    moment = freeze_clock(monkeypatch, datetime(2026, 4, 8, 18, tzinfo=UTC))
+    settings, _, identity_id = provision(h, tmp_path)
+    engine = h.app.state.engine
+    today = moment.date() + timedelta(days=1)  # Already the next local day in Tokyo.
+    expected, inactive = {}, []
+    with transaction(engine, write=True) as db:
+        db.add(m.AuthConfiguration(id="environment", data=provider(identity_id).model_dump(mode="json")))
+        org = m.Organisation(name="Choice organisation (test)", timezone="Asia/Tokyo")
+        db.add(org)
+        db.flush()
+        for label, start, end, revoked in (
+            ("Current", today, None, False), ("Ending", today, today + timedelta(days=1), False),
+            ("Expired", moment.date(), today, False), ("Future", today + timedelta(days=1), None, False),
+            ("Revoked", today, None, True),
+        ):
+            department = m.Department(organisation_id=org.id, name=label)
+            db.add(department)
+            db.flush()
+            db.add(m.RoleBinding(identity_id=identity_id, department_id=department.id, role="admin",
+                                 starts_on=start, ends_on=end, revoked=revoked))
+            if label in {"Current", "Ending"}:
+                expected[department.id] = label
+            else:
+                inactive.append(department.id)
+                db.add(m.RoleBinding(identity_id=identity_id, department_id=department.id, role="staff",
+                                     starts_on=moment.date()))
+    tenant_policies(engine, h.seed["organisation_id"], org.id, provider(identity_id))
+    result = attempt(h, settings)
+    assert isinstance(result, Problem)
+    assert (result.status, result.code, result.message) == (409, "DEPARTMENT_REQUIRED", "Select a department for this session")
+    assert result.details == {"departments": [{"id": key, "name": expected[key]} for key in sorted(expected)]}
+    with transaction(engine, write=True) as db:
+        assert db.scalar(select(func.count()).select_from(m.Session).where(m.Session.identity_id == identity_id)) == 0
+        for grant in db.scalars(select(m.RoleBinding).where(m.RoleBinding.identity_id == identity_id,
+                                                           m.RoleBinding.department_id.in_(expected))):
+            grant.revoked = True
+    for selection in (None, *expected, *inactive):
+        refused = attempt(h, settings, department_id=selection)
+        assert isinstance(refused, Problem)
+        assert (refused.status, refused.code, refused.details) == (401, "INVALID_LOGIN", None)
 
 
 def test_progressive_delay_is_canonical_per_connection_and_resets_after_success(h, tmp_path, monkeypatch):

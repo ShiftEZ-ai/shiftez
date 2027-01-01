@@ -458,7 +458,8 @@ def test_secret_requires_deployment_key_and_wrong_key_never_affects_password_adm
     with transaction(h.app.state.engine) as db:
         with pytest.raises(Problem):
             config.effective(db, h.settings, secret=True)
-        assert config.password_eligible(db, db.get(m.Identity, h.seed["identities"]["admin"]), h.settings)
+        assert config.local_password_admin(db, db.get(m.Identity, h.seed["identities"]["admin"]), h.settings)
+    assert h.client("admin").cookies.get("rota_session")
 
 
 def test_reset_is_off_and_audited_without_deleting_configuration(h):

@@ -1,5 +1,6 @@
 """Progress, isolation and crash recovery for the tenant webhook worker."""
 from contextlib import nullcontext
+from dataclasses import replace
 from datetime import timedelta
 from types import SimpleNamespace
 
@@ -7,6 +8,7 @@ import pytest
 from sqlalchemy import select
 
 from apps.api import models as m
+from apps.api.data_crypto import encrypt_secret
 from apps.api.db import organisation_engine, transaction
 from apps.api.services import webhooks
 from apps.worker import webhook_delivery as worker
@@ -39,7 +41,8 @@ def test_retrying_both_writes_never_repeats_http(monkeypatch):
 def hook(h, monkeypatch):
     actor = SimpleNamespace(organisation_id=h.seed["organisation_id"], department_id=h.seed["department_id"],
                             identity_id=h.seed["identities"]["admin"])
-    bound = organisation_engine(h.app.state.engine, actor.organisation_id)
+    settings = replace(h.settings, fmuc_data_key="17" * 32)
+    bound = organisation_engine(h.app.state.engine, actor.organisation_id).execution_options(rota_write_settings=settings)
     with transaction(bound, write=True) as db:
         db.add(m.PublicEventCatalog(event_type="sample", version=1, schema_json={
             "type": "object", "properties": {"number": {"type": "integer"}}}))
@@ -50,8 +53,19 @@ def hook(h, monkeypatch):
         sub = m.WebhookSubscription(organisation_id=actor.organisation_id, department_id=actor.department_id,
                                     endpoint_id=endpoint.id, event_type="sample", created_at=m.now() - timedelta(hours=1))
         db.add(sub)
+        for revision in (1, 2, 3):
+            value = encrypt_secret(f"test-{revision}", f"webhook:{endpoint.id}:{revision}", settings)
+            db.add(m.WebhookSecretVersion(organisation_id=actor.organisation_id, department_id=actor.department_id,
+                endpoint_id=endpoint.id, revision=revision, secret_ciphertext=value, secret_digest="synthetic",
+                retired_at=m.now() if revision == 1 else None))
     sent = []
-    monkeypatch.setattr(webhooks, "send", lambda _e, _v, _s, key, data: sent.append((key, data)) or (204, "delivered", 2))
+
+    def post(url, key, data, keys):
+        assert url == endpoint.url and keys == ["test-3", "test-2"]
+        sent.append((key, data))
+        return 204, "delivered", 2
+
+    monkeypatch.setattr(webhooks, "post_delivery", post)
     return bound, actor, sub, sent
 
 
@@ -83,13 +97,14 @@ def test_competing_pass_cannot_send_a_live_claim_or_overwrite_its_success(hook, 
     bound, actor, sub, sent = hook
     with transaction(bound, write=True) as db:
         _event(db, actor.department_id, 1, sub.created_at)
-    original = webhooks.send
+    original = webhooks.post_delivery
 
     def competing(*args):
+        monkeypatch.setattr(webhooks, "post_delivery", original)
         assert worker.dispatch_pending(bound, limit=1) == set()
         return original(*args)
 
-    monkeypatch.setattr(webhooks, "send", competing)
+    monkeypatch.setattr(webhooks, "post_delivery", competing)
     assert worker.dispatch_pending(bound, limit=1) == {actor.department_id}
     assert len(sent) == 1
     with transaction(bound) as db:
@@ -123,6 +138,7 @@ def test_expired_claim_is_fenced_and_retry_budget_survives_replay(hook, monkeypa
         row.next_attempt_at = m.now() - timedelta(seconds=1)
     with transaction(bound, write=True) as db:
         fresh = worker._claim(db, 1)
+        assert not worker._prepare(db, stale)
         assert not worker._finish(db, stale, {row.id: (204, "delivered", 1)})
         assert worker._finish(db, fresh, {row.id: (503, "retryable", 1)}) == {actor.department_id}
     with transaction(bound, write=True) as db:

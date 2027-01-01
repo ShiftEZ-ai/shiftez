@@ -2,9 +2,10 @@
 import '@testing-library/jest-dom/vitest';
 import { afterEach, expect, it, vi } from 'vitest';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import type { PlatformOrganisation, SupportGrantView } from '../../contracts/types';
 import type { Session } from '../../core/auth/session';
+import { formatDateTime } from '../../core/i18n';
 import { AccessSupport } from './access';
 import { ConsoleOrganisations } from './system';
 
@@ -59,17 +60,26 @@ it('uses server search and opaque cursors, opening detail only for the selected 
   ]);
 });
 
-it('confirms a reason and billing choice, refreshes both reads, and never posts to detail', async () => {
+const legacyReason = 'Synthetic private pause note';
+it.each([null, legacyReason])('keeps paused_reason (%s) private across receipt, list and detail', async paused_reason => {
+  const paused_at = '2026-03-05T09:15:00Z';
   let current = org;
   const posts: unknown[] = [];
-  vi.spyOn(globalThis, 'fetch').mockImplementation((url, init) => {
+  let release!: () => void;
+  const refreshed = new Promise<void>(resolve => { release = resolve; });
+  const pausedReads = new Set<string>();
+  vi.spyOn(globalThis, 'fetch').mockImplementation(async (url, init) => {
     if (init?.method === 'POST') {
       posts.push([url, JSON.parse(String(init.body))]);
-      current = { ...org, paused_at: current.paused_at ? null : created_at };
+      current = current.paused_at ? org : { ...org, paused_at, paused_reason };
       return reply({ organisation: current });
     }
+    if (current.paused_at) {
+      pausedReads.add(String(url));
+      await refreshed;
+    }
     if (url === root) return reply({ ...listing, organisations: [current] });
-    return reply(url === target ? { ...detail, organisation: current } : empty);
+    return reply(url === target ? { ...detail, organisation: current, pause_billed: !!current.paused_at } : empty);
   });
   show(operator);
   await click('Manage');
@@ -79,11 +89,20 @@ it('confirms a reason and billing choice, refreshes both reads, and never posts 
   fireEvent.click(screen.getByLabelText('Bill during pause'));
   expect(posts).toEqual([]);
   await click('Confirm pause');
+  // Check the receipt in isolation before either refreshed read can replace it.
+  await waitFor(() => expect([...pausedReads]).toEqual(expect.arrayContaining([root, target])));
+  expect(document.body.innerHTML).not.toContain(legacyReason);
+  release();
+  expect(await within(screen.getByRole('table')).findByText('Paused')).toBeVisible();
+  expect(await screen.findByText(`Paused ${formatDateTime(paused_at, org.timezone)} · Billed`)).toBeVisible();
+  expect(document.body.innerHTML).not.toContain(legacyReason);
   await click('Reactivate');
-  expect(within(screen.getByRole('table')).getByText('Paused')).toBeVisible();
+  expect(screen.getByLabelText('Reason')).toHaveValue('');
+  expect(screen.getByRole('button', { name: 'Confirm reactivation' })).toBeDisabled();
   fill('Reason', 'Renewed');
   await click('Confirm reactivation');
   await screen.findByRole('button', { name: 'Pause' });
+  expect(document.body.innerHTML).not.toContain(legacyReason);
   expect(posts).toEqual([
     [target + '/pause', { reason: 'Agreement ended', billed: true }],
     [target + '/reactivate', { reason: 'Renewed' }],

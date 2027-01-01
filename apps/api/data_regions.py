@@ -51,11 +51,16 @@ def _score_check_target(endpoint: str) -> str | None:
 class DeliveryProvider(BaseModel):
     """An exact delivery destination without credentials."""
     model_config = ConfigDict(extra="forbid", frozen=True)
-    kind: Literal["smtp", "microsoft", "push", "github", "score_check"]
+    kind: Literal["smtp", "microsoft", "push", "github", "score_check", "payment"]
     target: str = Field(min_length=1, max_length=512, repr=False)
 
     @model_validator(mode="after")
     def validate_target(self):
+        if self.kind == "payment":
+            from .services.payment_providers import PROVIDERS
+            if not any(self.target == adapter.BASE for adapter in PROVIDERS.values()):
+                raise ValueError("Expected a registered payment API base URL")
+            return self
         if self.kind == "score_check":
             if _score_check_target(self.target) != self.target:
                 raise ValueError("Expected a canonical Score Check endpoint")
@@ -164,6 +169,8 @@ class DataRegions(BaseModel):
         # A configured registry named "default" still requires an explicit declaration.
         if self is SINGLE_REGION:
             return True
+        if kind == "payment":
+            return (kind, target) in self._local_providers
         if kind == "score_check":
             return (kind, _score_check_target(target)) in self._local_providers
         return target.isascii() and (kind, target.lower()) in self._local_providers
@@ -204,22 +211,26 @@ def require_download_region(db, actor, regions: DataRegions) -> None:
     regions.require_download(organisation.data_region)
 
 
-def require_upload_region(db, actor, regions: DataRegions, *, writing=False) -> None:
-    """Check the department's persisted owner even if the session holds stale ORM objects."""
+def bound_region(db, organisation_id, *, actor=None, writing=False):
+    """Read the bound owner's current assignment, checking department ownership for interactive calls."""
     from sqlalchemy import select
     from .models import Department, Organisation
 
     bound = db.info.get("rota_organisation_id")
-    owner = None
-    if bound and actor.organisation_id == bound:
-        query = (select(Organisation.data_region)
-                 .join_from(Department, Organisation, Organisation.id == Department.organisation_id)
-                 .where(Department.id == actor.department_id, Organisation.id == bound)
-                 .execution_options(autoflush=False))
-        if writing:
-            # Hold ownership and assignment stable through the write. Receipt reads can be read-only.
-            query = query.with_for_update(read=True)
-        owner = db.execute(query).one_or_none()
+    if not bound or organisation_id != bound or (actor is not None and actor.organisation_id != bound):
+        return None
+    query = select(Organisation.data_region).where(Organisation.id == bound).execution_options(autoflush=False)
+    if actor is not None:
+        query = query.join(Department, Department.organisation_id == Organisation.id).where(Department.id == actor.department_id)
+    if writing:
+        # Hold ownership and assignment stable through the write. Receipt reads can be read-only.
+        query = query.with_for_update(read=True)
+    return db.execute(query).one_or_none()
+
+
+def require_upload_region(db, actor, regions: DataRegions, *, writing=False) -> None:
+    """Check the department's persisted owner even if the session holds stale ORM objects."""
+    owner = bound_region(db, actor.organisation_id, actor=actor, writing=writing)
     # A real row with a null key inherits storage. A missing department or owner cannot.
     require(owner is not None and regions.compatible(owner.data_region), INCOMPATIBLE_DATA_REGION,
             "This deployment cannot accept uploads for this organisation", 409)

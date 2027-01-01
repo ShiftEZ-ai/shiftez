@@ -144,9 +144,9 @@ This check covers tenant uploads at the application boundary. It does not contro
 
 These declarations neither verify physical location nor route traffic or move data. There is no region edit operation. Changing configuration cannot migrate an organisation. Check database and file placement, backups, log destinations, exports and external processors separately.
 
-#### Outbound notification, feedback and Score Check providers
+#### Outbound notification, feedback, Score Check and payment providers
 
-With both region variables unset, the existing single-region installation keeps its configured notification providers, feedback repository and Score Check endpoints. With explicit regions, even a key named `default`, declare each approved destination on its verified region row. Omitted destinations are blocked. For example, with `ROTA_STORAGE_REGION=north-1` the following permits five destinations in `north-1`.
+With both region variables unset, the existing single-region installation keeps its configured providers. With explicit regions, even a key named `default`, declare each approved destination on its verified region row. Omitted destinations are blocked. For example, with `ROTA_STORAGE_REGION=north-1` the following permits six destinations in `north-1`.
 
 ```sh
 export ROTA_DATA_REGIONS='[
@@ -155,13 +155,14 @@ export ROTA_DATA_REGIONS='[
     {"kind":"microsoft","target":"global/synthetic-tenant"},
     {"kind":"push","target":"push.example.test"},
     {"kind":"github","target":"example/feedback"},
-    {"kind":"score_check","target":"https://ai.example.test/v1/chat/completions"}
+    {"kind":"score_check","target":"https://ai.example.test/v1/chat/completions"},
+    {"kind":"payment","target":"https://api.moyasar.com/v1"}
   ]},
   {"key":"south-2"}
 ]'
 ```
 
-Use lowercase ASCII names and exact targets. SMTP uses the effective relay host and port, including the deployment relay for authenticated mail. Microsoft uses the configured cloud and tenant ID or verified tenant domain, separated by `/`. Web Push uses the exact host of the validated subscription, including any subdomain. Do not include credentials or wildcards. Only Score Check uses full endpoint URLs. Each kind and target pair may appear only once across all rows. Existing provider and sender restrictions still apply.
+Use lowercase ASCII names and exact targets. SMTP uses the effective relay host and port, including the deployment relay for authenticated mail. Microsoft uses the configured cloud and tenant ID or verified tenant domain, separated by `/`. Web Push uses the exact host of the validated subscription, including any subdomain. Do not include credentials or wildcards. Score Check uses a full endpoint URL and payment uses the registered API base URL. Each kind and target pair may appear only once across all rows. Existing provider and sender restrictions still apply.
 
 On every dispatch, including retries and claimed pushes, the worker checks the organisation against storage and the destination against that same enabled region. A mismatch records `INCOMPATIBLE_DATA_REGION` before contacting the provider. The delivery follows its normal retry limits and expiry. Check the deployment declarations and restart the workers after correcting configuration. No alternate destination is selected.
 
@@ -172,6 +173,8 @@ Preview, export and receipt replay require compatible organisation storage. Loca
 For Score Check, declare the final request URL with kind `score_check`. Include the scheme, lowercase host, any non-default port and the exact case-sensitive path. The worker appends `/chat/completions`, `/responses` or `/messages` to the base URL unless that suffix is already present. Include the Azure API version when configured, for example `https://ai.example.test/openai/deployments/TeamA/chat/completions?api-version=2024-10-21`. Approving one path or version does not approve another. Targets are limited to 512 ASCII characters. Use nonempty path segments made of letters, digits, dots, underscores, hyphens or tildes. Dot segments, escapes, fragments and queries other than a single non-secret `api-version` (letters, digits, dots, underscores or hyphens) are refused.
 
 The worker checks the current organisation, profile and endpoint before sending a file or testing a connection, including each repair attempt. Queueing and profile setup do not grant approval. A regional refusal fails the job with `INCOMPATIBLE_DATA_REGION` and reserves no call for that attempt. Earlier calls remain recorded. After correcting declarations, restart the workers and submit a new job. Existing consent, HTTPS, private-network and address checks still apply. Verify the provider’s processing region, model routing and retention separately. Endpoint approval cannot establish those facts or recall a request already sent.
+
+For hosted checkout, declare the exact payment adapter API base URL, including its version. Verify the provider’s processing location separately. The API and worker check the organisation and provider before opening or returning a page and before each lookup, including notice callbacks. A refusal returns HTTP 409 or logs `payment_sync_failed` with `INCOMPATIBLE_DATA_REGION`. A payment already confirmed by an authorised lookup still counts once. Correct the declarations and restart the API and workers to resume reconciliation within the existing seven-day window after page expiry. Review outstanding payments with the provider before that window closes.
 
 ### First Administrator
 

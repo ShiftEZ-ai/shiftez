@@ -1221,7 +1221,7 @@ export const deploymentBadge=(deployment:string|null|undefined,detail=''):HTMLEl
   return envBadge(production,detail?`${label} · ${detail}`:label);
 };
 export const serviceStatus={href:'/status',label:'Service status and support'};
-export const statusLink=()=>el('a',{class:'button ghost login-switch',href:serviceStatus.href},serviceStatus.label);
+export const statusLink=()=>el('a',{class:'button ghost',href:serviceStatus.href},serviceStatus.label);
 /** Shared signed-out card (sign-in, invite, password reset, department choice, recovery): renders the brand row and the
  *  one deployment badge. When `deployment` is omitted, reads /auth/config without blocking the card or failing on error. */
 export function signedOutCard(deployment?:string|null,...children:Child[]):HTMLElement{

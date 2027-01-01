@@ -4833,6 +4833,8 @@ def main():
 
 
 def run_worker(args, settings, engine, solver_workers):
+    from . import emergency_delivery
+    emergency = emergency_delivery.configured() if not args.push_only else None
     from .score_check import run_loop
     stopped = threading.Event()
     extraction = threading.Thread(target=run_loop, args=(engine, settings, stopped),
@@ -4887,6 +4889,7 @@ def run_worker(args, settings, engine, solver_workers):
                     worked = process_push_one(engine, settings, record_worker_heartbeat=False)
                 else:
                     from apps.api.services import bulk_jobs
+                    emergency_delivery.tick(engine, emergency)
                     # Startup recovery owns the first pass.  It must finish and start short lanes before any
                     # bulk claim can consume the worker's turn.
                     if recover_owned:

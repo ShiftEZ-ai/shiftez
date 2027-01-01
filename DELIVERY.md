@@ -298,6 +298,55 @@ Use only when `main` contains unshippable work and production requires an urgent
 
 Every environment (`development`, `staging`, `production`) runs the same immutable container image with environment-specific limits and runtime inputs supplied on the host. `infra/compose.yml` requires explicit container CPU and memory limits (`WORKER_CPUS`, `WORKER_MEMORY`) on every worker service and loads host-only runtime configuration from `WORKER_ENV_FILE`.
 
+### Optional emergency rota directory
+
+Off by default. Use only when the organisation has approved a private Linux volume that
+duty coordinators can read independently of ShiftEZ. These are full published rotas
+with names and duty details. The organisation owns group membership, encryption,
+access logs, revocation and disposal of working copies. Never use a public share,
+web root, network mount or container scratch space.
+
+1. Provision a dedicated directory per department, owned by the worker UID and a
+   separate group containing only its authorised duty coordinators. Require mode
+   `2750`, trusted ancestors without symlinks, no extended POSIX ACLs, and no other
+   writers. Independently verify the department and coordinator before provisioning
+   `.rota-scope` inside it, owned by the same UID and group, mode `0440`. Its single
+   line is `<organisation_id> <department_id> <coordinator_id>` with one space between
+   IDs and a final LF. The named sign-in must have active coordinator permission.
+2. Mount only on the intended general worker, read-write at the configured path,
+   without automatic directory creation. The filesystem must support directory
+   locks, unnamed temporary files and linking via `/proc/self/fd`. The worker umask
+   must permit `0440`. The worker never grants access or creates a destination.
+3. Set `ROTA_EMERGENCY_DIRECTORIES` in that worker's environment only, then restart
+   the worker. Supply a JSON array of up to 16 distinct rows. Synthetic example
+
+   ```json
+   [{"organisation_id":"10000000-0000-4000-8000-000000000001","department_id":"10000000-0000-4000-8000-000000000002","coordinator_id":"10000000-0000-4000-8000-000000000003","directory":"/mnt/rota-a","reader_gid":12345,"days":7,"refresh_minutes":60,"retain_hours":24}]
+   ```
+
+The last three settings show the defaults. Each worker pass checks at most one
+destination, at most once per minute per row, and generates at most one workbook.
+Each in-force publication overlapping the next 1–14 local days including today
+gets its own complete workbook. Published amendments and shortened periods change
+the version. Unchanged copies refresh after 15–720 minutes. The worker retires
+superseded copies and removes intact originals on confirmed authority loss or at
+expiry (1–168 hours, longer than the refresh interval). When disabling, changing
+scope or stopping the worker, have the volume owner remove old copies and revoke
+access independently. Expiry needs a running worker and available volume.
+
+Alert on `emergency_delivery_failed`, persistent pending work, missing
+`emergency_checked` or `emergency_delivered` events, or an overdue UTC issue time.
+Monitor each organisation and department separately. A schedule export audit
+records authorisation. Only the delivery event confirms the file was synced.
+
+**Outage drill.** With synthetic data, use the coordinator's independent read-only
+access while ShiftEZ is unavailable. Open the newest `rota_*.xlsx` covering the duty.
+The filename gives the first day, exclusive end, version, publication ID and UTC
+issue time. Verify the expected assignments and freshness, then save a working copy
+elsewhere under the same privacy controls. Escalate missing, stale or ambiguous
+versions to the duty lead before use. Repeat after publishing an amendment and
+confirm another department cannot read the directory.
+
 ### CP-SAT Worker Sizing
 
 Each worker determines its CP-SAT search worker count at startup (`apps/worker/main.py`):

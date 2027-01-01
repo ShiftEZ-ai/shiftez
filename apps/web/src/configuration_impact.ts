@@ -17,11 +17,18 @@ function completeDatePreview(result:Row,c:Command){
   const findings=(list:unknown)=>Array.isArray(list)&&list.every(f=>typeof f?.message==='string'&&
     (f.severity==='error'||f.severity==='warning'||f.severity==='info'));
   const proposed=result?.proposed;
+  const copying=c.kind==='date_set.copy_next_year';
+  if(copying){
+    const source=result?.copy_source;
+    if(!c.target_id||source?.id!==c.target_id||source.revision!==c.expected_revision||source.year!==c.payload?.year||
+       proposed?.id===c.target_id||proposed?.active!==true||typeof proposed.name!=='string'||!proposed.name||
+       (c.payload?.name&&proposed.name!==c.payload.name))return false;
+  }
   return result?.preview===true&&result.committed===false&&result.contract==='catalogue-impact-v1'&&
     typeof result.source_fingerprint==='string'&&/^[a-f0-9]{64}$/.test(result.source_fingerprint)&&
     result.partial===false&&count(result.workspace_count)&&count(result.session_count)&&
     typeof proposed?.id==='string'&&!!proposed.id&&Array.isArray(proposed.entries)&&
-    (c.kind==='catalogue.create'?result.before===null&&proposed.revision===1:
+    (copying||c.kind==='catalogue.create'?result.before===null&&proposed.revision===1:
       !!c.target_id&&result.before?.id===c.target_id&&result.before.revision===c.expected_revision&&
       proposed.id===c.target_id&&proposed.revision===result.before.revision+1)&&
     Array.isArray(result.impacts)&&result.impacts.length<=result.workspace_count&&result.impacts.every((i:Row)=>

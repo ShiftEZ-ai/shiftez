@@ -1,8 +1,8 @@
-import {formButton,isolate,el,badge,field,select,check,button,inlineCheck,note,notify,confirmAction,table,dateUnits,plural,labelOf,statusBadge,reportError,departmentToday,type Choice,CAPABILITY,attachHelp,helpButton,helpHeading} from './dom.js';
+import {formButton,isolate,el,badge,field,select,check,button,inlineCheck,note,notify,table,dateUnits,plural,labelOf,statusBadge,reportError,departmentToday,type Choice,CAPABILITY,attachHelp,helpButton,helpHeading} from './dom.js';
 import {textFile} from './text_file.js';
 import {coverConfirmation} from './openers.js';
 import {couldntLoad,readFailed} from './dom.js';  // a failed read: refused (403) or an error with Retry (maintenance)
-import {command,get} from './api.js';
+import {get} from './api.js';
 import {dateRange,dateValue,showDay} from './date_picker.js';
 import {dockPanel,rowMark} from './side_panel.js';
 import {skeleton} from './loading.js';
@@ -201,14 +201,17 @@ export function importDateSet(ctx:Context,set:Row){
 /** A separate set for the next year: once-only dates move one year on; yearly entries are not copied because they
  *  already repeat in the original set, which stays as it is. */
 export function copyDateSet(ctx:Context,set:Row){
+  const current=setOf(ctx,set.id)||set;
   const thisYear=Number(departmentToday().slice(0,4));
   const year=select('Copy the dates of',Array.from({length:5},(_,i)=>thisYear-1+i).map(y=>({value:String(y),label:`${y} → ${y+1}`})),String(thisYear));
   const name=field('Name of the new set (optional)','text','',{maxlength:160});
-  const hint=()=>{name.input.placeholder=`${labelOf(set)} ${Number(year.input.value)+1}`;};year.input.addEventListener('change',hint);hint();
-  confirmAction(`Copy ${labelOf(set)} to next year`,'Creates a new set with that year’s once-only dates moved one year on. Yearly entries already repeat, so they are not copied.',async reason=>{
-    const current=setOf(ctx,set.id)||set;
-    const result=await command('date_set.copy_next_year',{year:Number(year.input.value),...(name.input.value.trim()?{name:name.input.value.trim()}:{}),reason},current.id,current.revision);
-    notify(`${isolate(labelOf(result.record))} created.`);await ctx.refresh();},'Copy',el('div',{class:'form-grid'},year.wrap,name.wrap));
+  const hint=()=>{name.input.placeholder=`${labelOf(current)} ${Number(year.input.value)+1}`;};year.input.addEventListener('change',hint);hint();
+  coverConfirmation(`Copy ${labelOf(current)} to next year`,
+    'Creates a new set with that year’s once-only dates moved one year on. Yearly entries already repeat, so they are not copied.','Copy',
+    reason=>({kind:'date_set.copy_next_year',target_id:current.id,expected_revision:current.revision,
+      payload:{year:Number(year.input.value),...(name.input.value.trim()?{name:name.input.value.trim()}:{}),reason}}),
+    async result=>{notify(`${isolate(labelOf(result.record))} created.`);await ctx.refresh();},
+    {intro:el('div',{class:'form-grid'},year.wrap,name.wrap)});
 }
 
 // ---- Markers on the Schedule's day headers ----

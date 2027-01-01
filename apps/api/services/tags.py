@@ -308,8 +308,11 @@ def usage(db, department_id, tags, *, include_workspace=False, include_retired=F
             positions[key].append(i)
     out = {}
     for tag, ident, name in requested:
-        # A rule may mention both keys. Equal definitions at different positions are separate rules.
-        matches = sorted(set(positions[ident]).union(positions[name]))
+        # Each list is already ordered and unique. Only distinct, nonempty lists need merging.
+        by_id, by_name = positions[ident], positions[name]
+        matches = by_id or by_name
+        if by_id and by_name and by_id is not by_name:
+            matches = sorted(set(by_id).union(by_name))
         counts = [n for i in matches if (n := lines_naming(policies[i], tag))]
         out[ident] = {"lines": sum(counts), "rules": len(counts)}
     return out

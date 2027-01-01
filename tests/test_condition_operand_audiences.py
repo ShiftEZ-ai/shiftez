@@ -177,6 +177,23 @@ def test_unrelated_policies_do_not_add_lookups_per_tag():
     assert found["id-3"] == {"lines": 1, "rules": 1}
 
 
+def test_tag_usage_keeps_single_key_matches_in_order_without_sorting(monkeypatch):
+    listed = [SimpleNamespace(id="a", name="Alpha"), SimpleNamespace(id="b", name="Beta"),
+              SimpleNamespace(id="same", name="Same"), SimpleNamespace(id="unused", name="Unused")]
+    definitions = [{"tags": ["BETA", "beta", "same"]}, literal("person_ids", "a", "raw")] * 2
+    sorts = []
+
+    def track_sort(items):
+        sorts.append(items)
+        return sorted(items)
+
+    monkeypatch.setattr(tags, "sorted", track_sort, raising=False)
+    found = tags.usage(_policy_projection(definitions), "dept", listed)
+    assert found["a"] == found["b"] == found["same"] == {"lines": 2, "rules": 2}
+    assert found["unused"] == {"lines": 0, "rules": 0}
+    assert not sorts
+
+
 def test_tag_usage_counts_matching_positions_once_in_policy_order(monkeypatch):
     listed = [SimpleNamespace(id="id-b", name="Straße"), SimpleNamespace(id="id-a", name="Équipe")]
     mixed = {"tags": ["ÉQUIPE", "équipe", "id-a"], "who": literal("person_ids", "id-a", "wrapped")}

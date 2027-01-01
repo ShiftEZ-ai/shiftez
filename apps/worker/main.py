@@ -2072,6 +2072,14 @@ def claim_job(db, *, kinds=None, first=(), switched_off=()):
     department = db.get(m.Department, job.department_id)
     organisation_id = department.organisation_id
     bind_organisation(db, organisation_id)
+    from apps.api.services.organisation_usage import admit_job
+    admission = admit_job(db, organisation_id, job.kind, exclude_job_id=job.id)
+    if not admission.allowed:
+        job.status, job.error_code, job.completed_at = 'failed', admission.code, m.now()
+        job.progress = job_progress_record(job.progress)
+        job.revision += 1
+        live.signal(db, live.job_topic(job.department_id, job.id), scope='jobs', id=job.id)
+        return None
     if not department.score_check_enabled and benchmark_job(db, job.id):
         return None  # queued or switched off since switched_off_jobs looked; the next pass leaves it out
     if job.kind == 'generation' and (damaged_search_control(job, snapshot=job.input_snapshot)

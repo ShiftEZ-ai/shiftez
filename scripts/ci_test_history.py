@@ -272,6 +272,12 @@ def smoothed(value, earlier):
     return rounded((min(value, MAX_UPWARD_FACTOR * max(earlier, MIN_CAPPED_SECONDS)) + earlier) / 2)
 
 
+def names_source(path, rest):
+    """Whether a use or read row names one test module and one file inside the repository, as Recorder.use() writes it."""
+    return (isinstance(path, str) and len(rest) == 1 and isinstance(rest[0], str) and rest[0].startswith(SOURCES)
+            and "\\" not in rest[0] and not {"", ".", ".."} & set(rest[0].split("/")))
+
+
 def merge(history, directory, signature, exists=lambda path: (ROOT / path).is_file(), helpers=lambda path: {path}):
     """Fold a run's records into the history. Tests that did not run, failed or have a damaged duration keep
     their earlier one. helpers(test) names the test modules a test file is built from, itself included: what those read
@@ -287,10 +293,9 @@ def merge(history, directory, signature, exists=lambda path: (ROOT / path).is_fi
                 kind, path, *rest = json.loads(line)
             except ValueError:
                 continue  # A killed server process can leave half a line.
-            if kind == "use":
-                uses[path].add(rest[0])
-            elif kind == "read":  # While this module was being imported.
-                reads[path].add(rest[0])
+            if kind in ("use", "read"):  # A read happened while this module was being imported.
+                if names_source(path, rest):
+                    (uses if kind == "use" else reads)[path].add(rest[0])
             else:
                 name, duration, layer, failure, started = rest
                 if failure:

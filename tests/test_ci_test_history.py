@@ -187,3 +187,15 @@ def test_files_read_while_importing_reach_every_test_built_from_that_module(tmp_
         "apps/web/public/assets/a.css": ["tests/test_first.py", "tests/test_second.py"],
         "apps/late.json": ["tests/test_first.py"],  # What a test file does in its own tests is not its importers' use.
     }
+
+
+@pytest.mark.parametrize("kind", ["use", "read"])
+@pytest.mark.parametrize("row", [[["tests/test_a.py"], "apps/a.py"], *(["tests/test_a.py", *rest] for rest in (
+    [], ["apps/a.py", "apps/b.py"], [None], [7], [["apps/a.py"]], [""], ["README.md"], ["/etc/passwd"], ["../apps/a.py"],
+    ["apps/../../a.py"], ["apps/./a.py"], ["apps//a.py"], ["apps/"], ["apps\\..\\a.py"]))])
+def test_a_row_that_names_no_repository_file_is_dropped_and_the_others_stay(tmp_path, kind, row):
+    rows = [[kind, *row], [kind, "tests/test_a.py", "apps/good.py"], ["time", "tests/test_a.py", "test_a", 1.0, "", False, True]]
+    (tmp_path / "1.jsonl").write_text("\n".join(map(json.dumps, rows)), encoding="utf-8")
+    merged = ci_test_history.merge(ci_test_history.empty(), tmp_path, lambda path: "same", lambda path: True)
+    assert merged["sources"] == {"apps/good.py": ["tests/test_a.py"]}
+    assert merged["files"]["tests/test_a.py"]["seconds"] == 1.0

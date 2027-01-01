@@ -11,6 +11,106 @@ from tests.test_attachments import people, setup
 from tests.test_shift_update_currency import edit_payload
 
 
+@pytest.mark.parametrize('change', [
+    'none', 'write', 'writer', 'role', 'org', 'pass', 'transaction', 'nested', 'preview',
+    'revision', 'availability', 'unresolved', 'amendment', 'other_read', 'no_baseline', 'replay', 'assigned',
+])
+def test_prewrite_handoff_requires_the_same_unchanged_draft_and_reader(change):
+    from dataclasses import replace
+    from types import SimpleNamespace
+
+    from apps.api.auth import Actor
+
+    actor = Actor('a', 'd', 'o', 'Synthetic', frozenset({'coordinator'}), None, 'session')
+    connection = SimpleNamespace(info={})
+    tx = object()
+    db = SimpleNamespace(
+        info={'workspace_actor': actor, 'rota_organisation_id': 'o', '_assignment_reply': False},
+        connection=lambda: connection, autoflush=True, in_nested_transaction=lambda: change == 'nested',
+        get_transaction=lambda: tx, get_nested_transaction=lambda: None)
+    state = {'kind': 'shift.update', 'seed': 'one', 'next_snapshot': 1, 'replay': False}
+    row = m.Workspace(id='draft', department_id='d', status='draft')
+    record = {'id': row.id, 'revision': 1}
+    stamp = {'validation_stamp': (1, 1, 'draft', None), 'baseline': ['baseline', 'hash']}
+    shifts = [{'assignment_type_id': 'type', 'location_id': 'place', 'service_ids': ['service']}]
+    inputs = {'organisation': {'id': 'o'}}
+
+    def acquire(options):
+        reader = snapshots._draft_prewrite_actor(db, state, row, stamp)
+        return snapshots._edit_snapshot_sources(db, state, row, record, stamp, options, prewrite_actor=reader)
+
+    assert acquire({'shared_inputs': inputs, 'own_shifts': shifts}) is None
+    state['next_snapshot'] += 1
+    if change == 'write':
+        connection.info['_rota_core_write'] = True  # flushed, but still the same workspace revision
+    elif change == 'writer':
+        connection.info['rota_write'] = {'snapshot_epoch': 0}
+    elif change == 'replay':
+        state['replay'] = True
+    elif change == 'assigned':
+        db.info['_assignment_reply'] = True
+    elif change == 'role':
+        db.info['workspace_actor'] = replace(actor, roles=frozenset({'staff'}))
+    elif change == 'org':
+        db.info['rota_organisation_id'] = 'other'
+    elif change == 'pass':
+        state['seed'] = 'other'
+    elif change == 'transaction':
+        tx = object()
+    elif change == 'preview':
+        db.info['_planner_preview'] = True
+    elif change == 'revision':
+        record = {**record, 'revision': 2}
+    elif change == 'availability':
+        stamp = {**stamp, 'availability_revision': 2}
+    elif change == 'unresolved':
+        stamp = {**stamp, 'event_local_date': snapshots.HINT_DATE_UNRESOLVED}
+    elif change == 'amendment':
+        row.base_publication_id = 'p'
+    elif change == 'other_read':
+        state['next_snapshot'] += 1
+    elif change == 'no_baseline':
+        stamp = {**stamp, 'baseline': [None, None]}
+    placement = acquire({'own_shifts': []}) or {}
+    if change == 'none':
+        assert placement == {'shared_inputs': inputs, 'placement_shifts': shifts}
+    else:
+        assert placement == {}
+
+
+@pytest.mark.parametrize('h', ['sqlite', pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
+def test_full_fingerprint_placement_uses_the_old_services_only_before_the_edit(h, monkeypatch):
+    freeze_clock(monkeypatch)
+    workspace = h.shift(h.workspace(), people=[])['workspace']
+    before = h.snapshot(workspace)
+    shift, = before['shifts']
+    service = h.seed['services'][1]
+    assert shift['service_ids'] != [service]
+    payload = edit_payload(workspace, shift, service_ids=[service], participants=[
+        {'person_id': h.seed['people'][0], 'start': shift['start'], 'end': shift['end']}])
+    references = []
+    draft_refs = snapshots._draft_catalogue_refs
+
+    def observe(db, row, **kwargs):
+        result = draft_refs(db, row, **kwargs)
+        state = db.info.get('_planning_preparation') or {}
+        if state.get('kind') == 'shift.update' and not state['replay']:
+            references.append(result[2])
+        return result
+
+    with monkeypatch.context() as patch:
+        patch.setattr(snapshots, '_draft_catalogue_refs', observe)
+        h.command('coordinator', 'shift.update', payload, revision=workspace['revision'],
+                  expected_fingerprint=before['fingerprint'], hydrate_validation=False)
+    assert references[:2] == [set(shift['service_ids'])] * 2  # precondition and placement
+    assert references[2:] and all(ids == {service} for ids in references[2:])
+    with transaction(h.app.state.engine) as db:
+        row = db.get(m.Workspace, workspace['id'])
+        fresh = snapshots.domain_snapshot(db, row)
+        assert fresh['shifts'][0]['service_ids'] == [service]
+        assert row.validation['fingerprint'] == fresh['fingerprint']
+
+
 @pytest.mark.parametrize('h', ['sqlite', pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
 @pytest.mark.parametrize('supervised', [False, True])
 def test_edit_replay_uses_current_session_records_and_stores_fresh_check(h, monkeypatch, supervised):

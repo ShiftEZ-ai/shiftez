@@ -972,7 +972,7 @@ def precondition_snapshot(db, workspace, *, for_series_expansion=False):
     if state is not None:
         snapshot_options['_event_currency'] = events
     data = domain_snapshot(db, workspace, shared_inputs=inputs, own_shifts=content['shifts'],
-                           edit_sources=edit_sources, **snapshot_options)
+                           edit_sources=edit_sources, _prewrite=True, **snapshot_options)
     held = {'workspace_id': workspace.id, 'content_revision': workspace.content_revision,
             'inputs': inputs, 'data': data, 'content': content, 'context_draft': context}
     # An older draft's first baseline moves no revision, so nothing could prove its snapshot current.
@@ -2949,6 +2949,8 @@ def draft_rule_review_inputs(db, workspace, current):
 
 
 def _edit_snapshot_context(db, workspace, sources, options, own_shifts=None):
+    if own_shifts is None:
+        own_shifts = sources.pop('placement_shifts', None)
     if 'shared_inputs' not in sources:
         sources['shared_inputs'] = _fingerprint_shared_inputs(db, workspace)
     # A local session edit can advance the workspace revision without touching its baseline.
@@ -3919,9 +3921,24 @@ def preparation_stamp(db, workspace):
     return stamp
 
 
-def _edit_snapshot_sources(db, state, workspace, workspace_record, stamp, options):
+def _draft_prewrite_actor(db, state, workspace, stamp):
+    """Only an authenticated command trial before its first write can lend its complete draft."""
+    actor = db.info.get('workspace_actor')
+    if (state['kind'] != 'shift.update' or state['replay'] or db.info.get('_assignment_reply') is not False
+            or db.info.get('_planner_preview') or 'bulk' in db.info or workspace.status != 'draft'
+            or workspace.base_publication_id or workspace.archived_at or not all(stamp['baseline'])
+            or actor is None or db.info.get('workspace_shared_only') or actor.department_id != workspace.department_id
+            or db.info.get('rota_organisation_id') != actor.organisation_id or not db.autoflush
+            or db.in_nested_transaction() or not currency_match(stamp, stamp)):
+        return None
+    connection = db.connection().info
+    return None if connection.get('_rota_core_write') or 'rota_write' in connection else actor
+
+
+def _edit_snapshot_sources(db, state, workspace, workspace_record, stamp, options, *, prewrite_actor=None):
+    inputs = options.get('shared_inputs')
     if (state['kind'] not in {'shift.update', 'publication.change'} or workspace.status != 'draft'
-            or options.get('shared_inputs') is not None or not currency_match(stamp, stamp)):
+            or (inputs is not None and prewrite_actor is None) or not currency_match(stamp, stamp)):
         return None
     # A session edit changes local rows and these workspace fields. Keep their complete stamp
     # on each replay view, and share its scheduling sources only inside this preparation transaction.
@@ -3935,7 +3952,19 @@ def _edit_snapshot_sources(db, state, workspace, workspace_record, stamp, option
     held = db.info.get('_edit_snapshot_sources')
     if held is None or held[0] != scope:
         held = db.info['_edit_snapshot_sources'] = scope, {}
-    return held[1]
+    sources = held[1]
+    # Only the immediately following placement can use the precondition's complete rows.
+    # A flushed edit may precede the workspace revision bump. Never keep its old references
+    # on the normal edit memo, or transfer derived windows, wishes or population.
+    prior = sources.pop('prewrite', None)
+    if prewrite_actor is not None:
+        key = (prewrite_actor, workspace_record, stamp)
+        if inputs is not None:
+            sources['prewrite'] = (key, state['next_snapshot'] + 1, inputs, options['own_shifts'])
+            return None
+        if prior is not None and prior[:2] == (key, state['next_snapshot']):
+            sources['shared_inputs'], sources['placement_shifts'] = prior[2:]
+    return sources
 
 
 def domain_snapshot(db, workspace, *args, edit_sources=None, _known_own_shifts=None, **kwargs):
@@ -3949,7 +3978,7 @@ def domain_snapshot(db, workspace, *args, edit_sources=None, _known_own_shifts=N
     return value
 
 
-def _domain_snapshot_cached(db, workspace, *args, edit_sources=None, _known_own_shifts=None, **kwargs):
+def _domain_snapshot_cached(db, workspace, *args, edit_sources=None, _known_own_shifts=None, _prewrite=False, **kwargs):
     if edit_sources is not None:
         # A local session edit shares inputs only within the transaction that read them.
         db.flush()
@@ -3998,9 +4027,12 @@ def _domain_snapshot_cached(db, workspace, *args, edit_sources=None, _known_own_
                 'The rota or its scheduling inputs changed during preparation; refresh and apply the edit again',
                 409, {'recoverable': True})
         event_currency = []
-        sources = _edit_snapshot_sources(db, state, workspace, workspace_record, stamp, kwargs)
+        actor = _draft_prewrite_actor(db, state, workspace, stamp) if _prewrite else None
+        sources = _edit_snapshot_sources(db, state, workspace, workspace_record, stamp, kwargs, prewrite_actor=actor)
         gather_kwargs = ({**kwargs, 'own_shifts': _known_own_shifts, 'complete_own_shifts': True}
                          if _known_own_shifts is not None and 'own_shifts' not in kwargs else kwargs)
+        if actor is not None and kwargs.get('shared_inputs') is not None:
+            gather_kwargs = {**kwargs, 'complete_own_shifts': True}
         value = _domain_snapshot(db, workspace, *args, _event_currency=event_currency, _edit_sources=sources, **gather_kwargs)
         budget()
         serialized = pickle.dumps(value, protocol=pickle.HIGHEST_PROTOCOL)

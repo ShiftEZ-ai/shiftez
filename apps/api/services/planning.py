@@ -2104,7 +2104,7 @@ def assignment_override_people(db, workspace, value, previous, existing, typ, kn
         # Placement evidence needs neither objectives nor a manifest. A zero-limit trial binds its own manifest.
         data = domain_snapshot(db, workspace, own_shifts=[], include_fairness=False,
                                include_objectives=False, include_manifest=False,
-                               edit_sources=known.get('edit_sources'))
+                               edit_sources=known.get('edit_sources'), _prewrite=True)
         known['assignment_inputs'] = {**data, 'policies': active_rules(data['policies'], context=data)}
     data = known['assignment_inputs']
     shift = {**(record(existing) if existing else {}),

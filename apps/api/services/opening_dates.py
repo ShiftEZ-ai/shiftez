@@ -1,6 +1,7 @@
 """Reconcile one shared opening rule without replacing sessions or their people."""
 from collections import defaultdict
 from datetime import date
+from types import SimpleNamespace
 from zoneinfo import ZoneInfo
 
 from sqlalchemy import select
@@ -9,15 +10,17 @@ from apps.api import models as m, snapshots
 from apps.api.errors import require
 from packages.contracts import schemas as s
 from packages.domain.date_sets import DateSetRangeError, prepare_date_sets
+from packages.domain.candidate_evidence import candidate_eligible
 from packages.domain.generation_scope import protects_existing
 from packages.domain.proposal_reconciliation import comparison
 from packages.domain.recurrence import (
     MAX_PREVIEW_DAYS, SeriesResourceUnknown, absence_closure_policy_for, active_absence_closure_policies,
-    opening_calendar_ids, opening_intervals, series_date_effect, usual_assignee_fixed,
+    opening_calendar_ids, opening_intervals, series_date_effect, stored_series_definition, usual_assignee_fixed,
 )
 from packages.domain.resources import closed_intervals, closed_opening_days
 from packages.domain.time import aware, local_midnight, overlaps
-from packages.domain.validation import evaluate
+from packages.domain.validation import (authority_intervals, effective_type_definition, evaluate,
+                                        prepare_assignment_trials, qualified_supervisor, supervision_commitments)
 from .common import scoped
 
 
@@ -129,6 +132,18 @@ def _project(data, changes):
     return {**data, 'shifts': [changes.get(row['id'], row) for row in data['shifts']]}
 
 
+def _eligible(context, row):
+    seats = row['participants']
+    if not all(candidate_eligible(context, seat['person_id'], row) for seat in seats):
+        return False
+    definition = effective_type_definition(context, row)
+    if not definition.get('supervision'):
+        return True
+    intervals = list(authority_intervals(context, aware(row['start']), aware(row['end'])))
+    return any(all(qualified_supervisor(context, row, seat, a, b, definition=definition)
+                   for a, b in intervals) for seat in seats)
+
+
 def _check_reopenings(data, changes, impact, series):
     """Free all newly closed bookings first. Check the retained seats and linked rules as a batch."""
     from .series_dates import date_placements
@@ -149,10 +164,12 @@ def _check_reopenings(data, changes, impact, series):
         reopen.pop(sid).update(action='review', reasons=['REOPEN_UNSAFE'])
         del changes[sid]
 
+    context = prepare_assignment_trials(_project(data, changes))
+    context['_supervision_commitments'] = supervision_commitments(context)
     for sid in list(reopen):
         row = changes[sid]
         people, _ = placements[row['series_id']][date.fromisoformat(row['occurrence_on'])]
-        if {p.person_id for p in people} != {p['person_id'] for p in row['participants']}:
+        if not _eligible(context, row) or {p.person_id for p in people} != {p['person_id'] for p in row['participants']}:
             hold(sid)
     if reopen:
         baseline = evaluate(closing, explain_findings=False)
@@ -164,12 +181,83 @@ def _check_reopenings(data, changes, impact, series):
         return baseline
 
 
-def project_opening_dates(data, set_id, *, previous_date_sets=None):
-    projected, impact, _ = _project_dates(data, set_id, previous_date_sets=previous_date_sets)
+def _previously_omitted(data, set_id, previous, can_restore, groups, series):
+    """A missing day in the proposed catalogue preview needs positive, per-source selection evidence."""
+    from .planning import series_occurrences
+    from .series_dates import project_date_plans, saved_dates
+
+    workspace = data['workspace']
+    old = {**data, 'date_sets': previous}
+    old['_date_set_cache'] = prepare_date_sets(old)
+    candidates = {cid for cid, calendar in data['operating_calendars'].items()
+                  if any(r['date_set_id'] == set_id and not r['windows']
+                         for r in calendar['definition'].get('date_set_rules', []))}
+    if not candidates:
+        return data, []
+    plans, impact, sources = [], [], {}
+    selection = data.get('_series_selection')
+    for ident, pattern in series.items():
+        if not pattern['active'] or (selection is not None and ident not in selection):
+            continue
+        saved, conflicts = saved_dates(pattern, groups[ident])
+        definition = stored_series_definition(pattern['definition'])
+        owners = opening_calendar_ids(data, pattern['location_id'], definition.service_ids)
+        typ = data['types'][pattern['assignment_type_id']]
+        owners.update(data['resource_pools'].get(r['resource_pool_id'], {}).get('calendar_id')
+                      for r in typ['definition'].get('resources', []))
+        if not owners.intersection(candidates):
+            continue
+        first = max(workspace['starts_on'], pattern['starts_on'])
+        last = min(workspace['ends_on'], pattern.get('ends_on') or workspace['ends_on'])
+        available = series_occurrences({**data, 'shifts': []}, SimpleNamespace(**pattern), definition,
+                                       date.fromisoformat(first), date.fromisoformat(last))
+        additions = {}
+        for occurrence in available:
+            day = occurrence['occurrence_on']
+            if day in saved:
+                continue
+            row = {**occurrence, 'location_id': pattern['location_id'], 'service_ids': definition.service_ids,
+                   'type_snapshot': typ}
+            target = _targets(old, row, set_id, None)
+            if not target:
+                continue
+            cid, _, other, _ = target
+            if (not conflicts and not other and can_restore is not None
+                    and can_restore(data, pattern, day, set_id, calendar_id=cid) is True):
+                additions[day] = occurrence
+                sources[ident, day.isoformat()] = cid
+                continue
+            impact.append({'shift_id': None, 'series_id': ident, 'occurrence_on': day.isoformat(),
+                'calendar_id': cid, 'date_set_id': set_id, 'start': row['start'].isoformat(), 'end': row['end'].isoformat(),
+                'participants': [], 'action': 'review', 'reasons': ['OTHER_CLOSURE' if other else 'SERIES_LINEAGE_UNKNOWN']})
+        if additions:
+            plans.append((pattern, {}, additions))
+    proposed = project_date_plans(data, plans)
+    if not plans:
+        return data, impact
+    added = set(proposed['focus_ids']) - set(data['focus_ids'])
+    context = prepare_assignment_trials(proposed)
+    context['_supervision_commitments'] = supervision_commitments(context)
+    allowed = all(_eligible(context, row) and not row.get('template_skipped')
+                  for row in proposed['shifts'] if row['id'] in added)
+    allowed = allowed and comparison(evaluate(data, explain_findings=False), evaluate(proposed, explain_findings=False),
+                                     aggregate_coverage=False)['no_new_problems']
+    for row in proposed['shifts']:
+        if row['id'] in added:
+            impact.append({'shift_id': None, 'series_id': row['series_id'], 'occurrence_on': row['occurrence_on'],
+                'calendar_id': sources[row['series_id'], row['occurrence_on']], 'date_set_id': set_id,
+                'start': row['start'], 'end': row['end'], 'participants': impact_participants(row),
+                'action': 'reopen' if allowed else 'review', 'reasons': [] if allowed else ['REOPEN_UNSAFE']})
+    return (proposed if allowed else data), impact
+
+
+def project_opening_dates(data, set_id, *, previous_date_sets=None, can_restore=None):
+    projected, impact, _ = _project_dates(data, set_id, previous_date_sets=previous_date_sets, can_restore=can_restore)
     return projected, impact
 
 
-def _project_dates(data, set_id, *, calendar_id=None, from_on=None, until_on=None, reason='', previous_date_sets=None):
+def _project_dates(data, set_id, *, calendar_id=None, from_on=None, until_on=None, reason='',
+                   previous_date_sets=None, can_restore=None):
     """Project focused draft rows only. Linked shifts stay in context for availability and safety."""
     from .series_dates import saved_dates
 
@@ -220,6 +308,10 @@ def _project_dates(data, set_id, *, calendar_id=None, from_on=None, until_on=Non
                 'start': row['start'], 'end': row['end'], 'calendar_id': cid, 'date_set_id': set_id,
                 'action': action, 'reasons': reasons, 'participants': impact_participants(row)})
     checked = _check_reopenings(context, changes, impact, series)
+    if previous_date_sets is not None:
+        result, missing = _previously_omitted(_project(context, changes), set_id, previous_date_sets,
+                                              can_restore, groups, series)
+        return {**data, 'shifts': result['shifts'], 'focus_ids': result['focus_ids']}, impact + missing, None
     return _project(data, changes), impact, checked
 
 
@@ -289,6 +381,8 @@ def reconcile(db, actor, command, *, preview=False):
         proposed = changes[sid]
         for key in ('cancelled', 'cancellation_reason', 'series_snapshot', 'revision'):
             setattr(row, key, proposed[key])
-    result = planning.changed(db, actor, workspace, before, value.reason)
+    count = len(before['shifts'])
+    result = planning.changed(db, actor, workspace, before, value.reason, session_count=count,
+        defer_full_validation=planning._defer_structural_validation(db, workspace, count))
     result.update(s.OpeningResult(opening_impact=impact, **counts).model_dump(mode='json'))
     return result

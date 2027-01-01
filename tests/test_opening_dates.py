@@ -188,3 +188,42 @@ def test_reopen_requires_unchanged_proof_clear_calendars_and_safe_capacity(h):
         assert ('OTHER_CLOSURE' if item['occurrence_on'] == '2026-10-04' else 'REOPEN_UNSAFE') in item['reasons']
     assert apply(h, body, plan, 409)['error']['code'] == 'NO_NEW_OCCURRENCES'
     assert sum(r['cancelled'] for r in h.detail(w)['shifts']) == 4
+
+
+def test_large_shared_edit_queues_the_full_check_once(h, monkeypatch):
+    from apps.api.services import planning
+    w, dates, calendar, _ = populated(h)
+    body = command(w, dates, calendar)
+    plan = preview(h, body)
+    monkeypatch.setattr(planning, 'SYNC_VALIDATION_SHIFT_LIMIT', len(h.detail(w)['shifts']) - 1)
+    result = apply(h, body, plan)
+    assert not result['health']['checked']
+    assert result['delta']['validation_job_id']
+    assert result['closed_count'] == 4
+
+
+def test_opening_projection_needs_positive_per_day_omission_source(h):
+    from apps.api import models as m, snapshots
+    from apps.api.db import transaction
+    from apps.api.services.series_dates import project_opening_dates
+
+    dates = date_set(h, '2026-10-04', '2026-10-05')
+    calendar = opening(h, dates)
+    selected = pattern(h, usual_assignees_fixed=False)
+    draft = h.command('coordinator', 'workspace.create', {'name': 'Omitted openings',
+        'starts_on': '2026-10-04', 'ends_on': '2026-10-06', 'series_ids': [selected['id']]})['workspace']
+    with transaction(h.app.state.engine) as db:
+        data = snapshots.domain_snapshot(db, db.get(m.Workspace, draft['id']))
+    assert not data['shifts']
+    proposed = {**data, 'date_sets': {**data['date_sets'], dates['id']: {**dates, 'entries': []}}}
+
+    def proof(snapshot, series, day, set_id, *, calendar_id):
+        return (series['id'], day.isoformat(), set_id, calendar_id) == (
+            selected['id'], '2026-10-04', dates['id'], calendar['id'])
+
+    projected, impact = project_opening_dates(proposed, dates['id'], previous_date_sets=data['date_sets'],
+                                               can_restore=proof)
+    assert [(row['series_id'], row['occurrence_on']) for row in projected['shifts']] == [(selected['id'], '2026-10-04')]
+    assert {(item['occurrence_on'], item['action']) for item in impact} == {
+        ('2026-10-04', 'reopen'), ('2026-10-05', 'review')}
+    assert not proposed['shifts']

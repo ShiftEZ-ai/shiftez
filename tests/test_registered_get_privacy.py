@@ -28,7 +28,11 @@ START, END = '2026-10-04', '2026-10-11'
 PERIOD = {'start': START, 'end': END}
 MISSING_ID = '00000000-0000-4000-8000-000000000001'
 MISSING_TOKEN = 'unused-synthetic-link-with-a-valid-length'
-SHELL = b'<!doctype html><title>Synthetic shell</title>'
+API_LINKS = (
+    b'<link rel="manifest" href="/api/pwa/manifest.webmanifest">'
+    b'<link rel="preload" href="/api/branding" as="fetch" crossorigin>'
+)
+SHELL = b'<!doctype html><title>Synthetic shell</title>' + API_LINKS + b'<link rel="icon" href="/assets/icon.png">'
 SCRIPT = b'/* synthetic script */'
 
 QUERY_SAMPLES = {
@@ -49,7 +53,11 @@ QUERY_SAMPLES = {
     '/api/bulk/rows': {'query': json.dumps({'selection': {'collection': 'people'}, 'limit': 1})},
 }
 
-PUBLIC_SHELLS = dict.fromkeys(('/', '/n/{token}', '/invite/{token}', '/reset/{token}'), SHELL)
+PUBLIC_SHELLS = {
+    **dict.fromkeys(('/', '/n/{token}', '/invite/{token}', '/reset/{token}'), SHELL),
+    '/signup': SHELL,
+    '/verify-email': SHELL.replace(API_LINKS, b''),
+}
 PUBLIC_MANIFESTS = {'/assets/manifest.webmanifest', '/api/pwa/manifest.webmanifest'}
 PUBLIC_PNGS = {'/api/pwa/icons/{artifact_id}.png', '/api/pwa/apple-touch-icon.png'}
 PUBLIC_V2_MISSING = {
@@ -184,6 +192,7 @@ def test_every_registered_get_has_a_public_contract_or_requires_sign_in(h, tmp_p
                 assert response.content.startswith(b'\x89PNG\r\n\x1a\n')
             elif template in PUBLIC_SHELLS:
                 assert response.status_code == 200 and response.content == PUBLIC_SHELLS[template], template
+                assert 'set-cookie' not in response.headers, template
             elif template in {'/assets', '/sw.js'}:
                 assert response.status_code == 200 and response.content == SCRIPT, template
             elif template == '/health/live':

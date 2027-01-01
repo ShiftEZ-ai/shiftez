@@ -33,6 +33,7 @@ from packages.domain.reports import shift_session_units
 from packages.domain.supervision_teams import own_and_paired, session_supervision_summary, staff_places
 from packages.domain.overlap import evaluate_overlaps, overlap_dates, per_session_overlaps
 from apps.api.services.common import NAMED_PER_READ, rota_names
+from .duty_types import visible_shifts, without_compensation
 
 # shortcut: per-process memo of lightweight source facts, 64 source versions, oldest dropped first; a shared cache if the API
 # runs many workers and Year views stay slow.
@@ -42,7 +43,7 @@ _schedule_etags: OrderedDict = OrderedDict()
 _operational_cache: OrderedDict = OrderedDict()
 _SCHEDULE_CACHE_LOCK = Lock()
 _DAYS_ETAG_VERSION = "days-v6"  # v6: a published day says who is away since
-_SESSIONS_ETAG_VERSION = "v11"  # v11: team lead mark follows the rota check rule for readers not shown the check
+_SESSIONS_ETAG_VERSION = "v12"  # v12: team lead marks use the attendee's booked overtime mode
 
 
 def _sessions_representation(planner: bool) -> str:
@@ -994,7 +995,7 @@ def staff_capacity(state, person_ids):
 def staff_shift(shift, person_id):
     """Project one published session through the same staff privacy boundary for every reader."""
     participants = own_and_paired(staff_places([shift])[0]['participants'], person_id)
-    definition = shift['type_snapshot']['definition']
+    definition = without_compensation(shift['type_snapshot'])['definition']
     fields = [field for field in definition.get('fields', []) if field['visibility'] == 'staff']
     allowed = {field['key'] for field in fields}
     result = {**shift, 'participants': participants,
@@ -1127,7 +1128,9 @@ def session_overlap_flags(db, actor, shifts, zone, *, team, people=None, service
     from .series_conflicts import session_actions
     shifts = session_actions(db, actor, shifts, own_only=not team)
     # Closure uses complete usual-assignee evidence before provenance and other people's fields are redacted.
-    return shifts if team else [staff_shift(shift, actor.person_id) for shift in shifts]
+    if team:
+        return visible_shifts(actor, shifts)
+    return [staff_shift(shift, actor.person_id) for shift in shifts]
 
 
 def publication_session_flags(db, actor, publication, shifts, zone, *, team=None, partial=False, hydrated=None):

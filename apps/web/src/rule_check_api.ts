@@ -3,6 +3,7 @@
  *  reach over the line's own dates, the relax seed, the approver's review and one-step activation. Screens import from
  *  here, so a contract change moves only this file. */
 import {get,request,command,serverChecking,rotaMeta,rotaWhole} from './api.js';
+import {compareCheckedAt} from './edit_delta.js';
 import {couldntLoad} from './dom.js';
 import type {AdjustmentRowEffect,RuleLeavers,RuleLine,RuleLineEffectInput,PromoteAdjustmentInput,PromoteAdjustmentSeed,RotaSummary} from './generated.js';
 import type {Row} from './types.js';
@@ -144,15 +145,18 @@ export const rotaCheckCurrent=(id:string)=>rotaWhole(id)
  *  `waitedMs`: time in the queue. */
 export const checkingWords=(status?:string|null,waitedMs=0,worker?:CheckWorker|null)=>status==='failed'?'Check stopped'
   :status==='queued'?(checkUnfinished(status,waitedMs,worker)?CHECK_NOT_STARTED:waitingWord(status)):status==='running'?'Checking the rota':'';
+// One worker can finish and the next check land within the same millisecond.
+const laterCheck=(checked?:string|null,attempt?:string|null)=>!!checked&&!!attempt&&
+  Number.isFinite(Date.parse(checked))&&Number.isFinite(Date.parse(attempt))&&compareCheckedAt(checked,attempt)>0;
 /** A missed start is terminal even when this reader has no worker probe or timer. */
 export const summaryCheckWords=(s?:{checking?:boolean;check_status?:string|null;check_queued_at?:string|null;checked_at?:string|null}|null)=>
-  s?.check_status==='not_started'&&!(s.checked_at&&s.check_queued_at&&Date.parse(s.checked_at)>Date.parse(s.check_queued_at))?CHECK_NOT_STARTED:
+  s?.check_status==='not_started'&&!laterCheck(s.checked_at,s.check_queued_at)?CHECK_NOT_STARTED:
   serverChecking(null,s)?checkingWords(s!.check_status,s!.check_queued_at?Date.now()-Date.parse(s!.check_queued_at):0):'';
 /** Whether a FixSummary describes a check actively in flight (not idle, stale, stopped, or terminal). */
 export const activeSummaryCheck=(s?:{checking?:boolean;check_stop?:unknown;stale?:boolean;check_status?:string|null}|null)=>
   !!s?.checking&&!s.check_stop&&!s.stale&&(!s.check_status||s.check_status==='queued'||s.check_status==='running');
 /** Its check runs, stopped or is out of date: nothing it counted says that all is well. */
-export const summaryWaits=(s:{checking?:boolean;check_stop?:unknown;stale?:boolean})=>!!(s.checking||s.check_stop||s.stale);
+export const summaryWaits=(s:GateSummary&{check_stop?:unknown})=>!!s.check_stop||summaryGateCheck(s).kind!=='idle';
 /** Whether a rota's last check answers for it as it is now: the ONE question the footer, the Fix list and Year ask of the
  *  rota as read (whole, a window or compact). An amendment's check is current when its own changes were checked. */
 export const checkHolds=(d?:{workspace?:Row|null;health?:{fresh?:unknown}|null}|null)=>
@@ -177,8 +181,9 @@ export const CHECK_RESULTS_FOCUS='check-results';
 export interface FixGateCheckLive{manual?:boolean;autoChecking?:boolean;stalled?:boolean;unstarted?:boolean;stopped?:boolean;refused?:boolean;
   describedBy?:string;cancelled?:boolean;words?:string;status?:string|null;provisionalStatus?:string|null;partial?:boolean;jobsRead?:boolean}
 export interface FixGateCheckOptions{current?:boolean;checked?:boolean;worker?:CheckWorker|null;live?:FixGateCheckLive;now?:number}
+type GateSummary={checking?:boolean;check_status?:string|null;check_queued_at?:string|null;checking_words?:string;checked_at?:string|null;stale?:boolean};
 export function summaryGateCheck(
-  s?:{checking?:boolean;check_status?:string|null;check_queued_at?:string|null;checking_words?:string;checked_at?:string|null;stale?:boolean}|null,
+  s?:GateSummary|null,
   opts?:FixGateCheckOptions,
 ):FixGateCheck{
   const now=opts?.now??Date.now(),live=opts?.live;
@@ -193,7 +198,7 @@ export function summaryGateCheck(
   if(live?.cancelled)return {kind:'stale',words:'Not checked'};
   if(live?.provisionalStatus==='queued')return {kind:'waiting',words:waitingWord('queued')};
   if(live?.provisionalStatus==='running')return {kind:'running',words:checkingWords('running')};
-  const superseded=opts?.current===true&&!s?.checking&&(!s?.check_queued_at||!!s?.checked_at&&Date.parse(s.checked_at)>Date.parse(s.check_queued_at));
+  const superseded=!s?.checking&&opts?.current!==false&&(s?.check_queued_at?laterCheck(s.checked_at,s.check_queued_at):opts?.current===true);
   if(status==='not_started'&&!superseded)return {kind:'unstarted',words:CHECK_NOT_STARTED};
   if(live?.partial){
     if(status==='running'&&s?.checking!==false)return {kind:'running',words:s?.checking_words||checkingWords('running')};
@@ -218,7 +223,7 @@ export function summaryGateCheck(
   }
   if(s?.checking_words===CHECK_NOT_STARTED)return {kind:'unstarted',words:CHECK_NOT_STARTED};
   if(s?.checking_words===checkingWords('failed'))return {kind:'stopped',words:checkingWords('failed')};
-  if(opts?.checked===false)return {kind:'stale',words:'Not checked'};
+  if(opts?.checked===false||s?.checked_at===null&&opts?.checked!==true)return {kind:'stale',words:'Not checked'};
   if(opts?.current===false||s?.stale)return {kind:'stale',words:'Needs a check'};
   return {kind:'idle',words:''};
 }
@@ -231,7 +236,7 @@ export function summaryCheckEnd(
   const status=s?.check_status,completed=s?.check_completed_at;
   if(!s||!completed)return null;
   const failed=kind==='stopped'&&status==='failed';
-  const succeeded=kind==='idle'&&status==='succeeded'&&!(s.checked_at&&Date.parse(s.checked_at)>Date.parse(completed));
+  const succeeded=kind==='idle'&&status==='succeeded'&&!laterCheck(s.checked_at,completed);
   return failed||succeeded?{failed,started:s.check_started_at??null,completed}:null;
 }
 /** The one polite line a settled check says ("Rota checked: 1 cleared. 2 must fix left."); `cleared`: must-fix causes

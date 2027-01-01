@@ -1,7 +1,8 @@
 """Department GitHub credentials: explicit status projection and authenticated encryption only."""
-from concurrent.futures import ThreadPoolExecutor
+import asyncio
+from contextlib import closing
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
 import logging
 import os
@@ -13,6 +14,7 @@ from time import monotonic, sleep
 from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 import httpx
+from httpx import AsyncClient
 from sqlalchemy import func, select
 from sqlalchemy.orm import undefer
 
@@ -27,9 +29,7 @@ from .common import expected
 log = logging.getLogger(__name__)
 _CHECK_SECONDS = 15
 _BACKOFF_SECONDS = (0.1, 0.2)
-_MAX_IN_FLIGHT = 16
-_CHECKS = ThreadPoolExecutor(max_workers=_MAX_IN_FLIGHT, thread_name_prefix="github-check")
-_SLOTS = BoundedSemaphore(_MAX_IN_FLIGHT)
+_SLOTS = BoundedSemaphore(16)
 
 KIND = "github_issues"
 REJECTED_MESSAGE = "GitHub could not verify this token and repository. Check repository access and that Issues is enabled."
@@ -96,69 +96,84 @@ def decrypt(row, settings):
         raise Problem(409, "INTEGRATION_KEY_INVALID", "The saved GitHub credential cannot be decrypted. Restore the original data key or replace the connection.") from None
 
 
-def _repository_attempt(repo, token, deadline):
-    """Do not inspect `permissions`: it describes the user's role, not a fine-grained PAT's scopes."""
+def _token_expiry(response):
     expiry = None
+    header = response.headers.get("github-authentication-token-expiration")
+    if header:
+        try:
+            expiry = parsedate_to_datetime(header)
+        except (ValueError, TypeError, OverflowError):
+            try:
+                normalized = re.sub(r" (UTC|[+-]\d{2}:?\d{2})$",
+                                    lambda match: "+00:00" if match[1] == "UTC" else match[1], header)
+                expiry = datetime.fromisoformat(normalized.replace("Z", "+00:00"))
+            except (ValueError, TypeError):
+                pass
+        if expiry is not None:
+            expiry = expiry.replace(tzinfo=expiry.tzinfo or UTC).astimezone(UTC)
+    return expiry
+
+
+def _failure_outcome(response):
+    if response.status_code == 429 or response.headers.get("x-ratelimit-remaining") == "0":
+        return "rate_limited"
+    if response.status_code == 200:
+        return "rejected" if "retry-after" in response.headers else None
+    if response.status_code in {401, 403}:
+        return "access_denied"
+    if response.status_code in {408, 500, 502, 503, 504} and "retry-after" not in response.headers:
+        return "transient"
+    return "rejected"
+
+
+async def _repository_attempt(repo, token, deadline):
+    """Do not inspect `permissions`: it describes the user's role, not a fine-grained PAT's scopes."""
+    expiry = failure = None
     remaining = deadline - monotonic()
     if remaining <= 0:
         return "deadline", None
+
+    async def guard_send(event, info):
+        # Connection setup can finish in the same loop turn as the timeout, before cancellation runs.
+        if event.endswith(".send_request_headers.started") and monotonic() >= deadline:
+            raise TimeoutError
+
     try:
-        response = httpx.get(f"https://api.github.com/repos/{repo}", headers=github_headers(token), timeout=remaining)
-        header = response.headers.get("github-authentication-token-expiration")
-        if header:
-            try:
-                expiry = parsedate_to_datetime(header)
-            except (ValueError, TypeError, OverflowError):
-                try:
-                    normalized = re.sub(r" (UTC|[+-]\d{2}:?\d{2})$",
-                                        lambda match: "+00:00" if match[1] == "UTC" else match[1], header)
-                    expiry = datetime.fromisoformat(normalized.replace("Z", "+00:00"))
-                except (ValueError, TypeError):
-                    pass
-            if expiry is not None:
-                expiry = expiry.replace(tzinfo=expiry.tzinfo or timezone.utc).astimezone(timezone.utc)
-        if response.status_code != 200:
-            if response.status_code == 429 or response.headers.get("x-ratelimit-remaining") == "0":
-                return "rate_limited", expiry
-            if response.status_code in {401, 403}:
-                return "access_denied", expiry
-            if response.status_code in {408, 500, 502, 503, 504} and "retry-after" not in response.headers:
-                return "transient", expiry
-            return "rejected", expiry
-        data = response.json()
-        if not isinstance(data, dict) or not isinstance(data.get("has_issues"), bool):
-            return "invalid", expiry
-        return ("ok" if data["has_issues"] else "disabled"), expiry
+        async with asyncio.timeout(remaining), AsyncClient() as client, client.stream(
+            "GET", f"https://api.github.com/repos/{repo}", headers=github_headers(token),
+            timeout=remaining, extensions={"trace": guard_send},
+        ) as response:
+            expiry = _token_expiry(response)
+            # A broken error body cannot undo a denial, rate limit or Retry-After.
+            failure = _failure_outcome(response)
+            if response.status_code != 200:
+                return failure, expiry
+            await response.aread()
+            data = response.json()
+            if not isinstance(data, dict) or not isinstance(data.get("has_issues"), bool):
+                return "invalid", expiry
+            return ("ok" if data["has_issues"] else "disabled"), expiry
+    except TimeoutError:
+        return "deadline", expiry
     except httpx.TimeoutException:
-        return "timeout", None
+        return failure or "timeout", expiry
     except (httpx.ConnectError, httpx.ReadError, httpx.WriteError) as error:
         # HTTPX wraps the underlying TLS error through httpcore. A bad certificate won't heal on retry.
         cause = error
         while cause is not None:
             if isinstance(cause, ssl.SSLError):
-                return "tls", None
+                return "tls", expiry
             cause = cause.__cause__
-        return "network", None
+        return failure or "network", expiry
     except (httpx.HTTPError, ValueError, TypeError, AttributeError, OverflowError, RecursionError):
-        return "invalid", None
+        return "invalid", expiry
 
 
 def _attempt_within(repo, token, end):
-    # HTTPX bounds inactivity per operation. Bound our wait too, even during DNS or a trickling body.
-    # A late GET retains its slot until it exits. Never queue credentials behind stalled workers.
-    if not _SLOTS.acquire(timeout=max(0, end - monotonic())):
-        return "deadline", None
-    try:
-        call = _CHECKS.submit(_repository_attempt, repo, token, end)
-    except BaseException:
-        _SLOTS.release()
-        raise
-    call.add_done_callback(lambda _: _SLOTS.release())
-    try:
-        return call.result(timeout=max(0, end - monotonic()))
-    except TimeoutError:
-        call.cancel()
-        return "deadline", None
+    # The synchronous command worker owns the transport until cancellation and cleanup finish.
+    # Closing the loop without joining its DNS executor lets a pending lookup finish without a sender.
+    with closing(asyncio.new_event_loop()) as loop:
+        return loop.run_until_complete(_repository_attempt(repo, token, end))
 
 
 def check_repository(repo, token, *, deadline=None):
@@ -169,7 +184,7 @@ def check_repository(repo, token, *, deadline=None):
     expiry = None
     if deadline is None:
         attempts = 1
-        outcome, expiry = _repository_attempt(repo, token, end)
+        outcome, expiry = _attempt_within(repo, token, end)
     else:
         end = min(end, deadline)
         outcome = "deadline"
@@ -181,8 +196,14 @@ def check_repository(repo, token, *, deadline=None):
                 if monotonic() >= end:
                     outcome = "deadline"
                     break
-            attempts += 1
-            outcome, observed = _attempt_within(repo, token, end)
+            if not _SLOTS.acquire(timeout=max(0, end - monotonic())):
+                outcome = "deadline"
+                break
+            try:
+                attempts += 1
+                outcome, observed = _attempt_within(repo, token, end)
+            finally:
+                _SLOTS.release()
             if monotonic() >= end:
                 outcome = "deadline"
                 break

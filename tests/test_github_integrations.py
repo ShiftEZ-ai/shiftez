@@ -37,6 +37,14 @@ def configure(h, **values):
         object.__setattr__(h.settings, name, value)
 
 
+def mock_repository_get(monkeypatch, get):
+    def handle(request):
+        assert request.method == "GET"
+        return get(str(request.url), headers=request.headers, timeout=request.extensions["timeout"]["read"])
+
+    monkeypatch.setattr(github, "AsyncClient", lambda: httpx.AsyncClient(transport=httpx.MockTransport(handle)))
+
+
 def repository_response(monkeypatch, *, status=200, body=None, headers=None, content=None, error=None):
     calls = []
 
@@ -48,7 +56,7 @@ def repository_response(monkeypatch, *, status=200, body=None, headers=None, con
         return httpx.Response(status, headers=headers, request=httpx.Request("GET", url),
                               **({"content": content} if content is not None else {"json": payload}))
 
-    monkeypatch.setattr(github.httpx, "get", get)
+    mock_repository_get(monkeypatch, get)
     return calls
 
 
@@ -108,7 +116,7 @@ def test_connect_encrypts_bytes_and_exposes_only_safe_status_receipts_audit_and_
     url, options = calls[0]
     assert url == "https://api.github.com/repos/" + REPO
     assert options["headers"]["Authorization"] == "Bearer " + TOKEN
-    assert options["timeout"] > 0 and not options.get("follow_redirects", False)
+    assert options["timeout"] > 0
     row = saved(h)
     assert isinstance(row.token_ciphertext, bytes) and TOKEN.encode() not in row.token_ciphertext
     assert github.decrypt(row, h.settings) == TOKEN
@@ -305,7 +313,7 @@ def test_transient_check_retries_only_the_get_and_replays_one_receipt(h, monkeyp
         calls.append(url)
         return httpx.Response(503 if len(calls) == 1 else 200, json={"has_issues": True})
 
-    monkeypatch.setattr(github.httpx, "get", get)
+    mock_repository_get(monkeypatch, get)
     monkeypatch.setattr(github, "sleep", pauses.append)
     result = h.command("operator", "integration.github." + kind, payload, key=key)
     assert result["last_test_ok"] is True and result["revision"] == previous + 1
@@ -532,7 +540,7 @@ def test_slow_repository_check_does_not_block_an_ordinary_command(harness, kind,
         assert release.wait(30), "Test did not release the GitHub response"
         return httpx.Response(200, json={"has_issues": True}, request=httpx.Request("GET", url))
 
-    monkeypatch.setattr(github.httpx, "get", slow_get)
+    mock_repository_get(monkeypatch, slow_get)
     with ThreadPoolExecutor(max_workers=2) as pool:
         remote = pool.submit(connect, h) if kind == "connect" else pool.submit(h.command, "operator", "integration.github.test", {})
         try:
@@ -600,16 +608,15 @@ def test_in_flight_check_cannot_update_a_replaced_or_reconnected_credential(harn
     configure(h)
     repository_response(monkeypatch)
     first = connect(h)
-    get = github.httpx.get
     entered, release = Event(), Event()
 
     def slow_get(url, **options):
         if options["headers"]["Authorization"] == "Bearer " + TOKEN:
             entered.set()
             assert release.wait(30), "Test did not release the old credential's response"
-        return get(url, **options)
+        return httpx.Response(200, json={"has_issues": True})
 
-    monkeypatch.setattr(github.httpx, "get", slow_get)
+    mock_repository_get(monkeypatch, slow_get)
     with ThreadPoolExecutor(max_workers=2) as pool:
         remote = pool.submit(h.command, "operator", "integration.github.test", {}, status=409)
         try:
@@ -638,7 +645,7 @@ def test_in_flight_check_reauthenticates_before_writing(harness, request, monkey
         assert release.wait(30)
         return httpx.Response(200, json={"has_issues": True}, request=httpx.Request("GET", url))
 
-    monkeypatch.setattr(github.httpx, "get", slow_get)
+    mock_repository_get(monkeypatch, slow_get)
     key = str(uuid.uuid4())
     with ThreadPoolExecutor(max_workers=1) as pool:
         remote = pool.submit(h.command, "operator", "integration.github.test", {}, key=key, status=401)

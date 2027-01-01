@@ -12,6 +12,7 @@ import {platformSupport} from './support_access.js';
 import {skeleton} from './loading.js';
 import {dockPanel,rowMark,type PanelPosition} from './side_panel.js';
 import {dataTable,type Column} from './table_view.js';
+import {DATA_REGION_LABEL,dataRegionText,dataRegionValue} from './data_region.js';
 import {
   AUDIT_ACTION_CATALOGUE,type BillingAccount,type DepartmentCreatePreview,type PlatformDepartmentAdmin,type PlatformOrganisation,type PlatformOrganisationChanged,
   type PlatformOrganisationCreate,type PlatformOrganisationDetail,type PlatformOrganisationList,
@@ -54,7 +55,9 @@ function newOrganisation(o:PlatformHooks,open:(row:PlatformOrganisation)=>void){
     const admin=field('Administrator’s name','text','',{required:true,maxLength:160,autocomplete:'off'});
     const email=field('Administrator’s email','email','',{required:true,maxLength:254,autocomplete:'off'});
     const username=signInNameField(email.input),reason=area('Reason');reason.input.required=true;reason.input.minLength=3;reason.input.maxLength=500;
-    form.append(name.wrap,department.wrap,zone.wrap,week.wrap,admin.wrap,email.wrap,username.wrap,reason.wrap);
+    const region=el('dl',{class:'request-facts span-2'},el('dt',{},DATA_REGION_LABEL),
+      el('dd',{},'Deployment default. Check the assigned region after creation.'));
+    form.append(name.wrap,department.wrap,region,zone.wrap,week.wrap,admin.wrap,email.wrap,username.wrap,reason.wrap);
     return async()=>{
       const body:PlatformOrganisationCreate={id,name:name.input.value.trim(),department_name:department.input.value.trim(),timezone:zone.input.value,
         week_start:Number(week.input.value),first_admin:{display_name:admin.input.value.trim(),email:email.input.value.trim(),username:username.input.value},reason:reason.input.value.trim()};
@@ -103,6 +106,7 @@ function organisationPanel(row:PlatformOrganisation,o:PlatformHooks,position?:Pa
             showLink(await change('/invitation',reason)),'Make link'),'secondary'):null,
         detail.department_admins?formButton('New department',()=>newDepartment(detail.department_admins!,o,load),'secondary'):null].filter(Boolean) as HTMLElement[];
       const facts:[string,Child][]=[['Status',stateBadge(x)],...(x.paused_at?[['Paused',stamp(x.paused_at,o.zone)],['Reason',x.paused_reason||''],['Paused days',detail.pause_billed?'Billed':'Not billed']] as [string,Child][]:[]),
+        [DATA_REGION_LABEL,dataRegionValue(x,'console')],
         ['Departments',String(x.departments)],['People who can sign in',String(x.sign_ins)],['Last sign-in',day(x.last_sign_in_at,o.zone)],
         ['Time zone',x.timezone.replaceAll('_',' ')],['Week starts on',WEEKDAYS[x.week_start]],['Created',day(x.created_at,o.zone)],
         ...(admin?[['First administrator',admin.reference],['Invitation',admin.accepted_at?['Accepted ',day(admin.accepted_at,o.zone)]
@@ -127,6 +131,7 @@ export async function platformOrganisationsPage(target:HTMLElement,o:PlatformHoo
   const columns:Column<PlatformOrganisation>[]=[
     {key:'name',label:'Organisation',text:r=>r.name,cell:r=>el('span',{},button(r.name,()=>open(r),'link-button'),r.own?el('span',{class:'muted'},' · yours'):'')},
     {key:'status',label:'Status',text:stateWord,facet:stateWord,cell:stateBadge},
+    {key:'data_region',label:DATA_REGION_LABEL,text:dataRegionText,cell:r=>dataRegionValue(r,'console')},
     {key:'departments',label:'Departments',num:true,sort:r=>r.departments,cell:r=>r.departments},
     {key:'sign_ins',label:'People who can sign in',num:true,sort:r=>r.sign_ins,cell:r=>r.sign_ins},
     {key:'last',label:'Last sign-in',sort:r=>r.last_sign_in_at||'',cell:r=>day(r.last_sign_in_at,o.zone)},

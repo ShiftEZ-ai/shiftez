@@ -26,6 +26,8 @@ def test_the_operator_sets_up_pauses_and_reactivates_an_organisation(users_file,
         navigate(page, ROUTE)
         page.get_by_role("button", name="New organisation", exact=True).click()
         form = page.get_by_role("dialog")
+        expect(form.get_by_text("Data region", exact=True)).to_be_visible()
+        expect(form.get_by_text("Deployment default. Check the assigned region after creation.")).to_be_visible()
         form.get_by_label("Organisation name", exact=True).fill("Harbour Logistics (test)")
         form.get_by_label("First department", exact=True).fill("Night warehouse (test)")
         form.get_by_label("Administrator’s name", exact=True).fill("Avery Quill (test)")
@@ -33,7 +35,9 @@ def test_the_operator_sets_up_pauses_and_reactivates_an_organisation(users_file,
         expect(form.get_by_label("Sign-in name", exact=True)).to_have_value("avery.quill")
         reason(page, "Synthetic new customer")
         shot(page, "platform-new-organisation")
-        form.get_by_role("button", name="Create organisation", exact=True).click()
+        with page.expect_request(lambda r: r.method == "POST" and r.url.endswith("/api/platform/organisations")) as sent:
+            form.get_by_role("button", name="Create organisation", exact=True).click()
+        assert "data_region" not in sent.value.post_data_json
         shown = page.get_by_role("dialog").filter(has_text="Invitation link")
         link = shown.get_by_label("One-time link", exact=True).input_value()
         assert re.fullmatch(re.escape(live_server) + r"/invite/[A-Za-z0-9_-]{43}", link)
@@ -54,8 +58,10 @@ def test_the_operator_sets_up_pauses_and_reactivates_an_organisation(users_file,
         expect_loaded(page, ROUTE)
         row = page.get_by_role("row").filter(has_text="Harbour Logistics (test)")
         expect(row).to_contain_text("Active")
+        expect(row.locator('[data-col="data_region"]')).to_contain_text("default")
         row.get_by_role("button", name="Harbour Logistics (test)", exact=True).click()
         panel = page.get_by_role("region", name=re.compile("Harbour Logistics"))
+        expect(panel.locator(".request-facts")).to_contain_text("Matches deployment")
         expect(panel.get_by_role("button", name="Pause", exact=True)).to_be_visible()
         expect(panel.get_by_role("button", name="New invitation link")).to_have_count(0)  # the link was used
         panel.get_by_role("button", name="Pause", exact=True).click()

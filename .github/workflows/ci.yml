@@ -47,7 +47,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          fetch-depth: 0
+          fetch-depth: 3 # Synthetic merge, base and head, and their parents. Lint deepens if needed.
           persist-credentials: false
 
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
@@ -90,39 +90,11 @@ jobs:
           path: ~/.cache/uv
           key: uv-static-${{ runner.os }}-${{ hashFiles('requirements/*.lock') }}
 
-      - name: Lint Python
-        run: python -m ruff check .
-
-      - name: Lint changed Python files with broader rules
-        if: github.event_name == 'pull_request'
+      - name: Run static checks in parallel
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-        run: python scripts/check_changed_python_lint.py
-
-      - name: Typecheck web
-        run: npm run typecheck
-
-      - name: Verify generated contracts
-        run: |
-          python scripts/generate_contracts.py
-          git diff --exit-code apps/web/src/generated.ts apps/web/src/generated_tables.ts packages/contracts/public-schemas.json packages/contracts/agent-tools.json
-
-      - name: Run repository static checks
-        run: |
-          python scripts/check_tenancy.py
-          python scripts/check_web_permission_literals.py
-          python scripts/check_web_save_base.py
-
-      - name: Verify single migration head
-        run: |
-          python - <<'PY'
-          from alembic.config import Config
-          from alembic.script import ScriptDirectory
-          heads = ScriptDirectory.from_config(Config("alembic.ini")).get_heads()
-          assert len(heads) == 1, f"Expected 1 migration head, found {heads}"
-          print(f"Migration head: {heads[0]}")
-          PY
+        run: python scripts/ci_static.py
 
   plan:
     name: Plan

@@ -490,17 +490,26 @@ def main():
     contract_file = ROOT / "packages/contracts/public-schemas.json"
     tool_file = ROOT / "packages/contracts/agent-tools.json"
     tools = json.loads(subprocess.check_output([sys.executable, "-B", "-m", "apps.api.main"], cwd=ROOT))
-    if "--check" in sys.argv:
+    outputs = {
+        target: content,
+        table_file: tables,
+        contract_file: json.dumps(schemas, indent=2) + "\n",
+        tool_file: json.dumps(tools, indent=2) + "\n",
+    }
+    if "--check-exact" in sys.argv:
+        # CI used to regenerate and git diff. Compare bytes without racing the other readers.
+        stale = [str(path) for path, text in outputs.items() if not path.is_file() or path.read_bytes() != text.encode()]
+        if stale:
+            raise SystemExit("Regenerate contracts: " + ", ".join(stale))
+    elif "--check" in sys.argv:
         if (not target.exists() or target.read_text() != content
                 or not table_file.exists() or table_file.read_text() != tables or json.loads(contract_file.read_text()) != schemas
                 or not tool_file.exists() or json.loads(tool_file.read_text()) != tools):
             raise SystemExit("Generated contracts are out of date")
         print("Generated contracts match server schemas")
     else:
-        target.write_text(content)
-        table_file.write_text(tables)
-        contract_file.write_text(json.dumps(schemas, indent=2) + "\n")
-        tool_file.write_text(json.dumps(tools, indent=2) + "\n")
+        for path, text in outputs.items():
+            path.write_text(text)
         print("Generated TypeScript and JSON schemas")
 
 

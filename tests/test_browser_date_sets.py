@@ -221,7 +221,44 @@ def test_import_entries_and_copy_to_next_year(browser, live_server, h, tmp_path)
         row.hover()
         row.get_by_role('button', name=re.compile('^More actions')).click()
         page.get_by_role('menuitem', name='Copy to next year…').click()
-        reason(page, 'Next year’s planning', 'Copy')
+        copies = []
+        page.on('request', lambda r: copies.append(r.post_data_json) if r.url.endswith('/api/commands') and
+                r.post_data_json.get('kind') == 'date_set.copy_next_year' else None)
+        pattern = '**/api/catalogue/preview'
+        submit = dialog.get_by_role('button', name='Copy', exact=True)
+        impact = dialog.locator('.configuration-impact')
+        page.route(pattern, lambda route: route.fulfill(status=502, content_type='text/html', body='Bad Gateway'))
+        dialog.get_by_label('Reason', exact=True).fill('Next year’s planning')
+        submit.click()
+        expect(impact).to_have_attribute('data-impact-state', 'error')
+        assert not copies
+        page.unroute(pattern)
+
+        def wrong_source(route):
+            response = route_fetch(route)
+            assert response.ok
+            data = response.json()
+            data['copy_source']['revision'] += 1
+            route.fulfill(response=response, json=data)
+
+        page.route(pattern, wrong_source)
+        submit.click()
+        expect(dialog.get_by_text('The date check was incomplete.', exact=False)).to_be_visible()
+        assert not copies
+        page.unroute(pattern, wrong_source)
+        with holding(page) as held:
+            held.hold(pattern)
+            submit.click()
+            wait_until(page, lambda: held[pattern], 'The copy preview was never requested')
+            dialog.get_by_label('Reason', exact=True).fill('')
+            held.release(pattern)
+        expect(impact).to_have_attribute('data-impact-state', 'idle')
+        assert not copies and len(h.get('admin', '/api/date-sets')['date_sets']) == 1
+        with page.expect_response(lambda r: r.url.endswith('/api/catalogue/preview') and
+                                  r.request.post_data_json['kind'] == 'date_set.copy_next_year') as checked:
+            reason(page, 'Revised planning dates', 'Copy')
+        assert len(copies) == 1 and copies[0]['expected_fingerprint'] == checked.value.json()['source_fingerprint']
+        assert copies[0]['target_id'] == record['id'] and copies[0]['payload']['year'] == 2026
         copy = next(r for r in h.get('admin', '/api/date-sets')['date_sets'] if r['id'] != record['id'])
         assert copy['name'] == 'Public holidays 2027'
         assert sorted((e['repeat'], e['first_day']) for e in copy['entries']) == [('once', '2027-11-12')]  # yearly entries already recur, so only once-only dates move

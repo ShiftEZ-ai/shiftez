@@ -9,7 +9,7 @@ import httpx
 import pytest
 
 from scripts import verify
-from .conftest import BROWSER_ENGINES, BrowserSession, CHROMIUM_ARGS, launch_browser, launch_test_browser, pytest_addoption
+from .conftest import BROWSER_ENGINES, BrowserSession, CHROMIUM_ARGS, SHELL_ARGS, launch_browser, launch_test_browser, pytest_addoption
 from .verify_journeys import MAP_PATH, VerificationError, render_map
 
 
@@ -38,7 +38,7 @@ def test_browser_tests_use_the_headless_shell_unless_the_whole_browser_is_asked_
         monkeypatch.delenv(name, raising=False)
     playwright = Mock()
     launch_test_browser(playwright, "chromium")
-    playwright.chromium.launch.assert_called_once_with(headless=True, args=CHROMIUM_ARGS)
+    playwright.chromium.launch.assert_called_once_with(headless=True, args=SHELL_ARGS)
     monkeypatch.setenv("ROTA_FULL_CHROMIUM", "yes")
     launch_test_browser(playwright, "chromium")
     playwright.chromium.launch.assert_called_with(executable_path=None, channel="chromium", headless=True, args=CHROMIUM_ARGS)

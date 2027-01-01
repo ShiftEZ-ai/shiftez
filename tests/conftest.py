@@ -720,6 +720,10 @@ def pytest_runtest_makereport(item, call):
 
 # --disable-dev-shm-usage: container runners give /dev/shm Docker's 64 MiB default, too small for Chromium's shared memory.
 CHROMIUM_ARGS=["--no-sandbox","--disable-dev-shm-usage"]
+# By default the headless shell fits every letter to whole pixels (full hinting), which makes some lines several percent
+# wider than in the whole browser, so they wrap elsewhere. The whole browser takes the system's setting, slight hinting on
+# Ubuntu: with it the shell gives the same widths and the same pixels (test_browser_font_swap.py).
+SHELL_ARGS=[*CHROMIUM_ARGS,"--font-render-hinting=slight"]
 BROWSER_ENGINES=("chromium","webkit","firefox")
 
 
@@ -833,7 +837,7 @@ def launch_test_browser(playwright,engine,whole=False):
     Notification.permission "denied" whatever is granted, and for every test of the nightly run (ROTA_FULL_CHROMIUM=yes)."""
     if whole or engine!="chromium" or os.getenv("CHROMIUM_EXECUTABLE") or os.getenv("ROTA_FULL_CHROMIUM")=="yes":
         return launch_browser(playwright,engine)
-    return playwright.chromium.launch(headless=True,args=CHROMIUM_ARGS)
+    return playwright.chromium.launch(headless=True,args=SHELL_ARGS)
 
 
 @pytest.fixture(scope="session")

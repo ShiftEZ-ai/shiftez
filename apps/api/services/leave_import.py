@@ -59,7 +59,12 @@ def _match_types(types):
     return lookup
 
 
-def findings(db, actor, items, *, list_overlaps=True):
+def _usable_type(kind, recorded_id=None):
+    # Like availability.update, a date edit keeps the original type and its captured availability decision.
+    return kind and (kind['active'] or kind['id'] == recorded_id)
+
+
+def findings(db, actor, items, *, list_overlaps=True, originals=None):
     """Find exact duplicates and prior retractions using batched department-scoped reads."""
     require_permission(actor, 'availability.import')
     if not items:
@@ -102,12 +107,12 @@ def findings(db, actor, items, *, list_overlaps=True):
                 active[row.person_id].append((start, end, type_id))
 
     result = []
-    for item in items:
+    for index, item in enumerate(items):
         key = (item.person_id, item.leave_type_id, item.start, item.end)
         kind = type_by_id.get(item.leave_type_id)
         if item.person_id not in people:
             result.append({'problem': 'No person with this name or number.'})
-        elif not kind or not kind['active']:
+        elif not _usable_type(kind, originals[index].leave_type_id if originals is not None else None):
             result.append({'problem': 'No leave type named like this.'})
         elif key in exact:
             result.append({'duplicate': True})
@@ -191,7 +196,8 @@ def changes(db, actor, lines):
         if line.action == 'amend':
             start, end = span(line.new_first or line.first, line.new_last or line.last, line.row)
             kind = lookup(line.new_type or line.leave_type)
-            require(kind and kind['active'], 'LEAVE_TYPE', f'Row {line.row}: choose a unique active leave type.')
+            require(_usable_type(kind, row.leave_type_id), 'LEAVE_TYPE',
+                    f'Row {line.row}: choose an active New type or leave it blank to keep the recorded type.')
             require((person.id, kind['id'], start, end) != key, 'LEAVE_UNCHANGED',
                     f'Row {line.row}: enter a new type or date, or leave Action blank.')
             payload = {'start': start, 'end': end, 'leave_type_id': kind['id']}
@@ -223,8 +229,8 @@ def validate_changes(db, actor, change):
         except OverflowError:
             return False
 
-    updates = []
-    for item in change.items:
+    updates, originals, indexes = [], [], []
+    for index, item in enumerate(change.items):
         row = records.get(item.target_id)
         require(row and _independent(row) and whole_days(row) and row.revision == item.expected_revision,
                 'STALE_PREVIEW', 'Leave has changed or cannot be edited here. Review the spreadsheet again.', 409)
@@ -237,7 +243,17 @@ def validate_changes(db, actor, change):
             updated = s.LeaveImportLine(person_id=row.person_id, **item.payload)
             require(whole_days(updated), 'LEAVE_DATES', 'Use whole days for spreadsheet changes.')
             updates.append(updated)
-    for number, finding in enumerate(findings(db, actor, updates, list_overlaps=False), 1):
-        require(not finding, 'LEAVE_CONFLICT',
-                f'Amendment {number}: leave already exists, was retracted or is unavailable. Check the dates and type.',
-                409)
+            originals.append(row)
+            indexes.append(index)
+    checked = findings(db, actor, updates, list_overlaps=False, originals=originals)
+    for index, finding in zip(indexes, checked, strict=True):
+        if not finding:
+            continue
+        if finding.get('duplicate'):
+            message = ('The same leave type and dates already appear in another row, record or request. '
+                       'If another record is moving, move it first in a separate change.')
+        elif finding.get('retraction'):
+            message = 'This leave was previously withdrawn. Review it in Leave & availability before reusing these dates.'
+        else:
+            message = 'Check the staff number and leave type, then review the spreadsheet again.'
+        raise Problem(409, 'LEAVE_CONFLICT', message, {'failed_index': index})

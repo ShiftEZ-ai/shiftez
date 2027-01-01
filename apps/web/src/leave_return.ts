@@ -1,10 +1,10 @@
-import {request,sessionChanged} from './api.js';
+import {ApiError,request,sessionChanged} from './api.js';
 import type {BulkRun,BulkItem} from './bulk_change.js';
 import {parseDay} from './date_picker.js';
 import {area,button,dayRange,el,field,formDialog,helpButton,notify,plural,select} from './dom.js';
 import {SCORE_CHECK_LIMITS,type LeaveReturnLine} from './generated.js';
 import {readFile,type FileTable} from './sheet_paste.js';
-import {parseTable,toTable} from './table_text.js';
+import {tableRows,toTable} from './table_text.js';
 import {asUtf8} from './text_file.js';
 
 const original=['Staff number','Leave type','From','Until','Action'];
@@ -12,7 +12,13 @@ const amendments=['New from','New until','New type'];
 const columns=[...original,...amendments];
 type Matched={person:string;row:number;item:BulkItem & {target_id:string}};
 
-export function leaveLines({header,rows}:Pick<FileTable,'header'|'rows'>){
+function pastedTable(text:string){
+  const rows=tableRows(text),first=rows.findIndex(cells=>cells.some(c=>c.trim()));
+  return {header:rows[first]||[],rows:rows.slice(first+1).map((cells,i)=>({number:first+i+2,cells,problems:{}}))};
+}
+
+export function leaveLines(source:Pick<FileTable,'header'|'rows'>|string){
+  const {header,rows}=typeof source==='string'?pastedTable(source):source;
   const names=header.map(h=>h.trim().toLowerCase());
   const index=(label:string)=>names.indexOf(label.toLowerCase());
   if(original.some(label=>index(label)<0)||new Set(names).size!==names.length||
@@ -87,8 +93,7 @@ export function leaveChanges(staged:ReadonlyMap<string,unknown>,review:(run:Revi
     file.input.addEventListener('change',()=>void load());
     return async()=>{
       if(file.input.files?.length&&!table)throw new Error('Wait for the file to load or choose another file.');
-      const mine=generation,[header=[],...data]=parseTable(pasted.input.value);
-      const lines=leaveLines(table||{header,rows:data.map((cells,i)=>({number:i+2,cells,problems:{}}))});
+      const mine=generation,lines=leaveLines(table||pasted.input.value);
       const matched=await request<Matched[]>('/api/bulk/leave-file/changes',{method:'POST',question:true,body:JSON.stringify(lines)});
       if(mine!==generation||!form.isConnected)throw new Error('The spreadsheet changed. Review it again.');
       const byRow=new Map(lines.map(line=>[line.row,line]));
@@ -101,9 +106,17 @@ export function leaveChanges(staged:ReadonlyMap<string,unknown>,review:(run:Revi
       }
       const withdrawals=lines.filter(line=>line.action==='withdraw').length;
       const body={items:matched.map(r=>r.item),leave_return:true,reason:'Leave spreadsheet changes'};
-      await review({body,labelOf:id=>labels.get(id)||'',
-        reviewNote:[plural(lines.length-withdrawals,'amendment'),plural(withdrawals,'withdrawal')].join(' · '),
-        destructive:withdrawals>0});
+      try{
+        await review({body,labelOf:id=>labels.get(id)||'',
+          reviewNote:[plural(lines.length-withdrawals,'amendment'),plural(withdrawals,'withdrawal')].join(' · '),
+          destructive:withdrawals>0});
+      }catch(e){
+        if(e instanceof ApiError&&e.code==='LEAVE_CONFLICT'){
+          const index=(e.details as {failed_index?:number})?.failed_index;
+          if(index!==undefined&&matched[index])throw new Error(`Row ${matched[index].row}: ${e.message}`);
+        }
+        throw e;
+      }
     };
   },'Review changes');
 }

@@ -2758,8 +2758,16 @@ def _check_rows(db, actor, value, items, settings, only=None, undo_source=None, 
             value = deepcopy(value)
             replace_withdrawal_reasons(value, reason, shared)
             items = value["items"]
-        return _simulate_rows(db, actor, value, items, settings, only, undo_source, cover=cover,
-                              include_leavers=include_leavers)
+        result = _simulate_rows(db, actor, value, items, settings, only, undo_source, cover=cover,
+                                include_leavers=include_leavers)
+        if value.get("leave_return"):
+            # Only ready rows can be applied. Never advertise a fix the reviewed import cannot accept.
+            for row in result[0]:
+                for issue in row["issues"]:
+                    issue.update(fixable_here=False, resolutions=[])
+                    issue.pop("handoff", None)
+                    _group_issue(issue)
+        return result
     finally:
         _restore_preview_metadata(db, previous, state)
 

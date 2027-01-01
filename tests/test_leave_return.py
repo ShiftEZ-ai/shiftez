@@ -7,6 +7,7 @@ import pytest
 from apps.api import models as m
 from apps.api.db import transaction
 from packages.domain.time import aware
+from .governance_support import identity
 from .test_bulk import preview
 from .test_rotation_leave_policy import approved_leave
 
@@ -112,6 +113,71 @@ def test_leave_return_rechecks_target_revision_and_duplicate_destination(h):
     assert stale['error']['code'] == 'STALE_PREVIEW'
 
 
+def test_leave_return_offers_only_supported_actions_and_keeps_own_row_blocked(h):
+    values, leave, line, _ = example(h)
+    second = h.command(ROLE, 'availability.record', {**values, 'person_id': h.seed['people'][1]})['record']
+    identity(h, 'own_leave', ['coordinator'], person=values['person_id'])
+    change = resolve(h, {**line, 'action': 'amend', 'new_last': '2027-04-05'},
+                     {**line, 'row': 9, 'staff_number': '00124'})
+    ordinary = preview(h, 'own_leave', {k: v for k, v in change.items() if k != 'leave_return'})
+    options = {r['id'] for r in ordinary['items'][0]['issues'][0]['resolutions']}
+    assert options == {'skip', 'send_for_approval'}
+    for option in options:
+        response = h.client('own_leave').post('/api/commands/preview', json={
+            'kind': 'bulk.apply', 'payload': {**change, 'resolutions': {'0': option}}})
+        assert response.status_code == 422 and response.json()['error']['code'] == 'LEAVE_RETURN'
+    checked = preview(h, 'own_leave', change)
+    assert [row['result'] for row in checked['items']] == ['problem', 'ready']
+    for issue in [checked['items'][0]['issues'][0], checked['groups'][0]]:
+        assert issue['code'] == 'SELF_APPROVAL' and not issue['fixable_here']
+        assert not issue.get('resolutions') and not issue.get('handoff')
+    saved = h.command('own_leave', 'bulk.apply', {**change, 'apply_ready_only': True},
+                      expected_fingerprint=checked['source_fingerprint'])
+    assert [row['result'] for row in saved['items']] == ['staged', 'changed']
+    with transaction(h.app.state.engine) as db:
+        assert db.get(m.Availability, leave['id']).revision == leave['revision']
+        assert db.get(m.Availability, second['id']).retracted
+
+
+def test_leave_return_keeps_archived_type_for_date_edits_only(h):
+    values, leave, line, other = example(h)
+    with transaction(h.app.state.engine, write=True) as db:
+        for type_id in (values['leave_type_id'], other['id']):
+            kind = db.get(m.LeaveType, type_id)
+            kind.active = False
+            kind.counts_as_unavailable = not leave['counts_as_unavailable']
+    edit = {**line, 'action': 'amend', 'new_last': '2027-04-05'}
+    refused = h.client(ROLE).post(URL, json=[{**edit, 'new_type': other['name']}])
+    assert refused.json()['error']['code'] == 'LEAVE_TYPE'
+    change = resolve(h, edit)
+    checked = preview(h, ROLE, change)
+    assert checked['items'][0]['result'] == 'ready'
+    saved = h.command(ROLE, 'bulk.apply', change, expected_fingerprint=checked['source_fingerprint'])
+    with transaction(h.app.state.engine) as db:
+        row = db.get(m.Availability, leave['id'])
+        assert row.leave_type_id == values['leave_type_id'] and not row.manual_type_override
+        assert row.counts_as_unavailable == leave['counts_as_unavailable']
+        assert aware(row.end) == datetime.fromisoformat('2027-04-06T00:00:00+02:00')
+    h.command(ROLE, **saved['undo'])
+
+
+def test_leave_return_explains_occupied_and_previously_withdrawn_dates(h):
+    values, _, line, _ = example(h)
+    other = h.command(ROLE, 'availability.record', {**values, 'end': '2027-04-06T00:00:00+02:00'})['record']
+    move = {**line, 'action': 'amend', 'new_last': '2027-04-05'}
+    occupied = {**line, 'row': 2, 'last': move['new_last']}
+
+    def conflict(*lines):
+        refused = h.client(ROLE).post('/api/commands/preview', json={'kind': 'bulk.apply', 'payload': resolve(h, *lines)})
+        assert refused.status_code == 409 and refused.json()['error']['code'] == 'LEAVE_CONFLICT'
+        return refused.json()['error']['message']
+
+    assert 'move it first' in conflict(move, {**occupied, 'action': 'amend', 'new_last': '2027-04-06'})
+    assert 'move it first' in conflict(occupied, move)
+    h.command(ROLE, 'availability.retract', {'reason': 'Wrong dates'}, other['id'], other['revision'])
+    assert 'previously withdrawn' in conflict(move)
+
+
 def test_approved_and_request_linked_leave_are_protected_even_for_direct_bulk_input(h):
     _, _, line, _ = example(h)
     request, row = approved_leave(h, start='2026-10-04T00:00:00+02:00', end='2026-10-06T00:00:00+02:00')
@@ -167,6 +233,20 @@ def test_leave_return_preserves_text_blanks_and_rejects_ambiguous_dates(client_m
     assert all('YYYY-MM-DD' in error for error in result[1:3])
     assert 'Amend or Withdraw' in result[3]
     assert all('headings' in error for error in result[4:])
+
+
+@pytest.mark.parametrize('separator', [',', '\t'])
+def test_paste_counts_blank_rows_before_headings_and_between_records(client_modules, separator):
+    from .test_client_sheet_paste import node
+
+    header = separator.join(['Staff number', 'Leave type', 'From', 'Until', 'Action'])
+    row = separator.join(['00123', 'Annual', '2027-04-01', '2027-04-02', 'Withdraw'])
+    pasted = f'\r\n{header}\r\n\r\n{row}\r\n  \r\n{row}'
+    accepted, refused = node(client_modules, 'leave_return.js',
+        'input.map(x=>{try{return m.leaveLines(x).map(r=>r.row)}catch(e){return e.message}})',
+        [pasted, pasted.removesuffix('Withdraw') + 'Delete'])
+    assert accepted == [4, 6]
+    assert refused == 'Row 6: enter Amend or Withdraw in Action.'
 
 
 def test_merged_withdrawal_does_not_repeat_on_other_rows():

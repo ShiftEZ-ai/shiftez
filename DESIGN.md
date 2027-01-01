@@ -1234,8 +1234,8 @@ and a desktop window narrowed below it gets the same rule at once.
     (required for destructive changes). Change… is always the bar's primary; at most one or two shortcuts; ⋯; the
     destructive action last.
   - **Preview** (820px, Wider to full width) has filter tiles (`.bulk-tile`) for ready, no change needed,
-    to resolve here and waiting for someone else. When a session change is unavailable, a separate Unavailable
-    tile counts those rows. They show no fixes and group actions skip them. Each tile has text, an icon and a tone.
+    to resolve here and waiting for someone else. An Unavailable tile counts problem rows without a local fix,
+    offered resolution or handoff. They show no fixes and group actions skip them. Each tile has text, an icon and a tone.
     The sum line counts every row once. If a refusal replaces the preview, focus the alert unless the user has
     moved elsewhere. Keep Close and any available Back action.
     The shared table groups rows by Problem. Columns show a Status badge, Record, What changes (before → after
@@ -1294,6 +1294,8 @@ and a desktop window narrowed below it gets the same rule at once.
     by staff number, leave type or code, From and Until (included). Action is Amend or Withdraw. Blank actions and
     omitted rows leave records alone. New from, New until and New type only apply to amendments. Keep private reasons
     out of spreadsheets. Request-linked and approved leave stay in Requests. Review changes together before Apply and Undo.
+    Date edits can keep an archived type. A new type must be active. A matching record, request or prior withdrawal
+    blocks reuse of the same type and dates. Other rows can still be applied when a coordinator cannot edit their own leave.
   - **Read-only**: roles without an edit for the type see the grid with no cell editing, no Paste from Excel and no
     stage bar. At the 5,000-row window a warning note says "Showing the first 5,000 of N … filter to narrow". Phones
     show the "Best on a desktop" notice.

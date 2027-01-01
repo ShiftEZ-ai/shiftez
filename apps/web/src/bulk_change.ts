@@ -2,7 +2,7 @@ import {disabledWhy,missingProblem,aOrAn,holdAfterPress,holdOnRefusal,unavailabl
 import {coverLines,type Impacts} from './configuration_impact.js';
 import {working} from './loading.js';
 import {repeatedNote,sayRepeated,type RepeatedTime} from './repeated_times.js';
-import {maybeSavedKind,savedAfterAll,SAVED_AFTER_ALL,STILL_UNCONFIRMED,bulkSessionOutcomes,unavailableSessionGroup,UnavailableChange,sessionRefusal,readOutcome,request,command,instant,applyUndone,sessionChanged,sessionKey,ApiError,onSessionReset} from './api.js';
+import {maybeSavedKind,savedAfterAll,SAVED_AFTER_ALL,STILL_UNCONFIRMED,bulkSessionOutcomes,UnavailableChange,sessionRefusal,readOutcome,request,command,instant,applyUndone,sessionChanged,sessionKey,ApiError,onSessionReset} from './api.js';
 import {dockPanel,setPanelWidth} from './side_panel.js';
 import {dateInput,dateTimeInput,dateValue,lastDayIncluded,showDay,lastIncludedDate} from './date_picker.js';
 import {dataTable,openFiltered,tableFilters,tableSearch,type Column,type FilterState} from './table_view.js';
@@ -296,7 +296,7 @@ const sameFilter=(a:string[]|undefined,b:string[])=>!!a&&a.length===b.length&&[.
 const hasStatusCondition=(c:FilterState['conditions']):boolean=>!!c&&c.conditions.some(n=>'conditions' in n?hasStatusCondition(n):n.field==='status');
 const fixableProblem=(r:Row)=>r.result==='problem'&&!!r.issues?.some(i=>i.fixable_here);
 const unavailableStatus='Unavailable';
-const unavailable=(r:Row)=>r.result==='problem'&&r.issues?.[0]?.group_key===unavailableSessionGroup;
+const unavailable=(r:Row)=>r.result==='problem'&&!r.issues?.some(i=>i.fixable_here||i.resolutions?.length||i.handoff);
 const previewStatus=(r:Row)=>unavailable(r)?unavailableStatus:r.result==='problem'&&!r.issues?.some(i=>i.fixable_here)?PREVIEW.waiting[0]:PREVIEW[r.result][0];
 
 type State={step:1|2|3;body:BulkBody|null;preview:Preview|null;reply?:Reply;rows?:Row[];stale?:boolean;error?:string;cause?:unknown;busy?:boolean;wide?:boolean;fixes?:Record<string,string>;
@@ -459,7 +459,7 @@ function openFlow(run:BulkRun,s:State){
         // A problem group's header: its best fix as a split button (others in its menu) and Skip all.
         groupAction:(_,group)=>{const i=group[0]?.result==='problem'?group[0].issues?.[0]:undefined;if(!i?.resolutions?.length||!group.every(r=>r.issues?.[0]?.group_key===i.group_key))return null;
           const best=i.resolutions.find(x=>x.best)||i.resolutions.find(x=>x.id!=='skip');
-          // A server group may also include a refused session whose fixes have been withheld.
+          // A server group may also include an unavailable row whose fixes have been withheld.
           const keys=blocked?group.map(r=>({index:r.index})):[{group:i.group_key}];
           const more=opens(el('button',{type:'button',class:'button secondary small bulk-split-more','aria-label':'Other fixes'},icon('chevronDown')),'menu');
           more.addEventListener('click',()=>fixMenu(more,keys,i));

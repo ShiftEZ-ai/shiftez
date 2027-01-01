@@ -4,6 +4,7 @@ import re
 import pytest
 from playwright.sync_api import expect
 
+from .governance_support import identity
 from .test_browser import browser, live_server, sign_in  # noqa: F401
 from .test_browser_bulk_sheet import ROUTE, active_leave, open_sheet
 from .test_leave_return import ROLE, SECRET, example
@@ -50,5 +51,35 @@ def test_leave_changes_from_excel_preview_and_undo(browser, live_server, h):
         restored = {row['id']: row for row in active_leave(h, people)}
         assert set(restored) == {first['id'], second['id'], omitted['id']}
         assert restored[first['id']]['end'] == first['end']
+    finally:
+        context.close()
+
+
+@pytest.mark.browser
+def test_leave_paste_identifies_conflict_row_and_withholds_unsupported_fixes(browser, live_server, h):
+    values, _, line, _ = example(h)
+    h.command(ROLE, 'availability.record', {**values, 'person_id': h.seed['people'][1]})
+    h.command(ROLE, 'availability.record', {**values, 'end': '2027-04-06T00:00:00+02:00'})
+    identity(h, 'own_leave', ['coordinator'], person=values['person_id'])
+    context, page = sign_in(browser, live_server, 'own_leave', route=ROUTE)
+    try:
+        main, _ = open_sheet(page, 'Leave & availability')
+        main.get_by_role('button', name='Leave changes from Excel').click()
+        dialog = page.get_by_role('dialog', name='Leave changes from Excel')
+        paste = dialog.get_by_label('Paste rows with headings')
+        review = dialog.get_by_role('button', name='Review changes')
+        original = f"{line['leave_type']},{line['first']},{line['last']}"
+        rows = ('Staff number,Leave type,From,Until,Action,New until\n'
+                f'00124,{original},Withdraw,\n\n00123,{original},Amend,')
+        paste.fill(rows + '2027-04-05')
+        review.click()
+        expect(dialog).to_contain_text('Row 4: The same leave type and dates')
+        paste.fill(rows + '2027-04-04')
+        review.click()
+        panel = page.locator('.dock-panel.bulk-panel')
+        expect(panel.locator('.bulk-sum')).to_contain_text('1 unavailable')
+        expect(panel).to_contain_text('A different coordinator must record your own absence')
+        expect(panel.get_by_role('button', name=re.compile('^(Fix |Skip|Send for approval)'))).to_have_count(0)
+        expect(panel.get_by_role('button', name=re.compile(r'^Apply ready rows \(1\)'))).to_be_enabled()
     finally:
         context.close()

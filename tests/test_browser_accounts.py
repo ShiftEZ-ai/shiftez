@@ -11,10 +11,12 @@ from apps.api.db import transaction
 from apps.api.identity_store import AutheliaUsersFile
 from apps.api.main import create_app
 from apps.api.settings import Settings
-from packages.contracts.schemas import SYSTEM_ROLES
-from .test_browser import browser, live_server, sign_in, navigate, new_context, open_app, route_fetch, wait_held, wait_until  # noqa: F401
+from packages.contracts.schemas import BILLING_ROLE, INSTALLATION_ADMIN_ROLE, ROLE_LABELS, ROLE_NAMES, SYSTEM_ROLES
+from .test_browser import (  # noqa: F401
+    browser, expect_loaded, live_server, sign_in, navigate, new_context, open_app, route_fetch, wait_held, wait_until,
+)
 from .test_browser_rule_catalogue import shot
-from .governance_support import developer
+from .governance_support import developer, identity
 from .test_people_picker import other_department_people
 
 pytestmark = pytest.mark.browser
@@ -358,7 +360,6 @@ def test_after_setting_a_password_sign_in_offers_the_new_account(users_file, bro
 def test_invite_shows_roles_it_cannot_give_and_needs_a_reason(users_file, browser, live_server, h):
     """maintenance: every role is listed and a department admin sees why explicit roles are disabled.
     maintenance: an invitation grants roles, so it takes a reason; without one nothing is sent."""
-    from packages.contracts.schemas import BILLING_ROLE, INSTALLATION_ADMIN_ROLE, ROLE_LABELS, ROLE_NAMES
     context, page = sign_in(browser, live_server, "admin")
     sent = []
     page.on("request", lambda r: sent.append(r) if r.method == "POST" and "account.invite" in (r.post_data or "") else None)
@@ -396,6 +397,77 @@ def test_invite_shows_roles_it_cannot_give_and_needs_a_reason(users_file, browse
         expect(page.get_by_role("dialog").filter(has_text="Invitation link")).to_be_visible()
         assert len(sent) == 1 and '"reason":"Fictional invitation for a test account"' in sent[0].post_data
     finally:
+        context.close()
+
+
+@pytest.mark.parametrize("direct", [False, True], ids=["installation-admin", "developer"])
+def test_billing_invitation_grants_only_billing_at_the_permitted_step(users_file, browser, live_server, h, direct):
+    if direct:
+        actor = developer(h)
+    else:
+        actor = "inviting.admin"
+        identity(h, actor, ["admin", INSTALLATION_ADMIN_ROLE])
+    context, page = sign_in(browser, live_server, actor)
+    guest = new_context(browser, {"width": 390, "height": 844}, phone_notice=True)
+    try:
+        navigate(page, "access/people")
+        page.get_by_role("button", name="Invite person", exact=True).click()
+        form = page.get_by_role("dialog")
+        form.get_by_label("Name shown in the app", exact=True).fill("Synthetic Billing")
+        form.get_by_label("Email", exact=True).fill("synthetic.billing@example.test")
+        form.get_by_role("button", name=re.compile("^Access roles:")).click()
+        picker = page.locator(".picker")
+        expect(picker.get_by_role("option")).to_have_count(len(ROLE_NAMES))
+        staff = picker.get_by_role("option", name=ROLE_LABELS["staff"], exact=True)
+        expect(staff).to_have_attribute("aria-checked", "true")
+        staff.click()
+        for role in (BILLING_ROLE, INSTALLATION_ADMIN_ROLE):
+            option = picker.get_by_role("option", name=ROLE_LABELS[role], exact=True)
+            if direct:
+                expect(option).to_be_enabled()
+            else:
+                expect(option).to_be_disabled()
+                expect(option).to_have_accessible_description(
+                    "Only Developers can invite with this role. "
+                    "Invite without roles, then use “Give a role” after they accept.")
+        if direct:
+            picker.get_by_role("option", name=ROLE_LABELS[BILLING_ROLE], exact=True).click()
+        page.keyboard.press("Escape")
+        expect(form.locator('[data-review-label="Access roles"] select option:checked')).to_have_count(int(direct))
+        form.get_by_label("Reason", exact=True).fill("Manage the synthetic subscription")
+        form.get_by_role("button", name="Create invitation", exact=True).click()
+        link = page.get_by_label("One-time link", exact=True).input_value()
+        page.get_by_role("dialog").get_by_role("button", name="Done", exact=True).click()
+        row = page.get_by_role("row").filter(has_text="Synthetic Billing")
+        if direct:
+            expect(row.locator(".role-chip")).to_have_text([ROLE_LABELS[BILLING_ROLE]])
+        else:
+            expect(row).to_contain_text("No current role")
+
+        contact = guest.new_page()
+        contact.goto(link)
+        password = secrets.token_urlsafe(24)
+        contact.get_by_label("New password", exact=True).fill(password)
+        contact.get_by_label("Repeat new password", exact=True).fill(password)
+        contact.get_by_role("button", name="Set password", exact=True).click()
+        expect(contact.get_by_text("Password saved. Sign in with it now.", exact=True)).to_be_visible()
+        if not direct:
+            row.get_by_role("button", name="More actions for Synthetic Billing", exact=True).click()
+            page.get_by_role("menuitem", name="Give a role", exact=True).click()
+            dialog = page.get_by_role("dialog", name="Give a role to Synthetic Billing")
+            dialog.get_by_label("Role", exact=True).select_option(BILLING_ROLE)
+            dialog.get_by_label("Reason", exact=True).fill("Manage the synthetic subscription")
+            dialog.get_by_role("button", name="Give role", exact=True).click()
+            expect(dialog).to_have_count(0)
+            expect(row.locator(".role-chip")).to_have_text([ROLE_LABELS[BILLING_ROLE]])
+        contact.get_by_role("button", name="Continue", exact=True).click()
+        contact.get_by_label("Password", exact=True).fill(password)
+        contact.get_by_role("button", name="Sign in", exact=True).click()
+        expect_loaded(contact, "configuration/plan-and-billing")
+        expect(contact.locator(".config-pane[data-kind=billing]")).to_be_visible()
+        assert guest.request.get(live_server + "/api/me").json()["roles"] == [BILLING_ROLE]
+    finally:
+        guest.close()
         context.close()
 
 

@@ -312,6 +312,42 @@ await send();assert.deepEqual(reviewed,[{pager:'201'}]);assert.deepEqual(staged,
 }""")
 
 
+def test_surplus_cells_do_not_reset_manual_choices_in_either_direction(client_modules):
+    run(client_modules, WINDOW + r"""
+const text='Staff number\tExtension\n1\t201';
+await fill(text);
+change(named(dialog,'Extension goes to'),'pager');await settle();
+await fill(text+'\textra');
+assert.equal(named(dialog,'Extension goes to').value,'pager');
+assert.doesNotMatch(dialog.textContent,/Remember columns/);
+change(named(dialog,'Extension used for'),'match');await settle();
+const layout=await pasteLayout(scope,false,fields,['Staff number','Extension'],fold);
+scope.read=async()=>[{scope:'personal',name:layout.name,definition:{paste:layout.encode(['staff_number','pager'],['match','value'])}}];
+await fill(text);
+assert.equal(named(dialog,'Extension goes to').value,'pager');
+assert.equal(named(dialog,'Extension used for').value,'match');
+assert.equal(stage().textContent,'Stage 0 changes');
+assert.match(dialog.textContent,/Saved columns edited/);
+change(named(dialog,'Extension used for'),'value');await settle();
+assert.match(dialog.textContent,/Forget columns/);
+await send();assert.deepEqual(staged,[['p1','201']]);
+}""")
+
+
+def test_mapping_undo_names_the_columns_and_keeps_view_wording_for_real_views(client_modules):
+    run(client_modules, r"""
+for(const [scope,updated,deleted] of [['department','Department columns updated','Department columns removed'],
+  ['personal','Saved columns updated','Columns forgotten'],[null,'View updated','View deleted']]){
+  const previous_view={scope,definition:scope?{paste:{columns:[]}}:{}};
+  globalThis.fetch=async()=>json({previous_view,view:{id:'test',revision:2,...previous_view}});
+  await api.command('table_view.update',previous_view,'test',1);
+  assert.equal(api.takeUndo().said,updated);
+  await api.command('table_view.delete',{},'test',2);
+  assert.equal(api.takeUndo().said,deleted);
+}
+""")
+
+
 def test_department_layout_is_anonymous_exact_and_subordinate_to_personal(client_modules):
     run(client_modules, WINDOW + r"""
 const header=['Badge','Desk','Backup'];
@@ -355,6 +391,9 @@ assert.equal(named(dialog,'Desk goes to').value,'pager');
 assert.equal(named(dialog,'Backup goes to').value,'');
 assert.match(dialog.textContent,/Department columns/);
 assert.doesNotMatch(dialog.textContent,/Remove department|Share columns|Update department/);
+dialog.querySelectorAll('button').find(b=>b.textContent==='Preview saved columns').click();await settle();
+assert.equal(named(dialog,'Desk goes to').value,'');
+assert.equal(named(dialog,'Backup goes to').value,'pager');
 assert.deepEqual(staged,[]);assert.deepEqual(reviewed,[]);
 views=[view,view];
 await fill('Badge\tDesk\tBackup\n1\t456\t123');

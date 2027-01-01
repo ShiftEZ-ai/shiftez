@@ -1505,8 +1505,12 @@ const UNDO:Record<string,(payload:any,result:any)=>Undo>={
     undo:x?.previous_version_id?[{kind:'notification.policy.undo',payload:{department_id:p.department_id,version_id:x.previous_version_id,reason:'Undo'},expected_revision:x.revision} as Command]:[]}),
   // A view made of a built-in one stands in its place: Undo brings the built-in one back.
   'table_view.create':(_,x)=>x?.view?.definition?.look?.replaces?{said:'View saved',undo:back('table_view.delete',{},x.view)}:{said:'',undo:[]},
-  'table_view.update':(_,x)=>({said:'View updated',undo:x?.previous_view?back('table_view.update',x.previous_view,x.view):[]}),
-  'table_view.delete':(_,x)=>({said:'View deleted',undo:x?.previous_view?[{kind:'table_view.create',payload:x.previous_view}]:[]}),
+  'table_view.update':(_,x)=>({said:x?.previous_view?.definition?.paste
+    ?x.previous_view.scope==='department'?'Department columns updated':'Saved columns updated':'View updated',
+    undo:x?.previous_view?back('table_view.update',x.previous_view,x.view):[]}),
+  'table_view.delete':(_,x)=>({said:x?.previous_view?.definition?.paste
+    ?x.previous_view.scope==='department'?'Department columns removed':'Columns forgotten':'View deleted',
+    undo:x?.previous_view?[{kind:'table_view.create',payload:x.previous_view}]:[]}),
   'table_view.set_default':(_,x)=>({said:'Default saved',undo:x?.previous_default?back('table_view.set_default',x.previous_default,x.default):[]}),
   // Department settings are checked against the organisation's revision; the previous values carry the department's.
   'department.settings':(p,x)=>({said:p?.generation_defaults||p?.generation_controls?'Auto-schedule defaults saved':'Department settings saved',undo:x?.previous?back('department.settings',{...x.previous,reason:'Undo'},x.organisation&&{id:x.department.id,revision:x.organisation.revision}):[]}),

@@ -1,4 +1,4 @@
-import {el,armed,select,area,field,check,plural,button,notify,announce,formDialog,latestReading,formatDate,type Choice} from './dom.js';
+import {el,select,area,field,check,plural,button,armed,notify,announce,formDialog,latestReading,formatDate,type Choice} from './dom.js';
 import {asUtf8} from './text_file.js';
 import {parseDay} from './date_picker.js';
 import {ApiError,command,request,sessionChanged,sessionKey,requireSession} from './api.js';
@@ -225,7 +225,7 @@ export function pasteDialog(o:{scope:PasteScope;noun:[string,string];fields:Shee
     file?.input.addEventListener('change',()=>{const selected=file.input.files?.[0];if(!selected)return;
       window.clearTimeout(timer);source=selected;pasted.input.value='';mappedCodes.clear();every.clear();every.set('private_reason','Leave spreadsheet import');
       fileStatus.replaceChildren(el('p',{class:'muted'},source.name));void loadFile();});
-    let layout:Awaited<ReturnType<typeof pasteLayout>>,saved:Partial<Record<MappingScope,MappingView>>={},unavailable=false,extraCells=false;
+    let layout:Awaited<ReturnType<typeof pasteLayout>>,saved:Partial<Record<MappingScope,MappingView>>={},unavailable=false,extraCells=false,edited=false;
     async function readMapping(headings:string[],mine:number){
       const next=await pasteLayout(o.scope,adding,fieldsNow(),headings,fold,o.identity,named());
       if(!next||!reads.current(mine))return;
@@ -252,10 +252,10 @@ export function pasteDialog(o:{scope:PasteScope;noun:[string,string];fields:Shee
         if(previous){
           const label=shared?'Department columns':'Saved columns';
           if(!changed)add(label);
-          else if(shared&&saved.personal)add(button('Preview department columns',()=>{
+          else if(shared||saved.department)add(button(shared?'Preview department columns':'Preview saved columns',()=>{
             const proposal=current.restore(previous);
             if(!proposal||layout!==current)return;
-            ({goes,uses}=proposal);picked.clear();reviewPage=0;drawMapping();void analyse();
+            ({goes,uses}=proposal);edited=true;picked.clear();reviewPage=0;drawMapping();void analyse();
           },'',{class:'link-button'}));
           else add(label+' edited');
           if(editable){
@@ -270,12 +270,25 @@ export function pasteDialog(o:{scope:PasteScope;noun:[string,string];fields:Shee
         if(editable&&submit()?.disabled===false&&paste&&(!previous||changed)){
           const label=shared?(previous?'Update department columns':'Share columns with department')
             :(previous?'Update saved columns':'Remember columns');
-          const save=button(label,async()=>{
+          const payload={scope,table_key:current.table_key,name:shared?current.sharedName:current.name,definition:{paste}};
+          const remember=async(trigger:HTMLButtonElement,confirmation?:string):Promise<void>=>{
             requireSession(session);
-            const {view}=await command<{view:MappingView}>(previous?'table_view.update':'table_view.create',
-              {scope,table_key:current.table_key,name:shared?current.sharedName:current.name,definition:{paste}},previous?.id,previous?.revision);
-            if(layout===current){saved[scope]=view;showMemory();}
-          },'',{class:'link-button'});
+            try{
+              const {view}=await command<{view:MappingView}>(previous?'table_view.update':'table_view.create',
+                payload,previous?.id,previous?.revision,confirmation);
+              if(layout===current){saved[scope]=view;showMemory();}
+            }catch(e){
+              if(!(e instanceof ApiError)||e.code!=='PASTE_MAPPING_LIMIT'||previous)throw e;
+              const token=(e.details as {expected_fingerprint?:string})?.expected_fingerprint;
+              if(!token)throw e;
+              if(reading||!memory.contains(trigger))return;
+              const replace:HTMLButtonElement=armed(button(shared?'Replace my oldest shared layout':'Replace oldest layout',()=>remember(replace,token),'ghost small'),'Confirm replacement?');
+              memory.replaceChildren(shared?'Department layouts full. Replacing yours affects colleagues. ':
+                'Layout limit reached for this list and mode. Your oldest layout may be from a previous role. ',replace);
+              replace.focus();
+            }
+          };
+          const save=button(label,()=>remember(save),'',{class:'link-button'});
           add(shared?armed(save,previous?'Replace for department?':'Share with department?'):save);
         }
       }
@@ -291,20 +304,24 @@ export function pasteDialog(o:{scope:PasteScope;noun:[string,string];fields:Shee
         const cells:string[]=[];for(const [c,value] of Object.entries(row.cells))cells[Number(c)]=value;return cells;
       })]:parseTable(pasted.input.value),headings=t[0]||[],body=t.slice(1);
       const extra=!source&&body.some(row=>row.length>headings.length);
-      const fresh=JSON.stringify(headings)!==JSON.stringify(header)||extra!==extraCells;
+      const changedHeadings=JSON.stringify(headings)!==JSON.stringify(header);
+      const fresh=changedHeadings||extra!==extraCells;
       if(!grid&&fresh){
-        goes=headings.map(guessField);uses=goes.map(guessUse);picked.clear();reviewPage=0;
-        layout=undefined;saved={};unavailable=false;memory.hidden=true;
+        if(changedHeadings)edited=false;
+        if(!edited){goes=headings.map(guessField);uses=goes.map(guessUse);}
+        picked.clear();reviewPage=0;
+        layout=undefined;saved={};unavailable=false;memory.hidden=true;memory.replaceChildren();
         if(!source&&!extra&&headings.length){
           // Commit the heading identity only once this reading wins. An edit while waiting starts a new lookup.
-          header=[];mapping.replaceChildren();hold();forget();summary.replaceChildren('Checking saved columns…');
+          if(changedHeadings){header=[];mapping.replaceChildren();}
+          hold();forget();summary.replaceChildren('Checking saved columns…');
           let result;
           try{result=await readMapping(headings,mine);}
           catch(e){if(sessionChanged(e))return;result={unavailable:true};}
           if(!reads.current(mine))return;
           if(result&&'layout' in result){
             layout=result.layout;saved=result.saved;
-            if(result.proposal)({goes,uses}=result.proposal);
+            if(result.proposal&&!edited)({goes,uses}=result.proposal);
           }else unavailable=!!result;
         }
       }
@@ -443,8 +460,8 @@ export function pasteDialog(o:{scope:PasteScope;noun:[string,string];fields:Shee
           const f=by.get(goes[c]);
           const use=select(`${h} used for`,[{value:'match',label:'Match rows'},{value:'value',label:'New value',disabled:!f?.editable}],uses[c]||'match');use.wrap.querySelector('label')!.classList.add('sr-only');
           use.wrap.hidden=!f;
-          to.input.addEventListener('change',()=>{goes[c]=to.input.value;picked.clear();reviewPage=0;uses[c]=guessUse(goes[c]);drawMapping();void analyse();});
-          use.input.addEventListener('change',()=>{uses[c]=use.input.value as Use;picked.clear();reviewPage=0;void analyse();});
+          to.input.addEventListener('change',()=>{edited=true;goes[c]=to.input.value;picked.clear();reviewPage=0;uses[c]=guessUse(goes[c]);drawMapping();void analyse();});
+          use.input.addEventListener('change',()=>{edited=true;uses[c]=use.input.value as Use;picked.clear();reviewPage=0;void analyse();});
           return el('tr',{},el('td',{class:'mono'},h),el('td',{},to.wrap),...(adding?[]:[el('td',{},use.wrap)]));})))),...forEvery);}
     function drawResult(){
       clearing.wrap.hidden=true;

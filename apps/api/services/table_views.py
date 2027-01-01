@@ -1,6 +1,7 @@
 """Saved collection views, shared presets and personal/department default choices."""
 from copy import deepcopy
 from sqlalchemy import select, func
+from sqlalchemy.orm import load_only
 from packages.contracts import schemas as s
 from apps.api import models as m
 from apps.api.errors import require
@@ -108,6 +109,34 @@ def view_record(row, actor, defaults=None):
 
 def lock_department_views(db, actor):
     db.execute(select(m.Department.id).where(m.Department.id == actor.department_id).with_for_update(key_share=True)).scalar_one()
+
+
+def make_paste_room(db, actor, value, confirmation):
+    """Count the whole scope, including obsolete layouts. Only offer to replace the writer’s own oldest."""
+    from apps.api.snapshots import snapshot_hash
+    lock_department_views(db, actor)
+    view = m.TableView
+    shared = value.scope == "department"
+    maximum = DEPARTMENT_LIMIT if shared else LIMIT
+    query = select(view).where(view.department_id == actor.department_id, view.scope == value.scope,
+                               view.table_key == value.table_key)
+    if not shared:
+        query = query.where(view.owner_id == actor.identity_id)
+    layouts = list(db.scalars(query.options(load_only(view.id, view.name, view.revision, view.owner_id))
+                              .order_by(view.created_at, view.id).limit(maximum + 1).with_for_update()))
+    require(all(row.name != value.name for row in layouts),
+            "STALE_REVISION", "Columns already saved. Reopen Paste from Excel.", 409)
+    if len(layouts) < maximum:
+        require(confirmation is None, "STALE_PREVIEW", "Space is now available. Remember the columns again.", 409)
+        return
+    require(len(layouts) == maximum, "SAVED_VIEW_LIMIT", "Too many saved layouts for this list", 409)
+    oldest = next((row for row in layouts if row.owner_id == actor.identity_id), None)
+    require(oldest is not None, "SAVED_VIEW_LIMIT",
+            "Department layouts full. Remove a shared layout before sharing another.", 409)
+    token = snapshot_hash({"replace": oldest.id, "revision": oldest.revision, "layout": value.name})
+    require(confirmation == token, "PASTE_MAPPING_LIMIT", "Confirm replacing your oldest saved layout", 409,
+            {"expected_fingerprint": token})
+    db.delete(oldest)
 
 
 def check_limit(db, actor, model, scope, table_key=None):
@@ -264,22 +293,16 @@ def view_command(db, actor, command):
     payload = {"scope": row.scope, **command.payload} if row is not None else command.payload
     value = s.TableViewInput.model_validate(payload)
     scope = value.scope
+    paste = value.definition.paste
+    require(command.expected_fingerprint is None or paste and row is None,
+            "UNSUPPORTED_PRECONDITION", "Only new paste layouts support replacement")
     if scope == "department":
         require_role(actor, "admin", "coordinator")
-    if paste := value.definition.paste:
+    if paste:
         require_paste_reader(value.table_key, actor)
         require(current_paste(value.table_key, scope, value.name, paste.model_dump(), actor), "STALE_ROLES",
                 "Your access changed. Reopen the Bulk editor.", 409)
-        if row is None:
-            # One suggestion per scope, including simultaneous shares by different editors.
-            lock_department_views(db, actor)
-            existing = select(m.TableView.id).where(
-                m.TableView.department_id == actor.department_id, m.TableView.scope == scope,
-                m.TableView.table_key == value.table_key, m.TableView.name == value.name)
-            if scope == "personal":
-                existing = existing.where(m.TableView.owner_id == actor.identity_id)
-            require(not db.scalar(existing), "STALE_REVISION", "Columns already saved. Reopen Paste from Excel.", 409)
-        else:
+        if row is not None:
             require(row.name == value.name and row.scope == scope, "VIEW_LAYOUT_MISMATCH",
                     "Choose the same column layout and scope", 409)
     if value.definition.label is not None:
@@ -308,7 +331,10 @@ def view_command(db, actor, command):
     if not paste and (scope == "department" or row is not None and row.scope == "department"):
         lock_department_views(db, actor)
     if row is None or scope != row.scope:
-        check_limit(db, actor, m.TableView, scope, value.table_key)
+        if paste:
+            make_paste_room(db, actor, value, command.expected_fingerprint)
+        else:
+            check_limit(db, actor, m.TableView, scope, value.table_key)
     if row is None:
         row = m.TableView(department_id=actor.department_id, owner_id=actor.identity_id, **value.model_dump(mode="json"))
         db.add(row)

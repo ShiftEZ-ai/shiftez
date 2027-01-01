@@ -298,6 +298,7 @@ export const requestsCode=lazy(()=>import('./requests.js'));
 export const requestsPage=requestsCode.here('requestsPage');
 export const consentPages=lazy(()=>import('./agent_access.js'));
 export const connectedAgentsPage=consentPages.here('connectedAgentsPage');
+export const displayTimezone=lazy(()=>import('./display_timezone.js')).opens('displayTimezone');
 export const accountPages=lazy(()=>import('./accounts.js'));
 export const changePasswordDialog=accountPages.opens('changePasswordDialog');
 export const eventsCode=lazy(()=>import('./events.js'));

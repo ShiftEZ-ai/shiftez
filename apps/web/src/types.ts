@@ -1,5 +1,5 @@
 import type {QuotaReport} from './quotas.js';
-import type { TypeDefinition, SeriesDefinition, DateSetMarker, PublishedScheduleSummary, ScheduleSession, ReviewedRuleChanges } from './generated.js';
+import type { Me as SessionMe, TypeDefinition, SeriesDefinition, DateSetMarker, PublishedScheduleSummary, ScheduleSession, ReviewedRuleChanges } from './generated.js';
 /** A named date on a day (date_set_markers of the schedule and calendar reads). */
 export type {DateSetMarker};
 
@@ -13,7 +13,7 @@ export type PersonRow = Row & { readonly [personRow]: true };
 /** Any row that is not a person's (what `labelOf` takes). */
 export type NotPerson = { readonly [personRow]?: never };
 export interface Catalogues { [kind: string]: Row[]; people: PersonRow[] }
-export interface Me {
+export interface Me extends Partial<Pick<SessionMe,'display_timezone_read_scopes'|'display_timezone'>> {
   identity_id: string; display_name: string; roles: string[]; person_id: string | null;
   /** Current active staff binding for personal swap consent, checked by the server. */
   staff_swap_access: boolean;

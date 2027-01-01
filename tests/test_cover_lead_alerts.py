@@ -9,6 +9,7 @@ from apps.api import models as m
 from apps.api.auth import effective_roles
 from apps.api.db import make_engine, transaction
 from apps.api.services import published_cover_alerts, pwa, pwa_transport
+from apps.api.services.common import UNDO_GRACE_SECONDS
 from apps.worker import cover_alerts, email_delivery, main as worker, push_delivery
 from packages.contracts import schemas as s
 from packages.domain.time import aware
@@ -233,6 +234,7 @@ def test_cover_only_batch_limits_identity_reads_and_mixed_retry_keeps_reviewers(
     ids = h.seed['identities']
     issued(h)
     record_absence(h, '2026-10-06T08:00:00+02:00', '2026-10-06T12:00:00+02:00')
+    now += timedelta(seconds=UNDO_GRACE_SECONDS)  # Otherwise the held absence joins the cover batch.
     worker.dispatch_pending(engine)  # Drain publication and absence notices before the first lead.
 
     now = aware('2026-10-05T06:00:00Z')
@@ -275,6 +277,7 @@ def test_cover_only_batch_limits_identity_reads_and_mixed_retry_keeps_reviewers(
 
     now += timedelta(seconds=2)
     worker.dispatch_pending(engine)
+    assert len(audiences) == 2 and ids['approver'] in audiences[1]
     with transaction(engine) as db:
         assert db.get(m.Outbox, alert_id).attempts == 2
         assert db.get(m.Outbox, alert_id).state == 'available_in_app'

@@ -390,17 +390,19 @@ def _project_calendar(db, actor, context, start, programme_id, category_id, serv
         catalogue_scope(db, actor, "programme_calendar_entries", m.ProgrammeCalendarEntry))
     if programme_id:
         entry_query = entry_query.where(m.ProgrammeCalendarEntry.programme_id == programme_id)
-    if not team or person_id or category_id:
+    needs_membership = not team or bool(person_id or category_id)
+    if needs_membership:
         entry_query = entry_query.where(m.ProgrammeCalendarEntry.programme_id.in_(
             {r.programme_id for r in programme_members if r.person_id in ids}))
     entries = list(db.scalars(entry_query.order_by(m.ProgrammeCalendarEntry.starts_on, m.ProgrammeCalendarEntry.id).limit(501)))
     require(len(entries) <= 500, 'CALENDAR_LIMIT', 'Narrow the programme calendar period', 409)
     programmes = dict(db.execute(select(m.Programme.id, m.Programme.name).where(m.Programme.id.in_(
         {entry.programme_id for entry in entries}))).all()) if entries else {}
-    members_by_programme = defaultdict(list)
-    for member in programme_members:
-        if member.person_id in ids:
-            members_by_programme[member.programme_id].append(member)
+    if needs_membership and entries:
+        members_by_programme = defaultdict(list)
+        for member in programme_members:
+            if member.person_id in ids:
+                members_by_programme[member.programme_id].append(member)
     full_members = defaultdict(lambda: defaultdict(list))
     if team and entries:
         # A narrow calendar window must still assess membership over each whole academic entry.
@@ -411,18 +413,23 @@ def _project_calendar(db, actor, context, start, programme_id, category_id, serv
                 m.ProgrammeMembership.ends_on > min(e.starts_on for e in entries),
                 catalogue_scope(db, actor, "programme_memberships", m.ProgrammeMembership))):
             full_members[member.programme_id][member.person_id].append((member.starts_on, member.ends_on))
+    confirmed = {}
     for entry in entries:
-        if programme_id and entry.programme_id != programme_id:
+        programme, first, last = entry.programme_id, entry.starts_on, entry.ends_on
+        if programme_id and programme != programme_id:
             continue
-        members = [r for r in members_by_programme[entry.programme_id]
-                   if r.starts_on < min(end, entry.ends_on) and r.ends_on > max(start, entry.starts_on)]
-        if (not team or person_id or category_id) and not members:
-            continue
+        if needs_membership:
+            visible_start, visible_end = max(start, first), min(end, last)
+            if not any(r.starts_on < visible_end and r.ends_on > visible_start for r in members_by_programme[programme]):
+                continue
         item = record(entry)
-        item['programme_name'] = programmes[entry.programme_id]
+        item['programme_name'] = programmes[programme]
         if team:
-            item['confirmed_members'] = sum(membership_covers(intervals, entry.starts_on, entry.ends_on)
-                for intervals in full_members[entry.programme_id].values())
+            key = programme, first, last
+            if key not in confirmed:
+                confirmed[key] = sum(membership_covers(intervals, first, last)
+                                     for intervals in full_members[programme].values())
+            item['confirmed_members'] = confirmed[key]
         academic.append(item)
         require(len(academic) <= 500, 'CALENDAR_LIMIT', 'Narrow the programme calendar period', 409)
     # Names of the people paired with a shown duty (supervisor or trainees), also for staff: only their own pairs.

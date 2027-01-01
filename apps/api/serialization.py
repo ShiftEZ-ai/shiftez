@@ -1391,7 +1391,7 @@ def _pick_row_defaults(rows, *, exclude=()):
     return defaults
 
 
-def compact_shifts_payload(data, *, field='shifts'):
+def compact_shifts_payload(data, *, field='shifts', shared=False):
     """Opt-in lossless compact wire encoding for shift lists (`?wire=compact` / `X-Shift-Wire: compact`).
 
     Keeps core shift and participant fields in their canonical JSON shape/types (never integer-indexing IDs
@@ -1404,11 +1404,17 @@ def compact_shifts_payload(data, *, field='shifts'):
     types, type_idx, series, series_idx = [], {}, [], {}
 
     def intern(value, table, index):
+        # Rows keep these final, reader-visible objects alive. Integer identities and byte keys
+        # are disjoint, and each table has its own index even if a value appears in both.
+        if shared and (idx := index.get(id(value))) is not None:
+            return idx
         key = fast_json_bytes(value)
         if (idx := index.get(key)) is None:
             idx = len(table)
             table.append(value)
             index[key] = idx
+        if shared:
+            index[id(value)] = idx
         return idx
 
     staged, all_participants = [], []

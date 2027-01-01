@@ -1,7 +1,7 @@
 import {el,select,area,field,check,plural,button,armed,notify,announce,formDialog,latestReading,formatDate,type Choice} from './dom.js';
 import {asUtf8} from './text_file.js';
 import {parseDay} from './date_picker.js';
-import {ApiError,command,request,sessionChanged,sessionKey,requireSession} from './api.js';
+import {ApiError,command,pasteCapacity,request,sessionChanged,sessionKey,requireSession} from './api.js';
 import {pasteLayout,type MappingScope,type MappingView,type PasteScope,type Use} from './sheet_mapping.js';
 import {BULK_LIMITS,SCORE_CHECK_LIMITS,TIME_RESOLVE_BATCH_MAX,type TimeResolveBatchResult} from './generated.js';
 import type {SheetField,SheetRow} from './sheet.js';
@@ -236,7 +236,8 @@ export function pasteDialog(o:{scope:PasteScope;noun:[string,string];fields:Shee
       const suggestions=next.suggestions(views);
       return suggestions?{layout:next,...suggestions}:{unavailable:true};
     }
-    function showMemory(){
+    function showMemory(refocus?:MappingScope){
+      let focus:HTMLButtonElement|undefined;
       memory.hidden=true;
       if(source||reading||!data.length)return;
       if(unavailable){memory.replaceChildren('Saved columns unavailable. Check each column.');memory.hidden=false;return;}
@@ -278,10 +279,11 @@ export function pasteDialog(o:{scope:PasteScope;noun:[string,string];fields:Shee
                 payload,previous?.id,previous?.revision,confirmation);
               if(layout===current){saved[scope]=view;showMemory();}
             }catch(e){
-              if(!(e instanceof ApiError)||e.code!=='PASTE_MAPPING_LIMIT'||previous)throw e;
-              const token=(e.details as {expected_fingerprint?:string})?.expected_fingerprint;
-              if(!token)throw e;
+              const offer=!previous&&pasteCapacity(e,confirmation);
+              if(!offer)throw e;
               if(reading||!memory.contains(trigger))return;
+              if(offer.available){showMemory(scope);announce('Space is available. Save the columns again.');return;}
+              const token=offer.token;
               const replace:HTMLButtonElement=armed(button(shared?'Replace my oldest shared layout':'Replace oldest layout',()=>remember(replace,token),'ghost small'),'Confirm replacement?');
               memory.replaceChildren(shared?'Department layouts full. Replacing yours affects colleagues. ':
                 'Layout limit reached for this list and mode. Your oldest layout may be from a previous role. ',replace);
@@ -289,11 +291,12 @@ export function pasteDialog(o:{scope:PasteScope;noun:[string,string];fields:Shee
             }
           };
           const save=button(label,()=>remember(save),'',{class:'link-button'});
+          if(refocus===scope)focus=save;
           add(shared?armed(save,previous?'Replace for department?':'Share with department?'):save);
         }
       }
       controls('personal');controls('department');
-      memory.replaceChildren(...actions);memory.hidden=!actions.length;
+      memory.replaceChildren(...actions);memory.hidden=!actions.length;focus?.focus();
     }
     async function analyse(){
       if(uploading)return;

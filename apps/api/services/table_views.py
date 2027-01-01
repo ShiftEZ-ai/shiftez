@@ -127,7 +127,7 @@ def make_paste_room(db, actor, value, confirmation):
     require(all(row.name != value.name for row in layouts),
             "STALE_REVISION", "Columns already saved. Reopen Paste from Excel.", 409)
     if len(layouts) < maximum:
-        require(confirmation is None, "STALE_PREVIEW", "Space is now available. Remember the columns again.", 409)
+        require(confirmation is None, "STALE_PREVIEW", "Space is now available. Save the columns again.", 409)
         return
     require(len(layouts) == maximum, "SAVED_VIEW_LIMIT", "Too many saved layouts for this list", 409)
     oldest = next((row for row in layouts if row.owner_id == actor.identity_id), None)
@@ -137,6 +137,7 @@ def make_paste_room(db, actor, value, confirmation):
     require(confirmation == token, "PASTE_MAPPING_LIMIT", "Confirm replacing your oldest saved layout", 409,
             {"expected_fingerprint": token})
     db.delete(oldest)
+    return oldest.id
 
 
 def check_limit(db, actor, model, scope, table_key=None):
@@ -330,9 +331,10 @@ def view_command(db, actor, command):
         require(row.table_key == value.table_key, "VIEW_TABLE_MISMATCH", "A saved view belongs to one list", 409)
     if not paste and (scope == "department" or row is not None and row.scope == "department"):
         lock_department_views(db, actor)
+    replaced_id = None
     if row is None or scope != row.scope:
         if paste:
-            make_paste_room(db, actor, value, command.expected_fingerprint)
+            replaced_id = make_paste_room(db, actor, value, command.expected_fingerprint)
         else:
             check_limit(db, actor, m.TableView, scope, value.table_key)
     if row is None:
@@ -345,6 +347,9 @@ def view_command(db, actor, command):
         row.scope = scope
         row.revision += 1
     db.flush()
+    if replaced_id:
+        from .audit_log import note_changes
+        note_changes(db, {"paste_layout_id": (replaced_id, row.id)})
     return {"view": view_record(row, actor, list_defaults(db, actor, row.table_key)), "previous_view": previous}
 
 

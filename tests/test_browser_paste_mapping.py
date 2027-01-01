@@ -50,7 +50,8 @@ def test_remember_correct_and_forget_personal_paste_columns(browser, live_server
         context.close()
 
 
-def test_full_layout_list_needs_confirmation_before_replacing_anything(browser, live_server, h):
+@pytest.mark.parametrize('space_freed', [False, True])
+def test_full_layout_list_needs_confirmation_before_replacing_anything(browser, live_server, h, space_freed):
     from apps.api import models as m
     from apps.api.db import transaction
     from apps.api.services.table_views import LIMIT
@@ -76,7 +77,15 @@ def test_full_layout_list_needs_confirmation_before_replacing_anything(browser, 
         confirm = dialog.get_by_role('button', name='Confirm replacement?')
         expect(confirm).to_be_visible()
         assert h.get(CRED, path)['views'] == before
+        if space_freed:
+            h.command(CRED, 'table_view.delete', {}, before[0]['id'], before[0]['revision'])
         confirm.click()
+        if space_freed:
+            remember = dialog.get_by_role('button', name='Remember columns')
+            expect(remember).to_be_enabled()
+            expect(dialog.get_by_role('button', name='Replace oldest layout')).to_have_count(0)
+            assert len(h.get(CRED, path)['views']) == LIMIT - 1
+            remember.click()
         expect(dialog.get_by_role('button', name='Forget columns')).to_be_visible()
         after = h.get(CRED, path)['views']
         assert len(after) == len(before) == LIMIT

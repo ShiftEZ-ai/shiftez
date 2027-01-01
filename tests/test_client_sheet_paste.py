@@ -404,3 +404,30 @@ await fill('Desk\tBadge\tBackup\n789\t1\t123');
 assert.equal(stage().textContent,'Stage 1 change');assert.deepEqual(staged,[]);
 await send();assert.deepEqual(staged,[['p1','789']]);
 }""")
+
+
+def test_paste_capacity_questions_settle_without_a_failed_save_but_actual_refusals_remain(client_modules):
+    run(client_modules, r"""
+const failed=[],conflicts=[],settled=[];
+window.addEventListener('rota-save-failed',e=>failed.push(e.detail.code));
+window.addEventListener('rota-conflict',e=>conflicts.push(e.detail.code));
+window.addEventListener('rota-save-settled',e=>settled.push(e.detail.kind));
+const before=api.failedSaves(),token='a'.repeat(64);
+const attempt=async(payload,code,details,confirmation)=>{
+  globalThis.fetch=async()=>new Response(JSON.stringify({error:{code,message:'Synthetic',details}}),
+    {status:409,headers:{'Content-Type':'application/json'}});
+  await assert.rejects(api.command('table_view.create',payload,undefined,undefined,confirmation),e=>e.code===code);
+};
+for(const scope of ['department','personal']){
+  const payload={scope,definition:{paste:{columns:[]}}};
+  await attempt(payload,'PASTE_MAPPING_LIMIT',{expected_fingerprint:token});
+  await attempt(payload,'STALE_PREVIEW',null,token);
+}
+assert.deepEqual(failed,[]);assert.deepEqual(conflicts,[]);assert.equal(api.failedSaves(),before);
+assert.deepEqual(settled,Array(4).fill('table_view.create'));
+await attempt({definition:{paste:{}}},'PASTE_MAPPING_LIMIT',{});
+await attempt({definition:{paste:{}}},'STALE_PREVIEW',null);
+await attempt({definition:{}},'STALE_PREVIEW',null,token);
+assert.deepEqual(failed,['PASTE_MAPPING_LIMIT','STALE_PREVIEW','STALE_PREVIEW']);
+assert.deepEqual(conflicts,['STALE_PREVIEW','STALE_PREVIEW']);assert.equal(api.failedSaves(),before+3);
+""")

@@ -118,9 +118,10 @@ def test_full_personal_list_can_replace_only_the_confirmed_oldest_layout(h, chan
     owner = h.seed['identities']['coordinator']
     department = h.seed['department_id']
     names = [f'{i:064x}' for i in range(LIMIT)]
+    oldest_id = str(uuid4())
     with transaction(h.app.state.engine, write=True) as db:
         for i, name in enumerate(names):
-            db.add(m.TableView(department_id=department, owner_id=owner,
+            db.add(m.TableView(id=oldest_id if not i else str(uuid4()), department_id=department, owner_id=owner,
                                created_at=datetime(2020, 1, 1, 0, i, tzinfo=UTC),
                                **{**mapping(roles), 'name': name}))
         if changed_roles:
@@ -157,6 +158,7 @@ def test_full_personal_list_can_replace_only_the_confirmed_oldest_layout(h, chan
     stale = h.command('coordinator', 'table_view.create', {**payload, 'name': 'b' * 64}, status=409, **confirmation)
     assert stale['error']['code'] == 'PASTE_MAPPING_LIMIT'
     assert stored() == [*names[1:], payload['name']]
+    assert_replacement_audit(h, oldest_id, result)
     assert h.get('admin', PATH)['views'] == [other]
 
 
@@ -325,6 +327,17 @@ def test_department_capacity_only_replaces_the_confirmed_writers_own_shared_layo
     assert result['previous_view'] is None
     assert h.get('coordinator', PATH)['views'] == [result['view']]
     assert h.get('admin', PATH)['views'] == [kept]
+    assert_replacement_audit(h, old['id'], result)
     with transaction(h.app.state.engine) as db:
         assert db.get(m.TableView, old['id']) is None
         assert db.get(m.TableView, personal['id']) is not None
+
+
+def assert_replacement_audit(h, removed_id, result):
+    from sqlalchemy import select
+
+    new_id = result['view']['id']
+    with transaction(h.app.state.engine) as db:
+        event = db.scalars(select(m.AuditEvent).where(m.AuditEvent.target_id == new_id,
+                           m.AuditEvent.department_id == h.seed['department_id'])).one()
+        assert event.detail['changes'] == [{'field': 'paste_layout_id', 'before': removed_id, 'after': new_id}]

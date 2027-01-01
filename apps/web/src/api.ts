@@ -1217,6 +1217,14 @@ export function command<T=any>(kind:string,payload:Record<string,unknown>={},tar
     });
   });
 }
+/** Capacity is a decision in Paste from Excel. Only a valid replacement offer or a newly free slot
+ *  belongs there. All other refusals still report a failed save. */
+export function pasteCapacity(error:unknown,confirmation?:string){
+  if(!(error instanceof ApiError)||error.status!==409)return;
+  if(error.code==='STALE_PREVIEW'&&confirmation)return {available:true};
+  const token=(error.details as {expected_fingerprint?:unknown})?.expected_fingerprint;
+  if(error.code==='PASTE_MAPPING_LIMIT'&&typeof token==='string'&&/^[a-f0-9]{64}$/.test(token))return {token};
+}
 async function sendCommand<T>(kind:string,payload:Record<string,unknown>,target_id?:string,expected_revision?:number,expected_fingerprint?:string,current?:()=>boolean,token?:symbol|null):Promise<T> {
   const generation=sessionGeneration,sender=signedInAs;
   // Re-check send boundary right before dispatch (in case state moved before entering sendCommand).
@@ -1290,7 +1298,10 @@ async function sendCommand<T>(kind:string,payload:Record<string,unknown>,target_
     }
     if(kind==='bulk.apply')result=bulkSessionOutcomes(result,payload,false);
     if(checking){checking=false;if(own&&generation===sessionGeneration)confirming--;replayed=true;}release();rememberUndo(kind,payload,result);}
-  catch(caught) {if(own)endedUnsaved(key);sentSaves.delete(wire);ownKeys.delete(key);  // a held pulse must be read if no reply could update the page
+  catch(caught) {
+    const capacity=kind==='table_view.create'&&(payload.definition as {paste?:unknown})?.paste&&pasteCapacity(caught,expected_fingerprint);
+    if(own&&!capacity)endedUnsaved(key);
+    sentSaves.delete(wire);ownKeys.delete(key);  // a held pulse must be read if no reply could update the page
     if(changesPages(kind))keptEpoch++;  // an unknown outcome may have committed
     if(!automatic(kind,payload)&&(checking||unknownOutcome(caught)))clearKeptEntries();
     const sameSession=generation===sessionGeneration;
@@ -1328,7 +1339,7 @@ async function sendCommand<T>(kind:string,payload:Record<string,unknown>,target_
       e=await rotaMeta(target_id).then(r=>new ApiError(stale.code,stale.message,stale.status,{...(stale.details as object||{}),current:r.workspace}),()=>stale);}
     // G-04: a refused Undo or Redo changed nothing and lost nothing: its caller says the one outcome (undoRefused), with
     // no conflict message and no "Not saved" beside it.
-    if(isUndo(kind,payload))throw e;
+    if(capacity||isUndo(kind,payload))throw e;
     // An automatic command (the rota check after a change) refused because the rota moved on lost nothing the person did:
     // the newer version gets its own check, so no conflict message and no "Not saved" (walk AUTOSCHED-UX: Undo right after Apply).
     if(!own&&e instanceof ApiError&&e.code==='STALE_REVISION')throw e;

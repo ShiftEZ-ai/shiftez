@@ -1,9 +1,9 @@
 import { useMemo, useState, type ReactNode } from 'react';
-import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { useQuery } from '@tanstack/react-query';
 import type { ColumnDef } from '@tanstack/react-table';
 import { can, type Session } from '../../core/auth/session';
 import { scopedKey } from '../../core/query/client';
-import { ArmedConfirm, Bdi } from '../../ui/clinical';
+import { Bdi } from '../../ui/clinical';
 import { Button, Input, StatusBadge } from '../../ui/primitives';
 import { CollectionPage } from '../../ui/shared/CollectionPage';
 import { DataTable } from '../../ui/shared/DataTable';
@@ -151,32 +151,4 @@ export function AccessHistory({ session }: { session?: Session }) {
   );
 }
 
-export function AccessSupport({ session }: { session?: Session }) {
-  const queryClient = useQueryClient();
-  return (
-    <AccessTable
-      title="Support access"
-      endpoint="support-access"
-      session={session}
-      actions={(row) => (
-        <ArmedConfirm
-          label="Revoke support access"
-          onConfirm={() => {
-            void command(
-              `/api/support-access/${encodeURIComponent(String(row.id))}/end`,
-              {
-                reason: 'Ended by operator',
-              },
-            ).then(() =>
-              queryClient.invalidateQueries({
-                queryKey: accessQuery(session, 'support-access'),
-              }),
-            );
-          }}
-        >
-          Revoke
-        </ArmedConfirm>
-      )}
-    />
-  );
-}
+export { AccessSupport } from './organisations';

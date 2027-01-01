@@ -671,3 +671,139 @@ def test_lead_turns_eligibility_evaluates_intervals_outside_shift_timestamps():
     # Mid-period promotion after all shifts (shifts only on Oct 2, 5, 9): B is still eligible Oct 15..29.
     assert f.eligibility_intervals(data, pol, B, date(2026, 10, 1), date(2026, 10, 29)) == [
         (date(2026, 10, 15), date(2026, 10, 29))]
+
+
+def test_multiline_team_leads_policy_profiles_are_shift_order_invariant():
+    """Multi-line `team_leads` catalogue policies sharing policy id/revision/dates must not collide across shift order."""
+    # Days: Oct 5 (Mon=0), Oct 7 (Wed=2). A is Senior all period; B is Junior all period.
+    data = _world(mode='clinic', b_start='2020-01-01', days=(5, 7),
+                  rule_overrides={'metric': 'lead_turns'})
+    data['memberships'][1]['category_id'] = CAT_JR
+    team_leads = {
+        'id': _uid(80), 'name': 'Multi-line team leads', 'kind': 'catalogue', 'department_id': DEPT,
+        'status': 'active', 'revision': 1, 'active': True, 'starts_on': '2020-01-01', 'ends_on': None,
+        'definition': PolicyDefinition.model_validate({
+            'severity': 'mandatory',
+            'scope': {},
+            'rule': {
+                'kind': 'catalogue', 'id': 'team_leads', 'catalogue_version': 2,
+                'lines': [
+                    {
+                        'id': _uid(81),
+                        'who': {'match': 'all', 'conditions': [{'field': 'category_ids', 'op': 'any', 'values': [CAT_SR]}]},
+                        'weekdays': [0],
+                        'numbers': {'min': {'value': 1, 'level': 'mandatory'}, 'max': {'value': 1, 'level': 'mandatory'}},
+                    },
+                    {
+                        'id': _uid(82),
+                        'who': {'match': 'all', 'conditions': [{'field': 'category_ids', 'op': 'any', 'values': [CAT_JR, CAT_SR]}]},
+                        'weekdays': [2],
+                        'numbers': {'min': {'value': 1, 'level': 'mandatory'}, 'max': {'value': 1, 'level': 'mandatory'}},
+                    },
+                ],
+            },
+        }, context={'historical': True}).model_dump(mode='json'),
+    }
+    data['policies'].append(team_leads)
+    reversed_data = deepcopy(data)
+    reversed_data['shifts'] = list(reversed(reversed_data['shifts']))
+    reversed_data['focus_ids'] = [s['id'] for s in reversed_data['shifts']]
+
+    pol_fwd = data['policies'][0]
+    pol_rev = reversed_data['policies'][0]
+    expected_span = [(date(2026, 10, 1), date(2026, 10, 29))]
+    assert f.eligibility_intervals(data, pol_fwd, A, date(2026, 10, 1), date(2026, 10, 29)) == expected_span
+    assert f.eligibility_intervals(data, pol_fwd, B, date(2026, 10, 1), date(2026, 10, 29)) == expected_span
+    assert f.eligibility_intervals(reversed_data, pol_rev, A, date(2026, 10, 1), date(2026, 10, 29)) == expected_span
+    assert f.eligibility_intervals(reversed_data, pol_rev, B, date(2026, 10, 1), date(2026, 10, 29)) == expected_span
+
+    rep_fwd = {r['person_id']: (r['available_days'], r['expected'])
+               for r in f.goal_report(data, pol_fwd, planned_values=({A: 1, B: 1}, {}))['people']}
+    rep_rev = {r['person_id']: (r['available_days'], r['expected'])
+               for r in f.goal_report(reversed_data, pol_rev, planned_values=({A: 1, B: 1}, {}))['people']}
+    assert rep_fwd == rep_rev == {A: (28.0, 1.0), B: (28.0, 1.0)}
+
+
+def test_staffing_check_people_target_balance_goal_matches_validation_evaluate():
+    """Both incremental `aim == 'target'` paths in `staffing.check_people` match `validation.evaluate` 1-to-1."""
+    from apps.api.services import staffing
+    from packages.domain.validation import evaluate
+
+    # Target = 4 duties over 28d; B is eligible only Oct 15..29 (14d) -> prorated target = 2.0 (band [2, 2]).
+    # Give B 2 duties already on Oct 16 and Oct 19; checking B on Oct 23 (3rd duty) MUST flag BALANCE_GOAL above 2.
+    data = _world(mode='clinic', b_start='2026-10-15',
+                  rule_overrides={'aim': 'target', 'amount': 4, 'tolerance_percent': 0, 'tolerance_units': 0})
+    for idx in (3, 4):
+        sh = data['shifts'][idx]
+        sh['participants'] = [{'id': _uid(800 + idx), 'person_id': B, 'start': sh['start'], 'end': sh['end'],
+                               'participation': 'staff', 'overtime': False, 'team_lead': False}]
+    target_shift = data['shifts'][5]
+
+    # Reference via validation.evaluate adding B onto target_shift.
+    base_eval = evaluate(data)
+    trial_data = deepcopy(data)
+    trial_data['shifts'][5]['participants'] = [{'id': _uid(805), 'person_id': B, 'start': target_shift['start'],
+                                                'end': target_shift['end'], 'participation': 'staff',
+                                                'overtime': False, 'team_lead': False}]
+    trial_eval = evaluate(trial_data)
+    base_b = [item for item in base_eval['findings'] if item['code'] == 'BALANCE_GOAL' and item['person_id'] == B]
+    trial_b = [item for item in trial_eval['findings'] if item['code'] == 'BALANCE_GOAL' and item['person_id'] == B]
+    assert base_b == []
+    assert len(trial_b) == 1
+    assert (trial_b[0]['detail']['expected'], trial_b[0]['detail']['actual'], trial_b[0]['detail']['status']) == (2.0, 3.0, 'above')
+
+    def _balance_finding(rows):
+        [row] = [r for r in rows if r['person_id'] == B]
+        return [item for item in row['findings'] if item['code'] == 'BALANCE_GOAL' and item['person_id'] == B]
+
+    # Path 1: uncached incremental balance-goal evaluator (`_prepare_incremental_balance_goals` -> `_base_goal_state`).
+    direct_rows, _ = staffing.check_people(data, target_shift, None, [A, B])
+    direct_b = _balance_finding(direct_rows)
+    assert len(direct_b) == 1
+    assert direct_b[0]['detail'] == trial_b[0]['detail']
+
+    # Path 2: prewarmed immutable balance-goal baseline (`_prewarm_immutable_base_index` + `_checkout_staffing_index`).
+    base_index = staffing.people_index(data)
+    staffing._prewarm_immutable_base_index(base_index, [A, B])
+    assert base_index.get('_immutable_balance_goals') not in (None, False)
+    checked_out = staffing._checkout_staffing_index(base_index, target_shift=target_shift)
+    prewarmed_rows, _ = staffing.check_people(data, target_shift, None, [A, B], index=checked_out)
+    prewarmed_b = _balance_finding(prewarmed_rows)
+    assert len(prewarmed_b) == 1
+    assert prewarmed_b[0]['detail'] == trial_b[0]['detail']
+
+
+def test_lead_turns_legacy_type_snapshot_without_definition_does_not_raise():
+    """Legacy shifts whose `type_snapshot` lacks `'definition'` must not raise `KeyError: 'definition'` for `lead_turns`."""
+    data = _world(mode='lead', b_start='2026-10-15', rule_overrides={'metric': 'lead_turns'})
+    # Strip 'definition' from the first shift (legacy snapshot mixed with modern shifts).
+    mixed = deepcopy(data)
+    mixed['shifts'][0]['type_snapshot'] = {'name': 'Legacy Duty'}
+    pol_mixed = mixed['policies'][0]
+    assert f.eligibility_intervals(mixed, pol_mixed, A, date(2026, 10, 1), date(2026, 10, 29)) == [
+        (date(2026, 10, 1), date(2026, 10, 29))]
+    assert f.eligibility_intervals(mixed, pol_mixed, B, date(2026, 10, 1), date(2026, 10, 29)) == [
+        (date(2026, 10, 15), date(2026, 10, 29))]
+
+    # Historical legacy shift without 'definition' alongside modern focused shifts in full goal_report().
+    with_legacy_history = deepcopy(data)
+    legacy_hist = deepcopy(with_legacy_history['shifts'][0])
+    legacy_hist['id'] = _uid(195)
+    legacy_hist['type_snapshot'] = {'name': 'Legacy Duty'}
+    legacy_hist['participants'] = [{'id': _uid(895), 'person_id': A, 'start': legacy_hist['start'],
+                                    'end': legacy_hist['end'], 'participation': 'staff',
+                                    'overtime': False, 'team_lead': True}]
+    with_legacy_history['_fair_share_history_shifts'] = [legacy_hist]
+    pol_hist = with_legacy_history['policies'][0]
+    hist_report = f.goal_report(with_legacy_history, pol_hist, planned_values=({A: 4, B: 2}, {}))
+    assert {r['person_id']: (r['available_days'], r['expected']) for r in hist_report['people']} == {
+        A: (28.0, 4.0), B: (14.0, 2.0),
+    }
+
+    # Also verify when EVERY matching shift has a legacy `type_snapshot` without `'definition'` (or None).
+    all_legacy = deepcopy(data)
+    for idx, shift in enumerate(all_legacy['shifts']):
+        shift['type_snapshot'] = None if idx == 0 else {'name': 'Legacy Duty'}
+    pol_legacy = all_legacy['policies'][0]
+    assert f.eligibility_intervals(all_legacy, pol_legacy, A, date(2026, 10, 1), date(2026, 10, 29)) == []
+    assert f.eligibility_intervals(all_legacy, pol_legacy, B, date(2026, 10, 1), date(2026, 10, 29)) == []

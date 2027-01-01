@@ -1924,6 +1924,7 @@ def _prewarm_immutable_base_index(base_index, department_people):
                 work_data = dict(data)
                 work_data['_distribution_cache'] = {}
                 work_data['_fair_share_eligibility'] = {}
+                work_data['_person_dates_cache'] = {}
                 all_policies = {p['id']: p for p in data['policies'] + balance}
                 first, last = fairness.rota_dates(work_data)
                 built = []
@@ -1955,9 +1956,8 @@ def _prewarm_immutable_base_index(base_index, department_people):
                             if source_rows:
                                 e = sum(row['expected'] for row in source_rows[q])
                             else:
-                                s_d, e_d = fairness.goal_period(work_data, goal, q)
                                 e = (rule.get('person_amounts', {}).get(q, rule.get('amount') or 0)
-                                     * max(0.0, (min(last, e_d) - s_d).days) / max(1, (e_d - s_d).days))
+                                     * float(fairness.target_proration_ratio(work_data, goal, q, last)))
                         else:
                             e = 0.0 if offered_share and not offered[q] else float(shares[q])
                         base_expected[q] = e
@@ -2052,10 +2052,9 @@ def _prepare_incremental_balance_goals(index, shift, kept):
                 if source_rows:
                     e = sum(row['expected'] for row in source_rows[q])
                 else:
-                    s_d, e_d = fairness.goal_period(data, goal, q)
                     e = (goal['definition']['rule'].get('person_amounts', {}).get(
                         q, goal['definition']['rule'].get('amount') or 0)
-                         * max(0.0, (min(last, e_d) - s_d).days) / max(1, (e_d - s_d).days))
+                         * float(fairness.target_proration_ratio(data, goal, q, last)))
             else:
                 e = 0.0 if offered_share and not offered[q] else float(shares[q])
             base_expected[q] = e

@@ -766,7 +766,7 @@ def _lead_profile_key(lead_summary):
         return freeze_key(lead_summary)
     return tuple(
         ('legacy', freeze_key(r['legacy'])) if 'legacy' in r
-        else ('policy', r['policy']['id'], r['policy'].get('revision'),
+        else (leadership.requirement_key(r),
               r['policy'].get('starts_on'), r['policy'].get('ends_on'))
         for r in reqs
     )
@@ -848,9 +848,11 @@ def _matching_duty_profiles(data, policy, *, shifts=None):
         zone = zone_info(ctx['organisation']['timezone'])
         profiles = {}
         for shift in matched:
+            has_definition = 'definition' in (shift.get('type_snapshot') or {})
             definition = _shift_type_definition(ctx, shift)
             req_caps, any_caps = _duty_required_capabilities(definition)
-            lead_summary = leadership.summary(lead_data, shift) if metric == 'lead_turns' else None
+            lead_summary = (leadership.summary(lead_data, shift)
+                            if metric == 'lead_turns' and has_definition else None)
             supervision = definition.get('supervision') if metric == 'supervision' else None
             clock_key = None
             if has_clock_restriction and shift.get('start') and shift.get('end'):
@@ -1210,6 +1212,8 @@ def lead_eligible(data, type_ids, people):
         if not left:
             break
         if shift['id'] not in considered or not counts_in_workload_targets(data, shift, policies=closure_policies) or type_ids and shift['assignment_type_id'] not in type_ids:
+            continue
+        if 'definition' not in (shift.get('type_snapshot') or {}):
             continue
         lead = leadership.summary(data, shift)
         if not lead:

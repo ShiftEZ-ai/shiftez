@@ -9870,8 +9870,10 @@ class CustomRoleInput(Decision):
 
     @model_validator(mode="after")
     def validate_role(self):
+        from unicodedata import normalize
+
         def key(value):
-            return "".join(ch for ch in value.casefold() if ch.isalnum())
+            return "".join(ch for ch in normalize("NFKC", value).casefold() if ch.isalnum())
 
         if not key(self.name) or key(self.name) in {key(v) for v in (*ROLE_NAMES, *ROLE_LABELS.values())}:
             raise ValueError("Choose a distinct custom role name")
@@ -9882,6 +9884,7 @@ class CustomRoleInput(Decision):
 
 class CustomRoleAssignment(Decision):
     binding_id: ID
+    binding_revision: int = Field(ge=1, strict=True)
     starts_on: date
     ends_on: date
 

@@ -906,5 +906,10 @@
     "class": "additive",
     "review": "Adds nullable expand-only standardized audit envelope columns and indexes without changing legacy fields or retained rows. New canonical writers populate tenant and request metadata during the contract window.",
     "sha256": "5ee19360c775da1ceb35b5b170973abe787957335c9d6161cb56ff83509af91f"
+  },
+  "0210_scoped_custom_roles": {
+    "class": "additive",
+    "review": "Creates empty department-scoped custom role and grant tables with tenant policies and composite keys. Adds a unique index including the existing role binding primary key. No existing rows change.",
+    "sha256": "2a1eb19d2fc7a209f057201acee9394e4e0aee4f525b4be5e42bf4deceed8eac"
   }
 }

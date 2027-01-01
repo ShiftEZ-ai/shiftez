@@ -698,6 +698,29 @@ def _(h, kind):
 
 # ---- Access and governance ----
 
+@case("custom_role.create", "custom_role.grant", "custom_role.revoke")
+def custom_role_change(h, kind):
+    from apps.api.services.independence import today
+    from .conftest import grant_branding_editor
+
+    grant_branding_editor(h)
+    definition = {"name": "Calendar reader", "capabilities": ["date_sets.read_all"], "reason": REASON}
+    if kind == "custom_role.create":
+        return Change("admin", definition)
+    role = h.command("admin", "custom_role.create", definition)["record"]
+    with transaction(h.app.state.engine) as db:
+        day = today(db, h.seed["department_id"])
+        binding = db.scalar(select(m.RoleBinding).where(
+            m.RoleBinding.department_id == h.seed["department_id"], m.RoleBinding.role == "staff",
+            m.RoleBinding.identity_id == h.seed["identities"]["staff"]))
+        payload = {"binding_id": binding.id, "binding_revision": binding.revision, "reason": REASON,
+                   "starts_on": day.isoformat(), "ends_on": (day + timedelta(days=7)).isoformat()}
+    if kind == "custom_role.grant":
+        return Change("admin", payload, role)
+    grant = h.command("admin", "custom_role.grant", payload, role["id"], role["revision"])["record"]
+    return Change("admin", {"reason": REASON}, grant)
+
+
 @case('role.grant')
 def _(h, kind):
     return Change('admin', {'role': 'coordinator', 'starts_on': '2026-01-01', 'reason': REASON,

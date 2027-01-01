@@ -1116,7 +1116,7 @@ def create_app(settings: Settings | None = None, engine=None):
 
     @app.get("/api/me")
     def me(request: Request, response: Response):
-        from .services import access, bulk_staged, feature_flags, organisation_settings, releases, support_access, training
+        from .services import access, bulk_staged, custom_roles, feature_flags, organisation_settings, releases, support_access, training
         with transaction(engine) as db:
             actor = actor_for(request, db)
             response.headers[session_header] = actor.session_id
@@ -1124,10 +1124,11 @@ def create_app(settings: Settings | None = None, engine=None):
             department = db.get(m.Department, actor.department_id)
             features, published_releases = feature_flags.enabled_features_and_releases(db, actor.organisation_id)
             build_info = build()
+            editor = access.can_edit_organisation_settings(db, actor)
             return {"identity_id": actor.identity_id, "display_name": actor.display_name,
                     "department": {**record(department, exclude=("email_settings",)), "leave_reason_display": leave_setting(department, actor)},
                     "organisation": record(org),
-                    "can_edit_organisation_settings": access.can_edit_organisation_settings(db, actor),
+                    "can_edit_organisation_settings": editor,
                     "features": features,
                     "clear_leaver_absence_notes": organisation_settings.effective(db, actor.organisation_id).clear_leaver_absence_notes
                     if actor.permits("admin") else None,
@@ -1136,7 +1137,7 @@ def create_app(settings: Settings | None = None, engine=None):
                     "candidate_tier_writes": s.CANDIDATE_TIER_WRITES,
                     "overtime_line_limit_writes": s.OVERTIME_LINE_LIMIT_WRITES,
                     "roles": sorted(actor.roles), "person_id": actor.person_id,
-                    "permissions": sorted(name for name in s.PERMISSION_NAMES if actor.permits(*s.PERMISSIONS[name])),
+                    "permissions": custom_roles.permissions(db, actor, editor),
                     "bulk_staged_count": db.scalar(select(func.count()).select_from(m.BulkStaged).where(
                         m.BulkStaged.department_id == actor.department_id, m.BulkStaged.owner_id == actor.identity_id,
                         m.BulkStaged.status == "active", m.BulkStaged.expires_at > m.now())),
@@ -6680,6 +6681,7 @@ def create_app(settings: Settings | None = None, engine=None):
         types = [
                  s.AssignmentTypeInput, s.PolicyInput, s.SeriesInput, s.ShiftInput,
                  s.Command, s.MembershipInput, s.GrantInput, s.ReviewRouteInput,
+                 s.CustomRoleInput, s.CustomRoleAssignment,
                  s.ReviewDelegationInput,
                  s.ReviewDecisionInput, s.SwapOfferInput, s.SwapCounterofferInput,
                  s.SwapPrepareInput, s.PlannerViewInput,

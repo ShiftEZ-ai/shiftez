@@ -32,6 +32,7 @@ def upgrade():
         sa.Column("department_id", sa.String(36), nullable=False),
         sa.Column("role_id", sa.String(36), nullable=False),
         sa.Column("binding_id", sa.String(36), nullable=False),
+        sa.Column("binding_revision", sa.Integer(), nullable=False),
         sa.Column("starts_on", sa.Date(), nullable=False),
         sa.Column("ends_on", sa.Date(), nullable=False),
         sa.Column("revoked", sa.Boolean(), nullable=False),

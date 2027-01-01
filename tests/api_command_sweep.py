@@ -84,6 +84,10 @@ EXPECTED = {
     # The other department's operator serves the same organisation: only the review stamp is not theirs.
     # The neighbours' admins hold no organisation-wide grant; one who does is refused by test_organisation_settings.py.
     'organisation.settings': neighbours((403, 'ORGANISATION_ADMIN_REQUIRED')),
+    'custom_role.create': {'own_scope': dict.fromkeys(('organisation', 'sibling'), (403, 'ORGANISATION_ADMIN_REQUIRED'))},
+    'custom_role.grant': neighbours((403, 'ORGANISATION_ADMIN_REQUIRED'),
+                                    single={'custom_roles': (403, 'ORGANISATION_ADMIN_REQUIRED')}),
+    'custom_role.revoke': neighbours((403, 'ORGANISATION_ADMIN_REQUIRED')),
     'department.create': {'neighbours': {'sibling': (409, 'STALE_PREVIEW')}},
     'bulk.apply': neighbours((409, 'NOT_FOUND'), single={'people': (409, 'NOT_FOUND')}),
     # Staging only keeps the caller's own unapplied draft; bulk.apply refuses the foreign person when it is used.

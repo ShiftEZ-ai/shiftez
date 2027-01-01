@@ -188,7 +188,7 @@ def command_roles(command):
 
 def require_command(db, actor, command):
     allowed = command_roles(command)
-    if command.kind == "department_content.remind" and not actor.permits(*allowed):
+    if command.kind == "department_content.remind":
         custom_roles.require_action(db, actor, "department_content.remind")
     else:
         require_role(actor, *allowed)
@@ -365,7 +365,7 @@ def dispatch(db, actor, command, settings, *, github_check=None, github_export=N
     if kind == "session.revoke":
         from .services import person_accounts
         return person_accounts.revoke(db, actor, command, settings)
-    if kind in {"custom_role.create", "custom_role.grant", "custom_role.revoke"}:
+    if COMMAND_PERMISSIONS.get(kind) == "custom_role.manage":
         return custom_roles.change(db, actor, command)
     if kind == 'organisation.settings':
         from .services import organisation_settings
@@ -1068,7 +1068,7 @@ def _execute(engine, settings, token, csrf, idempotency_key, command, correlatio
                 db.execute(text('BEGIN'))
             require_current_schema(db)
             actor = authenticate(db, token, csrf, write=True, settings=settings)
-            require_command(db, actor, command)
+            require_role(actor, *command_roles(command))
             if not existing_receipt(db, actor):
                 planner_tools.assert_precondition(db, actor, command)
                 workspace = (planning.validation_workspace(db, actor, command) if command.kind == 'workspace.validate'
@@ -1118,7 +1118,7 @@ def _execute(engine, settings, token, csrf, idempotency_key, command, correlatio
             db.info['_request_parents'] = {}  # one snapshot: the department and organisation are read once
             require_current_schema(db)
             actor = authenticate(db, token, csrf, write=True, settings=settings)
-            require_command(db, actor, command)
+            require_role(actor, *command_roles(command))
             if not existing_receipt(db, actor):
                 if feasibility:
                     planner_tools.assert_precondition(db, actor, command)
@@ -1218,7 +1218,7 @@ def _execute(engine, settings, token, csrf, idempotency_key, command, correlatio
                     db.execute(text('BEGIN'))
                 require_current_schema(db)
                 actor = authenticate(db, token, csrf, write=True, settings=settings)
-                require_command(db, actor, command)
+                require_role(actor, *command_roles(command))
                 if not existing_receipt(db, actor):
                     planner_tools.assert_precondition(db, actor, command)
                     db.info['_generation_admission_capture'] = evidence
@@ -1258,7 +1258,7 @@ def _execute(engine, settings, token, csrf, idempotency_key, command, correlatio
                 db.info['_request_parents'] = {}  # one snapshot, as the writer: its own writes still clear them
                 require_current_schema(db)
                 actor = authenticate(db, token, csrf, write=True, settings=settings)
-                require_command(db, actor, command)
+                require_role(actor, *command_roles(command))
                 if not existing_receipt(db, actor):
                     planning_preparation.bind(db, plan)
                     db.info['_assignment_reply'] = assignment_reply
@@ -1620,7 +1620,7 @@ def _execute(engine, settings, token, csrf, idempotency_key, command, correlatio
                     if engine.dialect.name == 'sqlite':
                         db.execute(text('BEGIN'))
                     actor = authenticate(db, token, csrf, write=True, settings=settings)
-                    require_command(db, actor, command)
+                    require_role(actor, *command_roles(command))
                     generation_plan = generation_reconciliation.refresh_inputs(db, actor, command, generation_plan)
                     generation_plan['writer_current_inputs'] = attempt >= 1
             except CheckInputsChanged:
@@ -1630,7 +1630,7 @@ def _execute(engine, settings, token, csrf, idempotency_key, command, correlatio
                     if engine.dialect.name == 'sqlite':
                         db.execute(text('BEGIN'))
                     actor = authenticate(db, token, csrf, write=True, settings=settings)
-                    require_command(db, actor, command)
+                    require_role(actor, *command_roles(command))
                     if existing := existing_receipt(db, actor):
                         return receipt_result(existing.command_kind, existing.result, db=db, actor=actor, settings=settings, receipt=existing)
                     require_workspace_command(db, actor, command)

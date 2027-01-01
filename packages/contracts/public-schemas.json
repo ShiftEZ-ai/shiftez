@@ -36105,6 +36105,83 @@
     "title": "RoleInput",
     "type": "object"
   },
+  "CustomRoleInput": {
+    "additionalProperties": false,
+    "properties": {
+      "reason": {
+        "maxLength": 500,
+        "minLength": 3,
+        "title": "Reason",
+        "type": "string"
+      },
+      "name": {
+        "maxLength": 160,
+        "minLength": 1,
+        "title": "Name",
+        "type": "string"
+      },
+      "capabilities": {
+        "items": {
+          "enum": [
+            "date_sets.read_all",
+            "department_content.remind"
+          ],
+          "type": "string"
+        },
+        "maxItems": 2,
+        "minItems": 1,
+        "title": "Capabilities",
+        "type": "array"
+      }
+    },
+    "required": [
+      "reason",
+      "name",
+      "capabilities"
+    ],
+    "title": "CustomRoleInput",
+    "type": "object"
+  },
+  "CustomRoleAssignment": {
+    "additionalProperties": false,
+    "properties": {
+      "reason": {
+        "maxLength": 500,
+        "minLength": 3,
+        "title": "Reason",
+        "type": "string"
+      },
+      "binding_id": {
+        "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+        "title": "Binding Id",
+        "type": "string"
+      },
+      "binding_revision": {
+        "minimum": 1,
+        "title": "Binding Revision",
+        "type": "integer"
+      },
+      "starts_on": {
+        "format": "date",
+        "title": "Starts On",
+        "type": "string"
+      },
+      "ends_on": {
+        "format": "date",
+        "title": "Ends On",
+        "type": "string"
+      }
+    },
+    "required": [
+      "reason",
+      "binding_id",
+      "binding_revision",
+      "starts_on",
+      "ends_on"
+    ],
+    "title": "CustomRoleAssignment",
+    "type": "object"
+  },
   "CustomField": {
     "$defs": {
       "RequiredWhen": {

@@ -487,6 +487,7 @@ class CustomRoleGrant(Record, Base):
     department_id: Mapped[str] = mapped_column(String(36))
     role_id: Mapped[str] = mapped_column(String(36))
     binding_id: Mapped[str] = mapped_column(String(36))
+    binding_revision: Mapped[int] = mapped_column(Integer)
     starts_on: Mapped[date] = mapped_column(Date)
     ends_on: Mapped[date] = mapped_column(Date)
     revoked: Mapped[bool] = mapped_column(Boolean, default=False)

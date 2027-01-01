@@ -61,6 +61,7 @@ COMMAND_ROLE_EXPECTATIONS: dict[str, frozenset[str]] = {
         "workspace.target_override", "workspace.undo", "workspace.validate", "workspace.worked",
     ), COORD),
     **dict.fromkeys((
+        "custom_role.create", "custom_role.grant", "custom_role.revoke",
         "absence_report.settings", "account.end_sessions", "account.invite", "account.resend",
         "account.reset_link", "account.revoke_invite", "account.test_classification",
         "catalogue.bulk_update", "catalogue.create", "catalogue.undo_create", "catalogue.update",

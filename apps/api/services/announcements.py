@@ -7,7 +7,7 @@ from sqlalchemy import String, Text, and_, cast, func, literal, or_, select, upd
 from sqlalchemy.dialects.postgresql import insert as postgres_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from apps.api import models as m
-from apps.api.auth import department_roles, held_roles, require_role, role_bindings
+from apps.api.auth import department_roles, held_roles, role_bindings
 from apps.api.errors import require
 from apps.api.serialization import record
 from packages.contracts import schemas as s
@@ -366,7 +366,7 @@ def remind(db, actor, command):
     count = queue_reminder(db, row, actor_id=actor.identity_id)
     db.flush()
     if not manager:
-        return {"delegated": True, "queued": count > 0}
+        return {"delegated": True}
     return {"record": record(row), "reminded": count}
 
 

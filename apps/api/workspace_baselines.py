@@ -23,7 +23,8 @@ from .serialization import clear_generation_recovery_marker, generation_defaults
 from .settings import Settings
 from .snapshots import SNAPSHOT_INPUT_BASELINE, checked_policy_shapes, snapshot_hash, snapshot_inputs, snapshot_input_specs
 from packages.contracts import schemas as s
-from packages.domain.conditions import SAFETY_SCOPE_DEFINITIONS, active_rules, reported_rule_id, safety_scope_uses_changes
+from packages.domain.conditions import (COVER_CATALOGUE_KEYS, SAFETY_SCOPE_DEFINITIONS, active_rules,
+                                        reported_rule_id, safety_scope_uses_changes)
 from packages.domain.generation_scope import selected_session_ids
 from packages.domain.input_manifest import (FIELDS as INPUT_FIELDS, bound_policy_ids, catalogue_overlay_input,
                                             draft_covered_slots, multiple_versions, policy_input)
@@ -1114,7 +1115,7 @@ def _needs_todays_lists(policy, memberships, changes, tag_views):
 
 def bind_duty_catalogues(result, lists):
     """Keep current intrinsic qualification separate from captured rule selectors."""
-    for kind in _ISSUED_QUALIFICATION_DEFINITIONS:
+    for kind in COVER_CATALOGUE_KEYS:
         if kind in ("cohorts", "rotation_types") and not result.get("rotation_type_service_grants"):
             continue
         if kind in lists:

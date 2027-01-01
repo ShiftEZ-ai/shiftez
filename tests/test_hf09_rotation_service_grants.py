@@ -306,6 +306,23 @@ def _captured_view(frozen, current):
     return workspace_baselines.live_safety_inputs(db, workspace, frozen, current=current, policies_captured=False)
 
 
+def test_published_grant_uses_checked_placement_without_copying_tags_into_duty_authority():
+    from apps.api.publication_rules import bind_checked_lists
+    from tests.rota_strategies import uid
+
+    view = _dual_enrolment()
+    intake, person = uid("intake-one"), uid("p0")
+    checked = deepcopy(view["cohorts"])
+    checked[intake]["programme_id"] = uid("two")
+    lists = {"cohorts": checked, "tags": {uid("tag"): {"name": "Checked group"}}}
+    duty = view["shifts"][0]
+    assert candidate_evidence(view, person, duty)["eligible_and_available"]
+    bind_checked_lists(view, {"lists": lists, "moved": {}}, operational=False)
+    assert not candidate_evidence(view, person, duty)["eligible_and_available"]
+    assert view["cohorts"][intake]["programme_id"] == uid("one")
+    assert "_duty_tags" not in view
+
+
 @pytest.mark.parametrize("change", ["reassigned", "disabled", "removed_cohort", "removed_type"])
 def test_captured_grant_tracks_live_placement_and_invalidates_saved_authority(change):
     from packages.contracts.schemas import GenerationOptions

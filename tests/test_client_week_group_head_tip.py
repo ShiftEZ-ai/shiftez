@@ -376,3 +376,27 @@ process.exit(0);
         'afterHideShift': [],
         'afterRealMove': ['Maria'],
     }
+
+
+def test_status_strip_draws_only_the_latest_api_status_when_a_press_ends(client_modules):
+    strip_url = json.dumps((client_modules / 'status_strip.js').as_uri())
+    got = run_node(client_modules, f"""
+globalThis.window = Object.assign(new EventTarget(), {{setTimeout, clearTimeout}});
+const dom = await import(DOM_URL);
+const {{globalStatusStrip}} = await import({strip_url});
+const strip = globalStatusStrip(ctx.me, 'UTC', () => {{}}), button = dom.el('button', {{}}, 'Duty');
+body.append(dom.el('div', {{class: 'shell'}}, dom.el('div', {{class: 'workspace-shell'}}, strip, button)));
+const press = () => button.dispatchEvent(new KeyboardEvent('keydown', {{key: ' ', bubbles: true}}));
+const release = () => {{
+  button.dispatchEvent(new KeyboardEvent('keyup', {{key: ' ', bubbles: true}}));
+  return new Promise(done => dom.whenPressEnds(button, done));
+}};
+const status = ux => window.dispatchEvent(new CustomEvent('api-status', {{detail: {{ux}}}}));
+const clear = () => window.dispatchEvent(new Event('api-status-clear'));
+const seen = [], sample = () => seen.push(strip.hidden ? null : strip.querySelector('[data-status-key]').dataset.statusKey);
+press(); status('maintenance'); sample(); clear(); status('network'); sample(); await release(); sample();
+press(); clear(); sample(); await release(); sample();
+press(); status('maintenance'); clear(); await release(); sample();
+console.log(JSON.stringify(seen)); process.exit(0);
+""")
+    assert got == [None, None, 'network', 'network', None, None]

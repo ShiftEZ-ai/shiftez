@@ -769,9 +769,18 @@ def test_a_refresh_that_fails_during_a_press_moves_nothing_and_the_next_one_draw
         button.evaluate("(n, stay) => n.addEventListener('click', e => {window.clicks = (window.clicks || 0) + 1; if (stay) e.stopImmediatePropagation();}, true)",
                         where == 'the open panel')
         press, before = Press(page, pointer, button), box(button)
+        # The strip has heard the failure. A successful read can clear it again before ask() returns.
+        button.evaluate("""n => {window.failureBoxes = [];
+            addEventListener('api-status', e => {
+                if (e.detail.status !== 503) return;
+                const r = n.getBoundingClientRect();
+                failureBoxes.push([r.left, r.top, r.width, r.height].map(Math.round));
+            });}""")
         page.route(DAYS, FAILURES['unavailable'])
         ask()
         wait_until(page, lambda: old.count() or step_clock(page), 'the failed refresh was not said')
+        boxes = page.evaluate('window.failureBoxes')
+        assert boxes and all(sample == before for sample in boxes), (before, boxes)
         assert box(button) == before
         press.release()
         page.clock.resume()

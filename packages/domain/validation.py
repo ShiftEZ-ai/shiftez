@@ -111,8 +111,9 @@ from .rule_evaluator.resolver import valid_dates, within_dates
 # 129: weekly duty strength is anchored at the duty start (#5097).
 # 130: reserved engine tuple for PR #5372 after syncing origin/main.
 # 131: day pairing limits, weekday and slot rotation, conditional quota numbers and stepped supervision cadence.
-# 132: resolve the selected staffing tier against canonical tag IDs (#5966).
-ENGINE_VERSION = "manual-core-132"
+# 132: post-midnight hours stay counted on a dated quota line's last night (#4669).
+# 133: resolve the selected staffing tier against canonical tag IDs (#5966).
+ENGINE_VERSION = "manual-core-133"
 STAFFING_RULE_KINDS = frozenset({'minimum_cover', 'maximum_participants'})
 LEAVE_BUFFER_KINDS = frozenset({'approved_leave', 'recorded_leave'})
 OVER_MAXIMUM = {"MAXIMUM_PARTICIPANTS", "SCOPED_PARTICIPANT_LIMIT"}

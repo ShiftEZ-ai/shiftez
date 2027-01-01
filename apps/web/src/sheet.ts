@@ -26,7 +26,7 @@ const REGISTRY=BULK_COLLECTIONS as unknown as Record<string,Entry>;
 /** A column of the Sheet: a field of the record type (editable when the registry marks it bulk) or a related record's
  *  field (Person › Rank, Clinic › Tags), shown as read-only context. Ids are shown by the name of their record. */
 export type SheetField={key:string;label:string;kind:'text'|'number'|'date'|'datetime'|'select'|'multi'|'toggle'|'other';editable:boolean;
-  related?:boolean;choices?:Choice[];required?:boolean;creatable?:boolean;maxLength?:number;
+  related?:boolean;choices?:Choice[];required?:boolean;creatable?:boolean;maxLength?:number;integer?:boolean;
   /** An end stored as the day after the last day (ends_on): shown, typed and pasted as the last day included. */lastDay?:boolean};
 export type SheetRow={id:string;revision:number;[key:string]:unknown};
 /** Edits not saved yet, by record: the row they were made on (its revision binds the change) and the new values. */
@@ -98,7 +98,7 @@ function fieldOf(collection:string,key:string,name:string,spec:Spec|undefined,va
   else if(spec&&p.type!=='string')kind='other';   // definitions, conditions, numbers: the Change form edits them
   // A read-only structure (an audience, a repeat): shown in words, never typed or pasted.
   if(kind==='text'&&values.some(v=>isStructured(key,v)))kind='other';
-  return {key,label,kind,choices,creatable,lastDay,editable:editable&&!!spec&&kind!=='other'&&kind!=='datetime',required:!!spec?.required&&!spec.nullable,maxLength:p.maxLength};
+  return {key,label,kind,choices,creatable,lastDay,editable:editable&&!!spec&&kind!=='other'&&kind!=='datetime',required:!!spec?.required&&!spec.nullable,maxLength:p.maxLength,integer:p.type==='integer'};
 }
 
 // shortcut: the types whose pasted lines may be added as new records are listed here with their create command; an
@@ -413,9 +413,12 @@ export function sheetGrid(o:{collection:string;table:string;rows:unknown[];refre
       if(f.maxLength)x.input.maxLength=f.maxLength;if(f.required)x.input.required=true;
       wrap=x.wrap;focus=x.input;read=()=>x.input.value===''?null:x.input.value;
       if(seed!==undefined)x.input.value=seed;}
-    else{const x=field(label,f.kind==='number'?'number':f.kind==='date'?'date':'text',isBlank(v)?'':String(v),{...(f.maxLength?{maxlength:f.maxLength}:{}),...(f.required?{required:true}:{})});
+    // A native number input sanitises an invalid first key to '', indistinguishable from a deliberate clear.
+    else{const x=field(label,f.kind==='date'?'date':'text',isBlank(v)?'':String(v),{
+        ...(f.kind==='number'?{inputmode:'decimal'}:{}),...(f.maxLength?{maxlength:f.maxLength}:{}),...(f.required?{required:true}:{})});
       if(f.lastDay)lastDayIncluded(x.input);
-      wrap=x.wrap;focus=x.input;read=()=>{const t=dateValue(x.input);return t===''?null:f.kind==='number'?Number(t):t;};
+      wrap=x.wrap;focus=x.input;
+      read=f.kind==='number'?()=>readValue(f,x.input.value)?.value:()=>dateValue(x.input)||null;
       if(seed!==undefined&&f.kind!=='date')x.input.value=seed;}
     wrap.querySelector('label')?.classList.add('sr-only');
     const at={...cur};
@@ -452,7 +455,7 @@ export function sheetGrid(o:{collection:string;table:string;rows:unknown[];refre
       // Touch pointers stay free to pan/scroll the grid; single-pointer taps act on click (never on a scroll).
       if(picking||touch)return;
       if((e.target as HTMLElement).classList.contains('fill-handle')){drag='fill';from=range();down={x:e.clientX,y:e.clientY};e.preventDefault();bindDrag();return;}
-      const p=at(e);if(!p)return;editing?.(true);if(editing)return;move(p.r,p.c,e.shiftKey);drag='range';down={x:e.clientX,y:e.clientY};bindDrag();});
+      const p=at(e);if(!p)return;editing?.(true);if(editing){e.preventDefault();return;}move(p.r,p.c,e.shiftKey);drag='range';down={x:e.clientX,y:e.clientY};bindDrag();});
     t.addEventListener('pointercancel',()=>{touch=false;});
     t.addEventListener('click',e=>{const wasTouch=touch;touch=false;const p=at(e);if(!p)return;
       if(rangePick){editing?.(true);if(!editing)pickRange(p);return;}
@@ -463,7 +466,7 @@ export function sheetGrid(o:{collection:string;table:string;rows:unknown[];refre
       // pointer: only extend a drag when the pointer actually moved (synthetic test events have isTrusted=false).
       if(e.isTrusted&&down&&e.clientX===down.x&&e.clientY===down.y)return;
       if(drag==='range')move(p.r,p.c,true);else if(from){anchor={r:from.r0,c:from.c0};cur={r:Math.max(p.r,from.r1),c:from.c1};paint(false);}});
-    t.addEventListener('dblclick',e=>{if(at(e)&&!picking)edit();});
+    t.addEventListener('dblclick',e=>{if(at(e)&&!picking&&!editing)edit();});
     // Focus put on a cell (Tab back into the grid, a click, a test) makes it the cursor.
     t.addEventListener('focusin',e=>{const p=at(e);if(p&&!editing&&!rangePick&&!fillPick&&(p.r!==cur.r||p.c!==cur.c)){cur=p;anchor={...p};paint(false);}});
     t.addEventListener('keydown',e=>{

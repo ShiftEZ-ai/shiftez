@@ -78,7 +78,9 @@ from .staffing_combinations import CODE as STAFFING_COMBINATION_TARGET
 # 98: reserved engine tuple for PR #5372 after syncing origin/main.
 # 99: day pairing limits, weekday and slot rotation, and quota numbers that other duties change.
 # 100: preserve unlocked bookings with typed reasons in Rebalance (#5344).
-ALGORITHM_VERSION = "bounded-greedy-100"
+# 101: post-midnight hours stay counted on a dated quota line's last night (#4669).
+# 102: use resolved staffing tiers when checking candidate assignments (#5966).
+ALGORITHM_VERSION = "bounded-greedy-102"
 # Person-level errors that only the person's own duties decide (overlap, rest, travel, transitions, hours and duty limits).
 OWN_DUTY_CODES = {'TIME_OVERLAP', 'MIN_REST', 'TRAVEL_BUFFER', 'FORBIDDEN_TRANSITION', 'MAX_HOURS', 'MAX_DUTIES',
                   'CONSECUTIVE_DAYS', 'CONSECUTIVE_WEEKENDS', DAY_PAIRING_CODE, *DUTY_RUN_CODES.values()}

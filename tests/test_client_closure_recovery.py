@@ -83,6 +83,26 @@ console.log(JSON.stringify({pair,early,unknown,still,incomplete,checked,before,r
     assert got['saved'] == [[True, False, 8]]
 
 
+def test_a_late_reply_to_an_early_receipt_read_cannot_rule_out_a_closure(client_modules):
+    got = run_api(client_modules, "const method='policy';" + CLOSURE + r"""
+await submit();virtualClock=false;
+const serve=fetch;
+let deliver;
+globalThis.fetch=async(path,o)=>{
+  const response=await serve(path,o);
+  if(path.startsWith('/api/commands/'))await new Promise(resolve=>{deliver=resolve;});
+  return response;
+};
+const checking=api.settleUnconfirmed();await until('early receipt read',()=>deliver);
+clock+=api.SAVE_TIMEOUT_MS;deliver();
+const early=await checking,still=held();
+globalThis.fetch=serve;const fresh=await api.settleUnconfirmed();
+console.log(JSON.stringify({early,still,fresh,after:held(),asked,posts:sent.length,saved}));
+""")
+    assert got == {'early': {'saved': 0, 'unsaved': 0}, 'still': 'unconfirmed', 'fresh': {'saved': 0, 'unsaved': 1},
+                   'after': None, 'asked': [True, True], 'posts': 1, 'saved': []}
+
+
 def test_closure_preview_retry_is_read_only_and_a_lost_save_only_offers_a_check(client_modules):
     from .test_client_read_recovery import run
 

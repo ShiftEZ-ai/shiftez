@@ -791,8 +791,9 @@ const committedReceipt=<T>(key:string)=>{
   return read as Promise<Receipt<T>>;
 };
 /** The operation key of a command whose outcome stayed unknown (no answer, or a server fault): the key is kept, so the
- *  same command sent again is the same operation, and its receipt says whether this exact command committed. */
-const unconfirmedErrors=new WeakMap<object,{key:string;kind:string;confirm:(result:unknown)=>void}>();
+ *  same command sent again is the same operation, and its receipt says whether this exact command committed.
+ *  After sign-out retain only the fact of dispatch (null), never a receipt key or callback from that account. */
+const unconfirmedErrors=new WeakMap<object,{key:string;kind:string;confirm:(result:unknown)=>void}|null>();
 /** This exact command's committed receipt after an unknown outcome (`e` as sendCommand threw it): null when the
  *  server says it never committed, undefined when that cannot be known (no kept key, or the receipt is unreadable).
  *  Another person's or another tab's command with the same target is never this receipt. */
@@ -1333,7 +1334,11 @@ async function sendCommand<T>(kind:string,payload:Record<string,unknown>,target_
       // A sign-out discarded the key and token. Only the outcome can outlive it, never the payload
       // or a change to the next account's counters. Renewal keeps the original receipt check intact.
       const retained=!!token&&pendingSaves.has(token);
-      if(!retained&&pending.get(id)!==key){if(own)saveOutlived(caught);throw caught;}
+      if(!retained&&pending.get(id)!==key){
+        if(caught instanceof ApiError)unconfirmedErrors.set(caught,null);
+        if(own)saveOutlived(caught);
+        throw caught;
+      }
       if(retained&&blocks){
         markUnconfirmed(rotas,{key,sentAt,confirm:found,closure});
         if(closure)window.dispatchEvent(new CustomEvent('rota-save-failed',{detail:{kind,payload,target_id,rotas,code:'SAVE_UNCONFIRMED',message:UNCONFIRMED_CHANGE_MESSAGE}}));

@@ -1998,7 +1998,8 @@ async function settleDoubts(){
 /** Reads the unconfirmed rota(s) fresh from the server from ANY page (Schedule, Fix list, Home…) and clears the
  *  unconfirmed hold ONLY after a successful read; leaves 'checking' intact if a rota check is still queued (#3996). */
 async function checkRotaAfterUnconfirmed(explicitRota?:string){
-  const session=sessionKey(),start=bootAttempt;
+  // A receipt check can itself read the rota. No part of this check answers for a later lost save.
+  const session=sessionKey(),start=bootAttempt,since=unconfirmedMark();
   // A save's own receipt answers first. Reading a rota is for what no receipt has settled.
   if(unconfirmedReceipts()){
     const settled=await settleDoubts();
@@ -2008,8 +2009,6 @@ async function checkRotaAfterUnconfirmed(explicitRota?:string){
   const targets=explicitRota?[explicitRota]:known.length?known:((id)=>id?[id]:[])(checkViewDraft()||workspaceId);
   const checkedRota=explicitRota||checkViewDraft()||workspaceId;
   let unreadable:string|undefined;
-  // The marks each read can answer for: those that stood as it started.
-  let since=unconfirmedMark();const read:[string,number][]=[];
   forgetSchedule();inPlace=false;
   // Start the visible page redraw before the fresh whole-rota reconciliation. A check may still be running, and its
   // current words and hold must remain on screen while the redraw waits for the authoritative read (#4137).
@@ -2017,8 +2016,7 @@ async function checkRotaAfterUnconfirmed(explicitRota?:string){
   try{
     if(targets.length){
       for(const id of targets){
-        since=unconfirmedMark();
-        try{await wholeRota(id,true,true,true);read.push([id,since]);}
+        try{await wholeRota(id,true,true,true);}
         catch(e){
           if(e instanceof ApiError&&(e.status===403||e.status===404||e.code==='NOT_FOUND'))unreadable=id;
           throw e;
@@ -2031,7 +2029,7 @@ async function checkRotaAfterUnconfirmed(explicitRota?:string){
     }
     // Overtaken by a new start it is no reading of the page now shown, which says the save is unconfirmed and offers the check itself.
     if(session!==sessionKey()||start!==bootAttempt)return;
-    if(targets.length)for(const [id,mark] of read)clearUnconfirmedSave(id,mark);
+    if(targets.length)for(const id of targets)clearUnconfirmedSave(id,since);
     else clearUnconfirmedSave(undefined,since);
     if(!ownUnconfirmedNow(checkedRota)){unconfirmedSaid=saveError='';saveUnconfirmed=false;paintSave();}
     settleRefusal();

@@ -1,7 +1,7 @@
 """Reserve issued person-time in the same transaction as the change to the schedule."""
 from sqlite3 import SQLITE_CONSTRAINT_TRIGGER
 
-from sqlalchemy import func, insert, select, update
+from sqlalchemy import case, func, insert, or_, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import defer
 
@@ -11,7 +11,7 @@ from packages.domain.overlap import overlap_dates
 from packages.domain.period_continuity import (PUBLISHED_PERSON_CONFLICT, PeriodConflictError,
                                                validate_cross_department_published_overlap)
 from packages.domain.recurrence import inactive
-from packages.domain.time import aware
+from packages.domain.time import aware, local_midnight
 from . import schedule
 from .common import chunked_ids, query_in_chunks
 
@@ -158,29 +158,47 @@ def archive_changed(db, actor, workspace):
     _sync(db, actor, zone, [counted] if counted else [], [] if counted else [pub.id])
 
 
+def _changed_cutoffs(periods, previous, zone):
+    """Separate changed days, same-day shifts of local midnight and fully withdrawn periods."""
+    changed, fallback, retired = {}, {}, []
+    for pub in periods:
+        before = _counted(pub, pub.archived_at, previous, pub.worked)
+        after = _counted(pub, pub.archived_at, zone, pub.worked)
+        if after is None:
+            if before is not None:
+                retired.append(pub.id)
+        elif before is None or before.effective_until != after.effective_until:
+            changed[pub.id] = schedule.until(after)
+        elif (end := after.effective_until) and local_midnight(end, previous) != local_midnight(end, zone):
+            # Same date, different instant only for snapshots using the organisation's zone.
+            fallback[pub.id] = end
+    return changed, fallback, retired
+
+
 def timezone_changed(db, actor, previous, zone):
-    """Reconcile archived days across the organisation before committing a new local calendar."""
+    """Reconcile archived days and trimmed publications before committing a new local calendar."""
+    from apps.api.snapshots import holds_escaped_nul
+
     P, W, D = m.Publication, m.Workspace, m.Department
-    scope = (P.current.is_(True), D.organisation_id == actor.organisation_id, W.archived_at.is_not(None))
+    scope = (P.current.is_(True), D.organisation_id == actor.organisation_id,
+             or_(W.archived_at.is_not(None), P.effective_until.is_not(None)))
     # Read just the cutoffs first. A zone change can both withdraw and reinstate duties.
     periods = (select(P.id, P.starts_on, P.ends_on, P.effective_until, W.archived_at,
                       W.archive_state['worked'].as_boolean().label('worked'))
                .join(W, W.id == P.workspace_id).join(D, D.id == P.department_id).where(*scope))
-    changed, retired = {}, []
-    for pub in db.execute(periods):
-        kept = schedule.kept_until(pub, pub.archived_at, zone, pub.worked)
-        if kept == schedule.kept_until(pub, pub.archived_at, previous, pub.worked):
-            continue
-        if kept > pub.starts_on:
-            changed[pub.id] = kept
-        else:
-            retired.append(pub.id)
-    if not changed and not retired:
+    changed, fallback, retired = _changed_cutoffs(db.execute(periods), previous, zone)
+    if not changed and not fallback and not retired:
         return
     # Release all lost days together, then check every newly counted reservation against
     # the final schedule. The settings write and these changes roll back on any conflict.
     issued = (select(P).join(W, W.id == P.workspace_id).join(D, D.id == P.department_id)
               .where(*scope).options(defer(P.validation)))
     current = [schedule.as_worked(pub, changed[pub.id]) for (pub,) in query_in_chunks(db, issued, P.id, changed)]
+    if fallback:
+        # Avoid loading fixed-zone snapshots. PostgreSQL cannot inspect JSON containing escaped NULs.
+        issue_zone = case((~holds_escaped_nul(db, P.snapshot), P.snapshot['timezone'].as_string()))
+        legacy = issued.where(func.coalesce(issue_zone, '') == '')
+        current.extend(schedule.as_worked(pub, fallback[pub.id])
+                       for (pub,) in query_in_chunks(db, legacy, P.id, fallback) if not pub.snapshot.get('timezone'))
     _sync(db, actor, zone, current, retired, all_departments=True)
     schedule.forget_archived(db)

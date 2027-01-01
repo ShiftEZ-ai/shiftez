@@ -56,6 +56,28 @@ def test_legacy_archive_counts_through_its_last_local_day(worked, expected):
     assert issued.effective_until is None
 
 
+def test_zone_change_checks_the_instant_of_each_effective_cutoff():
+    end = date(2026, 1, 2)
+    noon = aware('2026-01-01T12:00Z')
+
+    def period_row(name, archive=None, trim=None, worked=True):
+        return SimpleNamespace(id=name, starts_on=START.date(), ends_on=date(2026, 1, 3),
+                               effective_until=trim, archived_at=archive, worked=worked)
+
+    periods = [period_row('archived', noon), period_row('trimmed', trim=end),
+               period_row('unworked', noon, worked=False), period_row('whole'),
+               period_row('finished', noon + timedelta(days=2))]
+    for old, new in [('Europe/Athens', 'UTC'), ('UTC', 'Europe/Athens')]:
+        assert reservations._changed_cutoffs(periods, old, new) == ({}, {'archived': end, 'trimmed': end}, [])
+    assert reservations._changed_cutoffs(periods, 'UTC', 'Europe/London') == ({}, {}, [])
+    crossing = [period_row('extended', aware('2026-01-01T23:30Z')),
+                period_row('restored', aware('2025-12-31T23:30Z'))]
+    assert reservations._changed_cutoffs(crossing, 'UTC', 'Europe/Athens') == (
+        {'extended': date(2026, 1, 3), 'restored': end}, {}, [])
+    assert reservations._changed_cutoffs(crossing, 'Europe/Athens', 'UTC') == (
+        {'extended': end}, {}, ['restored'])
+
+
 @pytest.fixture(params=['h', pytest.param('pg', marks=pytest.mark.postgres)])
 def backend(request):
     return request.getfixturevalue(request.param)
@@ -65,7 +87,10 @@ def issue(db, seed, shifts, *, project=True, zone="UTC", workspace_values=None, 
     """An older writer may have only a snapshot, with no projection or live assignment rows."""
     workspace = period(seed, status='published', **(workspace_values or {}))
     db.execute(m.Workspace.__table__.insert(), workspace)
-    values = publication(workspace, snapshot={'shifts': shifts, 'timezone': zone}, **changes)
+    snapshot = {'shifts': shifts}
+    if zone is not None:
+        snapshot['timezone'] = zone
+    values = publication(workspace, snapshot=snapshot, **changes)
     db.execute(m.Publication.__table__.insert(), values)
     pub = db.get(m.Publication, values['id'])
     if project:
@@ -211,6 +236,56 @@ def worked_again(h, workspace_id, *, conflict, role='coordinator'):
         else:
             assert reply['worked'] and after.archive_state['worked'] and after.revision == revision + 1
             assert len(active(db)) == len(held) + 1
+
+
+@pytest.mark.parametrize('archived, issued_zone, original, changed, before, after', [
+    (True, None, 'Europe/Athens', 'UTC', False, True),
+    (False, None, 'Europe/Athens', 'UTC', False, True),
+    (True, None, 'UTC', 'Europe/Athens', True, False),
+    (False, None, 'UTC', 'Europe/Athens', True, False),
+    (True, 'Europe/Athens', 'Europe/Athens', 'UTC', False, False),
+    (False, 'UTC', 'UTC', 'Europe/Athens', True, True),
+])
+def test_same_cutoff_day_reserves_only_duties_before_issued_midnight(
+        backend, archived, issued_zone, original, changed, before, after):
+    from .conftest import grant_branding_editor
+    from .test_organisation_settings import save
+
+    h = grant_branding_editor(backend)
+    save(h, timezone=original)
+    person = h.seed['people'][0]
+    late = aware('2026-01-01T23:30Z')
+    finish = late + timedelta(hours=1)
+    with transaction(h.app.state.engine, write=True) as db:
+        peer = sibling(db, h.seed)
+        workspace = dict(ends_on=date(2026, 1, 3))
+        if archived:
+            workspace.update(archived_at=aware('2026-01-01T12:00Z'), archive_state={'worked': True})
+        prior = issue(db, peer, [duty(person), duty(person, late, finish)], zone=issued_zone,
+                      project=not archived, workspace_values=workspace,
+                      effective_until=None if archived else date(2026, 1, 2))
+        if archived:
+            reservations.archive_changed(db, SimpleNamespace(**peer), db.get(m.Workspace, prior.workspace_id))
+        early_row, late_row = (prior.id, person, START, END), (prior.id, person, late, finish)
+        assert active(db) == ([early_row, late_row] if before else [early_row])
+        candidate = issue(db, h.seed, [duty(person, late, finish)], project=False, workspace_values=dict(
+            archived_at=aware('2026-01-02T12:00Z'), archive_state={'status': 'published', 'worked': False}))
+        target = candidate.workspace_id
+
+    save(h, timezone=changed)
+    with transaction(h.app.state.engine) as db:
+        counted, = schedule.counted_publications(db, [peer['department_id']])
+        assert counted.effective_until == date(2026, 1, 2)
+        shifts = schedule.in_force_shifts(counted, counted.snapshot['shifts'], schedule.publication_zone(db, counted))
+        assert [aware(shift['start']) for shift in shifts] == ([START, late] if after else [START])
+        assert active(db) == ([early_row, late_row] if after else [early_row])
+    worked_again(h, target, conflict=after)
+    if before and not after:
+        reply = save(h, timezone=original, status=409)
+        assert reply['error']['code'] == 'OVERLAPPING_PUBLISHED_PERSON_TIME'
+        with transaction(h.app.state.engine) as db:
+            assert db.get(m.Organisation, h.seed['organisation_id']).timezone == changed
+            assert active(db) == sorted([early_row, (candidate.id, person, late, finish)])
 
 
 @pytest.mark.parametrize('zone, day, overlap', [

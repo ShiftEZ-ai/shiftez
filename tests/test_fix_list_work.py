@@ -32,42 +32,6 @@ def gap_check(sessions, rules):
             'fix_list_context': context}
 
 
-def test_each_finding_is_diagnosed_and_named_once(monkeypatch):
-    check, signatures, names = gap_check(sessions=20, rules=3), [], []
-    signature, named = fix_list_facts.coverage_signature, domain.issue_key
-    monkeypatch.setattr(fix_list_facts, 'coverage_signature', lambda *args: signatures.append(1) or signature(*args))
-    places = domain.rota_summary(check)
-    signatures.clear()
-    monkeypatch.setattr(domain, 'issue_key', lambda finding: names.append(1) or named(finding))
-    value = domain.fix_list(check, places)
-    findings = len(check['findings'])
-    assert sum(len(cause['evidence']) for cause in value['causes']) == findings
-    # Once per finding and once per group of findings, not once per session, requirement and evidence row.
-    assert findings <= len(signatures) <= findings * 2
-    assert len(names) <= findings * 3
-
-
-def test_evidence_hash_and_keys_keep_their_stored_form():
-    """A saved acknowledgement holds this hash: another one would withdraw it."""
-    for cause in domain.rota_summary(gap_check(sessions=6, rules=2))['fix_list']['causes']:
-        rows = [{**{k: v for k, v in row.items() if k != 'issue_key'}, 'finding_key': row['issue_key']} for row in cause['evidence']]
-        text = json.dumps(sorted(rows, key=lambda row: json.dumps(row, sort_keys=True)), sort_keys=True)
-        assert cause['evidence_hash'] == hashlib.sha256(text.encode()).hexdigest()
-        assert cause['finding_keys'] == sorted({row['issue_key'] for row in cause['evidence']})
-        assert all(row['code'] in COVERAGE_CODES for row in cause['evidence'])
-
-
-def test_compact_summary_has_the_same_fix_list_and_counts():
-    check = gap_check(sessions=6, rules=2)
-    check['findings'].append({'code': 'REST', 'severity': 'warning', 'person_id': 'one', 'rule_id': 'rest', 'message': 'Short rest'})
-    shifts = [{'id': f'shift-{n}', 'start': '2026-10-01T08:00:00+00:00', 'end': '2026-10-01T12:00:00+00:00', 'locked': n == 2,
-               'participants': []} for n in range(6)]
-    full, compact = domain.rota_summary(check, shifts), domain.rota_summary(check, shifts, compact=True)
-    assert compact['fix_list'] == full['fix_list']  # with the sessions' current locks, which the saved check does not know
-    assert compact['fix_list'] != domain.rota_summary(check, compact=True)['fix_list']
-    assert compact['repair_counts'] == full['repair_counts'] == domain.repair_counts(check['findings'])
-
-
 @pytest.mark.parametrize('code, detail, suffix', [
     ('CATALOGUE_VALIDITY_CHANGED', None, '||'),
     ('CATALOGUE_VALIDITY_CHANGED', {'catalogue': 'é', 'record_id': 7, 'transfer_id': 't'}, '|é|7|t'),
@@ -161,3 +125,39 @@ def test_open_place_limits_use_first_policy_name_and_never_label_a_personal_fact
         'Free up one of their duties, make somebody else eligible, or change the limit.')
     assert 'Private' not in json.dumps(full)
     assert check == before
+
+
+def test_each_finding_is_diagnosed_and_named_once(monkeypatch):
+    check, signatures, names = gap_check(sessions=20, rules=3), [], []
+    signature, named = fix_list_facts.coverage_signature, domain.issue_key
+    monkeypatch.setattr(fix_list_facts, 'coverage_signature', lambda *args: signatures.append(1) or signature(*args))
+    places = domain.rota_summary(check)
+    signatures.clear()
+    monkeypatch.setattr(domain, 'issue_key', lambda finding: names.append(1) or named(finding))
+    value = domain.fix_list(check, places)
+    findings = len(check['findings'])
+    assert sum(len(cause['evidence']) for cause in value['causes']) == findings
+    # Once per finding and once per group of findings, not once per session, requirement and evidence row.
+    assert findings <= len(signatures) <= findings * 2
+    assert len(names) <= findings * 3
+
+
+def test_evidence_hash_and_keys_keep_their_stored_form():
+    """A saved acknowledgement holds this hash: another one would withdraw it."""
+    for cause in domain.rota_summary(gap_check(sessions=6, rules=2))['fix_list']['causes']:
+        rows = [{**{k: v for k, v in row.items() if k != 'issue_key'}, 'finding_key': row['issue_key']} for row in cause['evidence']]
+        text = json.dumps(sorted(rows, key=lambda row: json.dumps(row, sort_keys=True)), sort_keys=True)
+        assert cause['evidence_hash'] == hashlib.sha256(text.encode()).hexdigest()
+        assert cause['finding_keys'] == sorted({row['issue_key'] for row in cause['evidence']})
+        assert all(row['code'] in COVERAGE_CODES for row in cause['evidence'])
+
+
+def test_compact_summary_has_the_same_fix_list_and_counts():
+    check = gap_check(sessions=6, rules=2)
+    check['findings'].append({'code': 'REST', 'severity': 'warning', 'person_id': 'one', 'rule_id': 'rest', 'message': 'Short rest'})
+    shifts = [{'id': f'shift-{n}', 'start': '2026-10-01T08:00:00+00:00', 'end': '2026-10-01T12:00:00+00:00', 'locked': n == 2,
+               'participants': []} for n in range(6)]
+    full, compact = domain.rota_summary(check, shifts), domain.rota_summary(check, shifts, compact=True)
+    assert compact['fix_list'] == full['fix_list']  # with the sessions' current locks, which the saved check does not know
+    assert compact['fix_list'] != domain.rota_summary(check, compact=True)['fix_list']
+    assert compact['repair_counts'] == full['repair_counts'] == domain.repair_counts(check['findings'])

@@ -8,15 +8,18 @@ from sqlalchemy import event as sql_event, select
 from apps.api import models as m
 from apps.api.auth import Actor
 from apps.api.db import transaction
+from apps.api.request_context import RequestContext, get_request_context, reset_request_context, set_request_context
 from apps.api.services import announcements, audiences, events
 from apps.api.services import pwa
 from apps.api.services.test_classification import write_classification
 from apps.worker import email_delivery
+from packages.contracts.audit import AUDIT_GROUP_ACTIONS
 from tests.clock_support import freeze_clock
 from tests.governance_support import identity
 from tests.outbox_support import dispatch_batch_after_undo
 from tests.test_email_delivery import configuration, no_account_person
 from tests.test_events import event as calendar_event, input_of, repeat
+from tests.test_exports_inbox_notifications_sql_speed import capture_sql
 from tests.test_publish_test_people_guard import classify, enabled, real_demo_sign_ins
 from tests.test_pwa_push import ready, subscribe
 
@@ -92,9 +95,13 @@ def test_system_delivery_uses_source_creator_for_every_channel(ready, monkeypatc
             assert recipients and recipients <= allowed, (model.__name__, recipients)
         assert not db.scalar(select(m.EmailDelivery.id).where(
             m.EmailDelivery.source_outbox_id == source_id, m.EmailDelivery.person_id == email_person))
-        audit = db.scalar(select(m.AuditEvent).where(m.AuditEvent.target_id == source_id,
-            m.AuditEvent.action == "notification.test_people_only_suppressed"))
-        assert audit and audit.actor_id == author and audit.detail["count"] > 0
+        audit = db.scalars(select(m.AuditEvent).where(m.AuditEvent.target_id == source_id,
+            m.AuditEvent.action == "notification.test_people_only_suppressed")).one()
+        assert audit.action in AUDIT_GROUP_ACTIONS["system"]
+        assert audit.actor_id == author and audit.detail["count"] > 0
+        assert audit.detail == {"kind": source.kind, "count": audit.detail["count"]}
+        assert audit.target_type == "outbox" and audit.correlation_id == source_id
+        assert audit.organisation_id == h.seed["organisation_id"] and audit.department_id == h.seed["department_id"]
 
 
 def test_all_shared_readers_hide_test_sources_and_setting_off_restores_them(h):
@@ -231,11 +238,33 @@ def test_actorless_source_with_creator_column_is_filtered(h):
         db.add(request)
         db.flush()
         outbox = m.Outbox(department_id=request.department_id, kind="request", event_key="synthetic:actorless",
-            payload={"request_id": request.id})
+            payload={"request_id": request.id, "organisation_id": m.uid(), "recipient_id": h.seed["identities"]["staff"]})
         db.add(outbox)
         db.flush()
-        assert filter_recipients(db, outbox, {h.seed["identities"][role] for role in ("staff", "approver")}) == {
-            h.seed["identities"]["approver"]}
+        targets = {h.seed["identities"][role] for role in ("staff", "approver")}
+        allowed = {h.seed["identities"]["approver"]}
+        with capture_sql(h.app.state.engine) as preview:
+            assert filter_recipients(db, outbox, targets, audit=False) == allowed
+        assert not db.scalar(select(m.AuditEvent.id).where(m.AuditEvent.target_id == outbox.id))
+        context = RequestContext("unrelated-request", "unrelated-trace", "203.0.113.7", "Synthetic browser")
+        token = set_request_context(context)
+        try:
+            with capture_sql(h.app.state.engine) as delivery:
+                assert filter_recipients(db, outbox, targets) == allowed
+            assert len(delivery) == len(preview) + 1  # One lookup for both deduplication and tenant scope.
+            assert get_request_context() == context
+        finally:
+            reset_request_context(token)
+        assert filter_recipients(db, outbox, targets) == allowed
+        audit = db.scalars(select(m.AuditEvent).where(m.AuditEvent.target_id == outbox.id)).one()
+        assert audit.action == "notification.test_people_only_suppressed" and audit.actor_id == author
+        assert audit.organisation_id == h.seed["organisation_id"] and audit.department_id == request.department_id
+        assert audit.target_type == "outbox" and audit.outcome == "success" and audit.schema_version == 1
+        assert audit.request_id == audit.trace_id == audit.correlation_id == outbox.id
+        assert audit.ip_address is audit.user_agent is audit.impersonator_id is audit.support_grant_id is None
+        assert audit.before_summary is audit.after_summary is None
+        assert audit.reason == "Test-only notification recipients suppressed"
+        assert audit.detail == {"kind": "request", "count": 1}
 
 
 @pytest.mark.parametrize("kind", ["announcement", "event"])

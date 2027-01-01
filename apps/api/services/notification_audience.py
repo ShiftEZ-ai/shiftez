@@ -7,10 +7,12 @@ from sqlalchemy import JSON, and_, case, cast, false, func, inspect, literal, nu
 
 from apps.api import models as m
 from apps.api.auth import department_roles
+from apps.api.request_context import RequestContext, reset_request_context, set_request_context
 from apps.api.settings import Settings
 from apps.api.snapshots import holds_escaped_nul
 from packages.contracts.notification_audiences import audience_definition
 from packages.contracts.schemas import PUBLICATION_AUDIENCE_REASON_LABELS, PublicationAudienceReason
+from .audit_log import record_event
 from .test_classification import is_test_identity, classified_ids, preload
 
 
@@ -271,13 +273,20 @@ def _audit_suppression(db, event, actor_id, count, unknown_source_count=0):
     if actor_id is None:
         return
     action = "notification.test_people_only_suppressed"
-    exists = db.scalar(select(m.AuditEvent.id).where(m.AuditEvent.department_id == event.department_id,
-        m.AuditEvent.action == action, m.AuditEvent.target_id == event.id).limit(1))
-    if exists:
+    previous = select(m.AuditEvent.id).where(m.AuditEvent.department_id == event.department_id,
+        m.AuditEvent.action == action, m.AuditEvent.target_id == event.id).exists()
+    organisation_id, recorded = db.execute(select(m.Department.organisation_id, previous).where(
+        m.Department.id == event.department_id)).one()
+    if recorded:
         return
-    db.add(m.AuditEvent(department_id=event.department_id, actor_id=actor_id, action=action,
-        target_id=event.id, reason="Test-only notification recipients suppressed",
-        detail={"kind": event.kind, "count": count}, correlation_id=event.id))
+    actor = SimpleNamespace(identity_id=actor_id, department_id=event.department_id, organisation_id=organisation_id)
+    # Delivery belongs to the outbox event, even if a later request triggered processing.
+    token = set_request_context(RequestContext(request_id=event.id, trace_id=event.id))
+    try:
+        record_event(db, actor, action, target_type="outbox", target_id=event.id, correlation_id=event.id,
+            reason="Test-only notification recipients suppressed", detail={"kind": event.kind, "count": count})
+    finally:
+        reset_request_context(token)
 
 
 def filter_recipients(db, event, targets, identities=None, *, settings=None, audit=True, live_publication_id=None,

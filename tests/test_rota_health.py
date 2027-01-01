@@ -7,7 +7,7 @@ import pytest
 
 from apps.api.services.planning import health
 from apps.api.services.workspace_reads import _validation_stamp_summary
-from packages.domain import fix_list_facts, rota_summary as domain
+from packages.domain import finding_identity, rota_summary as domain
 from packages.domain.finding_causes import DUTIES_DURING_APPROVED_LEAVE
 from packages.domain.rota_summary import remember_fix_list, rota_summary
 from .test_fix_list_work import gap_check
@@ -27,29 +27,29 @@ def checked_health(check, accepted=(), cache=None):
     return expected
 
 
-def test_uncached_health_skips_mandatory_presentation_but_shared_cache_keeps_evidence(monkeypatch):
+def test_uncached_health_skips_finding_hashes_but_shared_cache_keeps_evidence(monkeypatch):
     check = gap_check(4, 2)
     workspace = SimpleNamespace(validation=check)
     compact = rota_summary(check, compact=True)
     expected = health(workspace, summary=compact)
-    presented = []
-    present = fix_list_facts.presentation
+    hashed = []
+    public_key = finding_identity.public_finding_key
 
-    def counted(*args, **kwargs):
-        presented.append(kwargs['level'])
-        return present(*args, **kwargs)
+    def counted(finding):
+        hashed.append(finding)
+        return public_key(finding)
 
-    monkeypatch.setattr(fix_list_facts, 'presentation', counted)
+    monkeypatch.setattr(finding_identity, 'public_finding_key', counted)
     actual = health(workspace)
     assert actual == expected
     assert set(actual['summary']['fix_list']) == {'summary'}
     assert actual['summary']['fix_list']['summary']['checks_must'] == 12
-    assert presented == []
+    assert hashed == []
     assert domain.health_summary(check)['fix_list'] == {k: v for k, v in compact['fix_list'].items() if k != 'causes'}
-    assert presented == []
+    assert hashed == []
     cache = {}
     assert health(workspace, summary_cache=cache) == expected
-    assert presented == ['must'] * len(compact['fix_list']['causes'])
+    assert len(hashed) == len(check['findings'])
     assert rota_summary(check, compact=True, cache=cache) == compact
 
 
@@ -150,3 +150,47 @@ def test_health_still_checks_issue_keys_on_separate_change_findings():
     check['change_findings'] = [{'severity': 'error', 'code': 'REST', 'detail': {'transfer_id': 3}}]
     with pytest.raises(TypeError):
         health(SimpleNamespace(validation=check))
+
+
+@pytest.mark.parametrize(('case', 'error'), [
+    ('eligible_people', TypeError),
+    ('weekday', IndexError),
+    ('closure_message', TypeError),
+    ('line_slot', TypeError),
+    ('maximum', AttributeError),
+    ('remediation_type', TypeError),
+    ('non_json', TypeError),
+    ('mixed_keys', TypeError),
+])
+def test_health_rejects_the_same_malformed_evidence_as_the_fix_list(case, error):
+    check = gap_check(2 if case == 'eligible_people' else 1, int(case == 'line_slot'))
+    finding = check['findings'][-1]
+    if case == 'eligible_people':
+        finding['cause']['eligible_people'] = '0'
+    elif case == 'weekday':
+        check['fix_list_context']['sessions']['shift-0'].update(assignment_type_name='Duty', weekday=7)
+    elif case == 'closure_message':
+        finding.update(code='CALENDAR_CLOSED', display={'closed_days': ['2026-10-01']})
+        del finding['message']
+    elif case == 'line_slot':
+        finding.update(code='LEAD_COUNT_CONFLICT',
+                       detail={'rule_lines': [{'policy_id': 'rule-0', 'line_index': 0, 'slot': []}]})
+    elif case == 'maximum':
+        finding['cause']['maximum'] = 'invalid'
+    elif case == 'remediation_type':
+        finding['remediation_type'] = ['schedule']
+    elif case == 'non_json':
+        finding['detail']['extra'] = {1, 2}
+    elif case == 'mixed_keys':
+        finding['detail'][1] = 'extra'
+
+    workspace = SimpleNamespace(validation=check)
+    with pytest.raises(error) as full:
+        rota_summary(check)
+    with pytest.raises(error) as compact:
+        rota_summary(check, compact=True)
+    with pytest.raises(error) as cached:
+        health(workspace, summary_cache={})
+    with pytest.raises(error) as direct:
+        health(workspace)
+    assert full.value.args == compact.value.args == cached.value.args == direct.value.args

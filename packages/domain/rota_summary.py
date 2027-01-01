@@ -336,7 +336,7 @@ def _fix_list(check, places, accepted_issues, *, context=None, summary_only):
     observations, safety, coverage, seen, finding_keys = [], [], set(), {}, {}
     def keys_for(i):
         if i not in finding_keys:
-            finding_keys[i] = issue_key(findings[i]), public_finding_key(findings[i])
+            finding_keys[i] = issue_key(findings[i]), None if summary_only else public_finding_key(findings[i])
         return finding_keys[i]
     # A problem the published rota had already stops a change only where the department wants that (#4952).
     # An absence-open point passes to approver confirmation when `absence_can_publish_uncovered` is on.
@@ -515,9 +515,7 @@ def _fix_list(check, places, accepted_issues, *, context=None, summary_only):
         context.get('workspace', {}).get(key) for key in ('starts_on', 'ends_on')) else 'the checked dates'
     for identity, (indices, adjust_unavailable_reason) in groups.items():
         family, level = identity[:2]
-        # Leave counts distinct duties. Advisory gains and acknowledgements need the actual evidence.
-        totals_only = summary_only and level == 'must' and family != 'leave_conflict'
-        keys = [] if totals_only else sorted({keys_for(i)[0] for i in indices})
+        keys = sorted({keys_for(i)[0] for i in indices})
         evidence, lines, who, pids, sids, starts, ends, rule_names, templates = [], {}, {}, set(), set(), [], [], set(), []
         closure_messages = []
         prefills = {}
@@ -556,8 +554,6 @@ def _fix_list(check, places, accepted_issues, *, context=None, summary_only):
                                          'slot': place[2]}, {'name': against['rule_name'], **sources.get(json.dumps(place), {}), 'comparison': 'maximum'}))
                     for target, owner in targets:
                         rule_id, number, bound = target['policy_id'], target['line_index'], target['slot']
-                        if totals_only:
-                            continue
                         target_line_id = target.get('line_id')
                         source_kind = owner.get('source_kind') or detail.get('source_kind') or 'policy'
                         person_ref = owner.get('person_id') or (observation.get('person_id') if source_kind == 'fact' else None)
@@ -681,16 +677,11 @@ def _fix_list(check, places, accepted_issues, *, context=None, summary_only):
                             'unfilled': f'Eligible people can cover {services}; plan their duties.'}.get(cause.get('code'))
                         if reason:
                             reason = f"{cause.get('eligible_people', 0)} eligible: {reason[0].lower()}{reason[1:]}"
-                rule_name = source.get('name') or message
-                if totals_only:
-                    evidence.append({'code': observation['code'], 'detail': detail, 'cause': cause, 'rule_name': rule_name,
-                                     'rule_id': observation.get('rule_id'), 'shift_id': observation.get('shift_id')})
-                    continue
                 evidence.append({**{k: observation.get(k) for k in ('code', 'severity', 'person_id', 'shift_id', 'rule_id', 'start', 'end', 'outside_rota')},
                     'rule_version': observation.get('rule_version') if observation.get('rule_version') is not None else source.get('policy_revision'),
                     'remediation_type': observation.get('remediation_type'),
                     'shift_ids': sorted(evidence_ids),
-                    'sessions': session_evidence, 'rule_name': rule_name,
+                    'sessions': session_evidence, 'rule_name': source.get('name') or message,
                     'message': message, 'reason': reason,
                     'issue_key': keys_for(i)[0], 'finding_key': keys_for(i)[1], 'person_name': names.get(observation.get('person_id')),
                     'rule_kind': source.get('kind'), 'catalogue_id': source.get('catalogue_id'),
@@ -773,15 +764,15 @@ def _fix_list(check, places, accepted_issues, *, context=None, summary_only):
             need, have = 'need', 'have'
         # Saved acknowledgements name a cause by this ID: only an older problem of a published rota adds its mark to it.
         cid = hashlib.sha256(json.dumps([context.get('workspace', {}).get('id'), identity if identity[-1] else identity[:-1]], sort_keys=True).encode()).hexdigest()[:24]
-        new = cid not in check['fix_list_state']['previous_ids'] if check.get('fix_list_state') else False
-        # Unpack stored evidence above even for totals: incomplete historical bounds must still fail closed.
-        if totals_only:
-            causes.append({'id': cid, 'level': level, 'checks': len(indices), 'safety': identity[4],
-                           'acknowledgement': None})
-            continue
-        # Saved acknowledgements hold this hash, made when each row named its issue key `finding_key`.
-        hashed = [{**{k: v for k, v in row.items() if k != 'issue_key'}, 'finding_key': row['issue_key']} for row in evidence]
-        evidence_hash = hashlib.sha256(f"[{', '.join(sorted(json.dumps(row, sort_keys=True) for row in hashed))}]".encode()).hexdigest()
+        if summary_only:
+            # Check JSON compatibility in one batch. Health needs neither a canonical row order
+            # nor a digest, but must reject the same malformed evidence as the Fix list.
+            json.dumps(evidence, sort_keys=True)
+            evidence_hash = None
+        else:
+            # Saved acknowledgements hold this hash, made when each row named its issue key `finding_key`.
+            hashed = [{**{k: v for k, v in row.items() if k != 'issue_key'}, 'finding_key': row['issue_key']} for row in evidence]
+            evidence_hash = hashlib.sha256(f"[{', '.join(sorted(json.dumps(row, sort_keys=True) for row in hashed))}]".encode()).hexdigest()
         matches = [accepted.get(key, {}) for key in keys]
         # Quota and overlapping absence evidence can describe the same leave duty.
         checks = len(leave_duties) or len(indices)
@@ -878,7 +869,7 @@ def _fix_list(check, places, accepted_issues, *, context=None, summary_only):
         causes.append({'id': cid, 'level': level, 'checks': checks,
             'who': list(who.values()), 'person_ids': sorted(pids), 'shift_ids': sorted(sids),
             **mark_fields,
-            'safety': identity[4], 'new': new,
+            'safety': identity[4], 'new': cid not in check['fix_list_state']['previous_ids'] if check.get('fix_list_state') else False,
             'sentence': display_sentence,
             'meta': session_words(' · '.join(part for part in meta.split(' · ') if part)),
             **facts, 'session_findings': session_findings,
@@ -1422,8 +1413,7 @@ def rota_summary(validation, shifts=None, accepted_issues=(), *, compact=False, 
 
 def health_summary(validation, accepted_issues=(), *, cache=None):
     """Shared summaries and accepted issues need the complete Fix list, including evidence hashes."""
-    # Only the main findings have had their issue keys checked by repair_counts.
-    if cache is not None or accepted_issues or 'change_findings' in validation:
+    if cache is not None or accepted_issues:
         return rota_summary(validation, accepted_issues=accepted_issues, compact=True, cache=cache)
     return _rota_summary(validation, None, (), compact=True, health_only=True)
 

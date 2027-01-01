@@ -136,6 +136,37 @@ assert.equal(pager.status,'Showing 100 of 298 notifications.');
 """)
 
 
+def test_inbox_pending_view_counts_cannot_replace_newer_totals(client_modules):
+    assert run_inbox(client_modules, r"""
+// A page read can overtake the background count for the same view.
+const all=holdRead();
+assert.equal(table.views()[0].count,undefined);
+rows.push({id:526,created_at:sameTime,read_at:null});
+filters={};await table.onFilter();
+assert.equal(table.views()[0].count,526);
+all();await new Promise(setImmediate);
+assert.equal(table.views()[0].count,526);
+// Neither a stale total nor a stale failure owns the new count after a confirmed read.
+for(const [i,term] of ['duty','shift'].entries()){
+  query=term;await table.onSearch();
+  const previous=holdRead(i===1);
+  assert.equal(table.views()[1].count,undefined);
+  const n=table.rows[i];rows[i].read_at=sameTime;
+  pendingReads.clear();  // the API drops in-flight reads when a write settles
+  table.columns[0].cell(n)({notification:rows[i],unread_total:unread()});
+  reads.length=0;const current=holdRead();
+  assert.equal(table.views()[1].count,undefined);
+  previous();await new Promise(setImmediate);
+  assert.equal(table.views()[1].count,undefined);
+  current();await new Promise(setImmediate);
+  assert.equal(reads.length,1);
+  assert.equal(table.views()[1].count,299-i);
+  assert.equal(table.views()[0].count,300);
+}
+assert.deepEqual(errors,[]);
+""")
+
+
 def test_inbox_superseded_show_more_failures_stay_with_the_old_view(client_modules):
     assert run_inbox(client_modules, r"""
 const fail=holdRead(true),oldFilter=more();

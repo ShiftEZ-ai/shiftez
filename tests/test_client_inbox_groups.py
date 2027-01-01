@@ -17,16 +17,17 @@ const frame=()=>{while(frames.length)frames.shift()();};
 globalThis.fetch=async()=>json({views:[]});
 const {el,formatDate,toLocal,phoneQuery}=await at('dom.js'),{observeSize}=await at('loading.js');
 const {addDays}=await at('planner_logic.js');
+const {newest}=await at('api.js');
 const {dataTable:create,tableFilters,tableSearch,tableSearchOptions,openFiltered,openTableState}=await at('table_view.js');
 let spec,table,pager,tz='UTC',made=[],policy='First',replace=false;
 const dataTable=s=>{spec=s;return table=create(s);},renderMorePager=(_,p)=>{pager=p;};
 const zone=()=>tz,departmentToday=()=>toLocal(now,tz).slice(0,10),me={identity_id:'staff'},seenActivity=1,seenUnread=9,renderSerial=1,
-  searchParam=()=>'',newest=f=>f,sessionKey=()=>1,sectionHead=()=>el('header',{}),CAPABILITY={},permits=()=>false,
+  searchParam=()=>'',sessionKey=()=>1,sectionHead=()=>el('header',{}),CAPABILITY={},permits=()=>false,
   button=()=>{},showUnread=()=>{},noteRead=n=>!!n.read_at,noteKindOf=n=>['','',n.kind],sessionChanged=()=>false,
   pageListFailed=()=>false,couldntLoad=()=>'',reportError=e=>{throw e;};
 const rows=[31,30,29,28,27,26,26,25,24].map((day,i)=>({id:String(i),created_at:'2026-12-'+day+'T12:00:00Z',
   title:'Message '+i,kind:['announcement','event','rule','request'][i]||'event',replace_action:i===3?{}:null}));
-const get=async path=>{
+let get=async path=>{
   const offset=Number(new URL(path,'https://example.test').searchParams.get('offset')),limit=6;
   return {notifications:structuredClone(rows.slice(offset,offset+limit)),limit,total:9,unread_total:9,has_more:offset===0};
 };
@@ -121,6 +122,27 @@ assert.match(menu(),/All notifications\s*1/);
 all.resolve({total:9});await settle();assert.match(menu(),/All notifications\s*9/);
 now='2027-01-01T00:30:00Z';table.refresh();
 assert.deepEqual(headings(),['Yesterday']);assert.deepEqual(items().map(n=>n.textContent),['Message 0']);
+""")
+
+
+def test_inbox_switches_ignore_old_count_and_filter_replies(client_modules):
+    run_groups(client_modules, r"""
+const all=Promise.withResolvers(),older=Promise.withResolvers(),read=get;
+background=()=>all.promise;
+await inboxPage(target);await settle();frame();
+const busy=()=>target.querySelector('.dt-body').getAttribute('aria-busy');
+get=()=>older.promise;
+table.setFilter('read',[]);assert.equal(busy(),'true');
+get=read;table.setFilter('read',['Unread']);await settle();frame();
+assert.equal(busy(),'false');
+older.reject(Error('superseded'));await settle();frame();
+assert.equal(busy(),'false');assert.deepEqual(tableFilters('inbox').read,['Unread']);
+table.setFilter('read',[]);await settle();frame();
+const kept=item('1');kept.focus();
+all.resolve({total:8,unread_total:8});await settle();frame();
+assert.deepEqual(spec.views().map(v=>v.count),[9,9]);
+assert.equal(busy(),'false');assert.equal(pager.status,'Showing 6 of 9 notifications.');
+assert.ok(kept.isConnected&&document.activeElement===kept);
 """)
 
 

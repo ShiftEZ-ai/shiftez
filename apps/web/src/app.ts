@@ -14246,10 +14246,10 @@ async function inboxPage(target:HTMLElement){
   inboxPending=null;inboxPendingPath='';
   let unread=page.unread_total??0;
   const {read,...rest}=initialFilters;
-  const countCache=new Map<string,number>(),pendingCounts=new Set<string>();
+  // A page read replaces its pending count. A mark invalidates both cached and pending Unread counts.
+  const countCache=new Map<string,number|Promise<NotificationList>>();
   const rememberTotals=(unreadOnly:boolean,r:NotificationList,q=inboxSearchQuery())=>{
-    countCache.set(unreadOnly+':'+q,r.total??r.notifications.length);
-    if(!q)countCache.set('true:',r.unread_total??0);};
+    countCache.set(unreadOnly+':'+q,r.total??r.notifications.length);};
   rememberTotals(startUnread,page);
   // Opens on what is unread (once per account); with nothing unread, an Unread-only filter would hide everything.
   if(!unread){
@@ -14307,13 +14307,13 @@ async function inboxPage(target:HTMLElement){
     inflight=run;return run;};
   const viewCount=(unreadOnly:boolean):number|undefined=>{const q=inboxSearchQuery();
     if(unreadOnly&&!q)return totals.unread_total;
-    const key=unreadOnly+':'+q;if(countCache.has(key))return countCache.get(key);
-    if(!pendingCounts.has(key)){pendingCounts.add(key);
-      void background<NotificationList>(inboxPath(0,unreadOnly,1)).then(r=>{pendingCounts.delete(key);
-        // Kept also while the page is still being built: dropped, it was asked for again at the next press.
-        countCache.set(key,r.total??r.notifications.length);
-        if(!q&&typeof r.unread_total==='number')countCache.set('true:',r.unread_total);table.refreshToolbar();},
-        ()=>{pendingCounts.delete(key);});}
+    const key=unreadOnly+':'+q,known=countCache.get(key);
+    if(typeof known==='number')return known;
+    if(!known){
+      const pending=background<NotificationList>(inboxPath(0,unreadOnly,1));countCache.set(key,pending);
+      void pending.then(r=>{if(countCache.get(key)!==pending)return;
+        rememberTotals(unreadOnly,r,q);table.refreshToolbar();},
+        ()=>{if(countCache.get(key)===pending)countCache.delete(key);});}
     return undefined;};
   const table=dataTable<Row>({id:'inbox',noun:['notification','notifications'],rows:messages,rowId:n=>n.id,searchLabel:'Search notifications',searchPlaceholder:'Title or message',
     searchIn:'notifications',onFilter:reload,onSearch:reload,loading:()=>reading>0,serverPaged:true,serverTotal:()=>totals.total??messages.length,  // every page read is drawn; Show more reads the next

@@ -47,7 +47,8 @@ _REAL_QUOTA_SHORTFALLS = quota_shortfalls
 
 
 def _readiness_cache_eligible(db):
-    if db.connection().info.get('rota_write') or db.new or db.dirty or db.deleted:
+    if (db.connection().info.get('rota_write') or db.new or db.dirty or db.deleted
+            or db.info.get('_snapshot_input_revisions')):
         return False
     return (domain_snapshot is _REAL_DOMAIN_SNAPSHOT
             and candidate_evidence is _REAL_CANDIDATE_EVIDENCE
@@ -107,14 +108,15 @@ def _readiness_stamp_query(dialect_name, include_roles):
         ws_agg.c.wc, ws_agg.c.wr, ws_agg.c.wcr,
     ]
     if include_roles:
-        RB = m.RoleBinding
+        RB, Ident = m.RoleBinding, m.Identity
         columns.append(row_revision_stamp(
             None,
             select(
                 RB.id,
                 _row_stamp_value_for_dialect(
-                    dialect_name, RB.revision, RB.identity_id, RB.revoked, RB.role, RB.starts_on, RB.ends_on),
-            ).where(RB.department_id == department_id),
+                    dialect_name, RB.revision, RB.identity_id, RB.revoked, RB.role, RB.starts_on, RB.ends_on,
+                    Ident.revision, Ident.disabled, Ident.person_id),
+            ).select_from(RB).outerjoin(Ident, Ident.id == RB.identity_id).where(RB.department_id == department_id),
             dialect_name=dialect_name,
         ))
     return (

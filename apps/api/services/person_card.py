@@ -54,7 +54,7 @@ def _card_etag_query():
         m.Department.revision, m.Department.catalogue_revision, m.Organisation.revision, m.Organisation.timezone,
         m.Organisation.input_revision, m.Organisation.availability_revision,
         c_agg.c.cc, c_agg.c.cs, c_agg.c.cm, p_agg.c.pc, p_agg.c.ps, p_agg.c.pm, p_agg.c.pa,
-        schedule.any_just_archived(dept),
+        schedule.any_just_archived(dept, cutoff=bindparam('archived_cutoff')),
     ).select_from(m.Department).join(m.Organisation, m.Organisation.id == m.Department.organisation_id)
      .join(c_agg, true()).join(p_agg, true()).where(m.Department.id == dept))
 
@@ -122,7 +122,7 @@ def _person_card_stamp_query():
             m.Department.weekend_days, m.Department.operating_calendar_id,
             m.Organisation.revision, m.Organisation.input_revision, m.Organisation.availability_revision,
             m.Organisation.timezone, m.Organisation.week_start, m.Organisation.share_people_between_departments,
-            schedule.any_just_archived(dept),
+            schedule.any_just_archived(dept, cutoff=bindparam('archived_cutoff')),
             c_agg.c.pc_c, c_agg.c.pc_s, ct_agg.c.ct_c, ct_agg.c.ct_s,
             p_agg.c.pub_c, p_agg.c.pub_s, p_agg.c.pub_a, p_agg.c.pub_u,
             ws_agg.c.ws_c, ws_agg.c.ws_s, ws_agg.c.ws_cr,
@@ -158,13 +158,15 @@ def _person_card_cache_eligible(db):
 
 def _person_card_cache_key(db, actor, person, upcoming, partial):
     dept = actor.department_id
+    now = m.now()
     row = db.execute(_person_card_stamp_query(), {
         'department_id': dept,
         'organisation_id': actor.organisation_id,
         'person_id': person.id,
+        'archived_cutoff': schedule.just_archived_cutoff(now),
     }).one()
     zone = row[10]
-    today = m.now().astimezone(ZoneInfo(zone)).date()
+    today = now.astimezone(ZoneInfo(zone)).date()
     running = ([p.on_duty for p in schedule.running_archived(db, dept, today, zone=zone, light=True, person_id=person.id)]
                if row[13] else [])
     stamp = digest([
@@ -182,8 +184,13 @@ def _person_card_cache_key(db, actor, person, upcoming, partial):
 def card_etag(db, actor, person, upcoming=3, *, partial=False):
     """Build a bounded validator before workload, schedule and fairness projections."""
     dept = actor.department_id
-    row = db.execute(_card_etag_query(), {'department_id': dept, 'person_id': person.id}).one()
-    today = m.now().astimezone(ZoneInfo(row[3])).date()
+    now = m.now()
+    row = db.execute(_card_etag_query(), {
+        'department_id': dept,
+        'person_id': person.id,
+        'archived_cutoff': schedule.just_archived_cutoff(now),
+    }).one()
+    today = now.astimezone(ZoneInfo(row[3])).date()
     # Whoever is on duty in an archived rota leaves the card when their part ends, without a change to any record.
     running = [p.on_duty for p in schedule.running_archived(db, dept, today, zone=row[3], light=True, person_id=person.id)] if row[13] else []
     team = actor.permits(*s.PERMISSIONS['schedule.read_team'])

@@ -459,7 +459,7 @@ def _diagnostics_response(causes, *, title, file_label, kind, first, last, expor
 
 
 def _fix_list_export_cache_eligible(db, summary_service):
-    if db.new or db.dirty or db.deleted:
+    if db.new or db.dirty or db.deleted or db.info.get("_snapshot_input_revisions"):
         return False
     return (getattr(summary_service.summary_check, "__module__", None) == "apps.api.services.rota_summary"
             and getattr(summary_service.summary_check, "__name__", None) == "summary_check"
@@ -478,7 +478,7 @@ def _fix_list_export_stamp_query(dialect_name, has_access_version, has_base_publ
         bindparam("workspace_id"), bindparam("department_id"), bindparam("organisation_id"), bindparam("job_cutoff"))
     W, D, Org, B, J = m.Workspace, m.Department, m.Organisation, m.WorkspaceBaseline, m.Job
     D2, W2, P = aliased(m.Department), aliased(m.Workspace), m.Publication
-    PG, PS, RB = m.PlanningGroupVersion, m.PlanningSettingsVersion, m.RoleBinding
+    PG, PS, RB, Ident = m.PlanningGroupVersion, m.PlanningSettingsVersion, m.RoleBinding, m.Identity
     latest_baseline = (
         select(B.id.label("baseline_id"), B.payload_hash.label("baseline_hash"))
         .where(B.workspace_id == workspace_id)
@@ -533,8 +533,9 @@ def _fix_list_export_stamp_query(dialect_name, has_access_version, has_base_publ
         select(
             RB.id,
             _row_stamp_value_for_dialect(
-                dialect_name, RB.revision, RB.identity_id, RB.revoked, RB.role, RB.starts_on, RB.ends_on),
-        ).where(RB.department_id == department_id),
+                dialect_name, RB.revision, RB.identity_id, RB.revoked, RB.role, RB.starts_on, RB.ends_on,
+                Ident.revision, Ident.disabled, Ident.person_id),
+        ).select_from(RB).outerjoin(Ident, Ident.id == RB.identity_id).where(RB.department_id == department_id),
         dialect_name=dialect_name,
     )
     columns = [
@@ -651,11 +652,12 @@ def _fix_list_export_stamp(db, actor, workspace):
     return stamp, private, validation_is_null
 
 
-def _evict_stale_fix_list_caches(engine_ref, org_id, dept_id, workspace_id, stamp):
-    for cache, stamp_idx in ((_FIX_LIST_EXPORT_CACHE, 4), (_FIX_LIST_EXPORT_PROJECTION_CACHE, 4)):
+def _evict_stale_fix_list_caches(engine_ref, org_id, dept_id, workspace_id, actor_id, stamp):
+    for cache, stamp_idx in ((_FIX_LIST_EXPORT_CACHE, 5), (_FIX_LIST_EXPORT_PROJECTION_CACHE, 5)):
         stale = [k for k in cache
                  if k[0]() is None or (k[0] == engine_ref and k[1] == org_id and k[2] == dept_id
-                                       and k[3] == workspace_id and k[stamp_idx] != stamp)]
+                                       and k[3] == workspace_id and k[4] == actor_id
+                                       and k[stamp_idx] != stamp)]
         for old_key in stale:
             cache.pop(old_key, None)
 
@@ -681,9 +683,11 @@ def fix_list_export(db, actor, workspace_id, *, export_format="csv", group_versi
         bind = db.get_bind()
         engine = getattr(bind, "engine", bind)
         engine_ref = ref(engine)
-        proj_key = (engine_ref, actor.organisation_id, actor.department_id, workspace.id, stamp, group_version_id)
-        export_key = (engine_ref, actor.organisation_id, actor.department_id, workspace.id, stamp,
-                      group_version_id, export_format, level, remediation_type, sort, stylesheet_url)
+        proj_key = (engine_ref, actor.organisation_id, actor.department_id, workspace.id,
+                    actor.identity_id, stamp, group_version_id)
+        export_key = (engine_ref, actor.organisation_id, actor.department_id, workspace.id,
+                      actor.identity_id, stamp, group_version_id, export_format, level,
+                      remediation_type, sort, stylesheet_url)
         with _FIX_LIST_EXPORT_LOCK:
             hit = _FIX_LIST_EXPORT_CACHE.get(export_key)
             if hit is not None:
@@ -731,7 +735,8 @@ def fix_list_export(db, actor, workspace_id, *, export_format="csv", group_versi
             private = access_record(db, workspace)["visibility"] == "private"
         if cache_eligible and engine_ref is not None:
             with _FIX_LIST_EXPORT_LOCK:
-                _evict_stale_fix_list_caches(engine_ref, actor.organisation_id, actor.department_id, workspace.id, stamp)
+                _evict_stale_fix_list_caches(
+                    engine_ref, actor.organisation_id, actor.department_id, workspace.id, actor.identity_id, stamp)
                 _FIX_LIST_EXPORT_PROJECTION_CACHE[proj_key] = (res_rev, res_fp, causes, private)
                 _FIX_LIST_EXPORT_PROJECTION_CACHE.move_to_end(proj_key)
                 while len(_FIX_LIST_EXPORT_PROJECTION_CACHE) > _FIX_LIST_EXPORT_PROJECTION_LIMIT:

@@ -510,19 +510,60 @@ def skill_dependencies(inputs, granted):
     return named & granted
 
 
-def duty_definitions(data, shifts):
-    """The effective definitions of these duties, read-only, once per distinct definition of a duty type."""
-    from .validation import _effective_type_definition_view
-    seen = {}
-    seen_snap = set()
+def _effective_type_definitions(data, shifts):
+    """Yield `(shift, effective_definition)` memoized on every true input of `_effective_type_definition_view`."""
+    from .validation import (_effective_type_definition_parts, _effective_type_definition_view,
+                             for_the_whole_duty)
+
+    # Keep strong references to `snap`, `issued`, and `current` so Python cannot recycle object ids mid-scan.
+    whole_duty_cache = {}
+    dated_cache = {}
     for shift in shifts:
         snap = shift.get('type_snapshot')
-        snap_key = (shift['assignment_type_id'], id(snap)) if snap is not None else None
-        if snap_key is not None and snap_key in seen_snap:
+        issued, current, operational, published, prepared = _effective_type_definition_parts(data, shift)
+        base_key = (
+            shift['assignment_type_id'],
+            shift.get('type_revision'),
+            id(snap),
+            id(issued),
+            id(current),
+            operational,
+            published,
+            prepared,
+        )
+        entry = whole_duty_cache.get(base_key)
+        if entry is not None:
+            yield shift, entry[3]
             continue
-        if snap_key is not None:
-            seen_snap.add(snap_key)
+        dated_key = (base_key, shift.get('start'), shift.get('end'))
+        dated_entry = dated_cache.get(dated_key)
+        if dated_entry is not None:
+            yield shift, dated_entry[3]
+            continue
         definition = _effective_type_definition_view(data, shift)
+        # Check source definitions (before `on_its_date` / `duty_minutes`) so a DST shift that drops
+        # partial rows can never mark `base_key` as whole-duty for non-DST shifts.
+        whole_duty = (for_the_whole_duty((issued or {}).get('requirements') or ())
+                      and (not (operational or prepared)
+                           or for_the_whole_duty((current or {}).get('requirements') or ())))
+        if whole_duty:
+            whole_duty_cache[base_key] = (snap, issued, current, definition)
+        else:
+            dated_cache[dated_key] = (snap, issued, current, definition)
+        yield shift, definition
+
+
+def duty_definitions(data, shifts):
+    """The effective definitions of these duties, read-only, once per distinct definition of a duty type."""
+    seen = {}
+    seen_defs = set()
+    def_refs = []
+    for shift, definition in _effective_type_definitions(data, shifts):
+        def_key = (shift['assignment_type_id'], id(definition))
+        if def_key in seen_defs:
+            continue
+        seen_defs.add(def_key)
+        def_refs.append(definition)
         # A month repeats a few definitions over thousands of duties, each decoded from its own record.
         distinct = seen.setdefault(shift['assignment_type_id'], [])
         if definition not in distinct:
@@ -532,21 +573,13 @@ def duty_definitions(data, shifts):
 
 def required_programmes(data, shifts, people=None):
     """The programmes that decide who can work these duties: those their duty types ask for, of the people who hold them."""
-    from .validation import _effective_type_definition_view
     if not (held := {row['programme_id'] for row in data.get('programme_memberships', ()) if people is None or row['person_id'] in people}):
         return set()
     named, department = set(), data.get('department') or {}
     wide = any((department.get(key) or {}).get('programme_required_category_ids') for key in ('generation_defaults', 'display_settings'))
     if wide or department.get('programme_required_category_ids'):
         return held
-    def_cache = {}
-    for shift in shifts:
-        snap = shift.get('type_snapshot')
-        key = (shift['assignment_type_id'], shift.get('type_revision'), id(snap))
-        definition = def_cache.get(key)
-        if definition is None:
-            definition = _effective_type_definition_view(data, shift)
-            def_cache[key] = definition
+    for shift, definition in _effective_type_definitions(data, shifts):
         ids = [*(definition.get('required_programme_ids') or ()), *(shift.get('required_programme_ids') or ())]
         if not ids and (definition.get('programme_required') or shift.get('programme_required')
                         or (definition.get('supervision') or {}).get('programme_required')):

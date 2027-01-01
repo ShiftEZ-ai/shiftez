@@ -16,7 +16,7 @@ from apps.api.snapshots import (
     domain_snapshot, frozen_series_states, holds_escaped_nul, inactive_series_shift_ids, project_series_shifts, scheduling_rule_inputs,
     shift_records, workspace_shifts,
 )
-from packages.contracts.rule_catalogue import RULE_CATALOGUE_V2, entry_kinds
+from packages.contracts.rule_catalogue import RULE_CATALOGUE, RULE_CATALOGUE_V2, entry_kinds
 from packages.contracts.schemas import ConsecutiveWeekends, TIGHT_TURNAROUND_DEFAULT_HOURS
 from packages.domain.conditions import (OWN_LINE, active_rules, change_points, freeze_key, read_once, replaced_people, scope_tree,
                                         selector_sources, with_tags, scope_matches_throughout)
@@ -43,8 +43,8 @@ from apps.api.services.common import neutral_rota_name
 
 
 TIGHT_TURNAROUND_MARGIN_HOURS = 2.0
-_PRE_PERIOD_CATALOGUE_IDS = tuple(
-    entry['id'] for entry in RULE_CATALOGUE_V2
+_PRE_PERIOD_CATALOGUE_IDS = frozenset(
+    entry['id'] for entry in (*RULE_CATALOGUE, *RULE_CATALOGUE_V2)
     if set(entry_kinds(entry)) & {'block_quota', 'absence_closure'}
 )
 

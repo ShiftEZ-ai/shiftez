@@ -1,5 +1,6 @@
 """Organisation usage: totals reconcile to each organisation's own jobs and carry no job content."""
 from datetime import UTC, datetime, timedelta
+from functools import partial
 import json
 import sys
 
@@ -141,12 +142,12 @@ def test_large_billing_period_keeps_page_totals_and_sql_bounded(tenants, capfd):
 
     client = h.client("billing")
     path = "/api/billing/usage"
-    small, baseline = measure(h, "usage-single", lambda: client.get(path, params={"from": "2026-09-01"}))
+    small, baseline = measure(h, "usage-single", partial(client.get, path, params={"from": "2026-09-01"}))
     assert small.status_code == 200 and small.json()["jobs"] == 1
     for name, offset, page in (("first", 0, expected(limit, 0)), ("late", generated, expected(0, failed)),
                                ("empty", total, expected(0, 0))):
         params = {"from": "2026-10-01", "to": "2026-11-01", "offset": offset, "limit": limit}
-        response, timing = measure(h, f"usage-{name}", lambda: client.get(path, params=params))
+        response, timing = measure(h, f"usage-{name}", partial(client.get, path, params=params))
         # Keep individual GET measurements visible in hosted pytest logs under xdist.
         with capfd.disabled():
             print(f"billing-usage jobs={total} page={name} {timing}", file=sys.stderr, flush=True)

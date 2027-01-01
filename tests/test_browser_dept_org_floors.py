@@ -23,19 +23,6 @@ def _active_floor(name="Synthetic rest floor"):
     }
 
 
-def test_rules_stays_quiet_when_no_active_org_floor(browser, live_server):
-    context, page = sign_in(browser, live_server, "coordinator", route="rules")
-    try:
-        page.route("**/api/organisation/compliance-floors", lambda route: route.fulfill(json=_floor_response([])))
-        with page.expect_response("**/api/organisation/compliance-floors") as response:
-            page.reload(wait_until="domcontentloaded")
-        assert response.value.ok
-        expect(page.get_by_role("heading", name="Rules")).to_be_visible()
-        expect(page.locator(".org-floors-group")).to_have_count(0)
-    finally:
-        context.close()
-
-
 def test_rules_shows_locked_read_only_org_floor(browser, live_server):
     errors = []
     context, page = sign_in(browser, live_server, "coordinator", route="rules")

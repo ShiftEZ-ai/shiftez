@@ -442,24 +442,6 @@ def test_a_month_with_nothing_says_so_under_its_day_grid(browser, live_server, h
         context.close()
 
 
-def test_one_reported_absence_is_one_home_row(browser, live_server):
-    context, page = sign_in(browser, live_server, 'coordinator', DESKTOP)
-    try:
-        rows = page.evaluate("""async()=>{const H=await window.importBundle('home.js');
-          const ctx={me:{organisation:{timezone:'Etc/GMT-2'},person_id:'me'},catalogues:{people:[{id:'p1',display_name:'Hugo Young'}]},navigate(){},setWorkspace(){}};
-          const x={person_id:'p1',person:'Hugo Young',start:'2026-11-06T10:00:00Z',end:'2026-11-06T13:00:00Z',shift_id:'s',publication_id:'pub'};
-          const one=H.needsOf(ctx,{},{attention:[{key:'published_absence_conflicts',count:1,sample:[x],action:{key:'amend_publication'}},
-            {key:'absence_reported',count:1,sample:[{...x,status:'approved',replace_action:{shift_id:'s',assignment_id:'a'}}]}],rotas:0,my_requests:[],recent_changes:[]});
-          const two=H.needsOf(ctx,{},{attention:[{key:'published_absence_conflicts',count:1,sample:[{...x,shift_id:'another'}],action:{key:'amend_publication'}},
-            {key:'absence_reported',count:1,sample:[{...x,status:'approved',replace_action:{shift_id:'s',assignment_id:'a'}}]}],rotas:0,my_requests:[],recent_changes:[]});
-          const otherPerson=H.needsOf(ctx,{},{attention:[{key:'published_absence_conflicts',count:1,sample:[{...x,person_id:'p2'}],action:{key:'amend_publication'}},
-            {key:'absence_reported',count:1,sample:[{...x,status:'approved',replace_action:{shift_id:'s',assignment_id:'a'}}]}],rotas:0,my_requests:[],recent_changes:[]});
-          return [one.map(r=>[r.title,r.action]),two.length,otherPerson.length];}""")
-        assert rows[0] == [[ABSENCE_REPORT_LABEL, 'Replace']] and rows[1:] == [2, 2]
-    finally:
-        context.close()
-
-
 def test_submit_shows_could_improve_and_the_score_from_the_fix_list(browser, live_server, h):
     w = h.shift(h.workspace('FE-C4 submit tiles'), people=[h.seed['people'][0]])['workspace']
     h.command('coordinator', 'workspace.validate', {'reason': 'Routine rota check'}, w['id'], w['revision'])

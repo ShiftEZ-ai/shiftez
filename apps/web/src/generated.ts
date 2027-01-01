@@ -1885,6 +1885,7 @@ export type ContinuityPreview = {
   "changed": Array<ContinuityRow>;
   "recorded": Array<ContinuityRow>;
   "held": Array<ContinuityRow>;
+  "swap_steps": string | null;
   "issues": Array<ContinuityIssue>;
 };
 
@@ -1907,6 +1908,7 @@ export type ContinuityRow = {
   "after": string | null;
   "changed": Array<string>;
   "related_rows": Array<number>;
+  "swap_id": string | null;
 };
 
 export type ContinuityUpload = {

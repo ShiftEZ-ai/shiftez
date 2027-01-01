@@ -22,7 +22,7 @@ from packages.domain.overlap import evaluate_overlaps
 from packages.domain.schedule_export import XLSX_MEDIA
 
 from . import continuity_workbook as book, schedule, schedule_export as export, schedule_view, swaps
-from .common import neutral_rota_name, scoped
+from .common import chunked_ids, neutral_rota_name, scoped, sql_in_read_chunk_size
 from .staff_import import distinct_person_labels
 
 
@@ -198,6 +198,66 @@ def _safety(db, actor, target, workspace, current, proposals, now):
     return tuple(replace(p, status='blocked', code=problems[p.row]) if p.row in problems else p for p in proposals)
 
 
+# Only this fixed text can be copied out of the review. Never include workbook cells or swap notes.
+_SWAP_STEPS = (
+    'Check Requests first. If you both want to swap and there is no offer, one person starts a new swap '
+    'and offers their duty to the other by name. The other person offers a duty in return. '
+    'The first person checks both duties and confirms. Follow the current rota until the change is published.'
+)
+
+
+def _exchanges(db, actor, target, proposals, now):
+    """Link only a unique live return offer for both current places, in either direction."""
+    exchanges = [p for p in proposals if p.code == 'swap_unconfirmed']
+    if not exchanges or not swaps.can_read_private_time(actor):
+        return proposals, {}, None
+    future = {p.assignment_id: p for p in exchanges if p.assignment_id and p.timing == 'future'}
+    directions = {(p.person_id, p.covering_id) for p in future.values()}
+    pairs = {aid: p for aid, p in future.items() if (p.covering_id, p.person_id) in directions}
+    swap = m.SwapRequest
+    matches = defaultdict(list)
+    for batch in chunked_ids(pairs, sql_in_read_chunk_size(db)):
+        query = select(swap).options(defer(swap.reason)).where(
+            swap.department_id == actor.department_id, swap.publication_id == target.id, swap.kind == 'exchange',
+            swap.first_assignment_id.in_(batch), swap.second_assignment_id.is_not(None), swap.recipient_id.is_not(None),
+            swap.status.in_(swaps.OPEN_STATES - {'offered'}), swaps.live_until_clause() > now)
+        candidates = []
+        for row in db.scalars(query):
+            first, second = pairs[row.first_assignment_id], pairs.get(row.second_assignment_id)
+            if (second and first.shift_id != second.shift_id
+                    and first.person_id == row.proposer_person_id == second.covering_id
+                    and second.person_id == row.recipient_person_id == first.covering_id):
+                candidates.append(row)
+        cache = swaps.list_cache(db, actor, candidates, summaries=False)
+        for row in candidates:
+            if swaps.effective_status(db, row, cache) in swaps.OPEN_STATES:
+                matches[row.first_assignment_id].append(row)
+                matches[row.second_assignment_id].append(row)
+    # Opposing offers can be live at the same time. Never choose one or link just one side.
+    links = {}
+    for aid, rows in matches.items():
+        row = rows[0]
+        if len(matches[row.first_assignment_id]) == len(matches[row.second_assignment_id]) == 1:
+            links[pairs[aid].row] = row
+    enabled = 'exchange' in db.get(m.Department, actor.department_id).swap_kinds_allowed
+
+    def resolve(p):
+        if p.code != 'swap_unconfirmed':
+            return p
+        if p.row in links:
+            agreed = links[p.row].status in swaps.AGREED_STATES
+            return replace(p, status='pending', code='swap_agreed' if agreed else 'swap_confirmation')
+        if p.timing != 'future':
+            return replace(p, code='swap_started')
+        if p.assignment_id not in pairs or p.assignment_id in matches:
+            return replace(p, code='swap_check')
+        return p if enabled else replace(p, code='swap_disabled')
+
+    proposals = tuple(map(resolve, proposals))
+    steps = _SWAP_STEPS if any(p.code == 'swap_unconfirmed' for p in proposals) else None
+    return proposals, links, steps
+
+
 _MESSAGES = {
     'in_progress': 'This duty has started. Confirm any partial handover in the schedule.',
     'historical_correction': 'This duty has ended. Review it as a historical correction.',
@@ -205,7 +265,12 @@ _MESSAGES = {
     'duplicate_row': 'Keep only one copy of this change.',
     'contradictory_rows': 'Review the linked rows and choose one change for each place.',
     'pending_change': 'Review the pending change to this duty first.',
-    'swap_unconfirmed': 'Use the swap workflow to obtain both confirmations.',
+    'swap_unconfirmed': 'Ask both people to check the swap in Requests.',
+    'swap_check': 'Check the linked duties and any existing swaps before proceeding.',
+    'swap_started': 'This duty has started. Check the hours worked in Schedule.',
+    'swap_disabled': 'This department does not allow new exchanges.',
+    'swap_confirmation': 'Waiting for the person who made the first offer to confirm.',
+    'swap_agreed': 'Both people agreed. Check the rota change in Requests.',
     'swap_pending': 'Review the open swap for this assignment first.',
     'handover_required': 'Arrange a handover in the published changes first.',
     'cover_ineligible': 'Choose someone eligible and available for this duty.',
@@ -224,7 +289,7 @@ _MESSAGES = {
 }
 
 
-def _display(proposal, original, labels, zone):
+def _display(proposal, original, labels, zone, swap):
     start, end = original.start.astimezone(zone), original.end.astimezone(zone)
     _, _, duty, location, services, _, _ = original.fixed
     message = None if proposal.status in ('ready', 'recorded') else _MESSAGES.get(
@@ -235,11 +300,11 @@ def _display(proposal, original, labels, zone):
         date=start.date(), start=start, end=end, duty=duty, location=location, services=services,
         before=labels.get(proposal.person_id), after=labels.get(proposal.covering_id),
         required_decision=decision if proposal.status == 'ready' else None,
-        changed=list(proposal.changed), related_rows=list(proposal.related_rows))
+        changed=list(proposal.changed), related_rows=list(proposal.related_rows), swap_id=swap.id if swap else None)
 
 
 def review(db, actor, prepared: book.PreparedWorkbook, *, now: datetime) -> Review:
-    """Call again under the command's own transaction before staging. Only proposals carry operational IDs."""
+    """Call again under the command's own transaction before staging. Only proposals carry assignment IDs."""
     publication, workspace = _authorised(db, actor, prepared.publication_id)
     export._check_version(publication.sequence == prepared.sequence)
     zone = schedule.zone_of(db, actor.department_id)
@@ -266,21 +331,24 @@ def review(db, actor, prepared: book.PreparedWorkbook, *, now: datetime) -> Revi
     # A linked group can contain the entire file. Bound its expanded JSON before materialising it.
     require(sum(len(p.related_rows) for p in proposals) <= s.SCORE_CHECK_LIMITS['cells'],
             'UPLOAD_LIMIT', 'Review fewer linked changes at a time.', 413)
+    links, steps = {}, None
     if target:
         proposals = _safety(db, actor, target, live, current, proposals, now)
+        proposals, links, steps = _exchanges(db, actor, target, proposals, now)
     rows = {r.reference: r for r in source.rows}
     groups = {'changed': [], 'recorded': [], 'held': []}
     local = ZoneInfo(zone)
     for p in proposals:
         group = {'ready': 'changed', 'recorded': 'recorded'}.get(p.status, 'held')
-        groups[group].append(_display(p, rows[p.reference], labels, local))
+        groups[group].append(_display(p, rows[p.reference], labels, local, links.get(p.row)))
     # Include resolved IDs, effective timing, authority and safety revisions. Neither wall-clock
     # ticks nor private cell text should become a receipt or a reason to invalidate a review.
     fingerprint = snapshot_hash([actor.organisation_id, actor.department_id, stamp, publication.fingerprint,
         target.fingerprint if target else None, snapshot_hash(prepared.rows), revisions, blocker, [asdict(p) for p in proposals],
+        sorted((number, row.id, row.revision) for number, row in links.items()),
         [issue.model_dump() for issue in issues], [(labels.get(p.person_id), labels.get(p.covering_id)) for p in proposals]])
     preview = s.ContinuityPreview(source=version(publication), source_name=neutral_rota_name(db, workspace),
         starts_on=publication.starts_on, ends_on=publication.ends_on, target=version(target) if target else None, timezone=zone,
         unchanged=len(prepared.rows) - len(issues) - len(proposals), fingerprint=fingerprint,
-        stage_blocker=blocker, issues=issues, **groups)
+        stage_blocker=blocker, issues=issues, swap_steps=steps, **groups)
     return Review(preview, proposals, target)

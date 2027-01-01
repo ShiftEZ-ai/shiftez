@@ -124239,6 +124239,18 @@
             },
             "title": "Related Rows",
             "type": "array"
+          },
+          "swap_id": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Swap Id"
           }
         },
         "required": [
@@ -124259,7 +124271,8 @@
           "before",
           "after",
           "changed",
-          "related_rows"
+          "related_rows",
+          "swap_id"
         ],
         "title": "ContinuityRow",
         "type": "object"
@@ -124383,6 +124396,17 @@
         "title": "Held",
         "type": "array"
       },
+      "swap_steps": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Swap Steps"
+      },
       "issues": {
         "items": {
           "$ref": "#/$defs/ContinuityIssue"
@@ -124404,6 +124428,7 @@
       "changed",
       "recorded",
       "held",
+      "swap_steps",
       "issues"
     ],
     "title": "ContinuityPreview",

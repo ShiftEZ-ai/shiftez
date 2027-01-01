@@ -10,7 +10,9 @@ from apps.api import models as m
 from apps.api.db import transaction
 from apps.api.services import invoices
 from packages.domain.time import aware
+from scripts import manage, system_command
 from scripts.system_command import MAINTENANCE_ISSUER, MAINTENANCE_SUBJECT
+from .clock_support import freeze_clock
 from .test_billing_invoices import account, age, run_worker, set_up
 from .test_billing_plans import PLAN, REASON, choose, save_plan
 from .test_platform_organisations import harbour, owner_engine, platform, post, runtime  # noqa: F401
@@ -89,6 +91,78 @@ def test_plan_choice_audits_each_actual_document_once_including_old_periods(h):
         for private in ("7654321", first["name"], cheaper["name"], original["number"], original["tax_name"],
                         *original["seller"].values(), original["buyer"]["name"]):
             assert private not in response.text
+
+
+@pytest.mark.parametrize("path, actions", [
+    ("worker", [ISSUED]), ("recovery", [CREDIT, ISSUED]), ("plan", [ISSUED]),
+])
+def test_enabled_maintenance_cannot_issue_and_disabled_retry_succeeds(h, monkeypatch, path, actions):
+    now = freeze_clock(monkeypatch)
+    engine, organisation = h.app.state.engine, h.seed["organisation_id"]
+    set_up(h)
+    plan = save_plan(h, person_price_minor=0)
+    if path == "plan":
+        monkeypatch.setenv("ROTA_ENV", "test")
+        monkeypatch.setenv("DATABASE_URL", h.settings.database_url)
+        monkeypatch.delenv("DATABASE_URL_FILE", raising=False)
+    else:
+        choose(h, plan)
+        age(h, 40)
+    with transaction(engine, write=True) as db:
+        maintenance = system_command.maintenance_identity(db, m, select)
+        maintenance.disabled = False
+        if path == "recovery":
+            org = db.get(m.Organisation, organisation)
+            org.paused_at, org.paused_reason, org.pause_billed = now - timedelta(days=35), REASON, False
+
+    def issue():
+        if path == "recovery":
+            manage.reactivate_organisation(h.settings.database_url, organisation, REASON)
+        elif path == "plan":
+            system_command.run([{
+                "kind": "billing.plan.choose", "target_id": plan["id"], "expected_revision": plan["revision"],
+                "payload": {"trial": False, "subscription_revision": None, "reason": REASON},
+            }], "synthetic-plan-choice")
+        else:
+            with transaction(engine, write=True) as db:
+                invoices.issue_for(db, organisation)
+
+    def state():
+        with transaction(engine) as db:
+            org = db.get(m.Organisation, organisation)
+            return (org.paused_at, org.paused_reason, org.pause_billed, db.scalar(select(m.InvoiceSettings.next_number)),
+                    db.execute(select(m.OrganisationSubscription.__table__)).all(),
+                    set(db.scalars(select(m.BillingInvoice.id))), set(db.scalars(select(m.AuditEvent.id))),
+                    set(db.scalars(select(m.CommandReceipt.id))))
+
+    before = state()
+    with pytest.raises(ValueError, match="Invoice maintenance identity must be disabled"):
+        issue()
+    assert state() == before
+    with transaction(engine, write=True) as db:
+        db.get(m.Identity, maintenance.id).disabled = True
+    issue()
+    with transaction(engine) as db:
+        org = db.get(m.Organisation, organisation)
+        assert (org.paused_at, org.paused_reason, org.pause_billed) == (None, None, None)
+        documents = list(db.scalars(select(m.BillingInvoice).order_by(m.BillingInvoice.number)))
+        assert db.scalar(select(m.InvoiceSettings.next_number)) == len(documents) + 1
+        assert db.scalar(select(m.OrganisationSubscription.invoiced_until)) == documents[-1].period_ends_on
+        events = [e for e in evidence(db) if e.actor_id == maintenance.id]
+        assert [e.action for e in events] == actions
+        assert [e.target_id for e in events] == [row.id for row in documents[-len(actions):]]
+
+
+def test_another_disabled_subject_cannot_stand_in_for_maintenance(h):
+    choose(h, save_plan(h, person_price_minor=0))
+    age(h, 40)
+    with pytest.raises(ValueError, match="Unknown invoice maintenance identity"), transaction(h.app.state.engine, write=True) as db:
+        identity = m.Identity(issuer=MAINTENANCE_ISSUER, subject="synthetic-other", display_name="Other", disabled=True)
+        db.add(identity)
+        db.flush()
+        actor = SimpleNamespace(identity_id=identity.id, department_id=h.seed["department_id"],
+                                organisation_id=h.seed["organisation_id"])
+        invoices.issue_due(db, actor.organisation_id, m.now().date(), actor=actor)
 
 
 def test_worker_catch_up_rolls_back_and_retries_as_disabled_maintenance(h):

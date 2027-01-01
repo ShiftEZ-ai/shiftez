@@ -21,7 +21,7 @@ from apps.api.auth import require_permission
 from apps.api.data_crypto import configured_data_key
 from apps.api.errors import require
 from packages.contracts import schemas as s
-from scripts.system_command import maintenance_identity
+from scripts.system_command import MAINTENANCE_ISSUER, MAINTENANCE_SUBJECT, maintenance_identity
 from .audit_log import record_event
 from .billing import _count, _subscription, period
 from .common import history
@@ -109,18 +109,25 @@ def ready(db):
 
 def _issuer(db, organisation_id, actor):
     """Resolve attribution once, only when this batch actually issues something."""
-    if actor is not None:
+    if actor is None:
+        department = first_department(db, organisation_id)
+        if department is None:
+            raise ValueError('No department for invoice history')
+        identity = maintenance_identity(db, m, select)
+        actor = SimpleNamespace(identity_id=identity.id, department_id=department.id, organisation_id=organisation_id)
+    else:
         department = db.get(m.Department, actor.department_id)
         if department is None or department.organisation_id != organisation_id or actor.organisation_id != organisation_id:
             raise ValueError('Invoice issuer does not belong to the billed organisation')
-        return actor
-    department = first_department(db, organisation_id)
-    if department is None:
-        raise ValueError('No department for invoice history')
-    identity = maintenance_identity(db, m, select)
-    if not identity.disabled:
-        raise ValueError('Invoice maintenance identity must be disabled')
-    return SimpleNamespace(identity_id=identity.id, department_id=department.id, organisation_id=organisation_id)
+        # Recovery and system commands can supply the maintenance identity explicitly.
+        identity = db.execute(select(m.Identity.issuer, m.Identity.subject, m.Identity.disabled)
+                              .where(m.Identity.id == actor.identity_id)).one()
+    if identity.issuer == MAINTENANCE_ISSUER:
+        if identity.subject != MAINTENANCE_SUBJECT:
+            raise ValueError('Unknown invoice maintenance identity')
+        if not identity.disabled:
+            raise ValueError('Invoice maintenance identity must be disabled')
+    return actor
 
 
 def _issue(db, row, settings, starts, ends, day, lines, issuer):

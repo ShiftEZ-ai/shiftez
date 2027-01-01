@@ -1,7 +1,7 @@
 /** Read-only Recent agent calls panel, split from agent_access.ts so System › Operations and Configuration do not load
  *  the OAuth consent and grant management pages on cold mount. */
 import {alive,badge,dateUnits,el,emptyLine,formatDate,formatTime,iconButton,notify,sectionHead,table,unavailableNote,type Tone} from './dom.js';
-import {get,onSessionReset,readOutcome} from './api.js';
+import {get,onSessionReset,readOutcome,sessionChanged,sessionKey} from './api.js';
 import {noteAdminAgentGrants} from './agent_link.js';
 import {skeleton} from './loading.js';
 import {renderPager} from './table_view.js';
@@ -9,6 +9,7 @@ import type {AgentCallList,AgentCallRow,AgentGrantList} from './generated.js';
 
 onSessionReset(() => {
   noteAdminAgentGrants(null);
+  document.querySelectorAll('.agent-calls-section').forEach(section => section.remove());
 });
 
 /** Probe `/api/agent-grants` once to decide Configuration nav visibility when agent access is off. */
@@ -57,25 +58,35 @@ function agentCallReferenceCell(row: AgentCallRow): HTMLElement {
   return el('span', {class: 'agent-call-ref'}, el('span', {class: 'mono'}, row.correlation_id), copy);
 }
 
+export type ReadAgentCalls = (cursor: string | undefined, limit: number) => Promise<AgentCallList>;
+
 /** Read-only Recent agent calls panel (permitted admins, auditors and operators). */
 export function recentAgentCallsSection(opts: {
   zone: string;
-  read?: (offset: number, limit: number) => Promise<AgentCallList>;
+  read?: ReadAgentCalls;
 }): HTMLElement {
-  const readFn = opts.read ?? ((offset: number, limit: number) =>
-    get<AgentCallList>(`/api/agent-calls?offset=${offset}&limit=${limit}`));
+  const readFn: ReadAgentCalls = opts.read ?? ((cursor, limit) => {
+    const query = new URLSearchParams({limit: String(limit)});
+    if (cursor) query.set('cursor', cursor);
+    return get<AgentCallList>(`/api/agent-calls?${query}`);
+  });
   const section = el('section', {class: 'panel agent-calls-section'});
   const body = el('div');
   const pager = el('div', {class: 'dt-pager'});
   section.append(sectionHead('Recent agent calls', ''), body);
-  let offset = 0;
+  const session = sessionKey();
+  const cursors: string[] = [];
+  let firstTotal = 0;
 
   const load = async (): Promise<void> => {
+    if (session !== sessionKey()) return;
     body.replaceChildren(skeleton('table', 'Loading recent agent calls…'));
     pager.replaceChildren();
     pager.remove();
-    const outcome = await readOutcome(() => readFn(offset, AGENT_CALLS_PAGE_SIZE), r => r.calls.length === 0);
-    if (!alive(section)) return;  // replaced by a refresh while it read
+    const cursor = cursors.at(-1);
+    const outcome = await readOutcome(() => readFn(cursor, AGENT_CALLS_PAGE_SIZE), r => r.calls.length === 0)
+      .catch(error => { if (!sessionChanged(error)) throw error; });
+    if (!outcome || session !== sessionKey() || !alive(section)) return;
     if (outcome.status === 'unavailable') {
       body.replaceChildren(unavailableNote('recent agent calls', outcome.error, {
         retry: () => void load(),
@@ -84,11 +95,9 @@ export function recentAgentCallsSection(opts: {
       return;
     }
     const data = outcome.data;
-    if (!data.calls.length) {
-      body.replaceChildren(emptyLine('No agent calls recorded.'));
-      return;
-    }
-    body.replaceChildren(table(
+    // Counts refer to this walk through the log. Newer calls only appear on a fresh first page.
+    if (!cursor) firstTotal = data.total;
+    body.replaceChildren(!data.calls.length ? emptyLine('No agent calls recorded.') : table(
       ['Time', 'Account', 'Agent', 'Tool', 'Outcome', 'Reference'],
       data.calls.map(call => [
         formatStamp(call.created_at, opts.zone),
@@ -99,22 +108,24 @@ export function recentAgentCallsSection(opts: {
         agentCallReferenceCell(call),
       ]),
     ));
-    const showPager = data.offset > 0 || data.has_more;
-    if (showPager) {
+    const offset = cursors.length * AGENT_CALLS_PAGE_SIZE;
+    const next = data.next_cursor;
+    if (cursor || next) {
       section.append(pager);
       renderPager(pager, {
         show: true,
-        status: `${data.offset + 1}–${Math.min(data.offset + data.calls.length, data.total)} of ${data.total}`,
-        hasPrevious: data.offset > 0,
-        hasNext: data.has_more,
+        status: data.calls.length ? `${offset + 1}–${offset + data.calls.length} of ${firstTotal}` : '',
+        hasPrevious: !!cursor,
+        hasNext: !!next,
         prevLabel: 'Previous agent calls',
         nextLabel: 'Next agent calls',
         onPrevious: () => {
-          offset = Math.max(0, offset - AGENT_CALLS_PAGE_SIZE);
+          cursors.pop();
           void load();
         },
         onNext: () => {
-          offset += AGENT_CALLS_PAGE_SIZE;
+          if (!next) return;
+          cursors.push(next);
           void load();
         },
       });

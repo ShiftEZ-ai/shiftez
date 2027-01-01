@@ -1,7 +1,7 @@
 """Agent grant audit and revocation shared by account and OAuth flows."""
 from types import SimpleNamespace
 
-from sqlalchemy import select, update
+from sqlalchemy import select, tuple_, update
 
 from apps.api import models as m
 
@@ -88,17 +88,21 @@ def revoke_command(db, actor, command):
     return {"id": grant.id, "revoked": True}
 
 
-def agent_calls(db, actor, *, offset=0, limit=50, grant_id=None, tool=None, outcome=None, start=None, end=None):
+def agent_calls(db, actor, settings, *, offset=0, limit=50, grant_id=None, tool=None, outcome=None,
+                start=None, end=None, cursor=None):
     """Department- and organisation-scoped read-only metadata for recorded agent tool calls."""
     from datetime import datetime, time as clock, timedelta, timezone
     from zoneinfo import ZoneInfo
     from sqlalchemy import func
     from apps.api.auth import require_permission
+    from apps.api.errors import require
     from apps.api.serialization import json_value
     from .agent_clients import client_host
     from .audit_log import validate_dates
+    from .signed_cursor import SignedCursor
 
     require_permission(actor, "agent_calls.read")
+    require(cursor is None or offset == 0, "INVALID_CURSOR", "Use a cursor without an offset")
     validate_dates(start, end)
     C, G, CL, I, P = m.AgentCall, m.AgentGrant, m.AgentClient, m.Identity, m.Person
     filters = [
@@ -120,8 +124,15 @@ def agent_calls(db, actor, *, offset=0, limit=50, grant_id=None, tool=None, outc
             filters.append(C.created_at >= datetime.combine(start, clock(), zone).astimezone(timezone.utc))
         if end:
             filters.append(C.created_at < datetime.combine(end + timedelta(days=1), clock(), zone).astimezone(timezone.utc))
+    positions = SignedCursor(settings, actor, purpose=b"agent-call-cursor:v1", filters={
+        "grant_id": grant_id, "tool": cleaned_tool, "outcome": cleaned_outcome,
+        "from": start.isoformat() if start else None, "to": end.isoformat() if end else None,
+    })
+    before = positions.decode(cursor) if cursor is not None else None
     base = select(C).join(G, (C.grant_id == G.id) & (C.organisation_id == G.organisation_id)).where(*filters)
     total = int(db.scalar(select(func.count()).select_from(base.subquery())) or 0)
+    if before is not None:
+        filters.append(tuple_(C.created_at, C.id) < before)
     rows = db.execute(
         select(
             C.id,
@@ -141,8 +152,10 @@ def agent_calls(db, actor, *, offset=0, limit=50, grant_id=None, tool=None, outc
         .where(*filters)
         .order_by(C.created_at.desc(), C.id.desc())
         .offset(offset)
-        .limit(limit)
+        .limit(limit + 1)
     ).all()
+    page = rows[:limit]
+    has_more = len(rows) > limit
     return {
         "calls": [
             {
@@ -157,10 +170,11 @@ def agent_calls(db, actor, *, offset=0, limit=50, grant_id=None, tool=None, outc
                 "correlation_id": row.correlation_id,
                 "identity_display_name": row.identity_display_name,
             }
-            for row in rows
+            for row in page
         ],
         "offset": offset,
         "limit": limit,
         "total": total,
-        "has_more": offset + len(rows) < total,
+        "has_more": has_more,
+        "next_cursor": positions.encode(page[-1].created_at, page[-1].id) if has_more else None,
     }

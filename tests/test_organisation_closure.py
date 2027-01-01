@@ -1,4 +1,5 @@
 """Organisation closure export, cancellation, retention and purge invariants."""
+import hashlib
 from datetime import UTC, date, datetime, timedelta
 from types import SimpleNamespace
 
@@ -40,11 +41,15 @@ def test_disabled_closure_does_no_io_even_from_direct_helpers():
         organisation_closure._delete_owned_rows(object(), org, {'people': {('synthetic',)}})
 
 
+def test_person_clearance_alone_cannot_start_retained_expiry(cleared):
+    assert not organisation_closure._expire_retained(object(), m.uid(), now=m.now())
+
+
 def test_closure_requires_export_can_be_cancelled_and_purges_only_one_tenant(h, cleared):
     grant_branding_editor(h)
     client = h.client('admin')
-    requested = client.post('/api/organisation/closure', json={
-        'confirmation': True, 'reason': 'Synthetic organisation closure test'})
+    request = {'confirmation': True, 'reason': 'Synthetic organisation closure test'}
+    requested = client.post('/api/organisation/closure', json=request)
     assert requested.status_code == 200, requested.text
     status = requested.json()
     assert status['state'] == 'pending' and status['exported_at'] is None
@@ -59,21 +64,18 @@ def test_closure_requires_export_can_be_cancelled_and_purges_only_one_tenant(h, 
     cancelled = client.post('/api/organisation/closure/cancel')
     assert cancelled.status_code == 200 and cancelled.json()['state'] == 'cancelled'
 
-    requested = client.post('/api/organisation/closure', json={
-        'confirmation': True, 'reason': 'Synthetic organisation closure test'})
+    requested = client.post('/api/organisation/closure', json=request)
     assert requested.status_code == 200
     client.post('/api/organisation/closure/export').raise_for_status()
+    query = select(m.OrganisationClosure).filter_by(organisation_id=h.seed['organisation_id'])
     with transaction(h.app.state.engine) as db:
-        closure = db.scalar(select(m.OrganisationClosure).where(
-            m.OrganisationClosure.organisation_id == h.seed['organisation_id']))
-        closure.purge_at = m.now() - timedelta(seconds=1)
+        db.scalar(query).purge_at = m.now() - timedelta(seconds=1)
     # Immutable audit/history rows make this tenant ineligible for destructive completion. The worker must roll back
     # the partial delete and leave an explicit blocked state instead of claiming the purge succeeded.
     assert not purge_one(h.app.state.engine)
     assert not purge_one(h.app.state.engine)
     with transaction(h.app.state.engine) as db:
-        closure = db.scalar(select(m.OrganisationClosure).where(
-            m.OrganisationClosure.organisation_id == h.seed['organisation_id']))
+        closure = db.scalar(query)
         assert closure.state == 'blocked' and closure.purged_at is None
         assert db.scalar(select(m.OrganisationClosureEvent.id).where(
             m.OrganisationClosureEvent.organisation_id == h.seed['organisation_id'],
@@ -91,10 +93,9 @@ def test_closure_rolls_back_and_blocks_when_deletion_fails(h, monkeypatch, clear
     client = h.client('admin')
     client.post('/api/organisation/closure', json={'confirmation': True, 'reason': 'Synthetic failure test'}).raise_for_status()
     client.post('/api/organisation/closure/export').raise_for_status()
+    query = select(m.OrganisationClosure).filter_by(organisation_id=h.seed['organisation_id'])
     with transaction(h.app.state.engine) as db:
-        closure = db.scalar(select(m.OrganisationClosure).where(
-            m.OrganisationClosure.organisation_id == h.seed['organisation_id']))
-        closure.purge_at = m.now() - timedelta(seconds=1)
+        db.scalar(query).purge_at = m.now() - timedelta(seconds=1)
 
     def fail(*_args, **_kwargs):
         raise failure
@@ -102,8 +103,7 @@ def test_closure_rolls_back_and_blocks_when_deletion_fails(h, monkeypatch, clear
     monkeypatch.setattr(organisation_closure, '_delete_owned_rows', fail)
     assert not purge_one(h.app.state.engine)
     with transaction(h.app.state.engine) as db:
-        closure = db.scalar(select(m.OrganisationClosure).where(
-            m.OrganisationClosure.organisation_id == h.seed['organisation_id']))
+        closure = db.scalar(query)
         assert db.scalar(select(m.OrganisationClosureEvent.detail).where(
             m.OrganisationClosureEvent.action == 'blocked')) == {'reason': 'purge_rolled_back'}
         assert db.get(m.Organisation, h.seed['organisation_id']).closed_at is None
@@ -170,10 +170,8 @@ def test_closure_exports_deletes_and_detects_composite_key_rows(h, monkeypatch, 
         monkeypatch.setattr(organisation_closure, 'require_editor', lambda *_args: None)
 
         payload, _ = organisation_closure.export(db, actor)
-        assert {name for name in ('job_candidate_evidence', 'job_feasibility_results', 'shift_services',
-                                  'workspace_read_projections', 'contact_types', 'person_contacts') if name in payload['tables']} == {
-                                      'job_candidate_evidence', 'job_feasibility_results', 'shift_services',
-                                      'workspace_read_projections', 'contact_types', 'person_contacts'}
+        assert {'job_candidate_evidence', 'job_feasibility_results', 'shift_services',
+                'workspace_read_projections', 'contact_types', 'person_contacts'} <= payload['tables'].keys()
         assert not {'token_ciphertext', 'token_hint'}.intersection(payload['tables']['integration_credentials'][0])
 
         owned = organisation_closure._scope(db, organisation_id)
@@ -276,24 +274,35 @@ def test_stale_export_refresh_then_purge_and_expiry(h, isolated_closure, cleared
         assert b'changed' in refreshed
     assert purge_one(engine, organisation_id=org)
     later = m.now() + timedelta(days=31)
+    with transaction(bound) as db:
+        assert db.scalar(select(m.Person.id).where(m.Person.organisation_id == org)) is None
+        closure_id = db.scalar(closure).id
+    assert not organisation_closure._expire_retained(engine, org, now=later)
+    fenced, checked = [], []
+
+    def retained(db, tenant, request_id, digest):
+        assert db.info['rota_organisation_id'] == tenant == org
+        assert request_id == closure_id and digest == hashlib.sha256(refreshed).hexdigest()
+        checked.append(db)
+        return False if db in fenced else verdict
+
+    monkeypatch.setattr(organisation_closure, '_retained_guard', lambda: retained)
+    for verdict in (None, False, 1):
+        assert not organisation_closure._expire_retained(engine, org, now=later)
+    verdict = True
     with monkeypatch.context() as mixed:
         mixed.setattr(organisation_closure, 'supported_revision', lambda: 'earlier_release')
         assert not organisation_closure._expire_retained(engine, org, now=later)
-    with monkeypatch.context() as held:
-        held.setattr(organisation_closure, '_hold_guard', lambda: lambda db, org: False)
-        assert not organisation_closure._expire_retained(engine, org, now=later)
     with monkeypatch.context() as race:
         fence = organisation_closure._fence
-        fenced = []
 
         def concurrent_hold(db):
             fence(db)
             fenced.append(db)
 
         race.setattr(organisation_closure, '_fence', concurrent_hold)
-        race.setattr(organisation_closure, '_hold_guard', lambda: lambda db, org: db not in fenced)
         assert not organisation_closure._expire_retained(engine, org, now=later)
-        assert len(fenced) == 1
+        assert len(fenced) == 1 and checked[-2:] == [fenced[0], fenced[0]]
     if engine.dialect.name == 'postgresql':
         with transaction(bound, write=True, serialize=False) as writer:
             writer.connection().exec_driver_sql('LOCK TABLE organisation_settings IN ROW EXCLUSIVE MODE')
@@ -302,7 +311,9 @@ def test_stale_export_refresh_then_purge_and_expiry(h, isolated_closure, cleared
         row = db.scalar(closure)
         assert row.state == 'purged' and row.deleted_counts == {'organisation_settings': 1}
         assert row.export_artifact == refreshed and db.scalar(settings) is None
+    checked.clear()
     assert organisation_closure._expire_retained(engine, org, now=later)
+    assert len(checked) == 2 and checked[0] is checked[1]
     with transaction(bound) as db:
         assert db.scalar(closure).export_artifact is None
     with transaction(organisation_engine(engine, h.seed['organisation_id'])) as db:

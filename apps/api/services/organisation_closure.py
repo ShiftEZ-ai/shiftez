@@ -39,16 +39,19 @@ def _event(db, closure, action, actor_id=None, **detail):
                                       actor_id=actor_id, detail=detail))
 
 
+def _closure(organisation_id):
+    return select(m.OrganisationClosure).where(m.OrganisationClosure.organisation_id == organisation_id)
+
+
 def status(db, actor):
-    row = db.scalar(select(m.OrganisationClosure).where(m.OrganisationClosure.organisation_id == actor.organisation_id))
+    row = db.scalar(_closure(actor.organisation_id))
     return _status(row) if row else None
 
 
 def request(db, actor, value, settings):
     require_editor(db, actor)
     require(value.confirmation is True, 'CONFIRMATION_REQUIRED', 'Confirm organisation closure to continue', 409)
-    existing = db.scalar(select(m.OrganisationClosure).where(
-        m.OrganisationClosure.organisation_id == actor.organisation_id).with_for_update())
+    existing = db.scalar(_closure(actor.organisation_id).with_for_update())
     if existing is not None and existing.state != 'cancelled':
         return _status(existing)
     moment = m.now()
@@ -78,8 +81,7 @@ def request(db, actor, value, settings):
 
 def cancel(db, actor):
     require_editor(db, actor)
-    row = db.scalar(select(m.OrganisationClosure).where(
-        m.OrganisationClosure.organisation_id == actor.organisation_id).with_for_update())
+    row = db.scalar(_closure(actor.organisation_id).with_for_update())
     require(row is not None, 'CLOSURE_NOT_FOUND', 'No closure is scheduled for this organisation', 404)
     require(row.state in {'pending', 'blocked'}, 'CLOSURE_NOT_CANCELLABLE', 'This closure can no longer be cancelled', 409)
     row.state = 'cancelled'
@@ -152,8 +154,7 @@ def _snapshot(db, organisation_id, moment):
 
 def export(db, actor):
     require_editor(db, actor)
-    row = db.scalar(select(m.OrganisationClosure).where(
-        m.OrganisationClosure.organisation_id == actor.organisation_id).with_for_update())
+    row = db.scalar(_closure(actor.organisation_id).with_for_update())
     require(row is not None and row.state in {'pending', 'blocked'}, 'CLOSURE_NOT_PENDING',
             'Schedule closure before requesting the final export', 409)
     moment = m.now()
@@ -169,14 +170,18 @@ def _hold_guard():
     return None
 
 
-def _cleared(db, organisation_id):
-    guard = _hold_guard()
+def _retained_guard():
+    """Requires separate rollout of durable export holds. Purged people cannot establish clearance."""
+    return None
+
+
+def _cleared(db, organisation_id, guard, *scope):
     if guard is None:
         return False
     bind_organisation(db, organisation_id)
     # Rolling compatibility is sufficient for normal traffic, never for erasure.
     return (list(db.scalars(text('SELECT version_num FROM alembic_version'))) == [supported_revision()]
-            and guard(db, organisation_id) is True)
+            and guard(db, organisation_id, *scope) is True)
 
 
 def _fence(db):
@@ -194,7 +199,7 @@ def _fence(db):
 
 
 def _delete_owned_rows(db, organisation_id, owned):
-    if not _cleared(db, organisation_id):
+    if not _cleared(db, organisation_id, _hold_guard()):
         raise PurgeIncomplete()
     counts = {}
     pending = {table: list(owned[table.name]) for table in _tenant_tables(db) if table.name in owned}
@@ -235,11 +240,10 @@ def _purge_bound(engine, organisation_id, *, now, deadline=None):
     revision = None
     try:
         with transaction(bound, write=True, deadline=deadline, context={'operation': 'organisation_closure.purge'}) as db:
-            row = db.scalar(select(m.OrganisationClosure).where(
-                m.OrganisationClosure.organisation_id == organisation_id,
+            row = db.scalar(_closure(organisation_id).where(
                 m.OrganisationClosure.state == 'pending',
                 m.OrganisationClosure.purge_at <= now).with_for_update(skip_locked=True))
-            if row is None or not _cleared(db, organisation_id):
+            if row is None or not _cleared(db, organisation_id, _hold_guard()):
                 return False
             revision = row.revision
             if not row.export_artifact or not row.exported_at or not row.export_sha256:
@@ -268,8 +272,7 @@ def _purge_bound(engine, organisation_id, *, now, deadline=None):
         if revision is None:
             raise
         with transaction(bound, write=True, deadline=deadline, context={'operation': 'organisation_closure.blocked'}) as db:
-            row = db.scalar(select(m.OrganisationClosure).where(
-                m.OrganisationClosure.organisation_id == organisation_id,
+            row = db.scalar(_closure(organisation_id).where(
                 m.OrganisationClosure.state == 'pending',
                 m.OrganisationClosure.revision == revision).with_for_update())
             if row is not None:
@@ -278,16 +281,18 @@ def _purge_bound(engine, organisation_id, *, now, deadline=None):
 
 
 def _expire_retained(engine, organisation_id, *, now, deadline=None):
-    if _hold_guard() is None:
+    guard = _retained_guard()
+    if guard is None:
         return False
     bound = organisation_engine(engine, organisation_id)
     with transaction(bound, write=True, deadline=deadline, context={'operation': 'organisation_closure.retention_expiry'}) as db:
-        row = db.scalar(select(m.OrganisationClosure).where(
-            m.OrganisationClosure.organisation_id == organisation_id,
+        row = db.scalar(_closure(organisation_id).where(
             m.OrganisationClosure.state == 'purged',
             m.OrganisationClosure.retention_until <= now,
             m.OrganisationClosure.export_artifact.is_not(None)).with_for_update(skip_locked=True))
-        if row is None or not _cleared(db, organisation_id):
+        if row is None or not row.export_sha256 or hashlib.sha256(row.export_artifact).hexdigest() != row.export_sha256:
+            return False
+        if not _cleared(db, organisation_id, guard, row.id, row.export_sha256):
             return False
         try:
             with db.begin_nested():
@@ -297,7 +302,7 @@ def _expire_retained(engine, organisation_id, *, now, deadline=None):
                     or getattr(exc.orig, 'sqlite_errorcode', None) in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED)):
                 return False
             raise
-        if not _cleared(db, organisation_id):
+        if not _cleared(db, organisation_id, guard, row.id, row.export_sha256):
             return False
         row.export_artifact = None
         row.revision += 1

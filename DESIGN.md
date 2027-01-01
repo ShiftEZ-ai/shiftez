@@ -598,6 +598,7 @@ and a desktop window narrowed below it gets the same rule at once.
 - The opening hours form shades the weekend. Its copy button names the days it fills, from the first day that is not
   weekend. Hours in force open on at least one day; the list names the open days.
 - In an editable draft, **Rota tools › Review opening hours** checks one calendar and date set across recurring sessions.
+  Suggest current rules and saved closures first. Keep other visible calendars and date sets available for sessions omitted by a removed rule.
   Show the last day included, counts to close, reopen or hold, and the people and reasons behind each session on demand.
   Apply requires the exact preview on screen. It changes only the draft and leaves Auto-schedule to a separate action.
 - The Setup guide orders its steps so that what a form chooses from comes first (hours before services, ranks before duty

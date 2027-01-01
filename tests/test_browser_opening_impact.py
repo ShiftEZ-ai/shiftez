@@ -106,3 +106,45 @@ def test_review_only_and_stale_proposals_never_auto_apply(browser, live_server, 
         assert h.detail(workspace)['workspace']['revision'] == workspace['revision']
     finally:
         context.close()
+
+
+def test_empty_draft_after_rule_removal_and_incomplete_second_page(browser, live_server, h):
+    from .test_date_set_calendars import date_set, opening
+    from .test_resources_calendars import update
+    from .test_series_date_effects import pattern
+
+    dates = date_set(h)
+    calendar = opening(h, dates)
+    series = pattern(h, usual_assignees_fixed=False)
+    workspace = h.command('coordinator', 'workspace.create', {'name': 'Omitted session',
+        'starts_on': '2026-10-04', 'ends_on': '2026-10-05', 'series_ids': [series['id']]})['workspace']
+    update(h, 'operating_calendars', calendar, definition={**calendar['definition'], 'date_set_rules': []})
+    workspace = h.refresh_draft_baseline(workspace)
+    assert not h.detail(workspace)['shifts']
+    body = command(workspace, dates, calendar)
+    item = dict(calendar_id=calendar['id'], date_set_id=dates['id'], occurrence_on=workspace['starts_on'],
+                series_id=series['id'], shift_id=None, action='reopen', reasons=[],
+                start='2026-10-04T08:00:00+02:00', end='2026-10-04T12:00:00+02:00', participants=[])
+    plan = dict(preview=True, committed=False, source_revision=workspace['revision'], source_fingerprint='proof',
+                validation=dict(valid=True, error_count=0, warning_count=0), opening_impact=[item],
+                counts=dict(closed_count=0, reopened_count=1, review_count=0))
+    context, page = sign_in(browser, live_server, 'coordinator')
+    try:
+        dialog, calculate, apply = review(page, workspace)
+        dialog.get_by_label('Opening hours', exact=True).select_option(calendar['id'])
+        dialog.get_by_label('Date set', exact=True).select_option(dates['id'])
+        page.route('**/api/planner/preview', lambda route: route.fulfill(json=plan))
+        with page.expect_response('**/api/planner/preview') as response:
+            calculate.click()
+        assert response.value.request.post_data_json == body
+        expect(apply).to_be_enabled()
+        plan['opening_impact'] = [dict(item, series_id=f'other-{i}') for i in range(20)] + [
+            dict(item, participants=[dict(person_id=h.seed['people'][0], source='manual', fixed=False)])]
+        plan['counts']['reopened_count'] = 21
+        calculate.click()
+        expect(dialog).to_contain_text('Incomplete opening review')
+        expect(apply).to_be_disabled()
+        expect(dialog).not_to_contain_text('1 to reopen')
+        assert not h.detail(workspace)['shifts']
+    finally:
+        context.close()

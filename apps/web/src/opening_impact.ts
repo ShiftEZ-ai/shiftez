@@ -1,4 +1,4 @@
-/** One draft and one shared opening-hours rule. Only the server decides which occurrences may change. */
+/** One draft, calendar and date set. Only the server decides which occurrences may change. */
 import {command,request,sessionRefusal} from './api.js';
 import {dateRange,dateValue,lastDayIncluded,lastIncludedDate} from './date_picker.js';
 import {area,badge,bidi,button,CAPABILITY,el,field,formatDay,formatDutySpan,formDialog,inlineCheck,
@@ -9,12 +9,13 @@ import {all,options,unrestrictedEdits} from './form_facts.js';
 import type {Context} from './forms.js';
 import {REASON_LIMITS,type OpeningImpact,type OpeningPreview,type OpeningReconcile,type OpeningResult,
   type OperatingCalendarDefinition} from './generated.js';
+import {validOpeningPreview} from './opening_checks.js';
 import {openingActions,openingReasons} from './opening_labels.js';
 import {fullNameOf} from './person_label.js';
 import {renderPager} from './table_view.js';
 import type {WorkspaceData} from './types.js';
 
-// A removed rule can still own a closure. Keep its exact calendar and date set available for reopening.
+// Current rules and saved closures suggest defaults. Never-created sessions have no client-visible proof.
 function openingRules(ctx:Context,data:WorkspaceData){
   const rules=new Map<string,Set<string>>();
   function add(calendar:string,set:string){
@@ -32,6 +33,14 @@ function openingRules(ctx:Context,data:WorkspaceData){
         &&typeof proof.calendar_id==='string'&&typeof proof.date_set_id==='string')add(proof.calendar_id,proof.date_set_id);
   }
   return rules;
+}
+
+function openingChoice(label:string,choices:ReturnType<typeof options>,linked?:{has(id:string):boolean}){
+  const known=choices.filter(choice=>linked?.has(choice.value));
+  if(!known.length||known.length===choices.length)return select(label,choices);
+  const other=choices.filter(choice=>!linked?.has(choice.value));
+  return select(label,[...known.map(choice=>({...choice,group:'Linked to a rule or closure'})),
+    ...other.map(choice=>({...choice,group:'Other'}))],known.length===1?known[0].value:'');
 }
 
 function occurrences(ctx:Context,rows:OpeningImpact[]){
@@ -68,12 +77,12 @@ export function openingImpactDialog(ctx:Context,data:WorkspaceData,current:()=>b
     &&editableDraft(data.workspace,ctx.me.identity_id)&&!data.partial&&data.workspace.revision===revision&&current();
   if(!allowed())throw new Error(CHANGED);
   const rules=openingRules(ctx,data);
-  const calendars=options(all(ctx,'operating_calendars').filter(c=>rules.has(c.id)));
-  if(!calendars.length){notify('Choose a date set in Configuration › Opening hours first.','info');return;}
+  const calendars=options(all(ctx,'operating_calendars')),dateSets=options(all(ctx,'date_sets'));
+  if(!calendars.length||!dateSets.length){notify('Review requires opening hours and a date set in Configuration.','info');return;}
   formDialog('Review opening hours',`All affected recurring sessions in ${w.name}. Only this draft changes.`,form=>{
-    const calendar=select('Opening hours',calendars);
+    const calendar=openingChoice('Opening hours',calendars,rules);
     const sets=()=>{
-      const field=select('Date set',options(all(ctx,'date_sets').filter(s=>rules.get(calendar.input.value)?.has(s.id))));
+      const field=openingChoice('Date set',calendar.input.value?dateSets:[],rules.get(calendar.input.value));
       field.input.disabled=!calendar.input.value;
       return field;
     };
@@ -112,13 +121,12 @@ export function openingImpactDialog(ctx:Context,data:WorkspaceData,current:()=>b
       try{
         const p=await request<OpeningPreview>('/api/planner/preview',{method:'POST',question:true,body,signal:controller.signal});
         if(!still())return;
-        if(!allowed()||p.preview!==true||p.committed!==false||p.source_revision!==revision||!p.source_fingerprint)throw new Error(CHANGED);
+        if(!allowed()||p?.source_revision!==revision)throw new Error(CHANGED);
+        if(!validOpeningPreview(p,cmd.payload,revision)
+          ||p.opening_impact.some(row=>row.reasons.some(code=>!Object.hasOwn(openingReasons,code))))
+          throw new Error('Incomplete opening review. Calculate draft impact again.');
         const {closed_count:close,reopened_count:reopen,review_count:review}=p.counts;
         const rows=p.opening_impact;
-        if(!Array.isArray(rows)||rows.some(r=>r.calendar_id!==cmd.payload.calendar_id||r.date_set_id!==cmd.payload.date_set_id
-          ||!Object.hasOwn(openingActions,r.action)||r.reasons.includes('SERIES_LINEAGE_UNKNOWN')&&r.action!=='review')
-          ||close!==rows.filter(r=>r.action==='close').length||reopen!==rows.filter(r=>r.action==='reopen').length
-          ||review!==rows.filter(r=>r.action==='review').length)throw new Error('Incomplete opening review. Calculate draft impact again.');
         const list=rows.length?occurrences(ctx,rows):null;
         whenPressEnds(form,()=>{
           if(!still())return;

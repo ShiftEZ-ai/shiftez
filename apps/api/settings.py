@@ -538,6 +538,10 @@ class Settings:
             raise RuntimeError("ROTA_SQLITE_SYNCHRONOUS=OFF requires ROTA_ALLOW_DISPOSABLE_TEST_DB=yes for a disposable test database")
 
     @property
+    def session_cookie_name(self) -> str:
+        return "__Host-rota" if self.environment == "production" else "rota_session"
+
+    @property
     def worker_cpus_per_long_solve(self) -> int:
         return (self.worker_cpu_cap - self.worker_interactive_slots) // self.worker_long_solve_slots
 

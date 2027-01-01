@@ -118,7 +118,7 @@ def test_every_registered_get_has_a_public_contract_or_requires_sign_in(h, tmp_p
     public_documents = {
         '/api/v1': {'version': 'v1', 'status': 'stable', 'openapi': '/api/v1/openapi.json', 'schemas': '/api/v1/schemas.json'},
         '/api/v1/health': {'status': 'ok', 'version': main.__version__},
-        '/api/v1/openapi.json': _openapi(),
+        '/api/v1/openapi.json': _openapi(h.settings),
         '/api/v1/schemas.json': _json_schema(),
     }
     mounts = {'/assets': '/assets/sample.js'}

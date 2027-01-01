@@ -14,7 +14,7 @@ FORM = {k: v for k, v in ROW.items() if k not in ('id', 'revision')}
 
 
 def run(client_modules, body, payload):
-    script = (FORM_DOM + 'const p=JSON.parse(process.argv[1]);const mod=f=>import(%s+f);' % json.dumps(client_modules.as_uri() + '/')
+    script = (FORM_DOM + 'const p=JSON.parse(process.argv[1]);const mod=f=>import({}+f);'.format(json.dumps(client_modules.as_uri() + '/'))
               + body)
     out = subprocess.run(['node', '--input-type=module', '-e', script, json.dumps(payload)], capture_output=True, text=True, timeout=20)
     assert out.returncode == 0, out.stderr[-3000:]
@@ -100,9 +100,12 @@ console.log(JSON.stringify(p.map(([kind,key,v])=>w.value(kind,key,v))));process.
 
 def test_two_versions_list_the_same_items_in_the_same_order(client_modules):
     """What one version leaves out is said there, not left to be guessed; what both leave out is not listed."""
-    hours = lambda *spans: [{'start_time': a, 'end_time': b} for a, b in spans]
-    day = lambda weekday, *spans: {'weekday': weekday, 'windows': hours(*spans)}
-    pair = lambda first, second=None: {'trainee_category_ids': ['Junior'], 'require_pairing': first, 'trainees_per_supervisor': second}
+    def hours(*spans):
+        return [{'start_time': a, 'end_time': b} for a, b in spans]
+    def day(weekday, *spans):
+        return {'weekday': weekday, 'windows': hours(*spans)}
+    def pair(first, second=None):
+        return {'trainee_category_ids': ['Junior'], 'require_pairing': first, 'trainees_per_supervisor': second}
     got = run(client_modules, """document.getElementById=()=>null;globalThis.window=globalThis;const {bulkWords:w}=await mod('bulk_change.js');
 console.log(JSON.stringify(p.map(([kind,key,a,b])=>w.both(kind,key,a,b).map(t=>t.split('\\n')))));process.exit(0);""", [
         # The form names every day, the record only its open ones, and Wednesday is open in one version only.
@@ -130,8 +133,10 @@ console.log(JSON.stringify(p.map(([kind,key,a,b])=>w.both(kind,key,a,b).map(t=>t
 
 
 def test_the_same_opening_hours_are_no_difference_when_one_side_leaves_out_the_closed_days(client_modules):
-    day = lambda weekday, end: {'weekday': weekday, 'windows': [{'start_time': '08:00', 'end_time': end}] if end else []}
-    week = lambda *days: {'definition': {'timezone': 'UTC', 'week': list(days)}}
+    def day(weekday, end):
+        return {'weekday': weekday, 'windows': [{'start_time': '08:00', 'end_time': end}] if end else []}
+    def week(*days):
+        return {'definition': {'timezone': 'UTC', 'week': list(days)}}
     was = {**ROW, **week(day(1, '16:00'))}
     opened = {**FORM, **week(day(0, ''), day(1, '16:00'), day(2, ''))}
     agreed, both = run(client_modules, MERGE, [
@@ -161,7 +166,7 @@ def test_the_same_change_by_both_is_no_question(client_modules):
     same = [case(kind, {'id': 'r1', 'revision': 1, key: was}, {key: stored}, {key: opened}, {key: typed})
             for kind, key, was, opened, stored, typed in rows]
     apart = [{**row, 'latest': {**row['latest'], key: other}} for row, (_, key, *_), other in zip(same, rows, (
-        {**staff, 'where': {**where, 'conditions': [{**where['conditions'][0], 'values': ['admin']}]}}, everyone, [{**full, 'last_day': '2026-10-03'}]))]
+        {**staff, 'where': {**where, 'conditions': [{**where['conditions'][0], 'values': ['admin']}]}}, everyone, [{**full, 'last_day': '2026-10-03'}]), strict=True)]
     got = run(client_modules, MERGE, same + apart)
     assert [row['asks'] for row in got] == [{}, {}, {}, {'audience': True}, {}, {'entries': True}]
 
@@ -266,6 +271,10 @@ pick(radios()[0]);out.mine=both.value();
 record=p.later[1];await both.refused(stale);
 out.again=[both.revision(),lines(),radios().map(r=>!!r.checked)];
 pick(radios()[1]);out.theirs=both.value();out.typed=typed;out.failures=failures;
+record={...record,revision:6,name:p.row.name};form.dispatchEvent(new Event('submit'));await both.refused(stale);
+let blocked=false;try{both.settled();}catch(e){blocked=e.message.includes('Choose');}
+out.restored=[both.revision(),blocked,radios().map(r=>!!r.checked),lines()[1]];
+if(blocked){pick(radios()[1]);both.settled();out.retry=both.value();}
 console.log(JSON.stringify(out));process.exit(0);""", {'row': ROW, 'form': FORM, 'later': later})
     assert got['hidden'] is True and got['other'] is False
     shown, hidden, revision, lines, checked = got['shown']
@@ -274,6 +283,8 @@ console.log(JSON.stringify(out));process.exit(0);""", {'row': ROW, 'form': FORM,
     assert checked == [False, False, False, True]  # the name waits for an answer, the mode is taken over
     assert got['mine']['name'] == 'Clinic N' and got['mine']['mode'] == 'virtual'
     assert got['again'][0] == 5 and 'North and west' in got['again'][1][1] and got['again'][2] == [False, False, False, True]
+    assert got['restored'] == [6, True, [False, False, False, True], 'NameClinic NNorth clinic']
+    assert got['retry'] == {**FORM, 'mode': 'virtual'}
     assert got['theirs']['name'] == 'North and west' and got['typed']['name'] == 'Clinic N' and got['failures'] == []
 
 

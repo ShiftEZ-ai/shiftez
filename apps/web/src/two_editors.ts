@@ -83,14 +83,14 @@ const carried=<T extends Values>(kind:string,v:T,from?:Values):T=>(CARRIED[kind]
 
 /** What the record holds now that it did not when the form opened. `was` and `latest` are the record then and now,
  *  `opened` and `now` what the form would send then and now. `meant`: fields it opened with already changed. */
-export function differences(kind:string,was:Row,latest:Row,opened:Values,now:Values,meant:readonly string[]=[]):Difference[]{
+export function differences(kind:string,was:Row,latest:Row,opened:Values,now:Values,meant:readonly string[]=[],previouslyChanged?:ReadonlySet<string>):Difference[]{
   const w=stored(kind,carried(kind,was)),l=stored(kind,carried(kind,latest)),o=flat(carried(kind,opened)),n=flat(carried(kind,now));
   const paths=[...new Set([...Object.keys(o),...Object.keys(n),...(kind==='recurring_series'?[CLOCK]:[])])].filter(p=>!CONSTANT.includes(p));
   const typed=new Set(paths.filter(p=>meant.includes(p)||exact(o[p])!==exact(n[p]))),touched=new Set([...typed].map(p=>keyOf(kind,p)));
   const all=paths.flatMap(path=>{
     if(!(path in w)&&!(path in l))return [];  // asked only when sending (send to the inbox again)
     const before=path in w?w[path]:o[path],theirs=l[path],mine=n[path]===undefined?before:n[path],key=keyOf(kind,path);
-    return same(path,mine,theirs)?[]:[{path,mine,theirs,key,asks:touched.has(key),changed:!same(path,before,theirs)}];});
+    return same(path,mine,theirs)?[]:[{path,mine,theirs,key,asks:touched.has(key),changed:previouslyChanged?.has(path)||!same(path,before,theirs)}];});
   // Where the other person changed one field of a group, one's own other fields of it are part of the same question.
   const news=new Set(all.filter(d=>d.changed).map(d=>d.key));
   return all.filter(d=>d.changed||typed.has(d.path)&&news.has(d.key)).map(({changed:_,...d})=>d);
@@ -165,7 +165,9 @@ export function twoEditors(form:HTMLFormElement,kind:string,row:Row|undefined,re
   const show=()=>{unseen=false;slot.scrollIntoView({block:'nearest'});unanswered(slot)?.focus();};
   const answers=new Map<string,{side:Side;to:string}>();
   type Question={key:string;fields:Difference[]};
-  const found=()=>row&&latest&&latest!==row?differences(kind,row,latest,opened,read(),o.meant):[];
+  // A later save can restore the opening value. It still supersedes the version we last compared.
+  const previouslyChanged=new Set<string>();
+  const found=()=>row&&latest&&latest!==row?differences(kind,row,latest,opened,read(),o.meant,previouslyChanged):[];
   const questions=(list:Difference[]):Question[]=>[...new Set(list.map(d=>d.key))].map(key=>({key,fields:list.filter(d=>d.key===key)}));
   /** What an answer was given to: the other person's values, and for “theirs” one's own too. A further change by either
    *  asks again, so that nothing typed after “Use theirs” is dropped. */
@@ -194,6 +196,9 @@ export function twoEditors(form:HTMLFormElement,kind:string,row:Row|undefined,re
       if(!row||!(e instanceof ApiError&&e.code==='STALE_REVISION'))return false;
       const next=(await get<Catalogues>(`/api/catalogues?include=${kind}${o.department?'&people_scope=department':''}`,{fresh:true}))[kind]?.find(r=>r.id===row.id);
       if(!next||!form.isConnected||next.revision===row.revision)return false;  // removed: the refusal speaks for itself
+      const before=stored(kind,carried(kind,latest!)),after=stored(kind,carried(kind,next));
+      for(const path of new Set([...Object.keys(before),...Object.keys(after)]))
+        if(!same(path,before[path],after[path])){previouslyChanged.add(path);answers.delete(keyOf(kind,path));}
       latest=next;drawn='';draw();
       form.dispatchEvent(new Event('configuration-inputs-changed'));
       // A check while typing never moves the page or the focus: the next Save shows it first.

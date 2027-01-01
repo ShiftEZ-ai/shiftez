@@ -562,19 +562,19 @@ def test_a_question_without_an_answer_is_unsaved_for_undo_and_leaving(client_mod
              'undo': {'kind': 'department.settings.restore', 'target_id': 'dept-1', 'expected_revision': 8, 'latest': True,
                       'payload': {'history_id': '01900000-0000-7000-8000-000000000001'}}}
     out = run_section(client_modules, 'swaps', WAITING + beside + """
-const dom = await import(%s), before = globalThis.fetch;
-globalThis.fetch = async (url, opts) => String(url).includes('/api/settings/history') ? reply({entries: [%s], next_cursor: null, sections: ['swaps']}) : before(url, opts);
+const dom = await import({}), before = globalThis.fetch;
+globalThis.fetch = async (url, opts) => String(url).includes('/api/settings/history') ? reply({{entries: [{}], next_cursor: null, sections: ['swaps']}}) : before(url, opts);
 out.unsaved = [asks(), leave(), target.querySelector('.save-bar').hidden, dom.typedWords([target]).join().includes('9 offers')];
 const buttonNamed = (root, words) => root.querySelectorAll('button').find(b => words.test([b.textContent, b.attrs['aria-label'], b.attrs.title, b.attrs['data-tip']].join(' ')));
 buttonNamed(target, /history/i).click(); await until(() => buttonNamed(document.body, /Undo this change/)); buttonNamed(document.body, /Undo this change/).click();
 await until(() => document.body.textContent.includes('Save or discard your changes first.')); out.history = [document.body.textContent.includes('Save or discard your changes first.'), asks()];
-let redrawn = 0; api.onUndone(async () => { redrawn++; await draw('swaps'); });
-await api.applyUndone([{kind: 'department.sessions', result: {department: {...me.department, revision: 9}}}]);
+let redrawn = 0; api.onUndone(async () => {{ redrawn++; await draw('swaps'); }});
+await api.applyUndone([{{kind: 'department.sessions', result: {{department: {{...me.department, revision: 9}}}}}}]);
 out.section = [redrawn, asks()];
 const sent = commands.length; saveButton().click(); out.save = [commands.length - sent, asks()];
-const theirs = box().querySelectorAll('input').at(-1); theirs.checked = true; theirs.dispatchEvent(new Event('change', {bubbles: true}));
+const theirs = box().querySelectorAll('input').at(-1); theirs.checked = true; theirs.dispatchEvent(new Event('change', {{bubbles: true}}));
 out.answered = [saveButton().disabled, leave()];
-""" % (json.dumps((client_modules / 'dom.js').as_uri()), json.dumps(entry)))
+""".format(json.dumps((client_modules / 'dom.js').as_uri()), json.dumps(entry)))
     assert out == {'unsaved': [True, True, False, True], 'history': [True, True], 'section': [0, True], 'save': [0, True],
                    'answered': [not beside, bool(beside)]}
 
@@ -612,3 +612,22 @@ asks[0].pick('theirs'); out.theirs = [now.values().idle_minutes, now.values().id
                              {'label': 'No inactivity limit', 'mine': 'Off', 'theirs': 'On'}]]
     assert out['mine'] == [30, False] and out['theirs'] == [60, True]
     assert out['agreed'] == [{'asks': [], 'lost': []}, 30, True]
+
+
+def test_unanswered_cap_survives_a_second_live_reload(client_modules):
+    live = json.dumps((client_modules / 'changed_while_editing.js').as_uri())
+    out = run_section(client_modules, 'swaps', WAITING + f"const live = await import({live});" + """
+host.reload = async () => draw('swaps');
+const again = () => target.querySelectorAll('button').find(b => b.textContent === 'Reload');
+out.waiting = [];
+for (const cap of [6, 6]) {
+  me.department = {...me.department, revision: me.department.revision + 1, swap_open_offer_cap: cap};
+  live.notifyChangedWhileEditing([{scope: 'settings'}]);
+  await until(again); const old = box(); again().click(); await until(() => box() && box() !== old);
+  out.waiting.push([asks(), box().textContent.includes('6 offers'), leave(), control('swap_open_offer_cap').value]);
+}
+const mine = box().querySelector('input');
+if (mine) { mine.checked = true; mine.dispatchEvent(new Event('change', {bubbles: true})); }
+out.picked = [control('swap_open_offer_cap').value, leave()];
+""")
+    assert out == {'waiting': [[True, True, True, '6']] * 2, 'picked': ['9', True]}

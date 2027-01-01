@@ -8,7 +8,7 @@ import type {Change} from './settings_changes.js';
 import {hoursShort} from './settings_visuals.js';
 import type {Pair,Side} from './two_editors.js';
 
-export interface Typed{start:Values;now:Values;/** The words for each entry, for a setting that is gone when it is put back. */said:Record<string,[label:string,entry:string]>}
+export interface Typed{start:Values;now:Values;unanswered?:string[];/** The words for each entry, for a setting that is gone when it is put back. */said:Record<string,[label:string,entry:string]>}
 /** `asks`: what both changed. `lost`: a sentence for each entry that has no place any more. */
 export interface PutBack{asks:Pair[];lost:string[]}
 
@@ -147,12 +147,17 @@ export function settingRows(kind:string,saved:Values,entries:readonly SettingEnt
     return name?el('section',{class:'set-group','aria-labelledby':id,'data-group':name},el('h3',{id},name),leads[name]||null,el('div',{class:'set-card'},...list)):el('div',{class:'set-group'},el('div',{class:'set-card'},...list));}));
   // Compared with what each control read when it was drawn, so a value the control itself tidies is not a change.
   const start=Object.fromEntries(rows.map(r=>[r.key,r.c.read()]));
+  // Until answered, a comparison holds the typed values while the controls show the server's version.
+  const pending=new Map<string,unknown>();
   const edited=(r:typeof rows[number])=>!same(r.c.read(),start[r.key]);
   const sync=()=>{for(const r of rows)r.sync(edited(r));};sync();
   return {panel,sync,
     values:():Values=>({...saved,...Object.fromEntries(rows.filter(edited).map(r=>[r.key,r.c.read()]))}),
     /** What was typed, and what each setting held before. */
-    typed:():Typed=>{const mine=rows.filter(edited);return {start,now:Object.fromEntries(mine.map(r=>[r.key,r.c.read()])),said:Object.fromEntries(mine.map(r=>[r.key,[r.d.label,r.c.say(r.c.read())]]))};},
+    typed:():Typed=>{
+      const mine=rows.filter(r=>pending.has(r.key)||edited(r));
+      const now=Object.fromEntries(mine.map(r=>[r.key,edited(r)?r.c.read():pending.get(r.key)]));
+      return {start,now,said:Object.fromEntries(mine.map(r=>[r.key,[r.d.label,r.c.say(now[r.key])]])),unanswered:[...pending.keys()]};},
     /** Puts back what was typed before a newer version was read. What both changed keeps the newer value and is asked
      *  about; an entry whose setting or choice is gone is named, never dropped without a word. */
     putBack:(k:Typed):PutBack=>{
@@ -170,9 +175,10 @@ export function settingRows(kind:string,saved:Values,entries:readonly SettingEnt
       for(const name of new Set(rows.map(subject))){
         const part=rows.filter(r=>subject(r)===name).map(r=>({r,theirs:r.c.read(),mine:mine.get(r.key)})).filter(x=>!same(x.theirs,x.mine));
         if(!part.some(x=>x.r.key in k.now))continue;  // only the other person changed it
-        const put=(side:Side)=>{for(const x of part)x.r.c.write(x[side]);};
-        if(part.every(x=>same(x.theirs,k.start[x.r.key])))put('mine');
-        else asks.push({lines:part.map(x=>({label:x.r.d.label,mine:k.said[x.r.key]?.[1]??x.r.c.say(x.mine),theirs:x.r.c.say(x.theirs)})),pick:put});}
+        const put=(side:Side)=>{for(const x of part){pending.delete(x.r.key);x.r.c.write(x[side]);}};
+        if(part.every(x=>!k.unanswered?.includes(x.r.key)&&same(x.theirs,k.start[x.r.key]))){put('mine');continue;}
+        for(const x of part)pending.set(x.r.key,x.mine);
+        asks.push({lines:part.map(x=>({label:x.r.d.label,mine:k.said[x.r.key]?.[1]??x.r.c.say(x.mine),theirs:x.r.c.say(x.theirs)})),pick:put});}
       return {asks,lost};},
     changes:():Change[]=>rows.filter(edited).map(r=>({label:r.d.label,was:r.c.say(start[r.key]),now:r.c.say(r.c.read())})),
     /** Puts every setting that has one back to its default; nothing is saved. */

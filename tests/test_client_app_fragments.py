@@ -429,6 +429,31 @@ console.log(JSON.stringify({sent,delays}));""")
     assert got['delays'] == [3000, 10000, 30000, 3000, 10000, 30000, 30000, 3000], got
 
 
+def test_an_idle_people_search_allows_the_worker_result_at_both_redraw_guards(client_modules):
+    source = (client_modules / 'app.js').read_text(encoding='utf-8')
+    editing = cut(source, r'\n(const EDITABLE_INPUT = .*?\nconst plannerEditingNow = .*?;\n)')
+    checking = cut(source, r'\n(const checkBusy = .*?;)\n')
+    bench = (client_modules / 'wb_bench.js').read_text(encoding='utf-8')
+    search = cut(bench, r"\n\s*(const box = panelSearch\('Find a person'.*?title\.after\(box\);)")
+    got = node(editing + checking + r"""
+const leaveCheck=null, dockDirty=()=>false, document={querySelector:()=>null};
+const panelSearch=()=>Object.assign(new EventTarget(),{dataset:{},closest:()=>null,
+  matches(s){return s.startsWith('input:not(')||s==='input[data-bench-idle]'&&'benchIdle' in this.dataset;}});
+function held(find, event, done={workspace:'w',issues:null}) {
+  const w={id:'w'},title={after:box=>document.activeElement=box};
+""" + search + r"""
+  if(event)box.dispatchEvent(new Event(event));
+  return [checkBusy(),plannerEditingNow(),editingNow()];
+}
+console.log(JSON.stringify({idle:held(''),typed:held('Sam'),composing:held('','compositionstart'),
+  cleared:held('','input'),clicked:held('','pointerdown'),ordinary:held('',null,null)}));
+""")
+    # The general live-update guard still protects focus. Only the planner can restore this search.
+    busy = [True, True, True]
+    assert got == {'idle': [False, False, True], 'typed': busy, 'composing': busy,
+                   'cleared': busy, 'clicked': busy, 'ordinary': busy}
+
+
 def test_planner_rechecks_for_a_dialog_at_the_background_swap(client_modules):
     source = (client_modules / 'app.js').read_text(encoding='utf-8')
     guard = cut(source, r'\n\s*(const savedMeanwhile = .*?\n\s*if \(serial === renderSerial && .*?\n\s*\})\n\s*if \(serial === renderSerial\) \{')

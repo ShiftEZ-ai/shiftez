@@ -224,7 +224,17 @@ export function peopleBench(h:BenchHost,top?:number):HTMLElement{
     title.append(el('span',{class:'wg-name',tabindex:-1},wbIcon('users'),el('strong',{},'People')));
     if(!folded)fillBody=everyone;
   }
-  if(!cover&&!folded){const box=panelSearch('Find a person','Find a person',q=>{find=q;scroller.scrollTop=0;search();},'wg-find');box.value=find;box.dataset.focusKey='wg:find';title.after(box);}
+  if(!cover&&!folded){
+    const box=panelSearch('Find a person','Find a person',q=>{find=q;scroller.scrollTop=0;search();},'wg-find');
+    box.value=find;box.dataset.focusKey='wg:find';
+    // After Put, kept() returns the keyboard here. That focus alone must not hold the check's redraw.
+    if(done?.workspace===w.id&&done.issues===null&&!find){
+      box.dataset.benchIdle='';
+      const touched=()=>{delete box.dataset.benchIdle;};
+      for(const event of ['pointerdown','compositionstart','beforeinput','input','blur'])box.addEventListener(event,touched,{once:true});
+    }
+    title.after(box);
+  }
   if(problems().length)bar.append(next);bar.append(fold);
 
   /** Everybody for a session whose places are filled: one more than it needs. */

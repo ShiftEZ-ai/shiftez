@@ -1799,6 +1799,7 @@ def test_postgres_service_images_use_gcr_mirror():
         "quality": expected,
         "quality-load": expected,
         "quality-engines": expected,
+        "quality-two-api": expected,
     }
     # Keep tests/test_postgres_backup_restore.py's accepted Docker images in sync with ci.yml without importing it.
     import ast
@@ -1903,7 +1904,7 @@ def test_a_rebuilt_chromium_cache_replaces_the_restored_one():
     prefix = ("${{ runner.os }}-${{ runner.arch }}-${{ steps.playwright.outputs.version }}"
               "-${{ steps.playwright.outputs.image }}")
     users = {name for name, job in jobs.items() for step in job.get("steps", []) if "playwright-debs" in str(step.get("with"))}
-    assert users == {"tests", "browser", "quality", "quality-screens", "quality-walk"}  # The shards of tests and browser share their steps.
+    assert users == {"tests", "browser", "quality", "quality-screens", "quality-walk", "quality-two-api"}
     for name in users:
         restore, install, save = [step for step in jobs[name]["steps"] if step.get("name") == "Install Chromium"
                                   or "playwright-debs" in str(step.get("with"))]
@@ -1915,8 +1916,7 @@ def test_a_rebuilt_chromium_cache_replaces_the_restored_one():
         only = "github.job == 'browser' && " if name in ("tests", "browser") else ""
         branch = "github.ref == 'refs/heads/main' && matrix.shard == 1 && "
         expected_save = f"{only}{branch}steps.install_chromium.outputs.save_cache == 'true'"
-        if name in ("tests", "browser", "quality", "quality-screens", "quality-walk"):
-            expected_save += " && steps.chromium_cache.outputs.cache-hit != 'true'"
+        expected_save += " && steps.chromium_cache.outputs.cache-hit != 'true'"
         assert save["if"] == expected_save
         assert save["uses"].startswith("actions/cache/save@") and save["continue-on-error"] is True
         assert save["with"] == {key: restore["with"][key] for key in ("path", "key")}

@@ -64,7 +64,7 @@ def test_browser_and_python_shards_finish_together():
     history = ci_test_history.load(ci_test_history.SEED)
     shards = plan_shards(dict.fromkeys(FILES, "full"), history, lambda path: (True, True),
                          max_workers=120, target=120, cores=4)
-    means = [sum(loads(shards[bucket])) / len(shards[bucket]) for bucket in shards]
+    means = [sum(loads(shards[bucket])) / len(shards[bucket]) for bucket in ("tests", "browser")]
     assert max(means) < 1.1 * min(means)
 
 

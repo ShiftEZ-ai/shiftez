@@ -430,6 +430,7 @@ class Settings:
     release_commit: str = ""
     # The storage prefix of the previous web bundle while a deployment's tabs move off it (issue 1269); empty after.
     legacy_client_prefix: str = ""
+    request_timing_socket: str = field(default="", repr=False)
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -473,6 +474,7 @@ class Settings:
             release_id=os.getenv("SHIFTEZ_RELEASE_ID", "").strip(),
             release_commit=os.getenv("SHIFTEZ_RELEASE_COMMIT", "").strip(),
             legacy_client_prefix=os.getenv("ROTA_LEGACY_CLIENT_PREFIX", "").strip(),
+            request_timing_socket=os.getenv("ROTA_REQUEST_TIMING_SOCKET", ""),
             **{name: int(os.getenv("ROTA_" + name.upper(), getattr(cls, name)))
                for name in ("session_idle_minutes", "session_hours", "rate_commands_per_minute", "rate_exports_per_minute",
                             "agent_access_minutes", "agent_idle_days", "agent_max_days",
@@ -537,6 +539,9 @@ class Settings:
         return (self.worker_cpu_cap - self.worker_interactive_slots) // self.worker_long_solve_slots
 
     def check(self, *, require_authentication: bool = True, require_proxy: bool = False) -> None:
+        if self.request_timing_socket != "":
+            from .request_timing import check_socket_path
+            check_socket_path(self.request_timing_socket)
         if self.database_url.startswith("sqlite"):
             self.check_sqlite_synchronous()
         if self.legacy_client_prefix and (not LEGACY_CLIENT_PREFIX.fullmatch(self.legacy_client_prefix)

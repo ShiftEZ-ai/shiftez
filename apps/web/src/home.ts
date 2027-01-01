@@ -70,7 +70,7 @@ export interface HomeHooks {
 interface Item {key:string;count:number;classification?:string;rota_id?:string;rota_ids?:string[];rota_name?:string;rotas?:number;checked_at?:string;
   /** A draft row (home.py): false while its check is out of date or running; its fix_list is then the last check's. */checked?:boolean;sample?:Row[];link_target?:string;fix_list?:{summary?:unknown};action?:PublishedOperationalAction|null;
   /** D-166: combined and per-sample reach labels for waiting rule changes. */
-  reach?:string;sample_reaches?:string[];
+  reach?:string;sample_reaches?:string[];absence_days?:string[];
   /** ME-28: the first rota to review amends a published one: its changes and their reasons (Sick, Leave…). */
   amendment?:{changes:number;reasons:string[]}}
 type ReviewRota=Omit<HomeRotaRow,'health'|'proposal'>;
@@ -376,6 +376,7 @@ export function needsOf(ctx:Context,hooks:HomeHooks,home:HomeData):Need[]{
   const span=(r:Row)=>leaveDates({type:'',starts_on:toLocal(r.start,zone).slice(0,10),ends_on:toLocal(new Date(Date.parse(r.end)-1).toISOString(),zone).slice(0,10)});
   // A day in another year says its year (SW3-C-01: "Tue 7 Sep" ten months away).
   const year=departmentToday().slice(0,4);
+  const dutyDay=(day:string)=>formatDay(day,zone,day.slice(0,4)!==year);
   const when=(r:Row)=>formatDay(r.start,zone,toLocal(String(r.start),zone).slice(0,4)!==year)+' '+formatTime(r.start,zone);
   const people=(filter:Record<string,string[]>)=>()=>{openAsOf('people','');openFiltered('people',{...filter,status:['Active'],membership:['Current member']});ctx.navigate('people');};
   const s=(n:number,one:string,many:string)=>n===1?one:many;
@@ -391,6 +392,7 @@ export function needsOf(ctx:Context,hooks:HomeHooks,home:HomeData):Need[]{
   for(const i of items){
     if(done.has(i))continue;
     const n=i.count,x=(i.sample||[])[0];
+    const absence=i.absence_days?.length?'Absence · '+i.absence_days.map(dutyDay).join(', '):'';
     const open=(action:string,go=rota(i))=>({action,go,context:named(i)});
     // The item's own address (home.py link_target, "#rules/<id>"), else its sample's when it names one, else `fallback`.
     const linked=(item:Item,fallback:string)=>()=>{const to=item.link_target||(item.sample||[])[0]?.link_target;ctx.navigate(to?String(to).replace(/^#/,''):fallback);};
@@ -461,6 +463,12 @@ export function needsOf(ctx:Context,hooks:HomeHooks,home:HomeData):Need[]{
           renderContext:x?()=>joinNodes([[personRef(x.person_id,x.person,ctx.navigate),' ',span(x)],n>1?`${n-1} more`:'']):undefined};break;}  // one short line: the first and how many more
       case 'resubmit':row={tone:'warn',title:s(n,'Rota to resubmit','Rotas to resubmit'),...open('Open',i.rota_id?phoneRota(i):rota(i)),phone:!!i.rota_id,context:[named(i),'review out of date'].filter(Boolean).join(' · ')};break;
       case 'overlap':row={tone:'warn',title:s(n,'Overlapping rota','Overlapping rotas'),...open('Open',i.rota_id?phoneRota(i):rota(i)),phone:!!i.rota_id};break;
+      case 'absence_pending':
+        each(i,{tone:'warn',title:s(n,'Pending absence','Pending absences'),phone:true},duty=>({
+          context:dutyDay(duty.day)+' · '+(duty.status==='submitted'?'waiting for approval':'not sent'),
+          action:'Open',go:()=>ctx.navigate(`schedule/day/${duty.day}?edit=none&shift=${enc(duty.shift_id)}&panel=session`)}),
+          {action:'Show',go:()=>ctx.navigate('schedule')});
+        continue;
       // F7 (maintenance): a staff "Can't make it" reaches the coordinator at once; pending is said, approved asks for cover.
       // Approved: Replace opens on that duty (replace_action); still waiting: its week, the session marked. Each report is its own line (G-02).
       case 'absence_reported':
@@ -481,11 +489,11 @@ export function needsOf(ctx:Context,hooks:HomeHooks,home:HomeData):Need[]{
       case 'no_hours':row={tone:'warn',title:s(n,'Clinic without opening hours','Clinics without opening hours'),action:'Set hours',go:()=>hooks.openCatalogue('services'),context:'Sessions cannot be planned there'};break;
       case 'support_requests':row={tone:'warn',title:s(n,'Support access request','Support access requests'),action:'Answer',go:()=>ctx.navigate('access/support'),context:'The support team asks to read a department'};break;
       case 'feedback':row={tone:'warn',title:s(n,'New feedback report','New feedback reports'),action:'Triage',go:()=>ctx.navigate('system/feedback'),context:`Sent from inside ${brand().short_name}`};break;
-      case 'to_publish':row={tone:'ok',title:'Ready to publish',...open('Open')};break;
+      case 'to_publish':row={tone:'ok',title:'Ready to publish',...open('Open',absence?phoneRota(i):rota(i)),phone:!!absence};break;
       // SW3-B-04 (maintenance home.py `returned`): a rota or amendment the approver returned, with who and why; Open lands on it
       // (its banner and the returned changes are there).
       case 'returned':{const id=String(x?.rota_id||i.rota_id||'');
-        row={tone:'warn',title:s(n,'Returned to you','Rotas returned to you'),action:'Open',go:()=>{if(id)ctx.setWorkspace(id);ctx.navigate('schedule');},
+        row={tone:'warn',title:s(n,'Returned to you','Rotas returned to you'),action:'Open',phone:!!absence,go:absence?phoneRota({ ...i,rota_id:id }):()=>{if(id)ctx.setWorkspace(id);ctx.navigate('schedule');},
           context:x?[x.rota_name,x.by,x.reason?`“${x.reason}”`:''].filter(Boolean).join(' · ')+(n>1?` · ${n-1} more`:''):named(i),
           renderContext:x?()=>joinNodes([x.rota_name,x.by||x.by_person_id?personRef(x.by_person_id,x.by,ctx.navigate):null,x.reason?`“${x.reason}”`:'',n>1?`${n-1} more`:'']):undefined};break;}
       // The server's link_target opens the single proposal or Rules filtered to waiting for approval (D-166).
@@ -530,6 +538,11 @@ export function needsOf(ctx:Context,hooks:HomeHooks,home:HomeData):Need[]{
       case 'in_review':row={tone:'info',title:'In review',...open('Open')};break;
       case 'rotations_soon':row={tone:'info',title:s(n,'Rotation changing','Rotations changing'),action:'Open',go:()=>ctx.navigate('programmes'),context:'Starts or ends in the next 2 weeks'};break;
       case 'self_approved':row={tone:'info',title:s(n,'Self-approved decision','Self-approved decisions'),action:'Open',go:hooks.selfApproved,phone:true,context:'In the last 30 days'};break;
+    }
+    if(row&&absence){
+      const render=row.renderContext;
+      row.context=[absence,row.context].filter(Boolean).join(' · ');
+      if(render)row.renderContext=()=>joinNodes([absence,render()]);
     }
     if(row)out.push({...row,count:n,key:i.key});  // an unknown key (an older client) is skipped
   }

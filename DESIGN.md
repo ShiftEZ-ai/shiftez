@@ -386,10 +386,11 @@ and a desktop window narrowed below it gets the same rule at once.
   every row whose target opens on a phone (`onPhone` in `home.ts`: requests, availability patterns, swaps and person
   facts to decide; a rota review; a rota to resubmit or an overlapping rota, opening its Schedule screen via
   `#schedule?rota=<rota>`; a reported absence or published-duty unavailability without an open amendment draft; a
-  draft's Fix list; self-approved decisions in their Home sheet; notices to acknowledge), then one quiet line naming
+  pending absence change on a published duty, including its review, return or publication step, and a
+  draft's Fix list, self-approved decisions in their Home sheet and notices to acknowledge), then one quiet line naming
   the rest, "1 more item needs a desktop: Rule change", with no button into the "Best on a desktop" wall. The
   remaining Needs you items stay desktop-only because their target screens are desktop-only: draft planning/editing
-  flows (`leave_conflicts`, open amendment drafts, `returned`, `ready_to_submit`, `to_publish`, auditor `in_review`),
+  flows (`leave_conflicts`, open amendment drafts, `ready_to_submit`, auditor `in_review`, and `returned` or `to_publish` without a pending absence),
   Rules (`rules`, `exceptions`), the operator People table (`no_eligibility`, `no_rank`), Configuration (`no_hours`),
   Programmes (`rotations_soon`) and System (`failed_notifications`, `failed_runs`, `feedback`) and Access
   (`support_requests`). The Rota card and New
@@ -1548,6 +1549,10 @@ and a desktop window narrowed below it gets the same rule at once.
 
 ## Changes to a published rota (approved mockups)
 
+- Home’s **Needs you** shows the local duty day for staged absences from today through the configured Home window.
+  Coordinators open the published session while a change is unsent or waiting. A return, stale review, actionable
+  review or approved change shows the day on its existing row. Publication or Undo clears the reminder.
+  A replacement counts only when it stages an absence.
 - A coordinator changes a published session from its panel: each person has one ⋯ menu (Replace…, Swap with another
   duty…, Mark absent, Move to another session…); the footer has Add a person and Close the session… (reason, approval
   choice, same-button armed "Confirm close?"). Closing has that one name everywhere: panel, change list ("Close") and

@@ -317,13 +317,16 @@ export function draftImpact(form:HTMLFormElement,ctx:Context,read:(comparingRefu
   // have moved on through that very save (api.ts mayLackOwnSave).
   let unanswered:{save:UnconfirmedSave;body:string}|undefined;
   const noteOutcome=(error:unknown,body:string)=>{
+    if(maybeSavedKind(error))mayBeStored=error;
     if(error instanceof UnconfirmedSave)unanswered={save:error,body};
   };
-  /** A save whose session was renewed meanwhile. Once sent, its answer was discarded with the session it belonged to, which
-   *  says nothing about the save itself. Still waiting behind another one, it was never sent: nothing was saved, unless an
-   *  earlier one from here has no answer yet. */
-  const afterRenewal=(error:unknown)=>!(error instanceof ApiError&&error.code==='SESSION_CHANGED')?error
-    :neverSent(error)&&!maybeSavedKind(unanswered?.save)?new Error(NOT_SENT):new ApiError('SAVE_UNCONFIRMED',UNCONFIRMED_MESSAGE,0);
+  /** Capture only whether an earlier save may have committed before this one queues. A reset forgets the receipt
+   *  keys and callbacks, and dropping a queued retry says nothing about the earlier sending. */
+  const renewalCheck=()=>{
+    const earlier=!!maybeSavedKind(mayBeStored);
+    return (error:unknown)=>!(error instanceof ApiError&&error.code==='SESSION_CHANGED')?error
+      :neverSent(error)&&!earlier?new Error(NOT_SENT):new ApiError('SAVE_UNCONFIRMED',UNCONFIRMED_MESSAGE,0);
+  };
   /** Edited since an unanswered save: its receipt says whether that one went through. Then nothing more is saved from here.
    *  The same values again need no question: they carry the same key, and the server answers them with that save. No receipt
    *  proves nothing, since the save may still be running. */
@@ -585,6 +588,7 @@ export function draftImpact(form:HTMLFormElement,ctx:Context,read:(comparingRefu
         throw new Error('');
       }
       if(session)retryAttempt={body:JSON.stringify(freshCmd),fingerprint:preview.source_fingerprint};
+      const afterRenewal=renewalCheck();
       return await ownErrors(()=>command(freshCmd.kind,freshCmd.payload,freshCmd.target_id??undefined,freshW.revision,preview.source_fingerprint,
         session?()=>submitted===edits&&session.valid()&&!session.behind():undefined))
         .catch(error=>{if(session)keepRecovery(error,submitted);else noteOutcome(error,JSON.stringify(freshCmd));throw afterRenewal(error);});
@@ -661,6 +665,7 @@ export function draftImpact(form:HTMLFormElement,ctx:Context,read:(comparingRefu
       retryAttempt={body:now,fingerprint:saveFingerprint};
       form.dispatchEvent(new CustomEvent('rota-form-sending',{detail:value}));
       const afterOwn=turn?()=>edits===submitted&&(!session||session.valid())&&turn.still():undefined;
+      const afterRenewal=renewalCheck();
       const reply:Row=await command(value.kind,value.payload,value.target_id??undefined,value.expected_revision??undefined,saveFingerprint,unchanged,afterOwn,turn?.wait).catch(async error=>{
         if(error instanceof ApiError&&error.code==='HELD_BACK')throw error;
         if(error instanceof ApiError&&error.status>0&&error.status<500){retryAttempt=null;recovery=undefined;}

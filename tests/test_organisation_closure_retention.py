@@ -268,7 +268,7 @@ def test_expiry_only_pass_skips_held_tenant_and_closes_no_organisation(h, isolat
         return org == orgs[1]
 
     monkeypatch.setattr(closure, '_retained_guard', lambda: check)
-    monkeypatch.setattr(closure, '_purge_bound', lambda *a, **kw: pytest.fail('purge disabled'))
+    monkeypatch.setattr(closure, 'purge_one', lambda *a, **kw: pytest.fail('purge disabled'))
     assert not closure.purge_due(engine, now=due, limit=1)
     assert seen == orgs[:1]
     assert closure.purge_due(engine, now=due, limit=1)
@@ -291,15 +291,15 @@ def test_budget_resumes_mid_tenant_even_when_each_operation_takes_a_whole_pass(h
     monkeypatch.setattr(closure, '_retained_guard', lambda: lambda *_: True)
 
     def operation(name):
-        def visit(_engine, org, *, now, deadline):
+        def visit(_engine, organisation_id, *, now, deadline):
             assert clock[0] < deadline
-            visits.append((org, name))
+            visits.append((organisation_id, name))
             clock[0] = deadline
             return False
 
         return visit
 
-    monkeypatch.setattr(closure, '_purge_bound', operation('purge'))
+    monkeypatch.setattr(closure, 'purge_one', operation('purge'))
     monkeypatch.setattr(closure, '_expire_retained', operation('expiry'))
     expected = [(org, action) for org in orgs for action in ('purge', 'expiry')]
     for count in range(1, len(expected) + 1):
@@ -313,10 +313,53 @@ def test_disabled_or_stopped_expiry_never_starts_a_scan(monkeypatch):
     monkeypatch.setattr(closure, '_retained_guard', lambda: False)
     assert not closure.purge_due(object())
     monkeypatch.setattr(closure, '_retained_guard', lambda: lambda *_: True)
-    assert not closure.purge_one(object())
+    assert not closure.purge_due(object(), one=True)
     assert not closure.purge_due(object(), limit=0)
     assert not closure.purge_due(object(), budget_seconds=0)
     assert not closure.purge_due(object(), stop=SimpleNamespace(asked=SimpleNamespace(is_set=lambda: True)))
+
+
+def test_missing_tenant_cannot_turn_a_direct_operation_into_a_scan(monkeypatch):
+    monkeypatch.setattr(closure, '_hold_guard', lambda: lambda *_: True)
+    monkeypatch.setattr(closure, '_retained_guard', lambda: lambda *_: True)
+    with pytest.raises(TypeError, match='organisation_id'):
+        closure.purge_one(object())
+    for missing in (None, ''):
+        assert not closure.purge_one(object(), organisation_id=missing)
+        assert not closure._expire_retained(object(), missing, now=m.now())
+
+
+def test_single_purge_scan_does_not_skip_a_stopped_workers_pending_expiry(h, monkeypatch):
+    from threading import Event
+
+    engine = h.app.state.engine
+    with transaction(engine, write=True) as db:
+        db.add(m.Organisation(name='Synthetic'))
+        db.flush()
+        first, second = db.scalars(select(m.Organisation.id).order_by(m.Organisation.id).limit(2))
+    stop, visits = SimpleNamespace(asked=Event()), []
+
+    def purge(_engine, *, organisation_id, now, deadline):
+        visits.append(('purge', organisation_id))
+        if len(visits) == 1:
+            stop.asked.set()
+        return True
+
+    def expire(_engine, org, *, now, deadline):
+        visits.append(('expiry', org))
+        return True
+
+    monkeypatch.setattr(closure, '_hold_guard', lambda: lambda *_: True)
+    monkeypatch.setattr(closure, '_retained_guard', lambda: lambda *_: True)
+    monkeypatch.setattr(closure, 'purge_one', purge)
+    monkeypatch.setattr(closure, '_expire_retained', expire)
+    assert closure.purge_due(engine, stop=stop)
+    assert visits == [('purge', first)]
+    assert closure.purge_due(engine, one=True)
+    assert closure.purge_due(engine, one=True)
+    assert visits == [('purge', first), ('purge', first), ('purge', second)]
+    assert closure.purge_due(engine, limit=1)
+    assert visits[3:] == [('expiry', first)]
 
 
 def test_guard_requires_exact_schema_and_literal_clearance(monkeypatch):

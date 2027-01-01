@@ -168,8 +168,10 @@ def _export_value(value):
 def _snapshot(db, organisation_id, moment):
     tables = {}
     for table in _tenant_tables(db):
-        secret = TENANCY_TABLES[table.name].secret_columns
-        columns = [col for col in table.c if col.name not in secret and not _hold_metadata(col.name)]
+        policy = TENANCY_TABLES[table.name]
+        if policy.exclude_from_closure_export:
+            continue
+        columns = [col for col in table.c if col.name not in policy.secret_columns and not _hold_metadata(col.name)]
         query = select(*columns).where(_predicate(table, organisation_id)).order_by(*table.primary_key)
         records = [{k: _export_value(v) for k, v in row.items()} for row in db.execute(query).mappings()]
         if records:
@@ -264,9 +266,10 @@ def _block(db, row, reason):
     return False
 
 
-def _purge_bound(engine, organisation_id, *, now, deadline=None):
-    if not callable(_hold_guard()):
+def purge_one(engine, *, organisation_id, now=None, deadline=None):
+    if not organisation_id or not callable(_hold_guard()):
         return False
+    now = now or m.now()
     bound = organisation_engine(engine, organisation_id)
     revision = None
     try:
@@ -379,7 +382,7 @@ def _require_replacement(db, actor, row, action):
 
 
 def _expire_retained(engine, organisation_id, *, now, deadline=None):
-    if not callable(_retained_guard()):
+    if not organisation_id or not callable(_retained_guard()):
         return False
     bound = organisation_engine(engine, organisation_id)
     with transaction(bound, write=True, deadline=deadline, context={'operation': 'organisation_closure.retention_expiry'}) as db:
@@ -396,12 +399,6 @@ def _expire_retained(engine, organisation_id, *, now, deadline=None):
         row.revision += 1
         _event(db, row, 'export_expired', **evidence)
         return True
-
-
-def purge_one(engine, *, organisation_id=None, now=None):
-    if organisation_id is None:
-        return purge_due(engine, now=now, one=True)
-    return _purge_bound(engine, organisation_id, now=now or m.now())
 
 
 def purge_due(engine, *, stop=None, now=None, one=False, limit=20, budget_seconds=2):
@@ -430,7 +427,7 @@ def purge_due(engine, *, stop=None, now=None, one=False, limit=20, budget_second
         # for this tenant when purge consistently consumes the remaining budget.
         if purge and not (resume_expiry and organisation_id == after):
             positions[engine] = (organisation_id, expire, 0)
-            if _purge_bound(engine, organisation_id, now=moment, deadline=deadline):
+            if purge_one(engine, organisation_id=organisation_id, now=moment, deadline=deadline):
                 if one:
                     return True
                 worked = True

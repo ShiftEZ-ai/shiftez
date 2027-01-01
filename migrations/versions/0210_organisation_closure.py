@@ -3,7 +3,7 @@ from alembic import op
 import sqlalchemy as sa
 
 revision = '0210_organisation_closure'
-down_revision = '0198_audit_envelope'
+down_revision = '0199_hierarchical_settings'
 branch_labels = depends_on = None
 SAFETY_CLASS = 'destructive'
 

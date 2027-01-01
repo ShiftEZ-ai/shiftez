@@ -1,7 +1,9 @@
 """Organisation closure export, cancellation, retention and purge invariants."""
 import hashlib
+import json
 from datetime import UTC, date, datetime, timedelta
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 from sqlalchemy import select
@@ -30,18 +32,36 @@ def cleared(monkeypatch, writers_ready):
     monkeypatch.setattr(organisation_closure, '_hold_guard', lambda: guard)
 
 
-def test_export_omits_nested_credentials_and_hold_metadata():
+def test_snapshot_omits_oauth_flows_and_nested_secrets_without_changing_purge_scope():
     data = {'people': [{'id': 'synthetic', 'legalHoldReason': 'private', 'access_token': 'private',
                         'legal_hold': {'set_by': 'private'}, 'one_time_link': 'private', 'clientSecret': 'private'}]}
-    assert organisation_closure._export_value(data) == {'people': [{'id': 'synthetic'}]}
+    original = json.dumps(data)
+    rows = {'jobs': [{'input_snapshot': data}], 'audit_events': [{'detail': data}]}
+    reads, db, org = [], Mock(), m.uid()
+
+    def execute(query):
+        name = query.get_final_froms()[0].name
+        reads.append(name)
+        records = [{'id': 'flow'}] if name == 'mailbox_oauth_flows' else rows.get(name, [])
+        return SimpleNamespace(mappings=lambda: records,
+                               all=lambda: [('flow',)] if name == 'mailbox_oauth_flows' else [])
+
+    db.execute.side_effect = execute
+    _, encoded = organisation_closure._snapshot(db, org, m.now())
+    assert 'mailbox_oauth_flows' not in reads and b'mailbox_oauth_flows' not in encoded
+    clean = {'people': [{'id': 'synthetic'}]}
+    payload = json.loads(encoded)
+    assert payload['tables'] == {'jobs': [{'input_snapshot': clean}], 'audit_events': [{'detail': clean}]}
+    assert payload['inventory'] == [{'table': name, 'rows': 1} for name in sorted(rows)]
+    assert json.dumps(data) == original
+    assert organisation_closure._scope(db, org) == {'mailbox_oauth_flows': {('flow',)}}
 
 
 def test_disabled_closure_does_no_io_even_from_direct_helpers():
     engine, now, org = object(), m.now(), m.uid()
     assert not organisation_closure.purge_due(engine)
-    assert not purge_one(engine)
+    assert not organisation_closure.purge_due(engine, one=True)
     assert not purge_one(engine, organisation_id=org)
-    assert not organisation_closure._purge_bound(engine, org, now=now)
     assert not organisation_closure._expire_retained(engine, org, now=now)
     with pytest.raises(PurgeIncomplete):
         organisation_closure._delete_owned_rows(object(), org, {'people': {('synthetic',)}})
@@ -150,8 +170,8 @@ def test_closure_requires_export_can_be_cancelled_and_purges_only_one_tenant(h, 
         db.scalar(query).purge_at = m.now() - timedelta(seconds=1)
     # Immutable audit/history rows make this tenant ineligible for destructive completion. The worker must roll back
     # the partial delete and leave an explicit blocked state instead of claiming the purge succeeded.
-    assert not purge_one(h.app.state.engine)
-    assert not purge_one(h.app.state.engine)
+    assert not purge_one(h.app.state.engine, organisation_id=h.seed['organisation_id'])
+    assert not purge_one(h.app.state.engine, organisation_id=h.seed['organisation_id'])
     with transaction(h.app.state.engine) as db:
         closure = db.scalar(query)
         assert closure.state == 'blocked' and closure.purged_at is None
@@ -179,7 +199,7 @@ def test_closure_rolls_back_and_blocks_when_deletion_fails(h, monkeypatch, clear
         raise failure
 
     monkeypatch.setattr(organisation_closure, '_delete_owned_rows', fail)
-    assert not purge_one(h.app.state.engine)
+    assert not purge_one(h.app.state.engine, organisation_id=h.seed['organisation_id'])
     with transaction(h.app.state.engine) as db:
         closure = db.scalar(query)
         assert db.scalar(select(m.OrganisationClosureEvent.detail).where(
@@ -367,7 +387,8 @@ def test_stale_export_refresh_then_purge_and_expiry(h, isolated_closure, cleared
         return False if db in fenced else verdict
 
     monkeypatch.setattr(organisation_closure, '_retained_guard', lambda: retained)
-    for verdict in (None, False, 1):
+    for result in (None, False, 1):
+        verdict = result
         assert not organisation_closure._expire_retained(engine, org, now=later)
     verdict = True
     with monkeypatch.context() as mixed:
@@ -426,13 +447,13 @@ def test_housekeeping_resumes_after_budget_and_cools_down(h, cleared, monkeypatc
     clock = [organisation_closure.time.monotonic()]
     monkeypatch.setattr(organisation_closure, 'time', SimpleNamespace(monotonic=lambda: clock[0]))
 
-    def visit(_engine, org, *, now, deadline):
+    def visit(_engine, *, organisation_id, now, deadline):
         assert deadline > clock[0]
-        visited.append(org)
+        visited.append(organisation_id)
         clock[0] += 1
         return False
 
-    monkeypatch.setattr(organisation_closure, '_purge_bound', visit)
+    monkeypatch.setattr(organisation_closure, 'purge_one', visit)
     monkeypatch.setattr(organisation_closure, '_expire_retained', lambda *a, **kw: False)
     organisation_closure.purge_due(engine, budget_seconds=1)
     assert visited == expected[:1]

@@ -37,7 +37,8 @@ _KINDS = {
     'billing.details': ('billing detail', 'billing details', 'organisation', 'warn', 'save'),
     'organisation.payment': ('payment', 'payments', 'organisation', 'warn', 'record'),
     'billing.provider': ('payment provider', 'payment providers', 'system', 'warn', 'save'),
-    'billing.subscription': ('subscription', 'subscriptions', 'organisation', 'warn', 'end resume'),
+    'billing.subscription': ('subscription', 'subscriptions', 'organisation', 'warn', 'end resume transition'),
+    'billing.dunning': ('dunning schedule', 'dunning schedules', 'organisation', 'warn', 'schedule.save'),
     'branding': ('application branding', 'application branding', 'organisation', 'warn', 'update undo image_upload'),
     'membership': ('rank', 'ranks', 'config', 'warn', 'create end update_dates undo_create bulk_create withdraw restore'),
     'programme_membership': ('programme membership', 'programme memberships', 'config', 'warn', 'withdraw restore'),
@@ -157,7 +158,7 @@ _VERBS = {
     'merge': 'merged', 'change': 'changed', 'changes': 'changed', 'submit': 'submitted',
     'adopt': 'adopted', 'resync': 'proposed a re-sync for',
     'withdraw': 'withdrew', 'provider': 'changed', 'system': 'updated', 'subscribe': 'subscribed',
-    'unsubscribe': 'unsubscribed', 'rotate': 'rotated', 'resume': 'resumed',
+    'unsubscribe': 'unsubscribed', 'rotate': 'rotated', 'resume': 'resumed', 'transition': 'transitioned',
 }
 AUDIT_ACTION_CATALOGUE = {
     f'{head}.{action}': {'noun': noun, 'plural': plural, 'group': group, 'colour': colour,

@@ -431,7 +431,8 @@ def _(h, kind):
     return Change('operator', {'reason': REASON}, saved, allowed=OPERATOR)
 
 
-@case('billing.plan.save', 'billing.plan.choose', 'billing.subscription.end', 'billing.subscription.resume')
+@case('billing.plan.save', 'billing.plan.choose', 'billing.subscription.end', 'billing.subscription.resume',
+      'billing.subscription.transition', 'billing.dunning.schedule.save')
 def _(h, kind):
     from .test_billing_plans import ready
     ready(h)
@@ -445,6 +446,14 @@ def _(h, kind):
     if kind == 'billing.plan.choose':
         return Change('billing', choice, plan)
     row = h.command('billing', 'billing.plan.choose', choice, plan['id'], plan['revision'])['subscription']
+    if kind == 'billing.subscription.transition':
+        return Change('operator', {'to_state': 'past_due', 'transition_key': 'synthetic-sweep-transition',
+                                   'reason': REASON}, row)
+    if kind == 'billing.dunning.schedule.save':
+        saved = h.command('operator', kind, {'name': 'Synthetic reminder', 'delay_seconds': 3600,
+                                             'target_state': 'past_due', 'channel': 'in_app'})['schedule']
+        return Change('operator', {'name': 'Synthetic reminder', 'delay_seconds': 7200,
+                                   'target_state': 'restricted', 'channel': 'in_app'}, saved)
     if kind == 'billing.subscription.resume':
         row = h.command('billing', 'billing.subscription.end', {'reason': REASON}, row['id'], row['revision'])['subscription']
     return Change('billing', {'reason': REASON}, row)

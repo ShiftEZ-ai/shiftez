@@ -12,6 +12,15 @@ from . import audiences, duty_reminders, event_delivery, former_staff, published
 from .common import expected
 
 
+def dunning_visibility(actor):
+    from .subscription_lifecycle import current_occurrence
+    ordinary = m.Outbox.kind != "subscription_dunning"
+    if s.BILLING_ROLE not in (getattr(actor, "roles", None) or ()):
+        return ordinary
+    return ordinary | current_occurrence(actor.organisation_id,
+        m.Outbox.payload["subscription_id"].as_string(), m.Outbox.payload["dunning_sequence"].as_integer())
+
+
 def _scope(db, actor):
     from .notification_audience import notice_sources, source_visibility, valid_notice_source
     content_id = m.Outbox.payload["content_id"].as_string()
@@ -35,6 +44,7 @@ def _scope(db, actor):
         ((m.Outbox.kind != "event") & occurrence_id.is_(None))
             | source_visibility(db, actor, m.EventOccurrence, occurrence_id),
         (m.Outbox.kind != duty_reminders.KIND) | own_reminder,
+        dunning_visibility(actor),
         *coordinator_only)
 
 

@@ -89,6 +89,12 @@ def test_a_trial_ends_on_its_day_without_becoming_a_paid_plan(h):
     shift_dates(h, 13)
     assert h.get("billing", "/api/billing")["status"] == "trial"
     shift_dates(h, 1)
+    from apps.api.services import subscription_lifecycle as lifecycle
+    with transaction(h.app.state.engine, write=True) as db:
+        org = h.seed["organisation_id"]
+        lifecycle.configure_schedule(db, org, name="Immediate suspension", delay_seconds=0, target_state="suspended")
+        assert lifecycle.process_due(db, organisation_id=org) == 0
+        assert lifecycle.state(db, org) == "trial_ended"
     seen = h.get("billing", "/api/billing")
     assert seen["status"] == "trial_ended" and seen["subscription"]["period_starts_on"] is None
     assert not seen["trial_available"]
@@ -99,6 +105,8 @@ def test_a_trial_ends_on_its_day_without_becoming_a_paid_plan(h):
     # Everything already there keeps working: a rota is still written.
     h.shift(h.workspace())
     assert choose(h, plan)["status"] == "active"
+    with transaction(h.app.state.engine) as db:
+        assert lifecycle.state(db, org) == "active" and db.scalar(select(m.BillingInvoice.id)) is not None
     add_person(h, "Fictional colleague on the plan")
 
 

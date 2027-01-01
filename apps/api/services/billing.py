@@ -107,7 +107,28 @@ def catalogue(db, actor):
 
 
 def command(db, actor, command, settings):
-    from . import checkouts, invoices
+    from . import checkouts, invoices, subscription_lifecycle
+    if command.kind == 'billing.subscription.transition':
+        require_permission(actor, 'billing.plans')
+        payload = command.payload
+        item = subscription_lifecycle.transition(
+            db, actor.organisation_id, payload.get('to_state'), payload.get('transition_key'),
+            reason=payload.get('reason', ''), actor_id=actor.identity_id,
+            source_sequence=payload.get('source_sequence'),
+            target_id=command.target_id, expected_revision=command.expected_revision)
+        return {'transition': subscription_lifecycle.transition_result(item),
+                'state': item.to_state}
+    if command.kind == 'billing.dunning.schedule.save':
+        require_permission(actor, 'billing.plans')
+        payload = command.payload
+        row = subscription_lifecycle.configure_schedule(
+            db, actor.organisation_id, name=payload.get('name', ''),
+            delay_seconds=payload.get('delay_seconds'), target_state=payload.get('target_state', 'past_due'),
+            channel=payload.get('channel', 'in_app'), enabled=payload.get('enabled', True),
+            expected_revision=command.expected_revision, target_id=command.target_id)
+        return {'schedule': {'id': row.id, 'name': row.name, 'delay_seconds': row.delay_seconds,
+                             'target_state': row.target_state, 'channel': row.channel, 'enabled': row.enabled,
+                             'revision': row.revision}}
     if command.kind == 'billing.provider.save':
         return checkouts.save_provider(db, actor, command, settings)
     if command.kind.startswith(('billing.settings.', 'billing.details.')):
@@ -118,6 +139,8 @@ def command(db, actor, command, settings):
     day = local_today(db, actor.department_id)
     row = _subscription(db, actor.organisation_id, lock=True)
     if command.kind == 'billing.plan.choose':
+        # Changing terms is not proof of payment. Check the locked row before issuing invoices.
+        subscription_lifecycle.require_plan_change(db, row)
         invoices.issue_due(db, actor.organisation_id, day)  # what the old plan still owes, before its dates are gone
         row, reason = _choose(db, actor, command, row, day)
         invoices.issue_due(db, actor.organisation_id, day)
@@ -171,7 +194,7 @@ def _save_plan(db, actor, command):
 
 
 def _choose(db, actor, command, row, day):
-    from . import invoices
+    from . import invoices, subscription_lifecycle
     value = s.PlanChoiceInput.model_validate(command.payload)
     plan = db.get(m.BillingPlan, command.target_id) if command.target_id else None
     require(plan is not None and plan.available, 'PLAN_UNAVAILABLE', 'This plan can no longer be chosen', 409)
@@ -199,8 +222,14 @@ def _choose(db, actor, command, row, day):
                 f"{plan.name} allows {limit} {label.lower()} and the organisation has {used}", 409)
     if row is None:
         row = m.OrganisationSubscription(organisation_id=actor.organisation_id, started_on=day,
+            lifecycle_state='trialing' if value.trial else 'active', lifecycle_changed_at=m.now(),
             trial_ends_on=day + timedelta(days=plan.trial_days) if value.trial else None)
         db.add(row)
+        subscription_lifecycle.invalidate_cache(db, actor.organisation_id)
+    elif not value.trial and subscription_lifecycle.effective_state(row) in {'trialing', 'trial_ended'}:
+        subscription_lifecycle.transition(db, actor.organisation_id, 'active',
+                                          f"plan-choice:{row.id}:{row.revision}", reason=value.reason,
+                                          actor_id=actor.identity_id)
     else:
         row.revision += 1
     row.plan_id, row.terms = plan.id, terms

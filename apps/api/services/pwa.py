@@ -572,6 +572,8 @@ def alert_words(db, policy_value, detail, event_id, source, identity, note):
 
 
 def queue_for_event(db, event):
+    if event.kind == 'subscription_dunning':
+        return 0
     value, policy_row = policy(db, event.department_id)
     if not value['push_enabled'] or not system(db)[0].enabled or not push_enabled_at_enqueue(db, event):
         return 0
@@ -859,6 +861,10 @@ def notification_reaches(db, note, *, viewer=None):
     from .notification_audience import filter_recipients
     from . import duty_reminders, published_cover_alerts
     roles = current_roles(db, identity.id, source.department_id)
+    if source.kind == 'subscription_dunning':
+        from .subscription_lifecycle import reminder_current
+        return (identity.id in source.payload.get('recipient_ids', ()) and s.BILLING_ROLE in roles
+                and reminder_current(db, source))
     if source.kind == duty_reminders.KIND:
         if identity.id != source.payload['recipient_id'] or 'staff' not in roles:
             return False

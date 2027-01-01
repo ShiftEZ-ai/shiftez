@@ -37,7 +37,8 @@ COMMAND_PERMISSIONS = {
     "department.create": "department.create",
     "branding.update": "branding.configure",
     "branding.undo": "branding.configure",
-    **dict.fromkeys(("billing.plan.save", "billing.settings.save", "billing.provider.save"), "billing.plans"),
+    **dict.fromkeys(("billing.plan.save", "billing.settings.save", "billing.provider.save",
+                     "billing.subscription.transition", "billing.dunning.schedule.save"), "billing.plans"),
     "billing.details.save": "billing.manage",
     **dict.fromkeys(("billing.plan.choose", "billing.subscription.end", "billing.subscription.resume"), "billing.manage"),
     **{kind: kind for kind in s.BULK_ITEM_KINDS},
@@ -216,6 +217,8 @@ def require_workspace_command(db, actor, command):
 
 def dispatch(db, actor, command, settings, *, github_check=None, github_export=None):
     db.info['_draft_edit_action'] = command.kind
+    from .services import subscription_lifecycle
+    subscription_lifecycle.enforce_write(db, actor, command.kind)
     require_workspace_command(db, actor, command)
     if command.kind == "department.create":
         from .services import departments
@@ -1479,7 +1482,7 @@ def _execute(engine, settings, token, csrf, idempotency_key, command, correlatio
         if command.kind == 'department.create':
             made = result['department']
         if command.kind.startswith('billing.'):
-            made = result.get('record') or result['subscription']
+            made = result.get('record') or result.get('subscription') or result.get('transition') or result.get('schedule') or {}
         if command.kind.startswith('planning.settings') or command.kind == 'department.leave_balance_settings':
             made = {'id': actor.department_id}
         listed = command.payload.get("catalogue")

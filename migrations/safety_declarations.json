@@ -911,5 +911,10 @@
     "class": "destructive",
     "sha256": "7e136286fe541624e7b1629a6c38c250474e6e8ecad2cbaaf0637a6f9b1616e9",
     "review": "Adds separate empty installation and tenant settings tables with forced row security. A unique index on organisation and floor id supports the composite tenant foreign key. Existing rows are unchanged. Forward recovery retains both tables and the index."
+  },
+  "0208_subscription_lifecycle": {
+    "class": "additive",
+    "sha256": "6e02e458c6237781c71967872d28dc0412767252e70518f0bdeb9ca41046d26b",
+    "review": "Adds nullable/defaulted lifecycle columns to organisation_subscriptions and creates three empty tenant-owned tables with PostgreSQL row-level security. Preserves all existing rows and is forward-only."
   }
 }

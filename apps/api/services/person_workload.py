@@ -850,6 +850,6 @@ def read(db, actor, person_id, on: date | None = None, workspace_id=None, *, per
                      'Rota adjustments and target overrides apply only to the rota comparison. '
                      'Limit windows count reserved duty time, and external commitments where a limit does not depend on the kind of work.',
             'rule_basis': 'captured_rota_quotas' if chosen else 'current_rules', 'unsupported_metrics': ['nights'],
-            'workspace': ({'id': workspace.id, 'name': neutral_rota_name(workspace.name), 'status': workspace.status,
+            'workspace': ({'id': workspace.id, 'name': neutral_rota_name(db, workspace), 'status': workspace.status,
                            'starts_on': workspace.starts_on.isoformat(), 'ends_on': (hi if chosen else until(rota)).isoformat()}
                           if workspace else None), 'periods': result}

@@ -216,17 +216,23 @@ def _rows(db, actor, *filters, limit=100, offset=0, scope=None):
         for item in actionable:
             item['replace_action'] = actions.get(item['link'].get('request_id'))
     # Titles stored before SW3-C-07 named both swappers for every recipient; the swap row says who may keep them.
-    from .common import SWAP_SUFFIX, may_name_swap, neutral_notification_title
+    from .common import SWAP_SUFFIX, may_name_swap, neutral_notification_title, neutral_rota_names
     named = [item for item in result if item["kind"] == "publication" and SWAP_SUFFIX in (item["title"] or "")]
     ids = {item["link"].get("publication_id") for item in named} - {None}
-    swappers = {pid: {a, b} for pid, a, b in db.execute(
-        select(m.Publication.id, m.SwapRequest.proposer_person_id, m.SwapRequest.recipient_person_id)
-        .join(m.SwapRequest, m.SwapRequest.workspace_id == m.Publication.workspace_id).where(m.Publication.id.in_(ids)))} if ids else {}
+    sources = db.execute(select(m.Publication.id, m.Workspace.id, m.Workspace.name,
+        m.SwapRequest.proposer_person_id, m.SwapRequest.recipient_person_id)
+        .select_from(m.Publication)
+        .join(m.Workspace, (m.Workspace.id == m.Publication.workspace_id) & (m.Workspace.department_id == m.Publication.department_id))
+        .outerjoin(m.SwapRequest, (m.SwapRequest.workspace_id == m.Workspace.id) & (m.SwapRequest.department_id == m.Workspace.department_id))
+        .where(m.Publication.id.in_(ids), m.Publication.department_id == actor.department_id)).all() if ids else []
+    swappers = {pid: {a, b} for pid, _, _, a, b in sources if a}
+    names = neutral_rota_names(db, {wid: name for _, wid, name, _, _ in sources})
+    own = {pid: names[wid] for pid, wid, *_ in sources}
     left = former_staff.left(db, set().union(*swappers.values()) - {None}) if swappers else {}
     for item in named:
         pair = swappers.get(item["link"].get("publication_id"), set())
         if pair & left.keys() or not may_name_swap(actor.roles, actor.person_id, pair):
-            item["title"] = neutral_notification_title(item["title"])
+            item["title"] = neutral_notification_title(item["title"], own.get(item["link"].get("publication_id")))
     return result
 
 

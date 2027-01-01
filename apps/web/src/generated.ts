@@ -5584,6 +5584,26 @@ export type ProposalReconciliation = {
   "population_people"?: Array<string> | null;
 };
 
+export type PublicStatus = {
+  "status": "operational" | "outage" | "unknown";
+  "observed_at": string;
+  "components": Array<PublicStatusComponent>;
+  "notices": Array<PublicStatusNotice>;
+};
+
+export type PublicStatusComponent = {
+  "name": "api" | "database" | "worker";
+  "status": "operational" | "outage" | "unknown";
+};
+
+export type PublicStatusNotice = {
+  "kind": "incident" | "maintenance";
+  "component": "api" | "database" | "worker";
+  "state": "investigating" | "identified" | "monitoring" | "resolved" | "scheduled" | "in_progress" | "completed";
+  "starts_at": string;
+  "ends_at"?: string | null;
+};
+
 export type PublicationAudiencePreview = {
   "workspace_id": string;
   "kind"?: "publication";
@@ -8518,6 +8538,65 @@ export type StaffingSupervisorChoice = {
   "supervisor_person_id": string;
   "display_name": string;
   "proposal": ParticipantInput;
+};
+
+export type StatusIntakeCreate = {
+  "kind": "support" | "incident";
+  "area": "sign_in" | "schedule" | "requests" | "notifications" | "calendar" | "other";
+  "symptom": "unavailable" | "slow" | "error" | "missing_update" | "help";
+};
+
+export type StatusIntakeCreated = {
+  "id": string;
+  "received_at": string;
+};
+
+export type StatusIntakeEntry = {
+  "id": string;
+  "received_at": string;
+  "kind": "support" | "incident";
+  "area": "sign_in" | "schedule" | "requests" | "notifications" | "calendar" | "other";
+  "symptom": "unavailable" | "slow" | "error" | "missing_update" | "help";
+};
+
+export type StatusIntakeList = {
+  "intakes": Array<StatusIntakeEntry>;
+};
+
+export type StatusNoticeCreate = {
+  "kind": "incident" | "maintenance";
+  "component": "api" | "database" | "worker";
+  "state": "investigating" | "identified" | "monitoring" | "resolved" | "scheduled" | "in_progress" | "completed";
+  "starts_at": string;
+  "ends_at"?: string | null;
+  "approved"?: boolean;
+};
+
+export type StatusNoticeEntry = {
+  "kind": "incident" | "maintenance";
+  "component": "api" | "database" | "worker";
+  "state": "investigating" | "identified" | "monitoring" | "resolved" | "scheduled" | "in_progress" | "completed";
+  "starts_at": string;
+  "ends_at"?: string | null;
+  "approved"?: boolean;
+  "id": string;
+  "revision": number;
+  "created_at": string;
+  "updated_at": string;
+};
+
+export type StatusNoticeList = {
+  "notices": Array<StatusNoticeEntry>;
+};
+
+export type StatusNoticeUpdate = {
+  "kind": "incident" | "maintenance";
+  "component": "api" | "database" | "worker";
+  "state": "investigating" | "identified" | "monitoring" | "resolved" | "scheduled" | "in_progress" | "completed";
+  "starts_at": string;
+  "ends_at"?: string | null;
+  "approved"?: boolean;
+  "expected_revision": number;
 };
 
 export type StrengthMultipliers = {

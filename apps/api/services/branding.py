@@ -15,6 +15,7 @@ from apps.api.errors import Problem, require
 from apps.api.serialization import record
 from apps.api.schema import require_current_schema
 from .access import may_change_shared_settings, shared_settings_role
+from .audit_log import record_event
 from .common import expected, history
 MAX_FILE_BYTES = s.BRANDING_IMAGE_LIMITS['file_bytes']
 MAX_IMAGE_PIXELS = s.BRANDING_IMAGE_LIMITS['image_pixels']
@@ -165,9 +166,8 @@ def store_image(db, actor, content, correlation_id):
         row = m.BrandingImage(content=content, sha256=sha)
         db.add(row)
         db.flush()
-        db.add(m.AuditEvent(department_id=actor.department_id, actor_id=actor.identity_id,
-            action='branding.image_upload', target_id=row.id, reason='Upload a branding image',
-            detail={'sha256': sha}, correlation_id=correlation_id))
+        record_event(db, actor, 'branding.image_upload', target_id=row.id, reason='Upload a branding image',
+                     detail={'sha256': sha}, correlation_id=correlation_id)
     return {'image_id': row.id, 'url': image_url(row.id), 'sha256': row.sha256}
 
 

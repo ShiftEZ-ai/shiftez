@@ -19,7 +19,8 @@ const moduleFiles = process.argv.includes('--module-files');
 const assets = path.join(dist, 'assets');
 // The page's script, and the app it opens.
 const entries = ['start.js', 'app.js'];
-const common = {bundle: true, minify: true, logLevel: 'warning', absWorkingDir: compiled, outdir: assets};
+// Keep the Lucide notice beside the icon paths in both the app and the saved page, without a separate comment line.
+const common = {bundle: true, minify: true, legalComments: 'inline', logLevel: 'warning', absWorkingDir: compiled, outdir: assets};
 
 /** Every module's exports: [["dom", ["el", …]], …]. A name two modules share is told apart by its module. */
 async function exportsByModule() {

@@ -190,6 +190,18 @@ def test_the_shipped_bundle_is_a_few_minified_files_each_compressed_twice():
     assert json.loads(decoded.stdout) == []
 
 
+def test_app_and_saved_schedule_keep_the_icon_attribution_inline():
+    dist = ROOT / 'apps/web/dist'
+    bundle = bundle_directory(dist)
+    notice = (ROOT / 'apps/web/src/icons.ts').read_bytes().splitlines()[0]
+    assert notice.startswith(b'/*!') and b'LICENSE-lucide.txt' in notice
+    app = ['app.js', *module_names(dist, entry='app.js')]
+    for names in (app, ['schedule_page.js']):
+        scripts = [(bundle / name).read_bytes() for name in names]
+        assert sum(script.count(notice) for script in scripts) == 1, names
+        assert any(re.search(re.escape(notice) + rb'\S', script) for script in scripts), names
+
+
 def test_browser_probes_never_import_an_unversioned_module():
     sources = [*(ROOT / 'tests').glob('test_browser*.py'), ROOT / 'tests/collection_fixture.py']
     assert not [p.name for p in sources if re.search(r"\bimport\(['\"]/assets/", p.read_text())]

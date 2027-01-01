@@ -513,12 +513,20 @@ def fills_lead_place(data, shift, participant, *, overlap_pairs=None):
 
 def available_lead(data, duty, participant, a, b, *, overlap_pairs=None):
     """Apply the canonical available-coverage population to one named attendee."""
-    from .validation import coverage_eligible, effective_type_definition
+    from .validation import booked_duty, coverage_eligible, effective_type_definition
     reason = participant.get('override_reason')
     if overlap_pairs is not None and (duty.get('id'), participant.get('person_id')) in overlap_pairs:
         reason = None
-    return coverage_eligible(data, duty, effective_type_definition(data, duty), participant['person_id'], a, b,
+    booked = booked_duty(duty, participant)
+    return coverage_eligible(data, booked, effective_type_definition(data, duty), participant['person_id'], a, b,
                              override_reason=reason)
+
+
+def _present_throughout(participant, a, b):
+    try:
+        return any(lo <= a and b <= hi for lo, hi in presence_intervals(participant))
+    except ValueError:
+        return False
 
 
 def shared_lead_countable(data, duty, participant, requirement, a, b, *, overlap_pairs=None):
@@ -529,11 +537,7 @@ def shared_lead_countable(data, duty, participant, requirement, a, b, *, overlap
     leaves factual named-lead counting for maximum limits to its callers.
     """
     a, b = aware(a), aware(b)
-    try:
-        present = any(lo <= a and b <= hi for lo, hi in presence_intervals(participant))
-    except ValueError:
-        return False
-    if not present:
+    if not _present_throughout(participant, a, b):
         return False
     if not available_lead(data, duty, participant, a, b, overlap_pairs=overlap_pairs):
         return False
@@ -542,7 +546,7 @@ def shared_lead_countable(data, duty, participant, requirement, a, b, *, overlap
     return requirement.get('continuity') != 'whole_duty' or covers_required(data, participant, duty)
 
 
-def _tier_windows(data, shift, requirement, a, b):
+def tier_windows(data, shift, requirement, a, b):
     """A whole-duty tier must hold across every active interval of this line."""
     if requirement['continuity'] != 'whole_duty':
         return [(a, b)]
@@ -551,21 +555,26 @@ def _tier_windows(data, shift, requirement, a, b):
             if requirement_key(r) == key]
 
 
+def available_throughout(data, shift, participant, windows, *, overlap_pairs):
+    """Check one booking against every window of the same lead requirement."""
+    return all(available_lead(data, shift, participant, lo, hi, overlap_pairs=overlap_pairs)
+               for lo, hi in windows)
+
+
 def _candidate_groups(data, shift, requirement, candidates, a, b, *, overlap_pairs=None, tiers_only=False):
     """Partition qualified candidates by their first matching group, in rule order."""
     order = requirement.get('selection_order', ())
     if not order:
         return []
-    windows = _tier_windows(data, shift, requirement, a, b)
+    windows = tier_windows(data, shift, requirement, a, b)
     if not windows:
         return [set() for _ in order]
     if requirement['continuity'] == 'whole_duty' and not tiers_only:
         overlap_pairs = _double_booked(data) if overlap_pairs is None else overlap_pairs
-        participants = {p['person_id']: p for p in shift.get('participants', ())}
-        candidates = [pid for pid in candidates if all(
-            available_lead(data, shift, participants.get(pid) or {'person_id': pid}, lo, hi,
-                           overlap_pairs=overlap_pairs)
-            for lo, hi in windows)]
+        bookings = {p['person_id']: p for p in shift.get('participants', ())}
+        candidates = [pid for pid in candidates if available_throughout(
+            data, shift, bookings.get(pid) or {'person_id': pid, 'overtime': shift.get('overtime')},
+            windows, overlap_pairs=overlap_pairs)]
     scope_data = safety_scope_inputs(data, requirement)
     return partition_priority_tiers(scope_data, order, candidates, shift=shift, windows=windows)
 
@@ -1051,7 +1060,27 @@ def lead_order_boundaries(data, shift, *, boundary_inputs=None):
     return tuple(sorted(coverage_boundaries(data, shift, shift['start'], shift['end'], inputs=boundary_inputs)))
 
 
-def _duty_lead_order(data, shift, boundaries):
+def _ordered_nominees(data, shift, a, b, pool, participants):
+    """Check expired bookings against the order without admitting them to any tier.
+
+    Absence alone removes coverage, but does not invalidate a qualified lead mark.
+    """
+    from .validation import booked_duty, effective_type_definition, qualified as duty_qualified
+    nominees = set()
+    definition = None
+    for person in participants:
+        pid = person['person_id']
+        if pid in pool:
+            nominees.add(pid)
+        elif _present_throughout(person, a, b):
+            if definition is None:
+                definition = effective_type_definition(data, shift)
+            if not duty_qualified(data, pid, booked_duty(shift, person), definition, a, b):
+                nominees.add(pid)
+    return nominees
+
+
+def _duty_lead_order(data, shift, boundaries, *, check_nominations=False):
     from .validation import rule_coverage_people
     for a, b in zip(boundaries, boundaries[1:]):
         lead = summary(data, shift, a, b)
@@ -1059,6 +1088,9 @@ def _duty_lead_order(data, shift, boundaries):
         pool, orders = lead_order(data, shift, a, b,
                                   rule_coverage_people(data, shift, a, b, overlap_pairs=overlap_pairs), lead,
                                   overlap_pairs=overlap_pairs)
+        # Candidate comparisons can contain placeholders whose booking mode is undecided.
+        if orders and check_nominations:
+            pool = _ordered_nominees(data, shift, a, b, pool, shift['participants'])
         for requirement, groups in orders:
             yield a, b, requirement, pool, groups
 
@@ -1082,9 +1114,9 @@ def ordered_group_memberships(data, shift):
 
 
 def outside_selected_group(data, shift, *, boundary_inputs):
-    """Eligible people whose lead flag would violate an ordered line on at least one interval."""
+    """People whose lead flag would violate an ordered line on at least one interval."""
     boundaries = lead_order_boundaries(data, shift, boundary_inputs=boundary_inputs)
-    return {pid for _, _, _, pool, groups in _duty_lead_order(data, shift, boundaries)
+    return {pid for _, _, _, pool, groups in _duty_lead_order(data, shift, boundaries, check_nominations=True)
             for pid in pool - first_eligible_group(groups)}
 
 
@@ -1098,11 +1130,11 @@ def mark_qualified(data, shift, participant, *, outside=None):
     """
     if not participant.get('team_lead'):
         return False
-    from .validation import coverage_boundary_inputs, effective_type_definition, qualified as duty_qualified
+    from .validation import booked_duty, coverage_boundary_inputs, effective_type_definition, qualified as duty_qualified
     pid = participant['person_id']
     a, b = aware(participant['start']), aware(participant['end'])
     definition = effective_type_definition(data, shift)
-    if not duty_qualified(data, pid, shift, definition, a, b):
+    if not duty_qualified(data, pid, booked_duty(shift, participant), definition, a, b):
         return False
     rules = requirements(data, shift, a, b)
     if not rules:
@@ -1283,9 +1315,9 @@ def lead_order_message(detail):
 
 
 def proposed_order_failures(data, shift, boundaries):
-    """Group-order refusals for attendees eligible to be considered on each interval."""
+    """Group-order refusals for proposed nominations on each interval."""
     failures = {}
-    for a, b, requirement, pool, groups in _duty_lead_order(data, shift, boundaries):
+    for a, b, requirement, pool, groups in _duty_lead_order(data, shift, boundaries, check_nominations=True):
         for pid in pool - first_eligible_group(groups):
             detail = order_exclusion_detail(data, requirement, groups, pid)
             failures.setdefault(pid, []).append(
@@ -1298,7 +1330,7 @@ def nomination_failures(data, shift, participant, *, boundaries, existing_order=
                         interval=None, requirement=None, overlap_pairs=None):
     """Explain whether an attendee can lead. A new attendee contributes only their own cuts."""
     from .validation import (INELIGIBLE_DUTY_MESSAGE, applicable_restriction_intervals, attendance_blockers,
-                             blocking_restrictions, effective_type_definition, exception_for,
+                             blocking_restrictions, booked_duty, effective_type_definition, exception_for,
                              participation_coverage_boundaries, available_for_coverage)
     pid = participant['person_id']
     a, b = (aware(interval[0]), aware(interval[1])) if interval else (
@@ -1310,7 +1342,11 @@ def nomination_failures(data, shift, participant, *, boundaries, existing_order=
         return [_failure('LEAD_NOT_ENABLED', 'This duty has no team lead at that time', a, b)]
     definition = effective_type_definition(data, shift)
     failures = []
-    blockers = attendance_blockers(data, shift, definition, pid, a, b)
+    # An unbooked nominee may have only a proposed duty mode. Carry it into the order trial too.
+    if 'overtime' not in participant and shift.get('overtime') and not any(
+            p['person_id'] == pid for p in shift['participants']):
+        participant = {**participant, 'overtime': True}
+    blockers = attendance_blockers(data, booked_duty(shift, participant), definition, pid, a, b)
     override_reason = participant.get('override_reason')
     if overlap_pairs is not None and (shift.get('id'), pid) in overlap_pairs:
         override_reason = None
@@ -1474,7 +1510,7 @@ def lead_rejection_diagnostics(data, shift, a, b, *, requirement=None, candidate
     """
     if data.get('_skip_lead_diagnostics'):
         return {}
-    from .validation import effective_type_definition, _cached_qualification_failures, rule_coverage_people
+    from .validation import booked_duty, effective_type_definition, _cached_qualification_failures, rule_coverage_people
 
     a, b = aware(a), aware(b)
     rows = tuple(candidates if candidates is not None else shift.get('participants', ()))
@@ -1498,7 +1534,8 @@ def lead_rejection_diagnostics(data, shift, a, b, *, requirement=None, candidate
         evidence_codes = ()
         if 'NOT_ELIGIBLE' in failure_codes:
             evidence_codes = tuple(row.get('code') for row in _cached_qualification_failures(
-                data, pid, candidate_shift, effective_type_definition(data, candidate_shift), a, b)
+                data, pid, booked_duty(candidate_shift, participant),
+                effective_type_definition(data, candidate_shift), a, b)
                 if isinstance(row, dict))
         codes = failure_codes | set(evidence_codes)
         dimensions = {_REJECTION_DIMENSIONS[code] for code in codes if code in _REJECTION_DIMENSIONS}
@@ -1600,26 +1637,16 @@ def counts(data, shift, a, b, *, available=None, scheduled=None, overlap_pairs=N
                 if available is None else available)
     scheduled = [p for p in shift['participants'] if any(lo <= a and b <= hi for lo, hi in presence_intervals(p))] if scheduled is None else scheduled
     whole = lead['continuity'] == 'whole_duty'
-    has_order = any(r.get('selection_order') for r in lead['_requirements'])
-    if has_order:
+    if any(r.get('selection_order') for r in lead['_requirements']):
         pool, orders = lead_order(data, shift, a, b, available, lead, overlap_pairs=overlap_pairs)
+        named = _ordered_nominees(data, shift, a, b, pool, (p for p in scheduled if p.get('team_lead')))
+        outside = [(r, groups, named - first_eligible_group(groups)) for r, groups in orders]
+        count = len((named & pool).difference(*(people for _, _, people in outside)))
+        lead['_outside_selected_group'] = [(r, people) for r, _, people in outside]
+        lead['_outside_selected_group_details'] = outside
     else:
-        pool, orders = set(), []
-    flagged_available = [p for p in available if p.get('team_lead')]
-    if not flagged_available:
-        named = set()
-    elif orders:
-        named = pool & {p['person_id'] for p in flagged_available}
-    else:
-        named = _eligible_leads(data, shift, flagged_available, a, b, whole=whole)
-    if orders:
-        outside = [(r, named - first_eligible_group(groups)) for r, groups in orders]
-        outside_with_groups = [(r, groups, named - first_eligible_group(groups)) for r, groups in orders]
-        count = len(named.difference(*(people for _, people in outside)))
-        lead['_outside_selected_group'] = outside
-        lead['_outside_selected_group_details'] = outside_with_groups
-    else:
-        count = len(named)
+        flagged_available = [p for p in available if p.get('team_lead')]
+        count = len(_eligible_leads(data, shift, flagged_available, a, b, whole=whole))
     if whole:
         raw_flagged = [p for p in shift['participants'] if p.get('team_lead')]
         if raw_flagged:
@@ -1746,7 +1773,7 @@ def lead_decision_rationale(data, shifts=None, focus=None):
         for req, _ in orders:
             scope_data = safety_scope_inputs(work, req)
             order = req['selection_order']
-            windows = _tier_windows(work, shift, req, start, end)
+            windows = tier_windows(work, shift, req, start, end)
             static_tiers.append((scope_data, order, resolve_tier_scopes(scope_data, order), windows))
 
         def tier_info_for(pid, *, orders=orders, static_tiers=static_tiers, shift=shift):

@@ -832,7 +832,7 @@ function factsAt(sel:Target[],alone=false):HTMLElement|string{
     const list=shifts.filter(s=>ids.has(s.id));
     const t=staffingTally(list.map(s=>hooksNow?.cover?.(s.id)),list.length);
     if(!alone)out.push(chip(String(list.length),list.length===1?'session':'sessions'));
-    if(t.need)out.push(chip(`${t.have}/${t.need}`,!t.short&&t.over?'over':'filled'));else out.push(chip(String(list.reduce((n,s)=>n+(s.participants||[]).length,0)),'assigned'));
+    if(t.need)out.push(chip(`${t.have}/${t.need}`,!t.short&&t.over?'over':t.old?'places':'filled'));else out.push(chip(String(list.reduce((n,s)=>n+(s.participants||[]).length,0)),'assigned'));
     if(t.old)out.push(chip(String(t.old),t.ended?'not checked':'being checked'));
     if(t.open)out.push(chip(String(t.open),t.open===1?'open place':'open places'));
   }

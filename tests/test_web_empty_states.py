@@ -17,7 +17,7 @@ LANE_ALLOWED = {
     'planner_rules.ts': 8,  # ROTA-RULES-UX: the rules / selection panel
     'schedule_export.ts': 1,  # LABEL-PROPS
     'score_review.ts': 1,  # AUTOSCHED-UX
-    'timeline.ts': 2,  # TIMELINE-UX
+    'timeline.ts': 0,  # TIMELINE-UX
 }
 
 

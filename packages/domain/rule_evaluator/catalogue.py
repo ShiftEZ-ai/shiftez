@@ -32,7 +32,7 @@ def partition_priority_tiers(data, order, candidates, *, shift, windows):
     return groups
 
 
-def lead_order(data, shift, a, b, available, lead, *, overlap_pairs=None):
+def lead_order(data, shift, a, b, available, lead, *, overlap_pairs=None, tiers_only=False):
     """Use the duty's combined continuity to group eligible attendees for every ordered line."""
     from ..leadership import _candidate_groups, _eligible_leads
 
@@ -40,7 +40,8 @@ def lead_order(data, shift, a, b, available, lead, *, overlap_pairs=None):
     if not ordered:
         return set(), []
     pool = _eligible_leads(data, shift, available, a, b, whole=lead['continuity'] == 'whole_duty')
-    return pool, [(r, _candidate_groups(data, shift, r, pool, a, b, overlap_pairs=overlap_pairs)) for r in ordered]
+    return pool, [(r, _candidate_groups(data, shift, r, pool, a, b, overlap_pairs=overlap_pairs,
+                                        tiers_only=tiers_only)) for r in ordered]
 
 
 def staffing_credit(data, policy, shift, a, b, choices, *, conditional_credit=None):

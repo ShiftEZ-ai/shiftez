@@ -907,9 +907,9 @@
     "review": "Adds nullable expand-only standardized audit envelope columns and indexes without changing legacy fields or retained rows. New canonical writers populate tenant and request metadata during the contract window.",
     "sha256": "5ee19360c775da1ceb35b5b170973abe787957335c9d6161cb56ff83509af91f"
   },
-  "0200_organisation_mfa": {
+  "0208_organisation_mfa": {
     "class": "additive",
-    "sha256": "d3c01e8b273b9abdcf3de4b6ef58f2bbe3f21b2fa13615798b59bd4eec3b9a00",
+    "sha256": "da0464a7bfdf5a937e2096720d6b445cb7c5e5c3ffd93c05dc3cc12c850c9bc8",
     "review": "Creates an empty tenant-owned authenticator table with forced row security and adds a defaulted MFA requirement flag to pending OIDC flows. Existing rows and columns remain intact."
   }
 }

@@ -838,9 +838,16 @@ def create_app(settings: Settings | None = None, engine=None):
         install_cookies(response, values)
         return response
 
+    def limit_proof(data):
+        # A new first-factor prompt must never clear the budget for guessing a live challenge.
+        if data.mfa_code and data.mfa_challenge:
+            enforce(engine, "mfa-proof", [data.mfa_challenge], settings.password_login_account_limit,
+                    settings.password_login_window_seconds, "Too many verification attempts. Try again later.")
+
     @app.post("/auth/login")
     def login(data: s.LoginInput, request: Request):
         request.state.database.write_intent = True
+        limit_proof(data)
         values = password_login(engine, data, request.client.host if request.client else "unknown", settings,
                                 user_agent=request.headers.get('user-agent'),
                                 previous_token=request.cookies.get(cookie_name),
@@ -934,11 +941,11 @@ def create_app(settings: Settings | None = None, engine=None):
         liveness_write(engine, operation, context={"route": "auth.account_link"})
         return outcome
 
-    @app.post("/api/me/mfa/totp/enroll")
-    def enroll_totp(request: Request):
+    @app.post("/api/me/mfa/totp/enroll", response_model=s.MfaSetup)
+    def enroll_totp(request: Request, data: s.Schema | None = None):
         return setup_authenticator(request)
 
-    @app.post("/api/me/mfa/totp/verify")
+    @app.post("/api/me/mfa/totp/verify", response_model=s.MfaRecovery)
     def confirm_totp(request: Request, data: s.MfaEnrollment):
         return setup_authenticator(request, data)
 
@@ -1105,6 +1112,7 @@ def create_app(settings: Settings | None = None, engine=None):
     @app.post("/auth/oidc/department", response_model=s.OIDCDepartmentSession)
     def oidc_department(data: s.OIDCDepartmentChoice, request: Request):
         limit_oidc_peer(request, "oidc-department")
+        limit_proof(data)
         request.state.database.write_intent = True
         def redeem(db):
             configured = auth_configuration.effective(db, settings)

@@ -43251,6 +43251,47 @@
     "title": "AuthConnectionResult",
     "type": "object"
   },
+  "MfaSetup": {
+    "additionalProperties": false,
+    "properties": {
+      "secret": {
+        "title": "Secret",
+        "type": "string"
+      },
+      "ticket": {
+        "title": "Ticket",
+        "type": "string"
+      },
+      "replacing": {
+        "title": "Replacing",
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "secret",
+      "ticket",
+      "replacing"
+    ],
+    "title": "MfaSetup",
+    "type": "object"
+  },
+  "MfaRecovery": {
+    "additionalProperties": false,
+    "properties": {
+      "codes": {
+        "items": {
+          "type": "string"
+        },
+        "title": "Codes",
+        "type": "array"
+      }
+    },
+    "required": [
+      "codes"
+    ],
+    "title": "MfaRecovery",
+    "type": "object"
+  },
   "MfaEnrollment": {
     "additionalProperties": false,
     "properties": {

@@ -57,6 +57,8 @@ BILLING_ROUTE_ALLOWLIST: frozenset[tuple[str, str]] = frozenset({
     ("POST", "/auth/logout"),
     ("POST", "/auth/refresh"),
     ("POST", "/api/account/password"),
+    ("POST", "/api/me/mfa/totp/enroll"),
+    ("POST", "/api/me/mfa/totp/verify"),
     ("POST", "/api/billing/checkout"),
     ("POST", "/api/billing/checkout/refresh"),
 })
@@ -12896,6 +12898,16 @@ class OIDCContinuation(Schema):
 
 
 MfaCode = Annotated[str, StringConstraints(min_length=6, max_length=32, pattern=r"^[a-zA-Z0-9]+$")]
+
+
+class MfaSetup(Schema):
+    secret: str
+    ticket: str
+    replacing: bool
+
+
+class MfaRecovery(Schema):
+    codes: list[str]
 
 
 class MfaEnrollment(Schema):

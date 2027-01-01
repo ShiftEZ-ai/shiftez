@@ -59,18 +59,23 @@ let signinChoice=(()=>{const url=new URL(location.href),value=url.searchParams.g
   url.searchParams.delete('signin_choice');writeAddress(url.pathname+url.search+url.hash);return value;})();
 function verificationStep(submit:HTMLButtonElement){
   const code=field('Verification code','text','',{autocomplete:'one-time-code',autocapitalize:'none',spellcheck:false,maxLength:32});
-  const block=el('div',{},el('h2',{},'Additional verification required'),code.wrap,
+  const block=el('div',{'data-private':''},el('h2',{},'Additional verification required'),code.wrap,
     el('small',{class:'hint'},'Use your authenticator app or a recovery code.'));
   let challenge='';
+  const clearError=()=>{code.input.removeAttribute('aria-invalid');code.input.removeAttribute('aria-describedby');};
+  code.input.addEventListener('input',clearError);
   return {
     proof:():LoginMfa=>challenge?{mfa_challenge:challenge,mfa_code:code.input.value.trim()}:{},
     reset:()=>{if(challenge){block.remove();code.input.value='';challenge='';submit.textContent='Sign in';}},
     prompt:(err:unknown)=>{
       if(!(err instanceof ApiError))return false;
-      if(err.code==='MFA_INVALID'){code.input.select();return false;}
+      if(challenge&&['MFA_INVALID','SCHEMA_INVALID'].includes(err.code)){
+        code.input.setAttribute('aria-invalid','true');code.input.setAttribute('aria-describedby','login-error');
+        code.input.focus();code.input.select();return false;
+      }
       const next=(err.details as {challenge?:unknown}|null)?.challenge;
       if(err.code!=='MFA_REQUIRED'||typeof next!=='string'||!next)return false;
-      challenge=next;code.input.required=true;code.input.value='';submit.before(block);
+      clearError();challenge=next;code.input.required=true;code.input.value='';submit.before(block);
       submit.textContent='Verify and continue';code.input.focus();return true;
     }
   };

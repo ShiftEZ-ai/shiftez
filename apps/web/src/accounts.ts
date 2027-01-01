@@ -6,7 +6,7 @@ import {request,command,ApiError} from './api.js';
 import {dataTable} from './table_view.js';
 import {dockPanel} from './side_panel.js';
 import {personName,nameText} from './person_label.js';
-import {PASSWORD_LIMITS,ACCOUNT_ONBOARDING_LIMITS,type AccountOnboarding,type AccountOnboardingApply,type MfaEnrollment} from './generated.js';
+import {PASSWORD_LIMITS,ACCOUNT_ONBOARDING_LIMITS,type AccountOnboarding,type AccountOnboardingApply,type MfaEnrollment,type MfaSetup,type MfaRecovery} from './generated.js';
 import {csvText} from './export_data.js';
 import {accountSetUp} from './account_memory.js';
 import type {Row} from './types.js';
@@ -110,20 +110,21 @@ export async function authenticatorDialog(){
   const path='/api/me/mfa/totp/';
   const pending=showDialog('Set up authenticator','',body=>body.append('Getting setup key…'));
   try{
-    const setup=await request<{secret:string;ticket:string;replacing:boolean}>(path+'enroll',{method:'POST'});
+    const setup=await request<MfaSetup>(path+'enroll',{method:'POST'});
     if(!pending.dialog.isConnected)return;
     pending.close();
     formDialog('Set up authenticator','Enter this setup key in your authenticator app. Every new sign-in will need a code.',form=>{
       const key=field('Setup key','text',setup.secret,{readonly:true,autocomplete:'off'});
       const code=field('New authenticator code','text','',{required:true,inputmode:'numeric',autocomplete:'one-time-code',pattern:'[0-9]{6}'});
       const current=setup.replacing?field('Current authenticator or recovery code','text','',{required:true,autocomplete:'off'}):null;
+      form.setAttribute('data-private','');
       form.append(key.wrap,code.wrap);
       if(current)form.append(current.wrap,note('This replaces your previous authenticator and recovery codes.','warning'));
       return async()=>{
         const body:MfaEnrollment={ticket:setup.ticket,code:code.input.value,current_code:current?.input.value};
-        const result=await request<{codes:string[]}>(path+'verify',{method:'POST',body:JSON.stringify(body)});
+        const result=await request<MfaRecovery>(path+'verify',{method:'POST',body:JSON.stringify(body)});
         showDialog('Save your recovery codes','Keep these somewhere safe. Each works once and will only be shown here.',(body,close)=>{
-          body.append(...result.codes.map(code=>el('div',{},el('code',{},code))),button('Done',close,'primary'));
+          body.append(el('div',{'data-private':''},...result.codes.map(code=>el('div',{},el('code',{},code)))),button('Done',close,'primary'));
         });
       };
     },'Verify authenticator');

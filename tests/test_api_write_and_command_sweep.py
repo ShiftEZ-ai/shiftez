@@ -166,6 +166,8 @@ WRITE_ROUTE_EXPECTATIONS: dict[tuple[str, str], WriteRouteSpec] = {
     ("POST", "/auth/logout"): WriteRouteSpec(ALL, csrf=True, mutates=True),
     ("POST", "/auth/refresh"): WriteRouteSpec(ALL, csrf=True, mutates=False),
     ("POST", "/api/account/password"): WriteRouteSpec(ALL, csrf=True, mutates=True),
+    ("POST", "/api/me/mfa/totp/enroll"): WriteRouteSpec(ALL, csrf=True, mutates=False),
+    ("POST", "/api/me/mfa/totp/verify"): WriteRouteSpec(ALL, csrf=True, mutates=True),
     ("POST", "/api/ui-preference"): WriteRouteSpec(
         ALL - {"billing"}, csrf=True, mutates=False
     ),

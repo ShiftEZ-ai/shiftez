@@ -3,6 +3,7 @@ import base64
 import hmac
 import secrets
 from datetime import timedelta
+from types import SimpleNamespace
 
 from sqlalchemy import select, update
 
@@ -12,7 +13,7 @@ from apps.api.data_crypto import configured_data_key, decrypt_secret, encrypt_se
 from apps.api.db import bind_organisation
 from apps.api.errors import Problem, require
 from packages.domain.time import aware
-from . import organisation_settings
+from . import audit_log, organisation_settings
 
 STEP = 30
 VALIDITY = timedelta(minutes=5)
@@ -26,10 +27,9 @@ def factor_for(db, organisation_id, identity_id):
 
 
 def _audit(db, department_id, identity_id, action, factor, method):
-    db.add(m.AuditEvent(department_id=department_id, actor_id=identity_id, action=action,
-                        target_id=factor.id, reason="Two-step sign-in",
-                        detail={"identity_id": identity_id, "method": method},
-                        correlation_id=db.info.get("correlation_id") or "mfa"))
+    actor = SimpleNamespace(department_id=department_id, organisation_id=factor.organisation_id, identity_id=identity_id)
+    audit_log.record_event(db, actor, action, target_id=factor.id, target_type="authenticator",
+                           reason="Two-step sign-in", detail={"identity_id": identity_id, "method": method})
 
 
 def _totp(secret, counter):
@@ -116,7 +116,10 @@ def enroll(db, actor, settings, data=None):
         secret = base64.b32encode(secrets.token_bytes(20)).decode()
         return {"secret": secret, "ticket": encrypt_secret(secret, ticket_context, settings),
                 "replacing": factor is not None}
-    secret = _decrypt(data.ticket, ticket_context, settings)
+    try:
+        secret = decrypt_secret(data.ticket, ticket_context, settings)
+    except RuntimeError:
+        raise Problem(409, "MFA_SETUP_EXPIRED", "Start authenticator setup again from your Account menu.") from None
     counter = _counter(secret, data.code)
     if factor:
         require(data.current_code, "MFA_INVALID", INVALID, 401)

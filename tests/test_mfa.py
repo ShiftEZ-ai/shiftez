@@ -1,7 +1,7 @@
 """Exercise real sign-in transactions, including the unprivileged PostgreSQL runtime."""
 import base64
 from dataclasses import replace
-from datetime import timedelta
+from datetime import UTC, date, datetime, timedelta
 
 import pytest
 from sqlalchemy import select, text
@@ -10,9 +10,11 @@ from sqlalchemy.exc import DBAPIError
 from apps.api import models as m
 from apps.api.auth import digest
 from apps.api.db import OrganisationContextError, bind_organisation, transaction
+from apps.api.errors import Problem
 from apps.api.services import mfa
 from .clock_support import freeze_clock
 from .conftest import TEST_PASSWORD, grant_branding_editor
+from .governance_support import identity
 from .test_organisation_settings import save
 from .test_password_login import client_for
 from .test_postgres_roles import runtime  # noqa: F401
@@ -44,6 +46,40 @@ def test_totp_rfc6238_six_digits():
     secret = base64.b32encode(b"12345678901234567890").decode()
     assert mfa._totp(secret, 59 // 30) == "287082"
     assert mfa._totp(secret, 1111111109 // 30) == "081804"
+
+
+def test_totp_drift_and_monotonic_counter(monkeypatch):
+    secret = base64.b32encode(b"12345678901234567890").decode()
+    freeze_clock(monkeypatch, datetime.fromtimestamp(3000, UTC))
+    for counter in (99, 100, 101):
+        code = mfa._totp(secret, counter)
+        assert mfa._counter(secret, code) == counter
+        with pytest.raises(Problem, match=mfa.INVALID):
+            mfa._counter(secret, code, counter)
+    for counter in (98, 102):
+        with pytest.raises(Problem, match=mfa.INVALID):
+            mfa._counter(secret, mfa._totp(secret, counter))
+
+
+def test_billing_setup_replacement_and_fresh_signin(h, monkeypatch):
+    start = freeze_clock(monkeypatch)
+    identity(h, "billing_only", ["billing"])
+    with client_for(h, replace(h.settings, fmuc_data_key=KEY, password_login_progressive_delay=False)) as client:
+        _, _, codes = setup(client, "billing_only")
+        pending = client.post(SETUP + "enroll").json()
+        assert pending["replacing"]
+        body = {"ticket": pending["ticket"], "code": mfa._totp(pending["secret"], int(start.timestamp()) // 30)}
+        assert client.post(SETUP + "verify", json=body).json()["error"]["code"] == "MFA_INVALID"
+        body["current_code"] = codes[0]
+        replacement = client.post(SETUP + "verify", json=body)
+        assert replacement.status_code == 200
+        assert client.post(SETUP + "verify", json=body).json()["error"]["code"] == "MFA_SETUP_EXPIRED"
+        freeze_clock(monkeypatch, start + mfa.VALIDITY)
+        assert client.post(SETUP + "enroll").json()["error"]["code"] == "SIGN_IN_AGAIN"
+        challenge = login(client, "billing_only").json()["error"]["details"]["challenge"]
+        rejected = login(client, "billing_only", mfa_challenge=challenge, mfa_code=codes[1])
+        assert rejected.json()["error"]["code"] == "MFA_INVALID"
+        assert login(client, "billing_only", mfa_challenge=challenge, mfa_code=replacement.json()["codes"][0]).is_success
 
 
 def test_no_key_cannot_enroll_or_lock_out_the_admin(branding_editor):
@@ -85,8 +121,33 @@ def test_password_mfa_single_use_and_encrypted_storage(request, database, monkey
         with transaction(h.app.state.engine) as db:
             bind_organisation(db, h.seed["organisation_id"])
             records = db.scalars(select(m.AuditEvent).where(m.AuditEvent.action.like("auth.mfa_%"))).all()
+            assert all(r.organisation_id == h.seed["organisation_id"] and r.outcome == "success" for r in records)
             assert sorted((r.action, r.detail["method"]) for r in records) == [
                 ("auth.mfa_enroll", "totp"), ("auth.mfa_verify", "recovery"), ("auth.mfa_verify", "totp")]
+
+
+@pytest.mark.parametrize("database", DATABASES)
+def test_password_choice_binds_proof_and_preserves_remember_me(request, database):
+    h = request.getfixturevalue(database)
+    with client_for(h, replace(h.settings, fmuc_data_key=KEY)) as client:
+        _, _, codes = setup(client)
+        client.cookies.clear()
+        with transaction(h.app.state.engine, write=True) as db:
+            second = m.Department(organisation_id=h.seed["organisation_id"], name="Other department")
+            db.add(second)
+            db.flush()
+            selected = second.id
+            db.add(m.RoleBinding(identity_id=h.seed["identities"]["staff"], department_id=selected,
+                                 role="staff", starts_on=date(2020, 1, 1)))
+        assert login(client).json()["error"]["code"] == "DEPARTMENT_REQUIRED"
+        required = login(client, department_id=selected).json()["error"]
+        proof = {"mfa_challenge": required["details"]["challenge"], "mfa_code": codes[0]}
+        wrong = login(client, department_id=h.seed["department_id"], **proof)
+        assert wrong.json()["error"]["code"] == "MFA_REQUIRED" and not client.cookies
+        assert login(client, department_id=selected, remember_me=True, **proof).status_code == 200
+        with transaction(h.app.state.engine) as db:
+            session = db.scalar(select(m.Session).where(m.Session.token_hash == digest(client.cookies["rota_session"])))
+            assert session.department_id == selected and session.remember_me
 
 
 @pytest.mark.postgres

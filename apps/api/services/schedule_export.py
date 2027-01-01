@@ -1,5 +1,9 @@
 """Serve one pinned rota under the viewer's current Schedule read authority."""
+from collections import OrderedDict
+from contextlib import contextmanager
 from itertools import islice
+from threading import Lock
+from time import monotonic
 from unicodedata import category
 from urllib.parse import quote
 
@@ -9,6 +13,7 @@ from sqlalchemy.orm import defer
 
 from apps.api import models as m
 from apps.api.auth import department_person, require_permission, require_role
+from apps.api.db import engine_cache_refs
 from apps.api.errors import require
 from apps.api.snapshots import project_draft_type_labels, workspace_shifts
 from packages.contracts import schemas as s
@@ -16,6 +21,7 @@ from packages.domain import schedule_export as files
 from packages.domain.time import aware, local_midnight
 from . import former_staff, schedule, schedule_view
 from .common import neutral_rota_name, scoped
+from .read_projections import department_audience
 from .workspace_access import access_record
 
 
@@ -444,6 +450,49 @@ def _diagnostics_response(causes, *, title, file_label, kind, first, last, expor
     return Response(body, media_type=media_type, headers=headers)
 
 
+_EXPORT_SUMMARIES: OrderedDict[tuple, tuple[float, str, bytes]] = OrderedDict()
+_EXPORT_LOCK = Lock()
+_EXPORT_TTL_SECONDS = 60
+_EXPORT_SLOTS = 16
+_EXPORT_ENTRY_BYTES = 1024 * 1024
+
+
+@contextmanager
+def _export_summary_cache(db, actor, workspace, access):
+    """Lend a request one immutable entry from rota_summary's content-keyed memo.
+
+    Its digest binds the live check, shifts and acknowledgements. Each call gets a detached
+    summary and applies current policy redaction and leave wording before rendering.
+    """
+    if (access["visibility"] != "shared" or db.new or db.dirty or db.deleted
+            or db.info.get("_snapshot_input_revisions")):
+        yield None
+        return
+    audience = department_audience(db, actor, (actor.session_id, actor.support_grant_id,
+                                                actor.agent_grant_id, actor.is_test))
+    key = (*engine_cache_refs(db), actor.organisation_id, actor.department_id, workspace.id, audience,
+           workspace.revision, workspace.content_revision, access["access_version_id"], access["access_revision"])
+    now = monotonic()
+    with _EXPORT_LOCK:
+        for old, (expiry, _, _) in list(_EXPORT_SUMMARIES.items()):
+            if expiry <= now or old[0]() is None or old[1]() is None:
+                del _EXPORT_SUMMARIES[old]
+        entry = _EXPORT_SUMMARIES.get(key)
+        if entry is not None:
+            _EXPORT_SUMMARIES.move_to_end(key)
+    memo = {entry[1]: entry[2]} if entry is not None else {}
+    yield memo
+    # On a miss the domain appends the new digest. Keep only that version, without extending hits.
+    if memo and (entry is None or len(memo) > 1):
+        stamp, body = next(reversed(memo.items()))
+        if len(body) <= _EXPORT_ENTRY_BYTES:
+            with _EXPORT_LOCK:
+                _EXPORT_SUMMARIES[key] = (now + _EXPORT_TTL_SECONDS, stamp, body)
+                _EXPORT_SUMMARIES.move_to_end(key)
+                while len(_EXPORT_SUMMARIES) > _EXPORT_SLOTS:
+                    _EXPORT_SUMMARIES.popitem(last=False)
+
+
 def fix_list_export(db, actor, workspace_id, *, export_format="csv", group_version_id=None, level=None,
                     remediation_type=None, sort="priority", revision=None, fingerprint=None, stylesheet_url=None,
                     correlation_id=None):
@@ -451,12 +500,15 @@ def fix_list_export(db, actor, workspace_id, *, export_format="csv", group_versi
     from .rota_summary import workspace_fix_list
 
     require_role(actor, "coordinator", "approver", "programme_lead", "auditor")
-    workspace = scoped(db, m.Workspace, workspace_id, actor)
-    result = workspace_fix_list(db, actor, workspace, group_version_id=group_version_id)
-    require(revision is None or revision == result["revision"], "STALE_REVISION",
-            "The Fix list changed; refresh it before exporting", 409)
-    require(fingerprint is None or fingerprint == result["fingerprint"], "STALE_INPUTS",
-            "The Fix list inputs changed; refresh it before exporting", 409)
+    workspace = scoped(db, m.Workspace, workspace_id, actor, options=(defer(m.Workspace.review_snapshot),))
+    access = access_record(db, workspace)
+    with _export_summary_cache(db, actor, workspace, access) as memo:
+        result = workspace_fix_list(db, actor, workspace, group_version_id=group_version_id,
+                                    diagnostics_only=True, summary_cache=memo)
+        require(revision is None or revision == result["revision"], "STALE_REVISION",
+                "The Fix list changed; refresh it before exporting", 409)
+        require(fingerprint is None or fingerprint == result["fingerprint"], "STALE_INPUTS",
+                "The Fix list inputs changed; refresh it before exporting", 409)
     safe_name = neutral_rota_name(workspace.name)
     metadata = {
         "group_version_id": group_version_id or "",
@@ -483,7 +535,7 @@ def fix_list_export(db, actor, workspace_id, *, export_format="csv", group_versi
     _record_export_audit(
         db, actor,
         target_id=workspace.id,
-        private=access_record(db, workspace)["visibility"] == "private",
+        private=access["visibility"] == "private",
         reason="Diagnostics download",
         detail={
             "source": "draft",

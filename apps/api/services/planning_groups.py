@@ -603,12 +603,17 @@ def guard_job_control(db, actor, job):
             'GROUP_JOB_AUTHORITY', 'Control your own group run or ask the Rota Coordinator', 403)
 
 
-def fix_list_context(db, actor, workspace, fix_list, *, group_version_id=None, validation=None):
-    from apps.api.snapshots import domain_snapshot
-    from packages.domain.rota_summary import planning_projection
+def fix_list_groups(db, actor, workspace, group_version_id):
     versions = load_groups(db, actor.department_id, starts_on=workspace.starts_on, ends_on=workspace.ends_on)
     require(group_version_id is None or any(row['id'] == group_version_id for row in versions),
             'GROUP_VERSION_SCOPE', 'Choose an effective group for this period', 422)
+    return versions
+
+
+def fix_list_context(db, actor, workspace, fix_list, *, group_version_id=None, validation=None):
+    from apps.api.snapshots import domain_snapshot
+    from packages.domain.rota_summary import planning_projection
+    versions = fix_list_groups(db, actor, workspace, group_version_id)
     data = domain_snapshot(db, workspace) if versions else {'shifts': [], 'focus_ids': []}
     projected = planning_projection(data, versions, fix_list,
         identity_id=actor.identity_id, selected_version_id=group_version_id,

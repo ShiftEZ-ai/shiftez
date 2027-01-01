@@ -565,12 +565,19 @@ def workspace_validation(db, workspace, current_fingerprint=None):
     return {**validation, 'score': deepcopy(score)}
 
 
-def _summary_with_fix_list(db, actor, workspace, *, group_version_id=None, compact=False):
+def _summary_with_fix_list(db, actor, workspace, *, group_version_id=None, compact=False,
+                           diagnostics_only=False, summary_cache=None):
     current_fingerprint, validation, shifts, checked_at = summary_check(db, workspace)
     from .published_changes import with_older_problems_setting
     summary = rota_summary(with_older_problems_setting(workspace, validation), shifts,
-                           workspace.accepted_issues or [], compact=compact)
+                           workspace.accepted_issues or [], compact=compact, cache=summary_cache)
     summary['fix_list'].update(workspace_id=workspace.id, revision=workspace.revision, fingerprint=current_fingerprint)
+    if diagnostics_only:
+        # Group attribution and workflow details are screen-only. Diagnostics always reconcile global evidence.
+        if group_version_id is not None:
+            from .planning_groups import fix_list_groups
+            fix_list_groups(db, actor, workspace, group_version_id)
+        return current_fingerprint, checked_at, summary, validation
     summary['fix_list']['summary'].update({key: validation[key] for key in NO_CHECK_JOB})
     from .acknowledged_gaps import review_items
     summary['fix_list']['review_items'] = review_items(workspace, current=summary['fix_list'])
@@ -583,11 +590,12 @@ def _summary_with_fix_list(db, actor, workspace, *, group_version_id=None, compa
     return current_fingerprint, checked_at, summary, validation
 
 
-def workspace_fix_list(db, actor, workspace, *, group_version_id=None):
+def workspace_fix_list(db, actor, workspace, *, group_version_id=None, diagnostics_only=False, summary_cache=None):
     """The Fix list of `workspace_summary`, without the session, finding and people projections beside it."""
     from .finding_privacy import redact_fix_list
     from .leave_disclosure import with_leave_wording
-    _, _, summary, _ = _summary_with_fix_list(db, actor, workspace, group_version_id=group_version_id, compact=True)
+    _, _, summary, _ = _summary_with_fix_list(db, actor, workspace, group_version_id=group_version_id, compact=True,
+                                              diagnostics_only=diagnostics_only, summary_cache=summary_cache)
     return with_leave_wording(db, actor, redact_fix_list(db, actor, summary['fix_list']))
 
 

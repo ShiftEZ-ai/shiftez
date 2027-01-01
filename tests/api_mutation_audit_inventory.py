@@ -41,6 +41,7 @@ _COMMON_WRITER = (
            "/api/organisation/policy-blueprints/{blueprint_id}/archive",
            "/api/organisation/policy-blueprints/{blueprint_id}/adopt",
            "/api/organisation/policy-blueprints/{blueprint_id}/resync",
+           "/api/status/notices",
            "/api/platform/organisations",
            "/api/platform/organisations/{organisation_id}/pause",
            "/api/platform/organisations/{organisation_id}/reactivate",
@@ -55,6 +56,7 @@ _COMMON_WRITER = (
            "/api/bulk/staged/{staged_id}/reopen"),
     *_keys("PUT", "/api/admin/auth-config", "/api/organisation/feature-flags/{flag_key}",
            "/api/feature-rollouts/{flag_key}", "/api/organisation/policy-blueprints/{blueprint_id}",
+           "/api/status/notices/{notice_id}",
            "/api/releases/{version}", "/api/system/monitor-integration"),
     *_keys("PATCH", "/api/capacity-slot-absence-closures/{closure_id}"),
     *_keys("DELETE", "/api/admin/auth-config", "/api/feature-rollouts/{flag_key}",
@@ -95,7 +97,7 @@ _NON_BUSINESS = (
            "/api/workspaces/{workspace_id}/adjustment-effect", "/api/policies/{policy_id}/review",
            "/api/policies/{policy_id}/relax", "/api/policies/{policy_id}/promote-adjustment",
            "/api/tags/{tag_id}/preview", "/api/series/preview", "/api/organisation/policy-blueprints/{blueprint_id}/preview-adopt",
-           "/api/system/monitor-events", "/api/commands/preview", "/api/account-onboarding/preview",
+           "/api/status/intake", "/api/system/monitor-events", "/api/commands/preview", "/api/account-onboarding/preview",
            "/api/bulk/resolve", "/api/bulk/leave-file", "/api/bulk/leave-file/check",
            "/api/conditions/resolve-operand", "/api/conditions/resolve-operands",
            "/api/conditions/parse-date", "/api/bulk/rows", "/mcp"),
@@ -115,6 +117,8 @@ def _reason(key: RouteKey) -> str:
     _method, path = key
     if path in {"/auth/identify", "/auth/login", "/api/admin/auth-config/test-connection"}:
         return _NON_BUSINESS_REASON["auth"]
+    if path == "/api/status/intake":
+        return "The anonymous structured report is its own operational record, with no tenant or acting identity."
     if path == "/api/system/monitor-events":
         return _NON_BUSINESS_REASON["monitor"]
     if path == "/api/events":

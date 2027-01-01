@@ -318,6 +318,18 @@ def _(h, method, path):
     return Send('coordinator', {}, path={'blueprint_id': bp_id})
 
 
+@route('POST /api/status/notices', 'PUT /api/status/notices/{notice_id}')
+def _(h, method, path):
+    body = {'kind': 'incident', 'component': 'api', 'state': 'investigating', 'starts_at': '2026-10-03T06:00:00Z'}
+    if method == 'POST':
+        return Send('operator', body)
+    with transaction(h.app.state.engine, write=True) as db:
+        notice = m.StatusNotice(**s.StatusNoticeCreate(**body).model_dump())
+        db.add(notice)
+        db.flush()
+        return Send('operator', {**body, 'approved': True, 'expected_revision': 1}, path={'notice_id': notice.id})
+
+
 @route('PUT /api/releases/{version}')
 def _(h, method, path):
     return Send('operator', {'expected_revision': None, 'title': 'Synthetic release', 'summary': 'Synthetic notes', 'items': [],

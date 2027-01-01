@@ -59,7 +59,7 @@ from .errors import Problem, constraint_name, integrity_problem, problem_payload
 from .logging_setup import configure_logging
 from .serialization import record, job_record, json_value, progress_mapping, projection_json_value, response_model_value, without_round_evidence
 from . import agent_transport
-from .services import agent_oauth
+from .services import agent_oauth, public_status as status_service
 from .services.job_slots import expired_validation, reported_job_status
 from .services.leave_disclosure import disclose_leave, leave_setting, with_leave_wording
 from .services.workspace_access import readable_changes, require_read
@@ -154,6 +154,8 @@ class BodyLimitMiddleware:
                 maximum = s.SCORE_CHECK_LIMITS["file_bytes"] + 64 * 1024
             elif path == "/api/system/monitor-events":
                 maximum = s.MONITOR_LIMITS["body_bytes"]
+            elif path == "/api/status/intake":
+                maximum = 64 * 1024
         try:
             declared = int(headers.get(b"content-length", b"0"))
         except ValueError:
@@ -545,7 +547,8 @@ def create_app(settings: Settings | None = None, engine=None):
                                  'correlation_id': request.state.correlation_id}, status_code=400)
         request.state.error_code = "SCHEMA_INVALID"
         # Field path, message and type only; never the input value or context (they can carry private or secret text).
-        errors = validation_issues(exc.errors())
+        # Extra field names are untrusted too. Do not echo arbitrary keys from anonymous reports or notices.
+        errors = [] if request.url.path.startswith("/api/status/") else validation_issues(exc.errors())
         return JSONResponse({"error": {"code": "SCHEMA_INVALID", "message": "Review the highlighted fields", "details": errors}, "correlation_id": request.state.correlation_id}, status_code=422)
 
     @app.exception_handler(ValueError)
@@ -636,6 +639,48 @@ def create_app(settings: Settings | None = None, engine=None):
         if live_updates.is_draining():
             return JSONResponse({"status": "draining"}, status_code=503)
         return await background_io(readiness, True)
+
+    @app.get("/api/status", response_model=s.PublicStatus)
+    def public_status():
+        try:
+            with transaction(engine) as db:
+                return status_service.public_projection(db)
+        except (SQLAlchemyError, DatabaseReadTimeout):
+            return status_service.public_projection(None)
+
+    @app.post("/api/status/intake", response_model=s.StatusIntakeCreated, status_code=201)
+    def public_status_intake(value: s.StatusIntakeCreate, request: Request):
+        request.state.database.write_intent = True
+        enforce(engine, "public-status-intake", [peer_key(request)], settings.public_status_intake_per_hour, 3600,
+                "Too many status reports in a short time; try again later")
+        return retry_write(engine, lambda db: status_service.create_intake(db, value))
+
+    @app.get("/api/status/notices", response_model=s.StatusNoticeList)
+    def status_notice_list(request: Request, limit: int = Query(50, ge=1, le=200), offset: int = Query(0, ge=0)):
+        with transaction(engine) as db:
+            return status_service.list_notices(db, actor_for(request, db), limit, offset)
+
+    def status_operator_write(request, operation):
+        request.state.database.write_intent = True
+        enforce(engine, "commands", [session_identity(engine, request.cookies.get(cookie_name))],
+                settings.rate_commands_per_minute, 60, "Too many changes in a short time; wait a minute and try again")
+        admit_before_writer(request, csrf=True)
+        return retry_write(engine, lambda db: operation(db, actor_for(request, db, write=True)))
+
+    @app.post("/api/status/notices", response_model=s.StatusNoticeEntry, status_code=201)
+    def status_notice_create(value: s.StatusNoticeCreate, request: Request):
+        return status_operator_write(request, lambda db, actor: status_service.save_notice(
+            db, actor, value, request.state.correlation_id))
+
+    @app.put("/api/status/notices/{notice_id}", response_model=s.StatusNoticeEntry)
+    def status_notice_update(notice_id: s.ID, value: s.StatusNoticeUpdate, request: Request):
+        return status_operator_write(request, lambda db, actor: status_service.save_notice(
+            db, actor, value, request.state.correlation_id, notice_id))
+
+    @app.get("/api/status/intake", response_model=s.StatusIntakeList)
+    def status_intake_list(request: Request, limit: int = Query(50, ge=1, le=200), offset: int = Query(0, ge=0)):
+        with transaction(engine) as db:
+            return status_service.list_intakes(db, actor_for(request, db), limit, offset)
 
     @app.get("/auth/config", response_model=s.AuthConfig)
     def auth_config():

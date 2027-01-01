@@ -808,6 +808,84 @@ class SystemStatusFiles(Schema):
     alerts: list[str]
 
 
+# Public and operator clients render the same closed vocabulary. No editable copy crosses this boundary.
+StatusComponent = Literal["api", "database", "worker"]
+StatusState = Literal["operational", "outage", "unknown"]
+StatusNoticeLifecycle = Literal["investigating", "identified", "monitoring", "resolved", "scheduled", "in_progress", "completed"]
+
+
+class PublicStatusComponent(Schema):
+    name: StatusComponent
+    status: StatusState
+
+
+class PublicStatusNotice(Schema):
+    kind: Literal["incident", "maintenance"]
+    component: StatusComponent
+    state: StatusNoticeLifecycle
+    starts_at: AwareDatetime
+    ends_at: AwareDatetime | None = None
+
+    @field_validator("starts_at", "ends_at")
+    @classmethod
+    def utc_window(cls, value):
+        return _utc_instant(value) if value is not None else None
+
+    @model_validator(mode="after")
+    def valid_window(self):
+        if self.ends_at is not None and self.ends_at <= self.starts_at:
+            raise ValueError("The end must be after the start")
+        maintenance = self.state in {"scheduled", "in_progress", "completed"}
+        if maintenance != (self.kind == "maintenance"):
+            raise ValueError("Choose a state for this type of notice")
+        return self
+
+
+class PublicStatus(Schema):
+    status: StatusState
+    observed_at: AwareDatetime
+    components: list[PublicStatusComponent]
+    notices: list[PublicStatusNotice]
+
+
+class StatusNoticeCreate(PublicStatusNotice):
+    approved: bool = Field(default=False, strict=True)
+
+
+class StatusNoticeUpdate(StatusNoticeCreate):
+    expected_revision: int = Field(ge=1, strict=True)
+
+
+class StatusNoticeEntry(StatusNoticeCreate):
+    id: ID
+    revision: int
+    created_at: AwareDatetime
+    updated_at: AwareDatetime
+
+
+class StatusNoticeList(Schema):
+    notices: list[StatusNoticeEntry]
+
+
+class StatusIntakeCreate(Schema):
+    kind: Literal["support", "incident"]
+    area: Literal["sign_in", "schedule", "requests", "notifications", "calendar", "other"]
+    symptom: Literal["unavailable", "slow", "error", "missing_update", "help"]
+
+
+class StatusIntakeCreated(Schema):
+    id: ID
+    received_at: AwareDatetime
+
+
+class StatusIntakeEntry(StatusIntakeCreate, StatusIntakeCreated):
+    pass
+
+
+class StatusIntakeList(Schema):
+    intakes: list[StatusIntakeEntry]
+
+
 class AuthLoginDayBucket(Schema):
     date: str
     total: int

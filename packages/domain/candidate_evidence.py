@@ -822,7 +822,7 @@ class PrepareCandidateEvidence:
             entry = self._restriction_lists[key] = list(policies)
         return entry
 
-    def shift_reader(self, shift, definition, a, b, *, existing_people=None):
+    def shift_reader(self, shift, definition, a, b, *, existing_people=None, qualifications=None):
         """Return a per-shift read-only evidence evaluator sharing shift-invariant setup facts."""
         sid = shift['id']
         start_str, end_str = shift['start'], shift['end']
@@ -921,6 +921,7 @@ class PrepareCandidateEvidence:
                                 'exclusions': _thaw_reasons(frozen),
                                 'boundary': boundary}
             reasons = None
+            cached = None
             if failures_cache is not None:
                 points = points_by_person.get(person_id)
                 if points is not None and has_span:
@@ -952,6 +953,10 @@ class PrepareCandidateEvidence:
                         reasons = list(cached) if cached else []
             else:
                 reasons = qualification_failures(evidence_data, person_id, shift, definition, a, b)
+            # Only the canonical failure tuple proves qualification. A cached report or
+            # boolean shortcut supplies no such tuple, and subsequent exclusions are separate.
+            if qualifications is not None and cached is not None:
+                qualifications[person_id] = not cached
             if usual_fixed and person_id not in allowed_series:
                 if not (has_supervision and participation_for(evidence_data, person_id, shift, a, b) == 'trainee'):
                     reasons.append(fixed_reason)

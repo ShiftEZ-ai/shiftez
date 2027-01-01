@@ -24,7 +24,8 @@ from ortools.sat.python import cp_model
 
 from .assignment_override import booking_stays_allowed
 from .candidate_evidence import PrepareCandidateEvidence, candidate_evidence, direct_coverage_shortages, focused_candidate_people
-from . import leadership
+from . import candidate_evidence as evidence_module
+from . import leadership, validation
 from .handover import handover_issue, handovers
 from .validation import (_authority_intervals, _midnight, answers_for_rest, chosen_role, effective_type_definition, forbidden_transition_pairs, is_open_extra_cover, pair_matches, pair_scope, role_on_duty,
                          staffing_peers, staffing_policy_key)
@@ -63,6 +64,12 @@ from .rule_lines import protected_transition_conflicts, protected_transition_sid
 from .staffing_combinations import union_requirements, membership_classes
 
 _DEFAULT_CANDIDATE_EVIDENCE = candidate_evidence
+_DEFAULT_SHIFT_READER = PrepareCandidateEvidence.shift_reader
+_DEFAULT_QUALIFIED = qualified
+_DEFAULT_FAILURES = validation.qualification_failures
+_DEFAULT_CACHED_FAILURES = validation._cached_qualification_failures
+_DEFAULT_ELIGIBILITIES = validation.active_eligibilities_for_shift
+_DEFAULT_ROTATION_GRANTS = validation.active_rotation_service_grants
 _DEFAULT_POPULATION_ALLOWS = population_allows
 _DEFAULT_SERIES_PLACEMENT_ALLOWED = series_placement_allowed
 _DEFAULT_CATEGORIES_FOR = categories_for
@@ -71,6 +78,29 @@ _DEFAULT_IS_TRAINEE = is_trainee
 _DEFAULT_PARTICIPATION_FOR = participation_for
 _DEFAULT_QUALIFIED_SUPERVISOR = qualified_supervisor
 _DEFAULT_POLICY_APPLIES = policy_applies
+
+
+def _can_share_mode_qualification(data):
+    """Only the two service grant readers use overtime (including effective extra cover).
+
+    Check both sources that person_rows can use, once after the immutable indexes are built.
+    Even one mode-specific row keeps both canonical lookups for the whole build.
+    """
+    index = data.get('_person_rows')
+    if not (isinstance(index, validation.PersonRowsIndex)
+            and validation.person_rows is person_rows
+            and qualified is validation.qualified is _DEFAULT_QUALIFIED
+            and PrepareCandidateEvidence.shift_reader is _DEFAULT_SHIFT_READER
+            and evidence_module.qualification_failures is validation.qualification_failures is _DEFAULT_FAILURES
+            and validation._cached_qualification_failures is _DEFAULT_CACHED_FAILURES
+            and validation.active_eligibilities_for_shift is _DEFAULT_ELIGIBILITIES
+            and validation.active_rotation_service_grants is _DEFAULT_ROTATION_GRANTS):
+        return False
+    sources = (data.get('eligibilities', ()), data.get('rotation_type_service_grants', ()))
+    indexed = index['eligibilities']
+    return all(isinstance(rows, (list, tuple)) and all(
+        isinstance(row, dict) and row.get('duty_mode', 'any') == 'any' for row in rows
+    ) for rows in chain(sources, indexed.values()))
 
 
 def _intersect_date_windows(r_start, r_end, d_start, d_end):
@@ -1684,6 +1714,7 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
     shift_services = {shift['id']: tuple(shift['service_ids']) for shift in shifts}
     use_fast_evidence = candidate_evidence is _DEFAULT_CANDIDATE_EVIDENCE
     evidence_reader = PrepareCandidateEvidence(data) if use_fast_evidence else None
+    share_qualification = use_fast_evidence and _can_share_mode_qualification(data)
     use_role_index = (categories_for is _DEFAULT_CATEGORIES_FOR
                       and capabilities_for is _DEFAULT_CAPABILITIES_FOR
                       and is_trainee is _DEFAULT_IS_TRAINEE
@@ -1725,8 +1756,13 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
             candidate_people = sorted((minimum_repair_people | original.keys()) & candidate_people.keys())
         candidate_data = None
         restriction_filter = None
-        shift_evidence = (evidence_reader.shift_reader(shift, effective_definition, a, b, existing_people=original)
-                          if use_fast_evidence else None)
+        qualifications = {} if share_qualification else None
+        shift_evidence = None
+        if share_qualification:
+            shift_evidence = evidence_reader.shift_reader(
+                shift, effective_definition, a, b, existing_people=original, qualifications=qualifications)
+        elif use_fast_evidence:
+            shift_evidence = evidence_reader.shift_reader(shift, effective_definition, a, b, existing_people=original)
         reports = {}
         # Admission predicates are invariant between the evidence pass and the
         # variable pass below.  Memoize per-duty answers while preserving Pass 1's
@@ -1834,11 +1870,14 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
                 # Candidate evidence is evaluated against a regular duty shape. A
                 # normal duty may also be assigned through its overtime literal,
                 # so retain a candidate when either canonical mode authorizes it.
-                qualified_modes = {
-                    is_overtime: qualified(data, pid, {**shift, 'overtime': is_overtime},
-                                          effective_definition, a, b)
-                    for is_overtime in (False, True)
-                }
+                if qualifications is not None and pid in qualifications:
+                    qualified_modes = {False: qualifications[pid], True: qualifications[pid]}
+                else:
+                    qualified_modes = {
+                        is_overtime: qualified(data, pid, {**shift, 'overtime': is_overtime},
+                                              effective_definition, a, b)
+                        for is_overtime in (False, True)
+                    }
                 non_eligibility_exclusions = [
                     reason for reason in report['exclusions']
                     if reason.get('code') != 'ELIGIBILITY_MISSING'

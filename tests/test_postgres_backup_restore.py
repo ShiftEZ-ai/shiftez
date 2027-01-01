@@ -60,6 +60,7 @@ DOCKER_PG_IMAGES = (
 ROOT = Path(__file__).resolve().parents[1]
 RLS_SLICE = importlib.import_module("migrations.versions.0170_published_rota_ownership")
 RLS_TABLES = ("workspaces", "publications", "shifts", "assignments", "publication_people")
+TEAM_TABLES = ("teams", "team_memberships", "team_settings")
 FEEDBACK_MESSAGE = "Synthetic backup restore screenshot report"
 ROTA_START = "2026-10-05T08:00:00+00:00"
 ROTA_END = "2026-10-05T12:00:00+00:00"
@@ -521,6 +522,17 @@ def _seed_two_organisations(source_url: str) -> dict:
                 db, db.get(m.Person, other["people"][0]), True, organisation_id=other["organisation_id"]
             )
 
+        for tenant in (seed, other):
+            with transaction(h.app.state.engine, write=True) as db:
+                owner = {"organisation_id": tenant["organisation_id"], "department_id": tenant["department_id"]}
+                bind_organisation(db, owner["organisation_id"])
+                team = m.Team(**owner, name="Synthetic team")
+                db.add(team)
+                db.flush()
+                db.add(m.TeamMembership(**owner, team_id=team.id, person_id=tenant["people"][0]))
+                db.add(m.TeamMembership(**owner, team_id=team.id, person_id=tenant["people"][1], revoked_at=m.now()))
+                db.add(m.TeamSetting(**owner, scope_id=team.id, setting_key="timezone", value="UTC"))
+
         # Enable and force RLS on the published-rota slice as well, so pg_dump/pg_restore must preserve it.
         with h.app.state.engine.begin() as db:
             for table in RLS_SLICE.TABLES:
@@ -598,8 +610,16 @@ def _assert_live_rls_separation(runtime_engine, seeded: dict):
     # No organisation bound: sees zero rows in every RLS-enforced table.
     with transaction(runtime_engine) as db:
         assert db.scalar(text("SELECT count(*) FROM person_test_classifications")) == 0
-        for table in RLS_TABLES:
+        for table in (*RLS_TABLES, *TEAM_TABLES):
             assert db.scalar(text(f"SELECT count(*) FROM {table}")) == 0
+
+    for tenant in (org1, org2):
+        with transaction(runtime_engine) as db:
+            bind_organisation(db, tenant["organisation_id"])
+            for table in TEAM_TABLES:
+                assert set(db.scalars(select(m.Base.metadata.tables[table].c.organisation_id))) == {tenant["organisation_id"]}
+            assert db.scalars(select(m.TeamMembership.person_id).where(
+                m.TeamMembership.revoked_at.is_(None))).all() == [tenant["people"][0]]
 
     # Bound to org 1: sees only org 1 rows, and cross-org insert is rejected by RLS (42501).
     with transaction(runtime_engine) as db:
@@ -907,7 +927,7 @@ def test_real_postgres_backup_restore_roundtrip_and_refusals(tmp_path, monkeypat
             restored_catalog = _catalog_snapshot(restored_engine)
 
             assert source_catalog["rls_flags"]["person_test_classifications"] == (True, True)
-            for table in RLS_SLICE.TABLES:
+            for table in (*RLS_SLICE.TABLES, *TEAM_TABLES):
                 assert source_catalog["rls_flags"][table] == (True, True)
             assert restored_catalog["rls_flags"] == source_catalog["rls_flags"]
 

@@ -40,6 +40,7 @@ _KINDS = {
     'billing.subscription': ('subscription', 'subscriptions', 'organisation', 'warn', 'end resume'),
     'branding': ('application branding', 'application branding', 'organisation', 'warn', 'update undo image_upload'),
     'membership': ('rank', 'ranks', 'config', 'warn', 'create end update_dates undo_create bulk_create withdraw restore'),
+    'team_membership': ('team membership', 'team memberships', 'access', 'warn', 'grant revoke'),
     'programme_membership': ('programme membership', 'programme memberships', 'config', 'warn', 'withdraw restore'),
     'eligibility': ('eligibility', 'eligibilities', 'config', 'warn', 'create end extend update_dates undo_create bulk_create programme withdraw restore'),
     'grant': ('capability', 'capabilities', 'config', 'warn', 'create revoke restore update_dates undo_create bulk_create'),

@@ -3,6 +3,8 @@
 Hierarchy
 - The organisation is the tenant. Every piece of customer data belongs to exactly one organisation.
 - A department is a scope inside an organisation: people, rules, rotas and roles are granted per department.
+- Teams belong to a department. A team membership only applies while the person belongs to that department.
+  Team selection never grants a department role.
 - A workspace is a rota scenario inside a department (a draft, a fork or the published baseline). It is not a
   tenant and never widens one.
 
@@ -264,6 +266,9 @@ TABLES = {
     "table_views": Table(DEPARTMENT, "definition"),
     "tag_members": Table(DEPARTMENT),
     "tags": Table(DEPARTMENT, "labels"),
+    "team_memberships": Table(DIRECT),
+    "team_settings": Table(DIRECT, "value"),
+    "teams": Table(DIRECT),
     "test_classifications": Table(platform("Explicit test sign-in classification")),
     "trainee_notes": Table(DEPARTMENT),
     "type_lead_ownership": Table(DEPARTMENT),

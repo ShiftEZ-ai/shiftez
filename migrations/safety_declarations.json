@@ -911,5 +911,10 @@
     "class": "destructive",
     "sha256": "7e136286fe541624e7b1629a6c38c250474e6e8ecad2cbaaf0637a6f9b1616e9",
     "review": "Adds separate empty installation and tenant settings tables with forced row security. A unique index on organisation and floor id supports the composite tenant foreign key. Existing rows are unchanged. Forward recovery retains both tables and the index."
+  },
+  "0223_department_teams": {
+    "class": "additive",
+    "sha256": "b51adfc9657a83cb8cdc882ddd538414c6e863d0634f62331988bdc895481fe4",
+    "review": "Adds empty teams, team memberships and team settings with composite tenant keys and forced row security. Existing department settings and all prior constraints remain intact."
   }
 }

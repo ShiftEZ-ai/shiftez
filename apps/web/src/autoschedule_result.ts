@@ -33,7 +33,7 @@ import type {Row} from './types.js';
 /** BE-FIX-B `result.generation_outcome`: the final proposal's truth (COVERAGE-STATUS.md). The headline reads it, never
  *  the strict phase's history; `strict_status` is kept as evidence only. */
 export type GenerationOutcome=Outcome;
-export interface RunFacts{scoreDelta:number|null;before:FixSummary|null;after:FixSummary|null;beforeCauses:FixCause[];afterCauses:FixCause[];
+export interface RunFacts{clear:boolean;scoreDelta:number|null;before:FixSummary|null;after:FixSummary|null;beforeCauses:FixCause[];afterCauses:FixCause[];
   conflict:Row|null;currency:string;reconciliation:Row|null;outcome:GenerationOutcome|null;keptAbsence?:Row;/** The server's words when the run's Fix list was not prepared. */fixListMissing:string}
 export function outsideGroupLine(job:Row):HTMLElement|string{
   const count=job.planning_context?.outside_group_count;
@@ -73,7 +73,12 @@ export function runFacts(job:Row):RunFacts{
   const conflict=r.conflict??((r.diagnostics||[]) as Row[]).find(d=>d?.strict_status==='INFEASIBLE')??null;
   // maintenance: open places and the uncapped score change travel beside the Fix lists.
   const num=(x:unknown)=>x==null?undefined:Number(x),ob=num(r.open_places_before),oa=num(r.open_places_after);
-  return {scoreDelta:r.score_delta??null,before:before?.summary?{...before.summary,...(ob!=null?{places_open:ob}:{})}:null,after:after?.summary?{...after.summary,...(oa!=null?{places_open:oa}:{})}:null,beforeCauses:(before?.causes||[]) as FixCause[],afterCauses,keptAbsence,
+  // A selected pass can be valid with no edits while the saved draft still has outstanding minima.
+  const final=r.generation_outcome;
+  const clear=r.status==='candidate_feasible'&&r.validation?.valid===true&&!r.validation.error_count&&
+    !job.diagnostic_proposal&&!r.diagnostic_proposal&&!missing&&!after?.summary?.must&&!after?.summary?.submission_issue&&
+    !s.score_saved?.blocking_count&&(!final||final.candidate==='valid'&&FOUND.has(final.status));
+  return {clear,scoreDelta:r.score_completed===false?null:r.score_delta??null,before:before?.summary?{...before.summary,...(ob!=null?{places_open:ob}:{})}:null,after:after?.summary?{...after.summary,...(oa!=null?{places_open:oa}:{})}:null,beforeCauses:(before?.causes||[]) as FixCause[],afterCauses,keptAbsence,
     conflict,currency:String(job.currency||''),reconciliation:job.reconciliation??r.reconciliation??null,outcome:r.generation_outcome??null,fixListMissing:missing};
 }
 
@@ -103,7 +108,7 @@ export function solverReceipt(job:Row):HTMLElement|null{
   const about=[model&&model!==status?`The solver's own model ended ${model}, but the final proposal after checks is ${status}${status==='OPTIMAL'?'':', so it is not proven best'}.`:'',
     proof?words.replace(/^./,c=>c.toUpperCase())+'.':''].filter(Boolean).join(' ');
   // A stopped run's saved summary holds a capped score, never its final one.
-  const saved=r.score??job.score??(r.score_completed===false?null:r.summary?.score_saved??r.summary?.score);
+  const saved=r.score_completed===false?null:r.score??job.score??r.summary?.score_saved??r.summary?.score;
   const value=typeof saved==='number'?saved:saved&&typeof saved==='object'?(saved.score??saved.uncapped_score):null;
   // A missing score or stop reason drops its clause: only what the run row says is said (#2270).
   const changes=r.change_count??(Array.isArray(r.additions)?r.additions.length+(r.removals||[]).length:null);
@@ -297,11 +302,15 @@ export const driftChangesAction=(job:Row,open?:()=>void):HTMLElement|string=>dri
 /** Strictly current: the server says the run fits the rota as read now (planning_context currency ''), with no re-check
  *  pending. app.ts currentGeneration also lets a re-checked run be reviewed and applied (A4); only a strictly current run
  *  may claim its proof or that it is ready to submit (AGENTS §1.4). */
-export const strictlyCurrent=(job:Row,fingerprint:string|undefined)=>!currency(job,fingerprint)&&!rechecked(job);
-/** The run's proof words, only for a strictly current (`current`), valid, non-diagnostic candidate: FEASIBLE and OPTIMAL
- *  stay distinct, and nothing else is ever called the best. */
-export const candidateOptimality=(job:Row,current:boolean)=>current&&job.result?.status==='candidate_feasible'&&job.result.validation?.valid===true&&!job.diagnostic_proposal&&
-  !job.result.diagnostic_proposal?(job.result.optimality_proven===true?'Best proposal for these priorities':job.result.optimality_proven===false?['Proposal ready · a better one may exist',searchEnded(job.result)].filter(Boolean).join(' · '):''):'';
+export const strictlyCurrent=(job:Row,fingerprint:string|undefined)=>!!fingerprint&&(!job.status||job.status==='succeeded')&&
+  !currency(job,fingerprint)&&!rechecked(job);
+function proofWords(r:Row):string{
+  const proven=r.generation_outcome?.optimality_proven??r.optimality_proven;
+  return proven===true?'Best proposal for these priorities':proven===false?
+    ['Proposal ready · a better one may exist',searchEnded(r)].filter(Boolean).join(' · '):'';
+}
+/** The run's proof words, only for a strictly current, valid candidate. */
+export const candidateOptimality=(job:Row,current:boolean)=>current&&runFacts(job).clear?proofWords(job.result):'';
 /** The proof is on the page already (Quiet screens): the status says OPTIMAL, or a stage says a better one may exist. */
 export const proofSaid=(r:Row)=>r.generation_outcome?.status==='OPTIMAL'
   ||((r.objectives||[]) as Row[]).some(x=>x.value!=null&&x.proven_optimal!==true&&FOUND.has(x.search_status));
@@ -309,9 +318,10 @@ export const proofSaid=(r:Row)=>r.generation_outcome?.status==='OPTIMAL'
  *  with no change) and the proof words only when strictly current; otherwise '' and the caller says its A4 label
  *  ("Ready for review"), which is about review, not the rota or submitting. */
 export function readyWords(job:Row,reviewable:boolean,fingerprint:string|undefined):string{
-  const r:Row=job.result||{},strict=strictlyCurrent(job,fingerprint);
-  return strict&&r.status==='candidate_feasible'&&r.validation?.valid===true&&!r.additions?.length&&!r.removals?.length?'Current rota is ready for review'
-    :candidateOptimality(job,reviewable&&strict);
+  if(!reviewable||!strictlyCurrent(job,fingerprint)||!runFacts(job).clear)return '';
+  const r:Row=job.result||{};
+  const unchanged=r.change_count===0||Array.isArray(r.additions)&&Array.isArray(r.removals)&&!r.additions.length&&!r.removals.length;
+  return unchanged?'Current rota is ready for review':proofWords(r);
 }
 
 /** Apply's receipt (maintenance): checked against the rota now, none of the proposal fits, so nothing was written. Said where
@@ -449,6 +459,7 @@ export function resultHead(f:RunFacts,o:{changes:number;scoreDelta:number|null;s
   const a=f.after,b=f.before;if(!a)return null;
   const clash=isClash(f),open=a.places_open,first=o.nextIssue||f.afterCauses.find(c=>c.level==='must')?.sentence;
   const cleared=b?Math.max(0,b.must-a.must):0,worse=!!b&&a.must>b.must;
+  const unconfirmed=o.strict===false||!f.clear;
   const keptBlocked=!o.changes&&!!o.kept&&(open>0||a.could>0||f.outcome?.status==='UNKNOWN');
   type Said=[tone:'ok'|'warn'|'err'|'neutral',title:string,...next:Child[]];
   const said:Said=clash?['err',policies(f.conflict!.causes?.[0]).length===2?'Two rules can’t both be met':f.conflict!.proven?'These rules can’t all be met':'The rules can’t all be met',
@@ -457,6 +468,7 @@ export function resultHead(f:RunFacts,o:{changes:number;scoreDelta:number|null;s
     // Nothing proposed and nothing to fix: never "once applied" when there is nothing to apply.
     :!o.changes&&!a.must?keptBlocked
       ?['neutral','Nothing to change',`${open?`${plural(open,'open place')} left. `:''}Existing assignments were kept, so no change could improve this rota. Turn off Keep existing assignments to let auto-schedule move existing duties.`]
+      :unconfirmed?['neutral','Nothing to change',open?plural(open,'open place'):'Every place is filled.']
       :['ok','Nothing to change',open?`${plural(open,'open place')} left; nothing must be fixed.`:'Every place is filled and every mandatory rule is met.']
     :!a.must?[o.optimality?'ok':'neutral',b?.must?`Better: ${b.must===1?'':'all '}${plural(b.must,'must-fix cause')} cleared`:'Nothing must be fixed',o.optimality?'Ready to submit once applied.':'']
     :cleared?['ok',`Better: ${cleared} of ${plural(b!.must,'must-fix cause')} cleared`,a.must===1&&first?`Still to fix: ${first.replace(/\.$/,'')}.`:`${a.must} still need${a.must===1?'s':''} you.`]

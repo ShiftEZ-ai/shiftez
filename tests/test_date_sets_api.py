@@ -557,6 +557,71 @@ def test_migration_is_additive_and_preserves_existing_calendar(tmp_path, prior_r
     engine.dispose()
 
 
+def test_cancel_moved_hijri_year_preserves_references_revision_and_undo(h):
+    item = entry(name='Eid', repeat='yearly_hijri', first_day='1447-10-01', last_day='1447-10-04')
+    row = date_set(h, entries=[item])
+    path = f"/api/date-sets/resolved?start=2025-01-01&end=2027-12-31&set_id={row['id']}&entry_name=Eid"
+    original = h.get('staff', path)
+    assert [o['year'] for o in original] == [1446, 1447, 1448]
+    condition = {'field': 'date_set_ids', 'values': [row['id']], 'entry_names': ['Eid']}
+    h.policy({'kind': 'restriction'}, {'conditions': {'conditions': [condition]}})
+    h.configure('operating_calendars', {'name': 'Holiday calendar', 'starts_on': '2020-01-01',
+        'definition': {'timezone': 'Etc/GMT-2', 'date_set_rules': [
+            {'date_set_id': row['id'], 'entry_names': ['Eid'], 'windows': []}]}})
+    target = {'entry_id': item['id'], 'year': 1447}
+    move = {'year': 1447, 'first_day': '2027-01-02', 'last_day': '2027-01-05'}
+    moved = change(h, row, 'adjust', **target, override=move)['record']
+    assert h.get('staff', path)[1]['first_day'] == move['first_day']
+    cancel = {'year': 1447, 'cancelled': True}
+    h.command('coordinator', 'date_set.adjust', {**target, 'override': cancel, 'reason': 'No holiday this year'},
+              moved['id'], moved['revision'], status=403)
+    change(h, row, 'adjust', **target, override=cancel, status=409)
+    saved = change(h, moved, 'adjust', **target, override=cancel)
+    cancelled = saved['record']
+    assert cancelled['revision'] == moved['revision'] + 1
+    assert cancelled['entries'] == [{**moved['entries'][0], 'overrides': [cancel]}]
+    [readback] = h.get('staff', '/api/date-sets')['date_sets']
+    assert s.DateSetRecord.model_validate(readback) == s.DateSetRecord.model_validate(cancelled)
+    assert h.get('staff', path) == [o for o in original if o['year'] != 1447]
+    assert reference_change(h, cancelled, 'entry_delete', 409)['error']['code'] == 'DATE_SET_IN_USE'
+    with transaction(h.app.state.engine) as db:
+        events = db.scalars(select(m.AuditEvent).where(m.AuditEvent.target_id == row['id'],
+                                                       m.AuditEvent.action == 'date_set.adjust')).all()
+        assert len(events) == 2
+    undone = h.configure('date_sets', saved['previous_value'], row['id'], cancelled['revision'])['record']
+    assert undone['entries'] == moved['entries']
+    again = change(h, undone, 'adjust', **target, override=cancel)['record']
+    edited = change(h, again, 'entry.update', entry=item)['record']
+    assert edited['entries'] == cancelled['entries']
+    reset = change(h, edited, 'adjust', **target, override=None)['record']
+    assert reset['entries'] == row['entries']
+    assert h.get('staff', path) == original
+
+
+def test_cancellation_invalidates_review_across_linked_drafts_and_keeps_baselines(h):
+    from .test_catalogue_preview import apply, preview
+    from .unit_seed import fast_workspace
+
+    row = date_set(h, entries=[entry(repeat='yearly_gregorian', last_day='2026-10-12')])
+    other = date_set(h, name='Other dates')
+    earlier = fast_workspace(h)
+    later = h.command('coordinator', 'workspace.create', {
+        'name': 'Next week', 'starts_on': '2026-10-11', 'ends_on': '2026-10-18',
+        'context_draft_id': earlier['id']}, hydrate_validation=False)['workspace']
+    cmd = {'kind': 'catalogue.update', 'target_id': other['id'], 'expected_revision': other['revision'],
+           'payload': {'catalogue': 'date_sets', 'value': value(other, name='Changed dates'),
+                       'reason': 'Review another change'}}
+    token = preview(h, cmd)['source_fingerprint']
+    saved = change(h, row, 'adjust', entry_id=row['entries'][0]['id'], year=2026,
+                   override={'year': 2026, 'cancelled': True})['record']
+    assert apply(h, cmd, token, 409)['error']['code'] == 'STALE_PREVIEW'
+    with transaction(h.app.state.engine) as db:
+        for draft in (earlier, later):
+            workspace = db.get(m.Workspace, draft['id'])
+            assert domain_snapshot(db, workspace)['date_sets'][row['id']] == row
+            assert domain_snapshot(db, workspace, current_scheduling=True)['date_sets'][row['id']] == saved
+
+
 def test_occurrence_quota_follows_entry_edits_in_a_saved_draft(h):
     row = date_set(h)
     who = h.seed['people'][0]

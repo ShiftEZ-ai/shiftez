@@ -1338,17 +1338,19 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
             setup_issues.append({'code': code, 'message': message, 'shift_id': shift,
                 'start': a.isoformat() if a else None, 'end': b.isoformat() if b else None, 'detail': extra})
     validation_started = time.monotonic()
+    # Setup distinguishes all draft duties from published ones. Later shortage checks narrow the focus.
+    setup_data = data.view(_focus_set=focus)
     for shift in shifts:
         control.check()
         if shift['id'] in selected:
-            validate_session_setup(data, shift, shifts, shift['type_snapshot']['definition'], setup_issue)
+            validate_session_setup(setup_data, shift, shifts, shift['type_snapshot']['definition'], setup_issue)
     setup_seconds = time.monotonic() - validation_started
     if setup_issues:
         publish_issues(setup_issues, 'blocking')
         return {**result, 'status': 'invalid_inputs', 'issues': setup_issues,
                 'phase_timings': {'preparation_seconds': time.monotonic() - started, 'search_seconds': 0}}
     # Existing publication content and explicitly protected work are never rebalanced.
-    editable = {s['id'] for s in shifts if s['id'] in focus & selected and not s['locked']
+    editable = {s['id'] for s in shifts if s['id'] in selected and not s['locked']
                 and not period.get('base_publication_id')}
     has_population_filter = (
         population_allows is not _DEFAULT_POPULATION_ALLOWS
@@ -1493,10 +1495,11 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
     # Report immovable transfers, but never tolerate them as retained breaches.
     protected_handovers = [f for f in kept_findings if f['code'] == 'HANDOVER_OVERLAP' and in_scope(f)
                            and editable.isdisjoint(f['detail']['affected_shift_ids'])]
+    selected_fixed = selected - editable
     protected_conflicts = [f for f in kept_findings if f['code'] != 'HANDOVER_OVERLAP'
         and in_scope(f) and not repairable_spread(f) and (
         f.get('person_id') and f['code'] not in fillable or f['code'] in assignment_limits
-        or f.get('shift_id') in selected - editable)
+        or f.get('shift_id') in selected_fixed)
         and not (f['code'] == 'ATTACHMENT_PAIRING'
                  and (f['shift_id'], f['person_id']) in repairable_attachments)]
     if protected_conflicts or protected_handovers:
@@ -2349,9 +2352,26 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
                 model.add_max_equality(counts[pid], xs)
         return counts
 
+    @cache
+    def alternative_bookings(pid):
+        # The generic participant is a placeholder for editable seats. These are the
+        # mutually exclusive bookings actually offered, including a kept override.
+        forms = defaultdict(list)
+        for duty, participant, _, _, choice in by_person[pid]:
+            key = duty['id'], pid
+            if key in overtime_choices or key in stays_choices:
+                forms[duty['id']].append((participant, choice))
+        return forms
+
+    def staffing_forms(sid, pid):
+        key = sid, pid
+        if key not in overtime_choices and key not in stays_choices:
+            return ((participants[key], choices[key]),)
+        return alternative_bookings(pid)[sid]
+
     def attendees(duty):
         sid = duty['id']
-        return ((participants[sid, pid], presence(sid, pid)) for pid in by_shift[sid])
+        return ((p, presence(sid, pid)) for pid in by_shift[sid] for p, _ in staffing_forms(sid, pid))
 
     strict_constraints = set()
     handover_sessions = set()
@@ -2372,7 +2392,13 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
             meetings.append(meeting)
             terms = []
             for sid, people in zip(ids, sides):
-                side = [(pid, choices[sid, pid]) for pid in sorted(people)]
+                side = []
+                for pid, modes in sorted(people.items()):
+                    forms = staffing_forms(sid, pid)
+                    eligible = [x for p, x in forms if bool(p.get('overtime')) in modes]
+                    if len(eligible) == len(forms):
+                        eligible = [choices[sid, pid]]
+                    side.extend((pid, x) for x in eligible)
                 model.add_bool_or([x for _, x in side]).only_enforce_if(meeting)
                 terms.extend(side)
             model.add(sum(distinct(terms).values()) >= 2).only_enforce_if(meeting)
@@ -2543,14 +2569,26 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
                 if not leadership.covers_required(data, participants[sid, pid], shift):
                     model.add(lead_terms[sid, pid] == 0).with_name('duty:' + sid)
 
+    def qualifying_lead_choice(sid, pid, windows):
+        # Each seat's forms are mutually exclusive. One selected booking must qualify
+        # throughout, including when only the retained form carries an override.
+        forms = staffing_forms(sid, pid)
+        eligible = [x for p, x in forms if leadership.available_throughout(
+            data, shift_lookup[sid], p, windows, overlap_pairs=data['_kept_double_booked'])]
+        if not eligible:
+            return 0
+        return choices[sid, pid] if len(eligible) == len(forms) else sum(eligible)
+
     @cache
     def enforce_lead_order(sid, a, b):
         if sid not in ordered_lead_duties:
             return {}
         shift = shift_lookup[sid]
         lead = leadership.summary(data, shift, a, b)
-        pool, orders = leadership.lead_order(data, shift, a, b,
-            (participants[sid, pid] for pid in present_at(shift, a, b, True)), lead)
+        available = present_at(shift, a, b, True)
+        # For editable duties the solver must bind availability to the chosen form below.
+        pool, orders = leadership.lead_order(data, shift, a, b, (participants[sid, pid] for pid in available),
+                                             lead, tiers_only=sid in editable)
         memberships = {}
         for requirement, groups in orders:
             key = leadership.requirement_key(requirement)
@@ -2560,12 +2598,18 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
             memberships[key] = set().union(*groups)
             for pid in sorted(pool - memberships[key]):
                 model.add(lead_terms[sid, pid] == 0).with_name('duty:' + sid)
+            windows = leadership.tier_windows(data, shift, requirement, a, b)
             higher_present = 0
             for group in filter(None, groups):
+                present = []
                 for pid in sorted(group):
+                    eligible = qualifying_lead_choice(sid, pid, windows)
+                    present.append(eligible)
+                    if eligible is not choices[sid, pid]:
+                        model.add(lead_terms[sid, pid] <= eligible).with_name('duty:' + sid)
                     model.add(lead_terms[sid, pid] + higher_present <= 1).with_name('duty:' + sid)
                 any_present = model.new_bool_var('higher_lead_group_present')
-                model.add_max_equality(any_present, [higher_present, *(choices[sid, pid] for pid in sorted(group))])
+                model.add_max_equality(any_present, [higher_present, *present])
                 higher_present = any_present
         return memberships
 
@@ -2636,17 +2680,17 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
                         if not isinstance(term, int):
                             model.add(term == 0).with_name('duty:' + sid)
                         continue
-                    # Availability is interval-specific. A promotable attendee on leave for
-                    # one sub-interval stays eligible for other intervals of the same shift.
-                    lead_participant = (stays_choices[sid, pid][1]
-                                        if (sid, pid) in stays_choices and stays_choices[sid, pid][1].get('team_lead')
-                                        else participants[sid, pid])
-                    if not leadership.available_lead(data, duty, lead_participant,
-                                                     group['start'], group['end'],
-                                                     overlap_pairs=data['_kept_double_booked']):
-                        continue
                     if membership is not None and pid not in membership:
                         continue
+                    # Availability is interval-specific. Only the chosen booking can
+                    # supply minimum credit, even when another mode qualifies elsewhere.
+                    eligible = qualifying_lead_choice(sid, pid, [(group['start'], group['end'])])
+                    if isinstance(eligible, int) and eligible == 0:
+                        continue
+                    if eligible is not choices[sid, pid]:
+                        qualified_lead = model.new_bool_var('qualified_shared_lead')
+                        model.add_min_equality(qualified_lead, [term, eligible])
+                        term = qualified_lead
                     leads_by_person[pid].append(term)
             distinct_terms = {}
             for pid, terms in sorted(leads_by_person.items()):

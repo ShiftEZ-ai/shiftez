@@ -125,3 +125,40 @@ out.unknown = say(parseRoute('#configuration/department?tab=nowhere'));
 out.setup = say(parseRoute('#setup'));
 """)
     assert out == {'record': '#configuration/locations?open=abc', 'unknown': '#configuration/department?tab=nowhere', 'setup': '#configuration/setup'}
+
+
+def test_admin_search_indexes_the_rendered_controls_without_building_them(client_modules):
+    from .test_client_app_fragments import cut, node as run
+    from .test_client_form_answers import FORM_DOM
+
+    lookup = cut((client_modules / 'app.js').read_text(), r'\n(let autoFound = null;\nfunction foundSettings\(\).*?\n\})\n')
+    got = run(FORM_DOM + f"const base={json.dumps(client_modules.as_uri() + '/')};" + lookup + """
+globalThis.window = Object.assign(new EventTarget(), {setTimeout, clearTimeout});
+for (const name of ['settings_search', 'wishes', 'generation_options']) Object.assign(globalThis, await import(base + name + '.js'));
+let admin = true, elements = 0, observers = 0;
+const configSections = () => ['auto_schedule'], CAPABILITY = {ADMIN:'admin'}, permits = () => admin;
+globalThis.IntersectionObserver = class { constructor(){ observers++; } observe(){} };
+const create = document.createElement;
+document.createElement = tag => { elements++; return create(tag); };
+const index = foundSettings(), custom = index.filter(f => f.key.startsWith(f.tab + ':'));
+const again = foundSettings();
+admin = false;
+const restricted = foundSettings().map(f => f.key);
+const counts = {elements, observers};
+const wishes = wishTypeSettingsFields().panel, animation = animationFields(animationSettings(), () => {}).root;
+const rendered = Object.entries({preferences:wishes, animation}).flatMap(([tab, panel]) =>
+  panel.querySelectorAll('input,select').map(control => {
+    const label = control.getAttribute('aria-label') || (control.closest('label') || control.closest('.field').querySelector('label')).textContent;
+    const legend = control.closest('fieldset').querySelector('legend');
+    return {kind:'auto_schedule', key:tab + ':' + label, label, tab, group:legend.textContent, words:legend.querySelector('[data-help]')?.dataset.tip || ''};
+  }));
+console.log(JSON.stringify({counts, restricted, custom, rendered, cached:custom.every(f => again.includes(f)),
+  style:searchSettings(index, 'style').map(f => f.key), repeats:searchSettings(index, 'weekly repeat').map(f => f.key)}));
+process.exit(0);
+""")
+    assert got['counts'] == {'elements': 0, 'observers': 0}
+    assert got['restricted'] == [''] and got['cached']
+    assert len(got['custom']) == 31
+    assert got['custom'] == got['rendered']
+    assert got['style'] == ['animation:Style', 'animation:Big move style', 'animation:Small change style']
+    assert len(got['repeats']) == 4 and got['repeats'][0] == 'preferences:Day off may repeat weekly'

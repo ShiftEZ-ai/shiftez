@@ -1,4 +1,5 @@
 import {probeValidity,el,field,select,check,button,sparkline,duration,durationField,helpButton,attachHelp,badge,statusTone,unavailableNote,type DurationField,type Tone} from './dom.js';
+import {ANIMATION_GROUPS} from './settings_defs.js';
 import {serverNow} from './api.js';
 import {lazy} from './lazy.js';
 import {RETRY_AFTER,settle,skeleton} from './loading.js';
@@ -256,18 +257,19 @@ export function animationFields(initial:AnimationSettings,onChange:(value:Animat
   // The contract's choices, each named by its value ("hybrid" → "Hybrid").
   const L=AUTOSCHEDULE_ANIMATION_LIMITS,choices=(list:readonly string[])=>list.map(value=>({value,label:value[0].toUpperCase()+value.slice(1)})),C=AUTOSCHEDULE_ANIMATION_CHOICES;
   const num=(label:string,value:number,[min,max]:readonly [number,number],step:number|string=1)=>field(label,'number',value,{required:true,min,max,step});
-  const mode=select('Style',choices(C.mode),initial.mode);
-  const big=select('Big move style',choices(C.big_style),initial.big_style);
-  const small=select('Small change style',choices(C.small_style),initial.small_style);
-  const rows=num('Rows for a big move',initial.big_move.min_row_distance,L.min_row_distance);
-  const swaps=check('Swaps',initial.big_move.swaps),fills=check('Fills from Open places',initial.big_move.fills_from_open),cross=check('Moves between sessions',initial.big_move.cross_session);
-  const flights=num('Flights at once',initial.max_concurrent_flights,L.max_concurrent_flights),rate=num('Updates per second',initial.max_updates_per_second,L.max_updates_per_second);
-  const speed=num('Duration (×)',initial.speed,L.speed,0.1);
-  const step=select('Footer step change',choices(C.step_change),initial.step_change);
+  const {motion,moves,pace}=ANIMATION_GROUPS;
+  const mode=select(motion.fields.mode,choices(C.mode),initial.mode),step=select(motion.fields.step,choices(C.step_change),initial.step_change);
+  const big=select(moves.fields.big,choices(C.big_style),initial.big_style),small=select(moves.fields.small,choices(C.small_style),initial.small_style);
+  const rows=num(moves.fields.rows,initial.big_move.min_row_distance,L.min_row_distance);
+  const swaps=check(moves.fields.swaps,initial.big_move.swaps),fills=check(moves.fields.fills,initial.big_move.fills_from_open),cross=check(moves.fields.cross,initial.big_move.cross_session);
+  const flights=num(pace.fields.flights,initial.max_concurrent_flights,L.max_concurrent_flights),rate=num(pace.fields.rate,initial.max_updates_per_second,L.max_updates_per_second);
+  const speed=num(pace.fields.speed,initial.speed,L.speed,0.1);
   const value=():AnimationSettings=>({mode:mode.input.value as AnimationMode,big_move:{min_row_distance:Number(rows.input.value),swaps:swaps.input.checked,fills_from_open:fills.input.checked,cross_session:cross.input.checked},
     big_style:big.input.value as AnimationSettings['big_style'],small_style:small.input.value as AnimationSettings['small_style'],max_concurrent_flights:Number(flights.input.value),
     max_updates_per_second:Number(rate.input.value),step_change:step.input.value as AnimationSettings['step_change'],speed:Number(speed.input.value)});
-  const hybrid=group('Big moves','',rows.wrap,swaps.wrap,fills.wrap,cross.wrap,big.wrap,small.wrap);
+  const controls={mode,step,rows,swaps,fills,cross,big,small,flights,rate,speed};
+  const sections=Object.values(ANIMATION_GROUPS).map(g=>group(g.legend,g.help,...Object.keys(g.fields).map(k=>controls[k as keyof typeof controls].wrap)));
+  const hybrid=rows.input.closest('fieldset')!;
   const numbers=[rows,flights,rate,speed];
   // The preview plays what is typed while it is valid; the saved settings otherwise.
   const shown=()=>numbers.every(f=>probeValidity(f.input))?value():initial;
@@ -283,7 +285,7 @@ export function animationFields(initial:AnimationSettings,onChange:(value:Animat
   for(const f of [swaps,fills,cross])f.input.addEventListener('change',changed);
   for(const f of numbers)f.input.addEventListener('input',changed);
   sync();
-  const root=el('div',{class:'auto-options'},group('Motion','',mode.wrap,step.wrap),hybrid,group('Pace','',flights.wrap,rate.wrap,speed.wrap),
+  const root=el('div',{class:'auto-options'},...sections,
     el('section',{class:'asl-preview','aria-label':'Preview'},el('div',{class:'asl-preview-head'},el('strong',{},'Preview'),button('Play preview',play,'secondary small')),stage));
   // It plays once when first shown (its tab is drawn when opened), then after each change and on Play preview.
   const seen=new IntersectionObserver(e=>{if(e.some(x=>x.isIntersecting)){seen.disconnect();play();}});seen.observe(stage);

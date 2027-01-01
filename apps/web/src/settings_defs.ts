@@ -1,7 +1,7 @@
 /** Every setting's words, once: the name shown on its row, the one line where the effect is not obvious, its unit, its
  *  group on the page and the default it can go back to. The settings pages draw from these and the settings search reads
  *  them, so a setting cannot be on a page without being found, or found under other words. No DOM here (Node tests). */
-import {SWAP_KINDS,WISH_KINDS,BULK_SETTING_FIELDS,COVER_ALERT_LEAD_TIMES,DEPARTMENT_SETTING_DEFAULTS as START,EMAIL_SETTINGS_DEFAULTS as EMAIL,GENERATION_FILL_FIELDS as FILL,GENERATION_STOP_FIELDS as STOP,GENERATION_TIME_FIELDS as TIME,OFFLINE_DUTIES_TTL_HOURS_DEFAULT,PUBLISHED_CHANGE_DEFAULTS,ORGANISATION_SETTING_DEFAULTS as ORG,PRINT_MIN_SCALE_DEFAULT,WHEREABOUTS_DEFAULTS,WISH_PRIORITY_FIELDS as WISH} from './generated.js';
+import {SWAP_KINDS,WISH_KINDS,PATTERN_WISH_KINDS,BULK_SETTING_FIELDS,COVER_ALERT_LEAD_TIMES,DEPARTMENT_SETTING_DEFAULTS as START,EMAIL_SETTINGS_DEFAULTS as EMAIL,GENERATION_FILL_FIELDS as FILL,GENERATION_STOP_FIELDS as STOP,GENERATION_TIME_FIELDS as TIME,OFFLINE_DUTIES_TTL_HOURS_DEFAULT,PUBLISHED_CHANGE_DEFAULTS,ORGANISATION_SETTING_DEFAULTS as ORG,PRINT_MIN_SCALE_DEFAULT,WHEREABOUTS_DEFAULTS,WISH_PRIORITY_FIELDS as WISH} from './generated.js';
 import {SAFETY_RETIREMENT_NOTICE,TERMS} from './terms.js';
 import type {Row} from './types.js';
 
@@ -224,6 +224,18 @@ export const WISH_KIND_WORDS:Record<typeof WISH_KINDS[number],[string,string,str
   prefer_shift_type:['A particular duty','Duty','wants'],avoid_shift_type:['Not a particular duty','Not','not'],
   max_days_in_row:['Most days in a row','Run','at most {limit} days in a row'],min_days_off_together:['Fewest days off together','Off run','at least {limit} days off together'],
   max_weekends_in_row:['Most weekends in a row','Weekends','at most {limit} weekends in a row'],whole_weekends:['Whole weekends','Weekends','whole weekends']};
+/** The custom auto-schedule panels, in control order. Pattern wishes cover a date range and cannot repeat weekly. */
+export const isPatternWish=(kind:string)=>(PATTERN_WISH_KINDS as readonly string[]).includes(kind);
+export const WISH_TYPE_GROUP='Kinds of wish';
+export const wishTypeRows=()=>WISH_KINDS.map(kind=>{
+  const label=WISH_KIND_WORDS[kind][0];
+  return {kind,labels:{allowed:label,points:`Default points for ${label.toLowerCase()}`,repeat:isPatternWish(kind)?null:`${label} may repeat weekly`}};
+});
+export const ANIMATION_GROUPS={
+  motion:{legend:'Motion',help:'',fields:{mode:'Style',step:'Footer step change'}},
+  moves:{legend:'Big moves',help:'',fields:{rows:'Rows for a big move',swaps:'Swaps',fills:'Fills from Open places',cross:'Moves between sessions',big:'Big move style',small:'Small change style'}},
+  pace:{legend:'Pace',help:'',fields:{flights:'Flights at once',rate:'Updates per second',speed:'Duration (×)'}},
+};
 /** How much an alert may show on a locked screen, least first. */
 export const LOCK_SCREEN_CHOICES:{value:'generic'|'event'|'event_date';label:string}[]=[{value:'generic',label:'Generic'},{value:'event',label:'Event'},{value:'event_date',label:'Event and date'}];
 /** How a name shows on dense views. */

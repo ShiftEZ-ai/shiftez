@@ -16,7 +16,7 @@ const reason=(g:SupportGrantView)=>g.reason||'Details hidden';
 const time=(g:SupportGrantView,zone:string)=>g.state==='active'?`Until ${when(g.expires_at!,zone)}`
   :g.ended_at?`Ended ${when(g.ended_at,zone)}`:g.state==='expired'?`Expired ${when(g.expires_at!,zone)}`:length(g.hours);
 const ours='/api/support-access';
-const send=<T,>(path:string,body?:unknown)=>request<T>(path,{method:'POST',...(body?{body:JSON.stringify(body)}:{})});
+const send=<T,>(path:string,body?:unknown,signal?:AbortSignal)=>request<T>(path,{method:'POST',signal,...(body?{body:JSON.stringify(body)}:{})});
 async function allPlatformSupport(path:string):Promise<PlatformSupport>{
   const grants:SupportGrantView[]=[],departments:PlatformSupport['departments']=[];
   // Each response contains both lists. Once one ends, ignore its repeated first page.
@@ -48,7 +48,7 @@ export async function platformSupport(organisation:{id:string;name:string},zone:
   },'Send request');
   const draw=(data:PlatformSupport)=>root.replaceChildren(el('h3',{},'Support access'),
     ...(data.grants.length?[el('ul',{class:'history-list'},...data.grants.map(g=>{
-      const open=g.state==='active'&&g.mine?button('Open',async()=>{await moveSession(()=>send(`${path}/${encodeURIComponent(g.id)}/open`));moved();},'primary'):null;
+      const open=g.state==='active'&&g.mine?button('Open',async()=>{await moveSession(signal=>send(`${path}/${encodeURIComponent(g.id)}/open`,undefined,signal));moved();},'primary'):null;
       const end=g.state==='active'||g.state==='pending'?formButton(g.state==='active'?'End access':'Withdraw',()=>confirmAction(g.state==='active'?'End this support access?':'Withdraw this request?',
         g.state==='active'?'It closes at once. Reading again needs a new request.':'',async reason=>{await send(`${path}/${encodeURIComponent(g.id)}/end`,{reason});await load();},g.state==='active'?'End access':'Withdraw'),'secondary'):null;
       return el('li',{},el('strong',{},g.department,' ',stateBadge(g)),el('span',{},reason(g)),el('small',{},requester(g),' · ',time(g,zone)),
@@ -83,4 +83,4 @@ export async function supportAccessPage(target:HTMLElement,zone:string,refresh:(
 /** Over every page of a support session: whose data this is, that nothing saves, until when, and the way out. */
 export const supportBar=(who:{organisation:string;department:string;until:string;zone:string},moved:()=>void)=>
   el('div',{class:'support-bar',role:'region','aria-label':'Support access'},el('strong',{},`Support access: ${who.organisation} · ${who.department}`),
-    el('span',{},`Read only until ${when(who.until,who.zone)}`),button('Leave',async()=>{await moveSession(()=>send(ours+'/leave'));moved();},'secondary'));
+    el('span',{},`Read only until ${when(who.until,who.zone)}`),button('Leave',async()=>{await moveSession(signal=>send(ours+'/leave',undefined,signal));moved();},'secondary'));

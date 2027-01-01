@@ -1,17 +1,22 @@
 """Support access in the browser: ask, approve, read under the bar, leave, and lose it at once."""
 import re
+from datetime import timedelta
 from urllib.parse import parse_qs, urlsplit
 from uuid import uuid4
 
 import pytest
 from playwright.sync_api import expect
+from sqlalchemy import update
+
+from apps.api import models as m
 
 from .test_accounts import PASSWORD, anonymous, sign_in as api_sign_in, token_of
 from .test_browser import browser, expect_loaded, holding, live_server, navigate, new_context, reads_settled, sign_in, wait_held  # noqa: F401
 from .test_browser_accounts import users_file  # noqa: F401
 from .test_browser_rule_catalogue import shot
+from .test_browser_sign_out import start_sign_out
 from .test_platform_organisations import PATH, REASON, value
-from .test_support_access import ask, decide
+from .test_support_access import ask, change, decide
 
 pytestmark = pytest.mark.browser
 
@@ -100,15 +105,26 @@ def test_support_reads_only_what_the_organisation_approved(harbour, browser, liv
 
 @pytest.fixture
 def approved(harbour, h):  # noqa: F811
-    """A support request the organisation has approved, for the operator to open."""
+    """A support request the organisation has approved, for the operator to open. Gives the two ways it can end early."""
     admin, _ = api_sign_in(h, "avery.quill", PASSWORD)
-    decide(admin, ask(h, harbour))
+    grant = decide(admin, ask(h, harbour))
+    return {"withdrawn": lambda: decide(admin, grant, "end"),
+            "expired": lambda: change(h, harbour, update(m.SupportGrant).where(m.SupportGrant.id == grant["id"])
+                                      .values(expires_at=m.now() - timedelta(minutes=1)))}
 
 
-def open_support(page):
+def press_open(page):
     navigate(page, "console/organisations")
     page.get_by_role("button", name="Harbour Logistics (test)", exact=True).click()
     page.locator(".support-access").get_by_role("button", name="Open", exact=True).click()
+
+
+def press_leave(page):
+    page.get_by_role("region", name="Support access").get_by_role("button", name="Leave", exact=True).click()
+
+
+def open_support(page):
+    press_open(page)
     expect(page.get_by_role("region", name="Support access")).to_be_visible()
 
 
@@ -160,6 +176,90 @@ def test_leaving_support_in_one_tab_keeps_the_operator_signed_in_in_both(approve
         page.reload()
         expect(page.get_by_role("button", name=CONSOLE)).to_have_count(1)
         assert not signed_out
+    finally:
+        context.close()
+
+
+LEAVE, OPEN = "**/api/support-access/leave", re.compile(r"/api/platform/organisations/.*/support/.*/open$")
+
+
+def signed_out_for_good(page, browser, server, before):
+    """The sign-in form is true: neither the session the page had nor one the browser was given meanwhile still works."""
+    expect(page.get_by_role("heading", name="Sign in", exact=True)).to_be_visible()
+    expect(page.get_by_text("Night warehouse (test)")).to_have_count(0)
+    assert page.request.get(server + "/api/me").status == 401
+    old = new_context(browser, storage_state=before)
+    try:
+        assert old.request.get(server + "/api/me").status == 401
+    finally:
+        old.close()
+
+
+@pytest.mark.parametrize("press, request_held", [(press_leave, LEAVE), (press_open, OPEN)], ids=["leave", "open"])
+def test_sign_out_goes_ahead_of_a_support_move_without_an_answer(approved, browser, live_server, press, request_held):
+    context, page = sign_in(browser, live_server, "operator")
+    try:
+        if press is press_leave:
+            open_support(page)
+        before = context.storage_state()
+        with holding(page) as held:
+            held.hold(request_held)
+            press(page)
+            wait_held(page, held[request_held])
+            start_sign_out(page)
+            signed_out_for_good(page, browser, live_server, before)
+    finally:
+        context.close()
+
+
+def test_sign_out_ends_the_session_that_leaving_support_has_just_given(approved, browser, live_server):
+    """The server has answered Leave and the browser holds the operator's session, but the page does not know yet."""
+    context, page = sign_in(browser, live_server, "operator")
+    try:
+        page.route("**/api/events**", lambda route: route.abort())  # the live stream would tell the page by itself
+        open_support(page)
+        before, answered = context.storage_state(), []
+        page.route(LEAVE, lambda route: answered.append(route.fetch()))
+        press_leave(page)
+        wait_held(page, answered)
+        assert answered[0].ok
+        start_sign_out(page)
+        signed_out_for_good(page, browser, live_server, before)
+    finally:
+        context.close()
+
+
+def test_sign_out_in_another_tab_clears_a_support_page_that_is_leaving(approved, browser, live_server):
+    context, page = sign_in(browser, live_server, "operator")
+    try:
+        open_support(page)
+        before, other = context.storage_state(), context.new_page()
+        other.goto(live_server)
+        expect(other.get_by_role("region", name="Support access")).to_be_visible()
+        with holding(page) as held:
+            held.hold(LEAVE)
+            press_leave(page)
+            wait_held(page, held[LEAVE])
+            start_sign_out(other)
+            signed_out_for_good(page, browser, live_server, before)
+            expect(other.get_by_role("heading", name="Sign in", exact=True)).to_be_visible()
+    finally:
+        context.close()
+
+
+@pytest.mark.parametrize("how", ["withdrawn", "expired"])
+def test_support_that_ends_while_it_is_being_left_clears_the_page(approved, browser, live_server, how):
+    context, page = sign_in(browser, live_server, "operator")
+    try:
+        open_support(page)
+        with holding(page) as held:
+            held.hold(LEAVE)
+            press_leave(page)
+            wait_held(page, held[LEAVE])
+            approved[how]()
+            page.clock.fast_forward(20_000)  # api.ts SIGN_OUT_TIMEOUT_MS: Leave had its time
+            expect(page.get_by_text(re.compile("Support access to that organisation has ended"))).to_be_visible()
+            expect(page.get_by_text("Night warehouse (test)")).to_have_count(0)
     finally:
         context.close()
 

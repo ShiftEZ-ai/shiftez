@@ -2263,15 +2263,25 @@ export async function probeSession<T>(signal?:AbortSignal):Promise<{account:T;id
     notifySession(sessionChanges,account as Me);
   }};
 }
+let moving:AbortController|null=null;
+/** Support access is being opened or left: unlike a sign-out under way, a sign-out goes ahead of it (logout ends it). */
+export const sessionMoving=()=>!!moving;
 /** Support access opened or left (`run`): the server ends this session and gives the browser another one, and the page loads
  *  again. A read of the ended one that is still on its way is refused then, which is no sign-out: acted on, it would end the
- *  new session. If the move fails, refusals count again, its own first. */
-export async function moveSession(run:()=>Promise<unknown>){
-  signingOut=true;
-  try{await run();}
-  catch(e){signingOut=false;
-    if(e instanceof ApiError&&e.status===401)window.dispatchEvent(new CustomEvent('session-expired',{detail:{code:e.code}}));
-    throw e;}
+ *  new session. If the move fails, or has no answer within SIGN_OUT_TIMEOUT_MS, refusals count again; those not heard
+ *  meanwhile are made up for by asking once whether the session holds. A late answer still moves the page. */
+export async function moveSession(run:(signal:AbortSignal)=>Promise<unknown>){
+  const mine=moving=new AbortController();signingOut=true;
+  const timer=setTimeout(()=>{if(moving===mine){signingOut=false;void checkSessionOnReturn();}},SIGN_OUT_TIMEOUT_MS);
+  try{await run(mine.signal);if(moving===mine)signingOut=true;}
+  catch(e){
+    if(moving===mine){  // else a sign-out took over
+      const unheard=signingOut;moving=null;signingOut=false;
+      if(!(e instanceof ApiError&&e.status===401))void checkSessionOnReturn();
+      else if(unheard)window.dispatchEvent(new CustomEvent('session-expired',{detail:{code:e.code}}));
+    }
+    throw e;
+  }finally{clearTimeout(timer);}
 }
 /** Whether the browser holds another session than this page's own: another tab opened or left support access. */
 export const sessionMoved=()=>!!sessionBinding&&!!csrf()&&csrf()!==sessionBinding.csrf;
@@ -2285,7 +2295,10 @@ let signOutRun:Promise<SignOutResult>|null=null;
  *  It waits for an ongoing renewal before sending so it uses the current tokens; the time limit covers that wait. */
 export function logout():Promise<SignOutResult>{
   if(signOutRun)return signOutRun;
-  const id=sessionBinding?.id;
+  // Support access being opened or left: its answer must not bring a session after this. Whichever one the browser holds
+  // by now ends, so none is named.
+  const id=moving?undefined:sessionBinding?.id;
+  moving?.abort();moving=null;
   signingOut=true;clearSessionState();
   const stop=new AbortController(),timer=setTimeout(()=>stop.abort(),SIGN_OUT_TIMEOUT_MS);
   const headers=id?{[SESSION_HEADER]:id}:undefined;

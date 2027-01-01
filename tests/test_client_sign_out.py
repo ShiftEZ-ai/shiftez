@@ -275,3 +275,24 @@ def test_a_refused_read_ends_no_session_while_support_access_is_opened_or_left(c
               "return {during,failed,after,later:expired.length};")
     assert got == ({'during': 0, 'failed': '', 'after': [], 'later': 0} if moved
                    else {'during': 0, 'failed': 'SUPPORT_ENDED', 'after': ['SUPPORT_ENDED'], 'later': 2})
+
+
+MOVE = ("const expired=[];window.addEventListener=()=>{};window.dispatchEvent=e=>{if(e.type==='session-expired')expired.push(e.detail.code);return true;};"
+        "let reply;const asked=[];globalThis.fetch=(p,o)=>{asked.push(p);if(p==='/auth/logout')return Promise.resolve(new Response('{}',{status:200}));"
+        "if(p!=='/api/support-access/leave')return Promise.resolve(new Response(JSON.stringify({error:{code:'SESSION_EXPIRED',message:'Ended'}}),{status:401}));"
+        "return new Promise((ok,fail)=>{reply=ok;o.signal.addEventListener('abort',()=>fail(new DOMException('aborted','AbortError')));});};"
+        "const read=()=>m.get('/api/home').catch(()=>{});"
+        "const move=m.moveSession(signal=>m.request('/api/support-access/leave',{method:'POST',signal})).then(()=>'moved',e=>e.code);")
+
+
+def test_a_sign_out_ends_a_support_move_without_an_answer(client_modules):
+    got = run(client_modules, MOVE + "const before=[m.signingOutNow(),m.sessionMoving()];const out=await m.logout();"
+              "return {before,out,move:await move,after:[m.signingOutNow(),m.sessionMoving()],asked,expired};")
+    assert got == {'before': [True, True], 'out': {'ended': True}, 'move': 'SESSION_CHANGED', 'after': [False, False],
+                   'asked': ['/api/support-access/leave', '/auth/logout'], 'expired': []}
+
+
+def test_refusals_count_again_once_a_support_move_had_its_time_and_a_late_answer_still_moves(client_modules):
+    got = run(client_modules, MOVE + "await read();const during=expired.length;timers.shift()();await read();const late=expired.length;"
+              "reply(new Response('{}',{status:200}));return {during,late,move:await move,quiet:m.signingOutNow()};")
+    assert got == {'during': 0, 'late': 1, 'move': 'moved', 'quiet': True}

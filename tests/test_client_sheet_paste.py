@@ -192,10 +192,13 @@ assert.deepEqual(copy(),rows.slice(0,2).map(r=>r.display_name));assert.match(doc
 }""")
 
 
-WINDOW = FORM + r"""{
+PASTE_FORM = FORM + r"""{
 // The fake page reads button[type=submit] as any button.
 const plain=N.prototype.matches;N.prototype.matches=function(s){return s==='button[type=submit]'?this.tagName==='BUTTON'&&this.getAttribute('type')==='submit':plain.call(this,s);};
 const {pasteDialog}=await mod('sheet_paste.js');
+"""
+
+WINDOW = PASTE_FORM + r"""
 let staged=[];
 const rows=['1','2','3'].map(n=>({id:'p'+n,revision:1,staff_number:n,pager:'10'+n}));
 pasteDialog({noun:['person','people'],title:r=>'Person '+r.staff_number,candidates:async()=>rows,text:(r,k)=>String(r[k]??''),
@@ -233,6 +236,30 @@ assert.equal(stage().textContent,'Stage 1 change');
 assert.match(dialog.textContent,/2 lines give one record different values/);
 assert.match(dialog.textContent,/Person 1 · Pager: 201 or 301/);
 await send();assert.deepEqual(staged,[['p2','202']]);
+}""")
+
+
+def test_leave_requires_staff_number_when_matches_have_no_distinct_labels(client_modules):
+    run(client_modules, PASTE_FORM + r"""
+const choices=[{value:'a',label:'Alex'},{value:'b',label:'Alex'}, {value:'c',label:'Alex West'}];
+const matches={Missing:['unloaded1','unloaded2'],Same:['a','b'],Distinct:['a','c'],'001':['unloaded1']};
+let added=[];
+pasteDialog({noun:['leave','leave'],fields:[],candidates:async()=>[],add:{
+  fields:[{key:'person_id',label:'Person',kind:'select',required:true,choices}],named:'person_id',
+  resolve:async names=>names.map(line=>({line,ids:matches[line]})),create:async records=>{added=records;}}});
+await settle();
+const dialog=document.querySelector('form'),box=dialog.querySelector('textarea');
+box.value='Person\nMissing\nSame\nDistinct\n001';
+box.dispatchEvent(new Event('input',{bubbles:true}));await tick(150);await settle();
+assert.match(dialog.textContent,/“Missing” names more than one person. Use a staff number/);
+assert.match(dialog.textContent,/“Same” names more than one person. Use a staff number/);
+assert.doesNotMatch(dialog.textContent,/unloaded/);
+assert.equal(dialog.querySelector('button[type=submit]').textContent,'Review 1 new row');
+const pickers=dialog.querySelectorAll('select').filter(s=>s.textContent.includes('Alex West'));
+assert.equal(pickers.length,1);
+pickers[0].value='c';pickers[0].dispatchEvent(new Event('change',{bubbles:true}));await settle();
+dialog.dispatchEvent(new Event('submit',{bubbles:true,cancelable:true}));await settle();
+assert.deepEqual(added,[{person_id:'c'},{person_id:'unloaded1'}]);
 }""")
 
 
@@ -305,6 +332,25 @@ assert.deepEqual(sent[0].items,[
   {payload:{value:{person_id:'p1',cohort_id:'c',rotation_type_id:'t',starts_on:'2028-03-01',ends_on:'2028-04-01'}}},
 ]);
 assert.match(document.body.textContent,/nothing saved yet/);
+}""")
+
+
+def test_rotation_paste_preserves_availability_and_omits_blank_defaults(client_modules):
+    run(client_modules, ROTATION_SHEET + r"""
+const paste=await mount('programme_lead');paste.click();await settle();
+const dialog=document.querySelector('form'),box=dialog.querySelector('textarea');
+const inputs=['No','yes','0','TRUE','   ','maybe'];
+box.value='Staff number\tCohort\tClinic\tFrom\tLast day\tDepartment available\n'+inputs.map((v,i)=>
+  `001\tYear A\tWest\t0${i+1}/03/2028\t0${i+1}/03/2028\t${v}`).join('\n');
+box.dispatchEvent(new Event('input',{bubbles:true}));await tick(150);await settle();
+assert.equal(dialog.querySelector('button[type=submit]').textContent,'Review 5 new rows');
+assert.match(dialog.textContent,/Department available: “maybe” not recognised/);
+answer=()=>json({items:sent[0].items.map(({payload},index)=>({index,result:'ready',before:{},after:payload.value})),
+  counts:{ready:5},groups:[],source_fingerprint:'f'});
+dialog.dispatchEvent(new Event('submit',{bubbles:true,cancelable:true}));await settle();await tick(undefined);
+const rows=sent[0].items.map(({payload})=>payload.value);
+assert.deepEqual(rows.map(r=>r.department_available),[false,true,false,true,undefined]);
+assert.ok(!('department_available' in rows[4]));
 }""")
 
 

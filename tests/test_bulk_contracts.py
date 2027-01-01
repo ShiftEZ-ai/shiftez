@@ -115,7 +115,9 @@ def test_add_rows_exposes_create_inputs_separately_from_edits():
     assert add['roles'] == command_roles(s.Command(kind=add['kind'], payload={'catalogue': 'rotations'}))
     inputs = s._bulk_fields(s.RotationInput, inputs=True)
     assert add['fields'] == {key: inputs[key] for key in (
-        'person_id', 'cohort_id', 'service_id', 'rotation_type_id', 'mentor_id', 'starts_on', 'ends_on')}
+        'person_id', 'cohort_id', 'service_id', 'rotation_type_id', 'mentor_id',
+        'department_available', 'starts_on', 'ends_on')}
+    assert add['fields']['department_available']['schema']['default'] is True
 
 
 @pytest.mark.parametrize('kind', ['bulk.apply', 'workspace.publish', 'workspace.approve', 'staff_import.apply',

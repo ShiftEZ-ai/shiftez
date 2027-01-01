@@ -288,6 +288,11 @@ export function pasteDialog(o:{noun:[string,string];fields:SheetField[];candidat
       if(!reads.current(mine))return;
       reading=false;
       const labels=new Map(by.get(n||'')?.choices?.map(x=>[x.value,x.label]));
+      // A numbered fallback for two identical names gives no way to identify the right person.
+      const distinguishable=(ids:string[])=>{
+        const names=ids.map(id=>fold(labels.get(id)||''));
+        return names.every(Boolean)&&new Set(names).size===ids.length;
+      };
       lines=data.map((cells,i)=>{const values:Record<string,unknown>=source?{kind:'recorded_leave'}:{},bad:string[]=[];
         const fileRow=(grid?gridTable:table)?.rows[i];
         const code=grid?(cells[1]||''):'';
@@ -296,21 +301,22 @@ export function pasteDialog(o:{noun:[string,string];fields:SheetField[];candidat
         if(c>=0&&fileRow?.problems[c])bad.push(fileRow.problems[c]);
         for(const f of fieldsNow()){const col=goes.indexOf(f.key),raw=grid&&f.key==='leave_type_id'?(mappedCodes.get(code)||''):
           col>=0?cells[col]||'':every.get(f.key)||'';
-          if(unique.includes(f.key)&&raw.trim()){
+          if(f.key===n||unique.includes(f.key)&&raw.trim()){
             const ids=said.get(raw.trim())||[];
-            if(ids.length>1)bad.push(`${f.label}: “${raw}” names more than one person. Use a staff number.`);
+            if(ids.length>1&&(unique.includes(f.key)||!distinguishable(ids)))
+              bad.push(`${f.label}: “${raw}” names more than one person. Use a staff number.`);
             else if(f.key!==n){
               if(ids.length)values[f.key]=ids[0];
               else bad.push(`${f.label}: no person found for “${raw}”.`);
             }
             continue;
           }
-          if(f.key===n)continue;
           if(col>=0&&fileRow?.problems[col]){bad.push(`${f.label}: ${fileRow.problems[col]}`);continue;}
+          // Blank optional cells use the create schema's default, even when clearing a saved toggle would mean false.
+          if(!f.required&&!raw.trim())continue;
           const v=readValue(f,raw);
           if(!v)bad.push(grid&&f.key==='leave_type_id'?'Code not matched.':source&&f.key==='leave_type_id'&&raw.trim()?
             'No leave type named like this.':`${f.label}: ${raw.trim()?`“${raw}” ${unreadWhy(f,raw,true)}`:'required'}`);
-          // A blank optional value is left to the record's own default.
           else if(v.value!==null)values[f.key]=v.value;}
         if(source&&values.start&&values.end&&String(values.start)>=String(values.end))bad.push('Until must be on or after From.');
         if(values.starts_on&&values.ends_on&&String(values.starts_on)>=String(values.ends_on))bad.push('Last day must be on or after From.');

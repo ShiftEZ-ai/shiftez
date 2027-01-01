@@ -15274,7 +15274,7 @@ _BULK_CATALOGUE_ADDS = {
     'programme_calendar_entries': BULK_COLLECTIONS['programme_calendar_entries']['fields'],
     'rotations': {key: field for key, field in _bulk_fields(RotationInput, inputs=True).items()
                   if key in {'person_id', 'cohort_id', 'service_id', 'rotation_type_id', 'mentor_id',
-                             'starts_on', 'ends_on'}},
+                             'department_available', 'starts_on', 'ends_on'}},
 }
 
 

@@ -1804,9 +1804,9 @@ def test_rotation_paste_reviews_additions_and_undo_preserves_existing_rotation(b
         expect(dialog.get_by_role('button', name='Stage 0 changes')).to_be_visible()
         picker_choose(page, dialog, 'Mode', 'Add rows')
         dialog.get_by_label('Pasted').fill(
-            'Staff number\tCohort\tClinic\tRotation type\tMentor\tFrom\tLast day\n'
-            '10423\tCurrent residents\tWest clinic\t\t10431\t01/11/2026\t30/11/2026\n'
-            '10423\tCurrent residents\t\tSynthetic attachment rotation\t\t01/12/2026\t31/12/2026\n')
+            'Staff number\tCohort\tClinic\tRotation type\tMentor\tDepartment available\tFrom\tLast day\n'
+            '10423\tCurrent residents\tWest clinic\t\t10431\tNo\t01/11/2026\t30/11/2026\n'
+            '10423\tCurrent residents\t\tSynthetic attachment rotation\t\t\t01/12/2026\t31/12/2026\n')
         dialog.get_by_role('button', name='Review 2 new rows').click()
         panel = page.locator('.dock-panel.bulk-panel')
         expect(panel.locator('.bulk-sum')).to_contain_text('2 ready')
@@ -1821,6 +1821,7 @@ def test_rotation_paste_reviews_additions_and_undo_preserves_existing_rotation(b
         first, second = rows['2026-11-01'], rows['2026-12-01']
         assert first['service_id'] == clinic_row['id'] and first['mentor_id'] == h.seed['people'][1]
         assert first['ends_on'] == second['starts_on']
+        assert first['department_available'] is False and second['department_available'] is True
         assert second['rotation_type_id'] == saved['rotation_type_id'] and second['mentor_id'] is None
         assert second['ends_on'] == '2027-01-01'
         panel.get_by_role('button', name='Undo the whole change').click()

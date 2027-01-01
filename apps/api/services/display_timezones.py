@@ -3,7 +3,7 @@ from sqlalchemy import func, select, tuple_
 
 from apps.api import models as m
 from apps.api.auth import _local_today, require_catalogue_read, require_permission
-from apps.api.errors import require
+from apps.api.errors import Problem, require
 from packages.contracts import schemas as s
 from packages.domain.time import aware
 from . import hierarchical_settings as hierarchy
@@ -12,12 +12,32 @@ from .common import expected, scoped
 from .organisation_settings import require_editor
 
 
-def authorize(db, actor, scope_type, scope_id, *, write=False):
-    """Derive the chain from this session. A supplied identifier is a precondition, never authority."""
+def _require_reader(db, actor):
     require(db.info.get("workspace_actor") == actor and actor.session_id
             and actor.agent_grant_id is None and actor.support_grant_id is None,
             "FORBIDDEN", "Use your own signed-in session", 403)
     require_permission(actor, "settings.override")
+
+
+def read_scopes(db, actor, organisation_editor: bool) -> list[s.TenantSettingScope]:
+    """Use /me's existing editor decision. No record lookups or lock checks here."""
+    scopes: list[s.TenantSettingScope] = []
+    try:
+        _require_reader(db, actor)
+        scopes.append("user")
+        if organisation_editor:
+            scopes.append("organisation")
+        require_catalogue_read(actor)
+        scopes.extend(("department", "location"))
+    except Problem as error:
+        if error.status != 403:
+            raise
+    return scopes
+
+
+def authorize(db, actor, scope_type, scope_id, *, write=False):
+    """Derive the chain from this session. A supplied identifier is a precondition, never authority."""
+    _require_reader(db, actor)
     if scope_type == "organisation":
         require_editor(db, actor)
         ident = actor.organisation_id

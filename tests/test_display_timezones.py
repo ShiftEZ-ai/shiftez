@@ -1,5 +1,8 @@
 """Display preferences use the tenant command boundary, never the rota's timezone."""
+from dataclasses import replace
 from datetime import UTC, date, datetime
+from types import SimpleNamespace
+from typing import get_args
 from uuid import uuid4
 
 import pytest
@@ -7,9 +10,10 @@ from pydantic import ValidationError
 from sqlalchemy import select, text
 
 from apps.api import models as m
+from apps.api.auth import Actor
 from apps.api.db import bind_organisation, transaction
 from apps.api.errors import Problem
-from apps.api.services import audit_log, hierarchical_settings as hierarchy
+from apps.api.services import audit_log, display_timezones, hierarchical_settings as hierarchy
 from packages.contracts import schemas as s
 from .conftest import TEST_PASSWORD, grant_branding_editor
 from .test_hierarchical_settings import _active_floor, _login
@@ -52,6 +56,47 @@ def test_undo_contract_cannot_supply_any_setting_fields():
                          ("locked_by", "system:system"), ("compliance_floor_id", m.uid())):
         with pytest.raises(ValidationError):
             s.DisplayTimezoneUndo.model_validate({**inverse, field: value})
+
+
+def test_read_scopes_need_a_bound_personal_reader_and_no_database_queries():
+    admin = Actor(m.uid(), m.uid(), m.uid(), "Synthetic", frozenset({"admin"}), None, m.uid())
+    db = SimpleNamespace(info={"workspace_actor": admin})
+    assert set(display_timezones.read_scopes(db, admin, True)) == set(get_args(s.TenantSettingScope))
+    for role, expected in [("admin", ["department", "location", "user"]),
+                           ("coordinator", ["department", "location", "user"]), ("staff", ["user"])]:
+        actor = replace(admin, roles=frozenset({role}))
+        db.info["workspace_actor"] = actor
+        assert sorted(display_timezones.read_scopes(db, actor, False)) == expected
+
+    for actor in (admin, replace(admin, agent_grant_id=m.uid()), replace(admin, support_grant_id=m.uid()),
+                  replace(admin, session_id=""), replace(admin, roles=frozenset({s.BILLING_ROLE}))):
+        db.info["workspace_actor"] = replace(admin, session_id=m.uid()) if actor is admin else actor
+        assert display_timezones.read_scopes(db, actor, True) == []
+        for scope in get_args(s.TenantSettingScope):
+            with pytest.raises(Problem) as denied:
+                display_timezones.authorize(db, actor, scope, None)
+            assert denied.value.status == 403
+
+
+@pytest.mark.parametrize(("role", "editor", "expected"), [
+    ("staff", False, ["user"]), (s.BILLING_ROLE, False, []),
+    ("coordinator", False, ["department", "location", "user"]),
+    ("admin", False, ["department", "location", "user"]),
+    ("admin", True, ["department", "location", "organisation", "user"]),
+])
+def test_read_scopes_match_get_for_current_records(h, role, editor, expected):
+    if editor:
+        grant_branding_editor(h)
+    me = h.get(role, "/api/me")
+    assert me["can_edit_organisation_settings"] is editor
+    assert sorted(me["display_timezone_read_scopes"]) == expected
+    for scope in get_args(s.TenantSettingScope):
+        ident = h.seed["locations"][0] if scope == "location" else None
+        result = read(h, scope, ident, role, status=200 if scope in expected else 403)
+        if scope in expected:
+            assert result["requested_scope_type"] == scope
+            editable = scope == "user" or role == "admin"
+            assert result["allowed_actions"] == (["override", "inherit"] if editable else [])
 
 
 def test_roles_and_scope_controls(h):
@@ -158,6 +203,7 @@ def test_location_is_scoped_and_does_not_select_a_location_for_users(h):
     assert save(h, "location", location, None, changed["revision"])["setting"]["value"] == before["value"]
     with transaction(h.app.state.engine, write=True) as db:
         db.get(m.Location, location).active = False
+    assert "location" in h.get("admin", "/api/me")["display_timezone_read_scopes"]
     read(h, "location", location, status=404)
     save(h, "location", location, ZONE, status=404)
 
@@ -241,6 +287,7 @@ def test_active_ancestor_denies_even_masked_writes_until_local_midnight(h, monke
                          setting_key="timezone", state="locked", value=OTHER_ZONE, compliance_floor_id=floor.id)
         floor_id = floor.id
     result = h.get("staff", PATH)
+    assert h.get("staff", "/api/me")["display_timezone_read_scopes"] == ["user"]
     assert result["value"] == OTHER_ZONE and result["allowed_actions"] == []
     assert result["locked_by"] == result["source"] == f"organisation:{org}"
     assert result["floor"] == dict(id=floor_id, starts_on="2026-01-01", ends_on="2026-01-03", active=True)

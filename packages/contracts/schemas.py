@@ -675,6 +675,9 @@ class MeSupport(Schema):
     expires_at: AwareDatetime
 
 
+TenantSettingScope = Literal['organisation', 'department', 'location', 'user']
+
+
 class Me(Schema):
     """The signed-in identity and current department returned by GET /api/me."""
     supervision_writes: bool = False
@@ -687,6 +690,8 @@ class Me(Schema):
     organisation: dict[str, Any]
     can_edit_organisation_settings: bool
     display_timezone: str = Field(description="For non-scheduling timestamps only. Rotas use the organisation timezone.")
+    display_timezone_read_scopes: list[TenantSettingScope] = Field(
+        description="Readable scope types. GET checks the specific record and returns its allowed_actions.")
     # Optional features that are on for this organisation (services/feature_flags.py).
     features: list[str]
     clear_leaver_absence_notes: bool | None = Field(default=None,
@@ -9979,7 +9984,6 @@ class EffectiveHierarchicalSetting(Schema):
     overridden_at: datetime | None = None
 
 
-TenantSettingScope = Literal['organisation', 'department', 'location', 'user']
 TimezoneAction = Literal['override', 'inherit']
 
 

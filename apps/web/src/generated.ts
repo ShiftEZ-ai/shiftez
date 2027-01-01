@@ -4271,6 +4271,7 @@ export type Me = {
   "organisation": Record<string, unknown>;
   "can_edit_organisation_settings": boolean;
   "display_timezone": string;
+  "display_timezone_read_scopes": Array<"organisation" | "department" | "location" | "user">;
   "features": Array<string>;
   "clear_leaver_absence_notes"?: boolean | null;
   "catalogue_version": 1 | 2;

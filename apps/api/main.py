@@ -1134,10 +1134,12 @@ def create_app(settings: Settings | None = None, engine=None):
             department = db.get(m.Department, actor.department_id)
             features, published_releases = feature_flags.enabled_features_and_releases(db, actor.organisation_id)
             build_info = build()
+            organisation_editor = access.can_edit_organisation_settings(db, actor)
             return {"identity_id": actor.identity_id, "display_name": actor.display_name,
                     "department": {**record(department, exclude=("email_settings",)), "leave_reason_display": leave_setting(department, actor)},
                     "organisation": record(org),
-                    "can_edit_organisation_settings": access.can_edit_organisation_settings(db, actor),
+                    "can_edit_organisation_settings": organisation_editor,
+                    "display_timezone_read_scopes": display_timezones.read_scopes(db, actor, organisation_editor),
                     **display_timezones.session_fields(db, actor, org),
                     "features": features,
                     "clear_leaver_absence_notes": organisation_settings.effective(db, actor.organisation_id).clear_leaver_absence_notes

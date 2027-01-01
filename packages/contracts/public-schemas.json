@@ -3828,6 +3828,20 @@
         "title": "Display Timezone",
         "type": "string"
       },
+      "display_timezone_read_scopes": {
+        "description": "Readable scope types. GET checks the specific record and returns its allowed_actions.",
+        "items": {
+          "enum": [
+            "organisation",
+            "department",
+            "location",
+            "user"
+          ],
+          "type": "string"
+        },
+        "title": "Display Timezone Read Scopes",
+        "type": "array"
+      },
       "features": {
         "items": {
           "type": "string"
@@ -4022,6 +4036,7 @@
       "organisation",
       "can_edit_organisation_settings",
       "display_timezone",
+      "display_timezone_read_scopes",
       "features",
       "catalogue_version",
       "roles",

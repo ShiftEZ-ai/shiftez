@@ -1598,7 +1598,9 @@ and a desktop window narrowed below it gets the same rule at once.
   screen. The file identifies its own rota. Choosing a file never saves, submits or publishes.
 - The draft review names the draft, revision, dates and time zone. Blockers and warnings come before the paged
   changes, with exact cells, duties and Before and After. Apply saves all reviewed cells together with one Undo.
-  If the draft changes, keep the edited file and transfer wanted edits to a fresh copy.
+  If the draft changes, **Check file again** reviews the same file against the current draft. Conflicting cells
+  block the batch. Apply always needs a fresh confirmation. Transfer edits to a new copy only if the original
+  draft can’t be verified.
 - The published rota review names the original rota, current version and time zone. Edits count even on rows
   hidden by Excel filters. Problems come
   first, followed by workbook row numbers, duty, place, time, Before and After. Recorded and unchanged rows start folded.

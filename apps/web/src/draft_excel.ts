@@ -18,7 +18,7 @@ type Options={permitted:()=>boolean;refresh:()=>Promise<void>}&(
   {mode:'download';current:()=>ServerExportRota|null;day:string}|
   {mode:'review';published:()=>void});
 const ACTION={add:'Add',replace:'Replace',remove:'Remove'} satisfies Record<DraftGridChange['action'],string>;
-const STALE='Keep your edited file. Download the current draft and copy across only the edits you still want.';
+const NEW_COPY='Keep your edited file. Download the current draft and copy across only the edits you still want.';
 const WRONG_FILE=`Choose a draft grid (.xlsx) from ${TERMS.workInExcel}. Report exports can’t be brought back.`;
 const MOVED='The draft changed. Refresh Schedule and download a new copy.';
 
@@ -66,7 +66,7 @@ function review(data:DraftGridPreview,apply:()=>Promise<void>){
       issues.length?badge(counts[1],'err','',{dir:'auto'}):null,
       warnings.length?badge(counts[2],'warn','',{dir:'auto'}):null,
       !issues.length?badge(`${unchanged} unchanged`,'neutral','',{dir:'auto'}):null),
-    issues.length?note(issues.some(i=>i.code==='wrong_draft')?STALE:'Correct the workbook and choose it again. No changes applied.','warning'):null,
+    issues.length?note(issues.some(i=>i.code==='wrong_draft')?NEW_COPY:'Correct the workbook and choose it again. No changes applied.','warning'):null,
     group('Blockers',issues),
     warnings.length?note('You can save a draft with warnings. Resolve them before submitting.','warning'):null,
     group('Warnings',warnings),
@@ -105,8 +105,8 @@ export function draftExcelPanel(options:Options){
     onClose:()=>dispose?.(),build:({body,close})=>{
       body.dataset.feedbackSkip='';
       const life=new AbortController(),result=el('div');
-      let active:AbortController|undefined,source:ScheduleExportDraft|undefined,saving=false,moved=false;
-      const cancel=()=>{active?.abort();active=undefined;};
+      let active:{controller:AbortController;file:File}|undefined,source:ScheduleExportDraft|undefined,saving=false,moved=false;
+      const cancel=()=>{active?.controller.abort();active=undefined;};
       const reset=onSessionReset(()=>{dispose();body.replaceChildren();});
       dispose=()=>{cancel();life.abort();reset();};
       const message=(words:string,action?:HTMLButtonElement)=>{
@@ -127,11 +127,16 @@ export function draftExcelPanel(options:Options){
         if(!options.permitted()){stop(ROLE_REFUSED);return false;}
         return true;
       };
+      const offerRecheck=()=>{
+        if(!active)return;
+        const {file}=active;
+        cancel();
+        message('The draft changed. Review your edits again before applying.',button('Check file again',()=>check(file)));
+      };
       const stale=()=>{
         moved=true;
         if(saving)return;
-        cancel();
-        if(returning)message(STALE,refresh());else stop(MOVED,refresh());
+        if(returning)offerRecheck();else stop(MOVED,refresh());
       };
       window.addEventListener('live-changes',event=>{
         if(!allowed()||returning&&!active)return;
@@ -187,10 +192,11 @@ export function draftExcelPanel(options:Options){
         cancel();source=undefined;moved=false;
         if(!file.size||!file.name.toLowerCase().endsWith('.xlsx')){message(WRONG_FILE);return;}
         if(file.size>SCORE_CHECK_LIMITS.file_bytes){message(`Choose a file up to ${SCORE_CHECK_LIMITS.file_bytes/1024/1024} MiB.`);return;}
-        active=new AbortController();
-        const {signal}=active;
+        active={controller:new AbortController(),file};
+        const {signal}=active.controller;
         const fresh=()=>!signal.aborted&&allowed();
         const loading=skeleton('lines','Checking workbook…');
+        if(result.contains(document.activeElement)){result.tabIndex=-1;result.focus();}
         result.replaceChildren(loading);
         const form=new FormData();
         form.set('file',file);
@@ -217,7 +223,7 @@ export function draftExcelPanel(options:Options){
                 cancel();message(e.message,refresh());return;
               }
               if(!current()||e instanceof ApiError&&['STALE_PREVIEW','STALE_REVISION','PREVIEW_REQUIRED'].includes(e.code)){
-                cancel();message(STALE,button('Check file again',()=>check(file)));return;
+                offerRecheck();return;
               }
               if(sessionChanged(e))return;
               cancel();
@@ -244,7 +250,7 @@ export function draftExcelPanel(options:Options){
           if(e instanceof ApiError&&e.code==='INVALID_WORKBOOK'){
             message(WRONG_FILE,button('Switch to published rota',options.published));return;
           }
-          if(e instanceof ApiError&&e.code==='STALE_REVISION'){message(STALE,refresh());return;}
+          if(e instanceof ApiError&&e.code==='STALE_REVISION'){message(NEW_COPY,refresh());return;}
           message(errorWords(e)||'Couldn’t check the workbook. Choose the file again.');
         }
       };

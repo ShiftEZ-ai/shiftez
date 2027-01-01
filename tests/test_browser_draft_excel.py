@@ -147,7 +147,8 @@ def test_return_from_published_schedule_and_clear_stale_or_blocked_changes(
         apply = panel.get_by_role('button', name=re.compile('^Apply '))
         expect(apply).to_have_count(0)
 
-        choose(page, panel, edited(original, I2='Second', J2=DRAFT_GRID_REMOVE))
+        content = edited(original, I2='Second', J2=DRAFT_GRID_REMOVE)
+        choose(page, panel, content)
         expect(blockers).to_have_count(0)
         expect(panel.get_by_role('list', name='Warnings')).to_contain_text(
             'Assignments!I2'
@@ -157,17 +158,30 @@ def test_return_from_published_schedule_and_clear_stale_or_blocked_changes(
         assert panel.locator('.dock-body').evaluate(
             'e => e.scrollWidth <= e.clientWidth'
         )
+        apply.focus()
         page.evaluate(
             """id => dispatchEvent(new CustomEvent('live-changes',
             {detail: [{scope:'workspace', id}]}))""",
             value['source']['id'],
         )
-        expect(panel).to_contain_text('Keep your edited file')
+        again = panel.get_by_role('button', name='Check file again')
+        expect(again).to_be_visible()
+        expect(panel).not_to_contain_text('copy across')
         expect(apply).to_have_count(0)
         expect(panel.get_by_role('listitem')).to_have_count(0)
+        page.keyboard.press('Tab')
+        expect(again).to_be_focused()
+        with page.expect_response('**' + s.DRAFT_GRID_PREVIEW_PATH) as rechecked:
+            page.keyboard.press('Enter')
+        assert [row['cell_ref'] for row in rechecked.value.json()['changed']] == [
+            'Assignments!I2',
+            'Assignments!J2',
+        ]
+        expect(apply).to_have_text('Apply 2 changes to draft')
+        expect(again).to_have_count(0)
         assert state(h, value) == before
 
-        # The next file replaces the stale review. Large lists keep exact spreadsheet
+        # The next file replaces the review. Large lists keep exact spreadsheet
         # addresses and the first row on each new page receives keyboard focus.
         invalid = edited(original, I2='')
         data = preview(h, invalid)
@@ -190,6 +204,75 @@ def test_return_from_published_schedule_and_clear_stale_or_blocked_changes(
             ['Assignments!AK22', 'Assignments!AK23']
         )
         expect(apply).to_have_count(0)
+    finally:
+        context.close()
+
+
+def test_stale_apply_rechecks_but_never_saves_a_partial_or_unverified_batch(
+    browser, live_server, h
+):
+    value = seed(h)
+    content = edited(download(h, value), I2='Third', J2=DRAFT_GRID_REMOVE)
+    before = state(h, value)
+    context, page = open_draft(browser, live_server, value)
+    try:
+        planner_tool(page, RETURN)
+        panel = page.get_by_role('region', name='Bring changes back', exact=True)
+        apply = panel.get_by_role('button', name=re.compile('^Apply '))
+        again = panel.get_by_role('button', name='Check file again')
+        path = '**' + s.DRAFT_GRID_PREVIEW_PATH
+        with page.expect_response(path) as reviewed:
+            choose(page, panel, content)
+        data = reviewed.value.json()
+        page.route(
+            '**/api/commands',
+            lambda route: route.fulfill(
+                status=409,
+                json={'error': {'code': 'STALE_REVISION', 'message': 'Draft changed.'}},
+            ),
+            times=1,
+        )
+        apply.press('Enter')
+        expect(again).to_be_visible()
+        expect(panel).not_to_contain_text('copy across')
+        expect(apply).to_have_count(0)
+        data['source']['revision'] += 1
+        data['command'] = None
+        data['changed'] = [data['changed'][1]]
+        data['issues'] = [
+            {
+                'code': 'draft_conflict',
+                'cell_ref': 'Assignments!I2',
+                'message': 'This duty changed.',
+            }
+        ]
+        page.route(path, lambda route: route.fulfill(json=data), times=1)
+        with page.expect_request(path) as retry:
+            again.press('Enter')
+        assert content in retry.value.post_data_buffer
+        blockers = panel.get_by_role('list', name='Blockers')
+        expect(blockers).to_contain_text('Assignments!I2')
+        expect(blockers).to_contain_text('This duty changed.')
+        expect(panel.get_by_role('list', name='Changes')).to_contain_text(
+            'Assignments!J2'
+        )
+        expect(apply).to_have_count(0)
+        expect(again).to_have_count(0)
+        page.route(
+            path,
+            lambda route: route.fulfill(
+                status=409,
+                json={
+                    'error': {'code': 'STALE_REVISION', 'message': 'Unknown baseline.'}
+                },
+            ),
+            times=1,
+        )
+        choose(page, panel, content)
+        expect(panel).to_contain_text('copy across')
+        expect(again).to_have_count(0)
+        expect(apply).to_have_count(0)
+        assert state(h, value) == before
     finally:
         context.close()
 

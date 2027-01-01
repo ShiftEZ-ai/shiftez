@@ -17,13 +17,14 @@ function ScopedTools({ session }: { session: Session }) {
   const [exportOpen, setExportOpen] = useState(false);
   const [returnOpen, setReturnOpen] = useState(false);
   const [expired, setExpired] = useState(false);
+  const [live, setLive] = useState(false);
   useEffect(() => {
     const expire = () => setExpired(true);
     const signal = getSessionSignal();
     signal.addEventListener("abort", expire);
     const stop = listenForChanges(changes => {
       if (changes?.some(change => change.scope === "access")) expire();
-    }, expire);
+    }, expire, setLive);
     return () => {
       signal.removeEventListener("abort", expire);
       stop();
@@ -44,6 +45,7 @@ function ScopedTools({ session }: { session: Session }) {
         {t("excelReturn")}
       </Button>
       <Dialog open={returnOpen} onOpenChange={setReturnOpen} title={t("excelReturn")} className="v2-excel">
+        {!live && <p role="status" className="text-sm">{t("excelOffline")}</p>}
         <WorkbookReturn />
         <Button variant="secondary" onClick={() => setReturnOpen(false)}>{t("rotaClose")}</Button>
       </Dialog>

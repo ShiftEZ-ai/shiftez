@@ -11,12 +11,8 @@ from apps.api.db import transaction
 from packages.contracts import schemas as s
 from packages.domain.schedule_export import XLSX_MEDIA
 from tests.test_continuity_api import edited, issue
-from tests.v2.test_v2_verifier_suite import (
-    _assert_clean,
-    _ensure_v2_build,
-    _open,
-    _sign_in_v2,
-)
+from tests.v2.test_v2_verifier_suite import _assert_clean, _ensure_v2_build
+from tests.v2.test_v2_verifier_suite import _open, _sign_in_v2
 
 pytest_plugins = ("tests.test_browser",)
 pytestmark = pytest.mark.browser
@@ -41,9 +37,8 @@ def test_v2_working_copy_returns_to_a_read_only_review(browser, live_server, h):
         expect(working).to_be_disabled()
         option = picker.locator("option").filter(has_text="Published example")
         picker.select_option(label=option.inner_text())
-        expect(
-            page.get_by_role("button", name="Download Excel report (.xlsx)")
-        ).to_be_enabled()
+        report = page.get_by_role("button", name="Download Excel report (.xlsx)")
+        expect(report).to_be_enabled()
         with (
             page.expect_request("**" + s.CONTINUITY_DOWNLOAD_PATH) as sent,
             page.expect_download() as saved,
@@ -52,6 +47,7 @@ def test_v2_working_copy_returns_to_a_read_only_review(browser, live_server, h):
         assert sent.value.post_data_json == source
         assert saved.value.suggested_filename.startswith("rota-continuity-")
         content = saved.value.path().read_bytes()
+        workbook = {"name": "working.xlsx", "mimeType": XLSX_MEDIA, "buffer": content}
         page.keyboard.press("Escape")
         expect(opener).to_be_focused()
 
@@ -61,20 +57,12 @@ def test_v2_working_copy_returns_to_a_read_only_review(browser, live_server, h):
         expect(dialog.get_by_text("Preview only · No changes saved")).to_be_visible()
         upload = dialog.get_by_label("Choose Excel file")
         expect(upload).to_be_focused()
-        page.evaluate(
-            "document.documentElement.dir='rtl'; "
-            "document.documentElement.dataset.theme='dark'"
-        )
+        page.locator("html").evaluate("el => { el.dir='rtl'; el.dataset.theme='dark' }")
         with page.expect_file_chooser() as chooser:
             page.keyboard.press("Enter")
         with page.expect_response("**" + s.CONTINUITY_PREVIEW_PATH) as response:
-            chooser.value.set_files(
-                {
-                    "name": "cover.xlsx",
-                    "mimeType": XLSX_MEDIA,
-                    "buffer": edited(content, H2="Th", I2="Replace", I3="Extra"),
-                }
-            )
+            changes = edited(content, H2="Th", I2="Replace", I3="Extra")
+            chooser.value.set_files({**workbook, "buffer": changes})
         assert response.value.status == 200
         rows = dialog.get_by_role("listitem")
         expect(rows).to_have_count(2)
@@ -89,9 +77,7 @@ def test_v2_working_copy_returns_to_a_read_only_review(browser, live_server, h):
         assert dialog.evaluate("e => e.scrollWidth <= e.clientWidth")
         with transaction(h.app.state.engine) as db:
             assert not db.scalar(select(m.PublicationChangeList.id))
-        upload.set_input_files(
-            {"name": "working.xlsx", "mimeType": XLSX_MEDIA, "buffer": content}
-        )
+        upload.set_input_files(workbook)
         expect(dialog.get_by_text("No changes in this workbook")).to_be_visible()
         expect(rows).to_have_count(0)
         page.keyboard.press("Escape")
@@ -103,11 +89,7 @@ def test_v2_working_copy_returns_to_a_read_only_review(browser, live_server, h):
         )
         bring_back.press("Enter")
         upload.set_input_files(
-            {
-                "name": "working.xlsx",
-                "mimeType": XLSX_MEDIA,
-                "buffer": edited(content, I2="Absent"),
-            }
+            {**workbook, "buffer": edited(content, I2="Absent")}
         )
         with page.expect_request("**/api/ui-preference") as preference:
             dialog.get_by_role(

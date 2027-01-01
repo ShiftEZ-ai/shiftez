@@ -7,20 +7,28 @@ export function startLive(scope:LiveScope){ stopLive(); source=new EventSource('
 export function stopLive(){source?.close(); source=undefined}
 
 /** The server sends named pulse events. A lost stream cannot vouch for an open review. */
-export function listenForChanges(onChange: (changes: LivePulse['changes']) => void, onExpired: () => void) {
+export function listenForChanges(onChange: (changes: LivePulse['changes']) => void, onExpired: () => void,
+  onLive?: (live: boolean) => void) {
   const stream = source
+  const controller = new AbortController()
+  const { signal } = controller
   const pulse = (event: MessageEvent<string>) => {
     let data: LivePulse
     try { data = JSON.parse(event.data) } catch { onChange(null); return }
     onChange(Array.isArray(data?.changes) ? data.changes : null)
   }
-  const lost = () => onChange(null)
-  stream?.addEventListener('pulse', pulse)
-  stream?.addEventListener('error', lost)
-  stream?.addEventListener('expired', onExpired)
-  return () => {
-    stream?.removeEventListener('pulse', pulse)
-    stream?.removeEventListener('error', lost)
-    stream?.removeEventListener('expired', onExpired)
+  let live = !!stream && stream.readyState === EventSource.OPEN
+  onLive?.(live)
+  // Invalidate on each edge of a gap, not on every failed reconnect.
+  const connection = (connected: boolean) => {
+    if (live === connected) return
+    live = connected
+    onLive?.(live)
+    onChange(null)
   }
+  stream?.addEventListener('open', () => connection(true), { signal })
+  stream?.addEventListener('error', () => connection(false), { signal })
+  stream?.addEventListener('pulse', pulse, { signal })
+  stream?.addEventListener('expired', onExpired, { signal })
+  return () => controller.abort()
 }

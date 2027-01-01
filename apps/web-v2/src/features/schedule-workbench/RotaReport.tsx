@@ -5,7 +5,7 @@ import { t } from "../../core/i18n";
 import { listenForChanges } from "../../core/live/events";
 import { scopedKey } from "../../core/query/client";
 import { Button } from "../../ui/primitives";
-import { loadPublications, useWorkspaces } from "./api";
+import { accessRefused, loadPublications, useWorkspaces } from "./api";
 import { downloadReport, downloadWorkingCopy, draftOptions, publishedOptions, reportError } from "./reportDownload";
 
 export function canExportRota(session?: Session) {
@@ -57,18 +57,22 @@ function ReportPicker({ session, working }: { session: Session; working: boolean
     queryFn: ({ signal, pageParam }) => loadPublications(signal, pageParam),
     getNextPageParam: page => page.next_before_sequence,
   });
+  const denied = [drafts.error, published.error].some(accessRefused) || ["rotaDenied", "rotaSignIn"].includes(failure);
+  useEffect(() => { if (denied) pending.current?.abort(); }, [denied]);
+  if (denied) return <p role="alert">{t(failure === "rotaSignIn" ? failure : "excelAccessChanged")}</p>;
   const options = [
     ...(drafts.isSuccess && can(session, "planning.read")
       ? drafts.data.pages.flatMap(page => page.workspaces.flatMap(draftOptions)) : []),
-    ...(published.isSuccess && can(session, "publications.read_team")
+    ...(published.data && can(session, "publications.read_team")
       ? published.data.pages.flatMap(page => page.publications.flatMap(publishedOptions)) : []),
   ];
   const selected = options.find(option => option.key === key);
   const current = selected?.source.kind === "published" && selected.source.current ? selected.source : null;
   const loading = drafts.isFetching || published.isFetching;
-  const error = failure || (drafts.isError || published.isError ? "rotaLoadFailed"
+  const error = failure || (published.isFetchNextPageError ? "excelOlderFailed"
+    : drafts.isError || published.isError ? "rotaLoadFailed"
     : key && !selected ? "rotaChanged" : "");
-  const reloadRequired = ["rotaChanged", "rotaMissing", "rotaDenied", "rotaSignIn"].includes(failure);
+  const reloadRequired = ["rotaChanged", "rotaMissing"].includes(failure);
   const empty = !options.length && !loading && !error && !drafts.hasNextPage && !published.hasNextPage;
   const reload = () => {
     setFailure("");
@@ -81,8 +85,9 @@ function ReportPicker({ session, working }: { session: Session; working: boolean
   };
 
   async function loadOlder() {
-    await published.fetchNextPage();
-    if (document.activeElement === document.body) picker.current?.focus();
+    const trigger = document.activeElement;
+    const page = await published.fetchNextPage();
+    if (document.activeElement === document.body || (!page.isError && document.activeElement === trigger)) picker.current?.focus();
   }
 
   async function download(kind: "report" | "working") {
@@ -128,8 +133,8 @@ function ReportPicker({ session, working }: { session: Session; working: boolean
         {drafts.hasNextPage && <Button variant="secondary" disabled={loading || !!busy}
           onClick={() => void drafts.fetchNextPage()}>{t("rotaMore")}</Button>}
         {published.hasNextPage && <Button variant="secondary" disabled={loading || !!busy}
-          onClick={loadOlder}>{t("excelOlder")}</Button>}
-        {(error || empty) && <Button variant="secondary" disabled={loading || !!busy}
+          onClick={loadOlder}>{t(published.isFetchNextPageError ? "excelRetryOlder" : "excelOlder")}</Button>}
+        {((error && error !== "excelOlderFailed") || empty) && <Button variant="secondary" disabled={loading || !!busy}
           onClick={reload}>{t("rotaReload")}</Button>}
       </div>
       {working && <section className="grid justify-items-start gap-2 border-t border-line pt-3">

@@ -1,7 +1,7 @@
 import { useInfiniteQuery, useQuery, type QueryKey } from "@tanstack/react-query";
 import type { ApiPath } from "../../contracts/openapi";
 import type { PublicationPage } from "../../contracts/types";
-import { command, request, type ApiError } from "../../core/api/client";
+import { command, request, ApiError } from "../../core/api/client";
 import { bootstrapSession, can, type Session } from "../../core/auth/session";
 import { scopedKey } from "../../core/query/client";
 import type {
@@ -272,6 +272,10 @@ export function loadPublications(signal: AbortSignal, before: number | null) {
   return request<PublicationPage>(before ? `${path}?before_sequence=${before}` : path, { signal });
 }
 
+export function accessRefused(error: unknown) {
+  return error instanceof ApiError && (error.status === 401 || error.status === 403);
+}
+
 export function useScheduleData(sessionProp?: Session, workspaceId?: string) {
   const sessionQuery = useQuery({
     queryKey: ["v2", "session"] as QueryKey,
@@ -317,6 +321,7 @@ export function useScheduleData(sessionProp?: Session, workspaceId?: string) {
   const raw = schedule.data ?? publishedSchedule.data;
   return {
     session,
+    denied: [sessionQuery, workspaces, schedule, publishedSchedule].some(q => accessRefused(q.error)),
     snapshot: raw ? normalizeWindow(raw) : undefined,
     workspaces: firstPage,
     savedViews: views.data ?? [],

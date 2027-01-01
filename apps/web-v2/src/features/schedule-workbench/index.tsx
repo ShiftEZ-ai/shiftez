@@ -134,6 +134,7 @@ export default function ScheduleWorkbench({
   };
   const content = useMemo(() => {
     if (data.isLoading) return <p role="status">Loading schedule…</p>;
+    if (data.denied) return <p role="alert">{t("excelAccessChanged")}</p>;
     if (data.error || (data.session && !readAllowed))
       return (
         <div
@@ -148,21 +149,14 @@ export default function ScheduleWorkbench({
     if (!data.snapshot)
       return <p role="status">No published schedule is available.</p>;
     return null;
-  }, [data.error, data.isLoading, data.snapshot, data.session, readAllowed]);
-  const excel = !phone && data.session && <ExcelTools session={data.session} />;
-  if (content)
-    return (
-      <section aria-labelledby="v2-schedule-title" className="space-y-3">
-        <h1 id="v2-schedule-title" className="text-xl font-semibold">
-          Schedule workbench
-        </h1>
-        {content}
-        {!data.isLoading && excel}
-      </section>
-    );
+  }, [data.denied, data.error, data.isLoading, data.snapshot, data.session, readAllowed]);
   return (
-    <SessionPanelHost sessions={snapshot.sessions}>
+    <SessionPanelHost sessions={content ? [] : snapshot.sessions}>
       <section aria-labelledby="v2-schedule-title" className="space-y-3">
+        {content ? <>
+          <h1 id="v2-schedule-title" className="text-xl font-semibold">Schedule workbench</h1>
+          {content}
+        </> : <>
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div>
             <h1 id="v2-schedule-title" className="text-xl font-semibold">
@@ -240,7 +234,11 @@ export default function ScheduleWorkbench({
               onChange={setView}
               saved={data.savedViews}
             />
-            <div className="flex flex-wrap gap-2">
+          </>
+        )}
+        </>}
+        {!phone && <div className="flex flex-wrap gap-2">
+          {!content && <>
               <DraftActions
                 onAction={draftAction}
                 canWrite={writeAllowed}
@@ -265,10 +263,10 @@ export default function ScheduleWorkbench({
               <Button variant="secondary" onClick={() => window.print()}>
                 {t("rotaPrint")}
               </Button>
-              {excel}
-            </div>
-          </>
-        )}
+          </>}
+          {!data.denied && data.session && <ExcelTools session={data.session} />}
+        </div>}
+        {!content && <>
         {selected ? (
           <p role="status" className="text-sm text-muted">
             Selected session {selected}
@@ -318,6 +316,7 @@ export default function ScheduleWorkbench({
         >
           {archiveAllowed ? "Archive enabled" : "Archive unavailable"}
         </div>
+        </>}
       </section>
     </SessionPanelHost>
   );

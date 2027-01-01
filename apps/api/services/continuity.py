@@ -35,6 +35,7 @@ class Review:
     preview: s.ContinuityPreview
     proposals: tuple[Proposal, ...]
     target: m.Publication | None
+    corrections: dict[int, published_changes.WorkedDutyCorrection]
 
 
 def version(publication):
@@ -176,7 +177,8 @@ def _history(db, actor, source):
         blocker = 'pending_review'
     else:
         blocker = 'unsent_changes' if waiting else None
-    return target, _change_evidence(db, actor, changes), revisions, blocker
+    worked = {c['id']: c['person_id'] for c in changes if c.get('correction_kind') == 'worked_duty'}
+    return target, _change_evidence(db, actor, changes), revisions, blocker, worked
 
 
 def _candidates(db, actor, publication):
@@ -186,6 +188,35 @@ def _candidates(db, actor, publication):
     query = select(person.id, person.display_name, person.short_code).where(
         person.organisation_id == actor.organisation_id, person.id.in_(members))
     return {pid: (name, code) for pid, name, code in db.execute(query)}
+
+
+def _worked_duties(proposals, current, rows, now):
+    """Only the reconciler's unambiguous ended replacements may ask for confirmation."""
+    sessions = {shift['id']: shift for shift in current}
+    corrections = {}
+
+    def screen(p):
+        if p.status != 'correction' or p.timing != 'ended' or p.action != 'replace':
+            return p
+        if p.changed:
+            return replace(p, status='blocked', code='session_changed')
+        original = rows[p.reference]
+        correction = published_changes.WorkedDutyCorrection(
+            kind='worked_duty', shift_id=p.shift_id, assignment_id=p.assignment_id, person_id=p.person_id,
+            covering_id=p.covering_id, start=original.start, end=original.end)
+        try:
+            published_changes._require_worked_duty(correction, sessions.get(p.shift_id), now)
+        except Problem as exc:
+            code = {'ASSIGNMENT_LOCKED': 'session_locked', 'CHANGE_ASSIGNMENT_CHANGED': 'assignment_changed',
+                    'PARTIAL_DUTY': 'partial_duty', 'HANDOVER_REQUIRED': 'handover_required',
+                    'NOT_FOUND': 'session_missing', 'INVALID_CHANGE': 'session_changed'}.get(exc.code)
+            if not code:
+                raise
+            return replace(p, status='blocked', code=code)
+        corrections[p.row] = correction
+        return replace(p, status='ready', code=correction.kind)
+
+    return tuple(map(screen, proposals)), corrections
 
 
 def _link_transfers(proposals, current):
@@ -230,6 +261,39 @@ def _cover_problem(data, shift, proposal, leads):
     return None
 
 
+def _worked_safety(db, target, workspace, data, ready, problems):
+    """Check completed duties together, including the worker's other issued duties, without writing a draft."""
+    from packages.domain.published_problems import compare_with_published, duties_of
+    from packages.domain.validation import evaluate, joined_participants, supervision_commitments
+
+    worked = [p for p in ready if p.timing == 'ended' and problems.keys().isdisjoint(p.related_rows)]
+    if not worked:
+        return
+    replacements = defaultdict(dict)
+    for p in worked:
+        replacements[p.shift_id][p.assignment_id] = p.covering_id
+    shifts = [{**sh, 'participants': joined_participants(data, sh, replacements[sh['id']])}
+              if sh['id'] in replacements else sh for sh in data['shifts']]
+    trial = {**data, 'shifts': shifts}
+    own = [sh for sh in shifts if sh.get('workspace_id') == workspace.id]
+    published_changes.scope_to_issued(db, workspace, trial, own, {
+        'publication': target, 'issued': schedule.in_force_snapshot(db, target)})
+    trial['_supervision_commitments'] = supervision_commitments(trial)
+    check = compare_with_published(trial, evaluate(trial, explain_findings=False))
+    check['older_problems_stop'] = published_changes.department_older_problems_stop(db, target.department_id)
+    blocked, people = set(), set()
+    for finding in published_changes.stopping_problems(workspace, check):
+        named = duties_of(finding)
+        blocked.update(named)
+        if finding.get('person_id'):
+            people.add(finding['person_id'])
+        elif not named:
+            blocked.update(replacements)
+    for p in worked:
+        if p.shift_id in blocked or p.person_id in people or p.covering_id in people:
+            problems[p.row] = 'worked_duty_unsafe'
+
+
 def _safety(db, actor, target, workspace, current, proposals, now):
     """Screen proposed cover together. The published-change command still checks the full resulting rota."""
     ready = [p for p in proposals if p.status == 'ready']
@@ -271,6 +335,7 @@ def _safety(db, actor, target, workspace, current, proposals, now):
                 problems.setdefault(p.row, 'session_missing')
             elif (p.shift_id, p.covering_id) in conflicts:
                 problems[p.row] = 'cover_overlap'
+        _worked_safety(db, target, workspace, data, ready, problems)
     held = {p.row for p in proposals if p.status != 'ready'} | problems.keys()
     for p in ready:
         if not held.isdisjoint(p.related_rows):
@@ -281,6 +346,7 @@ def _safety(db, actor, target, workspace, current, proposals, now):
 _MESSAGES = {
     'in_progress': 'This duty has started. Confirm any partial handover in the schedule.',
     'historical_correction': 'This duty has ended. Review it as a historical correction.',
+    'worked_duty_unsafe': 'Review the safety checks for this person and duty in the schedule.',
     'already_pending': 'This change is already waiting. Open the published changes to review it.',
     'duplicate_row': 'Keep only one copy of this change.',
     'contradictory_rows': 'Review the linked rows and choose one change for each place.',
@@ -306,17 +372,17 @@ _MESSAGES = {
 }
 
 
-def _display(proposal, original, labels, zone):
+def _display(proposal, original, labels, zone, correction_kind):
     start, end = original.start.astimezone(zone), original.end.astimezone(zone)
     _, _, duty, location, services, _, _ = original.fixed
     message = None if proposal.status in ('ready', 'recorded') else _MESSAGES.get(
         proposal.code, 'Check this row against the current schedule.')
-    decision = {'replace': 'absence_or_not_absent', 'absent': 'absence_category'}.get(proposal.action)
+    decision = correction_kind or {'replace': 'absence_or_not_absent', 'absent': 'absence_category'}.get(proposal.action)
     return s.ContinuityRow(row=proposal.row, reference=proposal.reference, action=proposal.action,
         status=proposal.status, code=proposal.code, message=message, timing=proposal.timing,
         date=start.date(), start=start, end=end, duty=duty, location=location, services=services,
         before=labels.get(proposal.person_id), after=labels.get(proposal.covering_id),
-        required_decision=decision if proposal.status == 'ready' else None,
+        required_decision=decision if proposal.status == 'ready' else None, correction_kind=correction_kind,
         changed=list(proposal.changed), related_rows=list(proposal.related_rows))
 
 
@@ -336,7 +402,7 @@ def review(db, actor, prepared: book.PreparedWorkbook, *, now: datetime) -> Revi
                           message='Choose someone with a distinct name or short code.'))
         else:
             edits.append(edit)
-    target, changes, revisions, blocker = _history(db, actor, publication)
+    target, changes, revisions, blocker, worked = _history(db, actor, publication)
     current = []
     stamps = [export._live_tag(db, actor, publication, workspace)]
     if target:
@@ -346,16 +412,22 @@ def review(db, actor, prepared: book.PreparedWorkbook, *, now: datetime) -> Revi
         if target.id != publication.id:
             stamps.append(export._live_tag(db, actor, target, live))
     proposals = reconcile(issued, current, edits, changes, now=now)
+    rows = {r.reference: r for r in source.rows}
+    proposals, corrections = _worked_duties(proposals, current, rows, now)
     # A linked group can contain the entire file. Bound its expanded JSON before materialising it.
     proposals = _link_transfers(proposals, current)
     if target:
         proposals = _safety(db, actor, target, live, current, proposals, now)
-    rows = {r.reference: r for r in source.rows}
     groups = {'changed': [], 'recorded': [], 'held': []}
     local = ZoneInfo(zone)
     for p in proposals:
         group = {'ready': 'changed', 'recorded': 'recorded'}.get(p.status, 'held')
-        groups[group].append(_display(p, rows[p.reference], labels, local))
+        correction = corrections.get(p.row)
+        kind = correction.kind if correction and p.status == 'ready' else None
+        if p.status in ('pending', 'recorded') and p.covering_id and any(
+                worked.get(key) == p.covering_id for key in p.change_ids):
+            kind = 'worked_duty'
+        groups[group].append(_display(p, rows[p.reference], labels, local, kind))
     # Include resolved IDs, effective timing, authority and safety revisions. Neither wall-clock
     # ticks nor private cell text should become a receipt or a reason to invalidate a review.
     fingerprint = snapshot_hash([actor.organisation_id, actor.department_id, stamps, publication.fingerprint,
@@ -365,4 +437,4 @@ def review(db, actor, prepared: book.PreparedWorkbook, *, now: datetime) -> Revi
         starts_on=publication.starts_on, ends_on=publication.ends_on, target=version(target) if target else None, timezone=zone,
         unchanged=len(prepared.rows) - len(issues) - len(proposals), fingerprint=fingerprint,
         stage_blocker=blocker, issues=issues, **groups)
-    return Review(preview, proposals, target)
+    return Review(preview, proposals, target, corrections)

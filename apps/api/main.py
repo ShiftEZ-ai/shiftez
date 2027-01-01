@@ -6501,7 +6501,7 @@ def create_app(settings: Settings | None = None, engine=None):
             enforce(engine, "account-commands", [subject], 60, 3600,
                     "Too many account changes in a short time; try again later", deadline=deadline)
 
-    @app.post(s.CONTINUITY_STAGE_PATH, response_model=s.ContinuityStaged,
+    @app.post(s.CONTINUITY_STAGE_PATH, response_model=s.ContinuityStaged, response_model_exclude_unset=True,
               openapi_extra={"requestBody": {"required": True, "content": {
                   "multipart/form-data": {"schema": s.ContinuityStageUpload.model_json_schema()}}}})
     async def continuity_stage(request: Request):

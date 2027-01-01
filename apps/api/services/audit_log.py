@@ -1679,6 +1679,16 @@ def name_departments(db, actor, events):
 
 def command_event(db, kind, result, *, department_id, actor_id, target_id, reason, correlation_id, detail):
     actor = SimpleNamespace(department_id=department_id, identity_id=actor_id)
+    # Only the new draft entries or the approved candidate count. Never use workbook cells or rejected input.
+    if kind == 'publication.changes.stage':
+        changes = (c for c in result['changes'] if c['status'] == 'draft')
+    elif kind == 'workspace.approve' and 'approval_base_revision' in result:
+        changes = (c for session in (result.get('change_diff') or {}).get('sessions', ()) for c in session['changes'])
+    else:
+        changes = ()
+    worked = [c['id'] for c in changes if c.get('correction_kind') == 'worked_duty']
+    if worked:
+        detail = {**detail, **s.WorkedDutyEvidence(worked_duty_ids=worked).model_dump()}
     return _new_record_event(
         db, actor, event_action(kind, result), reason=reason, target_id=target_id,
         correlation_id=correlation_id, detail={**subject_detail(db, kind, result, department_id=department_id), **detail},

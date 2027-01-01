@@ -482,6 +482,11 @@ def validation_scope(db, workspace, data, *, own=None, evidence=None):
         if publication is None or publication.department_id != workspace.department_id:
             return False
         evidence.update(publication=publication, issued=schedule.in_force_snapshot(db, publication))
+    return scope_to_issued(db, workspace, data, own, evidence)
+
+
+def scope_to_issued(db, workspace, data, own, evidence):
+    """Check an amendment or an in-memory trial against the same issued sessions."""
     publication, issued_snapshot = evidence['publication'], evidence['issued']
     before = issued_snapshot['shifts']
     preview = own is not None
@@ -747,6 +752,8 @@ def review_payload(db, workspace, actor=None, *, projected_shifts=None, publicat
         if c.get('workspace_id') == workspace.id and active_change(c):
             disclosed = _disclosed_change(c, db, actor)
             facts = {key: disclosed[key] for key in ('kind', 'records_absence', 'absence_reason') if key in disclosed}
+            if c.get('correction_kind'):
+                facts.update(id=c['id'], person_id=c['person_id'], correction_kind=c['correction_kind'])
             # The issued assignment still identifies the person in "before" when submission copies the session.
             if c['kind'] == 'replace' and c.get('assignment_id'):
                 facts['assignment_id'] = c['assignment_id']
@@ -1643,6 +1650,15 @@ def require_own_reasons(db, workspace):
     require(not carried_reasons(db, workspace), 'REASON_OF_ANOTHER_PERSON',
             'This change still carries a reason that was given for another person or duty. '
             'Reopen it, check it and submit it again.', 409)
+
+
+def require_worked_review(db, workspace, confirmed):
+    """Bind every approval step to the corrections still on this candidate, including carried changes."""
+    row = change_list(db, workspace.base_publication_id) if workspace.base_publication_id else None
+    expected = {c['id'] for c in row.changes if c['workspace_id'] == workspace.id
+                and active_change(c) and c.get('correction_kind')} if row else set()
+    require(len(confirmed) == len(expected) and set(confirmed) == expected, 'WORKED_DUTY_REVIEW_REQUIRED',
+            'Review each correction and confirm who worked the entire duty before approving.', 409)
 
 
 def require_own_roles(db, workspace, data):

@@ -1866,6 +1866,11 @@ export type ContinuationPreviewInput = {
   "later_revision": number;
 };
 
+export type ContinuityChoice = {
+  "row": number;
+  "decision"?: "sick" | "leave" | "emergency" | "other" | "not_absent" | "worked_duty" | null;
+};
+
 export type ContinuityIssue = {
   "row": number | null;
   "code": string;
@@ -1893,7 +1898,8 @@ export type ContinuityRow = {
   "reference": string;
   "action": "replace" | "absent" | "extra";
   "status": "ready" | "hold" | "correction" | "recorded" | "pending" | "duplicate" | "decision" | "blocked";
-  "required_decision": "absence_or_not_absent" | "absence_category" | null;
+  "required_decision": "absence_or_not_absent" | "absence_category" | "worked_duty" | null;
+  "correction_kind"?: "worked_duty" | null;
   "code": string;
   "message": string | null;
   "timing": "future" | "in_progress" | "ended" | null;
@@ -1907,15 +1913,6 @@ export type ContinuityRow = {
   "after": string | null;
   "changed": Array<string>;
   "related_rows": Array<number>;
-};
-
-export type ContinuityUpload = {
-  "file": File;
-};
-
-export type ContinuityChoice = {
-  "row": number;
-  "decision"?: "sick" | "leave" | "emergency" | "other" | "not_absent" | null;
 };
 
 export type ContinuitySelection = {
@@ -1935,7 +1932,7 @@ export type ContinuityStaged = {
   "held_rows": Array<number>;
   "issue_rows": Array<number | null>;
   "workspace": Record<string, unknown>;
-  "changes": Array<Record<string, unknown>>;
+  "changes": Array<StagedPublicationChange>;
   "urgent_route": Record<string, unknown>;
   "stopping": Array<Record<string, unknown>>;
   "absence_open_points": Array<Record<string, unknown>>;
@@ -1943,6 +1940,10 @@ export type ContinuityStaged = {
   "receipt_id"?: string | null;
   "activity"?: number | null;
   "inputs_moved"?: boolean | null;
+};
+
+export type ContinuityUpload = {
+  "file": File;
 };
 
 export type CoverageAxes = {
@@ -5828,6 +5829,17 @@ export type PublicationChangesSubmit = {
   "urgency"?: "routine" | "urgent";
 };
 
+export type PublicationReviewChange = {
+  "kind": "replace" | "absence" | "move" | "cancel" | "add" | "swap" | "supervise";
+  "assignment_id"?: string | null;
+  "correction_kind"?: "worked_duty" | null;
+  "id"?: string | null;
+  "person_id"?: string | null;
+  "records_absence"?: boolean | null;
+  "absence_reason"?: string | null;
+  "session_changed"?: boolean | null;
+};
+
 export type PublishedAbsenceReport = {
   "request_id": string;
   "person_id": string;
@@ -6616,6 +6628,7 @@ export type Restriction = {
 };
 
 export type ReviewDecisionInput = {
+  "worked_duty_ids"?: Array<string>;
   "note"?: string | null;
   "reason"?: string;
   "delegation_id"?: string | null;
@@ -8784,6 +8797,20 @@ export type StaffingSupervisorChoice = {
   "proposal": ParticipantInput;
 };
 
+export type StagedPublicationChange = {
+  "kind": "replace" | "absence" | "move" | "cancel" | "add" | "swap" | "supervise";
+  "assignment_id"?: string | null;
+  "correction_kind"?: "worked_duty" | null;
+  "id": string;
+  "person_id"?: string | null;
+  "records_absence"?: boolean | null;
+  "absence_reason"?: string | null;
+  "session_changed"?: boolean | null;
+  "shift_id": string;
+  "workspace_id": string;
+  "status": "draft" | "submitted" | "approved" | "published" | "withdrawn";
+};
+
 export type StrengthMultipliers = {
   "low"?: number;
   "medium"?: number;
@@ -9748,6 +9775,10 @@ export type WorkLimitReach = {
   "people": number;
   "without": number;
   "partly": number;
+};
+
+export type WorkedDutyEvidence = {
+  "worked_duty_ids"?: Array<string>;
 };
 
 export type WorkerSlotUsage = {

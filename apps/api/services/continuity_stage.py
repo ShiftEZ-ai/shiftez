@@ -23,22 +23,29 @@ def prepare(data: bytes, selection: str) -> StageCommand:
     try:
         choices = s.ContinuitySelection.model_validate(strict_json_loads(selection))
     except (ValueError, RecursionError) as exc:
-        raise Problem(422, 'CONTINUITY_SELECTION', 'Choose the reviewed rows and their absence decisions.') from exc
+        raise Problem(422, 'CONTINUITY_SELECTION', 'Choose the reviewed rows and confirm each decision.') from exc
     return StageCommand(kind='publication.changes.stage', selection=choices,
                         file_sha256=sha256(data).hexdigest(), prepared=continuity.prepare(data))
 
 
-def _selected(proposals, choices):
+def _selected(review, choices):
     by_row = {choice.row: choice.decision for choice in choices}
-    selected = [p for p in proposals if p.row in by_row]
+    selected = [p for p in review.proposals if p.row in by_row]
     require(len(selected) == len(by_row) == len(choices) and all(
-        p.status == 'ready' and p.timing == 'future' for p in selected),
-        'CONTINUITY_SELECTION', 'Choose only future rows marked ready, each once.')
+        p.status == 'ready' for p in selected),
+        'CONTINUITY_SELECTION', 'Choose only rows marked ready, each once.')
     changes = []
     for proposal in selected:
         require(all(row in by_row for row in proposal.related_rows),
                 'CONTINUITY_RELATED', 'Choose all the linked rows together.')
         decision = by_row[proposal.row]
+        if correction := review.corrections.get(proposal.row):
+            require(decision == correction.kind, 'WORKED_DUTY_REQUIRED',
+                    'Confirm the named person worked the entire duty.')
+            changes.append(correction)
+            continue
+        require(proposal.timing == 'future' and decision != 'worked_duty', 'CONTINUITY_SELECTION',
+                'Confirm worked duties only for completed whole-duty corrections.')
         require((proposal.action == 'extra') == (decision is None)
                 and (decision != 'not_absent' or proposal.action == 'replace'),
                 'ABSENCE_DECISION_REQUIRED', 'Confirm each replacement and choose a category for each absence.')
@@ -57,7 +64,7 @@ def stage(db, actor, command: StageCommand):
             'The workbook or rota changed. Review the workbook again.', 409)
     require(target is not None and preview.stage_blocker is None, 'CONTINUITY_BLOCKED',
             'Resolve the published changes before staging cover.', 409)
-    rows, changes = _selected(review.proposals, command.selection.rows)
+    rows, changes = _selected(review, command.selection.rows)
     listing = published_changes.change_list(db, target.id)
     revision = db.get(m.Workspace, listing.workspace_id).revision if listing else None
     result = published_changes.stage_cover_batch(db, actor, target.id, changes, expected_revision=revision)

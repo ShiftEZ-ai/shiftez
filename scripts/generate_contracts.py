@@ -81,7 +81,7 @@ CLASSES += [s.ScoreImport, s.ImportCheck, s.ImportMatch, s.ImportMatches, s.Benc
             s.AiSettings, s.AiEnabledInput, s.ScoreProviderChoice, s.ScoreProviderChoices]
 CLASSES += [s.PublicationChangeInput, s.PublicationChangeUndo, s.PublicationChangesSubmit, s.AbsenceReportInput, s.AbsenceReportSettingsInput, s.OwnAbsenceReportSummary]
 CLASSES += [s.PublicationAudiencePreview, s.PublicationChangeReach]
-CLASSES += [s.ContinuitySelection, s.ContinuityStageUpload, s.ContinuityStaged]
+CLASSES += [s.ContinuitySelection, s.ContinuityStageUpload, s.ContinuityStaged, s.PublicationReviewChange, s.WorkedDutyEvidence]
 CLASSES += [s.SelectionPreview, s.RankedTurnPage, s.ContinuationPreviewInput, s.ContinuationPreview]
 CLASSES += [s.SupervisorOptionsInput, s.SupervisorOptionsResult]
 CLASSES += [s.ContinuityPreview, s.ContinuityUpload]

@@ -8493,9 +8493,13 @@ class DutyHandover(Schema):
     supervisors: list[HandoverSupervisor] = Field(default_factory=list, max_length=100)
 
 
+PublicationChangeKind = Literal['replace', 'absence', 'move', 'cancel', 'add', 'swap', 'supervise']
+CorrectionKind = Literal['worked_duty']
+
+
 class PublicationChangeInput(Decision):
     # `supervise`: somebody already on the duty (`supervisor_person_id`) supervises a trainee who stays on it (`person_id`).
-    kind: Literal['replace', 'absence', 'move', 'cancel', 'add', 'swap', 'supervise']
+    kind: PublicationChangeKind
     shift_id: ID
     assignment_id: ID | None = None
     person_id: ID | None = None
@@ -13630,7 +13634,12 @@ class RotaItemDecision(Schema):
         return self
 
 
-class ReviewDecisionInput(ApprovalText):
+class WorkedDutyEvidence(Schema):
+    """Publication change IDs acknowledged in a review step and retained in the audit detail."""
+    worked_duty_ids: list[ID] = Field(default_factory=list, max_length=PUBLICATION_CHANGE_LIMIT)
+
+
+class ReviewDecisionInput(ApprovalText, WorkedDutyEvidence):
     delegation_id: ID | None = None
     decisions: list[RotaItemDecision] = Field(default_factory=list)
     rejected_review_item_ids: list[str] = Field(default_factory=list)
@@ -16157,7 +16166,7 @@ CONTINUITY_STAGE_PATH = "/api/schedule/continuity/stage"
 
 class ContinuityChoice(Schema):
     row: int = Field(ge=2, strict=True)
-    decision: AbsenceCategory | Literal["not_absent"] | None = None
+    decision: AbsenceCategory | Literal["not_absent"] | CorrectionKind | None = None
 
 
 class ContinuitySelection(Schema):
@@ -16170,6 +16179,27 @@ class ContinuityStageUpload(Schema):
     selection: str = Field(description="JSON-encoded ContinuitySelection", repr=False)
 
 
+class PublicationReviewChange(ReadProjection):
+    """The facts shown beside a changed session. A correction names its change and actual worker."""
+    kind: PublicationChangeKind
+    assignment_id: ID | None = None
+    correction_kind: CorrectionKind | None = None
+    id: ID | None = None
+    person_id: ID | None = None
+    records_absence: bool | None = None
+    absence_reason: str | None = None
+    session_changed: bool | None = None
+
+
+class StagedPublicationChange(PublicationReviewChange):
+    # Keep the existing published change list's other display fields intact.
+    model_config = ConfigDict(extra='allow')
+    id: ID
+    shift_id: ID
+    workspace_id: ID
+    status: Literal['draft', 'submitted', 'approved', 'published', 'withdrawn']
+
+
 class ContinuityStaged(Schema):
     publication_id: ID
     staged_rows: list[int]
@@ -16177,7 +16207,7 @@ class ContinuityStaged(Schema):
     held_rows: list[int]
     issue_rows: list[int | None]
     workspace: dict[str, Any]
-    changes: list[dict[str, Any]]
+    changes: list[StagedPublicationChange]
     urgent_route: dict[str, Any]
     stopping: list[dict[str, Any]]
     absence_open_points: list[dict[str, Any]]
@@ -16196,7 +16226,8 @@ class ContinuityRow(Schema):
     reference: str
     action: ContinuityAction
     status: ContinuityStatus
-    required_decision: Literal["absence_or_not_absent", "absence_category"] | None
+    required_decision: Literal["absence_or_not_absent", "absence_category"] | CorrectionKind | None
+    correction_kind: CorrectionKind | None = None
     code: str
     message: str | None
     timing: ContinuityTiming | None

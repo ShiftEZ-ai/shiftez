@@ -721,6 +721,8 @@ def approve_step(db, actor, workspace, value, *, record_decision=True):
     require(not keys & used, "DUPLICATE_REVIEWER", "A person or represented principal cannot fill multiple approval seats", 409)
     if not record_decision:
         return None
+    from .published_changes import require_worked_review
+    require_worked_review(db, workspace, value.worked_duty_ids)
     decision = m.ReviewDecision(created_at=m.now(), workspace_id=workspace.id, content_revision=workspace.content_revision,
                                 fingerprint=fp, route_hash=snapshot_hash(workspace.review_snapshot),
                                 step_key=pending["key"], approved_by=actor.identity_id, authority_id=authority_id,

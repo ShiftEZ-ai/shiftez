@@ -39968,6 +39968,15 @@
     },
     "additionalProperties": false,
     "properties": {
+      "worked_duty_ids": {
+        "items": {
+          "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+          "type": "string"
+        },
+        "maxItems": 500,
+        "title": "Worked Duty Ids",
+        "type": "array"
+      },
       "note": {
         "anyOf": [
           {
@@ -122660,6 +122669,10 @@
                 "type": "string"
               },
               {
+                "const": "worked_duty",
+                "type": "string"
+              },
+              {
                 "type": "null"
               }
             ],
@@ -122722,6 +122735,136 @@
     "type": "object"
   },
   "ContinuityStaged": {
+    "$defs": {
+      "StagedPublicationChange": {
+        "additionalProperties": true,
+        "properties": {
+          "kind": {
+            "enum": [
+              "replace",
+              "absence",
+              "move",
+              "cancel",
+              "add",
+              "swap",
+              "supervise"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "assignment_id": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Assignment Id"
+          },
+          "correction_kind": {
+            "anyOf": [
+              {
+                "const": "worked_duty",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Correction Kind"
+          },
+          "id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Id",
+            "type": "string"
+          },
+          "person_id": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Person Id"
+          },
+          "records_absence": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Records Absence"
+          },
+          "absence_reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Absence Reason"
+          },
+          "session_changed": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Session Changed"
+          },
+          "shift_id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Shift Id",
+            "type": "string"
+          },
+          "workspace_id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Workspace Id",
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "draft",
+              "submitted",
+              "approved",
+              "published",
+              "withdrawn"
+            ],
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "id",
+          "shift_id",
+          "workspace_id",
+          "status"
+        ],
+        "title": "StagedPublicationChange",
+        "type": "object"
+      }
+    },
     "additionalProperties": false,
     "properties": {
       "publication_id": {
@@ -122771,8 +122914,7 @@
       },
       "changes": {
         "items": {
-          "additionalProperties": true,
-          "type": "object"
+          "$ref": "#/$defs/StagedPublicationChange"
         },
         "title": "Changes",
         "type": "array"
@@ -122854,6 +122996,135 @@
       "absence_can_publish_uncovered"
     ],
     "title": "ContinuityStaged",
+    "type": "object"
+  },
+  "PublicationReviewChange": {
+    "additionalProperties": false,
+    "description": "The facts shown beside a changed session. A correction names its change and actual worker.",
+    "properties": {
+      "kind": {
+        "enum": [
+          "replace",
+          "absence",
+          "move",
+          "cancel",
+          "add",
+          "swap",
+          "supervise"
+        ],
+        "title": "Kind",
+        "type": "string"
+      },
+      "assignment_id": {
+        "anyOf": [
+          {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Assignment Id"
+      },
+      "correction_kind": {
+        "anyOf": [
+          {
+            "const": "worked_duty",
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Correction Kind"
+      },
+      "id": {
+        "anyOf": [
+          {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Id"
+      },
+      "person_id": {
+        "anyOf": [
+          {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Person Id"
+      },
+      "records_absence": {
+        "anyOf": [
+          {
+            "type": "boolean"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Records Absence"
+      },
+      "absence_reason": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Absence Reason"
+      },
+      "session_changed": {
+        "anyOf": [
+          {
+            "type": "boolean"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Session Changed"
+      }
+    },
+    "required": [
+      "kind"
+    ],
+    "title": "PublicationReviewChange",
+    "type": "object"
+  },
+  "WorkedDutyEvidence": {
+    "additionalProperties": false,
+    "description": "Publication change IDs acknowledged in a review step and retained in the audit detail.",
+    "properties": {
+      "worked_duty_ids": {
+        "items": {
+          "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+          "type": "string"
+        },
+        "maxItems": 500,
+        "title": "Worked Duty Ids",
+        "type": "array"
+      }
+    },
+    "title": "WorkedDutyEvidence",
     "type": "object"
   },
   "SelectionPreview": {
@@ -124363,10 +124634,27 @@
                 "type": "string"
               },
               {
+                "const": "worked_duty",
+                "type": "string"
+              },
+              {
                 "type": "null"
               }
             ],
             "title": "Required Decision"
+          },
+          "correction_kind": {
+            "anyOf": [
+              {
+                "const": "worked_duty",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Correction Kind"
           },
           "code": {
             "title": "Code",

@@ -1,7 +1,9 @@
 """One-line timeline behavior, source boundaries and deterministic database-work budgets."""
 from collections import Counter
+from copy import deepcopy
 from datetime import date, datetime, timedelta
 import json
+from types import SimpleNamespace
 from uuid import uuid4
 from zoneinfo import ZoneInfo
 
@@ -177,6 +179,74 @@ def test_all_role_visibility_and_leave_disclosure(h, role):
         filtered = list_data(db, actor, START, END, bucket='month', layers='none', hide_leave_types=ids['leave'])
         filtered_leaves = [seg for p in filtered['people'] for seg in p['segments'] if seg['kind'] == 'leave']
         assert len(filtered_leaves) == (0 if role == 'staff' else len(leaves))
+
+
+def test_projection_reads_the_roster_once_per_window_without_changing_inputs():
+    from apps.api.services import whereabouts
+
+    reads = Counter()
+
+    class Roster(dict):
+        def get(self, day, default):
+            reads[day] += 1
+            return super().get(day, default)
+
+    actor = Actor('u', 'dep', 'org', 'Planner', frozenset({'coordinator'}), None, 'session')
+    department = SimpleNamespace(display_settings={}, leave_reason_display='type')
+    db = SimpleNamespace(get=lambda *_: department, scalars=lambda _: ())
+    start, end = date(2024, 2, 26), date(2024, 3, 1)
+    days = [start + timedelta(days=i) for i in range(4)]
+    roster = Roster(zip(days, [('published', 'A'), ('draft', 'C'), ('draft', 'B'), ('published', 'A')], strict=True))
+    data = {'organisation': {'timezone': 'Europe/London'}, 'rotations': [], 'programme_memberships': [],
+            'scheduling_facts': [], 'availability': [
+                {'id': 'leave', 'person_id': 'q', 'kind': 'recorded_leave', 'leave_type': 'Annual',
+                 'start': '2024-02-27T08:00:00+00:00', 'end': '2024-02-27T17:00:00+00:00', 'private_reason': ''}]}
+    area = {'id': 'a', 'label': 'Area', 'short_name': 'A'}
+    work = {pid: {start: {'areas': Counter(a=1), 'clinics': Counter()}} for pid in ('p', 'q')}
+    preloaded = work, {'a': area}, {}, roster
+    original = deepcopy((data, preloaded))
+    result = whereabouts.projection(db, actor, {'p', 'q', 'r'}, data, start, end, 'month', {'draft', 'published'},
+                                    set(), set(), preloaded=preloaded)
+    assert result['r'] == {'segments': [], 'areas': []}
+    assert [row['kind'] for row in result['q']['segments']] == ['work', 'leave', 'work']
+    segment, = result['p']['segments']
+    assert (segment['source'], segment['rota'], segment['starts_on'], segment['ends_on']) == ('draft', 'C', start, end)
+    assert reads == Counter(days)
+    assert (data, preloaded) == original
+
+
+def test_projection_visits_clipped_span_boundaries_instead_of_expanding_each_day():
+    copies = Counter()
+
+    class Span(dict):
+        def items(self):
+            copies[self['id']] += 1
+            return super().items()
+
+    first, last = date(2026, 10, 10), date(2026, 10, 20)
+    spans = [Span(id='z', kind='leave', label='Long', starts_on=date.min, ends_on=date.max),
+             Span(id='a', kind='leave', label='Short', starts_on=first, ends_on=last),
+             Span(id='b', kind='leave', label='Other', starts_on=first, ends_on=last),
+             Span(id='c', kind='outside', label='Empty', starts_on=first, ends_on=first)]
+    result = project(START, END, 'month', {}, spans, {}, {}, {})
+    assert [(r['label'], r['starts_on'], r['ends_on']) for r in result['segments']] == [
+        ('Long', START, first), ('Short', first, last), ('Long', last, END)]
+    assert sum(copies.values()) <= len(spans)
+
+
+def test_sparse_unsorted_work_keeps_masked_and_prior_days_out_of_clinic_totals():
+    start, end = date(2024, 2, 27), date(2024, 3, 4)
+    area = {'id': 'a', 'label': 'Area', 'short_name': 'A'}
+    work = {start + timedelta(days=i): {'areas': Counter(a=count), 'clinics': Counter(c=count)}
+            for i, count in [(5, 1), (1, 2), (-1, 4), (0, 8), (2, 16)]}
+    spans = [{'id': 'leave', 'kind': 'leave', 'label': 'Leave',
+              'starts_on': date(2024, 2, 28), 'ends_on': date(2024, 2, 29)}]
+    result = project(start, end, 'month', work, spans, {'a': area}, {'c': {'label': 'Clinic'}}, {})
+    assert result['areas'] == [{**area, 'count': 31}]
+    assert [(row['kind'], row['starts_on'], row['ends_on'], row['clinics']) for row in result['segments']] == [
+        ('work', start, date(2024, 2, 28), [{'id': 'c', 'label': 'Clinic', 'count': 8}]),
+        ('leave', date(2024, 2, 28), date(2024, 2, 29), []),
+        ('work', date(2024, 2, 29), end, [{'id': 'c', 'label': 'Clinic', 'count': 17}])]
 
 
 def test_precedence_exact_short_spans_and_segment_local_counts():

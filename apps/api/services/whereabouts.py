@@ -14,7 +14,7 @@ from packages.contracts import schemas as s
 from packages.domain import conditions
 from packages.domain.recurrence import expand, stored_series_definition, MAX_PREVIEW_DAYS
 from packages.domain.time import aware, local_midnight, now
-from packages.domain.whereabouts import DAY, project, short_label
+from packages.domain.whereabouts import DAY, project, roster_periods, short_label
 from . import schedule
 from .leave_disclosure import availability_kind, leave_wording
 from .workspace_access import shared_clause
@@ -176,7 +176,8 @@ def spans(db, actor, ids, data, start, end, hidden, hidden_leave):
     department = db.get(m.Department, actor.department_id)
     types = {row.id: row for row in db.scalars(select(m.LeaveType).where(m.LeaveType.department_id == actor.department_id))}
     if 'leave' not in hidden or 'academic' not in hidden:
-        for row in leave_types.names(db, actor.department_id, data['availability']):
+        availability = [row.copy() for row in data['availability']]
+        for row in leave_types.names(db, actor.department_id, availability):
             if row['person_id'] not in ids or row.get('pattern_id'):
                 continue
             protected = row['kind'] == 'protected_time'
@@ -224,7 +225,7 @@ def spans(db, actor, ids, data, start, end, hidden, hidden_leave):
         # Use the existing catalogue resolver and restriction clock, including weekday and interval semantics.
         from packages.domain.rule_lines import fact_policy
         from packages.domain.validation import restricted_intervals, scope_intervals
-        data.setdefault('policies', [])
+        data = {'policies': [], **data}
         for fact in data['scheduling_facts']:
             if fact['kind'] != 'protected_time' or fact['status'] != 'active' or not fact['on']:
                 continue
@@ -383,9 +384,13 @@ def projection(db, actor, ids, data, start, end, bucket, sources, hidden, hidden
     work, areas, clinics, roster = preloaded or read_work(db, actor, ids, start, end, data['organisation']['timezone'], sources, workspace_id, bucket=bucket)
     facts = spans(db, actor, ids, data, start, end, hidden, hidden_leave)
     rules = s.WhereaboutsSettings.model_validate((db.get(m.Department, actor.department_id).display_settings or {}).get('whereabouts') or {})
-    projected = {pid: project(start, end, bucket, work.get(pid, {}), facts[pid], areas, clinics, roster, show_work='work' not in hidden,
-                         area_share=rules.area_share, max_areas=rules.max_areas)
-                 for pid in ids}
+    periods = roster_periods(start, end, bucket, roster)
+    projected = {
+        pid: project(start, end, bucket, work.get(pid, {}), facts[pid], areas, clinics, roster,
+                     show_work='work' not in hidden, area_share=rules.area_share, max_areas=rules.max_areas,
+                     periods=periods)
+        for pid in ids
+    }
     # A day view can carry a running duty onto its first visible day. State is shown only while
     # that duty's end is still ahead, and period views never receive the display-only remap.
     if bucket == 'day':

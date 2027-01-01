@@ -3805,7 +3805,7 @@ export function closeDialog(d:HTMLDialogElement){(closers.get(d)||(()=>{d.close(
 export function closeDialogs(keepWords=false){for(const d of document.querySelectorAll<HTMLDialogElement>('dialog[open]:not(.login-resume)'))if(!keepWords||!('typed' in d.dataset))closeDialog(d);}
 /** Text fields someone types in (never a pick from a list or a search), with what each held before they did and what it
  *  held after their last touch: what the page filled in and nobody touched is not theirs. */
-const TYPED_FIELD='textarea,input:is([type=text],:not([type])):not([role=combobox],[aria-autocomplete],[list])';
+const TYPED_FIELD='textarea:not([data-no-recovery]),input:is([type=text],:not([type])):not([role=combobox],[aria-autocomplete],[list])';
 type Typed={before:string;last:string;own:boolean};
 const typedIn=new WeakMap<Element,Typed>(),sameText=(a:string,b:string)=>a.toLowerCase()===b.toLowerCase();  // a code field writes capitals
 const typedField=(t:EventTarget|null):t is HTMLInputElement|HTMLTextAreaElement=>(t instanceof HTMLTextAreaElement||t instanceof HTMLInputElement)&&t.matches(TYPED_FIELD);

@@ -80,7 +80,7 @@ import type {RepeatedTime} from './repeated_times.js';
 let rankCodeClashes:ReadOutcome<RankCodeClash[]>|null=null;
 let plannerViewsLast:SavedView<any>[]=[];
 import {lostQuestion,textFile} from './text_file.js';
-import {notReadable,notAnswered,knowRevision,UnavailableChange,keptReads,forgetReads,probeWorkers,workersKnown,reprobeWorkers,serverChecking,transientRead,serverRefused,get,rotaMeta,rotaWhole,forgetRotaRead,forgetInflight,request,newest,background,freshBackground,leavePage,pageReadSignal,readsAsked,onUndone,undoInPlace,applyUndone,type Undone,command,READ_ONLY_COMMANDS,takeUndo,login,logout,instant,download,clearSessionState,readAfresh,ApiError,sessionChanged,ownErrors,sessionKey,savingNow,signingOutNow,readsDone,WITHDRAWN,knownRevision,onSessionReset,awaitingApproval,withdrawApprovals,identify,rotateIfDue,ROTATED,sessionRecovery,probeSession,guardDraftEdits,awaitJob,ROTA_DECISIONS,redoDraft,undoLatestDraft,serverHealth,automatic,ownSavingNow,ownUnconfirmedNow,unconfirmedRotaIds,unconfirmedMark,unconfirmedReceipts,settleUnconfirmed,clearUnconfirmedSave,stepSaveBlock,isStepBlockingSave,confirmingNow,savingWords,updatingNow,UPDATING_WORDS,openingPage,applyWrote,APPLY_CONFIRMED,clientHeaders,readOutcome,outcomeData,type ReadOutcome,committedCommand,SAVE_OUTCOME} from './api.js';
+import {notReadable,notAnswered,knowRevision,UnavailableChange,keptReads,forgetReads,probeWorkers,workersKnown,reprobeWorkers,serverChecking,transientRead,serverRefused,get,rotaMeta,rotaWhole,forgetRotaRead,forgetInflight,request,newest,background,freshBackground,leavePage,pageReadSignal,readsAsked,onUndone,undoInPlace,applyUndone,type Undone,command,READ_ONLY_COMMANDS,takeUndo,login,prepareLogout,boundSessionId,companionChanged,hasSessionCookie,instant,download,clearSessionState,readAfresh,ApiError,sessionChanged,ownErrors,sessionKey,savingNow,signingOutNow,readsDone,WITHDRAWN,knownRevision,onSessionReset,awaitingApproval,withdrawApprovals,identify,rotateIfDue,ROTATED,sessionRecovery,probeSession,guardDraftEdits,awaitJob,ROTA_DECISIONS,redoDraft,undoLatestDraft,serverHealth,automatic,ownSavingNow,ownUnconfirmedNow,unconfirmedRotaIds,unconfirmedMark,unconfirmedReceipts,settleUnconfirmed,clearUnconfirmedSave,stepSaveBlock,isStepBlockingSave,confirmingNow,savingWords,updatingNow,UPDATING_WORDS,openingPage,applyWrote,APPLY_CONFIRMED,clientHeaders,readOutcome,outcomeData,type ReadOutcome,committedCommand,SAVE_OUTCOME} from './api.js';
 import {brand,brandLogo,applyBranding,parseBranding,documentTitle} from './brand.js';
 import {bulkSelection,setBulkContext,registry,editRoles,collectionAction,commandConfirmation,type BulkAction,type SelectionValue} from './bulk.js';
 import {relatedPage,refreshRelated} from './bulk_children.js';
@@ -1450,13 +1450,22 @@ function accountMenu(anchor:HTMLElement){
 // the account comes back. The address goes too (LIVE-50): it holds the Schedule's day, draft and filters, which the
 // next account must not inherit. Other open tabs of the app blank and sign out with it.
 const pageLoadedAt=Date.now();let ownSignOutAt='';
+const signOutMarks=()=>{try{return SIGNED_OUT_KEYS.map(key=>localStorage.getItem(key)||'');}catch{return [];}};
+let priorMarks=signOutMarks();
+window.addEventListener('rota-session-changed',()=>{priorMarks=signOutMarks();});
 /** Another tab of this device, on this bundle or the previous one, signed out after this page loaded (this page's own
  *  sign-out, written under each name, is followed by its own sign-in). */
-const signedOutSince=()=>{try{return SIGNED_OUT_KEYS.some(key=>{
-  const at=localStorage.getItem(key)||'';return at!==ownSignOutAt&&Number(at)>=pageLoadedAt;});}catch{return false;}};
+const signedOutSince=()=>signOutMarks().some(at=>at!==ownSignOutAt&&Number(at)>=pageLoadedAt);
 // Tabs still on the previous bundle listen and post only on its channel until the transition ends.
 const sessionChannels=typeof BroadcastChannel==='undefined'?[]:SESSION_CHANNELS.map(name=>new BroadcastChannel(name));
-for(const channel of sessionChannels)channel.addEventListener('message',e=>{if(e.data==='signing-out'&&me)void signOut(false);});
+for(const channel of sessionChannels)channel.addEventListener('message',e=>{
+  if(e.data!=='signing-out'||!me||!boundSessionId())return;
+  // Both channels can deliver the same click. Ignore a marker already present at this sign-in.
+  // A tab without storage still receives the previous bundle's plain message.
+  const marks=signOutMarks();
+  if(marks.some(Boolean)&&marks.every((at,i)=>at===priorMarks[i])&&hasSessionCookie())return;
+  void signOut(false);
+});
 /** The start-up screen while the app waits; like at start-up (startup.ts), a quick answer never flashes it. */
 function bootScreen(...content:HTMLElement[]){
   const shell=el('main',{id:'main',class:'boot starting',tabindex:-1,'aria-busy':'true'},brandLogo(),...content);
@@ -1464,20 +1473,31 @@ function bootScreen(...content:HTMLElement[]){
 }
 export async function signOut(tellTabs=true,why=''){
   if(signingOutNow())return;  // a second click: the sign-out under way answers it
+  const logout=prepareLogout(),changed=companionChanged();
   clearAuthorizeRequest();forgetSession();void signedOut();clearOfflineDuties();clearPrefs();try{localStorage.removeItem(ROTATED);}catch{/* nothing kept */}forgetPhoneContinue();clearTableViews();forgetRecent();forgetPanelWidths();forgetDeviceMemory();
-  // Each name on its own: a refusal of one still tells the tabs that read the other (a restored tab still asks the server).
-  ownSignOutAt=String(Date.now());try{localStorage.setItem(SIGNED_OUT_AT,ownSignOutAt);}catch{/* not kept */}
-  if(LEGACY_SIGNED_OUT_AT)try{localStorage.setItem(LEGACY_SIGNED_OUT_AT,ownSignOutAt);}catch{/* not kept */}
+  // The legacy message signs out whichever account receives it. After a cookie change, only send it
+  // once the server has cleared the pair. A stale tab's 401 must leave a newer sign-in alone.
+  function mark(){
+    // Each name on its own: a refusal of one still tells the tabs that read the other.
+    ownSignOutAt=String(Date.now());try{localStorage.setItem(SIGNED_OUT_AT,ownSignOutAt);}catch{/* not kept */}
+    if(LEGACY_SIGNED_OUT_AT)try{localStorage.setItem(LEGACY_SIGNED_OUT_AT,ownSignOutAt);}catch{/* not kept */}
+  }
+  function announce(){if(tellTabs)for(const channel of sessionChannels)channel.postMessage('signing-out');}
   writeAddress(location.pathname+location.search);
-  const shell=bootScreen(el('h1',{},'Signing out…'));
-  root.replaceChildren(shell);shell.focus();documentTitle('Signing out');
-  const result=logout();if(tellTabs)for(const channel of sessionChannels)channel.postMessage('signing-out');
-  const answer=await result;
-  if(answer.ended){await showLogin(why);if(answer.endSession)location.assign(answer.endSession);return;}
-  const again=button('Try again',()=>void signOut(true,why),'primary');
-  shell.removeAttribute('aria-busy');shell.classList.add('boot-failed');documentTitle('Not signed out');
-  shell.replaceChildren(brandLogo(),el('h1',{},'Couldn’t sign you out'),el('p',{role:'alert'},'You may still be signed in on this device.'),el('div',{class:'actions'},again));
-  again.focus();
+  if(!changed)mark();
+  async function attempt(first:boolean){
+    const shell=bootScreen(el('h1',{},'Signing out…'));
+    root.replaceChildren(shell);shell.focus();documentTitle('Signing out');
+    const result=logout();if(first&&!changed)announce();
+    const answer=await result;
+    if(changed&&answer.ended&&!hasSessionCookie()){mark();announce();}
+    if(answer.ended){await showLogin(why);if(answer.endSession)location.assign(answer.endSession);return;}
+    const again=button('Try again',()=>void attempt(false),'primary');
+    shell.removeAttribute('aria-busy');shell.classList.add('boot-failed');documentTitle('Not signed out');
+    shell.replaceChildren(brandLogo(),el('h1',{},'Couldn’t sign you out'),el('p',{role:'alert'},'You may still be signed in on this device.'),el('div',{class:'actions'},again));
+    again.focus();
+  }
+  await attempt(true);
 }
 // A page restored from the browser's back/forward cache missed the channel: signed out there, it starts afresh. Signed
 // in, it asks the server (raw fetch: no resume dialog over the old page); a sign-out on this device since the page

@@ -368,7 +368,7 @@ def batch(db, actor, command):
         ids = {f['shift_id'] for f in findings if f.get('shift_id')}
         require(ids, 'NOTHING_TO_REMOVE', 'None of the selected issues is about a session', 409)
         rows = sessions(ids)
-        planning.remove_shifts(db, rows)
+        planning.remove_selected_shifts(db, workspace, rows)
         removed = sorted(rows)
     else:  # accept
         blocking = sum(f['severity'] == 'error' for f in findings)

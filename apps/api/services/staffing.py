@@ -3283,7 +3283,8 @@ def _check_people(source, shift, replaced, candidates, best=False, index=None, *
         nonlocal quota_baseline
         if best and (not index['balance_goals'] or _can_use_incremental_balance()):
             from packages.domain import quotas as _quotas
-            quotas = index['fast']['_quota_policies']
+            fast = index['fast']
+            quotas = fast['_quota_policies']
             q_active = tuple(i for i, p in enumerate(quotas)
                              if p['definition']['rule']['starts_on'] <= quota_hi and quota_lo < p['definition']['rule']['ends_on'])
             q_store = index.setdefault('replacement_person_quota_baseline', {})
@@ -3309,18 +3310,36 @@ def _check_people(source, shift, replaced, candidates, best=False, index=None, *
                 if report and report.get('rows'):
                     for row in report['rows']:
                         rows_by_pid[row['person_id']].append(row)
+                # With no catalogue, evaluate_quotas returns before reading assignments or closure
+                # totals. Standalone goals here are already handled by the incremental evaluator.
+                # Keep capacity projections, diagnostics and evaluation hooks on the canonical path.
+                context = fast.get('quota_context', {})
+                assignment_independent = (
+                    index.get('_batch_targets', 0) > 1 and not quotas and report is None
+                    and not checked['findings'] and not checked.get('rules_note')
+                    and not context.get('limit_exceeded')
+                    and ('quota_context' not in fast or context.get('complete') is True)
+                    and not fast.get('_include_staffing_goals') and not fast.get('operational')
+                    and not (fast.get('_series_state_cache') or {}).get('has_capacity_evidence')
+                    and '_check_budget' not in fast and '_overlap_witness' not in fast
+                )
                 entry = q_store[q_active] = {
                     'complete': True, 'people': set(audience), 'dirty': set(),
+                    'assignment_independent': assignment_independent,
                     'by_person': by_person, 'standalone': standalone, 'rows_by_pid': rows_by_pid,
                 }
             elif not entry['complete']:
                 return check_quotas(subjects)
             else:
                 subj_set = set(subjects)
-                missing = (subj_set - entry['people']) | (subj_set & entry['dirty'])
+                missing = subj_set - entry['people']
+                if not entry['assignment_independent']:
+                    missing.update(subj_set & entry['dirty'])
                 if missing:
                     checked = check_quotas(frozenset(missing))
                     report = checked['quota_report']
+                    if report is not None or checked['findings'] or checked.get('rules_note'):
+                        entry['assignment_independent'] = False
                     if report is not None and not report['complete']:
                         return checked
                     for pid in missing:

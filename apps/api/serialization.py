@@ -338,7 +338,7 @@ _RECORD_EXCLUSIONS = {
     'feedback_reports': ('screenshot', 'screenshot_media_type'),
     # Draft configuration entries hold department values outside any catalogue's read scope; the item read is
     # the one scoped reader (issue 195).
-    'workspaces': ('input_entries',),
+    'workspaces': ('input_entries', 'series_selection'),
 }
 
 

@@ -39,6 +39,35 @@ def auto_closed(h, *, people=None):
     return w, closed, leaves
 
 
+def test_omitted_series_restores_closed_during_leave_then_reopens(h):
+    from tests.test_date_set_calendars import date_set, opening
+    from tests.test_resources_calendars import update
+    from tests.test_series_left_out import expand
+
+    person = h.seed['people'][0]
+    series = _series_with_type(h, 'Monday clinic', 0, [person], 0, type_id=_zero_min_type(h))
+    _absence_policy(h, auto_close=True)
+    absence = leave(h, person)
+    holiday = date_set(h, first='2026-10-05', last='2026-10-05')
+    opening(h, holiday)
+    selected = expand(h, h.workspace(), series)
+    w = selected['workspace']
+    assert selected['created_count'] == 0 and 'closed_shift_ids' not in selected
+    assert h.detail(w)['shifts'] == []
+    assert expand(h, w, series, status=409)['error']['code'] == 'NO_NEW_OCCURRENCES'
+
+    update(h, 'date_sets', holiday, entries=[])
+    restored = expand(h, h.refresh_draft_baseline(w), series)
+    [closed] = h.detail(restored['workspace'])['shifts']
+    assert restored['created_count'] == 1 and restored['closed_shift_ids'] == [closed['id']]
+    assert closed['auto_closed'] and closed['cancelled'] and closed['occurrence_on'] == '2026-10-05'
+    clear(h, absence)
+    opened = reconcile(h, restored['workspace'])
+    assert opened['reopened_shift_ids'] == [closed['id']]
+    [row] = h.detail(opened['workspace'])['shifts']
+    assert row['id'] == closed['id'] and not row['cancelled'] and not row['auto_closed']
+
+
 def test_reopen_once_after_every_cause_clears_with_history_and_replay(h):
     one, two, _ = h.seed['people']
     w, closed, (first, second) = auto_closed(h, people=[one, two])

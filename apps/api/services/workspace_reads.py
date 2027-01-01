@@ -283,6 +283,7 @@ def part_etag(db, actor, workspace, query, settings):
     """Single-query revision validator for windowed `part=shifts` and `part=validation` reads."""
     from apps.api.snapshots import remember_baseline_hint
     from apps.api.workspace_baselines import _latest_ordering
+    from packages.domain.validation import ENGINE_VERSION
     from .events import recurring_blockers
     from .rota_summary import display_contract, live_amendment
 
@@ -364,8 +365,10 @@ def part_etag(db, actor, workspace, query, settings):
             *context_draft_hint(db, workspace).values(),
         )
     today = str(m.now().astimezone(ZoneInfo(timezone)).date())
+    # Published shifts can project qualified lead marks before returning this page.
+    live_marks = query.part == 'shifts' and workspace.status in ('published', 'superseded')
     return revision_etag(
-        "workspace-part-v3",
+        "workspace-part-v3", *([ENGINE_VERSION] if live_marks else []),
         workspace.id, workspace.revision, workspace.content_revision, workspace.status,
         workspace.starts_on, workspace.ends_on, workspace.archived_at,
         workspace.base_publication_id, workspace.replaces_publication_id,
@@ -781,7 +784,8 @@ def rule_map_content_stamp(db, actor, workspace):
 def publication_coverage_etag(db, actor, publication, workspace, organisation, department):
     """Revision validator for publication coverage before loading its snapshot."""
     from apps.api.publication_rules import SUPPORTED
-    return revision_etag("publication-coverage-v8", SUPPORTED, publication.id, actor.identity_id, actor.person_id,
+    from packages.domain.validation import ENGINE_VERSION
+    return revision_etag("publication-coverage-v8", ENGINE_VERSION, SUPPORTED, publication.id, actor.identity_id, actor.person_id,
                          sorted(actor.roles), publication.revision, publication.effective_until,
                          workspace.revision, workspace.content_revision, department.revision,
                          department.catalogue_revision, organisation.revision,

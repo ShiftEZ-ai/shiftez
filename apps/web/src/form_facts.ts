@@ -8,6 +8,7 @@ import {tagChoices} from './tags.js';
 import {RULE_FIELDS,SESSION_FIELDS} from './conditions.js';
 import {STRENGTHS} from './balance_goal.js';
 import {entryChoices} from './date_sets.js';
+import {CONFIG_KINDS} from './config_kinds.js';
 import type {IconName} from './dom.js';
 import type {Row,PersonRow,WorkspaceData} from './types.js';
 import type {WorkspaceCompactDetail,PersonAmount,RuleCatalogueEntry,RuleLine} from './generated.js';
@@ -165,10 +166,16 @@ export function quotaLimits(given:Record<string,any>={}){
       target_amount:comparison!=='target'?t:null,target_strength:comparison!=='target'&&t!=null?strength.input.value:null};};
   return {wrap,read,onlyTarget,step:(s:string)=>{for(const f of [min,max,target])f.input.step=s;}};
 }
+function emptyDateSets(ctx:Context){
+  if(!ctx.catalogues.date_sets)return {text:'Date sets unavailable. Reload the page.'};
+  const label=CONFIG_KINDS.date_sets.label,setup=ctx.setup;
+  return setup?.can?.('date_sets')?{text:'No date sets yet',action:{label:'Open '+label,run:()=>setup.catalogue('date_sets')}}
+    :{text:`No date sets yet. Ask an admin to add one in Configuration › ${label}.`};
+}
 export const ruleConditionFields=(ctx:Context,tags=true):ConditionField[]=>RULE_FIELDS.map(f=>({key:f.key,label:f.label,creatable:f.value_kind==='tags',group:SESSION_FIELDS.includes(f.key)?'What · duties':'Who · people',
   // Tags that label the field's kind are offered with its records (a tags line offers tags labelling people).
   choices:[...(f.kind==='people'?peopleChoices(ctx):f.kind==='locations'?locationOptions(all(ctx,'locations')):f.kind?options(all(ctx,f.kind)):[]),...(tags?tagChoices(ctx,f.key):[])],
   // A date set line may narrow to some of its named entries (Eid al-Fitr, National Day).
-  ...(f.kind==='date_sets'?{entries:(ids:string[])=>entryChoices(all(ctx,'date_sets').filter(r=>ids.includes(r.id)))}:{}),
+  ...(f.kind==='date_sets'?{empty:emptyDateSets(ctx),entries:(ids:string[])=>entryChoices(all(ctx,'date_sets').filter(r=>ids.includes(r.id)))}:{}),
   // The Tag field with no tags yet says so, with the way to make some (Configuration › Tags).
   ...(f.key==='tags'?{empty:{text:'No tags yet',action:ctx.permits(CAPABILITY.ADMIN,CAPABILITY.COORDINATOR)?{label:'Create tags',run:()=>ctx.navigate('configuration/tags')}:undefined}}:{})}));

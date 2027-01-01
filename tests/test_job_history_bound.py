@@ -3,6 +3,7 @@ from datetime import datetime, timedelta, timezone
 import re
 from hashlib import sha256
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 from sqlalchemy import func, insert, select
@@ -102,6 +103,36 @@ def test_jobs_history_keeps_the_latest_hundred_runs_without_loading_proposals(h)
     assert len(cached_statements) == 1
     assert not re.search(r'\bSELECT\s+(?:DISTINCT\s+)?jobs\.', cached_statements[0], re.I)
     assert cached.headers['etag'] == response.headers['etag']
+
+
+def test_sqlite_conditional_history_hashes_only_generations_on_the_page(h, monkeypatch):
+    workspace = h.workspace()
+    created = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    with transaction(h.app.state.engine, write=True) as db:
+        db.execute(insert(m.Job), [{
+            'id': f'run-{index}', 'department_id': h.seed['department_id'], 'workspace_id': workspace['id'],
+            'requested_by': h.seed['identities']['coordinator'], 'input_fingerprint': 'synthetic',
+            'kind': 'validation' if index == 6 else 'generation', 'created_at': created,
+            'status': 'failed' if index == 8 else 'succeeded', 'input_snapshot': {},
+            'result': {'status': 'candidate_feasible', 'synthetic': index},
+        } for index in range(9)])
+    client = h.client('coordinator')
+    digest = Mock(wraps=sha256)
+    monkeypatch.setattr('apps.api.db.sha256', digest)
+    for offset, expected in [(1, ['run-6', 'run-5']), (8, [])]:
+        path = f"/api/jobs?workspace_id={workspace['id']}&status=succeeded&limit=2&offset={offset}"
+        fresh = client.get(path)
+        assert fresh.status_code == 200
+        assert [job['id'] for job in fresh.json()['jobs']] == expected
+        tag = fresh.headers['etag']
+        for supplied, status in [(tag, 304), ('"miss"', 200)]:
+            digest.reset_mock()
+            reply = client.get(path, headers={'If-None-Match': supplied})
+            assert reply.status_code == status
+            assert reply.headers['etag'] == tag
+            assert reply.content == (b'' if status == 304 else fresh.content)
+            # Result, summary and read metadata for run-5 only, even when the page is sorted on a tie.
+            assert digest.call_count == (3 if expected else 0)
 
 
 def test_jobs_list_etag_tracks_worker_create_and_finish(jobs_backend):

@@ -35,12 +35,20 @@ def job_stamp(db, *, department_id=None, workspace_id=None, now=None, history=No
     filters, offset, limit = history
     stamp = totals.subquery()
     versions = history_versions(db)
-    page = select(*versions, case((m.Job.kind == 'generation', m.Job.workspace_id)).label('run_workspace_id'),
+    sqlite = db.get_bind().dialect.name == 'sqlite'
+    page = select(*([] if sqlite else versions),
+                  case((m.Job.kind == 'generation', m.Job.workspace_id)).label('run_workspace_id'),
                   m.Job.id, m.Job.revision, m.Job.attempts,
                   m.Job.created_at, m.Job.seq).where(*filters).order_by(
                       m.Job.created_at.desc(), m.Job.seq.desc()).offset(offset).limit(limit).subquery()
-    rows = db.execute(select(stamp, page.c.run_workspace_id, page.c.id, page.c.revision, page.c.attempts, *(page.c[v.name] for v in versions))
-                      .select_from(stamp.outerjoin(page, true()))
+    query = select(stamp, page.c.run_workspace_id, page.c.id, page.c.revision, page.c.attempts).select_from(
+        stamp.outerjoin(page, true()))
+    if sqlite:
+        # SQLite can hash every candidate before sorting. Look up only the page's generation rows after LIMIT.
+        query = query.outerjoin(m.Job, and_(m.Job.id == page.c.id, scope, page.c.run_workspace_id.is_not(None)))
+    else:
+        versions = [page.c[v.name] for v in versions]
+    rows = db.execute(query.add_columns(*versions)
                       .order_by(page.c.created_at.desc(), page.c.seq.desc())).all()
     return tuple(rows[0][:5]), [tuple(row[6:]) for row in rows if row[6] is not None], {row[5] for row in rows if row[5]}
 

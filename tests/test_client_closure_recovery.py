@@ -1,15 +1,24 @@
 """An interrupted closure is checked against its own receipt and the latest rota before another submission."""
 import pytest
 
-from .test_client_submit_save_hold import run_api
+from .test_client_submit_save_hold import OPENING_COMMAND, run_api
 
 
-CLOSURE = r"""
+METHODS = ['policy', 'manual', 'command', 'opening']
+
+
+CLOSURE = OPENING_COMMAND + r"""
 const J=(o,s=200)=>new Response(JSON.stringify(o),{status:s,headers:{'Content-Type':'application/json'}});
 const sent=[],asked=[],read=[],saved=[];
 let reply='lost',revision=7,receipt='missing',down=false;
 window.addEventListener('rota-saved',e=>saved.push([e.detail.key===sent[0],e.detail.replayed,e.detail.result?.workspace?.revision]));
-const good={workspace:{id:'A',revision:8},...(method==='manual'?{}:{applied_count:1,closed_shift_ids:['s1']})};
+const row={shift_id:'s1',series_id:'series',occurrence_on:opening.from_on,calendar_id:opening.calendar_id,date_set_id:opening.date_set_id,
+  start:'2026-10-04T08:00:00Z',end:'2026-10-04T12:00:00Z',action:'close',reasons:[],
+  participants:[{person_id:'p1',source:'recurring',fixed:false}]};
+const impact={closed_count:1,reopened_count:1,review_count:1,opening_impact:[row,{...row,shift_id:'s2',action:'reopen'},
+  {...row,shift_id:'s3',series_id:null,occurrence_on:null,action:'review',reasons:['SERIES_LINEAGE_UNKNOWN']},
+  {...row,shift_id:'s4',action:'unchanged',reasons:['CALENDAR_CLOSED']}]};
+const good={workspace:{id:'A',revision:8},...(method==='opening'?impact:method==='manual'?{}:{applied_count:1,closed_shift_ids:['s1']})};
 let result=good;
 globalThis.fetch=async(path,o)=>{
   if(o.method==='POST'){
@@ -30,7 +39,8 @@ globalThis.fetch=async(path,o)=>{
   return down?new Response('Gateway',{status:502}):J({workspace:{id:'A',revision}});
 };
 const submit=(client=api)=>(
-  method==='manual'?client.command('shift.action',{workspace_id:'A',shift_ids:['s1'],action:'cancel',reason:'Synthetic reason'},undefined,7)
+  method==='opening'?applyOpening(client)
+  :method==='manual'?client.command('shift.action',{workspace_id:'A',shift_ids:['s1'],action:'cancel',reason:'Synthetic reason'},undefined,7)
   :method==='command'?client.command('workspace.reconcile_closures',{workspace_id:'A'},'A',7)
   :client.reconcileClosures('A',new URLSearchParams({expected_revision:'7',reason:'Synthetic reason'}))
 ).then(()=>'saved',e=>e.code);
@@ -39,7 +49,7 @@ virtualClock=true;
 """
 
 
-@pytest.mark.parametrize('method', ['policy', 'manual', 'command'])
+@pytest.mark.parametrize('method', METHODS)
 @pytest.mark.parametrize('failure', ['lost', 'html', 'timeout'])
 def test_after_commit_checks_only_and_announces_once_when_readback_catches_up(client_modules, method, failure):
     got = run_api(client_modules, f"const method='{method}';" + CLOSURE + f"reply='{failure}';" + r"""
@@ -62,7 +72,7 @@ console.log(JSON.stringify({first,before,early,pending,again,unavailable,still,c
     assert got['read'] and all(row == ['/api/workspaces/A?view=compact', 'GET', False] for row in got['read'])
 
 
-@pytest.mark.parametrize('method', ['policy', 'manual', 'command'])
+@pytest.mark.parametrize('method', METHODS)
 def test_before_commit_only_an_explicit_retry_after_both_checks_can_send_the_same_key(client_modules, method):
     got = run_api(client_modules, f"const method='{method}';" + CLOSURE + r"""
 const first=submit(),duplicate=submit();const pair=await Promise.all([first,duplicate]);
@@ -140,8 +150,9 @@ console.log(JSON.stringify({calls,failed,held:api.stepSaveBlock('A')}));
     assert got['failed'] == [[502, 'UNEXPECTED_RESPONSE']] * 3 and got['held'] is None
 
 
-def test_reloaded_tab_checks_its_original_key_without_posting_again(client_modules):
-    got = run_api(client_modules, f"const url={(client_modules / 'api.js').as_uri()!r},method='policy';" + CLOSURE + r"""
+@pytest.mark.parametrize('method', ['policy', 'opening'])
+def test_reloaded_tab_checks_its_original_key_without_posting_again(client_modules, method):
+    got = run_api(client_modules, f"const url={(client_modules / 'api.js').as_uri()!r},method='{method}';" + CLOSURE + r"""
 await submit();const privateDataStored=[...store.values()].some(v=>v.includes('Synthetic reason'));
 const reloaded=await import(url+'?reload');
 reply='ok';receipt='committed';revision=8;
@@ -225,7 +236,7 @@ const write=submit();await until('closure sent',()=>finish);
 """
 
 
-@pytest.mark.parametrize('method', ['policy', 'manual', 'command'])
+@pytest.mark.parametrize('method', METHODS)
 @pytest.mark.parametrize('late_reply', ['lost', 'ok'])
 def test_renewal_preserves_the_closure_key_and_readback_requirement(client_modules, method, late_reply):
     got = run_api(client_modules, f"const method='{method}';" + CLOSURE + RENEW + f"reply='{late_reply}';" + r"""
@@ -248,7 +259,7 @@ console.log(JSON.stringify({first,missing,still,again,stale,done,after:held(),as
     assert got['posts'] == 1 and got['saved'] == [[True, True, 8]]
 
 
-@pytest.mark.parametrize('method', ['policy', 'manual', 'command'])
+@pytest.mark.parametrize('method', METHODS)
 def test_old_account_cannot_deliver_a_closure_payload_after_sign_out(client_modules, method):
     got = run_api(client_modules, f"const method='{method}';" + CLOSURE + RENEW + r"""
 api.clearSessionState();who='second';await renew();
@@ -282,13 +293,20 @@ console.log(JSON.stringify({first,checked,before,next,keys:new Set(sent).size,sa
                    'next': 'saved', 'keys': 2, 'saved': [[True, True, 7], [False, False, 8]], 'after': None}
 
 
-@pytest.mark.parametrize('method', ['policy', 'manual', 'command'])
+@pytest.mark.parametrize('method', METHODS)
 def test_malformed_success_and_receipt_cannot_confirm_a_closure(client_modules, method):
     got = run_api(client_modules, f"const method='{method}';" + CLOSURE + r"""
 reply='ok';receipt='committed';revision=9;
 const cases=[{},null,{error:{code:'TIMEOUT'}},{...good,error:{code:'TIMEOUT'}},
   ...[{id:'B',revision:8},{id:'A',revision:'8'},{id:'A',revision:7},{id:'A',revision:9}].map(workspace=>({...good,workspace}))];
-if(method!=='manual')cases.push({workspace:good.workspace},{...good,applied_count:0},{...good,closed_shift_ids:'s1'});
+if(method==='opening')cases.push({workspace:good.workspace},{...good,closed_count:'1'},{...good,reopened_count:0},
+  {...good,preview:true,committed:false},{...good,review_count:2},{...good,opening_impact:null},
+  {...good,closed_count:0,reopened_count:0,review_count:0,opening_impact:[]},
+  ...[null,{...row,calendar_id:'other'},{...row,date_set_id:'other'},{...row,occurrence_on:opening.until_on},
+    {...row,shift_id:'s2'},{...row,reasons:['SERIES_LINEAGE_UNKNOWN']},{...row,participants:[{}]},
+    {...row,start:null},{...row,series_id:null}].map(r=>({...good,opening_impact:[r,...impact.opening_impact.slice(1)]})),
+  {...good,opening_impact:[...impact.opening_impact,{...row,shift_id:'s5',action:'unknown'}]});
+else if(method!=='manual')cases.push({workspace:good.workspace},{...good,applied_count:0},{...good,closed_shift_ids:'s1'});
 const outcomes=[];
 for(result of cases){
   const first=await submit(),checked=await api.settleUnconfirmed();api.clearUnconfirmedSave('A');
@@ -297,6 +315,17 @@ for(result of cases){
 }
 console.log(JSON.stringify({outcomes,saved,posts:sent.length}));
 """)
-    count = 8 if method == 'manual' else 11
+    count = {'manual': 8, 'opening': 25}.get(method, 11)
     assert got == {'outcomes': [['SAVE_UNCONFIRMED', 0, 'unconfirmed', 'SAVE_UNCONFIRMED']] * count,
                    'saved': [], 'posts': count}
+
+
+def test_ordinary_series_update_needs_no_opening_impact(client_modules):
+    got = run_api(client_modules, "const method='opening';" + CLOSURE + r"""
+reply='ok';result={workspace:good.workspace};
+const edit={workspace_id:'A',series_id:'series',expected_series_revision:2,from_on:opening.from_on,
+  participant_policy:'preserve_offsets',reason:'Synthetic reason'};
+await api.command('series.reconcile',edit,undefined,7);
+console.log(JSON.stringify({held:held(),posts:sent.length,asked,saved}));
+""")
+    assert got == {'held': None, 'posts': 1, 'asked': [], 'saved': [[True, False, 8]]}

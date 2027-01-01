@@ -902,7 +902,41 @@ export const unconfirmedMark=()=>unconfirmedMarks;
 const unconfirmedWildcardRead=new Set<string>();
 /** Idempotency keys of saves that became unconfirmed, so confirming that exact save (same key / receipt) clears it.
  *  `sentAt`: when it was last sent; `confirm`: tells the page of it, as of any save, with its receipt's result. */
-type ClosureCheck={rota:string;revision?:number;policy:boolean};
+type ClosureCheck={rota:string;revision?:number;policy:boolean;opening?:Record<string,unknown>};
+/** Opening reconciliation applies to existing shifts only. Each is reported once, including
+ *  protected sessions left for review. An apply with no changes is refused by the server. */
+function validOpeningResult(result:Record<string,unknown>,opening:Record<string,unknown>):boolean{
+  const {calendar_id,date_set_id,from_on,until_on}=opening;
+  const text=(v:unknown):v is string=>typeof v==='string'&&v.trim().length>0;
+  if(result.preview===true||result.committed===false)return false;
+  if(!text(calendar_id)||!text(date_set_id)||!text(from_on)||!text(until_on)||!Array.isArray(result.opening_impact))return false;
+  const shifts=new Set<string>();
+  let closed=0,reopened=0,review=0;
+  for(const row of result.opening_impact){
+    if(!text(row?.shift_id)||shifts.has(row.shift_id)||row.calendar_id!==calendar_id||row.date_set_id!==date_set_id)return false;
+    shifts.add(row.shift_id);
+    const day=row.occurrence_on;
+    if(day!==null&&(!text(day)||!/^\d{4}-\d\d-\d\d$/.test(day)||day<from_on||day>=until_on))return false;
+    if(row.series_id!==null&&!text(row.series_id)||!text(row.start)||!text(row.end)||!(Date.parse(row.start)<Date.parse(row.end))
+      ||!Array.isArray(row.reasons)||!row.reasons.every(text)||!Array.isArray(row.participants)
+      ||!row.participants.every((p:Record<string,unknown>)=>text(p?.person_id)&&typeof p.fixed==='boolean'
+        &&(p.source===null||typeof p.source==='string')))return false;
+    if(row.action==='review'){
+      if(!row.reasons.length)return false;
+      review++;continue;
+    }
+    if(!day||!row.series_id)return false;
+    if(row.action==='unchanged'){
+      if(row.reasons.length!==1||row.reasons[0]!=='CALENDAR_CLOSED')return false;
+      continue;
+    }
+    if(row.reasons.length)return false;
+    if(row.action==='close')closed++;
+    else if(row.action==='reopen')reopened++;
+    else return false;
+  }
+  return closed+reopened>0&&result.closed_count===closed&&result.reopened_count===reopened&&result.review_count===review;
+}
 /** A manual cancellation always advances the draft once. Policy reconciliation may find nothing to change.
  *  The direct answer and a recovered receipt must both describe that same operation. */
 function validClosureResult(value:unknown,check:ClosureCheck):value is {workspace:Row}{
@@ -910,6 +944,7 @@ function validClosureResult(value:unknown,check:ClosureCheck):value is {workspac
     reopened_shift_ids?:unknown;closure_review_shift_ids?:unknown};
   const workspace=result?.workspace;
   if(!workspace||'error' in result||workspace.id!==check.rota||!Number.isSafeInteger(workspace.revision)||workspace.revision<0)return false;
+  if(check.opening)return check.revision!==undefined&&workspace.revision===check.revision+1&&validOpeningResult(result,check.opening);
   let changed=true;
   if(check.policy){
     const {closed_shift_ids:closed,reopened_shift_ids:reopened=[],closure_review_shift_ids:review=[]}=result;
@@ -1079,8 +1114,14 @@ function countedClosureRequest<T>(path:string,options:RequestOptions,rota:string
   return countedSave(kind,payload,rota,token=>sendCommand<T>(kind,payload,rota,revision===null?undefined:Number(revision),
     undefined,undefined,token,{path,options}));
 }
-const closesSessions=(kind:string,payload:Record<string,unknown>)=>kind==='workspace.reconcile_closures'
-  ||kind==='shift.action'&&payload.action==='cancel';
+function closureCheck(kind:string,payload:Record<string,unknown>,target?:string,revision?:number):ClosureCheck|undefined{
+  // Match opening_dates.is_opening. Ordinary edits to a recurring series share the command name.
+  const opening=kind==='series.reconcile'&&'calendar_id' in payload,policy=kind==='workspace.reconcile_closures';
+  if(!opening&&!policy&&!(kind==='shift.action'&&payload.action==='cancel'))return;
+  const {calendar_id,date_set_id,from_on,until_on}=payload;
+  return {rota:String(payload.workspace_id??target),revision,policy,
+    opening:opening?{calendar_id,date_set_id,from_on,until_on}:undefined};
+}
 type SessionPendingSettlement={pending:boolean;converted:boolean};
 function settlePendingOnSessionChange(convertToUnconfirmed:boolean):SessionPendingSettlement{
   const pending=pendingSaves.size>0;
@@ -1169,7 +1210,7 @@ async function writeDraft<T>(writes:DraftWrites,id:string,kind:string,payload:Re
 function countedSave<T>(kind:string,payload:Record<string,unknown>,target_id:string|undefined,run:(token:symbol|null)=>Promise<T>):Promise<T>{
   if(!isStepBlockingSave(kind,payload))return run(null);
   const token=Symbol(kind),rotas=commandRotas(kind,payload,target_id),detail={kind,payload,target_id,rotas};
-  const closure=closesSessions(kind,payload);
+  const closure=!!closureCheck(kind,payload,target_id);
   if(closure){
     if([...pendingSaves.values()].some(p=>p.closure&&p.rotas.some(id=>rotas.includes(id))))
       return Promise.reject(new ApiError('SAVE_IN_PROGRESS','Wait until your change finishes saving.',0));
@@ -1229,11 +1270,10 @@ async function sendCommand<T>(kind:string,payload:Record<string,unknown>,target_
   if(draftGuard&&DRAFT_EDITS.has(kind)&&!String(payload.reason||'').startsWith('Undo')&&!await draftGuard(kind,payload,target_id))throw new ApiError('PAGE_LEFT','',0);
   const value:Command={kind,payload,target_id,expected_revision,expected_fingerprint};
   const body=JSON.stringify(value);
+  const closure=closureCheck(kind,payload,target_id,expected_revision);
   // URL parameter order and the REST shortcut must not give the same operation a new key.
   const id=await bodyId(kind==='workspace.reconcile_closures'
     ?JSON.stringify({...value,payload:Object.fromEntries(Object.entries(payload).sort(([a],[b])=>a.localeCompare(b)))}):body);
-  const closure=closesSessions(kind,payload)?{rota:String(payload.workspace_id??target_id),revision:expected_revision,
-    policy:kind==='workspace.reconcile_closures'}:undefined;
   requireSession(generation);
   if(current&&!current())throw new ApiError('PAGE_LEFT','The draft changed. Check the details and save again.',0);
   // A key still kept: an earlier press of this very change has no answer yet, or none that settled it.

@@ -1,7 +1,7 @@
 /** Support access, both sides (apps/api/services/support_access.py): the platform operator asks to read one department,
  *  an administrator there answers, and the bar over a support session says so. The server enforces all of it. */
 import {area,badge,button,confirmAction,el,field,formButton,formDialog,formatDate,formatTime,notify,plural,select,type BadgeTone} from './dom.js';
-import {get,request} from './api.js';
+import {get,moveSession,request} from './api.js';
 import {dataTable} from './table_view.js';
 import {SUPPORT_HOURS,type PlatformSupport,type SupportGrantList,type SupportGrantView,type SupportRequest} from './generated.js';
 
@@ -48,7 +48,7 @@ export async function platformSupport(organisation:{id:string;name:string},zone:
   },'Send request');
   const draw=(data:PlatformSupport)=>root.replaceChildren(el('h3',{},'Support access'),
     ...(data.grants.length?[el('ul',{class:'history-list'},...data.grants.map(g=>{
-      const open=g.state==='active'&&g.mine?button('Open',async()=>{await send(`${path}/${encodeURIComponent(g.id)}/open`);moved();},'primary'):null;
+      const open=g.state==='active'&&g.mine?button('Open',async()=>{await moveSession(()=>send(`${path}/${encodeURIComponent(g.id)}/open`));moved();},'primary'):null;
       const end=g.state==='active'||g.state==='pending'?formButton(g.state==='active'?'End access':'Withdraw',()=>confirmAction(g.state==='active'?'End this support access?':'Withdraw this request?',
         g.state==='active'?'It closes at once. Reading again needs a new request.':'',async reason=>{await send(`${path}/${encodeURIComponent(g.id)}/end`,{reason});await load();},g.state==='active'?'End access':'Withdraw'),'secondary'):null;
       return el('li',{},el('strong',{},g.department,' ',stateBadge(g)),el('span',{},reason(g)),el('small',{},requester(g),' · ',time(g,zone)),
@@ -83,4 +83,4 @@ export async function supportAccessPage(target:HTMLElement,zone:string,refresh:(
 /** Over every page of a support session: whose data this is, that nothing saves, until when, and the way out. */
 export const supportBar=(who:{organisation:string;department:string;until:string;zone:string},moved:()=>void)=>
   el('div',{class:'support-bar',role:'region','aria-label':'Support access'},el('strong',{},`Support access: ${who.organisation} · ${who.department}`),
-    el('span',{},`Read only until ${when(who.until,who.zone)}`),button('Leave',async()=>{await send(ours+'/leave');moved();},'secondary'));
+    el('span',{},`Read only until ${when(who.until,who.zone)}`),button('Leave',async()=>{await moveSession(()=>send(ours+'/leave'));moved();},'secondary'));

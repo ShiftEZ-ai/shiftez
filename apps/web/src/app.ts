@@ -80,7 +80,7 @@ import type {RepeatedTime} from './repeated_times.js';
 let rankCodeClashes:ReadOutcome<RankCodeClash[]>|null=null;
 let plannerViewsLast:SavedView<any>[]=[];
 import {lostQuestion,textFile} from './text_file.js';
-import {notReadable,notAnswered,knowRevision,UnavailableChange,keptReads,forgetReads,probeWorkers,workersKnown,reprobeWorkers,serverChecking,transientRead,serverRefused,get,rotaMeta,rotaWhole,forgetRotaRead,forgetInflight,request,newest,background,freshBackground,leavePage,pageReadSignal,readsAsked,onUndone,undoInPlace,applyUndone,type Undone,command,READ_ONLY_COMMANDS,takeUndo,login,logout,instant,download,clearSessionState,readAfresh,ApiError,sessionChanged,ownErrors,sessionKey,savingNow,signingOutNow,readsDone,WITHDRAWN,knownRevision,onSessionReset,awaitingApproval,withdrawApprovals,identify,rotateIfDue,ROTATED,sessionRecovery,probeSession,guardDraftEdits,awaitJob,ROTA_DECISIONS,redoDraft,undoLatestDraft,serverHealth,automatic,ownSavingNow,ownUnconfirmedNow,unconfirmedRotaIds,unconfirmedMark,unconfirmedReceipts,settleUnconfirmed,clearUnconfirmedSave,stepSaveBlock,isStepBlockingSave,confirmingNow,savingWords,updatingNow,UPDATING_WORDS,openingPage,applyWrote,APPLY_CONFIRMED,clientHeaders,readOutcome,outcomeData,type ReadOutcome,committedCommand,SAVE_OUTCOME} from './api.js';
+import {moveSession,sessionMoved,notReadable,notAnswered,knowRevision,UnavailableChange,keptReads,forgetReads,probeWorkers,workersKnown,reprobeWorkers,serverChecking,transientRead,serverRefused,get,rotaMeta,rotaWhole,forgetRotaRead,forgetInflight,request,newest,background,freshBackground,leavePage,pageReadSignal,readsAsked,onUndone,undoInPlace,applyUndone,type Undone,command,READ_ONLY_COMMANDS,takeUndo,login,logout,instant,download,clearSessionState,readAfresh,ApiError,sessionChanged,ownErrors,sessionKey,savingNow,signingOutNow,readsDone,WITHDRAWN,knownRevision,onSessionReset,awaitingApproval,withdrawApprovals,identify,rotateIfDue,ROTATED,sessionRecovery,probeSession,guardDraftEdits,awaitJob,ROTA_DECISIONS,redoDraft,undoLatestDraft,serverHealth,automatic,ownSavingNow,ownUnconfirmedNow,unconfirmedRotaIds,unconfirmedMark,unconfirmedReceipts,settleUnconfirmed,clearUnconfirmedSave,stepSaveBlock,isStepBlockingSave,confirmingNow,savingWords,updatingNow,UPDATING_WORDS,openingPage,applyWrote,APPLY_CONFIRMED,clientHeaders,readOutcome,outcomeData,type ReadOutcome,committedCommand,SAVE_OUTCOME} from './api.js';
 import {brand,brandLogo,applyBranding,parseBranding,documentTitle} from './brand.js';
 import {bulkSelection,setBulkContext,registry,editRoles,collectionAction,commandConfirmation,type BulkAction,type SelectionValue} from './bulk.js';
 import {relatedPage,refreshRelated} from './bulk_children.js';
@@ -1298,7 +1298,7 @@ function movedSession(){
 }
 /** A support session must be ended server-side before the shell leaves it. */
 async function leaveSupportSession(){
-  await request('/api/support-access/leave',{method:'POST'});
+  await moveSession(()=>request('/api/support-access/leave',{method:'POST'}));
   movedSession();
 }
 
@@ -15118,7 +15118,8 @@ window.addEventListener('session-expired',e=>{const code=(e as CustomEvent).deta
   // Revoked access starts over; an ended session keeps the page for the same account (maintenance).
   if(!me||signingOutNow())return;
   // However a support session ends, nothing of that organisation stays on the page.
-  if(me.support){void signOut(true,SIGNED_OUT.SUPPORT_ENDED);return;}
+  // Left in another tab, the browser is back in the operator's own session: a sign-out from here would end that one.
+  if(me.support){if(sessionMoved())movedSession();else void signOut(true,SIGNED_OUT.SUPPORT_ENDED);return;}
   const over=code==='ACCESS_REVOKED'||code==='FORBIDDEN',who=recoveryAccountKey(me),covers=!resuming();
   if(over)root.replaceChildren(bootScreen());  // the page goes at once, before the sign-in form waits on the server
   void showLogin(SIGNED_OUT[code]||'Your session ended. Sign in to continue where you left off.',over?'':who);

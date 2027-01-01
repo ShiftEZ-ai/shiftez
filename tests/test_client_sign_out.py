@@ -260,3 +260,18 @@ def test_sign_out_tears_down_background_job_checks_in_app():
     assert panel_load, 'the background panel load must ignore SESSION_CHANGED'
     assert 'void r(true)' not in panel_load.group(1) or 'catch(e=>{if(!sessionChanged(e))reportError(e);})' in panel_load.group(1)
     assert 'inboxPulse(pulse.unread,pulse.push_enabled===true).catch(e=>{if(!sessionChanged(e))reportError(e);})' in src
+
+
+@pytest.mark.parametrize('moved', [True, False], ids=['moved', 'refused'])
+def test_a_refused_read_ends_no_session_while_support_access_is_opened_or_left(client_modules, moved):
+    """The read of the session that the move ended is refused, which says nothing about the new one. A refused move does:
+    the support session is over, and its page must go."""
+    got = run(client_modules, "const expired=[];window.addEventListener=()=>{};window.dispatchEvent=e=>{if(e.type==='session-expired')expired.push(e.detail.code);return true;};"
+              "const no=code=>new Response(JSON.stringify({error:{code,message:'Ended'}}),{status:401});"
+              f"globalThis.fetch=async p=>p!=='/api/support-access/leave'?no('SESSION_EXPIRED'):{json.dumps(moved)}?new Response('{{}}',{{status:200}}):no('SUPPORT_ENDED');"
+              "let during,failed='';try{await m.moveSession(async()=>{await m.get('/api/home').catch(()=>{});during=expired.length;"
+              "await m.request('/api/support-access/leave',{method:'POST'});});}catch(e){failed=e.code;}"
+              "const after=[...expired];await m.get('/api/calendar').catch(()=>{});"
+              "return {during,failed,after,later:expired.length};")
+    assert got == ({'during': 0, 'failed': '', 'after': [], 'later': 0} if moved
+                   else {'during': 0, 'failed': 'SUPPORT_ENDED', 'after': ['SUPPORT_ENDED'], 'later': 2})

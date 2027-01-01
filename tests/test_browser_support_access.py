@@ -6,11 +6,12 @@ from uuid import uuid4
 import pytest
 from playwright.sync_api import expect
 
-from .test_accounts import PASSWORD, anonymous, token_of
-from .test_browser import browser, expect_loaded, live_server, navigate, new_context, sign_in  # noqa: F401
+from .test_accounts import PASSWORD, anonymous, sign_in as api_sign_in, token_of
+from .test_browser import browser, expect_loaded, holding, live_server, navigate, new_context, reads_settled, sign_in, wait_held  # noqa: F401
 from .test_browser_accounts import users_file  # noqa: F401
 from .test_browser_rule_catalogue import shot
 from .test_platform_organisations import PATH, REASON, value
+from .test_support_access import ask, decide
 
 pytestmark = pytest.mark.browser
 
@@ -94,6 +95,72 @@ def test_support_reads_only_what_the_organisation_approved(harbour, browser, liv
         shot(page, "support-ended")
     finally:
         theirs.close()
+        context.close()
+
+
+@pytest.fixture
+def approved(harbour, h):  # noqa: F811
+    """A support request the organisation has approved, for the operator to open."""
+    admin, _ = api_sign_in(h, "avery.quill", PASSWORD)
+    decide(admin, ask(h, harbour))
+
+
+def open_support(page):
+    navigate(page, "console/organisations")
+    page.get_by_role("button", name="Harbour Logistics (test)", exact=True).click()
+    page.locator(".support-access").get_by_role("button", name="Open", exact=True).click()
+    expect(page.get_by_role("region", name="Support access")).to_be_visible()
+
+
+CONSOLE = re.compile("^Console")
+
+
+def test_leaving_support_while_the_page_still_reads_keeps_the_operator_signed_in(approved, browser, live_server):
+    """Leaving ends the support session, so a read still on its way is refused: that is not the operator's sign-out."""
+    context, page = sign_in(browser, live_server, "operator")
+    signed_out = []
+    context.on("request", lambda r: signed_out.append(r.url) if r.url.endswith("/auth/logout") else None)
+    try:
+        open_support(page)
+        reads, leave = re.compile(r"/api/requests"), "**/api/support-access/leave"
+        with holding(page) as held:
+            held.hold(reads)
+            page.evaluate("location.hash = '#requests'")
+            wait_held(page, held[reads])
+
+            def left_then_refused(route):
+                reply = route.fetch()  # the server has ended the support session; its answer is still on its way
+                with page.expect_response(lambda r: reads.search(r.url) and r.status == 401):
+                    held[reads].pop(0).continue_()
+                reads_settled(page, [route, *held[reads]])  # whatever the page does about the refusal comes before the answer
+                route.fulfill(response=reply)
+
+            page.route(leave, left_then_refused)
+            page.get_by_role("region", name="Support access").get_by_role("button", name="Leave", exact=True).click()
+            expect(page.get_by_role("button", name=CONSOLE)).to_have_count(1)
+        expect(page.get_by_role("region", name="Support access")).to_have_count(0)
+        assert not signed_out
+    finally:
+        context.close()
+
+
+def test_leaving_support_in_one_tab_keeps_the_operator_signed_in_in_both(approved, browser, live_server):
+    context, page = sign_in(browser, live_server, "operator")
+    signed_out = []
+    context.on("request", lambda r: signed_out.append(r.url) if r.url.endswith("/auth/logout") else None)
+    try:
+        open_support(page)
+        other = context.new_page()
+        other.goto(live_server)
+        expect(other.get_by_role("region", name="Support access")).to_be_visible()
+        page.get_by_role("region", name="Support access").get_by_role("button", name="Leave", exact=True).click()
+        expect(page.get_by_role("button", name=CONSOLE)).to_have_count(1)
+        other.evaluate("dispatchEvent(new Event('offline')); dispatchEvent(new Event('online'))")  # it asks the server again
+        expect(other.get_by_role("button", name=CONSOLE)).to_have_count(1)
+        page.reload()
+        expect(page.get_by_role("button", name=CONSOLE)).to_have_count(1)
+        assert not signed_out
+    finally:
         context.close()
 
 

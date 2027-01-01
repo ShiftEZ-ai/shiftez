@@ -2263,6 +2263,18 @@ export async function probeSession<T>(signal?:AbortSignal):Promise<{account:T;id
     notifySession(sessionChanges,account as Me);
   }};
 }
+/** Support access opened or left (`run`): the server ends this session and gives the browser another one, and the page loads
+ *  again. A read of the ended one that is still on its way is refused then, which is no sign-out: acted on, it would end the
+ *  new session. If the move fails, refusals count again, its own first. */
+export async function moveSession(run:()=>Promise<unknown>){
+  signingOut=true;
+  try{await run();}
+  catch(e){signingOut=false;
+    if(e instanceof ApiError&&e.status===401)window.dispatchEvent(new CustomEvent('session-expired',{detail:{code:e.code}}));
+    throw e;}
+}
+/** Whether the browser holds another session than this page's own: another tab opened or left support access. */
+export const sessionMoved=()=>!!sessionBinding&&!!csrf()&&csrf()!==sessionBinding.csrf;
 /** maintenance: how long a sign-out waits for the server before it says it could not (the session may still be valid). */
 export const SIGN_OUT_TIMEOUT_MS=20_000;
 /** The server's word on a sign-out: ended (2xx, or 401 because the session had already gone), else not known to have ended. */

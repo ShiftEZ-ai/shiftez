@@ -5,10 +5,9 @@ from zoneinfo import ZoneInfo
 from sqlalchemy import insert, or_, select
 
 from apps.api import models as m
-from apps.api.auth import _local_today
 from apps.api.db import bind_organisation
 from apps.api.errors import require
-from packages.contracts.schemas import BILLING_ROLE
+from packages.contracts.schemas import BILLING_ROLE, EmailSettings
 from packages.domain.time import aware
 
 from .billing import _subscription as subscription
@@ -205,10 +204,10 @@ def _enqueue_due(db, row, current_time, limit):
     return created
 
 
-def current_occurrence(subscription_id, sequence):
+def current_occurrence(organisation_id, subscription_id, sequence):
     sub = m.OrganisationSubscription
-    return select(sub.id).where(sub.id == subscription_id, sub.dunning_sequence.is_not(None),
-                                sub.dunning_sequence == sequence).exists()
+    return select(sub.id).where(sub.organisation_id == organisation_id, sub.id == subscription_id,
+                                sub.dunning_sequence.is_not(None), sub.dunning_sequence == sequence).exists()
 
 
 def _billing_grants(day):
@@ -223,12 +222,13 @@ def current_recipients(db, event, identity_id=None):
     ids = event.payload.get("recipient_ids", ())
     if not ids or (identity_id is not None and identity_id not in ids):
         return set()
-    day = _local_today(db, event.department_id)
-    if day is None:
+    source = db.execute(select(m.Organisation.id, m.Organisation.timezone).join(
+        m.Department, m.Department.organisation_id == m.Organisation.id).where(
+        m.Department.id == event.department_id, m.Organisation.paused_at.is_(None))).one_or_none()
+    if source is None:
         return set()
-    own = select(m.Department.organisation_id).where(m.Department.id == event.department_id).scalar_subquery()
-    current = current_occurrence(event.payload["subscription_id"], event.payload.get("dunning_sequence")).where(
-        m.OrganisationSubscription.organisation_id == own)
+    day = m.now().astimezone(ZoneInfo(source.timezone)).date()
+    current = current_occurrence(source.id, event.payload["subscription_id"], event.payload.get("dunning_sequence"))
     grant = m.RoleBinding
     return set(db.scalars(_billing_grants(day).with_only_columns(grant.identity_id).where(
         grant.department_id == event.department_id, grant.identity_id.in_([identity_id] if identity_id else ids),
@@ -255,20 +255,26 @@ def _enqueue_dunning_delivery(db, item, current_time, day, limit):
         groups.setdefault(dept_id, []).append(recipient)
     if groups:
         # Bulk insert bypasses the per-department ORM hook. Dunning never sends push.
+        default_sender = EmailSettings().default_sender
         db.execute(insert(m.Outbox.__table__), [{
             "department_id": key, "kind": "subscription_dunning", "next_attempt_at": current_time,
             "event_key": f"subscription-dunning:{item.id}:{key}:{targets[0]}",
             "payload": {**payload, "recipient_ids": targets, "subscription_id": item.subscription_id,
                         "schedule_id": item.schedule_id, "dedupe_key": item.dedupe_key,
-                        "delivery_at_enqueue": {**m.email_switches(settings[key] or {}), "push": False}},
+                        "delivery_at_enqueue": {**m.email_switches(settings[key]), "push": False,
+                                                "default_sender": settings[key].get("default_sender", default_sender)}},
         } for key, targets in groups.items()])
     if len(people) > limit:
         after = list(people[limit - 1])
     elif len(departments) > limit:
         after = [departments[limit - 1].id, None]
     else:
-        item.payload = payload
-        return "sent" if delivered or groups else "failed"
+        if not (delivered or groups):
+            item.payload = payload
+            return "failed"
+        # The constrained "sent" state belongs to this queue only. Provider acceptance lives on EmailDelivery.
+        item.payload = {**payload, "handoff": "notification_outbox"}
+        return "sent"
     item.payload = {**payload, "audience_cursor": [*after, delivered or bool(groups)]}
     return "queued"
 
@@ -284,8 +290,7 @@ def process_outbox(db, *, organisation_id: str, now=None, limit=DUNNING_BATCH):
 
 def _process_outbox(db, organisation_id, current_time, day, limit):
     item = m.SubscriptionDunningOutbox
-    occurrence = current_occurrence(item.subscription_id, item.payload["dunning_sequence"].as_integer()).where(
-        m.OrganisationSubscription.organisation_id == organisation_id)
+    occurrence = current_occurrence(organisation_id, item.subscription_id, item.payload["dunning_sequence"].as_integer())
     schedule = m.SubscriptionDunningSchedule
     owned = select(schedule.id).where(schedule.organisation_id == organisation_id, schedule.id == item.schedule_id).exists()
     query = select(item, occurrence & owned).where(

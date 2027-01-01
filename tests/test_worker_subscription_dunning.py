@@ -264,7 +264,8 @@ def test_foreign_reference_cannot_authorise_a_handoff(h, field):
 @pytest.mark.parametrize("state", ["active", "trialing", "restricted", "suspended"])
 def test_housekeeping_leaves_paid_accounts_live_trials_and_manual_holds_alone(h, state):
     engine, own = h.app.state.engine, h.seed["organisation_id"]
-    seeded_subscription(h, state=state, activated=state != "trialing")
+    trial_end = m.now().date() + timedelta(days=1) if state == "trialing" else None
+    seeded_subscription(h, state=state, trial_ends_on=trial_end)
     with transaction(engine, write=True) as db:
         lifecycle.configure_schedule(db, own, name="Immediate restriction", delay_seconds=0, target_state="read_only")
     assert worker.process_subscription_dunning(engine) == set()
@@ -332,7 +333,7 @@ def test_empty_audience_retries_without_claiming_delivery(h, monkeypatch):
         recipient = billing_recipient(db, h)
         assert lifecycle.process_due(db, organisation_id=own, now=now + timedelta(seconds=2)) == 1
         event, = db.scalars(select(m.Outbox).where(m.Outbox.kind == "subscription_dunning"))
-        assert item.state == "sent" and event.payload["recipient_ids"] == [recipient.id]
+        assert item.state == "sent" and event.payload["recipient_ids"] == [recipient.identity_id]
 
 
 def test_sparse_departments_and_overlapping_grants_resume_across_transactions(h, monkeypatch):

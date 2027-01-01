@@ -907,9 +907,14 @@
     "review": "Adds nullable expand-only standardized audit envelope columns and indexes without changing legacy fields or retained rows. New canonical writers populate tenant and request metadata during the contract window.",
     "sha256": "5ee19360c775da1ceb35b5b170973abe787957335c9d6161cb56ff83509af91f"
   },
+  "0199_hierarchical_settings": {
+    "class": "destructive",
+    "sha256": "7e136286fe541624e7b1629a6c38c250474e6e8ecad2cbaaf0637a6f9b1616e9",
+    "review": "Adds separate empty installation and tenant settings tables with forced row security. A unique index on organisation and floor id supports the composite tenant foreign key. Existing rows are unchanged. Forward recovery retains both tables and the index."
+  },
   "0208_subscription_lifecycle": {
     "class": "additive",
-    "sha256": "b96d8d6d99d5dfce5700de6073551beacbfabd6da418e08dbabb0b289f980d5c",
+    "sha256": "6e02e458c6237781c71967872d28dc0412767252e70518f0bdeb9ca41046d26b",
     "review": "Adds nullable/defaulted lifecycle columns to organisation_subscriptions and creates three empty tenant-owned tables with PostgreSQL row-level security. Preserves all existing rows and is forward-only."
   }
 }

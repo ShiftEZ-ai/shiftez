@@ -56,7 +56,7 @@ from .version import __version__, build
 from .rate_limit import enforce, session_identity
 from .errors import Problem, constraint_name, integrity_problem, problem_payload, require, safe_message, validation_issues
 from .logging_setup import configure_logging
-from .tracing import bind_trace, reset_trace, trace_metadata, update_trace
+from .tracing import start_span, trace_context, trace_headers, update_trace
 from .serialization import record, job_record, json_value, progress_mapping, projection_json_value, response_model_value, without_round_evidence
 from . import agent_transport
 from .services import agent_oauth
@@ -316,6 +316,7 @@ def create_app(settings: Settings | None = None, engine=None):
             from .db import bind_organisation
             bind_organisation(db, actor.organisation_id)  # row security and fail-closed tenant reads, as in authenticate
             db.info['workspace_actor'] = actor
+            request.state.database.trace_actor(actor)
         route = request.scope.get("route")
         route_template = getattr(route, "path", request.url.path)
         if set(actor.roles) == {s.BILLING_ROLE} and (request.method, route_template) not in s.BILLING_ROUTE_ALLOWLIST:
@@ -323,7 +324,6 @@ def create_app(settings: Settings | None = None, engine=None):
         db.info['workspace_shared_only'] = request.url.path == '/api/home' or request.url.path.startswith('/api/home/')
         request.state.identity_id, request.state.department_id = actor.identity_id, actor.department_id
         request.state.session_authenticated = True
-        update_trace(organisation_id=actor.organisation_id, actor_id=actor.identity_id)
         return actor
 
     def admit_before_writer(request, *, csrf=False, deadline=None):
@@ -356,10 +356,11 @@ def create_app(settings: Settings | None = None, engine=None):
     async def guard(request: Request, call_next):
         correlation = secrets.token_hex(12)
         request.state.correlation_id = correlation
-        trace_token = bind_trace(
-            traceparent=request.headers.get("traceparent"),
-            tracestate=request.headers.get("tracestate"), request_id=correlation,
-        )
+        with trace_context(start_span(request.headers.get("traceparent"), request.headers.get("tracestate"),
+                                      request_id=correlation)):
+            return await guarded_request(request, call_next, correlation)
+
+    async def guarded_request(request, call_next, correlation):
         refresh_correlation = request.headers.get("x-refresh-correlation-id", "")[:128]
         if refresh_correlation and not re.fullmatch(r"[A-Za-z0-9._:-]+", refresh_correlation):
             refresh_correlation = ""
@@ -436,16 +437,12 @@ def create_app(settings: Settings | None = None, engine=None):
         # account probing (OWASP information exposure).
         if (getattr(request.state, "session_authenticated", False) and request.url.path.startswith("/api/")
                 and not request.url.path.startswith(("/api/account-links/", "/api/account/password"))):
-            response.headers["Server-Timing"] = (
-                f"app;dur={(time.monotonic() - started) * 1000:.1f}, "
-                f"db;dur={db_work.ms:.1f}"
-            )
+            response.headers["Server-Timing"] = f"app;dur={(time.monotonic() - started) * 1000:.1f}, db;dur={db_work.ms:.1f}"
             response.headers["X-Server-Time"] = m.now().isoformat()
-        response.headers.update({
-                                 "X-Correlation-ID": correlation, "X-Request-ID": correlation,
-                                 "traceparent": trace_metadata().get("traceparent", ""),
-                                 **({"tracestate": trace_metadata()["tracestate"]}
-                                    if trace_metadata().get("tracestate") else {}),
+        # This is deliberately the redacted release name only. It lets operators bind a response to the
+        # immutable application release without exposing deployment URLs, credentials, or customer data.
+        response.headers["X-ShiftEZ-Release"] = build()["release"]
+        response.headers.update({"X-Correlation-ID": correlation, "X-Request-ID": correlation, **trace_headers(),
                                  "Cache-Control": cache_control, "X-Content-Type-Options": "nosniff",
                                  "Referrer-Policy": "no-referrer", "X-Frame-Options": "DENY",
                                  "Cross-Origin-Opener-Policy": "same-origin", "Cross-Origin-Resource-Policy": "same-origin",
@@ -464,24 +461,17 @@ def create_app(settings: Settings | None = None, engine=None):
                   "db_time_ms": round(db_work.ms, 2)}
         if refresh_correlation:
             fields["refresh_correlation_id"] = refresh_correlation
-        fields.update({k: v for k in ("error_code", "identity_id", "department_id")
-                       if (v := getattr(request.state, k, None))})
-        level = (logging.INFO if client_aborted else logging.ERROR if status >= 500
-                 else logging.WARNING if status >= 400 else logging.INFO)
-        log.log(
-            level, "client_aborted" if client_aborted else "http_request", extra=fields,
-        )
+        fields.update({k: v for k in ("error_code", "identity_id", "department_id") if (v := getattr(request.state, k, None))})
+        update_trace(**(db_work.trace_fields or {}))
+        level = logging.INFO if client_aborted else logging.ERROR if status >= 500 else logging.WARNING if status >= 400 else logging.INFO
+        log.log(level, "client_aborted" if client_aborted else "http_request", extra=fields)
         if reason := legacy_web_client(request, path):
-            log.info("legacy_web_client", extra={
-                "reason": reason, "method": request.method, "route": path,
-                "_suppress_trace": True,
-            })
+            log.info("legacy_web_client", extra={"reason": reason, "method": request.method, "route": path, "_suppress_trace": True})
         request_database.reset(db_token)
         notification_service.NOTICE_KINDS.reset(kinds_token)
         if after_response.tasks:
             # call_next's response runs this list serially after forwarding the final body.
             response.background = after_response
-        reset_trace(trace_token)
         return response
 
     @app.exception_handler(Problem)
@@ -3960,6 +3950,11 @@ def create_app(settings: Settings | None = None, engine=None):
                 from .services.schedule_view import publication_session_flags
                 projection['shifts'] = mark_absent(publication_session_flags(
                     db, actor, pub, projection['shifts'], projection['timezone']), person_id)
+            if format in {'print', 'assignments', 'json', 'csv', 'quotas'}:
+                from .snapshots import publication_closure_context
+                report_projection = publication_closure_context(db, pub, projection)
+            else:
+                report_projection = projection
             if format == 'print':
                 from packages.domain.reports import schedule_print
                 from packages.domain.rota_summary import normalized_check
@@ -3987,13 +3982,13 @@ def create_app(settings: Settings | None = None, engine=None):
                         db, actor, raw_findings, own_shift_ids=own_shift_ids, person_id=person_id)
                 else:
                     print_findings = raw_findings
-                return Response(schedule_print(projection, pub.sequence, pub.current, layout, on, person_id, service_id, service_ids, score,
+                return Response(schedule_print(report_projection, pub.sequence, pub.current, layout, on, person_id, service_id, service_ids, score,
                                                findings=print_findings, stylesheet_url=asset_url('print.css', WEB)),
                                 media_type='text/html')
             require(grouping in {None, 'week', 'month'}, 'REPORT_GROUPING', 'Choose week or month grouping')
             headers = {"Content-Disposition": f'attachment; filename="rota-publication-{pub.sequence}.{ "ics" if format == "ics" else "csv"}"'}
             if format == "assignments":
-                return Response(assignments_csv(projection, pub.id, pub.sequence, person_id), media_type="text/csv", headers=headers)
+                return Response(assignments_csv(report_projection, pub.id, pub.sequence, person_id), media_type="text/csv", headers=headers)
             if format == "ics":
                 require(bool(person_id), "PERSON_REQUIRED", "Choose a person for a calendar export")
                 department = db.get(m.Department, pub.department_id)
@@ -4004,9 +3999,9 @@ def create_app(settings: Settings | None = None, engine=None):
                 raise Problem(422, "FORMAT_UNSUPPORTED", "Supported formats are json, csv, assignments, quotas, ics and print")
             if grouping:
                 from packages.domain.reports import workload_breakdown
-                result = workload_breakdown(projection, person_id, grouping)
+                result = workload_breakdown(report_projection, person_id, grouping)
             else:
-                result = workload(projection, person_id)
+                result = workload(report_projection, person_id)
             if actor.permits("coordinator", "approver", "programme_lead", "auditor") and not person_id:
                 from packages.domain.resources import resource_report
                 result["resources"] = resource_report(projection, projection['timezone'])
@@ -6124,11 +6119,8 @@ def create_app(settings: Settings | None = None, engine=None):
 
     def limit_command_request(token, *, account=False, deadline=None):
         subject = session_identity(engine, token, deadline=deadline)
-        enforce(
-            engine, "commands", [subject], settings.rate_commands_per_minute, 60,
-            "Too many changes in a short time; wait a minute and try again",
-            deadline=deadline,
-        )
+        enforce(engine, "commands", [subject], settings.rate_commands_per_minute, 60,
+                "Too many changes in a short time; wait a minute and try again", deadline=deadline)
         if account:
             enforce(engine, "account-commands", [subject], 60, 3600,
                     "Too many account changes in a short time; try again later", deadline=deadline)
@@ -6136,16 +6128,11 @@ def create_app(settings: Settings | None = None, engine=None):
     @app.post("/api/commands")
     async def command_endpoint(command: s.Command, request: Request):
         request.state.database.write_intent = True
-        require(
-            command.kind not in {'score_import.upload', 'score_import.add_files', 'score_check.upload'},
-            'UPLOAD_MULTIPART', 'Upload files through the multipart import endpoints',
-        )
-        command_kind = logged_command_kind(command.kind)
-        update_trace(command_kind=command_kind)
-        fields = {
-            "correlation_id": request.state.correlation_id,
-            "command_kind": command_kind,
-        }
+        require(command.kind not in {'score_import.upload', 'score_import.add_files', 'score_check.upload'},
+                'UPLOAD_MULTIPART', 'Upload files through the multipart import endpoints')
+        fields = {"correlation_id": request.state.correlation_id, "command_kind": logged_command_kind(command.kind)}
+        request.state.database.trace_fields = {"command_kind": fields["command_kind"]}
+        update_trace(**request.state.database.trace_fields)
         queued = time.monotonic()
         log.info("command_dispatch_queued", extra=fields)
 
@@ -6254,8 +6241,9 @@ def create_app(settings: Settings | None = None, engine=None):
         bulk_read_limit(request, scope='leave-file-check')
         with transaction(engine) as db:
             actor = actor_for(request, db, write=True)
-            require(len(value) <= s.BULK_MAX_ITEMS, 'BULK_ITEM_LIMIT',
-                    f'Choose at most {s.BULK_MAX_ITEMS} lines to check.')
+            from .services import bulk_settings
+            maximum = bulk_settings.limits(db, actor, settings)["bulk_max_items"]
+            require(len(value) <= maximum, 'BULK_ITEM_LIMIT', f'Choose at most {maximum} lines to check.')
             return leave_import.findings(db, actor, value)
 
     @app.get('/api/search/references')
@@ -6335,14 +6323,17 @@ def create_app(settings: Settings | None = None, engine=None):
         from .services import bulk_settings
         with transaction(engine) as db:
             actor = actor_for(request, db)
-            return {"settings": bulk_settings.limits(db, actor, settings),
+            effective = bulk_settings.limits(db, actor, settings)
+            return {"settings": effective, "limits": bulk_settings.guardrails(effective),
                     "department_revision": db.get(m.Department, actor.department_id).revision}
 
     @app.get("/api/bulk/staged")
-    def bulk_staged_list(request: Request):
+    def bulk_staged_list(request: Request, offset: int = Query(0, ge=0, le=s.BULK_RESOLVE_MAX),
+                         limit: int | None = Query(None, ge=1, le=5_000)):
         from .services import bulk_staged
         admit_before_writer(request)
-        return retry_write(engine, lambda db: bulk_staged.list_mine(db, actor_for(request, db), settings))
+        return retry_write(engine, lambda db: bulk_staged.list_mine(db, actor_for(request, db), settings,
+                                                                    offset=offset, limit=limit))
 
     @app.post("/api/bulk/staged/{staged_id}/reopen")
     def bulk_staged_reopen(staged_id: s.ID, request: Request):

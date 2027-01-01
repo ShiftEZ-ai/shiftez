@@ -25,7 +25,7 @@ from apps.api.services.organisation_pause import not_paused
 from packages.contracts.notification_audiences import TIMED_DUTY_UNCONFIRMED
 from packages.domain.time import aware
 from . import organisation_faults, unsent
-from apps.api.tracing import extract_trace_refs, trace_context, trace_headers
+from apps.api.tracing import outbox_trace, trace_context, trace_headers, worker_span
 
 log = logging.getLogger('rota.worker')
 COVER_CHECK_UNAVAILABLE = 'PUSH_COVER_CHECK_UNAVAILABLE'
@@ -208,10 +208,9 @@ def claim_batch(db, settings, event_ids):
             event.state, event.last_error = 'failed', TIMED_DUTY_UNCONFIRMED[delivery.event_id]
         subscription.last_attempt_at = m.now()
         organisation_id = db.get(m.Department, delivery.department_id).organisation_id
-        trace = extract_trace_refs(event.trace_metadata) or extract_trace_refs(event.payload)
         prepared.append({'outbox_id': event.id, 'department_id': delivery.department_id, 'generation': lease.generation,
             'organisation_id': organisation_id,
-            'trace': {**trace, 'organisation_id': organisation_id},
+            'trace': outbox_trace(event),
             'owner': lease.owner, 'authorization': authorization,
             'timeout': config.timeout_seconds, 'origin': origin, 'key_id': subscription.vapid_key_id,
             'concurrency': policy['delivery']['concurrency']})
@@ -298,7 +297,8 @@ def finish(db, claim, status, retry_after, duration_ms, *, unsent_because=None):
 def _send(engine, settings, claim):
     asked = []
     try:
-        return _send_claimed(engine, settings, claim, asked)
+        with trace_context(worker_span(claim.get('trace'), claim['organisation_id'])):
+            return _send_claimed(engine, settings, claim, asked)
     except Exception:
         if not asked:
             unsent.remember(engine, 'push', claim['organisation_id'],
@@ -376,11 +376,8 @@ def _send_claimed(engine, settings, claim, asked):
     asked.append(claim['outbox_id'])
     started = time.monotonic()
     try:
-        with trace_context(claim.get('trace')):
-            endpoint, body, headers, timeout = prepared
-            status, retry_after = transport.post(
-                endpoint, body, {**headers, **trace_headers()}, timeout,
-            )
+        endpoint, body, headers, timeout = prepared
+        status, retry_after = transport.post(endpoint, body, {**headers, **trace_headers()}, timeout)
     except Exception:
         status, retry_after = None, None
     elapsed = int((time.monotonic() - started) * 1000)

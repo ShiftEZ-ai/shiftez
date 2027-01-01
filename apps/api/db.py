@@ -129,6 +129,14 @@ class RequestDatabase:
     write_intent: bool = False
     activity_at: datetime | None = None
     has_session_cookie: bool = False
+    trace_fields: dict | None = None
+
+    def trace_actor(self, actor):
+        # ContextVar changes in the sync handler do not flow back to ASGI middleware.
+        from .tracing import update_trace
+        self.trace_fields = {**(self.trace_fields or {}), "organisation_id": actor.organisation_id,
+                             "actor_id": actor.identity_id}
+        update_trace(**self.trace_fields)
 
 
 # The HTTP middleware and its SQL hooks share request state across sync handlers.

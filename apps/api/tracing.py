@@ -4,6 +4,7 @@ import secrets
 from collections.abc import Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
+from functools import wraps
 
 _TRACEPARENT = re.compile(r"^00-([0-9a-f]{32})-([0-9a-f]{16})-([0-9a-f]{2})$")
 _TRACESTATE_KEY = re.compile(
@@ -37,7 +38,7 @@ def parse_tracestate(value: str | None) -> str | None:
     if len(members_input) > 32:
         return None
     for member in members_input:
-        key, separator, item = member.strip().partition("=")
+        key, separator, item = member.strip(" \t").partition("=")
         if (not separator or len(key) > 256 or key in seen
                 or not _TRACESTATE_KEY.fullmatch(key)
                 or not _TRACESTATE_VALUE.fullmatch(item)):
@@ -108,13 +109,9 @@ def trace_context(metadata: Mapping | None = None):
         reset_trace(token)
 
 
-def trace_metadata() -> dict:
-    current = current_trace()
-    return {key: current[key] for key in (
-        "request_id", "correlation_id", "trace_id", "span_id", "traceparent",
-        "tracestate",
-        "organisation_id", "actor_id"
-    ) if current.get(key)}
+def trace_metadata() -> dict | None:
+    """SQLAlchemy insert default for ORM and Core, including executemany."""
+    return extract_trace_refs(current_trace()) or None
 
 
 def trace_headers() -> dict[str, str]:
@@ -131,11 +128,13 @@ def extract_trace_refs(value: Mapping | None) -> dict:
         return {}
     refs = {key: candidate[key] for key in (
         "request_id", "correlation_id", "trace_id", "span_id", "traceparent",
-        "tracestate",
-        "organisation_id", "actor_id"
-    ) if isinstance(candidate.get(key), str) and candidate[key]}
+        "tracestate", "organisation_id", "actor_id", "command_kind"
+    ) if key in candidate}
+    # A malformed tenant must not turn into an absent tenant on legacy reads.
+    if any(not isinstance(item, str) or not item for item in refs.values()):
+        return {}
     if any(key in refs and not _SAFE_ID.fullmatch(refs[key])
-           for key in ("request_id", "correlation_id", "organisation_id", "actor_id")):
+           for key in ("request_id", "correlation_id", "organisation_id", "actor_id", "command_kind")):
         return {}
     if "traceparent" in refs:
         parsed = parse_traceparent(refs["traceparent"])
@@ -149,3 +148,38 @@ def extract_trace_refs(value: Mapping | None) -> dict:
     elif any(key in refs for key in ("trace_id", "span_id", "tracestate")):
         return {}
     return refs
+
+
+def worker_span(metadata, organisation_id, actor_id=None):
+    """A delivery owns its span. Only the database establishes the tenant."""
+    refs = extract_trace_refs(metadata)
+    if refs.get("organisation_id", organisation_id) != organisation_id:
+        refs = {}
+    child = start_span(refs.get("traceparent"), refs.get("tracestate"),
+                       request_id=refs.get("request_id") or refs.get("correlation_id"))
+    child["organisation_id"] = organisation_id
+    if actor_id or refs.get("actor_id"):
+        child["actor_id"] = actor_id or refs["actor_id"]
+    if "command_kind" in refs:
+        child["command_kind"] = refs["command_kind"]
+    return child
+
+
+def legacy_trace(payload):
+    return payload.get("_trace") if isinstance(payload, Mapping) else None
+
+
+def outbox_trace(row):
+    return row.trace_metadata or legacy_trace(row.payload)
+
+
+def worker_boundary(function):
+    """Do not restore a completed tenant's context, even on early exit."""
+    @wraps(function)
+    def isolated(*args, **kwargs):
+        clear_trace()
+        try:
+            return function(*args, **kwargs)
+        finally:
+            clear_trace()
+    return isolated

@@ -495,6 +495,8 @@ def authenticate(db, token: str | None, csrf: str | None = None, write: bool = F
     from .db import bind_organisation
     bind_organisation(db, actor.organisation_id)
     db.info['workspace_actor'] = actor
+    if request_db is not None:
+        request_db.trace_actor(actor)
     return actor
 
 

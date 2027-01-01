@@ -10,18 +10,23 @@ import logging
 import os
 import re
 import sys
-from traceback import format_tb
+from traceback import walk_tb
 from .tracing import current_trace
 
 _RESERVED = set(vars(logging.makeLogRecord({}))) | {"message", "asctime", "taskName", "color_message"}
 _CALLBACK_QUERY = re.compile(r'(/(?:auth|api/email/microsoft)/callback)\?[^\s"\']*')
-_SENSITIVE_KEY = re.compile(
-    r"(?:authorization|cookie|password|secret|token|credential|body|query|email|phone|name)",
-    re.IGNORECASE,
+_CONTEXT_KEYS = ("request_id", "trace_id", "span_id", "organisation_id", "actor_id")
+_EVENT = re.compile(r"[A-Za-z][A-Za-z0-9_.]{0,127}")
+# Only structured identifier/code fields can carry text. Never stringify opaque
+# values, log arbitrary formatted messages, or include vendor tracestate.
+_CODE_KEY = re.compile(
+    r"(?:[a-z_]+_)?(?:id|code|kind|state|status|type|phase|stage|mode|reason|method|"
+    r"route|path|function|module|file|scope|operation|outcome|lane|action|source|backend|version|release)"
 )
-_CONTEXT_KEYS = (
-    "request_id", "trace_id", "span_id", "organisation_id", "actor_id",
-    "correlation_id", "command_kind",
+_CODE = re.compile(r"[A-Za-z0-9_./:{}+-]{1,256}")
+_SENSITIVE_KEY = re.compile(
+    r"authorization|cookie|password|secret|token|credential|body|query|email|phone|name|tracestate",
+    re.IGNORECASE,
 )
 
 
@@ -33,15 +38,18 @@ def _redact_callback(value):
 
 
 def _safe_log_value(key, value):
-    if _SENSITIVE_KEY.search(str(key)):
+    if _SENSITIVE_KEY.search(key):
         return "[redacted]"
     if isinstance(value, Mapping):
-        return {str(k): _safe_log_value(k, v) for k, v in value.items()}
+        return {k: _safe_log_value(k, v) for k, v in value.items()
+                if isinstance(k, str) and _EVENT.fullmatch(k)}
     if isinstance(value, (list, tuple)):
         return [_safe_log_value(key, item) for item in value]
-    if isinstance(value, str):
-        return _redact_callback(value)[:1000]
-    return value
+    if value is None or isinstance(value, (int, float, bool)):
+        return value
+    if isinstance(value, str) and _CODE_KEY.fullmatch(key) and _CODE.fullmatch(value):
+        return value
+    return "[redacted]"
 
 
 class CallbackSecretsFilter(logging.Filter):
@@ -65,7 +73,9 @@ def exception_stack(error, seen=None):
         name = kind.__qualname__ if kind.__module__ == "builtins" else f"{kind.__module__}.{kind.__qualname__}"
         # `seen` is shared: a member raised again on its own can name its group as its context.
         members = [exception_stack(member, seen) for member in error.exceptions] if isinstance(error, BaseExceptionGroup) else []
-        parts.append("\n".join(["".join(format_tb(error.__traceback__)) + name, *members]))
+        frames = [f"{frame.f_code.co_filename}:{line} in {frame.f_code.co_name}"
+                  for frame, line in walk_tb(error.__traceback__)]
+        parts.append("\n".join([*frames, name, *members]))
         error = error.__cause__ if error.__cause__ is not None or error.__suppress_context__ else error.__context__
     return "\n\n".join(reversed(parts))
 
@@ -80,17 +90,17 @@ class JsonFormatter(logging.Formatter):
                 timespec="milliseconds",
             ),
             "level": record.levelname, "logger": record.name,
-            "message": _redact_callback(record.getMessage()),
+            "message": (record.msg if isinstance(record.msg, str) and _EVENT.fullmatch(record.msg)
+                        and not record.args else "[redacted]"),
         }
-        context = current_trace()
-        if not getattr(record, "_suppress_trace", False):
-            # correlation_id is supplied explicitly by request/database logging. Avoid
-            # synthesising it for unrelated records in the same request, where it can
-            # make event grouping ambiguous. request_id carries the same trace anchor.
-            entry.update({key: context[key] for key in _CONTEXT_KEYS
-                          if key != "correlation_id" and context.get(key)})
+        suppressed = getattr(record, "_suppress_trace", False)
+        context = {} if suppressed else current_trace()
+        entry.update({key: context.get(key) for key in _CONTEXT_KEYS})
+        if "command_kind" in context:
+            entry["command_kind"] = context["command_kind"]
         entry.update({k: _safe_log_value(k, v) for k, v in vars(record).items()
-                      if k not in _RESERVED and not k.startswith("_")})
+                      if isinstance(k, str) and k not in _RESERVED and _EVENT.fullmatch(k)
+                      and not (suppressed and (k in _CONTEXT_KEYS or k == "correlation_id"))})
         if record.exc_info:
             entry["stack"] = self.formatException(record.exc_info)
         return json.dumps(entry, default=str)

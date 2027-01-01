@@ -29,7 +29,7 @@ from packages.contracts.notification_audiences import TIMED_DUTY_UNCONFIRMED
 from packages.domain.time import aware
 from . import organisation_faults, unsent
 from .failure_logging import failure_code
-from apps.api.tracing import extract_trace_refs, trace_context, trace_headers
+from apps.api.tracing import bind_trace, outbox_trace, reset_trace, trace_headers, worker_span
 
 log = logging.getLogger("rota.worker.email")
 
@@ -610,6 +610,7 @@ def dispatch(db, settings, limit=200, department_id=None, *, children=None, aske
             continue
         counts[child.department_id] = counts.get(child.department_id, 0) + 1
         attempted = False
+        trace_token = bind_trace(worker_span(outbox_trace(child), bound_org))
         try:
             if not config.sender_enabled(delivery.sender_mode):
                 raise DeliveryError("EMAIL_DISABLED", draft=True)
@@ -655,10 +656,7 @@ def dispatch(db, settings, limit=200, department_id=None, *, children=None, aske
                 person_id=identity.person_id if identity.id is None else None)
             if child.id not in _ACCEPTED:
                 asked.append(child.id)
-                organisation_id = department.organisation_id
-                trace = extract_trace_refs(child.trace_metadata) or extract_trace_refs(child.payload)
-                with trace_context({**trace, 'organisation_id': organisation_id}):
-                    send(db, delivery, message, config, settings)
+                send(db, delivery, message, config, settings)
                 _ACCEPTED.add(child.id)
             child.state, child.last_error = "sent", None
             delivery.state, delivery.error_code, delivery.sent_at = "sent", None, m.now()
@@ -688,6 +686,8 @@ def dispatch(db, settings, limit=200, department_id=None, *, children=None, aske
                 if error.retry and not retry else error.code)
             log.warning("email_delivery_failed", extra={"outbox_id": child.id, "error_code": error.code,
                         "attempts": child.attempts, "state": child.state})
+        finally:
+            reset_trace(trace_token)
         child.revision += 1
         delivery.revision += 1
         departments.add(child.department_id)

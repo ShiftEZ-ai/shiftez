@@ -98,7 +98,9 @@ def test_the_line_holds_no_personal_data_session_or_cookie(h):
     client = h.client('staff')
     response, lines, text = counted(lambda: client.get('/api/me'))
     me = response.json()
-    assert len(lines) == 1 and set(lines[0]) == LINE_KEYS
+    trace_keys = {'request_id', 'trace_id', 'span_id', 'actor_id', 'organisation_id'}
+    assert len(lines) == 1 and set(lines[0]) == LINE_KEYS | trace_keys
+    assert all(lines[0][key] is None for key in trace_keys)
     line = json.dumps(lines[0])
     secrets = [*client.cookies.values(), client.headers['x-csrf-token'], h.seed['identities']['staff'], 'staff', 'testclient',
                *(str(me[k]) for k in ('identity_id', 'person_id', 'department_id', 'display_name') if me.get(k))]

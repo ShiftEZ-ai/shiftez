@@ -350,14 +350,20 @@ def test_send_reprojects_privacy_and_uses_no_database_transaction(ready, monkeyp
     _, private, value = subscribe(h)
     h.command('admin', 'notification.policy.update', {'department_id': h.seed['department_id'],
         'push_enabled': True, 'lock_screen_detail': 'event_date', 'reason': 'Initial permissive cap'}, revision=2)
-    event(h)
+    from apps.api.tracing import trace_context
+    with trace_context() as parent:
+        event(h)
     claim = claims(h)[0]
+    assert claim['trace']['trace_id'] == parent['trace_id']
+    assert claim['trace']['span_id'] != parent['span_id']
     h.command('admin', 'notification.policy.update', {'department_id': h.seed['department_id'],
         'push_enabled': True, 'reason': 'Tighten queued privacy'}, revision=3)
     observed = []
     def post(endpoint, body, headers, timeout):
         # Another writer can commit while the provider is called.
         retry_write(h.app.state.engine, lambda db: db.execute(text('SELECT 1')))
+        assert headers['traceparent'].split('-')[1] == parent['trace_id']
+        assert headers['traceparent'] != claim['trace']['traceparent']
         observed.append(json.loads(decrypt(body, private, value['keys'])))
         assert headers['Content-Encoding'] == 'aes128gcm'
         return 201, None

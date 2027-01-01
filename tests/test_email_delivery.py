@@ -251,8 +251,12 @@ def test_graph_sends_base64_mime_as_connected_organiser_and_keeps_provider_body_
         assert message["Bcc"] == "synthetic-work@example.test"
         return httpx.Response(202)
     mock_graph(monkeypatch, respond)
-    assert queued(h, parent_id) == 1
+    from apps.api.tracing import trace_context
+    with trace_context() as parent:
+        assert queued(h, parent_id) == 1
     dispatch(h)
+    assert requests[0].headers["traceparent"].split("-")[1] == parent["trace_id"]
+    assert requests[0].headers["traceparent"] != parent["traceparent"]
     assert len(requests) == 1 and evidence(h) == [("sent", None, "sent", 1)]
     assert "synthetic-access-token-private" not in caplog.text
 

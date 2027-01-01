@@ -125,6 +125,10 @@ def encode(subscription, payload, authorization_value, *, ttl, topic, urgency):
         'Urgency': urgency, 'Content-Encoding': 'aes128gcm', 'Content-Type': 'application/octet-stream'}
 
 
+class UnsafePushAddress(httpx.ConnectError):
+    """Local egress policy rejected the resolved address before connecting."""
+
+
 class PinnedTransport(httpx.BaseTransport):
     """Pin public DNS results while preserving Host and TLS SNI; never follow a redirect."""
     def __init__(self):
@@ -134,8 +138,10 @@ class PinnedTransport(httpx.BaseTransport):
         try:
             host = request.url.host
             peers = [ipaddress.ip_address(row[4][0]) for row in socket.getaddrinfo(host, 443, type=socket.SOCK_STREAM)]
-            if not peers or any(not (getattr(ip, 'ipv4_mapped', None) or ip).is_global or ip.is_multicast for ip in peers):
+            if not peers:
                 raise ValueError
+            if any(not (getattr(ip, 'ipv4_mapped', None) or ip).is_global or ip.is_multicast for ip in peers):
+                raise UnsafePushAddress('PUSH_PROVIDER_DNS')
             pinned = httpx.Request(request.method, request.url.copy_with(host=str(peers[0])),
                 headers=request.headers, stream=request.stream,
                 extensions={**request.extensions, 'sni_hostname': host})

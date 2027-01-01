@@ -4805,8 +4805,9 @@ def main():
     engine = make_engine(settings.database_url, settings=settings)
     if engine is not None and hasattr(engine, 'execution_options'):
         engine = engine.execution_options(rota_defer_busy_writer=True, rota_write_wait_callback=_touch_alive_file)
-    port = None if args.once or args.push_only else settings.worker_metrics_port or None
-    with worker_metrics_server(settings.metrics_token, engine, WORKER_ID, port=port):
+    port = settings.push_worker_metrics_port if args.push_only else settings.worker_metrics_port
+    with worker_metrics_server(settings.metrics_token, engine, None if args.push_only else WORKER_ID,
+                               port=None if args.once else port or None):
         run_worker(args, settings, engine, solver_workers)
 
 

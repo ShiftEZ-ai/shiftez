@@ -49,6 +49,7 @@ READERS = {
     'push_delivery.claim_pending': 'main loop',
     'push_delivery._send': 'main loop',
     'push_delivery._send_claimed': 'main loop',
+    'push_delivery._post_and_finish': 'main loop',
     'email_delivery.dispatch_one': 'main loop',
     'email_delivery._after_fault': 'email recovery',
     'email_delivery._dispatch_one': 'email recovery',

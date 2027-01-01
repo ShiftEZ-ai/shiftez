@@ -160,6 +160,8 @@ class WriteRouteSpec:
     path_id_map: dict[str, str] = field(default_factory=dict)
 
 
+CLOSURE_WRITES = tuple(("POST", "/api/organisation/closure" + suffix) for suffix in ("", "/cancel", "/export"))
+
 # Explicit expectation for EVERY authenticated non-GET route in apps/api/main.py.
 WRITE_ROUTE_EXPECTATIONS: dict[tuple[str, str], WriteRouteSpec] = {
     ("HEAD", "/auth/session"): WriteRouteSpec(ALL, csrf=True, mutates=False),
@@ -221,11 +223,7 @@ WRITE_ROUTE_EXPECTATIONS: dict[tuple[str, str], WriteRouteSpec] = {
     ("PUT", "/api/feature-rollouts/{flag_key}"): WriteRouteSpec(OPERATOR, csrf=True, mutates=True),
     ("PUT", "/api/releases/{version}"): WriteRouteSpec(OPERATOR, csrf=True, mutates=True),
     ("PUT", "/api/organisation/feature-flags/{flag_key}"): WriteRouteSpec(ADMIN | {"installation_admin"}, csrf=True, mutates=True),
-    **dict.fromkeys((
-        ("POST", "/api/organisation/closure"),
-        ("POST", "/api/organisation/closure/cancel"),
-        ("POST", "/api/organisation/closure/export"),
-    ), WriteRouteSpec(ADMIN | {"installation_admin"}, csrf=True, mutates=True)),
+    **dict.fromkeys(CLOSURE_WRITES, WriteRouteSpec(ADMIN | {"installation_admin"}, csrf=True, mutates=True)),
     **dict.fromkeys((
         ("POST", "/api/organisation/compliance-floors"),
         ("POST", "/api/organisation/compliance-floors/{floor_id}/activate"),

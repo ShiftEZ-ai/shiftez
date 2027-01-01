@@ -106,6 +106,15 @@ BASIS = ("Minimums and maximums include current department publications over the
          "Approved leave, recorded leave and actual absence reduce the in-scope working days for minimums and targets; maxima are unchanged. Credits are planned, not completed training or pay.")
 
 
+def snapshot_limits():
+    """Bounds that can truncate the policy catalogue or external schedule before evaluation."""
+    return MAX_ROWS, MAX_SHIFTS
+
+
+def cache_limits(policy_limit):
+    return policy_limit, MAX_POLICIES, *snapshot_limits(), MAX_SUBJECTS, MAX_SUBJECT_CONTEXTS
+
+
 def window_blocks(start, stop, alignment, window_days=None, week_start=0, anchor_on=None):
     """The back-to-back blocks of a repeating quota over [start, stop): each `window_days` from the start (fixed), each
     week from the department's first weekday (0 = Monday … 6 = Sunday), or each calendar month, cut at both ends."""

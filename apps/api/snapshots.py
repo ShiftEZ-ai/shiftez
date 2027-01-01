@@ -3449,8 +3449,7 @@ def _preview_edit_base_key(db, workspace, stamp, *, prefix=None):
         .where(Pub.department_id.in_(dept_ids)),
     )).all()))
     from packages.domain import quotas as _quotas
-    quota_limits = (quota_policy_limit(), _quotas.MAX_POLICIES, _quotas.MAX_ROWS,
-                    _quotas.MAX_SUBJECTS, _quotas.MAX_SUBJECT_CONTEXTS)
+    quota_limits = _quotas.cache_limits(quota_policy_limit())
     return (
         *prefix,
         snapshot_hash(_json_safe_stamp(stamp)),

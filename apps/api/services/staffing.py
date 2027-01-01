@@ -450,8 +450,7 @@ def _staffing_index_key(db, actor, workspace, *, allow_read_only_in_write_tx=Fal
         stamp['change_list_revision'] = base_pub_cl_rev
     policy_rows.sort(key=lambda r: r[0])
     pub_rows.sort(key=lambda r: r[0])
-    quota_limits = (quota_policy_limit(), _quotas.MAX_POLICIES, _quotas.MAX_ROWS,
-                    _quotas.MAX_SUBJECTS, _quotas.MAX_SUBJECT_CONTEXTS)
+    quota_limits = _quotas.cache_limits(quota_policy_limit())
     engine_ref, pool_ref = _engine_refs(db)
     key = (
         engine_ref,

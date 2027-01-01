@@ -361,8 +361,12 @@ def feasibility_digest(version, components):
 
 
 def advice_cache_hint(status):
-    """An old full-token cache cannot tell us whether a minimum applies."""
-    return {'quota_advice': QUOTA_ADVICE_VERSION} if status in ('draft', 'submitted', 'approved') and QUOTA_ADVICE_VERSION else {}
+    """A saved fingerprint cannot prove which quota windows were loaded under different bounds."""
+    from .quotas import snapshot_limits
+
+    if status not in ('draft', 'submitted', 'approved') or not QUOTA_ADVICE_VERSION:
+        return {}
+    return {'quota_advice': [QUOTA_ADVICE_VERSION, *snapshot_limits()]}
 
 
 def live_safety_scope_inputs(data, *, departments=None, people=None):

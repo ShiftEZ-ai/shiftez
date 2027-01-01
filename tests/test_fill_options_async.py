@@ -55,7 +55,7 @@ def test_fill_options_one_off_snapshot_is_not_retained_by_the_writer(monkeypatch
 def test_queued_fingerprint_requires_a_matching_whole_check(monkeypatch):
     from types import SimpleNamespace
     from apps.api import snapshots
-    from packages.domain import input_manifest
+    from packages.domain import input_manifest, quotas
     from tests.test_read_latency_guards import _CurrencyDB
 
     department = SimpleNamespace(id=str(uuid.uuid4()), organisation_id=str(uuid.uuid4()))
@@ -84,6 +84,11 @@ def test_queued_fingerprint_requires_a_matching_whole_check(monkeypatch):
         db.execute = execute
         return staffing._queued_fingerprint(db, draft)
 
+    assert read() == token
+    for limit in ('MAX_ROWS', 'MAX_SHIFTS'):
+        with monkeypatch.context() as changed:
+            changed.setattr(quotas, limit, getattr(quotas, limit) - 1)
+            assert read() is None, limit
     assert read() == token
     assert read(fingerprint='c' * 64) is None
     assert read(scope='command_changes') is None

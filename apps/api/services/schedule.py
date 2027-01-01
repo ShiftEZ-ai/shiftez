@@ -16,8 +16,8 @@ from sqlalchemy import and_, func, literal, not_, or_, select, true
 from sqlalchemy.orm import aliased, defer
 from apps.api import models as m
 from apps.api.errors import Problem, require
-from packages.domain.overlap import MAX_DUTY_DURATION
-from packages.domain.time import aware, local_midnight, zone_info
+from packages.domain.overlap import MAX_DUTY_DURATION, overlap_dates
+from packages.domain.time import aware, local_midnight
 
 LIVE = ("draft", "submitted", "approved")  # rotas still being planned or reviewed
 
@@ -388,7 +388,7 @@ def running_publications(db, department_id, start, end=None, *, zone, light=Fals
     if start <= date.min + timedelta(days=3):
         return current_publications(db, [department_id], start, end, light=light)
     lo = local_midnight(start, zone)
-    reach = (lo - MAX_DUTY_DURATION).astimezone(zone_info(zone)).date()
+    reach = overlap_dates(lo, lo)[0]
     found, archived = with_running_archived(db, department_id, reach, end, light=light)
     over = [p for p in found if until(p) <= start]
     running = set()

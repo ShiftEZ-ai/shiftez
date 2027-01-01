@@ -59,8 +59,12 @@ def require_invitable(db, organisation_id, email):
             f"Your organisation only invites addresses at {', '.join(domains)}", 409)
 
 
-def keep(db, actor, organisation, reason, *, before=None):
+def keep(db, actor, organisation, reason, *, previous_zone, before=None):
     """One history of the organisation, whichever command saved it: the row and its stored settings together."""
+    if previous_zone != organisation.timezone:
+        from .published_assignments import timezone_changed
+        db.flush()
+        timezone_changed(db, actor, previous_zone, organisation.timezone)
     row = _row(db, organisation.id)
     now = dict(row.values) if row else {}
     history(db, actor, 'organisation_settings', organisation, reason,
@@ -102,7 +106,8 @@ def change(db, actor, command):
             db.execute(update(m.Department).where(m.Department.organisation_id == organisation.id)
                        .values(events_checked_on=None))
         db.flush()
-        keep(db, actor, organisation, value.reason, before=stored)
+        keep(db, actor, organisation, value.reason, before=stored,
+             previous_zone=previous.get('timezone', organisation.timezone))
     return {'organisation': record(organisation), 'previous': previous}
 
 

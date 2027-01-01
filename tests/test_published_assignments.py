@@ -9,8 +9,10 @@ from sqlalchemy.exc import IntegrityError
 from apps.api import models as m
 from apps.api.db import transaction
 from apps.api.errors import Problem
-from apps.api.services import published_assignments as reservations
-from packages.domain.time import aware
+from apps.api.services import published_assignments as reservations, schedule
+from packages.contracts.schemas import MAX_DUTY_DURATION_MINUTES
+from packages.domain.overlap import overlap_dates
+from packages.domain.time import aware, within_duty_duration_limit
 from .test_period_lanes_migration import END, START, period, publication, sibling
 
 A = m.PublishedAssignment
@@ -59,11 +61,11 @@ def backend(request):
     return request.getfixturevalue(request.param)
 
 
-def issue(db, seed, shifts, *, project=True, **changes):
+def issue(db, seed, shifts, *, project=True, zone="UTC", workspace_values=None, **changes):
     """An older writer may have only a snapshot, with no projection or live assignment rows."""
-    workspace = period(seed, status='published')
+    workspace = period(seed, status='published', **(workspace_values or {}))
     db.execute(m.Workspace.__table__.insert(), workspace)
-    values = publication(workspace, snapshot={'shifts': shifts, 'timezone': 'UTC'}, **changes)
+    values = publication(workspace, snapshot={'shifts': shifts, 'timezone': zone}, **changes)
     db.execute(m.Publication.__table__.insert(), values)
     pub = db.get(m.Publication, values['id'])
     if project:
@@ -178,3 +180,101 @@ def test_archiving_correcting_and_restoring_reserve_only_counted_duties(backend)
     assert statuses() == ['published', 'superseded']
     restore(h, archived)
     assert statuses() == ['published', 'published']
+
+
+def test_peer_dates_cover_a_repeated_hour_and_unknown_issuing_offsets():
+    start, end = aware('2026-10-31T23:30-04:00'), aware('2026-11-02T11:30-05:00')
+    assert within_duty_duration_limit(start, end, MAX_DUTY_DURATION_MINUTES, 'America/New_York')
+    lo = end - timedelta(minutes=15)
+    assert overlap_dates(lo, end, 'America/New_York')[0] == date(2026, 10, 31)
+    assert overlap_dates(lo, end)[0] <= date(2026, 10, 31)
+    # A 36-hour duty that started at 23:30 in UTC-12 still belongs to the earlier date.
+    near_end = aware('2026-01-02T11:15-12:00')
+    assert overlap_dates(near_end, near_end)[0] <= date(2025, 12, 31)
+
+
+def worked_again(h, workspace_id, *, conflict, role='coordinator'):
+    """Exercise the actual correction command, including the rollback of its earlier archive edits."""
+    with transaction(h.app.state.engine) as db:
+        before = db.get(m.Workspace, workspace_id)
+        assert before.archive_state['worked'] is False
+        state, revision = before.archive_state, before.revision
+        held = active(db)
+    reply = h.command(role, 'workspace.worked', {'worked': True, 'reason': 'Correct worked days'},
+                      workspace_id, revision, status=409 if conflict else 200)
+    with transaction(h.app.state.engine) as db:
+        after = db.get(m.Workspace, workspace_id)
+        if conflict:
+            assert reply['error']['code'] == 'OVERLAPPING_PUBLISHED_PERSON_TIME'
+            assert not reply['error'].get('details')
+            assert (after.archive_state, after.revision, active(db)) == (state, revision, held)
+        else:
+            assert reply['worked'] and after.archive_state['worked'] and after.revision == revision + 1
+            assert len(active(db)) == len(held) + 1
+
+
+@pytest.mark.parametrize('zone, day, overlap', [
+    ('America/New_York', 2, True), ('America/New_York', 2, False), ('Pacific/Kiritimati', 3, True)])
+def test_worked_correction_checks_legacy_duty_through_the_repeated_hour(backend, zone, day, overlap):
+    h = backend
+    first, last = aware('2026-10-31T23:30-04:00'), aware('2026-11-02T11:30-05:00')
+    person = h.seed['people'][0]
+    with transaction(h.app.state.engine, write=True) as db:
+        db.get(m.Organisation, h.seed['organisation_id']).timezone = zone
+        issue(db, sibling(db, h.seed), [duty(person, first, last)], project=False, zone='America/New_York',
+              workspace_values=dict(starts_on=date(2026, 10, 31), ends_on=date(2026, 11, 1)))
+        begin = last - timedelta(minutes=15) if overlap else last
+        candidate = issue(db, h.seed, [duty(person, begin, last + timedelta(hours=1))], project=False, zone=zone,
+                          workspace_values=dict(starts_on=date(2026, 11, day), ends_on=date(2026, 11, day + 1),
+                                                archived_at=last + timedelta(hours=2),
+                                                archive_state={'status': 'published', 'worked': False}))
+        target = candidate.workspace_id
+    worked_again(h, target, conflict=overlap)
+
+
+@pytest.mark.parametrize('original, changed, counted', [
+    ('UTC', 'Europe/Athens', True), ('Europe/Athens', 'UTC', False)])
+def test_organisation_zone_change_reconciles_the_archived_day_and_reservations(backend, monkeypatch, original, changed, counted):
+    from .clock_support import freeze_clock
+    from .conftest import grant_branding_editor
+    from .governance_support import identity, second_department
+    from .test_organisation_settings import save
+
+    h = backend
+    freeze_clock(monkeypatch, aware('2026-10-03T23:30Z'))
+    grant_branding_editor(h)
+    save(h, timezone=original)
+    start, end = '2026-10-04T08:00:00Z', '2026-10-04T12:00:00Z'
+    published = h.publish(h.shift(h.workspace(), start, end)['workspace'])
+    h.lifecycle(published['workspace'], 'archive')
+    with transaction(h.app.state.engine) as db:
+        assert [row[0] for row in active(db)] == ([] if counted else [published['publication_id']])
+    save(h, timezone=changed)
+    department = second_department(h)
+    identity(h, 'other-planner', ['coordinator'], department=department)
+    with transaction(h.app.state.engine, write=True) as db:
+        pubs = schedule.counted_publications(db, [h.seed['department_id']], light=True)
+        expected = [published['publication_id']] if counted else []
+        assert [p.id for p in pubs] == expected
+        assert [row[0] for row in active(db)] == expected
+        candidate = issue(db, h.seed | {'department_id': department},
+                          [duty(h.seed['people'][0], aware(start), aware(end))], project=False,
+                          workspace_values=dict(starts_on=date(2026, 10, 4), ends_on=date(2026, 10, 5),
+                                                archived_at=aware('2026-10-04T16:00Z'),
+                                                archive_state={'status': 'published', 'worked': False}))
+        target = candidate.workspace_id
+    worked_again(h, target, conflict=counted, role='other-planner')
+
+    if not counted:
+        # Going back through the department settings page would now double-book this person.
+        me = h.get('admin', '/api/me')
+        dept, org = me['department'], me['organisation']
+        reply = h.command('admin', 'department.settings', {
+            'department_name': dept['name'], 'department_revision': dept['revision'],
+            'organisation_name': org['name'], 'timezone': original, 'week_start': org['week_start'],
+            'reason': 'Return to the previous timezone'}, dept['id'], org['revision'], status=409)
+        assert reply['error']['code'] == 'OVERLAPPING_PUBLISHED_PERSON_TIME'
+        with transaction(h.app.state.engine) as db:
+            stored = db.get(m.Organisation, org['id'])
+            assert (stored.timezone, stored.revision) == (changed, org['revision'])
+            assert db.scalars(select(A.workspace_id).where(A.status == 'published')).all() == [target]

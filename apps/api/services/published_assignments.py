@@ -63,7 +63,7 @@ def _existing(db, organisation_id, zone, candidates, changing):
 
     # Older writers issued no projection. Read just the unprojected current periods that could
     # intersect. A publication's rows are written together, including its nonblocking assignments.
-    first, last = overlap_dates(lo, hi, zone)
+    first, last = overlap_dates(lo, hi)
     P, W, D = m.Publication, m.Workspace, m.Department
     projected = select(A.id).where(A.organisation_id == organisation_id, A.department_id == P.department_id,
                                    A.publication_id == P.id).exists()
@@ -96,13 +96,14 @@ def _change_status(db, organisation_id, ids, status):
         db.execute(update(A).where(A.organisation_id == organisation_id, A.id.in_(batch)).values(status=status))
 
 
-def _sync(db, actor, zone, current, retired):
+def _sync(db, actor, zone, current, retired, *, all_departments=False):
     """Reconcile only changed publications. Release outgoing reservations before admitting their successors."""
     org = actor.organisation_id
     changing = [pub.id for pub in current]
     affected = [*changing, *retired]
-    scope = select(A.id, A.publication_id, A.assignment_id, A.status).where(
-        A.organisation_id == org, A.department_id == actor.department_id)
+    scope = select(A.id, A.publication_id, A.assignment_id, A.status).where(A.organisation_id == org)
+    if not all_departments:
+        scope = scope.where(A.department_id == actor.department_id)
     stored = {(row.publication_id, row.assignment_id): row
               for row in query_in_chunks(db, scope, A.publication_id, affected)}
     candidates, resume, create = [], [], []
@@ -155,3 +156,31 @@ def archive_changed(db, actor, workspace):
     zone = db.get(m.Organisation, actor.organisation_id).timezone
     counted = _counted(pub, workspace.archived_at, zone, (workspace.archive_state or {}).get('worked'))
     _sync(db, actor, zone, [counted] if counted else [], [] if counted else [pub.id])
+
+
+def timezone_changed(db, actor, previous, zone):
+    """Reconcile archived days across the organisation before committing a new local calendar."""
+    P, W, D = m.Publication, m.Workspace, m.Department
+    scope = (P.current.is_(True), D.organisation_id == actor.organisation_id, W.archived_at.is_not(None))
+    # Read just the cutoffs first. A zone change can both withdraw and reinstate duties.
+    periods = (select(P.id, P.starts_on, P.ends_on, P.effective_until, W.archived_at,
+                      W.archive_state['worked'].as_boolean().label('worked'))
+               .join(W, W.id == P.workspace_id).join(D, D.id == P.department_id).where(*scope))
+    changed, retired = {}, []
+    for pub in db.execute(periods):
+        kept = schedule.kept_until(pub, pub.archived_at, zone, pub.worked)
+        if kept == schedule.kept_until(pub, pub.archived_at, previous, pub.worked):
+            continue
+        if kept > pub.starts_on:
+            changed[pub.id] = kept
+        else:
+            retired.append(pub.id)
+    if not changed and not retired:
+        return
+    # Release all lost days together, then check every newly counted reservation against
+    # the final schedule. The settings write and these changes roll back on any conflict.
+    issued = (select(P).join(W, W.id == P.workspace_id).join(D, D.id == P.department_id)
+              .where(*scope).options(defer(P.validation)))
+    current = [schedule.as_worked(pub, changed[pub.id]) for (pub,) in query_in_chunks(db, issued, P.id, changed)]
+    _sync(db, actor, zone, current, retired, all_departments=True)
+    schedule.forget_archived(db)

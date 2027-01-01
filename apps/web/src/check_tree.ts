@@ -14,7 +14,7 @@ const kids=new WeakMap<HTMLInputElement,HTMLInputElement[]>(),parentOf=new WeakM
 let cascading=false;
 function rollup(box:HTMLInputElement){
   const c=kids.get(box);if(!c)return;
-  let on=0,mixed=false;for(const k of c){if(k.indeterminate)mixed=true;else if(k.checked)on++;}
+  let on=0,mixed=false;for(const k of c){if(k.indeterminate){mixed=true;break;}if(k.checked)on++;}
   setTriState(box,triStateOf(on,c.length,mixed));
   const up=parentOf.get(box);if(up)rollup(up);
 }

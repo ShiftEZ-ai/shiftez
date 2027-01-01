@@ -95,8 +95,20 @@ const hasLabelPart=(text:string,part:string)=>{const needle=part.trim().toLocale
   return !!needle&&text.split(' · ').some(seg=>seg.trim().toLocaleLowerCase()===needle);};
 // G-03: goals sharing a rule's name (one per line of a Fair share rule) are told apart by their audience (the server's
 // audience_label: "Senior staff · Duties"), the rule's own name then beside the strength.
-const byAudience=(goal:Row,all:Row[])=>!!goal.audience_label&&new Set(all.filter(x=>goalName(x)===goalName(goal)).map(x=>x.audience_label)).size>1;
-const goalTitle=(goal:Row,all:Row[])=>byAudience(goal,all)?`${goal.audience_label} · ${measureLabel(goal.metric)}`:goalName(goal);
+type AudienceIndex=Map<string,Set<unknown>>;
+const audienceIndex=(all:Row[]):AudienceIndex=>{
+  const index:AudienceIndex=new Map();
+  for(const goal of all){
+    const name=goalName(goal),audiences=index.get(name)||new Set<unknown>();
+    audiences.add(goal.audience_label);index.set(name,audiences);
+  }
+  return index;
+};
+const byAudience=(goal:Row,all:Row[],index?:AudienceIndex)=>{
+  const audiences=index?.get(goalName(goal))||new Set(all.filter(x=>goalName(x)===goalName(goal)).map(x=>x.audience_label));
+  return !!goal.audience_label&&audiences.size>1;
+};
+const goalTitle=(goal:Row,all:Row[],index?:AudienceIndex)=>byAudience(goal,all,index)?`${goal.audience_label} · ${measureLabel(goal.metric)}`:goalName(goal);
 const goalPeriod=(goal:Row,zone?:string)=>{const a=goal.starts_on||goal.period_start,b=goal.ends_on||goal.period_end;
   return a&&b?goalDates(a,b,zone):'';};
 const weekdayWord=(value:unknown)=>{const s=String(value??'').trim();if(/^[0-6]$/.test(s))return WEEKDAYS[Number(s)];
@@ -195,7 +207,9 @@ const shortIdTokens=(raws:string[]):string[]=>{
  *  aim/target, share, comparison, distribution, strength), period (cadence, dates, history), and — only when truly
  *  identical across every domain attribute — version, added date, or a short rule/goal ID (never bare "(1)"/"(2)"). */
 export function goalLabels(all:Row[],resolve:GoalLabelLookup=(_field,value)=>value,zone?:string):Map<Row,string>{
-  const label=new Map(all.map(g=>[g,goalTitle(g,all)]));
+  // Audience collisions are independent of the progressively appended label facts. Index them once instead of
+  // rescanning every goal while establishing the initial titles.
+  const audiences=audienceIndex(all),label=new Map(all.map(g=>[g,goalTitle(g,all,audiences)]));
   const facts:((g:Row)=>string)[]=[
     g=>String(g.audience_label||'').trim(),
     g=>goalBucket(g,resolve),

@@ -86,8 +86,16 @@ export async function relatedPage(target:HTMLElement,child:string){
       // The last parent stays: a child list needs at least one.
       disabled:p.ids.length<2})),
     ...(p.ids.length>50?[{label:`and ${p.ids.length-50} more`,icon:'dots' as const,run:()=>undefined,disabled:true}]:[])],{placement:'below'}));
-  const text=(key:string,v:unknown):string=>v===null||v===undefined||v===''?'':isStructured(key,v)?recordText(key,v,knownName):Array.isArray(v)?v.map(x=>text(key,x)).join(', '):typeof v==='boolean'?(v?'Yes':'No')
-    :/^\d{4}-\d{2}-\d{2}T/.test(String(v))?departmentDateTime(String(v)):/^\d{4}-\d{2}-\d{2}$/.test(String(v))?showDay(LAST_DAY.has(key)?lastIncludedDate(String(v)):String(v)):/^[0-9a-f]{8}-[0-9a-f]{4}-/.test(String(v))?bulkContext().labelOf('',String(v)):String(v);
+  const text=(key:string,v:unknown):string=>{
+    if(v===null||v===undefined||v==='')return '';
+    if(isStructured(key,v))return recordText(key,v,knownName);
+    if(Array.isArray(v))return v.map(x=>text(key,x)).join(', ');
+    if(typeof v==='boolean')return v?'Yes':'No';
+    const value=String(v);
+    if(/^\d{4}-\d{2}-\d{2}T/.test(value))return departmentDateTime(value);
+    if(/^\d{4}-\d{2}-\d{2}$/.test(value))return showDay(LAST_DAY.has(key)?lastIncludedDate(value):value);
+    return /^[0-9a-f]{8}-[0-9a-f]{4}-/.test(value)?bulkContext().labelOf('',value):value;
+  };
   const list=(v:unknown,key:string)=>Array.isArray(v)?v.map(x=>text(key,x)).filter(Boolean):[text(key,v)].filter(Boolean);
   // Status is the server's, in the collection's own words (a workflow's Proposed / Active, or Current / Future / Ended at
   // the list's day), as its Status filter is: never derived here.

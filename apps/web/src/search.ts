@@ -63,9 +63,11 @@ export function filteredWords(o:{searching:boolean;filters:number;count:number;o
 /** A test of one field's text against the typed query; null when nothing is typed. Only the query's ends are trimmed;
  *  `exact` compares the whole field, not a word inside it. */
 export function fieldMatcher(q:string,o:SearchOptions|null|undefined={}):((text:string)=>boolean)|null{
-  const sensitive=!!o?.case_sensitive,fold=(x:string)=>sensitive?x:x.toLowerCase(),want=fold(q.trim());
+  const sensitive=!!o?.case_sensitive,want=q.trim();
   if(!want)return null;
-  return o?.match==='exact'?text=>fold(text)===want:text=>fold(text).includes(want);
+  if(sensitive)return o?.match==='exact'?text=>text===want:text=>text.includes(want);
+  const folded=want.toLowerCase();
+  return o?.match==='exact'?text=>text.toLowerCase()===folded:text=>text.toLowerCase().includes(folded);
 }
 /** Whether a search with these options reads a record's own fields (`linked` false) or what it references (true). */
 export const searchReads=(o:SearchOptions|null|undefined,linked:boolean)=>(o?.scope||'all')!==(linked?'self':'related');

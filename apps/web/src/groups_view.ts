@@ -65,8 +65,15 @@ export function groupSections(causes:FixCause[],p:PlanningContext,h:FixHooks,o:{
   if(held&&!by.size)out.push(held);
   // Other groups: their state and their causes, quiet (no actions): they are someone else's to fix (safety groups first).
   const pending=of('other_pending'),quiet={...h,act:undefined,fixes:undefined};
-  const otherEntries=(p.groups||[]).filter(g=>g.group_id!==o.mine).map(g=>({g,
-    theirs:pending.filter(c=>(attributionOf(c)?.responsible_group_ids||attributionOf(c)?.group_ids||[]).includes(g.group_id))}))
+  const pendingByGroup=new Map<string,FixCause[]>();
+  for(const c of pending){
+    const ids=new Set(attributionOf(c)?.responsible_group_ids||attributionOf(c)?.group_ids||[]);
+    for(const id of ids){
+      const groupCauses=pendingByGroup.get(id);
+      if(groupCauses)groupCauses.push(c);else pendingByGroup.set(id,[c]);
+    }
+  }
+  const otherEntries=(p.groups||[]).filter(g=>g.group_id!==o.mine).map(g=>({g,theirs:pendingByGroup.get(g.group_id)||[]}))
     .sort((a,b)=>(a.theirs.some(c=>c.safety)?0:1)-(b.theirs.some(c=>c.safety)?0:1));
   if(otherEntries.length)out.push(section('Other groups',0,'neutral',el('ul',{class:'group-rows'},...otherEntries.map(({g,theirs})=>
     el('li',{},groupRow(g),...(theirs.length?causeRows('group:'+g.group_id,[{causes:theirs}],quiet,c=>fixRow(c,quiet),{cls:'fix-list g-quiet'}):[]))))));

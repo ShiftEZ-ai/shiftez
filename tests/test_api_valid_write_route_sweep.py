@@ -43,16 +43,26 @@ EXPECTED = {
     # A preview reports what each line would do; another revision and unknown people are findings, not refusals.
     ('POST', '/api/commands/preview'): {**LEFT_OUT, 'stale': (200, None), 'limited': ALL - roles('coordinator')},
     ('POST', '/api/account/password'): {'own_scope': dict.fromkeys(NEIGHBOURS, (409, 'ACCOUNT_NOT_MANAGED'))},
+    ('POST', '/api/ui-preference'): ELSEWHERE,
     ('POST', '/api/catalogue/preview'): {'allowed': ADMIN},  # a clinic; the route also previews records other roles edit
     ('POST', '/api/schedule/export'): {'limited': frozenset({'staff'})},  # a draft; staff download published rotas
     ('POST', '/api/timeline/preview'): {'limited': frozenset({'staff', 'programme_lead'})},  # not their own rotation or programme
     # A staged change is its author's.
     ('POST', '/api/bulk/staged/{staged_id}/reopen'): {'limited': ALL},
+    # A bulk job is its requester's, with administrators allowed to cancel within the department.
+    ('POST', '/api/bulk/jobs/{job_id}/cancel'): {'allowed': roles('coordinator', 'admin'), 'role_refusal': (404, 'NOT_FOUND')},
     # The review stamp belongs to the reviewer's department, whose own preview does not know these people.
     ('POST', '/api/account-onboarding/apply'): {'neighbours': dict.fromkeys(NEIGHBOURS, (409, 'STALE_PREVIEW'))},
     # An organisation-wide switch needs an administrator who also holds the installation role there.
     ('PUT', '/api/organisation/feature-flags/{flag_key}'): {**ELSEWHERE, 'together': True,
         'role_refusal': (403, 'ORGANISATION_ADMIN_REQUIRED')},
+    # Only the requesting admin holds both roles. Each neighbour has admin alone.
+    **dict.fromkeys((
+        ('POST', '/api/organisation/closure'),
+        ('POST', '/api/organisation/closure/cancel'),
+        ('POST', '/api/organisation/closure/export'),
+    ), {'together': True, 'role_refusal': (403, 'ORGANISATION_ADMIN_REQUIRED'),
+        'own_scope': dict.fromkeys(NEIGHBOURS, (403, 'ORGANISATION_ADMIN_REQUIRED'))}),
     ('POST', '/api/organisation/compliance-floors'): ELSEWHERE,
     # Organisation compliance floors are org-owned; the sibling installation admin proposed this row so cannot self-approve.
     **dict.fromkeys((('POST', '/api/organisation/compliance-floors/{floor_id}/activate'),

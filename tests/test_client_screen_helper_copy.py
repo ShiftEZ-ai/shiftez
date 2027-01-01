@@ -579,7 +579,7 @@ const inboxSig = () => '';
 const noteItem = () => el('div');
 const noteKindOf = () => ['info', 'bell', 'Notice'];
 const noteRead = () => true;
-let inboxSnapshot = '', inboxDefaulted = '', inboxPending = null, inboxPendingPath = '', seenUnread = 0;
+let inboxSnapshot = '', inboxDefaulted = '', inboxPending = null, inboxPendingPath = '', seenUnread = 0, seenActivity = 0, inboxPulseKey = null;
 {inbox_fn}
 const target = document.createElement('div');
 document.body.append(target);

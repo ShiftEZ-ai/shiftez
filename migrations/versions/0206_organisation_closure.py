@@ -2,8 +2,8 @@
 from alembic import op
 import sqlalchemy as sa
 
-revision = '0192_organisation_closure'
-down_revision = '0191_rotation_service_scope'
+revision = '0206_organisation_closure'
+down_revision = '0197_accounting_calendars'
 branch_labels = depends_on = None
 SAFETY_CLASS = 'destructive'
 
@@ -22,6 +22,7 @@ def upgrade():
         sa.Column('retention_until', sa.DateTime(timezone=True), nullable=False),
         sa.Column('exported_at', sa.DateTime(timezone=True), nullable=True),
         sa.Column('export_sha256', sa.String(64), nullable=True),
+        sa.Column('export_artifact', sa.LargeBinary(), nullable=True),
         sa.Column('purged_at', sa.DateTime(timezone=True), nullable=True),
         sa.Column('deleted_counts', sa.JSON(), nullable=True),
         sa.Column('revision', sa.Integer(), nullable=False, server_default='1'),

@@ -65,29 +65,32 @@ export function formatScheduleSessionUnits(value:number):string{
   const rounded=Math.round(value*10000)/10000;
   return String(Object.is(rounded,-0)?0:rounded);
 }
+/** The browser projection of the server's canonical participant session-unit rule. */
+export function participantSessionUnits(shift:Row,p:Row):number{
+  const def=(shift.type_snapshot?.definition||{}) as Row;
+  const raw=def.session_units??shift.session_units;
+  const base=typeof raw==='number'&&Number.isFinite(raw)?raw:1;
+  if(def.session_unit_basis!=='proportional')return base;
+  const shiftMs=Date.parse(String(shift.end))-Date.parse(String(shift.start));
+  if(shiftMs<=0)return 0;
+  const segs=Array.isArray(p.segments)&&p.segments.length?p.segments as {start:string;end:string}[]:[{start:String(p.start||shift.start),end:String(p.end||shift.end)}];
+  const presentMs=segs.reduce((m,g)=>m+Math.max(0,Date.parse(g.end)-Date.parse(g.start)),0);
+  return base*(presentMs/shiftMs);
+}
 /** Total session units across visible live sessions for a person (or across all visible sessions when personId is omitted),
  *  matching quotas.py / planner_totals.ts fixed and proportional calculations. */
 export function visibleSessionUnits(shifts:readonly Row[],personId?:string|null):number{
   let total=0;
   for(const s of shifts){
     if(s.cancelled||s.closed||s.context)continue;
-    const def=(s.type_snapshot?.definition||{}) as Row;
-    const raw=def.session_units??s.session_units;
-    const base=typeof raw==='number'&&Number.isFinite(raw)?raw:1;
-    const basis=def.session_unit_basis==='proportional'?'proportional':'fixed';
     if(personId){
       const p=((s.participants||[]) as Row[]).find(x=>String(x.person_id)===personId);
       if(!p)continue;
-      if(basis==='proportional'){
-        const shiftMs=Date.parse(String(s.end))-Date.parse(String(s.start));
-        if(shiftMs<=0)continue;
-        const segs=Array.isArray(p.segments)&&p.segments.length?p.segments as {start:string;end:string}[]:[{start:String(p.start||s.start),end:String(p.end||s.end)}];
-        const presentMs=segs.reduce((m,g)=>m+Math.max(0,Date.parse(g.end)-Date.parse(g.start)),0);
-        total+=base*(presentMs/shiftMs);
-      }else{
-        total+=base;
-      }
+      total+=participantSessionUnits(s,p);
     }else{
+      const def=(s.type_snapshot?.definition||{}) as Row;
+      const raw=def.session_units??s.session_units;
+      const base=typeof raw==='number'&&Number.isFinite(raw)?raw:1;
       total+=base;
     }
   }

@@ -36,6 +36,11 @@ def route(*keys):
 
 # ---- Sign-in and accounts ----
 
+@route('POST /api/ui-preference')
+def _(h, method, path):
+    return Send('staff', {'ui': 'auto'})
+
+
 @route('HEAD /auth/session', 'POST /auth/refresh', 'POST /auth/logout')
 def _(h, method, path):
     return Send('staff')
@@ -135,14 +140,14 @@ def _(h, method, path):
 @route('POST /api/organisation/closure', 'POST /api/organisation/closure/cancel',
        'POST /api/organisation/closure/export')
 def _(h, method, path):
-    from datetime import date
-    with transaction(h.app.state.engine, write=True) as db:
-        db.add(m.RoleBinding(identity_id=h.seed['identities']['admin'], department_id=h.seed['department_id'],
-                             role=s.INSTALLATION_ADMIN_ROLE, starts_on=date(2020, 1, 1)))
-    if not path.endswith('/closure'):
-        created = h.client('admin').post('/api/organisation/closure', json={'confirmation': True, 'reason': REASON})
-        assert created.status_code == 200, created.text
-    return Send('admin', {'confirmation': True, 'reason': REASON} if path.endswith('/closure') else None)
+    from .conftest import grant_branding_editor
+    grant_branding_editor(h)
+    body = {'confirmation': True, 'reason': REASON}
+    if path.endswith('/closure'):
+        return Send('admin', body)
+    created = h.client('admin').post('/api/organisation/closure', json=body)
+    assert created.status_code == 200, created.text
+    return Send('admin')
 
 
 @route('POST /api/organisation/compliance-floors/{floor_id}/activate',
@@ -170,6 +175,22 @@ def _(h, method, path):
         db.flush()
         floor_id = row.id
     return Send('local_installation_admin', path={'floor_id': floor_id})
+
+
+@route('POST /api/capacity-slot-absence-closures', 'PATCH /api/capacity-slot-absence-closures/{closure_id}',
+       'DELETE /api/capacity-slot-absence-closures/{closure_id}')
+def _(h, method, path):
+    person = h.seed['people'][0]
+    _, shift = draft(h, people=[person])
+    body = {'shift_id': shift['id'], 'person_id': person, 'capacity_slot_key': person, 'closure_scope': 'person_capacity',
+            'reason': REASON, 'effective_start': shift['start'], 'effective_end': shift['end']}
+    if method == 'POST':
+        return Send('coordinator', body)
+    saved = h.client('coordinator').post(path.removesuffix('/{closure_id}'), json=body)
+    assert saved.status_code == 200, saved.text
+    row = saved.json()['record']
+    return Send('coordinator', {**body, 'status': 'ended'} if method == 'PATCH' else None,
+                params={'expected_revision': row['revision']}, path={'closure_id': row['id']})
 
 
 def _seed_policy_blueprint(h, *, status='published', revision=1, hours=11,
@@ -421,6 +442,20 @@ def _(h, method, path):
 def _(h, method, path):
     from .api_command_cases import CASES
     return Send('coordinator', path={'staged_id': CASES['bulk.staged.drop'](h, 'bulk.staged.drop').target})
+
+
+@route('POST /api/bulk/jobs/{job_id}/cancel')
+def _(h, method, path):
+    from datetime import timedelta
+    with transaction(h.app.state.engine, write=True) as db:
+        bulk_job = m.BulkJob(
+            organisation_id=h.seed['organisation_id'], department_id=h.seed['department_id'],
+            requested_by=h.seed['identities']['coordinator'], idempotency_key='synthetic-route-sweep-bulk-job',
+            total_items=1, chunk_size=1, total_chunks=1, request_payload={'items': []},
+            expires_at=m.now() + timedelta(days=1), result_summary={'chunks': []})
+        db.add(bulk_job)
+        db.flush()
+    return Send('coordinator', path={'job_id': bulk_job.id})
 
 
 # ---- Previews of a change ----

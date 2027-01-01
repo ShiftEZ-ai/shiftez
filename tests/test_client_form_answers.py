@@ -97,6 +97,19 @@ console.log(JSON.stringify({out,failures}));process.exit(0);""")
     }, got['out']
 
 
+def test_new_rota_has_a_generated_name_before_overlap_answer(client_modules):
+    """The initial date range includes the last day, even across a year boundary."""
+    got = run(client_modules, r"""
+globalThis.window=Object.assign(new EventTarget(),{setTimeout,clearTimeout,innerHeight:900,innerWidth:1440,scrollY:0});
+globalThis.fetch=path=>String(path).includes('/api/schedule/overlaps')?new Promise(()=>{})
+  :Promise.resolve(json({workspaces:[],coverage_gaps:[],has_more:false,previous_workspace_id:null}));
+const f=await import(FORMS);
+await f.workspaceForm(ctx,undefined,{starts_on:'2026-12-28',ends_on:'2027-01-04'});
+const dlg=[...document.querySelectorAll('dialog')].at(-1),name=dlg.querySelectorAll('input').find(i=>i.attrs.name==='Rota name');
+console.log(JSON.stringify({name:name?.value||'',failures}));process.exit(0);""")
+    assert got['failures'] == [] and got['name'] == 'Rota 28 Dec 2026 – 3 Jan 2027', got
+
+
 def test_new_rota_keeps_a_custom_name_set_without_trusted_typing_across_date_changes(client_modules):
     got = run(client_modules, r"""
 globalThis.window=Object.assign(new EventTarget(),{setTimeout,clearTimeout,innerHeight:900,innerWidth:1440,scrollY:0});

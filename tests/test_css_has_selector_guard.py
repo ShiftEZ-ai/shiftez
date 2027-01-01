@@ -121,8 +121,6 @@ ALLOWED_HAS_BEFORE_SUBJECT = {
         '.wb-schedule .wk-head .wg-slim:has(.wk-wish):has(.wg-away) .wk-bar',
         '.wb-schedule .wk-grid:not(.mo):not(:has(.wk-check:checked)) .wk-cell:not(:hover,:focus-within)>.wk-check-hit',
         '.wb-schedule .sg-grid.uniform .pg-cell:has(>.pg-chip)>.pg-pt',
-        '.wb-schedule .pg-cell:where(:not(:has(+.pg-cell+.pg-cell>.pg-rot.on)))>.pg-rot.named',
-        '.wb-schedule .pg-cell:where(:not(:has(+.pg-cell>.pg-rot.on)))>.pg-rot.named',
         '.wg-split:has(>.wg-bench.right)>.wk-scroller',
         '.wb-schedule .wk-day:has(>.dt-resize)>.wk-more',
     },

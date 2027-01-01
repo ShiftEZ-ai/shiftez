@@ -79,7 +79,12 @@ def asks_for_ranked_turns(policy):
 
 def ranked_goals(data):
     """Each ranked line, split into its calendar turn periods exactly as the weighted readers split theirs."""
-    if not any(map(asks_for_ranked_turns, data['policies'])):
+    policies = data['policies']
+    cached = data.get('_has_ranked_turns')
+    if cached is not None and cached[0] is policies:
+        if not cached[1]:
+            return []
+    elif not any(map(asks_for_ranked_turns, policies)):
         return []  # every check asks: a rota with no ranked line pays one pass over its lines
     return [policy for group in goal_groups(data, ranked=True) for policy in group]
 

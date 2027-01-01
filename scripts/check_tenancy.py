@@ -15,6 +15,22 @@ from apps.api.models import Base
 from packages.contracts import tenancy as t
 from packages.contracts.schemas import JobInput
 
+PLATFORM_PERSON_LINK = ("identities", "person_id")
+TENANT_KEYS = {"workspace_id"}
+# Mutable containers: an empty builtin, or any of these library types, kept beyond one call is a store.
+COLLECTIONS = {f"collections.{n}" for n in ("OrderedDict", "defaultdict", "Counter", "deque", "ChainMap")} | {
+    f"weakref.{n}" for n in ("WeakKeyDictionary", "WeakValueDictionary", "WeakSet")}
+CACHE_WRAPPERS = {"functools.cache", "functools.lru_cache"}
+FILE_COPIES = {f"shutil.{n}" for n in ("copy", "copy2", "copyfile", "copytree", "move")}
+LOG_FILES = {"logging.FileHandler", "logging.basicConfig"} | {
+    f"logging.handlers.{n}" for n in ("RotatingFileHandler", "TimedRotatingFileHandler", "WatchedFileHandler")}
+APPS = {"fastapi.FastAPI", "starlette.applications.Starlette"}
+EMBEDDED_DATABASES = {"sqlite3.connect", "shelve.open"}
+# Openers whose mode argument (second, default read) decides whether they write.
+MODE_OPENERS = {"open", "fdopen", "zipfile.ZipFile", "tarfile.open", "tarfile.TarFile", "gzip.open", "bz2.open",
+                "lzma.open", "dbm.open"}
+WRITE_MODE = re.compile(r"[rtb]*[waxcn+][rwaxtbcn+]*(?:[:|]\w*)?")
+
 
 def exact(label, found, declared):
     found, declared = set(found), set(declared)
@@ -64,8 +80,20 @@ def check_tables(tables, declarations):
                 raise ValueError(f"{name}.{key}: nullable ownership path")
             follow(parent, (*chain, name))
 
+    def platform_links(name, table):
+        """Platform rows never point into a tenant; a sign-in identity may name its person, and nothing else."""
+        for column in table.c:
+            targets = {fk.target_fullname for fk in column.foreign_keys
+                       if declarations[fk.target_fullname.split(".")[0]].owner.kind != "platform"}
+            if (name, column.name, targets) == (*PLATFORM_PERSON_LINK, {"people.id"}) and column.nullable:
+                continue
+            if targets or column.name in TENANT_KEYS:
+                raise ValueError(f"{name}.{column.name}: platform table links to tenant data {sorted(targets)}")
+
     for name, table in tables.items():
         follow(name, ())
+        if declarations[name].owner.kind == "platform":
+            platform_links(name, table)
         exact(f"{name} stored formats", (c.name for c in table.c if isinstance(c.type, (JSON, LargeBinary))),
               declarations[name].stored.split())
         secret_columns = declarations[name].secret_columns
@@ -134,30 +162,158 @@ def mapping(value):
                 symbol(value) == "dict" and not (value.args or value.keywords)))
 
 
-def module_storage(tree):
-    """Process-wide mappings, memoized functions and named format contracts."""
-    for node in tree.body:
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            if any(symbol(d) in {"cache", "lru_cache"} for d in node.decorator_list):
-                yield t.CACHES, node.name
-        if not isinstance(node, (ast.Assign, ast.AnnAssign)):
+def imports(tree):
+    """Local name -> imported dotted name, so renamed helpers and modules resolve."""
+    names = {}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                root = alias.name.partition(".")[0]
+                names[alias.asname or root] = alias.name if alias.asname else root
+        elif isinstance(node, ast.ImportFrom) and node.module and not node.level:
+            for alias in node.names:
+                names[alias.asname or alias.name] = f"{node.module}.{alias.name}"
+    return names
+
+
+def resolves(node, names, wanted, bare=False):
+    """The callee is one of `wanted` through imports, or, with `bare`, by its own name when that is not imported."""
+    if bare and isinstance(node, ast.Name) and node.id not in names:
+        return any(w.rpartition(".")[2] == node.id for w in wanted)
+    dotted = ast.unparse(node).split(".") if isinstance(node, (ast.Name, ast.Attribute)) else []
+    return bool(dotted) and ".".join([names.get(dotted[0], dotted[0]), *dotted[1:]]) in wanted
+
+
+def memo(node, names):
+    """A functools cache, called directly, as a decorator or as a decorator factory."""
+    return (symbol(node) in {"cache", "lru_cache"} or resolves(node, names, CACHE_WRAPPERS, bare=True)
+            or isinstance(node, ast.Call) and memo(node.func, names))
+
+
+def store(value, names):
+    """A value that keeps entries: an empty builtin container, a collections or weakref container, or a memo."""
+    if isinstance(value, ast.Dict):
+        return not value.keys
+    if isinstance(value, ast.List):
+        return not value.elts
+    if not isinstance(value, ast.Call):
+        return False
+    if isinstance(value.func, ast.Name) and value.func.id in {"dict", "list", "set"} and value.func.id not in names:
+        return not (value.args or value.keywords)
+    return mapping(value) or resolves(value.func, names, COLLECTIONS, bare=True) or memo(value, names)
+
+
+def pairs(target, value):
+    """(target, value) for each assigned target; None when an unpacked value is unknown. Split text is text."""
+    if isinstance(target, ast.Starred):
+        target = target.value
+    if not isinstance(target, (ast.Tuple, ast.List)):
+        yield target, value
+    elif (isinstance(value, (ast.Tuple, ast.List)) and len(value.elts) == len(target.elts)
+          and not any(isinstance(e, ast.Starred) for e in [*target.elts, *value.elts])):
+        for item, part in zip(target.elts, value.elts, strict=True):
+            yield from pairs(item, part)
+    elif not (isinstance(value, ast.Call) and symbol(value) in {
+            "partition", "rpartition", "split", "rsplit", "range"}):
+        for item in target.elts:
+            yield from pairs(item, None)
+
+
+def assignments(node):
+    if isinstance(node, ast.Assign):
+        for target in node.targets:
+            yield from pairs(target, node.value)
+    elif isinstance(node, ast.AnnAssign) and node.value is not None:
+        yield from pairs(node.target, node.value)
+
+
+def statements(body):
+    """One scope's statements, including those in conditional, loop, try, with and match blocks."""
+    for node in body:
+        yield node
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
             continue
-        targets = node.targets if isinstance(node, ast.Assign) else [node.target]
-        for target in targets:
-            pairs = [(target, node.value)]
-            if isinstance(target, ast.Tuple) and isinstance(node.value, ast.Tuple):
-                pairs = zip(target.elts, node.value.elts, strict=True)
-            for item, value in pairs:
-                if not isinstance(item, ast.Name):
-                    continue
-                name = item.id
-                if name == "JOB_KIND" or name.endswith("_JOB_KIND"):
-                    yield t.JOB_PAYLOADS, literal(value)
-                elif re.search(r"(?:^|_)(?:FORMATS?|SCHEMA_VERSION|MANIFEST_VERSION|EVIDENCE_VERSION)$", name):
-                    yield t.FORMATS_BY_WRITER, name
-                elif (mapping(value) or symbol(value) in {"cache", "lru_cache"}
-                      or name.upper().endswith(("_CACHE", "CACHE_NAMESPACE", "CACHE_NAMESPACES"))):
-                    yield t.CACHES, name
+        for field in ("body", "orelse", "finalbody"):
+            yield from statements(getattr(node, field, ()))
+        for clause in [*getattr(node, "handlers", ()), *getattr(node, "cases", ())]:
+            yield from statements(clause.body)
+
+
+def own(function):
+    """Nodes of one function, without the functions and classes nested in it."""
+    pending = list(ast.iter_child_nodes(function))
+    while pending:
+        node = pending.pop()
+        yield node
+        if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.ClassDef)):
+            pending.extend(ast.iter_child_nodes(node))
+
+
+def functions_in(node):
+    return [f for f in ast.walk(node) if isinstance(f, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda))
+            and f is not node]
+
+
+def factory(function, names):
+    return function.name == "create_app" or any(
+        isinstance(c, ast.Call) and resolves(c.func, names, APPS) for c in ast.walk(function))
+
+
+def factory_storage(function, names):
+    """Values an app factory makes once and its nested functions close over, so they live as long as the app.
+    A nested function's own locals are made afresh by each call."""
+    kept = {n.id for inner in functions_in(function) for n in ast.walk(inner)
+            if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load)}
+    for node in own(function):
+        for target, value in assignments(node):
+            if isinstance(target, ast.Name) and target.id in kept and store(value, names):
+                yield t.CACHES, target.id
+
+
+def scope_storage(body, names, prefix=""):
+    """Module and class attributes: mappings, collections, memoized functions and named format contracts."""
+    module = not prefix
+    for node in statements(body):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            if any(memo(d, names) for d in node.decorator_list):
+                yield t.CACHES, prefix + node.name
+            if factory(node, names):
+                yield from factory_storage(node, names)
+        elif isinstance(node, ast.ClassDef):
+            yield from scope_storage(node.body, names, f"{prefix}{node.name}.")
+        elif (not module and isinstance(node, ast.AnnAssign)
+              and "ClassVar" not in ast.unparse(node.annotation)):
+            continue  # a field default, copied into each instance
+        for item, value in assignments(node):
+            if not isinstance(item, ast.Name):
+                continue
+            name = item.id
+            if value is None:
+                raise ValueError(f"dynamic registration: unpacked {ast.unparse(node.value)}")
+            if module and (name == "JOB_KIND" or name.endswith("_JOB_KIND")):
+                yield t.JOB_PAYLOADS, literal(value)
+            elif module and re.search(r"(?:^|_)(?:FORMATS?|SCHEMA_VERSION|MANIFEST_VERSION|EVIDENCE_VERSION)$", name):
+                yield t.FORMATS_BY_WRITER, name
+            elif store(value, names) or module and name.upper().endswith(
+                    ("_CACHE", "CACHE_NAMESPACE", "CACHE_NAMESPACES")):
+                yield t.CACHES, prefix + name
+
+
+def module_storage(tree, names):
+    """Process-wide storage: module and class attributes, globals set in functions and app state."""
+    yield from scope_storage(tree.body, names)
+    for function in functions_in(tree):
+        shared = {n for g in ast.walk(function) if isinstance(g, ast.Global) for n in g.names}
+        for node in own(function) if shared else ():
+            for item, value in assignments(node):
+                if isinstance(item, ast.Name) and item.id in shared and value is not None and store(value, names):
+                    yield t.CACHES, item.id
+    for node in ast.walk(tree):
+        for item, value in assignments(node) if isinstance(node, (ast.Assign, ast.AnnAssign)) else ():
+            holder = getattr(item, "value", None)
+            if (isinstance(item, ast.Attribute) and isinstance(holder, ast.Attribute) and holder.attr == "state"
+                    and symbol(holder.value) == "app" and value is not None and store(value, names)):
+                yield t.CACHES, f"app.state.{item.attr}"
 
 
 def module_name(path):
@@ -191,24 +347,49 @@ def job_kinds(call, module, bindings):
     return choices(kind, bindings)
 
 
-def file_writer(call):
-    if symbol(call) in {"write_text", "write_bytes"}:
+def modes(node, bindings):
+    """The text modes a mode argument can take, or None when it is computed from something unknown."""
+    if isinstance(node, ast.Constant) and isinstance(node.value, str):
+        return {node.value}
+    if isinstance(node, ast.IfExp):
+        body, orelse = modes(node.body, bindings), modes(node.orelse, bindings)
+        return None if body is None or orelse is None else body | orelse
+    if isinstance(node, ast.Name) and bindings.get(node.id) is not None:
+        return modes(bindings[node.id], {})
+    return None
+
+
+def file_writer(call, names, bindings):
+    """Calls that create or change a file: writes, archives, copies, embedded databases and log files."""
+    if symbol(call) in {"write_text", "write_bytes"} or resolves(call.func, names, FILE_COPIES):
         return True
     if symbol(call) == "dump":
-        return ast.unparse(call.func) == "json.dump"
-    if symbol(call) not in {"open", "fdopen"}:
+        return ast.unparse(call.func) == "json.dump" or resolves(call.func, names, {"json.dump"})
+    if resolves(call.func, names, LOG_FILES):
+        return symbol(call) != "basicConfig" or argument(call, "filename") is not None
+    if resolves(call.func, names, EMBEDDED_DATABASES):
+        target = argument(call, "database", 0) or argument(call, "filename")
+        return not (isinstance(target, ast.Constant) and target.value == ":memory:")
+    if resolves(call.func, names, {"os.open"}):
+        flags = argument(call, "flags", 1) or ast.Constant(0)
+        flags = {n.attr for n in ast.walk(flags) if isinstance(n, ast.Attribute)}
+        return not flags or bool(flags & {"O_WRONLY", "O_RDWR", "O_CREAT", "O_APPEND", "O_TRUNC"})
+    if not (symbol(call) in {"open", "fdopen"} or resolves(call.func, names, MODE_OPENERS, bare=True)):
         return False
-    mode = argument(call, "mode", 1)
+    mode = argument(call, "mode", 1) or argument(call, "flag")
     if isinstance(call.func, ast.Attribute) and len(call.args) == 1 and mode is None:
-        mode = call.args[0]
-    return isinstance(mode, ast.Constant) and re.fullmatch(r"[rwaxtb+]*[wax+][rwaxtb+]*", str(mode.value))
+        mode = call.args[0] if modes(call.args[0], bindings) else None  # path.open("w")
+    if mode is None:
+        return False
+    found = modes(mode, bindings)
+    return found is None or any(WRITE_MODE.fullmatch(m) for m in found)
 
 
 def check_python(path, source):
     tree = ast.parse(source, filename=str(path))
     module = module_name(path)
-    found = set()
-    for inventory, name in module_storage(tree):
+    found, names = set(), imports(tree)
+    for inventory, name in module_storage(tree, names):
         key = name if inventory is t.JOB_PAYLOADS else f"{module}:{name}"
         registered(inventory, key, found)
 
@@ -256,7 +437,7 @@ def check_python(path, source):
         if (name == "setdefault" and isinstance(call.func, ast.Attribute) and symbol(call.func.value) == "info"
                 and len(call.args) > 1 and (isinstance(call.args[1], ast.Dict) or mapping(call.args[1]))):
             registered(t.CACHES, "session:" + literal(call.args[0]), found)
-        if file_writer(call):
+        if file_writer(call, names, bindings):
             _, writer = max(((f.lineno, f.name) for f in functions if f.lineno <= call.lineno <= f.end_lineno),
                             default=(0, "module"))
             registered(t.FORMATS_BY_WRITER, f"{module}:{writer}:{name}", found)

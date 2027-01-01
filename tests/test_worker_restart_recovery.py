@@ -73,22 +73,32 @@ def test_startup_recovers_only_owned_jobs_immediately_and_fences_previous_attemp
 
 
 def test_main_recovers_owned_work_once_per_successful_start(monkeypatch):
+    from apps.api.services import bulk_jobs, organisation_closure
+
     monkeypatch.setenv('ROTA_ENV', 'test')
     monkeypatch.setenv('ROTA_SOLVER_WORKERS', '1')
     monkeypatch.setattr('sys.argv', ['worker'])
     monkeypatch.setattr(worker, 'configure_logging', lambda: None)
     monkeypatch.setattr(worker, 'make_engine', lambda *a, **k: object())
     monkeypatch.setattr('apps.worker.score_check.run_loop', lambda *args: None)
-    calls = []
+    calls, maintenance = [], []
 
     def run(_engine, **kwargs):
         calls.append(kwargs)
-        if len(calls) == 2:
-            raise SystemExit
+        assert len(calls) <= 3
+        return True
+
+    def bulk(_engine, _settings, _worker_id, *, stop):
+        maintenance.append(('bulk', len(calls)))
+        if len(calls) == 3:
+            stop.ask()
+        return True
 
     monkeypatch.setattr(worker, 'process_one', run)
+    monkeypatch.setattr(bulk_jobs, 'process_one', bulk)
+    monkeypatch.setattr(organisation_closure, 'purge_due', lambda _engine: maintenance.append(('closure', len(calls))))
     monkeypatch.setattr(worker.time, 'sleep', lambda _seconds: None)
-    with pytest.raises(SystemExit):
-        worker.main()
-    assert [call['recover_owned'] for call in calls] == [True, False]
-    assert [call['solver_workers'] for call in calls] == [1, 1]
+    worker.main()
+    assert [call['recover_owned'] for call in calls] == [True, False, False]
+    assert [call['solver_workers'] for call in calls] == [1, 1, 1]
+    assert maintenance == [('bulk', 2), ('closure', 2), ('bulk', 3)]

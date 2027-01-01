@@ -36,6 +36,7 @@ def apply(db, identity, department, commands, correlation_id, settings):
     from apps.api.auth import Actor
     from apps.api.commands import dispatch, command_roles
     from apps.api.serialization import json_value
+    from apps.api.services.audit_log import event_action, record_event
     from apps.api.snapshots import snapshot_hash
     from packages.contracts import schemas as s
 
@@ -56,10 +57,11 @@ def apply(db, identity, department, commands, correlation_id, settings):
         db.add(m.CommandReceipt(id=receipt_id, department_id=department.id, actor_id=identity.id,
                                 command_kind=command.kind, required_roles=roles, key="maintenance-" + uuid.uuid4().hex,
                                 payload_hash=snapshot_hash(canonical), result=result))
-        db.add(m.AuditEvent(department_id=department.id, actor_id=identity.id, action=command.kind,
-                            target_id=command.target_id, reason=str(command.payload.get("reason", command.kind))[:500],
-                            detail={"receipt_id": receipt_id, "payload_fields": sorted(command.payload), "maintenance": True},
-                            correlation_id=correlation_id))
+        # Keep host evidence minimal: the HTTP command writer also snapshots subject labels and values.
+        fields = sorted(command.payload.keys() - {"token", "secret_key", "api_key"})
+        record_event(db, actor, event_action(command.kind, result), target_id=command.target_id,
+                     reason=str(command.payload.get("reason", command.kind))[:500], correlation_id=correlation_id,
+                     detail={"receipt_id": receipt_id, "payload_fields": fields, "maintenance": True})
         live.announce(db, department.id, command.kind, command.payload, result, target_id=command.target_id)
         db.flush()
         link = db.info.pop("one_time_link", None)  # returned once, never stored (see apps/api/commands.py)

@@ -712,6 +712,12 @@ def test_maintenance_batch_keeps_direct_dispatch_and_single_attempt(h, monkeypat
     assert connected["connected"] and tested["last_test_ok"]
     assert tested["revision"] == connected["revision"] + 1
     assert len(calls) == 2 and attempts == [1]
+    with transaction(h.app.state.engine) as session:
+        audit = session.scalars(select(m.AuditEvent).where(
+            m.AuditEvent.correlation_id == "synthetic-maintenance", m.AuditEvent.action == "integration.github.connect")).one()
+        assert audit.detail == {"receipt_id": connected["receipt_id"], "maintenance": True, "payload_fields": ["repo"]}
+        assert audit.reason == "integration.github.connect"
+        assert TOKEN not in json.dumps(session.get(m.CommandReceipt, connected["receipt_id"]).result)
 
 
 @pytest.mark.parametrize("envelope,code", [

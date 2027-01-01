@@ -24,13 +24,22 @@ def rota(people=1, days=2, rules=()):
 
 def rotation_grant(data, mode='any', start='2027-06-14', end='2027-06-18'):
     data['eligibilities'] = []
+    # Keep the parent records valid across every duty so only the placement changes at start/end.
+    term = {'department_id': DEPARTMENT, 'starts_on': '2027-06-01', 'ends_on': '2027-07-01', 'active': True}
+    programme, cohort, kind = uid('programme'), uid('cohort'), uid('rotation')
+    data['programmes'][programme] = {**term, 'id': programme}
+    data['cohorts'][cohort] = {**term, 'id': cohort, 'programme_id': programme}
+    data['rotation_types'][kind] = {**term, 'id': kind}
+    data['programme_memberships'] = [
+        {**term, 'id': uid(f'enrolment-{pid}'), 'person_id': pid, 'programme_id': programme}
+        for pid in data['people']]
     data['rotations'] = [
-        {'id': uid(f'rotation-{pid}'), 'person_id': pid, 'cohort_id': uid('cohort'),
-         'rotation_type_id': uid('rotation'), 'department_available': True,
+        {'id': uid(f'rotation-{pid}'), 'department_id': DEPARTMENT, 'person_id': pid, 'cohort_id': cohort,
+         'rotation_type_id': kind, 'department_available': True,
          'starts_on': start, 'ends_on': end}
         for pid in data['people']]
     data['rotation_type_service_grants'] = [
-        {'id': uid('grant'), 'department_id': DEPARTMENT, 'rotation_type_id': uid('rotation'),
+        {'id': uid('grant'), 'department_id': DEPARTMENT, 'rotation_type_id': kind, 'programme_id': programme,
          'service_id': CLINIC, 'duty_mode': mode, 'duty_type_ids': [uid('night')]}]
 
 
@@ -101,6 +110,21 @@ def test_department_rotation_grants_follow_start_even_across_midnight(monkeypatc
     assert validation.record_completeness_issues(data, [eligible]) == []
     [issue] = check_both_orders(monkeypatch, data)
     assert (issue['code'], issue['effective_state_counts']) == ('ELIGIBILITY_MISSING', {'missing': 1})
+
+
+@pytest.mark.parametrize('membership', ['missing', 'expired'])
+def test_programme_grant_requires_membership_throughout_duty(monkeypatch, membership):
+    data = rota()
+    rotation_grant(data)
+    if membership == 'missing':
+        data['programme_memberships'].clear()
+    else:
+        # The first night starts before expiry but finishes after it.
+        data['programme_memberships'][0]['ends_on'] = '2027-06-15'
+    [issue] = check_both_orders(monkeypatch, data)
+    assert (issue['code'], issue['service_id']) == ('ELIGIBILITY_MISSING', CLINIC)
+    for duty in data['shifts']:
+        assert validation.record_completeness_issues(data, [duty]) == [issue]
 
 
 @pytest.mark.parametrize('grant', ['absent', 'unrelated', 'away', 'legacy', 'any'])

@@ -3018,10 +3018,23 @@ export const SHORT_REST='Short break before this session. No rule blocks it, but
 /** Their hours with this session, as the server counted them. */
 export const hourFacts=(c:Row):string[]=>[`${c.week_hours} h this week`,`${c.rota_hours} h this rota`];
 export const NOT_ALONE='Does not close the gap alone';
+function benchRequest(data:WorkspaceData,shift:string,replace=''){
+  const {workspace:w,current_fingerprint}=data;
+  const body={workspace_id:w.id,shift_id:shift,expected_revision:w.revision,...(replace?{replace_assignment_id:replace}:{})};
+  const stamp=JSON.stringify([body,w.content_revision,current_fingerprint,data.current_input_revision,data.current_availability_revision]);
+  return {key:`${w.id}:${w.revision}:${shift}:${replace}:`,body:()=>body,stamp};
+}
+/** Only an ordinary click that would choose an actual open place. The whole grid still decides on replay. */
+export function prepareBenchFill(data:WorkspaceData,shift:string,e:MouseEvent){
+  if(addsToSelection(e)||!data.current_fingerprint||data.inputs_behind||!openPlaces(coverOf(data).get(shift)))return;
+  const {key,body,stamp}=benchRequest(data,shift),{workspace_id,expected_revision}=body(),fingerprint=data.current_fingerprint;
+  return asks.prepare('bench',key,body,stamp,r=>r.workspace_id===workspace_id&&r.workspace_revision===expected_revision&&
+    r.shift_id===shift&&!r.replace_assignment_id&&r.source_fingerprint===fingerprint);
+}
 /** The new Schedule's people panel (wb_bench.ts): the same ask, save and refusals as the session panel, for one place. */
-export function benchFill(hooks:WeekHooks,w:Row,shift:Row,replace='',leaver=''){
-  const key=`${w.id}:${w.revision}:${shift.id}:${replace}:`;
-  const held=asks.held('bench',key,()=>({workspace_id:w.id,shift_id:shift.id,expected_revision:w.revision,...(replace?{replace_assignment_id:replace}:{})}));
+export function benchFill(hooks:WeekHooks,data:WorkspaceData,shift:Row,replace='',leaver=''){
+  const {key,body,stamp}=benchRequest(data,shift.id,replace),w=data.workspace;
+  const held=asks.held('bench',key,body,'',stamp);
   return {held,forget:()=>asks.forget(key),
     /** What the save says once saved; null after a refusal, which is said, and the rota read again when it moved on. */
     assign:async(candidate:Row,result:Row):Promise<Saved|null>=>{

@@ -118,3 +118,125 @@ calls[1].reject(Object.assign(new Error('gone'),{code:'ISSUE_GONE'}));
 await Promise.resolve();assert.equal(calls.length,3);assert.equal(calls[2].body.finding_key,'');
 calls[2].resolve(result);assert.equal((await active.final).issue_gone,true);
 """)
+
+
+def test_bench_replay_joins_one_private_check_with_its_early_pages(client_modules):
+    check(client_modules, """
+const prepared=asks.prepare('bench',key,body,'inputs',r=>r.source_fingerprint==='fp');
+assert.equal(asks.has(key),false,'not available to a panel before replay');
+calls[0].o.onPage({...result,provisional_page:true});
+let bench;
+prepared.replay(()=>{bench=asks.held('bench',key,body,'','inputs');});
+prepared.release();
+assert.equal(calls.length,1);
+assert.equal(stopped(),false);
+assert.equal(bench.page.provisional_page,true);
+assert.deepEqual(bench.page.candidates,result.candidates);
+let people=[];
+bench.on.add(page=>people.push(...page.candidates.map(c=>c.person_id)));
+calls[0].o.onPage({...result,candidates:[{person_id:'p2'}]});
+assert.deepEqual(people,['p1','p2']);
+assert.equal(asks.held('bench',key,body,'','inputs'),bench);
+calls[0].resolve(result);
+assert.deepEqual(await bench.final,result);
+assert.equal(bench.page,null,'a settled check no longer offers its provisional order');
+""")
+
+
+def test_abandoned_prestart_releases_only_its_own_token_even_after_a_late_post(client_modules):
+    check(client_modules, """
+const posts=[],released=[],waits=[];
+const local=candidates.askRegistry((b,o)=>candidates.askCandidates(b,{
+  post:()=>{const d=deferred();posts.push(d);return d.p;},
+  wait:(job,x)=>{const d=deferred();waits.push({...d,x});return d.p;},
+  release:(job,token)=>released.push(token)
+},o));
+const queued=consumer_token=>({job:{id:'shared'},consumer_token});
+const late=local.prepare('bench',key,body,'old',()=>true);
+const next=local.prepare('bench',key,body,'now',()=>true);
+late.release();
+const panel=local.held('panel',key,body);
+posts[0].resolve(queued('late'));
+posts[1].resolve(queued('current'));
+posts[2].resolve(queued('panel'));
+await Promise.resolve();
+assert.deepEqual(released,['late']);
+assert.equal(waits.length,2);
+next.release();next.release();
+assert.deepEqual(released,['late','current']);
+assert.equal(waits[0].x.stop(),true);
+assert.equal(waits[1].x.stop(),false);
+waits[0].resolve(null);
+waits[1].resolve({status:'succeeded',result});
+assert.deepEqual(await panel.final,{...result,provisional_page:false});
+assert.deepEqual(released,['late','current']);
+""")
+
+
+def test_bench_requires_current_inputs_and_rejects_stale_answers(client_modules):
+    check(client_modules, """
+const early=asks.prepare('bench',key,body,'before',()=>true);
+let bench;
+early.replay(()=>{bench=asks.held('bench',key,body,'','after');});
+early.release();
+assert.equal(calls.length,2);
+assert.equal(stopped(0),true);
+calls[0].reject(new Error('displaced'));
+calls[1].resolve(result);assert.deepEqual(await bench.final,result);
+stop('bench');
+const wrong=asks.prepare('bench',key,body,'after',r=>r.source_fingerprint==='after');
+calls[2].o.onPage(result);
+wrong.replay(()=>{bench=asks.held('bench',key,body,'','after');});
+assert.equal(bench.page,null);
+calls[2].resolve(result);
+await assert.rejects(bench.final,{code:'STALE_INPUTS'});
+assert.equal(calls.length,3);
+""")
+
+
+def test_session_reset_and_failed_wait_release_a_prestart(client_modules):
+    check(client_modules, """
+const released=[];
+asks.prepare('bench',key,body,'inputs',()=>true);
+calls[0].o.held(()=>released.push('old'));
+api.clearSessionState();
+assert.equal(stopped(0),true);
+calls[0].reject(new Error('left'));
+const local=candidates.askRegistry((b,o)=>candidates.askCandidates(b,{
+  post:async()=>({job:{id:'job'},consumer_token:'failed'}),
+  wait:async()=>{throw new Error('unavailable');},
+  release:(job,token)=>released.push(token)
+},o));
+const prepared=local.prepare('bench',key,body,'inputs',()=>true);
+let bench;
+prepared.replay(()=>{bench=local.held('bench',key,body,'','inputs');});
+await assert.rejects(bench.final,/unavailable/);
+local.stop('bench');
+assert.deepEqual(released,['old','failed']);
+""")
+
+
+def test_bench_replay_does_not_take_a_panel_token_or_mix_its_pages(client_modules):
+    check(client_modules, """
+const panel=hold('panel');
+const early=asks.prepare('bench',key,body,'current',()=>true);
+const released=[];
+calls[0].o.held(()=>released.push('panel'));
+calls[1].o.held(()=>released.push('bench'));
+calls[1].o.onPage(result);
+assert.equal(panel.page,null);
+let bench;
+early.replay(()=>{bench=asks.held('bench',key,body,'','current');});
+early.release();
+assert.equal(calls.length,2);
+assert.deepEqual(bench.page.candidates,result.candidates);
+assert.deepEqual(released,[]);
+api.leavePage();
+assert.equal(stopped(1),true);
+assert.equal(stopped(0),false);
+assert.deepEqual(released,['bench']);
+calls[1].resolve(result);
+await assert.rejects(bench.final,{code:'STOPPED'});
+calls[0].resolve(result);
+assert.deepEqual(await panel.final,result);
+""")

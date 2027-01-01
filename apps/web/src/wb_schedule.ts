@@ -5,6 +5,7 @@ import {nameByShown,el,plural} from './dom.js';
 import {onSessionReset} from './api.js';
 import {collapsed,weekView,type GridLook} from './planner_week.js';
 import {benchView,choosePlace,patchPeopleBench,peopleBench} from './wb_bench.js';
+export {prepareGap} from './wb_bench.js';
 import {band,HEAD_ICON,hourIcon,iconTile,summaryNodes} from './wb_grid.js';
 import {STATUS_FILTERS,wbDim} from './wb_dims.js';
 import {PageView,type PageState} from './wb_page.js';

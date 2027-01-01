@@ -603,7 +603,8 @@ const WHOLE_KINDS=['pchip','gap','role-gap','empty','closed','others','sd-greych
 /** Said when the control pressed on the window is gone from the rota drawn whole (someone's edit meanwhile). */
 const WHOLE_GONE:Record<string,string>={'data-assignment':'This duty is no longer in the rota.','data-session':'This session is no longer in the rota.',
   'data-shift':'This session is no longer in the rota.'};
-function onWholeUse(view:HTMLElement,at:string,uses:string,load:(pressed:HTMLButtonElement|null,replay?:()=>void,write?:boolean,onDisplaced?:()=>void)=>Promise<boolean>){
+function onWholeUse(view:HTMLElement,at:string,uses:string,load:(pressed:HTMLButtonElement|null,replay?:()=>void,write?:boolean,onDisplaced?:()=>void)=>Promise<boolean>,
+    prepare?:(hit:HTMLElement,e:MouseEvent)=>{release:()=>void;replay:(send:()=>void)=>void}|undefined){
   let waiting:{hit:Element;write:boolean}|null=null;  // the control whose press waits for the whole rota
   const use=(e:Event)=>{const t=e.target instanceof Element?e.target:null;
     // Buttons produce a click; a non-button rule target handles Enter itself.
@@ -616,7 +617,7 @@ function onWholeUse(view:HTMLElement,at:string,uses:string,load:(pressed:HTMLBut
     // The whole rota loading: for a press here (waiting) or a Rota tools choice (readWhole marks the page it loads for).
     const write=e.type==='dragstart'||hit.matches(WHOLE_WRITES);
     if((write||waiting?.write)&&(waiting||view.hasAttribute('data-whole-loading'))){void load(own,undefined,write);return;}
-    waiting={hit,write};
+    const choice=waiting={hit,write};
     // Found again by what it names, else by its place among controls of the same key (focusSpot). Taken before the busy
     // label replaces its text.
     const target=hit.matches('.wk-check-hit')?hit.querySelector<HTMLElement>('.wk-check')||hit:hit;
@@ -631,6 +632,7 @@ function onWholeUse(view:HTMLElement,at:string,uses:string,load:(pressed:HTMLBut
     const chipMenu=!!t!.closest('.pchip-more');
     // A control of its own inside the item (a chip's ⋯) is replayed on that control, found again by its place and name.
     const inner=pressed&&pressed!==hit&&hit.contains(pressed)?{nth:[...hit.querySelectorAll('button')].indexOf(pressed),label:pressed.getAttribute('aria-label')}:null;
+    let ahead:ReturnType<NonNullable<typeof prepare>>;
     const replay=()=>{const root=document.querySelector<HTMLElement>(at),item=root?refind(root):null,
       own=item&&inner?item.querySelectorAll<HTMLElement>('button')[inner.nth]:null,n=own&&own.getAttribute('aria-label')===inner!.label?own:inner?null:item;
       if(!n){notify(WHOLE_GONE[attr||'']||'This item is no longer in the rota.','info');return;}  // never a silent no-op
@@ -639,7 +641,8 @@ function onWholeUse(view:HTMLElement,at:string,uses:string,load:(pressed:HTMLBut
       if(e.type==='click'){afterWired(n,()=>{if(!n.isConnected)return;
         n.focus({preventScroll:true});
         const at=chipMenu?n.querySelector('.pchip-more'):n;
-        if(at)at.dispatchEvent(new MouseEvent('click',{bubbles:true,cancelable:true,button:m.button,...keys}));});return;}
+        const send=()=>at?.dispatchEvent(new MouseEvent('click',{bubbles:true,cancelable:true,button:m.button,...keys}));
+        if(ahead)ahead.replay(send);else send();});return;}
       const send=()=>{if(!n.isConnected)return;
         n.focus({preventScroll:true});
         if(e.type==='dragstart'){notify('Whole rota loaded · drag again','info');return;}
@@ -648,8 +651,11 @@ function onWholeUse(view:HTMLElement,at:string,uses:string,load:(pressed:HTMLBut
         n.dispatchEvent(e instanceof KeyboardEvent?new KeyboardEvent(e.type,{key:e.key,code:e.code,bubbles:true,cancelable:true,...keys})
           :new MouseEvent(e.type,{bubbles:true,cancelable:true,clientX:r.left,clientY:r.bottom,button:m.button,...keys}));};
       if(ruleEnter)afterWired(n,send);else send();};
-    const clear=()=>{if(waiting?.hit===hit)waiting=null;};
-    void load(own,replay,write,clear).finally(clear);};
+    const clear=()=>{if(waiting===choice)waiting=null;ahead?.release();ahead=undefined;};
+    const ordinary=e.type==='click'&&e instanceof MouseEvent&&own===hit&&!own.disabled&&!inner&&!chipMenu;
+    // load rejects a choice synchronously via clear when a write already owns the read.
+    void load(own,replay,write,clear).finally(clear);
+    if(ordinary&&waiting===choice)ahead=prepare?.(hit,e);};
   for(const type of ['click','dblclick','contextmenu','dragstart','keydown'])view.addEventListener(type,use,true);
 }
 /** Runs `go` once a selectable rule mark (data-rk-pin) is wired (rk-pinnable, a frame after the draw); anything else at
@@ -6446,7 +6452,18 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
   viewPanel.toggleAttribute('data-live-unavailable',!!liveUnavailable);
   if(!w&&!failed&&schedView!=='year')viewPanel.dataset.published=publishedNow();
   target.append(viewPanel);
-  if(windowDraft){plannerTargets=null;onWholeUse(viewPanel,'#schedule-view',WHOLE_USE,loadWhole);
+  if(windowDraft){plannerTargets=null;
+    onWholeUse(viewPanel,'#schedule-view',WHOLE_USE,loadWhole,editing&&wb&&schedView==='week'?(hit,e)=>{
+      const d=draftData!;
+      if(mySerial!==renderSerial||workspaceId!==d.workspace.id||proposal||savingNow()||behindKnown(d)||inputsMoved(d))return;
+      const ahead=wb.prepareGap(d,hit,e);if(!ahead)return;
+      const epoch=scheduleEpoch;
+      return {release:ahead.release,replay:send=>{
+        const now=held(d.workspace.id);
+        if(!now||epoch!==scheduleEpoch||now.inputs_behind||inputsMoved(now)||behindKnown(now)||proposal||savingNow())send();
+        else ahead.replay(send);
+      }};
+    }:undefined);
     // The page is built off screen and shown when its render ends (a skeleton that showed stays its 400 ms): a run found
     // before then is acted on once this page is on screen, never dropped as a page no longer shown.
     const d=draftData!;if(draft)void readJobs(d).then(()=>latestRender).then(()=>requestAnimationFrame(()=>{

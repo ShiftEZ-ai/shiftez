@@ -110,7 +110,8 @@ from .request_leave_provenance import effective_status
 # 130: reserved engine tuple for PR #5372 after syncing origin/main.
 # 131: day pairing limits, weekday and slot rotation, conditional quota numbers and stepped supervision cadence.
 # 132: post-midnight hours stay counted on a dated quota line's last night (#4669).
-ENGINE_VERSION = "manual-core-132"
+# 136: recheck weekly hours split by rank, programme or skill changes at midnight (#5398).
+ENGINE_VERSION = "manual-core-136"
 STAFFING_RULE_KINDS = frozenset({'minimum_cover', 'maximum_participants'})
 LEAVE_BUFFER_KINDS = frozenset({'approved_leave', 'recorded_leave'})
 OVER_MAXIMUM = {"MAXIMUM_PARTICIPANTS", "SCOPED_PARTICIPANT_LIMIT"}

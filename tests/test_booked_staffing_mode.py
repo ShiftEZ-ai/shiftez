@@ -371,17 +371,75 @@ def test_lead_order_uses_one_selected_booking_across_windows(rotation_mode, over
     assert _pinned_status(data, overtime, retain) == (cp_model.OPTIMAL if allowed else cp_model.INFEASIBLE)
 
 
+@pytest.mark.parametrize('rotation_mode', ['regular', 'overtime'])
 @pytest.mark.parametrize('overtime', [False, True])
-def test_ordered_lead_must_qualify_even_when_peer_already_covers_minimum(overtime):
-    data = _ordered_night('regular', '23:30')
+@pytest.mark.parametrize('retain', [False, True])
+@pytest.mark.parametrize('end_time', ['00:30', '23:30'])
+def test_ordered_lead_must_qualify_even_when_peer_already_covers_minimum(rotation_mode, overtime, retain, end_time):
+    data = _ordered_night(rotation_mode, end_time)
     data['policies'][0]['definition']['rule']['maximum'] = 2
+    data['shifts'][0]['participants'][0]['overtime'] = overtime if retain else not overtime
     actual = deepcopy(data)
-    actual['shifts'][0]['participants'][0]['overtime'] = overtime
+    first = actual['shifts'][0]
+    [booked] = first['participants']
+    booked['overtime'] = overtime
+    if not retain:
+        booked.pop('override_reason')
+    eligible = overtime != (rotation_mode == 'overtime')
+    assert _pinned_status(data, overtime, retain) == (cp_model.OPTIMAL if eligible else cp_model.INFEASIBLE)
     checked = validation.evaluate(actual)
-    assert checked['valid'] is overtime
-    if not overtime:
-        assert {f['code'] for f in validation.finding_observations(checked)} == {'LEAD_NOT_QUALIFIED'}
-    assert _pinned_status(data, overtime, retain=overtime) == (cp_model.OPTIMAL if overtime else cp_model.INFEASIBLE)
+    marked, peer = leadership.with_qualified_lead_marks(actual, actual['shifts'])
+    assert peer['participants'][0]['team_lead']
+    boundaries = leadership.lead_order_boundaries(actual, first)
+    failures = leadership.nomination_failures(actual, first, booked, boundaries=boundaries)
+    assert (checked['valid'], marked['participants'][0]['team_lead'], not failures) == (eligible,) * 3
+    assert {(f['code'], f['person_id']) for f in validation.finding_observations(checked)} == (
+        set() if eligible else {('LEAD_NOT_QUALIFIED', booked['person_id'])})
+    assert {f['code'] for f in failures} == (set() if eligible else {'LEAD_NOT_QUALIFIED'})
+
+
+@pytest.mark.parametrize('flagged', [False, True])
+@pytest.mark.parametrize('continuity', ['continuous', 'whole_duty'])
+def test_ordered_duty_checks_expiry_at_window_start_in_staffing_trials(continuity, flagged):
+    data = _ordered_night('regular', '00:30')
+    first, peer = data['shifts']
+    data['shifts'] = [first]
+    data['focus_ids'] = [first['id']]
+    data['policies'][0]['definition']['rule'].update(count_scope='duty', continuity=continuity, maximum=2)
+    first['type_snapshot']['definition']['requirements'][0]['maximum'] = 2
+    data['types'][first['assignment_type_id']]['definition']['requirements'][0]['maximum'] = 2
+    [p], [q] = first['participants'], peer['participants']
+    p.update(overtime=False, team_lead=flagged)
+    first['participants'].append(q)
+    assert _pinned_status(data, False, retain=True) == (cp_model.INFEASIBLE if flagged else cp_model.OPTIMAL)
+    boundaries = leadership.lead_order_boundaries(data, first)
+    assert set(leadership.proposed_order_failures(data, first, boundaries)) == {p['person_id']}
+    for skip in (False, True):
+        checked = validation.evaluate({**data, '_skip_lead_diagnostics': skip})
+        assert checked['valid'] is not flagged, skip
+        assert {(f['code'], f['person_id']) for f in validation.finding_observations(checked)} == (
+            {('LEAD_NOT_QUALIFIED', p['person_id'])} if flagged else set())
+
+
+@pytest.mark.parametrize('kind,override', [('approved_leave', False), ('actual_absence', False),
+                                           ('approved_leave', True)])
+def test_ordered_qualified_lead_keeps_mark_during_absence(kind, override):
+    data = _ordered_night('regular', '00:30')
+    first = data['shifts'][0]
+    [p] = first['participants']
+    if not override:
+        p.pop('override_reason')
+    start = '2026-10-02T00:00:00+00:00'
+    data['availability'] = [{'id': _id('absence'), 'person_id': p['person_id'], 'kind': kind,
+                             'start': start, 'end': first['end']}]
+    [group] = leadership.counts(data, first, start, first['end'])['_groups']
+    assert (group['available'], group['scheduled']) == (1 + int(override), 2)
+    marked, _ = leadership.with_qualified_lead_marks(data, data['shifts'])
+    assert marked['participants'][0]['team_lead']
+    findings = list(validation.finding_observations(validation.evaluate(data)))
+    assert {f['code'] for f in findings} == {'UNAVAILABLE', 'LEAD_GAP'}
+    [gap] = [f for f in findings if f['code'] == 'LEAD_GAP']
+    assert gap['detail']['scheduled'] == 2 and gap['detail']['maximum'] == 1
 
 
 @pytest.mark.parametrize('mode', ['regular', 'overtime'])

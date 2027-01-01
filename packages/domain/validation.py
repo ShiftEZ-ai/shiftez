@@ -6025,7 +6025,9 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
                     for participant in shift_participants)
         )
         if simple_full_duty:
-            bounds.update((start, end))
+            # Staffing trials still need the cuts where a different lead tier becomes eligible.
+            if has_lead_shift:
+                bounds.update(leadership.lead_order_boundaries(data, shift, boundary_inputs=boundary_inputs))
         else:
             bounds.update(coverage_boundaries(data, shift, start, end, presence=presence, inputs=boundary_inputs,
                                               restriction_cuts=participant_restriction_cuts, definition=definition))

@@ -325,6 +325,30 @@ console.log(JSON.stringify({outcomes,saved,posts:sent.length}));
                    'saved': [], 'posts': count}
 
 
+@pytest.mark.parametrize('reply', ['ok', 'lost'])
+def test_protected_opening_assignments_can_only_be_reported_for_review(client_modules, reply):
+    got = run_api(client_modules, "const method='opening';" + CLOSURE + f"reply='{reply}';" + r"""
+receipt='committed';revision=8;
+const outcomes=[];
+for(const change of [{fixed:true},{source:'manual'},{source:null},{source:'unknown'}]){
+  for(const action of ['close','reopen','review']){
+    const reasons=action==='review'?[change.fixed?'ASSIGNMENT_FIXED':'SERIES_MODIFIED']:[];
+    const participants=[...row.participants,{...row.participants[0],person_id:'p2',...change}];
+    result={workspace:good.workspace,closed_count:1+Number(action==='close'),reopened_count:Number(action==='reopen'),
+      review_count:Number(action==='review'),opening_impact:[row,{...row,shift_id:'protected',series_id:'other',action,reasons,participants}]};
+    const first=await submit(),checked=await api.settleUnconfirmed();
+    outcomes.push([first,checked.saved,held(),saved.splice(0).map(([,replayed,revision])=>[replayed,revision])]);
+    api.clearSessionState();
+  }
+}
+console.log(JSON.stringify({outcomes,posts:sent.length,reads:read.length}));
+""")
+    blocked = ['SAVE_UNCONFIRMED', 0, 'unconfirmed', []]
+    reviewed = (['saved', 0, None, [[False, 8]]] if reply == 'ok' else
+                ['SAVE_UNCONFIRMED', 1, None, [[True, 8]]])
+    assert got == {'outcomes': [blocked, blocked, reviewed] * 4, 'posts': 12, 'reads': 8 if reply == 'ok' else 12}
+
+
 def test_restored_sessions_get_ids_while_each_protected_date_stays_in_review(client_modules):
     got = run_api(client_modules, "const method='opening';" + CLOSURE + r"""
 opening.until_on='2026-10-06';

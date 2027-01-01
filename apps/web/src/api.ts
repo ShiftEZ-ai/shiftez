@@ -916,10 +916,12 @@ function validOpeningResult(result:Record<string,unknown>,opening:Record<string,
     if(row?.calendar_id!==calendar_id||row.date_set_id!==date_set_id)return false;
     const day=row.occurrence_on;
     if(day!==null&&(!text(day)||!/^\d{4}-\d\d-\d\d$/.test(day)||day<from_on||day>=until_on))return false;
+    // A changed session can contain only unfixed recurring assignments (series_dates._protected).
+    const changed=row.action==='close'||row.action==='reopen';
     if(row.series_id!==null&&!text(row.series_id)||!text(row.start)||!text(row.end)||!(Date.parse(row.start)<Date.parse(row.end))
       ||!Array.isArray(row.reasons)||!row.reasons.every(text)||!Array.isArray(row.participants)
       ||!row.participants.every((p:Record<string,unknown>)=>text(p?.person_id)&&typeof p.fixed==='boolean'
-        &&(p.source===null||typeof p.source==='string')))return false;
+        &&(p.source===null||typeof p.source==='string')&&(!changed||!p.fixed&&p.source==='recurring')))return false;
     if(row.shift_id===null){
       if(row.action!=='review'||!day||!row.series_id)return false;
       const occurrence=day+'|'+row.series_id;

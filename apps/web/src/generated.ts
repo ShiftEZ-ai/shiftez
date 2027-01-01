@@ -762,6 +762,8 @@ export type Benchmark = {
   "gaps_total": number;
   "import_summary": BenchmarkImportSummary | null;
   "fairness_unit"?: string | null;
+  "coverage_basis"?: "assignments_only" | "complete_sessions";
+  "provenance"?: BenchmarkProvenance | null;
 };
 
 export type BenchmarkFairness = {
@@ -770,6 +772,21 @@ export type BenchmarkFairness = {
   "fair_share": number | null;
   "counts": Array<number | null>;
   "within"?: Array<boolean | null>;
+};
+
+export type BenchmarkFindingDetail = {
+  "rule_id"?: string | null;
+  "rule_name": string;
+  "rule_number"?: string | null;
+  "mandatory": boolean;
+  "severity": string;
+  "code": string;
+  "message": string;
+  "date"?: string | null;
+  "session_id"?: string | null;
+  "session_label"?: string | null;
+  "person_ids"?: Array<string>;
+  "person_names"?: Array<string>;
 };
 
 export type BenchmarkGap = {
@@ -790,12 +807,41 @@ export type BenchmarkPart = {
   "value": number | null;
 };
 
+export type BenchmarkProvenance = {
+  "evaluated_at"?: string | null;
+  "baseline_publication_id"?: string | null;
+  "common_inputs_fingerprint"?: string | null;
+  "workspace_fingerprints"?: Array<string>;
+  "input_manifest_tokens"?: Array<string>;
+  "coverage_basis"?: "assignments_only" | "complete_sessions";
+  "assessment_basis": string;
+};
+
 export type BenchmarkRule = {
   "rule_id": string;
   "number": string | null;
   "name": string;
   "mandatory": boolean;
   "counts": Array<number>;
+  "lost_points"?: Array<number | null>;
+};
+
+export type BenchmarkSession = {
+  "session_id": string;
+  "date": string;
+  "start": string;
+  "end": string;
+  "label": string;
+  "duty_type": string;
+  "location"?: string | null;
+  "services"?: Array<string>;
+  "cancelled"?: boolean;
+  "people"?: Array<string>;
+  "person_ids"?: Array<string>;
+  "open_places"?: number;
+  "mandatory_count"?: number;
+  "advisory_count"?: number;
+  "finding_indices"?: Array<number>;
 };
 
 export type BenchmarkSide = {
@@ -818,6 +864,24 @@ export type BenchmarkSide = {
   "time_detail": string;
   "parts": Array<BenchmarkPart>;
   "stability_detail"?: string;
+  "solver_evidence"?: BenchmarkSolverEvidence | null;
+  "score_review_lines"?: Array<ScoreReviewLine>;
+  "finding_details"?: Array<BenchmarkFindingDetail>;
+  "findings_total"?: number;
+  "findings_truncated"?: boolean;
+  "schedule_sessions"?: Array<BenchmarkSession>;
+  "sessions_truncated"?: boolean;
+};
+
+export type BenchmarkSolverEvidence = {
+  "source": "manual" | "auto" | "planner";
+  "status"?: string | null;
+  "weighted_status"?: string | null;
+  "is_optimal"?: boolean | null;
+  "stop_reason"?: string | null;
+  "algorithm_version"?: string | null;
+  "toolchain_fingerprint"?: string | null;
+  "job_id"?: string | null;
 };
 
 export type BillingAccount = {
@@ -1522,9 +1586,10 @@ export type ChangedRule = {
 };
 
 export type CheckItem = {
+  "location_required"?: boolean;
   "id": string;
   "section": "missing" | "unknown" | "unsure" | "cell";
-  "kind": "person" | "duty_code" | "clinic" | "session" | "cell";
+  "kind": "person" | "duty_code" | "clinic" | "location" | "session" | "cell";
   "as_written": string;
   "detail": string;
   "suggested": CheckSuggested | null;
@@ -3515,12 +3580,13 @@ export type ImportDecisionInput = {
   "target_id"?: string | null;
   "location_id"?: string | null;
   "value"?: Record<string, unknown> | null;
-  "reading"?: RotaExtractionAssignment | null;
+  "reading"?: ScoreCheckCellReading | null;
 };
 
 export type ImportMatch = {
+  "location_required"?: boolean;
   "id": string;
-  "kind": "person" | "duty_code" | "clinic";
+  "kind": "person" | "duty_code" | "clinic" | "location";
   "as_written": string;
   "matched": CheckSuggested;
   "confidence": number;
@@ -3574,6 +3640,7 @@ export type ImportSource = {
   "status": "reading" | "ready" | "needs_check" | "failed";
   "unclear_cells": number;
   "error": string | null;
+  "coverage_basis"?: "assignments_only" | "complete_sessions";
 };
 
 export type InputChangeActor = {
@@ -4539,6 +4606,17 @@ export type OrganisationSettingsInput = {
   "reason": string;
 };
 
+export type OrganisationUsage = {
+  "jobs": number;
+  "by_kind_status": Record<string, Record<string, number>>;
+  "retries": number;
+  "queue_seconds": UsageMetric;
+  "preparation_seconds": UsageMetric;
+  "search_seconds": UsageMetric;
+  "period": Record<string, string>;
+  "pagination": Record<string, number | boolean>;
+};
+
 export type OverlapCancelAction = {
   "label": "Cancel this occurrence" | "Cancel the other occurrence";
   "side": "this" | "other";
@@ -5186,6 +5264,9 @@ export type PlanChoiceInput = {
 export type PlanLimitValues = {
   "people"?: number | null;
   "departments"?: number | null;
+  "solver_jobs"?: number | null;
+  "ai_jobs"?: number | null;
+  "api_jobs"?: number | null;
 };
 
 export type PlanTerms = {
@@ -6105,6 +6186,7 @@ export type ReadinessShortfall = {
 };
 
 export type ReadingContext = {
+  "coverage_basis"?: "assignments_only" | "complete_sessions";
   "file_ref": string;
   "cell_ref": string;
 };
@@ -6535,6 +6617,9 @@ export type RotaExtraction = {
   "people"?: Array<RotaExtractionPerson>;
   "duty_codes"?: Array<RotaExtractionDutyCode>;
   "clinics"?: Array<RotaExtractionClinic>;
+  "locations"?: Array<RotaExtractionLocation>;
+  "sessions"?: Array<RotaExtractionSession>;
+  "coverage_basis"?: "assignments_only" | "complete_sessions";
   "assignments"?: Array<RotaExtractionAssignment>;
   "unparsed"?: Array<RotaExtractionUnparsed>;
   "warnings"?: Array<RotaExtractionWarning>;
@@ -6543,6 +6628,7 @@ export type RotaExtraction = {
 export type RotaExtractionAssignment = {
   "person": string;
   "date": string;
+  "end_date"?: string | null;
   "file_ref": string;
   "cell_ref": string;
   "duty_code": string;
@@ -6552,6 +6638,9 @@ export type RotaExtractionAssignment = {
   "session"?: string | null;
   "team_lead"?: boolean;
   "overtime"?: boolean;
+  "session_id"?: string | null;
+  "location"?: string | null;
+  "services"?: Array<string>;
 };
 
 export type RotaExtractionClinic = {
@@ -6585,6 +6674,17 @@ export type RotaExtractionFile = {
   "confidence": number;
   "starts_on"?: string | null;
   "ends_on"?: string | null;
+  "seed_basis"?: string | null;
+  "seed_fingerprint"?: string | null;
+};
+
+export type RotaExtractionLocation = {
+  "as_written": string;
+  "file_ref": string;
+  "cell_refs": Array<string>;
+  "suggested_location_id"?: string | null;
+  "confidence": number;
+  "reason": string;
 };
 
 export type RotaExtractionPerson = {
@@ -6594,6 +6694,20 @@ export type RotaExtractionPerson = {
   "suggested_person_id"?: string | null;
   "confidence": number;
   "reason": string;
+};
+
+export type RotaExtractionSession = {
+  "file_ref": string;
+  "cell_ref": string;
+  "session_id": string;
+  "date": string;
+  "end_date"?: string | null;
+  "start"?: string | null;
+  "end"?: string | null;
+  "duty_code": string;
+  "location"?: string | null;
+  "services"?: Array<string>;
+  "state"?: "scheduled" | "cancelled";
 };
 
 export type RotaExtractionUnparsed = {
@@ -7672,6 +7786,32 @@ export type ScoreCheckBenchmarkRota = {
   "findings": Array<Record<string, unknown>>;
   "time"?: ScoreCheckTime | null;
   "import_gaps"?: ScoreCheckGapCounts | null;
+  "solver_evidence"?: BenchmarkSolverEvidence | null;
+  "score_review_lines"?: Array<ScoreReviewLine>;
+  "finding_details"?: Array<BenchmarkFindingDetail>;
+  "findings_total"?: number;
+  "findings_truncated"?: boolean;
+  "schedule_sessions"?: Array<BenchmarkSession>;
+  "sessions_truncated"?: boolean;
+};
+
+export type ScoreCheckCellReading = {
+  "person"?: string | "";
+  "date": string;
+  "end_date"?: string | null;
+  "file_ref": string;
+  "cell_ref": string;
+  "duty_code": string;
+  "clinic"?: string;
+  "start"?: string | null;
+  "end"?: string | null;
+  "session"?: string | null;
+  "team_lead"?: boolean;
+  "overtime"?: boolean;
+  "session_id"?: string | null;
+  "location"?: string | null;
+  "services"?: Array<string>;
+  "state"?: "scheduled" | "cancelled";
 };
 
 export type ScoreCheckFileResult = {
@@ -7686,9 +7826,10 @@ export type ScoreCheckFileResult = {
 };
 
 export type ScoreCheckGap = {
+  "location_required"?: boolean;
   "id": string;
   "kind": "missing" | "unknown" | "uncertain" | "unreadable";
-  "entity_kind": "person" | "duty_code" | "clinic" | "coverage" | "cell";
+  "entity_kind": "person" | "duty_code" | "clinic" | "location" | "coverage" | "cell";
   "source_id"?: string | null;
   "file_ref"?: string | null;
   "cell_refs"?: Array<string>;
@@ -7737,7 +7878,7 @@ export type ScoreCheckGapDecisionInput = {
   "action": "acknowledge" | "add" | "match" | "exclude" | "confirm" | "resolve";
   "target_id"?: string | null;
   "location_id"?: string | null;
-  "replacement"?: ScoreCheckGapAddPerson | ScoreCheckGapAddService | RotaExtractionAssignment | null;
+  "replacement"?: ScoreCheckGapAddPerson | ScoreCheckGapAddService | ScoreCheckCellReading | null;
   "reason"?: string;
 };
 
@@ -7812,6 +7953,7 @@ export type ScoreImport = {
   "time": ScoreImportTime | null;
   "profile_id": string | null;
   "groups": Array<string>;
+  "coverage_basis"?: "assignments_only" | "complete_sessions";
 };
 
 export type ScoreImportAction = {
@@ -9146,6 +9288,14 @@ export type UndoEdit = {
   "author": string | null;
   "label": string;
   "at": string;
+};
+
+export type UsageMetric = {
+  "measured": number;
+  "missing": number;
+  "estimated": number;
+  "total": number | null;
+  "estimated_total": number | null;
 };
 
 export type ValueLook = {

@@ -468,6 +468,148 @@ def test_frontend_projection_aligns_n_drafts_rules_fairness_gaps_and_preference_
         assert db.scalar(select(func.count()).select_from(m.BenchmarkResult)) == 1
 
 
+def test_schedule_sessions_project_session_fields_and_finding_links(h, cp_sat_engine):
+    source = imported(h)
+    snapshot = h.snapshot(source)
+    shift, = snapshot['shifts']
+    person_ids = [row['person_id'] for row in shift['participants']]
+    services = [snapshot['services'][ident]['name'] for ident in shift['service_ids']]
+    location = snapshot['locations'][shift['location_id']]['name']
+    duty = shift['type_snapshot']['name']
+    single = h.get('auditor', '/api/benchmark?workspace=' + source['id'])
+    side, = single['sides']
+    session, = side['schedule_sessions']
+    assert not side['sessions_truncated']
+    assert session == {'session_id': shift['id'], 'start': shift['start'], 'end': shift['end'],
+        'date': '2026-10-04', 'duty_type': duty, 'location': location, 'services': services,
+        'label': f"{duty} · {', '.join(services)} · {location}", 'cancelled': False,
+        'person_ids': person_ids, 'people': [snapshot['people'][pid]['display_name'] for pid in person_ids],
+        'open_places': 0, 'mandatory_count': 0, 'advisory_count': 0, 'finding_indices': []}
+
+    auto = h.command('coordinator', 'score_check.auto', {'workspace_id': source['id']},
+                     revision=source['revision'])['workspace']
+    report = h.command('coordinator', 'score_check.benchmark', {'workspace_ids': [source['id'], auto['id']]})['benchmark']
+    original, empty = report['frontend']['sides']
+    for projected, rota in zip((original, empty), report['rotas'], strict=True):
+        assert projected['schedule_sessions'] == rota['schedule_sessions']
+        assert not projected['sessions_truncated'] and not rota['sessions_truncated']
+    assert original['schedule_sessions'] == [session]
+    other, = empty['schedule_sessions']
+    gap, = report['frontend']['gaps']
+    assert gap['name'] == session['label'] and gap['open'] == [0, 1]
+    assert other['session_id'] != session['session_id']
+    assert other == {**session, 'session_id': other['session_id'], 'people': [], 'person_ids': [],
+                     'open_places': 1, 'mandatory_count': 1, 'finding_indices': [0]}
+    linked = empty['finding_details'][other['finding_indices'][0]]
+    assert linked['session_id'] == other['session_id'] and linked['code'] == 'COVERAGE_GAP' and linked['mandatory']
+
+
+def test_schedule_sessions_link_all_affected_duties_and_count_beyond_detail_limit(monkeypatch):
+    monkeypatch.setattr(benchmark, 'MAX_FINDING_DETAILS', 2)
+    monkeypatch.setattr(benchmark, 'MAX_SCHEDULE_SESSIONS', 2)
+    duty = {'start': '2026-10-04T23:00:00Z', 'end': '2026-10-05T01:00:00Z', 'type_snapshot': {'name': 'Duty'},
+            'service_ids': [], 'location_id': None, 'participants': []}
+    data = {'organisation': {'timezone': 'Europe/London'}, 'people': {}, 'services': {}, 'locations': {},
+            'focus_ids': ['a', 'b', 'c'], 'shifts': [{**duty, 'id': ident, 'cancelled': ident == 'b'}
+                                                   for ident in ('c', 'b', 'a', '0')]}
+    warning = {'code': 'SYNTHETIC', 'severity': 'warning', 'message': 'Shared', 'shift_id': 'a',
+               'detail': {'affected_shift_ids': ['a', 'b', 'b']}}
+    check = {'findings': [warning, {**warning, 'message': 'One', 'detail': {}},
+                          {**warning, 'severity': 'error', 'message': 'Beyond limit',
+                           'detail': {'derived_findings': [{'shift_id': 'b', 'detail': {}}]}}]}
+    details, truncated, total = benchmark._finding_details(data, check)
+    assert truncated and total == 3
+    assert [row['date'] for row in details] == ['2026-10-05', '2026-10-05']
+    sessions, capped = benchmark._schedule_sessions(data, check, details)
+    assert capped and [row['session_id'] for row in sessions] == ['a', 'b']
+    assert [row['cancelled'] for row in sessions] == [False, True]
+    assert all(row['date'] == '2026-10-05' and row['label'] == 'Duty' for row in sessions)
+    assert [(row['mandatory_count'], row['advisory_count']) for row in sessions] == [(1, 2), (1, 1)]
+    assert [[details[i]['message'] for i in row['finding_indices']] for row in sessions] == [['Shared', 'One'], ['Shared']]
+
+
+def test_schedule_sessions_former_staff_names_are_redacted_in_live_and_saved_reports(h):
+    from .test_former_staff_label import leave, person
+
+    gone, stays = h.seed['people'][:2]
+    shared_name = 'Synthetic Namesake'
+    for pid in (gone, stays):
+        person(h, pid, display_name=shared_name)
+        h.policy({"kind": "max_hours", "hours": 1, "window": "week"}, {"person_id": pid}, severity="advisory")
+    source = imported(h)
+    source = h.shift(source, start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00',
+                     people=[gone, stays])['workspace']
+    payload = {'workspace_ids': [source['id']]}
+    key = 'benchmark-before-anonymisation'
+    original = h.command('coordinator', 'score_check.benchmark', payload, key=key)
+    report = original['benchmark']
+    assert {row['person_id'] for row in report['frontend']['fairness'] if row['name'] == shared_name} == {gone, stays}
+    recorded = report['rotas'][0]['schedule_sessions']
+    assert [row['people'] for row in recorded] == [[shared_name], [shared_name, shared_name]]
+    with transaction(h.app.state.engine, write=True) as db:
+        row = db.get(m.BenchmarkResult, report['id'])
+        snapshot = copy.deepcopy(row.report)
+        for side in [snapshot['frontend']['sides'][0], snapshot['rotas'][0]]:
+            for finding in side['finding_details']:
+                if finding['person_names']:
+                    finding['message'] = f'{shared_name} exceeds hours'
+        row.report = snapshot
+    label = leave(h, gone)
+    assert label != shared_name
+    live = h.get('auditor', '/api/benchmark?workspace=' + source['id'])
+    saved = h.get('auditor', '/api/benchmarks/' + report['id'])['benchmark']
+    listed, = h.get('auditor', '/api/benchmarks')['benchmarks']
+    assert listed == saved
+    replay = h.command('coordinator', 'score_check.benchmark', payload, key=key)['benchmark']
+    assert h.get('coordinator', '/api/commands/' + key)['result']['benchmark'] == replay
+    fresh = h.command('coordinator', 'score_check.benchmark', payload)['benchmark']
+    for frontend in (saved['frontend'], replay['frontend']):
+        names = {row['person_id']: row['name'] for row in frontend['fairness']}
+        assert names[gone] == label
+        assert names[stays] == shared_name
+    # New evaluations omit inactive staff from the current workload goal.
+    for frontend in (live, fresh['frontend']):
+        names = {row['person_id']: row['name'] for row in frontend['fairness']}
+        assert gone not in names and names[stays] == shared_name
+    saved_sides = [saved['frontend']['sides'][0], saved['rotas'][0]]
+    for side in (live['sides'][0], *saved_sides, replay['frontend']['sides'][0], replay['rotas'][0],
+                 fresh['frontend']['sides'][0], fresh['rotas'][0]):
+        first, second = side['schedule_sessions']
+        assert first['people'] == [label]
+        assert first['person_ids'] == ['']
+        assert dict(zip(second['person_ids'], second['people'], strict=True)) == {'': label, stays: shared_name}
+        by_person = {f['person_ids'][0]: f for f in side['finding_details'] if f['person_ids']}
+        assert gone not in by_person
+        assert by_person['']['person_names'] == [label]
+        assert by_person[stays]['person_names'] == [shared_name]
+        if side in saved_sides:
+            assert by_person['']['message'] == f'{label} exceeds hours'
+            assert by_person[stays]['message'] == f'{shared_name} exceeds hours'
+    with transaction(h.app.state.engine) as db:
+        assert db.get(m.BenchmarkResult, report['id']).report == snapshot
+        assert db.get(m.CommandReceipt, original['receipt_id']).result['benchmark'] == report
+
+
+def test_legacy_benchmark_report_without_schedule_sessions_is_readable(h):
+    source = imported(h)
+    with transaction(h.app.state.engine, write=True) as db:
+        report = benchmark.compare(db, actor(h), command('score_check.benchmark',
+            workspace_ids=[source['id']]), h.settings)['benchmark']
+        row = db.get(m.BenchmarkResult, report['id'])
+        legacy = copy.deepcopy(row.report)
+        legacy['frontend']['sides'][0].pop('schedule_sessions', None)
+        legacy['frontend']['sides'][0].pop('sessions_truncated', None)
+        legacy['rotas'][0].pop('schedule_sessions', None)
+        legacy['rotas'][0].pop('sessions_truncated', None)
+        row.report = legacy
+        parsed = s.ScoreCheckBenchmarkResult.model_validate(legacy)
+        assert parsed.frontend.sides[0].schedule_sessions == []
+        assert parsed.rotas[0].schedule_sessions == []
+        assert not parsed.frontend.sides[0].sessions_truncated and not parsed.rotas[0].sessions_truncated
+    loaded = h.get('auditor', '/api/benchmarks/' + report['id'])['benchmark']
+    assert loaded == legacy
+
+
 def test_benchmark_keeps_lead_only_gap_blocking_without_counting_an_open_seat(h):
     typ = historical_type(h, {'name': 'Benchmark lead-only duty', 'starts_on': '2020-01-01',
         'definition': {'requirements': [{'minimum': 2, 'maximum': 2}],
@@ -543,9 +685,18 @@ def test_score_check_cp_sat_worker_completes_and_apply_accepts(h, cp_sat_engine)
     assert process_one(h.app.state.engine, solver_workers=1, settings=h.settings)
     completed = h.get('coordinator', '/api/jobs/' + job_id)['job']
     assert completed['status'] == 'succeeded' and completed['result']['validation']['valid']
+    def evidence():
+        report = h.command('coordinator', 'score_check.benchmark', {'workspace_ids': [auto['id']]})['benchmark']
+        return {key: val for key, val in report['rotas'][0]['solver_evidence'].items() if val is not None}
+
+    assert completed['result']['solver_status'] == 'OPTIMAL'
+    assert evidence() == {'source': 'auto'}
     applied = h.command('coordinator', 'generation.apply', {'workspace_id': auto['id'], 'job_id': job_id,
         'reason': 'Reviewed score-check solver candidate'}, revision=auto['revision'])
     assert applied['workspace']['status'] == 'draft' and applied['validation']['valid']
+    assert evidence()['status'] == 'OPTIMAL'
+    h.shift(applied['workspace'], start='2026-10-06T08:00:00+02:00', end='2026-10-06T12:00:00+02:00')
+    assert evidence() == {'source': 'auto'}
 
 
 @pytest.mark.parametrize('check', ['waiting', 'not started in time', 'not needed'])
@@ -651,3 +802,90 @@ def test_real_cp_sat_worker_apply_and_persisted_benchmark_journey(h, cp_sat_engi
         assert db.scalar(select(func.count()).select_from(m.AiCall)) == 0
     history = h.get('auditor', '/api/benchmarks?starts_on=2026-10-04&ends_on=2026-10-11')['benchmarks']
     assert [report['id'] for report in history] == [persisted['id']]
+
+
+def test_single_import_benchmark_keeps_enriched_audit_snapshot(h):
+    source = imported(h)
+    with transaction(h.app.state.engine, write=True) as db:
+        report = benchmark.compare(db, actor(h), command('score_check.benchmark',
+            workspace_ids=[source['id']]), h.settings)['benchmark']
+        frontend = report['frontend']
+        assert len(report['rotas']) == len(frontend['sides']) == 1
+        assert frontend['coverage_basis'] == 'assignments_only'
+        assert frontend['provenance']['assessment_basis']
+        assert frontend['sides'][0]['solver_evidence']['source'] == 'manual'
+        assert frontend['sides'][0]['score_review_lines'] == report['rotas'][0]['score_review_lines']
+        assert frontend['sides'][0]['findings_total'] == len(frontend['sides'][0]['finding_details'])
+        assert benchmark.frontend_view(db, replace(actor(h), roles=frozenset({'auditor'})), source['id']) == frontend
+
+
+def test_saved_routes_require_every_draft_to_be_visible(h):
+    from .governance_support import identity
+
+    shared = imported(h)
+    visible = h.command('coordinator', 'score_check.benchmark', {'workspace_ids': [shared['id']]})['benchmark']
+    private = h.command('coordinator', 'workspace.create', {'name': 'Private comparison',
+        'starts_on': shared['starts_on'], 'ends_on': shared['ends_on'],
+        'visibility': 'private', 'purpose': 'sandbox'})['workspace']
+    private = h.shift(private)['workspace']
+    with transaction(h.app.state.engine, write=True) as db:
+        db.get(m.Workspace, private['id']).origin = 'auto'
+    payload = {'workspace_ids': [shared['id'], private['id']]}
+    hidden = h.command('coordinator', 'score_check.benchmark', payload)['benchmark']
+    detail = '/api/benchmarks/' + hidden['id']
+    assert h.get('coordinator', detail)['benchmark'] == hidden
+    assert h.get('coordinator', '/api/benchmarks')['benchmarks'] == [hidden, visible]
+    identity(h, 'other_coordinator', ['coordinator'])
+    h.command('other_coordinator', 'score_check.benchmark', payload, status=404)
+    for role in ('auditor', 'other_coordinator'):
+        h.get(role, '/api/workspaces/' + private['id'], status=404)
+        assert h.get(role, detail, status=404)['error']['code'] == 'NOT_FOUND'
+        assert h.get(role, '/api/benchmarks?limit=1')['benchmarks'] == [visible]
+        assert h.get(role, '/api/benchmark?workspace=' + shared['id']) == visible['frontend']
+
+    # Some older rows only retain references in one of the two report projections.
+    for projection in ('rotas', 'frontend'):
+        with transaction(h.app.state.engine, write=True) as db:
+            row = db.get(m.BenchmarkResult, hidden['id'])
+            row.workspace_ids = []
+            row.report = {'id': hidden['id'], projection: hidden[projection]}
+        assert h.get('auditor', detail, status=404)['error']['code'] == 'NOT_FOUND'
+        assert h.get('auditor', '/api/benchmarks?limit=1')['benchmarks'] == [visible]
+
+
+def test_double_booking_links_both_duties_and_preserves_message_for_restricted_readers(h):
+    source = imported(h)
+    h.shift(source, start='2026-10-04T09:00:00+02:00', end='2026-10-04T13:00:00+02:00', service=1)
+    with transaction(h.app.state.engine, write=True) as db:
+        db.get(m.Department, h.seed['department_id']).leave_reason_display = 'none'
+    path = '/api/benchmark?workspace=' + source['id']
+    side, = h.get('auditor', path)['sides']
+    findings = side['finding_details']
+    index = next(i for i, row in enumerate(findings) if row['code'] == 'TIME_OVERLAP')
+    first, second = side['schedule_sessions']
+    for session in (first, second):
+        assert session['mandatory_count'] >= 1 and index in session['finding_indices']
+    original = h.get('coordinator', path)['sides'][0]['finding_details'][index]['message']
+    assert 'overlap' in original and findings[index]['message'] == original
+
+
+def test_restricted_wording_distinguishes_duties_from_leave(h):
+    from apps.api.services.leave_disclosure import with_leave_wording
+    from packages.domain.finding_causes import APPROVED_LEAVE_SENTENCE, DUTIES_DURING_APPROVED_LEAVE
+
+    conflict = {'code': 'TIME_OVERLAP', 'message': 'First and second overlap',
+                'detail': {'overlap': {'other_shift_id': 'other', 'availability_id': None}}}
+    leave = {'code': 'UNAVAILABLE', 'message': 'Approved leave'}
+    away = {'code': 'TIME_OVERLAP', 'message': 'Approved leave', 'detail': {'overlap': {'availability_id': 'a'}}}
+    rotation = {'code': 'EXTERNAL_ROTATION', 'message': 'Away on rotation', 'availability_id': 'r'}
+    leave_cause = {'sentence': APPROVED_LEAVE_SENTENCE, 'classification': DUTIES_DURING_APPROVED_LEAVE,
+                   'leave_shift_ids': ['s1'], 'finding_keys': ['UNAVAILABLE|s1']}
+    with transaction(h.app.state.engine, write=True) as db:
+        db.get(m.Department, h.seed['department_id']).leave_reason_display = 'none'
+        db.flush()
+        shown = with_leave_wording(db, actor(h, 'auditor'), [conflict, leave, away, rotation, leave_cause])
+    assert [row['message'] for row in shown[:4]] == [
+        conflict['message'], 'On leave or away', 'On leave or away', rotation['message']]
+    assert shown[4]['sentence'] == 'Duties while on leave or away'
+    assert 'classification' not in shown[4] and 'leave_shift_ids' not in shown[4]
+    assert leave['message'] == away['message'] == 'Approved leave'

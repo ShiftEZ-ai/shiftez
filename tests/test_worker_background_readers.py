@@ -5,12 +5,13 @@ from datetime import timedelta
 import pytest
 from sqlalchemy import select
 
-from apps.api import models as m
+from apps.api import metrics, models as m
 from apps.api.db import transaction
 from apps.api.main import create_app
 from apps.api.services import published_changes
 from apps.api.services.read_projection_warming import warm_all, warm_process
 from apps.worker import email_delivery, main as worker, score_check
+from apps.worker.metrics_server import refresh_worker_gauges
 from apps.worker.orderly_stop import OrderlyStop
 from packages.contracts.tenancy import JOB_PAYLOADS
 from packages.domain import cp_sat
@@ -65,6 +66,20 @@ def work(h, engine):
         if not worker.process_one(engine, settings=h.settings, solver_workers=1):
             return
     pytest.fail('The worker still had work')
+
+
+@pytest.mark.postgres
+def test_metrics_scrape_counts_work_with_the_worker_role(h, runtime):  # noqa: F811
+    queue(h, 'validation')
+    with transaction(h.app.state.engine, write=True) as db:
+        db.add(m.Outbox(department_id=h.seed['department_id'], kind='email', state='retry',
+                        event_key='synthetic-metrics-retry', payload={}))
+    with watched(runtime.worker_engine) as seen:
+        refresh_worker_gauges(runtime.worker_engine, worker.WORKER_ID)
+    seen.check('metrics scrape')
+    output = metrics.REGISTRY.render().splitlines()
+    assert 'worker_queue_depth{queue="jobs"} 1' in output
+    assert 'worker_delivery_backlog{channel="email",state="retry"} 1' in output
 
 
 @pytest.mark.postgres

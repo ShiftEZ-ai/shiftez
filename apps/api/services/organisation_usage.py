@@ -28,7 +28,7 @@ def _period(organisation, subscription, starts: date | None, ends: date | None, 
     zone = ZoneInfo(organisation.timezone)
     today = aware(when or m.now()).astimezone(zone).date()
     if starts is None and ends is None and subscription and subscription.activated_on and billing.status(subscription, today) == 'active':
-        starts, ends = billing.period(subscription.activated_on, subscription.terms['interval'], today)
+        starts, ends = billing.paid_period(subscription, today)
     else:
         starts = starts or today.replace(day=1)
         if ends is None:
@@ -111,11 +111,12 @@ def admit_job(db, organisation_id: str, kind: str, *, when: datetime | None = No
     """Serialize quota checks with the durable insert, including in non-serialized worker transactions."""
     organisation = _organisation(db, organisation_id, lock=True)
     subscription = billing._subscription(db, organisation_id)
-    starts, ends = _period(organisation, subscription, None, None, when=when)
-    resource = resource_for_job(kind)
-    if resource is None:
-        return evaluate_admission(None, 0, None, period_start=starts, period_end=ends)
+    starts = ends = None
     try:
+        starts, ends = _period(organisation, subscription, None, None, when=when)
+        resource = resource_for_job(kind)
+        if resource is None:
+            return evaluate_admission(None, 0, None, period_start=starts, period_end=ends)
         limits = billing.effective_limits(db, organisation_id, subscription)
     except Problem as error:
         if error.code != 'ENTITLEMENT_INVALID':

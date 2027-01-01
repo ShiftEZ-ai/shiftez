@@ -1,6 +1,6 @@
 """Effective limits apply to usage and growth, never to the agreed price or plan."""
 import json
-from datetime import date
+from datetime import date, timedelta
 
 import pytest
 from sqlalchemy import select
@@ -13,7 +13,7 @@ from apps.api.services.organisation_usage import admit_job
 from packages.contracts import schemas as s
 
 from .clock_support import freeze_clock
-from .test_billing_plans import PLAN, REASON, add_person, choose, people, save_plan, shift_dates
+from .test_billing_plans import PLAN, REASON, add_person, choose, people, save_person, save_plan, shift_dates, today_of
 from .test_department_create import name_test_administrators, payload, preview, token
 from .test_effective_entitlements import OTHER as FOREIGN_ID, SNAPSHOT
 from .test_organisation_isolation import OTHER, tenants  # noqa: F401
@@ -147,6 +147,39 @@ def test_invalid_rows_never_fall_back_to_an_unlimited_agreement(h, changes):
     with transaction(h.app.state.engine) as db:
         result = admit_job(db, org, 'generation')
         assert (result.allowed, result.code, result.limit) == (False, 'ENTITLEMENT_INVALID', None)
+
+
+def test_invalid_override_allows_leaving_date_edits_and_deactivation_but_denies_reactivation(h, monkeypatch):
+    freeze_clock(monkeypatch, CREATED)
+    choose(h, save_plan(h, limits={}), trial=True)
+    person = add_person(h)['record']
+    today = today_of(h)
+    later = str(today + timedelta(days=30))
+    _override(h, choices={'people': False})
+
+    leaving = save_person(h, person, active=False, inactive_from=later)
+    moved = save_person(h, leaving, inactive_from=str(today + timedelta(days=31)))
+    back = save_person(h, moved, active=True, inactive_from=None)
+    off = save_person(h, back, active=False)
+    assert not off['active'] and off['inactive_from'] == str(today)
+    former = save_person(h, off, inactive_from=str(today - timedelta(days=1)))
+    assert save_person(h, former, 409, inactive_from=later) == 'ENTITLEMENT_INVALID'
+    assert save_person(h, former, 409, active=True, inactive_from=None) == 'ENTITLEMENT_INVALID'
+
+
+@pytest.mark.parametrize('terms', [{}, {'interval': 'private-marker'}, {'interval': ['month']}])
+def test_invalid_paid_interval_denies_admission_without_guessing_a_period(h, terms):
+    org = h.seed['organisation_id']
+    paid = choose(h, save_plan(h))['subscription']
+    with transaction(h.app.state.engine, write=True) as db:
+        row = db.get(m.OrganisationSubscription, paid['id'])
+        row.terms = {key: value for key, value in row.terms.items() if key != 'interval'} | terms
+    with transaction(h.app.state.engine) as db:
+        denied = admit_job(db, org, 'generation')
+        assert (denied.allowed, denied.code) == (False, 'ENTITLEMENT_INVALID')
+        assert denied.period_start is None and denied.period_end is None
+    error = h.get('billing', '/api/billing', status=409)['error']
+    assert error['code'] == 'ENTITLEMENT_INVALID' and 'private-marker' not in json.dumps(error)
 
 
 def test_generic_settings_cannot_read_write_or_reset_the_reserved_key(h):

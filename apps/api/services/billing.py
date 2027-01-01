@@ -48,6 +48,13 @@ def period(anchor, interval, day):
     return _add_months(anchor, count * step), _add_months(anchor, (count + 1) * step)
 
 
+def paid_period(row, day):
+    interval = row.terms.get('interval') if isinstance(row.terms, dict) else None
+    require(isinstance(interval, str) and interval in INTERVAL_MONTHS,
+            'ENTITLEMENT_INVALID', 'The saved subscription interval is invalid', 409)
+    return period(row.activated_on, interval, day)
+
+
 def status(row, day):
     if row is None:
         return 'none'
@@ -107,8 +114,7 @@ def _plan(row):
 def _view(row, day):
     if row is None:
         return None
-    starts, ends = (period(row.activated_on, row.terms['interval'], day)
-                    if status(row, day) == 'active' else (None, None))
+    starts, ends = paid_period(row, day) if status(row, day) == 'active' else (None, None)
     return s.Subscription(id=row.id, revision=row.revision, plan_id=row.plan_id, terms=row.terms,
                           started_on=row.started_on, trial_ends_on=row.trial_ends_on, period_starts_on=starts,
                           period_ends_on=ends, ends_on=row.ends_on).model_dump(mode='json')
@@ -293,14 +299,13 @@ def require_room(db, actor, *, new_departments=0):
     """Refuse a change that adds people or departments past the plan. Run once, after the change and before commit, with the change flushed.
     A preview, which writes nothing, passes the departments it would add."""
     touched = {'people': {}, 'departments': True} if new_departments else db.info.pop('plan_growth', None)
-    if not touched:
-        return
-    row = _subscription(db, actor.organisation_id, lock=True)
-    limits = effective_limits(db, actor.organisation_id, row)
-    if row is None:
+    if not touched or (row := _subscription(db, actor.organisation_id, lock=True)) is None:
         return
     day = local_today(db, actor.department_id)
     people = _added_people(db, touched['people'], day)
+    if not people and not touched['departments']:
+        return
+    limits = effective_limits(db, actor.organisation_id, row)
     current = status(row, day) in CURRENT
     who = f"Ask a {s.ROLE_LABELS[s.BILLING_ROLE]} to choose a plan"
     for key, label in s.PLAN_LIMITS.items():

@@ -8,7 +8,7 @@ import pytest
 from playwright.sync_api import expect
 
 from apps.worker.main import process_one
-from .test_browser import browser, choose, choose_radio, close_popover, live_server, view_settings, pause_clock  # noqa: F401
+from .test_browser import browser, choose, choose_radio, close_popover, live_server, view_settings, pause_clock, reads_settled_in_press  # noqa: F401
 from .test_browser_cp_sat import cp_server  # noqa: F401
 from .test_browser_autoschedule_live import seen_done, start_run
 
@@ -36,6 +36,33 @@ def done(page, stream, h):
     stream.on = False
     process_one(h.app.state.engine)
     assert seen_done(page)['step'] == '5/5 Done'
+
+
+def test_one_status_read_repairs_a_truncated_live_event(browser, cp_server, h):
+    a, b = h.seed['people'][:2]
+    context, page, stream, _, (shift, later) = start_run(browser, cp_server, h, [(4, 8, [a]), (5, 8, [b])])
+    try:
+        grid = page.locator('#schedule-view .people-grid')
+        expect(grid).to_have_attribute('aria-busy', 'true')
+        pause_clock(page)
+        reads_settled_in_press(page)
+        run = page.locator('#auto-panel .automatic-scheduling').get_attribute('data-run')
+        assert run
+        status = f'{cp_server}/api/jobs/{run}/status?events=true'
+        pairs = [{'shift_id': session, 'person_id': b} for session in (shift, later)]
+        stream.progress = {**IMPROVING, 'solution': {'seq': 1, 'pairs': pairs}}
+        stream.event(truncated=True)
+        stream.loaded.clear()
+        with page.expect_response(status):
+            page.evaluate("id=>dispatchEvent(new CustomEvent('jobs-changed',{detail:[id]}))", run)
+        reads_settled_in_press(page)
+        page.clock.run_for(400)
+        expect(grid.locator(f'.pg-chip[data-session="{shift}"][data-person="{b}"]')).to_have_count(1)
+        expect(grid.locator(f'.pg-chip[data-session="{shift}"][data-person="{a}"]')).to_have_count(0)
+        assert stream.loaded.count(status) == 1, stream.loaded
+    finally:
+        page.unroute_all(behavior='ignoreErrors')
+        context.close()
 
 
 def test_timeline_duty_codes_follow_the_run(browser, cp_server, h):

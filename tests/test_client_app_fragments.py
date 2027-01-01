@@ -76,16 +76,18 @@ console.log(JSON.stringify(changes.map(change=>[change.textContent,change.queryS
     ]
 
 
-def test_succeeded_sequence_step_has_no_standalone_review_controls(client_modules):
+@pytest.mark.parametrize('reuse', [False, True])
+def test_succeeded_sequence_step_has_no_standalone_review_controls(client_modules, reuse):
     source = (client_modules / 'app.js').read_text(encoding='utf-8')
     linked = cut(source, r'\n(const LINKED_STEP_RESULT = .*?;\nconst sequenceStepResult = .*?;)\n')
     current = cut(source, r'\n(const currentGeneration = .*?;)\n')
     jobs_helpers = cut(source, r'\n(const jobsOf = .*?;\nconst confirmedJobs = .*?;)\n')
     waiting = cut(source, r'\n(function waitingJob\(data\) \{.*?\n\})\n')
-    finish = cut(source, r'\n\s*(const finishLive = async \(id\) => \{.*?\n\s*\};)\n')
+    finish = cut(source, r'\n\s*(const finishLive = async \(id, detail\) => \{.*?\n\s*\};)\n')
     panel = cut(source, r'else (if \(latestRead && sequenceStepResult\(latestRead\)\) \{.*?\}\s*)else if \(latestRead\)')
-    got = node(r"""
+    got = node('const reuse=' + json.dumps(reuse) + ';' + r"""
 const data={workspace:{id:'draft',status:'draft'}},editable=true,target={hidden:true};
+const generationApplyEpoch=0,st=()=>({live:job.id});
 const outcome=(_tone,_label,action)=>action,allocationQualityHeld=receipt=>receipt?.status==='allocation_quality_held';
 const currency=()=>'',nothingToApply=()=>false,dismissedJobs=new Set(),DONE_JOB=['succeeded','applied'];
 let job,lastJobs,finished,wasRunning;
@@ -103,7 +105,7 @@ async function controls(status,bound){
   job={id:'run',kind:'generation',status,outcome:'complete',sequence_bound:bound,
     result:{status:'candidate_feasible',validation:{valid:true},additions:[{}]}};
   lastJobs={id:'draft',outcome:{status:'loaded',data:{jobs:[job]}}};
-  await finishLive(job.id);
+  await finishLive(job.id,reuse?job:undefined);
   return {panel:currentGeneration(job,data),panelActions:panelActions(job),proposalBadge:!!waitingJob(data),
     cardReview:!!finished?.review,cardApply:!!finished?.apply};
 }

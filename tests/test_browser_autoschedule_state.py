@@ -639,6 +639,9 @@ def test_a_live_stream_back_after_a_drop_updates_the_footer_of_a_closed_auto_sch
         expect(strip.get_by_role('status')).to_have_text('Step 5 of 5: Done')
         expect(panel).to_be_hidden()
         assert reads[0] == status_url, reads
+        detail_url = f"{cp_server}/api/jobs/{job['id']}"
+        assert [url for url in reads if url in {status_url, detail_url}] == [status_url, detail_url]
+        expect(page.get_by_role('region', name='Auto-schedule result')).to_have_count(1)
     finally:
         context.close()
 

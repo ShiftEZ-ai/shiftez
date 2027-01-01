@@ -219,8 +219,11 @@ export function searchClock(job:Row){
   return {limit,searched};
 }
 /** The latest complete solution a job's progress carries (`progress.solution`), for catching up after missed events. */
-export function liveSolution(job:Row):{seq:number;pairs:LivePair[]}|null{
-  const s=(job.progress as AutoscheduleProgress|undefined)?.solution;return s?{seq:s.seq,pairs:pairs(s.pairs)}:null;
+export function liveSolution(job:Row,expected?:number):{seq:number;pairs:LivePair[]}|null{
+  const s=(job.progress as AutoscheduleProgress|undefined)?.solution;
+  if(!s||!Number.isSafeInteger(s.seq)||s.seq<1||expected!==undefined&&s.seq!==expected||'truncated' in s||!Array.isArray(s.pairs)
+    ||!s.pairs.every(p=>typeof p?.shift_id==='string'&&p.shift_id.trim()&&typeof p.person_id==='string'&&p.person_id.trim()))return null;
+  return {seq:s.seq,pairs:pairs(s.pairs)};
 }
 /** A step awaited for a view that may have gone meanwhile (another rota, a redraw). */
 export class StaleViewError extends Error {
@@ -429,6 +432,6 @@ export function ownedListener(type:string){let held:EventListener|null=null;
   return (f:EventListener)=>{if(held)window.removeEventListener(type,held);held=f;window.addEventListener(type,f);};}
 /** Finishes the run shown live once it has ended. Its id stays in `state.live` until the finish succeeds, so a panel
  *  redrawn while the finishing read is pending (Week ↔ People) finishes it instead. */
-export function liveFinisher(state:{live:string},finish:(id:string)=>Promise<unknown>){let busy='';
-  return ()=>{const id=state.live;if(!id||busy===id)return;busy=id;
-    void finish(id).then(()=>{if(state.live===id)state.live='';},()=>{/* kept: the next read tries again */}).finally(()=>{busy='';});};}
+export function liveFinisher(state:{live:string},finish:(id:string,detail?:Row)=>Promise<unknown>){let busy='';
+  return (detail?:Row)=>{const id=state.live;if(!id||busy===id)return;busy=id;
+    void finish(id,detail).then(()=>{if(state.live===id)state.live='';},()=>{/* kept: the next read tries again */}).finally(()=>{busy='';});};}

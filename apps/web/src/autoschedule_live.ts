@@ -431,7 +431,7 @@ export type LiveHooks={data:WorkspaceData;settings:()=>AnimationSettings;day:(sh
   /** Draw the schedule again (the grid shows the draft as saved). */redraw:()=>void;
   /** The job's detail: its progress carries the latest complete solution (catching up after missed events). */read:(id:string)=>Promise<Row>};
 export type FinishCard={gain:number|null;review:()=>void;apply:(()=>Promise<unknown>)|null};
-type Run={id:string;hooks:LiveHooks;update:(job:Row,worker?:GenerationWorker|null)=>void;finish:(job:Row,card:FinishCard|null)=>void;dispose:()=>void;ended:()=>boolean;tick:()=>void};
+type Run={id:string;hooks:LiveHooks;update:(job:Row,worker?:GenerationWorker|null,fromStatus?:boolean)=>void;finish:(job:Row,card:FinishCard|null)=>void;dispose:()=>void;ended:()=>boolean;tick:()=>void};
 let current:Run|null=null;
 
 /** Keep the live view across redraws and reopen it when a finished clash resumes. */
@@ -531,13 +531,20 @@ function start(id:string,first:LiveHooks):Run{
   // A held Apply (the proposal retained or refused) wrote nothing: the run stays.
   const applied=(e:Event)=>{const d=(e as CustomEvent).detail;if(done&&d?.kind==='generation.apply'&&applyWrote(d.result))dispose();};
   window.addEventListener('rota-saved',applied);
-  function update(job:Row,worker?:GenerationWorker|null){
+  function update(job:Row,worker?:GenerationWorker|null,fromStatus=false){
+    const sameRun=fromStatus&&current===run&&job.id===id&&job.workspace_id===first.data.workspace.id&&job.status==='running'
+      &&(!lastJob||lastJob.id===id&&lastJob.attempts===job.attempts&&lastJob.revision<=job.revision);
     lastUpdate=performance.now();lastJob=job;if(worker!==undefined)lastWorker=worker;livenessCheckedAt=lastUpdate;
     progress=liveProgress(job,lastWorker);readAt=lastUpdate;
     // Changes we did not see (opened mid-run, events dropped from the buffer, or too many to send): the grid holds
     // still until a snapshot catches up.
     model.observe(progress.events);
-    if(model.lost&&!catching&&!done)void catchUp();
+    if(model.lost&&!catching&&!done){
+      // Only a fresh event read can repair its own gap. Worker redraws can carry an older copy of progress.
+      const sol=sameRun&&progress.events.some(e=>e.seq===model.seen)?liveSolution(job,model.seen):null;
+      if(sol)model.install(sol);
+      else void catchUp();
+    }
     tick();
   }
   // Missed events (opened mid-run, a slow poll, more than the event cap): the job's latest complete solution replaces

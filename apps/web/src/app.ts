@@ -13704,10 +13704,13 @@ async function schedulingPanel(target:HTMLElement,data:WorkspaceData,editable:bo
   // H-02: a newer draw of the page that has not landed yet (it waits on the rota's read, minutes under load) does not
   // silence the panel still on screen: only a panel taken off the page is gone. (Keyed on the draw, the panel on screen
   // stopped drawing its reads, so the progress froze while it kept reading every second.)
-  const gone=()=>serial!==renderSerial&&!panel.isConnected;
-  const ours=whileFresh(()=>workspaceId===w.id&&alive(panel));
-  const finishLive=async(id:string)=>{const job=(await ours(get('/api/jobs/'+id))).job,m=await ours(liveCode.load()),hooks=liveHooks(data);
-    if(!DONE_JOB.includes(job.status)||wasRunning?.id===id)throw new Error('Auto-schedule is still running');
+  const gone=()=>session!==sessionKey()||serial!==renderSerial&&!panel.isConnected;
+  const ours=whileFresh(()=>session===sessionKey()&&workspaceId===w.id&&alive(panel));
+  const finishLive=async(id:string,detail?:Row)=>{
+    const epoch=generationApplyEpoch;
+    const job=detail?.id===id?structuredClone(detail):(await ours(get('/api/jobs/'+id))).job;
+    const m=await ours(liveCode.load()),hooks=liveHooks(data);
+    if(epoch!==generationApplyEpoch||st().live!==id||job.id!==id||!DONE_JOB.includes(job.status)||wasRunning?.id===id)throw new Error('Auto-schedule is still running');
     const r=job.result,summary=r?.summary||{},changes=(r?.additions||[]).length+(r?.removals||[]).length;
     m.liveRun(id,hooks).finish(job,target.hidden&&job.status==='succeeded'&&!job.sequence_bound&&r?{gain:scoreDelta(summary.score_before,summary.score_saved??summary.score),
       review:()=>{st().open=true;st().step=3;target.hidden=false;document.querySelector('.auto-button')?.setAttribute('aria-expanded','true');jobsKey='';void load().catch(failed);},
@@ -13718,10 +13721,15 @@ async function schedulingPanel(target:HTMLElement,data:WorkspaceData,editable:bo
   if(serial===renderSerial)panelPulse(e=>{const ids=(e as CustomEvent<string[]|null>).detail;
     if(me&&alive(panel)&&polling&&st().live&&!document.hidden&&(ids?ids.includes(st().live):!target.hidden||streamResumed))void load().catch(failed);});
   const finishShown=liveFinisher(st(),finishLive);
-  const liveRead=async(id:string,list:Row):Promise<Row>=>{const status=(await get('/api/jobs/'+id+'/status?events=true')).job as Row;
+  const liveRead=async(id:string,list:Row)=>{const status=(await get('/api/jobs/'+id+'/status?events=true')).job as Row;
     noteRunAnswer(status);
-    const job=DONE_JOB.includes(status.status)?(await get('/api/jobs/'+id)).job as Row:status;
-    return {...list,jobs:(list.jobs as Row[]).map(j=>j.id===id?job:j)};};
+    const terminal=DONE_JOB.includes(status.status),job=terminal?(await get('/api/jobs/'+id)).job as Row:status;
+    // Only this poll can vouch for a detail or a focus-filtered progress answer. A kept list cannot.
+    const current=st().live===id&&status.id===id&&status.kind==='generation'&&status.workspace_id===w.id
+      &&Number.isSafeInteger(status.attempts)&&status.attempts>=0&&Number.isSafeInteger(status.revision)&&status.revision>=0;
+    const same=current&&terminal&&job.id===id&&job.kind===status.kind&&job.workspace_id===w.id&&job.status===status.status
+      &&job.attempts===status.attempts&&job.revision===status.revision;
+    return {list:{...list,jobs:jobsOf(list).map(j=>j.id===id?job:j)},detail:same?job:undefined,progress:current&&!terminal?status:undefined};};
   // Fill everything else after a run that hit rules that cannot all be met: the server continues it from its saved
   // preparation with every break flagged (job.continue → on_conflict 'continue_flagged'); without a checkpoint (expired,
   // an older run), a new run with the same options does the same. No confirm: the press is the choice, its cost is on the
@@ -13749,7 +13757,8 @@ async function schedulingPanel(target:HTMLElement,data:WorkspaceData,editable:bo
     const kept=lastJobs?.id===w.id&&lastJobs.outcome.status!=='unavailable'?{...lastJobs,jobs:lastJobs.outcome.data}:null;
     const following=!firstRead&&st().live&&kept&&(target.hidden||kept.activity===seenActivity)
       &&jobsOf(kept.jobs).some(j=>j.id===st().live)?kept:null;
-    const response:Row=withEnded(firstRead||(following?await liveRead(st().live,following.jobs):await get('/api/jobs?workspace_id='+encodeURIComponent(w.id))));
+    const poll=following?await liveRead(st().live,following.jobs):null;
+    const response:Row=withEnded(firstRead||poll?.list||await get('/api/jobs?workspace_id='+encodeURIComponent(w.id)));
     // A status reply updates one job. Keep the list's own freshness so reopening can read the rest if it changed.
     const carried=firstRead&&reused?.jobs===firstRead?reused:following;
     // A Run press still waiting for the server shows its run starting; a reply read meanwhile has no run in it yet and
@@ -13789,10 +13798,13 @@ async function schedulingPanel(target:HTMLElement,data:WorkspaceData,editable:bo
     // A run that finishes while you work elsewhere (panel closed, another tab) says so once.
     // (The live view's finish card says it instead, when the run was shown on this schedule.)
     if(wasRunning&&!wasRunning.sequence_bound&&!liveRunning&&(document.hidden||target.hidden&&!st().live))notify(`Auto-schedule finished for ${w.name}. Open Auto-schedule to review it.`,'info');
-    if(liveRunning){st().live=liveRunning.id;pollGenerationWorker(liveRunning);const liveWorker=jobWorkers.get(String(liveRunning.id));const hooks=liveHooks(data);void ours(liveCode.load()).then(m=>m.liveRun(liveRunning.id,hooks,true).update(liveRunning,liveWorker)).catch(e=>{if(!isStaleViewError(e)&&!sessionChanged(e))reportError(e);});}
+    if(liveRunning){st().live=liveRunning.id;pollGenerationWorker(liveRunning);
+      const liveWorker=jobWorkers.get(String(liveRunning.id)),hooks=liveHooks(data);
+      void ours(liveCode.load()).then(m=>m.liveRun(liveRunning.id,hooks,true).update(liveRunning,liveWorker,poll?.progress===liveRunning))
+        .catch(e=>{if(!isStaleViewError(e)&&!sessionChanged(e))reportError(e);});}
     // #1160: the run's own end ends its footer strip; a check beside it (or one a live read's kept list still shows
     // running) never holds it on its last step.
-    else finishShown();
+    else finishShown(poll?.detail);
     wasRunning=liveRunning;
     // A run shown live has its progress in the footer: no second "working" line over the schedule.
     // D76: only a run makes the panel busy; a check runs beside it (the server allows one run per draft, any checks).
@@ -13822,7 +13834,10 @@ async function schedulingPanel(target:HTMLElement,data:WorkspaceData,editable:bo
       !currency(generation,data.current_fingerprint)?generation:confirmed?settled[run]:settled[0];
     const cached=!liveRunning&&shown&&proposal?.job_id===shown.id&&proposal.session===sessionKey()&&proposal.workspace_revision===w.revision&&proposal.job.revision===shown.revision&&!notCompared(proposal.job)&&proposal.job.input_fingerprint===data.current_fingerprint?proposal.job:null;
     const applied=shown?.status==='applied'&&shown.result?.applied?shown:null;
-    const latestRead:Row|null=!liveRunning&&shown?(applied||cached||(shown.kind==='validation'?heldCheck(String(shown.id)):null)||(await get('/api/jobs/'+shown.id)).job):null;
+    const selected:Row|null=!liveRunning&&shown?(applied||cached||(shown.kind==='validation'?heldCheck(String(shown.id)):null)
+      ||(shown===poll?.detail?shown:(await get('/api/jobs/'+shown.id)).job)):null;
+    // The list, live finish and proposal own their nested result data independently.
+    const latestRead=selected&&selected===poll?.detail?structuredClone(selected):selected;
     // A button held down here is let go first; then the newest state is read and drawn.
     if(pressing(panel)){await pressEnds(panel);try{if(!gone()&&mine===loads)await load();}finally{setBehind(panel,false);}return;}
     if(gone()||mine!==loads||applyEpoch!==generationApplyEpoch||st().starting)return;

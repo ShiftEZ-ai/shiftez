@@ -3852,8 +3852,10 @@ function takeOver(job:NonNullable<typeof checkJob>){checkTaken.add(job.id);check
   done.catch(()=>{});  // read by the job's wait (waitCheck)
   checkOwn={id:job.id,done};}
 /** The joined job's wait. Null: Cancel set it aside, or this page took it over and checked the rota itself. */
-const waitCheck=async(job:Row,key:string)=>{const id=String(job.id),last=checkGone===id?null:
-    await awaitJob(job,{seen:checkSeen,stop:()=>checkCancelled===key||checkGone===id})
+const waitCheck=async(job:Row,key:string,followed?:FollowedCheck)=>{
+  const id=String(job.id),options={seen:checkSeen,stop:()=>checkCancelled===key||checkGone===id};
+  const last=checkGone===id?null:
+    await (followed?followed.join(options):awaitJob(job,options))
       // Exhausting the status read retries tells us nothing about the outcome of the running check (a server's refusal does).
       .catch(e=>{if(lostContact(e))throw new CheckNotReached(e as ApiError);throw e;});
   if(last&&DONE_JOB.includes(last.status))checkEndedSeen(last);
@@ -4045,7 +4047,11 @@ function checkNotReached(e:unknown){
   return lostContact(e)||e instanceof ApiError&&(e.code==='NETWORK_UNCERTAIN'||e.code==='SAVE_UNCONFIRMED');
 }
 async function runCheck(w:Row,key:string,existing?:Row,jobId?:string):Promise<Row|null>{
-  await probeWorkers();
+  // A window's footer can join while the standalone wait is handling the final wake or reading status.
+  // Take that wait synchronously. autoCheck already started the health probe and the job's own proof.
+  const watch=existing&&checksFollowed.get(String(existing.id));
+  const followed=watch&&watch.id===w.id&&watch.revision===w.revision&&watch.session===sessionKey()?watch:undefined;
+  if(!followed)await probeWorkers();
   if(autoCheckKey!==key)return null;
   if(!existing&&jobId){
     // Read actual status before offering Cancel or takeover. The handle alone never establishes validation.
@@ -4058,8 +4064,9 @@ async function runCheck(w:Row,key:string,existing?:Row,jobId?:string):Promise<Ro
     if(job?.id===jobId&&job.workspace_id===w.id&&job.kind==='validation')existing=job;
   }
   if(existing){checkStoppable(existing,key,w);
-    try{const last=await waitCheck(existing,key);return last&&checkEnded(last,w,key);}
-    finally{if(checkJob?.id===existing.id){noteCheckActivity(checkJob.id,checkJob.activity);checkJob=null;}}}
+    const joined=checkJob;
+    try{const last=await waitCheck(existing,key,followed);return last&&checkEnded(last,w,key);}
+    finally{if(checkJob===joined&&checkJob?.id===existing.id){noteCheckActivity(checkJob.id,checkJob.activity);checkJob=null;}}}
   // maintenance: a provisional check (scope command_changes) means the server already queued the complete check for a live
   // worker; join that job (job.create coalesces) instead of a second, synchronous whole-rota check.
   if(!workersKnown()&&!serverChecking(w.validation)){checkSync=true;sayCheck();await command('workspace.validate',{reason:'Automatic rota check',automatic:true},w.id,w.revision);return null;}
@@ -4225,6 +4232,7 @@ function claimCheckRequest(w:Row){
   for(const b of document.querySelectorAll<HTMLButtonElement>(CHECK_CONTROLS))holdCheckButton(press,b);
   return press;
 }
+const followingDraft=(id:string)=>[...checksFollowed.values()].some(watch=>watch.id===id);
 /** A direct rota check (Auto-schedule's readiness, a duty's requirement evidence, All checks' Check rota): one check
  *  request per draft, as Check again and Submit, so none is asked while another is on its way, nor beside a check of
  *  the draft already going (checkObserved: the automatic check, a job the rota's list holds or this page follows),
@@ -4238,7 +4246,7 @@ function directCheck(w:Row,reason='Routine rota check',done:()=>unknown=refresh)
   if(!me||!permits(CAPABILITY.COORDINATOR))return;
   const id=String(w.id),held=heldCheckJob(id);
   if(checkObserved(id,Number(w.revision))){
-    if(held&&!autoCheckOwns(id,Number(w.revision))&&![...checksFollowed.values()].includes(id))followCheckJob(id,w,held);
+    if(held&&!autoCheckOwns(id,Number(w.revision))&&!followingDraft(id))followCheckJob(id,w,held);
     return;}
   const request=claimCheckRequest(w);
   if(!request)return;
@@ -4352,8 +4360,10 @@ async function liveValidationJob(w:Row):Promise<{superseded:boolean;job?:Row}>{
   }
   return {superseded:true};
 }
-/** Check jobs this page follows by themselves (followCheckJob): job id → its draft. */
-const checksFollowed=new Map<string,string>();
+/** Only a live standalone wait can be handed to the footer, once, for the same draft revision. */
+type CheckWaitOptions={seen:typeof checkSeen;stop:()=>boolean};
+type FollowedCheck={id:string;revision:number;session:number;join:(options:CheckWaitOptions)=>Promise<Row|null>};
+const checksFollowed=new Map<string,FollowedCheck>();
 /** The draft is read again from the server (its check moved past what is held): every kept read of it is dropped, with
  *  a held copy no newer than `revision`. */
 function rereadDraft(id:string,revision:number){
@@ -4374,15 +4384,20 @@ function followCheckJob(id:string,w:Row,job:Row){
   const jobId=String(job.id),held=scheduleCache.drafts.get(id);
   if(held&&held.workspace.revision===w.revision)autoCheck(held,job);
   if(checkJob?.id===jobId||checksFollowed.has(jobId)||checksEnded.has(jobId))return;
-  checksFollowed.set(jobId,id);
   const session=sessionKey(),left=()=>session!==sessionKey()||checkViewDraft()!==id||checkSuperseded(id,Number(w.revision));
-  void awaitJob(job,{stop:()=>left()||checkJob?.id===jobId}).then(last=>{
-    if(!last||left())return;
+  let owner:CheckWaitOptions|undefined;
+  const wait=awaitJob(job,{seen:j=>owner?.seen(j),stop:()=>owner?owner.stop():left()||checkJob?.id===jobId});
+  const watch:FollowedCheck={id,revision:w.revision,session,join:options=>{
+    checksFollowed.delete(jobId);owner=options;return wait;
+  }};
+  checksFollowed.set(jobId,watch);
+  void wait.then(last=>{
+    if(owner||!last||left())return;
     if(DONE_JOB.includes(last.status))checkEndedSeen(last);
     rereadDraft(id,Number(w.revision));
   },()=>{
-    if(session===sessionKey()&&jobsOf(confirmedJobs(id)).some(j=>String(j.id)===jobId&&['queued','running'].includes(j.status)))lastJobs=null;
-  }).finally(()=>checksFollowed.delete(jobId));
+    if(!owner&&session===sessionKey()&&jobsOf(confirmedJobs(id)).some(j=>String(j.id)===jobId&&['queued','running'].includes(j.status)))lastJobs=null;
+  }).finally(()=>{if(checksFollowed.get(jobId)===watch)checksFollowed.delete(jobId);});
 }
 /** The worker observation names another draft or revision than `w` (`required`: no observation conflicts too). */
 function workerConflict(worker:WorkerSummary|null|undefined,w:Row,required=false){
@@ -4673,8 +4688,9 @@ function autoCheck(data:WorkspaceData,existing?:Row){
   autoCheckKey=key;autoChecking=true;checkExplicit=!!existing&&!pending&&w.validation_current===true;
   checkStarted=saveCheckClock.since(String(w.id),w.validation?.stale_since,existing?Date.parse(existing.started_at||existing.created_at)||Date.now():Date.now());checkStop=null;checkCancelled='';checkUnstarted='';
   checkSync=!existing&&!workersKnown()&&!serverChecking(w.validation);  // runCheck's own choice, known before the footer draws
-  // Superseded by a newer edit's check, another rota, or a fresh complete read that already cleared this check.
-  const superseded=()=>autoCheckKey!==key;
+  // A new session can join the very same job and key while the old status read is still in flight.
+  const session=existing&&sessionKey();
+  const superseded=()=>autoCheckKey!==key||existing&&session!==sessionKey();
   // Show the result without disturbing someone mid-task: wait while a dialog is open or a field has focus.
   const settle=(job?:Row|null,clearedBefore?:number)=>{if(!me)return;
     // The result is taken in as it lands (its job is this page's own from now: onPulse skips its pulse); only the redraw
@@ -13107,7 +13123,7 @@ const heldCheckJob=(id:string):Row|undefined=>jobsOf(confirmedJobs(id)).find(j=>
  *  draft is asked beside it (Submit, a direct check, a clash's recheck, a background check); only a press's own lookup
  *  sets a proven queued one aside (runManualCheck). */
 function checkObserved(id:string,revision:number){
-  return autoCheckOwns(id,revision)||!!heldCheckJob(id)||[...checksFollowed.values()].includes(id);
+  return autoCheckOwns(id,revision)||!!heldCheckJob(id)||followingDraft(id);
 }
 // A jobs read started before Apply may still say the run is ready for review; one started before Undo or Redo, that it
 // is still applied (patchDraft counts both).

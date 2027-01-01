@@ -1141,6 +1141,7 @@ def create_app(settings: Settings | None = None, engine=None):
             org = db.get(m.Organisation, actor.organisation_id)
             department = db.get(m.Department, actor.department_id)
             features, published_releases = feature_flags.enabled_features_and_releases(db, actor.organisation_id)
+            build_info = build()
             return {"identity_id": actor.identity_id, "display_name": actor.display_name,
                     "department": {**record(department, exclude=("email_settings",)), "leave_reason_display": leave_setting(department, actor)},
                     "organisation": record(org),
@@ -1169,8 +1170,13 @@ def create_app(settings: Settings | None = None, engine=None):
                         .where(m.AssignmentType.department_id == actor.department_id))],
                     "support": support_access.current(db, actor),
                     "environment": settings.environment, "deployment": settings.deployment, "production_qualified": False,
-                    "version": __version__, "release": build()["release"],
-                    "latest_release_version": releases.latest_published_version_from(published_releases)}  # the web client compares its own build at start
+                    "version": __version__, "release": build_info["release"],
+                    "deployed_release_id": build_info["deployed_release_id"],
+                    "deployed_release_commit": build_info["deployed_release_commit"],
+                    "latest_release_version": releases.latest_published_version_from(
+                        published_releases,
+                        current_version=build_info["deployed_release_id"],
+                    )}  # the web client compares its own build at start
 
     @app.get("/api/about")
     def about(request: Request):
@@ -5845,7 +5851,11 @@ def create_app(settings: Settings | None = None, engine=None):
         return retry_write(engine, lambda db: operation(db, actor_for(request, db, write=True)))
 
     @app.put("/api/releases/{version}", response_model=s.ReleaseNoteEntry)
-    def save_release_note(version: s.ReleaseVersion, data: s.ReleaseNoteInput, request: Request):
+    def save_release_note(
+        version: s.WritableReleaseVersion,
+        data: s.ReleaseNoteInput,
+        request: Request,
+    ):
         from .services import releases
         return save_release(request, lambda db, actor: releases.save_note(
             db, actor, version, data, request.state.correlation_id))

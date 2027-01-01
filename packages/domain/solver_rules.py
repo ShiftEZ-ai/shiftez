@@ -86,7 +86,8 @@ from .rule_serialization import stored_definition
 # 128: compile day pairing limits, weekday and slot rotation, conditional quota numbers and stepped supervision cadence.
 # 129: preserve unlocked bookings with typed reasons in Rebalance (#5344).
 # 130: post-midnight hours stay counted on a dated quota line's last night (#4669).
-COMPILER_VERSION = 'cp-sat-130'
+# 148: a shared minimum with a single protected credit is checked across its editable window (#6248).
+COMPILER_VERSION = 'cp-sat-148'
 PLANNING_LIMITS = {'max_sessions': 1500, 'max_people': 500, 'max_period_days': 31}
 
 

@@ -348,11 +348,12 @@ export function causeWhat(hints:Hint[]=[]):string{
 export const hintDates=(hints:Hint[]=[])=>{const p=hints.map(h=>h.prefill).filter(x=>x?.starts_on&&x?.ends_on);if(!p.length)return '';
   return spanLabel(p.map(x=>x.starts_on).sort()[0]+'T00:00:00Z',p.map(x=>x.ends_on).sort().at(-1)+'T00:00:00Z','UTC');};
 const sessionsOf=(n:number,what:string)=>`${n} ${what?what+' ':''}session${n===1?'':'s'}`;
-type ProrationLike=Pick<QuotaProration,'window'|'status'|'working_days'|'full_working_days'|'basis'|'weekdays'|'planned_days'|'window_days'|'kept_days'|'counted_days'>&Partial<Pick<QuotaProration,'configured_amount'|'amount'|'earlier_days'|'earlier_amount'|'unmatched_days'>>;
+type ProrationLike=Pick<QuotaProration,'fte_factor'|'window'|'status'|'working_days'|'full_working_days'|'basis'|'weekdays'|'planned_days'|'window_days'|'kept_days'|'counted_days'>&Partial<Pick<QuotaProration,'configured_amount'|'amount'|'earlier_days'|'earlier_amount'|'unmatched_days'>>;
 const explicitStatus={fixed:'fixed amount',zero:'no counted days',full:'full amount',prorated:'prorated'};
 const prorationDays=(p:Pick<QuotaProration,'weekdays'>)=>p.weekdays?.length?` on ${weekdayNames(p.weekdays,true)}`:'';
 /** Plain-language basis for a prorated quota calculation (quotas.ts Target calculation): names the basis and any chosen weekdays. */
-export const prorationCalculation=(p:Pick<QuotaProration,'window'|'configured_amount'|'basis'|'weekdays'|'status'|'amount'|'numerator'|'denominator'>&Partial<Pick<QuotaProration,'working_days'|'full_working_days'|'counted_days'>>)=>{
+export const prorationCalculation=(p:Pick<QuotaProration,'fte_factor'|'window'|'configured_amount'|'basis'|'weekdays'|'status'|'amount'|'numerator'|'denominator'>&Partial<Pick<QuotaProration,'working_days'|'full_working_days'|'counted_days'>>)=>{
+  if(p.fte_factor)return `${p.configured_amount} prorated at ${p.fte_factor} FTE to ${p.numerator}/${p.denominator} → ${p.amount}`;
   if(p.window&&p.configured_amount===p.amount)return 'Full accounting period';
   if(p.status&&p.status!=='prorated')return `${p.configured_amount} · ${explicitStatus[p.status]} · ${p.amount}`;
   if(p.status==='prorated')return `${p.configured_amount} prorated to ${p.numerator}/${p.denominator} → ${p.amount}`;
@@ -368,7 +369,9 @@ export const prorationCalculation=(p:Pick<QuotaProration,'window'|'configured_am
  *  " (prorated: 1 of 5 days)", or '' when it was not prorated. Never recalculated here. */
 export const prorated=(p?:ProrationLike|null)=>{
   if(!p)return '';
-  if(p.window)return ` (${num(p.window.required_now)} required now)`;
+  const contract=p.fte_factor?`${p.fte_factor} FTE, `:'';
+  if(p.window)return ` (${contract}${num(p.window.required_now)} required now)`;
+  if(contract)return ` (${contract}${num(p.working_days)} of ${num(p.full_working_days)} days)`;
   const unit=p.basis==='eligible_duty_days'?'eligible duty days'
     :p.basis==='countable_session_days'?'matching session days'
     :p.basis==='rotation_weekdays'?'days by rotation schedule'

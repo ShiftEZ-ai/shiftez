@@ -376,6 +376,11 @@ def snapshot_input_listener_classes():
 def _snapshot_attribute_changes(row, name, old, new, exclusions):
     from sqlalchemy.orm.attributes import NO_VALUE
     from . import models as m
+    if isinstance(row, m.OrganisationSettings) and name == 'values':
+        # The sparse settings row also holds sign-in and privacy defaults. Only scheduling inputs stamp.
+        if isinstance(old, dict) and isinstance(new, dict):
+            return old.get('open_window_min_mode') != new.get('open_window_min_mode')
+        return True  # Unknown previous value or SQL expression.
     # A selected operating calendar makes weekend days display-only.
     if name in exclusions or (name == 'weekend_days' and isinstance(row, m.Department)
                               and row.operating_calendar_id is not None):
@@ -760,6 +765,9 @@ def stamp_snapshot_inputs(session, _flush_context, _instances):
             session.info.get('_request_authority', {}).clear()
         if isinstance(row, m.OrganisationSettings):
             session.info.pop('_organisation_settings_cache', None)
+            if row in session.new or row in session.deleted:
+                if not _snapshot_attribute_changes(row, 'values', {}, row.values, ()):
+                    continue
         if isinstance(row, m.PublicationChangeList) and (
                 row in session.new or row in session.deleted
                 or inspect(row).attrs.publication_id.history.has_changes()):
@@ -892,18 +900,6 @@ def stamp_snapshot_input_statement(execution):
         session.info.pop('_published_change_cache', None)
     if table is not None and getattr(table, 'name', None) == OrganisationSettings.__tablename__:
         session.info.pop('_organisation_settings_cache', None)
-        if execution.is_insert or not execution.is_orm_statement or execution.execution_options.get('synchronize_session') is False:
-            if session.autoflush and execution.execution_options.get('autoflush', True):
-                session.flush()
-            result = execution.invoke_statement()
-            keys = set()
-            for loaded in list(session.identity_map.values()):
-                if isinstance(loaded, OrganisationSettings) and inspect(loaded).persistent and loaded not in session.dirty:
-                    keys.add(inspect(loaded).key)
-                    session.expire(loaded)
-            if keys:
-                _remember_snapshot_updates(session, keys)
-            return result
     spec = next((spec for spec in snapshot_input_specs()
                  if spec.model.__tablename__ == getattr(table, 'name', None)), None)
     if spec is None:
@@ -1028,7 +1024,7 @@ def _remember_snapshot_updates(session, keys):
 def _stamp_snapshot_dml(execution, spec, affected, updated):
     from sqlalchemy.sql import operators
     from sqlalchemy.sql.elements import BindParameter
-    from .models import Department
+    from .models import Department, OrganisationSettings
     statement, session = execution.statement, execution.session
     table = statement.table
     cls, exclusions = spec.model, spec.exclusions
@@ -1091,7 +1087,9 @@ def _stamp_snapshot_dml(execution, spec, affected, updated):
         scope_columns = _snapshot_input_scope_columns(cls)
         whereclause = statement.whereclause
         reflected = not execution.is_orm_statement and table is not cls.__table__
-        if execution.is_delete:
+        if execution.is_delete and cls is OrganisationSettings:
+            query = select(cls.organisation_id, cls.values)
+        elif execution.is_delete:
             query = select(*(getattr(cls, name) for name in sorted(scope_columns))).distinct()
         else:
             # Reflected historical tables can predate columns on the mapper.
@@ -1135,6 +1133,9 @@ def _stamp_snapshot_dml(execution, spec, affected, updated):
             updated.setdefault(key, set()).update(changes)
         if _notice_receipt(row):
             continue
+        if cls is OrganisationSettings and not execution.is_update:
+            if not _snapshot_attribute_changes(row, 'values', {}, row.values, exclusions):
+                continue
         if execution.is_update:
             changed = [name for name, value in changes.items()
                        if _snapshot_attribute_changes(row, name, getattr(row, name), value, exclusions)

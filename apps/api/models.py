@@ -122,7 +122,7 @@ class Organisation(Record, Base):
 
 class OrganisationSettings(Record, Base):
     """The settings one organisation changed from their defaults; no row means none (services/organisation_settings.py).
-    Beside the organisation, not on it: that row is a scheduling input everyone reads, and none of these are."""
+    Only the quota pacing policy affects scheduling. Other settings do not invalidate saved checks."""
     __tablename__ = "organisation_settings"
     organisation_id: Mapped[str] = mapped_column(ForeignKey("organisations.id"), unique=True)
     values: Mapped[dict] = mapped_column(JSON, default=dict, server_default="{}", nullable=False)

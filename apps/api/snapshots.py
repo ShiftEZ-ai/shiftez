@@ -198,6 +198,8 @@ SNAPSHOT_INPUT_SOURCE_SPECS = (
             'paused_at', 'paused_reason', 'pause_billed', 'id', 'revision', 'created_at', 'name', 'timezone', 'week_start', 'input_revision', 'availability_revision',
             'share_people_between_departments',
         ), ()))),
+    SnapshotInputSpec('organisation_settings', m.OrganisationSettings, 'general', 'organisation', None,
+        frozenset({'id', 'revision', 'created_at'}), SnapshotInputBaseline('live')),
     SnapshotInputSpec('organisation_compliance_floors', m.OrganisationComplianceFloor, 'general', 'organisation', None, frozenset(),
         SnapshotInputBaseline('live')),
     SnapshotInputSpec('publications', m.Publication, 'general', 'department', None, frozenset(),
@@ -2475,6 +2477,12 @@ def _snapshot_context(db, workspace, *, operational=False, policy_overrides=None
     kept = {}
     if own_publication and not current_scheduling:
         result['accounting_calendars'] = own_publication.snapshot.get('accounting_calendars', {})
+        # Earlier publications had neither override. Never apply a later choice to their checked rules.
+        for level in ('organisation', 'department'):
+            result[level] = dict(result[level])
+            result[level].pop('open_window_min_mode', None)
+            if mode := (own_publication.snapshot.get(level) or {}).get('open_window_min_mode'):
+                result[level]['open_window_min_mode'] = mode
         frozen_department = own_publication.snapshot.get('department') or {}
         calendar_id = frozen_department.get('operating_calendar_id')
         result['department']['operating_calendar_id'] = calendar_id
@@ -3941,6 +3949,9 @@ def publication_snapshot(db, workspace, evaluation: dict | None = None, *, own_s
         'policies': json_value([p for p in data['policies'] if p['definition']['rule']['kind'] == 'team_lead_requirement'
             or p['definition']['rule'].get('id') == 'team_leads'])}
     result['department'] = {key: data['department'][key] for key in ('id', 'operating_calendar_id', 'weekend_days')}
+    for level in ('organisation', 'department'):
+        if mode := data[level].get('open_window_min_mode'):
+            result.setdefault(level, {})['open_window_min_mode'] = mode
     if evaluation is None:
         from packages.domain.validation import evaluate
         evaluation = evaluate(data)

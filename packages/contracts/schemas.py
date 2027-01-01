@@ -3930,13 +3930,20 @@ class BlockQuota(Schema):
     adjust_start_time: Clock | None = _optional_setting()
     adjust_end_time: Clock | None = _optional_setting()
 
+    @field_validator('fte_periods')
+    @classmethod
+    def ordered_contracts(cls, periods):
+        # Canonical order keeps identical dated rules on the same accounting identity.
+        ordered = sorted(periods, key=lambda item: item.starts_on)
+        previous_end = None
+        for period in ordered:
+            if period.starts_on >= period.ends_on or previous_end and period.starts_on < previous_end:
+                raise quota_setting_error('fte_periods', f'Invalid or overlapping FTE period starting {period.starts_on}')
+            previous_end = period.ends_on
+        return ordered
+
     @model_validator(mode="after")
     def bounded_meaning(self):
-        previous_end = None
-        for period in sorted(self.fte_periods, key=lambda item: item.starts_on):
-            if period.starts_on >= period.ends_on or previous_end and period.starts_on < previous_end:
-                raise ValueError(f'Invalid or overlapping FTE period starting {period.starts_on}')
-            previous_end = period.ends_on
         self.explicit_proration_errors()
         self.adjustment_errors()
         length = (self.ends_on - self.starts_on).days if self.ends_on else None
@@ -6535,12 +6542,14 @@ class QuotaProration(Schema):
     # A line that counts on some days only, of which another line took some over: its own days left, of all it had.
     kept_days: int | None = Field(default=None, ge=0, exclude_if=lambda value: value is None)
     counted_days: int | None = Field(default=None, gt=0, exclude_if=lambda value: value is None)
-    # Explicit policy only. `status`: full (amount unchanged), prorated, zero (a verified zero-day period) or fixed
+    # Explicit policy or dated contract. `status`: full (amount unchanged), prorated, zero (a verified zero-day period) or fixed
     # (this bound is not prorated by the policy). Unknown inputs never reach a row: they stay unresolved findings.
     status: QuotaProrationStatus | None = Field(default=None, exclude_if=lambda value: value is None)
     bounds: QuotaProrationBounds | None = Field(default=None, exclude_if=lambda value: value is None)
     workload_mode: QuotaWorkloadMode | None = Field(default=None, exclude_if=lambda value: value is None)
-    # configured_amount × working_days / full_working_days (× kept_days / counted_days), exactly, before rounding.
+    # Exact contractual share of the counted dates. Omitted on legacy rows and when FTE has no effect.
+    fte_factor: str | None = _optional_setting(pattern=r'^(0|[1-9][0-9]*/[1-9][0-9]*)$')
+    # configured_amount × working_days / full_working_days (× kept_days / counted_days) (× fte_factor).
     numerator: int | None = Field(default=None, ge=0, exclude_if=lambda value: value is None)
     denominator: int | None = Field(default=None, gt=0, exclude_if=lambda value: value is None)
     unrounded_amount: float | None = Field(default=None, ge=0, exclude_if=lambda value: value is None)

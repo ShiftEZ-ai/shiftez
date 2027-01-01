@@ -271,3 +271,10 @@ console.log(JSON.stringify({outcomes,sent,prior,settings:base.settings}));
     assert {tuple(row[:4]) for row in result['sent']} == {
         ('/api/commands/preview', 'bulk.apply', 'person.workload.propose', 'person')}
     assert {tuple(row[4:]) for row in result['sent']} == {('fixed', 17), ('rolling', 17), ('block', 17)}
+
+
+def test_quota_explanation_keeps_the_exact_fte_when_rounding_masks_the_reduction(client_modules):
+    row = {'configured_amount': 1, 'amount': 1, 'status': 'prorated', 'numerator': 4, 'denominator': 5,
+           'fte_factor': '4/5', 'working_days': 5, 'full_working_days': 5, 'window': {'required_now': 1}}
+    assert _run(client_modules, '[fi.prorated(p),fi.prorationCalculation(p)]', row) == [
+        ' (4/5 FTE, 1 required now)', '1 prorated at 4/5 FTE to 4/5 → 1']

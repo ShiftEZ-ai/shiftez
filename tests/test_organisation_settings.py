@@ -516,3 +516,115 @@ def test_a_revoked_role_in_another_organisation_keeps_the_sign_in_out_of_reach(t
         refused = h.command('admin', 'identity.disable', {'reason': REASON}, staff, revision, status=404)
         assert refused['error']['code'] == 'NOT_FOUND'
         h.command('admin', 'account.end_sessions', {'reason': REASON}, staff, status=404)
+
+
+WINDOW = 'open_window_min_mode'
+EAGER = 'eager_proportional_pacing'
+CARRY = s.DEFAULT_OPEN_WINDOW_MIN_MODE
+
+
+def test_quota_settings_are_sparse_audited_and_isolated(tenants):  # noqa: F811
+    from .test_staff_wishes import department_settings
+
+    h, owner, other, sibling = tenants
+    org = organisation(h)
+    dept_id = h.seed['department_id']
+    payload = {**department_settings(h), WINDOW: CARRY}
+    save(h, settings={WINDOW: EAGER}, status=403)
+    h.command('staff', 'department.settings', payload, dept_id, org['revision'], status=403)
+    grant_branding_editor(h)
+    for target in (sibling['id'], other['department_id']):
+        h.command('admin', 'department.settings', payload, target, org['revision'], status=404)
+    h.command('admin', 'organisation.settings', {'reason': REASON, 'settings': {WINDOW: EAGER}},
+              other['organisation_id'], org['revision'], status=404)
+    with transaction(owner) as db:
+        foreign_revision = db.get(m.Organisation, other['organisation_id']).input_revision
+    # The first history entry need not have a predecessor. Establish one at each level.
+    save(h, settings={'invitation_days': 6})
+    from .test_settings_history import save as department_save
+    department_save(h, print_min_scale=.8)
+    before = organisation(h)
+    changed = save(h, settings={WINDOW: EAGER})
+    assert changed['organisation']['input_revision'] == before['input_revision'] + 1
+    assert changed['previous'] == {'settings': {WINDOW: None}}
+    assert save(h, settings={WINDOW: EAGER})['organisation'] == changed['organisation']
+    assert h.get('admin', '/api/organisation')['settings'][WINDOW] == EAGER
+    assert save(h, settings={'invitation_days': 8})['organisation']['input_revision'] == before['input_revision'] + 1
+    saved = department_save(h, open_window_min_mode=CARRY)
+    assert saved['previous'][WINDOW] is None
+    assert saved['organisation']['input_revision'] == before['input_revision'] + 2
+    assert department_save(h, open_window_min_mode=CARRY)['department'] == saved['department']
+    again = department_save(h, print_min_scale=.9)
+    assert again['department']['display_settings'][WINDOW] == CARRY
+    assert again['organisation']['input_revision'] == before['input_revision'] + 2
+    assert stored(h) == {WINDOW: EAGER, 'invitation_days': 8}
+    with transaction(owner) as db:
+        assert effective(db, other['organisation_id']).open_window_min_mode is None
+        assert db.get(m.Organisation, other['organisation_id']).input_revision == foreign_revision
+        for target in (sibling['id'], other['department_id']):
+            assert WINDOW not in (db.get(m.Department, target).display_settings or {})
+        events = db.scalars(select(m.AuditEvent).where(
+            m.AuditEvent.department_id == dept_id, m.AuditEvent.action.in_(['department.settings', 'organisation.settings'])))
+        changes = [(event.action, item['before'], item['after']) for event in events
+                   for item in event.detail.get('changes', []) if item['field'] == WINDOW]
+        assert sorted(changes) == [('department.settings', None, CARRY), ('organisation.settings', None, EAGER)]
+    for section, mode in (('organisation', EAGER), ('department', CARRY)):
+        history = h.get('admin', f'/api/settings/history?section={section}')['entries']
+        assert [c['now'] for entry in history for c in entry['changes'] if c['field'] == WINDOW] == [mode]
+    cleared = department_save(h, open_window_min_mode=None)
+    assert cleared['previous'][WINDOW] == CARRY
+    assert WINDOW not in cleared['department']['display_settings']
+    assert cleared['organisation']['input_revision'] == before['input_revision'] + 3
+    assert save(h, **changed['previous'])['organisation']['input_revision'] == before['input_revision'] + 4
+    assert stored(h) == {'invitation_days': 8}
+
+
+@pytest.mark.parametrize('initial', [None, EAGER])
+def test_published_quota_defaults_do_not_follow_later_saves(h, initial):
+    from .test_settings_history import save as department_save
+
+    grant_branding_editor(h)
+    if initial:
+        save(h, settings={WINDOW: initial})
+        department_save(h, open_window_min_mode=CARRY)
+    published = h.shift(h.workspace())['workspace']
+    h.publish(published)
+    save(h, settings={WINDOW: None if initial else EAGER})
+    department_save(h, open_window_min_mode=None if initial else CARRY)
+    issued = h.snapshot(published)
+    assert issued['organisation'].get(WINDOW) == initial
+    assert issued['department'].get(WINDOW) == (CARRY if initial else None)
+    current = h.snapshot(h.workspace('Subsequent draft', start='2026-10-11', end='2026-10-18'))
+    assert current['organisation'].get(WINDOW) == (None if initial else EAGER)
+    assert current['department'].get(WINDOW) == (None if initial else CARRY)
+
+
+def test_department_quota_override_is_reviewable_before_refresh(h):
+    from .test_settings_history import save as department_save
+
+    grant_branding_editor(h)
+    draft = h.workspace()
+    save(h, settings={WINDOW: EAGER})
+    department_save(h, open_window_min_mode=CARRY)
+    data = h.snapshot(draft)
+    assert data['organisation'][WINDOW] == EAGER and WINDOW not in data['department']
+    preview = h.get('coordinator', f"/api/workspaces/{draft['id']}/baseline/refresh-preview")
+    [entry] = [change for change in preview['changes'] if change['source'] == 'display']
+    [field] = [row for row in entry['settings_changes'] if row['field'] == f'display_settings.{WINDOW}']
+    assert field['department'] == CARRY and field['baseline'] is None
+    assert h.snapshot(h.refresh_draft_baseline(draft))['department'][WINDOW] == CARRY
+
+
+def test_direct_settings_writes_stamp_only_scheduling_changes(h):
+    table = m.OrganisationSettings.__table__
+    org_id = h.seed['organisation_id']
+    before = organisation(h)['input_revision']
+    for statement, delta in (
+        (insert(table).values(id=m.uid(), organisation_id=org_id, values={'invitation_days': 6}), 0),
+        (update(table).where(table.c.organisation_id == org_id).values(values={WINDOW: EAGER}), 1),
+        (update(table).where(table.c.organisation_id == org_id).values(values={WINDOW: EAGER, 'invitation_days': 8}), 1),
+        (delete(table).where(table.c.organisation_id == org_id), 2),
+    ):
+        with transaction(h.app.state.engine, write=True) as db:
+            db.execute(statement)
+        assert organisation(h)['input_revision'] == before + delta

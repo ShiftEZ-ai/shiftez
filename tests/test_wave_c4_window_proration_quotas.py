@@ -183,6 +183,69 @@ def test_fix_list_includes_the_contract_fraction(bounds):
     data = rota(planned=2, amount=10, open_window_min_mode=EAGER, proration_bounds=bounds,
                 fte_periods=[{'starts_on': on(0), 'ends_on': on(7), 'fte_ratio': .5}])
     assert '10 × 5 / 5 working days × 1/2 FTE' in explanation(data, evaluate(data))
+    row = report(data)
+    assert '10 × 5 / 5 × 1/2 FTE = 5' in row['display']
+    assert row['proration']['fte_factor'] == '1/2'
+
+
+def test_fte_rounding_to_the_configured_minimum_still_explains_the_change():
+    data = rota(amount=1, open_window_min_mode=EAGER,
+                fte_periods=[{'starts_on': on(0), 'ends_on': on(2), 'fte_ratio': .5}])
+    row = report(data)
+    assert row['amount'] == 1
+    assert '× 4/5 FTE' in row['display']
+    assert '× 4/5 FTE' in explanation(data, evaluate(data))
+
+
+def test_adjacent_contracts_only_scale_eligible_days_and_keep_unlisted_days_full():
+    periods = [{'starts_on': on(0), 'ends_on': on(2), 'fte_ratio': .5},
+               {'starts_on': on(2), 'ends_on': on(4), 'fte_ratio': .25}]
+    data = rota(amount=10, planned=7, leave=[(0, 0)], fte_periods=periods[::-1])
+    assert data['policies'][0]['definition']['rule']['fte_periods'] == periods
+    row = report(data)
+    assert row['amount'] == 4
+    assert '10 × 4 / 5 × 1/2 FTE' in row['display']
+    assert '10 × 4 / 5 working days × 1/2 FTE' in explanation(data, evaluate(data))
+
+
+@pytest.mark.parametrize('ratio,amount,factor', [(0, 0, '0'), (1, 4, None)])
+def test_extreme_contract_ratios(ratio, amount, factor):
+    row = report(rota(fte_periods=[{'starts_on': on(0), 'ends_on': on(7), 'fte_ratio': ratio}]))
+    assert row['amount'] == amount
+    assert row['proration'].get('fte_factor') == factor
+    assert ('× 0 FTE' in row['display']) == (ratio == 0)
+
+
+@pytest.mark.parametrize('start,end,ratio', [(1, 1, .5), (2, 1, .5), (0, 1, True), (0, 1, '0.5'),
+                                             (0, 1, -.1), (0, 1, 1.1), (0, 1, float('nan'))])
+def test_bad_contracts_are_refused_at_authoring(start, end, ratio):
+    with pytest.raises(ValidationError):
+        rota(fte_periods=[{'starts_on': on(start), 'ends_on': on(end), 'fte_ratio': ratio}])
+
+
+def test_historical_quota_and_proration_round_trip_without_opt_in_fields():
+    from packages.contracts.schemas import BlockQuota
+
+    data = rota()
+    rule = data['policies'][0]['definition']['rule']
+    assert not {'open_window_min_mode', 'fte_periods'} & rule.keys()
+    assert BlockQuota.model_validate(rule).model_dump(mode='json') == rule
+    legacy = report(data)['proration']
+    window = legacy.pop('window')
+    assert (window['mode'], window['source']) == (CARRY, 'system')
+    assert 'fte_factor' not in legacy
+    assert QuotaProration.model_validate(legacy).model_dump(mode='json') == legacy
+
+
+def test_explicit_inherit_falls_back_one_level_at_a_time():
+    rule = {'open_window_min_mode': EAGER}
+    department = {'open_window_min_mode': CARRY}
+    organisation = {'open_window_min_mode': EAGER}
+    for level, mode, source in ((rule, EAGER, 'rule'), (department, CARRY, 'department'),
+                                (organisation, EAGER, 'organisation')):
+        assert resolve_open_window_min_mode(organisation, department, rule) == (mode, source)
+        level['open_window_min_mode'] = None
+    assert resolve_open_window_min_mode(organisation, department, rule) == (CARRY, 'system')
 
 
 def test_invalid_modes_and_conflicting_contracts_fail_closed():

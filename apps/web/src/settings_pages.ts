@@ -4,11 +4,11 @@
 import {membersCode,organisationGovernance} from './page_code.js';
 import {CAPABILITY,button,confirmAction,couldntLoad,el,footerStatus,markSettingsSaved,note,notify,onlyHolders,paintSettingsFooter,plural,roleLabel,saveBar,sectionHead,settingsSavedAt,timeZoneChoices,weekdayOptions,type Choice} from './dom.js';
 import {background,command,get,sessionChanged,undoInPlace,type Undone} from './api.js';
-import {BULK_SETTING_FIELDS,EVENT_HORIZON_MAX_DAYS,INSTALLATION_ADMIN_ROLE,MAX_APPROVALS_REQUIRED,OFFLINE_DUTIES_TTL_HOURS_LIMITS,ORGANISATION_SETTING_LIMITS,PRINT_MIN_SCALE_LIMITS,SWAP_KINDS,SWAP_LIMITS,WHEREABOUTS_DEFAULTS,WHEREABOUTS_LIMITS} from './generated.js';
+import {OPEN_WINDOW_MINIMUM,BULK_SETTING_FIELDS,EVENT_HORIZON_MAX_DAYS,INSTALLATION_ADMIN_ROLE,MAX_APPROVALS_REQUIRED,OFFLINE_DUTIES_TTL_HOURS_LIMITS,ORGANISATION_SETTING_LIMITS,PRINT_MIN_SCALE_LIMITS,SWAP_KINDS,SWAP_LIMITS,WHEREABOUTS_DEFAULTS,WHEREABOUTS_LIMITS} from './generated.js';
 import {watchChangedWhileEditing} from './changed_while_editing.js';
 import {kindLabel} from './config_kinds.js';
 import {LEAVE_DISPLAY_CHOICES} from './findings.js';
-import {SWAP_KIND_WORDS} from './settings_defs.js';
+import {SWAP_KIND_WORDS,WINDOW_CHOICES} from './settings_defs.js';
 import {drawnBase} from './settings_base.js';
 import {settingDiff,sayChanges,type Change} from './settings_changes.js';
 import {defOf,same,savedSettings,settingsPayload,type Values} from './settings_defs.js';
@@ -95,6 +95,7 @@ const SECTIONS:Record<string,(host:SettingsHost,v:Values)=>Rows|Promise<Rows>>={
       ['department_name',textControl(d('department_name'),v.department_name,{maxLength:160})],
       ['weekend_days',weekend],
       ['operating_calendar_id',selectControl(d('operating_calendar_id'),v.operating_calendar_id,host.calendars(String(v.operating_calendar_id)),{required:false,empty:'Department weekend days'})],
+      ['open_window_min_mode',selectControl(d('open_window_min_mode'),v.open_window_min_mode,WINDOW_CHOICES,{required:false,empty:'Use organisation setting'})],
       ['leave_reason_display',selectControl(d('leave_reason_display'),v.leave_reason_display,LEAVE_DISPLAY_CHOICES)],
       ['print_min_scale',numberControl(d('print_min_scale'),v.print_min_scale,{min:Math.round(PRINT_MIN_SCALE_LIMITS.minimum*100),max:Math.round(PRINT_MIN_SCALE_LIMITS.maximum*100)})],
       ['offline_duties_ttl_hours',numberControl(d('offline_duties_ttl_hours'),v.offline_duties_ttl_hours,{min:OFFLINE_DUTIES_TTL_HOURS_LIMITS.minimum,max:OFFLINE_DUTIES_TTL_HOURS_LIMITS.maximum})],
@@ -191,7 +192,7 @@ export async function organisationSection(target:HTMLElement,host:SettingsHost,c
   const locked=may?undefined:`Ask an ${roleLabel(INSTALLATION_ADMIN_ROLE)} to change organisation-wide settings.`,disabled=!may,d=(k:string)=>defOf('organisation',k);
   const listed=(v:unknown)=>String(v).split(/[\s,]+/).filter(Boolean),limits=ORGANISATION_SETTING_LIMITS;
   const saved:Values={organisation_name:org.name,timezone:org.timezone,week_start:String(org.week_start),share_people_between_departments:org.share_people_between_departments===true,
-    ...(read?{...read.settings,invitation_email_domains:(read.settings.invitation_email_domains||[]).join(', ')}:{})};
+    ...(read?{...read.settings,open_window_min_mode:read.settings.open_window_min_mode??'',invitation_email_domains:(read.settings.invitation_email_domains||[]).join(', ')}:{})};
   const own:SettingEntry[]=[
     ['organisation_name',textControl(d('organisation_name'),saved.organisation_name,{maxLength:160,disabled}),{locked}],
     ['timezone',selectControl(d('timezone'),saved.timezone,timeZoneChoices(String(saved.timezone)),{disabled}),{locked}],
@@ -201,6 +202,8 @@ export async function organisationSection(target:HTMLElement,host:SettingsHost,c
   const governanceView=may?await organisationGovernance(host.me().identity_id,()=>void host.reload()):null;
   if(!current())return;
   const details=own.map(([k])=>k),rest:SettingEntry[]=read?[
+    ['open_window_min_mode',selectControl(d('open_window_min_mode'),saved.open_window_min_mode,WINDOW_CHOICES,
+      {required:false,empty:`Default (${OPEN_WINDOW_MINIMUM.choices[OPEN_WINDOW_MINIMUM.default]})`})],
     ['invitation_days',numberControl(d('invitation_days'),saved.invitation_days,limits.invitation_days)],
     ['password_reset_hours',numberControl(d('password_reset_hours'),saved.password_reset_hours,limits.password_reset_hours)],
     ['invitation_email_domains',textControl(d('invitation_email_domains'),saved.invitation_email_domains,{required:false,placeholder:'Any domain',spellcheck:'false'})],
@@ -211,7 +214,7 @@ export async function organisationSection(target:HTMLElement,host:SettingsHost,c
     command:'organisation.settings',base,
     // Only what changed: another setting keeps following its default.
     send:(now,reason)=>{
-      const moved=Object.keys(now).filter(k=>!same(now[k],saved[k])),value=(k:string)=>k==='week_start'?Number(now[k]):k==='invitation_email_domains'?listed(now[k]):now[k];
+      const moved=Object.keys(now).filter(k=>!same(now[k],saved[k])),value=(k:string)=>k==='week_start'?Number(now[k]):k==='invitation_email_domains'?listed(now[k]):k==='open_window_min_mode'?now[k]||null:now[k];
       const part=(keys:string[])=>Object.fromEntries(keys.map(k=>[k,value(k)])),settings=part(moved.filter(k=>!details.includes(k)));
       return command('organisation.settings',{...part(moved.filter(k=>details.includes(k))),...(Object.keys(settings).length?{settings}:{}),reason},base.org.id,base.org.revision);},
     at:[org.updated_at]});

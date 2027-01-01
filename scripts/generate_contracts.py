@@ -450,7 +450,21 @@ def render():
                 + json.dumps(NUMBERS, sort_keys=True) + ";\n")
     # The rule catalogue: one entry per idea, its numbers' slots and settings.
     from packages.contracts.rule_catalogue import (CATALOGUE_MAPPING, CATALOGUE_VERSION, FAMILIES,
-                                                   QUESTION_GROUP_ORDER)
+                                                   QUESTION_GROUP_ORDER, catalogue_entry)
+    workload = catalogue_entry('workload_limit', 2)
+    quota = s.BlockQuota.model_json_schema()
+    ratio = quota["$defs"]["QuotaFtePeriod"]["properties"]["fte_ratio"]
+    content += "export const QUOTA_FTE = " + json.dumps({
+        "label": workload["setting_labels"]["fte_periods"],
+        "help": workload["setting_help"]["fte_periods"],
+        "min": ratio["minimum"], "max": ratio["maximum"],
+        "limit": quota["properties"]["fte_periods"]["maxItems"],
+    }) + " as const;\n"
+    content += "export const OPEN_WINDOW_MINIMUM = " + json.dumps({
+        "label": workload["setting_labels"]["open_window_min_mode"],
+        "choices": workload["setting_option_labels"]["open_window_min_mode"],
+        "default": s.DEFAULT_OPEN_WINDOW_MIN_MODE,
+    }) + " as const;\n"
     content += "export const RULE_FAMILIES: readonly (readonly [string, string])[] = " + json.dumps(FAMILIES) + ";\n"
     content += "export const CATALOGUE_VERSION = " + str(CATALOGUE_VERSION) + " as const;\n"
     content += "export const CATALOGUE_MAPPING: Readonly<Record<string, string | null>> = " + json.dumps(CATALOGUE_MAPPING) + ";\n"

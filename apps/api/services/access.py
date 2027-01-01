@@ -456,7 +456,8 @@ def department_settings(db, actor, command, settings):
     if ('open_window_min_mode' in value.model_fields_set
             and display.get('open_window_min_mode') != value.open_window_min_mode):
         published_changes['open_window_min_mode'] = value.open_window_min_mode
-        changed_inputs = True
+        from .audit_log import note_changes
+        note_changes(db, {'open_window_min_mode': (display.get('open_window_min_mode'), value.open_window_min_mode)})
     score_check_enabled = (value.score_check_enabled if value.score_check_enabled is not None
                            else department.score_check_enabled)
     changed_score_check = department.score_check_enabled != score_check_enabled
@@ -536,11 +537,14 @@ def department_settings(db, actor, command, settings):
         department.policy_retire_approvals_required = policy_approvals
         if changed_animation or changed_controls or changed_print_min_scale or changed_offline_duties_ttl or published_changes:
             from .display_settings import append
-            append(db, actor, department, {**display, **published_changes,
+            definition = {**display, **published_changes,
                 **({'autoschedule_animation': animation} if changed_animation else {}),
                 **({'generation_controls': controls} if changed_controls else {}),
                 **({'print_min_scale': print_min_scale} if changed_print_min_scale else {}),
-                **({'offline_duties_ttl_hours': offline_ttl} if changed_offline_duties_ttl else {})}, value.reason)
+                **({'offline_duties_ttl_hours': offline_ttl} if changed_offline_duties_ttl else {})}
+            if definition.get('open_window_min_mode') is None:
+                definition.pop('open_window_min_mode', None)
+            append(db, actor, department, definition, value.reason)
         department.swap_kinds_allowed = swap_kinds
         department.swap_open_offers = swap_open
         department.cover_alert_lead_hours = cover_alert_hours

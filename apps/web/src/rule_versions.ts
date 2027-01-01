@@ -9,7 +9,7 @@ import {METRIC_WORDS} from './balance_goal.js';
 import {returnedWords,backWords,versionsNamed,versionNamed,applies,ruleSettingsOf,words,settingWords,safetyRetirement,changeList,lineChanges} from './rule_words.js';
 import type {Child} from './dom.js';
 import type {Context} from './forms.js';
-import type {Conditions,RuleCatalogueEntry,RuleLine} from './generated.js';
+import type {QuotaFtePeriod,Conditions,RuleCatalogueEntry,RuleLine} from './generated.js';
 import type {Row} from './types.js';
 import type {RestoreReply,RestoreConfirmation,RetireReply,RetireConfirmation,Namer,Settings} from './rule_catalogue.js';
 
@@ -50,8 +50,11 @@ export const singleWeekdayName=(x:unknown):string|null=>{
   const n=Number(x);
   return Number.isInteger(n)&&n>=0&&n<7?weekdayNames([n]):null;
 };
+export const contractPeriodWords=(periods:QuotaFtePeriod[])=>periods.map(p=>
+  `${formatDate(p.starts_on)} – ${formatDate(lastIncludedDate(p.ends_on))} · ${p.fte_ratio} FTE`).join(', ');
 /** A setting's value in words (a condition tree as its sentence, dates, ids as names, choices as their words). */
 export function settingValue(ctx:Context,names:Namer,f:string,x:unknown):string{
+  if(f==='fte_periods'&&Array.isArray(x))return x.length?contractPeriodWords(x):'Full time';
   const tree=(t:unknown)=>conditionsText(t as Conditions,names.label)||'—';
   const day=isSingleWeekdaySetting(f)?singleWeekdayName(x):null;
   return Array.isArray(x)&&x.some(v=>v&&typeof v==='object')?x.map((t,i)=>`${i+1}. ${tree(t)}`).join(' '):

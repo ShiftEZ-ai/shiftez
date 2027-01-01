@@ -623,9 +623,10 @@ def fix_list(check, places, accepted_issues=(), *, context=None):
                             if not kept or proration['working_days'] < proration['full_working_days'] else '')
                     ratio = (f"The configured amount of {proration['amount']:g} applies in full. "
                              if proration.get('status') in ('full', 'fixed') or (
-                                 proration.get('window') and proration['amount'] == proration['configured_amount']) else
+                                 proration.get('window') and 'fte_factor' not in proration
+                                 and proration['amount'] == proration['configured_amount']) else
                              f"No {'days this rule counts are left' if kept else full_unit + ' are counted'} in this period; the amount is 0. "
-                             if proration.get('status') == 'zero' else
+                             if proration.get('status') == 'zero' and 'fte_factor' not in proration else
                              f"{proration['configured_amount']:g} × {' × '.join(filter(None, (days, kept)))}{fte_factor_text(proration)}, "
                              f"{rounding_words(proration, detail.get('metric'))} {proration['amount']:g}. "
                              if proration['full_working_days'] else

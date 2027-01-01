@@ -37,7 +37,7 @@ def test_the_sign_in_form_and_the_first_page_load_no_code_of_other_pages(client_
         'person_profile', 'person_timeline', 'accounts', 'agent_access', 'feedback', 'notifications', 'staff_import',
         'settings_pages', 'autoschedule_settings', 'scheduling_groups', 'branding_settings', 'integrations',
         'wb_schedule', 'wb_page', 'wb_rules', 'wb_dims', 'schedule_two', 'schedule_layouts', 'schedule_year',
-        'details_records', 'details_rules', 'platform_organisations',
+        'details_records', 'details_rules', 'platform_organisations', 'developer_console', 'agent_calls',
         'events', 'receipts', 'email', 'email_settings', 'closures', 'monitor_connection', 'org_blueprints', 'org_governance'})
 
 

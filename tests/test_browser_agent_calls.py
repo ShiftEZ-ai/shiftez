@@ -13,7 +13,7 @@ from .test_browser import browser, live_server, navigate, sign_in  # noqa: F401
 pytestmark = pytest.mark.browser
 
 
-def test_recent_agent_calls_page_by_cursor_in_both_directions(browser, live_server, h):
+def seed_agent_calls(h):
     engine = h.app.state.engine
     start = datetime(2026, 10, 12, 10, tzinfo=UTC)
     org = h.seed["organisation_id"]
@@ -28,6 +28,11 @@ def test_recent_agent_calls_page_by_cursor_in_both_directions(browser, live_serv
                                    outcome="OK", correlation_id=f"ref-{number:02}",
                                    created_at=start + timedelta(seconds=number)) for number in numbers)
 
+    return record
+
+
+def test_recent_agent_calls_page_by_cursor_in_both_directions(browser, live_server, h):
+    record = seed_agent_calls(h)
     record(range(1, 52))
     context, page = sign_in(browser, live_server, "operator")
     try:

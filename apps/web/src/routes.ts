@@ -49,6 +49,9 @@ export const ROUTE_ALIASES:Record<string,Alias>=withoutPrototype({
   'configuration/department/governance':'configuration/approvals-and-bulk-changes',
   'configuration/department/agents':'configuration/ai-and-agents',
   'configuration/department/advanced':'configuration/reminders',
+  developer:'console/developer',
+  'developer-console':'console/developer',
+  'console/developer-console':'console/developer',
   // Planner, Rota calendar, Team calendar and Published rota became the Schedule.
   // #planner/<rota>/<layout.range | v.saved> opens that draft in that view, on the draft's own days.
   planner:([rota,shown])=>rota?routeHash('schedule',[scheduleView(shown)],{edit:rota}).slice(1):'schedule/'+scheduleView(),
@@ -90,6 +93,7 @@ export const PAGE_TABS:Record<string,{key:string;label:string;roles:string[];pho
   // The platform operator's pages about every organisation on this deployment (platform_organisations.ts).
   console:[
     {key:'organisations',label:'Organisations',roles:[CAPABILITY.OPERATOR]},
+    {key:'developer',label:'Developer Console',roles:[CAPABILITY.OPERATOR]},
   ],
 });
 

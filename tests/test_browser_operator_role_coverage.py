@@ -52,7 +52,7 @@ ROLE_TABS = {
     'approver': {'insights': ['Fairness', 'Workload', 'Exports'], 'access': []},
     'auditor': {'insights': ['Fairness', 'Workload', 'Exports'], 'access': [], 'system': ['Bulk editor', 'Operations', 'Audit log', 'Feedback']},
     'credentialer': {'system': ['Imports', 'Bulk editor']},
-    'operator': {'access': [], 'console': [], 'system': ['Operations', 'Delivery', 'Audit log', 'Feedback']},
+    'operator': {'access': [], 'console': ['Organisations', 'Developer Console'], 'system': ['Operations', 'Delivery', 'Audit log', 'Feedback']},
     'programme_lead': {'insights': [], 'access': [], 'system': []},
 }
 

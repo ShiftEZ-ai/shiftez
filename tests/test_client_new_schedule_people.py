@@ -42,6 +42,77 @@ def test_a_large_department_draws_in_batches_and_the_live_view_finds_every_row(c
     assert '160 people' in got['heading'] and '12 h' in got['heading'] and '16 h' in got['after'], got
 
 
+LOAD_CARDS = """
+  pw.weekView.look.load={form:'both',number:'of'};
+  ppl.peopleView.group='rank';
+  data.workspace.validation={findings:[],coverage:[]};
+  const timeline=()=>ppl.peopleTimeline(ctx,data,shifts,hooks,false,days);
+  // Read the actual cards registered by hoverCard, as in the comparison test below.
+  const cards=new Map(),set=WeakMap.prototype.set;
+  WeakMap.prototype.set=function(k,v){if(v?.cls==='ld-tip')cards.set(k,v.build);return set.call(this,k,v);};
+  const row=(g,id)=>g.querySelector('[data-row-person="'+id+'"]');
+  const keys=(g,id)=>row(g,id).querySelectorAll('.wg-tot').map(b=>cards.get(b)()[0].querySelector('.ld-key'));
+"""
+
+
+def test_service_labels_keep_the_order_counts_and_first_tint_of_each_load_part(client_modules):
+    got = _run_node(client_modules, SETUP + LOAD_CARDS + """
+      staff.length=1;
+      ctx.catalogues.services=[{id:'7',name:'Old'},{id:7,display_name:'North'},{id:'sv',name:'South'}];
+      shifts.length=0;
+      for(const [i,ids] of [['7','sv'],['sv'],[7],['gone','sv'],[]].entries())
+        shifts.push({...shift('d'+i,days[0],[on('p001')]),service_ids:ids});
+      pw.weekView.look.tint=s=>['teal','blue','orange','rose','green'][Number(s.id.slice(1))];
+      return [draw(),timeline()].map(g=>keys(g,'p001').map(k=>k.kids.map(n=>n.className||n.textContent)));""")
+    parts = ['duty-teal', 'Clinic North', '2 ×', '', 'duty-rose', 'Clinic', '2 ×', '', 'duty-blue', 'Clinic South', '1 ×', '']
+    hours = parts.copy()
+    hours[3::4] = ['8 h', '8 h', '4 h']
+    assert got == [[parts, hours]] * 2, got
+
+
+def test_load_service_labels_are_lazy_and_shared_only_within_one_draw(client_modules):
+    got = _run_node(client_modules, SETUP + LOAD_CARDS + """
+      // One group head and 39 people fill the first 40 jobs. Run the remaining jobs synchronously on demand.
+      const jobs=[],finish=()=>{while(jobs.length)jobs.shift()();};globalThis.setTimeout=f=>jobs.push(f);
+      let reads=0;
+      // Count a service that no chip names, so the reads are only those of the totals.
+      const services=(n,name)=>[{id:'sv',name},...Array.from({length:n-2},(_,i)=>({id:'x'+i,name:'Other'})),
+        {id:'unused',get name(){reads++;return 'Unused';}}];
+      const notes=(g,id)=>keys(g,id).map(k=>k?.textContent||'');
+      const out=[];
+      for(const people of [false,true]){
+        const show=()=>people?timeline():draw();
+        shifts.length=0;ctx.catalogues.services=services(9,'A');reads=0;
+        const empty=show();finish();const blank=[reads,...notes(empty,'p001')];
+        shifts.push(...staff.map(p=>shift('d'+p.id,days[0],[on(p.id)])));
+        ctx.catalogues.services=services(2000,'B');reads=0;
+        const g=show(),first=[rows(g).length,reads,...notes(g,'p039')];finish();
+        const all=[rows(g).length,reads,...notes(g,'p160')];
+        ctx.catalogues.services=services(9,'C');
+        const cell=row(g,'p160').querySelector('.pg-hours');
+        if(people){const grid=g.querySelector('.people-grid');grid.moved('p160');grid.hours(cell,8);}
+        else g.live.totals(cell,1,4);
+        const moved=[reads,...notes(g,'p160')];
+        reads=0;
+        const next=show();document.body.append(next);
+        const updated=services(9,'D');
+        delete ctx.catalogues.services;jobs.shift()();
+        ctx.catalogues.services=updated;finish();
+        const replaced=[reads,...notes(next,'p039'),...notes(next,'p040'),...notes(next,'p080')];
+        updated[0].name='E';
+        if(people)ppl.refreshPeople();
+        const fresh=people?next:draw();finish();
+        out.push({blank,first,all,moved,replaced,redrawn:[reads,...notes(fresh,'p160')]});
+      }
+      return out;""")
+
+    def notes(name):
+        return [f'Clinic {name}1 ×', f'Clinic {name}1 ×4 h']
+
+    assert got == [dict(blank=[0, '', ''], first=[39, 1, *notes('B')], all=[160, 1, *notes('B')],
+                        moved=[1, '', ''], replaced=[2, *notes('C'), 'Clinic1 ×', 'Clinic1 ×4 h', *notes('D')], redrawn=[3, *notes('E')])] * 2, got
+
+
 def test_a_search_shows_only_the_people_it_finds(client_modules):
     got = _run_node(client_modules, SETUP + """
       const said=q=>rows(draw({find:q}));const none=draw({find:'zz'});

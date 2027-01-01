@@ -11,7 +11,7 @@ import {issueList,findingIssue,carryIssues,type Issue} from './issue_marker.js';
 import {tag,addsToSelection,ruleTargetOpen} from './planner_rules.js';
 import {openDetails} from './details.js';
 import {totalsOf,totalName,totalCount,indexQuotas} from './planner_totals.js';
-import {loadButton,loadHead,personLoad} from './person_load.js';
+import {loadButton,loadHead,personLoad,serviceLabels} from './person_load.js';
 import {timesOfDay} from './times_of_day.js';
 import {isClosed,staffingTally,staffingWords,placesNumber,findingsNow,outOfDate,checkWords,waitsForCheck,hasCheck,paperCounts} from './planner_logic.js';
 import {dimOf,personDim,isTime,dimensionReader,byValue,type Dim,type Column} from './schedule_dimensions.js';
@@ -119,11 +119,12 @@ export function scheduleGrid(ctx:Context,data:WorkspaceData,visible:Row[],days:s
   // Hours against a target are a total's widest words, and the days keep their room beside them.
   if(totals){const wide=totals.length<2?[96]:totals.map(t=>t.key==='hours'?74:t.key==='duties'?46:60);grid.classList.add('wg-loads');
     grid.style.setProperty('--wg-loads',wide.reduce((a,n)=>a+n,0)+'px');grid.style.setProperty('--wg-each',wide.map(n=>n+'px').join(' '));}
+  const serviceLabel=serviceLabels(()=>ctx.catalogues.services);
   const quotaOf=totals?indexQuotas(data.workspace.validation?.quota_report?.rows||[],days,data.workspace):null,breaches=table&&axes.rows==='person'?personBreaches(data.workspace):null;
   /** Draws a person's totals. `n`: what each counts. A row that is one part of the person's duties (a group of sessions)
    *  is not set against their quotas. */
   const drawTotals=(cell:HTMLElement,pid:string,n:Record<string,number>,duties:{shift:Row;p:Row}[],drawn=n,moved=false)=>{
-    const who=named(people.get(pid)),loads=totals!.map(t=>({key:t.key,...personLoad(t.key,n[t.key],duties,{zone,src,services:ctx.catalogues.services||[],drawn:drawn[t.key],moved,match:group&&!personDim(group)?undefined:quotaOf!(pid,t.key)})}));
+    const who=named(people.get(pid)),loads=totals!.map(t=>({key:t.key,...personLoad(t.key,n[t.key],duties,{zone,src,serviceLabel,drawn:drawn[t.key],moved,match:group&&!personDim(group)?undefined:quotaOf!(pid,t.key)})}));
     cell.replaceChildren(...loads.map(x=>loadButton(x,mostOf(x.key),who,()=>openDetails({kind:'person',id:pid}))));
     cell.classList.toggle('over',loads.some(x=>x.over));};
   /** A total's largest of anyone shown. */

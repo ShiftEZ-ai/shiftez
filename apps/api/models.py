@@ -1528,7 +1528,7 @@ class Workspace(InsertionOrdered, Record, DepartmentRecord, Base):
 def legacy_draft_lane(mapper, connection, workspace):
     # Existing planner drafts (including private copies), swaps and amendments are
     # alternatives until issued. An explicit lane always wins, including primary.
-    if workspace.lane is None and workspace.status in (None, "draft") and (
+    if workspace.lane is None and workspace.status in (None, "draft", "submitted", "approved") and (
         "initial_visibility" in inspect(workspace).info or workspace.base_publication_id or workspace.replaces_publication_id
     ):
         workspace.lane = "what_if"

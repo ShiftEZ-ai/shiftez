@@ -17,8 +17,27 @@ DESTRUCTIVE_REVIEWED = (
 )
 
 # Department IDs are global primary keys. A department determines exactly one organisation.
-ACTIVE = "archived_at IS NULL AND (status = 'published' OR (status = 'draft' AND lane = 'primary'))"
+ACTIVE = (
+    "archived_at IS NULL AND "
+    "(status = 'published' OR (status IN ('draft', 'submitted', 'approved') AND lane = 'primary'))"
+)
 BLOCKING = "status = 'published' AND blocks_person_time"
+
+
+def _ensure_btree_gist(db) -> str:
+    query = sa.text("""
+        SELECT n.nspname FROM pg_extension e
+        JOIN pg_namespace n ON n.oid = e.extnamespace
+        WHERE e.extname = 'btree_gist'
+    """)
+    schema = db.scalar(query)
+    if schema is None:
+        # Trusted extension. A restricted migrator can use a DBA-preinstalled copy.
+        op.execute("CREATE EXTENSION IF NOT EXISTS btree_gist")
+        schema = db.scalar(query)
+    if not schema:
+        raise RuntimeError("0198: btree_gist extension is not installed")
+    return schema
 
 
 def _backfill(db):
@@ -27,13 +46,24 @@ def _backfill(db):
         UPDATE workspaces SET published_until = p.effective_until FROM publications p
         WHERE p.workspace_id = workspaces.id AND p.effective_until IS NOT NULL
     """))
-    # Prefer published periods, then newest drafts (insertion ordinal breaks clock ties).
+    # Pre-existing archived drafts and non-published amendments/replacements are alternatives until issued.
+    db.execute(sa.text("""
+        UPDATE workspaces SET lane = 'what_if'
+        WHERE status IN ('draft', 'submitted', 'approved')
+          AND (archived_at IS NOT NULL OR base_publication_id IS NOT NULL OR replaces_publication_id IS NOT NULL)
+    """))
+    # Prefer published periods, then newest unarchived non-published periods (insertion ordinal breaks clock ties).
     # Only retained intervals compete: a rejected bridge must not evict an adjacent older draft.
     rows = db.execute(sa.text("""
         SELECT w.department_id, w.id, w.starts_on, COALESCE(w.published_until, w.ends_on) AS stop, w.status
         FROM workspaces w LEFT JOIN record_insertions r ON r.table_name = 'workspaces' AND r.record_id = w.id
-        WHERE w.archived_at IS NULL AND w.status IN ('published', 'draft')
-        ORDER BY w.department_id, (w.status = 'published') DESC, w.created_at DESC, r.seq DESC, w.id DESC
+        WHERE w.archived_at IS NULL
+          AND (w.status = 'published' OR (w.status IN ('draft', 'submitted', 'approved') AND w.lane = 'primary'))
+        ORDER BY w.department_id,
+                 CASE WHEN w.status = 'published' THEN 0 ELSE 1 END,
+                 w.created_at DESC,
+                 COALESCE(r.seq, 0) DESC,
+                 w.id DESC
     """))
     demote = []
     for _, group in groupby(rows, attrgetter("department_id")):
@@ -78,70 +108,97 @@ def _projection():
     op.create_index("ix_published_assignments_person", "published_assignments", ["organisation_id", "person_id", "starts_at"])
 
 
-def _postgres():
+def _postgres(db, btree_gist_schema: str):
+    schema = db.execute(sa.text("SELECT current_schema()")).scalar_one()
+    if "$" in schema:
+        raise RuntimeError("Schema dollar delimiters are unsupported")
+    q = db.dialect.identifier_preparer.quote_identifier(schema)
+
+    # Temporarily expose btree_gist's schema on the local search_path when creating GiST exclusions
+    # so isolated-schema sessions succeed even when a DBA preinstalled btree_gist in public.
+    on_path = db.scalar(sa.text("SELECT :schema = ANY(current_schemas(false))"), {"schema": btree_gist_schema})
+    prev_search_path = None
+    if not on_path:
+        prev_search_path = db.scalar(sa.text("SELECT current_setting('search_path')"))
+        ext_q = db.dialect.identifier_preparer.quote_identifier(btree_gist_schema)
+        local_path = f"{prev_search_path}, {ext_q}" if prev_search_path else ext_q
+        db.execute(sa.text("SELECT set_config('search_path', :path, true)"), {"path": local_path})
     op.execute(f"""
-        ALTER TABLE workspaces ADD CONSTRAINT workspaces_period_overlap
+        ALTER TABLE {q}.workspaces ADD CONSTRAINT workspaces_period_overlap
         EXCLUDE USING gist (department_id WITH =, daterange(starts_on, COALESCE(published_until, ends_on), '[)') WITH &&)
         WHERE ({ACTIVE})
     """)
     op.execute(f"""
-        ALTER TABLE published_assignments ADD CONSTRAINT published_assignments_overlap
+        ALTER TABLE {q}.published_assignments ADD CONSTRAINT published_assignments_overlap
         EXCLUDE USING gist (organisation_id WITH =, person_id WITH =, tstzrange(starts_at, ends_at, '[)') WITH &&)
         WHERE ({BLOCKING})
     """)
+    if not on_path:
+        db.execute(sa.text("SELECT set_config('search_path', :path, true)"), {"path": prev_search_path})
+
     op.execute("""
-        CREATE FUNCTION rota_period_end() RETURNS trigger LANGUAGE plpgsql AS $$
+        CREATE FUNCTION :schema.rota_period_end() RETURNS trigger
+        LANGUAGE plpgsql SECURITY INVOKER SET search_path = pg_catalog, pg_temp AS $$
         BEGIN
-            UPDATE workspaces SET published_until = NEW.effective_until WHERE id = NEW.workspace_id;
+            UPDATE :schema.workspaces SET published_until = NEW.effective_until WHERE id = NEW.workspace_id;
             RETURN NEW;
         END $$
-    """)
-    op.execute("""CREATE TRIGGER publication_period_end AFTER INSERT OR UPDATE OF effective_until ON publications
-                  FOR EACH ROW WHEN (NEW.effective_until IS NOT NULL) EXECUTE FUNCTION rota_period_end()""")
+    """.replace(":schema", q))
+    op.execute(f"""CREATE TRIGGER publication_period_end AFTER INSERT OR UPDATE OF effective_until ON {q}.publications
+                  FOR EACH ROW WHEN (NEW.effective_until IS NOT NULL) EXECUTE FUNCTION {q}.rota_period_end()""")
     op.execute("""
-        CREATE FUNCTION rota_check_period_end() RETURNS trigger LANGUAGE plpgsql AS $$
+        CREATE FUNCTION :schema.rota_check_period_end() RETURNS trigger
+        LANGUAGE plpgsql SECURITY INVOKER SET search_path = pg_catalog, pg_temp AS $$
         BEGIN
-            IF NEW.published_until IS NOT NULL AND NOT EXISTS (
-                SELECT 1 FROM publications WHERE workspace_id = NEW.id AND effective_until = NEW.published_until
+            IF NEW.published_until IS NOT NULL THEN
+                IF NOT EXISTS (
+                    SELECT 1 FROM :schema.publications WHERE workspace_id = NEW.id AND effective_until = NEW.published_until
+                ) THEN
+                    RAISE EXCEPTION 'invalid published end' USING ERRCODE = '23514';
+                END IF;
+            ELSIF EXISTS (
+                SELECT 1 FROM :schema.publications WHERE workspace_id = NEW.id AND effective_until IS NOT NULL
             ) THEN
                 RAISE EXCEPTION 'invalid published end' USING ERRCODE = '23514';
             END IF;
             RETURN NEW;
         END $$
-    """)
-    op.execute("""CREATE TRIGGER check_period_end BEFORE INSERT OR UPDATE OF published_until, id ON workspaces
-                  FOR EACH ROW EXECUTE FUNCTION rota_check_period_end()""")
-    op.execute("""CREATE POLICY organisation_owner ON published_assignments FOR ALL
+    """.replace(":schema", q))
+    op.execute(f"""CREATE TRIGGER check_period_end BEFORE INSERT OR UPDATE OF published_until, id ON {q}.workspaces
+                  FOR EACH ROW EXECUTE FUNCTION {q}.rota_check_period_end()""")
+    op.execute(f"""CREATE POLICY organisation_owner ON {q}.published_assignments FOR ALL
                   USING (organisation_id = current_setting('rota.organisation_id', true))
                   WITH CHECK (organisation_id = current_setting('rota.organisation_id', true))""")
-    op.execute("ALTER TABLE published_assignments ENABLE ROW LEVEL SECURITY")
-    op.execute("ALTER TABLE published_assignments FORCE ROW LEVEL SECURITY")
+    op.execute(f"ALTER TABLE {q}.published_assignments ENABLE ROW LEVEL SECURITY")
+    op.execute(f"ALTER TABLE {q}.published_assignments FORCE ROW LEVEL SECURITY")
     # The standard infra/database-roles.sql grants also cover roles provisioned after migration.
     op.execute("""DO $$ BEGIN
         IF EXISTS (SELECT FROM pg_roles WHERE rolname = 'rota_app') THEN
-            GRANT SELECT, INSERT, UPDATE, DELETE ON published_assignments TO rota_app;
+            GRANT SELECT, INSERT, UPDATE, DELETE ON :schema.published_assignments TO rota_app;
         END IF;
         IF EXISTS (SELECT FROM pg_roles WHERE rolname = 'rota_worker') THEN
-            GRANT SELECT, INSERT, UPDATE, DELETE ON published_assignments TO rota_worker;
+            GRANT SELECT, INSERT, UPDATE, DELETE ON :schema.published_assignments TO rota_worker;
         END IF;
-    END $$""")
+    END $$""".replace(":schema", q))
 
 
 def _sqlite():
-    def trigger(name, table, body):
+    def trigger(name, table, body, *, timing="AFTER"):
         for event in ("INSERT", "UPDATE"):
-            op.execute(f"CREATE TRIGGER {name}_{event.lower()} AFTER {event} ON {table} {body}")
+            op.execute(f"CREATE TRIGGER {name}_{event.lower()} {timing} {event} ON {table} {body}")
 
     trigger("publication_period_end", "publications", """
             WHEN NEW.effective_until IS NOT NULL BEGIN
                 UPDATE workspaces SET published_until = NEW.effective_until WHERE id = NEW.workspace_id;
             END""")
     trigger("check_period_end", "workspaces", """
-            WHEN NEW.published_until IS NOT NULL AND NOT EXISTS (
+            WHEN (NEW.published_until IS NOT NULL AND NOT EXISTS (
                 SELECT 1 FROM publications WHERE workspace_id = NEW.id AND effective_until = NEW.published_until
-            ) BEGIN SELECT RAISE(ABORT, 'invalid published end'); END""")
+            )) OR (NEW.published_until IS NULL AND EXISTS (
+                SELECT 1 FROM publications WHERE workspace_id = NEW.id AND effective_until IS NOT NULL
+            )) BEGIN SELECT RAISE(ABORT, 'invalid published end'); END""", timing="BEFORE")
     trigger("workspaces_period", "workspaces", """
-            WHEN NEW.archived_at IS NULL AND (NEW.status = 'published' OR (NEW.status = 'draft' AND NEW.lane = 'primary'))
+            WHEN NEW.archived_at IS NULL AND (NEW.status = 'published' OR (NEW.status IN ('draft', 'submitted', 'approved') AND NEW.lane = 'primary'))
             AND EXISTS (SELECT 1 FROM workspaces WHERE department_id = NEW.department_id AND id <> NEW.id
                 AND :active AND starts_on < COALESCE(NEW.published_until, NEW.ends_on)
                 AND NEW.starts_on < COALESCE(published_until, ends_on))
@@ -157,9 +214,9 @@ def _sqlite():
 def upgrade():
     db = op.get_bind()
     dialect = db.dialect.name
+    btree_gist_schema = None
     if dialect == "postgresql":
-        # Trusted extension. A restricted migrator can use a DBA-preinstalled copy.
-        op.execute("CREATE EXTENSION IF NOT EXISTS btree_gist")
+        btree_gist_schema = _ensure_btree_gist(db)
     elif dialect != "sqlite":
         raise RuntimeError("Unsupported database dialect")
     # Inline checks avoid rebuilding SQLite tables and losing their evidence guards.
@@ -177,7 +234,7 @@ def upgrade():
     _backfill(db)
     _projection()
     if dialect == "postgresql":
-        _postgres()
+        _postgres(db, btree_gist_schema)
     else:
         _sqlite()
 

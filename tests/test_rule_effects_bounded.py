@@ -129,7 +129,7 @@ def _add_drafts(h, count, *, offset=0):
     with transaction(h.app.state.engine, write=True) as db:
         db.add_all(m.Workspace(
             department_id=h.seed["department_id"], name=f"Bounded review draft {n}",
-            starts_on=date(2026, 10, 4), ends_on=date(2026, 10, 11), status="draft",
+            starts_on=date(2026, 10, 4), ends_on=date(2026, 10, 11), status="draft", lane="what_if",
             created_by=identity, last_edited_by=identity)
             for n in range(offset, offset + count))
 

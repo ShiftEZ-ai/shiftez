@@ -411,6 +411,7 @@ def test_whereabouts_keeps_a_running_overnight_duty_from_replaced_rota(h, night,
             snapshot={}, validation={'contracts': {'block_quota': METRIC_VERSION, 'programmes': 'programmes-v1'}},
             fingerprint='0' * 64, effective_until=replacement)
         db.add(old_pub)
+        db.flush()
         new = m.Workspace(department_id=h.seed['department_id'], name='Synthetic replacement rota',
             starts_on=replacement, ends_on=replacement + timedelta(days=2), status='published',
             created_by=h.seed['identities']['coordinator'], last_edited_by=h.seed['identities']['coordinator'])

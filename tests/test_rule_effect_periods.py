@@ -43,7 +43,7 @@ def test_changed_period_query_preserves_exclusive_bounds_scope_and_open_end(requ
     with transaction(h.app.state.engine, write=True) as db:
         rows = [m.Workspace(department_id=h.seed['department_id'], name=name,
             created_by=h.seed['identities']['coordinator'], last_edited_by=h.seed['identities']['coordinator'],
-            starts_on=date.fromisoformat(start), ends_on=date.fromisoformat(end), status='draft')
+            starts_on=date.fromisoformat(start), ends_on=date.fromisoformat(end), status='draft', lane='what_if')
             for name, start, end in [('match', '2027-01-01', '2027-01-02'),
                 ('touching', '2027-01-02', '2027-01-03'), ('unscoped', '2030-01-01', '2030-01-02'),
                 ('scoped', '2030-01-01', '2030-01-02')]]

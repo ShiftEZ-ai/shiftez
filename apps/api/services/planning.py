@@ -5465,10 +5465,10 @@ def lifecycle(db, actor, command, *, validation=None, shared_inputs=None):
         isolated = not freed and isolated_publication(db, workspace, acquired)
         if isolated:
             db.info['_isolated_publication'] = publication_id, workspace.id
-        workspace.status = "published"
         workspace.context_draft_id = None
         workspace.revision += 1
-        snapshot = publication_snapshot(db, workspace, result, own_shifts=own, data=acquired)
+        snapshot = publication_snapshot(db, workspace, result, own_shifts=own, data=acquired,
+                                        status="published", lane="primary", published_until=effective_until)
         # The immutable check needs the counters after this publication and its
         # change list are written. Their flushes share this transaction's bumps.
         if not isolated:
@@ -5477,13 +5477,20 @@ def lifecycle(db, actor, command, *, validation=None, shared_inputs=None):
         manifest = result['input_manifest']
         result['input_manifest'] = {**manifest, 'dirty_hint': {**manifest['dirty_hint'],
             'input_revision': organisation.input_revision, 'availability_revision': organisation.availability_revision}}
-        workspace.validation = {**checked, 'input_manifest': result['input_manifest']}
+        # Insert and flush the publication before marking the workspace published so the
+        # publication_period_end trigger populates published_until for partly replaced amendments.
         publication = m.Publication(id=publication_id, department_id=actor.department_id, workspace_id=workspace.id,
                                     sequence=sequence, starts_on=workspace.starts_on, ends_on=workspace.ends_on,
                                     supersedes_id=superseded.id if superseded else None, published_by=actor.identity_id,
                                     effective_until=effective_until, calendar_lineage=True,
                                     snapshot=snapshot, validation=result, fingerprint=fp)
         db.add(publication)
+        db.flush()
+        if effective_until is not None:
+            db.expire(workspace, ["published_until"])
+        workspace.status = "published"
+        workspace.lane = "primary"
+        workspace.validation = {**checked, 'input_manifest': result['input_manifest']}
         db.flush()
         from apps.api import publication_rules
         publication_rules.keep(db, publication, acquired['_checked_rules'])

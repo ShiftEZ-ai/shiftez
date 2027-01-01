@@ -1,9 +1,12 @@
 """Upgrade, period and published-person boundaries on SQLite and PostgreSQL."""
+import os
+import uuid
 from datetime import UTC, date, datetime, timedelta, timezone
 
 import pytest
 from alembic import command
-from sqlalchemy import MetaData, Table, inspect, select, text, update
+from sqlalchemy import MetaData, Table, create_engine, inspect, select, text, update
+from sqlalchemy.engine import make_url
 from sqlalchemy.exc import DBAPIError, IntegrityError
 
 from apps.api import models as m
@@ -53,22 +56,46 @@ def test_upgrade_preserves_draft_links_and_partly_replaced_publications(session_
             split = date(2026, 2, 15)
             replacement = period(seed, status="published", starts_on=split, ends_on=issued["ends_on"])
             shadow = period(seed, starts_on=LAST, ends_on=split)
-            for values in (early, bridge, latest, issued, replacement, shadow):
+            submitted_overlap = period(seed, status="submitted", starts_on=MID, ends_on=LAST, created_at=START)
+            approved_open = period(seed, status="approved", starts_on=date(2026, 3, 1), ends_on=date(2026, 4, 1))
+            archived_draft = period(seed, starts_on=date(2026, 4, 1), ends_on=date(2026, 5, 1), archived_at=START)
+            issued_pub = publication(issued, effective_until=split)
+            replacement_pub = publication(replacement, sequence=2)
+            submitted_amendment = period(seed, status="submitted", starts_on=LAST, ends_on=issued["ends_on"],
+                                         base_publication_id=issued_pub["id"])
+            approved_replacement = period(seed, status="approved", starts_on=date(2026, 2, 20), ends_on=date(2026, 3, 10),
+                                          replaces_publication_id=replacement_pub["id"])
+            seeded = (early, bridge, latest, issued, replacement, shadow, submitted_overlap,
+                      approved_open, archived_draft, submitted_amendment, approved_replacement)
+            for values in (early, bridge, latest, issued, replacement, shadow,
+                           submitted_overlap, approved_open, archived_draft):
                 db.execute(old.insert(), values)
-            db.execute(m.Publication.__table__.insert(), publication(issued, effective_until=split))
-            db.execute(m.Publication.__table__.insert(), publication(replacement, sequence=2))
+            db.execute(m.Publication.__table__.insert(), issued_pub)
+            db.execute(m.Publication.__table__.insert(), replacement_pub)
+            for values in (submitted_amendment, approved_replacement):
+                db.execute(old.insert(), values)
             before = db.execute(select(old).order_by(old.c.id)).all()
         command.upgrade(config, "0198_period_lanes")
         assert {c["name"] for c in inspect(engine).get_columns("published_assignments")} == set(
             m.PublishedAssignment.__table__.c.keys())
         with engine.begin() as db:
             assert db.execute(select(old).order_by(old.c.id)).all() == before
+            demoted = {bridge["id"], shadow["id"], submitted_overlap["id"], archived_draft["id"],
+                       submitted_amendment["id"], approved_replacement["id"]}
             assert dict(db.execute(select(m.Workspace.id, m.Workspace.lane)).all()) == {
-                row["id"]: "what_if" if row in (bridge, shadow) else "primary"
-                for row in (early, bridge, latest, issued, replacement, shadow)}
+                row["id"]: "what_if" if row["id"] in demoted else "primary" for row in seeded}
+            # Returning upgraded submitted/approved amendments back to draft stays in what_if beside published rotas.
+            for row in (submitted_amendment, approved_replacement):
+                db.execute(update(m.Workspace).where(m.Workspace.id == row["id"]).values(status="draft"))
             assert db.scalar(select(m.Department.publish_order_policy)) == "strict_chronological"
             assert not db.scalar(select(m.Workspace.context_stale))
             assert db.scalar(select(m.Workspace.published_until).where(m.Workspace.id == issued["id"])) == split
+            with pytest.raises(IntegrityError, match="invalid published end"), db.begin_nested():
+                db.execute(update(m.Workspace).where(m.Workspace.id == issued["id"]).values(published_until=None))
+            # Even when superseded (not subject to workspaces_period_overlap), published_until cannot be cleared.
+            with pytest.raises(IntegrityError, match="invalid published end"), db.begin_nested():
+                db.execute(update(m.Workspace).where(m.Workspace.id == issued["id"]).values(
+                    status="superseded", published_until=None))
             assert db.scalar(text("SELECT count(*) FROM published_assignments")) == 0
     finally:
         engine.dispose()
@@ -91,12 +118,24 @@ def test_active_period_exclusion_and_reactivation(backend):
         first = period(seed, ends_on=MID)
         db.execute(insert, first)
         db.execute(insert, period(seed, starts_on=MID, status="published"))
+        submitted = period(seed, starts_on=LAST, ends_on=date(2026, 3, 1), status="submitted")
+        approved = period(seed, starts_on=date(2026, 3, 1), ends_on=date(2026, 4, 1), status="approved")
+        db.execute(insert, submitted)
+        db.execute(insert, approved)
         db.execute(insert, period(sibling(db, seed)))
         db.execute(insert, period(sibling(db, seed, foreign=True)))
-        for changes in ({}, dict(status="published"), dict(status="published", lane="what_if")):
+        for changes in ({}, dict(status="submitted"), dict(status="approved"),
+                        dict(status="published"), dict(status="published", lane="what_if")):
             with pytest.raises(IntegrityError, match="workspaces_period_overlap"), db.begin_nested():
                 db.execute(insert, period(seed, **changes))
+        for active_row in (submitted, approved):
+            for status in ("draft", "submitted", "approved"):
+                with pytest.raises(IntegrityError, match="workspaces_period_overlap"), db.begin_nested():
+                    db.execute(insert, period(seed, starts_on=active_row["starts_on"],
+                                              ends_on=active_row["ends_on"], status=status))
         for changes, promote in ((dict(lane="what_if"), dict(lane="primary")),
+                                 (dict(lane="what_if", status="submitted"), dict(lane="primary")),
+                                 (dict(lane="what_if", status="approved"), dict(lane="primary")),
                                  (dict(lane="what_if"), dict(status="published")),
                                  (dict(archived_at=START), dict(archived_at=None))):
             row = period(seed, **changes)
@@ -184,3 +223,54 @@ def test_projection_forces_tenant_security(pg, runtime):
         with pytest.raises(DBAPIError) as denied, db.begin_nested():
             save(db, hidden, blocks_person_time=False)
         assert denied.value.orig.sqlstate == "42501"
+
+
+@pytest.mark.postgres
+def test_upgrade_uses_preinstalled_btree_gist_outside_search_path():
+    url = os.getenv("TEST_POSTGRES_URL", "")
+    if (os.getenv("ROTA_ENV") == "production" or os.getenv("ROTA_ALLOW_DISPOSABLE_TEST_DB") != "yes"
+            or not url.startswith("postgresql+psycopg://")):
+        pytest.fail("PostgreSQL migration regression requires an authorised disposable database")
+    schema = "rota_test_btreegist_" + uuid.uuid4().hex
+    admin = create_engine(url, isolation_level="AUTOCOMMIT", hide_parameters=True)
+    try:
+        with admin.connect() as db:
+            ext_schema = db.scalar(text("""
+                SELECT n.nspname FROM pg_extension e
+                JOIN pg_namespace n ON n.oid = e.extnamespace
+                WHERE e.extname = 'btree_gist'
+            """))
+            if ext_schema is None:
+                db.execute(text("CREATE EXTENSION IF NOT EXISTS btree_gist SCHEMA public"))
+                ext_schema = "public"
+            assert ext_schema != schema
+            db.execute(text("CREATE SCHEMA " + schema))
+        scoped_url = make_url(url).update_query_dict({"options": "-csearch_path=" + schema}).render_as_string(
+            hide_password=False)
+        command.upgrade(alembic_config(scoped_url), "0198_period_lanes")
+        engine = make_engine(scoped_url)
+        try:
+            with engine.connect() as db:
+                assert db.scalar(text("SELECT current_setting('search_path')")) == schema
+                constraints = set(db.scalars(text("""
+                    SELECT c.conname FROM pg_constraint c
+                    JOIN pg_namespace n ON n.oid = c.connamespace
+                    WHERE n.nspname = :schema AND c.conname IN (
+                        'workspaces_period_overlap', 'published_assignments_overlap')
+                """), {"schema": schema}))
+                assert constraints == {"workspaces_period_overlap", "published_assignments_overlap"}
+                configs = dict(db.execute(text("""
+                    SELECT p.proname, p.proconfig FROM pg_proc p
+                    JOIN pg_namespace n ON n.oid = p.pronamespace
+                    WHERE n.nspname = :schema AND p.proname IN ('rota_period_end', 'rota_check_period_end')
+                """), {"schema": schema}).all())
+                assert configs == {
+                    "rota_period_end": ["search_path=pg_catalog, pg_temp"],
+                    "rota_check_period_end": ["search_path=pg_catalog, pg_temp"],
+                }
+        finally:
+            engine.dispose()
+    finally:
+        with admin.connect() as db:
+            db.execute(text("DROP SCHEMA IF EXISTS " + schema + " CASCADE"))
+        admin.dispose()

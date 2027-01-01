@@ -1,6 +1,8 @@
 """Published cover lead times through settings, issued rotas and the worker transports."""
 from datetime import date, timedelta
 from itertools import combinations_with_replacement
+from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 from sqlalchemy import select, text
@@ -8,7 +10,7 @@ from sqlalchemy import select, text
 from apps.api import models as m
 from apps.api.auth import effective_roles
 from apps.api.db import make_engine, transaction
-from apps.api.services import published_cover_alerts, pwa, pwa_transport
+from apps.api.services import common, published_cover_alerts, pwa, pwa_transport
 from apps.api.services.common import UNDO_GRACE_SECONDS
 from apps.worker import cover_alerts, email_delivery, main as worker, push_delivery
 from packages.contracts import schemas as s
@@ -224,6 +226,52 @@ def test_cover_candidates_keep_every_recipient_with_one_or_two_grants():
     assert 0 < len(expected) < len(grants)
     assert narrowed.keys() == expected
     assert worker.recipients_of(None, alert, None, narrowed) == expected
+
+
+def test_dense_cover_audience_reads_only_bounded_identity_projections(monkeypatch):
+    today = freeze_clock(monkeypatch, aware('2026-10-05T06:00:00Z')).date()
+    monkeypatch.setattr(common, 'SQL_IN_READ_CHUNK_SIZE', 2)
+    db = Mock(info={})
+    db.get.side_effect = (m.Department(organisation_id='org'), m.Organisation(timezone='UTC'))
+    ids = ['e', 'b', 'a', 'd', 'c']
+    db.scalars.return_value = [m.RoleBinding(department_id='dept', identity_id=i, role='coordinator',
+                                            starts_on=today, revoked=False) for i in ids]
+    batches = []
+
+    def enabled(query):
+        assert list(query.selected_columns.keys()) == ['id', 'person_id']
+        batch, = query.compile().params.values()
+        batches.append(batch)
+        return [SimpleNamespace(id=i, person_id=None) for i in reversed(batch) if i != 'b']
+
+    db.execute.side_effect = enabled
+    roles, identities = worker._notice_recipients(db, 'dept', cover_only=True)
+    assert batches == [ids[:2], ids[2:4], ids[4:]]
+    assert worker.recipients_of(db, m.Outbox(kind=KIND), None, roles, identities) == set(ids) - {'b'}
+
+
+def test_mixed_cover_review_rechecks_enabled_accounts_in_bounded_reads(monkeypatch):
+    monkeypatch.setattr(common, 'SQL_IN_READ_CHUNK_SIZE', 2)
+    roles = {'planner': {'coordinator'}, 'removed': {'approver'}, 'reviewer': {'approver'}}
+    monkeypatch.setattr(worker, 'department_roles', lambda db, dept: roles)
+    db = Mock()
+    reads = []
+
+    def enabled(query):
+        batch, = query.compile().params.values()
+        reads.append(batch)
+        if query.column_descriptions[0]['expr'] is m.Identity:
+            return [m.Identity(id=i, person_id=f'person-{i}') for i in batch]
+        return [i for i in batch if i != 'removed']
+
+    db.scalars.side_effect = enabled
+    held, identities = worker._notice_recipients(db, 'dept', cover_only=False)
+    assert all(isinstance(i, m.Identity) for i in identities.values())
+    assert identities['reviewer'].person_id == 'person-reviewer'
+    assert worker.recipients_of(db, m.Outbox(kind=KIND), None, held, identities) == {'planner'}
+    review = m.Outbox(kind='review', payload={'action': 'submitted'})
+    assert worker.recipients_of(db, review, None, held, identities) == {'planner', 'reviewer'}
+    assert reads == [['planner', 'removed'], ['reviewer']] * 2
 
 
 @pytest.mark.parametrize('h', ['sqlite', pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)

@@ -1965,13 +1965,29 @@ def only_changed(change):
     shown with is no change by itself."""
     def same(row):
         return {key: value for key, value in row.items() if key != 'role_on_duty'}
+
+    if not change['removed'] or not change['added']:
+        return {'removed': list(change['removed']), 'added': list(change['added'])}
+
     removed, added = [], list(change['added'])
+    # Cancel one occurrence at a time, keeping the original order across starts.
+    by_start = defaultdict(list)
+    for i, row in enumerate(added):
+        by_start[row['start']].append(i)
     for duty in change['removed']:
-        if other := next((row for row in added if same(row) == same(duty)), None):
-            added.remove(other)
+        candidates = by_start.get(duty['start'])
+        if not candidates:
+            removed.append(duty)
+            continue
+        wanted = same(duty)
+        for at, i in enumerate(candidates):
+            if same(added[i]) == wanted:
+                candidates.pop(at)
+                added[i] = None
+                break
         else:
             removed.append(duty)
-    return {'removed': removed, 'added': added}
+    return {'removed': removed, 'added': [row for row in added if row is not None]}
 
 
 def duty_entries(shifts, snapshot, now):

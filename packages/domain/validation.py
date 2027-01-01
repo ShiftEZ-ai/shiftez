@@ -110,6 +110,7 @@ from .request_leave_provenance import UNAVAILABLE_SAFE_MESSAGE, UNRESOLVED_SAFE_
 # 130: reserved engine tuple for PR #5372 after syncing origin/main.
 # 131: day pairing limits, weekday and slot rotation, conditional quota numbers and stepped supervision cadence.
 # 132: post-midnight hours stay counted on a dated quota line's last night (#4669).
+# 138: remembered qualifications distinguish regular and extra-cover duty revisions (#6243).
 # 145: count duties once per date-set occurrence (#6248).
 ENGINE_VERSION = "manual-core-145"
 STAFFING_RULE_KINDS = frozenset({'minimum_cover', 'maximum_participants'})
@@ -1311,6 +1312,12 @@ def eligibility_mode(shift, definition=None):
     return 'overtime' if shift.get('overtime') or (definition or {}).get('extra_cover') else 'regular'
 
 
+def booked_duty(shift, participant):
+    """Whole-duty and split coverage checks must use the same booked mode."""
+    overtime = bool(participant.get('overtime'))
+    return shift if bool(shift.get('overtime')) == overtime else {**shift, 'overtime': overtime}
+
+
 def active_eligibilities_for_shift(data, person_id, shift, definition, a, b):
     zone = data["organisation"]["timezone"]
     mode = eligibility_mode(shift, definition)
@@ -1546,10 +1553,7 @@ def _programme_key(definition, shift):
 
 
 def _qualification_key(data, person_id, shift, definition, a, b):
-    return (person_id, type_department(data, shift),
-            shift.get('assignment_type_id'), shift.get('location_id'),
-            tuple(shift['service_ids']), tuple(definition.get('allowed_category_ids', [])),
-            *_programme_key(definition, shift), bool(shift.get('overtime')), a, b)
+    return person_id, _qualification_setup(data, shift, definition), a, b
 
 
 def _completeness_peers(data, shifts):
@@ -1821,7 +1825,7 @@ def _qualification_setup(data, shift, definition):
             shift.get('assignment_type_id'), shift.get('location_id'),
             tuple(shift['service_ids']), tuple(definition.get('allowed_category_ids', ())),
             *_programme_key(definition, shift),
-            bool(shift.get('overtime')),
+            eligibility_mode(shift, definition),
             id(duty_cats) if duty_cats is not None else None,
             id(duty_progs) if duty_progs is not None else None)
 
@@ -3915,7 +3919,7 @@ def rule_coverage_people(data, shift, a, b, *, presence=None, definition=None, o
         return reason
     return [p for p in shift['participants']
         if any(lo <= a and b <= hi for lo, hi in intervals(p))
-        and coverage_eligible(data, shift, definition, p['person_id'], a, b,
+        and coverage_eligible(data, booked_duty(shift, p), definition, p['person_id'], a, b,
                               override_reason=effective_override(p))]
 
 
@@ -5929,7 +5933,7 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
             shift_restrictions = ()
         for participant in shift_participants:
             pid, a, b = participant["person_id"], aware(participant["start"]), aware(participant["end"])
-            duty_mode_shift = {**shift, 'overtime': bool(participant.get('overtime'))}
+            duty_mode_shift = booked_duty(shift, participant)
             if extra_cover:
                 if not participant['overtime']:
                     add('EXTRA_COVER_NOT_OVERTIME', 'This extra-cover duty is intended for overtime; this person is assigned as regular work',

@@ -25,6 +25,17 @@ PRIVATE = "Synthetic Person, tenant.example.invalid, Bearer SyntheticSecret"
 DATABASES = ["sqlite", pytest.param("postgresql", marks=pytest.mark.postgres)]
 
 
+def test_public_client_exports_match_status_contracts():
+    from scripts.generate_contracts import render
+
+    source, schemas = render()
+    for model in (s.PublicStatus, s.PublicStatusComponent, s.PublicStatusNotice,
+                  s.StatusIntakeCreate, s.StatusIntakeCreated, s.StatusIntakeEntry, s.StatusIntakeList,
+                  s.StatusNoticeCreate, s.StatusNoticeUpdate, s.StatusNoticeEntry, s.StatusNoticeList):
+        assert f"export type {model.__name__} = " in source
+        assert schemas[model.__name__] == model.model_json_schema()
+
+
 @pytest.mark.parametrize("field,instant", [
     ("starts_at", "0001-01-01T00:00:00+01:00"), ("ends_at", "9999-12-31T23:59:59-01:00"),
 ])

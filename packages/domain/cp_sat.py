@@ -1745,9 +1745,9 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
                     data, shift, person_id, existing_people=original)
             return series_allowed_cache[person_id]
 
-        extra_cover = definition.get('extra_cover', False)
         mode_duties = {overtime: {**shift, 'overtime': overtime} for overtime in (False, True)}
         modes_by_person = {}
+        extra_cover = definition.get('extra_cover', False)
         for pid in candidate_people:
             control.check()
             if pid not in original and str(pid) in closed_capacity_people:

@@ -433,9 +433,12 @@ def check_minimum_repair(h, monkeypatch, fixed, alternative_fixed=None):
 
 
 def test_applied_overtime_pair_replaces_stale_saved_credit(cp_sat_engine, monkeypatch):
+    from unittest.mock import Mock
+
     from apps.api.services import planning
     from .test_autoschedule_backend_audit import drain
     from .test_qualification_mode_hosted import restrict_grant
+    from .test_supervision_booking_mode import credits
 
     h = cp_sat_engine
     typ, trainee, (supervisor, _) = single_trainee_round(h, monkeypatch, limited=False, minimum=2)
@@ -455,17 +458,48 @@ def test_applied_overtime_pair_replaces_stale_saved_credit(cp_sat_engine, monkey
     assert applied['reconciliation']['status'] == 'applied'
     drain(h)
     source = h.snapshot(applied['workspace'])
+    defaults = source['department']['generation_defaults']
     fresh = evaluate(source)
-    assert fresh['valid'] and fresh['trainee_places'][0]['filled'] == 1
-    saved = score.schedule_score(source, fresh, source['department']['generation_defaults'])
-    assert result['summary']['score_saved'] == saved
+    [place] = fresh['trainee_places']
+    assert fresh['valid'] and place['filled'] == 1 and credits(source) == (1, 1)
+    saved = score.schedule_score(source, fresh, defaults)
+    assert saved['version'] == score.VERSION == 'score-v16'
+    assert all(saved[key] > 0 for key in ('score', 'raw', 'uncapped_score'))
+
+    evaluate_complete = Mock(wraps=planning.evaluate_complete)
+    monkeypatch.setattr(planning, 'evaluate_complete', evaluate_complete)
     with transaction(h.app.state.engine, write=True) as db:
         row = db.get(m.Workspace, w['id'])
-        assert row.validation['score'] == saved
-        stale = deepcopy(row.validation)
-        stale['score']['version'] = 'score-v14'
+        original = deepcopy(row.validation)
+        assert result['summary']['score_saved'] == saved == original['score']
+        assert original['trainee_places'] == [place]
+        assert planning.complete_check(original, source, defaults)
+        reused = planning.revalidate(db, row, reuse=True, include_internal=True)
+        evaluate_complete.assert_not_called()
+        assert reused == original and reused['fingerprint'] == source['fingerprint']
+
+        # Keep the manifest and dependencies current so only the score version rejects reuse.
+        stale = deepcopy(reused)
+        stale['score'].update(score=0.0, raw=0.0, uncapped_score=0.0)
         stale['trainee_places'][0]['filled'] = 0
+        assert planning.complete_check(stale, source, defaults)
+        stale['score']['version'] = 'score-v15'
+        assert not planning.complete_check(stale, source, defaults)
         row.validation = stale
-        refreshed = planning.revalidate(db, row, reuse=True)
-        assert refreshed['trainee_places'][0]['filled'] == 1
+
+    with transaction(h.app.state.engine, write=True) as db:
+        row = db.get(m.Workspace, w['id'])
+        assert row.validation == stale
+        refreshed = planning.revalidate(db, row, reuse=True, include_internal=True)
+        evaluate_complete.assert_called_once()
+        assert refreshed['fingerprint'] == source['fingerprint']
+        assert refreshed['valid'] and refreshed['trainee_places'] == [place]
         assert refreshed['score'] == row.validation['score'] == saved
+
+    current = h.snapshot(applied['workspace'])
+    assert current['fingerprint'] == source['fingerprint'] and credits(current) == (1, 1)
+    with transaction(h.app.state.engine) as db:
+        stored = db.get(m.Workspace, w['id']).validation
+        assert planning.complete_check(stored, current, defaults)
+        assert stored['valid'] and stored['trainee_places'] == [place]
+        assert stored['score'] == saved

@@ -68,6 +68,11 @@ def comparable(value, known):
 
     def walk(part, key=None):
         if isinstance(part, dict):
+            if part.get("schema_version") == 1 and "correlation_id" in part:
+                # Compare the envelope too, after checking the IDs each HTTP request generates independently.
+                assert re.fullmatch(r"[0-9a-f]{24}", part["request_id"])
+                assert re.fullmatch(r"[0-9a-f]{32}", part["trace_id"])
+                part = {**part, "request_id": "<request>", "trace_id": "<trace>"}
             return {text(name): "<request>" if name == "correlation_id" else walk(part[name], name) for name in sorted(part)}
         if key == "input_changes" and isinstance(part, list):
             # A flush collects its rows from a set, so the audit lists them in no fixed order.

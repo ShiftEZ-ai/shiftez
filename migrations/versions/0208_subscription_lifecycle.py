@@ -7,40 +7,22 @@ recorded. The three new tables are empty and row-secured from the start.
 import sqlalchemy as sa
 from alembic import op
 
-revision = "0204_subscription_lifecycle"
-down_revision = "0197_accounting_calendars"
+revision = "0208_subscription_lifecycle"
+down_revision = "0198_audit_envelope"
 branch_labels = depends_on = None
 SAFETY_CLASS = "additive"
 
 
 def upgrade():
-    op.add_column(
-        "organisation_subscriptions",
-        sa.Column(
-            "lifecycle_state",
-            sa.String(16),
-            sa.CheckConstraint(
-                "lifecycle_state IS NULL OR lifecycle_state IN "
-                "('trialing','active','past_due','restricted','read_only','suspended','closed')",
-                name="ck_organisation_subscriptions_lifecycle_state",
-            ),
-            nullable=True,
-        ),
-    )
-    op.add_column(
-        "organisation_subscriptions",
-        sa.Column(
-            "lifecycle_sequence",
-            sa.Integer(),
-            sa.CheckConstraint("lifecycle_sequence >= 0", name="ck_organisation_subscriptions_lifecycle_sequence"),
-            server_default="0",
-            nullable=False,
-        ),
-    )
-    op.add_column(
-        "organisation_subscriptions",
-        sa.Column("lifecycle_changed_at", sa.DateTime(timezone=True), nullable=True),
-    )
+    op.add_column("organisation_subscriptions", sa.Column(
+        "lifecycle_state", sa.String(16), sa.CheckConstraint(
+            "lifecycle_state IS NULL OR lifecycle_state IN ('trialing','active','past_due','restricted','read_only','suspended','closed')",
+            name="ck_organisation_subscriptions_lifecycle_state"), nullable=True))
+    op.add_column("organisation_subscriptions", sa.Column(
+        "lifecycle_sequence", sa.Integer(), sa.CheckConstraint(
+            "lifecycle_sequence >= 0", name="ck_organisation_subscriptions_lifecycle_sequence"), server_default="0", nullable=False))
+    op.add_column("organisation_subscriptions", sa.Column("lifecycle_changed_at", sa.DateTime(timezone=True), nullable=True))
+    op.add_column("organisation_subscriptions", sa.Column("dunning_sequence", sa.Integer(), nullable=True))
     op.create_table(
         "subscription_transitions",
         sa.Column("id", sa.String(36), primary_key=True),
@@ -96,7 +78,7 @@ def upgrade():
         sa.Column("attempts", sa.Integer(), server_default="0", nullable=False),
         sa.Column("last_error", sa.String(500)),
         sa.UniqueConstraint("organisation_id", "dedupe_key", name="uq_subscription_dunning_outbox_org_key"),
-        sa.CheckConstraint("state IN ('queued','processing','sent','failed')", name="ck_subscription_dunning_outbox_state"),
+        sa.CheckConstraint("state IN ('queued','processing','sent','failed','superseded')", name="ck_subscription_dunning_outbox_state"),
     )
     op.create_index("ix_subscription_dunning_outbox_organisation_id", "subscription_dunning_outbox", ["organisation_id"])
     op.create_index("ix_subscription_dunning_outbox_due", "subscription_dunning_outbox", ["state", "next_attempt_at"])

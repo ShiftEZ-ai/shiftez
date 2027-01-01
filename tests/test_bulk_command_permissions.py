@@ -545,6 +545,19 @@ def test_every_registered_command_keeps_its_head_roles_except_the_decided_except
              'identity.link_person': ('admin',),
              'account.test_classification': ('admin',),
              'agent_grant.revoke': tuple(s.DEPARTMENT_MEMBER_ROLES),
+             # Existing prefix commands now named individually in the audit catalogue.
+             **{f'{family}.{action}': roles
+                for family in ('calendar.protection', 'person.overtime', 'person.workload')
+                for action, roles in {
+                    'propose': ('coordinator', 'admin'),
+                    'activate': ('approver',),
+                    'retire': ('approver',),
+                    'decline': ('approver', 'coordinator', 'admin'),
+                    'restore_proposal': ('approver', 'coordinator', 'admin'),
+                    'undo': ('approver', 'coordinator', 'admin'),
+                }.items()},
+             **dict.fromkeys(('rule.catalogue.activate', 'rule.catalogue.retire', 'rule.catalogue.undo'), ('approver',)),
+             'rule.catalogue.decline': ('approver', 'coordinator', 'admin'),
              **dict.fromkeys(('billing.plan.save', 'billing.settings.save', 'billing.provider.save',
                               'billing.subscription.transition', 'billing.dunning.schedule.save'), s.PERMISSIONS['billing.plans']),
              **dict.fromkeys(('billing.plan.choose', 'billing.details.save', 'billing.subscription.end', 'billing.subscription.resume'),

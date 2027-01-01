@@ -254,6 +254,8 @@ class OrganisationSubscription(Record, Base):
     lifecycle_state: Mapped[str | None] = mapped_column(String(16), default=None)
     lifecycle_sequence: Mapped[int] = mapped_column(Integer, default=0, server_default="0", nullable=False)
     lifecycle_changed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # The past_due transition that owns the current restriction. Null for independent operator holds.
+    dunning_sequence: Mapped[int | None] = mapped_column(Integer)
     __table_args__ = (CheckConstraint("trial_ends_on IS NOT NULL OR activated_on IS NOT NULL",
                                       name="ck_organisation_subscriptions_state"),
                       CheckConstraint("lifecycle_state IS NULL OR lifecycle_state IN ('trialing','active','past_due','restricted','read_only','suspended','closed')",
@@ -308,7 +310,7 @@ class SubscriptionDunningOutbox(Record, Base):
     attempts: Mapped[int] = mapped_column(Integer, default=0, server_default="0", nullable=False)
     last_error: Mapped[str | None] = mapped_column(String(500))
     __table_args__ = (UniqueConstraint("organisation_id", "dedupe_key", name="uq_subscription_dunning_outbox_org_key"),
-                      CheckConstraint("state IN ('queued','processing','sent','failed')",
+                      CheckConstraint("state IN ('queued','processing','sent','failed','superseded')",
                                       name="ck_subscription_dunning_outbox_state"),
                       Index("ix_subscription_dunning_outbox_due", "state", "next_attempt_at"))
 
@@ -2102,14 +2104,30 @@ class BulkJob(InsertionOrdered, Record, DepartmentRecord, Base):
 
 class AuditEvent(InsertionOrdered, Record, DepartmentRecord, Base):
     __tablename__ = "audit_events"
+    # Standardized envelope. These fields are nullable during the expand/contract window so legacy writers and
+    # historical rows remain readable while all new record_event() writes populate them.
+    organisation_id: Mapped[str | None] = mapped_column(String(36))
     actor_id: Mapped[str] = mapped_column(ForeignKey("identities.id"))
+    impersonator_id: Mapped[str | None] = mapped_column(String(36))
+    support_grant_id: Mapped[str | None] = mapped_column(String(36))
     action: Mapped[str] = mapped_column(String(80))
+    target_type: Mapped[str | None] = mapped_column(String(80))
     target_id: Mapped[str | None] = mapped_column(String(36))
+    outcome: Mapped[str | None] = mapped_column(String(16))
+    ip_address: Mapped[str | None] = mapped_column(String(45))
+    user_agent: Mapped[str | None] = mapped_column(String(300))
+    request_id: Mapped[str | None] = mapped_column(String(64))
+    trace_id: Mapped[str | None] = mapped_column(String(64))
+    schema_version: Mapped[int | None] = mapped_column(Integer)
+    before_summary: Mapped[dict | None] = mapped_column(JSON)
+    after_summary: Mapped[dict | None] = mapped_column(JSON)
     reason: Mapped[str] = mapped_column(String(500))
     # Deliberately minimised: revision links and field names, never private leave text.
     detail: Mapped[dict] = mapped_column(JSON)
     correlation_id: Mapped[str] = mapped_column(String(64))
-    __table_args__ = (Index("ix_audit_events_target_action_at", "department_id", "target_id", "action", "created_at"),
+    __table_args__ = (Index("ix_audit_events_organisation_request", "organisation_id", "request_id"),
+                     Index("ix_audit_events_support_grant", "support_grant_id", "created_at"),
+                     Index("ix_audit_events_target_action_at", "department_id", "target_id", "action", "created_at"),
                      Index("ix_audit_events_department_at", "department_id", text("created_at DESC"), text("id DESC")),
                      Index("ix_audit_events_department_actor", "department_id", "actor_id"),
                      Index("ix_audit_events_department_action_at", "department_id", "action", "created_at", "target_id"))

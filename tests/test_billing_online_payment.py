@@ -8,10 +8,10 @@ from sqlalchemy import select
 
 from apps.api import models as m
 from apps.api.db import transaction
-from apps.api.services import checkouts, payment_providers
+from apps.api.services import checkouts, payment_providers, subscription_lifecycle as lifecycle
 from apps.worker import main as worker
 from .api_command_cases import DATA_KEY_ATTR
-from .test_billing_invoices import REASON, account, run_worker, set_up
+from .test_billing_invoices import REASON, account, age, pay, run_worker, set_up
 from .test_billing_plans import SELLER, choose, save_plan
 from .test_organisation_isolation import tenants  # noqa: F401 (two organisations on SQLite and PostgreSQL)
 from .test_postgres_roles import runtime  # noqa: F401 (the production-shaped role harness)
@@ -94,6 +94,54 @@ def test_a_balance_is_paid_on_the_providers_page_and_recorded_once(h, provider):
     assert seen["balance_minor"] == 0 and len(seen["payments"]) == 1 and not seen["checkout_open"]
     assert seen["invoices"][0]["status"] == "paid"
     assert open_page(h, 409)["error"]["code"] == "NOTHING_TO_PAY"
+
+
+@pytest.mark.parametrize("hold", [None, "suspended", "closed"])
+def test_only_verified_settlement_lifts_scheduled_suspension(h, provider, hold):
+    owed, org = owing(h), h.seed["organisation_id"]
+    connect(h)
+    with transaction(h.app.state.engine, write=True) as db:
+        lifecycle.transition(db, org, "past_due", "debt")
+        lifecycle.configure_schedule(db, org, name="now", delay_seconds=0, target_state="suspended")
+        assert lifecycle.process_due(db, organisation_id=org) == 2
+        if hold:
+            lifecycle.transition(db, org, hold, "independent-hold")
+
+    def state():
+        with transaction(h.app.state.engine) as db:
+            row = lifecycle.subscription(db, org)
+            return row.lifecycle_state, row.lifecycle_sequence
+
+    before = (hold or "suspended", 3 if hold else 2)
+    open_page(h)
+    page, = provider.pages.values()
+    provider.pay(page, "authorized")
+    assert notify(h, page, status="paid", amount=owed).status_code == 204 and state() == before
+    provider.pay(page, "captured")
+    page["payments"][-1]["amount"] = owed - 1
+    assert notify(h, page).status_code == 204 and account(h)["balance_minor"] == 1 and state() == before
+    provider.pay(page, "captured")
+    page["payments"][-1]["amount"] = 1
+    for _ in range(2):
+        assert notify(h, page).status_code == 204 and account(h)["balance_minor"] == 0
+        assert state() == (before if hold else ("active", 3))
+    with transaction(h.app.state.engine, write=True) as db:
+        worker.dispatch_batch(db)
+        assert db.scalar(select(m.Outbox.state).where(m.Outbox.kind == "subscription_dunning")) == "superseded"
+
+
+def test_bank_receipt_must_also_cover_the_new_period(h):
+    owed, org = owing(h), h.seed["organisation_id"]
+    age(h, 35)
+    with transaction(h.app.state.engine, write=True) as db:
+        lifecycle.transition(db, org, "past_due", "debt")
+    remaining = pay(h, owed)["balance_minor"]
+    assert remaining > 0
+    with transaction(h.app.state.engine) as db:
+        assert lifecycle.state(db, org) == "past_due"
+    assert pay(h, remaining, reference="SYNTHETIC-2")["balance_minor"] == 0
+    with transaction(h.app.state.engine) as db:
+        assert lifecycle.state(db, org) == "active"
 
 
 def test_suspension_preserves_checkout_but_only_an_operator_can_change_enforcement(h, provider):

@@ -902,9 +902,14 @@
     "review": "Creates only the empty accounting calendars table, its indexes, range guards and forced tenant policies. No existing rows change. Forward-only recovery retains all calendar revisions.",
     "sha256": "ebc4ab10f6747b72fddcef072b2dfca695b7668a25f38de91f64ba89a4a34f2b"
   },
-  "0204_subscription_lifecycle": {
+  "0198_audit_envelope": {
     "class": "additive",
-    "sha256": "240b5e40ddf89f571389468a3a19380bd7ce0e8f48034baad2a3f8c58c8d7977",
+    "review": "Adds nullable expand-only standardized audit envelope columns and indexes without changing legacy fields or retained rows. New canonical writers populate tenant and request metadata during the contract window.",
+    "sha256": "5ee19360c775da1ceb35b5b170973abe787957335c9d6161cb56ff83509af91f"
+  },
+  "0208_subscription_lifecycle": {
+    "class": "additive",
+    "sha256": "0d0ba3b3b046140e9940ffa46802b358d4ed839ed719be6327d4801b122fb7af",
     "review": "Adds nullable/defaulted lifecycle columns to organisation_subscriptions and creates three empty tenant-owned tables with PostgreSQL row-level security. Preserves all existing rows and is forward-only."
   }
 }

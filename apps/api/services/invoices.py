@@ -185,7 +185,7 @@ def issue_for(db, organisation_id):
 
 def add_payment(db, organisation_id, source, reference, amount_minor, received_on):
     """Add a payment once. Returns it and whether it is new: a repeated or late report finds the first one."""
-    _subscription(db, organisation_id, lock=True)  # two reports of one payment take turns
+    subscription = _subscription(db, organisation_id, lock=True)  # two reports of one payment take turns
     row = db.scalar(select(m.BillingPayment).where(m.BillingPayment.organisation_id == organisation_id,
         m.BillingPayment.source == source, m.BillingPayment.reference == reference))
     if row is not None:
@@ -194,7 +194,26 @@ def add_payment(db, organisation_id, source, reference, amount_minor, received_o
                            amount_minor=amount_minor, received_on=received_on)
     db.add(row)
     db.flush()
+    if subscription is not None and subscription.dunning_sequence is not None and amount_minor > 0:
+        organisation = db.get(m.Organisation, organisation_id)
+        day = _day(organisation)
+        if organisation.paused_at is None and recoverable(subscription, day):
+            # A notice can beat the worker to a new period. Count all accrued charges.
+            issue_due(db, organisation_id, day)
+            # Only a new payment crossing from debt to settled can restore access.
+            if (subscription.invoiced_until and day < subscription.invoiced_until
+                    and -amount_minor < balance(db, organisation_id) <= 0):
+                from .subscription_lifecycle import transition
+                transition(db, organisation_id, 'active', f'payment:{row.id}', reason='Outstanding balance settled')
     return row, True
+
+
+def recoverable(row, day):
+    from .subscription_lifecycle import DUNNING_STATES
+    return (row.lifecycle_state in DUNNING_STATES
+            and row.activated_on is not None and row.activated_on <= day
+            and (row.ends_on is None or day < row.ends_on)
+            and (row.terms.get('price_minor', 0) > 0 or row.terms.get('person_price_minor', 0) > 0))
 
 
 def settled(invoices, payments, day):

@@ -3,15 +3,16 @@ from datetime import timedelta
 from zoneinfo import ZoneInfo
 
 from sqlalchemy import or_, select
-from sqlalchemy.exc import IntegrityError
 
 from apps.api import models as m
 from apps.api.errors import require
+from packages.contracts.schemas import BILLING_ROLE
 from packages.domain.time import aware
 
+from .billing import _subscription as subscription
 from .common import expected
 
-STATES = frozenset(("trialing", "active", "past_due", "restricted", "read_only", "suspended", "closed"))
+DUNNING_STATES = frozenset(("past_due", "restricted", "read_only", "suspended"))
 BLOCKED_WRITE_STATES = frozenset(("restricted", "read_only", "suspended", "closed"))
 SAFE_WRITE_KINDS = frozenset((
     "notification.ack", "notification.unack", "notification.acknowledge", "notification.ack_all", "notification.preferences.update",
@@ -45,13 +46,6 @@ def require_plan_change(row):
             "Resolve the subscription status before choosing a plan", 409)
 
 
-def subscription(db, organisation_id: str, *, lock=False):
-    query = select(m.OrganisationSubscription).where(m.OrganisationSubscription.organisation_id == organisation_id)
-    if lock:
-        query = query.with_for_update()
-    return db.scalar(query)
-
-
 def invalidate_cache(db, organisation_id: str) -> None:
     cache = db.info.get("_subscription_lifecycle_state")
     if isinstance(cache, dict):
@@ -78,22 +72,18 @@ def enforce_write(db, actor, command_kind: str) -> None:
 
 
 def transition(db, organisation_id: str, to_state: str, transition_key: str, *, reason="", actor_id=None,
-               occurred_at=None, source_sequence=None, target_id=None, expected_revision=None):
-    """Apply one ordered transition exactly once and return its durable result.
-
-    ``source_sequence`` lets retrying/out-of-order workers fail closed. A previously
-    recorded key always returns the original row, making duplicate execution harmless.
-    """
-    require(to_state in STATES, "SUBSCRIPTION_STATE", "Unknown subscription lifecycle state", 422)
+               occurred_at=None, source_sequence=None, target_id=None, expected_revision=None, scheduled=False):
+    """A replay returns the original transition, even if the subscription has moved on."""
+    require(to_state in ALLOWED_TRANSITIONS, "SUBSCRIPTION_STATE", "Unknown subscription lifecycle state", 422)
     require(transition_key and len(transition_key) <= 180, "TRANSITION_KEY", "A transition key is required", 422)
+    row = subscription(db, organisation_id, lock=True)
+    require(row is not None and (target_id is None or target_id == row.id), "SUBSCRIPTION_NOT_FOUND",
+            "Subscription not found", 404)
     existing = db.scalar(select(m.SubscriptionTransition).where(
         m.SubscriptionTransition.organisation_id == organisation_id,
         m.SubscriptionTransition.transition_key == transition_key))
     if existing is not None:
         return existing
-    row = subscription(db, organisation_id, lock=True)
-    require(row is not None and (target_id is None or target_id == row.id), "SUBSCRIPTION_NOT_FOUND",
-            "Subscription not found", 404)
     if expected_revision is not None:
         expected(row, expected_revision)
     if source_sequence is not None:
@@ -105,9 +95,13 @@ def transition(db, organisation_id: str, to_state: str, transition_key: str, *, 
     sequence = row.lifecycle_sequence + 1
     row.lifecycle_state = to_state
     row.lifecycle_sequence = sequence
-    # A self-transition is an idempotent lifecycle notification. Keep the
-    # original occurrence timestamp stable so retries cannot create new
-    # reminder dedupe keys.
+    # Only past_due and its scheduled escalations are payment-driven. A manual hold
+    # (even one repeating the current restriction) severs that link.
+    if to_state == "past_due":
+        if old != to_state:
+            row.dunning_sequence = sequence
+    elif not scheduled:
+        row.dunning_sequence = None
     if to_state != old:
         row.lifecycle_changed_at = now
     row.revision += 1
@@ -132,7 +126,7 @@ def configure_schedule(db, organisation_id: str, *, name: str, delay_seconds: in
     require(isinstance(delay_seconds, int) and not isinstance(delay_seconds, bool)
             and 0 <= delay_seconds <= 31_536_000,
             "DUNNING_SCHEDULE_DELAY", "Choose a delay of at most one year", 422)
-    require(target_state in {"past_due", "restricted", "read_only", "suspended"}, "DUNNING_SCHEDULE_STATE", "Invalid dunning target", 422)
+    require(target_state in DUNNING_STATES, "DUNNING_SCHEDULE_STATE", "Invalid dunning target", 422)
     require(channel in {"in_app", "email"}, "DUNNING_SCHEDULE_CHANNEL", "Invalid dunning channel", 422)
     row = db.scalar(select(m.SubscriptionDunningSchedule).where(
         m.SubscriptionDunningSchedule.organisation_id == organisation_id,
@@ -158,118 +152,92 @@ def enqueue_due(db, organisation_id: str, *, now=None):
     """Create due reminder rows and advance scheduled restriction states atomically."""
     current_time = now or m.now()
     row = subscription(db, organisation_id, lock=True)
-    current = effective_state(row)
-    if row is None or current not in {"past_due", "restricted", "read_only", "suspended"}:
+    if row is None or effective_state(row) not in DUNNING_STATES:
         return 0
-    # Keep the occurrence anchored to the latest genuine entry into past_due.
-    # Repeated notifications may record past_due -> past_due transitions, but
-    # those self-transitions are part of the same occurrence and must not
-    # reopen every reminder. A later return from another state starts a new
-    # occurrence and is intentionally selected here.
-    entered = db.scalar(select(m.SubscriptionTransition.occurred_at).where(
+    if row.lifecycle_state == "past_due" and row.dunning_sequence is None:
+        row.dunning_sequence = 0  # initial state, before any transition
+    if row.dunning_sequence is None:
+        return 0
+    entered = aware(db.scalar(select(m.SubscriptionTransition.occurred_at).where(
         m.SubscriptionTransition.subscription_id == row.id,
-        m.SubscriptionTransition.to_state == "past_due",
-        m.SubscriptionTransition.from_state != "past_due").order_by(
-            m.SubscriptionTransition.sequence.desc()).limit(1)) or row.lifecycle_changed_at or row.created_at
-    entered = aware(entered)
+        m.SubscriptionTransition.sequence == row.dunning_sequence)) or row.lifecycle_changed_at or row.created_at)
     schedules = db.scalars(select(m.SubscriptionDunningSchedule).where(
         m.SubscriptionDunningSchedule.organisation_id == organisation_id,
         m.SubscriptionDunningSchedule.enabled.is_(True)).order_by(
             m.SubscriptionDunningSchedule.delay_seconds, m.SubscriptionDunningSchedule.id)).all()
+    if not schedules:
+        return 0
+    prefix = f"{row.id}:{row.dunning_sequence or entered.isoformat()}:"
+    outbox = m.SubscriptionDunningOutbox
+    existing = set(db.scalars(select(outbox.dedupe_key).where(
+        outbox.organisation_id == organisation_id, outbox.dedupe_key.startswith(prefix))))
     created = 0
     for schedule in schedules:
         due = entered + timedelta(seconds=schedule.delay_seconds)
         if due > current_time:
             continue
         current = effective_state(row)
-        # A schedule is one occurrence relative to entering the dunning state.  The
-        # lifecycle sequence changes when a schedule itself advances the state, so
-        # including it here would create the same reminder again after every step.
-        key = f"{row.id}:{entered.isoformat()}:{schedule.id}"
-        if db.scalar(select(m.SubscriptionDunningOutbox.id).where(
-                m.SubscriptionDunningOutbox.organisation_id == organisation_id,
-                m.SubscriptionDunningOutbox.dedupe_key == key)) is not None:
+        key = prefix + schedule.id
+        if key in existing:
             continue
-        item = m.SubscriptionDunningOutbox(id=m.uid(), organisation_id=organisation_id, subscription_id=row.id,
-                                           schedule_id=schedule.id, dedupe_key=key,
-                                           payload={"state": current, "target_state": schedule.target_state,
-                                                    "channel": schedule.channel, "sequence": row.lifecycle_sequence},
-                                           next_attempt_at=current_time)
-        try:
-            with db.begin_nested():
-                db.add(item)
-                db.flush()
-        except IntegrityError:
-            continue
+        db.add(outbox(organisation_id=organisation_id, subscription_id=row.id, schedule_id=schedule.id,
+                      dedupe_key=key, next_attempt_at=current_time,
+                      payload={"state": current, "target_state": schedule.target_state, "channel": schedule.channel,
+                               "dunning_sequence": row.dunning_sequence}))
         created += 1
         if schedule.target_state != current and schedule.target_state in ALLOWED_TRANSITIONS[current]:
             transition(db, organisation_id, schedule.target_state, f"dunning-transition:{key}",
-                       reason=f"Dunning schedule {schedule.name}")
+                       reason=f"Dunning schedule {schedule.name}", scheduled=True)
     return created
 
 
-def _dunning_departments(db, organisation_id):
-    """Return all department boundaries through which org notifications are delivered."""
-    return list(db.scalars(select(m.Department.id).where(m.Department.organisation_id == organisation_id)
-                          .order_by(m.Department.id)))
+def current_occurrence(subscription_id, sequence):
+    sub = m.OrganisationSubscription
+    return select(sub.id).where(sub.id == subscription_id, sub.dunning_sequence.is_not(None),
+                                sub.dunning_sequence == sequence).exists()
 
 
-def _billing_recipients(db, department_id, day):
-    """Return active billing managers for one department without leaking another tenant."""
-    return list(db.scalars(select(m.RoleBinding.identity_id).join(
-        m.Identity, m.Identity.id == m.RoleBinding.identity_id).where(
-        m.RoleBinding.department_id == department_id,
-        m.RoleBinding.role == "billing",
-        m.RoleBinding.revoked.is_(False),
-        m.RoleBinding.starts_on <= day,
-        or_(m.RoleBinding.ends_on.is_(None), m.RoleBinding.ends_on > day),
-        m.Identity.disabled.is_(False))))
+def reminder_current(db, payload):
+    return db.scalar(select(current_occurrence(payload["subscription_id"], payload.get("dunning_sequence"))))
 
 
 def _enqueue_dunning_delivery(db, item):
     """Bridge one dunning item into the durable notification/email outbox."""
-    departments = _dunning_departments(db, item.organisation_id)
+    departments = set(db.scalars(select(m.Department.id).where(m.Department.organisation_id == item.organisation_id)))
     if not departments:
         raise RuntimeError("DUNNING_NO_DELIVERY_BOUNDARY")
-    day = m.now().date()
-    for department_id in departments:
-        key = f"subscription-dunning:{item.dedupe_key}:{department_id}"
-        if db.scalar(select(m.Outbox.id).where(m.Outbox.event_key == key)) is not None:
-            continue
-        recipient_ids = _billing_recipients(db, department_id, day)
-        db.add(m.Outbox(
-            id=m.uid(), department_id=department_id, event_key=key,
-            kind="subscription_dunning", payload={
-                "recipient_ids": recipient_ids,
-                "subscription_id": item.subscription_id,
-                "schedule_id": item.schedule_id,
-                "dedupe_key": item.dedupe_key,
-                "state": item.payload.get("state"),
-                "target_state": item.payload.get("target_state"),
-                "channel": item.payload.get("channel", "in_app"),
-                "title": "Subscription payment reminder",
-                "message": "Your organisation's subscription needs attention. Open Billing to review it.",
-            }, next_attempt_at=m.now()))
+    day, roles = m.now().date(), m.RoleBinding
+    recipients = {department: [] for department in departments}
+    for department, identity in db.execute(select(roles.department_id, roles.identity_id).join(
+            m.Identity, m.Identity.id == roles.identity_id).where(
+            roles.department_id.in_(departments), roles.role == BILLING_ROLE, roles.revoked.is_(False),
+            roles.starts_on <= day, or_(roles.ends_on.is_(None), roles.ends_on > day), m.Identity.disabled.is_(False))):
+        recipients[department].append(identity)
+    prefix = f"subscription-dunning:{item.dedupe_key}:"
+    sent = set(db.scalars(select(m.Outbox.event_key).where(m.Outbox.event_key.in_([prefix + d for d in departments]))))
+    for department, targets in recipients.items():
+        key = prefix + department
+        if key not in sent:
+            db.add(m.Outbox(department_id=department, event_key=key, kind="subscription_dunning",
+                            payload={**item.payload, "recipient_ids": targets, "subscription_id": item.subscription_id,
+                                     "schedule_id": item.schedule_id, "dedupe_key": item.dedupe_key}, next_attempt_at=m.now()))
     db.flush()
-    return len(departments)
 
 
 def process_outbox(db, *, now=None, limit=100, organisation_id=None):
-    """Hand due dunning work to the normal notification/email outbox.
-
-    The dunning row is marked sent only after the durable handoff succeeds. Any
-    bridge failure retains a bounded retry schedule and an actionable error code.
-    """
+    """Mark sent only after the durable notification handoff succeeds."""
     current_time = now or m.now()
-    query = select(m.SubscriptionDunningOutbox).where(
-        m.SubscriptionDunningOutbox.state.in_(("queued", "failed")),
-        m.SubscriptionDunningOutbox.next_attempt_at <= current_time)
+    item = m.SubscriptionDunningOutbox
+    query = select(item, current_occurrence(item.subscription_id, item.payload["dunning_sequence"].as_integer())).where(
+        item.state.in_(("queued", "failed")), item.next_attempt_at <= current_time)
     if organisation_id is not None:
-        query = query.where(m.SubscriptionDunningOutbox.organisation_id == organisation_id)
-    rows = db.scalars(query.order_by(
-        m.SubscriptionDunningOutbox.next_attempt_at, m.SubscriptionDunningOutbox.id).limit(limit).with_for_update()).all()
+        query = query.where(item.organisation_id == organisation_id)
+    rows = db.execute(query.order_by(item.next_attempt_at, item.id).limit(limit).with_for_update()).all()
     processed = 0
-    for row in rows:
+    for row, current in rows:
+        if not current:
+            row.state, row.last_error = "superseded", None
+            continue
         try:
             with db.begin_nested():
                 _enqueue_dunning_delivery(db, row)

@@ -6,21 +6,25 @@ import {brand} from './brand.js';
 import {LEVEL_WORDS} from './issue_marker.js';
 import {mustWords} from './fix_facts.js';
 import {el,badge,icon,button,iconButton,withIcon,note,notify,empty,plural,popover,menuItem,field,footerStatus,tabs,showDialog,table,
-  formatDay,announce,departmentToday,syncSectionHeadActions,type Child,type Choice} from './dom.js';
-import {dateValue,lastIncludedDate} from './date_picker.js';
-import {ApiError,notReadable,sessionChanged} from './api.js';
+  departmentDateTime,announce,departmentToday,syncSectionHeadActions,type Child,type Choice} from './dom.js';
+import {skeleton} from './loading.js';
+import {lazy} from './lazy.js';
+import {firstOfNext,periodLabel,monthLabel,sideLabels,assessment,coverage,readiness,solverBadge,rulesAudit,scheduleAudit,findingsAudit,fairnessAudit,gapsAudit,provenance} from './score_check_audit.js';
+export {periodLabel,sideName,verdict} from './score_check_audit.js';
+import {dateValue} from './date_picker.js';
+import {ApiError,notReadable,sessionChanged,download as downloadFile} from './api.js';
 import {alive,readFailed} from './dom.js';  // a failed read's words (DL-045)
 import {columnSizing} from './table_menu.js';
 import {openPicker} from './picker.js';
 import {renderPager} from './table_view.js';
 import * as api from './scoreCheckApi.js';
 import {saidWithRestore} from './rota_lifecycle.js';
-import {popup} from './dom.js';  // what a button opens (UX › controls S4)
+import {popup,check,multiPick} from './dom.js';  // what a button opens (UX › controls S4)
 
 export type Step='upload'|'check'|'compare';
 import {dockPanel} from './side_panel.js';  // lists are docked panels (UX › controls C26)
 export interface ScoreCheckHooks{
-  step:Step;query:URLSearchParams;zone:string;
+  step:Step;query:URLSearchParams;zone:string;departmentName?:string;
   /** Coordinators upload, check and submit; approvers, programme leads and auditors read Compare. */
   canEdit:boolean;canRead:boolean;canAddMissing:boolean;
   go:(step:Step,query:Record<string,string>)=>void;leave:()=>void;
@@ -36,18 +40,6 @@ export interface ScoreCheckHooks{
 // Without AI only spreadsheets are read (deterministic CSV, TSV and Excel); an AI provider also reads PDFs and photos.
 const SHEETS='.xlsx,.csv,.tsv,text/csv,text/tab-separated-values',ANY=SHEETS+',.pdf,.png,.jpg,.jpeg,.webp,image/png,image/jpeg,image/webp,application/pdf';
 const EXT:Record<api.ImportSource['format'],string>={xlsx:'XLSX',csv:'CSV',pdf:'PDF',image:'IMG'};
-const day=(iso:string,o:Intl.DateTimeFormatOptions)=>new Date(iso.slice(0,10)+'T12:00:00Z').toLocaleDateString('en-GB',{...o,timeZone:'UTC'});
-const monthLabel=(iso:string)=>day(iso,{month:'long',year:'numeric'});
-const firstOfNext=(iso:string)=>new Date(Date.UTC(+iso.slice(0,4),+iso.slice(5,7),1)).toISOString().slice(0,10);
-/** A period in words: a whole month by its name, else its first and last day. Rota periods end exclusively, so the day
- *  shown last is the one before `end` (November is 2026-11-01 → 2026-12-01). */
-export function periodLabel(start:string|null,end:string|null){
-  if(!start||!end)return 'Dates unknown';
-  start=start.slice(0,10);end=end.slice(0,10);
-  const last=lastIncludedDate(end);
-  if(start.endsWith('-01')&&end===firstOfNext(start))return monthLabel(start);
-  return start===last?day(start,{day:'numeric',month:'short',year:'numeric'}):`${day(start,{day:'numeric',month:'short'})} – ${day(last,{day:'numeric',month:'short',year:'numeric'})}`;
-}
 /** A file's period choices: whole months two years back and one ahead of the department's month (its today, so the
  *  window turns at the department's midnight, not UTC's), plus the file's own period when it is not one of them. */
 export function periodChoices(s:Pick<api.ImportSource,'period_start'|'period_end'>,today=departmentToday()):Choice[]{
@@ -60,18 +52,6 @@ export function periodChoices(s:Pick<api.ImportSource,'period_start'|'period_end
 }
 /** The page's name (its heading, the Schedule's action and command): the product named by its short name. */
 const {scoreCheckTitle}=api;
-/** A side in words: the department's own rota and Rota's, never their draft names. */
-export const sideName=(s:Pick<api.BenchmarkSide,'origin'|'name'>)=>s.origin==='import'?'Your rota':s.origin==='auto'?brand().short_name:s.name;
-/** The answer first, without overclaiming: a winner only when both scores are known, they differ, and the higher one
- *  has no more blocking issues than the other. Otherwise a tie, an unknown, or no clear winner. */
-export function verdict(theirs:api.BenchmarkSide,ours:api.BenchmarkSide):{winner:0|1|null;text:string}{
-  if(theirs.score===null||ours.score===null)return {winner:null,text:'The scores are not available yet'};
-  if(theirs.score===ours.score)return {winner:null,text:'Both rotas score the same'};
-  const w:0|1=ours.score>theirs.score?1:0,win=w?ours:theirs,lose=w?theirs:ours;
-  if(win.blocking>lose.blocking)return {winner:null,text:'No clear winner: the higher score has more to fix'};
-  const who=w?`${brand().short_name}’s rota`:'Your rota';
-  return {winner:w,text:win.blocking===0?`${who} scores higher, with nothing to fix`:`${who} scores higher`};
-}
 /** A change made from a picker or popover (outside button(), which reports its own errors): a refusal is said in the
  *  shared toast; a stale revision offers Reload, which reads the record again. */
 function act(run:()=>Promise<unknown>,reload?:()=>Promise<unknown>){
@@ -110,6 +90,44 @@ export async function scoreCheckPage(target:HTMLElement,h:ScoreCheckHooks){
   if(h.step==='compare'){if(!h.canRead&&!h.canEdit)return restricted(target,h,'Comparing rotas is for the people who plan and review rotas.');return comparePage(target,h);}
   if(!h.canEdit)return restricted(target,h,'Uploading and checking a department rota is for coordinators.');
   return h.step==='check'?checkPage(target,h):uploadPage(target,h);
+}
+
+function templateRow(){
+  const today=departmentToday(),start=today.slice(0,7)+'-01';
+  let period=start+'/'+firstOfNext(start);
+  const row=el('div',{class:'bm-ask'});
+  function draw(){
+    const [from,to]=period.split('/');
+    row.replaceChildren(el('span',{class:'grow'},'Fill the Schedule sheet to import without AI.'),
+      pickerButton('select-btn','Template month',periodLabel(from,to),'Template month',
+        ()=>periodChoices({period_start:null,period_end:null},today),period,v=>{period=v;draw();row.querySelector('button')?.focus();}),
+      button('Download template',()=>downloadFile(api.templateDownloadUrl(from,to)),'secondary small'));
+  }
+  draw();return row;
+}
+const reportCode=lazy(()=>import('./score_check_report.js'));
+const exportReport=reportCode.call('downloadScoreReportHtml');
+const exportButton=(h:ScoreCheckHooks,b:api.BenchmarkReport,label='Export HTML report')=>
+  button(label,()=>exportReport(b,{departmentName:h.departmentName||''}),'secondary small');
+
+function historyButton(h:ScoreCheckHooks){
+  return button('Past assessments',()=>dockPanel({key:'benchmark-history',title:'Past assessments',build:({body,close})=>{
+    const list=el('div',{'aria-live':'polite'});body.append(list);
+    const load=async()=>{
+      list.replaceChildren(skeleton('lines','Loading past assessments…'));
+      try{
+        const {benchmarks}=await api.readBenchmarks();
+        if(!alive(list))return;
+        list.replaceChildren(...benchmarks.map(r=>el('section',{class:'bm-history-row'},
+          el('strong',{},periodLabel(r.starts_on,r.ends_on)),el('div',{class:'bm-meta'},departmentDateTime(r.created_at)),
+          r.frontend?.sides.length?el('div',{class:'actions'},
+            button('Open',()=>{close();h.go('compare',{result:r.id});},'secondary small'),exportButton(h,r.frontend,'Export HTML')):
+            note('This assessment has no saved scorecard.','info'))));
+        if(!benchmarks.length)list.append(empty('No saved assessments',''));
+      }catch(e){if(alive(list)&&!sessionChanged(e))list.replaceChildren(readFailed('past assessments',e,load));}
+    };
+    void load();
+  }}),'ghost small');
 }
 
 // ---------------------------------------------------------------- Upload
@@ -221,13 +239,13 @@ async function uploadPage(target:HTMLElement,h:ScoreCheckHooks){
   function draw(){
     const files=imp?.sources||[];
     col.replaceChildren(title(scoreCheckTitle(),'Upload the rota files your department made for one month.'),picker);
-    if(!files.length){col.append(dropZone(true),...(providers.length?[el('div',{class:'bm-foot bm-read-by'},...readBy())]:[]));return;}
+    if(!files.length){col.append(dropZone(true),templateRow(),...(providers.length?[el('div',{class:'bm-foot bm-read-by'},...readBy())]:[]));return;}
     const rows=files.map(item);rows.forEach((r,i)=>{const s=files[i];r.dataset.sig=JSON.stringify([s.status,s.unclear_cells,s.group,s.period_start,s.period_end,s.people_count]);});
     col.append(el('section',{class:'bm-list','aria-label':'Your files'},...rows,el('div',{class:'bm-foot'},...readBy())),dropZone(false),
       el('div',{class:'bm-ask'},el('span',{class:'bm-q'},'How long did making these take?'),el('span',{class:'bm-muted'},'Optional'),el('span',{class:'grow'}),timeButton()),
       footerStatus(el('span',{class:'save-state dirty'},'Not saved')));
   }
-  target.prepend(head(h,'upload',imp?.id||'',cancel,cont));
+  target.prepend(head(h,'upload',imp?.id||'',historyButton(h),cancel,cont));
   update();
 }
 
@@ -250,9 +268,9 @@ async function checkPage(target:HTMLElement,h:ScoreCheckHooks){
   // From a button (which reports its own errors) and from a picker (act: errors said, Reload on a conflict).
   const setDecision=(item:api.CheckItem,decision:api.ImportDecisionInput|null)=>()=>decide(item,decision);
   const pickDecision=(item:api.CheckItem,decision:api.ImportDecisionInput|null)=>act(()=>decide(item,decision),reload)();
-  const kindWord:Record<string,string>={person:'person',duty_code:'duty code',clinic:'clinic'};
-  /** A clinic is a service at a location: after the service, its location is chosen too. */
-  const withLocation=(item:api.CheckItem,anchor:HTMLElement,decision:api.ImportDecisionInput)=>item.kind!=='clinic'?pickDecision(item,decision)
+  const kindWord:Record<string,string>={person:'person',duty_code:'duty code',clinic:'clinic',location:'location'};
+  const needsLocation=(item:api.CheckItem&{location_required?:boolean})=>item.kind==='clinic'&&item.location_required!==false;
+  const withLocation=(item:api.CheckItem,anchor:HTMLElement,decision:api.ImportDecisionInput)=>!needsLocation(item)?pickDecision(item,decision)
     :void openPicker(anchor,anchor.parentElement||document.body,{label:'Location of '+item.as_written,multiple:false,choices:h.choices('location'),selected:new Set(),
       recentKey:'score-check-location',onPick:loc=>pickDecision(item,{...decision,location_id:loc})});
   const matchPicker=(item:api.CheckItem,anchor:HTMLElement)=>openPicker(anchor,anchor.parentElement||document.body,{label:'Match '+item.as_written,multiple:false,
@@ -260,31 +278,40 @@ async function checkPage(target:HTMLElement,h:ScoreCheckHooks){
     onPick:v=>withLocation(item,anchor,{kind:item.section==='unknown'?'match':'confirm',target_id:v})});
   /** A cell not read clearly: what it says, the names chosen from Rota's own lists (the server checks the reading). */
   const fixCell=(item:api.CheckItem,anchor:HTMLElement)=>popover(anchor,(panel,close)=>{
-    const value:Record<string,string>={person:'',duty_code:'',clinic:''};
+    const {file_ref,cell_ref,coverage_basis}=item.reading_context!,complete=coverage_basis==='complete_sessions';
+    const value:Record<string,string>={person:'',duty_code:'',clinic:'',location:''};
     const choose=(key:string,label:string,kind:api.CheckItem['kind'])=>{const wrap=el('div',{class:'field'},el('span',{class:'label'},label));
       const put=()=>{const b=pickerButton('select-btn',label,value[key]||'Choose',label,()=>h.choices(kind).map(x=>({...x,value:x.label})),value[key],v=>{value[key]=v;put();});
         wrap.querySelector('button')?.remove();wrap.append(b);};put();return wrap;};
     const date=field('Date','date','',{required:true}),start=field('Start','time',''),end=field('End','time','');
+    const session=complete?field('Session ID','text','',{required:true,maxLength:160}):null;
+    const endDate=complete?field('End date','date'):null,cancelled=complete?check('Cancelled'):null;
+    const services=complete?multiPick('Services',h.choices('clinic')):null;
     const err=el('p',{class:'bm-error',role:'alert'});
-    const form=el('form',{class:'bm-cell-form'},choose('person','Person','person'),date.wrap,choose('duty_code','Duty code','duty_code'),choose('clinic','Clinic','clinic'),start.wrap,end.wrap,err,
+    const form=el('form',{class:'bm-cell-form'},session?.wrap,choose('person',complete?'Person (optional)':'Person','person'),
+      date.wrap,endDate?.wrap,choose('duty_code','Duty code','duty_code'),
+      complete?choose('location','Location','location'):choose('clinic','Clinic','clinic'),start.wrap,end.wrap,
+      services?el('div',{class:'field'},el('span',{class:'label'},'Services'),services.wrap):null,cancelled?.wrap,err,
       el('div',{class:'actions'},el('button',{type:'submit',class:'button primary small'},'Confirm')));
     form.addEventListener('submit',e=>{e.preventDefault();
-      if(!value.person||!value.duty_code){err.textContent='Choose the person and the duty code.';return;}
+      if(!value.duty_code||(!complete&&!value.person)){err.textContent=complete?'Choose the duty code.':'Choose the person and the duty code.';return;}
       if(!form.reportValidity())return;
-      void decide(item,{kind:'confirm',reading:{...item.reading_context!,person:value.person,date:dateValue(date.input),duty_code:value.duty_code,
-        ...(value.clinic?{clinic:value.clinic}:{}),start:start.input.value||null,end:end.input.value||null}})
+      void decide(item,{kind:'confirm',reading:{file_ref,cell_ref,person:value.person,date:dateValue(date.input),duty_code:value.duty_code,
+        ...(session&&endDate&&services&&cancelled?{session_id:session.input.value.trim(),location:value.location||null,
+          services:services.labels(),state:cancelled.input.checked?'cancelled':'scheduled',end_date:dateValue(endDate.input)||null}
+          :{clinic:value.clinic}),start:start.input.value||null,end:end.input.value||null}})
         .then(close,er=>{err.textContent=(er as Error).message;});});  // stays open on a refusal, saying why
-    panel.append(form);(form.querySelector('button') as HTMLButtonElement).focus();},{label:'What cell '+(item.reading_context?.cell_ref||'')+' says'});
+    panel.append(form);(session?.input??form.querySelector('button'))?.focus();},{label:'What cell '+(item.reading_context?.cell_ref||'')+' says'});
   /** Add a person or a clinic from what was written: its name (editable) and, for a clinic, where it is. */
   const addRecord=(item:api.CheckItem,anchor:HTMLElement)=>popover(anchor,(panel,close)=>{
     const name=field(item.kind==='person'?'Display name':'Name','text',item.as_written,{required:true,maxLength:160});
     let location='';const err=el('p',{class:'bm-error',role:'alert'});
-    const where=item.kind==='clinic'?(()=>{const wrap=el('div',{class:'field'},el('span',{class:'label'},'Location'));
+    const where=needsLocation(item)?(()=>{const wrap=el('div',{class:'field'},el('span',{class:'label'},'Location'));
       const put=()=>{wrap.querySelector('button')?.remove();wrap.append(pickerButton('select-btn','Location',h.choices('location').find(c=>c.value===location)?.label||'Choose','Location',
         ()=>h.choices('location'),location,v=>{location=v;put();}));};put();return wrap;})():null;
     const form=el('form',{class:'bm-add-form'},name.wrap,where,err,el('div',{class:'actions'},el('button',{type:'submit',class:'button primary small'},'Add')));
     form.addEventListener('submit',e=>{e.preventDefault();if(!form.reportValidity())return;
-      if(item.kind==='clinic'&&!location){err.textContent='Choose where this clinic is.';return;}
+      if(needsLocation(item)&&!location){err.textContent='Choose where this clinic is.';return;}
       const n=name.input.value.trim();
       // The import as it is now (its periods may have changed since the page opened): the clinic starts on its earliest day.
       void (async()=>{if(item.kind==='clinic')imp=await api.readImport(id);
@@ -303,9 +330,8 @@ async function checkPage(target:HTMLElement,h:ScoreCheckHooks){
     switch(item.section){
       case 'missing':return [button('Acknowledge',setDecision(item,{kind:'acknowledge'}),'small')];
       case 'unknown':{const m=button('Match…',()=>matchPicker(item,m),'small',{'aria-haspopup':'listbox'});
-        // Add opens the record's own form (it holds what a person, duty type or clinic needs); Match… then picks it.
-        // A duty type needs hours and staffing an admin sets: a duty code is matched or left out, never added here.
-        const add:HTMLButtonElement|null=item.kind==='duty_code'||!h.canAddMissing?null:button('Add',():void=>{addRecord(item,add!);},'small',{'aria-haspopup':'dialog','aria-label':`Add ${item.as_written} as ${kindWord[item.kind]||'record'}`});
+        // Duty codes and locations can only be matched to existing records or left out.
+        const add:HTMLButtonElement|null=!['person','clinic'].includes(item.kind)||!h.canAddMissing?null:button('Add',():void=>{addRecord(item,add!);},'small',{'aria-haspopup':'dialog','aria-label':`Add ${item.as_written} as ${kindWord[item.kind]||'record'}`});
         return [add,m,button('Leave out',setDecision(item,{kind:'leave_out'}),'ghost small')];}
       case 'cell':{const fix=button('Fix…',()=>fixCell(item,fix),'small',{'aria-haspopup':'dialog',disabled:!item.reading_context,why:'This cell has no place in the file to correct; skip it.'});
         return [fix,button('Skip',setDecision(item,{kind:'skip'}),'ghost small')];}
@@ -321,8 +347,8 @@ async function checkPage(target:HTMLElement,h:ScoreCheckHooks){
         el('span',{},item.suggested?.label||'Choose'),icon('chevronDown'));
       sugg.addEventListener('click',()=>matchPicker(item,sugg));
       cells.push(el('span',{class:'bm-arrow','aria-hidden':'true'},'→'),sugg);
-      if(item.confidence!==null){const pct=Math.round(item.confidence*100),bar=el('i',{});bar.style.setProperty('--w',pct+'%');
-        cells.push(el('div',{class:'bm-conf'},el('span',{},pct+'% sure'),el('span',{class:'bm-bar','aria-hidden':'true'},bar)));}
+      if(item.confidence!==null){const pct=Math.round(item.confidence*100);
+        cells.push(el('div',{class:'bm-conf'},el('span',{},pct+'% sure'),el('progress',{class:'bm-bar',value:pct,max:100,'aria-hidden':'true'})));}
       else cells.push(el('span',{}));
     }
     return el('div',{class:`bm-row ${item.section}${item.decision?' done':''}`},
@@ -333,7 +359,7 @@ async function checkPage(target:HTMLElement,h:ScoreCheckHooks){
   const PAGE=50;
   const reviewMatches=()=>dockPanel({key:'matched-automatically',title:'Matched automatically',build:({body})=>{let shown=0,token=0;
     const list=el('div',{class:'bm-matches','aria-live':'polite'});body.append(list);
-    const asItem=(x:api.ImportMatch):api.CheckItem=>({id:x.id,section:'unsure',kind:x.kind,as_written:x.as_written,detail:'',suggested:x.matched,confidence:x.confidence,decision:null});
+    const asItem=(x:api.ImportMatch):api.CheckItem=>({...x,section:'unsure',detail:'',suggested:x.matched,confidence:x.confidence,decision:null});
     const load=async(at=shown):Promise<void>=>{const mine=++token,page=await api.readMatches(id,at,PAGE);
       if(mine!==token||!list.isConnected)return;  // a later request was made meanwhile: this answer is stale
       if(!page.items.length&&page.offset>0)return load(Math.max(0,page.offset-PAGE));
@@ -378,13 +404,19 @@ async function checkPage(target:HTMLElement,h:ScoreCheckHooks){
 // ---------------------------------------------------------------- Compare
 const ROW_KEYS:{label:string;value:(s:api.BenchmarkSide)=>number|null;show:(s:api.BenchmarkSide)=>string;bad?:boolean;note?:(s:api.BenchmarkSide)=>string}[]=[
   {label:LEVEL_WORDS.must,value:s=>s.blocking,show:s=>String(s.blocking),bad:true},
+  {label:'Warnings',value:s=>s.warnings,show:s=>String(s.warnings),bad:true},
   {label:'Places not covered',value:s=>s.not_covered,show:s=>String(s.not_covered),bad:true},
   {label:'Fairness gap',value:s=>s.fairness_gap,show:s=>s.fairness_gap===null?'—':String(s.fairness_gap)},
   {label:'Time it took',value:s=>s.time_hours,show:s=>s.time_hours===null?'Not entered':`${s.time_hours} hours`,note:s=>s.time_basis==='entered'?'entered by you':s.time_basis==='estimated'?'estimated':''}];
 async function comparePage(target:HTMLElement,h:ScoreCheckHooks){
-  const draftId=h.query.get('draft')||'';
-  if(!draftId){target.append(head(h,'compare',''),empty('No rota to compare','Upload your department’s rota first.',h.canEdit?button('Upload files',()=>h.go('upload',{}),'primary'):null,'upload'));return;}
-  const b=await api.readBenchmark(draftId),[theirs,ours]=b.sides;
+  const draftId=h.query.get('draft')||'',result=h.query.get('result');
+  if(!draftId&&!result){
+    target.append(head(h,'compare',''),empty('No rota selected','',historyButton(h),'calendar'));return;
+  }
+  const saved=result?(await api.readBenchmarkDetail(result)).benchmark:null;
+  const b=saved?saved.frontend:await api.readBenchmark(draftId);
+  if(!b?.sides.length){target.append(head(h,'compare','',historyButton(h)),empty('Scorecard unavailable',''));return;}
+  const [theirs,ours]=b.sides,editable=h.canEdit&&!saved,labels=sideLabels(b);
   const period=periodLabel(b.period_start,b.period_end);
   let chosen=ours?1:0;
   const col=el('div',{class:'bm-col'});target.append(col);
@@ -394,58 +426,57 @@ async function comparePage(target:HTMLElement,h:ScoreCheckHooks){
       ...(ours?[item('Re-run auto-schedule','reset',()=>h.rerun(ours.workspace_id))]:[]));},{label:'Adjust and re-run'}),'ghost',{'aria-haspopup':'menu'});
   adjust.append(icon('chevronDown'));
   const primary=el('span',{class:'bm-primary'});
-  const drawPrimary=()=>{const side=b.sides[chosen];if(!h.canEdit||!side){primary.replaceChildren();return;}
+  const drawPrimary=()=>{const side=b.sides[chosen];if(!editable||!side||!ours){primary.replaceChildren();return;}
     primary.replaceChildren(side.blocking>0?withIcon(button(`Resolve ${mustWords(side.blocking)}`,()=>h.openIssues(side.workspace_id),'primary'),'alert')
       :withIcon(button('Submit for review…',()=>h.submit(side.workspace_id),'primary',{'data-rota-step':''}),'send'));};
-  if(!ours){
-    target.prepend(head(h,'compare','',...(h.canEdit?[withIcon(button('Auto-schedule now',()=>h.autoSchedule(draftId),'primary'),'sparkle')]:[])));
-    col.append(title('Your rota is ready to compare',`${period}. ${plural(b.sessions,'session')}.`),
-      empty('No auto-schedule draft yet',`${brand().short_name} builds its own rota for the same sessions, people and rules.`,null,'sparkle'));return;}
-  const v=verdict(theirs,ours),unit=b.fairness_unit||'';
-  const pick=(i:number,s:api.BenchmarkSide)=>{const input=el('input',{type:'radio',name:'bm-rota',checked:i===chosen,'aria-describedby':'bm-pick-note'}) as HTMLInputElement;
+  const v=assessment(b),unit=b.fairness_unit||'';
+  if(editable&&!ours)primary.append(withIcon(button('Auto-schedule now',()=>h.autoSchedule(draftId),'primary'),'sparkle'));
+  else drawPrimary();
+  const save=button(ours?'Save assessment':'Save snapshot',async()=>{
+    const {benchmark}=await api.saveBenchmark(b.sides.map(s=>s.workspace_id));
+    notify('Assessment saved.','success',{label:'Open',run:()=>h.go('compare',{result:benchmark.id})});
+  },'secondary small');
+  const pick=(i:number,s:api.BenchmarkSide)=>{if(saved||!ours)return el('strong',{},labels[i]);
+    const input=el('input',{type:'radio',name:'bm-rota',checked:i===chosen,'aria-describedby':'bm-pick-note'}) as HTMLInputElement;
     input.addEventListener('change',()=>{chosen=i;drawPrimary();duel.querySelectorAll('.bm-pick').forEach((n,k)=>n.classList.toggle('on',k===chosen));});
-    return el('label',{class:'bm-pick'+(i===chosen?' on':'')},input,el('span',{},sideName(s),el('span',{class:'bm-meta'},s.detail)),
+    return el('label',{class:'bm-pick'+(i===chosen?' on':'')},input,el('span',{},labels[i],el('span',{class:'bm-meta'},s.detail)),
       i===v.winner?badge('Better','ok','',{icon:'check'}):null);};
-  const better=(k:typeof ROW_KEYS[number],i:number)=>{const a=k.value(theirs),o=k.value(ours);if(a===null||o===null||a===o)return false;return i===(o<a?1:0);};
+  const better=(k:typeof ROW_KEYS[number],i:number)=>{if(b.sides.length!==2)return false;const a=k.value(theirs),o=k.value(ours);if(a===null||o===null||a===o)return false;return i===(o<a?1:0);};
   const mark=()=>el('span',{class:'bm-win',role:'img','aria-label':'Better'},icon('check'));
-  const cell=(k:typeof ROW_KEYS[number],s:api.BenchmarkSide,i:number)=>el('td',{class:i?'r':'l'},el('span',{class:'bm-val'+(k.bad&&(k.value(s)||0)>0?' bad':'')},
+  const cell=(k:typeof ROW_KEYS[number],s:api.BenchmarkSide,i:number)=>el('td',{class:i||!ours?'r':'l'},el('span',{class:'bm-val'+(k.bad&&(k.value(s)||0)>0?' bad':'')},
     i&&better(k,i)?mark():null,k.show(s),k.label==='Fairness gap'&&unit&&s.fairness_gap!==null?' '+unit:'',k.note?.(s)?el('small',{},k.note(s)):null,!i&&better(k,i)?mark():null));
-  const bar=(s:api.BenchmarkSide,i:number)=>{const fill=el('i',{});fill.style.setProperty('--w',Math.max(0,Math.min(100,s.score??0))+'%');return el('div',{class:'bm-score-bar '+(i?'r':'l'),'aria-hidden':'true'},fill);};
-  const scoreCell=(s:api.BenchmarkSide,i:number)=>el('td',{class:i?'r':'l'},el('span',{class:'bm-score'},s.score===null?'—':String(s.score)),
-    el('span',{class:'bm-score-note'+(s.publishable?' ok':'')},s.publishable?'Ready to submit':'Not publishable'),bar(s,i));
-  const duel=el('section',{class:'bm-duel','aria-label':`${sideName(theirs)} compared with ${sideName(ours)}`},el('span',{id:'bm-pick-note',class:'sr-only'},'Rota to submit'),
-    el('table',{},el('thead',{},el('tr',{},el('th',{scope:'col'},pick(0,theirs)),el('th',{scope:'col',class:'mid'},el('span',{class:'sr-only'},'Measure'),el('span',{'aria-hidden':'true'},'vs')),el('th',{scope:'col'},pick(1,ours)))),
-      el('tbody',{},el('tr',{class:'bm-score-row'},scoreCell(theirs,0),el('th',{scope:'row',class:'mid'},'Schedule score',el('br'),el('span',{},'out of 100')),scoreCell(ours,1)),
-        ...ROW_KEYS.map(k=>el('tr',{},cell(k,theirs,0),el('th',{scope:'row',class:'mid'},k.label),cell(k,ours,1))))));
-  const count=(n:number,mand:boolean)=>n===0?el('span',{class:'bm-zero'},'0'):badge(String(n),mand?'err':'warn');
-  const sideHeads=():Child[]=>b.sides.map(s=>el('th',{scope:'col',class:'num'},sideName(s)));
+  const scoreCell=(s:api.BenchmarkSideReport,i:number)=>el('td',{class:i||!ours?'r':'l'},el('span',{class:'bm-score'},s.score??'—'),
+    el('span',{class:'bm-score-note'+(s.publishable?' ok':'')},readiness(s)),solverBadge(s),
+    s.score===null?null:el('progress',{class:'bm-score-bar',max:100,value:s.score,'aria-hidden':'true'}));
+  const row=(label:Child,values:Child[],cls='',heading=false)=>{
+    const mid=el('th',{scope:heading?'col':'row',class:'mid'},label);
+    return el('tr',{class:cls},values.length===2?[values[0],mid,values[1]]:[mid,...values]);
+  };
+  const duel=el('section',{class:'bm-duel'+(b.sides.length>2?' bm-duel-many':''),'aria-label':labels.join(' compared with ')},
+    el('span',{id:'bm-pick-note',class:'sr-only'},editable?'Rota to submit':'Rota'),
+    el('table',{},el('thead',{},row('Measure',b.sides.map((s,i)=>el('th',{scope:'col',class:saved||!ours?'bm-duel-plain':''},pick(i,s))),'',true)),
+      el('tbody',{},row('Schedule score / 100',b.sides.map(scoreCell),'bm-score-row'),
+        ROW_KEYS.map(k=>row(k.label,b.sides.map((s,i)=>cell(k,s,i)))))));
+  const sideHeads=():Child[]=>labels.map(label=>el('th',{scope:'col',class:'num'},label));
   const table=(heads:Child[],rows:Child[])=>{const grid=el('table',{class:'bm-grid'},el('thead',{},el('tr',{},...heads)),el('tbody',{},...rows));columnSizing(grid);return el('div',{class:'panel flush bm-table'},grid);};
   const panes:Record<string,()=>HTMLElement>={
-    rules:()=>table([el('th',{scope:'col'},'Rule'),el('th',{scope:'col'},'Kind'),...sideHeads()],
-      b.rules.map(r=>el('tr',{},el('td',{},r.number?el('span',{class:'mono muted bm-no'},r.number):null,r.name),el('td',{class:'muted'},r.mandatory?'Mandatory':'Advisory'),
-        ...r.counts.map(n=>el('td',{class:'num'},count(n,r.mandatory)))))),
-    // Within or outside the configured fair-share tolerance, as the server evaluated it (never a fixed tolerance here).
-    fairness:()=>table([el('th',{scope:'col'},'Person'),el('th',{scope:'col',class:'num'},'Fair share'),...sideHeads()],
-      b.fairness.map(f=>el('tr',{},el('td',{},f.name),el('td',{class:'num'},f.fair_share===null?'—':String(f.fair_share)),...f.counts.map((n,i)=>{
-        const within=f.within?.[i];
-        return el('td',{class:'num'},n===null?'—':String(n),' ',within===true?badge('Within','ok'):within===false?badge('Outside','warn'):null);})))),
-    gaps:()=>table([el('th',{scope:'col'},'Session'),el('th',{scope:'col'},'Day'),...sideHeads()],
-      b.gaps.map(g=>el('tr',{},el('td',{},g.name),el('td',{},formatDay(g.start,h.zone)),...g.open.map(n=>el('td',{class:'num'},n?badge(`${n} open`,'err'):el('span',{class:'muted'},'Covered')))))),
+    rules:()=>rulesAudit(b),fairness:()=>fairnessAudit(b),gaps:()=>gapsAudit(b),
+    schedule:()=>scheduleAudit(b),findings:()=>findingsAudit(b),
     all:()=>{const rows:Child[]=[],grp=(t:string)=>rows.push(el('tr',{class:'group'},el('td',{colspan:b.sides.length+1},el('strong',{},t))));
       const r=(label:string,val:(s:api.BenchmarkSide)=>string)=>rows.push(el('tr',{},el('th',{scope:'row',class:'bm-row-label'},label),...b.sides.map(s=>el('td',{},val(s)))));
-      grp('Score');r('Schedule score',s=>s.score===null?'—':s.publishable?String(s.score):`${s.score}, capped while anything must be fixed${s.before_cap!==null?` (${s.before_cap} before the cap)`:''}`);
-      for(const [k,part] of theirs.parts.entries())r(part.label,s=>{const x=s.parts[k]?.value;return x===null||x===undefined?'No baseline':x.toFixed(1).replace('-','−');});
+      grp('Score');r('Schedule score',s=>s.score===null?'—':`${s.score} · ${readiness(s)}`);
+      for(const [k,part] of theirs.parts.entries())r(part.label,s=>{const x=s.parts[k]?.value;return x===null||x===undefined?'No baseline':String(x).replace('-','−');});
       grp('Checks');r('Warnings',s=>String(s.warnings));r('Within fair share',s=>s.within_fair===null?'—':`${s.within_fair} of ${plural(s.people,'person','people')}`);r('Wishes met',s=>s.wishes_met===null?'—':s.wishes_met+'%');
       grp('Time');r('Time it took',s=>s.time_detail||'—');
-      if(b.import_summary){const x=b.import_summary;grp('From your files');
-        r('Import',s=>s.origin==='import'?`${x.added} added, ${x.left_out} left out, ${x.acknowledged} alarms acknowledged`:'Same sessions copied');}
-      return table([el('th',{scope:'col'},'Measure'),...sideHeads()],rows);},
+      return el('div',{},table([el('th',{scope:'col'},'Measure'),...sideHeads()],rows),provenance(b));},
   };
-  const tabLabel=(text:string,n:number|null)=>el('span',{class:'bm-tab'},text,n!==null?badge(String(n),'','qualifier'):null);
-  const details=tabs('Details',[['rules',tabLabel('Rules',b.rules.length),panes.rules],['fairness',tabLabel('Fairness',b.fairness.length?ours.people:null),panes.fairness],
-    ['gaps',tabLabel('Gaps',b.gaps_total),panes.gaps],['all',tabLabel('All details',null),panes.all]]);
-  drawPrimary();
-  target.prepend(head(h,'compare','',...(h.canEdit?[adjust]:[]),primary));
-  col.append(title(v.text,`${period}. Same ${plural(b.sessions,'session')}, same people, same rules.`),duel,el('div',{class:'bm-details'},details));
-  if(!h.canEdit)col.prepend(note('Read only: coordinators submit a rota for review.','info'));
+  const tabLabel=(text:string,n:number)=>el('span',{class:'bm-tab'},text,badge(String(n),'','qualifier'));
+  const details=tabs('Details',[['rules',tabLabel('Rules',b.rules.length),panes.rules],['fairness',tabLabel('Fairness',b.fairness.length),panes.fairness],
+    ['schedule','Schedule',panes.schedule],['findings','Findings',panes.findings],['gaps',tabLabel('Gaps',b.gaps_total),panes.gaps],['all','All details',panes.all]]);
+  target.prepend(head(h,'compare','',historyButton(h),editable?(ours?adjust:button('Audit rules',()=>h.openRules(draftId),'ghost')):null,primary));
+  col.append(el('div',{class:'bma-line'},title(v.text,`${period}. ${plural(b.sessions,'session')}.`),coverage(b),
+    !ours&&!saved?el('small',{class:'bm-muted'},'No auto-schedule draft yet'):null,el('span',{class:'grow'}),exportButton(h,b),editable?save:null),
+    duel,el('div',{class:'bm-details'},details));
+  if(saved)col.prepend(note('Saved assessment · '+departmentDateTime(saved.created_at)+' · Read only','info'));
+  else if(!h.canEdit)col.prepend(note('Read only: coordinators submit a rota for review.','info'));
 }

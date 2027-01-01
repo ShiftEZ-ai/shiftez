@@ -26,7 +26,7 @@ from sqlalchemy.orm import defer, load_only
 from sqlalchemy.orm.attributes import set_committed_value
 from apps.api import models as m
 from apps.api.auth import Actor, current_roles, department_roles, roles_of
-from apps.api.services import duty_reminders, generation_sequence, published_cover_alerts
+from apps.api.services import duty_reminders, generation_sequence, published_cover_alerts, subscription_lifecycle
 from apps.api.services import last_word
 from apps.api.services.archive_effect import on_final, withheld
 from apps.api.services.common import may_name_swap
@@ -164,8 +164,7 @@ def _get(db, model, ident):
 def describe(db, event, publication, identity, *, wishes=None, rota_label=None, cover_duty=None, review_workspace=None):
     """Plain notification text: what happened, to whom, and where to look. Never private reasons."""
     if event.kind == "subscription_dunning":
-        return event.payload.get("title", "Subscription payment reminder"), event.payload.get(
-            "message", "Your organisation's subscription needs attention. Open Billing to review it.")
+        return "Subscription payment reminder", "Your organisation's subscription needs attention. Open Billing to review it."
     own = identity.person_id and identity.person_id == event.payload.get("person_id")
     if event.kind == "rule":
         return "Rule proposal or decision", "Open Rules to review the current version."
@@ -494,7 +493,7 @@ def recipients_of(db, event, publication, roles, identities=None):
         targets = set(event.payload.get("recipient_ids", ()))
         if identities is not None:
             targets &= set(identities)
-        return {iid for iid in targets if "billing" in roles.get(iid, ())}
+        return {iid for iid in targets if s.BILLING_ROLE in roles.get(iid, ())}
     if event.kind == duty_reminders.KIND:
         iid = event.payload['recipient_id']
         return {iid} if 'staff' in roles.get(iid, ()) and (identities is None or iid in identities) else set()
@@ -796,7 +795,6 @@ def dispatch_pending(engine):
 
 def process_subscription_dunning(engine):
     """Run bounded lifecycle reminders in each tenant transaction."""
-    from apps.api.services import subscription_lifecycle
     with transaction(engine) as db:
         organisation_ids = list(db.scalars(
             select(m.Organisation.id).where(m.Organisation.paused_at.is_(None)).order_by(m.Organisation.id)
@@ -913,6 +911,7 @@ def dispatch_batch(db, limit=None, *, cover_checks=(), reminders=()):
                 raise cover_duty
             if ((event.kind == published_cover_alerts.KIND and (cover_duty is None or aware(cover_duty.shift.start) <= m.now()))
                     or (event.kind == duty_reminders.KIND and (cover_duty is None or aware(event.payload['duty_start']) <= m.now()))
+                    or (event.kind == "subscription_dunning" and not subscription_lifecycle.reminder_current(db, event.payload))
                     or withheld(db, event)
                     or (event.kind == 'swap' and swap_notice_outdated(db, event))):
                 event.state, event.last_error = 'superseded', None

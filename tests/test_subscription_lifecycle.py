@@ -10,7 +10,7 @@ from apps.api.auth import Actor
 from apps.api.commands import command_roles
 from apps.api.db import transaction
 from apps.api.errors import Problem
-from apps.api.services import billing, subscription_lifecycle as lifecycle
+from apps.api.services import billing, invoices, notifications, subscription_lifecycle as lifecycle
 from migrations import safety
 from packages.contracts import schemas as s
 
@@ -83,6 +83,8 @@ def test_repeated_past_due_transitions_keep_one_occurrence_but_reentry_starts_on
         assert lifecycle.enqueue_due(db, h.seed["organisation_id"], now=m.now()) == 1
         items = list(db.scalars(select(m.SubscriptionDunningOutbox).order_by(m.SubscriptionDunningOutbox.created_at)))
         assert len(items) == 2 and items[0].dedupe_key != items[1].dedupe_key
+        assert lifecycle.process_outbox(db) == 1
+        assert [item.state for item in items] == ["superseded", "sent"]
 
 
 def test_dunning_hands_off_to_notification_outbox(h):
@@ -100,15 +102,22 @@ def test_dunning_hands_off_to_notification_outbox(h):
         assert event.payload["dedupe_key"] == item.dedupe_key
 
 
+def billing_recipient(db, h):
+    person = m.Person(organisation_id=h.seed["organisation_id"], display_name="Synthetic billing person",
+                      work_email="billing-recipient@example.test")
+    db.add(person)
+    db.flush()
+    identity = m.Identity(issuer="synthetic", subject="billing-dunning", display_name="Synthetic billing manager", person_id=person.id)
+    db.add(identity)
+    db.flush()
+    db.add(m.RoleBinding(identity_id=identity.id, department_id=h.seed["department_id"], role="billing", starts_on=date(2020, 1, 1)))
+    return identity
+
+
 def test_dunning_outbox_creates_billing_notification(h):
     subscription_id = seeded_subscription(h, state="past_due")
     with transaction(h.app.state.engine, write=True) as db:
-        billing = m.Identity(id=m.uid(), issuer="synthetic", subject="billing-dunning",
-                             display_name="Synthetic billing manager")
-        db.add(billing)
-        db.flush()
-        db.add(m.RoleBinding(identity_id=billing.id, department_id=h.seed["department_id"], role="billing",
-                             starts_on=date(2020, 1, 1)))
+        billing = billing_recipient(db, h)
         row = db.get(m.OrganisationSubscription, subscription_id)
         row.lifecycle_changed_at = m.now() - timedelta(hours=1)
         lifecycle.configure_schedule(db, h.seed["organisation_id"], name="hour", delay_seconds=3600)
@@ -121,9 +130,15 @@ def test_dunning_outbox_creates_billing_notification(h):
                                                        m.Notification.identity_id == billing.id))
         assert note is not None
         assert note.title == "Subscription payment reminder"
+        actor = Actor(billing.id, event.department_id, row.organisation_id, billing.display_name,
+                      frozenset({s.BILLING_ROLE}), billing.person_id, "session")
+        assert notifications.unread_total(db, actor) == 1
+        lifecycle.transition(db, row.organisation_id, "active", "settled")
+        assert notifications.unread_total(db, actor) == 0
 
 
-def test_email_dunning_uses_configured_provider_handoff(h, monkeypatch):
+@pytest.mark.parametrize("recovered", [False, True])
+def test_email_dunning_uses_configured_provider_handoff(h, monkeypatch, recovered):
     subscription_id = seeded_subscription(h, state="past_due")
     with transaction(h.app.state.engine, write=True) as db:
         department = db.get(m.Department, h.seed["department_id"])
@@ -131,17 +146,7 @@ def test_email_dunning_uses_configured_provider_handoff(h, monkeypatch):
             "smtp_enabled": True, "smtp_host": "127.0.0.1", "smtp_starttls": False,
             "sender_address": "billing@example.test", "sender_name": "Synthetic Billing",
         }
-        billing = m.Identity(id=m.uid(), issuer="synthetic", subject="billing-email",
-                             display_name="Synthetic billing manager")
-        db.add(billing)
-        db.flush()
-        person = m.Person(id=m.uid(), organisation_id=h.seed["organisation_id"],
-                          display_name="Synthetic billing person", work_email="billing-recipient@example.test")
-        db.add(person)
-        db.flush()
-        billing.person_id = person.id
-        db.add(m.RoleBinding(identity_id=billing.id, department_id=h.seed["department_id"], role="billing",
-                             starts_on=date(2020, 1, 1)))
+        billing_recipient(db, h)
         row = db.get(m.OrganisationSubscription, subscription_id)
         row.lifecycle_changed_at = m.now() - timedelta(hours=1)
         lifecycle.configure_schedule(db, h.seed["organisation_id"], name="hour", delay_seconds=3600,
@@ -155,10 +160,15 @@ def test_email_dunning_uses_configured_provider_handoff(h, monkeypatch):
         assert db.scalar(select(m.EmailDelivery).where(m.EmailDelivery.outbox_id == child.id)) is not None
         sent = []
         monkeypatch.setattr(email_delivery, "send", lambda _db, delivery, *_args: sent.append(delivery.address))
+        if recovered:
+            lifecycle.transition(db, h.seed["organisation_id"], "active", "recovered")
         email_delivery.dispatch(db, h.settings)
         delivery = db.scalar(select(m.EmailDelivery).where(m.EmailDelivery.outbox_id == child.id))
-        assert sent == ["billing-recipient@example.test"]
-        assert delivery.state == "sent"
+        if recovered:
+            assert sent == [] and delivery.error_code == "EMAIL_ACCESS_ENDED"
+        else:
+            assert sent == ["billing-recipient@example.test"]
+            assert delivery.state == "sent"
 
 
 def test_in_app_dunning_never_crosses_into_email_delivery(h):
@@ -166,12 +176,7 @@ def test_in_app_dunning_never_crosses_into_email_delivery(h):
     with transaction(h.app.state.engine, write=True) as db:
         department = db.get(m.Department, h.seed["department_id"])
         department.email_settings = {"smtp_enabled": True, "sender_address": "billing@example.test"}
-        billing = m.Identity(id=m.uid(), issuer="synthetic", subject="billing-in-app",
-                             display_name="Synthetic billing manager")
-        db.add(billing)
-        db.flush()
-        db.add(m.RoleBinding(identity_id=billing.id, department_id=h.seed["department_id"], role="billing",
-                             starts_on=date(2020, 1, 1)))
+        billing_recipient(db, h)
         row = db.get(m.OrganisationSubscription, subscription_id)
         row.lifecycle_changed_at = m.now() - timedelta(hours=1)
         lifecycle.configure_schedule(db, h.seed["organisation_id"], name="hour", delay_seconds=3600,
@@ -239,8 +244,19 @@ def test_null_lifecycle_state_derives_trialing_or_active_without_backfill(h):
         assert lifecycle.state(db, h.seed["organisation_id"]) == "past_due"
 
 
-def test_migration_0204_is_additive_and_declared():
-    path = safety.VERSIONS / "0204_subscription_lifecycle.py"
+@pytest.mark.parametrize("change", [
+    {"activated_on": None}, {"activated_on": date(2026, 2, 2)}, {"ends_on": date(2026, 2, 1)},
+    {"terms": {"price_minor": 0}}, {"lifecycle_state": "closed"},
+])
+def test_recovery_needs_a_current_paid_plan(change):
+    row = SimpleNamespace(activated_on=date(2026, 1, 1), ends_on=None, terms={"person_price_minor": 100}, lifecycle_state="past_due")
+    assert invoices.recoverable(row, date(2026, 2, 1))
+    vars(row).update(change)
+    assert not invoices.recoverable(row, date(2026, 2, 1))
+
+
+def test_migration_0208_is_additive_and_declared():
+    path = safety.VERSIONS / "0208_subscription_lifecycle.py"
     assert safety.classification(path) == "additive"
     assert safety.declaration_errors(path) == []
     assert not safety.needs_confirmation(path)

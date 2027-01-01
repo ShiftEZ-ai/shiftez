@@ -7,13 +7,13 @@ from pathlib import Path
 from alembic import command
 from alembic.script import ScriptDirectory
 import pytest
-from sqlalchemy import func, insert, inspect, select
+from sqlalchemy import MetaData, Table, func, insert, inspect, select
 
 from apps.api import models as m
 from apps.api.db import make_engine, transaction
 from migrations import safety
 from scripts.manage import alembic_config, migrate
-from tests.migration_support import historical_seed, without_installation_admin_backfill
+from tests.migration_support import historical_audit, historical_seed, without_installation_admin_backfill
 from tests.test_audit_worker_indexes import measure
 from tests.test_performance_budget import python_budget
 
@@ -37,14 +37,13 @@ def test_single_additive_migration_preserves_retained_evidence(tmp_path):
     try:
         with transaction(engine, write=True) as db:
             seed = historical_seed(db)
-            event = m.AuditEvent(department_id=seed['department_id'], actor_id=seed['identities']['admin'],
+            event_id = historical_audit(db, department_id=seed['department_id'], actor_id=seed['identities']['admin'],
                 action='synthetic.retained', reason='Retained synthetic evidence', detail={}, correlation_id='synthetic')
-            db.add(event)
-            db.flush()
-            event_id = event.id
+        audit = Table('audit_events', MetaData(), autoload_with=engine)
+
         def snapshot(db):
             return {table.name: db.execute(select(table).order_by(table.c.id)).all()
-                    for table in (m.AuditEvent.__table__, m.RoleBinding.__table__)}
+                    for table in (audit, m.RoleBinding.__table__)}
 
         with engine.connect() as db:
             before = snapshot(db)

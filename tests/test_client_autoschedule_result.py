@@ -612,13 +612,55 @@ def test_a_run_that_placed_nothing_lists_no_stage_and_no_score_row(client_module
     assert 'Schedule score' not in got['text'] and 'better one may exist' not in got['text'].lower()
 
 
-@pytest.mark.parametrize(('status', 'tone'), [('OPTIMAL', 'ok'), ('FEASIBLE', 'warn'), ('INFEASIBLE', 'err'), ('UNKNOWN', 'neutral')])
+@pytest.mark.parametrize(('status', 'tone'), [
+    ('OPTIMAL', 'ok'), ('FEASIBLE', 'warn'), ('INFEASIBLE', 'err'),
+    ('MODEL_INVALID', 'err'), ('UNKNOWN', 'neutral'),
+])
 def test_receipt_badges_the_true_cp_sat_status(client_modules, status, tone):
     got = stages(client_modules, {'status': 'candidate_feasible', 'solver_status': status,
                                   'generation_outcome': {'status': status}})
     assert got['status'] == 'badge ' + tone
     assert got['rows'] is None  # a result without stage rows lists none
     assert got['text'].startswith(f'Solver status: {status}')
+
+
+@pytest.mark.parametrize('result', [
+    {
+        'status': 'model_invalid', 'solver_status': 'MODEL_INVALID', 'change_count': 0,
+        'search_stop': {'reason': 'failed'},
+        'generation_outcome': {
+            'status': 'MODEL_INVALID', 'candidate': 'none', 'optimality_proven': False,
+        },
+    },
+    {
+        'status': 'model_invalid', 'solver_status': 'MODEL_INVALID', 'change_count': 0,
+        'search_stop': {'reason': 'failed'},
+        'generation_outcome': {
+            'status': 'UNKNOWN', 'candidate': 'none', 'optimality_proven': False,
+        },
+    },
+    {
+        'status': 'model_invalid', 'solver_status': 'UNKNOWN', 'change_count': 0,
+        'search_stop': {'reason': 'failed'},
+        'generation_outcome': {
+            'status': 'UNKNOWN', 'candidate': 'none', 'optimality_proven': False,
+        },
+    },
+    {
+        'status': 'model_invalid', 'solver_status': 'MODEL_INVALID', 'change_count': 0,
+        'search_stop': {'reason': 'failed'},
+    },
+], ids=['canonical', 'legacy-unknown-outcome', 'legacy-unknown-model', 'no-outcome'])
+def test_solver_receipt_preserves_model_invalid_without_collapsing_to_unknown(
+        client_modules, result):
+    got = stages(client_modules, result)
+    assert got['status'] == 'badge err'
+    expected = (
+        'Solver status: MODEL_INVALID · Stop reason: stopped by an error'
+        ' · no score: nothing placed'
+    )
+    assert got['text'].startswith(expected)
+    assert receipt_tip(client_modules, result) is None
 
 
 def test_solver_receipt_reports_valid_feasible_without_proven_best(client_modules):

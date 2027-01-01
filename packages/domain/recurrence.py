@@ -679,16 +679,21 @@ def with_series_state(data, *, cache=False):
     states = (previous['states'] if previous is not None and previous['absence_key'] == absence_key else {})
     context = {**data, '_person_rows': indexed}
     additions, shifts = {}, []
+    has_capacity = False
     for shift in data['shifts']:
         if not dynamic(shift):
             shifts.append(shift)
             continue
+        capacity = has_capacity_evidence(shift)
+        if capacity or CAPACITY_STATE_FIELD in shift:
+            has_capacity = True
         definition = series_definition(shift)
         key = (shift['start'], shift['end'], shift.get('cancelled', False), tuple(definition.get('default_person_ids', ())),
                bool(definition.get('usual_assignees_fixed')), bool(definition.get('close_when_all_usual_unavailable')),
                # What the capacity projection reads of this one session, its people included.
                repr([shift.get(name) for name in ('capacity_slots', 'capacity_slot_closures', 'required_capacity')]
-                    + [row['person_id'] for row in shift['participants']]) if has_capacity_evidence(shift) else None)
+                    + sorted({row['person_id'] for row in shift['participants'] if row.get('person_id')}))
+               if capacity else None)
         state = states.get(key)
         if state is None:
             if key not in additions:
@@ -700,6 +705,7 @@ def with_series_state(data, *, cache=False):
         return result
     return {**result, '_person_rows': indexed, '_series_state_cache': {
         'row_key': row_key, 'absence_key': absence_key, 'person_rows': indexed,
+        'has_capacity_evidence': has_capacity,
         'states': {**states, **additions} if additions else states}}
 
 

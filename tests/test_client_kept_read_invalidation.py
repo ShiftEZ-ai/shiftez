@@ -149,6 +149,30 @@ def test_logout_prevents_queued_refresh_from_reading_in_another_session(client_m
     assert got == ['SESSION_CHANGED', 'SESSION_CHANGED', 1]
 
 
+def test_logout_detaches_a_queued_refresh_even_when_the_old_fetch_succeeds(client_modules):
+    got = read_race(client_modules, """
+        options.queueBehindInFlight=true;
+        // Bypass get() so the old fetch succeeds despite logout. The queue must guard both callers itself.
+        const ask=()=>m.keptRead(path,async()=>(await fetch(path)).json(),options);
+        const first=ask();publish();const queued=ask();
+        const old=Promise.all([result(first.p),result(queued.p)]);
+        const before=[first!==queued,m.keptAnswers(options).get(path)===queued,queued.queued,sent.length];
+        m.clearSessionState();
+        const cleared=m.keptAnswers(options).size;
+        const fresh=ask(),started=sent.length;
+        held.resolve();
+        const previous=await old,current=await result(fresh.p);
+        console.log(JSON.stringify({before,cleared,started,previous,current,
+            empty:[first,queued].every(entry=>!entry.done&&entry.data===undefined),
+            cached:ask()===fresh,sent}));
+    """)
+    assert got == {
+        'before': [True, True, True, 1], 'cleared': 0, 'started': 2,
+        'previous': ['SESSION_CHANGED', 'SESSION_CHANGED'], 'current': 2,
+        'empty': True, 'cached': True, 'sent': [DIST, DIST],
+    }
+
+
 def test_eviction_does_not_invalidate_an_in_flight_read(client_modules):
     got = read_race(client_modules, """
         options.cap=1;

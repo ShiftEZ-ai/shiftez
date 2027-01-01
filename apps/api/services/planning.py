@@ -39,7 +39,7 @@ from . import reviews, swaps, schedule
 from .planning_preparation import command_compute, command_evaluate, command_id, command_time
 from .planning_groups import may_edit, require_change_authority
 from .rule_masks import rule_masks
-from .series_selection import clear_omissions, reviewed_occurrences, select_following
+from .series_selection import clear_omissions, reviewed_occurrences, save_selection, select_following
 from .wishes import SETTLED, require_no_override_overlap
 
 MANUAL_PLACEMENT_BLOCKERS = frozenset({'PERSON_INACTIVE', 'UNAVAILABLE', 'EXTERNAL_ROTATION', 'RESTRICTION'})
@@ -2570,7 +2570,7 @@ def remove_selected_shifts(db, workspace, rows):
         if row.series_id and row.occurrence_on:
             removed[row.series_id].append(row.occurrence_on)
     for series_id, days in removed.items():
-        clear_omissions(workspace, series_id, days, manual=True)
+        clear_omissions(workspace, series_id, days, manual=True, at=command_time(db))
     remove_shifts(db, rows)
 
 
@@ -4927,9 +4927,9 @@ def expand_series(db, actor, command):
             created_ids.append(row.id)
             count += 1
     require_added(count, left_out)
-    require(count or selection != (workspace.series_selection or {}), "NO_NEW_OCCURRENCES",
+    selection_changed = save_selection(workspace, selection, command_time(db))
+    require(count or selection_changed, "NO_NEW_OCCURRENCES",
             "No new occurrences; existing series instances were not duplicated", 409)
-    workspace.series_selection = selection
     saved = flush_shift_batch(db, batch)
     auto_closed = (_apply_automatic_closures_to_rows(db, workspace, shift_ids=created_ids)
                    if created_ids and _department_has_absence_closure_policy(db, actor.department_id) else [])
@@ -5012,9 +5012,7 @@ def reconcile_series(db, actor, command):
     selection = dict(workspace.series_selection or {})
     select_following(selection, series, definition, value.from_on, workspace.ends_on,
                      omissions=omissions, materialised=planned, replacing=selected)
-    selection_changed = selection != (workspace.series_selection or {})
-    if selection_changed:
-        workspace.series_selection = selection
+    selection_changed = save_selection(workspace, selection, command_time(db))
     carried = {}
     for day, occurrence in planned.items():
         row = selected.get(day)

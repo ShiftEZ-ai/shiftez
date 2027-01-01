@@ -81,14 +81,15 @@ def test_competing_closures_and_explicit_overrides_have_no_single_set_proof():
 
 
 def test_later_rule_cannot_claim_a_missing_session_or_reuse_consumed_proof():
-    series = SimpleNamespace(id='series', revision=1)
+    _, _, definition = _opening_selection()
     day, end = date(2026, 10, 4), date(2026, 10, 5)
+    series = SimpleNamespace(id='series', revision=1, active=True, starts_on=day, ends_on=end)
     selection = {}
     workspace = SimpleNamespace(series_selection=selection)
     data = {'workspace': {'status': 'draft', 'starts_on': day.isoformat(), 'ends_on': end.isoformat()},
             '_series_selection': selection}
     for source in ('original', 'another'):
-        select_following(selection, series, None, day, end, omissions={day.isoformat(): [source, 'clinic']},
+        select_following(selection, series, definition, day, end, omissions={day.isoformat(): [source, 'clinic']},
                          materialised=[])
         assert omitted_by(data, vars(series), day, source, calendar_id='clinic') == (source == 'original')
         if source == 'original':
@@ -96,6 +97,28 @@ def test_later_rule_cannot_claim_a_missing_session_or_reuse_consumed_proof():
             after = {**data, '_series_selection': workspace.series_selection}
             assert not omitted_by(after, vars(series), day, source, calendar_id='clinic')
             assert omitted_by(data, vars(series), day, source, calendar_id='clinic')
+
+
+def test_cancelling_the_only_closed_date_clears_proof_once():
+    _, _, definition = _opening_selection()
+    day, end = date(2026, 10, 4), date(2026, 10, 5)
+    series = SimpleNamespace(id='series', revision=1, active=True, starts_on=day, ends_on=end)
+    selection = {}
+    data = {'workspace': {'status': 'draft', 'starts_on': day.isoformat(), 'ends_on': end.isoformat()},
+            '_series_selection': selection}
+    select_following(selection, series, definition, day, end, materialised=[],
+                     omissions={day.isoformat(): ['holiday', 'clinic']})
+    original = vars(series).copy()
+    assert omitted_by(data, original, day, 'holiday', calendar_id='clinic')
+    series.revision += 1
+    cancelled = definition.model_copy(update={'excluded_dates': [day]})
+    select_following(selection, series, cancelled, day, end, materialised=[], omissions={})
+    assert selected_revision(data, series.id, day) == series.revision
+    assert not omitted_by(data, original, day, 'holiday', calendar_id='clinic')
+    assert not omitted_by(data, vars(series), day, 'holiday', calendar_id='clinic')
+    saved = selection.copy()
+    select_following(selection, series, cancelled, day, end, materialised=[], omissions={})
+    assert selection == saved
 
 
 def test_cached_snapshot_sees_selection_only_edit(h):
@@ -294,6 +317,56 @@ def test_legacy_gap_cannot_gain_proof_from_a_new_holiday(h):
     result = reconcile(h, w, series, from_on='2026-10-04')
     assert result['created_count'] == 0
     assert [row['id'] for row in h.detail(result['workspace'])['shifts']] == [kept['id']]
+    retimed = amend_template(h, series, end="12:00")
+    changed = reconcile(h, h.refresh_draft_baseline(result['workspace']), retimed, from_on='2026-10-04')
+    assert (changed['created_count'], changed['updated_count']) == (0, 1)
+    remaining, = h.detail(changed['workspace'])['shifts']
+    assert remaining['id'] == kept['id'] and remaining['start'] != kept['start']
+
+
+def test_deleting_another_legacy_series_preserves_unknown_history(h):
+    missing, other = template(h, days=(6,)), template(h, days=(0,))
+    w = expand(h, h.workspace(), missing, other)['workspace']
+    first, second = h.detail(w)['shifts']
+
+    def remove(w, row):
+        return h.command('coordinator', 'shift.action', {'workspace_id': w['id'], 'shift_ids': [row['id']],
+            'action': 'remove', 'reason': REASON}, revision=w['revision'])['workspace']
+
+    w = remove(w, first)
+    with transaction(h.app.state.engine, write=True) as db:
+        db.get(m.Workspace, w['id']).series_selection = None
+    w = remove(w, second)
+    holiday = date_set(h)
+    calendar = opening(h, holiday)
+    reviewed = reconcile(h, h.refresh_draft_baseline(w), missing, from_on='2026-10-04')['workspace']
+    assert not omitted_by(snapshot(h, reviewed), missing, date(2026, 10, 4), holiday['id'], calendar_id=calendar['id'])
+    update(h, 'date_sets', holiday, entries=[])
+    w = h.refresh_draft_baseline(reviewed)
+    assert expand(h, w, missing, status=409)['error']['code'] == 'NO_NEW_OCCURRENCES'
+    assert h.detail(w)['shifts'] == []
+
+
+def test_new_weekdays_can_open_immediately_or_after_their_only_holiday_clears(h):
+    series = template(h, days=(0,))
+    holiday = date_set(h, first='2026-10-07', last='2026-10-07')
+    calendar = opening(h, holiday)
+    w = expand(h, h.workspace(), series)['workspace']
+    newer = amend_template(h, series, days=[{'weekday': d, 'start_time': '08:00', 'end_time': '12:00'}
+                                           for d in (0, 1, 2)])
+    changed = reconcile(h, h.refresh_draft_baseline(w), newer, from_on='2026-10-04')
+    assert (changed['created_count'], changed['updated_count']) == (1, 1)
+    w = changed['workspace']
+    assert [row['occurrence_on'] for row in h.detail(w)['shifts']] == ['2026-10-05', '2026-10-06']
+    day = date(2026, 10, 7)
+    assert omitted_by(snapshot(h, w), newer, day, holiday['id'], calendar_id=calendar['id'])
+    update(h, 'date_sets', holiday, entries=[])
+    restored = expand(h, h.refresh_draft_baseline(w), newer)
+    assert restored['created_count'] == 1
+    w = restored['workspace']
+    assert not omitted_by(snapshot(h, w), newer, day, holiday['id'], calendar_id=calendar['id'])
+    assert [row['occurrence_on'] for row in h.detail(w)['shifts']] == ['2026-10-05', '2026-10-06', '2026-10-07']
+    assert expand(h, w, newer, status=409)['error']['code'] == 'NO_NEW_OCCURRENCES'
 
 
 @pytest.mark.parametrize('other', ['service_week', 'resource_week', 'resource_override', 'partial_rule', 'same_calendar'])

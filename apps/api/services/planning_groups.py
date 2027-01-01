@@ -353,16 +353,20 @@ def _guard_scoped_change_authority(db, actor, workspace, before, *, review_rejec
     require(not session_definitions, 'SESSION_DEFINITION_AUTHORITY',
             'Only the Rota Coordinator can change session definitions', 403)
     from apps.api.snapshots import domain_snapshot, workspace_content
+    from .planner_tools import identical_stored_shift
     current = deepcopy(after) if after is not None else workspace_content(db, workspace)
     # `_baseline_id` marks a replaced draft baseline (Use all defaults and its Undo or Redo), even with no entries.
     require(all(before['workspace'].get(key) == current['workspace'].get(key) for key in
-        ('starts_on', 'ends_on', 'replaces_publication_id', 'context_draft_id', 'accepted_issues', 'input_entries'))
+        ('starts_on', 'ends_on', 'replaces_publication_id', 'context_draft_id', 'accepted_issues', 'input_entries',
+         'series_selection'))
         and before.get('_baseline_id') == current.get('_baseline_id'),
         'ROTA_COORDINATOR_ONLY', 'Department-wide changes require the Rota Coordinator', 403)
     old, new = ({row['id']: row for row in content['shifts']} for content in (before, current))
     require(old.keys() == new.keys(), 'SESSION_DEFINITION_AUTHORITY', 'Only the Rota Coordinator can add or remove session definitions', 403)
     deltas = []
     for sid in old:
+        if identical_stored_shift(old[sid], new[sid]):
+            continue
         left, right = _authority_shift(old[sid]), _authority_shift(new[sid])
         a, b = left.pop('participants'), right.pop('participants')
         left.pop('series_modified', None)
@@ -414,14 +418,16 @@ def require_change_authority(db, actor, workspace, before, *, after=None, sessio
         before_digest = snapshot_hash(before)
         if cached[3] == before_digest:
             from apps.api.snapshots import workspace_content
+            from .planner_tools import identical_stored_shift
             current = after if after is not None else workspace_content(db, workspace)
             new = {row['id']: row for row in current['shifts']}
             previous = cached[4][1]
             # Automatic pairing and other later mutations must not inherit authority for a different proposal.
-            if new.keys() == previous.keys() and all(_authority_shift(new[sid]) == _authority_shift(previous[sid])
+            if new.keys() == previous.keys() and all(identical_stored_shift(new[sid], previous[sid])
+                    or _authority_shift(new[sid]) == _authority_shift(previous[sid])
                     for sid in new) and all(current['workspace'].get(key) == before['workspace'].get(key) for key in
                     ('starts_on', 'ends_on', 'replaces_publication_id', 'context_draft_id', 'accepted_issues', 'rule_adjustments',
-                     'target_overrides', 'input_entries')) and before.get('_baseline_id') == current.get('_baseline_id'):
+                     'target_overrides', 'input_entries', 'series_selection')) and before.get('_baseline_id') == current.get('_baseline_id'):
                 authority = cached[4]
     if authority is None:
         # A retained context already checked access live above; do not read it twice.
@@ -507,7 +513,7 @@ class GenerationAdmissionChanged(Exception):
 
 
 def guard_generation(db, actor, workspace, snapshot, value, *, frozen=False, require_population=False,
-                     retained_population=None):
+                     retained_population=None, after_reconciliation=False):
     from packages.domain.generation_scope import has_population, population_candidates, selected_session_ids
 
     selected_group, versions, metadata, default_scope = _generation_group_context(db, actor, workspace, value)
@@ -529,7 +535,9 @@ def guard_generation(db, actor, workspace, snapshot, value, *, frozen=False, req
     scope = scope.model_dump(mode='json') if scope else None
 
     capture = db.info.get('_generation_admission_capture') if enqueue else None
-    replay = db.info.get('_generation_admission_replay') if enqueue else None
+    # The writer already verified admission on the original draft. A closure can change
+    # the remaining population and requires a fresh check in that same transaction.
+    replay = db.info.get('_generation_admission_replay') if enqueue and not after_reconciliation else None
     event_currency = []
     if capture is not None or replay is not None:
         from apps.api.snapshots import currency_match, preparation_stamp, prepared_event_currency_matches

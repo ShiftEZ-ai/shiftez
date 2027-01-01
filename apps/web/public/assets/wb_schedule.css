@@ -96,11 +96,28 @@
 .wb-schedule .wk-head .wk-day-top>.wg-fix{color:var(--err-text)}
 @container (width < 96px){.wb-schedule .sg-grid .wk-day .wk-day-top>span,.wb-schedule .sg-grid .wk-day .wk-day-top>strong{font-size:var(--text-xs)}.wb-schedule .sg-grid .wk-day .wk-bar{flex-basis:16px}.wb-schedule .sg-grid .wk-day .wk-day-top>*{margin-inline-end:calc(-1 * var(--space-0-5))}
   .wb-schedule .sg-grid .pg-cell .pg-chip{gap:var(--space-0-5);padding-inline:var(--space-1)}.wb-schedule .sg-grid .pg-cell .pg-chip{gap:var(--space-0-5);padding-inline:var(--space-0-5);letter-spacing:0}.wb-schedule .sg-grid .pg-cell .pg-chip.wg-long{gap:0;padding-inline:var(--space-px)}.wb-schedule .sg-grid .pg-chip.wg-long>*{letter-spacing:-.03em}.wb-schedule .sg-grid .pg-chip>svg{width:10px;height:10px}}
-/* Who leads the team is a dot here, as in the key: its letters have no room beside a code and a time. */
-.wb-schedule .sg-grid .pg-chip>.wk-tag.lead{width:6px;height:6px;min-width:0;padding:0;border:0;border-radius:var(--r-full);background:currentColor;font-size:0;flex:none}
-.wb-schedule .sg-grid .pg-row>.pg-hours{flex-flow:row wrap;align-content:center;justify-content:flex-end;gap:var(--space-0-5);white-space:pre}
-.wb-schedule .sg-grid .pg-hours>.pg-bar{flex:0 0 100%}
-.wg-tot.over{color:var(--warn-text);font-weight:600}
+/* Overtime and team lead (raised_marks.css), at the end of a name and of a code. */
+.wb-schedule .wk-tag.lead:not([class*=duty-]){--duty:var(--indigo);--duty-ink:var(--indigo-ink)}.wb-schedule .wk-tag.ot:not([class*=duty-]){--duty:var(--amber);--duty-ink:var(--amber-ink)}
+.wb-schedule :is(.pchip,.pg-chip)>.wk-tag:is(.lead,.ot){align-self:flex-start}
+.wb-schedule .sg-grid .pg-cell .pg-chip.wg-two{flex-wrap:wrap}
+/* What a person works (load_bar.css): each total is a button over its own column, its number above its bar. */
+.wb-schedule .sg-grid.wg-loads{grid-template-columns:var(--pg-head) repeat(var(--days),minmax(var(--pg-col),1fr)) var(--wg-loads);min-width:calc(var(--pg-head) + 2px + var(--days)*var(--pg-col) + var(--wg-loads))}
+.wb-schedule .people-grid :is(.pg-hours,.pg-tot):has(>:is(.wg-tot,.wg-toth)){display:flex;flex-direction:row;align-items:stretch;gap:0;padding:0;font-family:inherit;font-variant-numeric:tabular-nums}
+.wb-schedule .people-grid :is(.pg-hours,.pg-tot).over{color:inherit}
+.wg-tot{flex:1 1 0;min-width:0;display:flex;flex-direction:column;justify-content:center;gap:var(--space-1);padding:var(--space-1) var(--space-1-5);border:0;border-radius:0;background:none;color:inherit;font:inherit;text-align:end;cursor:pointer}
+.wg-tot+.wg-tot{border-inline-start:1px solid var(--line-soft)}
+.wg-tot:is(:hover,[aria-expanded=true]){background:var(--hover)}:is(.wg-tot,button.wg-toth):focus-visible{outline-offset:-2px}
+.wg-tot>span{display:flex;align-items:center;justify-content:flex-end;gap:var(--space-0-5);white-space:nowrap}
+.wg-tot>span>svg{width:12px;height:12px}
+.wg-tot.over>span{color:var(--warn-text);font-weight:600}
+.wg-toth{flex:1;min-width:0;display:flex;padding:0;border:0;background:none;color:inherit;font:inherit}
+/* After the rules for one: several totals stand under their own names. */
+.wb-schedule .people-grid.wg-loads .pg-hours:has(>.wg-tot),.wg-loads .wg-toth{display:grid;grid-template-columns:var(--wg-each)}
+button.wg-toth{cursor:pointer}button.wg-toth:hover{background:var(--hover);color:var(--ink)}
+.wg-toth>span{flex:1 1 0;min-width:0;align-self:center;padding-inline:var(--space-0-5) var(--space-1-5);overflow-wrap:anywhere;text-align:end}
+.ld-tip{padding:var(--space-3)}
+.ld-panel{display:grid;gap:var(--space-2-5);padding:var(--space-3)}
+.ld-acts{display:flex;gap:var(--space-2)}.ld-acts>*{flex:1}
 .wb-schedule .sg-grid .pg-day.wk-day.wg-narrow{padding-inline:var(--space-1);column-gap:var(--space-0-5)}
 .wb-schedule .sg-grid .wk-day.wg-narrow .wk-day-top>strong{margin-inline-end:0}
 .wb-schedule .sg-grid .wk-toggle .gt-count{margin-inline-start:var(--space-1);border:0;padding:0;background:none;font-weight:500}
@@ -124,6 +141,8 @@
 .wb-schedule .sg-grid.uniform .pg-cell>:is(.pg-pt,.pg-rot){align-self:center}
 .wb-schedule .sg-grid.uniform .pg-cell>.tl-more{flex:none;min-width:var(--target-min)}
 .wb-schedule .sg-grid.uniform .pg-chip>.pr{display:none}
+/* A total's number and bar fit the one height every row has. */
+.wb-schedule .people-grid.uniform .wg-tot{gap:var(--space-0-5);padding-block:0}
 .wb-schedule .wk-head .wg-narrow .wg-fix{gap:0}
 .wg-at{font-weight:500;font-variant-numeric:tabular-nums}
 .wb-schedule .sg-grid :is(.pg-hours,.pg-name>strong){font-family:inherit;font-variant-numeric:tabular-nums;font-weight:500}

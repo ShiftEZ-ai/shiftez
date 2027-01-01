@@ -130,6 +130,29 @@ def test_group_editor_cannot_give_a_reason_for_a_person_from_another_group(h):
     assert denied['error']['code'] == 'GROUP_EDIT_AUTHORITY'
 
 
+def test_group_editor_can_preview_undo_of_own_exception_on_a_mixed_session(h):
+    from apps.worker.main import process_one
+    from tests.test_planner_preview_async import enqueue
+    from tests.test_planning_groups_drafts import integrated
+    people = h.seed['people'][:2]
+    w, shift, _ = integrated(h, people=people)
+    availability(h, people[0], 'approved_leave')
+    saved = h.command('coordinator', 'shift.update', payload(
+        h, w, shift, people=people, override_reason=REASON, override_assignment_id=target(shift, people[0])),
+        revision=w['revision'])['workspace']
+    queued, _ = enqueue(h, saved, command={
+        'kind': 'workspace.undo', 'target_id': saved['id'], 'expected_revision': saved['revision'],
+        'payload': {'reason': 'Restore original booking'}})
+    assert process_one(h.app.state.engine)
+    job = h.get('coordinator', '/api/jobs/' + queued['job']['id'])['job']
+    assert job['status'] == 'succeeded'
+    [undo] = job['result']['impact']['changes']
+    assert reason_status(undo['before']) == {people[0]: True} and reason_status(undo['after']) == {people[0]: False}
+    assert REASON not in json.dumps(job['result'])
+    actual = h.detail(saved)['shifts'][0]['participants']
+    assert {p['person_id']: p['override_reason'] for p in actual} == {people[0]: REASON, people[1]: None}
+
+
 @pytest.mark.parametrize('kind', ['external_commitment', 'zero_limit', 'overlap', 'not_eligible', 'min_rest'])
 def test_a_reason_cannot_resolve_leave_beside_a_forbidden_conflict(h, kind):
     from tests.test_assignment_override_reason import _never

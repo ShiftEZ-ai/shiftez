@@ -1677,9 +1677,11 @@ function because<T extends Disableable>(b:T,why:string,more:Child[]=[],at?:HTMLE
 const heldWhy=new WeakMap<HTMLElement,{why:string;more?:Child[];action?:{label:string;run:()=>unknown}}>();
 function applyNotYet<T extends HTMLElement>(n:T,why:string,shown=false,more:Child[]=[],action?:{label:string;run:()=>unknown}):T{
   n.setAttribute('aria-disabled','true');n.dataset.tip=why;if(n instanceof HTMLInputElement)n.readOnly=true;
-  // A menu item's reason is its tip and its press (a menu holds only items). `shown`: the reason is beside it in words
-  // (a rota step waiting for its check), never in a live region.
-  if(!n.matches('[role^=menuitem]')){sayWhy(n,why,more);whyOf.get(n)!.classList.toggle('sr-only',!shown);}
+  // A menu item's reason is its tip and its press (a menu holds only items). `shown`: the control wears a mark (app.css
+  // data-held-why) and says why on hover, focus and press; loose words stand in no bar. Only a reason with a way on
+  // (Retry, Cancel) is drawn, around its button.
+  if(!n.matches('[role^=menuitem]')){const marked=shown&&!more.length;sayWhy(n,why,more);
+    whyOf.get(n)!.classList.toggle('sr-only',!shown);whyOf.get(n)!.classList.toggle('held',marked);if(marked)n.setAttribute('data-held-why','');else n.removeAttribute('data-held-why');}
   // Held again (its reason moved on, e.g. the check started): the words change, the one press listener stays.
   const held=heldWhy.has(n);heldWhy.set(n,{why,more,action});if(held)return n;
   // Capture, on the control itself: before its own click handler (and the footer's delegated one), which never runs.
@@ -1687,7 +1689,7 @@ function applyNotYet<T extends HTMLElement>(n:T,why:string,shown=false,more:Chil
   return n;
 }
 function applyReleaseHold(n:HTMLElement,tip:string){
-  heldWhy.set(n,{why:''});n.removeAttribute('aria-disabled');sayWhy(n,'');
+  heldWhy.set(n,{why:''});n.removeAttribute('aria-disabled');n.removeAttribute('data-held-why');sayWhy(n,'');
   if(tip)n.dataset.tip=tip;else delete n.dataset.tip;
 }
 /** A control in place but not usable yet (DL-007; D59: the whole rota still loading): aria-disabled, so it keeps its

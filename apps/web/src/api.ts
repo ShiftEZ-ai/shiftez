@@ -1886,6 +1886,10 @@ export async function awaitJob<J extends {id:string;[k:string]:any}>(job:J,{ever
         const now=Date.now();
         while(validationTarget(validationStep)<=now)validationStep++;
         delay=Math.min(Math.max(minValidationWait,validationTarget(validationStep++)-now),maxDelay);
+      }else if(job.kind==='fill_options'&&job.status==='running'){
+        // Progress wakes replace the next poll. Don't let each page push a missed final wake
+        // further away: keep the first backoff (2 s by default) while the picker is running.
+        delay=Math.min(every*2,maxDelay);
       }else delay=Math.min(every*2**backoff++,maxDelay);}
     catch(e){wokenDuringRead=false;
       if(generation!==sessionGeneration||signal?.aborted||sessionChanged(e))return null;

@@ -11,7 +11,7 @@ from apps.api.db import transaction
 from apps.api.services import planning, published_changes, swaps
 from apps.worker.main import deliver_notifications
 from packages.contracts.schemas import RotaReviewItem
-from .governance_support import identity
+from .governance_support import identity, swap_refusal
 from .test_published_changes import change, configure_urgent, drift, issued
 
 pytestmark = pytest.mark.postgres
@@ -550,8 +550,10 @@ def test_recipient_directory_never_names_a_private_return_duty(h):
         'private_reason': 'Private absence explanation'})
     options = h.get('staff', '/api/swaps/options?assignment_id=' + shifts[0]['participants'][0]['id'])
     recipient = next(r for r in options['recipients'] if r['id'] == h.seed['people'][1])
-    # The reader's own reason is named.
-    assert not recipient['eligible'] and {f['code'] for f in recipient['findings']} == {'UNAVAILABLE'}
+    assert recipient['eligible'] is False and recipient['message'] == "Can't take this duty."
+    assert recipient['findings'] == [{'code': 'COLLEAGUE_NOT_FREE', 'message': recipient['message']}]
+    exact = swap_refusal(h, pub, shifts[0]['participants'][0]['id'], recipient['id'])
+    assert {f['code'] for f in exact['findings']} == {'UNAVAILABLE'}
     assert 'PRIVATE RETURN LABEL' not in str(options) and 'Private absence explanation' not in str(options)
     assert '05 Oct' not in recipient['message']
 

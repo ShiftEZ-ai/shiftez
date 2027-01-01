@@ -161,11 +161,12 @@ import assert from 'node:assert/strict';
 const {canDropMoveTarget,dropWords}=await import(PLANNER_TOOLS);
 const {setCheckEnded}=await import(new URL('planner_logic.js',PLANNER_WEEK));
 const {withSaving}=await import(new URL('saving_shown.js',PLANNER_WEEK));
-const scheduleCache={drafts:new Map()},moves=[],notes=[],counts=[],ctx=()=>({}),dropHoverCard=()=>{};
+const scheduleCache={drafts:new Map()},moves=[],swaps=[],notes=[],counts=[],ctx=()=>({}),dropHoverCard=()=>{};
+const swapDialog=(data,from,to)=>swaps.push([data,from,to]);
 const moveAssignmentDialog=(_,data,from,to)=>moves.push([from,to]),notify=msg=>notes.push(msg);
-let reset,detached;
+let reset,detached,afterDispatch;
 const onSessionReset=fn=>reset=fn;
-globalThis.window=new EventTarget();
+globalThis.window=Object.assign(new EventTarget(),{setTimeout(fn){afterDispatch=fn;return 1;},clearTimeout(){afterDispatch=null;}});
 document.addEventListener=body.addEventListener.bind(body);
 globalThis.MutationObserver=class{constructor(fn){this.fn=fn;} observe(){detached=this.fn;} disconnect(){detached=null;}};
 """ + held + '\n' + handlers + r"""
@@ -194,7 +195,18 @@ for(const size of [84,8960]){
   start();assert.ok(over(week));assert.equal(scans,hovers+2);shifts[2].locked=true;
   fire(week,'drop');fire(chip,'dragend');
   assert.deepEqual(moves,[]);assert.match(notes.pop(),/locked/);
-  if(size!==84)continue;
+  if(size===8960){
+    // A full day: more hovers still read every candidate's lock but never rescan unrelated sessions.
+    let reads=0;
+    shifts[0]={get id(){reads++;return '0';},get participants(){reads++;return [];}};
+    const day=shifts.slice(-65,-1);
+    month.dataset.dropSessions=day.map(s=>s.id).join(' ');day.forEach(s=>s.locked=true);
+    start();assert.ok(!over(month));const initial=reads;
+    for(let i=0;i<23;i++)assert.ok(!over(month));
+    assert.equal(reads,initial);
+    shifts[size-2]={...day.at(-1),locked:false};assert.ok(over(month));
+    fire(chip,'dragend');continue;
+  }
 
   // Same cell, same revision. Read its current sessions and both ends of the move each time.
   month.dataset.dropSessions='2';start();assert.ok(!over(month));
@@ -202,7 +214,11 @@ for(const size of [84,8960]){
   shifts.at(-1).locked=true;assert.ok(!over(month));shifts.at(-1).locked=false;
   shifts[1].participants.push({person_id:'p'});assert.ok(!over(move));shifts[1].participants=[];
   shifts[3].locked=true;fire(month,'drop');assert.deepEqual(moves.pop(),['a','4']);month.dataset.dropSessions='3';
-  const held={...dragWorkspace,workspace:{...dragWorkspace.workspace,validation:{coverage:[],findings:[]}}};
+  // A real edit replaces one coverage row without changing the length of either list.
+  const {applyEditDelta}=await import(EDIT_DELTA);
+  const held=applyEditDelta(dragWorkspace,{workspace:{id:'w',revision:2},delta:{base_revision:1,revision:2,
+    current_fingerprint:'new',coverage:{shift_ids:['1'],items:[{shift_id:'1',required:1,places_open:0}]}}});
+  assert.equal(held.workspace.validation.coverage.length,coverage.length);
   start();assert.ok(over(move));scheduleCache.drafts.set('w',held);assert.ok(!over(move));
   const v=held.workspace.validation;
   v.coverage=coverage;assert.ok(over(move));
@@ -220,8 +236,17 @@ for(const size of [84,8960]){
   // A redraw detaches the source even when no dragend reaches the document.
   start();assert.ok(over(move));chip.remove();detached();assert.ok(!body.classList.contains('is-dragging'));assert.ok(!over(move));
   body.append(chip);start();assert.ok(over(move));fire(chip,'dragend');assert.ok(!over(move));
-  body.addEventListener('dragstart',e=>e.preventDefault(),{once:true});start();await Promise.resolve();
+  // Native dispatch can run a microtask checkpoint before the event reaches a later window listener.
+  const cancelled=Object.assign(new Event('dragstart',{bubbles:true,cancelable:true}),{dataTransfer:dt});
+  chip.dispatchEvent(cancelled);await Promise.resolve();cancelled.preventDefault();afterDispatch?.();
   assert.ok(!body.classList.contains('is-dragging'));assert.equal(detached,null);
+  const other=make({class:'draggable','data-assignment':'b'});
+  shifts[5].participants=[{id:'b',person_id:'q'}];
+  start();assert.ok(over(other));fire(other,'drop');assert.deepEqual(swaps,[[dragWorkspace,'a','b']]);
+  start();chip.dataset.assignment='replacement';detached();fire(other,'drop');assert.equal(swaps.length,1);
+  chip.dataset.assignment='a';start();assert.ok(over(move));resetDragWorkspace();fire(move,'drop');
+  assert.deepEqual(moves,[]);assert.equal(detached,null);assert.equal(afterDispatch,null);
+  dragWorkspace=held;held.shifts=shifts;held.workspace.validation={coverage,findings:[]};
   start();assert.ok(over(move));window.dispatchEvent(new Event('pagehide'));assert.ok(!over(move));
   start();assert.ok(over(move));reset();fire(move,'drop');
   assert.deepEqual(moves,[]);assert.ok(!body.classList.contains('is-dragging'));

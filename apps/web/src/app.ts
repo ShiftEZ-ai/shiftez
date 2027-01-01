@@ -3544,7 +3544,7 @@ const findingsBlock=(evaluation:Evaluation|null|undefined,source:CheckSource={},
 
 // Drag one person onto another to exchange (draft.swap), or onto an open place to move (draft.move), draft only.
 let dragWorkspace:WorkspaceData|null=null;
-let dragSource:{assignment:string;node:HTMLElement;watch:MutationObserver;hover:Parameters<typeof canDropMoveTarget>[3]}|null=null;
+let dragSource:{assignment:string;node:HTMLElement;watch:MutationObserver;cancelCheck:number;hover:Parameters<typeof canDropMoveTarget>[3]}|null=null;
 // Auto-schedule proposal shown on the grid (not saved until applied through the reviewed flow).
 let proposal:{job_id:string;workspace_id:string;additions:Row[];removals:Row[];job:Row;workspace_revision:number;session:number}|null=null;
 function dnd(node:HTMLElement,p:Row,who:string){
@@ -3568,8 +3568,8 @@ const dropTargetNode=(e:Event):{kind:'swap'|'move'|'cell';node:HTMLElement}|null
 };
 function endDrag(){
   if(!dragSource)return;
-  const {node,watch}=dragSource;dragSource=null;
-  watch.disconnect();node.removeEventListener('dragend',endDrag);
+  const {node,watch,cancelCheck}=dragSource;dragSource=null;
+  window.clearTimeout(cancelCheck);watch.disconnect();node.removeEventListener('dragend',endDrag);
   node.classList.remove('dragging');document.body.classList.remove('is-dragging');
   document.querySelectorAll('.drop-target').forEach(n=>n.classList.remove('drop-target'));
 }
@@ -3583,12 +3583,15 @@ document.addEventListener('dragstart',e=>{
   const assignment=node.dataset.assignment!;
   e.dataTransfer.setData('application/x-rota-assignment',assignment);e.dataTransfer.effectAllowed='link';
   // A redraw can detach the dragged name without a dragend reaching the document.
-  const watch=new MutationObserver(()=>{if(!node.isConnected)endDrag();});
+  const watch=new MutationObserver(()=>{if(!node.isConnected||node.dataset.assignment!==assignment)endDrag();});
   watch.observe(document.body,{childList:true,subtree:true});
-  dragSource={assignment,node,watch,hover:{}};
+  watch.observe(node,{attributeFilter:['data-assignment']});
+  // Native event dispatch can run microtasks between listeners. Wait until even a later window listener
+  // has had its chance to cancel dragstart (in which case the browser sends no dragend).
+  const cancelCheck=window.setTimeout(()=>{if(e.defaultPrevented&&dragSource?.watch===watch)endDrag();},0);
+  dragSource={assignment,node,watch,cancelCheck,hover:{}};
   node.addEventListener('dragend',endDrag);
   node.classList.add('dragging');document.body.classList.add('is-dragging');
-  queueMicrotask(()=>{if(e.defaultPrevented&&dragSource?.watch===watch)endDrag();});
 });
 document.addEventListener('dragover',e=>{
   if(!dragWorkspace||!dragSource||!e.dataTransfer?.types.includes('application/x-rota-assignment'))return;
@@ -3608,7 +3611,7 @@ document.addEventListener('drop',e=>{
   if(!dragWorkspace||!dragSource)return;
   const hit=dropTargetNode(e),{assignment:first,node}=dragSource;
   endDrag();
-  if(!hit||!first||!node.isConnected)return;
+  if(!hit||!first||!node.isConnected||node.dataset.assignment!==first)return;
   const data=heldDraft(dragWorkspace);
   if(hit.kind==='swap'){e.preventDefault();if(first!==hit.node.dataset.assignment)swapDialog(data,first,hit.node.dataset.assignment!);return;}
   // Read the cell and validate again at drop. Only this synchronous search shares its fresh coverage.

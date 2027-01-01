@@ -9,7 +9,7 @@ import {checkNow,checkShown,draftImpact} from './draft_impact.js';
 import {type Context} from './forms.js';
 import {supervisorChoice,supervisorReads,unsupervised,type MatchesSeat} from './supervisor_options.js';
 import {selectSearch} from './picker.js';
-import type {Row,WorkspaceData} from './types.js';
+import type {PlannerSession,Row,WorkspaceData} from './types.js';
 import {ABSENT_WORD,SESSION_STATE_LABELS,type Command,type PlannerViewDefinition} from './generated.js';
 import {personPill} from './person_pill.js';
 import {plannerPanels,weekGrid,patchWeekGrid,dayAgenda,sessionItems,showPairs,teamLayout,drawnPeople,periodNav,periodTitle,coverOf,openPlaces,type WeekHooks,markWeekend,uncountedNote,lockMark,waitMark} from './planner_week.js';
@@ -51,8 +51,9 @@ function openForMove(data:WorkspaceData,cover:ReturnType<typeof coverOf>,shift:R
   return Math.max(0,min-(shift.participants||[]).length);
 }
 
-function moveSource(data:WorkspaceData,assignmentId:string){
-  const source=data.shifts.find(s=>!s.context&&(s.participants||[]).some(p=>p.id===assignmentId))||null;
+function moveSource(data:WorkspaceData,assignmentId:string,hint?:PlannerSession){
+  const holds=(s:PlannerSession)=>!s.context&&(s.participants||[]).some(p=>p.id===assignmentId);
+  const source=hint&&holds(hint)?hint:data.shifts.find(holds)||null;
   const seat=source?(source.participants||[]).find(p=>p.id===assignmentId)||null:null;
   return {source,seat};
 }
@@ -65,10 +66,17 @@ function isMoveTargetEligible(data:WorkspaceData,cover:ReturnType<typeof coverOf
 
 // Edits and optimistic saves replace the draft or its shifts. A pending check can also end in the same
 // revision, changing the effective rows without replacing the validation. Never keep a source or target decision.
-function moveCoverage(data:WorkspaceData){
+function moveCoverage(data:WorkspaceData,sourceId:string){
   const {workspace,shifts,participantsFiltered}=data,{id,revision,status}=workspace,check=heldCheck(workspace);
   const n=shifts.length,rows=check.coverage.length,findings=check.findings.length;
-  return {cover:coverOf(data),current:(d:WorkspaceData)=>d===data&&d.workspace===workspace&&workspace.id===id&&workspace.revision===revision
+  // Month cells can contain a full day's sessions. Find the rows once per drag, then read the live
+  // rows at those positions. A single check (e.g. a drop on one place) needs no index.
+  let positions:Map<string,number>|undefined;
+  const at=(id:string)=>{
+    if(!positions){positions=new Map();for(const [i,s] of shifts.entries())if(!s.context)positions.set(s.id,i);}
+    return shifts[positions.get(id)??-1];
+  };
+  return {cover:coverOf(data),at,sourceId,current:(d:WorkspaceData)=>d===data&&d.workspace===workspace&&workspace.id===id&&workspace.revision===revision
     &&workspace.status===status&&d.shifts===shifts&&shifts.length===n&&d.participantsFiltered===participantsFiltered
     &&heldCheck(workspace)===check&&check.coverage.length===rows&&check.findings.length===findings};
 }
@@ -76,11 +84,13 @@ function moveCoverage(data:WorkspaceData){
 /** Whether a dragged draft assignment can drop onto an open-place session target (mirrors planning.move guards). */
 export function canDropMoveTarget(data:WorkspaceData,assignmentId:string,targetShiftId:string,hover?:{coverage?:ReturnType<typeof moveCoverage>}):boolean{
   if(!assignmentId||!targetShiftId)return false;
-  const {source,seat}=moveSource(data,assignmentId);
+  const prior=hover?.coverage?.current(data)?hover.coverage:undefined;
+  const {source,seat}=moveSource(data,assignmentId,prior?.at(prior.sourceId));
   if(!source||!seat||source.locked||isClosed(source))return false;
-  const target=data.shifts.find(s=>!s.context&&s.id===targetShiftId);
+  const hint=prior?.at(targetShiftId);
+  const target=hint?.id===targetShiftId&&!hint.context?hint:data.shifts.find(s=>!s.context&&s.id===targetShiftId);
   if(!target)return false;
-  if(hover&&!hover.coverage?.current(data))hover.coverage=moveCoverage(data);
+  if(hover&&!prior)hover.coverage=moveCoverage(data,source.id);
   return isMoveTargetEligible(data,hover?.coverage?.cover??coverOf(data),source,seat,target);
 }
 

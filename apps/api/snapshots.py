@@ -1181,10 +1181,8 @@ def fingerprints(db, workspaces, *, checks=None, rebuild=None, reload=True, revi
             continue
         revisions = department_revisions.get(org.id)
         if revisions is None:
-            rows = db.execute(select(m.Department.id, m.Department.revision, m.Department.catalogue_revision)
-                              .where(m.Department.organisation_id == org.id)
-                              .order_by(m.Department.id)).all()
-            revisions = department_revisions[org.id] = [[row[0], row[1], row[2]] for row in rows]
+            rows = _org_department_revisions(db, org.id)
+            revisions = department_revisions[org.id] = [list(row) for row in rows]
             db.info.setdefault('_snapshot_department_ids', {}).setdefault(org.id, [row[0] for row in rows])
         if (currency_match(input_hint(hint), input_hint({'input_revision': org.input_revision,
                 'availability_revision': org.availability_revision, 'content_revision': workspace.content_revision,
@@ -1885,6 +1883,29 @@ def currency_hint(db, workspace, *, mandatory_rules=True):
     return current
 
 
+def _org_department_revisions(db, organisation_id):
+    """Share the ordered SQL projection only under a writer lock or a repeatable snapshot."""
+    cache = db.info.get('_tx_dept_revisions')
+    if cache is None and not db.in_nested_transaction():
+        connection = db.connection()
+        # SQLite preparation starts BEGIN IMMEDIATE itself. An outermost SAVEPOINT can end on release.
+        if (connection.get_execution_options().get('isolation_level') == 'REPEATABLE READ'
+                or (connection.dialect.name == 'sqlite' and connection.connection.driver_connection.in_transaction)):
+            cache = db.info['_tx_dept_revisions'] = {}
+    if cache is not None and organisation_id in cache:
+        # Preserve SELECT's autoflush boundary. Department flushes and session DML invalidate this projection.
+        if db.autoflush:
+            db.flush()
+        if organisation_id in cache:
+            return cache[organisation_id]
+    rows = tuple(tuple(row) for row in db.execute(
+        select(m.Department.id, m.Department.revision, m.Department.catalogue_revision)
+        .where(m.Department.organisation_id == organisation_id).order_by(m.Department.id)))
+    if cache is not None:
+        cache[organisation_id] = rows
+    return rows
+
+
 def activation_shared_inputs(db, org):
     """Reuse one department input projection across activation read phases.
 
@@ -1897,9 +1918,7 @@ def activation_shared_inputs(db, org):
     if db.connection().info.get('rota_write'):
         return snapshot_inputs(db, org)
     memo = db.info.setdefault('_activation_shared_inputs', {})
-    department_revisions = tuple(db.execute(select(m.Department.id, m.Department.revision,
-        m.Department.catalogue_revision).where(m.Department.organisation_id == org.id)
-        .order_by(m.Department.id)).all())
+    department_revisions = _org_department_revisions(db, org.id)
     key = (org.id, org.revision, org.input_revision, org.availability_revision, department_revisions)
     if key not in memo:
         memo[key] = snapshot_inputs(db, org)
@@ -1917,9 +1936,7 @@ def prepared_snapshot_inputs(db, org):
     if state is None or state['replay']:
         return snapshot_inputs(db, org)
     token = (org.id, org.revision, org.input_revision, org.availability_revision,
-             tuple(db.execute(select(m.Department.id, m.Department.revision, m.Department.catalogue_revision)
-                              .where(m.Department.organisation_id == org.id)
-                              .order_by(m.Department.id)).all()))
+             _org_department_revisions(db, org.id))
     import pickle
     if state['input_tokens'].get(org.id) == token and org.id in state['inputs']:
         return pickle.loads(state['inputs'][org.id])
@@ -3675,9 +3692,8 @@ def preparation_stamp(db, workspace):
     organisation = db.get(m.Organisation, department.organisation_id)
     # Retain weak-identity-map parents for the entire pass.
     db.info.setdefault('_preparation_parents', {}).update({department.id: department, organisation.id: organisation})
-    revisions = list(db.execute(select(m.Department.id, m.Department.revision, m.Department.catalogue_revision)
-                    .where(m.Department.organisation_id == organisation.id).order_by(m.Department.id)))
-    db.info.setdefault('_snapshot_department_ids', {}).setdefault(organisation.id, [row.id for row in revisions])
+    revisions = _org_department_revisions(db, organisation.id)
+    db.info.setdefault('_snapshot_department_ids', {}).setdefault(organisation.id, [row[0] for row in revisions])
     stamp = {**currency_hint(db, workspace), 'validation_stamp': validation_stamp(db, workspace),
              'department_revisions': [list(row) for row in revisions],
              'toolchain': digest(toolchain(quota_policy_limit()))}

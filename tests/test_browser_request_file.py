@@ -99,6 +99,7 @@ def test_select_only_reviewed_rows_then_preview_submit_and_undo(browser, live_se
         assert sent['payload']['items'] == data['items']
         assert [r['result'] for r in submitted.value.json()['items']] == ['waiting', 'changed']
         expect(panel.get_by_role('heading', name='Results', exact=True)).to_be_visible()
+        expect(panel.get_by_role('link', name='Audit entry')).to_have_count(0)
         assert page.evaluate("window.batchEvents.some(([name]) => name === 'rota-saved')")
         assert not page.evaluate("""secret => JSON.stringify([window.batchEvents,localStorage,sessionStorage])
                                   .includes(secret)""", PRIVATE)

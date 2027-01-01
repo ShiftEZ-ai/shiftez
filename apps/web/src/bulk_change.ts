@@ -1,4 +1,4 @@
-import {disabledWhy,missingProblem,aOrAn,holdAfterPress,holdOnRefusal,unavailableNote,el,icon,button,notify,armed,note,select,field,area,multiPick,badge,statusBadge,menu,opens,phoneQuery,plural,routineReason,departmentDateTime,EMPTY_DASH,type Choice,type Child,type Tone} from './dom.js';
+import {CAPABILITY,disabledWhy,missingProblem,aOrAn,holdAfterPress,holdOnRefusal,unavailableNote,el,icon,button,notify,armed,note,select,field,area,multiPick,badge,statusBadge,menu,opens,phoneQuery,plural,routineReason,departmentDateTime,EMPTY_DASH,type Choice,type Child,type Tone} from './dom.js';
 import {coverLines,type Impacts} from './configuration_impact.js';
 import {working} from './loading.js';
 import {repeatedNote,sayRepeated,type RepeatedTime} from './repeated_times.js';
@@ -129,7 +129,10 @@ const related=(run:BulkRun,r:Row)=>{const rec={...(r.target_id?run.rowOf?.(Strin
   const clinic=run.collection==='services'?nameOf(run,r):rec.service_id?ctx.labelOf('services',String(rec.service_id)):String(rec['service.name']||'');
   const tags=[...(Array.isArray(rec.tags)?rec.tags:[]),...(Array.isArray(rec['person.tags'])?rec['person.tags'] as unknown[]:[])].map(t=>'#'+String(t).replace(/^#/,''));
   return {person,clinic,tags};};
-const relatedColumns=(run:BulkRun,rows:Row[])=>{const seen=rows.map(r=>related(run,r));
+const relatedColumns=(run:BulkRun,rows:Row[])=>{
+  // File rows already carry the authorized display name. Do not search the local catalogue per row.
+  if(run.sourceRows)return [];
+  const seen=rows.map(r=>related(run,r));
   return ([['person','Person',(r:Row)=>related(run,r).person],['clinic','Clinic',(r:Row)=>related(run,r).clinic],['tag','Tag',(r:Row)=>related(run,r).tags]] as const)
     .filter(([k])=>seen.some(x=>k==='tag'?x.tags.length:x[k as 'person'|'clinic']))
     .map(([key,label,facet])=>({key,label,hidden:true,cell:()=>null,text:(r:Row)=>([] as string[]).concat(facet(r)).join(' '),facet:(r:Row)=>facet(r) as string|string[]}));};
@@ -592,7 +595,9 @@ function openFlow(run:BulkRun,s:State){
         ...repeatedNote(reply.repeated_times),
         ...(resolve?[el('div',{class:'bulk-staged-note'},icon('alert'),el('span',{},`${plural(reply.staged_count,'row')} kept to resolve.`),resolve)]:[]),
         table.root,
-        el('div',{class:'bulk-foot'},undo,el('a',{href:'#system/audit',class:'link-button'},'Audit entry'),el('span',{class:'grow'}),button('Close',()=>d.close(),'primary'))];
+        el('div',{class:'bulk-foot'},undo,
+          bulkContext().permits(CAPABILITY.AUDIT_READ)?el('a',{href:'#system/audit',class:'link-button'},'Audit entry'):null,
+          el('span',{class:'grow'}),button('Close',()=>d.close(),'primary'))];
     }
     draw();
   }});

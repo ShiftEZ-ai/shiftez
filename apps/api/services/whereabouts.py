@@ -176,8 +176,7 @@ def spans(db, actor, ids, data, start, end, hidden, hidden_leave):
     department = db.get(m.Department, actor.department_id)
     types = {row.id: row for row in db.scalars(select(m.LeaveType).where(m.LeaveType.department_id == actor.department_id))}
     if 'leave' not in hidden or 'academic' not in hidden:
-        availability = [row.copy() for row in data['availability']]
-        for row in leave_types.names(db, actor.department_id, availability):
+        for row in data['availability']:
             if row['person_id'] not in ids or row.get('pattern_id'):
                 continue
             protected = row['kind'] == 'protected_time'
@@ -185,7 +184,10 @@ def spans(db, actor, ids, data, start, end, hidden, hidden_leave):
                 continue
             if not protected and row['kind'] not in leave_types.LEAVE_KINDS:
                 continue
-            wording = leave_wording(department, actor, SimpleNamespace(**row), row['leave_type_name'])
+            catalogue_type = types.get(row.get('leave_type_id'))
+            name = leave_types.resolved_name(row, catalogue_type.name if catalogue_type else None)
+            wording = leave_wording(department, actor, SimpleNamespace(**row), name)
+            # Only the disclosed identifier may supply the visible short name and colour.
             identifier = wording.get('leave_type_id')
             if identifier and identifier in hidden_leave:
                 continue

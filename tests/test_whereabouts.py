@@ -215,6 +215,53 @@ def test_projection_reads_the_roster_once_per_window_without_changing_inputs():
     assert (data, preloaded) == original
 
 
+@pytest.mark.parametrize('role, person, visible', [
+    ('programme_lead', None, False), ('staff', 'p', True), ('coordinator', None, True)])
+def test_projection_resolves_archived_leave_without_copying_the_page_or_reloading_names(role, person, visible):
+    from apps.api.services import whereabouts
+
+    copies, reloads = [], []
+
+    class Availability(dict):
+        def copy(self):
+            copies.append(self['id'])
+            return super().copy()
+
+    actor = Actor('u', 'dep', 'org', 'Reader', frozenset({role}), person, 'session')
+    department = SimpleNamespace(display_settings={}, leave_reason_display='type')
+    leave = SimpleNamespace(id='study', name='Study leave', short_name='SL', colour='blue', active=False)
+    db = SimpleNamespace(get=lambda *_: department, scalars=lambda _: [leave],
+                         execute=lambda query: reloads.append(query) or SimpleNamespace(all=lambda: [(leave.id, leave.name)]))
+    rows = [Availability(id=str(i), person_id='p', kind='approved_leave', leave_type_id=leave.id,
+                         leave_type='Former name', private_reason='Private',
+                         start=f'2026-10-{i:02}T08:00:00+00:00', end=f'2026-10-{i:02}T17:00:00+00:00')
+            for i in range(1, 32)]
+    data = {'organisation': {'timezone': 'UTC'}, 'availability': rows}
+    original = deepcopy(data)
+    result = whereabouts.projection(db, actor, {'p'}, data, START, END, 'month', {'published'},
+                                    {'academic', 'rotation'}, set(), preloaded=({}, {}, {}, {}))
+    segment, = result['p']['segments']
+    assert (segment['starts_on'], segment['ends_on']) == (START, END)
+    assert (segment['label'], segment['leave_type_id'], segment['leave_short_name'], segment['leave_colour']) == (
+        ('Study leave', 'study', 'SL', 'blue') if visible else ('On leave or away', None, None, None))
+    assert 'Private' not in json.dumps(result, default=str)
+    assert data == original
+    assert not copies
+    assert not reloads
+
+
+def test_leave_names_still_enrich_the_same_page_and_respect_catalogue_only():
+    from apps.api.services import leave_types
+
+    db = SimpleNamespace(execute=lambda _: SimpleNamespace(all=lambda: [('study', 'Study leave')]))
+    rows = [{'kind': 'approved_leave', 'leave_type_id': 'study', 'leave_type': 'Former name'},
+            {'kind': 'recorded_leave', 'leave_type': 'Annual'}, {'kind': 'protected_time'}]
+    assert leave_types.names(db, 'dep', rows) is rows
+    assert [row['leave_type_name'] for row in rows] == ['Study leave', 'Annual', 'Protected time']
+    assert leave_types.names(db, 'dep', rows, catalogue_only=True) is rows
+    assert [row['leave_type_name'] for row in rows] == ['Study leave', None, 'Protected time']
+
+
 def test_projection_visits_clipped_span_boundaries_instead_of_expanding_each_day():
     copies = Counter()
 

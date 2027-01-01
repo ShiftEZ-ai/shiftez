@@ -4,7 +4,7 @@ from datetime import timedelta
 import pytest
 
 from apps.api import models as m
-from .governance_support import identity, swap_automation, transition
+from .governance_support import assert_neutral_offer_error, identity, swap_automation, swap_refusal, transition
 from .test_older_problems_stop import before_the_duties, store, switch_older_problems  # noqa: F401
 
 MON, THU, FRI = '2026-10-05', '2026-10-08', '2026-10-09'
@@ -111,7 +111,8 @@ def test_who_offers_already_stands_on_the_only_duty_that_could_be_given_back(sto
     """Thursday's duty is held by both, so the colleague cannot give it back; what is recorded of them changes nothing in the reply."""
     session = Session(store, people=(0,), given_back=(0, 1))
     before = session.options('exchange')
-    assert refused_alone(session.row(before, session.colleague))
+    assert refused_colleague(session.row(before, session.colleague))
+    assert refused_alone(swap_refusal(store, session.publication, session.offered, session.colleague))
     session.record(record, session.colleague, THU)
     assert session.options('exchange') == before
 
@@ -125,8 +126,8 @@ def test_a_colleague_who_is_not_free_and_not_on_the_session_is_still_refused(sto
     assert session.row(session.options(kind), session.colleague)['eligible'] is True
     session.record(record, session.colleague)
     row = session.row(session.options(kind), session.colleague)
-    assert row['eligible'] is False and NOT_FREE in row['findings'] and 'PRIVATE' not in str(row)
-    assert session.offer(session.colleague, kind, status=422)['error']['code'] == 'SWAP_INELIGIBLE'
+    assert refused_colleague(row) and 'PRIVATE' not in str(row)
+    assert_neutral_offer_error(session.offer(session.colleague, kind, status=422)['error'])
 
 
 @pytest.mark.parametrize('record', RECORDS)

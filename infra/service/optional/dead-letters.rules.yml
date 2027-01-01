@@ -1,0 +1,26 @@
+groups:
+  - name: shiftez-dead-letters
+    rules:
+      - alert: ShiftEZDeadLetterTelemetryMissing
+        expr: |
+          count(
+            absent(up{job="shiftez-worker"})
+            or up{job="shiftez-worker"} == 0
+            or (up{job="shiftez-worker"} unless on(job,instance)
+                (count by (job,instance) (max by (job,instance,source)
+                  (worker_dead_letters{job="shiftez-worker",source=~"jobs|outbox"})) == 2))
+          ) > 0
+        for: 5m
+        labels: {service: shiftez, severity: page}
+        annotations: {runbook: 'infra/service/runbook.md#telemetry'}
+      - alert: ShiftEZJobDeadLetters
+        expr: max(worker_dead_letters{job="shiftez-worker",source="jobs"}) > 0
+        for: 5m
+        labels: {service: shiftez, severity: page}
+        annotations: {runbook: 'infra/service/runbook.md#dead-letters', unresolved: '{{ $value }}'}
+      # ShiftEZDeliveryFailures owns the failed delivery page.
+      - alert: ShiftEZOutboxDeadLetters
+        expr: max(worker_dead_letters{job="shiftez-worker",source="outbox"}) > 0
+        for: 5m
+        labels: {service: shiftez, severity: ticket}
+        annotations: {runbook: 'infra/service/runbook.md#dead-letters', unresolved: '{{ $value }}'}

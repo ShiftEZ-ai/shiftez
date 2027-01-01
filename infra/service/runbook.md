@@ -7,6 +7,10 @@ Enable one rule file at a time in Prometheus `rule_files`. Scope each set of job
 | `readiness.rules.yml` | Configure two Prometheus blackbox exporter HTTP probes, one target each. Use job `shiftez-ready` for `/health/ready` and `shiftez-service` for `/health/service`. Require HTTP 200 over verified TLS and disable redirects. |
 | `api.rules.yml` | Requires #5783 with authenticated internal `/metrics` for each API process under job `shiftez-api`, a sized database pool and classic histogram buckets. Keep the scrape credential separate from the monitor token. |
 | `worker.rules.yml` | Requires #5783 with worker metrics including all four `worker_delivery_backlog` series. Leave disabled on versions without them. Enable `ROTA_WORKER_METRICS_PORT` for each long-running job worker and scrape its authenticated loopback `/metrics` from the same network namespace under job `shiftez-worker`. Verify the heartbeat and shared backlog gauges update while idle and test a controlled retry before enabling. |
+| `optional/providers.rules.yml` | Requires the provider exporter follow-up to #5783. Every `shiftez-worker` process and any separate `shiftez-push-worker` must expose `worker_provider_failures_total` from startup with zeroes for all three providers (`smtp`, `microsoft`, `web_push`). Scrape each process directly. |
+| `optional/dead-letters.rules.yml` | Requires #5789 (0213) and its exporter follow-up. Verify every `shiftez-worker` reports both `worker_dead_letters` sources (`jobs`, `outbox`) from durable unresolved records, including zero when empty. |
+
+Leave both optional files unloaded until the matching exporter is deployed and verified across the fleet. Add each path explicitly, never with a recursive glob. Backlog gauges and the database migration alone do not supply these signals. Until then check department-scoped Operations for failed jobs, failed or retrying deliveries and oldest due age.
 
 Use a 30s scrape and evaluation interval. Keep raw series private. Rules aggregate before alerting and never attach organisation, route or instance labels. External Prometheus labels and Alertmanager annotations must also be free of customer data and secrets.
 
@@ -21,8 +25,8 @@ Use a 30s scrape and evaluation interval. Keep raw series private. Rules aggrega
 Validate before rollout from the repository root.
 
 ```sh
-promtool check rules infra/service/*.rules.yml
-promtool test rules infra/service/service.test.yml
+promtool check rules infra/service/*.rules.yml infra/service/optional/*.rules.yml
+promtool test rules infra/service/service.test.yml infra/service/optional/signals.test.yml
 amtool check-config infra/service/alertmanager.example.yml
 python -m pytest -q tests/test_service_alerts.py
 ```
@@ -34,6 +38,8 @@ After two minutes of missing probes or failed scrapes, check target discovery an
 ## Telemetry
 
 A failed scrape, missing job or absent required series for five minutes pages the operator. Check targets, scrape authorization, pool support and exporter versions. Verify all expected replicas explicitly, including those removed from discovery. Check that counters move under known traffic. Sparse event counters may have no series before the first event. A successful scrape cannot prove retry, traffic attribution or provider instrumentation is working.
+
+The optional rules require zero-filled series even when idle. Missing provider or dead-letter series on just one discovered target can trigger a page. A separate push job is optional, so monitor its expected target inventory independently if configured. Verify all scrapes and series before interpreting a cleared alert as recovery.
 
 ## API
 
@@ -53,6 +59,12 @@ For queued work older than five minutes sustained for five minutes, check heartb
 
 A nonempty failed email or push backlog for five minutes triggers a page. Five or more deliveries waiting to retry across both channels for ten minutes trigger a ticket. Each worker observes the same backlog. Use the maximum per channel across workers before adding channels. Confirm that all four channel and state combinations report zero when empty, then check for recovery after resolving the failure.
 
-## Provider coverage
+## Provider failures
 
-On main, inspect department-scoped Operations outbox failed/retry counts, oldest due age and failed jobs. Check provider status and recover delivery before considering any replay. Backlog gauges measure current outbox state. Neither those gauges nor incoming webhook rejections identify provider-specific causes. Provider failure counters and terminal dead-letter metrics still need an exporter. #5789's proposed dead-letter records alone do not expose Prometheus series. No rule claims coverage for those signals.
+Each provider gets a separate ticket when its estimated increase reaches five failures over ten minutes for two minutes. Prometheus handles counter resets per process before adding workers. Check the named provider's availability, throttling and configuration privately. Confirm successful delivery and a fall below threshold as the window rolls forward. A quiet counter alone cannot prove recovery. For isolated validation, start at zero, simulate five failures for one provider and hold the counter steady through a full window. Expect one down and one up for that source.
+
+## Dead letters
+
+Five minutes of unresolved jobs pages the operator. Unresolved outbox items trigger a ticket after five minutes because failed deliveries already page. Each source uses the maximum across replicas reading the same records. Only the aggregate count appears in the annotation. Check the affected queue and dependencies privately. Confirm idempotency and delivery outcome before authorised replay, especially for uncertain sends. Discard only with an authorised decision and audit reason. Never copy payloads, addresses or exception text into alerts or tickets.
+
+In isolation, hold synthetic unresolved records for both sources for five minutes, replay one source and discard the other. Verify each source resolves independently when all replicas report zero. Confirm the intended work completed or was explicitly discarded, and check that new items do not accumulate.

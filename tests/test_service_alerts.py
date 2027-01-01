@@ -36,19 +36,49 @@ def notification(status='firing', **changes):
             'commonAnnotations': {'note': PRIVATE}, 'groupKey': PRIVATE}
 
 
+def service_rules(directory):
+    return [rule for path in directory.rglob('*.rules.yml')
+            for group in yaml.safe_load(path.read_text())['groups'] for rule in group['rules']]
+
+
 def test_rule_catalogue_routes_to_bounded_sources_and_runbooks():
-    rules = [rule for path in SERVICE.glob('*.rules.yml')
-             for group in yaml.safe_load(path.read_text())['groups'] for rule in group['rules']]
+    rules = service_rules(SERVICE)
     assert len(rules) == len(monitors.SERVICE_ALERTS)
     assert {rule['alert'] for rule in rules} == monitors.SERVICE_ALERTS
+    keys = set()
     for rule in rules:
+        assert set(rule['labels']) == {'service', 'severity'}
         assert rule['labels']['service'] == 'shiftez'
         assert rule['labels']['severity'] in ('page', 'ticket')
         path, section = rule['annotations']['runbook'].split('#')
         assert '## ' + section.replace('-', ' ') in Path(path).read_text().lower().splitlines()
-        body = notification(labels={'alertname': rule['alert'], **rule['labels']})
-        _, source, state, _ = monitors.parse_payload(json.dumps(body))
-        assert (source, state) == ('slo:' + rule['alert'], 'down')
+        for status, expected in [('firing', 'down'), ('resolved', 'up')]:
+            body = notification(status, labels={'alertname': rule['alert'], **rule['labels']})
+            payload, source, state, key = monitors.parse_payload(json.dumps(body))
+            assert (source, state) == ('slo:' + rule['alert'], expected)
+            assert set(payload) == {'source', 'state', 'event_id'}
+            assert PRIVATE not in json.dumps(payload)
+            # Concurrent alerts share a start time. Resolving one cannot close another.
+            assert key not in keys
+            keys.add(key)
+            body['alerts'][0]['annotations'] = {}
+            assert monitors.parse_payload(json.dumps(body)) == (payload, source, state, key)
+
+
+def test_monitor_accepts_simultaneous_optional_alerts_and_independent_resolutions(h):
+    token = configure(h)
+    rules = service_rules(SERVICE / 'optional')
+    assert rules
+    expected = []
+    with external(h) as client:
+        for status, state in [('firing', 'down'), ('resolved', 'up')]:
+            for rule in rules:
+                body = notification(status, labels={'alertname': rule['alert'], **rule['labels']})
+                assert post(client, token, body).json() == {'accepted': True, 'duplicate': False}
+                expected.append(('slo:' + rule['alert'], state))
+    incidents = h.get('auditor', EVENTS)['incidents']
+    assert [(row['source'], row['state']) for row in incidents] == expected[::-1]
+    assert PRIVATE not in json.dumps(incidents)
 
 
 def test_generic_monitor_preserves_provider_truncation_metadata():

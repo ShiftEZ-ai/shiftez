@@ -7,6 +7,7 @@ import hashlib
 import logging
 import os
 import ipaddress
+from itertools import batched
 import smtplib
 import socket
 import ssl
@@ -20,6 +21,7 @@ from apps.api.auth import current_roles, roles_of
 from apps.api.db import DatabaseWriteTimeout, bind_organisation, organisation_engine, transaction
 from apps.api.errors import Problem
 from apps.api.services import pwa, announcements, audiences, email_audiences, email_messages, event_delivery, mailboxes, published_cover_alerts
+from apps.api.services.common import chunked_ids, sql_in_read_chunk_size
 from apps.api.services.email_settings import sender_allowed
 from apps.api.services.independence import today
 from apps.api.services.organisation_pause import not_paused
@@ -119,22 +121,40 @@ def _pending(row, receipt, parent):
     return receipt.acknowledged_at is None if row.importance == "must_acknowledge" else receipt.read_at is None
 
 
-def _queue_recipient(db, parent, source, mode, sender_id, identity, person, account, *, receipt=None):
+def _recipient_rows(parent, source, mode, sender_id, identity, person, account, *, receipt=None):
     address = email_messages._address(identity, person, account)
     occurrence_id = source.id if isinstance(source, m.EventOccurrence) else None
     suffix = receipt.id if receipt else f"person:{identity.person_id}:{occurrence_id or ''}"
     child = m.Outbox(department_id=parent.department_id, event_key=f"email:{parent.id}:{suffix}",
                      kind="email", payload={"source_outbox_id": parent.id,
                          **({"occurrence_revision": source.revision} if occurrence_id else {})})
-    db.add(child)
-    db.flush()
-    db.add(m.EmailDelivery(department_id=parent.department_id, outbox_id=child.id,
+    delivery = m.EmailDelivery(department_id=parent.department_id,
         source_outbox_id=parent.id, receipt_id=receipt.id if receipt else None, identity_id=identity.id,
         person_id=person.id if person else None, event_occurrence_id=occurrence_id,
         sender_identity_id=sender_id, sender_mode=mode, address=address,
-        state="queued" if address else "failed", error_code=None if address else "EMAIL_ADDRESS_MISSING"))
+        state="queued" if address else "failed", error_code=None if address else "EMAIL_ADDRESS_MISSING")
     if not address:
-        child.state, child.last_error = "failed", "EMAIL_ADDRESS_MISSING"
+        child.state, child.last_error = delivery.state, delivery.error_code
+    return child, delivery
+
+
+def _recipient_batches(db, rows):
+    # chunked_ids materializes its input. Bound its scratch space even for a large audience.
+    for page in batched(rows, sql_in_read_chunk_size(db)):
+        yield from chunked_ids(page, db=db)
+
+
+def _insert_recipients(db, pairs):
+    if not pairs:
+        return
+    # Generate the outbox IDs as a batch before inserting any dependent delivery.
+    db.add_all(child for child, _ in pairs)
+    db.flush()
+    for child, delivery in pairs:
+        delivery.outbox_id = child.id
+        db.add(delivery)
+    db.flush()
+    pairs.clear()
 
 
 def queue(db, parent):
@@ -199,35 +219,40 @@ def queue(db, parent):
             m.Account, m.Account.identity_id == m.Identity.id)
         contact_rows = list(db.execute(contacts.where(m.AnnouncementReceipt.identity_id.in_(eligible)))) if eligible else []
         contacts_prefs = pwa.preference_rows(db, parent.department_id, eligible)
-        for receipt, identity, person, account in contact_rows:
-            pref = contacts_prefs.get(identity.id)
-            pref_value = pwa.preference_value(pref.definition if pref else {})
-            choice = pwa.channel_setting(db, parent.department_id, identity.id, parent.kind, 'email', policy_value=policy, pref_value=pref_value)
-            recipient_mode = mode or config.default_sender if choice == 'on' else mode
-            if choice == 'off' or recipient_mode not in modes:
-                continue
-            if receipt.id in done or not _pending(row, receipt, parent):
-                continue
-            _queue_recipient(db, parent, source, recipient_mode, sender_id, identity,
-                person, account, receipt=receipt)
-            done.add(receipt.id)
-            count += 1
+        pairs = []
+        for batch in _recipient_batches(db, contact_rows):
+            for receipt, identity, person, account in batch:
+                pref = contacts_prefs.get(identity.id)
+                pref_value = pwa.preference_value(pref.definition if pref else {})
+                choice = pwa.channel_setting(db, parent.department_id, identity.id, parent.kind, 'email',
+                                             policy_value=policy, pref_value=pref_value)
+                recipient_mode = mode or config.default_sender if choice == 'on' else mode
+                if choice == 'off' or recipient_mode not in modes:
+                    continue
+                if receipt.id in done or not _pending(row, receipt, parent):
+                    continue
+                pairs.append(_recipient_rows(parent, source, recipient_mode, sender_id, identity,
+                                             person, account, receipt=receipt))
+                done.add(receipt.id)
+                count += 1
+            _insert_recipients(db, pairs)
         people = {person.id: person for person in email_audiences.extra_people(db, parent.department_id, audience, day)}
         if is_event and source.cancelled:
             previous = list(db.scalars(select(m.EmailDelivery.person_id).where(
                 m.EmailDelivery.event_occurrence_id == source.id, m.EmailDelivery.identity_id.is_(None))))
             people.update({person.id: person for person in email_audiences.extra_people(db, parent.department_id,
                 {"person_ids": previous}, day)})
-        for person in filter_people(db, parent, people.values()):
-            if mode not in modes:
-                continue
-            key = (person.id, source.id if is_event else None)
-            if key not in done_people:
-                identity = SimpleNamespace(id=None, person_id=person.id, disabled=False)
-                _queue_recipient(db, parent, source, mode, sender_id, identity,
-                    person, None)
-                done_people.add(key)
-                count += 1
+        for batch in _recipient_batches(db, filter_people(db, parent, people.values())):
+            for person in batch:
+                if mode not in modes:
+                    continue
+                key = (person.id, source.id if is_event else None)
+                if key not in done_people:
+                    identity = SimpleNamespace(id=None, person_id=person.id, disabled=False)
+                    pairs.append(_recipient_rows(parent, source, mode, sender_id, identity, person, None))
+                    done_people.add(key)
+                    count += 1
+            _insert_recipients(db, pairs)
     db.flush()
     return count
 

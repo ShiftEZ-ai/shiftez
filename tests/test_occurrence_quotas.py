@@ -296,3 +296,63 @@ def test_exclusive_midnight_is_local_even_in_a_short_day():
     for window in windows:
         start, end = period_bounds(window, 'America/New_York')
         assert (start.isoformat(), end.isoformat()) == ('2028-03-12T05:00:00+00:00', '2028-03-13T04:00:00+00:00')
+
+
+def test_workload_relief_and_occurrence_require_separate_rules():
+    from .test_exact_workload_proration import catalogue, exact
+
+    relief = {'relief_date_set_id': SET}
+    with pytest.raises(ValidationError, match='separate rules'):
+        BlockQuota.model_validate({**RULE, **exact(3), **relief})
+    source = catalogue({'min': {'value': 3}, 'max': {'value': 3}}, **relief)
+    source['lines'][0]['settings'] = {'block_quota': {'window_alignment': PERIOD['kind'], 'date_set_id': SET}}
+    with pytest.raises(ValidationError, match='separate rules'):
+        CatalogueRule.model_validate(source)
+    source.update(id='workload_limit', catalogue_version=2)
+    source['lines'][0].update(settings={}, measure='duties', period={**PERIOD, 'repeat': True, 'starts_on': on(0)})
+    with pytest.raises(ValidationError, match='separate rules'):
+        CatalogueRule.model_validate(source)
+
+
+@pytest.mark.parametrize('first,away,ordinary', [(5, False, 6), (5, True, 5), (9, False, 6), (None, False, 8)])
+def test_shared_dates_relieve_regular_work_without_counting_event_duties_twice(first, away, ordinary):
+    from .rota_strategies import with_places
+    from .test_exact_workload_proration import exact
+
+    data = rota(range(16), placed=False)
+    data['workspace']['ends_on'] = on(16)
+    data['date_sets'][SET]['entries'] = [span(first, first + 3)] if first is not None else []
+    if away:  # Two ordinary days and one already exempt event day.
+        data['availability'] = [{'id': uid('away'), 'person_id': uid('p0'), 'kind': 'approved_leave',
+                                 'start': on(3) + 'T00:00:00Z', 'end': on(6) + 'T00:00:00Z'}]
+    block = {'kind': 'block_quota', 'metric': 'duties', 'starts_on': on(0), 'ends_on': on(16)}
+    event = 3 if first is not None else 0
+    total = ordinary + event
+    data['policies'] = [
+        policy('Ordinary', {**block, **exact(8), 'proration_weekdays': list(range(7)), 'relief_date_set_id': SET}),
+        policy('Occurrence', {**RULE, 'assignment_type_ids': [uid('day')]}),
+        policy('All', {**block, 'comparison': 'maximum', 'amount': total}),
+    ]
+    solved = generate(data, 5, feasibility_only=True)
+    assert solved['status'] == 'candidate_feasible', solved.get('issues')
+    assert len(solved['additions']) == total
+    placed = with_places(data, [(r['shift_id'], r['participant']['person_id']) for r in solved['additions']])
+    report = evaluate(placed)['quota_report']
+    assert report['complete'] and report['rows'] == solved['validation']['quota_report']['rows']
+    preview = reach(placed, data['policies'], *(local_midnight(date.fromisoformat(on(n)), 'UTC') for n in (0, 16)),
+                    details=True)
+    for key, amount in [(uid('Ordinary'), ordinary), (uid('Occurrence'), event), (uid('All'), total)]:
+        sides = ['maximum'] if key == uid('All') else ['maximum', 'minimum'] if amount else []
+        checked = [r for r in report['rows'] if r['policy_id'] == key]
+        shown = [c for line in preview['details'][key]['lines'] for person in line['people'] for c in person['counts']]
+        for counts in (checked, shown):
+            assert sorted(c['comparison'] for c in counts) == sides
+            for count in counts:
+                assert (count['actual'], count['amount'], count['status']) == (amount, amount, 'met')
+                if key == uid('Occurrence'):
+                    assert (count['starts_on'], count['ends_on'], count['occurrence']) == (on(first), on(first + 4), IDENTITY)
+                if key == uid('Ordinary'):
+                    facts = count['proration']
+                    assert (facts['working_days'], facts['full_working_days']) == (ordinary * 2, 16)
+    data['policies'][-1]['definition']['rule']['amount'] -= 1
+    assert generate(data, 5, feasibility_only=True)['solver_status'] == 'INFEASIBLE'

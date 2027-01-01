@@ -3865,6 +3865,8 @@ def workload_relief_issue(rule, *, dated=False, replaced=False):
     """One admission rule for direct, catalogue and already expanded quota settings."""
     if rule.get('relief_date_set_id') is None:
         return None
+    if rule.get('window_alignment') == 'date_set_occurrence' or rule.get('date_set_id') is not None:
+        return 'Use separate rules for workload relief and per-occurrence duties. Both can use the same date set'
     if (rule.get('workload_mode') != 'exact' or rule.get('proration_bounds') != 'both'
             or rule.get('overtime') != 'exclude' or rule.get('adjust_mode') or rule.get('amount') == 0):
         return 'Workload relief needs a positive exact regular workload with both bounds adjusted'
@@ -3928,6 +3930,8 @@ class BlockQuota(Schema):
 
     @model_validator(mode="after")
     def bounded_meaning(self):
+        if self.relief_date_set_id is not None and (issue := workload_relief_issue(self.model_dump())):
+            raise quota_setting_error('relief_date_set_id', issue)
         occurrence = self.window_alignment == 'date_set_occurrence'
         if occurrence != (self.date_set_id is not None):
             raise quota_setting_error('date_set_id', 'Choose a date set only when counting per date-set occurrence')
@@ -3937,8 +3941,6 @@ class BlockQuota(Schema):
             if (self.window_days or self.prorate_department_days or self.proration_bounds not in (None, 'none')
                     or self.proration_basis != DEFAULT_QUOTA_PRORATION_BASIS or self.proration_weekdays or self.adjust_mode):
                 raise ValueError('Each occurrence has its own dates and fixed bounds. Clear day counts, proration and adjustments')
-        if self.relief_date_set_id is not None and (issue := workload_relief_issue(self.model_dump())):
-            raise quota_setting_error('relief_date_set_id', issue)
         self.explicit_proration_errors()
         self.adjustment_errors()
         length = (self.ends_on - self.starts_on).days if self.ends_on else None

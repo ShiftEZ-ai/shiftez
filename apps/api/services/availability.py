@@ -1194,7 +1194,7 @@ STAGES = s.REQUEST_LIST_STAGES
 
 
 def requests_etag(db, actor, representation):
-    """Revision-backed validator for the unified Requests projection.
+    """Validator and original input revision for the unified Requests projection.
 
     The list is assembled from several mutable tables.  A small aggregate stamp keeps
     conditional polling out of the page projection while still invalidating on edits,
@@ -1236,8 +1236,9 @@ def requests_etag(db, actor, representation):
     # outbox payload; its revision changes when the worker freezes that payload.
     stamp.append((head[8], head[9], head[10]))
     # Expire durable projections built before viewer turnaround facts were attached to swaps.
-    return revision_etag("requests-v7", actor.department_id, actor.identity_id, actor.person_id,
-                         sorted(actor.roles), representation, stamp)
+    tag = revision_etag("requests-v7", actor.department_id, actor.identity_id, actor.person_id,
+                        sorted(actor.roles), representation, stamp)
+    return tag, head.input_revision
 
 
 def _recorded_details(db, actor):

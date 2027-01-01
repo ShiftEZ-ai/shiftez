@@ -1,11 +1,13 @@
 """Durable read work, stored best-effort; authoritative command checks never consume it."""
 import logging
+import re
 from copy import deepcopy
 from sqlite3 import SQLITE_BUSY, SQLITE_LOCKED
-from sqlalchemy import case, delete, select, text
+from sqlalchemy import column, delete, func, select, text, values as sql_values
 from sqlalchemy.exc import OperationalError, SQLAlchemyError, TimeoutError as PoolTimeout
 from apps.api import models as m
-from apps.api.db import read_side_write, request_database, sqlite_no_busy_wait
+from apps.api.db import (_set_organisation, bind_organisation, bump_snapshot_input_revisions, read_side_write,
+                         request_database, sqlite_no_busy_wait)
 from apps.api.settings import Settings
 from apps.api.workspace_baselines import workspace_generation_defaults
 from packages.domain.input_manifest import advice_cache_hint, digest
@@ -65,34 +67,113 @@ def fingerprint_stamp(db, workspace, *, context_hint=None):
                    projection_expiry(db, department.organisation_id), *advice_cache_hint(workspace.status).values()])
 
 
-def _store(db, audience, kind, values, stamps, seen):
-    """Store disposable values, isolating a lock from the reader's work.
+# Kinds whose value holds no person's name. `stored_check` repeats the saved check, which owns those words.
+NAMELESS = ('fingerprint', 'feasibility_fingerprint', 'review_currency', 'generation_defaults', 'warm', 'stored_check',
+            'direct_checks')
 
-    `seen` is each existing row's stamp as the reader found it: a row a writer changed since then holds newer
-    work, so the reader's older value never replaces it. Missing rows use insert-only backfill.
+# Legacy digests and quoted ETags cannot establish whether the producer observed invalidation.
+# Keep the new stamp a valid ETag too: the goals response uses the stored validator directly.
+_ORDERED = '"rp1-'
+_DIGITS = 56
+_STAMP = rf'^{_ORDERED}[0-9a-f]{{{_DIGITS}}}"$'
+
+
+def _ordered(stamp):
+    return stamp is not None and re.fullmatch(_STAMP, stamp) is not None
+
+
+def ordered_stamp(stamp):
+    if _ordered(stamp):
+        return stamp
+    return _ORDERED + digest(stamp)[:_DIGITS] + '"'
+
+
+def _personal_rows(organisation_id):
+    C, W, D = m.WorkspaceReadProjection.__table__.c, m.Workspace.__table__.c, m.Department.__table__.c
+    return C.kind.not_in(NAMELESS) & C.workspace_id.in_(
+        select(W.id).where(W.department_id.in_(select(D.id).where(D.organisation_id == organisation_id))))
+
+
+def has_unverified_projections(db, organisation_id):
+    """For erasure verification only. A legacy stamp cannot prove order even if it matches today's inputs."""
+    from .audit_log import erased_people
+
+    bind_organisation(db, organisation_id)
+    C = m.WorkspaceReadProjection.__table__.c
+    legacy = (C.stamp.is_(None) | (func.length(C.stamp) != len(_ORDERED) + _DIGITS + 1)
+              | ~C.stamp.regexp_match(_STAMP))
+    return db.scalar(select(erased_people(organisation_id).exists() &
+                            select(1).where(_personal_rows(organisation_id), legacy).exists()))
+
+
+def _projection_key(organisation_id):
+    # Dedicated organisation scope, independent of the command queue and ordinary input edits.
+    return int(digest(['read-projection-invalidation', organisation_id])[:15], 16)
+
+
+def forget_names(db, organisation_id):
+    """Order deletion before any later backfill, including inside a bulk command with autoflush disabled."""
+    if db.info.get('rota_organisation_id') != organisation_id:
+        bind_organisation(db, organisation_id)
+    if db.get_bind().dialect.name == 'postgresql':
+        db.execute(select(func.pg_advisory_xact_lock(_projection_key(organisation_id)))).close()
+    # Same once-per-transaction authority as the Person flush. Never force an intermediate bulk flush.
+    bump_snapshot_input_revisions(db, {organisation_id})
+    db.execute(delete(m.WorkspaceReadProjection.__table__).where(_personal_rows(organisation_id)))
+
+
+def _sources(ids, organisation_id=None):
+    W, D, Org = m.Workspace, m.Department, m.Organisation
+    query = (select(W.id, Org.id, Org.input_revision).select_from(W).join(D, D.id == W.department_id)
+             .join(Org, Org.id == D.organisation_id).where(W.id.in_(ids)))
+    return query.where(Org.id == organisation_id) if organisation_id is not None else query
+
+
+def _write_batch(connection, audience, kind, values, stamps, seen, source):
+    """At most one update and one insert. A vanished or locked observation never becomes a miss."""
+    table = m.WorkspaceReadProjection.__table__
+    C = table.c
+    key = (C.audience == audience, C.kind == kind)
+    if source:
+        ids = {wid for wid, org, revision in connection.execute(_sources(values, source[0]))
+               if (org, revision) == source}
+    else:
+        ids = set(values)
+    refresh = ids.intersection(seen)
+    if connection.dialect.name == 'postgresql':
+        from sqlalchemy.dialects.postgresql import insert
+        if refresh:
+            refresh = set(connection.scalars(select(C.workspace_id).where(C.workspace_id.in_(refresh), *key)
+                                             .with_for_update(skip_locked=True)))
+    else:
+        from sqlalchemy.dialects.sqlite import insert
+    if refresh:
+        updates = sql_values(column('wid', C.workspace_id.type), column('observed', C.stamp.type),
+                             column('stamp', C.stamp.type), column('value', C.value.type)).data([
+            (wid, seen[wid], stamps[wid], values[wid]) for wid in sorted(refresh)]).cte('refresh')
+        connection.execute(table.update().where(*key, C.workspace_id == updates.c.wid,
+                           C.stamp.is_not_distinct_from(updates.c.observed))
+                           .values(value=updates.c.value, stamp=updates.c.stamp))
+    if new := sorted(ids.difference(seen)):
+        connection.execute(insert(table).values([{'workspace_id': wid, 'audience': audience, 'kind': kind,
+            'value': values[wid], 'stamp': stamps[wid]} for wid in new]).on_conflict_do_nothing(
+            index_elements=['workspace_id', 'audience', 'kind']))
+
+
+def _store(db, audience, kind, values, stamps, seen, *, source=None):
+    """Only refresh rows observed at the same stamp. A miss permits an insert only.
+
+    For personal rows, source is the organisation and input revision *before* building the payload.
     """
     from apps.api.errors import incompatible_supervision, ranked_turn_format
+    if kind not in NAMELESS and (source is None or db.info.get('rota_organisation_id', source[0]) != source[0]):
+        return
     if incompatible_supervision(values) or ranked_turn_format(values):
         return
-    C = m.WorkspaceReadProjection
     bind = db.get_bind()
     engine = getattr(bind, 'engine', bind)
+    seen = seen or {}
     if engine.dialect.name != 'postgresql':
-        # SQLite (local development) has one writer and no row locks; a second connection would only
-        # wait for this transaction, so store in it and let its commit publish the values.
-        from sqlalchemy.dialects.sqlite import insert
-        statement = insert(C).values([{'workspace_id': wid, 'audience': audience, 'kind': kind,
-                                       'value': values[wid], 'stamp': stamps[wid]} for wid in values])
-        key = ['workspace_id', 'audience', 'kind']
-        if not seen:
-            statement = statement.on_conflict_do_nothing(index_elements=key)
-        else:
-            # A legacy SELECT need not start a snapshot. Compare each observed stamp
-            # inside the write, including NULL stamps but never a missing observation.
-            observed = case(seen, value=C.workspace_id)
-            statement = statement.on_conflict_do_update(index_elements=key,
-                set_={'value': statement.excluded.value, 'stamp': statement.excluded.stamp},
-                where=C.workspace_id.in_(seen) & C.stamp.is_not_distinct_from(observed))
         connection = db.connection()
         raw = connection.connection.driver_connection
         try:
@@ -101,7 +182,9 @@ def _store(db, audience, kind, values, stamps, seen):
             if not raw.in_transaction:
                 connection.exec_driver_sql('BEGIN')
             with read_side_write(connection), sqlite_no_busy_wait(connection), connection.begin_nested():
-                connection.execute(statement)
+                # Validate in the write snapshot. A concurrent commit after this SELECT makes the
+                # upgrade to writer fail with BUSY_SNAPSHOT, handled like any other lost cache race.
+                _write_batch(connection, audience, kind, values, stamps, seen, source)
         except OperationalError as exc:
             # The low byte is the primary result code, including for SQLITE_BUSY_SNAPSHOT.
             if (getattr(exc.orig, 'sqlite_errorcode', 0) & 0xff) not in {SQLITE_BUSY, SQLITE_LOCKED}:
@@ -113,60 +196,33 @@ def _store(db, audience, kind, values, stamps, seen):
     if request_db is not None:
         # The response path can still decorate the values returned by cached().
         request_db.after_response(_store_postgres, engine, audience, kind, deepcopy(values),
-                                  {wid: stamps[wid] for wid in values}, seen, deferred=True)
+                                  {wid: stamps[wid] for wid in values}, seen, source=source, deferred=True)
     else:
-        _store_postgres(engine, audience, kind, values, stamps, seen)
+        _store_postgres(engine, audience, kind, values, stamps, seen, source=source)
 
 
-def _store_postgres(engine, audience, kind, values, stamps, seen, *, deferred=False):
-    from sqlalchemy.dialects.postgresql import insert
-    C = m.WorkspaceReadProjection
-    key = (C.audience == audience, C.kind == kind)
-    readonly = engine.get_execution_options().get('postgresql_readonly')
+def _store_postgres(engine, audience, kind, values, stamps, seen, *, source, deferred=False):
+    if kind not in NAMELESS and source is None:
+        return
     try:
         with engine.connect() as connection:
-            if readonly:
-                # The reader engine's connect hook makes every new connection read-only (a derived engine runs it
-                # too); options set on the connection apply after it, before the store's transaction begins.
-                connection.execution_options(postgresql_readonly=False,
-                                             isolation_level=engine.dialect.default_isolation_level)
+            # A reader engine can be read-only or repeatable-read. Recheck in a fresh statement
+            # snapshot AFTER the lock, even if an invalidation committed while acquiring it.
+            connection.execution_options(postgresql_readonly=False, isolation_level='READ COMMITTED')
             with read_side_write(connection), connection.begin():
-                # Bound the only possible wait (a concurrent insert of the same new row) like a command lock wait.
                 settings = engine.get_execution_options().get('rota_write_settings') or Settings()
                 connection.execute(text("SELECT set_config('lock_timeout', :value, true)"),
                                    {'value': f'{settings.command_lock_timeout_ms}ms'})
-                # A row held by another transaction keeps its value; this one is only a cache refresh.
-                lockable = set()
-                if seen is not None:
-                    lockable.update(connection.scalars(select(C.workspace_id).where(C.workspace_id.in_(values), *key)
-                        .with_for_update(skip_locked=True)))
-                    for wid in lockable:
-                        # This connection is outside the reader's snapshot: a writer may have committed newer work since.
-                        connection.execute(C.__table__.update().where(C.workspace_id == wid, *key,
-                                           C.stamp.is_not_distinct_from(seen.get(wid)))
-                                           .values(value=values[wid], stamp=stamps[wid]))
-                if new := [wid for wid in values if wid not in lockable]:
-                    # DO NOTHING never waits on an existing row's lock, only on a concurrent uncommitted insert.
-                    connection.execute(insert(C).values([{'workspace_id': wid, 'audience': audience, 'kind': kind,
-                        'value': values[wid], 'stamp': stamps[wid]} for wid in new]).on_conflict_do_nothing(
-                        index_elements=['workspace_id', 'audience', 'kind']))
+                if source:
+                    _set_organisation(connection, source[0])
+                    if not connection.scalar(select(func.pg_try_advisory_xact_lock_shared(_projection_key(source[0])))):
+                        return
+                _write_batch(connection, audience, kind, values, stamps, seen, source)
     except SQLAlchemyError as exc:
         # Disposable: the next read recomputes.
         if not deferred and not isinstance(exc, (OperationalError, PoolTimeout)):
             raise
         log.warning('read_projection_store_skipped', extra={'error_code': type(exc).__name__})
-
-
-# Kinds whose value holds no person's name. `stored_check` repeats the saved check, which owns those words.
-NAMELESS = ('fingerprint', 'feasibility_fingerprint', 'review_currency', 'generation_defaults', 'warm', 'stored_check',
-            'direct_checks')
-
-
-def forget_names(db, organisation_id):
-    """Drop the organisation's derived rows that can show a person's name; the next read works them out again."""
-    C, W, D = m.WorkspaceReadProjection.__table__.c, m.Workspace.__table__.c, m.Department.__table__.c
-    db.execute(delete(m.WorkspaceReadProjection.__table__).where(C.kind.not_in(NAMELESS), C.workspace_id.in_(
-        select(W.id).where(W.department_id.in_(select(D.id).where(D.organisation_id == organisation_id))))))
 
 
 def department_anchor(db, department_id):
@@ -185,7 +241,8 @@ def department_audience(db, actor, audience_values=(), *, shared_body=False):
     return digest([actor.identity_id, actor.person_id, sorted(actor.roles), bool(actor.support_grant_id), shared_only, *audience_values])
 
 
-def cached_department(db, actor, kind, stamp, build, *, audience_values=(), anchor=None, audience=None):
+def cached_department(db, actor, kind, stamp, build, *, audience_values=(), anchor=None, audience=None,
+                      source_revision=None):
     """Share an actor-scoped department read across API workers using the existing projection table.
 
     ``WorkspaceReadProjection`` predates department projections and intentionally
@@ -199,16 +256,21 @@ def cached_department(db, actor, kind, stamp, build, *, audience_values=(), anch
     if anchor is None:
         return build()
     audience = department_audience(db, actor, audience_values) if audience is None else audience
-    return cached(db, [anchor], kind, {anchor: stamp}, lambda _anchor: build(), audience=audience)[anchor]
+    return cached(db, [anchor], kind, {anchor: stamp}, lambda _anchor: build(), audience=audience,
+                  source_revision=source_revision)[anchor]
 
 
-def cached(db, workspaces, kind, stamps, build=None, *, build_many=None, audience=None, reuse=False):
+def cached(db, workspaces, kind, stamps, build=None, *, build_many=None, audience=None, reuse=False,
+           source_revision=None):
     """One batch read; misses compute without holding locks and are stored best-effort afterwards.
 
+    Pass `source_revision` when the builder uses inputs already read before this lookup.
     With `reuse`, `build(wid, stale)` also gets this audience's outdated stored value (or None), to keep the parts it
     proves still current."""
     if not workspaces:
         return {}
+    if kind not in NAMELESS:
+        stamps = {wid: ordered_stamp(stamps[wid]) for wid in workspaces}
     stale = {}
     def acquire(ids):
         if build_many:
@@ -258,14 +320,38 @@ def cached(db, workspaces, kind, stamps, build=None, *, build_many=None, audienc
     if not unmemoized:
         return {wid: deepcopy(projection_memo[audience, kind, wid, stamps[wid]]) for wid in workspaces}
     C = m.WorkspaceReadProjection
-    rows = {wid: (stamp, value) for wid, stamp, value in db.execute(select(C.workspace_id, C.stamp, C.value).where(
-        C.workspace_id.in_(unmemoized), C.audience == audience, C.kind == kind))}
+    stored = select(C.workspace_id, C.stamp, C.value).where(
+        C.workspace_id.in_(unmemoized), C.audience == audience, C.kind == kind)
+    sources = {}
+    if kind in NAMELESS:
+        rows = {wid: (stamp, value) for wid, stamp, value in db.execute(stored)}
+    else:
+        # One visible workspace lookup, even on a miss. Capture before build(), including any
+        # nested reads it makes, without locking the reader or refreshing a previously loaded input.
+        projection = stored.subquery()
+        query = _sources(unmemoized, db.info.get('rota_organisation_id')).outerjoin(
+            projection, projection.c.workspace_id == m.Workspace.id).add_columns(*projection.c)
+        rows = {}
+        for wid, org, revision, found, stamp, value in db.execute(query):
+            if found is not None:
+                rows[wid] = stamp, value
+            held = db.info.get('read_projection_inputs', {}).get((m.Organisation, org))
+            if ((source_revision is None or source_revision == revision)
+                    and (held is None or held.input_revision == revision)):
+                sources[wid] = org, revision
     missing = sorted(wid for wid in unmemoized if wid not in rows or rows[wid][0] != stamps[wid])
     if reuse:
-        stale.update((wid, rows[wid][1]) for wid in missing if wid in rows)
+        stale.update((wid, rows[wid][1]) for wid in missing if wid in rows and
+                     (kind in NAMELESS or _ordered(rows[wid][0])))
     values = acquire(missing) if missing else {}
     if values and memoize:
-        _store(db, audience, kind, values, stamps, {wid: rows[wid][0] for wid in values if wid in rows})
+        batches = {}
+        for wid, value in values.items():
+            if kind in NAMELESS or wid in sources:
+                batches.setdefault(sources.get(wid), {})[wid] = value
+        for source, batch in batches.items():
+            _store(db, audience, kind, batch, stamps, {wid: rows[wid][0] for wid in batch if wid in rows},
+                   source=source)
     if projection_memo is not None:
         for wid in unmemoized:
             value = values[wid] if wid in values else rows[wid][1]

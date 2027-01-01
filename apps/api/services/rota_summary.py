@@ -512,7 +512,11 @@ def summary_check(db, workspace, *, include_shifts=True, current_fingerprint=Non
             stamp.extend((display_contract(), organisation.input_revision, organisation.availability_revision))
         # Not the rows of the version before, `summary_check`: while both versions run during an update, each finds the
         # row it wrote. In one row they would take turns to work the same check out again.
-        value = cached(db, {workspace.id: workspace}, 'summary_check_v2', {workspace.id: digest(stamp)}, build)[workspace.id]
+        # The fingerprint may already have assembled the input snapshot that build() will reuse.
+        prepared = db.info.get('read_snapshots', {}).get(workspace.id)
+        revision = prepared['organisation']['input_revision'] if prepared is not None else organisation.input_revision
+        value = cached(db, {workspace.id: workspace}, 'summary_check_v2', {workspace.id: digest(stamp)}, build,
+                       source_revision=revision)[workspace.id]
         validation, shifts = value['validation'], value['shifts']
         checked_at = validation['evaluated_at']
     from .former_staff import published_check
@@ -561,7 +565,7 @@ def workspace_validation(db, workspace, current_fingerprint=None):
     # This actor-independent score has one replaceable row per workspace, never one row per stamp/reader.
     score = cached(db, [workspace.id], 'workspace_score', {workspace.id:
         digest([_score_fingerprint(data), workspace.validation, defaults, toolchain(quota_policy_limit())])}, build,
-        audience=CANONICAL_AUDIENCE)[workspace.id]
+        audience=CANONICAL_AUDIENCE, source_revision=data['organisation']['input_revision'])[workspace.id]
     return {**validation, 'score': deepcopy(score)}
 
 

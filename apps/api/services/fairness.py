@@ -181,7 +181,7 @@ def _dashboard_etag(db, actor, kind, *values, workspace_id=None, with_offers=Fal
 
 
 def goals_etag(db, actor, workspace_id=None, who=None, starts_on=None, ends_on=None):
-    inputs, _, _ = _goals_inputs(db, actor, workspace_id)
+    inputs, _, _, _ = _goals_inputs(db, actor, workspace_id)
     first, last = period(starts_on, ends_on)
     return _goals_tag(actor, workspace_id, who, first, last, inputs), inputs
 
@@ -208,7 +208,7 @@ def _goals_inputs(db, actor, workspace_id):
         from .workspace_reads import fingerprint_environment
         from .rota_summary import display_contract
         inputs = (*inputs, fingerprint_environment(db, actor), display_contract())
-    return inputs, workspace, today
+    return inputs, workspace, today, meta['dept_revisions'][1]
 
 
 def _goals_scope(actor):
@@ -218,8 +218,9 @@ def _goals_scope(actor):
 
 def _goals_tag(actor, workspace_id, who, first, last, inputs):
     from .conditional_reads import revision_etag
-    return revision_etag("fairness-goals-v6", actor.department_id, *_goals_scope(actor),
-                         workspace_id, who, first, last, *inputs)
+    from .read_projections import ordered_stamp
+    return ordered_stamp(revision_etag("fairness-goals-v6", actor.department_id, *_goals_scope(actor),
+                                       workspace_id, who, first, last, *inputs))
 
 
 def exposure_etag(db, actor, rows=None, cols=None, pairing='present', type_ids=None, service_ids=None,
@@ -1248,7 +1249,7 @@ def goals(db, actor, workspace_id=None, who=None, starts_on=None, ends_on=None, 
     first, last = period(starts_on, ends_on)
     if workspace_id:
         require(sees_everyone(actor), 'FORBIDDEN', 'Drafts are visible to planners only', 403)
-    inputs, workspace, today = _goals_inputs(db, actor, workspace_id)
+    inputs, workspace, today, source_revision = _goals_inputs(db, actor, workspace_id)
     if not workspace_id:
         workspace = _published_goal_workspace(db, actor, first, last, today)
         if workspace is None:
@@ -1266,7 +1267,8 @@ def goals(db, actor, workspace_id=None, who=None, starts_on=None, ends_on=None, 
 
     def read():
         return cached(db, [workspace.id], 'fairness_goals', {workspace.id: stamp},
-                      lambda _: _goals_uncached(db, actor, workspace, who, first, last), audience=audience)[workspace.id]
+                      lambda _: _goals_uncached(db, actor, workspace, who, first, last), audience=audience,
+                      source_revision=source_revision)[workspace.id]
 
     if not _read_only(db):
         return read()
@@ -1609,7 +1611,8 @@ def _shared_distribution_eligibility(db, actor, data, rule, first, last, inputs_
     def durable():
         # Ids only (no names or contacts), so the body is shared by readers with the same rights.
         return cached_department(db, actor, 'fairness_eligible', stamp, build,
-                                 audience=department_audience(db, actor, filters, shared_body=True))
+                                 audience=department_audience(db, actor, filters, shared_body=True),
+                                 source_revision=data['organisation']['input_revision'])
 
     return _single_flight(_eligibility_cache, _eligibility_building, key, durable)
 

@@ -3326,6 +3326,7 @@ def create_app(settings: Settings | None = None, engine=None):
             from .services.conditional_reads import conditional_response
             from .services.workspace_reads import load_workspace_and_rule_map_etag
             workspace, tag, meta = load_workspace_and_rule_map_etag(db, actor, workspace_id)
+            source = actor.organisation_id, meta['organisation'].input_revision
             cached = conditional_response(request, tag)
             if isinstance(cached, Response):
                 return cached
@@ -3358,7 +3359,8 @@ def create_app(settings: Settings | None = None, engine=None):
             began = time.perf_counter()
             adjusted = [r["policy_id"] for r in workspace.rule_adjustments or []]
             originals = {p.id: record(p) for p in db.scalars(select(m.Policy).where(m.Policy.id.in_(adjusted)))} if adjusted else {}
-            from .services.read_projections import cached as cached_projection, _store as store_projection, CANONICAL_AUDIENCE
+            from .services.read_projections import (cached as cached_projection, _store as store_projection,
+                                                    CANONICAL_AUDIENCE, ordered_stamp)
             from .services.rule_masks import rule_masks
             prepared = {}
             def build_map(_):
@@ -3371,7 +3373,7 @@ def create_app(settings: Settings | None = None, engine=None):
                         **({'rules_note': data['_rules_note']} if data.get('_rules_note') else {})}
             # One body per rota content for every planner who can open it; the viewer's names, proposals and
             # check status are added below on copies, so the shared value is never changed.
-            content_stamp = meta['content_stamp']
+            content_stamp = ordered_stamp(meta['content_stamp'])
             if (meta['rule_map_proj_stamp'] != content_stamp
                     and not (db.connection().info.get('rota_write') or db.new or db.dirty or db.deleted)
                     and not db.info.get('_activation_read')
@@ -3380,10 +3382,10 @@ def create_app(settings: Settings | None = None, engine=None):
                 shared = build_map(workspace.id)
                 seen = {workspace.id: meta['rule_map_proj_stamp']} if meta['rule_map_proj_stamp'] is not None else None
                 store_projection(db, CANONICAL_AUDIENCE, 'rule_map', {workspace.id: shared},
-                                 {workspace.id: content_stamp}, seen=seen)
+                                 {workspace.id: content_stamp}, seen=seen, source=source)
             else:
                 shared = cached_projection(db, [workspace.id], 'rule_map', {workspace.id: content_stamp},
-                                           build_map, audience=CANONICAL_AUDIENCE)[workspace.id]
+                                           build_map, audience=CANONICAL_AUDIENCE, source_revision=source[1])[workspace.id]
             result = {**shared, 'markers': [dict(marker) for marker in shared['markers']],
                       'rules': [{**rule, 'adjusted': rule['adjusted'] and dict(rule['adjusted'])} for rule in shared['rules']]}
             # short_days only needs the rota's date window.  On a projection hit
@@ -4326,7 +4328,7 @@ def create_app(settings: Settings | None = None, engine=None):
                               collection_filter.model_dump(mode="json") if collection_filter else None]
             if id:
                 representation.append("request-history-v2")
-            tag = availability.requests_etag(db, actor, representation)
+            tag, source_revision = availability.requests_etag(db, actor, representation)
             cached = conditional_response(request, tag)
             if isinstance(cached, Response):
                 return cached
@@ -4339,7 +4341,7 @@ def create_app(settings: Settings | None = None, engine=None):
                     (status or "").split(",") if status else (), person_id, limit, offset, id, q, people,
                     sort_by=sort_by, sort_direction=sort_direction, collection_filter=collection_filter,
                     decided=decided, for_me=for_me),
-                audience_values=('requests', representation))
+                audience_values=('requests', representation), source_revision=source_revision)
         return JSONResponse(jsonable_encoder(body), headers=cached)
 
     @app.get("/api/availability", response_model=s.AvailabilityList)

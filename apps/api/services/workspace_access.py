@@ -26,11 +26,13 @@ def shared_scope(db, actor):
                 db.info[key] = value
 
 
-def _visibility_clause(workspace, identity_id=None, *, correlate_workspace=False):
+def _visibility_clause(workspace, identity_id=None, *, correlate_workspace=False, include_sandboxes=True):
     access = m.WorkspaceAccessVersion.__table__
     allowed = access.c.visibility == 'shared'
     if identity_id is not None:
         allowed = or_(allowed, workspace.created_by == identity_id)
+    if not include_sandboxes:
+        allowed = and_(allowed, access.c.purpose != 'sandbox')
     current = exists(select(1).where(access.c.id == workspace.access_version_id,
                                     access.c.workspace_id == workspace.id, allowed))
     if correlate_workspace:
@@ -38,8 +40,8 @@ def _visibility_clause(workspace, identity_id=None, *, correlate_workspace=False
     return or_(workspace.access_version_id.is_(None), current)
 
 
-def shared_clause(workspace=m.Workspace):
-    return _visibility_clause(workspace)
+def shared_clause(workspace=m.Workspace, *, include_sandboxes=True):
+    return _visibility_clause(workspace, include_sandboxes=include_sandboxes)
 
 
 def visible_ids(identity_id, planner):

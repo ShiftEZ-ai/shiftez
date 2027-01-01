@@ -128,3 +128,42 @@ def test_only_selected_dependencies_are_bound_and_parity_counts_changes_without_
     assert (different.changed, different.manual_only, different.automatic_only) == (1, 1, 0)
     assert different.context_deps[0] != equal.context_deps[0]
     assert data == before
+
+
+@pytest.mark.parametrize('side', ['lookback', 'lookahead'])
+def test_extended_series_use_batched_absences_but_keep_issued_state(monkeypatch, side):
+    from apps.api import snapshots
+    from apps.api.services.primary_continuity import _project
+
+    data = snapshot() | {'people': {'away': {}, 'present': {}, 'issued': {}}, 'availability': [], 'rotations': []}
+    calendar = AccountingCalendar('a', 'org', None, 'long', 'fixed_cycle', 'UTC', 0,
+                                  cycle_days=70, anchor_on='2026-01-01')
+    day = TARGET.ends_on + 45 * DAY if side == 'lookahead' else TARGET.starts_on - 45 * DAY
+    adjacent = replace(TARGET, period_id='adjacent', starts_on=day, ends_on=day + DAY)
+    window = resolve_continuity_window(TARGET, continuity_horizons(TARGET, data, [calendar]), [adjacent])
+    assert window.covering_periods == (adjacent,)
+
+    def series(pid):
+        row = duty(pid, 'adjacent', f'{day}T09:00Z', pid)
+        row['series_snapshot'] = {'definition': {'usual_assignees_fixed': True, 'default_person_ids': [pid],
+                                                 'capacity_slot_absence_closure': True}}
+        return row
+
+    rows = [series('away'), series('present'),
+            dict(series('issued'), series_state_frozen=True, closed=True, closure_reason='issued')]
+    before = deepcopy((data, rows))
+    calls = []
+
+    def read(db, departments, people, lo, hi, zone):
+        calls.append((departments, people, lo, hi, zone))
+        return [{'id': 'leave', 'person_id': 'away', 'start': lo.isoformat(), 'end': hi.isoformat()}]
+
+    monkeypatch.setattr(snapshots, 'series_availability', read)
+    away, present, issued = _project(None, TARGET, data, ['unit'], rows)
+    assert calls == [(['unit'], ['away', 'present'], aware(rows[0]['start']), aware(rows[0]['end']), 'UTC')]
+    assert away['closed'] and away['capacity_absence']['closed_session']
+    assert away['usual_assignee_unavailability'] == [
+        {'person_id': 'away', 'codes': ['UNAVAILABLE'], 'fully_unavailable': True}]
+    assert not present['closed'] and present['usual_assignee_unavailability'] == []
+    assert issued == rows[2]
+    assert (data, rows) == before

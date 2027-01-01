@@ -1103,11 +1103,12 @@ def draft_policy_hint(workspace, *, current_mandatory=False):
 UNPUBLISHED_ROTA_STATES = ('draft', 'submitted', 'approved')
 
 
-def context_draft_clauses():
+def context_draft_clauses(*, include_sandboxes=True):
     from .services.workspace_access import shared_clause
 
     W = m.Workspace
-    return (W.status.in_(UNPUBLISHED_ROTA_STATES), W.archived_at.is_(None), shared_clause(),
+    return (W.status.in_(UNPUBLISHED_ROTA_STATES), W.archived_at.is_(None),
+            shared_clause(include_sandboxes=include_sandboxes),
             ~W.id.in_(select(m.PublicationChangeList.workspace_id).where(m.PublicationChangeList.workspace_id.is_not(None))))
 
 
@@ -2797,13 +2798,36 @@ def _edit_snapshot_context(db, workspace, sources, options, own_shifts=None):
     return copied, dict(department_settings), *context
 
 
+def _availability_source(people, lo, hi):
+    return (m.Availability, m.Availability.person_id.in_(people)
+        & (m.Availability.start < hi) & (m.Availability.end > lo)
+        & m.Availability.retracted.is_(False) & (m.Availability.status != 'retired')
+        & (m.Availability.effective_until.is_(None) | (m.Availability.effective_until > lo)))
+
+
+def _blocking_availability(rows):
+    return [row for row in rows if row['counts_as_unavailable'] or row.get('unresolved')
+            or row.get('status') == 'unresolved']
+
+
+def series_availability(db, department_ids, people, lo, hi, zone):
+    """Only the absence inputs used by recurring duties beyond a snapshot's time bounds."""
+    from .services import availability_patterns
+
+    model, where = _availability_source(people, lo, hi)
+    inputs = rows_many(db, {
+        'availability': (model, where & model.department_id.in_(department_ids)),
+        'patterns': availability_patterns.snapshot_source(department_ids, people),
+    })
+    rows = _blocking_availability(record(r, exclude=TYPED_LEAVE_TEXT) for r in inputs['availability'])
+    rows.extend(availability_patterns.expand(db, department_ids, people, lo, hi, zone, acquired=inputs['patterns']))
+    return rows
+
+
 def _snapshot_window_inputs(db, department_ids, people, lo, hi, availability_lo, sources, *, availability_hi=None):
     from .services import availability_patterns, events
 
-    availability = {'availability': (m.Availability, m.Availability.person_id.in_(people)
-        & (m.Availability.start < (availability_hi or hi)) & (m.Availability.end > availability_lo)
-        & m.Availability.retracted.is_(False) & (m.Availability.status != 'retired')
-        & (m.Availability.effective_until.is_(None) | (m.Availability.effective_until > availability_lo)))}
+    availability = {'availability': _availability_source(people, availability_lo, availability_hi or hi)}
     key = (tuple(department_ids), tuple(people), lo, hi) if sources is not None else None
     held = sources.get('window') if sources is not None else None
     if held is not None and held[0] == key:
@@ -3107,9 +3131,7 @@ def _gather_snapshot(db, workspace, operational: bool = False, policy_overrides:
         # recorded absence remain current person facts and must be read at run time.
         result['rotation_leave_availability'] = [record(r, exclude=TYPED_LEAVE_TEXT)
                                                  for r in window_inputs['availability']]
-        result['availability'] = [row for row in result['rotation_leave_availability']
-                                  if row['counts_as_unavailable'] or row.get('unresolved')
-                                  or row.get('status') == 'unresolved']
+        result['availability'] = _blocking_availability(result['rotation_leave_availability'])
         # Approved weekly patterns count as ordinary unavailability for the same window.
         weekly = availability_patterns.expand(db, department_ids, list(result["people"]), availability_lo, hi, org.timezone,
                                              acquired=window_inputs['patterns'])

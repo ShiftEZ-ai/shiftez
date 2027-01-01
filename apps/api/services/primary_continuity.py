@@ -23,11 +23,11 @@ from packages.domain.period_continuity import (
     SchedulePeriodRef,
     resolve_continuity_window,
 )
-from packages.domain.recurrence import with_series_state
+from packages.domain.recurrence import usual_assignee_ids, with_series_state
 from packages.domain.time import aware, local_midnight
 
 from . import schedule
-from .common import chunked_ids, query_in_chunks
+from .common import chunked_ids, query_in_chunks, sql_in_read_chunk_size
 
 
 @dataclass(frozen=True, slots=True)
@@ -127,7 +127,7 @@ def _drafts(db, target, first, last):
                    w.revision, w.content_revision, w.baseline_fingerprint).where(
         w.department_id == target.department_id, w.id != target.period_id, w.lane == 'primary',
         w.starts_on < last, w.ends_on > first, or_(w.starts_on < target.starts_on, w.ends_on > target.ends_on),
-        *snapshots.context_draft_clauses())
+        *snapshots.context_draft_clauses(include_sandboxes=False))
     return [_period(row, target.organisation_id) for row in db.execute(query)]
 
 
@@ -200,6 +200,43 @@ def _select(window, periods, rows, zone):
     return sorted(selected.values(), key=lambda r: (aware(r['start']), r['id']))
 
 
+def _project(db, target, data, departments, selected):
+    """Complete the absence window for live series, including overnight duty tails."""
+    zone = data['organisation']['timezone']
+    lo, hi = snapshots.snapshot_window(target, zone, padding_days=duty_runs.context_padding(data))
+    if quota := data.get('quota_context'):
+        lo, hi = aware(quota['start']), aware(quota['end'])
+    sides = ([], [])
+    for row in selected:
+        if row.get('series_state_frozen') or not (usual := usual_assignee_ids(row)):
+            continue
+        start, end = aware(row['start']), aware(row['end'])
+        if start < lo:
+            sides[0].append((start, min(end, lo), usual))
+        if end > hi:
+            sides[1].append((max(start, hi), end, usual))
+
+    # Full snapshots already have all rotations and any staged absences. A
+    # recorded interval straddling a boundary can appear in both reads.
+    extra = {}
+    for side in sides:
+        if not side:
+            continue
+        first = min(start for start, _, _ in side)
+        last = max(end for _, end, _ in side)
+        people = {pid for _, _, usual in side for pid in usual if pid in data['people']}
+        for batch in chunked_ids(sorted(people), sql_in_read_chunk_size(db), db=db):
+            for item in snapshots.series_availability(db, departments, batch, first, last, zone):
+                extra[item['id']] = item
+    availability = data['availability']
+    if extra:
+        for row in availability:
+            extra.pop(row.get('id'), None)
+        availability = [*availability, *extra.values()]
+    return with_series_state({'organisation': data['organisation'], 'shifts': selected,
+                              'availability': availability, 'rotations': data['rotations']})['shifts']
+
+
 def _comparison(target, data, window, periods, rows):
     automatic = {row['id']: shift_input(row) for row in rows}
     manual = {row['id']: shift_input(row) for row in data['shifts'] if row['workspace_id'] != target.period_id}
@@ -258,5 +295,5 @@ def load_primary_continuity(db, workspace, data) -> PrimaryContinuity:
     rows = snapshots.shift_records(db, sessions)
     external = snapshots.project_external_shifts(db, live, rows)
     selected = _select(ownership, periods, [*external, *frozen], zone)
-    projected = with_series_state({**data, 'shifts': selected})['shifts']
+    projected = _project(db, target, data, departments, selected)
     return PrimaryContinuity(_comparison(target, data, window, periods, projected), tuple(projected))

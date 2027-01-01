@@ -20,6 +20,7 @@ from packages.contracts import schemas as s
 from .api_reviewed_roles import (ADMIN, ALL, APPROVER, AUDIT_READ, AUDITOR, BILLING, CAT_READ, COORD, INST_ADMIN, OPERATOR, PLAN_READ,
                                  PUB_TEAM, RULE_READ, SCHEDULE, TEAM, roles)
 from .api_security_support import (
+    CALENDAR_SLUG,
     CLOSURE_REASON,
     COMPETING_WISH_REASON,
     END,
@@ -126,6 +127,8 @@ GET_EXPECTATIONS: dict[str, GetSpec] = {
     "/api/about": GetSpec(ALL, installation_scoped=True),
     "/api/absence-report-settings": GetSpec(ALL),
     "/api/access": GetSpec(ADMIN | INST_ADMIN),
+    "/api/accounting-calendars": GetSpec(RULE_READ),
+    "/api/accounting-calendars/effective": GetSpec(RULE_READ, params={"day": START, "slug": CALENDAR_SLUG}),
     # This sweep holds two organisations, so what they share takes the operator (access.shared_settings_role).
     "/api/admin/auth-config": GetSpec(OPERATOR, installation_scoped=True),
     "/api/admin/branding": GetSpec(INST_ADMIN | ADMIN, installation_scoped=True),

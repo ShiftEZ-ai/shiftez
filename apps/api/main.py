@@ -2134,6 +2134,22 @@ def create_app(settings: Settings | None = None, engine=None):
         "id", "display_name", "given_name", "family_name", "title", "directory_section", "directory_order"})
     DIRECTORY_FIELDS = ("display_name", "given_name", "family_name", "title", "directory_section", "work_phone", "work_extension", "work_email", "pager", "directory_order")
 
+    @app.get("/api/accounting-calendars", response_model=list[s.AccountingCalendarRecord])
+    def accounting_calendars(request: Request, offset: int = Query(0, ge=0), limit: int = Query(100, ge=1, le=500)):
+        from .services.accounting_calendars import list_calendars
+        with transaction(engine) as db:
+            actor = actor_for(request, db)
+            require_catalogue_read(actor, 'policies')
+            return list_calendars(db, actor, offset, limit)
+
+    @app.get("/api/accounting-calendars/effective", response_model=s.AccountingCalendarRecord)
+    def effective_calendar(request: Request, day: date, slug: str = Query(min_length=1, max_length=80)):
+        from .services.accounting_calendars import resolve_effective_calendar
+        with transaction(engine) as db:
+            actor = actor_for(request, db)
+            require_catalogue_read(actor, 'policies')
+            return resolve_effective_calendar(db, actor.organisation_id, actor.department_id, slug, day)
+
     @app.get("/api/date-sets", response_model=dict[str, list[s.DateSetRecord]])
     def date_sets_list(request: Request, include_inactive: bool = False):
         from .services import date_sets
@@ -3868,7 +3884,7 @@ def create_app(settings: Settings | None = None, engine=None):
         # The rota as in force: days a later rota replaced it from are left out (the stored snapshot is unchanged).
         # Only the parts changed below are copied: the rest of the answer shares the stored snapshot, which no reader changes.
         data = {key: value for key, value in in_force_snapshot(db, publication).items()
-                if key not in {'fairness_qualification', 'staffing_role_bindings'}}
+                if key not in {'fairness_qualification', 'staffing_role_bindings', 'accounting_calendars'}}
         data['timezone'] = publication_zone(db, publication)
         from .services.former_staff import with_current_labels
         data = {**with_current_labels(db, data, data.get('people'))}

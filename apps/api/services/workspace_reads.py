@@ -1081,6 +1081,14 @@ def cached_shared_inputs(db, organisation):
                cast(func.max(m.OrganisationComplianceFloor.updated_at), String).label('t'))
         .where(m.OrganisationComplianceFloor.organisation_id == organisation.id)
     )
+    queries.append(
+        select(literal(len(queries)).label('k'), func.count(m.AccountingCalendar.id).label('c'),
+               func.coalesce(func.sum(m.AccountingCalendar.revision), 0).label('r'),
+               func.coalesce(func.max(m.AccountingCalendar.revision), 0).label('m'),
+               literal(0).label('w'),
+               cast(func.max(m.AccountingCalendar.updated_at), String).label('t'))
+        .where(m.AccountingCalendar.organisation_id == organisation.id)
+    )
     rot_ids = select(m.Rotation.id).where(m.Rotation.department_id.in_(dept_ids))
     queries.append(
         select(literal(len(queries)).label('k'), func.count(m.RotationAttachment.rotation_id).label('c'),

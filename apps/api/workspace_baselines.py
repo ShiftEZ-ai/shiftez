@@ -83,7 +83,7 @@ FULL_CAPTURE_V2_STORED = {
                      "rotation_type_service_grants", "rotations", "scheduling_facts", "type_lead_ownership"), list),
 }
 # Families the registry gained after the format was fixed: a new capture must hold them, an older one may not.
-FULL_CAPTURE_V2_LATER = {"catalogue_conversions": list}
+FULL_CAPTURE_V2_LATER = {"catalogue_conversions": list, "accounting_calendars": dict}
 LIVE_SAFETY_KINDS = frozenset(s.NEVER_OVERRIDDEN)
 ZERO_LIMIT_KINDS = frozenset({"max_duties", "max_hours", "max_consecutive_days", "max_consecutive_weekends", "block_quota"})
 LIVE_DRIFT_KEYS = frozenset(key for key, spec in SNAPSHOT_INPUT_BASELINE.items() if spec.classification == "live")
@@ -1200,6 +1200,9 @@ def _drift_group(payload, source, department_id=None, *, tag_owners=None, worksp
         def belongs(row):
             return row.get("department_id", (tag_owners or {}).get(row.get("id"))) == department_id
 
+        if "accounting_calendars" in value:
+            value["accounting_calendars"] = {ident: row for ident, row in value["accounting_calendars"].items()
+                                             if row["department_id"] in (None, department_id)}
         if source == "rules" and workspace_id is not None:
             for key in {"policies", "source_bindings"} & value.keys():
                 value[key] = [row for row in value[key] if _workspace_rule(row, department_id, workspace_id)]
@@ -2096,6 +2099,7 @@ def _refresh_drift_inputs(db, workspace, organisation_id):
     `rotation_type_service_grants`, and `people` tag members) that `_drift_group` discards.
     """
     from .serialization import records_many
+    from .services.accounting_calendars import visible_clause as visible_accounting_calendars
     from .services.date_sets import data as date_set_data
     from .services.org_floors import projected_rows
     from .snapshots import (ORG_FLOOR_ORDER, POLICY_ORDER, SCHEDULING_ORDER, SNAPSHOT_INPUT_SOURCE_SPECS,
@@ -2118,6 +2122,7 @@ def _refresh_drift_inputs(db, workspace, organisation_id):
             or spec.key in _REFRESH_DRIFT_SCHEDULING
         )
     }
+    sources['accounting_calendars'] = (m.AccountingCalendar, visible_accounting_calendars(org.id, dep_id))
     sources['tag_members'] = (
         m.TagMember,
         (m.TagMember.department_id == dep_id) & (m.TagMember.kind != 'people'),

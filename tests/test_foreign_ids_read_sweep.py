@@ -5,6 +5,7 @@ record of another organisation, of a sibling department and with an unknown id, 
 code and body. A new parameter that is neither probed nor listed as carrying no id fails the first test below.
 What each role may read in its own department is test_api_get_role_privacy_sweep.py; writes have the command sweeps."""
 import base64
+from datetime import date
 import json
 import re
 from uuid import uuid4
@@ -51,6 +52,7 @@ def run(ident, places=2):
 
 # (path, parameter) -> the kind of record it names, with how the id is written where that is not the plain id.
 QUERY = {
+    ("/api/accounting-calendars/effective", "slug"): "accounting_calendar_slug",
     ("/api/agent-calls", "grant_id"): "grant",
     ("/api/calendar", "workspace_id"): "workspace_id",
     ("/api/calendar", "programme_id"): "programme_id",
@@ -192,6 +194,7 @@ REQUIRED = {**dict.fromkeys(("/api/calendar", "/api/timeline", "/api/people/{per
                              "/api/people/{person_id}/rotations", "/api/rotation-board", "/api/schedule/days", "/api/schedule/sessions",
                              "/api/date-sets/resolved"), PERIOD),
             "/api/workspaces/{workspace_id}/parts": {**PERIOD, "part": "shifts"},
+            "/api/accounting-calendars/effective": {"day": START},
             "/api/requests/overtime-eligibility": WINDOW, "/api/events": {"once": "true"},
             "/api/schedule/overlaps": WINDOW, "/api/score-imports/template.xlsx": WINDOW, "/api/time/resolve": {"local": START + "T12:00"},
             "/api/workspaces/{workspace_id}/compare": {"other_id": "{other_workspace_id}"}}
@@ -241,6 +244,9 @@ def records(db, department_id):
     own = select(m.Workspace.id).where(m.Workspace.department_id == department_id)
     found["shift_id"] = first(m.Shift.id, m.Shift.workspace_id.in_(own))
     found["group"] = first(m.PlanningGroupVersion.group_id, m.PlanningGroupVersion.department_id == department_id)
+    found["accounting_calendar_slug"] = first(
+        m.AccountingCalendar.slug, m.AccountingCalendar.department_id == department_id,
+        m.AccountingCalendar.slug.like("cal-%"))
     published = select(m.Publication.workspace_id).where(m.Publication.department_id == department_id)
     drafts = own.where(m.Workspace.status == "draft", m.Workspace.id.not_in(published))
     if shift := db.scalar(select(m.Shift).where(m.Shift.workspace_id.in_(drafts)).order_by(m.Shift.id).limit(1)):
@@ -267,6 +273,16 @@ def scopes(tenants):  # noqa: F811
         "participants": [{"person_id": other["people"][0], **room}]}, revision=draft["revision"])
     with transaction(owner, write=True) as db:
         db.add(m.DateSet(department_id=h.seed["department_id"], name="Synthetic date set", entries=[]))
+        for org_id, dept_id, actor_id in (
+            (h.seed["organisation_id"], h.seed["department_id"], h.seed["identities"]["admin"]),
+            (other["organisation_id"], other["department_id"], h.seed["identities"][OTHER + "admin"]),
+        ):
+            db.add(m.AccountingCalendar(
+                organisation_id=org_id, department_id=dept_id, slug=f"cal-{m.uid()[:12]}",
+                label="Synthetic period", kind="calendar_month", timezone="UTC", week_start=0,
+                planning_cadence="calendar_month", effective_from=date(2026, 1, 1),
+                created_by=actor_id, updated_by=actor_id,
+            ))
         db.add(m.PlanningGroupVersion(department_id=h.seed["department_id"], group_id=m.uid(), reason="Synthetic group",
             actor_id=h.seed["identities"]["admin"], definition={"name": "Synthetic group", "starts_on": "2020-01-01",
                 "owner_identity_ids": [h.seed["identities"]["coordinator"]], "co_editor_identity_ids": [], "primary_priority": 1, "active": False,

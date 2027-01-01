@@ -51,7 +51,7 @@ EXPECTED_V2_STORED = {
                      "rotation_type_service_grants", "rotations", "scheduling_facts", "type_lead_ownership"), list),
 }
 # Issue 195 gave catalogue conversions a payload key of their own after the format was fixed.
-EXPECTED_V2_LATER = {"catalogue_conversions": list}
+EXPECTED_V2_LATER = {"catalogue_conversions": list, "accounting_calendars": dict}
 EXPECTED_PROJECTED_KEYS = frozenset(spec.payload_key or key for key, spec in SNAPSHOT_INPUT_BASELINE.items()
                                     if spec.groups) | {"organisation", "departments", "department_ids"}
 
@@ -198,6 +198,12 @@ def _without(*keys):
 
 def _with(**extra):
     return {**_full_payload(), **extra}
+
+
+def test_calendar_drift_ignores_sibling_departments():
+    rows = {"org": {"department_id": None}, "own": {"department_id": DEPARTMENT}, "other": {"department_id": "sibling"}}
+    group = workspace_baselines._drift_group(_with(accounting_calendars=rows), "calendars", DEPARTMENT)
+    assert set(group["accounting_calendars"]) == {"org", "own"}
 
 
 MALFORMED_V2 = {

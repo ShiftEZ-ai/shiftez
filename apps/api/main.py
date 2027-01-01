@@ -5664,9 +5664,10 @@ def create_app(settings: Settings | None = None, engine=None):
 
     @app.get("/api/billing", response_model=s.BillingOverview)
     def billing_overview(request: Request):
-        from .services import billing
+        from .services import billing, organisation_usage
         with transaction(engine) as db:
-            return billing.overview(db, actor_for(request, db))
+            return billing.overview(db, actor_for(request, db),
+                                    count_generation_runs=organisation_usage.count_generation_runs)
 
     @app.get("/api/billing/usage", response_model=s.OrganisationUsage)
     def billing_usage(request: Request, start: Annotated[date | None, Query(alias="from")] = None,

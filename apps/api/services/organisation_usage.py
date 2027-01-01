@@ -120,3 +120,8 @@ def admit_job(db, organisation_id: str, kind: str, *, when: datetime | None = No
     used = (_job_count(db, organisation, resource, starts, ends, exclude_job_id=exclude_job_id)
             if resource and limit is not None else 0)
     return evaluate_admission(resource, used, limit, period_start=starts, period_end=ends)
+
+
+def count_generation_runs(db, organisation_id: str, starts: date, ends: date) -> int:
+    organisation = db.get(m.Organisation, organisation_id)
+    return db.scalar(_receipts(m.Job, organisation, starts, ends, func.count()).where(m.Job.kind == 'generation'))

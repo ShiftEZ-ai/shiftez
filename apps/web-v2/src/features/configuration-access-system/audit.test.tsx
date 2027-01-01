@@ -4,7 +4,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { AuditPage, AuditRow } from '../../contracts/types';
-import { clearSession, switchSession } from '../../core/api/client';
+import { clearSession, getSessionGeneration, request, switchSession } from '../../core/api/client';
 import { bootstrapSession, SessionProvider, type Session } from '../../core/auth/session';
 import { SystemAudit } from './system';
 
@@ -70,6 +70,8 @@ const edit = (value: string) => fireEvent.change(screen.getByLabelText('Search a
 
 it('shows projected event fields and keeps legacy outcomes unknown', async () => {
   get.mockResolvedValueOnce(page([event, {
+    ...event, id: 'missing', outcome: undefined, actor_display_name: null, summary: 'Older entry',
+  }, {
     ...event, id: 'legacy', outcome: null, schema_version: null, target_type: null,
     actor_display_name: null, summary: null, action: 'shift.create', detail: {},
   }]));
@@ -77,7 +79,7 @@ it('shows projected event fields and keeps legacy outcomes unknown', async () =>
   expect(await screen.findByText('Updated Morning')).toBeVisible();
   expect(screen.getByText('Synthetic planner').tagName).toBe('BDI');
   expect(screen.getByText('Denied')).toBeVisible();
-  expect(screen.getByText('Not recorded')).toBeVisible();
+  expect(screen.getAllByText('Not recorded')).toHaveLength(2);
   expect(screen.getByText('shift.create')).toBeVisible();
   expect(screen.queryByText('ref-one')).toBeNull();
   fireEvent.click(screen.getAllByRole('button', { name: /Open/ })[0]);
@@ -183,6 +185,80 @@ it.each([
   expect(blobUrl).not.toHaveBeenCalled();
 });
 
+it.each([
+  () => clearSession(),
+  () => switchSession(session.id, session.orgId),
+  () => switchSession('reader-session', 'other-org'),
+  () => { session = Object.assign({}, session, { generation: getSessionGeneration() - 1 }); },
+])('rejects absent, identity-only, cross-organisation or stale bindings %#', invalidate => {
+  invalidate();
+  show();
+  expect(screen.getByRole('alert')).toHaveTextContent('Session changed');
+  expect(get).not.toHaveBeenCalled();
+});
+
+it('ignores a delayed header from an unrelated request when exporting', async () => {
+  let finish!: (value: Response) => void;
+  get.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }))
+    .mockResolvedValueOnce(page([event]))
+    .mockResolvedValueOnce(new Response('csv', { headers: { 'Content-Type': 'text/csv' } }));
+  const unrelated = request('/api/home');
+  show();
+  await screen.findByText('Updated Morning');
+  finish(Response.json({}, { headers: { 'X-Session-Id': 'other-session' } }));
+  await unrelated;
+  fireEvent.click(button('Export'));
+  await waitFor(() => expect(save).toHaveBeenCalledOnce());
+  expect(new Headers(get.mock.calls[2][1]?.headers).get('X-Session-Id')).toBe('reader-session');
+});
+
+it('refuses a conflicting session header on the JSON page', async () => {
+  const response = page([event]);
+  response.headers.set('X-Session-Id', 'other-session');
+  get.mockResolvedValueOnce(response);
+  show();
+  expect(await screen.findByRole('alert')).toBeVisible();
+  expect(response.bodyUsed).toBe(false);
+  expect(screen.queryByText('Updated Morning')).toBeNull();
+});
+
+it('rejects a page from a different department before enabling export', async () => {
+  get.mockResolvedValueOnce(page([{ ...event, department_id: 'other-dept' }]));
+  show();
+  expect(await screen.findByRole('alert')).toHaveTextContent('Could not load');
+  expect(button('Export')).toBeDisabled();
+  expect(screen.queryByText('Updated Morning')).toBeNull();
+});
+
+it('removes loaded data immediately on clear, even if the same session is rebound', async () => {
+  get.mockResolvedValueOnce(page([event]));
+  show();
+  await screen.findByText('Updated Morning');
+  act(() => {
+    clearSession();
+    switchSession('reader-session', 'org');
+  });
+  expect(screen.getByRole('alert')).toHaveTextContent('Session changed');
+  expect(screen.queryByText('Updated Morning')).toBeNull();
+  expect(screen.queryByRole('button', { name: 'Export' })).toBeNull();
+  expect(get).toHaveBeenCalledOnce();
+});
+
+it('discards a file if the binding is cleared while reading its body', async () => {
+  const response = new Response('csv', { headers: { 'Content-Type': 'text/csv' } });
+  vi.spyOn(response, 'blob').mockImplementation(async () => {
+    clearSession();
+    return new Blob(['csv']);
+  });
+  get.mockResolvedValueOnce(page([event])).mockResolvedValueOnce(response);
+  show();
+  await screen.findByText('Updated Morning');
+  fireEvent.click(button('Export'));
+  expect(await screen.findByRole('alert')).toHaveTextContent('Session changed');
+  expect(response.blob).toHaveBeenCalledOnce();
+  expect(blobUrl).not.toHaveBeenCalled();
+});
+
 it('discards an export when the session changes during the download', async () => {
   let finish!: (value: Response) => void;
   const pending = new Promise<Response>(resolve => { finish = resolve; });
@@ -191,7 +267,7 @@ it('discards an export when the session changes during the download', async () =
   await screen.findByText('Updated Morning');
   fireEvent.click(button('Export'));
   expect(button('Export')).toBeDisabled();
-  switchSession('other-session', 'org');
+  act(() => switchSession('other-session', 'org'));
   await act(async () => finish(new Response('csv', { headers: { 'Content-Type': 'text/csv' } })));
   expect(await screen.findByRole('alert')).toHaveTextContent('Session changed');
   expect(blobUrl).not.toHaveBeenCalled();

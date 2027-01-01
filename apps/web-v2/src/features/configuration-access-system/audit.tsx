@@ -1,9 +1,9 @@
-import { useEffect, useRef, useState } from 'react';
+import { useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import type { ColumnDef } from '@tanstack/react-table';
 import type { AuditCursor, AuditPage, AuditRow } from '../../contracts/types';
-import { auditSession, downloadAudit, type AuditFormat } from '../../core/api/auditDownload';
-import { ApiError, request } from '../../core/api/client';
+import { downloadAudit, type AuditFormat } from '../../core/api/auditDownload';
+import { ApiError, bindSessionRead } from '../../core/api/client';
 import { useSession, type Session } from '../../core/auth/session';
 import { formatDateTime } from '../../core/i18n';
 import { scopedKey } from '../../core/query/client';
@@ -59,7 +59,7 @@ function AuditDetails({ event }: { event: AuditRow }) {
 }
 
 export function SystemAudit({ session }: { session?: Session }) {
-  const { session: active } = useSession();
+  const { session: active, status } = useSession();
   const { refusal } = resolveRoute('/system/audit', {
     phone: !!session?.phone, capabilities: session?.capabilities,
   });
@@ -67,17 +67,19 @@ export function SystemAudit({ session }: { session?: Session }) {
     return <p role="alert">{refusal?.message ?? 'You do not have access to this area.'}</p>;
   }
   // The shell and configuration lane bootstrap independently.
-  if (active && (session.id !== active.id || session.orgId !== active.orgId ||
-      session.deptId !== active.deptId || active.billingOnly ||
-      resolveRoute('/system/audit', { phone: !!active.phone, capabilities: active.capabilities }).refusal)) {
+  if (status !== 'authenticated' || !active || session.id !== active.id || session.orgId !== active.orgId ||
+      session.deptId !== active.deptId || active.billingOnly || session.supportMode !== active.supportMode ||
+      ('generation' in active && (!('generation' in session) || active.generation !== session.generation)) ||
+      resolveRoute('/system/audit', { phone: !!active.phone, capabilities: active.capabilities }).refusal) {
     return <p role="alert">Session changed. Reload to see the audit log.</p>;
   }
   const scope = scopedKey(session.orgId, session.deptId, 'audit', session.id);
-  return <AuditLog key={JSON.stringify(scope)} scope={scope} />;
+  return <AuditLog key={JSON.stringify(scope)} scope={scope} session={session} />;
 }
 
-function AuditLog({ scope }: { scope: ReturnType<typeof scopedKey> }) {
-  const [binding] = useState(auditSession);
+function AuditLog({ scope, session }: { scope: ReturnType<typeof scopedKey>; session: Session }) {
+  const [binding] = useState(() => bindSessionRead(session));
+  const current = useSyncExternalStore(binding.subscribe, binding.current);
   const [draft, setDraft] = useState('');
   const [applied, setApplied] = useState('');
   const [history, setHistory] = useState<AuditCursor[]>([]);
@@ -85,7 +87,7 @@ function AuditLog({ scope }: { scope: ReturnType<typeof scopedKey> }) {
   const [format, setFormat] = useState<AuditFormat>('csv');
   const [exportState, setExportState] = useState<'idle' | 'busy' | 'failed' | 'truncated'>('idle');
   const download = useRef<AbortController | null>(null);
-  useEffect(() => () => download.current?.abort(), []);
+  useLayoutEffect(() => () => download.current?.abort(), []);
 
   const pending = draft.trim() !== applied;
   const busy = exportState === 'busy';
@@ -98,14 +100,15 @@ function AuditLog({ scope }: { scope: ReturnType<typeof scopedKey> }) {
   }
   const query = useQuery({
     queryKey: [...scope, binding.generation, params.toString()],
-    retry: false, gcTime: 0, staleTime: 0, enabled: binding.current(),
+    retry: false, gcTime: 0, staleTime: 0, enabled: current,
     refetchOnWindowFocus: !busy, refetchOnReconnect: !busy,
     queryFn: async ({ signal }) => {
-      if (!binding.id || !binding.current()) throw new Error('Session changed');
-      const page = await request<AuditPage>(`/api/audit?${params}`, {
-        signal, cache: 'no-store', headers: { 'X-Session-Id': binding.id },
-      });
-      if (!binding.current() || !Array.isArray(page.events) || typeof page.has_more !== 'boolean') {
+      const response = await binding.get(`/api/audit?${params}`, 'application/json', signal);
+      binding.check(signal);
+      const page: AuditPage = await response.json();
+      binding.check(signal);
+      if (!Array.isArray(page.events) || typeof page.has_more !== 'boolean' ||
+          page.events.some(event => event.department_id !== session.deptId)) {
         throw new Error('Invalid audit response');
       }
       const next = page.next_cursor;
@@ -116,7 +119,7 @@ function AuditLog({ scope }: { scope: ReturnType<typeof scopedKey> }) {
       return { events: page.events, next };
     },
   });
-  if (!binding.current()) return <p role="alert">Session changed. Reload to see the audit log.</p>;
+  if (!current) return <p role="alert">Session changed. Reload to see the audit log.</p>;
 
   const denied = query.error instanceof ApiError && [401, 403].includes(query.error.status);
   const failed = exportState === 'failed' || query.isError;

@@ -63,3 +63,35 @@ export async function command<TInput, TOutput>(path: string, input: TInput, inva
   }
 }
 export function useCommand<TInput, TOutput>(path: string, invalidate: readonly unknown[][] = []) { return useCallback((input: TInput, signal?: AbortSignal) => command<TInput, TOutput>(path, input, invalidate, signal), [path, invalidate]) }
+
+// Pin file downloads and their source pages to the same authenticated client.
+export function bindSessionRead({ id, orgId, generation = sessionGeneration }: { id: string; orgId: string; generation?: number }) {
+  const { sessionId = '', baseUrl } = options
+  const sessionSignal = activeController.signal
+  const token = csrf()
+  const current = () => !!sessionId && sessionId !== id && !!orgId && options.orgId === orgId &&
+    options.sessionId === sessionId && sessionGeneration === generation && csrf() === token && !sessionSignal.aborted
+  function check(signal: AbortSignal) {
+    signal.throwIfAborted()
+    if (!current()) throw new Error('Session changed')
+  }
+  async function get(path: string, mime: string, signal: AbortSignal) {
+    check(signal)
+    const response = await fetch(`${baseUrl ?? ''}${path}`, {
+      headers: { Accept: mime, 'X-Session-Id': sessionId, 'X-Rota-Client': 'web-v2' },
+      credentials: 'same-origin', cache: 'no-store', redirect: 'error',
+      signal: AbortSignal.any?.([sessionSignal, signal]) ?? signal,
+    })
+    check(signal)
+    const returned = response.headers.get('X-Session-Id')
+    if (returned !== null && returned !== sessionId) throw new Error('Session changed')
+    if (response.status !== 200) throw new ApiError(response.status, refusal(response.status, null), response)
+    if (response.headers.get('Content-Type')?.split(';')[0] !== mime) throw new Error('Unexpected content type')
+    return response
+  }
+  function subscribe(onChange: () => void) {
+    sessionSignal.addEventListener('abort', onChange)
+    return () => sessionSignal.removeEventListener('abort', onChange)
+  }
+  return { current, check, generation, get, subscribe }
+}

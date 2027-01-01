@@ -104,23 +104,66 @@ def _timing(shift, now) -> ContinuityTiming:
 
 class _Change:
     """A change of the published rota, by what it does to one session: its ids are those of other copies of the rota."""
-    __slots__ = ('after', 'id', 'inactive', 'joined', 'kind', 'left', 'status')
+    __slots__ = ('absences', 'after', 'before', 'id', 'inactive', 'joined', 'kind', 'left', 'status')
 
     def __init__(self, change, before, after):
         self.id, self.kind, self.status = change['id'], change['kind'], change['status']
-        old, self.after, self.inactive = _people(before), _people(after), inactive(after)
-        self.left, self.joined = old.keys() - self.after.keys(), self.after.keys() - old.keys()
+        self.before, self.after, self.inactive = _people(before), _people(after), inactive(after)
+        self.left, self.joined = self.before.keys() - self.after.keys(), self.after.keys() - self.before.keys()
+        self.absences = change.get('absences') or ()
 
-    def makes(self, edit, hours):
-        out = set() if edit.action == 'extra' else {edit.person_id}
-        come = set() if edit.action == 'absent' else {edit.covering_id}
-        return self.kind == CHANGE_KINDS[edit.action] and self.left == out and self.joined == come and self.leaves(edit, hours)
+    def reports(self, person):
+        """Whether it was made to say that this person was absent, whatever became of that since."""
+        return person in self.left and (self.kind == 'absence' or any(a['person_id'] == person for a in self.absences))
+
+    def proves_absent(self, person, hours):
+        """Whether it took this person off the whole duty and a record of their absence for all of it still stands."""
+        return (person in self.left and _hours(self.before[person]) == hours
+                and any(a['person_id'] == person and not a.get('retracted')
+                        and aware(a['start']) <= hours[0] and aware(a['end']) >= hours[1] for a in self.absences))
 
     def leaves(self, edit, hours):
         """Whether the session, with this change and those before it, is as the edit wants it."""
         cover = self.after.get(edit.covering_id) if edit.covering_id else None
         return (not self.inactive and (edit.action == 'extra' or edit.person_id not in self.after)
                 and (edit.action == 'absent' or cover is not None and _hours(cover) == hours))
+
+
+@dataclass(frozen=True, slots=True)
+class _Trail:
+    """What changes say of one edit, read in the order they were made."""
+    named: bool  # whether any of them moves a person of the edit: if so, they alone say how it came about
+    standing: tuple[_Change, ...]  # those that made what the edit asks for, unless a later one undid it
+    since: tuple[_Change, ...]  # from the first that made it, all that move its people
+
+
+def _trail(edit, changes, hours):
+    person, cover = None if edit.action == 'extra' else edit.person_id, edit.covering_id
+    named, standing, since = False, (), []
+    holder, path = person, ()  # who has the place of `person` now, and the changes that gave it to them
+    for change in changes:
+        moved = change.left | change.joined
+        if person not in moved and cover not in moved and holder not in moved:
+            continue
+        named = True
+        made = False
+        if edit.action == 'absent':
+            standing = (change,) if change.proves_absent(person, hours) else ()
+            made = change.reports(person)
+        elif edit.action == 'extra':
+            standing = (change,) if not change.left and cover in change.joined else ()
+        else:
+            if person in change.joined:
+                holder, path = person, ()
+            elif person in change.left or holder in change.left:
+                path = (change,) if person in change.left else (*path, change)
+                holder = next(iter(change.joined), None)
+            elif holder in change.joined:  # they had left in a way no change tells of, so this is another place
+                holder, path = None, ()
+            standing = path if holder == cover else ()
+        if made or standing or since:
+            since.append(change)
+    return _Trail(named, standing, tuple(since))
 
 
 def _changes_by_session(changes):
@@ -221,27 +264,33 @@ def _decide(edit, was, held, place, seat, people, changes, exchanged, timing):
         changed += ('people',)
     if inactive(held):
         return 'blocked', 'session_cancelled', changed, ()
-    made = [c for c in changes if c.makes(edit, hours)]
-    published = tuple(c.id for c in made if c.status == 'published')
+    published = [c for c in changes if c.status == 'published']
+    trail = _trail(edit, published, hours)
 
-    if edit.action == 'extra':
-        # Somebody who came in place of another is not an extra person, unless a published change says so.
-        there = cover is not None and (bool(published) or len(joined) > len(left))
-    elif edit.action == 'replace':
-        there = cover is not None and seat is None
-    else:  # Gone is not absent: they may have been moved, exchanged or replaced.
-        there = seat is None and bool(published)
+    if edit.action == 'absent':  # Gone is not absent: they may have been moved, exchanged or replaced.
+        there = seat is None and bool(trail.standing)
+    elif edit.action == 'extra':
+        # Somebody who came while another left may be their cover, unless a published change added them.
+        there = cover is not None and (not left and not trail.named or any(c.kind == 'add' or not left for c in trail.standing))
+    elif trail.named:
+        there = cover is not None and seat is None and bool(trail.standing)
+    else:  # No change tells of them: they are a pair only if nobody else came or went untold.
+        told = {person for c in published for person in c.left | c.joined}
+        there = left - told == {edit.person_id} and joined - told == {edit.covering_id}
     if there and not session_changed and (cover is None or _hours(cover) == hours):
-        return 'recorded', 'already_recorded', changed, published
+        return 'recorded', 'already_recorded', changed, tuple(c.id for c in trail.standing)
     if held['locked']:
         return 'blocked', 'session_locked', changed, ()
     if waiting := [c for c in changes if c.status in WAITING]:
-        mine = tuple(c.id for c in made if c.status in WAITING)
-        if mine and waiting[-1].leaves(edit, hours):  # each was made on top of the one before, so the last one shows them all
-            return 'pending', 'already_pending', changed, mine
+        mine = _trail(edit, waiting, hours).standing
+        asked = edit.action == 'absent' or all(c.kind == CHANGE_KINDS[edit.action] for c in mine)
+        if mine and asked and waiting[-1].leaves(edit, hours):  # each was made on top of the one before: the last shows them all
+            return 'pending', 'already_pending', changed, tuple(c.id for c in mine)
         return 'decision', 'pending_change', changed, tuple(c.id for c in waiting)
     if session_changed:
         return 'decision', 'session_changed', changed, ()
+    if trail.since:  # it was made once: whatever undid it since was decided too, and an old workbook does not undo that
+        return 'decision', 'published_change', changed, tuple(c.id for c in trail.since)
     if cover is not None:
         return 'decision', 'covering_joined', changed, ()
     if edit.action != 'extra' and seat is None:
@@ -263,7 +312,9 @@ def reconcile(source_shifts: Iterable[Mapping[str, Any]], current_shifts: Iterab
 
     `source_shifts`: the sessions of the publication that the workbook was made from, which the caller read and authorised.
     `current_shifts`: the sessions in force now. `changes`: the change lists from that publication to the current one, with
-    their `before` and `after`. Published ones prove what was recorded; waiting ones are never made twice."""
+    their `before`, `after` and `absences`, in the order they were made. Published ones prove what was recorded; waiting ones
+    are never made twice. An absence names its `person_id`, `start` and `end` as they are now, and `retracted` once it was
+    taken back: it then proves nothing, but still tells that the change was made."""
     if now.tzinfo is None:
         raise ValueError('now must name its time zone')
     edits, now = tuple(edits), aware(now)

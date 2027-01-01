@@ -61,8 +61,28 @@ def edit(row, action, shift, person=None, cover=None, **fields):
                   'end': datetime.fromisoformat(written['end']), **fields})
 
 
-def change(ident, kind, before, after, status='draft'):
-    return {'id': ident, 'kind': kind, 'status': status, 'before': [before], 'after': [after]}
+def absence(seat, **fields):
+    """The record that the writer stores with an absence, and with a replacement when the reason was an absence."""
+    return {'id': f"absent-{seat['person_id']}", 'person_id': seat['person_id'], 'start': seat['start'], 'end': seat['end'],
+            'kind': 'actual_absence', **fields}
+
+
+def change(ident, kind, before, after, status='draft', absences=None):
+    if absences is None:
+        stay = {p['person_id'] for p in after['participants']}
+        absences = [absence(p) for p in before['participants'] if p['person_id'] not in stay] if kind == 'absence' else []
+    return {'id': ident, 'kind': kind, 'status': status, 'before': [before], 'after': [after], 'absences': absences}
+
+
+def made(shift, *steps, status='published', absent=()):
+    """(the session after these changes, the changes): each step is a kind and who is on the session after it."""
+    changes, before = [], amended(shift, *(p['person_id'] for p in shift['participants']))
+    for number, (kind, *people) in enumerate(steps, 1):
+        after = amended(shift, *people)
+        gone = [absence(p) for p in before['participants'] if p['person_id'] in absent and p['person_id'] not in people]
+        changes.append(change(f'c{number}', kind, before, after, status, gone or None))
+        before = after
+    return before, changes
 
 
 def one(source, current, row, changes=(), now=NOW):
@@ -130,6 +150,138 @@ def test_a_missing_person_never_proves_an_absence():
     assert verdict(one(shift, gone, row, [moved])) == ('decision', 'person_left')
     undone = change('c', 'absence', shift, gone[0], 'withdrawn')
     assert verdict(one(shift, gone, row, [undone])) == ('decision', 'person_left')
+
+
+RECORDED, PUBLISHED_CHANGE = ('recorded', 'already_recorded'), ('decision', 'published_change')
+
+
+@pytest.mark.parametrize(('action', 'person', 'cover', 'steps', 'ids'), [
+    ('replace', 'ann', 'bob', [('replace', 'bob', 'cat'), ('replace', 'ann', 'cat')], ('c1', 'c2')),
+    ('replace', 'ann', 'bob', [('swap', 'bob', 'cat'), ('swap', 'ann', 'cat')], ('c1', 'c2')),
+    ('replace', 'ann', 'bob', [('replace', 'dan', 'cat'), ('replace', 'bob', 'cat'), ('replace', 'ann', 'cat')], ('c2', 'c3')),
+    ('replace', 'ann', 'bob', [('replace', 'bob', 'cat'), ('absence', 'cat'), ('add', 'ann', 'cat')], ('c1', 'c2', 'c3')),
+    ('replace', 'ann', 'bob', [('replace', 'bob', 'cat'), ('replace', 'dan', 'cat')], ('c1', 'c2')),
+    ('absent', 'ann', None, [('absence', 'cat'), ('add', 'ann', 'cat')], ('c1', 'c2')),
+    ('extra', None, 'bob', [('add', 'ann', 'cat', 'bob'), ('absence', 'ann', 'cat')], ('c1', 'c2'))])
+def test_a_change_that_was_undone_by_a_later_publication_is_not_ready_again(action, person, cover, steps, ids):
+    shift = session('a', 'ann', 'cat')
+    held, changes = made(shift, *steps)
+    for now in (NOW, MORNING, MORNING + timedelta(days=1)):
+        result = one(shift, [held], edit(1, action, shift, person, cover), changes, now=now)
+        assert (verdict(result), result.change_ids) == (PUBLISHED_CHANGE, ids)
+
+
+def test_a_change_undone_by_a_whole_new_rota_is_not_ready_again():
+    shift = session('a', 'ann', 'cat')
+    _, changes = made(shift, ('replace', 'bob', 'cat'))
+    result = one(shift, [amended(shift, 'ann', 'cat')], edit(1, 'replace', shift, 'ann', 'bob'), changes)
+    assert (verdict(result), result.change_ids) == (PUBLISHED_CHANGE, ('c1',))
+
+
+def test_a_change_made_again_after_it_was_undone_counts():
+    shift = session('a', 'ann', 'cat')
+    row, steps = edit(1, 'replace', shift, 'ann', 'bob'), [('replace', 'bob', 'cat'), ('replace', 'ann', 'cat'), ('replace', 'bob', 'cat')]
+    held, changes = made(shift, *steps)
+    result = one(shift, [held], row, changes)
+    assert (verdict(result), result.change_ids) == (RECORDED, ('c3',))
+    changes[-1]['status'] = 'draft'
+    result = one(shift, [changes[1]['after'][0]], row, changes)
+    assert (verdict(result), result.change_ids) == (('pending', 'already_pending'), ('c3',))
+
+
+def test_another_change_that_was_undone_stops_nothing():
+    shift = session('a', 'ann', 'cat')
+    held, changes = made(shift, ('replace', 'dan', 'cat'), ('replace', 'ann', 'cat'))
+    for action, cover in (('replace', 'bob'), ('absent', None)):
+        assert verdict(one(shift, [held], edit(1, action, shift, 'ann', cover), changes)) == ('ready', 'ready')
+
+
+@pytest.mark.parametrize('status', ['published', 'draft', 'submitted', 'approved'])
+@pytest.mark.parametrize(('kind', 'people'), [('absence', ('cat',)), ('replace', ('bob', 'cat'))])
+def test_an_absence_is_known_by_its_own_record_of_the_whole_duty(status, kind, people):
+    shift, half = session('a', 'ann', 'cat'), (MORNING + timedelta(hours=4)).isoformat()
+    row, before, after = edit(1, 'absent', shift, 'ann'), amended(shift, 'ann', 'cat'), amended(shift, *people)
+    seat = before['participants'][0]
+
+    def read(absences, before=before):
+        return one(shift, [after if status == 'published' else before], row, [change('c1', kind, before, after, status, absences)])
+
+    known = RECORDED if status == 'published' else ('pending', 'already_pending')
+    longer = {'start': (MORNING - timedelta(hours=1)).isoformat(), 'end': (MORNING + timedelta(hours=9)).isoformat()}
+    for record in (absence(seat), absence(seat, **longer)):
+        result = read([record])
+        assert (verdict(result), result.change_ids) == (known, ('c1',))
+    shorter = with_place(before, 'ann', end=half)
+    for absences, was in (([absence(seat, end=half)], before), ([absence(seat, start=half)], before), ([], before),
+                          ([absence(seat, person_id='cat')], before), ([absence(seat, retracted=True)], before),
+                          ([absence(seat, end=half)], shorter), ([absence(seat)], shorter)):
+        assert read(absences, was).status == 'decision'
+
+
+def test_an_absence_taken_back_is_not_ready_again():
+    shift = session('a', 'ann', 'cat')
+    for kind, people in (('absence', ('cat',)), ('replace', ('bob', 'cat'))):
+        held, changes = made(shift, (kind, *people), ('replace' if kind == 'replace' else 'add', 'ann', 'cat'), absent=('ann',))
+        changes[0]['absences'] = [{**a, 'retracted': True} for a in changes[0]['absences']]
+        result = one(shift, [held], edit(1, 'absent', shift, 'ann'), changes)
+        assert (verdict(result), result.change_ids) == (PUBLISHED_CHANGE, ('c1', 'c2'))
+
+
+@pytest.mark.parametrize('status', ['published', 'draft'])
+def test_an_absence_does_not_explain_a_later_departure(status):
+    shift = session('a', 'ann', 'cat')
+    held, changes = made(shift, ('absence', 'cat'), ('add', 'ann', 'cat'), ('move', 'cat'), status=status)
+    current = held if status == 'published' else shift
+    assert one(shift, [current], edit(1, 'absent', shift, 'ann'), changes).status == 'decision'
+
+
+@pytest.mark.parametrize('status', ['published', 'draft'])
+@pytest.mark.parametrize(('action', 'person', 'cover', 'steps'), [
+    ('replace', 'ann', 'bob', [('replace', 'dan', 'cat'), ('replace', 'dan', 'bob')]),
+    ('replace', 'ann', 'bob', [('replace', 'ann', 'bob'), ('replace', 'dan', 'bob')]),
+    ('replace', 'ann', 'bob', [('absence', 'cat'), ('replace', 'bob')]),
+    ('replace', 'ann', 'bob', [('replace', 'bob', 'cat'), ('replace', 'dan', 'cat'), ('replace', 'dan', 'bob')]),
+    ('extra', None, 'bob', [('replace', 'bob', 'cat'), ('add', 'bob', 'cat', 'dan')]),
+    ('extra', None, 'bob', [('add', 'ann', 'cat', 'dan'), ('swap', 'bob', 'cat', 'dan')]),
+    ('extra', None, 'bob', [('absence', 'cat'), ('move', 'cat', 'bob')])])
+def test_cover_that_came_for_somebody_else_is_not_the_change_asked_for(action, person, cover, steps, status):
+    shift = session('a', 'ann', 'cat')
+    held, changes = made(shift, *steps, status=status)
+    current = held if status == 'published' else shift
+    assert one(shift, [current], edit(1, action, shift, person, cover), changes).status == 'decision'
+
+
+@pytest.mark.parametrize(('action', 'person', 'cover', 'people', 'steps'), [
+    ('replace', 'ann', 'bob', ('dan', 'bob'), []),
+    ('extra', None, 'bob', ('cat', 'bob', 'dan'), []),
+    ('extra', None, 'bob', ('cat', 'bob', 'dan'), [('add', 'ann', 'cat', 'dan')]),
+    ('replace', 'ann', 'bob', ('dan', 'bob'), [('replace', 'dan', 'cat')]),
+    ('replace', 'ann', 'bob', ('dan', 'bob'), [('replace', 'ann', 'bob')])])
+def test_cover_that_no_change_explains_is_not_guessed(action, person, cover, people, steps):
+    """A whole new rota came between: who came for whom is not known, so a person says it."""
+    shift = session('a', 'ann', 'cat')
+    _, changes = made(shift, *steps)
+    assert one(shift, [amended(shift, *people)], edit(1, action, shift, person, cover), changes).status == 'decision'
+
+
+@pytest.mark.parametrize(('action', 'person', 'cover', 'steps', 'ids'), [
+    ('replace', 'ann', 'bob', [('replace', 'bob', 'cat'), ('replace', 'bob', 'dan')], ('c1',)),
+    ('replace', 'ann', 'bob', [('swap', 'bob', 'cat')], ('c1',)),
+    ('replace', 'ann', 'bob', [('replace', 'dan', 'cat'), ('replace', 'bob', 'cat')], ('c1', 'c2')),
+    ('extra', None, 'bob', [('replace', 'dan', 'cat'), ('add', 'dan', 'cat', 'bob')], ('c2',)),
+    ('extra', None, 'bob', [('move', 'ann', 'cat', 'bob')], ('c1',)),
+    ('absent', 'ann', None, [('absence', 'cat'), ('add', 'cat', 'bob')], ('c1',))])
+def test_changes_that_bear_an_edit_out_record_it(action, person, cover, steps, ids):
+    shift = session('a', 'ann', 'cat')
+    held, changes = made(shift, *steps)
+    result = one(shift, [held], edit(1, action, shift, person, cover), changes)
+    assert (verdict(result), result.change_ids) == (RECORDED, ids)
+
+
+def test_a_single_pair_that_no_change_tells_of_is_still_recorded():
+    shift = session('a', 'ann', 'cat')
+    _, changes = made(shift, ('replace', 'ann', 'dan'))
+    assert verdict(one(shift, [amended(shift, 'bob', 'dan')], edit(1, 'replace', shift, 'ann', 'bob'), changes)) == RECORDED
 
 
 def test_an_extra_person_is_not_recorded_by_a_replacement():

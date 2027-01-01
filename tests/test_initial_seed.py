@@ -15,8 +15,9 @@ from apps.api import models as m
 from apps.api.db import make_engine, transaction
 from apps.api.errors import Problem
 from apps.api.settings import Settings
+from apps.api.services.organisation_settings import effective
 from apps.api.services.scoring_defaults import SOURCE as SCORING_DEFAULT_SOURCE, line_id
-from packages.contracts.schemas import EVENT_TYPE_DEFAULTS
+from packages.contracts.schemas import EVENT_TYPE_DEFAULTS, OrganisationTerminology
 from packages.domain.leave_types import DEFAULT_LEAVE_TYPES
 from scripts import initial_seed, manage, system_command
 
@@ -100,6 +101,7 @@ def test_seed_creates_reviewable_configuration_and_linked_audit_only(installatio
         assert all(row.department_id == department.id and row.active for row in leave_types)
         org = db.get(m.Organisation, department.organisation_id)
         assert "fictional initial template" in org.name and org.timezone == "Etc/GMT-2"
+        assert effective(db, org.id).terminology() == OrganisationTerminology().model_dump()
         assert count(db, m.Category) == 3 and count(db, m.Programme) == 2
         calendars = {r.id: r for r in db.scalars(select(m.OperatingCalendar))}
         assert len(calendars) == 2

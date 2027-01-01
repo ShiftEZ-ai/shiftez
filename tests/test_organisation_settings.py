@@ -524,19 +524,21 @@ def test_terminology_is_sparse_audited_and_undoable_without_changing_stored_bran
     names = {'app_name': 'ShiftEZ Clinical', 'institution_name': 'Synthetic team', 'reason': REASON}
     brand = h.command('admin', 'branding.update', names, revision=1)['branding']
     event = h.configure('event_types', {'name': 'M&M', 'starts_on': '2020-01-01'})['record']
-    save(h, settings={'invitation_email_domains': ['example.org']})
+    private_domain = 'invitation-policy.example.org'
+    save(h, settings={'invitation_email_domains': [private_domain]})
     staff = h.get('staff', '/api/me')
-    assert 'invitation_email_domains' not in staff['terminology']
-    assert staff['terminology']['term_services'] == 'Clinics'
+    assert staff['terminology'] == s.OrganisationTerminology().model_dump()
+    assert staff['clear_leaver_absence_notes'] is None
+    assert private_domain not in str(staff)
     saved = save(h, settings={'term_services': '  Facilities  ', 'term_rank': 'Rank'})
-    assert stored(h) == {'invitation_email_domains': ['example.org'], 'term_services': 'Facilities'}
+    assert stored(h) == {'invitation_email_domains': [private_domain], 'term_services': 'Facilities'}
     assert h.get('staff', '/api/me')['terminology'] == {**staff['terminology'], 'term_services': 'Facilities'}
     with transaction(h.app.state.engine) as db:
         events = db.scalars(select(m.AuditEvent).where(m.AuditEvent.action == 'organisation.settings'))
         changes = [item for entry in events for item in entry.detail['changes'] if item['field'] == 'term_services']
         assert [(item['before'], item['after']) for item in changes] == [('Clinics', 'Facilities')]
     save(h, **saved['previous'])
-    assert stored(h) == {'invitation_email_domains': ['example.org']}
+    assert stored(h) == {'invitation_email_domains': [private_domain]}
     assert h.get('staff', '/api/me')['terminology'] == staff['terminology']
     assert h.get('admin', '/api/admin/branding')['branding'] == brand
     assert h.command('admin', 'event_types.import_defaults', {'reason': REASON})['imported'] == 0

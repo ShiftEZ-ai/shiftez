@@ -21558,6 +21558,40 @@
         "title": "DutyTiming",
         "type": "object"
       },
+      "MandatoryCompensation": {
+        "additionalProperties": false,
+        "description": "Explicitly designate regular placements in this scope as mandatory at the contractual overtime rate.",
+        "properties": {
+          "date_set_id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Date Set Id",
+            "type": "string"
+          },
+          "participation": {
+            "enum": [
+              "staff",
+              "trainee",
+              "supervisor"
+            ],
+            "title": "Participation",
+            "type": "string"
+          },
+          "overtime_rate_bps": {
+            "description": "Total rate in basis points of ordinary pay, including base pay",
+            "exclusiveMinimum": 0,
+            "maximum": 2147483647,
+            "title": "Overtime Rate Bps",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "date_set_id",
+          "participation",
+          "overtime_rate_bps"
+        ],
+        "title": "MandatoryCompensation",
+        "type": "object"
+      },
       "RelativeOperand": {
         "additionalProperties": false,
         "properties": {
@@ -22069,6 +22103,17 @@
             "anyOf": [
               {
                 "$ref": "#/$defs/TeamLead"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "mandatory_compensation": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/MandatoryCompensation"
               },
               {
                 "type": "null"
@@ -29907,6 +29952,36 @@
     "type": "object"
   },
   "ProgrammeMembershipInput": {
+    "$defs": {
+      "TrainingYearPeriod": {
+        "additionalProperties": false,
+        "properties": {
+          "year": {
+            "maximum": 99,
+            "minimum": 1,
+            "title": "Year",
+            "type": "integer"
+          },
+          "starts_on": {
+            "format": "date",
+            "title": "Starts On",
+            "type": "string"
+          },
+          "ends_on": {
+            "format": "date",
+            "title": "Ends On",
+            "type": "string"
+          }
+        },
+        "required": [
+          "year",
+          "starts_on",
+          "ends_on"
+        ],
+        "title": "TrainingYearPeriod",
+        "type": "object"
+      }
+    },
     "additionalProperties": false,
     "properties": {
       "person_id": {
@@ -29942,6 +30017,14 @@
         "maxLength": 160,
         "title": "Home Programme",
         "type": "string"
+      },
+      "training_years": {
+        "items": {
+          "$ref": "#/$defs/TrainingYearPeriod"
+        },
+        "maxItems": 100,
+        "title": "Training Years",
+        "type": "array"
       }
     },
     "required": [
@@ -39933,6 +40016,58 @@
       }
     },
     "title": "ReviewDecisionInput",
+    "type": "object"
+  },
+  "ApprovalWarning": {
+    "additionalProperties": false,
+    "properties": {
+      "code": {
+        "const": "NO_ELIGIBLE_APPROVER",
+        "title": "Code",
+        "type": "string"
+      },
+      "step_key": {
+        "pattern": "^[a-z][a-z0-9_]{0,39}$",
+        "title": "Step Key",
+        "type": "string"
+      },
+      "role": {
+        "enum": [
+          "approver",
+          "programme_lead"
+        ],
+        "title": "Role",
+        "type": "string"
+      },
+      "is_next_step": {
+        "title": "Is Next Step",
+        "type": "boolean"
+      },
+      "message": {
+        "title": "Message",
+        "type": "string"
+      },
+      "suggestion": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Suggestion"
+      }
+    },
+    "required": [
+      "code",
+      "step_key",
+      "role",
+      "is_next_step",
+      "message"
+    ],
+    "title": "ApprovalWarning",
     "type": "object"
   },
   "AuthorityRestoreInput": {
@@ -54259,6 +54394,28 @@
   },
   "DateSetInput": {
     "$defs": {
+      "DateSetCancellation": {
+        "additionalProperties": false,
+        "properties": {
+          "year": {
+            "maximum": 9999,
+            "minimum": 1,
+            "title": "Year",
+            "type": "integer"
+          },
+          "cancelled": {
+            "const": true,
+            "title": "Cancelled",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "year",
+          "cancelled"
+        ],
+        "title": "DateSetCancellation",
+        "type": "object"
+      },
       "DateSetEntry": {
         "additionalProperties": false,
         "properties": {
@@ -54319,7 +54476,14 @@
           },
           "overrides": {
             "items": {
-              "$ref": "#/$defs/DateSetOverride"
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/DateSetOverride"
+                },
+                {
+                  "$ref": "#/$defs/DateSetCancellation"
+                }
+              ]
             },
             "maxItems": 500,
             "title": "Overrides",
@@ -54397,6 +54561,28 @@
   },
   "DateSetRecord": {
     "$defs": {
+      "DateSetCancellation": {
+        "additionalProperties": false,
+        "properties": {
+          "year": {
+            "maximum": 9999,
+            "minimum": 1,
+            "title": "Year",
+            "type": "integer"
+          },
+          "cancelled": {
+            "const": true,
+            "title": "Cancelled",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "year",
+          "cancelled"
+        ],
+        "title": "DateSetCancellation",
+        "type": "object"
+      },
       "DateSetEntry": {
         "additionalProperties": false,
         "properties": {
@@ -54457,7 +54643,14 @@
           },
           "overrides": {
             "items": {
-              "$ref": "#/$defs/DateSetOverride"
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/DateSetOverride"
+                },
+                {
+                  "$ref": "#/$defs/DateSetCancellation"
+                }
+              ]
             },
             "maxItems": 500,
             "title": "Overrides",
@@ -54667,6 +54860,28 @@
   },
   "DateSetEntryWriteInput": {
     "$defs": {
+      "DateSetCancellation": {
+        "additionalProperties": false,
+        "properties": {
+          "year": {
+            "maximum": 9999,
+            "minimum": 1,
+            "title": "Year",
+            "type": "integer"
+          },
+          "cancelled": {
+            "const": true,
+            "title": "Cancelled",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "year",
+          "cancelled"
+        ],
+        "title": "DateSetCancellation",
+        "type": "object"
+      },
       "DateSetEntry": {
         "additionalProperties": false,
         "properties": {
@@ -54727,7 +54942,14 @@
           },
           "overrides": {
             "items": {
-              "$ref": "#/$defs/DateSetOverride"
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/DateSetOverride"
+                },
+                {
+                  "$ref": "#/$defs/DateSetCancellation"
+                }
+              ]
             },
             "maxItems": 500,
             "title": "Overrides",
@@ -54815,6 +55037,28 @@
   },
   "DateSetAdjustmentInput": {
     "$defs": {
+      "DateSetCancellation": {
+        "additionalProperties": false,
+        "properties": {
+          "year": {
+            "maximum": 9999,
+            "minimum": 1,
+            "title": "Year",
+            "type": "integer"
+          },
+          "cancelled": {
+            "const": true,
+            "title": "Cancelled",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "year",
+          "cancelled"
+        ],
+        "title": "DateSetCancellation",
+        "type": "object"
+      },
       "DateSetOverride": {
         "additionalProperties": false,
         "description": "The recurrence's native year: Hijri for a Hijri repeat, Gregorian otherwise.",
@@ -54870,9 +55114,13 @@
             "$ref": "#/$defs/DateSetOverride"
           },
           {
+            "$ref": "#/$defs/DateSetCancellation"
+          },
+          {
             "type": "null"
           }
-        ]
+        ],
+        "title": "Override"
       }
     },
     "required": [
@@ -76844,12 +77092,13 @@
                     "improve",
                     "away",
                     "overtime",
+                    "lead",
                     "locked",
                     "staffed"
                   ],
                   "type": "string"
                 },
-                "maxItems": 7,
+                "maxItems": 8,
                 "type": "array"
               },
               {
@@ -77230,6 +77479,40 @@
             ],
             "default": null,
             "title": "Yearshow"
+          },
+          "totalForm": {
+            "anyOf": [
+              {
+                "enum": [
+                  "both",
+                  "bar",
+                  "number"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Totalform"
+          },
+          "totalNumber": {
+            "anyOf": [
+              {
+                "enum": [
+                  "of",
+                  "total",
+                  "left"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Totalnumber"
           }
         },
         "title": "ScheduleLook",
@@ -81053,12 +81336,13 @@
                     "improve",
                     "away",
                     "overtime",
+                    "lead",
                     "locked",
                     "staffed"
                   ],
                   "type": "string"
                 },
-                "maxItems": 7,
+                "maxItems": 8,
                 "type": "array"
               },
               {
@@ -81439,6 +81723,40 @@
             ],
             "default": null,
             "title": "Yearshow"
+          },
+          "totalForm": {
+            "anyOf": [
+              {
+                "enum": [
+                  "both",
+                  "bar",
+                  "number"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Totalform"
+          },
+          "totalNumber": {
+            "anyOf": [
+              {
+                "enum": [
+                  "of",
+                  "total",
+                  "left"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Totalnumber"
           }
         },
         "title": "ScheduleLook",

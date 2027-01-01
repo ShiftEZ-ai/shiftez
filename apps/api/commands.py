@@ -1687,9 +1687,10 @@ def _execute(engine, settings, token, csrf, idempotency_key, command, correlatio
 
 
 def execute(engine, settings, token, csrf, idempotency_key, command, correlation_id, *, invite_guard=None,
-            deadline=None):
+            deadline=None, expected_session_id=None):
     """Run ``command``. A command that prepares its checks has one deadline from its first checkout to its save:
-    ``deadline`` when the route started it earlier (before its session lookup and rate limit), or one from now."""
+    ``deadline`` when the route started it earlier (before its session lookup and rate limit), or one from now.
+    ``expected_session_id``: the session the page belongs to, refused when the browser holds another one by now."""
     from .services import planning_preparation
     actor = None
     command_engine = engine
@@ -1705,7 +1706,7 @@ def execute(engine, settings, token, csrf, idempotency_key, command, correlation
                 db.info['_request_parents'] = {}  # one snapshot: the department and organisation are read once
             require_current_schema(db)
             try:
-                actor = authenticate(db, token, csrf, write=True, settings=settings)
+                actor = authenticate(db, token, csrf, write=True, settings=settings, expected_session_id=expected_session_id)
             except Problem as error:
                 # Authentication deliberately rejects support sessions before a write. Re-read the still-valid
                 # session as read-only so the refusal recorder can retain its support grant attribution.

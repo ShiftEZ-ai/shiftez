@@ -11,7 +11,7 @@ from sqlalchemy import update
 from apps.api import models as m
 
 from .test_accounts import PASSWORD, anonymous, sign_in as api_sign_in, token_of
-from .test_browser import browser, expect_loaded, holding, live_server, navigate, new_context, reads_settled, sign_in, wait_held  # noqa: F401
+from .test_browser import browser, expect_loaded, holding, live_server, navigate, new_context, reads_settled, route_fetch, sign_in, wait_held  # noqa: F401
 from .test_browser_accounts import users_file  # noqa: F401
 from .test_browser_rule_catalogue import shot
 from .test_browser_sign_out import start_sign_out
@@ -320,6 +320,54 @@ def test_a_late_answer_to_leave_still_returns_the_operator_to_their_console(leav
     covered(page)
     route.fulfill(response=reply)
     expect(page.get_by_role("button", name=CONSOLE)).to_have_count(1)
+    assert not signed_out
+
+
+@pytest.mark.parametrize("go", [lambda page: page.go_back(), lambda page: page.evaluate("location.hash = '#home'")], ids=["back", "link"])
+def test_nothing_is_drawn_from_memory_once_leave_has_failed(approved, leaving, go):
+    page, leave, signed_out, _ = leaving
+    approved["withdrawn"]()
+    told_by_a_read(page)
+    covered(page)
+    page.context.set_offline(True)
+    leave.pop().abort()
+    expect(page.locator("#toast-tray")).not_to_be_empty()  # the page knows that Leave failed, and cannot ask about its session
+    go(page)
+    expect(page).to_have_url(re.compile(r"/(#home)?$"))
+    reads_settled(page)
+    covered(page)
+    assert not signed_out
+
+
+@pytest.mark.parametrize("answer", ["read", "refused"])
+def test_a_slow_answer_opens_no_panel_over_the_cover(approved, leaving, answer):
+    page, leave, signed_out, _ = leaving
+
+    def shortened(route):  # the log leaves the changes of a long entry to the entry's own read
+        listed = route_fetch(route).json()
+        for event in listed["events"]:
+            event["detail"] = {**(event.get("detail") or {}), "input_changes_truncated": True}
+        route.fulfill(json=listed)
+
+    page.route(re.compile(r"/api/audit\?"), shortened)
+    navigate(page, "system/audit")
+    entry = re.compile(r"/api/audit/[^/?]+")
+    with holding(page) as held:
+        held.hold(entry)
+        page.locator(".audit-row").first.locator(".audit-open").click()
+        wait_held(page, held[entry])
+        route = held[entry].pop()
+        reply = route_fetch(route) if answer == "read" else None
+        approved["withdrawn"]()
+        told_by_the_stream(page)  # on the same page: leaving it would end the read
+        covered(page)
+        with page.expect_response(entry) as got:
+            route.fulfill(response=reply) if reply else route.continue_()
+        assert got.value.status == (200 if reply else 401)
+        reads_settled(page, leave)
+        covered(page)
+        expect(page.get_by_role("region", name=re.compile("^Audit entry"))).to_have_count(0)
+        expect(page.get_by_text("Reference", exact=True)).to_have_count(0)
     assert not signed_out
 
 

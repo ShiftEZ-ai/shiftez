@@ -328,10 +328,10 @@ function sendRequest<T>(path:string, options:RequestOptions = {}, onSession?:Ses
   };
   if(!options.question&&!readMethod(options.method))return sent<T>(path,options,health,0,false,onSession);
   arm(true);
-  const release=endsWith(own,stop);
+  const release=endsWith(own,stop),generation=sessionGeneration;
   return sent<T>(path,{...options,signal:stop.signal,page:!!own},health,0,false,onSession)
     .catch(e=>{if(late&&!own?.aborted&&e instanceof ApiError&&e.code==='PAGE_LEFT')throw new ApiError('READ_TIMEOUT',timedOutWords(limit),0);throw e;})
-    .finally(()=>{clearTimeout(timer);release();});
+    .finally(()=>{clearTimeout(timer);release();if(generation===dropped)throw new ApiError('SESSION_CHANGED',SESSION_CHANGED_MESSAGE,0);});
 }
 export function request<T>(path:string, options:RequestOptions = {}):Promise<T> {
   const method=String(options.method||'GET').toUpperCase();
@@ -2267,6 +2267,9 @@ export async function probeSession<T>(signal?:AbortSignal):Promise<{account:T;id
 let moving:AbortController|null=null;
 /** Support access is being opened or left: unlike a sign-out under way, a sign-out goes ahead of it (logout ends it). */
 export const sessionMoving=()=>!!moving;
+let dropped=-1;
+/** What this session's reads still answer, or how they fail, is for nobody: a slow one would open its panel over the cover. */
+export const dropReads=()=>{dropped=sessionGeneration;};
 /** A read refused meanwhile ends no session, but what the page shows is no longer the reader's to see (app.ts coverLeaving). */
 const refusedWhileMoving=(status:number)=>{if(moving&&signingOut&&status===401)window.dispatchEvent(new CustomEvent('session-refused-moving'));};
 /** Support access opened or left (`run`): the server ends this session and gives the browser another one, and the page loads

@@ -47,6 +47,15 @@ def test_phone_billing_keeps_prices_limits_and_actions_in_reach(h, browser, live
         sheet = page.locator('.invoice')
         expect(sheet.locator('dt', has_text=re.compile('^Total$')).locator('+ dd')).to_have_text(f'SAR {total / 100:,.2f}')
         assert sheet.evaluate('e => e.scrollWidth <= e.clientWidth')
+        page.evaluate("""() => {
+            window.print = () => {
+                window.printedTotal = document.querySelector('#export-print table tfoot .invoice-total td:last-child')?.textContent;
+            };
+        }""")
+        page.get_by_role('button', name='Print or save as PDF').tap()
+        assert page.evaluate('window.printedTotal') == f'SAR {total / 100:,.2f}'
+        page.evaluate("window.dispatchEvent(new Event('afterprint'))")
+        expect(page.locator('#export-print')).to_have_count(0)
     finally:
         context.close()
 

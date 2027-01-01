@@ -57,7 +57,7 @@ const party=(label:string,p:Invoice['seller'],taxName:string)=>el('div',{},el('s
 function invoiceSheet(i:Invoice,phone=false):HTMLElement{
   const of=(minor:number)=>money(minor,i.currency),row=(cells:Child[],cls='')=>el('tr',{class:cls},...cells.map((c,n)=>el('td',{class:n?'num':''},c)));
   const headings=['Item','Quantity','Price','Amount'];
-  const lines=i.lines.map(l=>[l.description,l.quantity.toLocaleString(),of(l.unit_minor),of(l.amount_minor)]);
+  const lines=i.lines.map(l=>[l.description,l.quantity.toLocaleString('en-GB'),of(l.unit_minor),of(l.amount_minor)]);
   const totals=[['Before '+i.tax_name,of(i.subtotal_minor)],...i.taxes.map(t=>[`${i.tax_name} ${percent(t.rate_bp)}`,of(t.amount_minor)])];
   const total=of(i.total_minor);
   const sheet=el('article',{class:'invoice'},

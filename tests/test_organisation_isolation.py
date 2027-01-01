@@ -40,7 +40,7 @@ pytestmark = pytest.mark.invariant(guards=(
 KNOWN_GAPS = (
     "Isolation rests on query filters alone: published-rota row policies (0170) stay inert until activation, and "
     "other tables have none (test_organisation_row_security.py).",
-    "An identity bound in both organisations, live streams beyond one pulse, push, email and imports other than leave are not probed.",
+    "Live streams beyond one pulse, push, email and imports other than leave are not probed.",
 )
 ROLES = ("admin", "coordinator", "approver", "staff", "auditor", "operator")
 OTHER = "b_"  # sign-in prefix of the second organisation

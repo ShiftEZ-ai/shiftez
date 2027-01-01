@@ -263,13 +263,30 @@ def roles_of(db, department_id: str, identity_ids, *, day=None) -> dict[str, fro
     return department_roles(db, department_id, day=day, bindings=bindings)
 
 
+def _session_person():
+    return and_(Person.id == Identity.person_id, Person.organisation_id == Department.organisation_id)
+
+
+def session_people(db, sessions):
+    """Resolve local person links for session events without a per-device lookup on account-wide sign-out."""
+    from .services.common import query_in_chunks
+    ids = [row.id for row in sessions if row.support_grant_id is None and row.id]
+    query = (select(Session.id, Person.id).select_from(Session)
+             .join(Identity, Identity.id == Session.identity_id)
+             .join(Department, Department.id == Session.department_id)
+             .join(Person, _session_person()))
+    with db.no_autoflush:
+        return dict(query_in_chunks(db, query, Session.id, ids))
+
+
 def _session_lookup(db, token_hash):
     marks = session_activity.table(db.connection())
     return (select(Session, Department, Identity, marks.c.policy_revision, marks.c.last_active_at, marks.c.expires_at,
-                   Organisation.paused_at)
+                   Organisation.paused_at, Person.id.label("session_person_id"))
             .join(Department, Department.id == Session.department_id)
             .join(Organisation, Organisation.id == Department.organisation_id)
             .outerjoin(Identity, Identity.id == Session.identity_id)
+            .outerjoin(Person, _session_person())
             .outerjoin(marks, marks.c.session_id == Session.id).where(Session.token_hash == token_hash)
             .execution_options(populate_existing=True))
 
@@ -346,15 +363,20 @@ def _authorize_session(db, token, csrf, write, settings, *, paused_too=False):
     require(paused_too or result.paused_at is None, ORGANISATION_PAUSED, ORGANISATION_PAUSED_MESSAGE, 401)
     from .services.test_classification import is_test_identity
     actor = Actor(identity.id, department.id, department.organisation_id, identity.display_name,
-                  roles, None if support else identity.person_id, session.id, support_grant_id=session.support_grant_id,
+                  roles, None if support else result.session_person_id, session.id, support_grant_id=session.support_grant_id,
                   is_test=settings.publish_test_people_only and is_test_identity(identity, db))
     return actor, department, state, limits
 
 
 def replace_session(db, actor, department_id, settings, *, support_grant_id=None):
     """End this session and go on in another department, without extending the sign-in it began with."""
-    old = db.scalar(select(Session).where(Session.id == actor.session_id).with_for_update())
+    old = db.scalar(select(Session).where(Session.id == actor.session_id).with_for_update()
+                    .execution_options(populate_existing=True))
     require(old is not None and not old.revoked, "SESSION_EXPIRED", SESSION_EXPIRED_MESSAGE, 401)
+    return replace_locked_session(db, old, actor, department_id, settings, support_grant_id=support_grant_id)
+
+
+def replace_locked_session(db, old, actor, department_id, settings, *, support_grant_id=None):
     moment, created = now(), aware(old.created_at)
     idle, hours = session_limits(db.get(Department, department_id), settings)
     deadline = session_expiry(created, moment, idle, hours)
@@ -365,7 +387,7 @@ def replace_session(db, actor, department_id, settings, *, support_grant_id=None
     session = Session(identity_id=old.identity_id, department_id=department_id, created_at=created,
                       token_hash=digest(token), csrf_hash=digest(csrf), expires_at=deadline or moment,
                       expiry_unlimited=deadline is None, last_active_at=moment, device_label=old.device_label,
-                      network_label=old.network_label, auth_method=old.auth_method, oidc_id_token=old.oidc_id_token,
+                      network_label=old.network_label, auth_method=old.auth_method,
                       support_grant_id=support_grant_id)
     revoke_session(old)
     db.add(session)
@@ -540,12 +562,13 @@ def session_cookie_max_age(deadline):
         0, min(SESSION_COOKIE_MAX_AGE_SECONDS, int((aware(deadline) - now()).total_seconds())))
 
 
-def session_event(db, session, person_id, action, *, actor_id=None, correlation_id=None):
+def session_event(db, session, person_id, action, *, actor_id=None, correlation_id=None, context_switch=False):
     """Persist only a database session reference and fixed labels, independently of session pruning."""
     db.add(AuditEvent(department_id=session.department_id, actor_id=actor_id or session.identity_id,
                       action=action, target_id=session.id,
                       reason=SESSION_EVENT_REASONS[action],
                       detail={"person_id": person_id, "identity_id": session.identity_id, "session_id": session.id,
+                              **({"context_switch": True} if context_switch else {}),
                               "device_label": session.device_label, "network_label": session.network_label,
                               **({"method": session.auth_method} if action == "auth.sign_in" and session.auth_method else {})},
                       correlation_id=correlation_id or db.info.get("correlation_id") or "session"))
@@ -602,7 +625,8 @@ def issue_session(db, identity: Identity, department_id: str | None, settings, *
     identity.last_sign_in_at = moment
     db.add(session)
     db.flush()
-    session_event(db, session, identity.person_id, "auth.sign_in", correlation_id=correlation_id)
+    person_id = session_people(db, [session]).get(session.id) if identity.person_id else None
+    session_event(db, session, person_id, "auth.sign_in", correlation_id=correlation_id)
     return {"token": token, "csrf": csrf, "expires_at": deadline.isoformat() if deadline else None, "session_id": session.id,
             "cookie_expires_at": cookie_deadline.isoformat() if cookie_deadline else None}
 
@@ -1161,7 +1185,7 @@ def password_login(engine, data, peer: str, settings, *, user_agent=None, correl
                                 ((Account, current_account), (Identity, current_identity)) if row is not None)
         current = bool(current and state == _credential_state(current_account, current_identity))
         current = bool(current and auth_configuration.password_eligible(
-            db, current_identity, settings, password_verified=True))
+            db, current_identity, settings, password_verified=True, department_id=data.department_id))
         if current and users:
             try:
                 current = users.credential_matches(username, credential)
@@ -1186,8 +1210,8 @@ def password_login(engine, data, peer: str, settings, *, user_agent=None, correl
                     previous = db.scalar(select(Session).where(Session.token_hash == digest(previous_token)).with_for_update())
                     if previous and not previous.revoked:
                         revoke_session(previous)
-                        prior_identity = db.get(Identity, previous.identity_id)
-                        session_event(db, previous, prior_identity.person_id, "auth.session_revoke", correlation_id=correlation_id)
+                        session_event(db, previous, session_people(db, [previous]).get(previous.id),
+                                      "auth.session_revoke", correlation_id=correlation_id)
         if values is not None or problem.code != "INVALID_LOGIN":
             _release_failure_reservation(db)
         login_event(db, keys, "success" if values else problem.code, correlation_id, values["session_id"] if values else None,
@@ -1225,14 +1249,19 @@ def password_login(engine, data, peer: str, settings, *, user_agent=None, correl
         raise
 
 
-def rotate_session(db, actor, settings, *, presented_token):
-    """Replace both bearer secrets without extending the original authentication lifetime."""
+def lock_presented_session(db, actor, presented_token):
     # The presented token must still be current after waiting for a competing rotation.
     session = db.scalar(select(Session).where(Session.id == actor.session_id,
                                              Session.token_hash == digest(presented_token))
                         .with_for_update().execution_options(populate_existing=True))
-    require(session is not None and session.identity_id == actor.identity_id,
+    require(session is not None and session.identity_id == actor.identity_id and not session.revoked,
             "SESSION_EXPIRED", SESSION_EXPIRED_MESSAGE, 401)
+    return session
+
+
+def rotate_session(db, actor, settings, *, presented_token):
+    """Replace both bearer secrets without extending the original authentication lifetime."""
+    session = lock_presented_session(db, actor, presented_token)
     state, limits = require_live_session(db, session, settings)
     token, csrf = secrets.token_urlsafe(48), secrets.token_urlsafe(32)
     session.token_hash, session.csrf_hash = digest(token), digest(csrf)

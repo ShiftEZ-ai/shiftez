@@ -400,6 +400,9 @@ def create_app(settings: Settings | None = None, engine=None):
                  "threadpool_borrowed": limiter.borrowed_tokens, "threadpool_total": limiter.total_tokens})
         client_aborted = False
         foreground = path.startswith("/api/") and path not in {"/api/events", "/api/pulse"}
+        # An unsuccessful switch must not renew the original session outside the rotation transaction.
+        if path == "/api/me/context" and request.method == "POST":
+            foreground = False
         # Read-only previews must not write session activity or renew cookies.
         foreground = foreground and path not in {
             '/api/series/preview', '/api/series/{series_id}/preview', '/api/planner/continuation-preview'}
@@ -441,7 +444,7 @@ def create_app(settings: Settings | None = None, engine=None):
                     context={"route": "auth.login", "phase": "fallback_audit"})
             except (SQLAlchemyError, DatabaseWriteTimeout, DatabaseWriterBusy):
                 log.error("login_audit_unavailable", extra={"correlation_id": correlation})
-        # Only sign-in/refresh writes auth cookies: an older API response must never overwrite a rotated token.
+        # Only explicit session changes write auth cookies. An older read must never overwrite a rotated token.
         # Static app files (public code and styles, no data) may be kept but are revalidated on every load, so a
         # reload costs 304s instead of the whole bundle and a new release is still picked up at once.
         static = request.url.path.startswith("/assets/") and response.status_code < 400
@@ -454,7 +457,7 @@ def create_app(settings: Settings | None = None, engine=None):
             getattr(request.state, "session_authenticated", False)
             and request.url.path.startswith("/api/")
             and not request.url.path.startswith(
-                ("/api/account-links/", "/api/account/password")
+                ("/api/account-links/", "/api/account/password", "/api/me/context")
             )
         ):
             response.headers["Server-Timing"] = (
@@ -1113,6 +1116,31 @@ def create_app(settings: Settings | None = None, engine=None):
         response.delete_cookie(oidc_browser_cookie, path="/", secure=secure, httponly=True, samesite="lax")
         set_oidc_return(response, "")
         return response
+
+    @app.get("/api/me/context", response_model=s.SessionContexts)
+    def session_contexts(request: Request, response: Response):
+        from .services import session_context
+        with transaction(engine, snapshot=True) as db:
+            actor = actor_for(request, db)
+            response.headers[session_header] = actor.session_id
+            return session_context.choices(db, actor)
+
+    @app.post("/api/me/context", response_model=s.SessionContext)
+    def switch_session_context(request: Request, data: s.SessionContext, response: Response):
+        from .services import session_context
+        request.state.database.write_intent = True
+        with transaction(engine) as db:
+            actor = actor_for(request, db, write=True)
+            require(request.headers.getlist(session_header) == [actor.session_id],
+                    "SESSION_EXPIRED", "Your session has ended; sign in again", 401)
+            require(len(request.headers.getlist("x-csrf-token")) == 1,
+                    "CSRF_FAILED", "Refresh your session before saving", 403)
+        values = retry_write(engine, lambda db: session_context.switch(
+            db, actor, request.cookies[cookie_name], request.headers["x-csrf-token"], data, settings,
+            request.state.correlation_id), context={"route": "me.context"})
+        response.headers[session_header] = values["session_id"]
+        install_cookies(response, values)
+        return data
 
     @app.get("/api/me")
     def me(request: Request, response: Response):

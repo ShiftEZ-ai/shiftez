@@ -93,7 +93,8 @@ def test_foreign_organisation_person_binding_is_not_read(h):
         db.add(person); db.flush()
         pid = person.id
     identity(h, 'foreign_person', ['staff'], person=pid)
-    h.get('foreign_person', '/api/me/profile', status=404)
+    assert h.get('foreign_person', '/api/me')['person_id'] is None
+    assert h.get('foreign_person', '/api/me/profile', status=403)['error']['code'] == 'PERSON_REQUIRED'
 
 
 def test_self_profile_limit_is_explicit_instead_of_silently_truncating(h, facts, monkeypatch):

@@ -199,6 +199,10 @@ def test_no_read_tells_support_what_the_approval_leaves_out(tenants):  # noqa: F
         secrets += () if path in TITLE_READS else (PRIVATE["heading"],)
         told |= {secret for secret in secrets if secret in shown}
         reply = support.get(address, params=params)
+        if path == "/api/me/context":
+            assert (reply.status_code, reply.json()["error"]["code"]) == (403, "SUPPORT_READ_ONLY")
+            assert world.org2_ids["organisation_id"] not in reply.text
+            continue
         if reply.status_code != 200:
             problems.append(f"{path}: {reply.status_code} {reply.text[:120]}")
         problems += [f"{path} tells support {secret}" for secret in secrets if secret in text_body(reply)]

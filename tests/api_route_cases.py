@@ -46,6 +46,11 @@ def _(h, method, path):
     return Send('staff')
 
 
+@route('POST /api/me/context')
+def _(h, method, path):
+    return Send('coordinator', {key: h.seed[key] for key in ('organisation_id', 'department_id')})
+
+
 @route('POST /api/account/password')
 def _(h, method, path):
     from .test_accounts import PASSWORD, accepted, sign_in

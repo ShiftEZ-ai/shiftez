@@ -92,6 +92,9 @@ def test_valid_write_is_refused_for_everyone_else_then_accepted(prepared, key):
     def send(client, value, csrf):
         body, params, data = value['body'], value['params'], value['data']
         sent = {**case.options, **({'data': data} if data else {}), **({'json': body} if body is not None else {})}
+        if template == '/api/me/context':
+            proof = client.head('/auth/session', headers=headers(world, client))
+            sent['headers'] = {'X-Session-Id': proof.headers.get('x-session-id', '')}
         return client.request(method, template.format_map(value['path']), params=params,
                               **{**sent, 'headers': {**headers(world, client, csrf), **sent.get('headers', {})}})
 

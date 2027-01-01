@@ -21,18 +21,22 @@ def current(db, settings):
     return s.AuthSettings.model_validate(row.data) if row else s.AuthSettings()
 
 
-def local_password_admin(db, identity, settings=None, *, password_verified=False, unknown_store_counts=False):
+def local_password_admin(db, identity, settings=None, *, password_verified=False, unknown_store_counts=False,
+                         department_id=None):
     identity_id = identity.id if identity else ""
     # Before a password is verified (e.g. /auth/identify), known and unknown names do the same queries and the same
     # users-file read, so neither the answer time nor the query trail reveals whether an account exists. Only after a
     # verified password may the file read be skipped (it then reveals nothing new). An unreadable store proves no
     # credential, so it counts as unusable; only protect_break_glass for disable and role revocation counts an
     # accepted account instead.
-    grants = db.execute(select(m.RoleBinding.starts_on, m.RoleBinding.ends_on, m.Organisation.timezone)
-                        .join(m.Department, m.Department.id == m.RoleBinding.department_id)
-                        .join(m.Organisation, m.Organisation.id == m.Department.organisation_id)
-                        .where(m.RoleBinding.identity_id == identity_id, m.RoleBinding.role == "admin",
-                               m.RoleBinding.revoked.is_(False))).all()
+    query = (select(m.RoleBinding.starts_on, m.RoleBinding.ends_on, m.Organisation.timezone)
+             .join(m.Department, m.Department.id == m.RoleBinding.department_id)
+             .join(m.Organisation, m.Organisation.id == m.Department.organisation_id)
+             .where(m.RoleBinding.identity_id == identity_id, m.RoleBinding.role == "admin",
+                    m.RoleBinding.revoked.is_(False)))
+    if department_id is not None:
+        query = query.where(m.RoleBinding.department_id == department_id)
+    grants = db.execute(query).all()
     account = db.scalar(select(m.Account).where(m.Account.identity_id == identity_id))
     usable = False
     if settings is not None and not password_verified:
@@ -53,12 +57,13 @@ def local_password_admin(db, identity, settings=None, *, password_verified=False
     return bool(settings.environment != "production" and identity.issuer == "local-development" and identity.password_hash)
 
 
-def password_eligible(db, identity, settings, *, password_verified=False):
+def password_eligible(db, identity, settings, *, password_verified=False, department_id=None):
     config = current(db, settings)
     if identity is None:
         return False
     if config.mode == "password_only" or local_password_admin(db, identity, settings,
-                                                              password_verified=password_verified):
+                                                              password_verified=password_verified,
+                                                              department_id=department_id):
         return True
     return config.mode == "both" and not any(v.identity_id == identity.id for v in config.institutional_bindings)
 

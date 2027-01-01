@@ -370,6 +370,31 @@ def worker_serves_each_organisation(h, first, second):
     assert set(switched_off_jobs(h.worker_engine)) == {ids[kind, second["id"]] for kind in ("validation", "generation")}
 
 
+def session_change_reads_only_the_new_organisations_rotas(h, first, second):
+    """Keep the same identity and browser over two requests with forced policies and a warm workspace cache."""
+    client = h.client("coordinator")
+    path = "/api/me/context"
+    before = client.get(path)
+    assert {row["id"] for row in before.json()["organisations"]} == {first["id"]}
+    original = client.get("/api/workspaces")
+    assert first["published"] in original.text and second["published"] not in original.text
+    with transaction(h.owner, write=True) as db:
+        department = db.scalar(text("SELECT id FROM departments WHERE organisation_id = :org"), {"org": second["id"]})
+        db.add(m.RoleBinding(identity_id=h.seed["identities"]["coordinator"], department_id=department,
+                             role="coordinator", starts_on=date(2020, 1, 1)))
+    target = {"organisation_id": second["id"], "department_id": department}
+    assert {row["id"] for row in client.get(path).json()["organisations"]} == {first["id"], second["id"]}
+    reply = client.post(path, json=target, headers={"X-Session-Id": before.headers["x-session-id"]})
+    assert reply.status_code == 200 and reply.json() == target
+    changed = client.get("/api/workspaces", headers={"X-Session-Id": reply.headers["x-session-id"],
+                                                     "If-None-Match": original.headers["etag"]})
+    assert changed.status_code == 200 and second["published"] in changed.text
+    assert first["published"] not in changed.text and first["draft"] not in changed.text
+    with transaction(h.app.state.engine) as db:
+        assert db.scalar(text("SELECT current_setting('rota.organisation_id', true)")) in (None, "")
+        assert visible(db, first)["workspaces"] == visible(db, second)["workspaces"] == 0
+
+
 @pytest.mark.postgres
 def test_published_rotas_under_row_security_with_production_shaped_roles(owned):
     # One two-organisation setup serves every check; each check names what it proves.
@@ -381,3 +406,4 @@ def test_published_rotas_under_row_security_with_production_shaped_roles(owned):
     calendar_feed_reads_its_own_organisations_published_rota(h, first, second)
     agent_tool_reads_its_own_organisations_published_rota(h, first, second)
     worker_serves_each_organisation(h, first, second)
+    session_change_reads_only_the_new_organisations_rotas(h, first, second)

@@ -17,6 +17,7 @@ class JobUsage:
     estimated_seconds: float | None = None
     receipt_id: str | None = None
     recorded_at: datetime | None = None
+    ai_call_reservations: int = 0
 
 
 DURATIONS = ("queue_seconds", "preparation_seconds", "search_seconds")
@@ -51,7 +52,7 @@ class UsageTotals:
     """Accumulate one canonical receipt per job, keeping only aggregate state."""
 
     def __init__(self):
-        self.jobs = self.retries = 0
+        self.jobs = self.retries = self.ai_call_reservations = 0
         self.by_kind_status: dict[str, dict[str, int]] = {}
         self.measured = {name: _Seconds() for name in DURATIONS}
         self.estimated = {name: _Seconds() for name in DURATIONS}
@@ -59,6 +60,7 @@ class UsageTotals:
     def add(self, job: JobUsage) -> None:
         self.jobs += 1
         self.retries += max(0, job.attempts - 1)
+        self.ai_call_reservations += job.ai_call_reservations
         by_status = self.by_kind_status.setdefault(job.kind, {})
         by_status[job.status] = by_status.get(job.status, 0) + 1
         estimate = measured_seconds(job.estimated_seconds)
@@ -78,7 +80,10 @@ class UsageTotals:
                 "missing": self.jobs - measured.count - estimated.count,
                 "total": measured.value(), "estimated_total": estimated.value(),
             }
-        return {"jobs": self.jobs, "by_kind_status": self.by_kind_status, "retries": self.retries, **durations}
+        # Neither measured durations nor call reservations establish a verified resource rate.
+        return {"jobs": self.jobs, "by_kind_status": self.by_kind_status, "retries": self.retries,
+                "ai_call_reservations": self.ai_call_reservations,
+                "rate_status": "unavailable", "estimated_cost": None, **durations}
 
 
 def _prefer(candidate: JobUsage, current: JobUsage) -> bool:

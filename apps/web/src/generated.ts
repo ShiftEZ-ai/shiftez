@@ -4632,6 +4632,9 @@ export type OrganisationUsage = {
   "jobs": number;
   "by_kind_status": Record<string, Record<string, number>>;
   "retries": number;
+  "ai_call_reservations": number;
+  "rate_status": "unavailable";
+  "estimated_cost": null;
   "queue_seconds": UsageMetric;
   "preparation_seconds": UsageMetric;
   "search_seconds": UsageMetric;
@@ -9325,6 +9328,9 @@ export type UsageSummary = {
   "jobs": number;
   "by_kind_status": Record<string, Record<string, number>>;
   "retries": number;
+  "ai_call_reservations": number;
+  "rate_status": "unavailable";
+  "estimated_cost": null;
   "queue_seconds": UsageMetric;
   "preparation_seconds": UsageMetric;
   "search_seconds": UsageMetric;

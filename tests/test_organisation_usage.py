@@ -180,10 +180,15 @@ def test_usage_pages_and_quotas_separate_job_kinds(h, monkeypatch):
         db.add(profile)
         db.flush()
         for error in (None, "ENTITLEMENT_QUOTA_EXCEEDED"):
-            db.add(m.ScoreCheckExtractionJob(department_id=department, requested_by=admin, profile_id=profile.id,
-                                             kind="test", state="failed" if error else "completed", error_code=error,
-                                             created_at=now + timedelta(seconds=1), started_at=now + timedelta(seconds=6),
-                                             result={"note": SECRET}))
+            reading = m.ScoreCheckExtractionJob(department_id=department, requested_by=admin, profile_id=profile.id,
+                                                kind="test", state="failed" if error else "completed", error_code=error,
+                                                created_at=now + timedelta(seconds=1), started_at=now + timedelta(seconds=6),
+                                                result={"note": SECRET, "rate": 1, "estimated_cost": 0})
+            db.add(reading)
+            db.flush()
+            for attempt, result in enumerate(("error",) if error else ("invalid", "valid"), 1):
+                db.add(m.AiCall(department_id=department, job_id=reading.id, actor_id=admin, profile_id=profile.id,
+                                kind=reading.kind, model=SECRET, attempt=attempt, result=result))
         used = {kind: admit_job(db, org, kind, when=now).used for kind in ("generation", "validation", "score_check")}
     page = h.get("billing", "/api/billing/usage?limit=1&offset=1")
     assert page["pagination"] == {"limit": 1, "offset": 1, "total": 3, "has_more": True}
@@ -194,6 +199,11 @@ def test_usage_pages_and_quotas_separate_job_kinds(h, monkeypatch):
     assert last["queue_seconds"]["total"] == 5 and page["queue_seconds"]["total"] is None
     totals = page["period_totals"]
     assert totals == last["period_totals"]
+    assert page["ai_call_reservations"] == 0
+    assert last["ai_call_reservations"] == totals["ai_call_reservations"] == 2
+    assert last["retries"] == totals["retries"] == 0 and used["score_check"] == 1
+    for summary in (page, last, totals):
+        assert summary["rate_status"] == "unavailable" and summary["estimated_cost"] is None
     assert totals["by_kind_status"] == {"generation": {"succeeded": 1}, "validation": {"succeeded": 1},
                                         "score_check": {"completed": 1}}
     assert {kind: sum(counts.values()) for kind, counts in totals["by_kind_status"].items()} == used
@@ -202,3 +212,39 @@ def test_usage_pages_and_quotas_separate_job_kinds(h, monkeypatch):
     assert SECRET not in json.dumps([page, last])
     assert h.get("billing", "/api/billing/usage?from=2026-01-01&to=2025-12-31",
                  status=422)["error"]["code"] == "USAGE_PERIOD_INVALID"
+
+
+def test_reservations_belong_to_the_reading_and_its_department(tenants):
+    h, owner, other, sibling = tenants
+    admin = h.seed["identities"]["admin"]
+    department = h.seed["department_id"]
+    with transaction(owner, write=True) as db:
+        for index, (dept, actor, state) in enumerate((
+            (department, admin, "queued"), (sibling["id"], admin, "running"),
+            (other["department_id"], other["identities"]["b_admin"], "running"),
+        )):
+            profile = m.AiProviderProfile(department_id=dept, created_by=actor, kind="openai_chat",
+                                          name=SECRET, model=SECRET, base_url="https://example.invalid")
+            db.add(profile)
+            db.flush()
+            job = m.ScoreCheckExtractionJob(department_id=dept, requested_by=actor, profile_id=profile.id,
+                                             kind="test", state=state, created_at=CREATED + timedelta(seconds=index))
+            db.add(job)
+            db.flush()
+            if state == "queued":
+                # An unrelated department's reservation with the same job ID must not count.
+                db.add(m.AiCall(department_id=sibling["id"], job_id=job.id, actor_id=actor,
+                                kind=job.kind, model=SECRET, result="pending"))
+            else:
+                db.add(m.AiCall(department_id=dept, job_id=job.id, actor_id=actor, profile_id=profile.id,
+                                kind=job.kind, model=SECRET, result="pending"))
+
+    path = "/api/billing/usage?from=2026-10-01&limit=1"
+    pages = [h.get("billing", f"{path}&offset={offset}") for offset in range(3)]
+    assert [page["ai_call_reservations"] for page in pages] == [0, 1, 0]
+    for page in pages:
+        totals = page["period_totals"]
+        assert totals["jobs"] == 2 and totals["ai_call_reservations"] == 1 and totals["retries"] == 0
+        assert page["rate_status"] == "unavailable" and page["estimated_cost"] is None
+    assert SECRET not in json.dumps(pages)
+    assert h.get("staff", path, status=403)["error"]["code"] == "FORBIDDEN"

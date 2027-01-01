@@ -1031,13 +1031,15 @@ def stopping(db, workspace, check, *, own_shifts=None, publication=None, actor=N
 
 
 def public_changes(row, validation=None, *, db=None, actor=None, cache=None):
+    from packages.domain.coverage import coverage_sessions
     from packages.domain.quotas import global_quota_error
-    from packages.domain.rota_summary import rota_summary
+    from packages.domain.rota_summary import normalized_check
     validation = validation or {}
     if db is not None and actor is not None and validation:
         from .finding_privacy import redact_validation
         validation = redact_validation(db, actor, validation, cache=cache)
-    places = {r['shift_id']: r['places_open'] for r in rota_summary(validation)['sessions']} if validation else {}
+    totals = coverage_sessions(normalized_check(validation)) if validation else ()
+    places = {r['shift_id']: r['places_open'] for r in totals}
     quota_report = validation.get('quota_report') or {}
     scope_errors = ([f for f in validation.get('change_findings', []) if global_quota_error(f)]
                     if quota_report.get('context_complete') is False else [])

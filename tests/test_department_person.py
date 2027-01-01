@@ -91,6 +91,14 @@ def _lookup_work(db, query, expected):
     return len(steps) * 10
 
 
+def _assert_unrelated_roles_do_not_double_work(h, db, query, expected):
+    before = _lookup_work(db, query, expected)
+    db.add_all(_binding(h.seed['identities']['staff'], h.seed['department_id']) for _ in range(128))
+    db.flush()
+    after = _lookup_work(db, query, expected)
+    assert 0 < after < 2 * before, (before, after)
+
+
 @pytest.mark.parametrize('department_counts', [False, True])
 def test_unrelated_role_history_does_not_multiply_people_lookup_work(h, department_counts):
     here, org = h.seed['department_id'], h.seed['organisation_id']
@@ -111,11 +119,21 @@ def test_unrelated_role_history_does_not_multiply_people_lookup_work(h, departme
             expected = set(h.seed['people'])
         # Hold the candidates fixed. Doubling the work would indicate that unrelated
         # department history is being revisited for each person without links.
-        before = _lookup_work(db, query, expected)
-        db.add_all(_binding(h.seed['identities']['staff'], here) for _ in range(128))
+        _assert_unrelated_roles_do_not_double_work(h, db, query, expected)
+
+
+def test_point_lookup_via_role_ignores_unrelated_department_roles(h):
+    here, org = h.seed['department_id'], h.seed['organisation_id']
+    person, identity = m.uid(), m.uid()
+    with transaction(h.app.state.engine, write=True) as db:
+        db.add(m.Person(id=person, organisation_id=org, display_name='Example'))
         db.flush()
-        after = _lookup_work(db, query, expected)
-        assert 0 < after < 2 * before, (before, after)
+        db.add(m.Identity(id=identity, issuer='test', subject=identity, person_id=person, display_name='Account'))
+        db.flush()
+        db.add(_binding(identity, here))
+        db.flush()
+        query = select(m.Person.id).where(m.Person.id == person, department_person(org, here))
+        _assert_unrelated_roles_do_not_double_work(h, db, query, {person})
 
 
 def test_role_on_another_identity_avoids_sibling_session_history(h):

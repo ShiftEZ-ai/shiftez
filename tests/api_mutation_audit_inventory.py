@@ -95,7 +95,7 @@ _NON_BUSINESS = (
            "/api/workspaces/{workspace_id}/adjustment-effect", "/api/policies/{policy_id}/review",
            "/api/policies/{policy_id}/relax", "/api/policies/{policy_id}/promote-adjustment",
            "/api/tags/{tag_id}/preview", "/api/series/preview", "/api/organisation/policy-blueprints/{blueprint_id}/preview-adopt",
-           "/api/system/monitor-events", "/api/commands/preview", "/api/account-onboarding/preview",
+           "/api/system/monitor-events", "/api/telemetry/rum", "/api/commands/preview", "/api/account-onboarding/preview",
            "/api/bulk/resolve", "/api/bulk/leave-file", "/api/bulk/leave-file/check",
            "/api/conditions/resolve-operand", "/api/conditions/resolve-operands",
            "/api/conditions/parse-date", "/api/bulk/rows", "/mcp"),
@@ -117,6 +117,8 @@ def _reason(key: RouteKey) -> str:
         return _NON_BUSINESS_REASON["auth"]
     if path == "/api/system/monitor-events":
         return _NON_BUSINESS_REASON["monitor"]
+    if path == "/api/telemetry/rum":
+        return "Browser telemetry only updates rate limits and logs measurements for the caller's organisation."
     if path == "/api/events":
         return ("The SSE stream acquires, renews, and releases per-identity protocol "
                 "leases; it does not mutate tenant business data.")

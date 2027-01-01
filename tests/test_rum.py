@@ -12,6 +12,8 @@ from apps.api.logging_setup import JsonFormatter
 from packages.contracts.schemas import RUM_LIMITS, RumMetric, RumSample
 from packages.web_assets import available_bundle_version
 from tests.clock_support import freeze_clock
+from tests.test_organisation_isolation import OTHER, tenants  # noqa: F401
+from tests.test_postgres_roles import runtime  # noqa: F401
 from tests.test_session_hardening import expiry, session_of, shift_session
 
 URL = "/api/telemetry/rum"
@@ -56,8 +58,23 @@ def test_only_authenticated_bounded_samples_reach_logs(h, caplog):
     row, = [json.loads(line) for line in rows if json.loads(line)["message"] == "rum_sample"]
     assert row["build"] == available_bundle_version()
     assert row["metrics"] == [LCP] and row["sample_rate"] == 10
-    assert row["organisation_id"] and row["correlation_id"] == reply.headers["X-Correlation-ID"]
+    assert row["organisation_id"] == h.seed["organisation_id"]
+    assert row["correlation_id"] == reply.headers["X-Correlation-ID"]
     assert not {"identity_id", "session_id", "department_id", "display_name"} & row.keys()
+
+
+def test_rum_uses_only_the_authenticated_organisation(tenants, caplog):
+    h, _, other, _ = tenants
+    here, there = h.seed["organisation_id"], other["organisation_id"]
+    assert here != there
+    with caplog.at_level(logging.INFO, logger="rota.api.rum"):
+        staff = h.client("staff")
+        assert staff.post(URL, json={**SAMPLE, "organisation_id": there}).status_code == 422
+        replies = [client.post(URL, json=SAMPLE) for client in (staff, h.client(OTHER + "staff"))]
+    assert [reply.status_code for reply in replies] == [200, 200]
+    assert [(row.correlation_id, row.organisation_id) for row in caplog.records if row.msg == "rum_sample"] == [
+        (reply.headers["X-Correlation-ID"], organisation) for reply, organisation in zip(replies, (here, there), strict=True)
+    ]
 
 
 def test_shared_limit_is_per_authenticated_identity(h, monkeypatch):

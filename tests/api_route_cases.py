@@ -41,6 +41,11 @@ def _(h, method, path):
     return Send('staff', {'ui': 'auto'})
 
 
+@route('POST /api/telemetry/rum')
+def _(h, method, path):
+    return Send('staff', {'metrics': [{'name': 'lcp', 'value': 1250, 'route': 'home'}]})
+
+
 @route('HEAD /auth/session', 'POST /auth/refresh', 'POST /auth/logout')
 def _(h, method, path):
     return Send('staff')

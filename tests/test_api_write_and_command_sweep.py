@@ -242,6 +242,7 @@ WRITE_ROUTE_EXPECTATIONS: dict[tuple[str, str], WriteRouteSpec] = {
     ("POST", "/api/support-access/leave"): WriteRouteSpec(ALL, csrf=True, mutates=True),
     ("PUT", "/api/system/monitor-integration"): WriteRouteSpec(OPERATOR, csrf=True, mutates=True),
     ("POST", "/api/tags/{tag_id}/preview"): WriteRouteSpec(COORD, csrf=False, mutates=False),
+    ("POST", "/api/telemetry/rum"): WriteRouteSpec(ALL - {"billing"}, csrf=True, mutates=False),
     ("POST", "/api/time/resolve"): WriteRouteSpec(ALL - {"billing"}, csrf=True, mutates=False),
     ("POST", "/api/timeline/preview"): WriteRouteSpec(roles("staff", "coordinator", "programme_lead"), csrf=True, mutates=False),
     ("POST", "/api/workspaces/{workspace_id}/adjustment-effect"): WriteRouteSpec(COORD, csrf=True, mutates=False),

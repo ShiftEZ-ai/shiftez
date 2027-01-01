@@ -16,7 +16,7 @@ import {turnaroundNode} from './agenda.js';
 import type {DutyTurnaround,ReviewStep,ReviewRouteInput,ReviewDelegationInput,SelfApprovalInput} from './generated.js';
 import {mayDecide} from './independence.js';
 import {DEPARTMENT_MEMBER_ROLES,SWAP_LIMITS,SWAP_KINDS,MAX_APPROVALS_REQUIRED} from './generated.js';
-import {APPROVER_ROLE,PROGRAMME_LEAD_ROLE,decidesStep,notDecider} from './review_facts.js';
+import {APPROVER_ROLE,PROGRAMME_LEAD_ROLE,decidesStep,notDecider,notifyReview} from './review_facts.js';
 import {assignmentLabel,declineSwap,swapChoices,swapOptions,type SwapOptions} from './swap_actions.js';
 export {swapDeclinedBy,notDecider,decidesStep} from './review_facts.js';
 export {swapActions,swapNext,swapOptions,type SwapHistoryEvent,type SwapOptions} from './swap_actions.js';
@@ -390,7 +390,8 @@ export function approvalDialog(ctx:Context,data:WorkspaceData,summary:(form:HTML
         const result=await command('workspace.approve',{...decided?.payload(),...(self?{reason:reason.input.value}:{note:reason.input.value.trim()||null}),delegation_id:delegation.input.value==='self'||!delegation.input.value?null:delegation.input.value},w.id,w.revision);
         // An approved swap amendment may publish itself (Configuration › Swaps); otherwise publishing is a separate step.
         // Said before the page reads again (SW3-B-03): the approval is saved whatever that read does.
-        notify(result.publication_id?'Approved · the swap is published':result.workspace.status==='approved'?'Approved · ready to publish':result.workspace.status==='draft'?'Returned to the coordinator with your decisions':'Review step saved · another review is required');
+        if(result.approval_warning)notifyReview(result.approval_warning,'Review step saved.');
+        else notify(result.publication_id?'Approved · the swap is published':result.workspace.status==='approved'?'Approved · ready to publish':result.workspace.status==='draft'?'Returned to the coordinator with your decisions':'Review step saved · another review is required');
         await ctx.refresh();};
     },noun);
 }

@@ -1708,6 +1708,7 @@ def on_reviewed(db, actor, workspace, reason, *, fresh=False):
         pending = next((step for step in (workspace.review_snapshot or {}).get('steps', ())
                         if sum(decision.step_key == step['key'] for decision in decisions) < step['approvals_required']), None)
         if pending is not None:
+            warning = reviews.review_approver_warning(db, workspace, actor=actor, fresh=fresh, decisions_so_far=decisions)
             action = 'submitted' if not decisions else 'step'
             if not fresh:
                 active = db.scalar(select(m.Outbox).where(
@@ -1719,7 +1720,7 @@ def on_reviewed(db, actor, workspace, reason, *, fresh=False):
                     or_(m.Outbox.payload["decision_count"].as_integer().is_(None),
                         m.Outbox.payload["decision_count"].as_integer() == len(decisions))))
                 if active is not None:
-                    return
+                    return warning
             # A different step, or a newly restored/resubmitted review, replaces
             # the old queued notice before opening the current seat.
             supersede_outbox(db, actor, [], prefixes=(f'review:{workspace.id}:',),
@@ -1728,6 +1729,12 @@ def on_reviewed(db, actor, workspace, reason, *, fresh=False):
             outbox(db, actor, key, 'review',
                    {'workspace_id': workspace.id, 'action': action, 'step_key': pending['key'],
                     'content_revision': workspace.content_revision, 'decision_count': len(decisions)})
+            if warning:
+                outbox(db, actor, key + ':blocked', 'review',
+                       {'workspace_id': workspace.id, 'action': 'no_eligible_approver',
+                        'blocked_step': warning['step_key'], 'role': warning['role'],
+                        'content_revision': workspace.content_revision, 'decision_count': len(decisions)})
+            return warning
 
 
 

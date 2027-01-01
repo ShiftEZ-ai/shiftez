@@ -4,7 +4,7 @@ from sqlalchemy import select
 from packages.contracts import schemas as s
 from packages.domain.time import aware
 from apps.api import models as m
-from apps.api.auth import Actor, current_roles, department_roles, require_role
+from apps.api.auth import Actor, current_roles, department_roles, effective_roles, require_role
 from apps.api.errors import Problem, require
 from apps.api.serialization import record
 from apps.api.snapshots import fingerprints, snapshot_hash
@@ -440,23 +440,7 @@ def progress(db, workspace, *, stale_inputs=None, _meta=None):
     all_decisions = decisions(db, workspace)
     if _meta is not None:
         _meta['decisions'] = all_decisions
-    started = aware(workspace.submitted_at) if workspace.submitted_at else m.now()
-    steps = []
-    pending = None
-    for step in snap["steps"]:
-        approvals = [a for a in all_decisions if a.step_key == step["key"]]
-        complete = len(approvals) >= step["approvals_required"]
-        due = started + timedelta(hours=step["deadline_hours"])
-        ready = pending is None
-        item = {**step, "approved_count": len(approvals), "complete": complete,
-                "due_at": due.isoformat() if ready else None,
-                "escalated": ready and not complete and m.now() >= due and bool(step["escalation_role"]),
-                "reviewers": [record(a) for a in approvals]}
-        steps.append(item)
-        if not complete and pending is None:
-            pending = item
-        if complete:
-            started = max(aware(a.created_at) for a in approvals)
+    steps, pending = _step_progress(workspace, all_decisions)
     # ME-25: what the coordinator wrote when submitting, for the approver (one indexed read; the empty default note
     # "Routine update" is not a note).
     if _meta is not None and workspace.status == 'submitted':
@@ -475,6 +459,28 @@ def progress(db, workspace, *, stale_inputs=None, _meta=None):
                       "at": aware(sent.created_at).isoformat()} if sent else None
     return {"route": snap, "steps": steps, "pending_step": pending, "complete": pending is None, "submission": submission,
             "stale_inputs": stale_inputs}
+
+
+def _step_progress(workspace, all_decisions):
+    snap = workspace.review_snapshot
+    started = aware(workspace.submitted_at) if workspace.submitted_at else m.now()
+    steps = []
+    pending = None
+    for step in snap["steps"]:
+        approvals = [a for a in all_decisions if a.step_key == step["key"]]
+        complete = len(approvals) >= step["approvals_required"]
+        due = started + timedelta(hours=step["deadline_hours"])
+        ready = pending is None
+        item = {**step, "approved_count": len(approvals), "complete": complete,
+                "due_at": due.isoformat() if ready else None,
+                "escalated": ready and not complete and m.now() >= due and bool(step["escalation_role"]),
+                "reviewers": [record(a) for a in approvals]}
+        steps.append(item)
+        if not complete and pending is None:
+            pending = item
+        if complete:
+            started = max(aware(a.created_at) for a in approvals)
+    return steps, pending
 
 
 def delegation_command(db, actor, command):
@@ -872,3 +878,117 @@ def viewer_progress(db, actor, workspace, *, stale_inputs=None, context=None):
     value = progress(db, workspace, stale_inputs=stale_inputs, _meta=meta)
     merged = {**meta, **(context or {})} if meta else context
     return {**value, **decision_access(db, actor, workspace, value, context=merged)}
+
+
+def _first_short_step(options):
+    """Fill earlier seats first, moving dual-role reviewers when another person can take their seat."""
+    assigned = {}
+
+    def fill(index, seen):
+        for key in options[index][1]:
+            if key in seen:
+                continue
+            seen.add(key)
+            if key not in assigned or fill(assigned[key], seen):
+                assigned[key] = index
+                return True
+        return False
+
+    for index, (step, eligible) in enumerate(options):
+        if not fill(index, set()):
+            return step, bool(eligible), set(assigned)
+    return None
+
+
+def _review_sign_ins(ids, *extra):
+    # As in access.live_role_holder, pending invitations cannot act yet.
+    pending = select(m.Account.id).where(
+        m.Account.identity_id == m.Identity.id, m.Account.accepted_at.is_(None)).exists()
+    return select(m.Identity.id, m.Identity.person_id, *extra).where(
+        m.Identity.id.in_(ids), m.Identity.disabled.is_(False), ~pending)
+
+
+def _suggest_reviewers(db, actor, held, excluded, role):
+    from .access import department_identities
+
+    # Only active department members who can appear in the grant picker. Do not
+    # send an account directory or persist staff names with the command.
+    candidates = [iid for iid, roles in held.items() if roles - s.EXPLICIT_ROLES
+                  and role not in effective_roles(roles)]
+    rows = db.execute(_review_sign_ins(candidates, m.Identity.display_name).where(
+        department_identities(actor)).order_by(m.Identity.display_name, m.Identity.id))
+    names = []
+    for iid, person, name in rows:
+        key = 'person:' + person if person else 'identity:' + iid
+        if key not in excluded:
+            names.append(name)
+            excluded.add(key)
+            if len(names) == 3:
+                break
+    if not names:
+        return None
+    return "Possible choices include " + ", ".join(names) + "."
+
+
+def review_approver_warning(db, workspace, *, actor=None, fresh=False, decisions_so_far=None):
+    """Find the first step for which the remaining reviewers cannot cover all seats."""
+    if (workspace.status != "submitted" or workspace.archived_at is not None
+            or not workspace.review_snapshot):
+        return None
+    if decisions_so_far is None:
+        decisions_so_far = decisions(db, workspace)
+    steps, pending = _step_progress(workspace, decisions_so_far)
+    if not pending:
+        return None
+    held = department_roles(db, workspace.department_id, effective=False)
+    roles = {iid: effective_roles(grants) for iid, grants in held.items()}
+    reviewers = db.execute(_review_sign_ins([iid for iid, grants in roles.items() if grants & REVIEW_ROLES])).all()
+    department = db.get(m.Department, workspace.department_id)
+    keys = {iid: 'person:' + person if person else 'identity:' + iid for iid, person in reviewers}
+    # A delegation always consumes the represented reviewer's seat. That reviewer
+    # must be active, independent and able to decide directly. Counting delegates
+    # as extra capacity would let one authority appear to fill multiple seats.
+    context = {'identity_keys': keys, 'decisions': decisions_so_far, 'delegations': (),
+               'permissions': independence.active_permissions(db, department.id), 'now': m.now()}
+    # The submit audit event is written after the command builds its reply.
+    involved = contributors(db, workspace, context=context)
+    if fresh:
+        involved.add(key_of(db, actor.identity_id, context))
+    context['contributors'] = involved
+    try:
+        if not fresh:
+            assert_route_current(db, workspace, context=context)
+        context['route_checked'] = True
+        context['used'] = validate_existing(db, workspace, context=context, now=context['now'])
+    except Problem:
+        # Invalidated approvals need a new submission, not another role grant.
+        return None
+    parties = _swap_party_keys(db, workspace, context)
+    options = []
+    for step in steps:
+        if step['complete']:
+            continue
+        eligible = set()
+        for iid, person in reviewers:
+            reviewer = Actor(iid, department.id, department.organisation_id, "", roles[iid], person, "")
+            access = decision_access(db, reviewer, workspace, {'pending_step': step}, context={
+                **context, 'held': held[iid], 'identity_keys': {iid: keys[iid]}})
+            if access['can_decide_as_self']:
+                eligible.add(keys[iid])
+        options.extend([(step, sorted(eligible))] * (step['approvals_required'] - step['approved_count']))
+    shortage = _first_short_step(options)
+    if shortage is None:
+        return None
+    step, some_eligible, assigned = shortage
+    role = step['role']
+    is_next = step is pending
+    which = "the next approval step" if is_next else "a later approval step"
+    problem = "Too few people can complete" if some_eligible else "Nobody can take"
+    message = (f"{problem} {which} ({step['label']}) right now. "
+               f"An administrator can give another person the {s.ROLE_LABELS[role]} role.")
+    suggestion = None
+    if actor and actor.department_id == department.id and actor.permits(*s.PERMISSIONS["planning.draft"]):
+        excluded = parties | involved | context['used'] | assigned
+        suggestion = _suggest_reviewers(db, actor, held, excluded, role)
+    return s.ApprovalWarning(code="NO_ELIGIBLE_APPROVER", step_key=step['key'], role=role,
+                             is_next_step=is_next, message=message, suggestion=suggestion).model_dump(exclude_none=True)

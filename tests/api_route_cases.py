@@ -148,14 +148,24 @@ def _(h, method, path):
 @route('POST /api/organisation/closure', 'POST /api/organisation/closure/cancel',
        'POST /api/organisation/closure/export')
 def _(h, method, path):
+    from datetime import timedelta
+
+    from apps.api.services import organisation_closure
     from .conftest import grant_branding_editor
+
     grant_branding_editor(h)
-    body = {'confirmation': True, 'reason': REASON}
+    # Exercise the successful writes and all refusals with synthetic rollout readiness.
+    # Cancellation must also work with the real, disabled writer.
+    patches = ((organisation_closure, '_writers_ready', lambda: True),)
     if path.endswith('/closure'):
-        return Send('admin', body)
-    created = h.client('admin').post('/api/organisation/closure', json=body)
-    assert created.status_code == 200, created.text
-    return Send('admin')
+        return Send('admin', {'confirmation': True, 'reason': REASON}, patches=patches)
+    org = h.seed['organisation_id']
+    with transaction(h.app.state.engine, write=True) as db:
+        bind_organisation(db, org)
+        db.add(m.OrganisationClosure(organisation_id=org, requested_by=h.seed['identities']['admin'],
+                                     reason=REASON, purge_at=m.now() + timedelta(days=1),
+                                     retention_until=m.now() + timedelta(days=2)))
+    return Send('admin', patches=patches if path.endswith('/export') else ())
 
 
 @route('POST /api/organisation/compliance-floors/{floor_id}/activate',

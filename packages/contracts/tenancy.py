@@ -95,6 +95,7 @@ class Table:
     logical_key: bool = False
     # Export artifacts never contain credential material, even when the owning row is otherwise exportable.
     secret_columns: tuple[str, ...] = ()
+    exclude_from_closure_export: bool = False
 
 
 DIRECT = Owner("organisation", scope="organisation_id")
@@ -181,7 +182,8 @@ TABLES = {
     "locations": Table(DEPARTMENT),
     "login_attempts": Table(platform("Sign-in throttling")),
     "mailbox_connections": Table(DEPARTMENT, secret_columns=("encrypted_refresh_token",)),
-    "mailbox_oauth_flows": Table(DEPARTMENT, secret_columns=("encrypted_verifier", "state_hash")),
+    "mailbox_oauth_flows": Table(DEPARTMENT, secret_columns=("encrypted_verifier", "state_hash"),
+                                 exclude_from_closure_export=True),
     "memberships": Table(DEPARTMENT),
     "mentorships": Table(DEPARTMENT, "assignment_type_ids service_ids"),
     "monitor_incidents": Table(DEPARTMENT, "raw_payload"),
@@ -448,7 +450,6 @@ CACHES = {
              platform("Worker turn among organisations")),
     "worker/unsent:_WAITING": scoped("outbox"),
     "worker/email_delivery:_ACCEPTED": scoped("outbox"),
-    "api/services/organisation_closure:_scan_position": platform("Worker turn among organisations"),
     "api/services/read_projection_warming:_last_warmed": platform("Worker turn among organisations"),
     **_names("api/db", "_live_relationship_options live_mentorship_clause", platform("Query structure")),
     "api/db:_quarantined": platform("Quarantined database connections"),

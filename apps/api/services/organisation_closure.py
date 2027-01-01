@@ -3,9 +3,7 @@ import base64
 import hashlib
 import json
 import sqlite3
-import time
 from datetime import timedelta
-from weakref import WeakKeyDictionary
 
 from sqlalchemy import delete, or_, select, text, tuple_
 from sqlalchemy.exc import DBAPIError, IntegrityError
@@ -22,7 +20,6 @@ from .organisation_settings import require_editor
 
 CLOSURE_DELETE_BATCH = 500
 _CLOSURE_EVIDENCE_TABLES = {'organisations', 'organisation_closures', 'organisation_closure_events', 'record_insertions'}
-_scan_position = WeakKeyDictionary()
 
 
 class PurgeIncomplete(RuntimeError):
@@ -43,13 +40,29 @@ def _closure(organisation_id):
     return select(m.OrganisationClosure).where(m.OrganisationClosure.organisation_id == organisation_id)
 
 
+def _writers_ready():
+    """A separate release must verify all writers and hold integrations before activation."""
+    return False
+
+
+def _exact_schema(db):
+    return list(db.scalars(text('SELECT version_num FROM alembic_version'))) == [supported_revision()]
+
+
+def _require_writer(db, actor):
+    require_editor(db, actor)
+    require(_writers_ready() is True and _exact_schema(db), 'CLOSURE_DISABLED',
+            'New organisation closures and exports are unavailable', 409)
+
+
 def status(db, actor):
+    require_editor(db, actor)
     row = db.scalar(_closure(actor.organisation_id))
     return _status(row) if row else None
 
 
 def request(db, actor, value, settings):
-    require_editor(db, actor)
+    _require_writer(db, actor)
     require(value.confirmation is True, 'CONFIRMATION_REQUIRED', 'Confirm organisation closure to continue', 409)
     existing = db.scalar(_closure(actor.organisation_id).with_for_update())
     if existing is not None and existing.state != 'cancelled':
@@ -140,8 +153,10 @@ def _export_value(value):
 def _snapshot(db, organisation_id, moment):
     tables = {}
     for table in _tenant_tables(db):
-        secret = TENANCY_TABLES[table.name].secret_columns
-        columns = [col for col in table.c if col.name not in secret and not _hold_metadata(col.name)]
+        policy = TENANCY_TABLES[table.name]
+        if policy.exclude_from_closure_export:
+            continue
+        columns = [col for col in table.c if col.name not in policy.secret_columns and not _hold_metadata(col.name)]
         query = select(*columns).where(_predicate(table, organisation_id)).order_by(*table.primary_key)
         records = [{k: _export_value(v) for k, v in row.items()} for row in db.execute(query).mappings()]
         if records:
@@ -153,7 +168,7 @@ def _snapshot(db, organisation_id, moment):
 
 
 def export(db, actor):
-    require_editor(db, actor)
+    _require_writer(db, actor)
     row = db.scalar(_closure(actor.organisation_id).with_for_update())
     require(row is not None and row.state in {'pending', 'blocked'}, 'CLOSURE_NOT_PENDING',
             'Schedule closure before requesting the final export', 409)
@@ -180,8 +195,7 @@ def _cleared(db, organisation_id, guard, *scope):
         return False
     bind_organisation(db, organisation_id)
     # Rolling compatibility is sufficient for normal traffic, never for erasure.
-    return (list(db.scalars(text('SELECT version_num FROM alembic_version'))) == [supported_revision()]
-            and guard(db, organisation_id, *scope) is True)
+    return _exact_schema(db) and guard(db, organisation_id, *scope) is True
 
 
 def _fence(db):
@@ -233,9 +247,10 @@ def _block(db, row, reason):
     return False
 
 
-def _purge_bound(engine, organisation_id, *, now, deadline=None):
+def purge_one(engine, *, organisation_id, now=None, deadline=None):
     if _hold_guard() is None:
         return False
+    now = now or m.now()
     bound = organisation_engine(engine, organisation_id)
     revision = None
     try:
@@ -308,38 +323,3 @@ def _expire_retained(engine, organisation_id, *, now, deadline=None):
         row.revision += 1
         _event(db, row, 'export_expired', retention_until=row.retention_until.isoformat())
         return True
-
-
-def purge_one(engine, *, organisation_id=None, now=None):
-    if organisation_id is None:
-        return purge_due(engine, now=now, one=True)
-    return _purge_bound(engine, organisation_id, now=now or m.now())
-
-
-def purge_due(engine, *, stop=None, now=None, one=False, limit=20, budget_seconds=2):
-    if _hold_guard() is None or limit <= 0 or budget_seconds <= 0 or (stop and stop.asked.is_set()):
-        return False
-    after, due = _scan_position.get(engine, (None, 0))
-    if not one and time.monotonic() < due:
-        return False
-    deadline, moment = time.monotonic() + budget_seconds, now or m.now()
-    query = select(m.Organisation.id).order_by(m.Organisation.id).limit(limit)
-    if after:
-        query = query.where(m.Organisation.id > after)
-    with transaction(engine, deadline=deadline) as db:
-        ids = list(db.scalars(query))
-    worked = False
-    for organisation_id in ids:
-        if time.monotonic() >= deadline or (stop and stop.asked.is_set()):
-            break
-        _scan_position[engine] = (organisation_id, 0)
-        if _purge_bound(engine, organisation_id, now=moment, deadline=deadline):
-            if one:
-                return True
-            worked = True
-        elif not one and time.monotonic() < deadline and not (stop and stop.asked.is_set()):
-            worked = _expire_retained(engine, organisation_id, now=moment, deadline=deadline) or worked
-    else:
-        if len(ids) < limit:
-            _scan_position[engine] = (None, time.monotonic() + 600)
-    return worked

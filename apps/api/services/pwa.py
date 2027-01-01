@@ -571,29 +571,34 @@ def alert_words(db, policy_value, detail, event_id, source, identity, note):
     return CATALOGUE[event_id]['label'], (date + ' · ' if date else '') + policy_value['generic_message']
 
 
+def notification_identity_ids(outbox_id):
+    """Reuse the indexed Inbox recipients without binding a parameter for every identity."""
+    return select(m.Notification.identity_id).where(m.Notification.outbox_id == outbox_id)
+
+
 def queue_for_event(db, event):
     value, policy_row = policy(db, event.department_id)
     if not value['push_enabled'] or not system(db)[0].enabled or not push_enabled_at_enqueue(db, event):
         return 0
-    notes = db.execute(select(m.Notification.id, m.Notification.identity_id).where(
-        m.Notification.outbox_id == event.id)).all()
+    recipient_ids = notification_identity_ids(event.id)
+    notes = db.execute(recipient_ids.with_only_columns(m.Notification.id, m.Notification.identity_id)).all()
     if not notes:
         return 0
     identities = {
         row.id: row for row in db.execute(select(
             m.Identity.id, m.Identity.person_id, m.Identity.disabled).where(
-                m.Identity.id.in_({n.identity_id for n in notes}))).all()
+                m.Identity.id.in_(recipient_ids))).all()
     }
     subs = db.execute(select(m.PushSubscriptionVersion.id, m.PushInstallation.identity_id).join(m.PushInstallation,
         m.PushInstallation.id == m.PushSubscriptionVersion.installation_id).join(m.PushEnrollment,
         m.PushEnrollment.installation_id == m.PushInstallation.id).where(
-            m.PushInstallation.identity_id.in_(identities), m.PushEnrollment.department_id == event.department_id,
+            m.PushInstallation.identity_id.in_(recipient_ids), m.PushEnrollment.department_id == event.department_id,
             m.PushInstallation.state == 'enabled', m.PushSubscriptionVersion.state == 'active')).all()
     if not subs:
         return 0
     prefs = {
         row.identity_id: row for row in db.execute(
-            _preference_query(event.department_id, identities).with_only_columns(
+            _preference_query(event.department_id, recipient_ids).with_only_columns(
                 m.NotificationPreferenceVersion.identity_id, m.NotificationPreferenceVersion.revision,
                 m.NotificationPreferenceVersion.definition)).all()
     }
@@ -604,7 +609,7 @@ def queue_for_event(db, event):
         indexed.setdefault(identity_id, []).append(sub_id)
     count, children, deliveries = 0, [], []
     from apps.api.auth import roles_of
-    roles = roles_of(db, event.department_id, identities)
+    roles = roles_of(db, event.department_id, recipient_ids)
     expires = aware(event.created_at) + timedelta(seconds=value['delivery']['ttl_seconds'])
     if event.kind in TIMED_DUTY_UNCONFIRMED:
         expires = min(expires, aware(event.payload['duty_start']))

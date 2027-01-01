@@ -27,7 +27,16 @@ def test_opening_review_single_day_all_series_one_explicit_save(browser, live_se
     try:
         dialog, calculate, apply = review(page, workspace)
         sent = []
-        page.on('request', lambda r: sent.append(r.post_data_json) if r.url.endswith('/api/commands') else None)
+
+        def record(request):
+            if request.url.endswith('/api/commands'):
+                body = request.post_data_json
+                # A background rota check may finish while the dialog is open or start after the edit.
+                if body['kind'] == 'workspace.validate' or (body['kind'] == 'job.create' and body['payload']['kind'] == 'validation'):
+                    return
+                sent.append(body)
+
+        page.on('request', record)
         calculate.click()
         expect(dialog).to_contain_text('4 to close')
         expect(apply).to_be_enabled()
@@ -81,6 +90,8 @@ def test_review_only_and_stale_proposals_never_auto_apply(browser, live_server, 
         sent = []
 
         def stale(route):
+            if route.request.post_data_json['kind'] != 'series.reconcile':
+                return route.continue_()
             sent.append(route.request.post_data_json)
             route.fulfill(status=409, json={'error': {'code': 'STALE_PREVIEW', 'message': 'Review the changed calendar.'}})
 

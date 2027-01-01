@@ -844,6 +844,10 @@ def announce_rights(db, actor, changes):
 
 def _authorize_result(db, actor, kind, result, *, catalogue_kind=None):
     """Single and nested receipts keep the command's current sensitive-object authority checks."""
+    if kind == 'series.reconcile' and 'opening_impact' in result:
+        from .services import opening_dates, workspace_access
+        workspace_access.require_read(db, actor, result['workspace']['id'])
+        opening_dates.require_participants(db, actor, result['opening_impact'])
     if kind in {'branding.update', 'branding.undo'}:
         from .services import branding
         branding.require_editor(db, actor)

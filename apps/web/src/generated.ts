@@ -4523,9 +4523,60 @@ export type OpenPlaceLimitBlocks = {
   "limits": Array<OpenPlaceLimitBlock>;
 };
 
+export type OpeningCounts = {
+  "closed_count": number;
+  "reopened_count": number;
+  "review_count": number;
+};
+
 export type OpeningDay = {
   "weekday": number;
   "windows"?: Array<OpeningWindow>;
+};
+
+export type OpeningImpact = {
+  "shift_id": string | null;
+  "series_id": string | null;
+  "occurrence_on": string | null;
+  "calendar_id": string;
+  "date_set_id": string;
+  "start": string;
+  "end": string;
+  "action": "close" | "reopen" | "review" | "unchanged";
+  "reasons": Array<"ASSIGNMENT_FIXED" | "ASSIGNMENT_LOCKED" | "SERIES_MODIFIED" | "SERIES_LINEAGE_UNKNOWN" | "SERIES_CHANGED" | "OTHER_CLOSURE" | "APPROVAL" | "EXCEPTION" | "CLOSURE_DISALLOWED_BY_POLICY" | "REOPEN_UNSAFE" | "CALENDAR_CLOSED">;
+  "participants": Array<OpeningParticipant>;
+};
+
+export type OpeningParticipant = {
+  "person_id": string;
+  "source": string | null;
+  "fixed": boolean;
+};
+
+export type OpeningPreview = {
+  "preview": true;
+  "committed": false;
+  "source_revision": number;
+  "source_fingerprint": string;
+  "opening_impact": Array<OpeningImpact>;
+  "counts": OpeningCounts;
+  "validation": Record<string, unknown>;
+};
+
+export type OpeningReconcile = {
+  "workspace_id": string;
+  "calendar_id": string;
+  "date_set_id": string;
+  "from_on": string;
+  "until_on": string;
+  "reason": string;
+};
+
+export type OpeningResult = {
+  "closed_count": number;
+  "reopened_count": number;
+  "review_count": number;
+  "opening_impact": Array<OpeningImpact>;
 };
 
 export type OpeningWindow = {

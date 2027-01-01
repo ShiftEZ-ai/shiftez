@@ -11,6 +11,8 @@ from packages.domain.recurrence import (inactive, occurrence_participants, occur
 from packages.domain.time import aware
 from packages.domain.validation import index_person_rows
 
+from .opening_dates import project_opening_dates as project_opening_dates
+
 
 def _protected(row):
     """Unknown provenance, an edited generated seat or an external decision is never a default."""

@@ -556,6 +556,21 @@ def test_closure_runtime_fence_denial_preserves_even_an_empty_tenant(runtime, mo
 
 
 @pytest.mark.postgres_fresh
+def test_platform_and_tenant_incoming_proof_rejects_active_row_security(runtime):
+    from apps.api.db import organisation_engine, transaction
+    from apps.api.services import closure_protection as protection
+
+    for engine in (runtime.app.state.engine, runtime.worker_engine):
+        with transaction(organisation_engine(engine, runtime.seed['organisation_id'])) as db:
+            assert db.scalar(text("SELECT row_security_active('person_test_classifications')"))
+            protection.postgres_privileges(db)
+            with pytest.raises(protection.InaccessibleScope):
+                protection.postgres_privileges(db, unfiltered=True)
+            with pytest.raises(protection.InaccessibleScope):
+                list(protection._installed_links(db, {'people'}))
+
+
+@pytest.mark.postgres_fresh
 @pytest.mark.parametrize('runtime', ['api', 'worker'], indirect=True)
 def test_closure_never_touches_an_unreadable_cascading_child(pg, runtime, monkeypatch, caplog):
     from datetime import timedelta

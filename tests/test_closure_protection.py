@@ -19,6 +19,7 @@ def _plan(monkeypatch, records, *, linked=(), denied=()):
 
     db = SimpleNamespace(info={'rota_organisation_id': 'org'}, execute=project, scalars=lambda _: linked)
     monkeypatch.setattr(protection, '_check_guards', lambda *_: set(denied))
+    monkeypatch.setattr(protection, '_check_incoming', lambda *_: None)
     tables = {t.name: t for t in m.Base.metadata.tables.values()
               if protection.TABLES[t.name].owner.kind == 'organisation' and t.name not in protection.EVIDENCE_TABLES}
     plan = protection.purge_plan(db, 'org', tables.values(), closure._predicate)
@@ -155,19 +156,51 @@ def test_unpublished_workspace_cannot_explain_an_issued_publication(monkeypatch)
         _plan(monkeypatch, records)
 
 
-def test_invisible_independent_cascade_is_unprovable_even_with_no_visible_child():
-    tables = {t.name: t for t in (m.Shift.__table__, m.Assignment.__table__, m.CapacitySlotAbsenceClosure.__table__)}
-    inspected = []
+@pytest.mark.parametrize('child,local,parent', [
+    ('assignments', 'person_id', 'people'), ('test_classifications', 'person_id', 'people'),
+    ('capacity_slot_absence_closures', 'shift_id', 'shifts'), ('assignments', 'shift_id', 'shifts'),
+])
+def test_hidden_incoming_reference_is_unprovable_even_for_an_ownership_cascade(child, local, parent):
+    db = SimpleNamespace(connection=lambda: SimpleNamespace(dialect=SimpleNamespace(name='postgresql')),
+                         execute=lambda _: [(child, 1, parent, local, 'id', False)])
+    with pytest.raises(protection.InaccessibleScope):
+        list(protection._installed_links(db, {parent}))
 
-    def active(_query, params):
-        inspected.append(params['name'])
-        return True
 
-    db = SimpleNamespace(connection=lambda: SimpleNamespace(dialect=SimpleNamespace(name='postgresql')), scalar=active)
-    predicates = {name: closure._predicate(table, 'org') for name, table in tables.items()}
-    with pytest.raises(closure.PurgeIncomplete):
-        protection._check_cascades(db, tables, predicates, {'shifts': {('draft',)}})
-    assert inspected == ['capacity_slot_absence_closures']
+@pytest.mark.parametrize('change', ['missing', 'unknown', 'implicit', 'snapshot', 'partial_pin', 'outside', 'safe'])
+def test_installed_keys_and_fresh_visibility_required_before_probing(change):
+    from sqlalchemy.dialects.postgresql import dialect
+
+    fk = [(name, i, 'people', 'person_id', 'id', True)
+          for i, name in enumerate(('identities', 'test_classifications', 'assignments'))]
+    if change == 'missing':
+        del fk[1]
+    if change in ('unknown', 'implicit'):
+        fk.append(('assignments', 4, 'people', 'surprise', None if change == 'implicit' else 'id', True))
+    statements = []
+
+    def execute(query):
+        sql = str(query.compile(dialect=dialect()))
+        statements.append(sql)
+        if 'pg_constraint' in sql:
+            return fk
+        if 'transaction_isolation' in sql:
+            return 'repeatable read' if change == 'snapshot' else 'read committed'
+        if 'FOR UPDATE NOWAIT' in sql:
+            assert 'ORDER BY people.id' in sql
+            return [] if change == 'partial_pin' else [('target',)]
+        assert 'test_classifications.person_id' in sql and 'assignments.person_id' in sql
+        return change == 'outside'
+
+    db = SimpleNamespace(connection=lambda: SimpleNamespace(dialect=dialect()), execute=execute, scalar=execute)
+    tables = {t.name: t for t in (m.Person.__table__, m.Assignment.__table__)}
+    args = db, tables, {n: closure._predicate(t, 'org') for n, t in tables.items()}, {'people': {('target',)}}, {}
+    if change == 'safe':
+        protection._check_incoming(*args)
+        assert len(statements) == 4 and 'FOR UPDATE NOWAIT' in statements[-2]
+    else:
+        with pytest.raises(closure.PurgeIncomplete):
+            protection._check_incoming(*args)
 
 
 def test_unknown_installed_table_cannot_be_silently_excluded(monkeypatch):

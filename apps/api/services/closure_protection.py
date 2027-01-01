@@ -3,7 +3,7 @@ import re
 from collections import Counter, defaultdict
 from typing import NamedTuple
 
-from sqlalchemy import and_, column, inspect, select, table as sql_table, text
+from sqlalchemy import column, inspect, or_, select, table as sql_table, text, tuple_
 
 from apps.api import models as m
 from packages.contracts.tenancy import TABLES
@@ -51,15 +51,16 @@ def _sqlite_guards(db, activity):
                 yield table, name
 
 
-def postgres_privileges(db):
+def postgres_privileges(db, *, unfiltered=False):
     """Check the same relations unqualified SQL will reach. Ownership cascades cannot prove access."""
     installed, denied = set(), set()
     for name, readable, deletable in db.execute(text("""
-        SELECT relname, pg_table_is_visible(oid) AND has_table_privilege(oid, 'SELECT'),
+        SELECT relname, pg_table_is_visible(oid) AND has_table_privilege(oid, 'SELECT')
+               AND (NOT :unfiltered OR NOT row_security_active(oid)),
                has_table_privilege(oid, 'DELETE')
         FROM pg_catalog.pg_class WHERE relnamespace=current_schema()::regnamespace
           AND relkind IN ('r','p','f') AND relname <> 'alembic_version'
-    """)):
+    """).bindparams(unfiltered=unfiltered)):
         installed.add(name)
         policy = TABLES.get(name)
         if policy is None or policy.owner.kind not in ('platform', 'organisation'):
@@ -83,11 +84,19 @@ def _check_guards(db, tables):
     if connection.dialect.name == 'sqlite':
         if set(inspect(connection).get_table_names()) - {'alembic_version'} != TABLES.keys():
             raise PurgeIncomplete()
-        guards = _sqlite_guards(db, tables['session_activity'])
+        if db.scalar(text("""
+                SELECT 1 FROM temp.sqlite_master t JOIN main.sqlite_master m ON lower(t.name)=lower(m.name)
+                WHERE t.type IN ('table','view') LIMIT 1""")):
+            raise PurgeIncomplete()
+        activity = tables['session_activity']
+        if activity.schema and inspect(connection).get_table_names(schema=activity.schema) != [activity.name]:
+            raise PurgeIncomplete()
+        guards = _sqlite_guards(db, activity)
         suffix = '_delete_guard'
         denied = set()
     elif connection.dialect.name == 'postgresql':
-        denied = postgres_privileges(db)
+        # A filtered projection could make the target set appear empty, including for logical links.
+        denied = postgres_privileges(db, unfiltered=True)
         guards = db.execute(text("""
             SELECT c.relname, t.tgname FROM pg_trigger t JOIN pg_class c ON c.oid=t.tgrelid
             WHERE c.relnamespace=current_schema()::regnamespace AND NOT t.tgisinternal
@@ -217,25 +226,82 @@ def _protected(rows, parents, linked_people):
     return dict(protected)
 
 
-def _check_cascades(db, tables, predicates, owned):
-    """A hidden, independently owned child could be changed by a referential action even under RLS."""
-    for name, child in tables.items():
-        for fk in child.foreign_key_constraints:
-            parent = fk.referred_table
-            if not fk.ondelete or parent.name not in owned:
-                continue
-            owner = TABLES[name].owner
-            if any(owner.parents == ((e.parent.name, parent.name),) and e.column.name == 'id'
-                   for e in fk.elements):
-                continue
-            if db.connection().dialect.name == 'postgresql' and db.scalar(
-                    text('SELECT row_security_active(to_regclass(:name))'), {'name': name}) is not False:
+def _installed_links(db, owned):
+    """One catalog read, including platform and unmapped columns. Keep composite pairs together."""
+    if db.connection().dialect.name == 'sqlite':
+        query = """
+            SELECT t.name, f.id, lower(f."table"), f."from", f."to", 1
+            FROM main.sqlite_master t JOIN pragma_foreign_key_list(t.name, 'main') f
+            WHERE t.type='table' ORDER BY t.name, f.id, f.seq
+        """
+    else:
+        query = """
+            SELECT c.relname, k.oid, p.relname, a.attname, b.attname,
+                   c.relnamespace=p.relnamespace AND pg_table_is_visible(c.oid)
+                   AND has_table_privilege(c.oid, 'SELECT') AND NOT row_security_active(c.oid)
+                   AND NOT row_security_active(p.oid) AND k.convalidated
+            FROM pg_catalog.pg_constraint k
+            JOIN pg_catalog.pg_class c ON c.oid=k.conrelid
+            JOIN pg_catalog.pg_class p ON p.oid=k.confrelid
+            CROSS JOIN LATERAL generate_subscripts(k.conkey, 1) s(i)
+            LEFT JOIN pg_catalog.pg_attribute a ON a.attrelid=c.oid AND a.attnum=k.conkey[s.i]
+            LEFT JOIN pg_catalog.pg_attribute b ON b.attrelid=p.oid AND b.attnum=k.confkey[s.i]
+            WHERE k.contype='f' AND p.relnamespace=current_schema()::regnamespace
+            ORDER BY k.oid, s.i
+        """
+    pairs = defaultdict(list)
+    for child, key, parent, local, remote, visible in db.execute(text(query)):
+        if parent in owned:
+            if visible != 1:
+                raise InaccessibleScope()
+            if not local or not remote or child not in TABLES:
                 raise PurgeIncomplete()
-            match = and_(*(e.parent == e.column for e in fk.elements))
-            outside = select(1).select_from(child.join(parent, match)).where(
-                predicates[parent.name], predicates[name].is_not(True))
-            if db.scalar(outside.limit(1)):
-                raise PurgeIncomplete()
+            pairs[child, key, parent].append((local, remote))
+    for (child, _, parent), columns in pairs.items():
+        local, remote = zip(*columns, strict=True)
+        yield child, _Link(local, parent, remote)
+
+
+def _check_incoming(db, tables, predicates, owned, links):
+    """No action, cascades and SET NULL all require proof that no outside child references a target."""
+    # 0173 copied person flags but did not remove 0172's platform FK. The ORM omits its column.
+    person = _Link(('person_id',), 'people', ('id',))
+    platform = {(name, person) for name in (m.Identity.__tablename__, m.TestClassification.__tablename__)
+                if 'people' in owned}
+    installed = set(_installed_links(db, owned))
+    declared = {(name, edge) for name, edges in links.items() for edge in edges if edge.parent in owned}
+    if not platform <= installed:
+        raise PurgeIncomplete()
+    for name, (local, parent, remote) in installed - declared - platform:
+        # Migrations can enforce a composite key where the ORM maps only the individual columns.
+        if (name not in tables or tables[name].schema or tables[parent].schema
+                or not set(local).issubset(tables[name].c.keys()) or not set(remote).issubset(tables[parent].c.keys())):
+            raise PurgeIncomplete()
+
+    if platform and db.connection().dialect.name == 'postgresql':
+        # Platform writers are outside the table fence. Pin referenced keys against FK KEY SHARE,
+        # then use a fresh statement snapshot to see writers that committed before the pin.
+        if db.scalar(text('SHOW transaction_isolation')) != 'read committed':
+            raise PurgeIncomplete()
+        key = tables['people'].c.id
+        pin = select(key).where(predicates['people']).order_by(key).with_for_update(nowait=True)
+        if {tuple(row) for row in db.execute(pin)} != owned['people']:
+            raise PurgeIncomplete()
+
+    probes = []
+    # Include logical links and references SQLite migrations could not add to legacy tables.
+    for name, (local, parent, remote) in sorted(declared | installed):
+        targets = select(*(tables[parent].c[c] for c in remote)).where(predicates[parent]).correlate(None)
+        if name in tables:
+            child = tables[name]
+            outside = predicates[name].is_not(True)
+        else:
+            child = sql_table(name, *(column(c) for c in local))
+            outside = True
+        matching = tuple_(*(child.c[c] for c in local)).in_(targets)
+        probes.append(select(1).select_from(child).where(outside, matching).exists())
+    if probes and db.scalar(select(or_(*probes))) is not False:
+        raise PurgeIncomplete()
 
 
 def purge_plan(db, org, tenant_tables, predicate):
@@ -250,11 +316,11 @@ def purge_plan(db, org, tenant_tables, predicate):
     owned = {name: set(keys) for name, keys in rows.items() if keys}
     if denied.intersection(owned) - _GUARDED:
         raise PurgeIncomplete()
-    # The sole platform -> tenant FK. Never pull a platform identity or its other memberships into scope.
+    # A linked identity protects its person without bringing other memberships into scope.
     people = tables['people']
     linked = db.scalars(select(people.c.id).where(
         predicates['people'], people.c.id.in_(select(m.Identity.__table__.c.person_id))))
     protected = _protected(rows, _dependencies(rows, links), linked)
     if not protected:
-        _check_cascades(db, tables, predicates, owned)
+        _check_incoming(db, tables, predicates, owned, links)
     return Plan(owned, protected)

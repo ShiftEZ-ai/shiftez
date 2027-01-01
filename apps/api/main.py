@@ -11,7 +11,7 @@ import re
 import signal
 import sqlite3
 from pathlib import Path
-from typing import Literal
+from typing import Annotated, Literal
 import secrets
 import time
 import traceback
@@ -5670,6 +5670,21 @@ def create_app(settings: Settings | None = None, engine=None):
         from .services import billing
         with transaction(engine) as db:
             return billing.overview(db, actor_for(request, db))
+
+    @app.get("/api/billing/usage", response_model=s.OrganisationUsage)
+    def billing_usage(request: Request, start: Annotated[date | None, Query(alias="from")] = None,
+                      end: Annotated[date | None, Query(alias="to")] = None,
+                      limit: Annotated[int, Query(ge=1, le=100)] = 100,
+                      offset: Annotated[int, Query(ge=0, le=1_000_000)] = 0):
+        from .services import organisation_usage
+        with transaction(engine) as db:
+            actor = actor_for(request, db)
+            require_permission(actor, 'billing.manage')
+            try:
+                return organisation_usage.organisation_usage(
+                    db, actor.organisation_id, starts=start, ends=end, limit=limit, offset=offset)
+            except ValueError as error:
+                raise Problem(422, 'USAGE_PERIOD_INVALID', str(error)) from None
 
     @app.get("/api/billing/plans", response_model=s.BillingPlanList)
     def billing_plans(request: Request):

@@ -1,6 +1,7 @@
 """Server-managed holds fence the shared leaver writer, even after bulk preview."""
 from concurrent.futures import ThreadPoolExecutor, wait
 from importlib import import_module
+import json
 from time import monotonic
 
 import pytest
@@ -127,3 +128,56 @@ def test_catalogue_and_command_cannot_set_or_expose_a_hold():
             schema.model_validate({**body, "legal_hold": False})
         assert any(issue["loc"] == ("legal_hold",) and issue["type"] == "extra_forbidden"
                    for issue in refused.value.errors())
+
+
+def test_bulk_people_never_select_hold_for_any_reader():
+    from apps.api.auth import Actor
+    from apps.api.services import bulk_selection as bulk
+
+    for role in bulk.collection_readers("people"):
+        actor = Actor("user", "dept", "org", "Reader", frozenset({role}), None, "session")
+        private = bulk._private_columns(actor, "people")
+        projected = {column.key for column in bulk._read_columns(None, m.Person, private, actor)}
+        allowed = bulk._column_names("people", actor)
+        assert "display_name" in projected & allowed
+        assert "legal_hold" not in projected | allowed, role
+
+
+@pytest.mark.parametrize("method, role", [("GET", "auditor"), ("POST", "admin")])
+def test_bulk_people_hide_hold_values_and_reject_hold_queries(h, method, role):
+    ids = h.seed["people"][:3]
+    with transaction(h.app.state.engine, write=True) as db:
+        for person_id, hold in zip(ids, (True, False, None), strict=True):
+            db.get(m.Person, person_id).legal_hold = hold
+    client = h.client(role)
+    selection = {"collection": "people", "include_ids": ids}
+
+    def read(**options):
+        body = {"selection": selection, **options}
+        if method == "GET":
+            return client.get("/api/bulk/rows", params={"query": json.dumps(body)})
+        return client.post("/api/bulk/rows", json=body)
+
+    for response, key in [(read(), "rows"), (client.post("/api/bulk/resolve", json=selection), "sample")]:
+        assert response.status_code == 200, response.text
+        assert {row["id"] for row in response.json()[key]} == set(ids)
+        assert "legal_hold" not in response.text
+    filtered = {"collection": "people", "where": {"filters": {"id": ids}}}
+    public = read(selection=filtered, columns=["display_name"], sort_by="id", sort_dir="desc")
+    assert public.status_code == 200, public.text
+    assert [row["id"] for row in public.json()["rows"]] == sorted(ids, reverse=True)
+    assert all(row["display_name"] for row in public.json()["rows"])
+    assert read(group="id").json()["groups"] == [{"value": key, "count": 1} for key in sorted(ids)]
+    for options, code in [
+        ({"columns": ["legal_hold"]}, "BULK_COLUMNS"),
+        ({"selection": {"collection": "people", "where": {"filters": {"legal_hold": True}}}}, "INVALID_FILTER"),
+        ({"selection": {"collection": "people", "where": {"conditions": {
+            "conditions": [{"field": "legal_hold", "values": ["true"]}]}}}}, "SCHEMA_INVALID"),
+        ({"sort_by": "legal_hold"}, "BULK_SORT"),
+        ({"sort": [{"field": "legal_hold"}]}, "BULK_SORT"),
+        ({"group": "legal_hold"}, "BULK_GROUP"),
+    ]:
+        refused = read(**options)
+        assert refused.status_code == 422, refused.text
+        assert refused.json()["error"]["code"] == code
+        assert not {"rows", "groups", "count", "total", "token"}.intersection(refused.json())

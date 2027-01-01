@@ -18,7 +18,7 @@ from sqlalchemy.engine import Row, RowMapping
 from sqlalchemy.orm import defer, object_session
 from . import models as m
 from .serialization import (CATALOGUE_CONVERSION_DETAIL_FIELDS, TYPED_LEAVE_TEXT, _record_fields, json_array_rows, json_strings, json_value,
-                            record, records_many, rows_many, shift_link_rows, active_closure_links)
+                            PRIVATE_PERSON_FIELDS, record, records_many, rows_many, shift_link_rows, active_closure_links)
 from packages.domain.conditions import COVER_AUTHORITY_KEYS, COVER_DUTY_AUTHORITY_KEYS, has_session_lines, with_tags
 from packages.domain.duty_runs import MAX_CONTEXT_PADDING_DAYS, REST, context_padding
 from packages.domain.input_manifest import advice_cache_hint
@@ -137,7 +137,7 @@ SNAPSHOT_INPUT_SOURCE_SPECS = (
         SnapshotInputBaseline('captured', ('calendars',), overlay='qualification')),
     SnapshotInputSpec('tag_members', m.TagMember, 'general', 'department', 'tag_member', frozenset(),
         SnapshotInputBaseline('captured', ('calendars',), live_member_kinds=frozenset({'people'}), payload_key='tags')),
-    SnapshotInputSpec('people', m.Person, 'general', 'organisation', 'people', frozenset({'legal_hold'}),
+    SnapshotInputSpec('people', m.Person, 'general', 'organisation', 'people', PRIVATE_PERSON_FIELDS,
         SnapshotInputBaseline('live', ('people',))),
     SnapshotInputSpec('departments', m.Department, 'general', 'organisation', 'departments', frozenset({
         'revision', 'catalogue_revision', 'events_checked_on', 'score_check_enabled',

@@ -17,6 +17,7 @@ from sqlalchemy import event, select, text, update
 
 from apps.api import models as m
 from apps.api.auth import current_roles, roles_of
+from apps.api.data_regions import INCOMPATIBLE_DATA_REGION, delivery_regions
 from apps.api.db import DatabaseWriteTimeout, bind_organisation, organisation_engine, transaction
 from apps.api.errors import Problem
 from apps.api.services import pwa, announcements, audiences, email_audiences, email_messages, event_delivery, mailboxes, published_cover_alerts
@@ -343,6 +344,8 @@ def send_smtp(db, delivery, message, config, settings):
         port = int_env_alias("SMTP_PORT", 587) if password else config.smtp_port
         if not host or any(c.isspace() or c in '/\\@:' or ord(c) < 32 or ord(c) == 127 for c in host) or not 1 <= port <= 65535:
             raise DeliveryError("SMTP_UNCONFIGURED", draft=True)
+        if not settings.data_regions.permits_provider("smtp", f"{host}:{port}"):
+            raise DeliveryError(INCOMPATIBLE_DATA_REGION, retry=True, asked=False)
         with RestrictedSMTP(host, port, timeout=config.timeout_seconds, allowed_hosts=settings.smtp_private_host_allowlist) as client:
             if password or config.smtp_starttls:
                 client.starttls(context=ssl.create_default_context())
@@ -378,6 +381,8 @@ def retry_after(value):
 
 
 def send_microsoft(db, delivery, message, config, settings):
+    if not settings.data_regions.permits_provider("microsoft", f"{config.m365_cloud}/{config.m365_tenant_id}"):
+        raise DeliveryError(INCOMPATIBLE_DATA_REGION, retry=True, asked=False)
     try:
         token = mailboxes.access_token(db, delivery.sender_identity_id, delivery.department_id, settings)
     except Exception as exc:
@@ -598,29 +603,36 @@ def dispatch(db, settings, limit=200, department_id=None, *, children=None, aske
         query = _pending_children(department_id).where(
             *(m.Outbox.payload['event_id'].as_string().is_distinct_from(kind) for kind in TIMED_DUTY_UNCONFIRMED))
         children = list(db.scalars(query.limit(limit).with_for_update(skip_locked=True)))
-    deliveries = {delivery.outbox_id: delivery for delivery in db.scalars(select(m.EmailDelivery).where(
-        m.EmailDelivery.outbox_id.in_([child.id for child in children])))} if children else {}
+    if not children:
+        return set()
+    first = db.get(m.Department, children[0].department_id)
+    if db.info.get("rota_organisation_id") is None:
+        bind_organisation(db, first.organisation_id)
+    bound_org = db.info["rota_organisation_id"]
+    by_id = {first.id: first} if first.organisation_id == bound_org else {}
+    others = {child.department_id for child in children} - {first.id}
+    if others:
+        by_id.update((row.id, row) for row in db.scalars(select(m.Department).where(
+            m.Department.organisation_id == bound_org, m.Department.id.in_(others))))
+    deliveries = {row[0].outbox_id: row for row in db.execute(delivery_regions(db, m.EmailDelivery).where(
+        m.EmailDelivery.outbox_id.in_([child.id for child in children])))}
     identity_ids = {}
-    for delivery in deliveries.values():
+    for delivery, _, _ in deliveries.values():
         if delivery.identity_id is not None:
             identity_ids.setdefault(delivery.department_id, set()).add(delivery.identity_id)
     # Keep audience facts within this dispatch; the worker's next transaction must see changed eligibility.
     contexts = {}
     departments = set()
     counts = {}
-    bound_org = db.info.get("rota_organisation_id")
     for child in children:
-        delivery = deliveries.get(child.id)
-        if delivery is None:
+        if child.department_id not in by_id:
+            continue
+        department = by_id[child.department_id]
+        if child.id not in deliveries:
             child.state, child.last_error = "failed", "EMAIL_DELIVERY_MISSING"
             child.revision += 1
             continue
-        department = db.get(m.Department, child.department_id)
-        if bound_org is None:
-            bind_organisation(db, department.organisation_id)
-            bound_org = department.organisation_id
-        elif department.organisation_id != bound_org:
-            continue
+        delivery, organisation_id, stored = deliveries[child.id]
         config = s.EmailSettings.model_validate(department.email_settings)
         if counts.get(child.department_id, 0) >= config.batch_size:
             continue
@@ -630,6 +642,8 @@ def dispatch(db, settings, limit=200, department_id=None, *, children=None, aske
             if not config.sender_enabled(delivery.sender_mode):
                 raise DeliveryError("EMAIL_DISABLED", draft=True)
             parent = db.get(m.Outbox, delivery.source_outbox_id)
+            if delivery.department_id != child.department_id or (parent and parent.department_id != child.department_id):
+                raise DeliveryError("STALE_EMAIL_SOURCE")
             if parent is not None and _switches_at_enqueue(db, parent).get(delivery.sender_mode) is not True:
                 raise DeliveryError("EMAIL_DISABLED_AT_ENQUEUE", draft=True)
             if child.payload.get('notification_id'):
@@ -663,6 +677,8 @@ def dispatch(db, settings, limit=200, department_id=None, *, children=None, aske
                 if sent_at and aware(sent_at) + timedelta(seconds=config.send_interval_seconds) > m.now():
                     child.next_attempt_at = aware(sent_at) + timedelta(seconds=config.send_interval_seconds)
                     continue
+            if child.id not in _ACCEPTED and (organisation_id != bound_org or not settings.data_regions.compatible(stored)):
+                raise DeliveryError(INCOMPATIBLE_DATA_REGION, retry=True, asked=False)
             child.attempts += 1
             attempted = True
             message = _notification_message(db, child, identity, config, settings) if child.payload.get('notification_id') else email_messages.delivery_message(db, parent, identity.id, settings,
@@ -679,7 +695,7 @@ def dispatch(db, settings, limit=200, department_id=None, *, children=None, aske
         except Exception as exc:
             if isinstance(exc, DeliveryError):
                 error = exc
-                if not error.asked:
+                if not error.asked and child.id in asked:
                     asked.remove(child.id)
             elif isinstance(exc, Problem) and exc.code == "EMAIL_ORGANISER_ADDRESS_MISSING":
                 error = DeliveryError(exc.code, draft=True)

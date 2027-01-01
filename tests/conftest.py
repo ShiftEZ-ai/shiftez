@@ -172,13 +172,53 @@ def database_template(tmp_path_factory):
     engine.dispose()
     return path, seed
 
+class AppOnUse:
+    """A harness's own API app, built when a test first uses it. Most browser tests read only its engine: their page
+    talks to the live server's app, and building a second one costs as much as the first. It is always built from the
+    settings and the engine it was made with, whatever a test put in `state` meanwhile."""
+    _OWN = frozenset({'state', '_made_from', '_app', '_building'})
+
+    def __init__(self, settings, engine=None):
+        from threading import Lock
+        from starlette.datastructures import State
+        settings.check(require_proxy=True)  # create_app's first step: settings it refuses are refused here already
+        engine = engine or make_engine(settings.database_url, settings=settings)
+        self._made_from, self._app, self._building = (settings, engine), None, Lock()
+        self.state = State({'engine': engine, 'settings': settings})
+
+    def _built(self):
+        with self._building:
+            if self._app is None:
+                settings, engine = self._made_from
+                app = create_app(settings, engine=engine)
+                for name, value in app.state._state.items():
+                    self.state._state.setdefault(name, value)
+                app.state = self.state
+                self._app = app
+        return self._app
+
+    async def __call__(self, scope, receive, send):
+        await self._built()(scope, receive, send)
+
+    def __getattr__(self, name):
+        if name.startswith('__') or name in self._OWN:
+            raise AttributeError(name)
+        return getattr(self._built(), name)
+
+    def __setattr__(self, name, value):
+        if name in self._OWN:
+            object.__setattr__(self, name, value)
+        else:
+            setattr(self._built(), name, value)
+
+
 class Harness:
-    def __init__(self, url, seed):
+    def __init__(self, url, seed, *, app_on_use=False):
         _load_integration_dependencies()
         # Shared fixtures exercise the legacy job and rule-activation paths; CP-SAT fixtures opt in.
         self.settings = Settings(environment="test", database_url=url, generation_engine="legacy",
                                  sqlite_synchronous=os.getenv("ROTA_SQLITE_SYNCHRONOUS") or ("OFF" if os.getenv("ROTA_ALLOW_DISPOSABLE_TEST_DB") == "yes" else "FULL"))
-        self.app = create_app(self.settings)
+        self.app = AppOnUse(self.settings) if app_on_use else create_app(self.settings)
         self.seed = copy.deepcopy(seed)
         self.clients = {}
 
@@ -383,14 +423,14 @@ class Harness:
         with transaction(self.app.state.engine) as db:
             return domain_snapshot(db, db.get(m.Workspace,w["id"]))
 
-def sqlite_harness(tmp_path, database_template):
+def sqlite_harness(tmp_path, database_template, *, app_on_use=False):
     template,seed=database_template
     path=tmp_path/"test.db"
     # The migrated and seeded template is immutable between tests.  Copying the sealed file lets
     # the filesystem perform one sequential transfer, while sqlite3.Connection.backup opens both
     # databases and copies pages through SQLite's API for every harness.
     shutil.copyfile(template, path)
-    harness=Harness("sqlite:///"+str(path),seed)
+    harness=Harness("sqlite:///"+str(path),seed,app_on_use=app_on_use)
     yield harness
     for client in harness.clients.values():
         client.close()
@@ -402,8 +442,9 @@ def h(tmp_path, database_template, request):
     if getattr(request, 'param', 'sqlite') == 'postgresql':
         yield request.getfixturevalue('pg')
         return
-    for harness in sqlite_harness(tmp_path, database_template):
-        if request.node.get_closest_marker('browser'):
+    in_browser = request.node.get_closest_marker('browser') is not None
+    for harness in sqlite_harness(tmp_path, database_template, app_on_use=in_browser):
+        if in_browser:
             scenario_cache = request.getfixturevalue('scenario_cache')
             harness.cached_scenario = lambda build, *args, **kw: scenario_cache(harness, build, args, kw)
         yield harness
@@ -679,6 +720,10 @@ def pytest_runtest_makereport(item, call):
 
 # --disable-dev-shm-usage: container runners give /dev/shm Docker's 64 MiB default, too small for Chromium's shared memory.
 CHROMIUM_ARGS=["--no-sandbox","--disable-dev-shm-usage"]
+# By default the headless shell fits every letter to whole pixels (full hinting), which makes some lines several percent
+# wider than in the whole browser, so they wrap elsewhere. The whole browser takes the system's setting, slight hinting on
+# Ubuntu: with it the shell gives the same widths and the same pixels (test_browser_font_swap.py).
+SHELL_ARGS=[*CHROMIUM_ARGS,"--font-render-hinting=slight"]
 BROWSER_ENGINES=("chromium","webkit","firefox")
 
 
@@ -731,7 +776,9 @@ class BrowserSession:
     instead of every later test on the worker (maintenance browser 2/6: one dead driver connection failed 177 tests, maintenance)."""
     def __init__(self,start,launch):
         self._start,self._launch,self.playwright,self.browser=start,launch,None,None
+        self.whole=False  # whether the whole desktop browser is open, for a test marked full_browser
         self.last_test=None  # the test that last took the browser: named when the next one finds it dead
+        self.settled=False  # whether the objects that live as long as the worker are out of the collector's way
 
     def alive(self):
         # shortcut: Playwright has no public probe for a dead driver connection (playwright 1.64.1 sync API: its dispatcher
@@ -739,8 +786,13 @@ class BrowserSession:
         return (self.browser is not None and self.browser.is_connected()
                 and not getattr(getattr(self.browser,"_dispatcher_fiber",None),"dead",False))
 
-    def ensure(self):
-        if self.alive():return self.browser
+    def ensure(self,whole=False):
+        """The open browser, of the kind the test needs: the other kind is closed first, so one driver runs at a time."""
+        if self.alive():
+            if self.whole==whole:
+                return self.browser
+            self.close()
+        self.whole=whole
         if self.browser is not None:
             import warnings
             warnings.warn("Playwright and Chromium relaunched: the previous test left a dead browser or driver connection; "
@@ -779,6 +831,16 @@ class BrowserSession:
                 deadline.cancel()
 
 
+def launch_test_browser(playwright,engine,whole=False):
+    """The browser behind the fixtures: Chromium's headless shell, the same engine without the desktop browser around it,
+    for about 40% less CPU. The whole Chromium opens for a test marked full_browser, because the shell reports
+    Notification.permission "denied" whatever is granted and does not load a failed page again by itself, and for every
+    test of the nightly run (ROTA_FULL_CHROMIUM=yes)."""
+    if whole or engine!="chromium" or os.getenv("CHROMIUM_EXECUTABLE") or os.getenv("ROTA_FULL_CHROMIUM")=="yes":
+        return launch_browser(playwright,engine)
+    return playwright.chromium.launch(headless=True,args=SHELL_ARGS)
+
+
 @pytest.fixture(scope="session")
 def chromium(pytestconfig):
     """Launched once per test session (per xdist worker): a cold Chromium start costs about a second per test.
@@ -786,7 +848,8 @@ def chromium(pytestconfig):
     from playwright.sync_api import sync_playwright
     engine=pytestconfig.getoption("browser_engine")
     def launch(p):
-        try:return launch_browser(p,engine)
+        try:
+            return launch_test_browser(p,engine,session.whole)
         except Exception as exc:pytest.fail(f"A real {engine.capitalize()} is required for browser qualification: {exc}")
     session=BrowserSession(lambda:sync_playwright().start(),launch)
     session.ensure()

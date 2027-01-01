@@ -46,6 +46,26 @@ def test_cached_choices_distinguish_each_fold_in_the_same_zone():
         assert local_stamp(choice.date(), '01:30', ZONE, choice) == aware(choice)
 
 
+def test_single_weekday_visits_only_anchor_aligned_dates(monkeypatch):
+    from packages.domain import recurrence
+
+    # Monday falls five days into the week that starts on this Wednesday anchor.
+    definition = SeriesDefinition(timezone='UTC', anchor=date(2026, 1, 7), interval_weeks=12,
+        days=[{'weekday': 0, 'start_time': '09:00', 'end_time': '10:00'}],
+        excluded_dates=[date(2026, 1, 12)])
+    visited = []
+    original = recurrence.occurrence_timing
+
+    def record(series, day, *args, **kwargs):
+        visited.append(day)
+        return original(series, day, *args, **kwargs)
+
+    monkeypatch.setattr(recurrence, 'occurrence_timing', record)
+    rows = expand_dated(definition, date(2025, 10, 19), date(2026, 6, 29))
+    assert [row['occurrence_on'] for row in rows] == [date(2025, 10, 20), date(2026, 4, 6)]
+    assert visited == [date(2025, 10, 20), date(2026, 1, 12), date(2026, 4, 6)]
+
+
 def test_overnight_recurrence_names_the_logical_date_and_the_missing_end_date():
     first, stop = date(2027, 3, 6), date(2027, 3, 21)
     value = {'timezone': ZONE, 'anchor': first,

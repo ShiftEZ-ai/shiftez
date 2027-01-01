@@ -32,6 +32,7 @@ CRITICAL_PATHS = (
     "scripts/ci_review_gate.py",
     "scripts/ci_select_tests.py",
     "scripts/ci_shard_tests.py",
+    "scripts/ci_static.py",
     "scripts/ci_tailscale_oidc.py",
     "scripts/deploy_digest.sh",
     # Sign-in, sessions, command authority, secrets and the database boundary

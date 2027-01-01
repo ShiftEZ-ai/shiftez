@@ -5,6 +5,7 @@ import { ApiError, getSessionSignal, request } from "../../core/api/client";
 import { t } from "../../core/i18n";
 import { listenForChanges } from "../../core/live/events";
 import { Button, StatusBadge } from "../../ui/primitives";
+import { ExcelFilePicker } from "./ExcelFilePicker";
 import { WorkbookReview, WorkbookSummary } from "./WorkbookReview";
 
 function previewError(error: unknown) {
@@ -87,15 +88,7 @@ export function WorkbookReturn() {
       <p className="mt-2 text-muted"><bdi>{t("excelHelp", { work: t("excelWork") })}</bdi></p>
     </div>
     <div className="flex flex-wrap items-center gap-2">
-      <label className="v2-button v2-button-primary v2-file">
-        {t("excelChoose")}
-        <input ref={picker} className="v2-sr-only" type="file" accept=".xlsx" autoComplete="off"
-          aria-describedby={help} onChange={event => {
-            const chosen = event.target.files?.[0];
-            event.target.value = "";
-            if (chosen) void check(chosen);
-          }} />
-      </label>
+      <ExcelFilePicker picker={picker} help={help} onChoose={check} />
       {retry && <Button variant="secondary" aria-disabled={busy} onClick={() => {
         if (!busy) void check(file);
       }}>{t("excelAgain")}</Button>}

@@ -2158,6 +2158,30 @@ def create_app(settings: Settings | None = None, engine=None):
             actor = actor_for(request, db)
             return {"leave_types": catalogue(db, actor.department_id, active_only=True)}
 
+    def personal_data_transaction(request):
+        limit_exports(request)
+        admit_before_writer(request, csrf=True)
+        require(not request.query_params, "SCHEMA_INVALID", "This request takes no query parameters")
+        # Read one consistent snapshot and commit only the audit event before releasing the response.
+        reader = engine.execution_options(isolation_level="REPEATABLE READ") if engine.dialect.name == "postgresql" else engine
+        return transaction(reader, write=True, serialize=False)
+
+    @app.post("/api/me/personal-data", response_model=s.PersonalDataExport)
+    def personal_data(request: Request, response: Response, value: s.Schema):
+        from .services.personal_data import export_self
+        with personal_data_transaction(request) as db:
+            actor = actor_for(request, db, write=True)
+            response.headers["Content-Disposition"] = 'attachment; filename="personal-data.json"'
+            response.headers["Cache-Control"] = "private, no-store"
+            return export_self(db, actor, request.state.correlation_id)
+
+    @app.post("/api/people/{person_id}/verify-erasure", response_model=s.ErasureVerification)
+    def verify_person_erasure(request: Request, person_id: s.ID, value: s.Schema):
+        from .services.personal_data import verify_erasure
+        with personal_data_transaction(request) as db:
+            actor = actor_for(request, db, write=True)
+            return verify_erasure(db, actor, person_id, request.state.correlation_id)
+
     @app.get("/api/me/profile")
     def self_profile(request: Request):
         from .services.self_profile import profile

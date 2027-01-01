@@ -18,6 +18,14 @@ ShiftEZ is built to support any organisation across sectors—including clinical
 - **Append-only migrations** — Schema changes follow expand/contract discipline using Alembic (`migrations/`), protecting live production data during upgrades.
 - **Single-source contracts** — Python schemas in `packages/contracts/schemas.py` generate the TypeScript types in `apps/web/src/generated.ts` with zero runtime frontend CDN or npm dependencies.
 
+### Personal data and leavers
+
+Both endpoints take an empty JSON object, a signed-in browser session and a CSRF token. They record access in the audit log. Responses are uncached.
+
+- Linked staff can use `POST /api/me/personal-data` to download their own directory fields, visible contacts, dated profile facts, availability, requests, recurring patterns and wishes in the current department. The download excludes other people, private narratives and sign-in data. If a collection exceeds the profile limit the request fails without returning a partial file.
+- Department administrators can use `POST /api/people/{person_id}/verify-erasure` for a person in their department. A positive result requires an audited removal and checks the mutable database records covered by the leaver policy across the organisation. Absence notes follow the organisation's retention setting. Publications, historical evidence, backups and external sign-in stores are outside this check.
+- `people.legal_hold` is server-managed and defaults to false. A hold or unknown state blocks both single and bulk anonymisation. Catalogue edits and removal payloads cannot set or release a hold.
+
 ## Stack
 
 - **Backend & Worker:** Python (`>=3.12,<3.14`), FastAPI, SQLAlchemy, Alembic, OR-Tools CP-SAT (`apps/api`, `apps/worker`, `packages/domain`, `packages/contracts`)

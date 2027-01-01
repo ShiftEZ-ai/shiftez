@@ -333,7 +333,7 @@ def materialise_defaults(row):
     columns = inspect(row).mapper.columns
     context = SimpleNamespace(get_current_parameters=lambda: {column.key: getattr(row, column.key) for column in columns})
     for column in columns:
-        if getattr(row, column.key) is None and column.default is not None:
+        if column.default is not None and getattr(row, column.key) is None:
             default = column.default
             setattr(row, column.key, default.arg(context) if default.is_callable else deepcopy(default.arg))
 

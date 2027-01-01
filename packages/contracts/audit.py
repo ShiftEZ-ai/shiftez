@@ -167,6 +167,14 @@ AUDIT_ACTION_CATALOGUE['department.score_check_refused'] = {
     'noun': 'score-check enablement', 'plural': 'score-check enablement',
     'group': 'access', 'colour': 'err', 'verb': 'was refused',
 }
+AUDIT_ACTION_CATALOGUE['person.dsar.export'] = {
+    'noun': 'personal data file', 'plural': 'personal data files',
+    'group': 'access', 'colour': 'neutral', 'verb': 'exported',
+}
+AUDIT_ACTION_CATALOGUE['person.dsar.verify'] = {
+    'noun': 'erasure status', 'plural': 'erasure statuses',
+    'group': 'access', 'colour': 'neutral', 'verb': 'read',
+}
 AUDIT_ACTION_CATALOGUE['person.organisation_read'] = {
     'noun': 'organisation people catalogue', 'plural': 'organisation people catalogues',
     'group': 'access', 'colour': 'neutral', 'verb': 'read',

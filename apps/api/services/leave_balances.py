@@ -133,12 +133,11 @@ def update(db, actor, command):
                      'payload': {'configuration': None, 'reason': 'Undo'}}}
 
 
-def scrub_for_person(db, organisation_id, person_id):
+def personal_allowances(db, organisation_id, person_id):
     policy = m.LeaveBalancePolicy
-    changed = 0
     for row in db.scalars(select(policy).join(m.Department, policy.department_id == m.Department.id)
                           .where(m.Department.organisation_id == organisation_id)):
-        removed = False
+        replacements = {}
         for attribute in ('definition', 'previous_definition'):
             definition = getattr(row, attribute)
             if definition is None:
@@ -146,11 +145,18 @@ def scrub_for_person(db, organisation_id, person_id):
             lines = definition.get('allowances', [])
             kept = [line for line in lines if line.get('person_id') != person_id]
             if len(kept) != len(lines):
-                setattr(row, attribute, {**definition, 'allowances': kept})
-                removed = True
-        if removed:
-            row.revision += 1
-            changed += 1
+                replacements[attribute] = {**definition, 'allowances': kept}
+        if replacements:
+            yield row, replacements
+
+
+def scrub_for_person(db, organisation_id, person_id):
+    changed = 0
+    for row, replacements in personal_allowances(db, organisation_id, person_id):
+        for attribute, definition in replacements.items():
+            setattr(row, attribute, definition)
+        row.revision += 1
+        changed += 1
     return changed
 
 

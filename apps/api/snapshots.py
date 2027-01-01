@@ -137,7 +137,7 @@ SNAPSHOT_INPUT_SOURCE_SPECS = (
         SnapshotInputBaseline('captured', ('calendars',), overlay='qualification')),
     SnapshotInputSpec('tag_members', m.TagMember, 'general', 'department', 'tag_member', frozenset(),
         SnapshotInputBaseline('captured', ('calendars',), live_member_kinds=frozenset({'people'}), payload_key='tags')),
-    SnapshotInputSpec('people', m.Person, 'general', 'organisation', 'people', frozenset(),
+    SnapshotInputSpec('people', m.Person, 'general', 'organisation', 'people', frozenset({'legal_hold'}),
         SnapshotInputBaseline('live', ('people',))),
     SnapshotInputSpec('departments', m.Department, 'general', 'organisation', 'departments', frozenset({
         'revision', 'catalogue_revision', 'events_checked_on', 'score_check_enabled',

@@ -906,5 +906,10 @@
     "class": "additive",
     "review": "Adds nullable expand-only standardized audit envelope columns and indexes without changing legacy fields or retained rows. New canonical writers populate tenant and request metadata during the contract window.",
     "sha256": "5ee19360c775da1ceb35b5b170973abe787957335c9d6161cb56ff83509af91f"
+  },
+  "0199_person_legal_hold": {
+    "class": "additive",
+    "review": "Adds a nullable, server-managed hold flag. Existing people have no hold by default. An unknown state blocks anonymisation.",
+    "sha256": "76a232d7ee28bd49a4f459ad7c729e103fe9256b1acdca69544a8f9872deef45"
   }
 }

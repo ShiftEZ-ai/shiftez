@@ -111,7 +111,16 @@ def test_disabled_posts_preserve_export_and_allow_authorised_cancellation(h, mon
         assert list(db.scalars(events)) == ['cancelled']
 
 
-def test_closure_requires_export_can_be_cancelled_and_purges_only_one_tenant(h, cleared):
+def _allow_retained(monkeypatch):
+    def guard(db, tenant, closure_id, digest):
+        assert db.info['rota_organisation_id'] == tenant
+        assert closure_id and digest
+        return True
+
+    monkeypatch.setattr(organisation_closure, '_retained_guard', lambda: guard)
+
+
+def test_closure_requires_export_can_be_cancelled_and_purges_only_one_tenant(h, cleared, monkeypatch):
     grant_branding_editor(h)
     client = h.client('admin')
     request = {'confirmation': True, 'reason': 'Synthetic organisation closure test'}
@@ -130,6 +139,9 @@ def test_closure_requires_export_can_be_cancelled_and_purges_only_one_tenant(h, 
     cancelled = client.post('/api/organisation/closure/cancel')
     assert cancelled.status_code == 200 and cancelled.json()['state'] == 'cancelled'
 
+    protected = client.post('/api/organisation/closure', json=request)
+    assert protected.status_code == 409 and protected.json()['error']['code'] == 'CLOSURE_EXPORT_PROTECTED'
+    _allow_retained(monkeypatch)
     requested = client.post('/api/organisation/closure', json=request)
     assert requested.status_code == 200
     client.post('/api/organisation/closure/export').raise_for_status()
@@ -336,7 +348,9 @@ def test_stale_export_refresh_then_purge_and_expiry(h, isolated_closure, cleared
         assert db.scalar(select(m.OrganisationClosureEvent.detail).where(
             m.OrganisationClosureEvent.organisation_id == org,
             m.OrganisationClosureEvent.action == 'blocked')) == {'reason': 'verified_export_stale'}
-        _, refreshed = organisation_closure.export(db, actor)
+        with monkeypatch.context() as refresh:
+            _allow_retained(refresh)
+            _, refreshed = organisation_closure.export(db, actor)
         assert b'changed' in refreshed
     assert purge_one(engine, organisation_id=org)
     later = m.now() + timedelta(days=31)
@@ -353,7 +367,8 @@ def test_stale_export_refresh_then_purge_and_expiry(h, isolated_closure, cleared
         return False if db in fenced else verdict
 
     monkeypatch.setattr(organisation_closure, '_retained_guard', lambda: retained)
-    for verdict in (None, False, 1):
+    for denied in (None, False, 1):
+        verdict = denied
         assert not organisation_closure._expire_retained(engine, org, now=later)
     verdict = True
     with monkeypatch.context() as mixed:

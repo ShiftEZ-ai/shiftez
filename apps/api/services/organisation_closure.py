@@ -15,14 +15,18 @@ from apps.api.db import bind_organisation, organisation_engine, transaction
 from apps.api.errors import require
 from apps.api.schema import supported_revision
 from apps.api.serialization import json_value
+from apps.api.settings import Settings
 from packages.contracts.tenancy import TABLES as TENANCY_TABLES
+from packages.domain.time import aware
 
 from .audit_log import secret_field
 from .organisation_settings import require_editor
 
 CLOSURE_DELETE_BATCH = 500
 _CLOSURE_EVIDENCE_TABLES = {'organisations', 'organisation_closures', 'organisation_closure_events', 'record_insertions'}
+_EXPIRABLE = ('cancelled', 'blocked', 'purged')
 _scan_position = WeakKeyDictionary()
+_single_position = WeakKeyDictionary()
 
 
 class PurgeIncomplete(RuntimeError):
@@ -40,7 +44,8 @@ def _event(db, closure, action, actor_id=None, **detail):
 
 
 def _closure(organisation_id):
-    return select(m.OrganisationClosure).where(m.OrganisationClosure.organisation_id == organisation_id)
+    return (select(m.OrganisationClosure).where(m.OrganisationClosure.organisation_id == organisation_id)
+            .execution_options(populate_existing=True))
 
 
 def _writers_ready():
@@ -64,6 +69,12 @@ def status(db, actor):
     return _status(row) if row else None
 
 
+def _retention_days(settings):
+    days = settings.organisation_closure_retention_days
+    require(1 <= days <= 3650, 'CLOSURE_POLICY_INVALID', 'Invalid export retention period', 500)
+    return days
+
+
 def request(db, actor, value, settings):
     _require_writer(db, actor)
     require(value.confirmation is True, 'CONFIRMATION_REQUIRED', 'Confirm organisation closure to continue', 409)
@@ -72,8 +83,8 @@ def request(db, actor, value, settings):
         return _status(existing)
     moment = m.now()
     grace = settings.organisation_closure_grace_days
-    retention = settings.organisation_closure_retention_days
-    require(1 <= grace <= 365 and 1 <= retention <= 3650, 'CLOSURE_POLICY_INVALID',
+    retention = _retention_days(settings)
+    require(1 <= grace <= 365, 'CLOSURE_POLICY_INVALID',
             'Organisation closure policy is outside its safe bounds', 500)
     if existing is None:
         existing = m.OrganisationClosure(organisation_id=actor.organisation_id, requested_by=actor.identity_id,
@@ -82,6 +93,7 @@ def request(db, actor, value, settings):
                                          retention_until=moment + timedelta(days=grace + retention))
         db.add(existing)
     else:
+        _require_replacement(db, actor, existing, 'requested')
         existing.requested_by, existing.reason = actor.identity_id, value.reason
         existing.state = 'pending'
         existing.purge_at = moment + timedelta(days=grace)
@@ -173,7 +185,11 @@ def export(db, actor):
     row = db.scalar(_closure(actor.organisation_id).with_for_update())
     require(row is not None and row.state in {'pending', 'blocked'}, 'CLOSURE_NOT_PENDING',
             'Schedule closure before requesting the final export', 409)
+    _require_replacement(db, actor, row, 'exported')
     moment = m.now()
+    # A late refresh (including after blocked expiry) must not inherit an elapsed deadline.
+    settings = db.get_bind().get_execution_options().get('rota_write_settings') or Settings()
+    row.retention_until = max(aware(row.retention_until), moment + timedelta(days=_retention_days(settings)))
     payload, encoded = _snapshot(db, actor.organisation_id, moment)
     row.exported_at, row.export_sha256, row.export_artifact = moment, hashlib.sha256(encoded).hexdigest(), encoded
     row.state, row.revision = 'pending', row.revision + 1
@@ -192,7 +208,7 @@ def _retained_guard():
 
 
 def _cleared(db, organisation_id, guard, *scope):
-    if guard is None:
+    if not callable(guard):
         return False
     bind_organisation(db, organisation_id)
     # Rolling compatibility is sufficient for normal traffic, never for erasure.
@@ -249,7 +265,7 @@ def _block(db, row, reason):
 
 
 def _purge_bound(engine, organisation_id, *, now, deadline=None):
-    if _hold_guard() is None:
+    if not callable(_hold_guard()):
         return False
     bound = organisation_engine(engine, organisation_id)
     revision = None
@@ -295,33 +311,90 @@ def _purge_bound(engine, organisation_id, *, now, deadline=None):
         return False
 
 
+def _consistent(db, row, organisation_id):
+    """A partial purge or a contradictory tombstone cannot authorise losing evidence."""
+    if row.organisation_id != organisation_id or not row.id or aware(row.retention_until) <= aware(row.purge_at):
+        return False
+    owner = db.execute(select(m.Organisation.id, m.Organisation.closed_at).where(
+        m.Organisation.id == organisation_id).with_for_update(skip_locked=True)).one_or_none()
+    if owner is None:
+        return False
+    if row.state == 'purged':
+        return (row.purged_at is not None and owner.closed_at is not None
+                and aware(row.purged_at) == aware(owner.closed_at) and isinstance(row.deleted_counts, dict))
+    return (row.state in ('cancelled', 'blocked', 'pending') and owner.closed_at is None
+            and row.purged_at is None and row.deleted_counts is None)
+
+
+def _artifact_evidence(row):
+    return dict(closure_id=row.id, sha256=row.export_sha256, state=row.state,
+                exported_at=json_value(row.exported_at), retention_until=json_value(row.retention_until),
+                closure_revision=row.revision)
+
+
+def _artifact_cleared(db, row, organisation_id):
+    """Caller holds the closure and organisation locks until the replacement or expiry commits."""
+    if (row.organisation_id != organisation_id or not row.id or not row.export_artifact
+            or not row.exported_at or aware(row.exported_at) >= aware(row.retention_until)
+            or hashlib.sha256(row.export_artifact).hexdigest() != row.export_sha256):
+        return False
+    artifact, evidence = row.export_artifact, _artifact_evidence(row)
+    scope = row.id, row.export_sha256
+    if not _cleared(db, organisation_id, _retained_guard(), *scope):
+        return False
+    try:
+        with db.begin_nested():
+            _fence(db)
+    except DBAPIError as exc:
+        if (getattr(exc.orig, 'sqlstate', None) == '55P03'
+                or getattr(exc.orig, 'sqlite_errorcode', None) in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED)):
+            return False
+        raise
+    return (_cleared(db, organisation_id, _retained_guard(), *scope)
+            and row.export_artifact == artifact and _artifact_evidence(row) == evidence
+            and _consistent(db, row, organisation_id))
+
+
+def _already_expired(db, row):
+    # A missing blob with metadata is ambiguous unless this exact export was retired.
+    if row.export_sha256 is None and row.exported_at is None:
+        return True
+    if not row.export_sha256 or not row.exported_at:
+        return False
+    event = m.OrganisationClosureEvent
+    return db.scalar(select(event.id).where(
+        event.organisation_id == row.organisation_id, event.action == 'export_expired',
+        event.detail['closure_id'].as_string() == row.id,
+        event.detail['sha256'].as_string() == row.export_sha256,
+        event.detail['exported_at'].as_string() == json_value(row.exported_at)).limit(1)) is not None
+
+
+def _require_replacement(db, actor, row, action):
+    org = actor.organisation_id
+    allowed = _consistent(db, row, org) and (
+        _already_expired(db, row) if row.export_artifact is None else _artifact_cleared(db, row, org))
+    require(allowed, 'CLOSURE_EXPORT_PROTECTED', 'The previous export cannot be replaced', 409)
+    if row.export_artifact is not None:
+        _event(db, row, 'export_replaced', actor.identity_id, replacement=action, **_artifact_evidence(row))
+
+
 def _expire_retained(engine, organisation_id, *, now, deadline=None):
-    guard = _retained_guard()
-    if guard is None:
+    if not callable(_retained_guard()):
         return False
     bound = organisation_engine(engine, organisation_id)
     with transaction(bound, write=True, deadline=deadline, context={'operation': 'organisation_closure.retention_expiry'}) as db:
+        if not _exact_schema(db):
+            return False
         row = db.scalar(_closure(organisation_id).where(
-            m.OrganisationClosure.state == 'purged',
+            m.OrganisationClosure.state.in_(_EXPIRABLE),
             m.OrganisationClosure.retention_until <= now,
             m.OrganisationClosure.export_artifact.is_not(None)).with_for_update(skip_locked=True))
-        if row is None or not row.export_sha256 or hashlib.sha256(row.export_artifact).hexdigest() != row.export_sha256:
+        if row is None or not _consistent(db, row, organisation_id) or not _artifact_cleared(db, row, organisation_id):
             return False
-        if not _cleared(db, organisation_id, guard, row.id, row.export_sha256):
-            return False
-        try:
-            with db.begin_nested():
-                _fence(db)
-        except DBAPIError as exc:
-            if (getattr(exc.orig, 'sqlstate', None) == '55P03'
-                    or getattr(exc.orig, 'sqlite_errorcode', None) in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED)):
-                return False
-            raise
-        if not _cleared(db, organisation_id, guard, row.id, row.export_sha256):
-            return False
+        evidence = _artifact_evidence(row)
         row.export_artifact = None
         row.revision += 1
-        _event(db, row, 'export_expired', retention_until=row.retention_until.isoformat())
+        _event(db, row, 'export_expired', **evidence)
         return True
 
 
@@ -332,29 +405,40 @@ def purge_one(engine, *, organisation_id=None, now=None):
 
 
 def purge_due(engine, *, stop=None, now=None, one=False, limit=20, budget_seconds=2):
-    if _hold_guard() is None or limit <= 0 or budget_seconds <= 0 or (stop and stop.asked.is_set()):
+    purge = callable(_hold_guard())
+    expire = not one and callable(_retained_guard())
+    if not (purge or expire) or limit <= 0 or budget_seconds <= 0 or (stop and stop.asked.is_set()):
         return False
-    after, due = _scan_position.get(engine, (None, 0))
+    positions = _single_position if one else _scan_position
+    after, resume_expiry, due = positions.get(engine, (None, False, 0))
+    resume_expiry = resume_expiry and expire
     if not one and time.monotonic() < due:
         return False
     deadline, moment = time.monotonic() + budget_seconds, now or m.now()
     query = select(m.Organisation.id).order_by(m.Organisation.id).limit(limit)
     if after:
-        query = query.where(m.Organisation.id > after)
+        query = query.where(m.Organisation.id >= after if resume_expiry else m.Organisation.id > after)
     with transaction(engine, deadline=deadline) as db:
+        if not _exact_schema(db):
+            return False
         ids = list(db.scalars(query))
     worked = False
     for organisation_id in ids:
         if time.monotonic() >= deadline or (stop and stop.asked.is_set()):
-            break
-        _scan_position[engine] = (organisation_id, 0)
-        if _purge_bound(engine, organisation_id, now=moment, deadline=deadline):
-            if one:
-                return True
-            worked = True
-        elif not one and time.monotonic() < deadline and not (stop and stop.asked.is_set()):
+            return worked
+        # Advance before each attempt so a timeout cannot starve later tenants, or expiry
+        # for this tenant when purge consistently consumes the remaining budget.
+        if purge and not (resume_expiry and organisation_id == after):
+            positions[engine] = (organisation_id, expire, 0)
+            if _purge_bound(engine, organisation_id, now=moment, deadline=deadline):
+                if one:
+                    return True
+                worked = True
+        if expire:
+            if time.monotonic() >= deadline or (stop and stop.asked.is_set()):
+                return worked
+            positions[engine] = (organisation_id, False, 0)
             worked = _expire_retained(engine, organisation_id, now=moment, deadline=deadline) or worked
-    else:
-        if len(ids) < limit:
-            _scan_position[engine] = (None, time.monotonic() + 600)
+    if len(ids) < limit:
+        positions[engine] = (None, False, time.monotonic() + 600)
     return worked

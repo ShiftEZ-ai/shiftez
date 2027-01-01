@@ -151,9 +151,9 @@ reads[0].send([away('p1')],true);await settle();const stale=state();
 reads[1].send([away('p2'),{id:'p1'},{id:'p4',segments:[]}],true,7);await settle();
 reads[2].send([away('p3'),away('off'),away('absent')]);await settle();
 console.log(JSON.stringify([pending,stale,state(),reads.map(r=>r.url)]));""")
-    path = '/api/timeline?start=2099-01-10&end=2099-01-11&layers=&bucket=day&limit=200'
+    path = '/api/timeline?start=2099-01-10&end=2099-01-11&layers=&bucket=day&limit=200&include_choices=false'
     assert got == [[[], True, None, 0, 2], [[], True, None, 0, 2], [['p2', 'p3'], False, None, 1, 3],
-                   ['/api/timeline?start=2099-01-01&end=2099-01-02&layers=&bucket=day&limit=200', path, path+'&offset=10']]
+                   ['/api/timeline?start=2099-01-01&end=2099-01-02&layers=&bucket=day&limit=200&include_choices=false', path, path+'&offset=10']]
 
 
 def test_currently_away_bounds_overlapping_reads_and_ignores_late_failure(client_modules):
@@ -164,7 +164,7 @@ reads[2].send([away('p2')]);await settle();const fresh=state();
 reads[0].no(Error('Old failure'));await settle();
 console.log(JSON.stringify([busy,next,reads[2].url,fresh,state()]));""")
     assert got == [[[], True, None, 0, 2], [[], True, None, 0, 3],
-                   '/api/timeline?start=2099-01-04&end=2099-01-05&layers=&bucket=day&limit=200',
+                   '/api/timeline?start=2099-01-04&end=2099-01-05&layers=&bucket=day&limit=200&include_choices=false',
                    [['p2'], False, None, 1, 3], [['p2'], False, None, 1, 3]]
 
 
@@ -183,7 +183,7 @@ reads[0].send([away('p1')],true);await settle();
 asOf='2099-02-05';reads[1].send([away('p2')],true,1);await paint();
 reads[2].send([]);await settle();draw();
 console.log(JSON.stringify([reads[2].url,state()]));""")
-    assert got == ['/api/timeline?start=2099-02-05&end=2099-02-06&layers=&bucket=day&limit=200',
+    assert got == ['/api/timeline?start=2099-02-05&end=2099-02-06&layers=&bucket=day&limit=200&include_choices=false',
                    [[], False, None, 2, 3]]
 
 
@@ -192,7 +192,7 @@ def test_currently_away_stops_when_the_table_page_or_session_goes_away(client_mo
         got = currently_away(client_modules, leave + r""";
 reads[0].send([away('p1')],true);await settle();
 console.log(JSON.stringify([shown,refreshes,reads.length,failed()?.name,(await shared).people[0].id]));""",
-            before="const shared=background('/api/timeline?start=2099-01-01&end=2099-01-02&layers=&bucket=day&limit=200');")
+            before="const shared=background('/api/timeline?start=2099-01-01&end=2099-01-02&layers=&bucket=day&limit=200&include_choices=false');")
         assert got == [[], 0, 1, None, 'p1'], leave
 
 

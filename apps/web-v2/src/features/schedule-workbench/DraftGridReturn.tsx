@@ -14,7 +14,8 @@ function gridError(error: unknown) {
     if (error.status === 403) return "excelDenied";
     if (error.status === 413) return "excelLarge";
     if (error.status === 429) return "excelLimit";
-    if ([404, 409, 428].includes(error.status)) return "gridStale";
+    if (error.status === 409 && error.code === "STALE_REVISION" && !error.refusal.inferredCode) return "gridStale";
+    if (error.status === 404 || error.code === "WORKFLOW_STATE") return "gridClosed";
     if ([415, 422].includes(error.status)) return "gridWrongFile";
   }
   return "excelFailed";
@@ -23,12 +24,17 @@ function gridError(error: unknown) {
 export function DraftGridReturn({ session, onSaving }: { session: Session; onSaving: (busy: boolean) => void }) {
   const help = useId();
   const picker = useRef<HTMLInputElement>(null);
+  const retry = useRef<HTMLButtonElement>(null);
   const active = useRef<AbortController | null>(null);
   const [file, setFile] = useState<File>();
   const [review, setReview] = useState<DraftGridPreview>();
   const [failure, setFailure] = useState("");
   const [checking, setChecking] = useState(false);
   const [committing, setCommitting] = useState(false);
+
+  useEffect(() => {
+    if (failure === "gridRecheck") retry.current?.focus();
+  }, [failure]);
 
   useEffect(() => {
     function invalidate() {
@@ -92,13 +98,20 @@ export function DraftGridReturn({ session, onSaving }: { session: Session; onSav
       <div className="flex flex-wrap items-center gap-2">
         <ExcelFilePicker picker={picker} help={help} onChoose={check} />
         {file && <p className="min-w-0 text-muted"><bdi>{file.name}</bdi></p>}
-        {file && ["excelFailed", "excelMoved", "excelLimit"].includes(failure) &&
-          <Button onClick={() => void check(file)}>{t("excelAgain")}</Button>}
+        {file && ["gridRecheck", "excelFailed", "excelMoved", "excelLimit"].includes(failure) &&
+          <Button ref={retry} onClick={() => {
+            picker.current?.focus();
+            void check(file);
+          }}>{t("excelAgain")}</Button>}
       </div>
     </>}
-    {failure && <p role="alert" className="text-err">{t(failure)}</p>}
+    {failure && <p role="alert" className="text-err"><bdi>{t(failure)}</bdi></p>}
     {checking && <p role="status">{t("excelChecking")}</p>}
-    {review && <DraftGridReview data={review} session={session} onSaving={busy => {
+    {review && <DraftGridReview data={review} session={session} onStale={() => {
+      setReview(undefined);
+      setCommitting(false);
+      setFailure("gridRecheck");
+    }} onSaving={busy => {
       // Our own save also sends a live pulse. Never discard its receipt or Undo.
       if (busy) {
         active.current = null;

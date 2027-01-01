@@ -1,7 +1,7 @@
 import { useCallback } from 'react'
 import { queryClient } from '../query/client'
 
-export type Refusal = { code: string; message: string; fields?: Record<string, string> }
+export type Refusal = { code: string; inferredCode?: boolean; message: string; fields?: Record<string, string> }
 export class ApiError extends Error { constructor(public status: number, public refusal: Refusal, public response?: Response) { super(refusal.message); this.name = 'ApiError' } get code() { return this.refusal.code } }
 export class UnconfirmedSave extends ApiError {
   constructor(public readonly key: string, public readonly checkReceipt: () => Promise<unknown | null | undefined>) { super(0, { code: 'SAVE_UNCONFIRMED', message: 'Couldn’t confirm whether it saved. Check before trying again.' }); this.name = 'UnconfirmedSave' }
@@ -27,7 +27,15 @@ export function switchSession(sessionId: string, orgId?: string) {
   options.onScopeReset?.()
 }
 function csrf() { return typeof document === 'undefined' ? '' : document.cookie.match(/(?:^|; )(?:__Host-rota_csrf|rota_csrf)=([^;]+)/)?.[1] ?? '' }
-function refusal(status: number, body: unknown): Refusal { const b = body && typeof body === 'object' ? body as Record<string, unknown> : {}; const nested = b.error && typeof b.error === 'object' ? b.error as Record<string, unknown> : b; return { code: typeof nested.code === 'string' ? nested.code : status === 409 ? 'STALE_REVISION' : 'HTTP_ERROR', message: typeof nested.message === 'string' ? nested.message : 'Request refused', fields: typeof nested.fields === 'object' && nested.fields ? nested.fields as Record<string, string> : undefined } }
+function refusal(status: number, body: unknown): Refusal {
+  const b = body && typeof body === 'object' ? body as Record<string, unknown> : {}
+  const nested = b.error && typeof b.error === 'object' ? b.error as Record<string, unknown> : b
+  return {
+    ...(typeof nested.code === 'string' ? { code: nested.code } : { code: status === 409 ? 'STALE_REVISION' : 'HTTP_ERROR', inferredCode: true }),
+    message: typeof nested.message === 'string' ? nested.message : 'Request refused',
+    fields: typeof nested.fields === 'object' && nested.fields ? nested.fields as Record<string, string> : undefined,
+  }
+}
 async function decode(response: Response) { const text = await response.text(); try { return text ? JSON.parse(text) : undefined } catch { return text } }
 export async function requestResponse(path: string, init: RequestInit = {}) {
   const headers = new Headers(init.headers)

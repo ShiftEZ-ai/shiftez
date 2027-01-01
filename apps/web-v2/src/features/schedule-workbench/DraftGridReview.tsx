@@ -28,8 +28,8 @@ function issue(row: DraftGridIssue) {
 }
 
 type Receipt = { undone: boolean; undo?: Command | null; revision?: number };
-export function DraftGridReview({ data, session, onSaving }: {
-  data: DraftGridPreview; session: Session; onSaving: (busy: boolean) => void;
+export function DraftGridReview({ data, session, onSaving, onStale }: {
+  data: DraftGridPreview; session: Session; onSaving: (busy: boolean) => void; onStale: () => void;
 }) {
   const { source, range, issues, warnings, changed, command: batch } = data;
   const cells = t(changed.length === 1 ? "gridCell" : "gridCells", { count: changed.length });
@@ -88,8 +88,11 @@ export function DraftGridReview({ data, session, onSaving }: {
         setFailure("gridUnconfirmed");
       } else if (error instanceof ApiError && [401, 403].includes(error.status)) {
         setFailure("excelDenied");
+      } else if (!undoing && input && error instanceof ApiError && error.status === 409 &&
+          !error.refusal.inferredCode && ["STALE_REVISION", "STALE_PREVIEW", "STALE_INPUTS"].includes(error.code)) {
+        onStale();
       } else {
-        setFailure(undoing ? "gridUndoFailed" : "gridStale");
+        setFailure(undoing ? "gridUndoFailed" : "gridApplyFailed");
       }
     } finally {
       saving.current = false;

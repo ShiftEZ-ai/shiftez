@@ -103,20 +103,92 @@ it("shows every blocking issue before the changes and never offers partial apply
   expect(document.activeElement).toBe(button(/Blocking issues/));
 });
 
-it("retires stale commands and prevents repeat submissions while writing", async () => {
+const conflict = (code?: string) => Response.json({ error: { code } }, { status: 409 });
+it.each(["STALE_PREVIEW", "STALE_REVISION", "STALE_INPUTS"])("rechecks the same file after %s and requires fresh confirmation", async code => {
   let resolve!: (response: Response) => void;
+  const latest = { ...source, revision: 5 };
+  const fresh = { ...batch, expected_fingerprint: "fresh", payload: {
+    draft_grid: { ...batch.payload.draft_grid, source: latest },
+  } };
   const requests = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(Response.json(review))
-    .mockImplementationOnce(() => new Promise(done => { resolve = done; }));
+    .mockImplementationOnce(() => new Promise(done => { resolve = done; }))
+    .mockResolvedValueOnce(Response.json({ ...review, command: fresh, source: latest, warnings: [] }))
+    .mockResolvedValueOnce(Response.json({ batch_id: "batch", undo }))
+    .mockResolvedValueOnce(Response.json({ workspace: { id: source.id, revision: 6 } }))
+    .mockResolvedValueOnce(conflict(code));
   open();
   fireEvent.click(await screen.findByRole("checkbox"));
   fireEvent.click(button(/Apply to draft/));
   fireEvent.keyDown(document, { key: "Escape" });
   expect(button("Published rota").disabled).toBe(true);
   expect(button("Close").disabled).toBe(true);
-  await act(async () => resolve(Response.json({ error: { code: "STALE_PREVIEW" } }, { status: 409 })));
-  expect(screen.getByRole("alert").textContent).toMatch(/Keep your file/);
+  await act(async () => resolve(conflict(code)));
+  expect(screen.getByRole("alert").textContent).toMatch(/Check again/);
   expect(screen.queryByText(/Apply to draft/)).toBeNull();
+  expect(screen.queryByText("Autumn")).toBeNull();
+  expect(document.activeElement).toBe(button("Check again"));
   expect(requests).toHaveBeenCalledTimes(2);
+  fireEvent.click(button("Check again"));
+  const check = await screen.findByRole<HTMLInputElement>("checkbox");
+  expect(check.checked).toBe(false);
+  expect(button(/Apply to draft/).disabled).toBe(true);
+  expect(document.activeElement).toBe(screen.getByLabelText("Choose Excel file"));
+  expect(requests.mock.calls.map(([url]) => url)).toEqual([DRAFT_GRID_PREVIEW_PATH, "/api/commands", DRAFT_GRID_PREVIEW_PATH]);
+  const file = (i: number) => (requests.mock.calls[i][1]?.body as FormData).get("file");
+  expect(file(2)).toBe(file(0));
+  fireEvent.click(check);
+  fireEvent.click(button(/Apply to draft/));
+  fireEvent.click(await screen.findByText("Undo all changes"));
+  await screen.findByText(/Could not undo/);
+  expect(screen.queryByText("Check again")).toBeNull();
+  expect(screen.queryByLabelText("Choose Excel file")).toBeNull();
+  expect(requests.mock.calls.filter(([url]) => url === "/api/commands")
+    .map(([, init]) => JSON.parse(String(init?.body)))).toEqual([batch, fresh, undo]);
+});
+
+it("only recommends copying edits when the new preview cannot establish the original draft", async () => {
+  vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(Response.json(review))
+    .mockResolvedValueOnce(conflict("STALE_REVISION")).mockResolvedValueOnce(conflict("STALE_REVISION"));
+  open();
+  fireEvent.click(await screen.findByRole("checkbox"));
+  fireEvent.click(button(/Apply to draft/));
+  fireEvent.click(await screen.findByText("Check again"));
+  await screen.findByText(/copy over/);
+  expect(screen.queryByText("Check again")).toBeNull();
+  expect(screen.queryByRole("checkbox")).toBeNull();
+  expect(screen.getByLabelText("Choose Excel file")).toBeTruthy();
+});
+
+it.each([undefined, "WORKFLOW_STATE"])("does not infer stale Apply from a 409 with code %s", async code => {
+  vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(Response.json(review)).mockResolvedValueOnce(conflict(code));
+  open();
+  fireEvent.click(await screen.findByRole("checkbox"));
+  fireEvent.click(button(/Apply to draft/));
+  expect((await screen.findByRole("alert")).textContent).not.toMatch(/copy over|Check again/);
+  expect(screen.queryByLabelText("Choose Excel file")).toBeNull();
+});
+
+it("checks only the original receipt after an unconfirmed save", async () => {
+  const requests = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(Response.json(review))
+    .mockRejectedValue(new TypeError("offline"));
+  open();
+  fireEvent.click(await screen.findByRole("checkbox"));
+  vi.useFakeTimers();
+  try {
+    fireEvent.click(button(/Apply to draft/));
+    await act(async () => { await vi.runAllTimersAsync(); });
+  } finally {
+    vi.useRealTimers();
+  }
+  expect(screen.queryByText("Check again")).toBeNull();
+  expect(screen.queryByLabelText("Choose Excel file")).toBeNull();
+  requests.mockResolvedValueOnce(Response.json({ status: "committed", result: { batch_id: "batch", undo } }))
+    .mockResolvedValueOnce(Response.json({ workspace: { id: source.id, revision: 5 } }));
+  fireEvent.click(button("Check receipt"));
+  await screen.findByText("Undo all changes");
+  const key = new Headers(requests.mock.calls[1][1]?.headers).get("Idempotency-Key");
+  expect(requests.mock.calls.slice(2, -1).every(([url]) => url === "/api/commands/" + key)).toBe(true);
+  expect(requests.mock.calls.filter(([url]) => url === "/api/commands")).toHaveLength(1);
 });
 
 it("aborts superseded files on a mode or account switch and withholds draft grids without edit permission", async () => {

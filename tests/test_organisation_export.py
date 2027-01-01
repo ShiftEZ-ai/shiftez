@@ -2,9 +2,10 @@
 from copy import deepcopy
 from dataclasses import replace
 from datetime import timedelta
+from types import SimpleNamespace
 
 import pytest
-from sqlalchemy import select, text
+from sqlalchemy import JSON, Boolean, Column, Integer, LargeBinary, MetaData, String, Table, select, text
 from sqlalchemy.orm import Session
 
 from apps.api import models as m
@@ -320,7 +321,10 @@ def _sealed(settings, source, *, with_file=False, **unsafe):
     parts = {}
     fixtures = {"organisations": {"id": source}, **unsafe}
     for name, table in recovery._inventory().items():
-        rows = [{**dict.fromkeys(table.c.keys()), **fixtures[name]}] if name in fixtures else []
+        template = dict.fromkeys(table.c.keys())
+        if name == "people":
+            template.pop("legal_hold", None)
+        rows = [{**template, **fixtures[name]}] if name in fixtures else []
         parts[name] = {"rows": rows, "count": len(rows), "sha256": recovery._digest(rows)}
     files = recovery._files(source, [(source + "/report", b"data")]) if with_file else {}
     content = {"organisation_id": source, "tables": parts, "files": files}
@@ -354,6 +358,7 @@ def test_invalid_prefixes_refused_before_database_access(settings):
     ("support_grants", {}), ("agent_grants", {}), ("command_receipts", {}), ("sessions", {}),
     ("bulk_jobs", {}), ("email_deliveries", {}), ("integration_credentials", {}),
     ("ai_provider_profiles", {"enabled": False, "key_ciphertext": "private"}),
+    ("audit_events", {"detail": {"people": [{"legal_hold": True}]}}),
     ("outbox", {"state": "queued"}), ("outbox", {"state": "retry"}),
     ("departments", {"email_settings": {"smtp_enabled": True}}),
     ("score_check_extraction_jobs", {"state": "running"}), ("jobs", {"status": "queued", "input_snapshot": {}}),
@@ -371,9 +376,239 @@ def test_new_credential_columns_must_be_excluded_or_cleared():
         if name in recovery._NON_PORTABLE:
             continue
         for column in table.c:
-            if (column.name.endswith(("_ciphertext", "_token", "_token_hash", "_secret", "_password"))
-                    or column.name.startswith("encrypted_") or column.name in {"token", "token_hash", "password_hash"}):
+            declared = getattr(tenancy.TABLES[name], "secret_columns", ())
+            if (column.name in declared or column.name.endswith(("_ciphertext", "_token", "_token_hash", "_secret", "_password"))
+                    or column.name.startswith(("encrypted_", "secret_"))
+                    or column.name in {"token", "token_hash", "password_hash", "recovery_hashes"}):
                 assert recovery._DISCONNECTED.get(name, {}).get(column.name, "unhandled") is None, str(column)
+
+
+def _extend_people(monkeypatch, column):
+    metadata = MetaData()
+    m.Organisation.__table__.to_metadata(metadata)
+    people = m.Person.__table__.to_metadata(metadata)
+    if column.name not in people.c:
+        people.append_column(column)
+    monkeypatch.setattr(m.Base.metadata, "tables", {**m.Base.metadata.tables, "people": people})
+
+
+@pytest.mark.parametrize("field", [
+    "secret_hash", "secret_digest", "secret_encrypted", "recovery_hashes", "secret_ciphertext",
+    "encrypted_verifier", "refresh_token", "token_hash", "password_hash",
+])
+def test_unhandled_credential_fails_before_capture(monkeypatch, field):
+    _extend_people(monkeypatch, Column(field, JSON if field == "recovery_hashes" else String))
+    with pytest.raises(recovery.OrganisationExportError, match=f"people.{field}"):
+        recovery._snapshot(None, m.uid(), ())
+
+
+def test_declared_secret_blocks_existing_archive_and_capture(monkeypatch, settings):
+    actor = Actor(m.uid(), m.uid(), m.uid(), "Synthetic", frozenset({INSTALLATION_ADMIN_ROLE}), None, m.uid())
+    artifact = _sealed(settings, actor.organisation_id,
+                       people={"organisation_id": actor.organisation_id, "work_extension": "private"})
+    declaration = tenancy.TABLES["people"]
+    monkeypatch.setitem(tenancy.TABLES, "people", SimpleNamespace(
+        owner=declaration.owner, stored=declaration.stored, secret_columns=("work_extension",)))
+    with pytest.raises(recovery.OrganisationExportError, match="people.work_extension"):
+        recovery._snapshot(None, actor.organisation_id, ())
+    for operation in (recovery.open_export_artifact, recovery.restore_organisation):
+        with pytest.raises(recovery.OrganisationExportError, match="people.work_extension"):
+            operation(None, actor, settings, artifact)
+
+
+def test_declared_secrets_accept_only_excluded_or_null_projected_columns(monkeypatch):
+    for name, key in (("agent_tokens", "challenge"), ("ai_provider_profiles", "key_ciphertext")):
+        item = tenancy.TABLES[name]
+        monkeypatch.setitem(tenancy.TABLES, name, SimpleNamespace(
+            owner=item.owner, stored=item.stored, secret_columns=(key,)))
+    assert {"agent_tokens", "ai_provider_profiles"} <= recovery._inventory().keys()
+    monkeypatch.setitem(recovery._DISCONNECTED["ai_provider_profiles"], "key_ciphertext", False)
+    with pytest.raises(recovery.OrganisationExportError, match="ai_provider_profiles.key_ciphertext"):
+        recovery._inventory()
+
+
+@pytest.fixture
+def recovery_contracts(monkeypatch):
+    # Only the columns exercised at the recovery boundary, from #5832 and #5781.
+    metadata = MetaData()
+    for name, stored, fields in (
+        ("organisation_closures", "export_artifact", {"state": String, "export_artifact": LargeBinary}),
+        ("organisation_closure_events", "detail", {"action": String, "detail": JSON}),
+        ("subscription_dunning_schedules", "", {"enabled": Boolean, "target_state": String}),
+        ("subscription_dunning_outbox", "payload", {
+            "schedule_id": String, "dedupe_key": String, "attempts": Integer, "state": String,
+            "payload": JSON, "last_error": String}),
+    ):
+        Table(name, metadata, Column("id", String, primary_key=True), Column("organisation_id", String),
+              *(Column(field, kind) for field, kind in fields.items()), prefixes=["TEMPORARY"])
+        monkeypatch.setitem(tenancy.TABLES, name, tenancy.Table(tenancy.DIRECT, stored))
+    monkeypatch.setattr(m.Base.metadata, "tables", {**m.Base.metadata.tables, **metadata.tables})
+    return metadata
+
+
+@pytest.mark.parametrize(("name", "fields"), [
+    ("organisation_closures", {"state": "pending"}),
+    ("organisation_closures", {"state": "cancelled", "export_artifact": recovery._encode(b"nested")}),
+    ("subscription_dunning_schedules", {"enabled": True, "target_state": "suspended"}),
+    ("subscription_dunning_schedules", {"enabled": 0, "target_state": "suspended"}),
+    *(("subscription_dunning_outbox", {"state": state, "payload": {"channel": "email"}})
+      for state in ("queued", "failed", "processing")),
+])
+def test_signed_replay_refused_before_access_or_insert(recovery_contracts, settings, name, fields):
+    actor = Actor(m.uid(), m.uid(), m.uid(), "Synthetic", frozenset({"operator"}), None, m.uid())
+    artifact = _sealed(settings, actor.organisation_id, **{name: {"organisation_id": actor.organisation_id, **fields}})
+    with pytest.raises(recovery.OrganisationExportError, match=f"Non-portable data in {name}"):
+        recovery.open_export_artifact(None, actor, settings, artifact)
+    for target in (actor.organisation_id, m.uid()):
+        with pytest.raises(recovery.OrganisationExportError, match=f"Non-portable data in {name}"):
+            recovery.restore_organisation(None, actor, settings, artifact, target_organisation_id=target)
+
+
+@pytest.mark.parametrize("state", ["queued", "failed", "processing", "sent", "superseded"])
+def test_dunning_capture_preserves_occurrence_and_terminal_history(state):
+    item = {"id": m.uid(), "dedupe_key": m.uid(), "attempts": 3, "state": state,
+            "payload": {"target_state": "restricted"}, "last_error": "delivery failure"}
+    original = deepcopy(item)
+    captured = recovery._disconnect("subscription_dunning_outbox", item)
+    assert item == original
+    if state in {"sent", "superseded"}:
+        assert captured == original
+    else:
+        assert captured == {**original, "state": "superseded", "payload": {}, "last_error": None}
+
+
+def test_capture_projection_omits_holds_and_closures_and_disables_schedules(monkeypatch, recovery_contracts):
+    _extend_people(monkeypatch, Column("legal_hold", Boolean))
+    source = m.uid()
+    statements = {}
+
+    def collect(statement):
+        table, = statement.get_final_froms()
+        statements[table.name] = statement
+        if table.name == "organisations":
+            return [[source if c.name == "id" else None for c in table.c]]
+        return []
+
+    snapshot = recovery._snapshot(SimpleNamespace(execute=collect), source, ())
+    assert snapshot["tables"]["organisation_closures"]["rows"] == []
+    assert "organisation_closures" not in statements
+    assert "organisation_closure_events" in statements
+    assert "legal_hold" not in str(statements["people"])
+    for name, key, expected in (("subscription_dunning_schedules", "enabled", False),
+                                ("ai_provider_profiles", "key_ciphertext", None)):
+        projected = statements[name].selected_columns[key]
+        assert projected.element.value is expected
+
+
+@pytest.mark.parametrize("hold", [True, False, None])
+def test_authenticated_hold_is_never_read_or_used(monkeypatch, settings, hold):
+    _extend_people(monkeypatch, Column("legal_hold", Boolean))
+    actor = Actor(m.uid(), m.uid(), m.uid(), "Synthetic", frozenset({INSTALLATION_ADMIN_ROLE}), None, m.uid())
+    artifact = _sealed(settings, actor.organisation_id, people={"organisation_id": actor.organisation_id, "legal_hold": hold})
+    for operation in (recovery.open_export_artifact, recovery.restore_organisation):
+        with pytest.raises(recovery.OrganisationExportError, match="Column inventory mismatch for table people"):
+            operation(None, actor, settings, artifact)
+
+
+def test_pre_hold_people_cannot_restore_into_hold_schema(monkeypatch, settings):
+    actor = Actor(m.uid(), m.uid(), m.uid(), "Synthetic", frozenset({"operator"}), None, m.uid())
+    artifact = _sealed(settings, actor.organisation_id, people={"id": m.uid(), "organisation_id": actor.organisation_id})
+    _extend_people(monkeypatch, Column("legal_hold", Boolean))
+    for target in (actor.organisation_id, m.uid()):
+        with pytest.raises(recovery.OrganisationExportError, match="independent legal hold"):
+            recovery.restore_organisation(None, actor, settings, artifact, target_organisation_id=target)
+
+
+@pytest.fixture
+def recovery_connection(h, recovery_contracts):
+    # Keep the contract projections local to this connection, even after the real tables land.
+    with h.app.state.engine.connect() as connection:
+        recovery_contracts.create_all(connection, checkfirst=False)
+        connection.commit()
+        yield connection
+
+
+@pytest.mark.parametrize("remap", [False, True])
+def test_recovery_keeps_evidence_without_purge_or_dunning_work(h, settings, recovery_contracts, recovery_connection, remap):
+    engine, neighbour = recovery_connection, _actor(h)
+    actor = _actor(h, organisation=m.uid(), department=m.uid())
+    source = actor.organisation_id
+    target = m.uid() if remap else source
+    tables = recovery_contracts.tables
+    schedules = tables["subscription_dunning_schedules"]
+    outbox = tables["subscription_dunning_outbox"]
+    closures = tables["organisation_closures"]
+    events = tables["organisation_closure_events"]
+    with Session(engine) as db, db.begin():
+        bind_organisation(db, neighbour.organisation_id)
+        db.execute(schedules.insert().values(id=m.uid(), organisation_id=neighbour.organisation_id,
+                                             enabled=True, target_state="restricted"))
+    before = _neighbour(engine, neighbour)
+    with Session(engine) as db:
+        bind_organisation(db, source)
+        db.add(m.Organisation(id=source, name="Synthetic"))
+        db.flush()
+        db.add(m.Department(id=actor.department_id, organisation_id=source, name="Synthetic"))
+        db.flush()
+        recovery.record_event(db, actor, "department.settings", reason="Current")
+        db.flush()
+        db.execute(closures.insert().values(id=m.uid(), organisation_id=source,
+                                            state="pending", export_artifact=b"nested"))
+        event = dict(id=m.uid(), organisation_id=source, action="exported", detail={"bytes": 6})
+        db.execute(events.insert().values(**event))
+        schedule = dict(id=m.uid(), organisation_id=source, enabled=True, target_state="suspended")
+        db.execute(schedules.insert().values(**schedule))
+        item = dict(id=m.uid(), organisation_id=source, schedule_id=schedule["id"], dedupe_key=m.uid(),
+                    attempts=2, state="failed", payload={"channel": "email"}, last_error="private")
+        db.execute(outbox.insert().values(**item))
+        artifact = recovery.create_export_artifact(db, actor, settings)
+        content = recovery.open_export_artifact(db, actor, settings, artifact)
+        assert recovery._digest(content) == artifact["content_sha256"]
+        assert content["tables"][closures.name]["rows"] == []
+        assert content["tables"][events.name]["rows"] == [event]
+        assert content["tables"][schedules.name]["rows"] == [{**schedule, "enabled": False}]
+        inert = {**item, "state": "superseded", "payload": {}, "last_error": None}
+        assert content["tables"][outbox.name]["rows"] == [inert]
+        assert db.scalar(select(schedules.c.enabled).where(schedules.c.id == schedule["id"])) is True
+        assert db.scalar(select(outbox.c.state).where(outbox.c.id == item["id"])) == "failed"
+    with Session(engine) as db, db.begin():
+        result = recovery.restore_organisation(db, actor, settings, artifact, target_organisation_id=target)
+        assert result["readback_content_sha256"] == artifact["content_sha256"]
+        assert db.scalar(select(closures.c.id).where(closures.c.organisation_id == target)) is None
+        for table, expected in ((schedules, {**schedule, "enabled": False}), (outbox, inert), (events, event)):
+            restored = db.execute(select(table).where(table.c.organisation_id == target)).mappings().one()
+            assert restored == {**expected, "organisation_id": target}
+        assert set(db.scalars(select(m.AuditEvent.action).filter_by(department_id=actor.department_id))) == {
+            "department.settings", "organisation.pause", "organisation.restore"}
+    assert _neighbour(engine, neighbour) == before
+
+
+def test_hold_added_after_authentic_export_blocks_both_destinations(h, settings, monkeypatch):
+    engine, actor = h.app.state.engine, _actor(h, role=INSTALLATION_ADMIN_ROLE)
+    operator = _actor(h)
+    with Session(engine) as db, db.begin():
+        artifact = recovery.create_export_artifact(db, actor, settings)
+        content = recovery.open_export_artifact(db, actor, settings, artifact)
+        person = content["tables"]["people"]["rows"][0]["id"]
+    with engine.begin() as connection:
+        # Simulate an expanded database before every running process has the new model.
+        connection.execute(text("ALTER TABLE people ADD COLUMN legal_hold BOOLEAN DEFAULT FALSE"))
+        connection.execute(text("UPDATE people SET legal_hold = TRUE WHERE id = :id"), {"id": person})
+    target = m.uid()
+    for principal, destination in ((actor, actor.organisation_id), (operator, target)):
+        with Session(engine) as db, pytest.raises(recovery.OrganisationExportError, match="independent legal hold"):
+            recovery.restore_organisation(db, principal, settings, artifact, target_organisation_id=destination)
+    _extend_people(monkeypatch, Column("legal_hold", Boolean))
+    with Session(engine) as db:
+        fresh = recovery.create_export_artifact(db, actor, settings)
+        plaintext = recovery.open_export_artifact(db, actor, settings, fresh)
+        assert recovery._digest(plaintext) == fresh["content_sha256"]
+        assert plaintext["tables"]["people"] == content["tables"]["people"]
+        assert "legal_hold" not in repr(plaintext)
+        with pytest.raises(recovery.OrganisationExportError, match="independent legal hold"):
+            recovery.restore_organisation(db, actor, settings, fresh)
+        assert db.scalar(text("SELECT legal_hold FROM people WHERE id = :id"), {"id": person}) == 1
+        assert db.get(m.Organisation, target) is None
 
 
 def test_delivery_history_survives_but_queued_payloads_and_consumer_tokens_do_not():

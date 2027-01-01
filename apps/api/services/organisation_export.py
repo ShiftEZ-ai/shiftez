@@ -11,7 +11,7 @@ from collections import defaultdict
 from dataclasses import replace
 from datetime import date, datetime, timedelta
 
-from sqlalchemy import Date, DateTime, LargeBinary, bindparam, literal, or_, select
+from sqlalchemy import Date, DateTime, LargeBinary, bindparam, inspect, literal, or_, select
 from sqlalchemy.exc import IntegrityError
 
 from apps.api import models as m
@@ -33,12 +33,19 @@ _NON_PORTABLE = {
     "account_links", "agent_calls", "agent_grants", "agent_tokens", "billing_checkouts",
     "bulk_jobs", "bulk_staged", "calendar_feeds", "command_receipts", "email_deliveries",
     "integration_credentials", "mailbox_connections", "mailbox_oauth_flows", "monitor_integrations",
+    "organisation_closures",
     "push_installations", "push_enrollments", "push_subscription_versions", "push_deliveries",
     "push_attempts", "push_transport_leases", "sessions", "session_activity", "support_grants",
 }
 _DISCONNECTED = {
     "ai_provider_profiles": {"key_ciphertext": None, "key_saved_at": None, "enabled": False},
     "score_check_extraction_jobs": {"claim_token": None, "lease_expires_at": None},
+    # Even without an outbox item an enabled schedule can advance billing state.
+    "subscription_dunning_schedules": {"enabled": False},
+}
+_DELIVERY_HISTORY = {
+    "outbox": {"sent", "available_in_app", "superseded"},
+    "subscription_dunning_outbox": {"sent", "superseded"},
 }
 
 
@@ -83,7 +90,7 @@ def _disconnect(name, row):
         return {**row, "revoked": True}
     # Announcements and notifications reference the outbox even after a send
     # has been cancelled. Keep the key, never a resumable delivery or payload.
-    if name == "outbox" and row["state"] not in {"sent", "available_in_app", "superseded"}:
+    if name in _DELIVERY_HISTORY and row["state"] not in _DELIVERY_HISTORY[name]:
         return {**row, "state": "superseded", "payload": {}, "last_error": None}
     if name == "departments" and any(row["email_settings"].get(k) for k in ("smtp_enabled", "m365_enabled")):
         return {**row, "email_settings": {**row["email_settings"], "smtp_enabled": False, "m365_enabled": False}}
@@ -98,11 +105,40 @@ def _disconnect(name, row):
     return row
 
 
+def _credential_column(name):
+    # Also guard additions that have not yet been declared in the tenancy inventory.
+    return (name.startswith("encrypted_") or name.endswith(("_ciphertext", "_encrypted"))
+            or not {"secret", "token", "password"}.isdisjoint(name.split("_"))
+            or name in {"recovery_hashes", "csrf_hash"})
+
+
 def _inventory():
     tables = m.Base.metadata.tables
     if tables.keys() != tenancy.TABLES.keys():
         raise OrganisationExportError("Ownership inventory does not match storage")
-    return {name: tables[name] for name, item in tenancy.TABLES.items() if item.owner.kind == "organisation"}
+    owned = {name: tables[name] for name, item in tenancy.TABLES.items() if item.owner.kind == "organisation"}
+    for name, table in owned.items():
+        if name in _NON_PORTABLE:
+            continue
+        secrets = set(getattr(tenancy.TABLES[name], "secret_columns", ()))
+        secrets.update(c.name for c in table.c if _credential_column(c.name))
+        reset = _DISCONNECTED.get(name, {})
+        for key in secrets:
+            if key not in reset or reset[key] is not None:
+                raise OrganisationExportError(f"Unhandled credential column {name}.{key}")
+    return owned
+
+
+def _archive_columns(table):
+    # A hold is neither portable nor visible to the administrator opening the archive.
+    return [c for c in table.c if not (table.name == "people" and c.name == "legal_hold")]
+
+
+def _contains_hold(value):
+    # Stored snapshots and event details can embed an older person record.
+    if isinstance(value, dict):
+        return "legal_hold" in value or any(_contains_hold(item) for item in value.values())
+    return isinstance(value, list) and any(_contains_hold(item) for item in value)
 
 
 def _scope(tables, name, organisation_id):
@@ -137,9 +173,10 @@ def _snapshot(db, organisation_id, files, *, readback_as=None):
         if readback_as or name not in _NON_PORTABLE:
             # Project replacements in SQL so the service never loads credentials.
             reset = {} if readback_as else _DISCONNECTED.get(name, {})
-            columns = [literal(reset[c.name]).label(c.name) if c.name in reset else c for c in table.c]
+            fields = _archive_columns(table)
+            columns = [literal(reset[c.name]).label(c.name) if c.name in reset else c for c in fields]
             result = db.execute(select(*columns).where(_scope(tables, name, organisation_id)))
-            rows = [{c.name: _encode(value) for c, value in zip(table.c, row, strict=True)} for row in result]
+            rows = [{c.name: _encode(value) for c, value in zip(fields, row, strict=True)} for row in result]
             if readback_as:
                 _retarget(name, rows, organisation_id, readback_as)
             else:
@@ -164,15 +201,18 @@ def _validated_rows(content, tables):
         data = part["rows"]
         if len(data) != part["count"] or _digest(data) != part["sha256"]:
             raise OrganisationExportError(f"Checksum mismatch for table {name}")
-        names = {column.name for column in table.c}
+        fields = _archive_columns(table)
+        names = {column.name for column in fields}
         if any(row.keys() != names for row in data):
             raise OrganisationExportError(f"Column inventory mismatch for table {name}")
         reset = _DISCONNECTED.get(name, {})
+        stored = tenancy.TABLES[name].stored.split()
         if (data and name in _NON_PORTABLE) or any(
-            _disconnect(name, row) != row or any(row[key] != value for key, value in reset.items()) for row in data
+            _disconnect(name, row) != row or any(row[key] is not value for key, value in reset.items())
+            or any(_contains_hold(row[key]) for key in stored) for row in data
         ):
             raise OrganisationExportError(f"Non-portable data in {name}")
-        rows[name] = [{col.key: _decode(col, row[col.name]) for col in table.c} for row in data]
+        rows[name] = [{col.key: _decode(col, row[col.name]) for col in fields} for row in data]
     if len(rows["organisations"]) != 1:
         raise OrganisationExportError("Expected exactly one organisation")
     ids = {name: {row.get("id") for row in data} for name, data in rows.items()}
@@ -342,6 +382,14 @@ def restore_organisation(db, actor, settings, artifact, *, target_organisation_i
     target = source if target_organisation_id is None else target_organisation_id
     if target != source:
         require_role(actor, *SYSTEM_ROLES)
+    require_organisation_id(target)
+    # An archive predating a hold cannot attest to present clearance. During a
+    # rolling upgrade the database can already default an omitted hold to false
+    # even while this process still uses the earlier model.
+    if rows["people"] and ("legal_hold" in tables["people"].c or any(
+            c["name"] == "legal_hold" for c in inspect(db.connection()).get_columns("people"))):
+        raise OrganisationExportError("People recovery requires independent legal hold verification")
+    if target != source:
         # Baselines, job inputs and other stored snapshots may bind the source
         # in hashed evidence. Refuse these archives before inserting any rows.
         for name, data in rows.items():

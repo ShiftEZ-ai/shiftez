@@ -911,5 +911,10 @@
     "class": "destructive",
     "sha256": "7e136286fe541624e7b1629a6c38c250474e6e8ecad2cbaaf0637a6f9b1616e9",
     "review": "Adds separate empty installation and tenant settings tables with forced row security. A unique index on organisation and floor id supports the composite tenant foreign key. Existing rows are unchanged. Forward recovery retains both tables and the index."
+  },
+  "0202_organisation_signups": {
+    "class": "additive",
+    "sha256": "69cf5935891b14d7d4a59a1f763e8723c39934c11b2dd2c646876166d738d3f3",
+    "review": "Creates empty platform-owned signup and audit tables with one pending signup per normalized email. No existing rows or tables change."
   }
 }

@@ -646,6 +646,49 @@ class RateLimit(Base):
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True, nullable=False)
 
 
+class OrganisationSignup(Record, Base):
+    """Platform-owned, short-lived state before a public organisation is provisioned."""
+    __tablename__ = "organisation_signups"
+    email: Mapped[str] = mapped_column(String(254))
+    email_normalized: Mapped[str] = mapped_column(String(762), index=True)
+    organisation_name: Mapped[str] = mapped_column(String(160))
+    department_name: Mapped[str] = mapped_column(String(160))
+    display_name: Mapped[str] = mapped_column(String(160))
+    timezone: Mapped[str] = mapped_column(String(80))
+    week_start: Mapped[int] = mapped_column(Integer)
+    terms_version: Mapped[str] = mapped_column(String(80))
+    privacy_version: Mapped[str] = mapped_column(String(80))
+    consented_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    trial_plan_id: Mapped[str] = mapped_column(String(36))
+    trial_terms: Mapped[dict] = mapped_column(JSON)
+    token_hash: Mapped[str] = mapped_column(String(64), unique=True)
+    token_expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
+    token_used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    status: Mapped[str] = mapped_column(String(16), default="pending", server_default="pending")
+    verified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # Platform records keep only the opaque ID. Replay binds this organisation before reading tenant rows.
+    organisation_id: Mapped[str | None] = mapped_column(String(36), unique=True)
+    __table_args__ = (
+        CheckConstraint("status IN ('pending','expired','promoted')", name="ck_organisation_signups_status"),
+        CheckConstraint("week_start BETWEEN 0 AND 6", name="ck_organisation_signups_week_start"),
+        Index("ix_organisation_signups_email_status", "email_normalized", "status"),
+        Index("uq_organisation_signups_pending_email", "email_normalized", unique=True,
+              sqlite_where=text("status = 'pending'"), postgresql_where=text("status = 'pending'")),
+    )
+
+
+class OrganisationSignupAudit(Record, Base):
+    """Append-only signup audit with a keyed email digest and no address or signup payload."""
+    __tablename__ = "organisation_signup_audits"
+    # Deliberately no FK so expiry cleanup can remove PII while retaining the audit evidence.
+    signup_id: Mapped[str] = mapped_column(String(36), index=True)
+    action: Mapped[str] = mapped_column(String(32))
+    email_hash: Mapped[str] = mapped_column(String(64))
+    organisation_id: Mapped[str | None] = mapped_column(String(36))
+    correlation_id: Mapped[str | None] = mapped_column(String(64))
+    detail: Mapped[dict] = mapped_column(JSON, default=dict, server_default="{}")
+
+
 class EventStreamLease(Base):
     """Disposable sign-in scoped admission for one open stream."""
     __tablename__ = "event_stream_leases"

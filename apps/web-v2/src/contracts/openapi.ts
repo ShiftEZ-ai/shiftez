@@ -246,6 +246,10 @@ export type OrganisationPolicyBlueprintAdoptInput = { "ends_on"?: string | null;
 export type OrganisationPolicyBlueprintInput = { "definition_json": { [key: string]: unknown; }; "description"?: string; "name": string; "reason"?: string; "rule_kind": string; };
 export type OrganisationPolicyBlueprintUpdateInput = { "definition_json": { [key: string]: unknown; }; "description"?: string; "expected_revision"?: number | null; "name": string; "reason"?: string; "rule_kind": string; };
 export type OrganisationSettings = { "clear_leaver_absence_notes"?: boolean; "invitation_days"?: number; "invitation_email_domains"?: Array<string>; "password_reset_hours"?: number; };
+export type OrganisationSignupAccepted = { "expires_at": string; "signup_id": string; "status": "pending" | "already_pending"; };
+export type OrganisationSignupInput = { "department_name": string; "display_name": string; "email": string; "organisation_name": string; "privacy_version": string; "terms_version": string; "timezone": string; "week_start"?: number; };
+export type OrganisationSignupVerification = { "admin_invite_link"?: string | null; "department_id": string; "organisation_id": string; "status": "promoted"; };
+export type OrganisationSignupVerificationInput = { "token": string; };
 export type OrganisationUsage = { "by_kind_status": { [key: string]: { [key: string]: number; }; }; "jobs": number; "pagination": { [key: string]: number | boolean; }; "period": { [key: string]: string; }; "preparation_seconds": UsageMetric; "queue_seconds": UsageMetric; "retries": number; "search_seconds": UsageMetric; };
 export type OverlapCancelAction = { "expected_revision"?: number | null; "kind": "shift.action" | "series.occurrence.cancel"; "label": "Cancel this occurrence" | "Cancel the other occurrence"; "payload": { [key: string]: unknown; }; "side": "this" | "other"; "target_id"?: string | null; };
 export type ParticipantInput = { "end": string; "fixed"?: boolean; "overtime"?: boolean; "participation"?: "staff" | "trainee" | "supervisor"; "person_id": string; "segments"?: Array<InstantInterval>; "start": string; "supervisor_person_id"?: string | null; "team_lead"?: boolean; };
@@ -1269,6 +1273,12 @@ export interface ApiPaths {
   };
   "/api/settings/history": {
     GET: { parameters: Array<{ [key: string]: unknown; }>; request: undefined; response: SettingsHistory | HTTPValidationError; };
+  };
+  "/api/signup": {
+    POST: { parameters: Array<{ [key: string]: unknown; }>; request: OrganisationSignupInput; response: OrganisationSignupAccepted | HTTPValidationError; };
+  };
+  "/api/signup/verify": {
+    POST: { parameters: Array<{ [key: string]: unknown; }>; request: OrganisationSignupVerificationInput; response: OrganisationSignupVerification | HTTPValidationError; };
   };
   "/api/staff-imports": {
     GET: { parameters: Array<{ [key: string]: unknown; }>; request: undefined; response: undefined; };

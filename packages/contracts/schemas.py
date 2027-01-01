@@ -111,6 +111,8 @@ UNAVAILABLE_OUTCOME: dict[str, Literal['definite', 'unknown']] = {
     'PUSH_STORAGE_NOT_CONFIGURED': 'definite',
     'RULE_CATALOGUE_BUSY': 'definite',
     'SCORE_ISOLATION_UNAVAILABLE': 'definite',
+    'SIGNUP_DISABLED': 'definite',
+    'SIGNUP_PROVISION_INCOMPLETE': 'definite',
     'SIGN_IN_SERVICE_UNAVAILABLE': 'unknown',
     'STATUS_UNAVAILABLE': 'definite',
     'WEB_NOT_BUILT': 'definite',
@@ -10076,6 +10078,35 @@ class PlatformOrganisationCreate(Schema):
     department_name: Annotated[Name, StringConstraints(strip_whitespace=True)]
     first_admin: PlatformFirstAdmin
     reason: Reason
+
+
+class OrganisationSignupInput(Schema):
+    """Public self-serve organisation request. Consent versions are retained with the request."""
+    email: Email
+    display_name: Name
+    organisation_name: Name
+    department_name: Name
+    timezone: Annotated[str, StringConstraints(min_length=1, max_length=80), AfterValidator(valid_timezone)]
+    week_start: int = Field(default=6, ge=0, le=6, strict=True)
+    terms_version: Annotated[str, StringConstraints(min_length=1, max_length=80)]
+    privacy_version: Annotated[str, StringConstraints(min_length=1, max_length=80)]
+
+
+class OrganisationSignupAccepted(Schema):
+    signup_id: ID
+    status: Literal['pending', 'already_pending']
+    expires_at: AwareDatetime
+
+
+class OrganisationSignupVerificationInput(Schema):
+    token: Annotated[str, StringConstraints(min_length=20, max_length=256)]
+
+
+class OrganisationSignupVerification(Schema):
+    organisation_id: ID
+    department_id: ID
+    status: Literal['promoted']
+    admin_invite_link: str | None = None
 
 
 class PlatformOrganisationAdmin(Schema):

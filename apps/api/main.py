@@ -792,6 +792,18 @@ def create_app(settings: Settings | None = None, engine=None):
             raise values
         return values
 
+    def signup_disabled():
+        # Both routes must stay closed until verification delivery and current consent checks ship together.
+        raise Problem(503, "SIGNUP_DISABLED", "Organisation signup is unavailable")
+
+    @app.post("/api/signup", response_model=s.OrganisationSignupAccepted)
+    def organisation_signup(data: s.OrganisationSignupInput):
+        signup_disabled()
+
+    @app.post("/api/signup/verify", response_model=s.OrganisationSignupVerification)
+    def verify_organisation_signup(data: s.OrganisationSignupVerificationInput):
+        signup_disabled()
+
     @app.get("/api/admin/auth-config", response_model=s.AuthConfigStatus)
     def admin_auth_config(request: Request):
         with transaction(engine) as db:

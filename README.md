@@ -144,6 +144,8 @@ If the link expires before it is used, `python scripts/manage.py reissue-first-a
 
 ### More Organisations
 
+Public signup remains disabled. For the signup service, `ROTA_SIGNUP_TRIAL_PLAN_ID` selects an existing available plan with a valid positive trial. Leave it unset only when exactly one plan qualifies. A missing or unavailable selection blocks signup. Changing the selected plan or its terms requires a new verification link.
+
 One deployment holds any number of organisations. Someone with the Developer role adds the next one at **Console › Organisations** and gives its first administrator the one-time link. The same page pauses an organisation (nobody there can sign in or work, and nothing is deleted) and reactivates it. The Developer role therefore reaches every organisation on the deployment, whichever organisation it was given in: keep it to the people who run the platform.
 
 That role does not show anyone's rotas. To look at a customer's department, open the organisation in the Console, choose **Request access** and say why and for how long (72 hours at most). An administrator there approves or declines it at **Access & approvals › Support access**, and can end it at any time. While it is approved you read what an auditor of that one department reads, except why anyone is away (the kind of leave and the typed reasons), the details of an event for certain people, the link to join an online event, and the plan and billing. If an event for certain people blocks duties, you do read its title and who is busy with it. You can change nothing; every step is in that organisation's audit log.

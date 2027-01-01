@@ -29,11 +29,12 @@ def checkout(monkeypatch):
     row = m.PaymentProviderSettings(id="settings", revision=1, enabled=True, provider="moyasar", live=False,
                                     key_hint=KEY[-4:], secret_ciphertext=checkouts.encrypt_secret(
                                         KEY, checkouts.SECRET_CONTEXT, settings))
-    account = SimpleNamespace(owed=500, pages=[], row=row)
+    account = SimpleNamespace(owed=500, pages=[], events=[], row=row)
     db = Mock()
     db.get.return_value = SimpleNamespace(name="Synthetic")
     db.scalar.return_value = "SAR"
-    db.add.side_effect = account.pages.append
+    rows = {m.BillingCheckout: account.pages, m.AuditEvent: account.events}
+    db.add.side_effect = lambda row: rows[type(row)].append(row)
     monkeypatch.setattr(checkouts, "_subscription", lambda *args, **kwargs: object())
     monkeypatch.setattr(checkouts, "_provider", lambda *args, **kwargs: row)
     monkeypatch.setattr(checkouts, "_settings", lambda db: SimpleNamespace(name="Synthetic"))
@@ -49,7 +50,10 @@ def test_page_reuse_requires_a_current_generation_and_valid_lifetime(checkout):
     assert 43 < len(prepared.token) <= m.BillingCheckout.token.type.length
     assert checkouts.keep(db, actor, prepared, providers.Page(REFERENCE, URL), settings) == URL
     assert checkouts.prepare(db, actor, settings) == URL
+    assert checkouts.keep(db, actor, prepared, providers.Page("other", URL + "-other"), settings) == URL
     page, = account.pages
+    opened, = account.events
+    assert (opened.action, opened.target_id, opened.correlation_id) == ("billing.checkout.open", page.id, page.id)
     page.expires_at = m.now() + timedelta(minutes=30)
     assert isinstance(checkouts.prepare(db, actor, settings), checkouts.Prepared)
     page.expires_at = prepared.expires_at
@@ -71,6 +75,7 @@ def test_only_the_opening_session_can_finish(checkout, change):
     with pytest.raises(Problem) as error:
         checkouts.keep(db, replace(actor, **change), prepared, providers.Page(REFERENCE, URL), settings)
     assert error.value.code == "FORBIDDEN" and not account.pages
+    assert not account.events
 
 
 @pytest.mark.parametrize("change,code", [
@@ -94,6 +99,7 @@ def test_page_is_saved_only_for_current_terms(checkout, change, code):
     with pytest.raises(Problem) as error:
         checkouts.keep(db, actor, prepared, providers.Page(REFERENCE, URL), settings)
     assert error.value.code == code and not account.pages
+    assert not account.events
 
 
 @pytest.mark.parametrize("changes", [

@@ -5,11 +5,13 @@ notice only makes the server ask the provider, so a forged, repeated or late one
 and nothing twice.
 """
 import base64
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 import hmac
 import secrets
 import time
+from types import SimpleNamespace
 from typing import Literal
 import uuid
 from zoneinfo import ZoneInfo
@@ -22,7 +24,9 @@ from apps.api.auth import purpose_key, require_permission
 from apps.api.data_crypto import configured_data_key, decrypt_secret, encrypt_secret
 from apps.api.db import bind_organisation, retry_write, transaction
 from apps.api.errors import Problem, require
+from apps.api.request_context import RequestContext, get_request_context, reset_request_context, set_request_context
 from packages.contracts import schemas as s
+from .audit_log import record_event
 from .billing import _subscription
 from .departments import is_test_deployment
 from .invoices import _settings, add_payment, balance
@@ -183,14 +187,31 @@ def open_page(prepared) -> Page:
     return PROVIDERS[prepared.provider](prepared.key).open_page(prepared.page)
 
 
+@contextmanager
+def _checkout_audit_context(checkout_id):
+    """Use only server metadata, even for a worker where the recorder would fall back to session info."""
+    context = get_request_context()
+    request_id = context.request_id if context else checkout_id
+    previous = set_request_context(RequestContext(
+        request_id=request_id, trace_id=request_id, ip_address=context.ip_address if context else None))
+    try:
+        yield
+    finally:
+        reset_request_context(previous)
+
+
 def keep(db, actor, prepared, page, settings):
     offer = prepare(db, actor, settings, prepared=prepared)
     if isinstance(offer, str):  # Another request already opened a matching page.
         return offer
-    db.add(m.BillingCheckout(organisation_id=actor.organisation_id, provider=prepared.provider, live=prepared.live,
+    checkout = m.BillingCheckout(id=m.uid(), organisation_id=actor.organisation_id, provider=prepared.provider, live=prepared.live,
         token=prepared.token, reference=page.reference, url=page.url,
         amount_minor=prepared.page.amount_minor, currency=prepared.page.currency,
-        expires_at=prepared.expires_at, opened_by=actor.identity_id))
+        expires_at=prepared.expires_at, opened_by=actor.identity_id)
+    db.add(checkout)
+    with _checkout_audit_context(checkout.id):
+        record_event(db, actor, 'billing.checkout.open', reason='Opened an online payment page',
+                     target_type='billing_checkout', target_id=checkout.id, correlation_id=checkout.id)
     return page.url
 
 
@@ -198,9 +219,12 @@ def _audit(db, page):
     """In the name of the person who opened the page. Administrators read it, so it names no amount."""
     department = db.scalar(select(m.Department).where(m.Department.organisation_id == page.organisation_id).order_by(
         m.Department.created_at, m.Department.id).limit(1))
-    db.add(m.AuditEvent(department_id=department.id, actor_id=page.opened_by, action='organisation.payment.record',
-                        target_id=page.organisation_id, reason=f'Paid online with {s.PAYMENT_PROVIDERS[page.provider]}',
-                        detail={'provider': page.provider}, correlation_id=page.id))
+    # The notice, a refresh by another biller and the worker all reconcile the same opener's payment.
+    opener = SimpleNamespace(organisation_id=page.organisation_id, department_id=department.id, identity_id=page.opened_by)
+    with _checkout_audit_context(page.id):
+        record_event(db, opener, 'organisation.payment.record', target_id=page.organisation_id,
+                     reason=f'Paid online with {s.PAYMENT_PROVIDERS[page.provider]}',
+                     detail={'provider': page.provider}, correlation_id=page.id)
 
 
 def sync(engine, organisation_id, settings, token=None, until=None):

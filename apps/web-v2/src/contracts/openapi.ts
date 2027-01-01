@@ -88,6 +88,7 @@ export type Conditions_Input = { "conditions": Array<Condition | Conditions_Inpu
 export type Conditions_Output = { "conditions": Array<Condition | Conditions_Output>; "count"?: "together" | "each"; "match"?: "all" | "any"; };
 export type ConflictingPlacement = { "addition_indexes": Array<number>; "bundle_id": string; "code": string; "current"?: { [key: string]: unknown; } | null; "findings"?: Array<{ [key: string]: unknown; }>; "launch"?: { [key: string]: unknown; } | null; "person_ids"?: Array<string>; "removal_indexes": Array<number>; "shift_id": string; };
 export type ContactDialPart = { "dial_target"?: string | null; "value": string; };
+export type ContextOrganisation = { "departments": Array<OIDCDepartment>; "id": string; "name": string; };
 export type ContinuationPreview = { "earlier_revision": number; "later_revision": number; "solver_status": "OPTIMAL" | "FEASIBLE" | "INFEASIBLE" | "UNKNOWN" | "MODEL_INVALID"; "status": "feasible" | "requirements_conflict" | "inconclusive"; };
 export type ContinuationPreviewInput = { "earlier_revision": number; "later_revision": number; "later_workspace_id": string; "proposal": GenerationApply; };
 export type DateSetCancellation = { "cancelled": true; "year": number; };
@@ -428,6 +429,8 @@ export type SeriesPreviewItem = { "expected_revision"?: number | null; "series_i
 export type SeriesPreviewOccurrence = { "end": string; "occurrence_on": string; "start": string; };
 export type SeriesTimeIssue = { "field": "start" | "end"; "occurrence_on": string; "time": TimeResolveAmbiguous | TimeResolveNonexistent; };
 export type SeriesTimeOverride = { "end"?: string | null; "start"?: string | null; };
+export type SessionContext = { "department_id": string; "organisation_id": string; };
+export type SessionContexts = { "current": SessionContext; "organisations": Array<ContextOrganisation>; };
 export type SessionSummary = { "end"?: string | null; "extra_cover_places_open"?: number; "has_gap": boolean; "locked"?: boolean; "other_gaps"?: boolean; "pairing_credit"?: number; "person_ids"?: Array<string>; "places_filled": number; "places_needed": number; "places_open": number; "shift_id": string; "start"?: string | null; "supervisor_count"?: number; "supervisors"?: Array<SessionSupervisionItem>; "trainee_count"?: number; };
 export type SessionSupervisionItem = { "pairing_credit"?: number; "supervisor_person_id": string; "trainee_ids"?: Array<string>; };
 export type SettingChange = { "about"?: string | null; "field": string; "known": boolean; "now"?: unknown; "section": string; "was"?: unknown; };
@@ -870,6 +873,10 @@ export interface ApiPaths {
   };
   "/api/me": {
     GET: { parameters: Array<{ [key: string]: unknown; }>; request: undefined; response: undefined; };
+  };
+  "/api/me/context": {
+    GET: { parameters: Array<{ [key: string]: unknown; }>; request: undefined; response: SessionContexts; };
+    POST: { parameters: Array<{ [key: string]: unknown; }>; request: SessionContext; response: SessionContext | HTTPValidationError; };
   };
   "/api/me/notification-preferences": {
     GET: { parameters: Array<{ [key: string]: unknown; }>; request: undefined; response: undefined; };

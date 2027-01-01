@@ -20,7 +20,7 @@ import httpx
 import jwt
 from sqlalchemy import delete, select
 from . import models as m
-from .auth import allowed_departments, digest, issue_session, revoke_session, session_event
+from .auth import allowed_departments, digest, issue_session, revoke_session, session_event, session_people
 from .errors import require, Problem
 from packages.contracts.schemas import valid_oidc_host
 from packages.domain.time import aware
@@ -305,7 +305,7 @@ def cancel_flow(db, browser, correlation_id=None, *, continuation=None):
         session = db.get(m.Session, flow.completed_session_id) if flow.completed_session_id else None
         if session is not None and not session.revoked:
             revoke_session(session)
-            session_event(db, session, db.get(m.Identity, session.identity_id).person_id, "auth.sign_out",
+            session_event(db, session, session_people(db, [session]).get(session.id), "auth.sign_out",
                           correlation_id=correlation_id)
 
 

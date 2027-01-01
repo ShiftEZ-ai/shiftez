@@ -51,6 +51,7 @@ BILLING_ROUTE_ALLOWLIST: frozenset[tuple[str, str]] = frozenset({
     ("GET", "/api/conditions/catalogue"),
     ("GET", "/api/contracts"),
     ("GET", "/api/me"),
+    ("GET", "/api/me/context"),
     ("GET", "/api/me/profile"),
     ("GET", "/api/openapi.json"),
     ("GET", "/api/time/resolve"),
@@ -64,6 +65,7 @@ BILLING_ROUTE_ALLOWLIST: frozenset[tuple[str, str]] = frozenset({
     ("HEAD", "/auth/session"),
     ("POST", "/auth/logout"),
     ("POST", "/auth/refresh"),
+    ("POST", "/api/me/context"),
     ("POST", "/api/account/password"),
     ("POST", "/api/billing/checkout"),
     ("POST", "/api/billing/checkout/refresh"),
@@ -13043,6 +13045,22 @@ class OIDCDepartmentChoice(OIDCContinuation):
 class OIDCDepartment(Schema):
     id: ID
     name: str
+
+
+class SessionContext(Schema):
+    organisation_id: ID
+    department_id: ID
+
+
+class ContextOrganisation(Schema):
+    id: ID
+    name: str
+    departments: list[OIDCDepartment]
+
+
+class SessionContexts(Schema):
+    organisations: list[ContextOrganisation]
+    current: SessionContext
 
 
 class OIDCDepartmentChoices(Schema):

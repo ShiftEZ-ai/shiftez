@@ -28,7 +28,7 @@ def _keys(method: str, *paths: str) -> tuple[RouteKey, ...]:
 
 # These routes persist tenant or organisation business state through the shared writer.
 _COMMON_WRITER = (
-    *_keys("POST", "/api/admin/branding/images", "/auth/refresh", "/auth/logout",
+    *_keys("POST", "/api/admin/branding/images", "/auth/refresh", "/auth/logout", "/api/me/context",
            "/api/account-links/{token}", "/api/account/password", "/auth/oidc/department",
            "/auth/oidc/cancel", "/api/score-imports", "/api/score-imports/{import_id}/sources",
            "/api/billing/checkout", "/api/billing/checkout/refresh",
@@ -141,7 +141,7 @@ ROUTE_CLASSIFICATIONS: dict[RouteKey, MutationClassification] = {
 # Findings are grouped by the affected boundary so a future route in one of the
 # reviewed surfaces is visible in the same diff as its coverage classification.
 SURFACE_ROUTES: dict[str, frozenset[RouteKey]] = {
-    "auth_oidc": frozenset((*_keys("POST", "/auth/login", "/auth/refresh", "/auth/logout",
+    "auth_oidc": frozenset((*_keys("POST", "/auth/login", "/auth/refresh", "/auth/logout", "/api/me/context",
                                "/auth/oidc/department", "/auth/oidc/cancel",
                                "/api/admin/auth-config/undo"),
                             *_keys("PUT", "/api/admin/auth-config"),

@@ -13,7 +13,7 @@ from packages.contracts import schemas as s
 from packages.domain.time import aware
 from apps.api import models as m
 from apps.api.auth import (clear_account_delay, digest, live_session_clause, password_work, reconcile_session_limits, require_permission,
-                          require_role, session_event, session_limits)
+                          require_role, session_event, session_limits, session_people)
 from apps.api.session_activity import POLICY_HISTORY
 from apps.api.errors import Problem, require, unique_violation
 from apps.api.identity_store import IdentityStoreError, store_for
@@ -118,10 +118,11 @@ def end_sessions(db, identity_id, keep=None, *, actor=None, correlation_id=None,
                                   .values(revoked=True, revision=m.Session.revision + 1, expiry_unlimited=False, oidc_id_token=None,
                                         expires_at=case((m.Session.expiry_unlimited.is_(True), moment),
                                                         else_=m.Session.expires_at)).returning(m.Session)))
+    people = session_people(db, ended) if person_id else {}
     counted = 0
     for session in ended:
         if session.id in live:
-            session_event(db, session, person_id, "auth.session_revoke",
+            session_event(db, session, people.get(session.id), "auth.session_revoke",
                           actor_id=actor.identity_id if actor else identity_id, correlation_id=correlation_id)
             counted += 1
     if method:

@@ -1278,7 +1278,8 @@ and a desktop window narrowed below it gets the same rule at once.
   - **Choose a file** in Paste from Excel reads a flat XLSX, CSV or TSV table for the selected record type and
     mode. For several visible worksheets, choose one before mapping. Use unique headings and unmerged, visible
     rows and columns. The review identifies file rows and unreadable cells. Excel numbers, dates and switches
-    must fit their mapped field. Enter identifiers as Text to preserve leading zeros. Changing mode clears the file.
+    must fit their mapped field. Match rows compares calendar days, including the last day shown. Enter identifiers
+    as Text to preserve leading zeros. Choosing a corrected file with the same name reads it again. Changing mode clears the file.
     Files and cell contents are never saved as mappings. Stage and Review work as for pasted columns.
   - **Remember columns** in Paste from Excel saves a personal mapping for the current department, roles, record type
     and mode. Matching clipboard or file headings in any order bring back editable suggestions with Update saved columns and
@@ -1301,7 +1302,7 @@ and a desktop window narrowed below it gets the same rule at once.
     Mode select (Change rows / Add rows; Add rows only on an empty type) makes each pasted line a new record; people
     are named by the server's name matcher, a required field no column gives takes one "for every row" value, and the
     lines always open the shared Preview (rows marked New) before one apply with one Undo.
-    Leave takes a file as a second source, with a worksheet choice for workbooks. Map one leave per row or one person per
+    With leave import permission, Add rows also accepts a file with a worksheet choice for workbooks. Map one leave per row or one person per
     row with dates across the columns. The day grid maps written codes to configured leave types and leaves gaps between
     ranges. The preview starts with findings, keeps matches behind Show matched, and leaves previously retracted rows
     unchecked unless the coordinator chooses Add again. The import only adds leave, and Results has one Undo.

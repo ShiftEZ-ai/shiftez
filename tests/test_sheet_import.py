@@ -6,6 +6,7 @@ import pytest
 
 from apps.api.errors import Problem
 from apps.api.services.sheet_import import read_table
+from .governance_support import identity
 from .test_score_check_parser import workbook, zip_parts
 
 
@@ -67,6 +68,7 @@ def test_text_files_preserve_quoted_values_blanks_and_row_numbers(name, separato
 def test_sheet_upload_requires_read_and_action_roles_and_never_routes_leave(h):
     url = '/api/bulk/sheet-file'
     files = {'file': ('Rows.csv', b'Badge,Note\n001,North')}
+    identity(h, 'programme_lead', ['programme_lead'])
     lead = h.client('programme_lead')
     change = {'collection': 'rotations', 'mode': 'change'}
     for mode in ('add', 'change'):

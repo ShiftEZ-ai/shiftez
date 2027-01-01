@@ -110,14 +110,16 @@ export function pasteDialog(o:{scope:PasteScope;noun:[string,string];fields:Shee
   text:(row:SheetRow,key:string)=>string;title:(row:SheetRow)=>string;differs:(row:SheetRow,key:string,value:unknown)=>boolean;
   /** `clashes`: how many lines were left out because they give one record different values. */stage:(edits:Edit[],clashes:number)=>void;
   /** A type whose pasted lines may also be added as new records (no fields to change: only that). */add?:AddRows}){
-  const intro=`Paste columns for ${o.noun[1]} or choose an XLSX, CSV or TSV file with headings. Nothing is saved yet.`;
+  const canAddFile=o.scope.collection!=='availability'||!!o.add?.leaveFile;
+  const intro=`Paste columns for ${o.noun[1]} with headings. Nothing is saved yet.`;
   formDialog('Paste from Excel',intro,form=>{
     const pasted=area('Pasted','',5);pasted.input.placeholder='Staff number\tClinic\tLast day\n10423\tWalk-in North\t31/12/2026';
     const mapping=el('div',{class:'span-2 sheet-paste-map'}),summary=el('p',{class:'matrix-summary span-2',role:'status','aria-live':'polite'}),problems=el('div',{class:'span-2 table-scroll'});
     // Change rows (match each line to a record and stage its new values) or Add rows (each line a new record).
     let adding=!o.fields.length&&!!o.add;
     const mode=o.add&&o.fields.length?select('Mode',[{value:'change',label:'Change rows'},{value:'add',label:'Add rows'}],'change'):null;
-    const file=field('Choose a file','file','',{accept:'.csv,.tsv,.xlsx'});
+    const file=field('Choose a file (XLSX, CSV or TSV)','file','',{accept:'.csv,.tsv,.xlsx'});
+    file.wrap.hidden=adding&&!canAddFile;
     const leaveNote=el('p',{class:'muted span-2',hidden:!adding||!o.add?.leaveFile},LEAVE_IMPORT_NOTE);
     const fileStatus=el('div',{class:'span-2'}),fileError=el('p',{class:'field-error',role:'alert'});
     let source:File|null=null,table:FileTable|null=null,uploading=false,uploadId=0;
@@ -141,7 +143,7 @@ export function pasteDialog(o:{scope:PasteScope;noun:[string,string];fields:Shee
     let rows:SheetRow[]|null=null,header:string[]=[],data:string[][]=[],goes:string[]=[],uses:Use[]=[],lines:Line[]=[],showMatched=false;
     let visibleRows:number=BULK_LIMITS.sample_rows,visibleCodes:number=BULK_LIMITS.sample_rows,reviewPage=0;
     mode?.input.addEventListener('change',()=>{adding=mode.input.value==='add';leaveNote.hidden=!adding;
-      clearFile();forget();void analyse();});
+      file.wrap.hidden=adding&&!canAddFile;clearFile();forget();void analyse();});
     // A record chosen for an ambiguous line holds only while that line reads the same and the record is still one of its
     // candidates; a new mapping clears every choice.
     const picked=new Map<number,{cells:string;id:string}>();
@@ -175,7 +177,7 @@ export function pasteDialog(o:{scope:PasteScope;noun:[string,string];fields:Shee
     function clearFile(){source=null;table=null;gridTable=null;grid=false;mappedCodes.clear();uploading=false;uploadId++;
       included.clear();fileStatus.replaceChildren();fileError.textContent='';mapping.replaceChildren();memory.replaceChildren();
       header=[];data=[];goes=[];uses=[];layout=undefined;every.clear();
-      file.input.value='';clearing.input.checked=false;clearing.wrap.hidden=true;picked.clear();}
+      file.input.dispatchEvent(new Event('input'));clearing.input.checked=false;clearing.wrap.hidden=true;picked.clear();}
     async function loadFile(sheet?:string){
       if(!source||session!==sessionKey())return;
       window.clearTimeout(timer);picked.clear();every.clear();mappedCodes.clear();
@@ -253,6 +255,9 @@ export function pasteDialog(o:{scope:PasteScope;noun:[string,string];fields:Shee
     }
     file.input.addEventListener('change',()=>{
       const selected=file.input.files?.[0];
+      // Keep the File and its visible name, but let the picker fire again for a corrected file of the same name.
+      file.input.value='';
+      if(adding&&!canAddFile)return;
       if(!selected){clearFile();forget();void analyse();return;}
       source=selected;pasted.input.value='';fileStatus.replaceChildren();void loadFile();
     });
@@ -389,8 +394,10 @@ export function pasteDialog(o:{scope:PasteScope;noun:[string,string];fields:Shee
         for(let i=0;i<ids.length;i+=500){const found=await o.resolveRows(ids.slice(i,i+500));for(const row of found)byId.set(row.id,row);if(!currentRead(mine))return;}
       }catch(e){if(sessionChanged(e))return;if(currentRead(mine)){reading=false;forget();summary.replaceChildren(el('span',{class:'field-error'},(e as Error).message));}return;}}
       reading=false;
-      const keyOf=(cols:number[],cell:(c:number)=>string)=>cols.map(c=>fold(cell(c))).join('\u0001');
-      if(rows&&other.length&&!matchCols.length)for(const r of rows){const k=keyOf(other,c=>o.text(r,goes[c]));index.set(k,[...(index.get(k)||[]),r]);}
+      // Compare days in storage form, including the exclusive end of a last-day field, never its display label.
+      const matchFields=other.map(c=>({c,f:by.get(goes[c])!}));
+      const rowKey=(r:SheetRow)=>JSON.stringify(matchFields.map(({f})=>f.kind==='date'?r[f.key]??null:fold(o.text(r,f.key))));
+      if(rows&&other.length&&!matchCols.length)for(const r of rows){const k=rowKey(r);index.set(k,[...(index.get(k)||[]),r]);}
       lines=data.map((cells,i)=>{
         const fileRow=table?.rows[i],bad=goes.flatMap((key,c)=>{
           if(!key)return [];
@@ -399,11 +406,18 @@ export function pasteDialog(o:{scope:PasteScope;noun:[string,string];fields:Shee
           if(fileRow&&uses[c]==='match'&&!raw.trim())return [`${f.label}: required to match a row`];
           return uses[c]==='value'&&raw.trim()&&!readValue(f,raw)?[`${f.label}: “${raw}” ${unreadWhy(f,raw)}`]:[];
         });
+        const key=JSON.stringify(matchFields.map(({c,f})=>{
+          const raw=cells[c]||'';
+          if(f.kind!=='date')return fold(raw);
+          const day=readValue(f,raw);
+          if(!day&&raw.trim()&&!fileProblem(fileRow,c,f))bad.push(`${f.label}: “${raw}” ${unreadWhy(f,raw)}`);
+          return day?.value;
+        }));
         let found:SheetRow[]=[];
-        if(matchCols.length){const sets=matchCols.map((c,n)=>new Set(said[n]?.get((cells[c]||'').trim())||[]));
+        if(!bad.length&&matchCols.length){const sets=matchCols.map((c,n)=>new Set(said[n]?.get((cells[c]||'').trim())||[]));
           found=[...sets[0]].filter(id=>sets.every(x=>x.has(id))).map(id=>byId.get(id)).filter((r):r is SheetRow=>!!r)
-            .filter(r=>keyOf(other,c=>o.text(r,goes[c]))===keyOf(other,c=>cells[c]||''));}
-        else if(other.length)found=index.get(keyOf(other,c=>cells[c]||''))||[];
+            .filter(r=>rowKey(r)===key);}
+        else if(!bad.length&&other.length)found=index.get(key)||[];
         return {cells,number:fileRow?.number,text:keys.map(c=>cells[c]||'').join(' · '),found,bad};});
       // A line that now reads differently, or no longer offers the chosen record, drops its choice.
       for(const i of [...picked.keys()])if(!lines[i]||!choice(lines[i],i))picked.delete(i);

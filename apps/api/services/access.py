@@ -337,8 +337,10 @@ def settings_owner(db):
 
 
 def login_host(db, organisation_id):
-    return db.scalar(select(m.OrganisationAuthDomain.hostname).where(
+    host = db.scalar(select(m.OrganisationAuthDomain.hostname).where(
         m.OrganisationAuthDomain.organisation_id == organisation_id))
+    require(not host or s.valid_oidc_host(host), "INVALID_LOGIN_HOST", "Check the verified sign-in address", 409)
+    return host
 
 
 def shared_settings_role(db):

@@ -51,6 +51,7 @@ from .test_postgres_roles import apply_grants
 
 pytestmark = pytest.mark.postgres
 
+BRAND_HOST = "first.example"
 REQUIRED_PG_MAJOR = 17
 PG_TOOLS = ("pg_dump", "pg_restore", "psql")
 DOCKER_PG_IMAGES = (
@@ -365,6 +366,8 @@ def _seed_two_organisations(source_url: str) -> dict:
         with transaction(engine, write=True) as db:
             seed = seed_demo(db, {role: TEST_PASSWORD for role in ROLES})
             other = second_organisation(db, PASSWORDS.hash(TEST_PASSWORD))
+            bind_organisation(db, seed["organisation_id"])
+            db.add(m.OrganisationAuthDomain(organisation_id=seed["organisation_id"], hostname=BRAND_HOST))
     finally:
         engine.dispose()
 
@@ -477,7 +480,7 @@ def _seed_two_organisations(source_url: str) -> dict:
             },
             revision=1,
         )
-        stored_image_resp = h.client("staff").get(f"/api/branding/images/{uploaded_image['image_id']}")
+        stored_image_resp = h.client("staff").get(f"https://{BRAND_HOST}/api/branding/images/{uploaded_image['image_id']}")
         assert stored_image_resp.status_code == 200
         stored_image_bytes = stored_image_resp.content
 
@@ -724,7 +727,9 @@ def _assert_api_reads_published_rota(api_url: str, seeded: dict):
             assert seeded["org1"]["rota"]["publication"] in pub_ids
             assert seeded["org2"]["rota"]["publication"] not in pub_ids
 
-            img = staff.get(f"/api/branding/images/{seeded['uploaded_image_id']}")
+            path = f"/api/branding/images/{seeded['uploaded_image_id']}"
+            assert staff.get(path).status_code == 404
+            img = staff.get(f"https://{BRAND_HOST}" + path)
             assert img.status_code == 200
             assert img.content == seeded["uploaded_image_bytes"]
 

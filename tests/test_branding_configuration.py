@@ -194,7 +194,7 @@ def test_two_simultaneous_updates_have_one_winner(h):
 @pytest.mark.parametrize('first_write', [False, True])
 @pytest.mark.parametrize('same_fields', [False, True])
 @pytest.mark.usefixtures('branding_editor')
-def test_branding_revision_stays_install_wide_unique_across_departments_without_the_write_queue(h, first_write,
+def test_branding_revision_stays_unique_across_sibling_departments_without_the_write_queue(h, first_write,
                                                                                               same_fields):
     """History is keyed per department, so the singleton row alone must refuse a second department's writer,
     even one saving the very same fields."""
@@ -209,15 +209,12 @@ def test_branding_revision_stays_install_wide_unique_across_departments_without_
         h.command('admin', 'branding.update', names(), revision=1)
     revision = 1 if first_write else 2
     with transaction(engine, write=True) as db:
-        org = m.Organisation(name='Another organisation', timezone='UTC')
-        db.add(org)
-        db.flush()
-        other = m.Department(organisation_id=org.id, name='Another department')
+        other = m.Department(organisation_id=h.seed['organisation_id'], name='Another department')
         db.add(other)
         db.flush()
         other_department = other.id
     first_actor, second_actor = (
-        auth.Actor(identity_id=h.seed['identities'][role], department_id=department, organisation_id='synthetic',
+        auth.Actor(identity_id=h.seed['identities'][role], department_id=department, organisation_id=h.seed['organisation_id'],
                    display_name='Fictional editor', roles=frozenset(s.PERMISSIONS['branding.configure']),
                    person_id=None, session_id='synthetic')
         for role, department in (('admin', h.seed['department_id']), ('operator', other_department)))

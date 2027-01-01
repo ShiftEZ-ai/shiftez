@@ -38,11 +38,13 @@ def test_secrets_are_scoped_and_excluded_from_generic_records():
 def routed(tenants):
     h, owner, other, sibling = tenants
     object.__setattr__(h.settings, "fmuc_data_key", "00" * 32)
-    with transaction(owner, write=True) as db:
-        for seed, prefix, host in [(h.seed, "", FIRST), (other, OTHER, SECOND)]:
+    for seed, prefix, host in [(h.seed, "", FIRST), (other, OTHER, SECOND)]:
+        with transaction(owner, write=True) as db:
+            bind_organisation(db, seed["organisation_id"])
             db.add(m.OrganisationAuthDomain(organisation_id=seed["organisation_id"], hostname=urlparse(host).hostname))
             db.add(m.RoleBinding(identity_id=seed["identities"][prefix + "admin"], role=s.INSTALLATION_ADMIN_ROLE,
                                  department_id=seed["department_id"], starts_on=date(2020, 1, 1)))
+    with transaction(owner, write=True) as db:
         db.add(m.ApplicationBranding(id="application", data={"app_name": "Private legacy name"}))
         db.add(m.AuthConfiguration(id="environment", data=s.AuthSettings.model_validate({
             key: value for key, value in provider(h).items() if key in s.AuthSettings.model_fields
@@ -127,9 +129,9 @@ def test_password_choice_rechecks_destination_policy(routed):
         assert response.status_code == 409 and "rota_session" not in client.cookies
         assert {d["id"] for d in response.json()["error"]["details"]["departments"]} == {
             h.seed["department_id"], other["department_id"]}
-        assert client.post("/auth/login", json={**login, "department_id": h.seed["department_id"]}).status_code == 401
         assert client.post("/auth/login", json={**login, "department_id": other["department_id"]}).status_code == 200
         assert client.get("/api/me").json()["organisation"]["id"] == other["organisation_id"]
+        assert client.post("/auth/login", json={**login, "department_id": h.seed["department_id"]}).status_code == 401
     with TestClient(h.app, base_url=FIRST, headers={"origin": FIRST}) as client:
         admin = {**login, "username": "admin"}
         response = client.post("/auth/login", json=admin)

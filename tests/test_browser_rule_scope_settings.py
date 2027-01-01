@@ -10,6 +10,7 @@ import pytest
 from playwright.sync_api import expect
 
 from .test_browser import add_filter, browser, live_server, navigate, open_rota, planner_tool  # noqa: F401
+from .test_browser_date_sets import date_set
 from .test_browser_rule_catalogue import flag
 from .test_browser_rule_catalogue_v2 import line, reason, themed, v2_rule
 from .test_browser_rule_filter_builder import pick
@@ -82,6 +83,43 @@ def propose_and_approve(page, h, entry, text, *, version=1):
     proposed = next(e['proposed'] for e in catalogue['entries'] if e['id'] == entry)
     h.command('approver', 'policy.activate', {'reason': 'Independent review'}, proposed['id'], proposed['revision'])
     return proposed['definition']['rule']
+
+
+def test_dated_preference_excludes_a_shared_entry_after_set_rename(browser, live_server, h):
+    flag(h, legacy=False)
+    record = date_set(h)
+    preference = line({'priority': {'value': 10, 'level': 'medium'}}, starts_on='2026-01-01')
+    v2_rule(h, 'preferences', [preference])
+    context, page = themed(browser, live_server, 'coordinator')
+    try:
+        route = f"rules/preferences/{preference['id']}"
+        navigate(page, route)
+        panel = page.locator('.rc-line-panel')
+        where = panel.locator('.rc-lp-section').nth(1)
+        add_filter(where)
+        row = where.locator('.cond-line')
+        pick(page, row, 'On a date set', [], op='Is not')
+        pick(page, row, None, [record['name']])
+        pick(page, row.locator('.cond-entries'), None, ['Founding Day'])
+        panel.get_by_role('button', name='Keep change', exact=True).click()
+        panel.get_by_role('button', name='Close panel', exact=True).click()
+        saved = propose_and_approve(page, h, 'preferences', 'Exclude one shared holiday', version=2)
+        assert saved['lines'][0]['where']['conditions'] == [
+            {'field': 'date_set_ids', 'op': 'none', 'values': [record['id']], 'entry_names': ['Founding Day']}]
+
+        renamed = h.configure('date_sets', {'name': 'Shared holidays', 'entries': record['entries']},
+                              record['id'], record['revision'])['record']
+        refused = h.command('admin', 'date_set.entry.update', {
+            'entry': {**renamed['entries'][0], 'name': 'Another day'}, 'reason': 'Check a named exclusion'},
+            renamed['id'], renamed['revision'], status=409)
+        assert refused['error']['code'] == 'DATE_SET_IN_USE'
+        page.reload()
+        navigate(page, route)
+        expect(row.get_by_label('Operator', exact=True)).to_have_value('none')
+        expect(row.locator('.cond-values .pick-button')).to_have_attribute('aria-label', 'On a date set: Shared holidays')
+        expect(row.locator('.cond-entries .pick-button')).to_have_attribute('aria-label', 'Entries: Founding Day')
+    finally:
+        context.close()
 
 
 @pytest.mark.parametrize('width,theme', VIEWS)

@@ -35,9 +35,14 @@ def date_set_closes(calendar, start, end, date_sets=None, *, data=None):
     date-set rules. An empty ``windows`` list is a deliberate all-day closure and must not fall
     back to the weekly opening windows.
     """
+    return any(closed_opening_days(calendar, start, end, date_sets, data=data))
+
+
+def closed_opening_days(calendar, start, end, date_sets=None, *, data=None):
+    """Yield the winning rule (or override) and its calendar-local day for each all-day closure."""
     definition = calendar['definition']
     if not definition.get('date_set_rules') and not definition.get('overrides'):
-        return False
+        return
     zone = ZoneInfo(calendar['definition']['timezone'])
     first, last = start.astimezone(zone).date(), (end - timedelta(microseconds=1)).astimezone(zone).date()
     overrides = {override['on']: override for override in calendar['definition'].get('overrides', [])}
@@ -45,8 +50,7 @@ def date_set_closes(calendar, start, end, date_sets=None, *, data=None):
         day = first + timedelta(days=n)
         opening = overrides.get(day.isoformat()) or date_set_rule(calendar, day, date_sets, data=data)
         if opening is not None and not opening['windows']:
-            return True
-    return False
+            yield day, opening
 
 
 def explicit_override_intervals(calendar, start, end):

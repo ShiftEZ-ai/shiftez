@@ -136456,13 +136456,28 @@
             "title": "Quantity",
             "type": "integer"
           },
+          "quantity_exact": {
+            "pattern": "^(0|-?[1-9][0-9]*)$",
+            "title": "Quantity Exact",
+            "type": "string"
+          },
           "unit_minor": {
             "title": "Unit Minor",
             "type": "integer"
           },
+          "unit_minor_exact": {
+            "pattern": "^(0|-?[1-9][0-9]*)$",
+            "title": "Unit Minor Exact",
+            "type": "string"
+          },
           "amount_minor": {
             "title": "Amount Minor",
             "type": "integer"
+          },
+          "amount_minor_exact": {
+            "pattern": "^(0|-?[1-9][0-9]*)$",
+            "title": "Amount Minor Exact",
+            "type": "string"
           },
           "tax_rate_bp": {
             "title": "Tax Rate Bp",
@@ -136472,8 +136487,11 @@
         "required": [
           "description",
           "quantity",
+          "quantity_exact",
           "unit_minor",
+          "unit_minor_exact",
           "amount_minor",
+          "amount_minor_exact",
           "tax_rate_bp"
         ],
         "title": "InvoiceLine",
@@ -136518,11 +136536,17 @@
           "amount_minor": {
             "title": "Amount Minor",
             "type": "integer"
+          },
+          "amount_minor_exact": {
+            "pattern": "^(0|-?[1-9][0-9]*)$",
+            "title": "Amount Minor Exact",
+            "type": "string"
           }
         },
         "required": [
           "rate_bp",
-          "amount_minor"
+          "amount_minor",
+          "amount_minor_exact"
         ],
         "title": "InvoiceTax",
         "type": "object"
@@ -136575,6 +136599,11 @@
         "title": "Subtotal Minor",
         "type": "integer"
       },
+      "subtotal_minor_exact": {
+        "pattern": "^(0|-?[1-9][0-9]*)$",
+        "title": "Subtotal Minor Exact",
+        "type": "string"
+      },
       "tax_name": {
         "title": "Tax Name",
         "type": "string"
@@ -136590,9 +136619,19 @@
         "title": "Tax Minor",
         "type": "integer"
       },
+      "tax_minor_exact": {
+        "pattern": "^(0|-?[1-9][0-9]*)$",
+        "title": "Tax Minor Exact",
+        "type": "string"
+      },
       "total_minor": {
         "title": "Total Minor",
         "type": "integer"
+      },
+      "total_minor_exact": {
+        "pattern": "^(0|-?[1-9][0-9]*)$",
+        "title": "Total Minor Exact",
+        "type": "string"
       },
       "seller": {
         "$ref": "#/$defs/InvoiceParty"
@@ -136603,6 +136642,11 @@
       "paid_minor": {
         "title": "Paid Minor",
         "type": "integer"
+      },
+      "paid_minor_exact": {
+        "pattern": "^(0|-?[1-9][0-9]*)$",
+        "title": "Paid Minor Exact",
+        "type": "string"
       },
       "status": {
         "enum": [
@@ -136625,13 +136669,17 @@
       "currency",
       "lines",
       "subtotal_minor",
+      "subtotal_minor_exact",
       "tax_name",
       "taxes",
       "tax_minor",
+      "tax_minor_exact",
       "total_minor",
+      "total_minor_exact",
       "seller",
       "buyer",
       "paid_minor",
+      "paid_minor_exact",
       "status"
     ],
     "title": "Invoice",
@@ -136726,6 +136774,11 @@
             "title": "Subtotal Minor",
             "type": "integer"
           },
+          "subtotal_minor_exact": {
+            "pattern": "^(0|-?[1-9][0-9]*)$",
+            "title": "Subtotal Minor Exact",
+            "type": "string"
+          },
           "tax_name": {
             "title": "Tax Name",
             "type": "string"
@@ -136741,9 +136794,19 @@
             "title": "Tax Minor",
             "type": "integer"
           },
+          "tax_minor_exact": {
+            "pattern": "^(0|-?[1-9][0-9]*)$",
+            "title": "Tax Minor Exact",
+            "type": "string"
+          },
           "total_minor": {
             "title": "Total Minor",
             "type": "integer"
+          },
+          "total_minor_exact": {
+            "pattern": "^(0|-?[1-9][0-9]*)$",
+            "title": "Total Minor Exact",
+            "type": "string"
           },
           "seller": {
             "$ref": "#/$defs/InvoiceParty"
@@ -136754,6 +136817,11 @@
           "paid_minor": {
             "title": "Paid Minor",
             "type": "integer"
+          },
+          "paid_minor_exact": {
+            "pattern": "^(0|-?[1-9][0-9]*)$",
+            "title": "Paid Minor Exact",
+            "type": "string"
           },
           "status": {
             "enum": [
@@ -136776,13 +136844,17 @@
           "currency",
           "lines",
           "subtotal_minor",
+          "subtotal_minor_exact",
           "tax_name",
           "taxes",
           "tax_minor",
+          "tax_minor_exact",
           "total_minor",
+          "total_minor_exact",
           "seller",
           "buyer",
           "paid_minor",
+          "paid_minor_exact",
           "status"
         ],
         "title": "Invoice",
@@ -136799,13 +136871,28 @@
             "title": "Quantity",
             "type": "integer"
           },
+          "quantity_exact": {
+            "pattern": "^(0|-?[1-9][0-9]*)$",
+            "title": "Quantity Exact",
+            "type": "string"
+          },
           "unit_minor": {
             "title": "Unit Minor",
             "type": "integer"
           },
+          "unit_minor_exact": {
+            "pattern": "^(0|-?[1-9][0-9]*)$",
+            "title": "Unit Minor Exact",
+            "type": "string"
+          },
           "amount_minor": {
             "title": "Amount Minor",
             "type": "integer"
+          },
+          "amount_minor_exact": {
+            "pattern": "^(0|-?[1-9][0-9]*)$",
+            "title": "Amount Minor Exact",
+            "type": "string"
           },
           "tax_rate_bp": {
             "title": "Tax Rate Bp",
@@ -136815,8 +136902,11 @@
         "required": [
           "description",
           "quantity",
+          "quantity_exact",
           "unit_minor",
+          "unit_minor_exact",
           "amount_minor",
+          "amount_minor_exact",
           "tax_rate_bp"
         ],
         "title": "InvoiceLine",
@@ -136861,11 +136951,17 @@
           "amount_minor": {
             "title": "Amount Minor",
             "type": "integer"
+          },
+          "amount_minor_exact": {
+            "pattern": "^(0|-?[1-9][0-9]*)$",
+            "title": "Amount Minor Exact",
+            "type": "string"
           }
         },
         "required": [
           "rate_bp",
-          "amount_minor"
+          "amount_minor",
+          "amount_minor_exact"
         ],
         "title": "InvoiceTax",
         "type": "object"
@@ -136887,6 +136983,11 @@
             "title": "Amount Minor",
             "type": "integer"
           },
+          "amount_minor_exact": {
+            "pattern": "^(0|-?[1-9][0-9]*)$",
+            "title": "Amount Minor Exact",
+            "type": "string"
+          },
           "source": {
             "title": "Source",
             "type": "string"
@@ -136900,6 +137001,7 @@
           "id",
           "received_on",
           "amount_minor",
+          "amount_minor_exact",
           "source",
           "reference"
         ],

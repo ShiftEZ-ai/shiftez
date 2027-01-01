@@ -31,8 +31,20 @@ def _share(amount, part, whole):
     return int((Decimal(amount) * part / whole).quantize(Decimal(1), ROUND_HALF_UP))
 
 
+def exact_values(schema, values):
+    """Project the schema's exact strings from the same integers without editing stored snapshots."""
+    return {**values, **{key: str(values[key.removesuffix('_exact')])
+                        for key in schema.model_fields if key.endswith('_exact')}}
+
+
+def _row_values(row, schema, **derived):
+    stored = {key: getattr(row, key) for key in schema.model_fields
+              if key not in derived and not key.endswith('_exact')}
+    return exact_values(schema, {**stored, **derived})
+
+
 def _values(row, schema):
-    return schema.model_validate({key: getattr(row, key) for key in schema.model_fields}).model_dump(mode='json')
+    return schema.model_validate(_row_values(row, schema)).model_dump(mode='json')
 
 
 def _settings(db, *, lock=False):
@@ -206,8 +218,9 @@ def settled(invoices, payments, day):
         left -= paid
         status = ('credit' if row.total_minor <= 0 else 'paid' if paid == row.total_minor
                   else 'overdue' if day > row.due_on else 'open')
-        rows.append({**{key: getattr(row, key) for key in s.Invoice.model_fields if key not in {'paid_minor', 'status'}},
-                     'paid_minor': paid, 'status': status})
+        rows.append(_row_values(row, s.Invoice, paid_minor=paid, status=status,
+                                lines=[exact_values(s.InvoiceLine, line) for line in row.lines],
+                                taxes=[exact_values(s.InvoiceTax, tax) for tax in row.taxes]))
     return rows
 
 

@@ -3706,21 +3706,28 @@ export type Invoice = {
   "currency": string;
   "lines": Array<InvoiceLine>;
   "subtotal_minor": number;
+  "subtotal_minor_exact": string;
   "tax_name": string;
   "taxes": Array<InvoiceTax>;
   "tax_minor": number;
+  "tax_minor_exact": string;
   "total_minor": number;
+  "total_minor_exact": string;
   "seller": InvoiceParty;
   "buyer": InvoiceParty;
   "paid_minor": number;
+  "paid_minor_exact": string;
   "status": "open" | "overdue" | "paid" | "credit";
 };
 
 export type InvoiceLine = {
   "description": string;
   "quantity": number;
+  "quantity_exact": string;
   "unit_minor": number;
+  "unit_minor_exact": string;
   "amount_minor": number;
+  "amount_minor_exact": string;
   "tax_rate_bp": number;
 };
 
@@ -3765,6 +3772,7 @@ export type InvoiceSettingsReply = {
 export type InvoiceTax = {
   "rate_bp": number;
   "amount_minor": number;
+  "amount_minor_exact": string;
 };
 
 export type IssueBatch = {
@@ -4728,6 +4736,7 @@ export type Payment = {
   "id": string;
   "received_on": string;
   "amount_minor": number;
+  "amount_minor_exact": string;
   "source": string;
   "reference": string;
 };

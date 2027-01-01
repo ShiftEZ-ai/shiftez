@@ -4,7 +4,7 @@ import json
 
 import pytest
 
-from .test_client_app_fragments import cut
+from .test_client_app_fragments import cut, health_listener
 from .test_client_command_confirm import run as confirm
 from .test_client_form_first_receipt import form
 from .test_client_submit_save_hold import CHECK_FRAGMENT, CHECK_STUBS, run_api
@@ -107,7 +107,8 @@ globalThis.fetch=async(path,o)=>{
   const key=new Headers(o.headers).get('Idempotency-Key');sent.push(key);
   stored.set(key,{record:{id:'p1',revision:1}});throw new TypeError('Answer lost');
 };
-virtualClock=true;const code=await api.command('rule.propose',{catalogue_id:'x',lines:[],reason:'Synthetic'}).catch(e=>e.code);virtualClock=false;
+virtualClock=true;const proposalError=await api.command('rule.propose',{catalogue_id:'x',lines:[],reason:'Synthetic'}).catch(e=>e);virtualClock=false;
+const code=proposalError.code;
 const held=()=>[api.ownUnconfirmedNow('X'),api.ownUnconfirmedNow('W'),api.ownUnconfirmedNow()];
 """
 
@@ -124,11 +125,197 @@ console.log(JSON.stringify({code,before,after:held(),footer:[saveError,saveUncon
                    'more': 0, 'asked': [True]}
 
 
+def receipt_listeners(source):
+    return health_listener(source) + r"""
+let wasDown=false,probing=false,pulseDown=false;
+const paintConnection=()=>{},showConnection=()=>false,billingOnly=()=>false;
+""" + cut(source, r"\n(window\.addEventListener\('rota-recheck'.*?)\nlet saveErrorIn ")
+
+
+def overlap(client_modules, body, *, recent=False):
+    source = (client_modules / 'app.js').read_text(encoding='utf-8')
+    return run_api(client_modules, PAGE + CHECK_STUBS + cut(source, CHECK_FRAGMENT) + receipt_listeners(source) + r"""
+let me={},saveErrorIn=null;
+const serve=fetch,questions=[],saved=[],hasUnconfirmedSaving=()=>false;
+let background=async()=>{};
+const healthy=()=>window.dispatchEvent(new CustomEvent('server-health',{detail:'ok'}));
+window.addEventListener('rota-saved',e=>saved.push(e.detail.kind));
+globalThis.fetch=async(path,o)=>{
+  if(!String(path).startsWith('/api/commands/'))return serve(path,o);
+  return new Promise(resolve=>questions.push({key:String(path).slice(14),resolve}));
+};
+const failed=()=>J({error:{code:'READ_UNAVAILABLE'}},503);
+const committed=(activity=1)=>J({status:'committed',result:{record:{id:'p1',revision:1},activity}});
+const first=settleDoubts();
+await until('first question',()=>questions.length);
+// End confirmation without firing the held GET's timeout. For a recent save, fit one last sending in the window.
+""" + f'const recent={json.dumps(recent)};' + r"""
+window.addEventListener('rota-save-checking',()=>{
+  clock+=api.CONFIRM_WINDOW_MS;
+  if(recent){clock-=1500;queueMicrotask(()=>window.dispatchEvent(new Event('online')));}
+},{once:true});
+""" + body)
+
+
+@pytest.mark.parametrize('trigger', ['hashchange', 'online', 'server-health', 'explicit'])
+def test_a_new_doubt_during_a_failed_receipt_gets_one_question(client_modules, trigger):
+    got = overlap(client_modules, f'const trigger={json.dumps(trigger)};' + r"""
+const before=sent.length;
+const second=await api.command('policy.create',{name:'Synthetic'}).catch(e=>e.code);
+const writes=sent.length;
+const ask=()=>trigger==='explicit'?checkRotaAfterUnconfirmed():trigger==='server-health'?healthy():window.dispatchEvent(new Event(trigger));
+const pending=[ask(),ask()];
+questions[0].resolve(failed());
+await until('second question or idle',()=>questions.length>1||!api.openSaveNow());
+if(questions[1])questions[1].resolve(committed());
+await Promise.all([first,...pending]);
+healthy();
+console.log(JSON.stringify({second,keys:questions.map(q=>q.key===sent[0]?'A':q.key===sent.at(-1)?'B':'other'),
+  saved,held:api.ownUnconfirmedNow(),writes:[writes-before,sent.length-writes]}));""")
+    assert got == {'second': 'SAVE_UNCONFIRMED', 'keys': ['A', 'B'], 'saved': ['policy.create'], 'held': True, 'writes': [1, 0]}
+
+
+@pytest.mark.parametrize('delayed', ['batch', 'response'])
+def test_a_missing_receipt_cannot_age_into_a_refusal(client_modules, delayed):
+    """B's GET starts just before the deadline. Delay either its answer or the page consuming it."""
+    got = overlap(client_modules, f'const delayed={json.dumps(delayed)};' + r"""
+const error=await api.command('policy.create',{name:'Synthetic'}).catch(e=>e),writes=sent.length;
+const missing=()=>J({error:{code:'RECEIPT_NOT_FOUND',message:'None'}},404);
+clock+=api.SAVE_TIMEOUT_MS-1;
+healthy();
+const form=api.savedAfterAll(error);
+if(delayed==='response')clock++;
+questions[1].resolve(missing());
+const answer=await form;
+if(delayed==='batch')clock++;
+questions[0].resolve(committed());
+await first;
+const early=[held(),api.maybeSavedKind(error),questions.length];
+const check=api.settleUnconfirmed();
+if(questions[2])questions[2].resolve(missing());
+console.log(JSON.stringify({answer,early,fresh:await check,after:held(),saved,
+  keys:questions.map(q=>q.key===sent[0]?'A':q.key===sent.at(-1)?'B':'other'),extra:sent.length-writes}));""", recent=True)
+    assert got == {'answer': False, 'early': [[True] * 3, 'policy.create', 2], 'fresh': {'saved': 0, 'unsaved': 1},
+                   'after': [False] * 3, 'saved': ['rule.propose'], 'keys': ['A', 'B', 'B'], 'extra': 0}
+
+
+@pytest.mark.parametrize('failed_first', ['form', 'page', 'unknown_status'])
+def test_recovery_rechecks_a_finished_failure_while_another_receipt_is_pending(client_modules, failed_first):
+    """The failed read is either B's form ahead of the page, or A already visited by the page."""
+    got = overlap(client_modules, f'const failedFirst={json.dumps(failed_first)};' + r"""
+const error=await api.command('policy.create',{name:'Synthetic'}).catch(e=>e),writes=sent.length;
+healthy();
+background=async()=>{throw new ApiError('READ_UNAVAILABLE','Offline',0);};
+const failedIndex=failedFirst==='page'?0:1;
+if(failedIndex===1){
+  const form=api.savedAfterAll(error);
+  questions[1].resolve(failedFirst==='form'?failed():J({status:'unknown'}));
+  await form;
+}else{
+  questions[0].resolve(failed());
+  await until('page asking B',()=>questions.length===2);
+}
+window.dispatchEvent(new CustomEvent('server-health',{detail:'down'}));
+await until('outage confirmed',()=>wasDown&&!probing);
+healthy();healthy();
+questions[1-failedIndex].resolve(committed());
+await until('fresh question or idle',()=>questions.length>2||!api.openSaveNow());
+if(questions[2])questions[2].resolve(committed());
+await first;healthy();
+console.log(JSON.stringify({keys:questions.map(q=>q.key===sent[0]?'A':q.key===sent.at(-1)?'B':'other'),
+  saved:saved.sort(),held:held(),open:api.openSaveNow(),extra:sent.length-writes}));""")
+    assert got == {'keys': ['A', 'B', 'A' if failed_first == 'page' else 'B'], 'saved': ['policy.create', 'rule.propose'],
+                   'held': [False] * 3, 'open': False, 'extra': 0}
+
+
+@pytest.mark.parametrize('old_form', [False, True])
+def test_a_new_mark_for_the_same_key_ignores_the_earlier_answer(client_modules, old_form):
+    got = overlap(client_modules, f'const oldForm={json.dumps(old_form)};' + r"""
+const before=sent.length,announced=[];
+window.addEventListener('rota-saved',e=>announced.push(e.detail.activity));
+const earlier=oldForm?api.savedAfterAll(proposalError):false;
+const retry=await api.command('rule.propose',{catalogue_id:'x',lines:[],reason:'Synthetic'}).catch(e=>e);
+healthy();
+const form=api.savedAfterAll(retry);
+questions[0].resolve(committed());
+const accepted=await earlier;
+await until('current question or idle',()=>questions.length>1||!api.openSaveNow());
+const stale=[held(),saved.length];
+if(questions[1])questions[1].resolve(committed(2));
+await first;
+console.log(JSON.stringify({stale,accepted,form:await form,keys:questions.map(q=>q.key===sent[0]),announced,
+  after:held(),writes:sent.length-before}));""")
+    assert got == {'stale': [[True] * 3, 0], 'accepted': False, 'form': True, 'keys': [True, True], 'announced': [2],
+                   'after': [False] * 3, 'writes': 1}
+
+
+def test_rechecked_session_asks_again_while_the_old_receipt_retires(client_modules):
+    got = overlap(client_modules, r"""
+const writes=sent.length;
+(await api.probeSession()).adopt();
+healthy();
+const before=questions.length;
+questions[0].resolve(committed());
+await first;
+const stale=[held(),saved.length];
+window.dispatchEvent(new Event('online'));
+await until('current question',()=>questions.length>1);
+questions[1].resolve(committed());
+await until('settled or duplicate',()=>!api.openSaveNow()||questions.length>2);
+console.log(JSON.stringify({before,stale,keys:questions.map(q=>q.key===sent[0]),saved,after:held(),extra:sent.length-writes}));""")
+    assert got == {'before': 2, 'stale': [[True] * 3, 0], 'keys': [True, True], 'saved': ['rule.propose'],
+                   'after': [False] * 3, 'extra': 0}
+
+
+def test_an_explicit_check_already_covers_the_next_healthy_pulse(client_modules):
+    got = overlap(client_modules, r"""
+const writes=sent.length;
+questions[0].resolve(failed());await first;
+healthy();
+console.log(JSON.stringify({reads:questions.length,open:api.openSaveNow(),held:held(),extra:sent.length-writes}));""")
+    assert got == {'reads': 1, 'open': False, 'held': [True] * 3, 'extra': 0}
+
+
+def test_an_unavailable_receipt_does_not_keep_probing_a_healthy_server(client_modules):
+    """The receipt fails alone. Its successful health probe must not start another receipt read."""
+    source = (client_modules / 'app.js').read_text(encoding='utf-8')
+    got = run_api(client_modules, PAGE + CHECK_STUBS + cut(source, CHECK_FRAGMENT) + receipt_listeners(source) + r"""
+let me={},saveErrorIn=null,refused=0,available=false;
+const serve=fetch,probes=[],banners=[];
+window.addEventListener('api-status',e=>banners.push(e.detail.status));
+globalThis.fetch=async(path,o)=>{
+  if(String(path).startsWith('/api/commands/')&&!available){refused++;return J({error:{code:'READ_UNAVAILABLE'}},503);}
+  return serve(path,o);
+};
+// Deliver the healthy probe after the failed receipt has settled.
+const pulse=()=>api.request('/api/pulse');
+const background=path=>new Promise((resolve,reject)=>probes.push({path,resolve,reject})).then(pulse);
+const sends=sent.length;
+await pulse();await until('receipt failed',()=>probes.length&&!api.openSaveNow());
+const first=probes.shift();first.resolve();
+await until('probe answered',()=>!probing||probes.length);
+await until('receipt settled',()=>!api.openSaveNow());
+const healthy=[first.path,refused,probes.length,held()];
+// Opening a page during an outage must not consume the next real recovery.
+window.dispatchEvent(new CustomEvent('server-health',{detail:'down'}));
+probes.shift().reject(new ApiError('READ_UNAVAILABLE','Offline',0));
+await until('outage confirmed',()=>wasDown&&!probing);
+window.dispatchEvent(new Event('hashchange'));
+await until('navigation check',()=>!api.openSaveNow());
+const offline=[refused,held()];
+available=true;
+await pulse();
+await until('receipt answered',()=>!api.openSaveNow());
+console.log(JSON.stringify({healthy,offline,banners,after:held(),asked:asked.length,writes:sent.length-sends}));""")
+    assert got == {'healthy': ['/api/pulse', 1, 0, [True] * 3], 'offline': [2, [True] * 3], 'banners': [],
+                   'after': [False] * 3, 'asked': 1, 'writes': 0}
+
+
 @pytest.mark.parametrize('type', ['hashchange', 'online', 'server-health'])
 def test_a_page_opened_again_ends_the_doubt_by_itself(client_modules, type):
     source = (client_modules / 'app.js').read_text(encoding='utf-8')
     got = run_api(client_modules, PAGE + CHECK_STUBS + "let me={};\n" + cut(source, CHECK_FRAGMENT)
-                  + cut(source, r"\n(window\.addEventListener\('rota-recheck'.*?)\nlet saveErrorIn ") + f'\nconst type={json.dumps(type)};' + r"""
+                  + receipt_listeners(source) + f'\nconst type={json.dumps(type)};' + r"""
 let saveErrorIn=null;saveError='Couldn’t confirm';saveUnconfirmed=true;const before=held(),sends=sent.length;
 const again=()=>window.dispatchEvent(type==='server-health'?new CustomEvent(type,{detail:'ok'}):new Event(type));
 again();again();for(let n=0;n<200;n++)await new Promise(r=>setImmediate(r));

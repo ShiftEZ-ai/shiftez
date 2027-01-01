@@ -1338,17 +1338,19 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
             setup_issues.append({'code': code, 'message': message, 'shift_id': shift,
                 'start': a.isoformat() if a else None, 'end': b.isoformat() if b else None, 'detail': extra})
     validation_started = time.monotonic()
+    # Setup distinguishes all draft duties from published ones. Later shortage checks narrow the focus.
+    setup_data = data.view(_focus_set=focus)
     for shift in shifts:
         control.check()
         if shift['id'] in selected:
-            validate_session_setup(data, shift, shifts, shift['type_snapshot']['definition'], setup_issue)
+            validate_session_setup(setup_data, shift, shifts, shift['type_snapshot']['definition'], setup_issue)
     setup_seconds = time.monotonic() - validation_started
     if setup_issues:
         publish_issues(setup_issues, 'blocking')
         return {**result, 'status': 'invalid_inputs', 'issues': setup_issues,
                 'phase_timings': {'preparation_seconds': time.monotonic() - started, 'search_seconds': 0}}
     # Existing publication content and explicitly protected work are never rebalanced.
-    editable = {s['id'] for s in shifts if s['id'] in focus & selected and not s['locked']
+    editable = {s['id'] for s in shifts if s['id'] in selected and not s['locked']
                 and not period.get('base_publication_id')}
     has_population_filter = (
         population_allows is not _DEFAULT_POPULATION_ALLOWS
@@ -1493,10 +1495,11 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
     # Report immovable transfers, but never tolerate them as retained breaches.
     protected_handovers = [f for f in kept_findings if f['code'] == 'HANDOVER_OVERLAP' and in_scope(f)
                            and editable.isdisjoint(f['detail']['affected_shift_ids'])]
+    selected_fixed = selected - editable
     protected_conflicts = [f for f in kept_findings if f['code'] != 'HANDOVER_OVERLAP'
         and in_scope(f) and not repairable_spread(f) and (
         f.get('person_id') and f['code'] not in fillable or f['code'] in assignment_limits
-        or f.get('shift_id') in selected - editable)
+        or f.get('shift_id') in selected_fixed)
         and not (f['code'] == 'ATTACHMENT_PAIRING'
                  and (f['shift_id'], f['person_id']) in repairable_attachments)]
     if protected_conflicts or protected_handovers:

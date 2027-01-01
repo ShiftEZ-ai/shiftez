@@ -37,7 +37,7 @@ WEB_BLAST_STARTUP_SECONDS = 300  # Web-blast shards can spend about 261s collect
 SERIAL_SECONDS = 15  # Below this, starting xdist workers costs more than it saves.
 MARKS = {"tests": "not (browser or cpu_budget or wall_benchmark)",
          "browser": "browser and not (cpu_budget or wall_benchmark)"}
-NO_TESTS_COLLECTED = 5
+USAGE_ERROR, NO_TESTS_COLLECTED = 4, 5  # Pytest's own. A name it cannot find gives the first, and under xdist the second.
 BENCHMARKS_ONLY = object()
 # One hung test fails by name instead of using up the 30-minute job. A test, its fixtures included, took at most 331s,
 # and a browser test 195s, in nine main runs (December 2026); the same test can take twice its usual time on a slow
@@ -1255,6 +1255,10 @@ def run_shard(plan, bucket, number, call=None):
         code = call([sys.executable, *arguments], env=environment, cwd=ROOT)
         if code is BENCHMARKS_ONLY:
             print("Only benchmarks were collected. They run in the quality lane.", flush=True)
+            continue
+        if bucket == "first" and code in (USAGE_ERROR, NO_TESTS_COLLECTED):
+            # The first stage is a hint, and the full suite follows. A shard in which no test ran has found no failure.
+            print(f"::warning::First stage shard {number} ran no test (pytest exit {code}). The full suite decides.", flush=True)
             continue
         # A second, unit-only pass over invariant files can find only integration cases. It cannot pass a shard alone.
         if code == NO_TESTS_COLLECTED:

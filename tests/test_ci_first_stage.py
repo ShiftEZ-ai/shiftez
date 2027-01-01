@@ -95,18 +95,66 @@ def test_a_test_that_no_name_list_knows_still_fails_the_run(monkeypatch, tmp_pat
     small = write(tmp_path / "checkout", {CHANGED: "", "tests/conftest.py": "", "tests/test_other.py": "def test_other():\n    pass\n",
                                           "tests/test_a.py": f"def test_ok():\n    pass\n\n\n{source}"})
     plan, outputs = planned(small, monkeypatch, tmp_path, 20, (CHANGED, "tests/test_a.py"), seconds=1)
-    for name in [name for name in os.environ if name.startswith(("PYTEST_", "CI_"))]:
-        monkeypatch.delenv(name)
-    monkeypatch.setenv("PYTHONPATH", str(ROOT))
-
-    def run(bucket):
-        return max(run_shard(plan, bucket, number, call=lambda arguments, env, cwd: subprocess.run(
-            [*arguments, "-p", "no:cacheprovider"], env=env, cwd=small.root).returncode) for number in range(1, len(plan[bucket]) + 1))
-
-    assert outputs["first"] != "[]" and run("tests") == 1
+    assert outputs["first"] != "[]" and max(real_pytest(small.root, monkeypatch, plan, "tests")) == 1
     printed = capfd.readouterr().out
     assert "test_regression" in printed and "1 failed, 2 passed" in printed
     assert not gate_passes("pull_request", "success", "success", "failure", "skipped", "[]", first="success", first_shards=outputs["first"])
+
+
+def real_pytest(root, monkeypatch, plan, bucket):
+    """The exit code of each shard of this bucket, run by real pytest."""
+    for name in [name for name in os.environ if name.startswith(("PYTEST_", "CI_"))]:
+        monkeypatch.delenv(name)
+    monkeypatch.setenv("PYTHONPATH", str(ROOT))
+    monkeypatch.setenv("PYTEST_XDIST_AUTO_NUM_WORKERS", "2")
+    return [run_shard(plan, bucket, number, call=lambda arguments, env, cwd: subprocess.run(
+        [*arguments, "-p", "no:cacheprovider"], env=env, cwd=root).returncode) for number in range(1, len(plan[bucket]) + 1)]
+
+
+FIXTURE = "import pytest\n@pytest.fixture{}\ndef test_data():\n    return 42\n"
+AMOUNT = "def test_amount(test_data):\n    assert test_data == 42\n"
+
+
+@pytest.mark.parametrize("recorded", [False, True])
+@pytest.mark.parametrize("scope", ["", "(scope='module')"])
+def test_a_fixture_named_like_a_test_is_no_candidate(monkeypatch, tmp_path, recorded, scope):
+    fixture = FIXTURE.format(scope)
+    small = write(tmp_path / "checkout", {CHANGED: "", "tests/conftest.py": "", "tests/test_new.py": fixture + AMOUNT,
+                                          "tests/test_only_fixtures.py": fixture})
+    known = {"files": {"tests/test_new.py": {"seconds": 1, "items": {"test_amount": 1}}} if recorded else {}, "sources": {}}
+    plan, _ = planned(small, monkeypatch, tmp_path, 20, (CHANGED, *small.tests), known=known)
+    assert [argument for shard in plan["first"] for argument in shard["full"]] == ["tests/test_new.py::test_amount"]
+    assert real_pytest(small.root, monkeypatch, plan, "first") == [0]
+
+
+@pytest.mark.parametrize("seconds", [1, 20], ids=["serial", "xdist"])
+@pytest.mark.parametrize("names,suite", [
+    (["test_data"], 0), (["test_amount", "test_data"], 0), (["test_amount", "test_gone"], 0), (["test_bad", "test_data"], 1)])
+def test_a_first_shard_in_which_no_test_ran_leaves_the_decision_to_the_full_suite(
+        monkeypatch, tmp_path, capfd, seconds, names, suite):
+    source = FIXTURE.format("") + AMOUNT + ("def test_bad():\n    assert False\n" if suite else "")
+    write(tmp_path / "checkout", {"tests/conftest.py": "", "tests/test_new.py": source})
+    shard = {"unit": [], "full_seconds": seconds, "unit_seconds": 0, "postgres": False, "web": False}
+    plan = {"first": [{**shard, "full": [f"tests/test_new.py::{name}" for name in names], "bucket": "tests"}],
+            "tests": [{**shard, "full": ["tests/test_new.py"]}]}
+    assert real_pytest(tmp_path / "checkout", monkeypatch, plan, "first") == [0]
+    printed = capfd.readouterr().out
+    assert "::warning::First stage shard 1 ran no test" in printed and ("-n" in printed.split("\n")[0].split()) is (seconds == 20)
+    # The full suite follows, and the gate goes by its result.
+    assert real_pytest(tmp_path / "checkout", monkeypatch, plan, "tests") == [suite]
+    result = "failure" if suite else "success"
+    assert gate_passes("pull_request", "success", "success", result, "skipped", "[]", first="success", first_shards=SHARDS) is not bool(suite)
+
+
+@pytest.mark.parametrize("code", [1, 2, 3, 124, -9, 137])
+def test_every_other_end_of_a_first_shard_still_fails_it_and_real_shards_stay_strict(monkeypatch, code):
+    monkeypatch.delenv("CI_FAILED_NODEIDS", raising=False)
+    shard = {"full": ["tests/test_a.py::test_b"], "unit": [], "full_seconds": 1, "unit_seconds": 0, "postgres": False, "web": False}
+    plan = {"first": [{**shard, "bucket": "tests"}], "tests": [shard]}
+    assert run_shard(plan, "first", 1, call=lambda *args, **options: code) == code
+    for unknown in (4, 5):
+        assert run_shard(plan, "first", 1, call=lambda *args, **options: unknown) == 0
+        assert run_shard(plan, "tests", 1, call=lambda *args, **options: unknown) == unknown
 
 
 def test_the_likeliest_failures_come_first(checkout):

@@ -10,7 +10,7 @@ from pathlib import Path
 import re
 
 from scripts.ci_shard_tests import (
-    allocate, durations, estimate_unrecorded, is_browser, item_names, pack, shard_bucket, source_needs_postgres, worker_count,
+    _is_fixture_fn, allocate, durations, estimate_unrecorded, is_browser, item_names, pack, shard_bucket, source_needs_postgres, worker_count,
 )
 
 SHARD_SECONDS = 120  # Of tests for each core of a shard: about 3 minutes with its start-up.
@@ -92,11 +92,15 @@ def choose(selection, changed, edited, failed, repository, history, words, secon
         base = 1e6 * (path in changed) + 40 * (Path(path).stem in named) + 20 * (distance == 1) + 1 / (1 + distance)
         tree = parsed(source)
         names = item_names(tree) if tree else None
+        nodes = {node.name: node for node in tree.body if hasattr(node, "name")} if names else {}
+        if names is not None:  # Pytest cannot run a fixture by its name. A file without other tests has nothing to offer.
+            names = [name for name in names if not _is_fixture_fn(nodes[name])]
+            if not names:
+                continue
         lengths = test_seconds(path, source, tree, names, history, expected)
         near, lines = repository.words(path) & weight.keys(), source.splitlines()
-        nodes = {node.name: node for node in tree.body if hasattr(node, "name")} if names and near else {}
         for name in names or [None]:
-            node = nodes.get(name)
+            node = nodes[name] if name and near else None
             found = words("\n".join(lines[node.lineno - 1:node.end_lineno])) & near if node else ()
             tests.append((base + 8 * sum(weight[word] for word in found), lengths[name], path, name))
     # A longer test would set the length of the whole stage. It runs in the full suite.

@@ -11,7 +11,6 @@ from apps.api.errors import require
 from packages.contracts import schemas as s
 from packages.domain.date_sets import DateSetRangeError, prepare_date_sets
 from packages.domain.candidate_evidence import candidate_eligible
-from packages.domain.generation_scope import protects_existing
 from packages.domain.proposal_reconciliation import comparison
 from packages.domain.recurrence import (
     MAX_PREVIEW_DAYS, SeriesResourceUnknown, absence_closure_policy_for, active_absence_closure_policies,
@@ -19,10 +18,11 @@ from packages.domain.recurrence import (
     stored_series_definition, usual_assignee_fixed,
 )
 from packages.domain.resources import closed_intervals, closed_opening_days
-from packages.domain.time import aware, local_midnight, overlaps
+from packages.domain.time import aware
 from packages.domain.validation import (authority_intervals, effective_type_definition, evaluate,
                                         prepare_assignment_trials, qualified_supervisor, supervision_commitments)
 from .common import scoped
+from .series_protection import participant_exceptions, participant_holds
 
 
 def is_opening(command):
@@ -66,11 +66,19 @@ def _transition(row, source, reason):
     return result
 
 
-def _targets(data, row, set_id, calendar_id):
-    """Attribute only winning, whole-day closures. Other gaps still block a reopening."""
+def _intervals(data, row):
     ids = opening_calendar_ids(data, row['location_id'], row['service_ids'])
     calendars = [data['operating_calendars'][cid] for cid in sorted(ids)]
-    intervals = list(opening_intervals(data, row, row['type_snapshot']['definition'], calendars))
+    return opening_intervals(data, row, row['type_snapshot']['definition'], calendars)
+
+
+def _has_gap(data, intervals):
+    return any(closed_intervals(calendar, a, b, data=data) for calendar, a, b in intervals)
+
+
+def _targets(data, row, set_id, calendar_id):
+    """Attribute only winning, whole-day closures. Other gaps still block a reopening."""
+    intervals = list(_intervals(data, row))
     sources = set()
     for calendar, a, b in intervals:
         for day, rule in closed_opening_days(calendar, a, b, data=data):
@@ -87,18 +95,8 @@ def _targets(data, row, set_id, calendar_id):
     key = previous if previous in matches else min(matches)
     other = bool(sources - {key} or (previous and key != previous))
     if key not in sources:
-        other |= any(closed_intervals(calendar, a, b, data=data) for calendar, a, b in intervals)
+        other |= _has_gap(data, intervals)
     return key[0], key in sources, other, proof
-
-
-def _exceptions(data):
-    zone = data['organisation']['timezone']
-    exceptions = defaultdict(list)
-    for exc in data.get('exceptions', []):
-        if exc['status'] in ('approved', 'proposed'):
-            exceptions[exc['person_id']].append((local_midnight(date.fromisoformat(exc['starts_on']), zone),
-                local_midnight(date.fromisoformat(exc['ends_on']), zone), exc['status']))
-    return exceptions
 
 
 def _holds(data, row, series, lineage, proof, other, exceptions, policies):
@@ -126,12 +124,7 @@ def _holds(data, row, series, lineage, proof, other, exceptions, policies):
         yield code
     if data['workspace'].get('base_publication_id') or data.get('_opening_approved') or data['workspace'].get('accepted_issues'):
         yield 'APPROVAL'
-    for person in row['participants']:
-        if protects_existing(data, row, person) or person.get('override_reason'):
-            yield 'EXCEPTION'
-        for a, b, status in exceptions[person['person_id']]:
-            if overlaps(aware(person['start']), aware(person['end']), a, b):
-                yield 'APPROVAL' if status == 'approved' else 'EXCEPTION'
+    yield from participant_holds(data, row, exceptions)
     policy = absence_closure_policy_for(data, active, policies=policies)
     if policy and not policy['allow_closure']:
         yield 'CLOSURE_DISALLOWED_BY_POLICY'
@@ -176,12 +169,14 @@ def restoration_holds(data, added_ids):
     if not added_ids:
         return {}
     held = _placement_holds(data, added_ids)
-    exceptions = _exceptions(data)
+    exceptions = participant_exceptions(data)
     policies = active_absence_closure_policies(data)
     series = {r['id']: r for r in data['recurring_series'] if r['department_id'] == data['workspace']['department_id']}
     for row in data['shifts']:
         if row['id'] in added_ids:
-            reasons = set(_holds(data, row, series.get(row['series_id']), None, None, False, exceptions, policies))
+            # Omission evidence identifies the old closure. Every required interval must fit today.
+            other = _has_gap(data, _intervals(data, row))
+            reasons = set(_holds(data, row, series.get(row['series_id']), None, None, other, exceptions, policies))
             # project_date_plans just placed these people. Existing sessions instead
             # need a fresh placement pass, since their saved skips are historical.
             if row.get('template_skipped') and row['id'] not in held:
@@ -295,10 +290,10 @@ def _previously_omitted(data, set_id, previous, can_restore, groups, series, *,
                 target = _targets(old, row, set_id, None)
                 if not target:
                     continue
-                cid, _, other, _ = target
+                cid, _, competing_source, _ = target
             else:
-                cid, other = calendar_id, False
-            if (not conflicts and not other and can_restore is not None
+                cid, competing_source = calendar_id, False
+            if (not conflicts and not competing_source and can_restore is not None
                     and can_restore(data, pattern, day, set_id, calendar_id=cid) is True):
                 require(len(data['focus_ids']) + len(sources) < MAX_SHIFTS, 'WORKSPACE_LIMIT',
                         f'A rota supports at most {MAX_SHIFTS} sessions', 409)
@@ -307,7 +302,7 @@ def _previously_omitted(data, set_id, previous, can_restore, groups, series, *,
                 continue
             impact.append({'shift_id': None, 'series_id': ident, 'occurrence_on': day.isoformat(),
                 'calendar_id': cid, 'date_set_id': set_id, 'start': row['start'].isoformat(), 'end': row['end'].isoformat(),
-                'participants': [], 'action': 'review', 'reasons': ['OTHER_CLOSURE' if other else 'SERIES_LINEAGE_UNKNOWN']})
+                'participants': [], 'action': 'review', 'reasons': ['OTHER_CLOSURE' if competing_source else 'SERIES_LINEAGE_UNKNOWN']})
         if additions:
             plans.append((pattern, {}, additions))
     if not plans:
@@ -351,7 +346,7 @@ def _project_dates(data, set_id, *, calendar_id=None, from_on=None, until_on=Non
     context = {**data, **data.get('_preview_openings', {})}
     context['_date_set_cache'] = prepare_date_sets(context)
     zone = context['organisation']['timezone']
-    exceptions = _exceptions(context)
+    exceptions = participant_exceptions(context)
     series = {r['id']: r for r in context['recurring_series'] if r['department_id'] == workspace['department_id']}
     policies = active_absence_closure_policies(context)
     focus = set(context['focus_ids'])

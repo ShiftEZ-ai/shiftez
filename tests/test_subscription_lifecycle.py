@@ -219,8 +219,19 @@ def test_enforcement_requires_an_operator_even_when_called_outside_dispatch(kind
 @pytest.mark.parametrize("state", ["past_due", "restricted", "read_only", "suspended", "closed"])
 def test_plan_change_cannot_clear_enforcement(state):
     with pytest.raises(Problem) as error:
-        lifecycle.require_plan_change(SimpleNamespace(lifecycle_state=state))
+        lifecycle.require_plan_change(None, SimpleNamespace(lifecycle_state=state))
     assert (error.value.status, error.value.code) == (409, "SUBSCRIPTION_PLAN_LOCKED")
+
+
+def test_expired_trial_conversion_rechecks_the_balance(monkeypatch):
+    row = SimpleNamespace(lifecycle_state="trial_ended", organisation_id="org", agreement=0,
+                          activated_on=None, ends_on=None, trial_ends_on=date(2026, 1, 1))
+    monkeypatch.setattr(invoices, "balance", lambda db, org: 0)
+    lifecycle.require_plan_change(None, row)
+    monkeypatch.setattr(invoices, "balance", lambda db, org: 1)
+    with pytest.raises(Problem) as error:
+        lifecycle.require_plan_change(None, row)
+    assert error.value.code == "SUBSCRIPTION_PLAN_LOCKED"
 
 
 def test_restricted_state_blocks_unsafe_writes_but_keeps_billing_and_safety_commands(h):
@@ -267,7 +278,7 @@ def test_global_due_processing_expires_legacy_trial_rows(h):
     with transaction(h.app.state.engine, write=True) as db:
         assert lifecycle.process_due(db, now=m.now()) == 0
         row = lifecycle.subscription(db, h.seed["organisation_id"])
-        assert lifecycle.effective_state(row) == "past_due"
+        assert lifecycle.effective_state(row) == "trial_ended" and row.dunning_sequence is None
         assert row.lifecycle_sequence == 1
 
 

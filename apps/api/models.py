@@ -258,7 +258,7 @@ class OrganisationSubscription(Record, Base):
     dunning_sequence: Mapped[int | None] = mapped_column(Integer)
     __table_args__ = (CheckConstraint("trial_ends_on IS NOT NULL OR activated_on IS NOT NULL",
                                       name="ck_organisation_subscriptions_state"),
-                      CheckConstraint("lifecycle_state IS NULL OR lifecycle_state IN ('trialing','active','past_due','restricted','read_only','suspended','closed')",
+                      CheckConstraint("lifecycle_state IS NULL OR lifecycle_state IN ('trialing','trial_ended','active','past_due','restricted','read_only','suspended','closed')",
                                       name="ck_organisation_subscriptions_lifecycle_state"),
                       CheckConstraint("lifecycle_sequence >= 0", name="ck_organisation_subscriptions_lifecycle_sequence"))
 

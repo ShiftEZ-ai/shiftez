@@ -140,7 +140,7 @@ def command(db, actor, command, settings):
     row = _subscription(db, actor.organisation_id, lock=True)
     if command.kind == 'billing.plan.choose':
         # Changing terms is not proof of payment. Check the locked row before issuing invoices.
-        subscription_lifecycle.require_plan_change(row)
+        subscription_lifecycle.require_plan_change(db, row)
         invoices.issue_due(db, actor.organisation_id, day)  # what the old plan still owes, before its dates are gone
         row, reason = _choose(db, actor, command, row, day)
         invoices.issue_due(db, actor.organisation_id, day)
@@ -226,7 +226,7 @@ def _choose(db, actor, command, row, day):
             trial_ends_on=day + timedelta(days=plan.trial_days) if value.trial else None)
         db.add(row)
         subscription_lifecycle.invalidate_cache(db, actor.organisation_id)
-    elif not value.trial and subscription_lifecycle.effective_state(row) == 'trialing':
+    elif not value.trial and subscription_lifecycle.effective_state(row) in {'trialing', 'trial_ended'}:
         subscription_lifecycle.transition(db, actor.organisation_id, 'active',
                                           f"plan-choice:{row.id}:{row.revision}", reason=value.reason,
                                           actor_id=actor.identity_id)

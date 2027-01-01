@@ -16,7 +16,7 @@ SAFETY_CLASS = "additive"
 def upgrade():
     op.add_column("organisation_subscriptions", sa.Column(
         "lifecycle_state", sa.String(16), sa.CheckConstraint(
-            "lifecycle_state IS NULL OR lifecycle_state IN ('trialing','active','past_due','restricted','read_only','suspended','closed')",
+            "lifecycle_state IS NULL OR lifecycle_state IN ('trialing','trial_ended','active','past_due','restricted','read_only','suspended','closed')",
             name="ck_organisation_subscriptions_lifecycle_state"), nullable=True))
     op.add_column("organisation_subscriptions", sa.Column(
         "lifecycle_sequence", sa.Integer(), sa.CheckConstraint(

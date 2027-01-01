@@ -20,10 +20,9 @@ SAFE_WRITE_KINDS = frozenset((
     "account.end_other_sessions", "session.revoke", "agent_grant.revoke", "calendar_feed.revoke",
 ))
 
-# State changes are intentionally explicit. A recovery may return to active, while a
-# closed subscription remains terminal.
 ALLOWED_TRANSITIONS = {
-    "trialing": frozenset(("trialing", "active", "past_due", "restricted", "suspended", "closed")),
+    "trialing": frozenset(("trialing", "trial_ended", "active", "past_due", "restricted", "suspended", "closed")),
+    "trial_ended": frozenset(("active", "past_due", "restricted", "read_only", "suspended", "closed")),
     "active": frozenset(("active", "past_due", "restricted", "suspended", "closed")),
     "past_due": frozenset(("past_due", "active", "restricted", "read_only", "suspended", "closed")),
     "restricted": frozenset(("restricted", "active", "read_only", "suspended", "closed")),
@@ -36,29 +35,30 @@ ALLOWED_TRANSITIONS = {
 def effective_state(row: m.OrganisationSubscription | None) -> str | None:
     if row is None:
         return None
-    if row.lifecycle_state is not None:
-        return row.lifecycle_state
-    return "trialing" if row.activated_on is None else "active"
+    return row.lifecycle_state or ("trialing" if row.activated_on is None else "active")
 
 
-def require_plan_change(row):
-    require(row is None or effective_state(row) in {"trialing", "active"}, "SUBSCRIPTION_PLAN_LOCKED",
-            "Resolve the subscription status before choosing a plan", 409)
+def trial_without_debt(db, row):
+    from .invoices import balance
+    return (row.activated_on is None and row.trial_ends_on is not None and row.ends_on is None and row.agreement == 0
+            and balance(db, row.organisation_id) <= 0)
+
+
+def require_plan_change(db, row):
+    current = effective_state(row)
+    require(row is None or current == "active" or (current in {"trialing", "trial_ended"} and trial_without_debt(db, row)),
+            "SUBSCRIPTION_PLAN_LOCKED", "Resolve the subscription status before choosing a plan", 409)
 
 
 def invalidate_cache(db, organisation_id: str) -> None:
-    cache = db.info.get("_subscription_lifecycle_state")
-    if isinstance(cache, dict):
-        cache.pop(organisation_id, None)
+    db.info.get("_subscription_lifecycle_state", {}).pop(organisation_id, None)
 
 
 def state(db, organisation_id: str) -> str | None:
     cache = db.info.setdefault("_subscription_lifecycle_state", {})
-    if organisation_id in cache:
-        return cache[organisation_id]
-    current = effective_state(subscription(db, organisation_id))
-    cache[organisation_id] = current
-    return current
+    if organisation_id not in cache:
+        cache[organisation_id] = effective_state(subscription(db, organisation_id))
+    return cache[organisation_id]
 
 
 def enforce_write(db, actor, command_kind: str) -> None:
@@ -259,8 +259,8 @@ def process_due(db, *, now=None, limit=100, organisation_id=None):
         local_day = current_time.astimezone(ZoneInfo(organisation.timezone)).date() if organisation else current_time.date()
         current = effective_state(row)
         if row is not None and current == "trialing" and row.trial_ends_on and local_day >= row.trial_ends_on:
-            transition(db, organisation_id, "past_due", f"trial-expired:{row.trial_ends_on.isoformat()}",
-                       reason="Trial ended")
+            target = "trial_ended" if trial_without_debt(db, row) else "past_due"
+            transition(db, organisation_id, target, f"trial-expired:{row.trial_ends_on.isoformat()}", reason="Trial ended")
         elif row is not None and current == "active" and row.ends_on and local_day >= row.ends_on:
             transition(db, organisation_id, "closed", f"subscription-ended:{row.ends_on.isoformat()}",
                        reason="Subscription ended")

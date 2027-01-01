@@ -24,6 +24,7 @@ from packages.domain.time import aware
 
 from . import jobs
 from .audit_log import secret_field
+from .export_projection import UnsafePushOutbox, project_push_outbox
 from .organisation_settings import require_editor
 
 CLOSURE_DELETE_BATCH = 500
@@ -244,8 +245,10 @@ def _snapshot(db, organisation_id, moment):
         query = select(*columns).where(predicate).order_by(*table.primary_key)
         # Only the frozen job input carries login consumers. Other session IDs can refer to scheduled shifts.
         omissions = {'input_snapshot': jobs._FILL_OPTIONS_CONSUMERS} if table is m.Job.__table__ else {}
-        records = [{k: _export_value(v, omit=omissions.get(k)) for k, v in row.items()}
-                   for row in db.execute(query).mappings()]
+        rows = db.execute(query).mappings()
+        if table is m.Outbox.__table__:
+            rows = map(project_push_outbox, rows)
+        records = [{k: _export_value(v, omit=omissions.get(k)) for k, v in row.items()} for row in rows]
         if records:
             tables[table.name] = records
     inventory = [{'table': name, 'rows': len(rows)} for name, rows in sorted(tables.items())]
@@ -264,7 +267,10 @@ def export(db, actor):
     # A late refresh (including after blocked expiry) must not inherit an elapsed deadline.
     settings = db.get_bind().get_execution_options().get('rota_write_settings') or Settings()
     row.retention_until = max(aware(row.retention_until), moment + timedelta(days=_retention_days(settings)))
-    payload, encoded = _snapshot(db, actor.organisation_id, moment)
+    try:
+        payload, encoded = _snapshot(db, actor.organisation_id, moment)
+    except UnsafePushOutbox:
+        raise Problem(409, 'CLOSURE_EXPORT_UNSAFE', 'Cannot safely export notification records') from None
     row.exported_at, row.export_sha256, row.export_artifact = moment, hashlib.sha256(encoded).hexdigest(), encoded
     row.state, row.revision = 'pending', row.revision + 1
     _event(db, row, 'exported', actor.identity_id, sha256=row.export_sha256, tables=len(payload['tables']), bytes=len(encoded))
@@ -364,7 +370,11 @@ def purge_one(engine, *, organisation_id, now=None, deadline=None):
                 _fence(db)
             except SQLAlchemyError as error:
                 raise _failure('purge', 'fence', error) from None
-            if _snapshot(db, organisation_id, row.exported_at)[1] != row.export_artifact:
+            try:
+                current = _snapshot(db, organisation_id, row.exported_at)[1]
+            except UnsafePushOutbox:
+                return _block(db, row, 'verified_export_stale')
+            if current != row.export_artifact:
                 return _block(db, row, 'verified_export_stale')
             row.state = 'purging'
             organisation = db.get(m.Organisation, organisation_id)

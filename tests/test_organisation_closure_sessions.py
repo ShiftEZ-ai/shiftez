@@ -6,16 +6,17 @@ from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
-from sqlalchemy import JSON, Column, ForeignKey, MetaData, String, Table, select
+from sqlalchemy import JSON, Column, ForeignKey, MetaData, String, Table, inspect, select
 from sqlalchemy.sql import visitors
 
 from apps.api import models as m, session_activity
 from apps.api.auth import digest
 from apps.api.db import transaction
 from apps.api.services import jobs, organisation_closure as closure
+from apps.api.services.export_projection import UnsafePushOutbox, project_push_outbox
 from packages.contracts import tenancy
 
-from .test_organisation_closure import writers_ready  # noqa: F401
+from .test_organisation_closure import _allow_retained, cleared, writers_ready  # noqa: F401
 
 
 @pytest.mark.parametrize('activity', [m.SessionActivity, session_activity.local], ids=['regular', 'attached'])
@@ -25,7 +26,8 @@ def test_snapshot_skips_session_reads_but_scope_keeps_logical_and_cascade_keys(m
                   Column('item', String, primary_key=True))
     monkeypatch.setitem(tenancy.TABLES, child.name, tenancy.Table(tenancy.via('owner_id', 'sessions')))
     tables = [m.Department.__table__, m.Session.__table__, m.SessionActivity, child,
-              m.PushInstallation.__table__, m.PushSubscriptionVersion.__table__, m.PushEnrollment.__table__]
+              m.PushInstallation.__table__, m.PushSubscriptionVersion.__table__, m.PushEnrollment.__table__,
+              m.PushDelivery.__table__, m.PushAttempt.__table__, m.PushTransportLease.__table__, m.Outbox.__table__]
     monkeypatch.setattr(m.Base, 'metadata', SimpleNamespace(tables={t.name: t for t in tables}))
     resolve = Mock(return_value=activity)
     monkeypatch.setattr(session_activity, 'table', resolve)
@@ -37,6 +39,10 @@ def test_snapshot_skips_session_reads_but_scope_keeps_logical_and_cascade_keys(m
         'push_installations': {'id': 'install', 'department_id': 'dept', 'session_id': 'login'},
         'push_subscription_versions': {'id': 'subscription', 'installation_id': 'install'},
         'push_enrollments': {'id': 'enrolled', 'department_id': 'dept', 'installation_id': 'install'},
+        'push_deliveries': {'id': 'delivery', 'department_id': 'dept', 'subscription_id': 'subscription'},
+        'push_attempts': {'id': 'attempt', 'delivery_id': 'delivery'},
+        'push_transport_leases': {'outbox_id': 'message', 'owner': 'owner'},
+        'outbox': {'id': 'message', 'kind': 'publication', 'event_key': 'publication:one'},
     }
     reads = []
 
@@ -50,20 +56,67 @@ def test_snapshot_skips_session_reads_but_scope_keeps_logical_and_cascade_keys(m
     db.execute.side_effect = execute
     org = 'synthetic'
     payload, encoded = closure._snapshot(db, org, datetime(2026, 1, 1, tzinfo=UTC))
-    assert {t.name for t in reads} == {'departments', 'push_enrollments'}
+    assert {t.name for t in reads} == {'departments', 'outbox'}
     resolve.assert_not_called()
     db.connection.assert_not_called()
     assert json.loads(encoded) == payload
-    assert payload['tables'] == {name: [rows[name]] for name in ('departments', 'push_enrollments')}
-    assert payload['inventory'] == [{'table': name, 'rows': 1} for name in ('departments', 'push_enrollments')]
+    assert payload['tables'] == {name: [rows[name]] for name in ('departments', 'outbox')}
+    assert payload['inventory'] == [{'table': name, 'rows': 1} for name in ('departments', 'outbox')]
     assert closure._scope(db, org) == {
         'departments': {('dept',)}, 'sessions': {('login',)}, 'session_activity': {('login',)},
         child.name: {('login', 'private item')},
         'push_installations': {('install',)}, 'push_subscription_versions': {('subscription',)},
-        'push_enrollments': {('enrolled',)},
+        'push_enrollments': {('enrolled',)}, 'push_deliveries': {('delivery',)}, 'push_attempts': {('attempt',)},
+        'push_transport_leases': {('message',)}, 'outbox': {('message',)},
     }
     resolve.assert_called_once_with(db.connection.return_value)
     assert activity in reads
+
+
+def _outbox_snapshot(monkeypatch, rows):
+    tables = [m.Department.__table__, m.Outbox.__table__]
+    monkeypatch.setattr(m.Base, 'metadata', SimpleNamespace(tables={t.name: t for t in tables}))
+
+    def execute(query):
+        return SimpleNamespace(mappings=lambda: rows if query.get_final_froms() == [m.Outbox.__table__] else [])
+
+    return closure._snapshot(SimpleNamespace(execute=execute), 'org', datetime(2026, 1, 1, tzinfo=UTC))
+
+
+def test_export_projects_only_push_transport_fields_in_every_state(monkeypatch):
+    parent = dict(id='parent', kind='publication', event_key='publication:shift', state='sent',
+                  payload={'session_id': 'shift'}, last_error='preserved')
+    children = [dict(id=key, kind=kind, event_key=event, state=state,
+                     payload={'subscription_id': 'private'}, last_error='stale-private')
+                for key, kind, event, state in (
+                    ('one', 'push', 'push:note:private', 'sent'),
+                    ('two', 'push', 'push-test:private', 'queued'),
+                    ('three', 'push_test', 'push_test:private', 'failed'),
+                    ('four', 'push', 'legacy-private', 'superseded'))]
+    rows = [parent, *children]
+    original = json.dumps(rows)
+    payload, encoded = _outbox_snapshot(monkeypatch, rows)
+    assert b'private' not in encoded
+    expected = [dict(row, event_key='export-push:' + row['id'], payload={}, last_error=None) for row in children]
+    assert payload['tables']['outbox'] == [parent, *expected]
+    assert _outbox_snapshot(monkeypatch, payload['tables']['outbox'])[1] == encoded
+    assert json.dumps(rows) == original
+
+
+@pytest.mark.parametrize('key', ['export-push:private', 'push:note:private', 'push-test:private',
+                                 ' Push_Test:private', 'push :private', 'push:', 'push:private', None])
+def test_ambiguous_non_push_outbox_refuses_export_without_echoing_values(monkeypatch, key):
+    row = dict(id='private', kind='publication', event_key=key)
+    with pytest.raises(UnsafePushOutbox, match='^Unsafe push outbox record$'):
+        _outbox_snapshot(monkeypatch, [row])
+
+
+@pytest.mark.parametrize('field', ['id', 'kind', 'event_key'])
+def test_outbox_import_projection_rejects_incomplete_rows(field):
+    row = dict(id='message', kind='push', event_key='push-test:private')
+    del row[field]
+    with pytest.raises(UnsafePushOutbox, match='^Unsafe push outbox record$'):
+        project_push_outbox(row)
 
 
 def test_mixed_ownership_exports_through_independent_parent_only(monkeypatch):
@@ -116,15 +169,49 @@ def test_job_export_omits_whole_consumer_list_only_from_frozen_inputs(monkeypatc
     assert json.dumps(row) == source
 
 
-def _sources(db, ids, job_id, installation_id):
+def _push_history(db, install, subscription, shift_id, expiry):
+    department = install.department_id
+    parent = m.Outbox(department_id=department, kind='publication', event_key='publication:' + shift_id,
+                      state='sent', payload={'session_id': shift_id})
+    enrollment = m.PushEnrollment(department_id=department, installation_id=install.id)
+    db.add_all([parent, enrollment])
+    db.flush()
+    note = m.Notification(outbox_id=parent.id, identity_id=install.identity_id, title='Schedule', message='Updated')
+    db.add(note)
+    db.flush()
+    sent = m.Outbox(department_id=department, kind='push', event_key=f'push:{note.id}:{subscription.id}',
+                    state='sent', attempts=1, payload={'installation_id': install.id}, last_error=subscription.id)
+    queued = m.Outbox(department_id=department, kind='push', event_key='push-test:' + m.uid(), payload={})
+    db.add_all([sent, queued])
+    db.flush()
+    common = dict(department_id=department, identity_id=install.identity_id, subscription_id=subscription.id,
+                  detail_cap='generic', expires_at=expiry)
+    delivery = m.PushDelivery(**common, outbox_id=sent.id, source_outbox_id=parent.id, notification_id=note.id,
+                              event_id='publication', service_status=201)
+    test = m.PushDelivery(**common, outbox_id=queued.id, source_outbox_id=queued.id, event_id='test')
+    db.add_all([delivery, test])
+    db.flush()
+    attempt = m.PushAttempt(delivery_id=delivery.id, attempt=1, duration_ms=15, status=201, outcome='accepted')
+    lease = m.PushTransportLease(outbox_id=queued.id, owner=m.uid(), generation=1, until=expiry)
+    db.add_all([attempt, lease])
+    db.flush()
+    return parent, note, sent, queued, enrollment, delivery, test, attempt, lease
+
+
+def _sources(db, ids, job_id, history):
     sessions = m.Session.__table__
     activity = session_activity.table(db.connection())
+    keys = {}
+    for row in history:
+        keys.setdefault(row.__table__, []).append(inspect(row).identity[0])
+    records = {}
+    for table, values in keys.items():
+        key, = table.primary_key
+        records[table.name] = db.execute(select(table).where(key.in_(values)).order_by(key)).all()
+        assert len(records[table.name]) == len(values)
     return (db.execute(select(sessions).where(sessions.c.id.in_(ids)).order_by(sessions.c.id)).all(),
             db.execute(select(activity).where(activity.c.session_id.in_(ids)).order_by(activity.c.session_id)).all(),
-            db.execute(select(m.Job.__table__).where(m.Job.id == job_id)).one(),
-            db.execute(select(m.PushInstallation.__table__).where(m.PushInstallation.id == installation_id)).one(),
-            db.execute(select(m.PushSubscriptionVersion.__table__).where(
-                m.PushSubscriptionVersion.installation_id == installation_id)).one())
+            db.execute(select(m.Job.__table__).where(m.Job.id == job_id)).one(), records)
 
 
 @pytest.mark.parametrize('h', ['sqlite', pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
@@ -170,16 +257,19 @@ def test_closure_download_and_retained_bytes_omit_sessions(h, branding_editor, w
             p256dh_ciphertext='synthetic key', auth_ciphertext='synthetic auth')
         db.add(subscription)
         db.flush()
+        history = _push_history(db, install, subscription, shift_id, expiry)
 
-    sources = ([own_id, other_id], job.id, install.id)
+    parent, note, sent, queued, enrollment, delivery, test, attempt, lease = history
+    sources = ([own_id, other_id], job.id, [install, subscription, *history])
     with transaction(engine) as db:
         before = _sources(db, *sources)
         assert all(len(rows) == 2 for rows in before[:2])
         assert before[2].input_snapshot == snapshot
-        assert before[3].session_id == own_id and before[4].installation_id == install.id
+        assert before[3]['push_installations'][0].session_id == own_id
+        assert before[3]['push_subscription_versions'][0].installation_id == install.id
         owned = closure._scope(db, org)
-        assert (install.id,) in owned['push_installations']
-        assert (subscription.id,) in owned['push_subscription_versions']
+        for row in (job, install, subscription, *history):
+            assert inspect(row).identity in owned[row.__tablename__]
         for name in ('sessions', 'session_activity'):
             assert (own_id,) in owned[name] and (other_id,) not in owned[name]
 
@@ -191,14 +281,25 @@ def test_closure_download_and_retained_bytes_omit_sessions(h, branding_editor, w
     tables = payload['tables']
     assert h.seed['department_id'] in {row['id'] for row in tables['departments']}
     assert h.seed['people'][0] in {row['id'] for row in tables['people']}
-    assert {'sessions', 'session_activity', 'push_installations', 'push_subscription_versions'}.isdisjoint(tables)
+    assert {'sessions', 'session_activity', 'push_installations', 'push_subscription_versions', 'push_enrollments',
+            'push_deliveries', 'push_attempts', 'push_transport_leases'}.isdisjoint(tables)
+    events = {row['id']: row for row in tables['outbox']}
+    assert events[parent.id]['event_key'] == parent.event_key
+    assert events[parent.id]['payload'] == parent.payload
+    assert (note.id, parent.id) in {(row['id'], row['outbox_id']) for row in tables['notifications']}
+    for child in (sent, queued):
+        event = events[child.id]
+        assert event['event_key'] == 'export-push:' + child.id
+        assert event['kind'] == 'push' and event['state'] == child.state
+        assert event['payload'] == {} and event['last_error'] is None
     exported, = [row for row in tables['jobs'] if row['id'] == job.id]
     assert exported['input_snapshot'] == schedule
     assert exported['kind'] == job.kind and exported['requested_by'] == identity
     assert payload['inventory'] == [{'table': name, 'rows': len(tables[name])} for name in sorted(tables)]
     for marker in (other.id, neighbour.id, other.name, own_id, other_id, 'synthetic-id-token-',
                    jobs._FILL_OPTIONS_CONSUMERS, *(c['token_hash'] for c in consumers),
-                   install.installation_hint, subscription.id, subscription.endpoint_digest,
+                   install.id, install.installation_hint, subscription.id, subscription.endpoint_digest,
+                   enrollment.id, delivery.id, test.id, attempt.id, lease.owner, sent.event_key, queued.event_key,
                    subscription.endpoint_ciphertext, subscription.p256dh_ciphertext, subscription.auth_ciphertext,
                    'Network ' + own_id[:12], digest('token-' + own_id), digest('csrf-' + own_id)):
         assert marker.encode() not in response.content
@@ -209,3 +310,30 @@ def test_closure_download_and_retained_bytes_omit_sessions(h, branding_editor, w
         assert _sources(db, *sources) == before
         assert db.get(m.Department, other.id).name == other.name
         assert db.scalar(select(m.OrganisationClosure).filter_by(organisation_id=neighbour.id)) is None
+
+
+def test_ambiguous_key_prevents_export_replacement_and_purge(h, branding_editor, cleared, monkeypatch):
+    client = h.client('admin')
+    path = '/api/organisation/closure'
+    client.post(path, json={'confirmation': True, 'reason': 'Synthetic archive test'}).raise_for_status()
+    original = client.post(path + '/export')
+    original.raise_for_status()
+    engine, org = h.app.state.engine, h.seed['organisation_id']
+    marker = m.uid()
+    query = select(m.OrganisationClosure).filter_by(organisation_id=org)
+    with transaction(engine, write=True) as db:
+        db.add(m.Outbox(department_id=h.seed['department_id'], kind='publication',
+                        event_key='export-push:' + marker, payload={}))
+        db.scalar(query).purge_at = m.now() - timedelta(seconds=1)
+
+    _allow_retained(monkeypatch)
+    refused = client.post(path + '/export')
+    assert refused.status_code == 409 and refused.json()['error']['code'] == 'CLOSURE_EXPORT_UNSAFE'
+    assert marker not in refused.text
+    assert not closure.purge_one(engine, organisation_id=org)
+    with transaction(engine) as db:
+        row = db.scalar(query)
+        assert row.state == 'blocked' and row.export_artifact == original.content
+        assert db.get(m.Organisation, org).closed_at is None
+        events = db.scalars(select(m.OrganisationClosureEvent.detail).filter_by(organisation_id=org, action='blocked'))
+        assert events.one() == {'reason': 'verified_export_stale'}

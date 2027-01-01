@@ -21,6 +21,7 @@ from .test_client_app_fragments import node
 from .test_client_bidi import DOM_GLOBALS
 from .test_exports_inbox_notifications_sql_speed import capture_sql
 from .test_organisation_isolation import create_sibling_department, second_organisation
+from .test_postgres_roles import runtime  # noqa: F401 (the production-shaped role harness)
 
 
 def _headers(h, client):
@@ -278,6 +279,51 @@ def test_blueprint_changes_refresh_only_adopters_policy_catalogues(h, monkeypatc
     check_change(admin.post(f'{url}/archive'), 'archived', 'blueprint_archived', 2)
     assert h.snapshot(draft)['input_manifest'] == before
     assert h.detail(draft)['current_fingerprint'] == checked['fingerprint']
+
+
+@pytest.mark.parametrize('backend', ['h', pytest.param('runtime', marks=pytest.mark.postgres)])
+def test_blueprint_archive_refreshes_rules_catalogue(request, backend, monkeypatch):
+    freeze_clock(monkeypatch, datetime.fromisoformat('2026-10-01T09:00:00+00:00'))
+    h = request.getfixturevalue(backend)
+    sibling = create_sibling_department(h)
+    identity(h, 'sibling_coord', ['coordinator'], department=sibling['id'])
+    _grant_org_admin(h, 'admin')
+    admin, coordinator = h.client('admin'), h.client('sibling_coord')
+    base = '/api/organisation/policy-blueprints'
+    rule = {'kind': 'catalogue', 'id': 'rest_between_duties', 'catalogue_version': 1,
+            'lines': [{'id': m.uid(), 'numbers': {'min': {'value': 11, 'level': 'mandatory'}}}]}
+    created = admin.post(base, json={'name': 'Rest standard', 'rule_kind': 'catalogue',
+                                    'definition_json': {'rule': rule}})
+    assert created.status_code == 200, created.text
+    url = f"{base}/{created.json()['id']}"
+    assert admin.post(f'{url}/publish').status_code == 200
+    adopted = coordinator.post(f'{url}/adopt', json={})
+    assert adopted.status_code == 200, adopted.text
+    path = '/api/rules/catalogue'
+
+    def proposal(response):
+        entry = next(row for row in response.json()['entries'] if row['id'] == rule['id'])
+        assert entry['proposed']['id'] == adopted.json()['record']['id']
+        return entry['proposed']
+
+    initial = coordinator.get(path)
+    before = proposal(initial)
+    assert before['blueprint_drift']['blueprint_status'] == 'published'
+    headers = {'If-None-Match': initial.headers['etag']}
+    with capture_sql(h.app.state.engine) as queries:
+        assert coordinator.get(path, headers=headers).status_code == 304
+    assert admin.post(f'{url}/archive').status_code == 200
+    warm = coordinator.get(path)
+    conditional = coordinator.get(path, headers=headers)
+    assert conditional.status_code == 200
+    assert warm.headers['etag'] == conditional.headers['etag'] != initial.headers['etag']
+    after = proposal(warm)
+    assert after == proposal(conditional)
+    assert after['definition'] == before['definition']
+    assert after['blueprint_drift']['status'] == 'blueprint_archived'
+    assert after['blueprint_drift']['blueprint_status'] == 'archived'
+    stamp_query, = (query for query in queries if 'blueprint_drift_revision' in query)
+    assert 'catalogue_revision' in stamp_query and 'availability_revision' in stamp_query
 
 
 def test_copy_on_adopt_provenance_frozen_baseline_and_drift_transitions(h):

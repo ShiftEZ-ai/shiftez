@@ -1556,11 +1556,12 @@ def test_definition_history_scope_migration_preserves_rows_and_guards(session_li
             seed = historical_seed(db)
             department = seed['department_id']
             actor = seed['identities']['admin']
-            other = m.Department(organisation_id=seed['organisation_id'], name='Synthetic second department')
-            db.add(other)
-            db.flush()
-            other_id = other.id
             fixture_time = datetime(2026, 1, 1, tzinfo=timezone.utc)
+            departments = Table('departments', MetaData(), autoload_with=db.connection())
+            other_id = m.uid()
+            db.execute(departments.insert().values(
+                id=other_id, revision=1, created_at=fixture_time, organisation_id=seed['organisation_id'],
+                name='Synthetic second department', generation_defaults={}))
             common = dict(department_id=department, actor_id=actor, reason='Synthetic retained evidence',
                           snapshot={'name': 'Synthetic example'}, created_at=fixture_time, batch_id=m.uid())
             contact_id = next(row['id'] for row in DEFAULT_CONTACT_TYPES if row['legacy_field'] == 'work_phone')

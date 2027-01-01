@@ -2112,7 +2112,9 @@ def _display_safety_levels(policy, *, captured=False):
 
 def _catalogue_stamp(db, actor):
     """Inputs that invalidate the read projection across all API processes."""
-    department, organisation = db.execute(select(m.Department, m.Organisation).join(
+    *revisions, drift_revision = db.execute(select(
+        m.Department.revision, m.Department.catalogue_revision, m.Organisation.revision,
+        m.Organisation.input_revision, m.Organisation.availability_revision, m.Department.blueprint_drift_revision).join(
         m.Organisation, m.Organisation.id == m.Department.organisation_id).where(
             m.Department.id == actor.department_id)).one()
     # Sums catch a lower-revision row changing when another row already has the
@@ -2143,9 +2145,8 @@ def _catalogue_stamp(db, actor):
     # SQLAlchemy returns aggregate rows as Row objects; convert the workspace
     # row to primitives before using the stamp in the canonical digest.
     # The issue number instead of a next one: other branches count on. Who takes a number is told anew (#4577, #4628).
-    return ('rules-in-force-v16-4585-4587-4647-4772-4887-5474-4628-5891', department.revision, department.catalogue_revision, organisation.revision,
-            organisation.input_revision, organisation.availability_revision, tuple(workspaces), tuple(policies),
-            tuple(acknowledgements), tuple(facts), tuple(approvals))
+    return ('rules-in-force-v16-4585-4587-4647-4772-4887-5474-4628-5891', *revisions, tuple(workspaces), tuple(policies),
+            tuple(acknowledgements), tuple(facts), tuple(approvals), drift_revision)
 
 
 def catalogue_stamp(db, actor):

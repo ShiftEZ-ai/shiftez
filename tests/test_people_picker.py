@@ -177,6 +177,27 @@ def test_large_local_pages_keep_default_explicit_and_shared_limits_and_dated_acc
     h.get('coordinator', '/api/people-picker?local_batch=true', status=403)
 
 
+def test_wide_local_batch_stops_consuming_the_cursor_at_the_first_omitted_name():
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    from sqlalchemy.engine.result import IteratorResult, SimpleResultMetaData
+    from apps.api.services.people import LOCAL_PICKER_BATCH_ROWS, picker_people
+
+    # A real SQLAlchemy result with a lazy source. Count consumed rows independently of driver buffering.
+    numbers = iter(range(LOCAL_PICKER_BATCH_ROWS + 1))
+    rows = IteratorResult(SimpleResultMetaData(['id', 'name']),
+                          ((f'00000000-0000-4000-8000-{i:012}', '𠀀' * 160) for i in numbers))
+    db = SimpleNamespace(execute=Mock(return_value=rows))
+    actor = SimpleNamespace(organisation_id=m.uid(), department_id=m.uid())
+    page = picker_people(db, actor, SimpleNamespace(share_people_between_departments=False),
+                         date(2026, 10, 6), search='', offset=0, limit=200, local_batch=True)
+    assert page['has_more'] and 200 < len(page['people']) < LOCAL_PICKER_BATCH_ROWS
+    assert next(numbers, None) == len(page['people']) + 1
+    assert rows.closed
+    assert 0 < db.execute.call_args.args[0].get_execution_options()['yield_per'] < LOCAL_PICKER_BATCH_ROWS
+
+
 def test_local_batch_splits_by_encoded_bytes_and_resumes_on_the_first_omitted_name(h):
     from apps.api.services.people import LOCAL_PICKER_BATCH_BYTES
 

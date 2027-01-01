@@ -8,6 +8,7 @@ import {transientRead} from './api.js';
 
 type SharedPick = {id: string; name: string};
 export type SavedNonmember = {id: string; name: string};
+const LIST_CHANGED = 'The people list changed while loading.';
 
 // Matches apps/api/services/search.py _DISPLAY_SPACES, picker_search_terms and picker_search_ready.
 const DISPLAY_SPACES = /[\t\n\v\f\r \u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]+/;
@@ -134,22 +135,34 @@ export function peoplePickerScope(workspace?: string, localChoices?: (day?: stri
     try {
       const readPage = (offset: number, q = '') => request<PeoplePickerPage>(url(offset, q), {signal: load.signal});
       const local = new Map((localChoices?.(on) || []).map(choice => [choice.value, choice]));
-      const loaded: Choice[] = [];
+      const loaded = new Map<string, Choice>();
+      let boundary: PeoplePickerPage['people'][number] | undefined;
+      let saved: PeoplePickerPage['saved_people'];
       let page: PeoplePickerPage;
       do {
-        page = await readPage(loaded.length);
+        // Re-read one row to catch a shifted offset, including on older servers. A single-row page must still advance.
+        const overlap = boundary ? 1 : 0;
+        page = await readPage(loaded.size - overlap);
         if (load.signal.aborted) return;
-        if (page.saved_people) { savedNames = page.saved_people; hasSavedNames = true; }
-        loaded.push(...page.people.map(({id, name}) => ({...local.get(id), value: id, label: name})));
+        const first = page.people[0];
+        const moved = boundary && (first?.id !== boundary.id || first.name !== boundary.name);
+        const stalled = page.people.length <= overlap && (page.has_more || loaded.size > 0);
+        if (moved || stalled) throw new Error(LIST_CHANGED);
+        if (page.saved_people) saved = page.saved_people;
+        for (let i = overlap; i < page.people.length; i++) {
+          const {id, name} = page.people[i];
+          if (loaded.has(id)) throw new Error(LIST_CHANGED);
+          loaded.set(id, {...local.get(id), value: id, label: name});
+        }
+        boundary = page.people.length > 1 ? page.people.at(-1) : undefined;
       } while (page.has_more);
 
       // Reuse the scoped name search for existing picks, without adding an ID lookup.
       const selected = new Map<string, string>();
       if (page.sharing) {
-        const localIds = new Set(loaded.map(choice => choice.value));
         for (const field of fields) {
           const pick = field.sharedPick();
-          if (pick && !localIds.has(pick.id)) selected.set(pick.id, pick.name);
+          if (pick && !loaded.has(pick.id)) selected.set(pick.id, pick.name);
         }
       }
       const fresh = new Map<string, string>();
@@ -168,8 +181,9 @@ export function peoplePickerScope(workspace?: string, localChoices?: (day?: stri
         }
       }));
       if (load.signal.aborted) return;
-      choices = loaded.sort(byLabel);
-      choiceById = new Map(choices.map(choice => [choice.value, choice]));
+      if (saved) { savedNames = saved; hasSavedNames = true; }
+      choices = [...loaded.values()].sort(byLabel);
+      choiceById = loaded;
       buildTemplate();
       retained = fresh;
       sharing = page.sharing;

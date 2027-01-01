@@ -90,18 +90,23 @@ def picker_people(db, actor, organisation, day, *, search, offset, limit, local_
     if batch:
         limit = LOCAL_PICKER_BATCH_ROWS
     columns = choices.selected_columns
-    people = db.execute(choices.order_by(func.lower(columns.name), columns.id)
-                        .offset(offset).limit(limit + 1)).mappings().all()
+    query = choices.order_by(func.lower(columns.name), columns.id).offset(offset).limit(limit + 1)
+    if batch:
+        # A page of wide names can fill the byte budget well before the row limit.
+        query = query.execution_options(yield_per=1_000)
     page = []
+    has_more = False
     remaining = LOCAL_PICKER_BATCH_BYTES - 2  # JSON array brackets. Saved references travel separately.
-    for row in people[:limit]:
-        person = dict(row)
-        if batch:
-            remaining -= len(to_json(person)) + bool(page)  # Comma between rows.
-            if remaining < 0 and page:
+    with db.execute(query) as rows:
+        for row in rows.mappings():
+            person = dict(row)
+            if batch:
+                remaining -= len(to_json(person)) + bool(page)  # Comma between rows.
+            if len(page) == limit or (remaining < 0 and page):
+                has_more = True
                 break
-        page.append(person)
-    return {'people': page, 'sharing': sharing, 'has_more': len(people) > len(page)}
+            page.append(person)
+    return {'people': page, 'sharing': sharing, 'has_more': has_more}
 
 
 def saved_session_people(db, actor, shift_id):

@@ -173,6 +173,45 @@ assert.match(link.parentElement.textContent,/selection was cleared/);
 """)
 
 
+@pytest.mark.parametrize('when', ['pending', 'dropped', 'cleared', 'replaced', 'account'])
+def test_second_session_conflict_carries_the_current_draft_into_a_fresh_check(client_modules, when):
+    run(client_modules, f"const phase='{when}';" + RESTORED + ROTA_READING + r"""
+if(phase==='dropped'){listing.send('drop');await settle();masked();}
+if(phase==='cleared'||phase==='replaced'){
+  listing.send();await settle();
+  assert.equal(link.value,'s3');
+  if(phase==='cleared')change(link,'');
+  else change(named(row,'Participant'),'s2');
+  await settle();
+}
+ctx.catalogues.locations.push({id:'other',name:'Other room'});
+const current={...now,revision:3,location_id:'other'},priorFetch=globalThis.fetch;
+globalThis.fetch=(path,opts)=>reading(path)?rotaAs(path,{revision:5,shifts:[current]}):priorFetch(path,opts);
+await api.request('/api/workspaces/w1?view=compact');await settle();
+const box=form.querySelector('.duty-choice'),who=phase==='replaced'?'s2':'p1';
+assert.ok(box,'a second change must not silently reopen without the new participant');
+assert.ok(box.textContent.includes('Synthetic '+who));
+const go=box.querySelectorAll('button').find(b=>b.textContent==='Continue and check');
+assert.deepEqual(writes,[]);
+if(phase==='account'){
+  window.dispatchEvent(new Event('session-expired'));account={...ctx.me,identity_id:'other'};await adopt();
+  go.click();await settle();masked();
+  assert.equal(attempts,1);assert.ok(form.isConnected);
+}else{
+  go.click();await settle();
+  assert.ok(!form.isConnected);assert.deepEqual(writes,[]);
+  listing.send();await settle();
+  const next=document.querySelectorAll('form').at(-1);
+  assert.equal(attempts,2);
+  submit(next);await issued.promise;
+  assert.equal(writes.length,1);assert.equal(writes[0].expected_revision,5);
+  assert.equal(writes[0].payload.location_id,'other');
+  assert.deepEqual(writes[0].payload.participants.map(p=>[p.person_id,p.supervisor_person_id]),
+    [['s1',null],['s3',null],[who,phase==='cleared'||phase==='replaced'?null:'s3']]);
+}
+""")
+
+
 @pytest.mark.parametrize('kind', ['shift.create', 'shift.update', 'draft.move'])
 @pytest.mark.parametrize('code,changed', [('ordinary', False), ('STAFFING_SCOPE_LIMIT', False), ('GROUP_EDIT_AUTHORITY', False),
                                           ('STALE_INPUTS', False), ('STALE_INPUTS', True)])

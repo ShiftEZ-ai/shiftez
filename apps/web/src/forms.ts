@@ -1194,13 +1194,14 @@ export function shiftForm(ctx:Context,data:WorkspaceData,shift?:Row,like?:{shift
         for(const c of wrap.querySelectorAll<HTMLInputElement>('input,select,textarea,button')){c.disabled=true;c.setAttribute('aria-describedby','session-define-held');}}
     const participantBody=el('div',{class:'span-2'});
     const rows:{node:HTMLElement;matchesSeat:(seats:MatchesSeat)=>boolean;ended:()=>(()=>string)|undefined;person:()=>string;name:()=>string|undefined;replaced:()=>boolean;remove:()=>void;
-      inspect:HTMLButtonElement;likely:()=>boolean;supervisor:ReturnType<typeof supervisorChoice>;read:(range:{start:string;end:string})=>ParticipantInput;cut:()=>Promise<string|null>}[]=[];
+      inspect:HTMLButtonElement;likely:()=>boolean;supervisor:ReturnType<typeof supervisorChoice>;read:(range:{start:string;end:string},draft:boolean)=>ParticipantInput;cut:()=>Promise<string|null>}[]=[];
     const supervisorName=(id:string)=>rows.find(r=>r.person()===id)?.name();
     const ordinary=()=>unsupervised(ctx,typ.input.value,shift);
     const known=new Set(data.shifts.map(s=>String(s.id)));
-    // As typed, times that are not complete yet included: nothing is judged here.
+    // Another conflict can arrive before the restored people's options. Carry their draft IDs
+    // across the handoff only. Checks and saves still read the controls on the new form.
     const asTyped=async()=>{
-      const at=await times().catch(()=>({start:'',end:''})),mine={...shift,...shiftAt(at)} as unknown as Row;
+      const at=await times().catch(()=>({start:'',end:''})),mine={...shift,...shiftAt(at,'draft')} as unknown as Row;
       mine.participants=(mine.participants as Row[]).filter(p=>p.person_id);return mine;
     };
     const reads=supervisorReads(form,ctx,ws,shift?'edit':'add',()=>!ordinary()&&(reads.unconfigured()||rows.some(row=>row.supervisor.available())),ordinary,{
@@ -1209,8 +1210,8 @@ export function shiftForm(ctx:Context,data:WorkspaceData,shift?:Row,like?:{shift
         // The question goes in above the form, or the form opens again: never from under a button that is held down.
         await new Promise<void>(done=>whenPressEnds(form,done));
         const mine=await asTyped();
-        if(!form.isConnected)return;
-        const go=(session?:Row)=>{d.clean();shiftForm(ctx,{...data,workspace:{...ws,...workspace} as WorkspaceData['workspace'],
+        if(!reads.canCheckReceipt())return;
+        const go=(session?:Row)=>{if(!reads.canCheckReceipt())return;d.clean();shiftForm(ctx,{...data,workspace:{...ws,...workspace} as WorkspaceData['workspace'],
           shifts:data.shifts.map(s=>s.id===now.id?{...s,...now}:s)},now,undefined,session);};
         const {differences,kept}=compareSessions(ctx,shift,mine,now);
         // Somebody who types is left where they are: no redraw, no move of the focus.
@@ -1229,8 +1230,8 @@ export function shiftForm(ctx:Context,data:WorkspaceData,shift?:Row,like?:{shift
       }});
     dispose=()=>{reads.dispose();closeReadOrder();};
     let inspecting:ReturnType<typeof supervisorChoice>|undefined,picked=false;
-    const shiftAt=(range:{start:string;end:string})=>({...range,assignment_type_id:typ.input.value,location_id:location.input.value,
-      service_ids:services.values(),attributes:attrs(),participants:rows.map(row=>row.read(range))});
+    const shiftAt=(range:{start:string;end:string},source:'controls'|'draft'='controls')=>({...range,assignment_type_id:typ.input.value,location_id:location.input.value,
+      service_ids:services.values(),attributes:attrs(),participants:rows.map(row=>row.read(range,source==='draft'))});
     const shiftValues=async()=>shiftAt(await times());
     const leadGroup='team-lead-'+Math.random().toString(36).slice(2);
     const noLead=el('input',{type:'radio',name:leadGroup,value:'',checked:!(filled?.participants||[]).some((p:Row)=>p.team_lead)}) as HTMLInputElement;
@@ -1315,7 +1316,7 @@ export function shiftForm(ctx:Context,data:WorkspaceData,shift?:Row,like?:{shift
       person.input.addEventListener('change',syncLeads);leadInput.addEventListener('change',syncLeads);leadSyncs.push(syncLead);leadInputs.push(leadInput);syncLeads();
       // The inline switches name their person for screen readers; a named supervisor matters for trainees (or one already set).
       let linkOwner=person.current();
-      const replaced=()=>!!supervisor.input.value&&linkOwner!==person.input.value;
+      const replaced=(who=person.input.value,link=supervisor.input.value)=>!!link&&linkOwner!==who;
       for(const event of ['input','change'])supervisor.input.addEventListener(event,()=>{linkOwner=person.input.value;});
       const syncRow=()=>{
         const who=person.input.value?person.input.selectedOptions[0]?.textContent||'':'this participant';
@@ -1388,14 +1389,16 @@ export function shiftForm(ctx:Context,data:WorkspaceData,shift?:Row,like?:{shift
       const node=el('div',{class:'nested-card'},el('div',{class:'form-grid'},person.wrap,participation.wrap,lead.wrap,supervisor.wrap,flags));
       const remove=()=>{rows.splice(rows.indexOf(row),1);leadSyncs.splice(leadSyncs.indexOf(syncLead),1);leadInputs.splice(leadInputs.indexOf(leadInput),1);form.removeEventListener('supervisors-stale',suspend);person.dispose();decision.dispose();supervisor.dispose();node.remove();syncLeads();rowsChanged();};
       const row={node,likely,replaced,matchesSeat,ended:supervisor.ended,person:()=>person.input.value,name:()=>person.input.selectedOptions[0]?.textContent||undefined,inspect,supervisor:decision,
-        remove,read:(range:{start:string;end:string})=>({person_id:person.input.value,participation:participation.input.value as ParticipantInput['participation'],
-        supervisor_person_id:replaced()?null:supervisor.input.value||null,team_lead:lead.input.checked,overtime:overtime.input.checked,fixed:fixed.input.checked,
-        // The times and segments only: `cut` is the form's own warning, never sent (the server refuses extra fields).
-        ...(({cut:_cut,...times})=>times)(attendance(range))}),
+        remove,read:(range:{start:string;end:string},draft:boolean)=>{
+          const who=draft?person.current():person.input.value,link=draft?supervisor.current():supervisor.input.value;
+          // The times and segments only: `cut` is the form's own warning, never sent (the server refuses extra fields).
+          const {cut:_cut,...times}=attendance(range,who);
+          return {person_id:who,participation:participation.input.value as ParticipantInput['participation'],
+            supervisor_person_id:replaced(who,link)?null:link||null,team_lead:lead.input.checked,overtime:overtime.input.checked,fixed:fixed.input.checked,...times};},
         // Null while this row keeps all its attendance; else the person whose partial attendance the new times cut.
         cut:async()=>own&&person.input.value===own.person&&attendance(await times()).cut?person.input.selectedOptions[0]?.textContent||'':null};rows.push(row);
-      function attendance({start:s0,end:e0}:{start:string;end:string}){
-        if(!own||person.input.value!==own.person)return {start:s0,end:e0,segments:[] as Attendance['segments'],cut:false};
+      function attendance({start:s0,end:e0}:{start:string;end:string},who=person.input.value){
+        if(!own||who!==own.person)return {start:s0,end:e0,segments:[] as Attendance['segments'],cut:false};
         return keptAttendance(own.times,own.was,s0,e0);}
       flags.append(button('Remove participant',remove,'ghost'));participantBody.append(node);
       rowsChanged();

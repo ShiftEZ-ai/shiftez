@@ -901,5 +901,15 @@
     "class": "destructive",
     "review": "Creates only the empty accounting calendars table, its indexes, range guards and forced tenant policies. No existing rows change. Forward-only recovery retains all calendar revisions.",
     "sha256": "ebc4ab10f6747b72fddcef072b2dfca695b7668a25f38de91f64ba89a4a34f2b"
+  },
+  "0198_audit_envelope": {
+    "class": "additive",
+    "review": "Adds nullable expand-only standardized audit envelope columns and indexes without changing legacy fields or retained rows. New canonical writers populate tenant and request metadata during the contract window.",
+    "sha256": "5ee19360c775da1ceb35b5b170973abe787957335c9d6161cb56ff83509af91f"
+  },
+  "0214_cover_calls": {
+    "class": "destructive",
+    "review": "Creates two empty organisation-owned cover reservation tables with forced PostgreSQL row-level security, composite tenant references and filtered uniqueness indexes. No existing rows or columns change.",
+    "sha256": "09e5a64f06ce6cce805ff07ae290ef7e12dee2c23d81572a0b47642ea768440f"
   }
 }

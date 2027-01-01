@@ -118,8 +118,11 @@ def test_a_page_save_locks_the_settings_and_then_offers_the_next_saved_page(expo
     page, errors, downloads = export_page
     dialog = mount(page, parts=2)
     pick = dialog.get_by_label('Page to save', exact=True)
-    expect(pick).to_have_value('1')
-    total = len(pick.locator('option').all()) - 1  # every page, then All pages (.zip)
+    expect(pick.locator('option').first).to_have_text('All pages (.zip)')
+    expect(pick).to_have_value('all')
+    expect(dialog.get_by_role('button', name='Save images (.zip)', exact=True)).to_be_enabled()
+    pick.select_option('1')
+    total = len(pick.locator('option').all()) - 1  # All pages (.zip), then every page
     assert total == 2
     page.evaluate('() => { window.__save.hold = true; }')
     dialog.get_by_role('button', name='Save PNG', exact=True).click()

@@ -1366,8 +1366,11 @@ def carry_on(db, row, publication, same, reason=None):
         # The kind of the open offers' search: a worker of the earlier release beside this one finds nothing to do in it
         # and leaves the swap agreed, where a kind it does not know would be run as a check of the whole rota.
         inputs = {"swap_id": again.id, "event_key": f"swap:{again.id}:{again.revision}:reopened", "agreed": True}
-        db.add(m.Job(department_id=again.department_id, workspace_id=publication.workspace_id, requested_by=actor.identity_id,
-                     kind="swap_audience", input_snapshot=inputs, input_fingerprint=snapshot_hash(inputs)))
+        from . import jobs
+        jobs.require_job_admission(db, actor, "swap_audience")
+        db.add(m.Job(department_id=again.department_id, workspace_id=publication.workspace_id,
+                     requested_by=actor.identity_id, kind="swap_audience",
+                     input_snapshot=inputs, input_fingerprint=snapshot_hash(inputs)))
 
 
 def unavailable_parties(db, row):
@@ -1994,6 +1997,8 @@ def event(db, actor, row, action, reason, detail=None, *, notify=True, repeated=
                        open_offer_step="offered", audience_pending=True)
         inputs = {"swap_id": row.id, "event_key": key,
                   "exclude_person_id": actor.person_id if action == "reopened" else None}
+        from . import jobs
+        jobs.require_job_admission(db, actor, "swap_audience")
         db.add(m.Job(department_id=row.department_id,
             workspace_id=db.get(m.Publication, row.publication_id).workspace_id, requested_by=actor.identity_id,
             kind="swap_audience", input_snapshot=inputs, input_fingerprint=snapshot_hash(inputs)))

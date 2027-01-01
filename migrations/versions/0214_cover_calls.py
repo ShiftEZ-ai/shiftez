@@ -2,8 +2,8 @@
 import sqlalchemy as sa
 from alembic import op
 
-revision = "0182_cover_calls"
-down_revision = "0181_organisation_settings"
+revision = "0214_cover_calls"
+down_revision = "0198_audit_envelope"
 branch_labels = depends_on = None
 SAFETY_CLASS = "destructive"
 DESTRUCTIVE_REVIEWED = (

@@ -1628,7 +1628,7 @@ function commandItems(rotas:Row[]=[],people:Row[]=holdsLists(catalogues)?rows('p
   // Leave is recorded or asked for from Requests; the search finds it too, for whoever has that button there.
   if(inPalette('requests')&&permits(CAPABILITY.COORDINATOR))items.push({group:'Actions',label:'Record leave',hint:navLabel('requests'),icon:'leave',keywords:'absence absent sick holiday vacation time day off away',run:()=>void ensureCatalogues().then(()=>availabilityForm(ctx()),()=>{})});
   if(inPalette('requests')&&canCreateRequest(ctx()))items.push({group:'Actions',label:TERMS.newRequest,hint:navLabel('requests'),icon:'plus',keywords:'ask for leave holiday vacation time day off wish swap unavailable',run:()=>navigate('requests?new=1')});
-  if(desk&&permits(CAPABILITY.COORDINATOR)&&scoreCheckOn())items.push({group:'Actions',label:scoreCheckTitle(),icon:'upload',keywords:'benchmark import department rota files compare score check',run:openScoreCheck});
+  if(desk&&canReadScoreCheck()&&scoreCheckOn())items.push({group:'Actions',label:scoreCheckTitle(),icon:'upload',keywords:'benchmark import department rota files compare score check',run:openScoreCheck});
   if(desk&&permits(CAPABILITY.ADMIN,CAPABILITY.COORDINATOR))items.push({group:'Actions',label:TERMS.newAnnouncement,icon:'bell',keywords:'notice message tell staff notify broadcast',run:()=>void ensureCatalogues().then(()=>catalogueForm(ctx(),'department_content'),()=>{})});
   if(desk&&permits(CAPABILITY.COORDINATOR))for(const w of rotas.filter(r=>r.status==='draft')){
     items.push({group:'Actions',label:`${TERMS.autoSchedule} ${w.name}`,hint:'Schedule',icon:'sparkle',keywords:'auto schedule generate fill run',run:()=>openPaletteRota(w,true)});
@@ -5644,7 +5644,7 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
       w&&w.id===workspaceId&&!w.archived_at&&permits(CAPABILITY.COORDINATOR)?menuItem('New private draft','fork',()=>{close();void newPrivateDraft(w,drafts.filter(x=>x.purpose==='sandbox'&&x.owner_identity_id===me!.identity_id)).then(x=>chooseDraft(String(x.id),x),e=>{if(!saidWithRestore(e))reportError(e);});},{role:'button'},'Copy of '+w.name):null,
       permits(CAPABILITY.COORDINATOR)?act('New rota','plus',()=>workspaceForm(ctx(),undefined,w?undefined:inView())):null,
       permits(CAPABILITY.COORDINATOR)?act('Archived rotas','history',()=>void archivedRotas(me!.identity_id,restoredRota).catch(reportError)):null,
-      permits(CAPABILITY.COORDINATOR)&&scoreCheckOn()?act(scoreCheckTitle(),'upload',openScoreCheck):null,
+      canReadScoreCheck()&&scoreCheckOn()?act(scoreCheckTitle(),'upload',openScoreCheck):null,
       page.has_more||workspaceListOffset>0?el('div',{class:'actions'},el('span',{},`${page.total} rotas · page ${workspaceListOffset/50+1}`),
         button('Previous rotas',()=>{workspaceListOffset=Math.max(0,workspaceListOffset-50);close();renderPage();},'small',{disabled:workspaceListOffset===0,why:PAGE_WHY.first}),
         button('Next rotas',()=>{workspaceListOffset+=50;close();renderPage();},'small',{disabled:!page.has_more,why:PAGE_WHY.last})):null);
@@ -8218,12 +8218,13 @@ function findingActions(data:WorkspaceData,f:Row,s:Row|undefined,done:()=>void):
 const scoreCheckOn=()=>(me?.department as Row|undefined)?.score_check_enabled===true;
 const agentAccessOn=()=>(me?.department as Row|undefined)?.agent_access_enabled===true;
 const connectedAgentsVisible=()=>permits(CAPABILITY.ADMIN)&&(agentAccessOn()||(knownAdminAgentGrants()??0)>0);
-const openScoreCheck=()=>navigate(routeHash('schedule',['benchmark','upload']).slice(1));
-/** Schedule › Compare your rota with Rota (score_check.ts): its address is #schedule/benchmark/<step>?import|draft=… */
+const canReadScoreCheck=()=>permits(CAPABILITY.COORDINATOR,CAPABILITY.APPROVER,CAPABILITY.PROGRAMME_LEAD,CAPABILITY.AUDITOR);
+const openScoreCheck=()=>navigate(routeHash('schedule',['benchmark',permits(CAPABILITY.COORDINATOR)?'upload':'compare']).slice(1));
+/** Schedule › Compare your rota with Rota (score_check.ts): its address is #schedule/benchmark/<step>?import|draft|result=… */
 function scoreCheckHooks(mySerial:number){
   const step=(['upload','check','compare'].includes(routeParts[1]||'')?routeParts[1]:'upload') as ScoreStep;
   const kinds:Record<string,string>={person:'people',duty_code:'assignment_types',clinic:'services',location:'locations',cell:'people',session:'assignment_types'};
-  return {step,query:routeQuery,zone:zone(),canEdit:permits(CAPABILITY.COORDINATOR),canRead:permits(CAPABILITY.COORDINATOR,CAPABILITY.APPROVER,CAPABILITY.PROGRAMME_LEAD,CAPABILITY.AUDITOR),canAddMissing:may('score_check.add_missing'),
+  return {step,query:routeQuery,zone:zone(),canEdit:permits(CAPABILITY.COORDINATOR),departmentName:me!.department.name,canRead:canReadScoreCheck(),canAddMissing:may('score_check.add_missing'),
     go:(to:ScoreStep,q:Record<string,string>)=>navigate(routeHash('schedule',['benchmark',to],q).slice(1)),leave:()=>navigate('schedule'),
     setLeave:(dirty:(()=>boolean|string)|null)=>setLeaveCheck(mySerial,dirty),
     choices:(kind:string)=>choices(rows(kinds[kind]||'people'),(kinds[kind]||'people')==='people'),

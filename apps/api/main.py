@@ -11,7 +11,7 @@ import re
 import signal
 import sqlite3
 from pathlib import Path
-from typing import Literal
+from typing import Annotated, Literal
 import secrets
 import time
 import traceback
@@ -44,6 +44,7 @@ from packages.domain.reports import workload, report_csv, assignments_csv, calen
 from packages.domain.schedule_export import CSV_MEDIA, XLSX_MEDIA
 from packages.domain.conditions import active_rules, scope_matches_throughout
 from . import models as m
+from .request_context import request_context_from_request, reset_request_context, set_request_context
 from . import auth as auth_clock, oidc
 from .data_crypto import decrypt_secret, encrypt_secret
 from .auth import (authenticate, password_login, password_login_enabled, login_event, login_digest, purpose_key, digest, require_permission, require_role, current_roles, effective_roles, revoke_session, revoke_session_installations, require_catalogue_read,
@@ -374,6 +375,7 @@ def create_app(settings: Settings | None = None, engine=None):
     async def guard(request: Request, call_next):
         correlation = secrets.token_hex(12)
         request.state.correlation_id = correlation
+        request_context_token = set_request_context(request_context_from_request(request, correlation))
         refresh_correlation = request.headers.get("x-refresh-correlation-id", "")[:128]
         if refresh_correlation and not re.fullmatch(r"[A-Za-z0-9._:-]+", refresh_correlation):
             refresh_correlation = ""
@@ -502,6 +504,7 @@ def create_app(settings: Settings | None = None, engine=None):
             log.info("legacy_web_client", extra={"reason": reason, "method": request.method, "route": path})
         request_database.reset(db_token)
         notification_service.NOTICE_KINDS.reset(kinds_token)
+        reset_request_context(request_context_token)
         if after_response.tasks:
             # call_next's response runs this list serially after forwarding the final body.
             response.background = after_response
@@ -5459,6 +5462,20 @@ def create_app(settings: Settings | None = None, engine=None):
         with transaction(engine) as db:
             return score_check_ai.choices(db, score_actor_for(request, db))
 
+    @app.get("/api/score-imports/template.xlsx")
+    def score_import_template(request: Request, starts_on: date | None = None, ends_on: date | None = None,
+                              workspace_id: str | None = None, publication_id: str | None = None):
+        from .services import score_check_template
+        with transaction(engine) as db:
+            actor = score_actor_for(request, db)
+            require_role(actor, 'coordinator')
+            require(starts_on is not None and ends_on is not None, 'SCHEMA_INVALID',
+                    'Choose starts_on and ends_on dates for the template', 422)
+            content = score_check_template.build_template(db, actor, starts_on, ends_on,
+                                                          workspace_id=workspace_id, publication_id=publication_id)
+            return Response(content=content, media_type=XLSX_MEDIA,
+                            headers={'Content-Disposition': 'attachment; filename="score-check-template.xlsx"'})
+
     @app.get("/api/score-imports/{import_id}")
     def score_import_detail(import_id: str, request: Request):
         from .services import score_check_api
@@ -5662,6 +5679,21 @@ def create_app(settings: Settings | None = None, engine=None):
         from .services import billing
         with transaction(engine) as db:
             return billing.overview(db, actor_for(request, db))
+
+    @app.get("/api/billing/usage", response_model=s.OrganisationUsage)
+    def billing_usage(request: Request, start: Annotated[date | None, Query(alias="from")] = None,
+                      end: Annotated[date | None, Query(alias="to")] = None,
+                      limit: Annotated[int, Query(ge=1, le=100)] = 100,
+                      offset: Annotated[int, Query(ge=0, le=1_000_000)] = 0):
+        from .services import organisation_usage
+        with transaction(engine) as db:
+            actor = actor_for(request, db)
+            require_permission(actor, 'billing.manage')
+            try:
+                return organisation_usage.organisation_usage(
+                    db, actor.organisation_id, starts=start, ends=end, limit=limit, offset=offset)
+            except ValueError as error:
+                raise Problem(422, 'USAGE_PERIOD_INVALID', str(error)) from None
 
     @app.get("/api/billing/plans", response_model=s.BillingPlanList)
     def billing_plans(request: Request):
@@ -6211,7 +6243,7 @@ def create_app(settings: Settings | None = None, engine=None):
                 position = {ident: index for index, ident in enumerate(chosen)}
                 events = sorted(db.execute(query.add_columns(reason)), key=lambda row: position[row[0].id]) if chosen else []
                 last = events[limit - 1][0] if len(events) > limit else None
-                page = {"events": [{**record(e), "reason": visible_reason, "kind": e.action.split('.', 1)[0],
+                page = {"events": [{**audit_log.public_event(e), "reason": visible_reason, "kind": e.action.split('.', 1)[0],
                                     "actor_display_name": display_name, "actor_person_id": actor_pid}
                                    for e, display_name, actor_pid, visible_reason in events[:limit]], "has_more": len(events) > limit,
                         "next_cursor": {"before_at": json_value(last.created_at), "before_id": last.id} if last and ordered else None}
@@ -6380,7 +6412,7 @@ def create_app(settings: Settings | None = None, engine=None):
             rows = list(db.execute(query.add_columns(reason)))
             require(len(rows) == 1, "NOT_FOUND", "Audit event not found", 404)
             event, display_name, actor_pid, visible_reason = rows[0]
-            projected = [{**record(event), "reason": visible_reason, "kind": event.action.split('.', 1)[0],
+            projected = [{**audit_log.public_event(event), "reason": visible_reason, "kind": event.action.split('.', 1)[0],
                           "actor_display_name": display_name, "actor_person_id": actor_pid}]
             audit_log.mask_balance_details(db, actor, projected)
             audit_log.mask_absence_category(db, actor, projected)

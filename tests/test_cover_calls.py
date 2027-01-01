@@ -1,8 +1,12 @@
 """The reservation, independent decision and publication are separate boundaries."""
 from concurrent.futures import ThreadPoolExecutor
+from importlib import import_module
+from io import StringIO
 from threading import Barrier
 
 import pytest
+from alembic.migration import MigrationContext
+from alembic.operations import Operations
 from sqlalchemy import select
 
 from apps.api import models as m
@@ -28,6 +32,25 @@ def start(h, *, overtime=False):
 
 def respond(h, call, action="take", who="staff_two", status=200, payload=None):
     return h.command(who, f"cover.{action}", payload, call["id"], call["revision"], status=status)
+
+
+def test_cover_migration_scopes_reads_writes_and_references_to_the_tenant():
+    migration = import_module("migrations.versions.0214_cover_calls")
+    output = StringIO()
+    context = MigrationContext.configure(dialect_name="postgresql", opts={"as_sql": True, "output_buffer": output})
+    with Operations.context(context):
+        migration.upgrade()
+    sql = output.getvalue()
+    owner = "organisation_id = current_setting('rota.organisation_id', true)"
+    for table in ("cover_calls", "cover_invites"):
+        assert f"CREATE POLICY organisation_owner ON {table} FOR ALL USING ({owner}) WITH CHECK ({owner})" in sql
+        assert f"ALTER TABLE {table} ENABLE ROW LEVEL SECURITY" in sql
+        assert f"ALTER TABLE {table} FORCE ROW LEVEL SECURITY" in sql
+    assert sql.count("FOREIGN KEY(organisation_id, department_id) REFERENCES departments (organisation_id, id)") == 2
+    assert "FOREIGN KEY(department_id, publication_id) REFERENCES publications (department_id, id)" in sql
+    assert "FOREIGN KEY(department_id, call_id) REFERENCES cover_calls (department_id, id)" in sql
+    for key in ("seat_person_id", "starter_person_id", "taken_by_person_id", "person_id"):
+        assert f"FOREIGN KEY(organisation_id, {key}) REFERENCES people (organisation_id, id)" in sql
 
 
 def test_only_an_independent_approver_can_approve_and_nobody_publishes(h):

@@ -6,7 +6,8 @@ from sqlalchemy import select, text, update
 
 from apps.api import models as m
 from apps.api.db import bind_organisation, transaction
-from apps.api.auth import digest
+from apps.api.auth import digest, session_actor
+from apps.api.errors import Problem
 from packages.contracts import schemas as s
 from .test_accounts import PASSWORD, sign_in
 from .test_platform_organisations import PATH, REASON, harbour, listed, platform, post, runtime  # noqa: F401 (fixtures)
@@ -120,6 +121,9 @@ def test_an_approval_opens_one_department_to_read_and_nothing_to_change(inside):
     assert client.get("/api/audit").status_code == 200
     text_ = client.get("/api/audit").text + client.get("/api/me").text
     assert h.seed["department_id"] not in text_
+    with transaction(h.app.state.engine, write=True) as db, pytest.raises(Problem) as error:
+        session_actor(db, client.cookies["rota_session"], client.cookies["rota_csrf"], h.settings)
+    assert error.value.code == "SUPPORT_READ_ONLY"
     # The console, the approval itself and every kind of change are closed to it.
     assert code(client.get("/api/console/overview"), 403) == "FORBIDDEN"
     assert code(client.get(PATH), 403) == "FORBIDDEN" and code(client.get(OURS), 403) == "FORBIDDEN"

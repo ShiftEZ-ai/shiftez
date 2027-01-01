@@ -73,8 +73,8 @@ def submit_of(page):
 
 
 def held_for_check(page, words=WAITS, press=False):
-    """Submit is held in place (focusable, aria-disabled) with one reason (#1436), in its tip, beside it in words and in
-    its screen-reader description, and (`press`) in the message a press shows: a check under way "Waits for the rota
+    """Submit is held in place (focusable, aria-disabled) with one reason (#1436), in its tip and its screen-reader
+    description, never as loose words in the bar (the button wears a clock), and (`press`) in the message a press shows: a check under way "Waits for the rota
     check · m:ss" on one clock, one that ended without a result "Needs a complete check". Returns the tip."""
     submit = submit_of(page)
     expect(submit).to_have_attribute('aria-disabled', 'true', timeout=20000)
@@ -88,8 +88,9 @@ def held_for_check(page, words=WAITS, press=False):
         'concat(" ", normalize-space(preceding-sibling::*[1]/@aria-describedby), " "), '
         'concat(" ", @id, " "))]'
     ).and_(page.locator('.why-unavailable'))
-    expect(why).to_be_visible()
     expect(why).to_have_text(tip)
+    expect(submit).to_have_attribute('data-held-why', '')
+    assert max(why.bounding_box()[k] for k in ('width', 'height')) <= 1
     if press:
         submit.click(force=True)  # a real press on the held control (Playwright waits for aria-disabled ones otherwise)
         expect(page.locator('#toast-tray .toast').first).to_have_text(tip)

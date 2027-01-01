@@ -21,7 +21,7 @@ from apps.api.auth import current_roles, roles_of
 from apps.api.db import DatabaseWriteTimeout, bind_organisation, organisation_engine, transaction
 from apps.api.errors import Problem
 from apps.api.services import pwa, announcements, audiences, email_audiences, email_messages, event_delivery, mailboxes, published_cover_alerts
-from apps.api.services.common import chunked_ids, sql_in_read_chunk_size
+from apps.api.services.common import write_chunk_size
 from apps.api.services.email_settings import sender_allowed
 from apps.api.services.independence import today
 from apps.api.services.organisation_pause import not_paused
@@ -139,9 +139,8 @@ def _recipient_rows(parent, source, mode, sender_id, identity, person, account, 
 
 
 def _recipient_batches(db, rows):
-    # chunked_ids materializes its input. Bound its scratch space even for a large audience.
-    for page in batched(rows, sql_in_read_chunk_size(db)):
-        yield from chunked_ids(page, db=db)
+    # Only queue's receipt and person keys decide which recipients are duplicates.
+    return batched(rows, write_chunk_size(db))
 
 
 def _insert_recipients(db, pairs):

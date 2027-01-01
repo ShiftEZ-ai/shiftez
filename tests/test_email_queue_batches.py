@@ -154,3 +154,33 @@ def test_queue_flushes_bounded_pairs_in_order_and_retries_atomically(h, kind, mo
             assert child.event_key == f'email:{parent_id}:{suffix}'
             assert row.state == child.state == ('queued' if row.address else 'failed')
             assert row.error_code == child.last_error == (None if row.address else 'EMAIL_ADDRESS_MISSING')
+
+
+@pytest.mark.parametrize('dialect,configured,limit', [('sqlite', 64, 64), ('sqlite', 800, 500), ('postgresql', 800, 800)])
+def test_recipient_batches_consume_only_one_write_chunk_and_preserve_duplicates(dialect, configured, limit):
+    from types import SimpleNamespace
+
+    from apps.api.services.common import chunked_ids
+
+    settings = SimpleNamespace(bulk_chunk_size=configured)
+    bind = SimpleNamespace(dialect=SimpleNamespace(name=dialect),
+                           get_execution_options=lambda: {'rota_write_settings': settings})
+    db = SimpleNamespace(get_bind=lambda: bind)
+    # Receipt and person keys decide eligibility in queue. Batching must not hash or deduplicate contacts.
+    contacts = [SimpleNamespace(id=i) for i in range(limit)]
+    contacts.insert(1, contacts[0])
+    consumed = []
+
+    def rows():
+        for contact in contacts:
+            consumed.append(contact)
+            yield contact
+
+    batches = email_delivery._recipient_batches(db, rows())
+    assert list(next(batches)) == consumed == contacts[:limit]
+    assert list(next(batches)) == contacts[limit:]
+    assert next(batches, None) is None
+    # Existing ID callers retain deduplication and can still request larger read chunks.
+    ids = [row.id for row in contacts] + [limit]
+    assert list(chunked_ids(ids, db=db)) == [list(range(limit)), [limit]]
+    assert list(chunked_ids(ids, size=limit + 1, db=db)) == [list(range(limit + 1))]

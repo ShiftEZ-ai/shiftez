@@ -5945,6 +5945,11 @@ def create_app(settings: Settings | None = None, engine=None):
         return platform_organisations.set_paused(engine, platform_writer(request), organisation_id, False, data.reason,
                                                  settings, request.state.correlation_id)
 
+    @app.get("/api/platform/organisations/{organisation_id}/entitlements", response_model=s.PlatformEntitlements)
+    def platform_entitlements(organisation_id: s.ID, request: Request):
+        from .services import platform_organisations
+        return platform_organisations.entitlements(engine, lambda db: actor_for(request, db), organisation_id)
+
     @app.get("/api/platform/organisations/{organisation_id}/billing", response_model=s.BillingAccount)
     def platform_billing_account(organisation_id: s.ID, request: Request):
         from .services import platform_organisations

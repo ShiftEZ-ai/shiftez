@@ -10134,6 +10134,45 @@ class PlatformOrganisationDetail(Schema):
     department_admins: list[PlatformDepartmentAdmin] | None
 
 
+class PlatformSubscription(Schema):
+    """The saved agreement, independent of subsequent catalogue edits."""
+    id: ID
+    revision: int = Field(strict=True, ge=1)
+    plan_id: ID
+    interval: PlanInterval
+    started_on: date
+    trial_ends_on: date | None
+    activated_on: date | None
+    ends_on: date | None
+
+
+class PlatformQuota(Schema):
+    """Remaining quota excludes pause and other access restrictions. Null means unbounded."""
+    used: int = Field(strict=True, ge=0)
+    limit: PlanCount | None
+    remaining: int | None = Field(strict=True, ge=0)
+
+
+class PlatformQuotaUsage(Schema):
+    people: PlatformQuota
+    departments: PlatformQuota
+    solver_jobs: PlatformQuota
+    ai_jobs: PlatformQuota
+    api_jobs: PlatformQuota
+
+
+class PlatformEntitlements(Schema):
+    """People and departments count today. Job periods use local dates with an exclusive end."""
+    organisation_id: ID
+    paused: bool
+    today: date
+    status: SubscriptionStatus
+    subscription: PlatformSubscription | None
+    job_period_starts_on: date
+    job_period_ends_on: date
+    usage: PlatformQuotaUsage
+
+
 class PlatformOrganisationChanged(Schema):
     organisation: PlatformOrganisation
     # Returned once and never stored. A repeated request gets none: reissue the invitation instead.

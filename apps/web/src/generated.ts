@@ -5465,6 +5465,17 @@ export type PlatformDepartmentAdmin = {
   "display_name": string;
 };
 
+export type PlatformEntitlements = {
+  "organisation_id": string;
+  "paused": boolean;
+  "today": string;
+  "status": "none" | "trial" | "trial_ended" | "active" | "ended";
+  "subscription": PlatformSubscription | null;
+  "job_period_starts_on": string;
+  "job_period_ends_on": string;
+  "usage": PlatformQuotaUsage;
+};
+
 export type PlatformFirstAdmin = {
   "display_name": string;
   "username": string;
@@ -5526,6 +5537,31 @@ export type PlatformOrganisationList = {
   "organisations": Array<PlatformOrganisation>;
   "total": number;
   "next_cursor"?: string | null;
+};
+
+export type PlatformQuota = {
+  "used": number;
+  "limit": number | null;
+  "remaining": number | null;
+};
+
+export type PlatformQuotaUsage = {
+  "people": PlatformQuota;
+  "departments": PlatformQuota;
+  "solver_jobs": PlatformQuota;
+  "ai_jobs": PlatformQuota;
+  "api_jobs": PlatformQuota;
+};
+
+export type PlatformSubscription = {
+  "id": string;
+  "revision": number;
+  "plan_id": string;
+  "interval": "month" | "year";
+  "started_on": string;
+  "trial_ends_on": string | null;
+  "activated_on": string | null;
+  "ends_on": string | null;
 };
 
 export type PlatformSupport = {

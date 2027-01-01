@@ -6410,7 +6410,7 @@ def create_app(settings: Settings | None = None, engine=None):
                                   deadline=deadline)
             result = execute(engine, settings, request.cookies.get(cookie_name), request.headers.get("x-csrf-token"),
                              request.headers.get("idempotency-key"), command, request.state.correlation_id,
-                             deadline=deadline)
+                             deadline=deadline, expected_session_id=request.headers.get(session_header))
             return project_reply_seats(request, result)
 
         result = await run_in_threadpool(handle)

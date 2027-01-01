@@ -11,6 +11,7 @@ from apps.api.services.auth_assurance import (
     STEP_UP_REQUIRED,
     claim_from_oidc_claims,
     require_recent_phishing_resistant_step_up,
+    require_recovery_authority,
 )
 from apps.api.settings import Settings
 
@@ -85,3 +86,16 @@ def test_configured_grace_is_inclusive_and_cannot_be_extended_by_session_refresh
     require_recent_phishing_resistant_step_up(operator, settings, moment=NOW)
     operator.auth_assurance_at -= timedelta(microseconds=1)
     assert refused(operator, settings).code == STEP_UP_REQUIRED
+
+
+@pytest.mark.parametrize("disabled,issuer,subject", [
+    (False, "maintenance", "owner"), (True, "local-development", "maintenance"), (True, "maintenance", "unrelated"),
+])
+def test_maintenance_session_label_alone_confers_no_recovery_access(disabled, issuer, subject):
+    from scripts.system_command import MAINTENANCE_ISSUER, MAINTENANCE_SUBJECT
+    identity = SimpleNamespace(disabled=disabled, issuer=MAINTENANCE_ISSUER if issuer == "maintenance" else issuer,
+                               subject=MAINTENANCE_SUBJECT if subject == "owner" else subject)
+    db = SimpleNamespace(get=lambda model, key: identity)
+    with pytest.raises(Problem) as denied:
+        require_recovery_authority(db, actor(session_id="maintenance", identity_id="owner"), SETTINGS)
+    assert denied.value.code == STEP_UP_REQUIRED

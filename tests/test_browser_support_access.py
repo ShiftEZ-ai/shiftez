@@ -33,7 +33,7 @@ def as_harbour_admin(page, server, password=PASSWORD):
 @pytest.fixture
 def harbour(users_file, live_server, h):  # noqa: F811
     object.__setattr__(h.settings, "identity_users_file", str(users_file))  # the server under test reads it from its environment
-    made = h.client("operator").post(PATH, json=value())
+    made = h.assured_client().post(PATH, json=value())
     assert made.status_code == 200, made.text
     accepted = anonymous(h).post("/api/account-links/" + token_of(made.json()), json={"password": PASSWORD})
     assert accepted.status_code == 200, accepted.text
@@ -41,7 +41,7 @@ def harbour(users_file, live_server, h):  # noqa: F811
 
 
 def test_support_reads_only_what_the_organisation_approved(harbour, browser, live_server, h):  # noqa: F811
-    context, page = sign_in(browser, live_server, "operator")
+    context, page = sign_in(browser, live_server, "operator", assured=True)
     theirs = new_context(browser)
     try:
         def panel():

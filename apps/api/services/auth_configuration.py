@@ -11,7 +11,7 @@ from ..data_crypto import decrypt_secret, encrypt_secret
 from ..errors import Problem, require
 from ..identity_store import IdentityStoreUnavailable, store_for
 from .access import require_shared_settings
-from .auth_assurance import require_recent_phishing_resistant_step_up
+from .auth_assurance import require_recovery_authority, require_writes_enabled
 
 SINGLETON = "environment"
 SECRET_CONTEXT = "auth-configuration:oidc-client-secret:v1"
@@ -174,12 +174,30 @@ def _revision(row, revision):
             "Authentication settings changed; reload before continuing", 409)
 
 
+def require_operator_link(db, data):
+    # Only a Developer can change provider trust once a protected sign-in is linked.
+    linked = [v.identity_id for v in data.institutional_bindings if v.issuer == data.issuer and v.subject.strip()]
+    grants = db.execute(select(m.RoleBinding.starts_on, m.Organisation.timezone)
+        .join(m.Department, m.Department.id == m.RoleBinding.department_id)
+        .join(m.Organisation, m.Organisation.id == m.Department.organisation_id)
+        .join(m.Identity, m.Identity.id == m.RoleBinding.identity_id)
+        .outerjoin(m.Account, m.Account.identity_id == m.Identity.id)
+        .where(m.RoleBinding.identity_id.in_(linked), m.RoleBinding.role.in_(s.SYSTEM_ROLES),
+               m.RoleBinding.revoked.is_(False), m.RoleBinding.ends_on.is_(None), m.Identity.disabled.is_(False),
+               m.Organisation.paused_at.is_(None), m.Account.id.is_(None) | m.Account.accepted_at.is_not(None)))
+    moment = m.now()
+    require(any(start <= moment.astimezone(ZoneInfo(zone)).date() for start, zone in grants),
+            "OIDC_RECOVERY_REQUIRED", "Link an active permanent Developer for this issuer before enabling sign-in", 409)
+
+
 def change(db, actor, value, settings, *, action="update"):
     require_shared_settings(db, actor)
     row = db.scalar(select(m.AuthConfiguration).where(m.AuthConfiguration.id == SINGLETON).with_for_update())
     existing = s.AuthSettings.model_validate(row.data) if row else s.AuthSettings()
     if existing.institutional_enabled and existing.mode != "password_only":
-        require_recent_phishing_resistant_step_up(actor, settings)
+        require_recovery_authority(db, actor, settings)
+    else:
+        require_writes_enabled(settings)
     _revision(row, value.expected_revision)
     previous = {"data": row.data if row else s.AuthSettings().model_dump(mode="json"),
                 "secret_ciphertext": row.secret_ciphertext if row else None}
@@ -245,6 +263,9 @@ def change(db, actor, value, settings, *, action="update"):
                               (m.RoleBinding.ends_on.is_(None) | (m.RoleBinding.ends_on > today(db, actor.department_id)))).limit(1))
         if protected:
             require_permission(actor, "access.system_roles")
+    offered = data.institutional_enabled and data.mode != "password_only"
+    if offered:
+        require_operator_link(db, data)
     if row is None:
         row = m.AuthConfiguration(id=SINGLETON, revision=1)
         db.add(row)
@@ -252,7 +273,6 @@ def change(db, actor, value, settings, *, action="update"):
         row.revision += 1
     # A session made through a link or provider that is gone must not outlive it. The admin saving this stays signed in.
     from .accounts import end_sessions
-    offered = data.institutional_enabled and data.mode != "password_only"
     ended = sum(end_sessions(db, identity_id, keep=actor.session_id, actor=actor, method="oidc",
                              correlation_id=db.info.get("correlation_id"))
                 for identity_id, prior in sorted(prior_bindings.items()) if not offered or bindings.get(identity_id) != prior)

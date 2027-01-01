@@ -41,6 +41,7 @@ def platform(request, tmp_path):
     h.settings = replace(h.settings, identity_users_file=str(users))
     h.app = create_app(h.settings, engine=h.app.state.engine)
     h.users = users
+    h.assured_client()
     return h
 
 

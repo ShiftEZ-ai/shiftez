@@ -46,12 +46,27 @@ def claim_from_oidc_claims(
     return PHISHING_RESISTANT, issued
 
 
+def require_writes_enabled(settings):
+    require(not settings.privileged_writes_kill_switch, PRIVILEGED_WRITES_DISABLED,
+            "Privileged platform changes are temporarily disabled", 503)
+
+
+def require_recovery_authority(db, actor, settings):
+    """Only the disabled host maintenance identity can recover access outside an interactive session."""
+    from scripts.system_command import MAINTENANCE_ISSUER, MAINTENANCE_SUBJECT
+    if actor.session_id == "maintenance":
+        identity = db.get(m.Identity, actor.identity_id)
+        if (identity and identity.disabled and identity.issuer == MAINTENANCE_ISSUER
+                and identity.subject == MAINTENANCE_SUBJECT):
+            return require_writes_enabled(settings)
+    require_recent_phishing_resistant_step_up(actor, settings)
+
+
 def require_recent_phishing_resistant_step_up(
     actor, settings, *, moment: datetime | None = None
 ) -> None:
     """Check the original authentication time, even after department or session changes."""
-    require(not settings.privileged_writes_kill_switch, PRIVILEGED_WRITES_DISABLED,
-            "Privileged platform changes are temporarily disabled", 503)
+    require_writes_enabled(settings)
     now = moment or m.now()
     issued = actor.auth_assurance_at
     valid = (actor.auth_assurance == PHISHING_RESISTANT and issued is not None

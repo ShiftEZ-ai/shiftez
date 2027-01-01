@@ -56,6 +56,7 @@ def provider(h, monkeypatch):
 
 
 def connect(h, revision=None, status=200, **changes):
+    h.assured_client()
     return h.command("operator", "billing.provider.save",
                      {"provider": "moyasar", "secret_key": KEY, "enabled": True, "reason": REASON, **changes}, None, revision, status)
 

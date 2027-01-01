@@ -267,7 +267,7 @@ def test_another_operator_cannot_open_the_approval(harbour):
     grant = ask(h, organisation)
     decide(admin, grant)
     identity(h, "second_operator", ["operator"])
-    other = h.client("second_operator")
+    other = h.assured_client("second_operator")
     assert code(other.post(f"{PATH}/{organisation}/support/{grant['id']}/open"), 404) == "NOT_FOUND"
     # A platform operator cannot end another operator's cross-organisation grant.
     assert code(other.post(f"{PATH}/{organisation}/support/{grant['id']}/end", json={"reason": REASON}), 404) == "NOT_FOUND"

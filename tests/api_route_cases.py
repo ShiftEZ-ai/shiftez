@@ -318,6 +318,7 @@ def _(h, method, path):
 
 @route('PUT /api/feature-rollouts/{flag_key}')
 def _(h, method, path):
+    h.assured_client()
     return Send('operator', {'expected_revision': None, 'name': 'Synthetic feature', 'stage': 'gradual', 'percent': 10},
                 path={'flag_key': 'synthetic_feature'})
 
@@ -329,6 +330,7 @@ def _(h, method, path):
         db.add(row)
         db.flush()
         rollout_id = row.id
+    h.assured_client()
     return Send('operator', None, path={'flag_key': 'synthetic_feature'}, params={'rollout_id': rollout_id, 'expected_revision': 1})
 
 
@@ -336,6 +338,7 @@ def _(h, method, path):
 def _(h, method, path):
     from .test_platform_organisations import value
     with_accounts(h)
+    h.assured_client()
     return Send('operator', value())
 
 
@@ -345,6 +348,7 @@ def _(h, method, path):
     from .test_platform_organisations import post, value
     with_accounts(h)
     made = value()
+    h.assured_client()
     post(h, body=made)
     if path.endswith('reactivate'):
         post(h, f"/{made['id']}/pause")
@@ -370,6 +374,7 @@ def support_grant(h, there, asker, *, approved=False):
        'POST /api/platform/organisations/{organisation_id}/support/{grant_id}/open')
 def _(h, method, path):
     there = h.seed['neighbours']['organisation']
+    h.assured_client()
     if path.endswith('support'):
         return Send('operator', {'department_id': there['department_id'], 'hours': 4, 'reason': REASON},
                     path={'organisation_id': there['organisation_id']})

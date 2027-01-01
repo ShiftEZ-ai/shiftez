@@ -24,6 +24,7 @@ from .common import expected, history
 from .independence import today as local_today
 from .people import active_people_on
 
+PLAN_COMMANDS = ('billing.plan.save', 'billing.settings.save', 'billing.provider.save')
 INTERVAL_MONTHS = {'month': 1, 'year': 12}
 CURRENT = frozenset({'trial', 'active'})
 
@@ -108,6 +109,10 @@ def catalogue(db, actor):
 
 def command(db, actor, command, settings):
     from . import checkouts, invoices
+    if command.kind in PLAN_COMMANDS:
+        from .auth_assurance import require_recent_phishing_resistant_step_up
+        require_permission(actor, 'billing.plans')
+        require_recent_phishing_resistant_step_up(actor, settings)
     if command.kind == 'billing.provider.save':
         return checkouts.save_provider(db, actor, command, settings)
     if command.kind.startswith(('billing.settings.', 'billing.details.')):

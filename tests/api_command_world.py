@@ -92,8 +92,6 @@ class CommandWorld:
             return ActorClient(self._transport, cookies['rota_session'], cookies['rota_csrf'])
         if name not in self.cookies:
             self.cookies[name] = sign_in(self.api.app, self.api.settings.public_origin, name)
-            if name == "operator":
-                self.setup.assure_session(self.cookies[name][0])
         return ActorClient(self._transport, *self.cookies[name])
 
     @property

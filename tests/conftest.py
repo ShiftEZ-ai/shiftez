@@ -191,6 +191,11 @@ class Harness:
             session.auth_assurance = PHISHING_RESISTANT
             session.auth_assurance_at = m.now()
 
+    def assured_client(self, role="operator"):
+        client = self.client(role)
+        self.assure_session(client.cookies["rota_session"])
+        return client
+
     def client(self, role):
         if role not in self.clients:
             if role in {INSTALLATION_ADMIN_ROLE, BILLING_ROLE} and role not in self.seed['identities']:
@@ -202,8 +207,6 @@ class Harness:
             response = client.post("/auth/login", json={"username": role, "password": TEST_PASSWORD})
             assert response.status_code == 200, response.text
             client.headers["x-csrf-token"] = client.cookies["rota_csrf"]
-            if role in {"operator", "developer", INSTALLATION_ADMIN_ROLE}:
-                self.assure_session(client.cookies["rota_session"])
             self.clients[role] = client
         return self.clients[role]
 

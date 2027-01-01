@@ -29,6 +29,9 @@ def test_admin_cannot_self_grant_but_owner_can_recover_developer_access(request,
         event = db.scalar(select(m.AuditEvent).where(m.AuditEvent.correlation_id == 'synthetic-owner-recovery'))
         assert event.action == 'role.grant' and event.detail['maintenance'] is True
         assert db.get(m.CommandReceipt, result['receipt_id']) is not None
+    denied = h.command('admin', 'role.grant', {**payload, 'identity_id': h.seed['identities']['staff']}, status=403)
+    assert denied['error']['code'] == 'PRIVILEGED_STEP_UP_REQUIRED'
+    h.assured_client("admin")
     granted = h.command('admin', 'role.grant', {**payload, 'identity_id': h.seed['identities']['staff']})
     assert granted['record']['role'] == 'operator'
 
@@ -68,6 +71,7 @@ def test_operator_cannot_revoke_the_last_auditor_but_can_revoke_non_last(h):
                         auditor.id, auditor.revision, status=409)
     assert refused['error']['code'] == 'LAST_AUDITOR'
 
+    h.assured_client()
     replacement = h.command('operator', 'role.grant', {
         'identity_id': h.seed['identities']['staff'], 'role': 'auditor', 'starts_on': '2020-01-01',
         'reason': 'Provide Auditor cover before revocation'})['record']
@@ -96,3 +100,24 @@ def test_bulk_cannot_remove_both_auditors(h, kind, actor, model):
             saved = db.get(model, row.id)
             assert saved.revision == row.revision
             assert not (saved.disabled if model is m.Identity else saved.revoked)
+
+
+@pytest.mark.parametrize("role", ["operator", "auditor"])
+def test_password_and_freeze_cannot_elevate_system_access(h, role):
+    from .governance_support import developer
+    reason = {"reason": "Synthetic privileged access"}
+    grant = {"identity_id": h.seed["identities"]["staff"], "role": role, "starts_on": "2020-01-01", **reason}
+    invite = {"username": "new.person", "email": "new@example.test", "display_name": "New (test)", "roles": [role], **reason}
+    actor = developer(h)
+    h.assured_client()
+    given = h.command("operator", "role.grant", grant)["record"]
+    revoked = h.command("operator", "role.revoke", reason, given["id"], given["revision"])["record"]
+    for frozen, status, code in [(False, 403, "PRIVILEGED_STEP_UP_REQUIRED"), (True, 503, "PRIVILEGED_WRITES_DISABLED")]:
+        if frozen:
+            h.assured_client(actor)
+        object.__setattr__(h.settings, "privileged_writes_kill_switch", frozen)
+        for args in [("role.grant", grant), ("role.restore", reason, revoked["id"], revoked["revision"]), ("account.invite", invite)]:
+            assert h.command(actor, *args, status=status)["error"]["code"] == code
+    h.command("admin", "role.grant", {**grant, "role": "coordinator"})
+    object.__setattr__(h.settings, "privileged_writes_kill_switch", False)
+    assert not h.command(actor, "role.restore", reason, revoked["id"], revoked["revision"])["record"]["revoked"]

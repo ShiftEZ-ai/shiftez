@@ -9,7 +9,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy import inspect, select
 
 from apps.api import models as m, oidc
-from apps.api.auth import Actor, current_roles, digest
+from apps.api.auth import Actor, current_roles
 from apps.api.data_crypto import decrypt_secret
 from apps.api.db import make_engine, transaction
 from apps.api.errors import Problem
@@ -34,21 +34,33 @@ def payload(**extra):
 
 
 def provider(h, **extra):
-    values = {"mode": "both", "institutional_enabled": True, "issuer": "https://idp.test", "client_id": "rota-test",
+    """A staged provider with ordinary links. Activation also needs a protected link."""
+    values = {"mode": "password_only", "institutional_enabled": True, "issuer": "https://idp.test", "client_id": "rota-test",
               "allowed_hosts": ["idp.test"], "institutional_bindings": [
                   {"identity_id": h.seed["identities"]["staff"], "subject": "hospital-staff-subject"}]}
     return payload(**(values | extra))
 
 
+def active_provider(h, **extra):
+    values = provider(h, **{"mode": "both", **extra})
+    values["institutional_bindings"] = [*values["institutional_bindings"],
+        {"identity_id": h.seed["identities"]["operator"], "subject": "synthetic-developer", "issuer": values["issuer"]}]
+    return values
+
+
 def test_existing_institutional_trust_requires_phishing_resistant_step_up(h):
-    admin = h.client(s.INSTALLATION_ADMIN_ROLE)
-    first = admin.put(PATH, json=provider(h))
+    operator = h.client("operator")
+    refused = operator.put(PATH, json=provider(h, mode="both"))
+    assert refused.status_code == 409 and refused.json()["error"]["code"] == "OIDC_RECOVERY_REQUIRED"
+    first = operator.put(PATH, json=active_provider(h))
     assert first.status_code == 200, first.text
-    with transaction(h.app.state.engine, write=True) as db:
-        session = db.scalar(select(m.Session).where(m.Session.token_hash == digest(admin.cookies["rota_session"])))
-        session.auth_assurance = session.auth_assurance_at = None
-    refused = admin.put(PATH, json=payload(expected_revision=1, remember_me_days=45))
-    assert refused.status_code == 403 and refused.json()["error"]["code"] == "PRIVILEGED_STEP_UP_REQUIRED"
+    for method, suffix in (("PUT", ""), ("DELETE", ""), ("POST", "/undo")):
+        refused = operator.request(method, PATH + suffix, json=payload(expected_revision=1))
+        assert refused.status_code == 403 and refused.json()["error"]["code"] == "PRIVILEGED_STEP_UP_REQUIRED"
+    h.assured_client()
+    refused = operator.put(PATH, json=provider(h, mode="both", expected_revision=1))
+    assert refused.status_code == 409 and refused.json()["error"]["code"] == "OIDC_RECOVERY_REQUIRED"
+    assert operator.get(PATH).json() == first.json()
 
 
 @pytest.mark.parametrize('database', DATABASES)
@@ -97,9 +109,8 @@ def department_admins(request):
         for role in ("admin", s.INSTALLATION_ADMIN_ROLE):
             db.add(m.RoleBinding(identity_id=other_identity.id, department_id=department.id, role=role, starts_on=m.now().date()))
         department_id = department.id
-    other = h.client("other-admin")
-    h.assure_session(other.cookies["rota_session"])
-    return h, h.client(s.INSTALLATION_ADMIN_ROLE), other, department_id
+    other = h.assured_client("other-admin")
+    return h, h.assured_client(s.INSTALLATION_ADMIN_ROLE), other, department_id
 
 
 @pytest.mark.parametrize("omit_issuer", [False, True])
@@ -236,7 +247,7 @@ def test_activating_existing_binding_requires_live_access(request, database, ena
     with transaction(h.app.state.engine, write=True) as db:
         grant = db.scalar(select(m.RoleBinding).where(m.RoleBinding.identity_id == target))
         grant.ends_on = today(db, h.seed["department_id"])
-    response = admin.put(PATH, json=provider(h, expected_revision=1, institutional_bindings=links))
+    response = admin.put(PATH, json=provider(h, mode="both", expected_revision=1, institutional_bindings=links))
     assert response.status_code == 422 and response.json()["error"]["code"] == "AUTH_BINDING_INVALID", response.text
     assert admin.get(PATH).json() == saved.json()
 
@@ -246,7 +257,7 @@ def test_activating_existing_binding_requires_live_access(request, database, ena
 def test_ended_role_binding_cleanup_keeps_future_system_grant_protection(request, database, operation):
     from datetime import timedelta
     h = request.getfixturevalue(database)
-    admin, operator = h.client(s.INSTALLATION_ADMIN_ROLE), h.client(developer(h))
+    admin, operator = h.client(s.INSTALLATION_ADMIN_ROLE), h.assured_client(developer(h))
     target = identity(h, "departed-signin", ["staff"])
     links = [{"identity_id": target, "issuer": "https://idp.test", "subject": "departed-subject"}]
     saved = operator.put(PATH, json=provider(h, institutional_bindings=links))
@@ -280,19 +291,19 @@ def test_ended_role_binding_cleanup_keeps_future_system_grant_protection(request
 @pytest.mark.parametrize("operation", ["unchanged", "subject", "remove", "reset", "undo"])
 def test_protected_system_links_only_require_system_authority_when_edited(h, operation):
     links = [{"identity_id": h.seed["identities"]["operator"], "issuer": "https://idp.test", "subject": "hospital-developer"}]
-    data = s.AuthConfigInput.model_validate(provider(h, institutional_bindings=links)).model_dump(
+    data = s.AuthConfigInput.model_validate(provider(h, mode="both", institutional_bindings=links)).model_dump(
         include=set(s.AuthSettings.model_fields), mode="json")
     with transaction(h.app.state.engine, write=True) as db:
         db.add(m.AuthConfiguration(id=config.SINGLETON, data=data,
                                   previous={"data": s.AuthSettings().model_dump(mode="json"), "secret_ciphertext": None}))
-    admin = h.client(s.INSTALLATION_ADMIN_ROLE)
+    admin = h.assured_client(s.INSTALLATION_ADMIN_ROLE)
     if operation == "reset":
         response = admin.request("DELETE", PATH, json=payload(expected_revision=1))
     elif operation == "undo":
         response = admin.post(PATH + "/undo", json=payload(expected_revision=1))
     else:
         changed = [] if operation == "remove" else [dict(links[0], subject="changed" if operation == "subject" else links[0]["subject"])]
-        response = admin.put(PATH, json=provider(h, expected_revision=1, remember_me_days=45, institutional_bindings=changed))
+        response = admin.put(PATH, json=provider(h, expected_revision=1, mode="both", remember_me_days=45, institutional_bindings=changed))
     if operation == "unchanged":
         assert response.status_code == 200, response.text
         assert response.json()["institutional_bindings"] == links
@@ -404,7 +415,7 @@ def test_installation_configuration_and_department_signin_management(h):
     second_department(h)
     installation = h.client(s.INSTALLATION_ADMIN_ROLE)
     department_clients = [h.client(role) for role in ("admin", "separate-admin", "staff", "separate-staff")]
-    saved = installation.put(PATH, json=provider(h))
+    saved = h.client("operator").put(PATH, json=active_provider(h))
     assert saved.status_code == 200, saved.text
     for client in department_clients:
         assert client.get(PATH).status_code == 403
@@ -462,10 +473,10 @@ def test_secret_is_write_only_encrypted_and_undo_restores_ciphertext(h):
 
 
 def test_secret_requires_deployment_key_and_wrong_key_never_affects_password_admin(h):
-    admin = h.client(s.INSTALLATION_ADMIN_ROLE)
-    assert admin.put(PATH, json=provider(h, client_secret=SECRET)).status_code == 409
+    admin = h.client("operator")
+    assert admin.put(PATH, json=active_provider(h, client_secret=SECRET)).status_code == 409
     object.__setattr__(h.settings, "fmuc_data_key", "18" * 32)
-    assert admin.put(PATH, json=provider(h, mode="institutional_only", client_secret=SECRET)).status_code == 200
+    assert admin.put(PATH, json=active_provider(h, mode="institutional_only", client_secret=SECRET)).status_code == 200
     object.__setattr__(h.settings, "fmuc_data_key", "19" * 32)
     assert admin.get(PATH).status_code == 200
     with transaction(h.app.state.engine) as db:
@@ -475,8 +486,8 @@ def test_secret_requires_deployment_key_and_wrong_key_never_affects_password_adm
 
 
 def test_reset_is_off_and_audited_without_deleting_configuration(h):
-    admin = h.client(s.INSTALLATION_ADMIN_ROLE)
-    assert admin.put(PATH, json=provider(h)).status_code == 200
+    admin = h.assured_client()
+    assert admin.put(PATH, json=active_provider(h)).status_code == 200
     response = admin.request("DELETE", PATH, json=payload(expected_revision=1))
     assert response.status_code == 200
     assert response.json()["mode"] == "password_only" and not response.json()["institutional_enabled"]
@@ -494,7 +505,7 @@ def test_reset_is_off_and_audited_without_deleting_configuration(h):
     {"institutional_enabled": False}, {"client_id": ""},
 ])
 def test_invalid_provider_configuration_is_rejected(h, extra):
-    assert h.client(s.INSTALLATION_ADMIN_ROLE).put(PATH, json=provider(h, **extra)).status_code == 422
+    assert h.client(s.INSTALLATION_ADMIN_ROLE).put(PATH, json=provider(h, mode="both", **extra)).status_code == 422
 
 
 def test_binding_requires_existing_department_identity_and_unique_subjects(h):
@@ -635,14 +646,14 @@ def test_managed_recovery_admin_survives_institutional_only_and_cannot_be_disabl
     from tests.test_password_login import provision, client_for, USERNAME, PASSWORD
     settings, users, identity_id = provision(h, tmp_path)
     with transaction(h.app.state.engine, write=True) as db:
-        for role in ("admin", s.INSTALLATION_ADMIN_ROLE):
+        for role in ("admin", s.INSTALLATION_ADMIN_ROLE, "operator"):
             db.add(m.RoleBinding(identity_id=identity_id, department_id=h.seed["department_id"], role=role, starts_on=m.now().date()))
         # The second admin is institutional, without a usable local password.
         db.get(m.Identity, h.seed["identities"]["admin"]).password_hash = None
     with client_for(h, settings) as admin:
         assert admin.post("/auth/login", json={"username": USERNAME, "password": PASSWORD}).status_code == 200
         admin.headers["x-csrf-token"] = admin.cookies["rota_csrf"]
-        saved = admin.put(PATH, json=provider(h, mode="institutional_only", institutional_bindings=[
+        saved = admin.put(PATH, json=active_provider(h, mode="institutional_only", institutional_bindings=[
             {"identity_id": h.seed["identities"]["admin"], "subject": "synthetic-institutional-admin"}]))
         assert saved.status_code == 200, saved.text
         assert admin.post("/auth/identify", json={"identifier": USERNAME}).json() == {"method": "password"}
@@ -662,7 +673,8 @@ def test_enabling_requires_recovery_admin_with_usable_password(h):
     admin = h.client(s.INSTALLATION_ADMIN_ROLE)
     with transaction(h.app.state.engine, write=True) as db:
         db.get(m.Identity, h.seed["identities"]["admin"]).password_hash = None
-    assert admin.put(PATH, json=provider(h, mode="institutional_only")).status_code == 409
+    result = admin.put(PATH, json=provider(h, mode="institutional_only"))
+    assert result.status_code == 409 and result.json()["error"]["code"] == "BREAK_GLASS_REQUIRED"
 
 
 def test_auth_migration_is_additive_and_exposes_required_columns(h):
@@ -690,7 +702,7 @@ def test_access_api_preserves_final_managed_password_admin_before_file_change(h,
             db.add(grant)
             db.flush()
             grant_id = grant.id
-        assert admin.put(PATH, json=provider(h, mode=mode)).status_code == 200
+        assert h.client("operator").put(PATH, json=active_provider(h, mode=mode)).status_code == 200
         with transaction(h.app.state.engine, write=True) as db:
             db.get(m.Identity, h.seed["identities"]["admin"]).password_hash = None
         before = users.path.read_bytes()
@@ -742,7 +754,7 @@ def test_unreadable_store_still_disables_with_audit_and_denies_unknown_sign_in(h
     with client_for(h, settings) as admin:
         assert admin.post("/auth/login", json={"username": "admin", "password": h.seed["credentials"]["admin"]}).status_code == 200
         admin.headers["x-csrf-token"] = admin.cookies["rota_csrf"]
-        assert admin.put(PATH, json=provider(h, mode="both")).status_code == 200
+        assert h.client("operator").put(PATH, json=active_provider(h, mode="both")).status_code == 200
         h.assure_session(admin.cookies["rota_session"])
         with transaction(h.app.state.engine, write=True) as db:
             # Only the managed account can recover now, and only the users file can prove its credential.
@@ -843,7 +855,7 @@ def test_unreadable_store_revocation_needs_a_separate_recovery_admin(h, tmp_path
         assert admin.post("/auth/login", json={"username": "admin", "password": h.seed["credentials"]["admin"]}).status_code == 200
         admin.headers["x-csrf-token"] = admin.cookies["rota_csrf"]
         # Bind an unaffected single-department sign-in; recovery_id is cross-department in the second case.
-        assert admin.put(PATH, json=provider(h, mode="both", institutional_bindings=[
+        assert h.client("operator").put(PATH, json=active_provider(h, mode="both", institutional_bindings=[
             {"identity_id": h.seed["identities"]["approver"], "subject": "hospital-approver-subject"}])).status_code == 200
         with transaction(h.app.state.engine, write=True) as db:
             db.get(m.Identity, h.seed["identities"]["admin"]).password_hash = None
@@ -885,18 +897,18 @@ def test_access_bind_and_pickers_follow_database_provider_and_preserve_old_manag
 @pytest.mark.parametrize("change_during_exchange", [False, True])
 def test_callback_rejects_configuration_changes_before_and_during_exchange(h, monkeypatch, change_during_exchange):
     from urllib.parse import parse_qs, urlparse
-    admin = h.client(s.INSTALLATION_ADMIN_ROLE)
-    assert admin.put(PATH, json=provider(h)).status_code == 200
+    admin = h.assured_client()
+    assert admin.put(PATH, json=active_provider(h)).status_code == 200
     monkeypatch.setattr(oidc, "document", lambda settings: {"authorization_endpoint": "https://idp.test/authorize"})
     with TestClient(h.app, base_url=h.settings.public_origin) as client:
         started = client.get("/auth/start?remember_me=true", follow_redirects=False)
         assert started.status_code == 303
         state = parse_qs(urlparse(started.headers["location"]).query)["state"][0]
         if not change_during_exchange:
-            assert admin.put(PATH, json=provider(h, expected_revision=1)).status_code == 200
+            assert admin.put(PATH, json=active_provider(h, expected_revision=1)).status_code == 200
         def exchange(settings, flow, code):
             assert flow["remember_me"] is True
-            assert admin.put(PATH, json=provider(h, expected_revision=1)).status_code == 200
+            assert admin.put(PATH, json=active_provider(h, expected_revision=1)).status_code == 200
             return {"sub": "hospital-staff-subject"}, None
         monkeypatch.setattr(oidc, "exchange", exchange)
         response = client.get("/auth/callback", params={"state": state, "code": "synthetic-code"}, follow_redirects=False)
@@ -906,7 +918,7 @@ def test_callback_rejects_configuration_changes_before_and_during_exchange(h, mo
 
 def test_api_institutional_callback_retains_remember_and_existing_identity(h, monkeypatch):
     from urllib.parse import parse_qs, urlparse
-    assert h.client(s.INSTALLATION_ADMIN_ROLE).put(PATH, json=provider(h)).status_code == 200
+    assert h.assured_client().put(PATH, json=active_provider(h)).status_code == 200
     monkeypatch.setattr(oidc, "document", lambda settings: {"authorization_endpoint": "https://idp.test/authorize"})
     monkeypatch.setattr(oidc, "exchange", lambda settings, flow, code: ({"sub": "hospital-staff-subject"}, None))
     with TestClient(h.app, base_url=h.settings.public_origin) as client:
@@ -926,15 +938,15 @@ def test_api_institutional_callback_retains_remember_and_existing_identity(h, mo
     ({"mode": "institutional_only"}, 200)])
 @pytest.mark.parametrize("recorded", [True, False])
 def test_a_removed_link_or_provider_ends_the_sessions_made_through_it(h, changes, status, recorded):
-    installation, staff = h.client(s.INSTALLATION_ADMIN_ROLE), h.client("staff")
-    assert installation.put(PATH, json=provider(h)).status_code == 200
+    installation, staff = h.assured_client(), h.client("staff")
+    assert installation.put(PATH, json=active_provider(h)).status_code == 200
     with transaction(h.app.state.engine, write=True) as db:
         for session in db.scalars(select(m.Session).where(m.Session.identity_id == h.seed["identities"]["staff"])):
             session.auth_method = "oidc" if recorded else None
         if not recorded:  # a session from before the method was kept, of an identity the provider issued
             db.get(m.Identity, h.seed["identities"]["staff"]).issuer = "https://idp.test"
     assert staff.get("/api/me").status_code == 200
-    saved = installation.put(PATH, json=provider(h, **{"expected_revision": 1, **changes}))
+    saved = installation.put(PATH, json=active_provider(h, **{"expected_revision": 1, **changes}))
     assert saved.status_code == 200, saved.text
     assert staff.get("/api/me").status_code == status
     assert installation.get("/api/me").status_code == 200
@@ -961,7 +973,7 @@ def retained_system_link(h, *, data_changes=None, previous=None):
     links = [{'identity_id': h.seed['identities']['operator'], 'issuer': 'https://idp.test',
               'subject': 'synthetic-existing-developer'}]
     data = s.AuthConfigInput.model_validate(provider(h, institutional_bindings=links,
-                                                    **(data_changes or {}))).model_dump(
+                                                    **{'mode': 'both', **(data_changes or {})})).model_dump(
         include=set(s.AuthSettings.model_fields), mode='json')
     with transaction(h.app.state.engine, write=True) as db:
         db.add(m.AuthConfiguration(id=config.SINGLETON, revision=1, data=data, previous=previous))
@@ -981,7 +993,7 @@ def test_retained_developer_link_rechecks_provider_trust_authority(department_ad
     client = other if actor == 'other_department_admin' else admin
     before = client.get(PATH).json()
     grants = auth_role_grants(h)
-    response = client.put(PATH, json=provider(h, expected_revision=1, institutional_bindings=links, **mutation))
+    response = client.put(PATH, json=provider(h, expected_revision=1, institutional_bindings=links, **{'mode': 'both', **mutation}))
     assert response.status_code == 403
     assert response.json()['error']['code'] == ('OPERATOR_REQUIRED' if actor == 'other_department_admin'
                                                else 'FORBIDDEN')
@@ -998,9 +1010,9 @@ def test_retained_developer_link_rechecks_provider_trust_authority(department_ad
 def test_authorized_provider_trust_edit_keeps_exact_retained_links(request, database, mutation):
     h = request.getfixturevalue(database)
     links = retained_system_link(h)
-    client = h.client(developer(h))
+    client = h.assured_client(developer(h))
     grants = auth_role_grants(h)
-    changed = client.put(PATH, json=provider(h, expected_revision=1, institutional_bindings=links, **mutation))
+    changed = client.put(PATH, json=provider(h, expected_revision=1, institutional_bindings=links, **{'mode': 'both', **mutation}))
     assert changed.status_code == 200, changed.text
     assert changed.json()['revision'] == 2 and changed.json()['institutional_bindings'] == links
     undone = client.post(PATH + '/undo', json=payload(expected_revision=2))
@@ -1020,7 +1032,10 @@ def test_same_department_admin_may_edit_trust_for_ordinary_retained_links(reques
     assert saved.status_code == 200
     links = saved.json()['institutional_bindings']
     changed = client.put(PATH, json=provider(h, expected_revision=1, institutional_bindings=links, **mutation))
-    assert changed.status_code == 200 and changed.json()['institutional_bindings'] == links
+    if mutation.get("mode") == "institutional_only":
+        assert changed.status_code == 409 and changed.json()["error"]["code"] == "OIDC_RECOVERY_REQUIRED"
+    else:
+        assert changed.status_code == 200 and changed.json()['institutional_bindings'] == links
 
 
 @pytest.mark.parametrize('operation', ['undo', 'reset'])
@@ -1029,11 +1044,11 @@ def test_undo_reset_rechecks_retained_system_link_trust(department_admins, opera
     h, admin, other, _ = department_admins
     links = [{'identity_id': h.seed['identities']['operator'], 'issuer': 'https://idp.test',
               'subject': 'synthetic-existing-developer'}]
-    prior = s.AuthConfigInput.model_validate(provider(h, institutional_bindings=links)).model_dump(
+    prior = s.AuthConfigInput.model_validate(provider(h, mode="both", institutional_bindings=links)).model_dump(
         include=set(s.AuthSettings.model_fields), mode='json')
     retained_system_link(h, data_changes=TRUST_UPDATES[0],
                          previous={'data': prior, 'secret_ciphertext': None})
-    client = h.client(developer(h)) if actor == 'developer' else other if actor == 'other_department_admin' else admin
+    client = h.assured_client(developer(h)) if actor == 'developer' else other if actor == 'other_department_admin' else admin
     before = client.get(PATH).json()
     changed = (client.post(PATH + '/undo', json=payload(expected_revision=1)) if operation == 'undo'
                else client.request('DELETE', PATH, json=payload(expected_revision=1)))
@@ -1049,9 +1064,72 @@ def test_other_department_admin_keeps_remember_only_access_with_protected_links(
     links = retained_system_link(h)
     submitted = [{key: value for key, value in link.items() if not omit_issuer or key != 'issuer'} for link in links]
     grants = auth_role_grants(h)
-    changed = other.put(PATH, json=provider(h, expected_revision=1, remember_me_days=45,
+    changed = other.put(PATH, json=provider(h, expected_revision=1, mode="both", remember_me_days=45,
                                           institutional_bindings=submitted))
     assert changed.status_code == 200 and changed.json()['institutional_bindings'] == links
     undone = other.post(PATH + '/undo', json=payload(expected_revision=2))
     assert undone.status_code == 200 and undone.json()['remember_me_days'] == 30
     assert undone.json()['institutional_bindings'] == links and auth_role_grants(h) == grants
+
+
+def test_freeze_blocks_bootstrap_activation_and_restoring_trust(h):
+    client = h.client("operator")
+    object.__setattr__(h.settings, "privileged_writes_kill_switch", True)
+    for body in (payload(remember_me_days=45), active_provider(h)):
+        result = client.put(PATH, json=body)
+        assert result.status_code == 503 and result.json()["error"]["code"] == "PRIVILEGED_WRITES_DISABLED"
+    object.__setattr__(h.settings, "privileged_writes_kill_switch", False)
+    assert client.put(PATH, json=active_provider(h)).status_code == 200
+    h.assured_client()
+    assert client.request("DELETE", PATH, json=payload(expected_revision=1)).status_code == 200
+    object.__setattr__(h.settings, "privileged_writes_kill_switch", True)
+    result = client.post(PATH + "/undo", json=payload(expected_revision=2))
+    assert result.status_code == 503 and result.json()["error"]["code"] == "PRIVILEGED_WRITES_DISABLED"
+    assert client.get(PATH).json()["mode"] == "password_only"
+
+
+def test_legacy_staff_only_trust_requires_audited_host_repair_and_cannot_be_restored(h):
+    from scripts.manage import recover_oidc
+    legacy = s.AuthConfigInput.model_validate(provider(h, mode="both")).model_dump(
+        include=set(s.AuthSettings.model_fields), mode="json")
+    legacy["institutional_bindings"][0]["issuer"] = legacy["issuer"]
+    with transaction(h.app.state.engine, write=True) as db:
+        db.add(m.AuthConfiguration(id=config.SINGLETON, data=legacy))
+    operator = h.client("operator")
+    body = active_provider(h, expected_revision=1, institutional_bindings=legacy["institutional_bindings"])
+    assert operator.put(PATH, json=body).json()["error"]["code"] == "PRIVILEGED_STEP_UP_REQUIRED"
+    value = s.AuthConfigInput.model_validate(body)
+    with pytest.raises(RuntimeError, match="existing institutional sign-in mode"):
+        recover_oidc(h.settings, h.seed["department_id"], value.model_copy(update={"mode": "password_only"}))
+    with pytest.raises(Problem) as frozen:
+        recover_oidc(replace(h.settings, privileged_writes_kill_switch=True), h.seed["department_id"], value)
+    assert frozen.value.code == "PRIVILEGED_WRITES_DISABLED"
+    recover_oidc(h.settings, h.seed["department_id"], value)
+    with transaction(h.app.state.engine) as db:
+        event = db.scalars(select(m.AuditEvent).where(m.AuditEvent.action == "auth.config.update")).one()
+        assert db.get(m.Identity, event.actor_id).disabled and event.reason == value.reason
+        assert config.current(db, h.settings).institutional_bindings == value.institutional_bindings
+    denied = h.assured_client().post(PATH + "/undo", json=payload(expected_revision=2))
+    assert denied.status_code == 409 and denied.json()["error"]["code"] == "OIDC_RECOVERY_REQUIRED"
+    assert operator.get(PATH).json()["revision"] == 2
+
+
+@pytest.mark.parametrize("state", ["pending", "disabled", "temporary", "future"])
+def test_operator_link_needs_a_live_permanent_sign_in(h, state):
+    client = h.client(developer(h))
+    identity_id = h.seed["identities"]["operator"]
+    with transaction(h.app.state.engine, write=True) as db:
+        grant = db.scalars(select(m.RoleBinding).where(m.RoleBinding.identity_id == identity_id)).one()
+        tomorrow = today(db, grant.department_id) + timedelta(days=1)
+        if state == "disabled":
+            db.get(m.Identity, identity_id).disabled = True
+        elif state == "pending":
+            db.add(m.Account(identity_id=identity_id, username="pending", email="pending@example.test"))
+        elif state == "temporary":
+            grant.ends_on = tomorrow
+        else:
+            grant.starts_on = tomorrow
+    result = client.put(PATH, json=active_provider(h))
+    expected = "AUTH_BINDING_INVALID" if state == "future" else "OIDC_RECOVERY_REQUIRED"
+    assert result.json()["error"]["code"] == expected
+    assert client.get(PATH).json()["revision"] == 0

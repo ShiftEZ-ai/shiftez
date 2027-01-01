@@ -65,7 +65,7 @@ def test_notes_are_written_published_and_read(browser, live_server, h):
 def test_a_rollout_offers_the_feature_and_the_organisation_turns_it_off(browser, live_server, h):
     grant_branding_editor(h)
     organisation = h.get('admin', '/api/me')['organisation']['name']
-    context, page = sign_in(browser, live_server, 'operator', viewport={'width': 1440, 'height': 900})
+    context, page = sign_in(browser, live_server, 'operator', assured=True, viewport={'width': 1440, 'height': 900})
     navigate(page, 'releases')
     page.get_by_role('button', name='Add feature', exact=True).click()
     dialog = page.get_by_role('dialog', name='Add a feature')

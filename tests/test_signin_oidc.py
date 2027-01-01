@@ -566,16 +566,15 @@ def test_userinfo_cannot_fill_in_authentication_evidence(provider):
 
 def test_operator_can_reauthenticate_with_a_signed_webauthn_claim(h, provider):
     from fastapi.testclient import TestClient
-    from packages.contracts.schemas import AuthSettings
+    from .test_signin_config import PATH, provider as configuration
 
     settings = provider.settings
     binding = {"identity_id": h.seed["identities"]["operator"], "issuer": settings.oidc_issuer,
                "subject": provider.claims["sub"]}
-    with transaction(h.app.state.engine, write=True) as db:
-        config = AuthSettings(mode="both", institutional_enabled=True, issuer=settings.oidc_issuer,
-                              client_id=settings.oidc_client_id, discovery_url=settings.oidc_discovery_url,
-                              allowed_hosts=["idp.test"], institutional_bindings=[binding])
-        db.add(m.AuthConfiguration(id="environment", data=config.model_dump(mode="json")))
+    body = configuration(h, mode="both", issuer=settings.oidc_issuer, client_id=settings.oidc_client_id,
+                         discovery_url=settings.oidc_discovery_url, institutional_bindings=[binding])
+    saved = h.client("operator").put(PATH, json=body)
+    assert saved.status_code == 200, saved.text
 
     def login(amr):
         start = client.get("/auth/start")

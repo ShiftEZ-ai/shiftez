@@ -21,13 +21,13 @@ ZONE = 'Etc/UTC'
 
 
 def week(day, ident, previous, revision=1):
-    return SimpleNamespace(id=ident, department_id=DEPARTMENT, status='draft',
+    return SimpleNamespace(id=ident, department_id=DEPARTMENT, status='draft', archived_at=None,
                            starts_on=date(2026, 10, day), ends_on=date(2026, 10, day + 7),
                            context_draft_id=previous, content_revision=revision,
                            last_end=None, issued_end=None, base_publication_id=None, replaces_publication_id=None)
 
 
-def third(monkeypatch, *, days=21, added=(), comparison='maximum', missing=False, published=False):
+def third(monkeypatch, *, days=21, added=(), comparison='maximum', missing=False, published=False, archived=None):
     dates = [4, 11, 18, *added]
     data = snapshot({'zone': ZONE, 'first': '2026-10-04', 'people': 1, 'duties': [[d - 4, 'day'] for d in dates],
                      'rules': [], 'leave': [], 'cover': {'day': [1, 1]}, 'placed': [[i, 0] for i in range(len(dates))]})
@@ -35,6 +35,8 @@ def third(monkeypatch, *, days=21, added=(), comparison='maximum', missing=False
         'ends_on': '2026-10-25', 'metric': 'duties', 'window_alignment': 'rolling', 'window_days': days,
         'comparison': comparison, 'amount': 3 if days == 21 else 2}, {'person_id': uid('p0')})]
     a, b, c = week(4, A, None, 1 + added.count(6)), week(11, B, A, 1 + added.count(16)), week(18, C, B)
+    if archived:
+        (a if archived == A else b).archived_at = datetime.fromisoformat('2026-10-01T00:00:00+00:00')
     data['workspace'].update(id=C, starts_on='2026-10-18', ends_on='2026-10-25', context_draft_id=B)
     for day, row in zip(dates, data['shifts'], strict=True):
         row['workspace_id'] = (A, B, C)[(day - 4) // 7]
@@ -52,10 +54,10 @@ def third(monkeypatch, *, days=21, added=(), comparison='maximum', missing=False
     data['quota_context'] = {'start': lo.isoformat(), 'end': hi.isoformat(), 'complete': True,
                              'publications': [{'workspace_id': A, 'publication_id': p.id, 'sequence': 1} for p in pubs]}
     snapshots._attach_draft_context(db, c, data, policies, True)
-    _, query = snapshots.external_schedule(db, c, [DEPARTMENT], lo, hi, ZONE, context_draft=data['context_draft'])
+    _, query = snapshots.external_schedule(db, c, [DEPARTMENT], lo, hi, ZONE, context_draft=data.get('context_draft'))
     # Exercise the actual query predicate, independent of the expected counts.
-    selected = _EvaluatorCompiler(m.Shift).process(query.whereclause)
-    data['shifts'] = own + [row for row in data['shifts'] if selected(m.Shift(
+    selected = _EvaluatorCompiler(m.Shift).process(query.whereclause) if pubs or data.get('context_draft') else None
+    data['shifts'] = own + [row for row in data['shifts'] if selected and selected(m.Shift(
         id=row['id'], workspace_id=row['workspace_id'], start=datetime.fromisoformat(row['start']),
         end=datetime.fromisoformat(row['end'])))]
     data['input_manifest'] = manifest(data)
@@ -108,6 +110,17 @@ def test_missing_required_history_is_unresolved_while_issued_work_counts(monkeyp
     assert check['quota_report']['complete'] and not check['valid']
     assert [r['actual'] for r in check['quota_report']['rows']] == [4]
     assert 'history' not in issued['context_draft']
+
+
+@pytest.mark.parametrize('archived,expected', [(A, [C, B]), (B, [C])])
+def test_archive_ends_planning_context_until_restored(monkeypatch, archived, expected):
+    inactive, _ = third(monkeypatch, archived=archived, added=(6,))
+    assert [row['workspace_id'] for row in inactive['shifts']] == expected
+    check = evaluate(inactive)
+    assert check['valid'] and check['quota_report']['complete']
+    restored, _ = third(monkeypatch, added=(6,))
+    assert restored['fingerprint'] != inactive['fingerprint']
+    assert 'QUOTA_ABOVE_MAXIMUM' in {f['code'] for f in evaluate(restored)['findings']}
 
 
 def test_pre_upgrade_frozen_proposals_cannot_be_resumed(monkeypatch):

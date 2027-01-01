@@ -123,9 +123,12 @@ def test_standalone_check_and_score_follow_only_drafts_in_the_quota_window(datab
     first, second, third = quota_weeks(h, days)
     balance = Balance(h, [third])
     before = h.snapshot(third)
-    check = evaluate(before)
-    assert check['valid'] and check['quota_report']['complete']
-    assert [row['actual'] for row in check['quota_report']['rows']] == ([3] if days == 21 else [1] * 7)
+    original = h.detail(third)['workspace']
+    assert original['validation_current'] is True
+    counts = [3] if days == 21 else [1] * 7
+    for check in (original['validation'], evaluate(before)):
+        assert check['valid'] and check['quota_report']['complete']
+        assert [row['actual'] for row in check['quota_report']['rows']] == counts
     assert before['context_draft']['id'] == second['id']
     with transaction(h.app.state.engine) as db:
         stamp = snapshots.preparation_stamp(db, db.get(m.Workspace, third['id']))
@@ -134,7 +137,13 @@ def test_standalone_check_and_score_follow_only_drafts_in_the_quota_window(datab
 
     assert balance.read(third) == ((200, False) if days == 21 else (304, True))
     after = h.snapshot(third)
-    assert h.detail(third)['current_fingerprint'] == after['fingerprint']
+    detail = h.detail(third)
+    assert detail['current_fingerprint'] == after['fingerprint']
+    assert detail['workspace']['validation_current'] is (days == 7)
+    with transaction(h.app.state.engine) as db:
+        stored = db.get(m.Workspace, third['id']).validation
+        assert stored['fingerprint'] == before['fingerprint']
+        assert [row['actual'] for row in stored['quota_report']['rows']] == counts
     if days == 7:
         assert before['fingerprint'] == after['fingerprint']
         assert not any(row['workspace_id'] == first['id'] for row in after['shifts'])
@@ -143,11 +152,47 @@ def test_standalone_check_and_score_follow_only_drafts_in_the_quota_window(datab
     with transaction(h.app.state.engine) as db:
         assert not snapshots.currency_match(stamp, snapshots.preparation_stamp(db, db.get(m.Workspace, third['id'])))
     assert ('2026-10-04', '2026-10-11') in after['quota_context']['planned_publication_intervals']
-    h.lifecycle(h.detail(third)['workspace'], 'validate')
-    saved = h.detail(third)['workspace']['validation']
+    h.lifecycle(detail['workspace'], 'validate')
+    refreshed = h.detail(third)['workspace']
+    assert refreshed['validation_current'] is True
+    saved = refreshed['validation']
     assert saved['quota_report']['complete'] and not saved['valid']
     assert [row['actual'] for row in saved['quota_report']['rows']] == [4]
     assert [f['code'] for f in saved['findings'] if f['severity'] == 'error'] == ['QUOTA_ABOVE_MAXIMUM']
+
+
+@pytest.mark.parametrize('database', DATABASES)
+@pytest.mark.parametrize('action', ['submit', 'approve', 'publish'])
+def test_restored_quota_context_blocks_official_transitions(database, request, action):
+    from packages.domain.validation import evaluate
+
+    h = request.getfixturevalue(database)
+    first, second, third = quota_weeks(h, 21)
+    add_session(h, first, '2026-10-06')
+    archived = h.lifecycle(second, 'archive')['workspace']
+    # An archived alternative and its earlier drafts are not official work.
+    inactive = h.snapshot(third)
+    assert 'context_draft' not in inactive
+    checked = evaluate(inactive)
+    assert checked['valid'] and checked['quota_report']['complete']
+    assert [row['actual'] for row in checked['quota_report']['rows']] == [1]
+    h.lifecycle(third, 'validate')
+    if action != 'submit':
+        third = h.lifecycle(third, 'submit')['workspace']
+    if action == 'publish':
+        third = h.lifecycle(third, 'approve', 'approver')['workspace']
+
+    h.lifecycle(archived, 'restore')
+    restored = h.snapshot(third)
+    assert restored['context_draft']['id'] == second['id']
+    check = evaluate(restored)
+    assert not check['valid'] and [r['actual'] for r in check['quota_report']['rows']] == [4]
+    assert 'QUOTA_ABOVE_MAXIMUM' in {f['code'] for f in check['findings']}
+    refused = h.lifecycle(third, action, 'approver' if action == 'approve' else 'coordinator', status=409)
+    assert refused['error']['code'] == 'CONTEXT_DRAFT_UNPUBLISHED'
+    assert h.detail(third)['workspace']['status'] == third['status']
+    with transaction(h.app.state.engine) as db:
+        assert db.query(m.Publication).filter_by(workspace_id=third['id']).count() == 0
 
 
 @pytest.mark.parametrize('database', DATABASES)

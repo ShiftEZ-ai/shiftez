@@ -1100,16 +1100,20 @@ def draft_policy_hint(workspace, *, current_mandatory=False):
 UNPUBLISHED_ROTA_STATES = ('draft', 'submitted', 'approved')
 
 
-def context_draft_clauses():
+def _shared_context_draft_clauses():
     from .services.workspace_access import shared_clause
 
     W = m.Workspace
-    return (W.status.in_(UNPUBLISHED_ROTA_STATES), W.archived_at.is_(None), shared_clause(),
+    return (W.status.in_(UNPUBLISHED_ROTA_STATES), shared_clause(),
             ~W.id.in_(select(m.PublicationChangeList.workspace_id).where(m.PublicationChangeList.workspace_id.is_not(None))))
 
 
+def context_draft_clauses():
+    return (*_shared_context_draft_clauses(), m.Workspace.archived_at.is_(None))
+
+
 def _context_sources(linked):
-    """Follow only shared, strictly earlier links. A publication ends the draft chain.
+    """Follow only shared, strictly earlier links. A publication or archive ends the draft chain.
 
     Every hop costs at least one local date. Allow the longest quota period and
     a final overnight duty. Never certify a truncated chain as complete.
@@ -1118,8 +1122,8 @@ def _context_sources(linked):
     from .services.workspace_access import shared_clause
 
     W = m.Workspace
-    columns = (W.id, W.department_id, W.starts_on, W.ends_on, W.content_revision, W.context_draft_id, W.status)
-    eligible = or_(and_(*context_draft_clauses()), and_(W.status.in_(('published', 'superseded')), shared_clause()))
+    columns = (W.id, W.department_id, W.starts_on, W.ends_on, W.content_revision, W.context_draft_id, W.status, W.archived_at)
+    eligible = or_(and_(*_shared_context_draft_clauses()), and_(W.status.in_(('published', 'superseded')), shared_clause()))
     # UNION visits a shared predecessor once per batch, even when every
     # draft in the chain is itself being checked.
     oldest = min(w.starts_on for w in linked) - timedelta(days=BLOCK_QUOTA_MAX_DAYS + MAX_DUTY_DURATION.days + 1)
@@ -1128,17 +1132,18 @@ def _context_sources(linked):
         eligible).cte('draft_history', recursive=True)
     c = chain.c
     chain = chain.union(select(*columns, literal(True)).join_from(chain, W, W.id == c.context_draft_id)
-        .where(c.status.in_(UNPUBLISHED_ROTA_STATES), W.department_id == c.department_id,
+        .where(c.status.in_(UNPUBLISHED_ROTA_STATES), c.archived_at.is_(None), W.department_id == c.department_id,
                W.ends_on <= c.starts_on, eligible, c.starts_on >= oldest))
     # An issued night can be shortened or moved entirely before the quota.
     # Either side can require pairing. Aggregate once per competing rota, even
     # when one publication spans several drafts in the batch.
     P, S, c = m.Publication, m.Shift, chain.c
+    ancestor = and_(c.ancestor, c.status.in_(UNPUBLISHED_ROTA_STATES), c.archived_at.is_(None))
     competing = (select(c.id, P.workspace_id).join_from(chain, P, and_(
         P.department_id == c.department_id, P.current.is_(True), P.starts_on < c.ends_on,
         func.coalesce(P.effective_until, P.ends_on) > c.starts_on))
-        .where(c.ancestor, c.status.in_(UNPUBLISHED_ROTA_STATES)).cte())
-    ids = select(c.id).where(c.ancestor).union(select(competing.c.workspace_id))
+        .where(ancestor).cte())
+    ids = select(c.id).where(ancestor).union(select(competing.c.workspace_id))
     latest = (select(S.workspace_id, func.max(S.end).label('last_end'))
               .where(S.workspace_id.in_(ids)).group_by(S.workspace_id).cte())
     issued = (select(competing.c.id, func.max(latest.c.last_end).label('issued_end'))
@@ -1164,8 +1169,10 @@ def context_draft_hints(db, workspaces, *, missing=None):
             source = sources.get(source_id)
             if source is None or source.department_id != w.department_id or source.ends_on > before:
                 break
-            if source.status not in UNPUBLISHED_ROTA_STATES:
-                source_id = None  # Counted through the official publication read.
+            if source.archived_at is not None or source.status not in UNPUBLISHED_ROTA_STATES:
+                # A known inactive plan is different from a missing or private
+                # source. Only work counted by the official publication read remains.
+                source_id = None
                 break
             draft = {'id': source.id, 'content_revision': source.content_revision,
                      'starts_on': source.starts_on.isoformat(), 'ends_on': source.ends_on.isoformat()}

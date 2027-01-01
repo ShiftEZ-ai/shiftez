@@ -48,6 +48,7 @@ from . import (
     wishes,
 )
 from .common import bump_inputs, expected, history, outbox, scoped, supersede_outbox
+from .duty_types import visible_changes
 from .leave_disclosure import leave_wording, with_leave_wording
 from .planning_preparation import command_id, command_time
 from .workspace_access import access_record
@@ -730,7 +731,7 @@ def review_payload(db, workspace, actor=None, *, projected_shifts=None, publicat
         before = issued_shifts if issued_shifts is not None else schedule.in_force_snapshot(db, publication)['shifts']
         after = (projected_shifts if projected_shifts is not None
                  else project_series_shifts(db, workspace, workspace_shifts(db, workspace.id)))
-        sessions = delta(before, after)
+        sessions = visible_changes(actor, delta(before, after))
         if projected_shifts is not None:
             # The full response decorates participants after projecting the review diff.
             sessions = copy.deepcopy(sessions)

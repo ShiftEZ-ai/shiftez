@@ -7,4 +7,4 @@ export {dutyStaffingReviews} from './duty_staffing.js';
 export {healthStrip,allLimits,levelBadge,limitPill,numbersEl,numbersBlock,perWords,whoShort,whereShort,whoWhen,plainLines,exceptionList,exceptionsEditor,ruleDetails,quotaAmount,overtimeCapFor,quotaPeriod,lineSessions,orderedLines} from './rule_view.js';
 export {replacedWords,replacesWords} from './replacing_rule.js';
 export {catalogueDiffNodes,retireConfirmation,restoreConfirmation} from './rule_versions.js';
-export {perPersonEditor,spreadFields} from './forms.js';
+export {perPersonEditor,spreadFields,pairedWindows} from './forms.js';

@@ -11166,7 +11166,8 @@ async function proposeLine(line:Row,change:(definition:Row)=>void,dates?:{starts
  *  new person). */
 /** `prefill`: a number to propose instead (Make it the department default, from a rota's change). */
 function ruleChangeForm(c:Context,policy:Row,at?:number,prefill?:number){
-  if(!rulesCode.now()){void rulesCode.later(()=>ruleChangeForm(c,policy,at,prefill));return;}
+  const code=rulesCode.now();
+  if(!code){void rulesCode.later(()=>ruleChangeForm(c,policy,at,prefill));return;}
   const d=policy.definition,rule=d.rule,quota=rule.kind==='block_quota',key=VALUE_KEY[rule.kind];
   const {dialog}=formDialog('Change '+labelOf(policy),'Proposed as a new version; once approved it replaces this one. Published rotas keep the rules they were approved under.',form=>{
     form.dataset.reviewTitle='Review & propose';
@@ -11175,8 +11176,19 @@ function ruleChangeForm(c:Context,policy:Row,at?:number,prefill?:number){
     const limits=quota?quotaLimits(rule):null;
     const spread=rule.kind==='spread_evenly'?spreadFields({...rule,maximum_gap:prefill??rule.maximum_gap},c):null;
     const value=key&&!quota&&!spread?field(VALUE_LABEL[rule.kind]||'Value','number',prefill??rule[key],{required:true,step:'any',min:rule.kind==='allocation_preference'?-100:0}):null;
-    const from=field('From','date',policy.starts_on,{required:true}),until=field('Until (included)','date',policy.ends_on||'',{required:quota});lastDayIncluded(until.input);
+    // The counting block can be shorter than the effective dates, including an open-ended policy.
+    const distinctBlock=quota&&(rule.starts_on!==policy.starts_on||rule.ends_on!==policy.ends_on);
+    const from=field('From','date',policy.starts_on,{required:true}),until=field('Until (included)','date',policy.ends_on||'',{required:quota&&!distinctBlock});lastDayIncluded(until.input);
+    const blockFrom=distinctBlock?field('Block starts','date',rule.starts_on,{required:true}):from;
+    const blockUntil=distinctBlock?field('Block ends (included)','date',rule.ends_on||'',{required:!rule.repeat}):until;
+    if(distinctBlock){lastDayIncluded(blockUntil.input);limits!.wrap.append(dateRange('Counting block',blockFrom,blockUntil));}
     const ruleNow=()=>spread?{...rule,...spread.read()}:limits?{...rule,...limits.read()}:value?{...rule,[key!]:Number(value.input.value)}:rule;
+    const pair=limits?code.pairedWindows(c,rule.paired_windows):null;
+    if(limits&&pair){
+      limits.wrap.append(pair.wrap);
+      const sync=()=>pair.sync(ruleNow(),d.severity,d.exception_allowed);
+      limits.wrap.addEventListener('input',sync);limits.wrap.addEventListener('change',sync);sync();
+    }
     const plain=LINE_KINDS.includes(rule.kind)&&plainLines(d);
     const lines=!LINE_KINDS.includes(rule.kind)?null:plain?exceptionsEditor(ruleNow,d.per_person||[],{people:peopleChoices(c),programmes:rows('programmes').map(p=>({value:p.id,label:labelOf(p)}))},name,zone(),!!d.listed_only)
       :perPersonEditor(c,rule.kind,d.per_person||[],{listed:!!d.listed_only,base:key?rule[key]:null,lineNumber:d.line_number,rule:ruleNow});
@@ -11196,7 +11208,12 @@ function ruleChangeForm(c:Context,policy:Row,at?:number,prefill?:number){
         if(spread)Object.assign(def.rule,spread.read());
         if(key&&value)def.rule[key]=Number(value.input.value);
         if(limits){Object.assign(def.rule,limits.read());if(def.rule.comparison==='target'){def.severity='advisory';def.exception_allowed=false;}}
-        if(quota){def.rule.starts_on=dateValue(from.input);def.rule.ends_on=dateValue(until.input);}
+        if(pair){
+          const selection=pair.read();
+          if(selection)def.rule.paired_windows=selection;
+          else delete def.rule.paired_windows;
+          def.rule.starts_on=dateValue(blockFrom.input);def.rule.ends_on=dateValue(blockUntil.input)||null;
+        }
         if(lines){def.per_person=next;def.listed_only='listed' in lines?lines.listed():!!d.listed_only;}
       },{starts_on:dateValue(from.input),ends_on:dateValue(until.input)||null});
     };

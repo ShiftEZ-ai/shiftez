@@ -121,6 +121,7 @@ export function limitPill(ls:Limits[]):string{
 const windowWords=(rule:Row)=>rule.window==='rolling'?runWords(Number(rule.window_days),false):rule.window==='day'?CALENDAR_DAY:'per week';
 /** A quota's period: "each week", "each month", "every 14 days", "in any 7 calendar days", "over the whole period". */
 export function quotaPeriod(rule:Row):string{
+  if(rule.paired_windows)return 'in the working window';
   const days=Number(rule.window_days);
   if(rule.window_alignment==='calendar_week')return 'each week';
   if(rule.window_alignment==='calendar_month')return 'each month';
@@ -334,6 +335,8 @@ export function ruleSentence(rule:Row,definition:Row|undefined,name:Name,short=f
         return !counted?q:rule.metric==='duties'?q.replace(/^(\S+) /,`$1 ${counted} `):q.replace(/ (each|every|in any|over|per) /,` of ${counted} $1 `);},
         // A maximum over calendar days says where its days begin.
         midnight=(rule.window_alignment??'rolling')!=='rolling'||!rule.window_days?'':Number(rule.window_days)>1?', counted from midnight':/hours$/.test(rule.metric)?`; ${NIGHT_ON_BOTH}`:'';
+      const pair=rule.paired_windows;
+      if(pair)return `${amount(rule.amount)} of ${name('date_sets',pair.date_set_id)} · an approved ${name('leave_types',pair.leave_type_id)} request covers the other.`;
       const aim=rule.target_amount!=null&&rule.comparison!=='target'?` · aim for ${rule.target_amount}`:'';
       const quotaUnit=QUOTA_UNITS[rule.metric]||rule.metric;
       const noQuota=`No ${!counted?quotaUnit:rule.metric==='duties'?`${counted} ${quotaUnit}`:`${quotaUnit} of ${counted}`} ${quotaPeriod(rule)}.`;

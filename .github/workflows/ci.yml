@@ -197,7 +197,27 @@ jobs:
         with:
           node-version: ${{ env.NODE_VERSION }}
 
+      - name: Identify the web build inputs
+        id: web_key
+        run: python -m scripts.ci_web_cache key
+
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: web_restore
+        with: &web_cache
+          key: ${{ steps.web_key.outputs.key }}
+          path: |
+            apps/web/dist
+            .run/web-build/modules
+            .run/web-client.sha256
+
+      - name: Validate the web cache
+        id: web_check
+        env:
+          EXACT_HIT: ${{ steps.web_restore.outputs.cache-hit }}
+        run: python -m scripts.ci_web_cache check
+
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: steps.web_check.outputs.reuse != 'true'
         with:
           path: ~/.npm
           key: npm-${{ runner.os }}-${{ hashFiles('package-lock.json') }}
@@ -205,11 +225,20 @@ jobs:
 
       # The build also fails on a new import cycle between the compiled modules. Static checks compares the contracts.
       - name: Build the web client
+        if: steps.web_check.outputs.reuse != 'true'
         run: &build_web |
           npm ci --ignore-scripts
           python scripts/build_web.py --skip-contracts
           python scripts/compiled_client.py stamp
           python scripts/compiled_client.py
+
+      - name: Verify the client before upload
+        run: |
+          python -m scripts.ci_web_cache seal
+
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.web_restore.outputs.cache-hit != 'true'
+        with: *web_cache
 
       # The one build that every shard of this run uses. The stamp in it names the exact sources it was built from.
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

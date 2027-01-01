@@ -2243,10 +2243,24 @@ def test_every_web_shard_uses_the_one_client_that_the_web_build_job_built():
     steps = jobs["web-build"]["steps"]
     # Nothing else runs here, because every shard waits for it. The build needs no Python package, so none is installed.
     assert [step.get("name") or step["uses"].partition("@")[0] for step in steps] == [
-        "actions/checkout", "actions/setup-python", "actions/setup-node", "actions/cache/restore",
-        "Build the web client", "actions/upload-artifact"]
-    assert not [step for step in steps if {"if", "continue-on-error"} & step.keys()]
-    checkout, python, node, npm_cache, build, upload = steps
+        "actions/checkout", "actions/setup-python", "actions/setup-node", "Identify the web build inputs",
+        "actions/cache/restore", "Validate the web cache", "actions/cache/restore", "Build the web client",
+        "Verify the client before upload", "actions/cache/save", "actions/upload-artifact"]
+    checkout, python, node, key, restore, check, npm_cache, build, verify, save, upload = steps
+    assert not [step for step in steps if "continue-on-error" in step]
+    assert [step for step in steps if "if" in step] == [npm_cache, build, save]
+    assert key["id"] == "web_key" and key["run"] == "python -m scripts.ci_web_cache key"
+    assert restore["id"] == "web_restore"
+    assert restore["with"] == save["with"] == {
+        "key": "${{ steps.web_key.outputs.key }}",
+        "path": f"apps/web/dist\n{COMPILED}\n.run/web-client.sha256\n",
+    }
+    assert check["id"] == "web_check" and check["run"] == "python -m scripts.ci_web_cache check"
+    assert check["env"] == {"EXACT_HIT": "${{ steps.web_restore.outputs.cache-hit }}"}
+    assert npm_cache["if"] == build["if"] == "steps.web_check.outputs.reuse != 'true'"
+    assert verify["run"].strip() == "python -m scripts.ci_web_cache seal"
+    assert save["if"] == ("github.event_name == 'push' && github.ref == 'refs/heads/main' "
+                          "&& steps.web_restore.outputs.cache-hit != 'true'")
     assert checkout["with"] == {"persist-credentials": False} and "cache" not in python["with"]
     assert "cache" not in node["with"]
     assert npm_cache["with"] == {

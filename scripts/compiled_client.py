@@ -18,7 +18,8 @@ CLIENT_MODULES_ENV = 'ROTA_CLIENT_MODULES'
 def source_key(root=ROOT):
     names = subprocess.check_output(['git', 'ls-files', '-z', '--cached', '--others', '--exclude-standard', '--',
         'apps/web', 'package.json', 'package-lock.json', 'requirements/ci-runtimes.json',
-        'scripts/build_web.py', 'scripts/bundle_web.mjs', 'scripts/preload_web.py', 'scripts/compiled_client.py', 'packages/web_assets.py'], cwd=root).decode().split('\0')
+        'scripts/build_web.py', 'scripts/bundle_web.mjs', 'scripts/css_lookup.mjs', 'scripts/check_web_import_cycles.py',
+        'scripts/ci_web_cache.py', '.npmrc', 'tsconfig.json', 'scripts/preload_web.py', 'scripts/compiled_client.py', 'packages/web_assets.py'], cwd=root).decode().split('\0')
     digest = hashlib.sha256()
     for name in sorted(set(names) - {''}):
         digest.update(name.encode() + b'\0' + (root / name).read_bytes() + b'\0')

@@ -164,6 +164,11 @@ AUDIT_ACTION_CATALOGUE = {
         'verb': 'started' if head == 'job' and action == 'create' else _VERBS[action.split('.')[-1]]}
     for head, (noun, plural, group, colour, actions) in _KINDS.items() for action in actions.split()
 }
+MONITOR_INCIDENT_ACTION = 'monitor_incident.record'
+AUDIT_ACTION_CATALOGUE[MONITOR_INCIDENT_ACTION] = {
+    'noun': 'monitor incident', 'plural': 'monitor incidents',
+    'group': 'system', 'colour': 'neutral', 'verb': _VERBS['record'],
+}
 AUDIT_ACTION_CATALOGUE['department.score_check_refused'] = {
     'noun': 'score-check enablement', 'plural': 'score-check enablement',
     'group': 'access', 'colour': 'err', 'verb': 'was refused',
@@ -196,8 +201,8 @@ NON_CHANGE_AUDIT_VERBS = frozenset({
     'signed in on', 'signed out on', 'read', 'read all', 'undid reading', 'previewed', 'tested', 'exported',
 })
 # Actions whose verb is shared with real state changes ('acknowledged' with rule.acknowledge; 'ended' with
-# membership.end) yet themselves record only a personal read acknowledgement or session revocation.
-_EXTRA_NON_CHANGE_AUDIT_ACTIONS = frozenset({'auth.session_revoke', 'notification.acknowledge'})
+# membership.end) yet themselves record only a personal read acknowledgement, session revocation or external observation.
+_EXTRA_NON_CHANGE_AUDIT_ACTIONS = frozenset({'auth.session_revoke', 'notification.acknowledge', MONITOR_INCIDENT_ACTION})
 NON_CHANGE_AUDIT_ACTIONS = tuple(sorted(
     {action for action, meta in AUDIT_ACTION_CATALOGUE.items() if meta['verb'] in NON_CHANGE_AUDIT_VERBS}
     | _EXTRA_NON_CHANGE_AUDIT_ACTIONS

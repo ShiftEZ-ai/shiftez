@@ -23,7 +23,7 @@ from apps.api.request_context import get_request_context
 from apps.api.data_crypto import configured_data_key
 from apps.api.errors import require
 from apps.api.serialization import bulk_result_rows, json_array_rows, json_value, record, records_many
-from packages.contracts.audit import (AUDIT_ACTION_CATALOGUE, AUDIT_GROUP_ACTIONS, ORGANISATION_AUDIT_GROUP,
+from packages.contracts.audit import (AUDIT_ACTION_CATALOGUE, AUDIT_GROUP_ACTIONS, MONITOR_INCIDENT_ACTION, ORGANISATION_AUDIT_GROUP,
                                       SYSTEM_ROLE_GRANT_LABELS, audit_summary)
 from packages.contracts import schemas as s
 from packages.domain.time import aware
@@ -240,15 +240,16 @@ def _owns_revoked_session(identity_id):
 def authentication_read_scope(actor):
     """An operator without an admin or auditor role reads only its own account activity. Support access reads no billing:
     not which plan was chosen or ended, no billing details, not that a payment arrived, and not that a plan's limit refused a change."""
+    e = m.AuditEvent
+    # Apply the incident reader's permission to the audit page, its actor picker and exports alike.
+    scope = true() if actor.permits(*s.PERMISSIONS['system.operations']) else e.action != MONITOR_INCIDENT_ACTION
     if actor.support_grant_id is not None:
-        e = m.AuditEvent
         said = [func.coalesce(value, '') for value in (e.detail['command_kind'].as_string(), e.detail['item_kinds'].as_string(),
                                                         e.detail['error_code'].as_string())]
-        return and_(~e.action.startswith('billing.', autoescape=True), ~e.action.startswith('organisation.payment.', autoescape=True),
+        return and_(scope, ~e.action.startswith('billing.', autoescape=True), ~e.action.startswith('organisation.payment.', autoescape=True),
                     ~said[0].startswith('billing.', autoescape=True),
                     ~said[1].contains('"billing.', autoescape=True), ~said[2].startswith('PLAN_', autoescape=True))
     if actor.permits('operator') and not actor.permits('admin', 'auditor'):
-        e = m.AuditEvent
         # Session events name their session's owner; a first sign-in's actor is the person signing in.
         owner = func.coalesce(e.detail['identity_id'].as_string(), e.actor_id)
         auth_actions = (*SESSION_EVENT_REASONS, 'account.first_sign_in')
@@ -261,8 +262,8 @@ def authentication_read_scope(actor):
                                            'account.password_change', 'account.reset_link',
                                            'account.end_other_sessions', 'account.end_sessions')),
                           e.actor_id == actor.identity_id)
-        return and_(session_scope, account_scope)
-    return true()
+        return and_(scope, session_scope, account_scope)
+    return scope
 
 
 def without_overtime_withdrawal(overtime):

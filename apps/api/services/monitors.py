@@ -7,12 +7,17 @@ import os
 from pathlib import Path
 import secrets
 import stat
+from types import SimpleNamespace
+
 from sqlalchemy import select
 from apps.api import models as m
 from apps.api.auth import ORGANISATION_PAUSED, ORGANISATION_PAUSED_MESSAGE, digest, require_permission
 from apps.api.errors import Problem, require
 from apps.api.serialization import json_value
 from packages.contracts import schemas as s
+from packages.contracts.audit import MONITOR_INCIDENT_ACTION
+from scripts.system_command import maintenance_identity
+from .audit_log import record_event
 
 
 def integration(db, actor):
@@ -29,9 +34,10 @@ def change_token(db, actor, data, correlation_id):
         row = m.MonitorIntegration(department_id=actor.department_id)
         db.add(row)
     row.token_hash = digest(token) if token else None
-    db.add(m.AuditEvent(department_id=actor.department_id, actor_id=actor.identity_id,
-                       action="monitor.token_changed", target_id=actor.department_id, reason=data.reason,
-                       detail={"configured": bool(token)}, correlation_id=correlation_id))
+    record_event(db, actor, "monitor.token_changed", target_type="monitor_integration",
+                 target_id=actor.department_id, correlation_id=correlation_id,
+                 reason="Monitor token rotated" if token else "Monitor token disabled",
+                 detail={"configured": bool(token)})
     return {"configured": bool(token), "token": token}
 
 
@@ -39,15 +45,18 @@ def authenticate(db, authorization):
     require(bool(authorization), "MONITOR_TOKEN_REQUIRED", "A monitor token is required", 401)
     scheme, _, token = authorization.partition(" ")
     candidate = digest(token)
-    row = db.scalar(select(m.MonitorIntegration).where(m.MonitorIntegration.token_hash == candidate))
+    row = db.execute(
+        select(m.MonitorIntegration.token_hash, m.MonitorIntegration.department_id,
+               m.Department.organisation_id, m.Organisation.paused_at)
+        .select_from(m.MonitorIntegration).join(m.Department).join(m.Organisation)
+        .where(m.MonitorIntegration.token_hash == candidate)
+    ).one_or_none()
     # Compare fixed-size digests even for unknown tokens.
     matches = secrets.compare_digest(candidate, row.token_hash if row else "0" * 64)
     require(scheme.lower() == "bearer" and bool(token) and matches and row is not None,
             "MONITOR_TOKEN_INVALID", "The monitor token is invalid", 403)
-    paused = db.scalar(select(m.Organisation.paused_at).join(
-        m.Department, m.Department.organisation_id == m.Organisation.id).where(m.Department.id == row.department_id))
-    require(paused is None, ORGANISATION_PAUSED, ORGANISATION_PAUSED_MESSAGE, 403)
-    return row.department_id
+    require(row.paused_at is None, ORGANISATION_PAUSED, ORGANISATION_PAUSED_MESSAGE, 403)
+    return row.department_id, row.organisation_id
 
 
 def parse_payload(raw):
@@ -74,14 +83,22 @@ def parse_payload(raw):
     return payload, source, state, hashlib.sha256(key.encode()).hexdigest()
 
 
-def receive(db, department_id, parsed):
+def receive(db, department_id, organisation_id, parsed):
     payload, source, state, key = parsed
     row = db.scalar(select(m.MonitorIncident).where(m.MonitorIncident.department_id == department_id,
                                                   m.MonitorIncident.event_key == key))
     if row is not None:
         require(row.raw_payload == payload, "MONITOR_EVENT_CONFLICT", "This event ID already has different evidence", 409)
         return {"accepted": True, "duplicate": True}
-    db.add(m.MonitorIncident(department_id=department_id, source=source, state=state, raw_payload=payload, event_key=key))
+    # The credential belongs to the department, not to the person who last rotated it.
+    identity = maintenance_identity(db, m, select)
+    require(identity.disabled and identity.person_id is None and identity.password_hash is None,
+            "MONITOR_ACTOR_UNAVAILABLE", "Monitor incident recording is unavailable", 503)
+    actor = SimpleNamespace(identity_id=identity.id, department_id=department_id, organisation_id=organisation_id)
+    incident = m.MonitorIncident(id=m.uid(), department_id=department_id, source=source, state=state,
+                                 raw_payload=payload, event_key=key)
+    db.add(incident)
+    record_event(db, actor, MONITOR_INCIDENT_ACTION, target_id=incident.id, reason="External monitor incident received")
     return {"accepted": True, "duplicate": False}
 
 

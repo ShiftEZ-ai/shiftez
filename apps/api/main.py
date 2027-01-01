@@ -98,6 +98,8 @@ from . import metrics
 ROOT = Path(__file__).resolve().parents[2]
 AUDIT_EXPORT_MAX = 50_000  # rows per decision-history CSV
 AUDIT_EXPORT_BATCH = 1_000  # rows read per short decision-history CSV transaction
+MONITOR_EVENTS = "/api/system/monitor-events"
+MONITOR_INTEGRATION = "/api/system/monitor-integration"
 log = logging.getLogger("rota.api")
 INTERNAL_ERROR_MESSAGE = "Something went wrong. Quote the reference if you contact support."
 # Institutional sign-in cannot work until an administrator changes its settings.
@@ -154,7 +156,7 @@ class BodyLimitMiddleware:
                 maximum = s.SCORE_CHECK_LIMITS["upload_body_bytes"]
             elif path == "/api/bulk/leave-file":
                 maximum = s.SCORE_CHECK_LIMITS["file_bytes"] + 64 * 1024
-            elif path == "/api/system/monitor-events":
+            elif path == MONITOR_EVENTS:
                 maximum = s.MONITOR_LIMITS["body_bytes"]
         try:
             declared = int(headers.get(b"content-length", b"0"))
@@ -378,7 +380,11 @@ def create_app(settings: Settings | None = None, engine=None):
     async def guard(request: Request, call_next):
         correlation = secrets.token_hex(12)
         request.state.correlation_id = correlation
-        request_context_token = set_request_context(request_context_from_request(request, correlation))
+        # Monitor clients can echo credentials or provider messages in free-form headers.
+        monitor_write = (request.method, request.url.path.rstrip("/")) in {
+            ("POST", MONITOR_EVENTS), ("PUT", MONITOR_INTEGRATION)}
+        request_context_token = set_request_context(request_context_from_request(
+            request, correlation, traceparent_only=monitor_write))
         refresh_correlation = request.headers.get("x-refresh-correlation-id", "")[:128]
         if refresh_correlation and not re.fullmatch(r"[A-Za-z0-9._:-]+", refresh_correlation):
             refresh_correlation = ""
@@ -406,7 +412,7 @@ def create_app(settings: Settings | None = None, engine=None):
         # Read-only previews must not write session activity or renew cookies.
         foreground = foreground and path not in {
             '/api/series/preview', '/api/series/{series_id}/preview', '/api/planner/continuation-preview'}
-        outside_notice = request.method == "POST" and (request.url.path.rstrip("/") == "/api/system/monitor-events"
+        outside_notice = request.method == "POST" and (request.url.path.rstrip("/") == MONITOR_EVENTS
                                                        or request.url.path.startswith("/api/billing/notices/"))
         origin = request.headers.get("origin")
         if bearer_endpoint:
@@ -6095,12 +6101,12 @@ def create_app(settings: Settings | None = None, engine=None):
             return service_operations.observe(db, actor, engine.dialect.name, settings.environment, offset, state, kind, q,
                                               collection_filter=collection_filter)
 
-    @app.get("/api/system/monitor-integration", response_model=s.MonitorIntegrationStatus)
+    @app.get(MONITOR_INTEGRATION, response_model=s.MonitorIntegrationStatus)
     def monitor_integration(request: Request):
         with transaction(engine) as db:
             return monitors.integration(db, actor_for(request, db))
 
-    @app.put("/api/system/monitor-integration", response_model=s.MonitorTokenResult, response_model_exclude_none=True)
+    @app.put(MONITOR_INTEGRATION, response_model=s.MonitorTokenResult, response_model_exclude_none=True)
     def change_monitor_integration(data: s.MonitorTokenInput, request: Request):
         request.state.database.write_intent = True
         enforce(engine, "commands", [session_identity(engine, request.cookies.get(cookie_name))],
@@ -6111,7 +6117,7 @@ def create_app(settings: Settings | None = None, engine=None):
             return monitors.change_token(db, actor_for(request, db, write=True), data, request.state.correlation_id)
         return retry_write(engine, change)
 
-    @app.post("/api/system/monitor-events", response_model=s.MonitorEventReceipt)
+    @app.post(MONITOR_EVENTS, response_model=s.MonitorEventReceipt)
     async def receive_monitor_event(request: Request):
         request.state.database.write_intent = True
         raw = await request.body()
@@ -6119,19 +6125,19 @@ def create_app(settings: Settings | None = None, engine=None):
         def receive():
             enforce(engine, "monitor-address", [peer_key(request)], 600, 60, "Too many monitor requests; wait a minute and try again")
             with transaction(engine) as db:
-                department_id = monitors.authenticate(db, request.headers.get("authorization"))
+                department_id, _ = monitors.authenticate(db, request.headers.get("authorization"))
             enforce(engine, "monitor-events", [department_id], settings.monitor_events_per_minute, 60,
                     "Too many monitor events; wait a minute and try again")
             parsed = monitors.parse_payload(raw)
 
             def store(db):
                 # Reauthenticate under the write lock so rotation/revocation cannot race incident storage.
-                department = monitors.authenticate(db, request.headers.get("authorization"))
-                return monitors.receive(db, department, parsed)
+                department, organisation = monitors.authenticate(db, request.headers.get("authorization"))
+                return monitors.receive(db, department, organisation, parsed)
             return retry_write(engine, store)
         return await run_in_threadpool(receive)
 
-    @app.get("/api/system/monitor-events", response_model=s.MonitorEventList)
+    @app.get(MONITOR_EVENTS, response_model=s.MonitorEventList)
     def monitor_events(request: Request, offset: int = Query(0, ge=0, le=1_000_000)):
         with transaction(engine) as db:
             return monitors.incidents(db, actor_for(request, db), offset)

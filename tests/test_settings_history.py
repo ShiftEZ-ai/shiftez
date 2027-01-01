@@ -610,14 +610,17 @@ def restorable_saves(h, section, values, moments, lag=None):
     """Saves of page display or of scoring, one a value, with the version each made in the same instant, or its `lag` before.
     Written straight into the immutable tables, because only there the clock is ours. Returns the version ids, oldest first."""
     from apps.api.services.common import record
-    model, kind = {'display': (m.DisplaySettingsVersion, 'department_display'),
+    model, kind = {'names': (m.DisplaySettingsVersion, 'department_display'),
+                   'display': (m.DisplaySettingsVersion, 'department_display'),
                    'auto_schedule': (m.ScoreSettingsVersion, 'department_settings')}[section]
     ids = []
     with transaction(h.app.state.engine, write=True) as db:
         department = db.get(m.Department, h.seed['department_id'])
         common = {'department_id': department.id, 'actor_id': h.seed['identities']['admin'], 'reason': REASON}
         for n, (value, at) in enumerate(zip(values, moments, strict=True)):
-            if section == 'display':
+            if section == 'names':
+                definition = department.display_settings = {**(department.display_settings or {}), 'names_default': value}
+            elif section == 'display':
                 definition = department.display_settings = {**(department.display_settings or {}), 'whereabouts': {'area_share': value, 'max_areas': 2}}
             else:
                 options = s.GenerationOptions().model_dump(mode='json')
@@ -636,6 +639,8 @@ def restorable_saves(h, section, values, moments, lag=None):
 
 def in_force(h, section):
     department, _ = me(h)
+    if section == 'names':
+        return department['display_settings']['names_default']
     return (department['display_settings']['whereabouts']['area_share'] if section == 'display'
             else department['generation_defaults']['scoring']['weights']['fairness'])
 
@@ -1296,6 +1301,50 @@ def latest_offers(h, section):
     below = h.get('admin', f"{PATH}?section={section}&cursor={on_from({0: top['id']})}")['entries'][0]
     assert below['id'] == top['id']
     return [top.get('undo'), below.get('undo')]
+
+
+@pytest.mark.parametrize('section', ['names', 'display', 'auto_schedule'])
+@pytest.mark.parametrize('minutes,delays', [
+    pytest.param([0, 0, 0, 0], [0, 0, 0, 0], id='equal'),
+    pytest.param([0, 2, 3, 1], [0, 0, 0, 1], id='back-between'),
+    pytest.param([0, 1, 2, 3], [0, 0, 0, -2], id='back-inside'),
+    pytest.param([0, 1, 2, 3], [0, 2, 0, 0], id='older-record-near-latest'),
+    pytest.param([0, 1, 2, 3], [0, 0, 0, 0], id='ordinary'),
+])
+def test_only_the_latest_repeated_change_has_undo_on_its_own_page(on_each, section, minutes, delays):
+    """The same B -> A twice. The swaps save puts the latest change on page two of the combined history."""
+    h, start = on_each, datetime(2026, 1, 5, 9, tzinfo=UTC)
+    b, a = ('full', 'short') if section == 'names' else (20, 21)
+    ids = restorable_saves(h, section, [b, a, b, a], [start + timedelta(minutes=n) for n in minutes],
+                           lag=[timedelta(minutes=n) for n in delays])
+    save(h, swap_open_offer_cap=20)
+    first = h.get('admin', f'{PATH}?limit=1')
+    assert 'swap_open_offer_cap' in said(first['entries'][0]) and first['next_cursor']
+    page = h.get('admin', f"{PATH}?limit=1&cursor={first['next_cursor']}")
+    latest, = page['entries']
+    assert {change['section'] for change in latest['changes']} == {section}
+    undo = latest.get('undo')
+    assert undo and undo['latest'] and undo['payload']['version_id'] == ids[2]
+    assert latest_offers(h, section) == [undo, undo]
+    following = h.get('admin', f"{PATH}?limit=1&cursor={page['next_cursor']}")
+    middle, = following['entries']
+    older, = h.get('admin', f"{PATH}?limit=1&cursor={following['next_cursor']}")['entries']
+    assert said(older) == said(latest)
+    restore = middle['undo']
+    assert not restore['latest'] and restore['payload']['version_id'] in (ids[0], ids[2])
+    assert 'undo' not in older and 'no_restore' not in older
+    redo(h, 'admin', undo)
+    assert in_force(h, section) == b
+
+
+def test_a_unique_score_change_keeps_undo_below_a_full_batch_of_swaps(on_each, monkeypatch):
+    h = on_each
+    ids = restorable_saves(h, 'auto_schedule', [20, 21], clock_set_back(2))
+    monkeypatch.setattr(settings_history, 'BATCH', 3)
+    for cap in (11, 12, 13, 14):
+        save(h, swap_open_offer_cap=cap)
+    for undo in latest_offers(h, 'auto_schedule'):
+        assert undo and undo['latest'] and undo['payload']['version_id'] == ids[0]
 
 
 @pytest.mark.parametrize('section', ['display', 'auto_schedule'])

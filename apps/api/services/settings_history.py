@@ -383,7 +383,7 @@ class _Versions:
             held.append(row)
         return held, len(self.top) < BATCH
 
-    def way_back(self, was, part, version, first):
+    def way_back(self, was, part, version, first, *, save=None):
         """What a save offers: (the version it made, whether it is the latest change, to be taken back), or None. `was` and
         `part` are what it found and left behind, `first` whether the newest save of all was read. No version: not found.
 
@@ -395,14 +395,38 @@ class _Versions:
             return version if part is not None else None, False
         if self.settled or was == part:
             return None
-        held, complete = self.lately
-        if not (first or version and version.id in {row.id for row in held}):
-            return None if complete or version is None else (version, False)
         self.settled = True
+        held, complete = self.lately
+        if not first:
+            if version is None:
+                return None
+            # A version row identifies itself. A department snapshot can match several versions of the same
+            # settings, so only the department's save order can tell whether a later change was skipped.
+            if (save is None or not complete) and version.id not in {row.id for row in held}:
+                return None if complete else (version, False)
+            if save is not None and held and not self._unchanged_since(save):
+                return None
         brought = held[-1] if complete and held else None if complete else version
         if brought and was is not None and self._before(brought) == was:
             return brought, True
         return None if complete and version else (version, False)
+
+    def _unchanged_since(self, save):
+        """Check the skipped saves of the one kind that can change this part. At most one indexed window per
+        store per cursor page. If it cannot cover the gap, do not guess which repeated change to undo."""
+        h = m.DefinitionHistory
+        newer = self.db.scalars(select(h.snapshot[SNAPSHOT_KEY[self.model]]).where(
+            h.department_id == save.department_id, h.kind == save.kind, h.object_id == save.object_id,
+            h.object_revision > save.object_revision).order_by(h.object_revision.desc()).limit(BATCH)).all()
+        if not all(self.part(value) == self.now for value in newer):
+            return False
+        if len(newer) < BATCH:
+            return True
+        # Many unrelated saves (such as swaps) can share the same kind. A complete version history can
+        # still prove the change unique, even when the skipped snapshots would not fit in one window.
+        held, _ = self.lately
+        return self.latest.revision == len(self.top) and all(
+            self.part(row.definition) != self.now for row, _ in self.top[len(held):])
 
     def _before(self, version):
         """What the version before this one holds; None where there is none, or it is not valid today."""
@@ -501,7 +525,7 @@ def _department(db, actor, sections, start, *, probe=_ABSENT):
 
     def back(kind, before, row, version, kept, expected_revision):
         was, part = (kept.part(side.get(SNAPSHOT_KEY[kept.model])) for side in (before, row.snapshot))
-        if (offer := kept.way_back(was, part, version, start is None)) is None:
+        if (offer := kept.way_back(was, part, version, start is None, save=row)) is None:
             return {}
         return {'undo': _restore(kind, *offer, expected_revision, target_id=current_department().id)} if offer[0] else {'no_restore': True}
 

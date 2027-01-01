@@ -135,7 +135,7 @@ def test_every_registered_get_has_a_public_contract_or_requires_sign_in(h, tmp_p
         | PUBLIC_MANIFESTS
         | {
             '/sw.js', '/health/live', '/health/ready', '/health/service',
-            '/auth/callback',
+            '/auth/callback', '/api/signup/policy',
         }
     ) <= registered
 
@@ -162,6 +162,11 @@ def test_every_registered_get_has_a_public_contract_or_requires_sign_in(h, tmp_p
             elif template in contracts:
                 assert response.status_code == 200 and set(response.json()) == set(contracts[template].model_fields), template
                 contracts[template].model_validate(response.json())
+            elif template == '/api/signup/policy':
+                assert response.status_code == 200, template
+                value = response.json()
+                assert value == {'available': False}, template
+                s.OrganisationSignupPolicy.model_validate(value, strict=True)
             elif template in public_documents:
                 assert response.status_code == 200 and response.json() == public_documents[template], template
             elif template in PUBLIC_MANIFESTS:

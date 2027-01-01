@@ -442,7 +442,7 @@ def _overlapping_duties(shifts):
 
 
 def eligible_trainee_pair(data, shift, definition, trainee, intervals, staff, presence, *,
-                          active=1, overtime_choices=None, math=None):
+                          coverage_cache, active=1, overtime_choices=None, math=None):
     """Return the supported part of a link or opportunity, or None if it is impossible."""
     from .validation import booked_duty, can_supervise_rank, coverage_eligible, qualified_supervisor
 
@@ -453,21 +453,29 @@ def eligible_trainee_pair(data, shift, definition, trainee, intervals, staff, pr
             and can_supervise_rank(data, shift, supervisor, pid, a, b) for a, b in intervals):
         return None
 
-    def covers(person, duty):
-        return all(coverage_eligible(data, duty, definition, person, a, b) for a, b in intervals)
+    def covers(person, seat):
+        # The other end of the pair cannot change this person's coverage. Cache
+        # only within one evaluation, keeping split intervals and modes distinct.
+        for a, b in intervals:
+            key = shift['id'], person, bool(seat.get('overtime')), a, b
+            if key not in coverage_cache:
+                coverage_cache[key] = coverage_eligible(data, booked_duty(shift, seat), definition, person, a, b)
+            if not coverage_cache[key]:
+                return False
+        return True
 
     conditions = [active]
     for seat in (trainee, staff):
         person = seat['person_id']
         overtime = overtime_choices.get((shift['id'], person)) if overtime_choices else None
         if overtime is None:
-            if not covers(person, booked_duty(shift, seat)):
+            if not covers(person, seat):
                 return None
             continue
         # A solver seat's initial flag is only a placeholder. Each person's selected
         # mode must work throughout the same intervals, including split attendance.
-        regular = covers(person, booked_duty(shift, {'overtime': False}))
-        extra = covers(person, booked_duty(shift, {'overtime': True}))
+        regular = covers(person, {'overtime': False})
+        extra = covers(person, {'overtime': True})
         if not regular and not extra:
             return None
         if regular != extra and not (extra and active is overtime):
@@ -616,6 +624,7 @@ def trainee_place_opportunities(data, shifts, rules, lines, choices=None, partic
                         # Attendance can be constant while the solver replaces the link.
                         # Translation retains the old holder only when no pair was chosen.
                         required[pid].append((holder, 1 - paired_any.get(pid, 0)))
+        coverage_cache = {}
         for supervisor in people:
             staff = participants[sid, supervisor]
             presence = presence_intervals(staff)
@@ -629,8 +638,9 @@ def trainee_place_opportunities(data, shifts, rules, lines, choices=None, partic
                     continue
                 supported = []
                 for trainee, intervals, active in variants:
-                    credit = eligible_trainee_pair(data, shift, definition, trainee, intervals, staff, presence,
-                                                   active=active, overtime_choices=overtime_choices, math=math)
+                    credit = eligible_trainee_pair(
+                        data, shift, definition, trainee, intervals, staff, presence, coverage_cache=coverage_cache,
+                        active=active, overtime_choices=overtime_choices, math=math)
                     if credit is not None:
                         supported.append(credit)
                 if not supported:

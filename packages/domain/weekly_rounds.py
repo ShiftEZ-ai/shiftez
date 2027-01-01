@@ -299,10 +299,15 @@ def _prove(snapshot, observed, check, opportunities, deadline):
         return 'unverified', prepared['status']
     model = prepared['model']
     booked = {(s['id'], p['person_id']): p for s in snapshot['shifts'] for p in s['participants']}
+    baseline = model.clone()
     for field, variables in (('team_lead', prepared['lead_vars']), ('overtime', prepared['overtime_choices'])):
         for key, flag in variables.items():
+            control.check()
+            observed_flag = bool(booked.get(key, {}).get(field))
+            baseline.add(flag == int(observed_flag))
             if key in booked:
-                model.add(flag == int(bool(booked[key].get(field))))
+                # Preserve a retained seat's attributes without forcing the seat to stay.
+                model.add(flag == (prepared['choices'][key] if observed_flag else 0))
             elif field == 'team_lead':
                 model.add(flag == 0)
     # Compare against the actual attendance and named links. Minimise the
@@ -312,7 +317,6 @@ def _prove(snapshot, observed, check, opportunities, deadline):
     solver = cp_model.CpSolver()
     solver.parameters.num_search_workers = 1
     domains = prepared['diagnostic_domains']
-    baseline = model.clone()
     for key, choice in prepared['choices'].items():
         control.check()
         baseline.add(choice == int(key in booked))

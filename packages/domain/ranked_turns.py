@@ -598,6 +598,12 @@ def _prove(snapshot, check, deadline):
     seen = observed(snapshot, ranked_goals(snapshot), snapshot['shifts'], eligible)
     if unknown_history(seen['totals']):
         return 'unverified', 'unknown_history', eligible, {}
+    # Kept duties count as constants. Every counted turn on an editable duty must
+    # be representable on the baseline, even when no other candidate remains.
+    for (_, partner), sid, pid, _ in seen['placements']:
+        if sid in prepared['editable'] and ((sid, pid) not in prepared['choices']
+                or partner is not None and (sid, pid, partner) not in prepared['pairings']):
+            return 'unverified', 'changed_links', eligible, {}
     constants = dict(prepared['ranked_constants'])
     ranked = [n for n, (name, _) in enumerate(tiers) if name.startswith('ranked_')]
     if not ranked:

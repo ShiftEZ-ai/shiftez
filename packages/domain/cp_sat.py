@@ -1885,6 +1885,15 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
                     can_stay = False
                     if not can_place_anew:
                         continue
+                editable_offer = can_place_anew and (wildcard_overtime or pid in overtime_audience)
+                ordinary_role = editable_offer and allocation_overtime_allowed(
+                    data, shift, pid, participant={**participant, 'team_lead': False})
+                needs_lead = (editable_offer and not ordinary_role and (may_lead or was_lead)
+                              and allocation_overtime_allowed(data, shift, pid, participant={**participant, 'team_lead': True}))
+                # Ranked opportunities are counted from the registered seats and links,
+                # before solving. Never register an impossible seat just to force it off.
+                if not (can_stay or ordinary_role or needs_lead or (not extra_cover and qualified_modes[False])):
+                    continue
                 x = model.new_bool_var(f'{sid}:{pid}')
                 score_math.domains[x.index] = (0, 1)
                 decisions.add((sid, pid))
@@ -1894,6 +1903,7 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
                     model.add_hint(x, 1)
             else:
                 participant, x = {**original[pid]}, model.new_constant(1)
+                ordinary_role = needs_lead = False
                 score_math.domains[x.index] = (1, 1)
                 was_lead = bool(participant.get('team_lead'))
                 may_lead, can_promote = lead_options(data, shift, participant, lead, is_editable_shift)
@@ -1915,11 +1925,6 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
             if fixed:
                 kept_participants[sid].append(participant)
             editable_candidate = is_editable_shift and not fixed
-            editable_offer = editable_candidate and can_place_anew and (wildcard_overtime or pid in overtime_audience)
-            ordinary_role = editable_offer and allocation_overtime_allowed(
-                data, shift, pid, participant={**participant, 'team_lead': False})
-            needs_lead = (editable_offer and not ordinary_role and (may_lead or was_lead)
-                          and allocation_overtime_allowed(data, shift, pid, participant={**participant, 'team_lead': True}))
             part_start = a if participant['start'] == shift['start'] else aware(participant['start'])
             part_end = b if participant['end'] == shift['end'] else aware(participant['end'])
             if editable_candidate and can_stay:
@@ -2031,8 +2036,6 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
                     else:
                         model.add(choice == 0)
             else:
-                if not fixed and not qualified_modes[bool(participant.get('overtime'))]:
-                    model.add(x == 0)
                 by_person[pid].append((shift, participant, part_start, part_end, x))
             by_shift[sid].append(pid)
 
@@ -3773,13 +3776,17 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
         # A retained breach can survive generation. Keep the pairing constraints
         # intact, but do not count ineligible links in the weekly matching.
         credit_pairs = trainee_place_pairs(data, place_shifts, place_pairs, editable)
+        coverage_cache = {}
+        trainee_spans = {}
         for key, pair in list(credit_pairs.items()):
             control.check()
             sid, pid, supervisor = key
             duty, trainee = place_shifts[sid], participants[sid, pid]
+            if (sid, pid) not in trainee_spans:
+                trainee_spans[sid, pid] = trainee_intervals(data, duty, trainee)
             credit = eligible_trainee_pair(
-                data, duty, effective_definitions[sid], trainee, trainee_intervals(data, duty, trainee),
-                participants[sid, supervisor], presence(sid, supervisor), active=pair,
+                data, duty, effective_definitions[sid], trainee, trainee_spans[sid, pid],
+                participants[sid, supervisor], presence(sid, supervisor), coverage_cache=coverage_cache, active=pair,
                 overtime_choices=overtime_choices, math=score_math)
             if credit is None:
                 del credit_pairs[key]
@@ -4071,7 +4078,7 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
             placement_model['round_scores'] = rounds
             placement_model['round_cell_counts'] = round_cell_counts
         if _ranked_check:
-            placement_model.update(objective_tiers=[(name, terms) for name, terms, _ in tier_list],
+            placement_model.update(editable=editable, objective_tiers=[(name, terms) for name, terms, _ in tier_list],
                                    ranked_holds=ranked_holds, ranked_constants=ranked_constants,
                                    round_pools=round_pools,
                                    ranked_eligible=ranked_eligible, coverage_deficits=sorted(coverage_deficits))

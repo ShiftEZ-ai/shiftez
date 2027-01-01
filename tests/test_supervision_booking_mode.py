@@ -52,6 +52,16 @@ def rota(modes=('regular', 'regular'), overtime=(False, False), *, fixed=(True, 
     return data
 
 
+def peer_of(data, person):
+    peer = uid('peer-' + person)
+    data['people'][peer] = {**data['people'][person], 'id': peer}
+    for table in ('memberships', 'eligibilities', 'grants'):
+        for row in list(data[table]):
+            if row['person_id'] == person:
+                data[table].append({**row, 'id': uid('peer-' + row['id']), 'person_id': peer})
+    return peer
+
+
 def credits(data):
     [duty] = data['shifts']
     rules = allocation_order_rules(active_rules(data))
@@ -147,10 +157,7 @@ def test_ranked_turn_proof_retains_eligible_booked_mode(mode, overtime, locked):
 
     data = rota(('regular', mode), (False, overtime), fixed=(True, False))
     data['shifts'][0]['locked'] = locked
-    peer = uid('peer')
-    data['people'][peer] = {**data['people'][TRAINEE], 'id': peer}
-    for table in ('memberships', 'eligibilities'):
-        data[table].append({**data[table][1], 'id': uid(table), 'person_id': peer})
+    peer = peer_of(data, TRAINEE)
     data['policies'][0] = ranked_rule(data, SUPERVISOR, [[TRAINEE, peer]])
     checked = validation.evaluate(data)
     ranked = checked['ranked_turns']
@@ -194,3 +201,109 @@ def test_new_overtime_pair_survives_generation_scoring_and_apply(keep, side, str
     assert score.progress_score(result['summary']['score_saved']) == saved
     live = [u['best_score'] for u in updates if u.get('stage') == 'improving' and u.get('best_score')]
     assert live and live[-1] == saved
+
+
+@pytest.mark.parametrize('offer', ['none', 'volunteer_required', 'open'])
+@pytest.mark.parametrize('generate', [False, True])
+def test_ranked_peer_needs_an_authorised_mode(offer, generate):
+    from tests.test_ranked_turns_solver import ranked_rule
+
+    data = rota(fixed=(True, False))
+    peer = peer_of(data, TRAINEE)
+    data['eligibilities'][-1]['duty_mode'] = 'overtime'
+    data['policies'][0] = ranked_rule(data, SUPERVISOR, [[TRAINEE, peer]])
+    if offer == 'none':
+        data['policies'].pop()
+    elif offer == 'volunteer_required':
+        data['policies'][1]['definition']['rule']['volunteer_required'] = True
+    if generate:
+        result = cp_sat.generate(data, 5, workers=1, deterministic=True)
+        assert (result['status'], result['solver_status']) == ('candidate_feasible', 'OPTIMAL')
+        checked = result['validation']
+    else:
+        checked = validation.evaluate(data)
+    ranked = checked['ranked_turns']
+    assert checked['valid'] and (ranked['decision'], ranked['reason']) == ('proven', 'OPTIMAL')
+    turns = {row['person_id']: row['turns'] for row in ranked['rows']}
+    assert turns == ({TRAINEE: 1, peer: 0} if offer == 'open' else {TRAINEE: 1})
+
+
+@pytest.mark.parametrize('fixed', [False, True])
+def test_kept_overtime_trainee_does_not_need_a_new_offer(fixed):
+    from tests.test_ranked_turns_solver import ranked_rule
+
+    data = rota(('regular', 'overtime'), (False, True), fixed=(True, fixed))
+    if not fixed:
+        seat = next(p for p in data['shifts'][0]['participants'] if p['person_id'] == TRAINEE)
+        seat['override_reason'] = 'Existing manual booking'
+    peer = peer_of(data, TRAINEE)
+    data['policies'] = [ranked_rule(data, SUPERVISOR, [[TRAINEE, peer]])]
+    result = cp_sat.generate(data, 5, workers=1, deterministic=True)
+    assert (result['status'], result['solver_status']) == ('candidate_feasible', 'OPTIMAL')
+    assert not result['additions'] and not result['removals']
+    for checked in (validation.evaluate(data), result['validation']):
+        ranked = checked['ranked_turns']
+        assert checked['valid'] and (ranked['decision'], ranked['reason']) == ('proven', 'OPTIMAL')
+        assert [(row['person_id'], row['turns']) for row in ranked['rows']] == [(TRAINEE, 1)]
+
+
+def test_missing_booked_turn_cannot_be_proven_as_no_choices():
+    from tests.test_ranked_turns_solver import ranked_rule
+
+    data = rota(('regular', 'overtime'), (False, True), fixed=(True, False))
+    data['policies'] = [ranked_rule(data, SUPERVISOR, [[TRAINEE]])]
+    checked = validation.evaluate(data)
+    ranked = checked['ranked_turns']
+    assert not checked['valid']
+    assert (ranked['decision'], ranked['reason']) == ('unverified', 'changed_links')
+
+
+def parallel_duties():
+    data = rota()
+    other, flexible = peer_of(data, SUPERVISOR), peer_of(data, TRAINEE)
+    data['eligibilities'][-1]['duty_mode'] = 'overtime'
+    lines = data['policies'][0]['definition']['rule']['lines']
+    lines.pop()
+    lines[0]['who']['conditions'][0]['values'].append(flexible)
+    [busy] = data['shifts']
+    for definition in (data['types'][uid('day')]['definition'], busy['type_snapshot']['definition']):
+        definition['supervision']['trainees_per_supervisor'] = 2
+        definition['requirements'][0].update(minimum=1, maximum=3)
+    room = uid('room')
+    data['locations'][room] = {**data['locations'][busy['location_id']], 'id': room}
+    seats = {p['person_id']: p for p in busy['participants']}
+    free = {**deepcopy(busy), 'id': uid('free'), 'location_id': room,
+            'participants': [{**seats[SUPERVISOR], 'id': uid('other'), 'person_id': other}]}
+    data['shifts'].append(free)
+    data['focus_ids'].append(free['id'])
+    busy['type_snapshot']['definition']['requirements'][0].update(minimum=2, target=3)
+    seat = {**seats[TRAINEE], 'id': uid('flexible'), 'person_id': flexible, 'overtime': True, 'fixed': False}
+    return data, seat
+
+
+@pytest.mark.parametrize('fixed,minimum,decision', [(False, 2, 'avoidable'), (True, 2, 'proven'), (False, 3, 'proven')])
+def test_weekly_overtime_can_move_without_worsening_minima(fixed, minimum, decision):
+    data, seat = parallel_duties()
+    busy, _ = data['shifts']
+    busy['type_snapshot']['definition']['requirements'][0].update(minimum=minimum)
+    busy['participants'].append({**seat, 'fixed': fixed})
+    checked = validation.evaluate(data)
+    report = checked['weekly_rounds']
+    assert (report['decision'], report['reason']) == (decision, 'OPTIMAL')
+    assert checked['valid'] == (decision == 'proven')
+
+
+def test_weekly_selection_refuses_avoidable_overtime_split():
+    from packages.domain.proposal_reconciliation import reconcile
+
+    data, seat = parallel_duties()
+    busy, free = data['shifts']
+    proposal = {'additions': [{'shift_id': busy['id'], 'participant': seat}], 'removals': []}
+    plan = reconcile(data, data, proposal, [0], [], subset_search_percent=20)
+    assert (plan['status'], plan['addition_indexes']) == ('unresolved', [])
+    assert plan['rejected_rounds']['decision'] == 'avoidable'
+    seat['supervisor_person_id'] = free['participants'][0]['person_id']
+    proposal['additions'][0]['shift_id'] = free['id']
+    plan = reconcile(data, data, proposal, [0], [], subset_search_percent=20)
+    assert (plan['status'], plan['addition_indexes']) == ('ready', [0])
+    assert plan['validation']['weekly_rounds']['decision'] == 'proven'

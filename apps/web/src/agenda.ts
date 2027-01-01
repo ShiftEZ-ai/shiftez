@@ -121,8 +121,15 @@ export const upcomingPaths=(person:string,today=departmentToday())=>[[0,14],[14,
 export async function upcoming(ctx:Context,limit:number,readCalendar:(path:string)=>Promise<DutyCalendar>,withdrawLink?:()=>void):Promise<Upcoming>{
   const me=ctx.me.person_id!,now=Date.now(),today=departmentToday(),zone=ctx.me.organisation?.timezone||departmentTimeZone();
   const [soonPath,...laterPaths]=upcomingPaths(me,today);
+  let linkRevision:Pick<DutyCalendar,'input_revision'|'availability_revision'>|undefined;
   const read=async(path:string):Promise<{all:Row[];future:Row[];pairs:Record<string,string>}>=>{
     const data=await readCalendar(path);
+    // Each window is checked separately. A newer revision can invalidate even an earlier empty window.
+    if(withdrawLink){
+      const {input_revision,availability_revision}=data;
+      linkRevision??={input_revision,availability_revision};
+      if(input_revision!==linkRevision.input_revision||availability_revision!==linkRevision.availability_revision)withdrawLink();
+    }
     const own=data.events.filter(e=>e.kind==='duty'&&e.person_id===me&&!e.cancelled);
     return {all:own,future:own.filter(e=>Date.parse(e.end)>now),pairs:data.pair_names||{}};
   };

@@ -477,7 +477,10 @@ def test_my_duties_link_waits_only_for_the_needed_windows_and_retires_on_refusal
     const fail = status => new api.ApiError('DENIED','',status);
     async function open(first=[]) {
       const reads = [], visits = [];
-      const read = path => new Promise((ok, reject) => reads.push({path, send:(...events)=>ok({events}), reject}));
+      const read = path => new Promise((ok, reject) => {
+        const reply = (versions,...events) => ok({events,input_revision:1,availability_revision:1,...versions});
+        reads.push({path, send:(...events)=>reply({},...events), reply, reject});
+      });
       const nextDuty = async withdraw => {
         const [next] = (await upcoming(ctx, 1, read, withdraw)).duties;
         return next && {label:next.start, go:()=>visits.push(next.id)};
@@ -520,7 +523,8 @@ def test_my_duties_link_waits_only_for_the_needed_windows_and_retires_on_refusal
       await tick();
       assert.equal(gap.link()?.textContent,dropped ? undefined : iso(52));
     }
-    for (const stop of [r=>r.reject(fail(401)), r=>r.reject(fail(403)), ()=>api.leavePage(), ()=>api.clearSessionState()]) {
+    for (const stop of [r=>r.reject(fail(401)), r=>r.reject(fail(403)), ()=>api.leavePage(), ()=>api.clearSessionState(),
+                        r=>r.reply({input_revision:2}), r=>r.reply({availability_revision:2})]) {
       for (const early of [true,false]) {
         const view = await open();
         if (early) { stop(view.reads[3]); await tick(); }

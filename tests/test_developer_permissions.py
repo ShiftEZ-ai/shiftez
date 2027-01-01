@@ -29,6 +29,7 @@ def test_permission_contract_and_generated_values_are_identical():
     system_permissions = {
         "calendar.read": (*s.TEAM_READER_ROLES, "staff"),
         "schedule.read": (*s.TEAM_READER_ROLES, "staff", "credentialer"),
+        "request.withdraw": ("staff", "approver", "coordinator", "programme_lead"),
         "requests.read": (*s.TEAM_READER_ROLES, "staff", "credentialer"),
         "job.cancel": ("coordinator", "approver", "operator"),
         "schedule.read_team": ("admin", "coordinator", "approver", "programme_lead", "auditor"),

@@ -381,6 +381,18 @@ def test_weekly_unavailability_follows_display_wording(h, mode):
 
 
 @BOTH
+def test_lead_with_audit_reads_notes_only_inside_their_programme(h):
+    from .test_leave_types import request_leave
+
+    lead(h, roles=['auditor'])
+    trainee = request_leave(h, private_reason=NOTE)['record']
+    other = request_leave(h, role='coordinator', person_id=h.seed['people'][2])['record']
+    for rows in (h.get('lead', '/api/requests')['requests'], h.get('lead', '/api/requests/all')['items'],
+                 [h.get('lead', '/api/requests/all?id=' + r['id'])['item'] for r in (trainee, other)]):
+        assert {r['id']: r.get('private_reason') for r in rows} == {trainee['id']: NOTE, other['id']: None}
+
+
+@BOTH
 def test_a_programme_lead_decides_leave_requests_with_the_kind_and_the_note(h):
     from .test_leave_balances import configure
     from .test_leave_types import request_leave

@@ -266,8 +266,8 @@ PERMISSIONS: dict[str, tuple[RoleName, ...]] = {
     ), ('programme_lead',)),
     'catalogue.department': ('admin', 'coordinator'),
     'catalogue.programmes': ('admin', 'coordinator', 'programme_lead'),
-    'request.withdraw': DEPARTMENT_MEMBER_ROLES,
 }
+PERMISSIONS['request.withdraw'] = ('staff', *PERMISSIONS['request.decide'])
 PERMISSIONS['planning_group.update'] = PERMISSIONS['planning.configure']
 PERMISSIONS['planning_group.rollback'] = PERMISSIONS['planning.configure']
 PERMISSIONS['programme_membership.withdraw'] = PERMISSIONS['catalogue.programmes']

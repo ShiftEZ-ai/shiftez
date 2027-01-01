@@ -65,6 +65,24 @@ def test_operator_has_no_requests_list(h):
     h.get("operator", "/api/requests/all", status=403)
 
 
+@pytest.mark.parametrize("role", ["credentialer", "auditor"])
+@pytest.mark.parametrize("approved", [False, True])
+def test_read_only_subject_cannot_withdraw_leave_without_a_writer_role(both, role, approved):
+    h = both
+    person = h.seed["people"][0]
+    identity(h, "reader", [role], person)
+    identity(h, "writer", [role, "staff"], person)
+    row = leave(h)
+    if approved:
+        row = h.command("approver", "request.decide", {"decision": "approve", "reason": "Covered"},
+                        row["id"], row["revision"])["record"]
+        for who, allowed in (("reader", False), ("writer", True)):
+            assert everything(h, who, id=row["id"])["item"]["can_withdraw_approved_leave"] is allowed
+    args = ("request.decide", {"decision": "withdraw", "reason": "Plans changed"}, row["id"], row["revision"])
+    assert h.command("reader", *args, status=403)["error"]["code"] == "FORBIDDEN"
+    assert h.command("writer", *args)["record"]["status"] == "withdrawn"
+
+
 def test_linked_credentialer_reads_only_own_requests(both):
     h = both
     person, other = h.seed["people"][:2]

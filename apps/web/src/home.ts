@@ -1203,7 +1203,7 @@ function myRequests(ctx:Context,waiting:Row[],shown:number){
       el('span',{class:'home-aside home-links'},el('span',{class:'home-waiting'},waiting.length===shown&&shown>=5?'5+ waiting':`${waiting.length} waiting`),link('All',()=>ctx.navigate('requests'),{'aria-label':'All my requests'}))),
     el('ul',{class:'home-request-list'},...waiting.slice(0,3).map(r=>el('li',{},needText(ownRequestTitle(r,ctx),requestWhen(r,zone),{cls:'muted'}),r.stage==='accepted'?statusBadge('waiting',requestStageWord({...r,stage:'waiting'})):statusBadge(r.stage,requestStageWord(r,ctx)),
       // A "Can't make it" waiting for cover is withdrawn here too (B6).
-      isAbsenceReport(r)?withdrawReport(r,()=>void ctx.refresh(),zone):null))));
+      ctx.permits('request.withdraw')&&isAbsenceReport(r)?withdrawReport(r,()=>void ctx.refresh(),zone):null))));
 }
 
 function recentChanges(events:Row[],hooks:HomeHooks,zone:string,ctx:Context){

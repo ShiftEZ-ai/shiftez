@@ -374,9 +374,17 @@ def require_offer_capacity(db, department_id, proposer_id):
             "SWAP_LIMIT", "Close existing invitations before opening more", 409)
 
 
+def reads_consent(actor, row):
+    """For both SQL search and loaded rows, an unclaimed offer has no second participant."""
+    if can_read_private_time(actor):
+        return True
+    if not actor.person_id:
+        return False
+    return (row.proposer_person_id == actor.person_id) | (row.recipient_person_id == actor.person_id)
+
+
 def public_offer(actor, row):
-    return (row.open_offer and not actor.permits("coordinator", "approver")
-            and actor.person_id not in {row.proposer_person_id, row.recipient_person_id})
+    return row.open_offer and not reads_consent(actor, row)
 
 
 def unclaimed_open():
@@ -539,16 +547,15 @@ def events_for(db, actor, row, thread=False):
     if public_offer(actor, row):
         return []
     reviewer = actor.permits("coordinator", "approver")
-    involved = lambda item: reviewer or actor.person_id in {item.proposer_person_id, item.recipient_person_id}
     rows, at = {}, row
     while at is not None:
-        if involved(at):
+        if reads_consent(actor, at):
             rows[at.id] = at
         at = db.get(m.SwapRequest, at.reopened_from_id) if thread and at.reopened_from_id else None
     events = db.scalars(select(m.SwapEvent).where(m.SwapEvent.swap_id.in_(rows))
                        .order_by(m.SwapEvent.created_at, m.SwapEvent.seq))
     result = [record(event) for event in events if event.action != "reopened" or not rows[event.swap_id].reopened_from_id
-              or involved(db.get(m.SwapRequest, rows[event.swap_id].reopened_from_id))]
+              or reads_consent(actor, db.get(m.SwapRequest, rows[event.swap_id].reopened_from_id))]
     for event in result:
         if event["action"] == "ended":
             event["reason"] = reason_for(event["reason"], event["detail"], actor.person_id, reviewer)

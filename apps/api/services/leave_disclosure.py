@@ -340,7 +340,7 @@ def bulk_overlap_labels(db, actor, body):
     return body
 
 
-def leave_wording(department, actor, row, name=None, *, own=None):
+def leave_wording(department, actor, row, name=None, *, own=None, category_only=False):
     """Serialize one leave or absence reason for this reader.
 
     ``leave_reason_display`` is the one disclosure policy.  A person's own leave keeps its historical type-only
@@ -350,6 +350,8 @@ def leave_wording(department, actor, row, name=None, *, own=None):
     is_report = row.kind == 'absence_report' or getattr(row, 'absence_report', False)
     mode = leave_display_mode(department, actor, row.person_id, own=own, absence_report=is_report)
     if is_report:
+        if category_only and mode == 'details':
+            mode = 'type'
         if mode == 'none':
             return {'label': ABSENCE_REPORT_LABEL} if getattr(row, 'absence_report', False) else {}
         details = (row.details or {}) if row.kind == 'absence_report' else {

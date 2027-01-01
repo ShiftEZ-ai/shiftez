@@ -808,7 +808,7 @@ function actions(ctx:Context,r:Row,hooks:RequestHooks,contextual=false):{buttons
   if(r.source==='scheduling_fact'&&r.kind==='protected_time'&&['active','retired'].includes(r.status)&&r.calendar_entry_id&&ctx.permits(CAPABILITY.APPROVER))
     buttons.push(button('Manage protection',()=>calendarProtectionPanel(ctx,ctx.catalogues.programme_calendar_entries?.find(e=>e.id===r.calendar_entry_id)||{id:r.calendar_entry_id,name:r.calendar_entry_name} as Row),'secondary small'));
   if(r.source==='swap'){const s=swapActions(ctx,r);buttons.push(...s.buttons);menu.push(...s.menu);}
-  const editableWish=r.source==='wish'&&r.stage==='open'&&!r.locked&&(coordinator||r.person_id===ctx.me.person_id);
+  const editableWish=r.source==='wish'&&r.stage==='open'&&!r.locked&&ctx.permits('wish.withdraw')&&(coordinator||r.person_id===ctx.me.person_id);
   if(r.source==='wish'&&r.stage==='open'&&rotaWish(ctx,r))menu.push({label:ROTA_WISH,icon:'calendar',form:true,run:()=>void wishesCode.load().then(m=>m.wishForRota(ctx,r,ctx.refresh))});
   if(editableWish){
     buttons.push(button('Change',async()=>{const {wishData,wishFields}=await wishesCode.load(),data=await wishData(r.first_day,r.person_id);
@@ -816,10 +816,11 @@ function actions(ctx:Context,r:Row,hooks:RequestHooks,contextual=false):{buttons
     menu.push({label:'Withdraw wish',icon:'close',danger:true,run:async()=>{await command('wish.withdraw',{reason:'Withdrawn'},r.id,r.revision);notify('Wish withdrawn. Its points are free again.');await ctx.refresh();}});
   }
   // Their own "Can't make it" waiting for cover: Withdraw is one press on the row (the coordinator is told), with Undo.
-  if(r.source==='request'&&r.stage==='waiting'&&r.created_by===ctx.me.identity_id&&REQUEST_FORM_KINDS.some(kind=>kind.value===r.kind))
+  const canWithdraw=ctx.permits('request.withdraw');
+  if(canCreateRequest(ctx)&&r.source==='request'&&r.stage==='waiting'&&r.created_by===ctx.me.identity_id&&REQUEST_FORM_KINDS.some(kind=>kind.value===r.kind))
     buttons.push(formButton('Change request',async()=>{const {availabilityFields}=await leaveForms.load();formDialog('Change request','',form=>availabilityFields(ctx,form,true,{edit:r}),'Save changes');},'ghost small'));
-  if(isAbsenceReport(r)&&r.stage==='waiting'&&mine(ctx,r))buttons.push(withdrawReport(r,()=>void ctx.refresh(),contextual?zone:undefined));
-  else if(r.source==='request'&&(r.stage==='waiting'||r.stage==='approved'&&(isOvertime(r)||r.can_withdraw_approved_leave===true))
+  if(canWithdraw&&isAbsenceReport(r)&&r.stage==='waiting'&&mine(ctx,r))buttons.push(withdrawReport(r,()=>void ctx.refresh(),contextual?zone:undefined));
+  else if(canWithdraw&&r.source==='request'&&(r.stage==='waiting'||r.stage==='approved'&&(isOvertime(r)||r.can_withdraw_approved_leave===true))
       &&(r.created_by===ctx.me.identity_id||ownRequest(ctx,r))){
     const overtime=isOvertime(r),label=overtime?'Withdraw offer':'Withdraw request';
     const explanation=`${title(r)} · ${when(r,zone)}. ${overtime?`${r.person_id===ctx.me.person_id?'You':fullName(r.person_id,r.person_name)||'They'} will no longer be offered overtime on these days.`:r.stage==='approved'?'The approved leave is withdrawn.':'It will no longer wait for a decision.'}`;
@@ -834,7 +835,7 @@ function actions(ctx:Context,r:Row,hooks:RequestHooks,contextual=false):{buttons
   if(r.source==='availability'&&r.stage==='approved'&&ctx.permits(...(editRoles('availability')||[])))menu.push({label:'Change leave record',icon:'edit',run:()=>availabilityEditForm(ctx,r,ctx.refresh)});
   if(record&&coordinator)menu.push({label:'Retract leave record',icon:'close',danger:true,run:()=>confirmAction('Retract leave record','A correction: the original stays in the history. Coverage is checked again.',
     async reason=>{await command('availability.retract',{reason},record.id,record.revision);notify('Record retracted.');await ctx.refresh();},'Retract',undefined,true)});
-  if(r.source==='pattern'&&['waiting','approved'].includes(r.stage)&&(coordinator||r.person_id===ctx.me.person_id))menu.push({label:'End this pattern',icon:'close',danger:true,run:()=>confirmAction('End weekly availability','From now on these times are no longer blocked.',
+  if(r.source==='pattern'&&ctx.permits('availability_pattern.end')&&['waiting','approved'].includes(r.stage)&&(coordinator||r.person_id===ctx.me.person_id))menu.push({label:'End this pattern',icon:'close',danger:true,run:()=>confirmAction('End weekly availability','From now on these times are no longer blocked.',
     async reason=>{await command('availability_pattern.end',{reason},r.id,r.revision);notify('Weekly availability ended.');await ctx.refresh();},'End pattern',undefined,true)});
   const first=(r.schedule_impact?.duties||r.impact||[])[0];
   if(first)menu.push({label:'Show in Schedule',icon:'calendar',run:()=>hooks.showDay(first.day,r.person_id)});

@@ -128,6 +128,12 @@ def test_open_offers_are_filtered_and_sorted_before_paging_without_private_searc
         assert [page["items"][0]["id"] for page in pages] == [item["id"] for item in full]
         assert [page["has_more"] for page in pages] == [True, False]
         assert all(page["total"] == 2 and page["counts"]["stages"]["reply"] == 2 for page in pages)
+    for row in rows:
+        audited = read(h, "auditor", id=row["id"])
+        assert audited["history"] == [] and "reason" not in audited["item"]
+    for role, expected in (("auditor", 0), ("staff", 1), ("approver", 2)):
+        matched = read(h, role, q="Participant-only shared reason")
+        assert matched["total"] == sum(matched["counts"]["stages"].values()) == expected
     hidden = read(h, q="Participant-only shared reason")
     assert hidden["items"] == [] and hidden["total"] == sum(hidden["counts"]["stages"].values()) == 0
     assert hidden["counts"]["to_decide"] == 2

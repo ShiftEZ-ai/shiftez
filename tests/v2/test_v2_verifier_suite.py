@@ -26,7 +26,7 @@ ROUTES = {
     "/home": ("Home", None),
     "/schedule": ("Schedule", None),
     "/people": ("People", None),
-    "/requests": ("Requests", "request.withdraw"),
+    "/requests": ("Requests", "requests.read"),
     "/rules": ("Rules", "rules.read"),
     "/inbox": ("Inbox", None),
     "/releases": ("new", None),

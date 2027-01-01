@@ -196,6 +196,13 @@ def test_swap_search_finds_both_participants_and_visible_note(both):
     assignment = h.get("coordinator", "/api/publications/" + publication)["snapshot"]["shifts"][0]["participants"][0]["id"]
     swap = h.command("staff", "swap.offer", {"publication_id": publication, "assignment_id": assignment,
                      "recipient_person_id": other, "expires_at": "2026-10-03T18:00:00+00:00", "reason": "Swap needle"})["swap"]
+    identity(h, "linked_audit", ["auditor"], outsider)
+    for role in ("auditor", "linked_audit"):
+        detail = read(h, role, id=swap["id"])
+        assert "Swap needle" not in str(detail) and not detail["history"]
+        assert read(h, role, q="Swap proposer")["total"] == 1
+        hidden = read(h, role, q="Swap needle", person_ids=me)
+        assert hidden["total"] == sum(hidden["counts"]["stages"].values()) == 0
     for role in ("coordinator", "staff", "staff_two"):
         for query in ("Swap needle", "Swap proposer", "Swap recipient"):
             result = read(h, role, q=query)

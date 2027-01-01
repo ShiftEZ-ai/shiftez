@@ -5,7 +5,7 @@ import secrets
 from packages.contracts import schemas as s
 from sqlalchemy import and_, delete, insert, or_, select, update
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.orm import defer
+from sqlalchemy.orm import defer, load_only
 from uuid import uuid4
 from apps.api import input_changes, live, models as m
 from apps.api.auth import digest, require_role
@@ -806,20 +806,37 @@ def continue_generation(db, actor, command, settings):
     return {'job': job_record(job), 'preparation_expired': expired}
 
 
+def _require_cancel_authority(db, actor, job):
+    from .generation_sequence import KIND as SEQUENCE_KIND
+    from .planning_groups import guard_job_control
+    require(job.kind != SEQUENCE_KIND, 'NOT_FOUND', 'Record not found', 404)
+    if job.kind == "feasibility" and (actor.permits("approver") or job.requested_by == actor.identity_id):
+        scoped(db, m.Workspace, job.workspace_id, actor)
+        return
+    require_role(actor, "coordinator", "operator")
+    guard_job_control(db, actor, job)
+
+
+def authorize_cancellations(db, actor, ids):
+    """Legacy replies may omit the kind. Check all cancellations against current, visible jobs in one read."""
+    require_role(actor, *s.PERMISSIONS["job.cancel"])
+    require(ids and all(ids), "FORBIDDEN", "This historical cancellation is unverified", 403)
+    J, W = m.Job, m.Workspace
+    # Hold the access versions in the identity map for the same scoped checks used by Stop.
+    rows = db.execute(select(J.id, J.kind, J.requested_by, J.workspace_id, W).join(W, W.id == J.workspace_id)
+        .options(load_only(W.id, W.department_id, W.created_by, W.access_version_id, W.base_publication_id,
+                           W.archived_at, W.status, W.starts_on, W.ends_on))
+        .where(J.department_id == actor.department_id, W.department_id == actor.department_id, J.id.in_(ids))).all()
+    require(len(rows) == len(ids), "NOT_FOUND", "Record not found", 404)
+    for job in rows:
+        _require_cancel_authority(db, actor, job)
+
+
 def cancel_job(db, actor, command):
     require_role(actor, *s.PERMISSIONS["job.cancel"])
     value = s.JobCancelInput.model_validate(command.payload)
     job = scoped(db, m.Job, command.target_id, actor)
-    from .generation_sequence import KIND as SEQUENCE_KIND
-    require(job.kind != SEQUENCE_KIND, 'NOT_FOUND', 'Record not found', 404)
-    from .planning_groups import guard_job_control
-    # Match the visibility check used at creation, including private drafts.
-    if job.kind == "feasibility" and (actor.permits("approver") or job.requested_by == actor.identity_id):
-        from .workspace_access import require_visible
-        require_visible(db, actor, scoped(db, m.Workspace, job.workspace_id, actor))
-    else:
-        require_role(actor, "coordinator", "operator")
-        guard_job_control(db, actor, job)
+    _require_cancel_authority(db, actor, job)
     # Every cancellation takes the Job row lock before inspecting state. Generation jobs use the row-first command
     # path, while swap-audience and other jobs enter the shared writer queue first, preserving one lock order.
     db.refresh(job, with_for_update=True)

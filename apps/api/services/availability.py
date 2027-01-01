@@ -22,7 +22,7 @@ from .audit_log import (ABSENCE_WITHDRAWAL_REASON, AMBIGUOUS_DECISION_REASON, RE
                         SHARED_DECISION_STATES, shared_decision_narratives, withdrawal_wording, without_overtime_withdrawal)
 from .leave_disclosure import leave_display_mode, leave_wording
 from . import collection_filters
-from apps.api.services.common import neutral_rota_name
+from apps.api.services.common import neutral_rota_names
 from .conditional_reads import revision_etag
 
 UPDATE_FIELDS = ('kind', 'start', 'end', 'leave_type_id')
@@ -1648,7 +1648,8 @@ def _impact(db, actor, items, *, horizon=...):
     rows = db.execute(duties_query).all()
     closing_shift_ids = {sid for *_, sid, closes in rows if closes is True}
     inactive_ids = inactive_series_shift_ids(db, closing_shift_ids) if closing_shift_ids else set()
-    duties = [(p, aware(a), aware(b), name, pub, aid, wid, neutral_rota_name(rota), status)
+    names = neutral_rota_names(db, {row[7]: row[8] for row in rows})
+    duties = [(p, aware(a), aware(b), name, pub, aid, wid, names[wid], status)
               for p, a, b, name, pub, until, aid, wid, rota, status, sid, _ in rows
               if sid not in inactive_ids and (not until or aware(a) < local_midnight(until, zone))]
     duties_by_person = {}

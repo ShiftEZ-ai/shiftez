@@ -115,9 +115,17 @@ def test_who_leaves_is_drawn_before_who_joins(browser, live_server, h, size):
             call(h, names)
             restart_app(page)
             navigate(page, 'schedule?approve=' + sent['workspace']['id'])
-            measure(page, f'{kind} - approver', page.get_by_role('region', name='What changes').last, {
-                'one leaves': [first, '→', third], 'another leaves': [second, '→', third], 'swap, one duty': [first, '→', second],
-                'swap, the other': [second, '→', first], 'move': ['pen place', '→', second]})
+            changes = page.get_by_role('region', name='What changes').last
+            # Monday's absence note repeats the first name after the arrow, so a search
+            # across duties can mistake that row for Wednesday's half of the swap.
+            for day, lines in {
+                'Mon 5 Oct': {'one leaves': [first, '→', third], 'another leaves': [second, '→', third]},
+                'Tue 6 Oct': {'swap, one duty': [first, '→', second]},
+                'Wed 7 Oct': {'swap, the other': [second, '→', first]},
+                'Fri 9 Oct': {'move': ['Open place', '→', second]},
+            }.items():
+                duty = changes.get_by_role('listitem').filter(has=page.locator('small', has_text=day))
+                measure(page, f'{kind} - approver {day}', duty, lines)
     finally:
         context.close()
     assert got == dict.fromkeys(got, True)

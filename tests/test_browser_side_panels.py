@@ -99,6 +99,9 @@ def test_panel_rtl_grip_starts_at_content_edge_and_drag_widens_right(browser, li
         grip = panel.get_by_role('separator', name='Resize panel')
         assert grip.get_attribute('style') is None
         panel_box, grip_box = panel.bounding_box(), grip.bounding_box()
+        sidebar_box, main_box = page.locator('.sidebar').bounding_box(), page.locator('#main').bounding_box()
+        assert panel_box['x'] + panel_box['width'] <= main_box['x'] + 1
+        assert main_box['x'] + main_box['width'] <= sidebar_box['x'] + 1
         assert grip_box['x'] + grip_box['width'] >= panel_box['x'] + panel_box['width'] - 1
         before = int(grip.get_attribute('aria-valuenow'))
         box = grip.bounding_box()

@@ -54,7 +54,10 @@ def test_the_coordinator_names_who_leads_and_who_supervises_and_the_approver_rea
 
     def assign():
         panel, press = choose()
+        expect(press).to_be_disabled()
+        panel.get_by_role('radio', name='Not absent').click()
         press.click()
+        expect(panel.locator('.change-summary')).to_contain_text('No new absence will be recorded')
         expect(panel.get_by_text('Passes every check')).to_be_visible()
         expect(panel.locator('.change-summary')).to_contain_text('Team lead: Fictional Anna')
         expect(panel.locator('.change-summary')).to_contain_text('Fictional Trainee: supervised by Fictional Ben')
@@ -72,6 +75,7 @@ def test_the_coordinator_names_who_leads_and_who_supervises_and_the_approver_rea
         page.locator('.pc-chip').click()
         rows = page.locator('.dock-panel.pc-panel .pc-changes li')
         expect(rows).to_have_count(1)
+        expect(rows).to_contain_text('No new absence will be recorded')
         expect(page.locator('.unsaved-bar')).to_have_count(0)
         rows.first.get_by_role('button', name=re.compile('^Undo this change')).click()
         expect(rows).to_have_count(0)
@@ -81,10 +85,12 @@ def test_the_coordinator_names_who_leads_and_who_supervises_and_the_approver_rea
         expect(page.get_by_text(re.compile('^Sent for approval'))).to_be_visible()
         [change] = pending()
         assert change['status'] == 'submitted'
+        assert change['records_absence'] is False and 'absence_reason' not in change
         there, approver = sign_in(browser, live_server, 'approver', DESKTOP, route=f"schedule?approve={change['workspace_id']}")
         try:
             region = approver.get_by_role('dialog', name='Approve changes').get_by_role('region', name='What changes')
             expect(region).to_contain_text(f'{name} → Fictional Newcomer')
+            expect(region).to_contain_text('No new absence will be recorded')
             expect(region).to_contain_text(f'Team lead: Fictional Anna, was {name}')
             expect(region).to_contain_text(f'Fictional Trainee: supervised by Fictional Ben, was {name}')
         finally:

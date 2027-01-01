@@ -1,21 +1,27 @@
-"""Exact-change-bound, rollback-only catalogue impact using the shared evaluator."""
-from .workspace_access import shared_clause
+"""Exact-change-bound catalogue impact using the shared evaluator."""
+from .workspace_access import shared_clause, shared_scope
 from contextlib import contextmanager
 from dataclasses import dataclass
 from zoneinfo import ZoneInfo
-from sqlalchemy import and_, func, or_, select
+from sqlalchemy import String, and_, cast, func, or_, select
 from apps.api import models as m
-from apps.api.auth import require_role
+from apps.api.auth import require_permission, require_role
 from apps.api.catalogue_snapshot_sources import (
     capture_catalogue_sources, capture_issued_sources, capture_verified_baselines, catalogue_source_reader,
 )
 from apps.api.errors import Problem, require
 from apps.api.serialization import json_value, record
-from apps.api.snapshots import domain_snapshot, prepared_event_currency_matches, snapshot_hash, snapshot_inputs, tag_data
-from apps.api.workspace_baselines import baseline_rows, verified_baseline_keys
+from apps.api.snapshots import (
+    context_draft_hints, current_toolchain_digest, domain_snapshot, prepared_event_currency_matches, snapshot_hash,
+    scheduling_rule_inputs, snapshot_inputs, tag_data,
+)
+from apps.api.workspace_baselines import baseline_rows, latest_baseline_id, latest_many, verified_baseline_keys
 from packages.contracts.schemas import CATALOGUE_SCHEMAS, PERMISSIONS, PersonInput
+from packages.domain.conditions import safety_scope_uses_changes
+from packages.domain.date_sets import resolve_date_sets
 from packages.domain.feasibility import matching_supervision_sources
 from packages.domain.input_manifest import check_inputs
+from packages.domain.overlap import overlap_dates
 from packages.domain.time import aware, local_midnight
 from packages.domain.validation import evaluate
 from packages.domain.finding_causes import COVERAGE_CODES
@@ -23,6 +29,7 @@ from packages.domain.finding_identity import finding_key, finding_index, recited
 from .common import CATALOGUES, PROGRAMME_CATALOGUES, neutral_rota_names, scoped
 from .catalogue import CatalogueWrite, enrolment_access, programme_write_access, with_code, write_catalogue
 from .credential_impact import coverage, eligibility_losses
+from . import date_sets
 from .test_classification import is_test_identity
 from .schedule import LIVE, current_publications
 
@@ -37,7 +44,7 @@ COVER_WRITES = RANK_WRITES | CREDENTIAL_WRITES | FACT_WRITES | {
     "membership.update_dates", "grant.revoke", "grant.update_dates", "programme_membership.withdraw", "rotation.remove",
     "catalogue.bulk_update",
 }
-KINDS = {"catalogue.create", "catalogue.update", *COVER_WRITES}
+KINDS = {"catalogue.create", "catalogue.update", *COVER_WRITES, *date_sets.EDIT_SCHEMAS}
 COVER_CATALOGUES = {
     "people", "categories", "capabilities", "services", "assignment_types", "locations", "location_types",
     "programmes", "programme_memberships", "rotation_types", "rotations", "cohorts", "mentorships",
@@ -124,7 +131,7 @@ def limits(db):
     return settings.catalogue_preview_max_workspaces, settings.catalogue_preview_max_sessions
 
 
-def scope(db, actor, *, day=None, cover_only=False):
+def scope(db, actor, *, day=None, cover_only=False, drafts_only=False):
     """Exact SQL totals for the forward scope, and the workspaces to evaluate when it fits the bounds.
 
     Sessions are counted from the organisation-local day onwards: those are what a configuration change can reach.
@@ -134,6 +141,8 @@ def scope(db, actor, *, day=None, cover_only=False):
     # long-running current publications make a fitting preview slow.
     day = day or operational_day(db, actor)
     candidate_query = _candidate_query(db, actor, day)
+    if drafts_only:
+        candidate_query = candidate_query.where(m.Workspace.status.in_(LIVE), m.Workspace.archived_at.is_(None))
     if cover_only:
         P = m.Publication
         team = actor.permits(*PERMISSIONS["schedule.read_team"])
@@ -161,18 +170,67 @@ def candidates(db, actor):
     return scope(db, actor)[0]
 
 
-def _fingerprint_rows(db, actor, day):
+def date_set_edit(command):
+    return command.kind in date_sets.EDIT_SCHEMAS or (
+        command.kind in {'catalogue.create', 'catalogue.update'} and command.payload.get('catalogue') == 'date_sets')
+
+
+def _fingerprint_rows(db, actor, day, *, linked=False):
     query = _candidate_query(db, actor, day).with_only_columns(
         m.Workspace.id, m.Workspace.revision, m.Workspace.content_revision,
         m.Workspace.status, m.Workspace.base_publication_id).order_by(m.Workspace.id)
-    return [dict(row._mapping) for row in db.execute(query)]
+    if not linked:
+        return [dict(row._mapping) for row in db.execute(query)]
+    # A linked predecessor can be outside the forward scope. Its duties still
+    # count, and losing read access must not silently switch to published duties.
+    W = m.Workspace
+    rows = db.execute(query.add_columns(W.context_draft_id, W.department_id, W.starts_on)).all()
+    context = context_draft_hints(db, rows)
+    require(all(not w.context_draft_id or w.status not in LIVE or w.id in context for w in rows),
+            'PREVIEW_INPUTS_INCOMPLETE', 'A linked draft is unavailable. Check the planning context.', 409)
+    ids = {w.id for w in rows} | {hint['context_draft']['id'] for hint in context.values()}
+    # An initial baseline capture can happen without a workspace revision change.
+    baselines = latest_many(db, ids) if ids else {}
+    return {'rows': [json_value(dict(row._mapping)) for row in rows], 'context': context,
+            'baselines': {wid: [b.id, b.payload_hash] for wid, b in baselines.items()}}
 
 
-def source_fingerprint(db, actor, command, *, day=None):
-    """Bind both current inputs and the exact proposed content/reason/target."""
+def _uses_new_set(db, actor, day):
+    """An unqualified selector observes any new ID, even in a draft's older rule or local override."""
+    def observes(value):
+        return safety_scope_uses_changes(value, {'date_sets': set()})
+
+    live = scheduling_rule_inputs(db, [actor.department_id])
+    if observes(live):
+        return True
+    # Project only selector-bearing branches of the latest capture. The text
+    # prefilter avoids transferring unrelated payloads, the domain decides membership.
+    W, B = m.Workspace, m.WorkspaceBaseline
+    captured = select(W.input_entries, *(B.canonical_payload[key] for key in live)).select_from(W).outerjoin(
+            B, B.id == latest_baseline_id()).where(
+                shared_clause(), W.department_id == actor.department_id, W.archived_at.is_(None),
+                W.status.in_(LIVE), W.ends_on > day,
+                or_(cast(W.input_entries, String).contains('date_set_ids'),
+                    cast(B.canonical_payload, String).contains('date_set_ids')))
+    return any(observes(value) for row in db.execute(captured) for value in row)
+
+
+def _fingerprint_and_scope(db, actor, command, day):
+    """Bind the exact proposal and the same draft scope used for evaluation."""
     org = db.get(m.Organisation, actor.organisation_id)
-    day = day or operational_day(db, actor)
-    rows = _fingerprint_rows(db, actor, day)
+    checks_drafts = True
+    if date_set_edit(command):
+        rows = {'actor': actor.identity_id, 'toolchain': current_toolchain_digest()}
+        if command.kind != 'catalogue.create':
+            source = scoped(db, m.DateSet, command.target_id, actor)
+            rows['date_set_revision'] = source.revision
+        with shared_scope(db, actor):
+            checks_drafts = command.kind != 'catalogue.create' or _uses_new_set(db, actor, day)
+            if checks_drafts:
+                require_permission(actor, 'planning.read')
+                rows.update(_fingerprint_rows(db, actor, day, linked=True))
+    else:
+        rows = _fingerprint_rows(db, actor, day)
     change = command.model_dump(mode="json", exclude={"expected_fingerprint"})
     if change['payload'].get('catalogue') == 'recurring_series':
         change['payload'].pop('overlap_acknowledgement', None)
@@ -180,7 +238,11 @@ def source_fingerprint(db, actor, command, *, day=None):
         "scope_starts_on": day.isoformat(),
         "input_revision": org.input_revision, "availability_revision": org.availability_revision,
         "workspaces": rows,
-        "change": change})
+        "change": change}), checks_drafts
+
+
+def source_fingerprint(db, actor, command, *, day=None):
+    return _fingerprint_and_scope(db, actor, command, day or operational_day(db, actor))[0]
 
 
 def _require_current(condition, *, before_capture=False):
@@ -198,6 +260,8 @@ def _preview_source(db, actor, command):
     from apps.api.commands import command_roles
     require(command.kind in KINDS, "PREVIEW_UNSUPPORTED", "This change does not support an impact preview")
     require_role(actor, *command_roles(command))
+    if command.kind in date_sets.EDIT_SCHEMAS:
+        return None, record(scoped(db, m.DateSet, command.target_id, actor))
     if command.kind in COVER_WRITES:
         if command.kind == "rotation.remove":
             require(command.target_id is None and command.expected_revision is None, "RESIDENCY_COMMAND_TARGET",
@@ -228,10 +292,89 @@ def _preview_source(db, actor, command):
 
 
 def _preview_token(db, actor, command, day):
-    token = source_fingerprint(db, actor, command, day=day)
+    token, checks_drafts = _fingerprint_and_scope(db, actor, command, day)
     if command.expected_fingerprint:
         _require_current(token == command.expected_fingerprint)
-    return token
+    return token, checks_drafts
+
+
+def _date_window(data, row):
+    """Include the whole counting window and neighbouring duties, even when this draft has no shifts."""
+    ident = row['id']
+    for source in (data, data.get('_preview_openings') or {}, data.get('_current_safety_scope_inputs') or {}):
+        if 'date_sets' in source:
+            _require_current(source['date_sets'].get(ident) == row)
+    zone = data['organisation']['timezone']
+    starts = [local_midnight(data['workspace']['starts_on'], zone)]
+    ends = [local_midnight(data['workspace']['ends_on'], zone)]
+    if context := data.get('quota_context'):
+        starts.append(aware(context['start']))
+        ends.append(aware(context['end']))
+    # Include overnight neighbours and calendars whose local day differs from the department's.
+    starts.extend(aware(shift['start']) for shift in data['shifts'])
+    ends.extend(aware(shift['end']) for shift in data['shifts'])
+    first, last = overlap_dates(min(starts), max(ends), zone)
+    errors = {}
+    occurrences = resolve_date_sets(data, first, last, [ident], errors=errors)
+    require(not errors, 'DATE_SET_RANGE', 'This period cannot be resolved for a draft.', 409)
+    return bool(occurrences)
+
+
+def _date_workspaces(db, actor, rows, before, proposed, captured_at):
+    if not rows:
+        return
+    current = snapshot_inputs(db, db.get(m.Organisation, actor.organisation_id))
+    ident = proposed['id']
+    _require_current(current['date_sets'].get(ident) == before)
+    changed = {**current, 'date_sets': {**current['date_sets'], ident: proposed}}
+    names = neutral_rota_names(db, {w.id: w.name for w in rows})
+    options = dict(operational=True, current_openings=True, include_manifest=False, _event_now=captured_at)
+    for w in rows:
+        previous = domain_snapshot(db, w, shared_inputs=current, preview_date_set_id=ident if before else None, **options)
+        after = domain_snapshot(db, w, shared_inputs=changed, preview_date_set_id=ident, **options)
+        was_in_scope = before is not None and _date_window(previous, before)
+        if not _date_window(after, proposed) and not was_in_scope:
+            continue
+        # Saving a set leaves the baseline in place. Show the actual mandatory
+        # recheck separately from the targeted refresh above.
+        saved = domain_snapshot(db, w, shared_inputs=changed, include_manifest=False, _event_now=captured_at)
+        yield {'workspace_id': w.id, 'name': names[w.id], 'status': w.status,
+               'before': previous, 'after': after, 'saved': saved}
+
+
+def preview_dates(db, actor, command):
+    """Project a single date-set revision on both sides of every linked planning window."""
+    from .finding_privacy import redact_validation
+
+    def project(check):
+        report = check.get('quota_report')
+        require(report is None or report.get('complete'), 'PREVIEW_INPUTS_INCOMPLETE',
+                'A linked quota could not be checked. Nothing has been saved.', 409)
+        return redact_validation(db, actor, check)
+
+    with shared_scope(db, actor):
+        _, before = _preview_source(db, actor, command)
+        captured_at = m.now()
+        day = operational_day(db, actor, now=captured_at)
+        proposal = (date_sets.command(db, actor, command, preview_only=True) if command.kind in date_sets.EDIT_SCHEMAS
+                    else write_catalogue(db, actor, command, update=command.kind == 'catalogue.update', preview_only=True))
+        proposed = proposal['record']
+        token, checks_drafts = _preview_token(db, actor, command, day)
+        output = {'preview': True, 'committed': False, 'contract': 'catalogue-impact-v1',
+                  'source_fingerprint': token, 'before': before, 'proposed': proposed, 'scope_starts_on': day.isoformat()}
+        if not checks_drafts:
+            return {**output, 'workspace_count': 0, 'session_count': 0, 'partial': False,
+                    'inventory_only': True, 'impacts': [], 'scope': 'New date set in this department.',
+                    'message': 'No rotas use this set yet. Nothing has been saved.'}
+        rows, totals = scope(db, actor, day=day, drafts_only=True)
+        require(not totals['partial'], 'PREVIEW_INPUTS_INCOMPLETE',
+                'The shared drafts exceed the impact preview limit. Nothing has been saved.', 409)
+        workspaces = _date_workspaces(db, actor, rows, before, proposed, captured_at)
+        output = {**output, **totals, 'cover_preview': True, 'inventory_only': False,
+                  'scope': 'Shared ongoing and future drafts in this department, including linked duties and quota periods.',
+                  'message': 'Compares current and proposed dates after refreshing this set. Saving leaves draft baselines and publications unchanged.'}
+        return evaluate_preview({'response': output, 'workspaces': workspaces, 'cover_at': captured_at},
+                                project_validation=project)
 
 
 def _capture_currency(db, actor, token):
@@ -252,7 +395,7 @@ def capture_before(db, actor, command, *, skip_contact_snapshots):
     """Read the fresh operational baseline from one consistent read transaction."""
     payload, before_record = _preview_source(db, actor, command)
     day = operational_day(db, actor)
-    token = _preview_token(db, actor, command, day)
+    token, _ = _preview_token(db, actor, command, day)
     if payload is not None and (payload.catalogue == 'recurring_series' or (
             skip_contact_snapshots and contact_update(command, payload, before_record))):
         return None
@@ -304,7 +447,7 @@ def prepare_preview(db, actor, command, before, settings):
     pattern = payload is not None and payload.catalogue == 'recurring_series'
     captured_at = m.now()
     day = operational_day(db, actor, now=captured_at)
-    token = _preview_token(db, actor, command, day)
+    token, _ = _preview_token(db, actor, command, day)
     if before is not None:
         _require_current(before.currency == _capture_currency(db, actor, token) and
                          all(prepared_event_currency_matches(db, window, now=captured_at) for window in before.event_windows),
@@ -428,7 +571,7 @@ def lost_cover(workspace, new, introduced, at, *, person_id=None, rank=False):
             and (person_id is None or any(p['person_id'] == person_id for p in duty['participants']))]
 
 
-def evaluate_preview(prepared):
+def evaluate_preview(prepared, *, project_validation=None):
     """Evaluate the captured proposal after its transaction released the shared write lock."""
     response = prepared['response']
     at, cover_only = prepared.get('cover_at'), prepared.get('cover_only', False)
@@ -437,9 +580,13 @@ def evaluate_preview(prepared):
     impacts, published, drafts = [], [], []
     for w in prepared["workspaces"]:
         hours = {}
-        previous = evaluate(w["before"], explain_findings=False, workload_hours_cache=hours, _skip_rounds=True)
-        proposed = previous if check_inputs(w["before"]) == check_inputs(w["after"]) else evaluate(
-            w["after"], explain_findings=False, workload_hours_cache=hours, _skip_rounds=True)
+        def check(data, explain=False, *, hours=hours):
+            result = evaluate(data, explain_findings=explain or project_validation is not None,
+                              workload_hours_cache=hours, _skip_rounds=True)
+            return project_validation(result) if project_validation else result
+
+        previous = check(w["before"])
+        proposed = previous if check_inputs(w["before"]) == check_inputs(w["after"]) else check(w["after"])
         old, new = finding_index(previous), finding_index(proposed)
         equivalent = matching_supervision_sources(old, new)
         introduced = new.keys() - old.keys() - equivalent.keys()
@@ -453,15 +600,17 @@ def evaluate_preview(prepared):
         if cover_only:
             continue
         # Decorate only changed observations; re-citations need no extra evaluation.
-        new_findings = finding_index(evaluate(w["after"], workload_hours_cache=hours, _skip_rounds=True)) if introduced else {}
-        old_findings = finding_index(evaluate(w["before"], workload_hours_cache=hours, _skip_rounds=True)) if resolved else {}
+        new_findings = new if project_validation or not introduced else finding_index(check(w["after"], explain=True))
+        old_findings = old if project_validation or not resolved else finding_index(check(w["before"], explain=True))
         impacts.append({"workspace_id": w["workspace_id"], "name": w["name"], "status": w["status"],
             "before_error_count": previous["error_count"], "after_error_count": proposed["error_count"],
             "before_warning_count": previous["warning_count"], "after_warning_count": proposed["warning_count"],
             "introduced": [f for key, f in new_findings.items() if key in introduced],
             "resolved": [f for key, f in old_findings.items() if key in resolved],
             "recited": [*recited_findings(old, new), *recited_findings(equivalent, new)],
-            "saved_draft_validation": evaluate(w["saved"], workload_hours_cache=hours, _skip_rounds=True) if w["saved"] is not None else None})
+            **({"proposed_validation": proposed, "before_quota_report": previous.get("quota_report")}
+               if project_validation else {}),
+            "saved_draft_validation": check(w["saved"], explain=True) if w["saved"] is not None else None})
     if at is not None and 'published_impact' not in response:
         result = coverage(published, drafts)
         response = {**response, **result}

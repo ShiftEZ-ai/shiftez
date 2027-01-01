@@ -1,5 +1,6 @@
 import {formButton,isolate,el,badge,field,select,check,button,inlineCheck,note,notify,confirmAction,table,dateUnits,plural,labelOf,statusBadge,reportError,departmentToday,type Choice,CAPABILITY,attachHelp,helpButton,helpHeading} from './dom.js';
 import {textFile} from './text_file.js';
+import {coverConfirmation} from './openers.js';
 import {couldntLoad,readFailed} from './dom.js';  // a failed read: refused (403) or an error with Retry (maintenance)
 import {command,get} from './api.js';
 import {dateRange,dateValue,showDay} from './date_picker.js';
@@ -171,20 +172,19 @@ export function dateSetDates(ctx:Context,set:Row){
   function changeYear(e:DateSetEntry,y:number,title:string,description:string,label:string,
     read:()=>DateSetAdjustmentInput['override'],message:string,intro?:Node){
     // Bind to the revision the admin saw, even if another edit arrives during confirmation.
-    const current=latest;
-    confirmAction(title,description,async reason=>{
-      await command('date_set.adjust',{entry_id:e.id,year:y,override:read(),reason},current.id,current.revision);
-      notify(message);await ctx.refresh();},label,intro);
+    const {id,revision}=latest;
+    coverConfirmation(title,description,label,
+      reason=>({kind:'date_set.adjust',target_id:id,expected_revision:revision,
+        payload:{entry_id:e.id,year:y,override:read(),reason}}),
+      async()=>{notify(message);await ctx.refresh();},{intro});
   }
   function adjust(e:DateSetEntry,o:ResolvedDateSetEntry){
     const first=field('First day','date',o.first_day,{required:true}),last=field('Last day','date',o.last_day,{required:true});
     const intro=el('div',{class:'form-grid'},dateRange('Dates',first,last),el('p',{class:'hint span-2'},`Current dates: ${occurrenceText(o)}`));
     changeYear(e,o.year,`Adjust ${o.name} ${yearLabel(e,o.year)}`,
-      'Only this year changes. Sessions already in a rota are checked again.','Save adjustment',()=>{
-        const a=dateValue(first.input),b=dateValue(last.input);
-        if(b<a)throw new Error('Choose a last day on or after the first day.');
-        return {year:o.year,first_day:a,last_day:b};
-      },`${o.name} adjusted for ${o.year}.`,intro);
+      'Only this year changes. Sessions already in a rota are checked again.','Save adjustment',
+      ()=>({year:o.year,first_day:dateValue(first.input),last_day:dateValue(last.input)}),
+      `${o.name} adjusted for ${o.year}.`,intro);
   }
   function cancelYear(e:DateSetEntry,o:ResolvedDateSetEntry){
     const name=`${o.name} ${yearLabel(e,o.year)}`;
@@ -208,11 +208,12 @@ export function importDateSet(ctx:Context,set:Row){
   input.addEventListener('change',()=>{const n=input.files?.[0]?.name.toLowerCase()||'';if(/\.(ics|ical)$/.test(n))format.input.value='ical';else if(n.endsWith('.csv'))format.input.value='csv';format.input.dispatchEvent(new Event('change'));});
   const intro=el('div',{class:'form-grid'},file.wrap,format.wrap,el('p',{class:'hint span-2'},'New entries are added; existing ones stay.'));
   attachHelp(format.wrap.querySelector('label'),helpButton('About the formats','CSV: a heading row with name, first_day and last_day (YYYY-MM-DD), and optionally repeat (once, yearly_gregorian, yearly_hijri) and last_day_of_month (true or false). iCalendar: all-day events; a plain yearly repeat becomes Every year (Gregorian).'));
-  confirmAction(`Import entries into ${labelOf(set)}`,'Every entry is checked first; nothing is added if one is not valid.',async reason=>{
-    const content=await file.text();
-    const current=setOf(ctx,set.id)||set,before=(current.entries||[]).length;
-    const result=await command('date_set.import',{format:format.input.value,content,reason},current.id,current.revision);
-    notify(`${plural((result.record?.entries||[]).length-before,'entry','entries')} imported into ${isolate(labelOf(current))}.`);await ctx.refresh();},'Import',intro);
+  const current=setOf(ctx,set.id)||set,before=(current.entries||[]).length;
+  coverConfirmation(`Import entries into ${labelOf(current)}`,'Every entry is checked before import.','Import',
+    reason=>({kind:'date_set.import',target_id:current.id,expected_revision:current.revision,
+      payload:{format:format.input.value,content:file.currentText(),reason}}),
+    async result=>{notify(`${plural((result.record?.entries||[]).length-before,'entry','entries')} imported into ${isolate(labelOf(current))}.`);await ctx.refresh();},
+    {intro,ready:file.text});
 }
 /** A separate set for the next year: once-only dates move one year on; yearly entries are not copied because they
  *  already repeat in the original set, which stays as it is. */

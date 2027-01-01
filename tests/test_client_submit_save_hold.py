@@ -779,7 +779,7 @@ def test_unreadable_unconfirmed_rota_drops_its_hold():
     from pathlib import Path
     source = (Path(__file__).resolve().parents[1] / 'apps/web/src/app.ts').read_text(encoding='utf-8')
     assert "e.status===403||e.status===404||e.code==='NOT_FOUND'" in source
-    assert 'clearUnconfirmedSave(id, mark)' in source.replace('(id,mark)', '(id, mark)')
+    assert 'clearUnconfirmedSave(id,since)' in source
     assert 'let unreadable:string|undefined' in source
     assert 'clearUnconfirmedSave(unreadable,since)' in source
 
@@ -976,6 +976,19 @@ mark([]);console.log(JSON.stringify({first,read,again:[kind('X'),kind('W')]}));
     assert got == {'first': ['unconfirmed'] * 2, 'read': [None, 'unconfirmed'], 'again': ['unconfirmed'] * 2}
 
 
+def test_discarded_write_is_known_to_have_been_sent_without_giving_the_next_account_its_receipt(client_modules):
+    got = run_api(client_modules, HELD_REPLIES + r"""
+const write=api.command('shift.copy',{workspace_id:'A',reason:'Synthetic'},undefined,1).catch(e=>e);
+await until('copy sent',()=>held.length);
+api.clearSessionState();events.length=0;held[0].ok();
+const error=await write,requests=[];
+globalThis.fetch=async path=>{requests.push(path);return J({status:'committed',result:{}});};
+console.log(JSON.stringify({code:error.code,unsent:api.neverSent(error),saved:await api.savedAfterAll(error),
+  requests,events,held:kind('A')}));
+""")
+    assert got == {'code': 'SESSION_CHANGED', 'unsent': False, 'saved': False, 'requests': [], 'events': [], 'held': None}
+
+
 CHECK_FRAGMENT = r'\n(let unconfirmedSaid = .*?\nasync function checkRotaAfterUnconfirmed\(.*?\n\})\n'
 CHECK_STUBS = r"""
 const {sessionKey,unconfirmedRotaIds,unconfirmedMark,clearUnconfirmedSave,ownUnconfirmedNow,unconfirmedReceipts,settleUnconfirmed,sessionChanged,ApiError}=api;
@@ -998,6 +1011,25 @@ during=()=>{bootAttempt++;during=()=>{};};const now=()=>[kind('X'),saveError,sav
 await checkRotaAfterUnconfirmed(workspaceId||undefined);const overtaken=now();await checkRotaAfterUnconfirmed(workspaceId||undefined);
 console.log(JSON.stringify([overtaken,now()]));process.exit(0);""")
     assert got == [['unconfirmed', 'Couldn’t confirm', True, 0], [None, '', False, 1]]
+
+
+def test_a_save_lost_during_the_closure_receipt_check_needs_its_own_check(client_modules):
+    source = (client_modules / 'app.js').read_text(encoding='utf-8')
+    got = run_api(client_modules, HELD_REPLIES + CHECK_STUBS + "let saveErrorIn=null;\n" + cut(source, CHECK_FRAGMENT) + r"""
+const write=closure();await until('closure sent',()=>held.length);held[0].lose();const code=await write;
+const requests=[];
+globalThis.fetch=async path=>{
+  requests.push(path.split('/')[2]);
+  if(path.startsWith('/api/workspaces/'))return J({workspace:{id:'A',revision:2}});
+  mark([]);
+  return J({status:'committed',result:{workspace:{id:'A',revision:2},applied_count:1,closed_shift_ids:['s1']}});
+};
+await checkRotaAfterUnconfirmed('A');const first=kind('A');
+await checkRotaAfterUnconfirmed('A');
+console.log(JSON.stringify({code,requests,first,after:kind('A'),elsewhere:kind('B'),posts:held.length}));
+""")
+    assert got == {'code': 'SAVE_UNCONFIRMED', 'requests': ['workspaces', 'commands'], 'first': 'unconfirmed',
+                   'after': None, 'elsewhere': 'unconfirmed', 'posts': 1}
 
 
 def test_read_answered_before_a_mark_never_clears_it(client_modules):

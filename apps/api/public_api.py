@@ -238,6 +238,8 @@ def register(app) -> None:
         response.headers["Idempotency-Replayed"] = "true" if request.state.database.idempotency_replayed else "false"
         return response
 
+    app.state.negotiated_reads |= {info, health, branding, openapi, schemas}
+    app.state.identity_reads |= {branding_image}
     route_options = {"include_in_schema": False, "tags": ["public-v1"]}
     app.add_api_route(PREFIX, info, methods=["GET"], **route_options)
     app.add_api_route(PREFIX + "/health", health, methods=["GET"], **route_options)

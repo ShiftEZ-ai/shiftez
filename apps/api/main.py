@@ -65,7 +65,7 @@ from .services.job_slots import expired_validation, reported_job_status
 from .services.leave_disclosure import disclose_leave, leave_setting, with_leave_wording
 from .services.workspace_access import readable_changes, require_read
 from .settings import Settings
-from .read_io import IndependentFileResponse, IndependentStaticFiles, background_io
+from .read_io import IndependentFileResponse, IndependentStaticFiles, background_io, prefers_gzip
 from packages.web_assets import (
     WEB,
     WEB_V2,
@@ -2822,7 +2822,6 @@ def create_app(settings: Settings | None = None, engine=None):
             db.info['_request_parents'] = {}
             actor = actor_for(request, db)
             require_role(actor, "coordinator", "approver", "programme_lead", "auditor")
-            from .read_io import accepted_encodings
             from .serialization import cached_workspace_json_response, workspace_cache_key, workspace_json_response
             from .services.conditional_reads import conditional_json_headers
             from .services.workspace_reads import workspace_list_etag
@@ -2838,7 +2837,7 @@ def create_app(settings: Settings | None = None, engine=None):
                 return cached
             use_byte_cache = not q.strip() and search_options is None
             cache_key = workspace_cache_key(db, actor, None, 'workspace_list', tag)
-            gzip_accepted = "gzip" in accepted_encodings(request.headers.get("accept-encoding", ""))
+            gzip_accepted = prefers_gzip(request.scope)
             if use_byte_cache:
                 warm = cached_workspace_json_response(
                     cache_key=cache_key, headers=cached, gzip_accepted=gzip_accepted)
@@ -3404,7 +3403,6 @@ def create_app(settings: Settings | None = None, engine=None):
             db.info['_request_parents'] = {}
             actor = actor_for(request, db)
             require_role(actor, "coordinator", "approver", "programme_lead", "auditor")
-            from .read_io import accepted_encodings
             from .serialization import cached_workspace_json_response, workspace_cache_key, workspace_json_response
             from .services.conditional_reads import conditional_json_headers
             from .services.workspace_reads import load_workspace_and_rule_map_etag
@@ -3413,7 +3411,7 @@ def create_app(settings: Settings | None = None, engine=None):
             if isinstance(cached, Response):
                 return cached
             cache_key = workspace_cache_key(db, actor, workspace.id, 'rule_map', tag)
-            gzip_accepted = "gzip" in accepted_encodings(request.headers.get("accept-encoding", ""))
+            gzip_accepted = prefers_gzip(request.scope)
             warm = cached_workspace_json_response(
                 cache_key=cache_key, headers=cached, gzip_accepted=gzip_accepted)
             if warm is not None:
@@ -3774,11 +3772,10 @@ def create_app(settings: Settings | None = None, engine=None):
                 detail = workspace_detail.compact(db, actor, workspace, current=current_fingerprint,
                                                   review_progress=review_progress, etag_meta=etag_meta)
                 return conditional_json(request, s.WorkspaceCompactDetail.model_validate(detail), actor, tag=tag)
-            from .read_io import accepted_encodings
             from .serialization import cached_workspace_json_response, workspace_cache_key
             cache_view = f"{view}:compact" if wire_mode == 'compact' else view
             cache_key = workspace_cache_key(db, actor, workspace.id, cache_view, tag)
-            gzip_accepted = "gzip" in accepted_encodings(request.headers.get("accept-encoding", ""))
+            gzip_accepted = prefers_gzip(request.scope)
             warm = cached_workspace_json_response(
                 cache_key=cache_key, headers=cached, gzip_accepted=gzip_accepted)
             if warm is not None:
@@ -6856,6 +6853,52 @@ def create_app(settings: Settings | None = None, engine=None):
         with transaction(engine) as db:
             actor_for(request, db)
         return app.openapi()
+
+    # Only audited representation reads may return 406 after the handler succeeds.
+    # GET can also consume consent, prune staged rows, refresh imported scores, complete
+    # sign-in or report a committed command. Unknown endpoints preserve their outcome.
+    app.state.negotiated_reads = frozenset({
+        live, ready, service_ready, prometheus_metrics, auth_config, public_branding, pwa_manifest, me_push,
+        admin_notification_policy, notification_preferences, pwa_versions, pwa_operator, notification_destination,
+        admin_branding, branding_history, admin_auth_config, account_link, oidc_departments, me, about, resolve_time,
+        pulse, calendar_view, schedule_overlaps, schedule_days, schedule_sessions, department_content, email_options,
+        email_configuration, content_email_preview, content_email_draft, event_email_preview, event_email_draft,
+        content_receipts, event_types, events_list, event_definition, event_receipts, home_summary, home_rotas,
+        home_expiring_credentials, github_integration_status, feedback_list, feedback_detail, feedback_screenshot,
+        catalogues, date_sets_list, date_sets_resolved, active_leave_types, self_profile, directory, settings_history,
+        display_versions, person_card, contact_types, contact_history, people_summary, rank_duplicate_codes,
+        policies_list, exception_approval, duty_staffing_proposals, catalogue_history, review_routes,
+        review_delegations, self_approval, swap_options, swap_requests, swap_request, planner_views,
+        generation_sequence_details, workspace_comparison, planning_groups, planning_settings, score_settings,
+        workspace_score_review, capacity_slot_absence_closures, workspace_publication_audience, workspaces,
+        people_picker, get_workspace_fix_list, export_workspace_fix_list, get_workspace_summary, shift_history,
+        day_history, shift_rules, archive_effect, restore_effect, closure_proposal, workspace_rule_map,
+        workspace_rules_explained, department_rules_explained, get_workspace_part, get_workspace_baseline,
+        get_workspace_baseline_dependencies, get_workspace_baseline_refresh_preview, get_workspace_inputs,
+        workspace_quotas_export, get_workspace, publications, get_publication, pending_publication_changes,
+        absence_report_settings, publication_changes, coverage, report, calendar_feed_status, overtime_eligibility,
+        requests_list, requests_all, availability_list, fairness_goals, fairness_exposure, fairness_distribution,
+        fairness_sessions, policy_capabilities, policy_groups, rule_catalogue_page, person_scheduling_facts,
+        get_scheduling_fact, timeline, person_timeline, leave_balance_settings, my_leave_balances,
+        absence_replacement, request_leave_balances, rotation_board, person_rotations, trainee_notes,
+        calendar_protections, rule_catalogue_migration, catalogue_conversions, catalogue_conversion,
+        rule_catalogue_history, rule_family_conflicts, rule_catalogue_detail, policy_applies_to, policy_reach_count,
+        policy_review, impact, retirement, restoration_read, recurrence_preview, wish_list, person_fairness,
+        person_score, person_workload, person_availability, person_accounts, person_sessions, person_auth_activity,
+        availability_pattern_list, table_view_list, notifications, jobs_list, job_input_changes, job_reconciliation,
+        job_status, job_detail, job_evidence, job_ranked_turns, score_import_providers, score_import_template,
+        score_import_detail, score_import_matches, score_benchmark_view, score_ai_providers, score_ai_calls,
+        score_ai_job, score_check_list, score_check_detail, score_check_benchmarks, score_check_benchmark_detail,
+        imports_list, reference_imports, staff_imports_list, staff_import_template, staff_import_detail,
+        import_detail, department_agent_grants, person_agent_grants, department_agent_calls, access_list,
+        billing_overview, billing_usage, billing_plans, billing_account, invoice_settings, organisation_overview,
+        organisation_members, organisation_compliance_floors, organisation_policy_blueprints,
+        organisation_feature_flags, release_list, feature_rollouts, platform_organisation_list, platform_organisation,
+        platform_billing_account, platform_support, support_requests, operations, monitor_integration, monitor_events,
+        system_status_files, system_auth_summary, audit, audit_event_detail, search_references, condition_catalogue,
+        bulk_rows_get, bulk_collections, bulk_limits, bulk_jobs_list, bulk_job_detail, contracts, openapi,
+    })
+    app.state.identity_reads = frozenset({calendar_subscription, branding_image, pwa_icon, pwa_apple_icon})
 
     # The public contract is registered separately from the browser API.  Its
     # module owns an explicit route allowlist and a separate discovery document.

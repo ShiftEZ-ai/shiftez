@@ -217,6 +217,19 @@ def set_paused(engine, authorise, organisation_id, paused, reason, settings, cor
     return _write(engine, authorise, organisation_id, operation, correlation_id)
 
 
+def entitlements(engine, authorise, organisation_id):
+    """Authenticate in the operator's own organisation before opening the target's read snapshot."""
+    from .organisation_usage import entitlement_snapshot
+    with transaction(engine) as db:
+        actor = authorise(db)
+        require_permission(actor, PERMISSION)
+        require(actor.support_grant_id is None and actor.agent_grant_id is None,
+                'FORBIDDEN', 'An operator session is required', 403)
+        _found(db, organisation_id)
+    with transaction(organisation_engine(engine, organisation_id), snapshot=True) as db:
+        return entitlement_snapshot(db, _found(db, organisation_id))
+
+
 def billing_account(engine, authorise, organisation_id):
     """What one organisation owes and has paid. Read in a transaction of its own, bound to that organisation."""
     with transaction(engine) as db:

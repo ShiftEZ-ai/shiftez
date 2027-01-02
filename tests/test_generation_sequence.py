@@ -66,7 +66,8 @@ def job_rows(h):
 def test_active_step_checks_all_applied_links_in_batches():
     first, middle, active = drafts = [
         SimpleNamespace(id=name, department_id='d', starts_on=date(2026, 10, day), ends_on=date(2026, 10, day + 7),
-                        status='draft', content_revision=3, context_draft_id=previous)
+                        status='draft', content_revision=3, context_draft_id=previous,
+                        archived_at=None, last_end=None, issued_zone=None)
         for name, day, previous in [('A', 4, None), ('B', 11, 'A'), ('C', 18, 'B')]]
     receipts = [SimpleNamespace(**vars(row), key=generation_sequence.step_key('seq', index),
                                 apply_status='applied', revision=row.content_revision)

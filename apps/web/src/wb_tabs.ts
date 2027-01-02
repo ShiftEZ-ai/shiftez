@@ -19,7 +19,7 @@ export function viewTabs(store:ViewStore<any>,o:{planner?:boolean}={}):HTMLEleme
   const more=wbIconButton('All views','ellipsis',()=>allViews(),{attrs:popup('menu')}),add=wbIconButton('New view','plus',()=>newView(),{attrs:popup('dialog')});
   const failed=el('span',{class:'wb-failed',role:'status'});
   bar.append(list,more,add,failed);
-  let held='',lastStruct='';
+  let held='',lastStruct='';const fonts=document.fonts,refit=()=>fit();
   const stateOf=(m:ViewMeta,dirty:boolean)=>[m.scope==='personal'&&!m.builtin?'only you':'',m.locked?'locked':'',m.changed?'changed by someone else':'',m.gone?'deleted by someone else':'',dirty&&!m.gone?'not saved':''].filter(Boolean).join(', ');
   const tabOf=(m:ViewMeta)=>{const on=m.id===store.meta.id,style:TabStyle=store.tabStyle,dirty=on?store.dirty:store.isDirty(m.id);
     const state=stateOf(m,dirty);
@@ -65,11 +65,12 @@ export function viewTabs(store:ViewStore<any>,o:{planner?:boolean}={}):HTMLEleme
     if(had)list.querySelector<HTMLElement>(`[data-tab="${CSS.escape(had)}"]`)?.focus();fit();refreshMenu(bar);};
   /** Tabs with no room are in All views: from the end, never the open one, which is cut only when it
    *  has no room on its own. All views is always there: a colleague may have shared one since. The page draws this bar again with each
-   *  change, so what its parts measure is kept for as long as the same tabs are shown. */
+   *  change, so what its parts measure is kept for as long as the same tabs are shown, or until the font they are drawn in
+   *  has arrived. */
   function fit(room=lastRoom){const tabs=[...list.children] as HTMLElement[];
     const key=lastStruct;
     const dotsNow=tabs.map(t=>!!t.querySelector(':scope>.wb-dot'));
-    if(parts?.key!==key){
+    if(parts?.key!==key||!parts.sure&&fonts?.status!=='loading'){
       if(!bar.isConnected)return;
       for(const t of tabs)t.hidden=false;list.classList.remove('tight');
       // Measure the CSS dot and gap with the tabs once. Changing the dirty state can then fit either direction
@@ -81,7 +82,7 @@ export function viewTabs(store:ViewStore<any>,o:{planner?:boolean}={}):HTMLEleme
       const step=(a?:Element,b?:Element)=>{if(!a||!b)return 0;const x=a.getBoundingClientRect(),y=b.getBoundingClientRect();
         return Math.max(0,y.left-x.right,x.left-y.right);};
       const outer=step(list,more),beside=([...bar.children] as HTMLElement[]).filter(n=>n!==list&&n!==more&&n!==probe&&!n.hidden);
-      parts={key,tabs:tabs.map(wide),dots:dotsNow,dotWidth,maxWidth,gap:step(tabs[0],tabs[1]),more:wide(more)+outer,beside:beside.reduce((n,x)=>n+wide(x)+outer,0),sure:document.fonts?.status!=='loading'};
+      parts={key,tabs:tabs.map(wide),dots:dotsNow,dotWidth,maxWidth,gap:step(tabs[0],tabs[1]),more:wide(more)+outer,beside:beside.reduce((n,x)=>n+wide(x)+outer,0),sure:fonts?.status!=='loading'};
       room=wide(bar);probe.remove();}
     if(!room)return;lastRoom=room;
     const {gap,dots}=parts!,free=room-parts!.beside;
@@ -90,7 +91,7 @@ export function viewTabs(store:ViewStore<any>,o:{planner?:boolean}={}):HTMLEleme
     let used=tabs.reduce((n,_,i)=>n+widthOf(i)+gap,-gap);
     const left=free-parts!.more;
     for(let i=tabs.length-1;i>=0;i--){const shut=used>left&&tabs[i].getAttribute('aria-selected')!=='true';if(tabs[i].hidden!==shut)tabs[i].hidden=shut;if(shut)used-=widthOf(i)+gap;}
-    list.classList.toggle('tight',used>left);if(!parts!.sure)parts=null;}
+    list.classList.toggle('tight',used>left);}
 
   /** The views as they are now: the open menu is read again with the tabs, and stays open when the page redraws the bar. */
   const entries=(_more:HTMLElement,close:()=>void):MenuEntry[]=>{
@@ -135,7 +136,8 @@ export function viewTabs(store:ViewStore<any>,o:{planner?:boolean}={}):HTMLEleme
     };
     draw();},{label:'View'});}
   let was=store.dirty;const off=store.on(what=>{if(what==='tabs'||store.dirty!==was)draw();was=store.dirty;}),stop=observeSize(bar,(_bar,size)=>fit(size.width));
-  untilLeft(bar,()=>{off();stop();});
+  fonts?.addEventListener?.('loadingdone',refit);
+  untilLeft(bar,()=>{off();stop();fonts?.removeEventListener?.('loadingdone',refit);});
   draw();return bar;
 }
 /** Everything that hides something, off. */

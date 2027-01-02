@@ -917,6 +917,11 @@
     "review": "Adds a display-only period list with an empty default for existing memberships and older writers. Previous readers ignore the new column.",
     "sha256": "0d1f25133b5d1b4620b7c9c667415a11a76063ef5d3ec6a2a3afd3a29dce3965"
   },
+  "0214_cover_calls": {
+    "class": "additive",
+    "review": "Creates two empty organisation-owned cover reservation tables with forced PostgreSQL row-level security, composite tenant references and filtered uniqueness indexes. No existing rows or columns change.",
+    "sha256": "98bffaa11edb3a448d637d64b5ef440f2c073b0104d0bd7a166593e0588d2b5c"
+  },
   "0228_series_selection": {
     "class": "additive",
     "sha256": "e08ac4492d9ed6c49b537096ba0c76ae85691f59c69b7e4833bc2dd5447fb17b",

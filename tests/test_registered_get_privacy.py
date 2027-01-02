@@ -90,7 +90,7 @@ def test_every_registered_get_has_a_public_contract_or_requires_sign_in(h, tmp_p
     person = h.seed['people'][0]
     samples = {
         **dict.fromkeys(
-            ('batch_id', 'consent_id', 'content_id', 'conversion_id', 'entry_id',
+            ('batch_id', 'call_id', 'consent_id', 'content_id', 'conversion_id', 'entry_id',
              'event_id', 'exception_id', 'fact_id', 'image_id', 'import_id',
              'job_id', 'notification_id', 'occurrence_id', 'policy_id',
              'publication_id', 'report_id', 'request_id', 'result_id',

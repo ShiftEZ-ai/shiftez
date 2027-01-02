@@ -105,6 +105,8 @@ export const DESCRIPTORS = {
     "cohorts": "organisation",
     "command_receipts": "organisation",
     "contact_types": "organisation",
+    "cover_calls": "organisation",
+    "cover_invites": "organisation",
     "date_sets": "organisation",
     "definition_history": "organisation",
     "department_content": "organisation",

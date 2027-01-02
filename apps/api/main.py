@@ -2521,6 +2521,24 @@ def create_app(settings: Settings | None = None, engine=None):
             return {"swap": swaps.projection(db, row, actor=actor),
                     "events": swaps.events_for(db, actor, row)}
 
+    @app.get("/api/cover/offers")
+    def cover_offers(request: Request):
+        from .services import cover
+        with transaction(engine) as db:
+            return cover.offers(db, actor_for(request, db))
+
+    @app.get("/api/cover/calls")
+    def cover_calls(request: Request, state: str | None = Query(None, max_length=16)):
+        from .services import cover
+        with transaction(engine) as db:
+            return cover.calls(db, actor_for(request, db), state)
+
+    @app.get("/api/cover/calls/{call_id}")
+    def cover_call(call_id: str, request: Request):
+        from .services import cover
+        with transaction(engine) as db:
+            return cover.detail(db, actor_for(request, db), call_id)
+
     @app.get("/api/planner/views")
     def planner_views(request: Request):
         with transaction(engine) as db:

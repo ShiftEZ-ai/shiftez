@@ -50,7 +50,7 @@ COMMAND_ROLE_EXPECTATIONS: dict[str, frozenset[str]] = {
         "score_import.restore_source", "score_import.save", "score_import.time",
         "score_import.update_source", "score_import.upload", "series.expand", "series.reconcile",
         "shift.action", "shift.copy", "shift.create", "shift.undo_batch", "shift.update",
-        "swap.prepare", "tag.members", "workspace.archive", "workspace.archive_due",
+        "cover.start", "cover.stop", "swap.prepare", "tag.members", "workspace.archive", "workspace.archive_due",
         "workspace.baseline.capture", "workspace.baseline.refresh.apply",
         "workspace.baseline.refresh.preview", "workspace.input.preview", "workspace.context",
         "workspace.create", "workspace.delete_draft", "workspace.designate",
@@ -98,7 +98,7 @@ COMMAND_ROLE_EXPECTATIONS: dict[str, frozenset[str]] = {
         "swap.reject", "workspace.publish",
     ), roles("coordinator", "approver")),
     **dict.fromkeys((
-        "calendar.protection.activate", "calendar.protection.retire", "exception.approve",
+        "calendar.protection.activate", "calendar.protection.retire", "cover.approve", "exception.approve",
         "person.overtime.activate", "person.overtime.retire", "person.workload.activate",
         "person.workload.retire", "policy.activate", "policy.activate_many", "policy.restore",
         "policy.retire", "policy.withdraw_approval", "review_route.activate",
@@ -129,7 +129,7 @@ COMMAND_ROLE_EXPECTATIONS: dict[str, frozenset[str]] = {
         "wish.create", "wish.override", "wish.restore", "wish.update", "wish.withdraw",
     ), roles("staff", "coordinator")),
     **dict.fromkeys((
-        "swap.accept", "swap.confirm", "swap.counteroffer", "swap.offer", "swap.withdraw",
+        "cover.take", "cover.decline", "swap.accept", "swap.confirm", "swap.counteroffer", "swap.offer", "swap.withdraw",
     ), roles("staff")),
     **dict.fromkeys((
         "trainee_note.create", "trainee_note.delete", "trainee_note.restore", "trainee_note.update",

@@ -95,6 +95,8 @@ EXPECTED = {
     **dict.fromkeys(('eligibility.undo_create', 'grant.undo_create', 'rotation.undo_plan',
                      'rotation.remove'), {'stale': (200, None)}),
     # Only a person on the rota can offer a duty, so an administrator is turned away for that first.
+    **dict.fromkeys(('cover.take', 'cover.decline'), {'neighbours': {
+        'organisation:admin': (403, 'STAFF_BINDING_REQUIRED'), 'sibling:admin': (403, 'STAFF_BINDING_REQUIRED')}}),
     'swap.offer': {'colleague': (404, 'SWAP_ASSIGNMENT_NOT_FOUND'), 'neighbours': {
         'organisation:admin': (403, 'STAFF_BINDING_REQUIRED'), 'sibling:admin': (403, 'STAFF_BINDING_REQUIRED')}},
     **dict.fromkeys(('workspace.baseline.refresh.preview', 'workspace.input.preview'), {'reads': True, 'stale': None}),
@@ -116,7 +118,7 @@ def request_body(name, change):
 FILES = {
     'people': {'account', 'agent_grant', 'catalogue', 'eligibility', 'grant', 'identity', 'membership', 'person', 'programme_membership',
                'role', 'self_approval', 'session', 'staff_import', 'trainee_note'},
-    'requests': {'availability', 'availability_pattern', 'calendar', 'calendar_feed', 'closure', 'department_content', 'event',
+    'requests': {'availability', 'availability_pattern', 'calendar', 'calendar_feed', 'closure', 'cover', 'department_content', 'event',
                  'event_types', 'exception', 'feedback', 'notification', 'outbox', 'push', 'pwa', 'request', 'rotation', 'swap',
                  'timeline', 'wish'},
     'rotas': {'draft', 'generation', 'import', 'issues', 'job', 'planner_view', 'publication', 'series', 'shift', 'workspace'},

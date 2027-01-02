@@ -618,6 +618,22 @@ def _(h, kind):
     return Change('staff', {'reason': REASON}, row)
 
 
+@case('cover.start', 'cover.stop', 'cover.take', 'cover.decline', 'cover.approve')
+def _(h, kind):
+    from .test_staff_swaps import _build_source_pair
+    publication, first, _, _ = _build_source_pair(h)
+    payload = {'publication_id': publication, 'assignment_id': first}
+    if kind == 'cover.start':
+        return Change('coordinator', payload)
+    call = h.command('coordinator', 'cover.start', payload)['cover_call']
+    if kind == 'cover.stop':
+        return Change('coordinator', {'reason': REASON}, call)
+    if kind == 'cover.approve':
+        taken = h.command('staff_two', 'cover.take', {}, call['id'], call['revision'])
+        return Change('approver', {}, taken['cover_call'])
+    return Change('staff_two', {}, call)
+
+
 @case('swap.accept', 'swap.reject', 'swap.withdraw', 'swap.counteroffer', 'swap.confirm')
 def _(h, kind):
     from .test_staff_swaps import _build_source_pair, _disable_swap_automation

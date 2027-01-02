@@ -2778,6 +2778,60 @@ class SwapEvent(InsertionOrdered, Record, Base):
     detail: Mapped[dict | None] = mapped_column(JSON)
 
 
+class CoverCall(Record, DepartmentRecord, Base):
+    """Approval records a reservation only. Publication remains a separate workflow."""
+    __tablename__ = "cover_calls"
+    organisation_id: Mapped[str] = mapped_column(String(36))
+    publication_id: Mapped[str] = mapped_column(String(36))
+    assignment_id: Mapped[str] = mapped_column(ForeignKey("assignments.id"))
+    duty_lineage_id: Mapped[str] = mapped_column(String(36))
+    duty_day: Mapped[date] = mapped_column(Date)
+    seat_person_id: Mapped[str] = mapped_column(String(36))
+    seat_start: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    seat_end: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    counts_as_overtime: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
+    expected_content_hash: Mapped[str] = mapped_column(String(64))
+    status: Mapped[str] = mapped_column(String(16), default="open", server_default="open")
+    started_by: Mapped[str] = mapped_column(ForeignKey("identities.id"))
+    starter_person_id: Mapped[str | None] = mapped_column(String(36))
+    taken_by_person_id: Mapped[str | None] = mapped_column(String(36))
+    taken_by_id: Mapped[str | None] = mapped_column(ForeignKey("identities.id"))
+    taken_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    approved_by: Mapped[str | None] = mapped_column(ForeignKey("identities.id"))
+    approved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    __table_args__ = (
+        ForeignKeyConstraint(["organisation_id", "department_id"], ["departments.organisation_id", "departments.id"]),
+        ForeignKeyConstraint(["department_id", "publication_id"], ["publications.department_id", "publications.id"]),
+        *(ForeignKeyConstraint(["organisation_id", key], ["people.organisation_id", "people.id"])
+          for key in ("seat_person_id", "starter_person_id", "taken_by_person_id")),
+        UniqueConstraint("department_id", "id"),
+        CheckConstraint("status IN ('open','reviewing','approved','stopped')"),
+        Index("uq_cover_calls_open_seat", "publication_id", "assignment_id", unique=True,
+              postgresql_where=text("status != 'stopped'"), sqlite_where=text("status != 'stopped'")),
+        Index("ix_cover_calls_department_next", "department_id", "status", "seat_start"),
+    )
+
+
+class CoverInvite(Record, DepartmentRecord, Base):
+    """One private invitation per person across all their sign-ins."""
+    __tablename__ = "cover_invites"
+    organisation_id: Mapped[str] = mapped_column(String(36))
+    call_id: Mapped[str] = mapped_column(String(36))
+    person_id: Mapped[str] = mapped_column(String(36))
+    state: Mapped[str] = mapped_column(String(16), default="asked", server_default="asked")
+    replied_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    __table_args__ = (
+        ForeignKeyConstraint(["organisation_id", "department_id"], ["departments.organisation_id", "departments.id"]),
+        ForeignKeyConstraint(["department_id", "call_id"], ["cover_calls.department_id", "cover_calls.id"]),
+        ForeignKeyConstraint(["organisation_id", "person_id"], ["people.organisation_id", "people.id"]),
+        UniqueConstraint("call_id", "person_id"),
+        CheckConstraint("state IN ('asked','declined','taken','lapsed')"),
+        Index("ix_cover_invites_person_state", "department_id", "person_id", "state"),
+        Index("uq_cover_invites_taken", "call_id", unique=True,
+              postgresql_where=text("state = 'taken'"), sqlite_where=text("state = 'taken'")),
+    )
+
+
 class AvailabilityPattern(InsertionOrdered, Record, DepartmentRecord, Base):
     """A recurring weekly time someone cannot work. Counts as unavailability only while active."""
     __tablename__ = "availability_patterns"

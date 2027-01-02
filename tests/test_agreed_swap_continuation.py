@@ -766,6 +766,39 @@ def waiting_notices(h, role):
     return [item for item in notices(h, role) if item['title'].startswith('This agreed ')]
 
 
+@pytest.mark.parametrize('covered', ['offered', 'returned', 'unrelated'])
+def test_legacy_renewal_respects_approved_cover(h, monkeypatch, covered):  # noqa: F811
+    with monkeypatch.context() as earlier:
+        row, publication, first, second = agreed_before_the_update(h, earlier, prepare=False)
+        later = m.now()
+    freeze_clock(monkeypatch, later)
+    swap_id = row['id']
+    with transaction(h.app.state.engine) as db:
+        assert swaps.agreed_to_watch(db, h.seed['organisation_id']) == [swap_id]
+
+    seat = {'offered': first, 'returned': second, 'unrelated': third_duty(h, publication)}[covered]
+    call = h.command('coordinator', 'cover.start', {'publication_id': publication, 'assignment_id': seat})['cover_call']
+    taker = 'staff' if covered == 'unrelated' else 'staff_three'
+    taken = h.command(taker, 'cover.take', None, call['id'], call['revision'])['cover_call']
+    assert h.command('approver', 'cover.approve', None, taken['id'], taken['revision'])['approved']
+
+    renew = covered == 'unrelated'
+    if not renew:
+        # Approval can land after selection. The writer must independently recheck the two seats.
+        with transaction(h.app.state.engine, write=True) as db:
+            assert swaps.watch_agreed(db, swap_id) is None
+        with transaction(h.app.state.engine) as db:
+            assert swaps.agreed_to_watch(db, h.seed['organisation_id']) == []
+    assert watched(h) == int(renew)
+    with transaction(h.app.state.engine) as db:
+        events = select(m.SwapEvent.id).where(m.SwapEvent.swap_id == swap_id, m.SwapEvent.action == 'still_waits')
+        notices_sent = select(m.Outbox.id).where(m.Outbox.event_key == f'swap:{swap_id}:still_waits')
+        assert len(list(db.scalars(events))) == len(list(db.scalars(notices_sent))) == int(renew)
+    status = h.get('staff', '/api/swaps/' + swap_id)['swap']['effective_status']
+    assert status == (row['status'] if renew else 'expired')
+    assert [len(waiting_notices(h, role)) for role in READERS] == [int(renew)] * len(READERS)
+
+
 @pytest.mark.parametrize('prepare', [False, True], ids=['agreed', 'in review'])
 def test_a_swap_that_expired_before_the_update_waits_again_and_all_three_hear_it_once(both, monkeypatch, prepare):  # noqa: F811
     h = both  # noqa: F811

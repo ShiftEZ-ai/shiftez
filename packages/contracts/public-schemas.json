@@ -114483,7 +114483,7 @@
         "additionalProperties": {
           "$ref": "#/$defs/PwaEventChannels"
         },
-        "maxProperties": 17,
+        "maxProperties": 19,
         "title": "Event Defaults",
         "type": "object"
       },
@@ -114598,7 +114598,7 @@
         "additionalProperties": {
           "$ref": "#/$defs/PwaEventChannels"
         },
-        "maxProperties": 17,
+        "maxProperties": 19,
         "title": "Event Overrides",
         "type": "object"
       },

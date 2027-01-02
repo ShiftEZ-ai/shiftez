@@ -61,6 +61,7 @@ _KINDS = {
     'availability_pattern': ('weekly availability', 'weekly availability', 'people', 'info', 'propose decide end restore undo'),
     'wish': ('wish', 'wishes', 'people', 'info', 'create update withdraw restore override'),
     'request': ('request', 'requests', 'people', 'info', 'create edit undo_edit decide decide_many withdraw restore undo link_rota'),
+    'cover': ('cover reservation', 'cover reservations', 'people', 'info', 'start take decline approve stop'),
     'swap': ('swap', 'swaps', 'people', 'info', 'offer counteroffer accept confirm reject withdraw prepare undo'),
     'person': ('person record', 'person records', 'people', 'info', 'anonymise overtime workload contact.set'),
     # Scheduling-fact commands are first-class audit actions. They share the rules group with policy changes while
@@ -141,6 +142,7 @@ _VERBS = {
     'invite_accepted': 'accepted their invitation', 'password_reset': 'reset the password for',
     'password_change': 'changed the password for', 'first_sign_in': 'first signed in to',
     'dismiss': 'dismissed', 'attach': 'attached', 'release': 'released', 'move': 'moved',
+    'take': 'reserved', 'stop': 'stopped',
     'start': 'started', 'add_time': 'added time to', 'continue': 'continued', 'stop_keep_best': 'stopped and kept the best result from',
     'migrate_to_catalogue': 'converted to the catalogue', 'check': 'checked', 'export_github': 'exported to GitHub',
     'read': 'read', 'token_changed': 'changed', 'connect': 'connected', 'disconnect': 'disconnected', 'test': 'tested',

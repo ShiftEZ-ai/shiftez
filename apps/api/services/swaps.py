@@ -7,7 +7,7 @@ from datetime import date, timedelta
 from threading import Lock
 from weakref import ref
 from zoneinfo import ZoneInfo
-from sqlalchemy import Text, and_, case, cast, func, or_, select
+from sqlalchemy import Text, and_, case, cast, func, literal, null, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import aliased, defer, load_only, object_session
 from packages.contracts import schemas as s
@@ -335,23 +335,37 @@ def require_unique_offer(db, department_id, assignment_id, recipient_person_id, 
             "SWAP_DUPLICATE", "This duty is already offered to this colleague", 409)
 
 
-def promised_duties(db, department_id, publication_ids, exclude_id=None):
-    """The duties of these publications that a swap both people agreed already moves. It
-    holds them until it ends: past the offer's deadline, up to the start of its first duty (live_until)."""
+def _approved_cover_seats(department_id, publication_ids):
+    C = m.CoverCall
+    return select(C.assignment_id).where(
+        C.department_id == department_id, C.publication_id.in_(publication_ids),
+        C.status == "approved", C.seat_start > m.now())
+
+
+def _promises(db, department_id, publication_ids, exclude_id=None):
+    """Read both kinds of commitment together. A swap can outlive its offer deadline (live_until).
+    Approved cover makes the seat unavailable without disclosing the arrangement to staff."""
     S = m.SwapRequest
-    query = select(S.first_assignment_id, S.second_assignment_id).where(
+    query = select(S.first_assignment_id, S.second_assignment_id, literal(False)).where(
         S.department_id == department_id, S.publication_id.in_(publication_ids), S.status.in_(AGREED_STATES),
         live_until_clause() > m.now())
     if exclude_id:
         query = query.where(S.id != exclude_id)
-    return {duty for pair in db.execute(query) for duty in pair if duty}
+    covers = _approved_cover_seats(department_id, publication_ids).add_columns(null(), literal(True))
+    return {duty: "This duty is no longer available." if covered else DUTY_PROMISED
+            for first, second, covered in db.execute(query.union_all(covers)) for duty in (first, second) if duty}
+
+
+def promised_duties(db, department_id, publication_ids, exclude_id=None):
+    return set(_promises(db, department_id, publication_ids, exclude_id))
 
 
 def require_unpromised(db, department_id, publication_id, *duties, exclude_id=None, way_out=""):
-    """One agreed swap per duty. Every command holds the database's one writer lock, so of two confirmations at the same
-    moment the second reads the first here. The refusal names nobody. `way_out`: what the person can do instead."""
-    require(not promised_duties(db, department_id, [publication_id], exclude_id) & set(duties),
-            "SWAP_DUTY_PROMISED", DUTY_PROMISED + way_out, 409)
+    """Cover approval and swap confirmation share the writer lock, so the second sees the first here."""
+    promised = _promises(db, department_id, [publication_id], exclude_id)
+    for duty in duties:
+        if duty in promised:
+            raise Problem(409, "SWAP_DUTY_PROMISED", promised[duty] + way_out)
 
 
 def end_others(db, agreed):
@@ -755,7 +769,8 @@ class Eligibility:
             "shifts": shifts, "assignments": assignments, "spans": spans, "by_span": by_span, "by_person": by_person,
         }
 
-    def __init__(self, db, publication, *, audience=False, absences=True, reader=None, reuse_base=False):
+    def __init__(self, db, publication, *, audience=False, absences=True, reader=None, reuse_base=False,
+                 overtime_assignment=None):
         """`absences=False`: as if nobody were away, for what may be said to staff (stands_without_absences). `reader`: see `for_reader`."""
         cache_key = _eligibility_cache_key(db, publication, audience=audience, absences=absences) if reuse_base else None
         base = None
@@ -777,6 +792,7 @@ class Eligibility:
                     _ELIGIBILITY_BASE_CACHE.move_to_end(cache_key)
                     while len(_ELIGIBILITY_BASE_CACHE) > 16:
                         _ELIGIBILITY_BASE_CACHE.popitem(last=False)
+        self.overtime_assignment = overtime_assignment
         self.audience, self.reader = audience, reader  # `reader`: see `for_reader`
         self.without_absences = None if absences else self
         self.source = db, publication
@@ -884,7 +900,14 @@ class Eligibility:
         for sid in sorted(context):
             shift = self.shifts[sid]
             if sid in changed:
-                shift = {**shift, "participants": joined_participants(self.data, shift, replacements)}
+                participants = joined_participants(self.data, shift, replacements)
+                if self.overtime_assignment == first_id and sid == one["id"]:
+                    from packages.domain.generation import allocation_overtime_allowed
+                    participants = [{**p, "overtime": True} if p["id"] == first_id else p for p in participants]
+                    joining = next(p for p in participants if p["id"] == first_id)
+                    if not allocation_overtime_allowed(self.data, shift, recipient_id, participant=joining):
+                        return self.refused([{"code": "OVERTIME_NOT_ALLOWED", "message": "Overtime is not available."}])
+                shift = {**shift, "participants": participants}
             shifts.append(shift)
         unsupervised = [{"code": "SUPERVISION_PAIRING", "shift_id": shift["id"], "person_id": pid}
                         for shift in shifts if shift["id"] in changed for pid in left_without(self.shifts[shift["id"]], shift)]
@@ -1201,7 +1224,7 @@ def nobody_reason(failures):
     return max(reasons, key=lambda reason: (reasons[reason], reason != UNKNOWN_AUDIENCE_REASON, reason)) if reasons else NO_OTHER_STAFF
 
 
-def eligible_staff(db, publication, assignment_id, expires_at, kind, *, failures=None, stop_after_first=False):
+def eligible_staff(db, publication, assignment_id, expires_at, kind, *, failures=None, stop_after_first=False, preview=None):
     """Freeze the invitation audience once, sharing one validator context across all current staff."""
     department = db.get(m.Department, publication.department_id)
     roles, today = department_roles(db, department.id), _local_today(db, department.id)
@@ -1215,7 +1238,7 @@ def eligible_staff(db, publication, assignment_id, expires_at, kind, *, failures
     people = {p.id for i, p in pairs if p.id != proposer and staff_identity(db, i.id, p.id, department.id, cache)}
     if not people:
         return set()
-    preview = Eligibility(db, publication, audience=True, reader=proposer)
+    preview = preview or Eligibility(db, publication, audience=True, reader=proposer)
     eligible = set()
     for pid in sorted(people):
         result = preview.recipient(assignment_id, pid, expires_at, kind)
@@ -1770,7 +1793,9 @@ def agreed_to_watch(db, organisation_id):
             row_keys = (f"swap:{form.id}:{notice}" for form in (row, *chains[row.id])
                         for notice in ("approval_due", "still_waits"))
             said_by_row[row.id] = {k: all_said[k] for k in row_keys if k in all_said}
+    legacy = [row.id for row in rows if row.id not in waiting]
     cache = {m.Department: depts, m.Publication: pubs, m.Assignment: assigns, "zone": zone,
+             "renewal_conflicts": _renewal_conflicts(db, legacy) if legacy else set(),
              "checking": checking, "waiting": waiting, "lost": lost, "said": said_by_row, "all_current": True}
     return [row.id for row in rows if watched_step(db, row, outdated, lost, cache=cache)]
 
@@ -1783,32 +1808,40 @@ def outdated_changes(db, rows):
     return read_input_status(db, changes)[1] if changes else set()
 
 
+def _renewal_conflicts(db, swap_ids):
+    """A later swap, even if withdrawn, or a live commitment on either seat prevents legacy renewal."""
+    S, other = m.SwapRequest, aliased(m.SwapRequest)
+    duties = (S.first_assignment_id, S.second_assignment_id)
+    covers = _approved_cover_seats(S.department_id, [S.publication_id]).where(m.CoverCall.assignment_id.in_(duties))
+    swaps = select(other.id).where(
+        other.department_id == S.department_id, other.id != S.id,
+        or_(other.first_assignment_id.in_(duties), other.second_assignment_id.in_(duties)),
+        or_(other.created_at > S.confirmed_at, other.confirmed_at > S.confirmed_at, and_(
+            other.status.in_(OPEN_STATES), or_(other.status.in_(AGREED_STATES), other.expires_at > m.now()))))
+    return set(db.scalars(select(S.id).where(S.id.in_(swap_ids), or_(covers.exists(), swaps.exists()))))
+
+
 def renewable(db, row, begins, lead, *, cache=None):
     """Whether a swap agreed before the update, whose offer deadline has passed since, may wait for its approval again.
     Nobody was told that it had ended, so each of these must still hold: both people may take part, both duties stand as
-    they were agreed, no other swap touches one of them since, a change in review is still exactly this swap, and there is
+    they were agreed, neither conflicts with cover or another swap, a change in review is still exactly this swap, and there is
     time left to decide."""
     from .rota_adjustments import lost_adjustments
     if begins <= m.now() + lead:
         return False
     if cache is not None:
-        if row.id in cache["lost"]:
+        if row.id in cache["lost"] or row.id in cache["renewal_conflicts"]:
             return False
-    elif not (staff_identity(db, row.proposer_id, row.proposer_person_id, row.department_id)
-              and staff_identity(db, row.recipient_id, row.recipient_person_id, row.department_id)):
+    elif _renewal_conflicts(db, [row.id]) or not (
+            staff_identity(db, row.proposer_id, row.proposer_person_id, row.department_id)
+            and staff_identity(db, row.recipient_id, row.recipient_person_id, row.department_id)):
         return False
     publication = db.get(m.Publication, row.publication_id)
     duties = [a for a in (row.first_assignment_id, row.second_assignment_id) if a]
     try:
         for duty, person in zip(duties, (row.proposer_person_id, row.recipient_person_id)):
-            assignment(db, publication, duty, person)
+            assignment(db, publication, duty, person, cache=cache)
     except Problem:
-        return False
-    S = m.SwapRequest
-    if db.scalar(select(S.id).where(S.department_id == row.department_id, S.id != row.id,
-            or_(S.first_assignment_id.in_(duties), S.second_assignment_id.in_(duties)),
-            or_(S.created_at > row.confirmed_at, S.confirmed_at > row.confirmed_at, and_(S.status.in_(OPEN_STATES), or_(
-                S.status.in_(AGREED_STATES), S.expires_at > m.now())))).limit(1)):
         return False
     if row.workspace_id is None:
         return True
@@ -2135,7 +2168,7 @@ def options(db, actor, assignment_id=None, swap_id=None, recipient_id=None, kind
     # Apply the command's eligibility predicate before limiting; one role/identity read for the whole department.
     people = list({person.id: person for identity, person in bindings
                    if staff_identity(db, identity.id, person.id, actor.department_id, cache)}.values())[:501]
-    promised = promised_duties(db, actor.department_id, list(publications), swap_id) if publications else set()
+    promised = _promises(db, actor.department_id, list(publications), swap_id) if publications else {}
     entries = [(a, pub) for a, pub in entries if in_force(db, pub, a) and a.id not in promised]
     # The unqualified read is used by Home and to open the offer sheet. It only needs the
     # person's duties and the linked staff directory; eligibility is specific to a selected
@@ -2191,7 +2224,8 @@ def options(db, actor, assignment_id=None, swap_id=None, recipient_id=None, kind
                                                          as_query=True)) if shift else None
             require(publication is not None, "SWAP_ASSIGNMENT_NOT_FOUND", "Choose your own current published duty", 404)
             assignment(db, publication, assignment_id, person_id)
-            require(assignment_id not in promised, "SWAP_DUTY_PROMISED", DUTY_PROMISED, 409)
+            if assignment_id in promised:
+                raise Problem(409, "SWAP_DUTY_PROMISED", promised[assignment_id])
         elif entries:
             participant, publication = entries[0]
             assignment_id = participant.id

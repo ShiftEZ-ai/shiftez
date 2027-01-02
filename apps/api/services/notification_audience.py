@@ -29,6 +29,7 @@ OUTBOX_SOURCES = {
     "policy_id": (m.Policy, "created_by", None),
     "pattern_id": (m.AvailabilityPattern, "created_by", None),
     "availability_id": (m.Availability, "recorded_by", None),
+    "cover_call_id": (m.CoverCall, "started_by", None),
     "swap_id": (m.SwapRequest, "proposer_id", None),
     "feedback_id": (m.FeedbackReport, "reporter_identity_id", None),
     "feedback_report_id": (m.FeedbackReport, "reporter_identity_id", None),

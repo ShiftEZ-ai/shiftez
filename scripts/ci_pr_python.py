@@ -3,6 +3,7 @@
 import hashlib
 import os
 from pathlib import Path
+import platform
 import sqlite3
 import ssl
 import subprocess
@@ -11,22 +12,42 @@ import tempfile
 
 VERSION = "3.13.18"
 RELEASE = "20261211"
-SHA256 = "611aa9224aa2888f72cb561e68938a16fd6fdfef92a2bbdaee439adf54b61dca"
-URL = (f"https://github.com/astral-sh/python-build-standalone/releases/download/{RELEASE}/"
-       f"cpython-{VERSION}%2B{RELEASE}-x86_64-unknown-linux-gnu-install_only_stripped.tar.gz")
+ARCH_SHA256 = {
+    "x86_64": "611aa9224aa2888f72cb561e68938a16fd6fdfef92a2bbdaee439adf54b61dca",
+    "aarch64": "6e0b9d535850b27141d953ebeec44a92e6bef5fe4e72987b14527e4942b1e6f9",
+}
+ARCH_ALIASES = {"amd64": "x86_64", "arm64": "aarch64"}
 
 
-def verify(archive):
+def target_arch(machine=None):
+    raw = (platform.machine() if machine is None else machine).lower()
+    arch = ARCH_ALIASES.get(raw, raw)
+    if arch not in ARCH_SHA256:
+        raise ValueError(f"unsupported standalone Python architecture: {raw}")
+    return arch
+
+
+def archive_spec(machine=None):
+    arch = target_arch(machine)
+    url = (f"https://github.com/astral-sh/python-build-standalone/releases/download/{RELEASE}/"
+           f"cpython-{VERSION}%2B{RELEASE}-{arch}-unknown-linux-gnu-install_only_stripped.tar.gz")
+    return url, ARCH_SHA256[arch]
+
+
+def verify(archive, expected_sha256=None):
+    if expected_sha256 is None:
+        _, expected_sha256 = archive_spec()
     with archive.open("rb") as source:
-        if hashlib.file_digest(source, "sha256").hexdigest() != SHA256:
+        if hashlib.file_digest(source, "sha256").hexdigest() != expected_sha256:
             raise ValueError("standalone Python archive checksum mismatch")
 
 
 def prepare(archive):
     """Only main downloads the release. Publish the archive, never an installed environment."""
+    url, expected_sha256 = archive_spec()
     subprocess.run(["curl", "--fail", "--silent", "--show-error", "--location", "--proto", "=https",
-                    "--max-time", "45", "--output", archive, URL], check=True, timeout=50)
-    verify(archive)
+                    "--max-time", "45", "--output", archive, url], check=True, timeout=50)
+    verify(archive, expected_sha256)
     with Path(os.environ["GITHUB_OUTPUT"]).open("a", encoding="utf-8") as output:
         print("verified=true", file=output)
 

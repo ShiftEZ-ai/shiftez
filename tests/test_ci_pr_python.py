@@ -20,7 +20,8 @@ def runner(tmp_path, monkeypatch):
     }.items():
         monkeypatch.setenv(key, str(value))
     monkeypatch.setattr(runtime, "VERSION", sys.version.split()[0])
-    monkeypatch.setattr(runtime, "SHA256", hashlib.sha256(b"verified").hexdigest())
+    verified = hashlib.sha256(b"verified").hexdigest()
+    monkeypatch.setattr(runtime, "ARCH_SHA256", {arch: verified for arch in runtime.ARCH_SHA256})
     return tmp_path / "pr-python.tar.gz"
 
 
@@ -93,9 +94,10 @@ def test_pr_activates_only_an_extracted_and_probed_interpreter(runner, result, m
 def test_only_a_verified_main_download_is_published_and_main_never_switches(runner, result, monkeypatch):
     monkeypatch.setenv("GITHUB_EVENT_NAME", "push")
     monkeypatch.setenv("GITHUB_REF", "refs/heads/main")
+    expected_url, _ = runtime.archive_spec()
 
     def download(args, *, check, timeout):
-        assert check and timeout > 0 and args[0] == "curl" and args[-1] == runtime.URL
+        assert check and timeout > 0 and args[0] == "curl" and args[-1] == expected_url
         runner.write_bytes(b"corrupt" if result == "corrupt" else b"verified")
         if result == "timeout":
             raise subprocess.TimeoutExpired(args, timeout)
@@ -110,6 +112,31 @@ def test_only_a_verified_main_download_is_published_and_main_never_switches(runn
     else:
         assert not output.exists()
     assert not (runner.parent / "path").exists()
+
+
+@pytest.mark.parametrize("machine,arch,expected_sha", [
+    ("x86_64", "x86_64", "611aa9224aa2888f72cb561e68938a16fd6fdfef92a2bbdaee439adf54b61dca"),
+    ("AMD64", "x86_64", "611aa9224aa2888f72cb561e68938a16fd6fdfef92a2bbdaee439adf54b61dca"),
+    ("aarch64", "aarch64", "6e0b9d535850b27141d953ebeec44a92e6bef5fe4e72987b14527e4942b1e6f9"),
+    ("arm64", "aarch64", "6e0b9d535850b27141d953ebeec44a92e6bef5fe4e72987b14527e4942b1e6f9"),
+])
+def test_archive_spec_selects_pinned_linux_x86_64_and_aarch64_archives(machine, arch, expected_sha):
+    url, sha256 = runtime.archive_spec(machine)
+    assert url == (
+        f"https://github.com/astral-sh/python-build-standalone/releases/download/{runtime.RELEASE}/"
+        f"cpython-{runtime.VERSION}%2B{runtime.RELEASE}-{arch}-unknown-linux-gnu-install_only_stripped.tar.gz"
+    )
+    assert sha256 == expected_sha
+
+
+def test_unsupported_architecture_falls_back_to_setup_python(runner, monkeypatch, capsys):
+    runner.write_bytes(b"verified")
+    monkeypatch.setattr(runtime.platform, "machine", lambda: "riscv64")
+    monkeypatch.setattr(subprocess, "run", lambda *args, **kwargs: pytest.fail("unsupported arch must not run subprocess"))
+    runtime.main()
+    assert not (runner.parent / "path").exists() and not (runner.parent / "output").exists()
+    message = capsys.readouterr().out
+    assert "::warning::" in message and "Using setup-python" in message
 
 
 def test_patch_drift_keeps_the_runner_interpreter(runner, monkeypatch, capsys):

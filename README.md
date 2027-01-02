@@ -38,7 +38,7 @@ Administrators and team publication readers can see current and historical terms
 
 ### Prerequisites
 
-- Python `3.12` or `3.13` (`3.13` on Linux x86-64 for the full install command below)
+- Python `3.12` or `3.13` (`3.13` on Linux x86-64/aarch64 for the full install command below)
 - Node.js `22`–`24`
 
 ### 1. Install dependencies
@@ -49,7 +49,7 @@ npm ci --ignore-scripts
 pip install --require-hashes -r requirements/build.lock -r requirements/test.lock -r requirements/postgres.lock -r requirements/policy.lock -r requirements/hosted-lint.lock
 ```
 
-`policy.lock` (PyYAML, which the fast test suite imports) and `hosted-lint.lock` (Ruff) pin only Linux x86-64 wheels, PyYAML's for Python 3.13. On another platform or Python 3.12, leave these two out and install PyYAML and Ruff separately, at the versions the two files name.
+`policy.lock` (PyYAML, which the fast test suite imports) and `hosted-lint.lock` (Ruff) pin only Linux x86-64/aarch64 wheels, PyYAML's for Python 3.13. On another platform or Python 3.12, leave these two out and install PyYAML and Ruff separately, at the versions the two files name.
 
 ### 2. Build the frontend
 

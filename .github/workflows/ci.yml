@@ -42,7 +42,7 @@ env:
 jobs:
   static:
     name: Static checks
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-24.04-arm
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -60,8 +60,10 @@ jobs:
         id: uv_static_cache
         with:
           path: ~/.cache/uv
-          key: uv-static-${{ runner.os }}-${{ hashFiles('requirements/*.lock') }}
-          restore-keys: uv-static-${{ runner.os }}-
+          key: uv-static-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('requirements/*.lock') }}
+          restore-keys: |
+            uv-static-${{ runner.os }}-${{ runner.arch }}-
+            uv-static-${{ runner.os }}-
 
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
@@ -70,8 +72,10 @@ jobs:
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.npm
-          key: npm-${{ runner.os }}-${{ hashFiles('package-lock.json') }}
-          restore-keys: npm-${{ runner.os }}-
+          key: npm-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('package-lock.json') }}
+          restore-keys: |
+            npm-${{ runner.os }}-${{ runner.arch }}-
+            npm-${{ runner.os }}-
 
       - name: Install dependencies
         run: |
@@ -88,7 +92,7 @@ jobs:
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/uv
-          key: uv-static-${{ runner.os }}-${{ hashFiles('requirements/*.lock') }}
+          key: uv-static-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('requirements/*.lock') }}
 
       - name: Run static checks in parallel
         env:
@@ -174,7 +178,7 @@ jobs:
   web-build:
     name: Build web client
     if: github.event_name != 'pull_request' || !github.event.pull_request.draft
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-24.04-arm
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -193,8 +197,10 @@ jobs:
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.npm
-          key: npm-${{ runner.os }}-${{ hashFiles('package-lock.json') }}
-          restore-keys: npm-${{ runner.os }}-
+          key: npm-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('package-lock.json') }}
+          restore-keys: |
+            npm-${{ runner.os }}-${{ runner.arch }}-
+            npm-${{ runner.os }}-
 
       # The build also fails on a new import cycle between the compiled modules. Static checks compares the contracts.
       - name: Build the web client
@@ -227,7 +233,7 @@ jobs:
       ${{ !cancelled() && needs.plan.result == 'success' && needs.web-build.result == 'success'
       && (needs.first.result == 'success' || (needs.first.result == 'skipped' && needs.plan.outputs.first == '[]'))
       && needs.plan.outputs.tests != '[]' }}
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-24.04-arm
     timeout-minutes: 30
     strategy:
       fail-fast: false
@@ -310,8 +316,10 @@ jobs:
         id: uv_shards_cache
         with: &uv_cache_options
           path: ~/.cache/uv
-          key: uv-shards-${{ runner.os }}-${{ hashFiles('requirements/*.lock') }}
-          restore-keys: uv-shards-${{ runner.os }}-
+          key: uv-shards-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('requirements/*.lock') }}
+          restore-keys: |
+            uv-shards-${{ runner.os }}-${{ runner.arch }}-
+            uv-shards-${{ runner.os }}-
 
       - name: Install Python dependencies
         run: &install_python |
@@ -329,7 +337,7 @@ jobs:
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/uv
-          key: uv-shards-${{ runner.os }}-${{ hashFiles('requirements/*.lock') }}
+          key: uv-shards-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('requirements/*.lock') }}
 
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         if: matrix.needs_web
@@ -341,8 +349,10 @@ jobs:
         id: npm_cache
         with:
           path: ~/.npm
-          key: npm-${{ runner.os }}-${{ hashFiles('package-lock.json') }}
-          restore-keys: npm-${{ runner.os }}-
+          key: npm-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('package-lock.json') }}
+          restore-keys: |
+            npm-${{ runner.os }}-${{ runner.arch }}-
+            npm-${{ runner.os }}-
 
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         if: matrix.needs_web
@@ -363,7 +373,7 @@ jobs:
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.npm
-          key: npm-${{ runner.os }}-${{ hashFiles('package-lock.json') }}
+          key: npm-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('package-lock.json') }}
 
       - name: Find the pinned Playwright version
         id: playwright
@@ -544,7 +554,7 @@ jobs:
       ${{ !cancelled() && needs.plan.result == 'success' && needs.web-build.result == 'success'
       && (needs.first.result == 'success' || (needs.first.result == 'skipped' && needs.plan.outputs.first == '[]'))
       && needs.plan.outputs.browser != '[]' }}
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-24.04-arm
     timeout-minutes: 30
     strategy:
       fail-fast: false
@@ -560,7 +570,7 @@ jobs:
     name: First stage (${{ matrix.shard }}/${{ strategy.job-total }})
     needs: [plan, web-build]
     if: needs.plan.outputs.first != '[]'
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-24.04-arm
     timeout-minutes: 30
     strategy:
       fail-fast: false

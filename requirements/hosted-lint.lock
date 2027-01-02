@@ -1,3 +1,4 @@
-# Existing first-stage Ruff version, Linux x86_64 wheel from PyPI.
+# Existing first-stage Ruff version, Linux x86_64/aarch64 wheels from PyPI.
 ruff==0.14.10 \
-    --hash=sha256:59aabd2e2c4fd614d2862e7939c34a532c04f1084476d6833dddef4afab87e9f
+    --hash=sha256:59aabd2e2c4fd614d2862e7939c34a532c04f1084476d6833dddef4afab87e9f \
+    --hash=sha256:6987ebe0501ae4f4308d7d24e2d0fe3d7a98430f5adfd0f1fead050a740a3a77

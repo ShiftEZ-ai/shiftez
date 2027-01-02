@@ -1751,7 +1751,7 @@ def test_workflow_gates_every_job_with_pinned_actions():
         "&& github.ref_name != 'main' && !startsWith(github.ref_name, 'release/')) }}")
     assert "format('ci-push-{0}', github.ref_name)" in workflow["concurrency"]["group"]
     # The release job runs no steps itself: it calls release.yml, whose own tests check its runners and actions.
-    assert {job["runs-on"] for name, job in jobs.items() if name != "release"} == {"ubuntu-24.04"}
+    assert {job["runs-on"] for name, job in jobs.items() if name != "release"} <= {"ubuntu-24.04", "ubuntu-24.04-arm"}
     # The organisation allows only GitHub's own actions (and a few named others), so a third-party action fails the
     # whole run before any job starts. uv is installed from its hash-pinned lock instead.
     assert all(re.fullmatch(r"actions/[\w./-]+@[0-9a-f]{40}", use) for use in re.findall(r"uses: (\S+)", source)
@@ -2000,8 +2000,8 @@ def test_every_web_shard_uses_the_one_client_that_the_web_build_job_built():
     assert "cache" not in node["with"]
     assert npm_cache["with"] == {
         "path": "~/.npm",
-        "key": "npm-${{ runner.os }}-${{ hashFiles('package-lock.json') }}",
-        "restore-keys": "npm-${{ runner.os }}-",
+        "key": "npm-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('package-lock.json') }}",
+        "restore-keys": "npm-${{ runner.os }}-${{ runner.arch }}-\nnpm-${{ runner.os }}-\n",
     }
     # The stamp is written straight after the build it describes, and checked before the upload.
     assert build["run"].splitlines() == [

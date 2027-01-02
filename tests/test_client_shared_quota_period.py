@@ -355,3 +355,66 @@ def test_an_exported_target_says_when_it_is_of_some_duties_only(client_modules, 
     assert row['overtime'] == overtime
     target = run(client_modules, "t.pageTarget(i.row.person_id,i.row,'Own period')", {'row': row})
     assert target == {'person_id': P, 'have': row['actual'], 'amount': row['amount'], 'period': 'Own period', 'some': some}
+
+
+def changing_maximum(name, amount, **whole):
+    lines = [line(name + str(n), {'max': n}, span, named(P), **block('duties', 'week'))
+             for n, span in [(amount, (None, 3)), (amount + 2, (3, None))]]
+    if whole:
+        lines.append(line(name + 'whole', whole, **block('duties', 'week')))
+    return {**rule(*lines), 'id': uid(name), 'name': name}
+
+
+def test_a_split_maximum_leaves_the_same_rules_whole_week_comparisons(client_modules):
+    cases, expected = [], []
+    for whole, comparison, amount, over in [
+        ({'target': 4}, 'target', 4, False),
+        ({'min': 3}, 'minimum', 3, False),
+        ({'target': 3}, 'target', 3, True),
+    ]:
+        report = rows_of([changing_maximum('alpha', 3), changing_maximum('beta', 4, **whole)])
+        rows = [r for r in report['rows'] if r['starts_on'] == on(0)]
+        alpha = [r for r in rows if r['policy_id'] == uid('alpha')]
+        beta = [r for r in rows if r['policy_id'] == uid('beta')]
+        assert sorted((r['comparison'], r['actual'], r['amount']) for r in beta) == sorted([
+            ('maximum', 2, 4), ('maximum', 4, 6), (comparison, 4, amount)])
+        # Beta can be the initially rejected rule or a later fallback, with its maximum first or last.
+        for order in (1, -1):
+            for ordered in (alpha + beta[::order], beta[::order] + alpha):
+                cases.append(case(None, 'duties', rows=ordered))
+                expected.append([comparison, 4, amount, over])
+    got = run(client_modules, """i.cases.map(c=>{
+      const row=t.indexQuotas(c.rows,c.days,c.rota)(c.person,c.key)?.row;
+      return row?[row.comparison,row.actual,row.amount,t.quotaOver(row)]:null;
+    })""", {'cases': cases})
+    assert got == expected
+
+
+def test_two_changes_of_own_limit_need_a_whole_week_rule(client_modules):
+    cases, expected = [], []
+    for worked, without, with_whole in [
+        ([], None, [[0, 7], False]),
+        (WORKED, None, [[4, 7], False]),
+        (list(range(6)), [None, True], [None, True]),  # Six duties break alpha's five.
+    ]:
+        report = rows_of([changing_maximum('alpha', 3), changing_maximum('beta', 4)], worked=worked)
+        whole = rows_of([rule(line('whole', {'max': 7}, **block('duties', 'week')))], worked=worked)
+        assert len(report['rows']) == 10
+        if worked == WORKED:
+            assert sorted((r['actual'], r['amount']) for r in report['rows'] if r['starts_on'] == on(0)) == [
+                (2, 3), (2, 4), (4, 5), (4, 6)]
+        for order in (1, -1):
+            for extra, want in (([], without), (whole['rows'], with_whole)):
+                cases.append(case(None, 'duties', rows=report['rows'][::order] + extra))
+                expected.append(want)
+    # Abort a cycle by counted work, independently of the machine's speed.
+    got = run(client_modules, """i.cases.map(c=>{
+      let reads=0;
+      const rows=c.rows.map(r=>({...r,get person_id(){
+        if(++reads>10*c.rows.length)throw Error('repeated quota scan');
+        return r.person_id;
+      }}));
+      const m=t.indexQuotas(rows,c.days,c.rota)(c.person,c.key);
+      return m?[m.row?[m.row.actual,m.row.amount]:null,!!m.over]:null;
+    })""", {'cases': cases})
+    assert got == expected

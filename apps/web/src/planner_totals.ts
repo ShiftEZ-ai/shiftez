@@ -92,26 +92,46 @@ export function indexQuotas(rows:readonly QuotaRow[],days:readonly string[],rota
     const period=exact||part?'':(rotaPeriod||=dayRange(row.starts_on,lastIncludedDate(row.ends_on)));
     measures.set(key,over?{period,over,rank}:{row,period,rank});
   }
-  for(const measures of byPerson.values())for(const [key,m] of measures){
-    const row=m.row;if(!row||row.comparison==='minimum')continue;
+  /** A split without a breach leaves the total free for another rule. */
+  const finish=(m:QuotaMatch,key:string)=>{
+    const row=m.row;if(!row||row.comparison==='minimum')return true;
     const beside=ofRule(row).filter(r=>r.comparison===row.comparison&&quotaMeasure(r)===key&&r.starts_on===row.starts_on&&r.ends_on===row.ends_on);
     // Everybody's number counts only its own days where a person's own begins or ends inside the period.
     const ownLine=Array.isArray(row.scope?.person_ids)&&row.scope.person_ids.length>0;
     const ownLines=beside.filter(r=>Array.isArray(r.scope?.person_ids)&&r.scope.person_ids.length>0);
     const distinctOwnLines=new Set(ownLines.map(r=>r.line_id)).size>1;
     const split=ownLine&&distinctOwnLines&&ownLines.some(r=>
-      r.amount<row.amount&&!same(r,row) || row.actual===0&&r.amount>row.amount);
+      r.amount<row.amount&&!same(r,row) || row.actual===0&&r.amount!==row.amount);
     const brokenPart=quotaOver(row)&&beside.some(r=>!same(r,row)&&(r.actual>row.actual||r.actual===0&&ownLine&&Array.isArray(r.scope?.person_ids)&&r.scope.person_ids.length>0));
     if(split||brokenPart){
-      if(m.over||quotaOver(row)){delete m.row;m.over=true;}else measures.delete(key);
-      if(!m.over&&!quotaOver(row)){
-        const fallback=rows.find(r=>r.person_id===row.person_id&&r.policy_id!==row.policy_id&&quotaMeasure(r)===key
-          &&r.starts_on===first&&r.ends_on===until&&!quotaOver(r));
-        if(fallback)measures.set(key,{row:fallback,period:m.period,rank:m.rank});
-      }
-      continue;
+      if(!quotaOver(row))return false;
+      delete m.row;m.over=true;
+    }else m.also=[...new Set(beside.filter(r=>r.amount>row.amount&&same(r,row)&&!settled(r)).map(r=>r.amount))].sort((a,b)=>a-b);
+    return true;
+  };
+  const pending=new Map<QuotaMatch,Map<string,QuotaRow>>();
+  for(const measures of byPerson.values())for(const [key,m] of measures){
+    if(!finish(m,key))pending.set(m,new Map());
+  }
+  // A rule's maximum can split while its target or minimum covers the week. Try each comparison in report order.
+  if(pending.size)for(const row of rows){
+    if(row.starts_on!==first||row.ends_on!==until||quotaOver(row))continue;
+    const m=lookup(row.person_id,quotaMeasure(row));
+    if(!m?.row||sameComparison(row,m.row))continue;
+    const choices=pending.get(m);
+    if(!choices||others(row).length)continue;
+    const key=row.policy_id+'|'+row.comparison,previous=choices.get(key);
+    // Keep the first fallback on ties, but never take a part's count ahead of the whole one.
+    if(!previous||!same(row,previous)&&stricter(row,previous))choices.set(key,row);
+  }
+  for(const [m,choices] of pending){
+    const original=m.row!,key=quotaMeasure(original);
+    let found=false;
+    for(const row of choices.values()){
+      m.row=row;
+      if(finish(m,key)){found=true;break;}
     }
-    m.also=[...new Set(beside.filter(r=>r.amount>row.amount&&same(r,row)&&!settled(r)).map(r=>r.amount))].sort((a,b)=>a-b);
+    if(!found)byPerson.get(original.person_id)!.delete(key);
   }
   return lookup;
 }
@@ -129,9 +149,10 @@ export const countsEvery=(r:QuotaRow)=>r.overtime==='include'&&unset(r.assignmen
 export const pageTarget=(person_id:string,row:QuotaRow,period:string)=>({person_id,have:row.actual,amount:row.amount,period,...targetNote(row),some:!countsEvery(row)});
 const settled=(r:QuotaRow)=>r.status==='excepted'||r.status==='unresolved';
 const same=(a:QuotaRow,b:QuotaRow)=>Math.abs(a.actual-b.actual)<1e-6;
+const sameComparison=(a:QuotaRow,b:QuotaRow)=>a.policy_id===b.policy_id&&a.comparison===b.comparison;
 /** Two maximums of one rule for the same days (a limit that changes inside a week): the one that counts more work comes
  *  first (a person's own number counts all of it), then the one no exception settles, then the lowest. */
-const stricter=(a:QuotaRow,b:QuotaRow)=>a.policy_id===b.policy_id&&a.comparison===b.comparison&&a.comparison!=='minimum'
+const stricter=(a:QuotaRow,b:QuotaRow)=>sameComparison(a,b)&&a.comparison!=='minimum'
   &&(!same(a,b)?a.actual>b.actual:a.actual>0&&(settled(a)!==settled(b)?settled(b):a.amount<b.amount));
 /** Over the quota's maximum or target, as the server's check says. `n`: a count the server has not checked (the live
  *  auto-schedule view's hours as duties move), judged as its check would (quotas.py: above the amount by more than

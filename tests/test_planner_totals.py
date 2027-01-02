@@ -183,3 +183,39 @@ def test_partial_window_breach_marks_over_without_a_target_and_ignores_healthy_o
         [None, True, ''],
         None,
     ]
+
+
+def test_split_quota_fallback_scales_with_report_rows(client_modules):
+    rows = [quota(policy_id='split', line_id=str(n), actual=0, amount=n, scope={'person_ids': ['p1']}) for n in (3, 5)]
+    rows += [quota(policy_id='other', amount=8, actual=0, comparison='target')]
+    got = run(client_modules, """(()=>{
+      let reads=0;
+      const rows=Array.from({length:200},(_,n)=>i.rows.map(r=>({...r,
+        get person_id(){reads++;return 'p'+n;},scope:r.scope?{person_ids:['p'+n]}:{}}))).flat();
+      const lookup=t.indexQuotas(rows,i.days,rows[0]),indexReads=reads;
+      const amounts=Array.from({length:200},(_,n)=>lookup('p'+n,'hours')?.row?.amount);
+      return [rows.length,indexReads,reads-indexReads,amounts];
+    })()""", {'rows': rows, 'days': DAYS})
+    count, index_reads, lookup_reads, amounts = got
+    assert amounts == [8] * 200
+    assert lookup_reads == 0
+    assert index_reads <= 10 * count
+
+
+def test_split_fallback_keeps_policy_order_measure_and_unsettled_limits(client_modules):
+    common = quota(metric='duties', assignment_type_ids=['t1'], actual=4)
+    split = [dict(common, actual=actual, policy_id='split', line_id=str(n), amount=n, scope={'person_ids': ['p1']})
+             for n, actual in [(3, 2), (5, 4)]]
+    targets = [dict(common, policy_id='targets', amount=n, comparison='target', status=status)
+               for n, status in [(8, 'met'), (6, 'met'), (9, 'excepted'), (10, 'unresolved'), (11, 'met')]]
+    minimum = dict(common, policy_id='floor', amount=2, comparison='minimum')
+    other = dict(common, assignment_type_ids=['t2'], policy_id='other', amount=10)
+    rota = dict(common, policy_id='month', amount=20, ends_on='2026-11-01')
+    got = run(client_modules, """i.orders.map(order=>{
+      const lookup=t.indexQuotas([...i.rows,...order],i.days,i.rota);
+      return ['type:t1','type:t2'].map(key=>{
+        const m=lookup('p1',key);
+        return m?[m.row.amount,m.period,m.also]:null;
+      });
+    })""", {'rows': [*split, other, rota], 'orders': [targets + [minimum], [minimum] + targets, []], 'days': DAYS, 'rota': rota})
+    assert got == [[[8, '', [11]], [10, '', []]], [[2, '', None], [10, '', []]], [None, [10, '', []]]]

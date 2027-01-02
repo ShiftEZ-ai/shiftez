@@ -113,13 +113,27 @@ def test_cheaper_plan_shows_full_price_then_invoices_a_credit(h, browser, live_s
         expect(dialog.get_by_text('Today', exact=True)).to_be_visible()
         expect(dialog.get_by_text('unused days on your previous plan')).to_be_visible()
         expect(dialog).to_contain_text('total may be a credit')
-        assert re.findall(r'SAR [\d,.]+', dialog.inner_text()) == ['SAR 100.00', 'SAR 100.00']
-        assert dialog.evaluate('d => d.scrollWidth <= d.clientWidth')
+        expect(dialog.get_by_text('Estimated invoice credit', exact=True)).to_be_visible()
+        expect(dialog).to_contain_text('excludes your existing balance')
+        expect(dialog).not_to_contain_text('Proration preview')
+        assert re.findall(r'SAR [\d,.]+', dialog.locator('dl').first.inner_text()) == ['SAR 100.00', 'SAR 100.00']
+        estimate = dialog.locator('dl').last.evaluate(
+            "dl => Object.fromEntries([...dl.querySelectorAll('dt')].map(dt => [dt.textContent, dt.nextElementSibling.textContent]))"
+        )
+        assert estimate['As of'].endswith(' UTC')
+        assert dialog.evaluate('d => [d, ...d.querySelectorAll(".dialog-body, dd")].every(e => e.scrollWidth <= e.clientWidth)')
         dialog.get_by_role('button', name='Choose plan').click()
         page.get_by_role('button', name='View invoice SYN-000002').click()
         invoice = page.locator('.invoice')
         expect(invoice).to_contain_text('unused days of invoice SYN-000001')
-        assert account(h)['invoices'][0]['status'] == 'credit'
+        issued = account(h)['invoices'][0]
+        assert issued['status'] == 'credit' and issued['tax_minor'] < 0
+        assert estimate['Charges'] == 'SAR 100.00'
+        assert estimate['Unused credit'] == f"SAR {-issued['lines'][-1]['amount_minor'] / 100:,.2f}"
+        assert estimate['Tax'] == f"-SAR {-issued['tax_minor'] / 100:,.2f}"
+        total = estimate['Estimated invoice credit']
+        assert total == f"-SAR {-issued['total_minor'] / 100:,.2f}"
+        expect(invoice.get_by_text(total, exact=True)).to_be_visible()
     finally:
         context.close()
 

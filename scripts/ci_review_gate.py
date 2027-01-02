@@ -9,6 +9,7 @@ again.
 """
 import argparse
 from functools import cache
+import http.client
 import json
 import os
 import re
@@ -16,6 +17,11 @@ import sys
 from urllib.error import HTTPError
 from urllib.parse import quote, urlsplit
 from urllib.request import Request, urlopen
+
+try:
+    from scripts import ci_http_retry
+except ModuleNotFoundError:  # Direct invocation: `python3 scripts/ci_review_gate.py`.
+    import ci_http_retry  # type: ignore[import-not-found,no-redef]
 
 LABEL = "needs-review"
 # A name ending in "/" covers the whole directory. tests/test_ci_review_gate.py checks that every path exists.
@@ -28,6 +34,7 @@ CRITICAL_PATHS = (
     "infra/",
     # CI and deploy security
     "scripts/check_tenancy.py",
+    "scripts/ci_http_retry.py",
     "scripts/ci_lkgr_revert.py",
     "scripts/ci_pr_python.py",
     "scripts/ci_retry.py",
@@ -152,21 +159,32 @@ def headers(token):
 
 def request(url, token):
     """The JSON answer and the address of the next page, or None."""
-    with urlopen(Request(url, headers=headers(token)), timeout=TIMEOUT_SECONDS) as response:
-        following = NEXT_PAGE.search(response.headers.get("Link") or "")
-        return json.load(response), following and following[1]
+    if urlsplit(url).scheme != "https":
+        raise GateError("the GitHub API address is not https")
+
+    def _call():
+        req = Request(url, headers=headers(token))  # noqa: S310 - scheme validated as https above
+        with urlopen(req, timeout=TIMEOUT_SECONDS) as response:  # noqa: S310 - scheme validated as https above
+            following = NEXT_PAGE.search(response.headers.get("Link") or "")
+            return json.load(response), following and following[1]
+
+    return ci_http_retry.run_with_retry(_call)
 
 
 def post(url, token):
     """Send an empty POST. Any answer but a success from the same host is an error."""
     if urlsplit(url).scheme != "https":
         raise GateError("the GitHub API address is not https")
-    call = Request(url, data=b"{}", headers={**headers(token), "Content-Type": "application/json"}, method="POST")
-    with urlopen(call, timeout=TIMEOUT_SECONDS) as response:
-        if urlsplit(response.url)[:2] != urlsplit(url)[:2]:
-            raise GateError("another host answered the request")
-        if response.status not in (201, 202, 204):
-            raise GateError(f"GitHub answered HTTP {response.status}")
+
+    def _call():
+        call = Request(url, data=b"{}", headers={**headers(token), "Content-Type": "application/json"}, method="POST")  # noqa: S310 - scheme validated as https above
+        with urlopen(call, timeout=TIMEOUT_SECONDS) as response:  # noqa: S310 - scheme validated as https above
+            if urlsplit(response.url)[:2] != urlsplit(url)[:2]:
+                raise GateError("another host answered the request")
+            if response.status not in (201, 202, 204):
+                raise GateError(f"GitHub answered HTTP {response.status}")
+
+    ci_http_retry.run_with_retry(_call)
 
 
 def pages(url, token, key=None):
@@ -211,8 +229,9 @@ def reviewer_check(root, token, approvers):
             answer, _ = request(f"{root}/collaborators/{quote(login, safe='')}/permission", token)
             return answer["permission"]
         except HTTPError as error:
+            error.close()
             return f"unknown (HTTP {error.code})"
-        except (OSError, ValueError, KeyError, TypeError) as error:  # Without an answer the author may not approve.
+        except (OSError, ValueError, KeyError, TypeError, http.client.HTTPException) as error:  # Without an answer the author may not approve.
             return f"unknown ({type(error).__name__})"
 
     def refusal(login, association):

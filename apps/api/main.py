@@ -3115,6 +3115,13 @@ def create_app(settings: Settings | None = None, engine=None):
                 return response_model_value(s.RotaCauseSummary, {key: result[key] for key in s.RotaCauseSummary.model_fields})
             return response_model_value(s.RotaSummary, result)
 
+    @app.post('/api/workspaces/{workspace_id}/leave-preview', response_model=s.LeaveSimulation)
+    def preview_leave(workspace_id: s.ID, value: s.LeaveSimulationInput, request: Request):
+        from .services.leave_preview import prepare, compare
+        with transaction(engine) as db:
+            inputs = prepare(db, actor_for(request, db), workspace_id, value)
+        return compare(*inputs)
+
     @app.post('/api/workspaces/{workspace_id}/readiness', response_model=s.PeriodReadiness)
     def workspace_readiness(workspace_id: s.ID, value: s.PlanningContextInput, request: Request):
         from .services.planning_context import readiness

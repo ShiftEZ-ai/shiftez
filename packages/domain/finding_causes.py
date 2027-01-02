@@ -301,6 +301,10 @@ def quota_shortfalls(data):
 
 DIAGNOSTIC_VERSION = 'finding-causes-v7'
 
+# Who may supervise whom on a duty: the words for these say nothing about anybody's time and name nobody.
+SUPERVISION_CODES = {"SUPERVISION_GAP", "SUPERVISION_PAIRING", "SUPERVISION_RANK", "ATTACHMENT_PAIRING",
+                     "SUPERVISOR_CAPACITY", "SUPERVISOR_SCOPED_CAPACITY", "SUPERVISION_LEVEL"}
+
 COVERAGE_CODES = frozenset({'COVERAGE_GAP', 'OPEN_EXTRA_COVER', 'COVERAGE_TARGET',
                            'SCOPED_COVERAGE_GAP', 'CAPABILITY_GAP', 'DISTINCT_PERSON_GAP',
                            'SUPERVISION_GAP', 'LEAD_GAP'})

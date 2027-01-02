@@ -4059,6 +4059,16 @@ export type LeaveBalanceSettingsChange = {
   "configuration": LeaveBalanceConfiguration | null;
 };
 
+export type LeaveImpactFinding = {
+  "area": "cover" | "supervision" | "unavailable";
+  "code": string;
+  "severity": "error" | "warning";
+  "start": string | null;
+  "end": string | null;
+  "required": number | null;
+  "available": number | null;
+};
+
 export type LeaveInput = {
   "start": string;
   "end": string;
@@ -4074,6 +4084,39 @@ export type LeaveInput = {
   "effective_from"?: string | null;
   "effective_until"?: string | null;
   "unresolved"?: boolean;
+};
+
+export type LeaveQuotaChange = {
+  "person_id": string;
+  "starts_on": string;
+  "ends_on": string;
+  "metric": "duties" | "session_units" | "scheduled_hours" | "reserved_hours" | "workload_credit" | "training_credit" | "lead_turns" | "weekends";
+  "comparison": "minimum" | "maximum" | "target";
+  "before": LeaveQuotaValue | null;
+  "after": LeaveQuotaValue | null;
+};
+
+export type LeaveQuotaValue = {
+  "actual": number;
+  "amount": number;
+  "status": string;
+};
+
+export type LeaveSimulation = {
+  "counts_as_unavailable": boolean;
+  "rules_note"?: string | null;
+  "before": Array<LeaveImpactFinding>;
+  "after": Array<LeaveImpactFinding>;
+  "quotas_complete": boolean;
+  "quota_changes": Array<LeaveQuotaChange>;
+};
+
+export type LeaveSimulationInput = {
+  "start": string;
+  "end": string;
+  "person_ids": Array<string>;
+  "kind": "recorded_leave" | "actual_absence";
+  "leave_type_id": string;
 };
 
 export type LeaveTypeInput = {
@@ -10076,6 +10119,7 @@ export const NOTICE_KINDS_HEADER = "X-Rota-Notice-Kinds" as const;
 export const COVER_ALERT_EVENT_ID = "cover_shortfall" as const;
 export const EVENT_OCCURRENCE_RANGE_MAX_DAYS = 366 as const;
 export const SCHEDULE_SESSIONS_MAX_DAYS = 92 as const;
+export const MAX_DUTY_DURATION_MINUTES = 2160 as const;
 export const AVAILABILITY_RANGE_MAX_DAYS = 366 as const;
 export const SCHEDULE_EXPORT_PATH = "/api/schedule/export" as const;
 export const SCHEDULE_EXPORT_MAX_SHIFTS = 2000 as const;

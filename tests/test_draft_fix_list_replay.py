@@ -9,6 +9,7 @@ from apps.api.errors import Problem
 from apps.api.services import planning, planning_preparation
 from packages.domain import draft_assignment_rules, rota_summary as rs, score
 from packages.domain.input_manifest import digest
+from tests.clock_support import freeze_clock
 
 START = '2026-10-04T05:00:00+00:00'
 PREPARED = '2026-10-04T15:58:00+00:00'
@@ -50,12 +51,12 @@ def edit(monkeypatch):
         workspace = SimpleNamespace(id=workspace_id, status='draft', base_publication_id=None,
                                     validation=deepcopy(prior), accepted_issues=deepcopy(issues))
         state['validation_baselines'].setdefault(workspace.id, workspace.validation)
-        monkeypatch.setattr(planning.m, 'now', lambda: datetime.fromisoformat(at))
+        freeze_clock(monkeypatch, datetime.fromisoformat(at))
         planning.revalidate(db, workspace, acquired_data=data, final_compute=True)
         return workspace.validation
 
     def prepare(**options):
-        monkeypatch.setattr(planning.m, 'now', lambda: datetime.fromisoformat(PREPARED))
+        freeze_clock(monkeypatch, datetime.fromisoformat(PREPARED))
         return planning_preparation.prepare_then_replay(
             'shift.update', lambda plan, replay: plan if replay else check(plan, False, **options))
 

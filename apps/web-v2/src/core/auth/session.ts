@@ -1,5 +1,6 @@
 import { createContext, createElement, useContext, useEffect, useState, type ReactNode } from 'react'
-import { request, clearSession, getLatestSessionId, switchSession } from '../api/client'
+import type { ApiPath, UiPreferenceInput } from '../../contracts/openapi'
+import { request, clearSession, getLatestSessionId, getSessionSignal, switchSession } from '../api/client'
 
 export type Capability = string
 export type Session = {
@@ -85,10 +86,24 @@ export function usePhoneViewport(billingOnly = false) {
   return phone && !billingOnly
 }
 
-export async function switchUiPreference(preference: 'v1' | 'v2' | 'auto') {
-  return request('/api/ui-preference', {
+export async function switchUiPreference(preference: UiPreferenceInput['ui']) {
+  return request('/api/ui-preference' satisfies ApiPath, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ ui: preference }),
   })
+}
+
+export async function switchToClassic(publication?: { id: string; day: string; changes: boolean }) {
+  const session = getSessionSignal()
+  await switchUiPreference('v1')
+  if (session.aborted) return
+  const url = publication
+    ? `/#schedule/week/${encodeURIComponent(publication.day)}?edit=none&source=${encodeURIComponent(publication.id)}${publication.changes ? '&panel=changes' : ''}`
+    : '/'
+  // At the feature-flagged root, a hash-only navigation would keep the v2 shell alive.
+  if (window.location.pathname === '/') {
+    window.history.replaceState(null, '', url)
+    window.location.reload()
+  } else window.location.assign(url)
 }

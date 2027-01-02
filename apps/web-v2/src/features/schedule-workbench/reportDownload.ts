@@ -1,5 +1,5 @@
 import type { ApiPath } from "../../contracts/openapi";
-import type { ScheduleExportInput } from "../../contracts/types";
+import type { ScheduleExportInput, ScheduleExportPublished } from "../../contracts/types";
 import { ApiError, getSessionGeneration, requestResponse } from "../../core/api/client";
 import { t } from "../../core/i18n";
 import { isDraft, type WorkspaceRecord } from "./api";
@@ -12,12 +12,18 @@ function option(row: WorkspaceRecord | Record<string, unknown>, source: Source, 
   if (!source.id || typeof name !== "string" || typeof start !== "string" ||
       typeof end !== "string" || end <= start) return [];
   // Rota boundaries are civil dates. Display the last included day in every time zone.
-  const last = new Date(end);
-  if (!Number.isFinite(last.getTime())) return [];
-  last.setUTCDate(last.getUTCDate() - 1);
-  const label = `${status} · ${name} · ${start} – ${last.toISOString().slice(0, 10)}`;
+  const dates = rotaDates(start, end);
+  if (!dates) return [];
+  const label = `${status} · ${name} · ${dates}`;
   // Pin the exact version the planner chose, even across a background list refresh.
   return [{ key: JSON.stringify(source), label, source }];
+}
+
+export function rotaDates(start: string, end: string) {
+  const last = new Date(end);
+  if (!Number.isFinite(last.getTime())) return "";
+  last.setUTCDate(last.getUTCDate() - 1);
+  return `${start} – ${last.toISOString().slice(0, 10)}`;
 }
 
 export function draftOptions(row: WorkspaceRecord) {
@@ -40,9 +46,18 @@ export function publishedOptions(row: Record<string, unknown>) {
 const xlsx = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
 
 export async function downloadReport(source: Source, signal: AbortSignal) {
-  const generation = getSessionGeneration();
   const body: ScheduleExportInput = { format: "xlsx", source };
-  const response = await requestResponse("/api/schedule/export" satisfies ApiPath, {
+  return downloadExcel("/api/schedule/export", body, `rota-${source.kind}.xlsx`, signal);
+}
+
+export function downloadWorkingCopy(source: ScheduleExportPublished, signal: AbortSignal) {
+  return downloadExcel("/api/schedule/continuity/download", source, "working-rota.xlsx", signal);
+}
+
+async function downloadExcel(path: ApiPath, body: ScheduleExportInput | ScheduleExportPublished,
+  fallback: string, signal: AbortSignal) {
+  const generation = getSessionGeneration();
+  const response = await requestResponse(path, {
     method: "POST",
     cache: "no-store",
     headers: { Accept: xlsx, "Content-Type": "application/json" },
@@ -56,7 +71,7 @@ export async function downloadReport(source: Source, signal: AbortSignal) {
   if (!blob.size) throw new Error(t("rotaFailed"));
   const anchor = document.createElement("a");
   const filename = response.headers.get("Content-Disposition")?.match(/filename\*=UTF-8''([^;]+)/i)?.[1];
-  anchor.download = filename ? decodeURIComponent(filename) : `rota-${source.kind}.xlsx`;
+  anchor.download = filename ? decodeURIComponent(filename) : fallback;
   const url = URL.createObjectURL(blob);
   try {
     anchor.href = url;

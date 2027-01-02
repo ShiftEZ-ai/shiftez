@@ -13,6 +13,7 @@ let options: ApiClientOptions = {}
 let latestSessionId: string | undefined
 export function getLatestSessionId() { return latestSessionId }
 export function configureApi(next: ApiClientOptions) { options = { ...options, ...next } }
+export function getSessionSignal() { return activeController.signal }
 export function getSessionGeneration() { return sessionGeneration }
 export function clearSession() { options = { ...options, sessionId: undefined }; sessionGeneration++; activeController.abort(); activeController = new AbortController(); queryClient.clear(); try { sessionStorage.removeItem('shiftez:panel-stack') } catch {} options.onScopeReset?.() }
 export function switchSession(sessionId: string, orgId?: string) {

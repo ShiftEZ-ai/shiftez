@@ -3905,8 +3905,9 @@ def create_app(settings: Settings | None = None, engine=None):
         from .serialization import workspace_json_response
         return workspace_json_response(data, cache_key=cache_key, headers=cached, gzip_accepted=gzip_accepted)
 
-    @app.get("/api/publications")
-    def publications(request: Request):
+    @app.get("/api/publications", response_model=s.PublicationPage, response_model_exclude_unset=True)
+    def publications(request: Request, limit: int = Query(100, ge=1, le=100),
+                     before_sequence: int | None = Query(None, ge=1, le=s.MAX_DB_INT)):
         with transaction(engine) as db:
             actor = actor_for(request, db)
             require_role(actor, "staff", *s.PERMISSIONS['publications.read_team'])
@@ -3914,17 +3915,24 @@ def create_app(settings: Settings | None = None, engine=None):
             query = select(m.Publication, m.Workspace.archived_at.is_not(None)).join(
                 m.Workspace, m.Workspace.id == m.Publication.workspace_id).where(
                 m.Publication.department_id == actor.department_id).options(
-                defer(m.Publication.snapshot), defer(m.Publication.validation)).order_by(m.Publication.sequence.desc()).limit(100)
+                defer(m.Publication.snapshot), defer(m.Publication.validation)).order_by(m.Publication.sequence.desc())
+            # Sequence is unique within the department and stable when a new version is published.
+            if before_sequence is not None:
+                query = query.where(m.Publication.sequence < before_sequence)
             if not actor.permits(*s.PERMISSIONS['publications.read_team']):
                 query = query.where(
                     m.Workspace.archived_at.is_(None), m.Publication.id.in_(select(m.PublicationPerson.publication_id).where(
                     m.PublicationPerson.person_id == (actor.person_id or ""))))
-            rows = list(db.execute(query))
+            page = list(db.execute(query.limit(limit + 1)))
+            rows = page[:limit]
             from .services.common import publication_labels, rota_names
             labels = publication_labels(db, actor.department_id, [p.id for p, _ in rows])
             names = rota_names(db, actor.roles, actor.person_id, {p.workspace_id: labels[p.id][0] for p, _ in rows})
-            return {"publications": [{**record(p, exclude=("snapshot", "validation",)), "name": names[p.workspace_id],
-                                      "has_quota_report": labels[p.id][1], "archived": archived} for p, archived in rows]}
+            return {
+                "publications": [{**record(p, exclude=("snapshot", "validation")), "name": names[p.workspace_id],
+                                  "has_quota_report": labels[p.id][1], "archived": archived} for p, archived in rows],
+                **({"next_before_sequence": rows[-1][0].sequence} if len(page) > limit else {}),
+            }
 
     def public_projection(actor, publication, db, *, qualify_leads=False):
         owner_workspace = db.get(m.Workspace, publication.workspace_id)

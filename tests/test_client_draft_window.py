@@ -47,7 +47,8 @@ def test_people_calendar_overlaps_only_a_settled_dated_draft_and_still_gates_the
     early = cut(source, r'\n    (const earlyId = workspaceId, earlyData = [^\n]+;)\n')
     select = cut(source, r'\n    (const tabs = wb && !weekView.forPrint .*?)\n    let pre = workspaceId')
     band = cut(source, r'\n    (const peopleBand = [^\n]+;)\n')
-    grid = cut(source, r'\n        (if \(peopleBand\) \{.*?const body = scheduleGrid\([^\n]+;)\n')
+    # In its own block, as on the page: the grid's `rows` is not the catalogue reader the tab above calls.
+    grid = '{' + cut(source, r'\n        (if \(peopleBand\) \{.*?const body = scheduleGrid\([^\n]+;)\n') + '}'
     got = node(f"""
 const {{periodFor,clipDays,LIVE,VIEW_RANGE}}=await import({json.dumps((client_modules / 'schedule_data.js').as_uri())});
 const {{addDays}}=await import({json.dumps((client_modules / 'planner_logic.js').as_uri())});
@@ -105,7 +106,7 @@ async function run(change=''){
   const el=(tag,attrs,...children)=>{nodes.push(tag);return children.join('');},plural=n=>String(n),zone=()=>'UTC',
     formatDate=d=>d,lastIncludedDate=d=>addDays(d,-1),viewPanel={append:(...bands)=>drawn.push(...bands)},
     scheduleGrid=(ctx,data,shifts,days,axes)=>drawn.push([days[0],days.at(-1),axes]),sctx=()=>({}),
-    applyFilters=x=>x,scheduleCatalogues={},seeksPeople=true,searchText='',weekHooks={};
+    applyFilters=x=>x,rows=()=>[{id:'s1',name:'Clinic'}],scheduleCatalogues={},seeksPeople=true,searchText='',weekHooks={};
   async function draw(){
 """ + early + select + r"""
     const w=draftData.workspace,drawnData=draftData,period=periodNow(planDay,ws);

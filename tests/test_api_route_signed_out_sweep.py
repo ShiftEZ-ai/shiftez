@@ -65,6 +65,7 @@ PUBLIC_ROUTES: dict[tuple[str, str], str] = {
     ("GET", "/auth/oidc/departments"): "oidc_unconfigured",
     ("POST", "/auth/oidc/department"): "oidc_unconfigured",
     ("POST", "/auth/oidc/cancel"): "oidc_cancel",
+    ("GET", "/api/signup/policy"): "signup_policy",
     ("POST", "/api/signup"): "public_signup_post",
     ("POST", "/api/signup/verify"): "public_signup_post",
     ("GET", "/api/account-links/{token}"): "link_invalid",
@@ -302,6 +303,8 @@ def test_every_registered_route_all_methods_signed_out(h, tmp_path, monkeypatch)
             elif kind == "public_auth_post":
                 assert response.status_code in {401, 422}, (key, response.status_code)
                 assert "rota_session" not in response.cookies, key
+            elif kind == "signup_policy":
+                assert response.status_code == 200 and response.json() == {"available": False}
             elif kind == "public_signup_post":
                 assert response.status_code == 422, (key, response.status_code)
             elif kind == "agent_disabled":

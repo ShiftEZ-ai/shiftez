@@ -371,6 +371,21 @@ class Settings:
     # JSON mapping owned by the deployment.  X-Application selects a key, and
     # unknown applications fall back to default.  Callers cannot select a tier.
     public_api_application_tiers: str = '{"default": 120}'
+    signup_enabled: bool = False
+    signup_terms_version: str = ""
+    signup_terms_url: str = ""
+    signup_privacy_version: str = ""
+    signup_privacy_url: str = ""
+    signup_sender_address: str = ""
+    signup_smtp_username: str = ""
+    signup_week_start: int = 6
+    signup_address_limit: int = 10
+    signup_email_limit: int = 5
+    signup_organisation_limit: int = 10
+    signup_window_seconds: int = 3600
+    signup_verify_address_limit: int = 30
+    signup_verify_token_limit: int = 10
+    signup_verify_window_seconds: int = 900
     signup_verification_hours: int = 24
     signup_trial_plan_id: str | None = None
     agent_access_enabled: bool = False
@@ -467,6 +482,10 @@ class Settings:
             common_passwords_file=os.getenv(COMMON_PASSWORDS_FILE, ""),
             password_login_enabled=os.getenv("ROTA_PASSWORD_LOGIN_ENABLED", "false") == "true",
             password_login_progressive_delay=os.getenv("ROTA_PASSWORD_LOGIN_PROGRESSIVE_DELAY", "true") == "true",
+            signup_enabled=bool_env_alias("SIGNUP_ENABLED"),
+            **{name: os.getenv("ROTA_" + name.upper(), "").strip() for name in (
+                "signup_terms_version", "signup_terms_url", "signup_privacy_version",
+                "signup_privacy_url", "signup_sender_address", "signup_smtp_username")},
             smtp_private_host_allowlist=env_alias("SMTP_PRIVATE_HOST_ALLOWLIST", ""),
             smtp_sender_allowlist=env_alias("SMTP_SENDER_ALLOWLIST", ""),
             feedback_github_token=secret_from_env("FEEDBACK_GITHUB_TOKEN", optional=True),
@@ -504,7 +523,9 @@ class Settings:
                             "worker_supersession_interval_seconds", "worker_supersession_workspaces", "worker_supersession_batch_size",
                             "worker_supersession_retry_max_seconds",
                             "password_login_account_limit", "password_login_pair_limit", "password_login_address_limit", "password_login_window_seconds", "password_login_audit_retention_days",
-                            "signup_verification_hours",
+                            "signup_verification_hours", "signup_week_start", "signup_address_limit",
+                            "signup_email_limit", "signup_organisation_limit", "signup_window_seconds",
+                            "signup_verify_address_limit", "signup_verify_token_limit", "signup_verify_window_seconds",
                             "rate_agent_person_per_minute", "rate_agent_department_per_minute", "agent_call_retention_days",
                             "command_lock_timeout_ms", "command_statement_timeout_ms", "read_statement_timeout_ms", "command_write_budget_ms", "command_lock_diagnostic_timeout_ms", "command_lock_diagnostic_interval_seconds",
                             "db_pool_timeout_seconds", "db_pool_size", "db_max_overflow", "db_max_waiting_writers",

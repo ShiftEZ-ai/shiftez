@@ -19,20 +19,16 @@ from .api_command_cases import DATA_KEY_ATTR
 from .api_security_support import db_digest
 from .test_accounts import PASSWORD, anonymous, users_file, with_users_file
 from .test_billing_plans import PLAN
+from .test_signup_policy import SIGNUP
 
 
 def value(**changes):
-    data = {
-        "email": "founder@example.test",
-        "display_name": "Avery Founder",
-        "organisation_name": "Synthetic Signup Org",
-        "department_name": "Synthetic Signup Team",
-        "timezone": "UTC",
-        "week_start": 1,
-        "terms_version": "terms-v1",
-        "privacy_version": "privacy-v1",
-    }
-    return s.OrganisationSignupInput(**{**data, **changes})
+    return s.OrganisationSignupInput(**{**SIGNUP, **changes})
+
+
+def configure_consent(h):
+    h.settings = replace(h.settings, signup_terms_version=SIGNUP["terms_version"],
+                         signup_privacy_version=SIGNUP["privacy_version"])
 
 
 def test_signup_trial_operator_setting(monkeypatch):
@@ -51,9 +47,12 @@ def test_signup_trial_operator_setting(monkeypatch):
 
 
 def test_duplicate_request_and_replayed_or_expired_token(h):
+    configure_consent(h)
     with transaction(h.app.state.engine, write=True) as db:
         db.add(m.BillingPlan(**PLAN))
         first = request_signup(db, value(), h.settings, "signup-test")
+        organisation_signup.record_delivery(db, first["signup_id"], True, h.settings, "signup-test")
+    with transaction(h.app.state.engine, write=True) as db:
         again = request_signup(
             db, value(email="FOUNDER@example.test"), h.settings, "signup-test"
         )
@@ -86,6 +85,7 @@ def test_duplicate_request_and_replayed_or_expired_token(h):
 
 
 def test_only_one_pending_request_per_normalized_email(h):
+    configure_consent(h)
     with transaction(h.app.state.engine, write=True) as db:
         db.add(m.BillingPlan(**PLAN))
         first = request_signup(db, value(), h.settings, "signup-test")
@@ -103,10 +103,12 @@ def test_only_one_pending_request_per_normalized_email(h):
 
 def test_both_public_routes_are_disabled_even_for_valid_requests(h, tmp_path):
     with_users_file(h, tmp_path)
+    configure_consent(h)
     engine = h.app.state.engine
     with transaction(engine, write=True) as db:
         db.add(m.BillingPlan(**PLAN))
         pending = request_signup(db, value(), h.settings, "pending")
+        organisation_signup.record_delivery(db, pending["signup_id"], True, h.settings, "pending")
     before = db_digest(engine)
     client = anonymous(h)
     for path, payload in (
@@ -127,6 +129,7 @@ def test_both_public_routes_are_disabled_even_for_valid_requests(h, tmp_path):
     {"trial_days": s.PLAN_FIELD_LIMITS["trial_days"] + 1}, {"limits": {"people": 0}},
 ], ids=["empty", "disabled", "no-trial", "over-limit", "invalid-terms"])
 def test_no_eligible_trial_leaves_no_reservation(h, changes):
+    configure_consent(h)
     engine = h.app.state.engine
     with transaction(engine, write=True) as db:
         if changes is not None:
@@ -142,6 +145,7 @@ def test_no_eligible_trial_leaves_no_reservation(h, changes):
 @pytest.mark.parametrize("change", ["disabled", "missing", "ambiguous", "switched", "price", "quota"])
 def test_stale_trial_cannot_consume_token_or_provision(h, tmp_path, change):
     with_users_file(h, tmp_path)
+    configure_consent(h)
     engine = h.app.state.engine
     plan, other = m.BillingPlan(**PLAN), m.BillingPlan(**PLAN)
     with transaction(engine, write=True) as db:
@@ -149,6 +153,9 @@ def test_stale_trial_cannot_consume_token_or_provision(h, tmp_path, change):
         db.flush()
         original = replace(h.settings, signup_trial_plan_id=plan.id)
         pending = request_signup(db, value(), original, "pending")
+        organisation_signup.record_delivery(db, pending["signup_id"], True, original, "pending")
+    with transaction(engine, write=True) as db:
+        plan = db.get(m.BillingPlan, original.signup_trial_plan_id)
         if change == "disabled":
             plan.available = False
         elif change == "price":
@@ -173,13 +180,18 @@ def test_stale_trial_cannot_consume_token_or_provision(h, tmp_path, change):
             assert refused.value.code == "TRIAL_UNAVAILABLE"
     assert db_digest(engine) == before
     assert users_file(h) == {}
-    with transaction(engine, write=True) as db:
-        if change == "disabled":
-            db.get(m.BillingPlan, plan.id).available = True
+    if change == "disabled":
+        with transaction(engine, write=True) as db:
+            db.get(m.BillingPlan, original.signup_trial_plan_id).available = True
             assert organisation_signup.verify(db, token, original, "restored")["status"] == "promoted"
-        elif change in ("switched", "price", "quota"):
+    elif change in ("switched", "price", "quota"):
+        with transaction(engine, write=True) as db:
             renewed = request_signup(db, value(), current, "renew")
             assert renewed["signup_id"] != pending["signup_id"] and renewed["verification_token"] != token
+            organisation_signup.record_delivery(db, renewed["signup_id"], True, current, "renew")
+        with transaction(engine, write=True) as db:
+            repeat = request_signup(db, value(), current, "repeat")
+            assert repeat == {**renewed, "status": "already_pending", "verification_token": None}
             with pytest.raises(Problem) as stale:
                 organisation_signup.verify(db, token, original, "old")
             assert stale.value.code == "SIGNUP_TOKEN_EXPIRED"
@@ -187,11 +199,17 @@ def test_stale_trial_cannot_consume_token_or_provision(h, tmp_path, change):
             assert old.status == "expired" and old.revision == 2
             result = organisation_signup.verify(db, renewed["verification_token"], current, "new")
             assert result["status"] == "promoted"
+        with transaction(engine, write=True) as db:
+            with pytest.raises(Problem) as replay:
+                organisation_signup.verify(db, renewed["verification_token"], current, "replay")
+            assert replay.value.code == "SIGNUP_TOKEN_USED"
+        assert len(users_file(h)) == 1
 
 
 @pytest.mark.parametrize("quotas", [{}, {"solver_jobs": 3, "ai_jobs": 5, "api_jobs": 7}], ids=["legacy", "metered"])
 def test_promotion_is_idempotent_and_records_consents(h, tmp_path, quotas):
     with_users_file(h, tmp_path)
+    configure_consent(h)
     with transaction(h.app.state.engine, write=True) as db:
         days = s.PLAN_FIELD_LIMITS["trial_days"]
         data = {**PLAN, "trial_days": days, "limits": {**PLAN["limits"], **quotas}}
@@ -209,10 +227,13 @@ def test_promotion_is_idempotent_and_records_consents(h, tmp_path, quotas):
         settings = replace(h.settings, signup_trial_plan_id=chosen.id)
         expected = s.PlanTerms(**{k: v for k, v in data.items() if k != "available"}).model_dump(mode="json")
         assert expected["limits"] == {**PLAN["limits"], "solver_jobs": None, "ai_jobs": None, "api_jobs": None, **quotas}
-        assert organisation_signup.resolve_trial_offer(db, settings, lock=False) == (chosen.id, expected)
+        assert organisation_signup.resolve_trial_offer(db, settings) == (chosen.id, expected)
         signup = request_signup(db, value(email="second-founder@example.test"), settings, "promotion-test")
         row = db.get(m.OrganisationSignup, signup["signup_id"])
         assert (row.trial_plan_id, row.trial_terms) == (chosen.id, expected)
+        organisation_signup.record_delivery(db, row.id, True, settings, "promotion-test")
+    with transaction(h.app.state.engine, write=True) as db:
+        row = db.get(m.OrganisationSignup, signup["signup_id"])
         first = organisation_signup.promote(db, row, settings, "promotion-test")
         second = organisation_signup.promote(db, row, h.settings, "promotion-retry")
         assert first["status"] == "promoted" and first["admin_invite_link"]
@@ -225,13 +246,14 @@ def test_promotion_is_idempotent_and_records_consents(h, tmp_path, quotas):
                 m.OrganisationSubscription.organisation_id == row.organisation_id
             )
         ).one()
-        assert subscription.plan_id == chosen.id and subscription.activated_on is None
+        assert subscription.plan_id == settings.signup_trial_plan_id and subscription.activated_on is None
         assert subscription.trial_ends_on == subscription.started_on + timedelta(days=days)
         assert subscription.terms == expected
         assert db.execute(catalogue).all() == before
 
 
 def test_promoted_signup_without_a_subscription_never_gets_a_new_trial(h):
+    configure_consent(h)
     engine = h.app.state.engine
     with transaction(engine, write=True) as db:
         db.add(m.BillingPlan(**PLAN))
@@ -249,6 +271,7 @@ def test_promoted_signup_without_a_subscription_never_gets_a_new_trial(h):
 
 
 def test_replay_cannot_fall_back_to_another_organisations_department(h):
+    configure_consent(h)
     with transaction(h.app.state.engine, write=True) as db:
         db.add(m.BillingPlan(**PLAN))
         pending = request_signup(db, value(), h.settings, "existing")
@@ -261,10 +284,12 @@ def test_replay_cannot_fall_back_to_another_organisations_department(h):
 
 def test_verification_bootstraps_only_first_admin_and_one_time_invite(h, tmp_path):
     with_users_file(h, tmp_path)
+    configure_consent(h)
     with transaction(h.app.state.engine, write=True) as db:
         db.add_all([m.BillingPlan(**PLAN), m.BillingPlan(**{**PLAN, "trial_days": 0}),
                     m.BillingPlan(**{**PLAN, "available": False})])
         signup = request_signup(db, value(), h.settings, "verify-test")
+        organisation_signup.record_delivery(db, signup["signup_id"], True, h.settings, "verify-test")
     with transaction(h.app.state.engine, write=True) as db:
         result = organisation_signup.verify(db, signup["verification_token"], h.settings, "verify-test")
     assert result["status"] == "promoted"
@@ -295,6 +320,7 @@ def test_verification_bootstraps_only_first_admin_and_one_time_invite(h, tmp_pat
 def test_prune_removes_pending_and_already_expired_rows_but_keeps_promoted(
     h,
 ):
+    configure_consent(h)
     with transaction(h.app.state.engine, write=True) as db:
         db.add(m.BillingPlan(**PLAN))
         selected = request_signup(

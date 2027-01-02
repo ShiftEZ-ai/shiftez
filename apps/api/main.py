@@ -59,7 +59,7 @@ from .errors import Problem, constraint_name, integrity_problem, problem_payload
 from .logging_setup import configure_logging
 from .serialization import record, job_record, json_value, progress_mapping, projection_json_value, response_model_value, without_round_evidence
 from . import agent_transport
-from .services import agent_oauth
+from .services import agent_oauth, organisation_signup as signup, signup_delivery
 from .services.duty_types import visible_type, visible_shifts
 from .services.job_slots import expired_validation, reported_job_status
 from .services.leave_disclosure import disclose_leave, leave_setting, with_leave_wording
@@ -811,17 +811,45 @@ def create_app(settings: Settings | None = None, engine=None):
             raise values
         return values
 
-    def signup_disabled():
-        # Both routes must stay closed until verification delivery and current consent checks ship together.
-        raise Problem(503, "SIGNUP_DISABLED", "Organisation signup is unavailable")
+    @app.get("/api/signup/policy", response_model=s.OrganisationSignupPolicy, response_model_exclude_none=True)
+    def signup_policy():
+        return signup.policy(engine, settings)
 
     @app.post("/api/signup", response_model=s.OrganisationSignupAccepted)
-    def organisation_signup(data: s.OrganisationSignupInput):
-        signup_disabled()
+    def organisation_signup(data: s.OrganisationSignupInput, request: Request):
+        signup_delivery.require_enabled(settings)
+        request.state.database.write_intent = True
+        message = "Too many signup attempts. Try again later."
+        for scope, key, limit in (
+            ("signup-address", peer_key(request), settings.signup_address_limit),
+            ("signup-email", signup.email_key(data.email, settings), settings.signup_email_limit),
+            ("signup-organisation", login_digest("signup-org:" + " ".join(data.organisation_name.casefold().split()),
+                                                settings), settings.signup_organisation_limit),
+        ):
+            enforce(engine, scope, [key], limit, settings.signup_window_seconds, message)
+        _, mail = signup_delivery.configuration(settings)
+        correlation = request.state.correlation_id
+        result = retry_write(engine, lambda db: signup.request(db, data, settings, correlation),
+                             context={"route": "signup.request"})
+        if token := result.pop("verification_token"):
+            sent = signup_delivery.send(data.email, token, mail, settings)
+            retry_write(engine, lambda db: signup.record_delivery(db, result["signup_id"], sent, settings, correlation),
+                        context={"route": "signup.delivery"})
+            signup.require_delivery(sent)
+        return s.OrganisationSignupAccepted(status="accepted")
 
     @app.post("/api/signup/verify", response_model=s.OrganisationSignupVerification)
-    def verify_organisation_signup(data: s.OrganisationSignupVerificationInput):
-        signup_disabled()
+    def verify_organisation_signup(data: s.OrganisationSignupVerificationInput, request: Request):
+        signup_delivery.require_enabled(settings)
+        request.state.database.write_intent = True
+        message = "Too many verification attempts. Try again later."
+        enforce(engine, "signup-verification-address", [peer_key(request)], settings.signup_verify_address_limit,
+                settings.signup_verify_window_seconds, message)
+        enforce(engine, "signup-verification-token", [digest(data.token)], settings.signup_verify_token_limit,
+                settings.signup_verify_window_seconds, message)
+        signup_delivery.configuration(settings)
+        return retry_write(engine, lambda db: signup.verify(db, data.token, settings, request.state.correlation_id),
+                           context={"route": "signup.verify"})
 
     @app.get("/api/admin/auth-config", response_model=s.AuthConfigStatus)
     def admin_auth_config(request: Request):

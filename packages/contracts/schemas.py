@@ -111,6 +111,7 @@ UNAVAILABLE_OUTCOME: dict[str, Literal['definite', 'unknown']] = {
     'PUSH_STORAGE_NOT_CONFIGURED': 'definite',
     'RULE_CATALOGUE_BUSY': 'definite',
     'SCORE_ISOLATION_UNAVAILABLE': 'definite',
+    'SIGNUP_DELIVERY_UNAVAILABLE': 'unknown',
     'SIGNUP_DISABLED': 'definite',
     'SIGNUP_PROVISION_INCOMPLETE': 'definite',
     'SIGN_IN_SERVICE_UNAVAILABLE': 'unknown',
@@ -10145,22 +10146,64 @@ class PlatformOrganisationCreate(Schema):
         return value
 
 
+SignupVersion = Annotated[str, StringConstraints(min_length=1, max_length=80, pattern=r"^[^\s\x00-\x1f\x7f]+$")]
+SignupDocument = Annotated[SafeHttpURL, Field(max_length=2048, pattern=r"^https://[^@?#\\]+$")]
+
+
+class OrganisationSignupPolicy(Schema):
+    available: bool
+    terms_version: SignupVersion | None = None
+    terms_url: SignupDocument | None = None
+    privacy_version: SignupVersion | None = None
+    privacy_url: SignupDocument | None = None
+    week_start: int | None = Field(default=None, ge=0, le=6, strict=True)
+    verification_hours: int | None = Field(default=None, ge=1, le=168, strict=True)
+
+    @model_validator(mode="after")
+    def complete(self):
+        fields = (self.terms_version, self.terms_url, self.privacy_version, self.privacy_url,
+                  self.week_start, self.verification_hours)
+        if any((value is not None) != self.available for value in fields):
+            raise ValueError("Publish the complete signup policy only when available")
+        return self
+
+
+def signup_mailbox(value: str) -> str:
+    """Only a single bare SMTP mailbox can prove control of the stored address."""
+    from email.errors import HeaderParseError
+    from email.headerregistry import Address
+
+    try:
+        if value.isascii() and Address(addr_spec=value).addr_spec == value:
+            return value
+    except (ValueError, HeaderParseError):
+        pass
+    raise ValueError("Enter a single email address")
+
+
 class OrganisationSignupInput(Schema):
     """Public self-serve organisation request. Consent versions are retained with the request."""
-    email: Email
+    email: Annotated[Email, AfterValidator(signup_mailbox)]
     display_name: Name
     organisation_name: Name
     department_name: Name
-    timezone: Annotated[str, StringConstraints(min_length=1, max_length=80), AfterValidator(valid_timezone)]
-    week_start: int = Field(default=6, ge=0, le=6, strict=True)
-    terms_version: Annotated[str, StringConstraints(min_length=1, max_length=80)]
-    privacy_version: Annotated[str, StringConstraints(min_length=1, max_length=80)]
+    timezone: OrganisationTimezone
+    week_start: int = Field(ge=0, le=6, strict=True)
+    terms_version: SignupVersion
+    privacy_version: SignupVersion
+    accepted_terms: Literal[True]
+    accepted_privacy: Literal[True]
+
+    @field_validator("accepted_terms", "accepted_privacy", mode="before")
+    @classmethod
+    def explicit_consent(cls, value):
+        if value is not True:
+            raise ValueError("Explicit acceptance is required")
+        return value
 
 
 class OrganisationSignupAccepted(Schema):
-    signup_id: ID
-    status: Literal['pending', 'already_pending']
-    expires_at: AwareDatetime
+    status: Literal["accepted"]
 
 
 class OrganisationSignupVerificationInput(Schema):

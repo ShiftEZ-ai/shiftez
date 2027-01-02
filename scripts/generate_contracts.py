@@ -98,8 +98,8 @@ CLASSES += [s.BillingPlanInput, s.BillingPlan, s.BillingPlanList, s.PlanChoiceIn
             s.PaymentProviderInput, s.CheckoutReply, s.CheckoutRefresh]
 CLASSES += [s.PlatformOrganisationCreate, s.PlatformOrganisationList, s.PlatformOrganisationDetail,
             s.PlatformOrganisationChanged, s.PlatformEntitlements]
-CLASSES += [s.OrganisationSignupInput, s.OrganisationSignupAccepted, s.OrganisationSignupVerificationInput,
-            s.OrganisationSignupVerification]
+CLASSES += [s.OrganisationSignupPolicy, s.OrganisationSignupInput, s.OrganisationSignupAccepted,
+            s.OrganisationSignupVerificationInput, s.OrganisationSignupVerification]
 for collection in s.BULK_COLLECTIONS.values():
     cls = getattr(s, collection['schema']) if collection['schema'] else None
     if cls is not None and cls not in CLASSES:

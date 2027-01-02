@@ -19,6 +19,7 @@ import json
 import os
 import re
 import secrets
+import stat
 import tempfile
 from contextlib import contextmanager, nullcontext
 from pathlib import Path
@@ -32,6 +33,7 @@ USERNAME = re.compile(r"^[a-z0-9][a-z0-9._-]{1,62}$")
 # parallelism 4, key 32 bytes, salt 16 bytes.
 HASHER = PasswordHasher(time_cost=3, memory_cost=65536, parallelism=4, hash_len=32, salt_len=16, type=Type.ID)
 MAX_FILE_BYTES = 5_000_000
+_UPDATE_UNAVAILABLE = "The sign-in users file cannot be updated; check its writable mount"
 _WINDOWS_USERS_LOCK = Lock()
 _DUMMY = HASHER.hash(secrets.token_urlsafe(16))  # unknown names cost the same as known ones
 
@@ -45,6 +47,7 @@ class IdentityStoreUnavailable(IdentityStoreError):
 
 
 class IdentityStore(Protocol):
+    def check_writable(self) -> None: ...
     def get(self, username: str) -> dict | None: ...
     def has_credential(self, username: str) -> bool: ...
     def onboarding_users(self) -> dict[str, dict]: ...
@@ -62,12 +65,16 @@ def hash_password(password: str) -> str:
     return HASHER.hash(password)
 
 
+def _lock_path(path: Path) -> Path:
+    return path.with_name(path.name + ".lock")
+
+
 @contextmanager
 def _locked(path: Path):
     """Exclusive lock across processes (and threads: each call opens its own descriptor)."""
     # Queue threads in this process before using the bounded Windows cross-process lock.
     local_lock = _WINDOWS_USERS_LOCK if os.name == "nt" else nullcontext()
-    with local_lock, open(path.with_name(path.name + ".lock"), "a+b") as handle:
+    with local_lock, open(_lock_path(path), "a+b") as handle:
         if os.name == "nt":  # development machines only; the supported deployment is Linux
             import msvcrt
             handle.seek(0)
@@ -128,6 +135,29 @@ class AutheliaUsersFile:
     def __init__(self, path: str | os.PathLike):
         self.path = Path(path)
 
+    def check_writable(self) -> None:
+        """Reject known write failures without creating a lock or probing with a write.
+
+        Replacement needs directory write and search access, not write access to the old file.
+        Permissions and space can change before _change, which still handles actual failures.
+        """
+        try:
+            if not os.access(self.path.parent, os.W_OK | os.X_OK):
+                raise PermissionError
+            if hasattr(os, "statvfs") and os.statvfs(self.path).f_flag & os.ST_RDONLY:
+                raise PermissionError
+            lock = _lock_path(self.path)
+            try:
+                mode = lock.lstat().st_mode
+            except FileNotFoundError:
+                pass  # The writer can create it alongside the temporary file.
+            else:
+                if not stat.S_ISREG(mode) or not os.access(lock, os.R_OK | os.W_OK):
+                    raise PermissionError
+        except OSError:
+            raise IdentityStoreUnavailable(_UPDATE_UNAVAILABLE) from None
+        self._read()
+
     def _read(self) -> dict:
         try:
             raw = self.path.read_bytes()
@@ -169,7 +199,7 @@ class AutheliaUsersFile:
                 self._write(data)
         except OSError:
             # The lock file, the temporary file or the replace failed (for example a read-only mount).
-            raise IdentityStoreUnavailable("The sign-in users file cannot be updated; check its writable mount") from None
+            raise IdentityStoreUnavailable(_UPDATE_UNAVAILABLE) from None
 
     def get(self, username: str) -> dict | None:
         user = self._read()["users"].get(username)

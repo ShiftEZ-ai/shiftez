@@ -248,8 +248,9 @@ export type OrganisationPolicyBlueprintAdoptInput = { "ends_on"?: string | null;
 export type OrganisationPolicyBlueprintInput = { "definition_json": { [key: string]: unknown; }; "description"?: string; "name": string; "reason"?: string; "rule_kind": string; };
 export type OrganisationPolicyBlueprintUpdateInput = { "definition_json": { [key: string]: unknown; }; "description"?: string; "expected_revision"?: number | null; "name": string; "reason"?: string; "rule_kind": string; };
 export type OrganisationSettings = { "clear_leaver_absence_notes"?: boolean; "invitation_days"?: number; "invitation_email_domains"?: Array<string>; "password_reset_hours"?: number; };
-export type OrganisationSignupAccepted = { "expires_at": string; "signup_id": string; "status": "pending" | "already_pending"; };
-export type OrganisationSignupInput = { "department_name": string; "display_name": string; "email": string; "organisation_name": string; "privacy_version": string; "terms_version": string; "timezone": string; "week_start"?: number; };
+export type OrganisationSignupAccepted = { "status": "accepted"; };
+export type OrganisationSignupInput = { "accepted_privacy": true; "accepted_terms": true; "department_name": string; "display_name": string; "email": string; "organisation_name": string; "privacy_version": string; "terms_version": string; "timezone": string; "week_start": number; };
+export type OrganisationSignupPolicy = { "available": boolean; "privacy_url"?: string | null; "privacy_version"?: string | null; "terms_url"?: string | null; "terms_version"?: string | null; "verification_hours"?: number | null; "week_start"?: number | null; };
 export type OrganisationSignupVerification = { "admin_invite_link"?: string | null; "department_id": string; "organisation_id": string; "status": "promoted"; };
 export type OrganisationSignupVerificationInput = { "token": string; };
 export type OrganisationUsage = { "by_kind_status": { [key: string]: { [key: string]: number; }; }; "jobs": number; "pagination": { [key: string]: number | boolean; }; "period": { [key: string]: string; }; "preparation_seconds": UsageMetric; "queue_seconds": UsageMetric; "retries": number; "search_seconds": UsageMetric; };
@@ -1285,6 +1286,9 @@ export interface ApiPaths {
   };
   "/api/signup": {
     POST: { parameters: Array<{ [key: string]: unknown; }>; request: OrganisationSignupInput; response: OrganisationSignupAccepted | HTTPValidationError; };
+  };
+  "/api/signup/policy": {
+    GET: { parameters: Array<{ [key: string]: unknown; }>; request: undefined; response: OrganisationSignupPolicy; };
   };
   "/api/signup/verify": {
     POST: { parameters: Array<{ [key: string]: unknown; }>; request: OrganisationSignupVerificationInput; response: OrganisationSignupVerification | HTTPValidationError; };

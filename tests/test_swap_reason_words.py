@@ -16,7 +16,7 @@ from .test_cross_rota_scoped_rest_safety import published_elsewhere
 from .test_give_away_with_trainee import DAY, LATER, may_no_longer_supervise
 from .test_older_problems_stop import switch_older_problems
 from .test_open_swaps import audience_ready
-from .test_staff_swaps import _w2a_swaps_sqlite_pool, fixed_clock, h, manual_swap_workflow  # noqa: F401
+from .test_staff_swaps import _seed_ticks, _w2a_swaps_sqlite_pool, fixed_clock, h, manual_swap_workflow  # noqa: F401
 from .unit_seed import fast_publish, fast_shift, fast_workspace
 
 WAITS = "Swaps wait until the rota has been corrected."
@@ -236,14 +236,46 @@ ABSENCES = ("leave", "protected time", "an event", "another programme")
 OF_THE_TWO = {"too little rest": "a rule", "not qualified": "C not qualified", "not free": ("C", "leave"), "a duty then": "a duty then"}
 
 
+def starting_swap(pool, kind, step, skills, r_by):
+    """Restore the offered or agreed swap before introducing any of the competing reasons."""
+    def build(target):
+        clinic = Clinic(target, "a supervisor", kind, more=True, skills=skills, r_by=r_by)
+        if step == "ended":
+            swap_automation(target, prepare=True, publish=False)
+            row = clinic.agree()
+            audience_ready(target)
+        else:
+            row = clinic.offer()
+        clinic.h = None  # Only copy the clinic data. Each comparison needs a fresh app and clients.
+        return clinic, row
+
+    harness = pool.prepare_test()
+    clinic, row = pool.restore((starting_swap, kind, step, skills, r_by), build, clock_context=_seed_ticks)
+    clinic.h = harness
+    return clinic, row
+
+
+def test_a_repeat_starts_from_the_same_offer_without_the_previous_leave(_w2a_swaps_sqlite_pool):
+    def offered():
+        return starting_swap(_w2a_swaps_sqlite_pool, "give", "offer and answer", 0, None)
+
+    clinic, row = offered()
+    first_app = clinic.h.app
+    clinic.happens(("C", "leave"))
+    assert clinic.answer(row, status=422)["error"]["code"] == "SWAP_INELIGIBLE"
+    recipient = clinic.ids.pop("C")
+
+    fresh, again = offered()
+    assert fresh.h.app is not first_app and fresh.ids["C"] == recipient
+    assert again == row
+    assert fresh.answer(again)["swap"]["id"] == row["id"]
+
+
 def told(pool, kind, step, *causes, skills=0, r_by=None):
     """Whatever the two read at this step: in the list of colleagues and at the answer, or once the agreed swap has ended."""
-    clinic = Clinic(pool.prepare_test(), "a supervisor", kind, more=True, skills=skills, r_by=r_by)
+    clinic, row = starting_swap(pool, kind, step, skills, r_by)
     h = clinic.h  # noqa: F811
     if step == "ended":
-        swap_automation(h, prepare=True, publish=False)
-        row = clinic.agree()
-        audience_ready(h)
         clinic.happens(*causes)
         watched(h)
         audience_ready(h)
@@ -251,7 +283,6 @@ def told(pool, kind, step, *causes, skills=0, r_by=None):
         assert swap["status"] == "withdrawn"
         history = {name: [item.get("reason") for item in h.get(role, "/api/requests/all?id=" + swap["id"])["history"]] for name, role in clinic.sign_in.items()}
         return clinic.read(swap["id"], " ended"), history
-    row = clinic.offer()
     clinic.happens(*causes)
     row = newest(h, row["id"])
     options = h.get("staff", f"/api/swaps/options?kind={kind}&assignment_id={clinic.seat('S')}")

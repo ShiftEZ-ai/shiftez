@@ -6,10 +6,50 @@ from pathlib import Path
 import sqlite3
 import uuid
 
+import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy.engine import make_url
 
 from tests.conftest import Harness, postgres_database, sqlite_harness
+
+
+@pytest.fixture(scope="module")
+def case_seed(tmp_path_factory):
+    """Restore an explicitly named prefix into an untouched, function-scoped SQLite fixture.
+
+    An unobserved clock change, monkeypatch or direct SQL write makes automatic prefix
+    detection unsafe. Only callers that own the whole setup opt in.
+    """
+    entries = {}
+
+    def prepare(h, key, build, *, configure=None):
+        if type(h) is not Harness or not h.settings.database_url.startswith("sqlite:///") or h.clients:
+            return build(h)
+        path = Path(make_url(h.settings.database_url).database)
+
+        if key not in entries:
+            result = build(h)
+            folder = tmp_path_factory.mktemp("case-seed")
+            # backup also includes committed WAL frames while the original app is still alive.
+            _copy_scenario(path, folder / "main.db")
+            saved = {role: _snapshot_cookies(client) for role, client in h.clients.items()}
+            entries[key] = folder, copy.deepcopy((result, h.seed, saved))
+            return result
+        folder, state = entries[key]
+        result, h.seed, cookies = copy.deepcopy(state)
+        h.app.state.engine.dispose()
+        _copy_scenario(folder / "main.db", path)
+        if configure:
+            configure(h)
+        for role, saved in cookies.items():
+            client = TestClient(h.app, base_url=h.settings.public_origin)
+            client.headers["origin"] = h.settings.public_origin
+            _apply_cookies(client, saved)
+            h.clients[role] = client
+        _reauthenticate_expired_roles(h, tuple(cookies))
+        return result
+
+    return prepare
 
 
 def seed_sqlite_scenario(folder, database_template, setup):
@@ -26,6 +66,18 @@ def seed_sqlite_scenario(folder, database_template, setup):
 def _backup_sqlite(source_path, destination_path):
     with closing(sqlite3.connect(source_path)) as source, closing(sqlite3.connect(destination_path)) as destination:
         source.backup(destination)
+
+
+def _copy_scenario(source, destination):
+    """Session activity lives in a second SQLite database and must be rewound with the main one."""
+    _backup_sqlite(source, destination)
+    activity = Path(f"{source}.activity.sqlite")
+    target = Path(f"{destination}.activity.sqlite")
+    if activity.exists():
+        _backup_sqlite(activity, target)
+    elif target.exists():
+        # The caller has disposed its engine, so there are no writers or attached databases.
+        target.unlink()
 
 
 def _snapshot_cookies(client):
@@ -230,7 +282,7 @@ class PooledSqliteHarness(Harness):
         self._session_deadlines.clear()
         self._app.state.engine.dispose()
         if db_path is not None:
-            _backup_sqlite(db_path, self._pool.live_db)
+            _copy_scenario(db_path, self._pool.live_db)
             self.seed = copy.deepcopy(seed)
         self._app = create_app(self._settings)
         if cookies:
@@ -241,7 +293,7 @@ class PooledSqliteHarness(Harness):
             if role not in cookies:
                 self._clients.pop(role).close()
         self._app.state.engine.dispose()
-        _backup_sqlite(db_path, self._pool.live_db)
+        _copy_scenario(db_path, self._pool.live_db)
         self.seed = copy.deepcopy(seed)
         _attach_cookies(self, cookies)
         _track_session_deadlines(self)
@@ -282,7 +334,7 @@ class SqliteScenarioPool:
         entry = self._entries.get(key)
         if entry is None:
             seed_db = self.work_dir / f"scenario-{len(self._entries)}.db"
-            _backup_sqlite(self.base_db, seed_db)
+            _copy_scenario(self.base_db, seed_db)
             temp = Harness("sqlite:///" + str(seed_db), self.base_seed)
             try:
                 if self.base_cookies:

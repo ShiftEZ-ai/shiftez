@@ -1,7 +1,7 @@
 """The module-scoped scenario pools give each test the state it would have with an app and a database of its own."""
 import pytest
 
-from tests.unit_seed import SqliteScenarioPool, restore_scenario
+from tests.unit_seed import SqliteScenarioPool, case_seed, restore_scenario  # noqa: F401
 
 
 @pytest.fixture
@@ -144,3 +144,29 @@ def test_frozen_future_clock_refreshes_expired_pooled_sessions(pool, monkeypatch
     freeze_clock(monkeypatch, future)
     restored = h2.get('admin', '/api/me')
     assert restored['identity_id'] == h2.seed['identities']['admin'] and 'admin' in restored['roles']
+
+
+def test_case_seed_isolates_database_clients_seed_and_result(tmp_path_factory, database_template, case_seed):  # noqa: F811
+    from contextlib import contextmanager
+    from tests.conftest import sqlite_harness
+
+    builds = []
+
+    def setup(h):
+        builds.append(True)
+        add_calendar(h, 'Pool test initial')
+        h.seed['custom'] = ['original']
+        return {'items': ['first']}
+
+    for i in range(2):
+        with contextmanager(sqlite_harness)(tmp_path_factory.mktemp('copy'), database_template) as h:
+            value = case_seed(h, setup, setup)
+            assert value == {'items': ['first']}
+            assert h.seed['custom'] == ['original']
+            assert h.clients['admin'].app is h.app
+            assert calendars(h) == ['Pool test initial']
+            value['items'].clear()
+            h.seed['custom'].clear()
+            add_calendar(h, f'Pool test extra {i}')
+            assert len(calendars(h)) == 2
+    assert builds == [True]

@@ -14,6 +14,7 @@ from apps.api import models as m
 from apps.api.commands import idempotency_hash_input
 from apps.api.db import transaction
 from apps.api.auth import digest
+from apps.api.services import calendar_feeds
 from apps.api.snapshots import snapshot_hash
 from packages.contracts.schemas import Command
 from sqlalchemy import event, select, text
@@ -319,6 +320,9 @@ def test_feed_detail_starts_private_and_changes_through_the_audited_settings_com
 
 
 def test_conditional_refresh_has_a_strong_content_etag_and_updates_last_used(h, subscription, monkeypatch):
+    # The use of a link is recorded only if that is quick, which a stalled machine is not: here always. The limit has its
+    # own tests (test_calendar_feed_usage.py).
+    monkeypatch.setattr(calendar_feeds, 'USAGE_WRITE_SECONDS', float('inf'))
     client, path, publication, _ = subscription
     control_usage_clock(monkeypatch)
     before = m.now()

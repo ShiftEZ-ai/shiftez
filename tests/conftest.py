@@ -60,6 +60,10 @@ def _load_integration_dependencies():
     migrate, demo_data = _migrate, _demo_data
     capture_state, restore_state = _capture_state, _restore_state
     _load_late_modules()
+    from tests import shared_statements
+    shared_statements.use()
+    from tests import shared_fields
+    shared_fields.use()
     _INTEGRATION_LOADED = True
 
 
@@ -164,13 +168,44 @@ def seed_demo(db, passwords):
 def database_template(tmp_path_factory):
     _load_integration_dependencies()
     path = tmp_path_factory.mktemp("template") / "base.db"
+    base = tmp_path_factory.getbasetemp()
+    worker = os.environ.get("PYTEST_XDIST_WORKER")
+    if (os.name == "posix" and worker and base.name == f"popen-{worker}"
+            and os.environ.get("ROTA_ALLOW_DISPOSABLE_TEST_DB") == "yes"):
+        return _worker_template(base.parent, path)
+    return path, _build_template(path)
+
+
+def _worker_template(root, path):
+    """Publish a closed DB and matching seed together inside this local xdist run only."""
+    from tests.golden_cache import _scenario_lock
+
+    shared = root / "migrated-seed"
+    with _scenario_lock(root / "migrated-seed.lock"):
+        if not shared.exists():
+            # A crash leaves only a private staging directory. The next worker starts from scratch.
+            staging = path.parent / "building"
+            staging.mkdir()
+            with pytest.MonkeyPatch.context() as env:
+                # Only the disposable, unpublished seed can be regenerated after interrupted writes.
+                if "ROTA_SQLITE_SYNCHRONOUS" not in os.environ:
+                    env.setenv("ROTA_SQLITE_SYNCHRONOUS", "OFF")
+                seed = _build_template(staging / "base.db")
+            (staging / "seed.json").write_text(json.dumps(seed), encoding="utf-8")
+            staging.rename(shared)
+    shutil.copyfile(shared / "base.db", path)
+    return path, json.loads((shared / "seed.json").read_text(encoding="utf-8"))
+
+
+def _build_template(path):
     url = "sqlite:///" + str(path)
     migrate(url)
     engine = make_engine(url)
-    with transaction(engine, write=True) as db:
-        seed = seed_demo(db, {role: TEST_PASSWORD for role in ROLES})
-    engine.dispose()
-    return path, seed
+    try:
+        with transaction(engine, write=True) as db:
+            return seed_demo(db, {role: TEST_PASSWORD for role in ROLES})
+    finally:
+        engine.dispose()
 
 class AppOnUse:
     """A harness's own API app, built when a test first uses it. Most browser tests read only its engine: their page
@@ -558,11 +593,22 @@ def pytest_collection_modifyitems(items):
             raise pytest.UsageError(f"{item.nodeid}: unit test uses an integration boundary")
 
 
+@pytest.hookimpl(tryfirst=True)
+def pytest_runtest_setup(item):
+    """A test about a cold statement cache, and every CPU or wall time budget, compiles its own SQL."""
+    own = any(item.get_closest_marker(name) for name in ('own_statements', 'cpu_budget', 'wall_benchmark'))
+    if own:
+        _load_integration_dependencies()
+    if _INTEGRATION_LOADED:
+        from tests import shared_statements
+        shared_statements.sharing = not own
+
+
 def pytest_collection_finish(session):
-    """The collected tests and modules live as long as the process: full collections need not walk them again."""
-    import gc
-    gc.collect()
-    gc.freeze()
+    """The collected tests and modules live as long as the process: full collections need not walk them again,
+    and are as rare as in a process that serves the API."""
+    from apps.process_memory import settle_collections
+    settle_collections()
 
 
 @pytest.fixture

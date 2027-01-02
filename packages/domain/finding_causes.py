@@ -301,6 +301,10 @@ def quota_shortfalls(data):
 
 DIAGNOSTIC_VERSION = 'finding-causes-v7'
 
+# Who may supervise whom on a duty: the words for these say nothing about anybody's time and name nobody.
+SUPERVISION_CODES = {"SUPERVISION_GAP", "SUPERVISION_PAIRING", "SUPERVISION_RANK", "ATTACHMENT_PAIRING",
+                     "SUPERVISOR_CAPACITY", "SUPERVISOR_SCOPED_CAPACITY", "SUPERVISION_LEVEL"}
+
 COVERAGE_CODES = frozenset({'COVERAGE_GAP', 'OPEN_EXTRA_COVER', 'COVERAGE_TARGET',
                            'SCOPED_COVERAGE_GAP', 'CAPABILITY_GAP', 'DISTINCT_PERSON_GAP',
                            'SUPERVISION_GAP', 'LEAD_GAP'})
@@ -1595,6 +1599,11 @@ class FindingCauses:
 
         checked_pair = {}
 
+        @cache
+        def _occupied_days(pid):
+            from .validation import workload_day_groups
+            return frozenset(day.toordinal() for day in workload_day_groups(duties[pid], zone))
+
         categories_map = fast_dict.get('categories') or {}
         duty_categories_map = fast_dict.get('_duty_categories') if '_duty_categories' in fast_dict else None
 
@@ -1698,16 +1707,20 @@ class FindingCauses:
                             if sum(duration_hours(a, b) for _, _, a, b in mine if a < wb and wa < b) + shift_hrs > cap - 1e-9:
                                 return False
             if min_max_consec_days is not None:
-                if (e_day - s_day).days + 1 > min_max_consec_days:
+                span = (e_day - s_day).days + 1
+                if not 1 <= span <= min_max_consec_days:
                     return False
                 if mine:
-                    lo_day, hi_day = s_day - timedelta(days=1), e_day + timedelta(days=1)
-                    if any(
-                        a.astimezone(zone).date() <= hi_day
-                        and (b - timedelta(microseconds=1)).astimezone(zone).date() >= lo_day
-                        for _, _, a, b in mine
-                    ):
-                        return False
+                    # Count every duty, including overtime, against the strictest cap.
+                    # A scoped run can only be shorter. A new duty may join runs on both sides.
+                    occupied = _occupied_days(pid)
+                    for edge, step in ((s_day, -1), (e_day, 1)):
+                        day = edge.toordinal() + step
+                        while day in occupied:
+                            span += 1
+                            if span > min_max_consec_days:
+                                return False
+                            day += step
             if min_max_consec_weekends is not None:
                 if min_max_consec_weekends < 1 or (e_day - s_day).days >= 4:
                     return False

@@ -1739,8 +1739,11 @@ def create_app(settings: Settings | None = None, engine=None):
         enforce(engine, "commands", [session_identity(engine, request.cookies.get(cookie_name))],
                 settings.rate_commands_per_minute, 60, "Too many changes in a short time; wait a minute and try again")
         command = s.Command(kind="feedback.create", payload=value.model_dump(mode="json"))
+        # A page whose session ended (support access left in another tab) must not save its report, which can show that
+        # page, in the organisation of the session that replaced it.
         result = execute(engine, settings, request.cookies.get(cookie_name), request.headers.get("x-csrf-token"),
-                       request.headers.get("idempotency-key"), command, request.state.correlation_id)
+                       request.headers.get("idempotency-key"), command, request.state.correlation_id,
+                       expected_session_id=request.headers.get(session_header))
         request.state.session_authenticated = True
         return {"id": result["id"], "matched_report_id": result["matched_report_id"]}
 
@@ -3115,6 +3118,13 @@ def create_app(settings: Settings | None = None, engine=None):
                 return response_model_value(s.RotaCauseSummary, {key: result[key] for key in s.RotaCauseSummary.model_fields})
             return response_model_value(s.RotaSummary, result)
 
+    @app.post('/api/workspaces/{workspace_id}/leave-preview', response_model=s.LeaveSimulation)
+    def preview_leave(workspace_id: s.ID, value: s.LeaveSimulationInput, request: Request):
+        from .services.leave_preview import prepare, compare
+        with transaction(engine) as db:
+            inputs = prepare(db, actor_for(request, db), workspace_id, value)
+        return compare(*inputs)
+
     @app.post('/api/workspaces/{workspace_id}/readiness', response_model=s.PeriodReadiness)
     def workspace_readiness(workspace_id: s.ID, value: s.PlanningContextInput, request: Request):
         from .services.planning_context import readiness
@@ -3305,18 +3315,28 @@ def create_app(settings: Settings | None = None, engine=None):
             start, end = local_midnight(starts_on, zone), local_midnight(ends_on, zone)
             # The last duty can finish after the period's local start-day cutoff.
             shift = m.Shift
-            finish = db.scalar(select(func.max(shift.end)).where(shift.workspace_id == workspace.id,
-                shift.start >= start, shift.start < end, shift.series_id.is_not(None),
-                shift.cancelled.is_(False), shift.locked.is_(False)))
+            finish, automatic = db.execute(select(
+                func.max(case((and_(shift.series_id.is_not(None), shift.cancelled.is_(False),
+                                    shift.locked.is_(False)), shift.end))),
+                func.max(case((and_(shift.cancelled.is_(True), shift.auto_closed.is_(True)), 1), else_=0)),
+            ).where(shift.workspace_id == workspace.id, shift.start >= start, shift.start < end)).one()
             sessions = []
-            if finish is not None:
+            reopen, review = {}, []
+            if automatic:
+                from .services.planning import automatic_closure_snapshot
+                from .snapshots import workspace_shifts
+                data, reopen, review = automatic_closure_snapshot(
+                    db, workspace, workspace_shifts(db, workspace.id), start, end)
+            elif finish is not None:
                 # Automatic decisions need the same duty history as reconciliation
                 # (rest and workload limits can reach outside the displayed window).
                 window = None if _department_has_absence_closure_policy(db, workspace.department_id) else (start, aware(finish))
                 data = domain_snapshot(db, workspace, coverage_window=window,
                                        include_objectives=False, include_fairness=False, include_manifest=False)
+            if finish is not None:
                 sessions = recurrence.closure_proposal(data, start, end)
             return disclose_leave(db, actor, {"workspace_id": workspace.id, "starts_on": starts_on.isoformat(),
+                                              "reopen_shift_ids": list(reopen), "closure_review_shift_ids": review,
                                               "ends_on": ends_on.isoformat(), "sessions": sessions}, category_only=True)
 
     @app.post("/api/workspaces/{workspace_id}/reconcile-closures")

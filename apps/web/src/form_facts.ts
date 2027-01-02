@@ -2,7 +2,8 @@
 // page loads only when somebody opens a form.
 import {activeOn} from './dated_facts.js';
 import {helpButton,CAPABILITY,departmentToday,el,field,select,labelOf,COLOUR_NAMES,byLabel} from './dom.js';
-import {RULE_KINDS as GEN_RULE_KINDS,RULE_NUMBER_FIELD as GEN_RULE_NUMBER_FIELD,RULE_TOPICS as GEN_RULE_TOPICS,LINE_NUMBER_FIELDS,NEVER_OVERRIDDEN} from './generated.js';
+import {PARTICIPATION} from './terms.js';
+import {PARTICIPATION_KINDS,RULE_KINDS as GEN_RULE_KINDS,RULE_NUMBER_FIELD as GEN_RULE_NUMBER_FIELD,RULE_TOPICS as GEN_RULE_TOPICS,LINE_NUMBER_FIELDS,NEVER_OVERRIDDEN} from './generated.js';
 import {RULE_CATALOGUE,RULE_CATALOGUE_V2} from './generated_tables.js';
 import {tagChoices} from './tags.js';
 import {RULE_FIELDS,SESSION_FIELDS} from './conditions.js';
@@ -18,6 +19,10 @@ import {locationChoices} from './location_paths.js';
 
 export type ChoiceRow = Pick<Row, 'id'> & Partial<Row>;
 export const options=(rows:ChoiceRow[])=>rows.map(r=>({value:r.id,label:labelOf(r)+(r.active===false?' · inactive':'')}));
+export function participationPicker(selected='',assigning=false){
+  return select('Participation role',PARTICIPATION_KINDS.map(value=>({value,
+    label:PARTICIPATION[value]+(assigning&&value==='supervisor'?' · verified capability required':'')})),selected,true,undefined,false);
+}
 export const locationOptions=(rows:ChoiceRow[])=>locationChoices(rows);
 export function all(ctx:Context,kind:'people'):PersonRow[];
 export function all(ctx:Context,kind:string):Row[];

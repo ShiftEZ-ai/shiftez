@@ -165,6 +165,92 @@ def test_static_scope_miss_skips_clocks_without_caching_the_person(monkeypatch):
     assert restriction_blocks(data, '0', shift, a, b)
 
 
+@pytest.mark.parametrize('matches', (False, True))
+def test_unchanged_dated_scope_reads_boundaries_once_and_only_needs_matching_rule_clocks(monkeypatch, matches):
+    from packages.domain import conditions, validation
+
+    data = restriction_data(1, 'category_ids')
+    policy = data['policies'][0]
+    if matches:
+        policy['definition']['scope']['conditions']['conditions'][0]['values'] = ['category']
+    policy['definition']['rule'].update(start_time='09:00', end_time='11:00')
+    shift, a, b = duty(0)
+    scans, clocks = [], []
+    original = validation.restricted_intervals
+
+    def scan(view, pid, start, end):
+        scans.append((pid, start, end))
+        return change_points(view, pid, start, end)
+
+    def clock(view, rule, start, end, *args):
+        clocks.append(rule.get('id'))
+        return original(view, rule, start, end, *args)
+
+    monkeypatch.setattr(validation, 'change_points', scan)
+    monkeypatch.setattr(conditions, 'change_points', scan)
+    monkeypatch.setattr(validation, 'restricted_intervals', clock)
+    expected = [(a + timedelta(hours=1), b - timedelta(hours=1))] if matches else []
+    assert list(applicable_restriction_intervals(data, policy, '0', shift, a, b)) == expected
+    assert scans == [('0', a, b)]
+    assert clocks == ([policy['id']] if matches else [])
+
+
+@pytest.mark.parametrize('source', ('memberships', 'rotations', 'generation_role_bindings', 'policies'))
+@pytest.mark.parametrize('boundary', ('starts_on', 'ends_on'))
+def test_dated_scope_keeps_overnight_changes(source, boundary):
+    data = restriction_data(1, 'category_ids')
+    policy = data['policies'][0]
+    lines = policy['definition']['scope']['conditions']['conditions']
+    lines[0]['values'] = ['category']
+    if source == 'rotations':
+        data['rotations'][0]['cohort_id'] = 'cohort'
+        lines.append({'field': 'rotation_type_ids', 'op': 'any', 'values': ['rotation']})
+    if source == 'generation_role_bindings':
+        lines.append({'field': 'roles', 'op': 'any', 'values': ['assigned']})
+        data[source] = {'0': [{'role': 'assigned', boundary: '2026-10-05'}]}
+    else:
+        data[source][0][boundary] = '2026-10-05'
+    a, midnight, b = map(aware, ('2026-10-04T22:00Z', '2026-10-05T00:00Z', '2026-10-05T02:00Z'))
+    shift, _, _ = duty(0)
+    shift.update(start=a.isoformat(), end=b.isoformat())
+    expected = (midnight, b) if boundary == 'starts_on' else (a, midnight)
+    assert list(applicable_restriction_intervals(data, policy, '0', shift, a, b)) == [expected]
+    assert restriction_blocks(data, '0', shift, a, b)
+
+
+def test_unchanged_dated_scope_keeps_separate_mandatory_windows_in_the_right_department():
+    data = restriction_data(1, 'category_ids')
+    policy = data['policies'][0]
+    policy['definition']['scope']['conditions']['conditions'][0]['values'] = ['category']
+    policy['definition']['exception_allowed'] = True
+    data['exceptions'] = [{'person_id': '0', 'status': 'approved', 'policy_id': policy['id'],
+                           'policy_revision': policy['revision'], 'starts_on': '2026-10-04', 'ends_on': '2026-10-06'}]
+    a, midnight, b = map(aware, ('2026-10-04T22:00Z', '2026-10-05T00:00Z', '2026-10-05T02:00Z'))
+    shift, _, _ = duty(0)
+    shift.update(start=a.isoformat(), end=b.isoformat())
+    assert list(applicable_restriction_intervals(data, policy, '0', shift, a, b)) == [(a, midnight), (midnight, b)]
+    assert restriction_blocks(data, '0', shift, a, b)
+    policy['department_id'] = 'other'
+    assert list(applicable_restriction_intervals(data, policy, '0', shift, a, b)) == []
+    assert not restriction_blocks(data, '0', shift, a, b)
+
+
+@pytest.mark.parametrize(('day', 'expected'), (
+    ('2026-03-29', []),
+    ('2026-10-25', [(aware('2026-10-25T00:15Z'), aware('2026-10-25T01:45Z'))]),
+))
+def test_unchanged_dated_scope_preserves_restriction_clock_gap_and_fold(day, expected):
+    data = restriction_data(1, 'category_ids')
+    data['organisation']['timezone'] = 'Europe/London'
+    policy = data['policies'][0]
+    policy['definition']['scope']['conditions']['conditions'][0]['values'] = ['category']
+    policy['definition']['rule'].update(start_time='01:15', end_time='01:45')
+    a, b = aware(f'{day}T00:00Z'), aware(f'{day}T04:00Z')
+    shift, _, _ = duty(0)
+    shift.update(start=a.isoformat(), end=b.isoformat())
+    assert list(applicable_restriction_intervals(data, policy, '0', shift, a, b)) == expected
+
+
 def test_cached_points_keep_interval_boundaries_and_do_not_survive_a_new_check(h):
     from packages.domain.validation import evaluate
     from tests.test_engine_restriction_boundaries import dated_scope, policy, selected_scope, snapshot, POLICY

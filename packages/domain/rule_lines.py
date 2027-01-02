@@ -15,8 +15,7 @@ import json
 import uuid
 from collections import Counter
 from copy import deepcopy
-from functools import lru_cache
-
+from functools import cached_property, lru_cache
 from typing import get_args
 
 from pydantic import ValidationError
@@ -31,6 +30,8 @@ from packages.contracts.schemas import (COMBINING_OPERATOR_BY_KIND, DEFAULT_QUOT
                                         SAFETY_STRICTNESS, PolicyDefinition, RANKED_TURNS, RuleLine,
                                         _canonical_tree, safety_rule)
 from .conditions import FLAT_ONE, INHERITED_LEVEL, OUTRANKED, OWN_LINE, absolute_values, active_rules, and_scope_conditions, covers_throughout
+
+_json_dumps_sorted = json.JSONEncoder(sort_keys=True, default=str).encode
 
 LEVELS = ('off', 'low', 'medium', 'high', 'critical', 'mandatory')
 # Private resolver guards retained on expanded v2 copies for idempotency and mixed-source verification.
@@ -785,6 +786,8 @@ def _strictness_qualifier(kind, rule):
             str(rule.get('starts_on') or ''),
             str(rule.get('ends_on') or ''),
             rule.get('window_alignment') or 'rolling',
+            rule.get('date_set_id'),
+            bool(rule.get('independent_minimum')),
             rule.get('window_days'),
             str(rule.get('window_anchor_on') or ''),
             bool(rule.get('repeat')),
@@ -802,6 +805,7 @@ def _strictness_qualifier(kind, rule):
             rule.get('weekend_days'),
             # An explicit proration policy resolves amounts differently: never one scalar with a legacy copy.
             rule.get('workload_mode'),
+            rule.get('relief_date_set_id'),
             rule.get('proration_bounds'),
             rule.get('rounding') if rule.get('proration_bounds') is not None else None,
         )
@@ -926,18 +930,58 @@ def _lifecycle_scope_atoms(scope):
     return atoms, unknown
 
 
+class _LifecycleCopy:
+    """Prepare predicates once per expanded copy, never by policy id or across reads."""
+
+    def __init__(self, row):
+        self.row = row
+        self.ident = row['id']
+        definition = row.get('definition') or {}
+        self.workspace_id = definition.get('workspace_id')
+        self.interval = _lifecycle_interval(row)
+        self.strictnesses = _lifecycle_strictnesses(row)
+
+    @cached_property
+    def scope(self):
+        # As in the full scan, only interpret predicates for overlapping dates.
+        return _LifecycleScope(self.row['definition'].get('scope') or {})
+
+
+class _LifecycleScope:
+    def __init__(self, scope):
+        self.raw = scope
+        self.atoms, self.unknown = _lifecycle_scope_atoms(scope)
+        self.empty = any(not values for values in self.atoms.values())
+        self.weekdays = frozenset(scope.get('weekdays') or range(7))
+        self.start = scope.get('start_time') or '00:00'
+        self.end = scope.get('end_time') or '24:00'
+        schedule_narrow = self.weekdays != frozenset(range(7)) or self.start != '00:00' or self.end != '24:00'
+        if self.atoms.get('person_ids'):
+            self.tier = 3
+        else:
+            self.tier = 2 if self.atoms or self.unknown or schedule_narrow else 1
+
+    @cached_property
+    def _canonical(self):
+        from .rule_groups import _canonical_scope
+        return _canonical_scope(self.raw)
+
+    def evidence(self):
+        # Each finding owns its lists even when many pairs share this copy.
+        requirements, days, start, end = self._canonical
+        return requirements.copy(), days.copy(), start, end
+
+
 def _lifecycle_scope_relation(left, right):
     """Compare two copies conservatively. Unknown predicates are treated as overlapping."""
-    left_atoms, left_unknown = _lifecycle_scope_atoms(left)
-    right_atoms, right_unknown = _lifecycle_scope_atoms(right)
-    if any(not values for values in left_atoms.values()) or any(not values for values in right_atoms.values()):
+    left_atoms, right_atoms = left.atoms, right.atoms
+    if left.empty or right.empty:
         return 'disjoint'
-    left_weekdays = frozenset(left.get('weekdays') or range(7))
-    right_weekdays = frozenset(right.get('weekdays') or range(7))
+    left_weekdays, right_weekdays = left.weekdays, right.weekdays
     if left_weekdays.isdisjoint(right_weekdays):
         return 'disjoint'
-    left_start, left_end = left.get('start_time') or '00:00', left.get('end_time') or '24:00'
-    right_start, right_end = right.get('start_time') or '00:00', right.get('end_time') or '24:00'
+    left_start, left_end = left.start, left.end
+    right_start, right_end = right.start, right.end
     if left_start <= left_end and right_start <= right_end:
         if left_end <= right_start or right_end <= left_start:
             return 'disjoint'
@@ -949,7 +993,7 @@ def _lifecycle_scope_relation(left, right):
     for field in set(left_atoms) & set(right_atoms):
         if left_atoms[field].isdisjoint(right_atoms[field]):
             return 'disjoint'
-    if left_unknown or right_unknown:
+    if left.unknown or right.unknown:
         return 'overlap'
     fields = set(left_atoms) | set(right_atoms)
 
@@ -983,51 +1027,49 @@ def _lifecycle_interval(copy):
     return max(starts, default=''), min(ends, default='\uffff')
 
 
-def _lifecycle_overlap(left, right):
-    a, b = _lifecycle_interval(left), _lifecycle_interval(right)
-    return max(a[0], b[0]) < min(a[1], b[1]), (max(a[0], b[0]), min(a[1], b[1]))
-
-
-def _lifecycle_tier(copy):
-    scope = copy.get('definition', {}).get('scope') or {}
-    atoms, unknown = _lifecycle_scope_atoms(scope)
-    if atoms.get('person_ids'):
-        return 3
-    weekdays = frozenset(scope.get('weekdays') or range(7))
-    schedule_narrow = (
-        weekdays != frozenset(range(7))
-        or (scope.get('start_time') or '00:00') != '00:00'
-        or (scope.get('end_time') or '24:00') != '24:00'
-    )
-    return 2 if (atoms or unknown or schedule_narrow) else 1
+def _lifecycle_comparisons(members, only_id):
+    """Keep the full scan's left/right order, including ties between copies of the same rule."""
+    if only_id is None:
+        for index, left in enumerate(members):
+            yield left, members[index + 1:]
+        return
+    # Members are sorted by id first. Earlier copies meet all candidate copies,
+    # then each candidate meets all later copies. No other pair involves it.
+    candidates = [item for item in members if item.ident == only_id]
+    later = [item for item in members if item.ident > only_id]
+    for left in members:
+        if left.ident < only_id:
+            yield left, candidates
+        elif left.ident == only_id:
+            yield left, later
 
 
 def _lifecycle_semantic_key(copy):
-    infos = _lifecycle_strictnesses(copy)
+    infos = copy.strictnesses
     if infos:
         kind, _field, direction, _value, qualifier = infos[0]
         if kind == 'block_quota':
             return ('numeric', kind, direction, qualifier)
         return ('numeric', kind, qualifier)
-    rule = copy.get('definition', {}).get('rule') or {}
+    rule = copy.row.get('definition', {}).get('rule') or {}
     ignored = {'amount', 'maximum', 'minimum', 'hours', 'value', 'target_amount', 'maximum_amount'}
     shape = {key: value for key, value in rule.items() if key not in ignored}
     return ('rule', rule.get('kind'), json.dumps(shape, sort_keys=True, default=str))
 
 
 def cross_policy_rule_findings(policies, *, candidate_id=None, tenant_id=None, department_id=None,
-                               workspace_id=None, replaces_ids=()):
+                               workspace_id=None, replaces_ids=(), candidate_only=False):
     """Find deterministic lifecycle conflicts across effective rules.
 
     ``policies`` is a tenant-scoped snapshot. Active and proposed rows are resolved as
     active for this comparison, while organisation-floor projections may have no
     department. The input is copied before expansion and is never mutated. Findings are
     informational for ordinary overlap, and blocking for duplicate, precedence, or
-    mandatory-floor weakening conflicts.
+    mandatory-floor weakening conflicts. With candidate_only, still bind and expand
+    the entire snapshot but only compare pairs involving candidate_id.
     """
     from packages.contracts.schemas import ALWAYS_MANDATORY_KINDS, safety_rule
     from .conditions import effective_severity
-    from .rule_groups import _canonical_scope
 
     raw_rows = deepcopy(list(policies or ()))
     inferred_workspace_id = workspace_id
@@ -1067,7 +1109,8 @@ def cross_policy_rule_findings(policies, *, candidate_id=None, tenant_id=None, d
     for copy in copies:
         if copy.get('id') not in by_id:
             continue
-        grouped.setdefault(_lifecycle_semantic_key(copy), []).append(copy)
+        item = _LifecycleCopy(copy)
+        grouped.setdefault(_lifecycle_semantic_key(item), []).append(item)
 
     def is_org_floor(copy):
         definition = copy.get('definition') or {}
@@ -1106,25 +1149,27 @@ def cross_policy_rule_findings(policies, *, candidate_id=None, tenant_id=None, d
 
     findings = []
     for semantic_key, members in grouped.items():
-        members.sort(key=lambda item: (item['id'], (item.get('template_line') or {}).get('line', -1),
-                                       (item.get('template_line') or {}).get('slot', '')))
-        for index, left in enumerate(members):
-            for right in members[index + 1:]:
-                if left['id'] == right['id']:
+        if candidate_only and not any(item.ident == candidate_id for item in members):
+            continue
+        members.sort(key=lambda item: (item.ident, (item.row.get('template_line') or {}).get('line', -1),
+                                       (item.row.get('template_line') or {}).get('slot', '')))
+        for first, others in _lifecycle_comparisons(members, candidate_id if candidate_only else None):
+            for second in others:
+                if first.ident == second.ident:
                     continue
-                left_ws = (left.get('definition') or {}).get('workspace_id')
-                right_ws = (right.get('definition') or {}).get('workspace_id')
-                if left_ws is not None and right_ws is not None and left_ws != right_ws:
+                if (first.workspace_id is not None and second.workspace_id is not None
+                        and first.workspace_id != second.workspace_id):
                     continue
-                intervals_overlap, interval = _lifecycle_overlap(left, right)
-                if not intervals_overlap:
+                start = max(first.interval[0], second.interval[0])
+                end = min(first.interval[1], second.interval[1])
+                if start >= end:
                     continue
-                scope_left = left.get('definition', {}).get('scope') or {}
-                scope_right = right.get('definition', {}).get('scope') or {}
-                relation = _lifecycle_scope_relation(scope_left, scope_right)
+                relation = _lifecycle_scope_relation(first.scope, second.scope)
                 if relation == 'disjoint':
                     continue
+                left, right = first.row, second.row
                 predecessor, successor = side(left, right, relation)
+                prior, following = (first, second) if predecessor is left else (second, first)
                 predecessor_strictly_broader = (
                     (relation == 'left_contains' and predecessor is left)
                     or (relation == 'right_contains' and predecessor is right)
@@ -1133,10 +1178,7 @@ def cross_policy_rule_findings(policies, *, candidate_id=None, tenant_id=None, d
                     (relation == 'left_contains' and successor is left)
                     or (relation == 'right_contains' and successor is right)
                 )
-                predecessor_scope = predecessor.get('definition', {}).get('scope') or {}
-                successor_scope = successor.get('definition', {}).get('scope') or {}
-                before_values = _lifecycle_strictnesses(predecessor)
-                after_values = _lifecycle_strictnesses(successor)
+                before_values, after_values = prior.strictnesses, following.strictnesses
                 comparisons = [
                     (old, next((item for item in after_values if item[:2] == old[:2] and item[4] == old[4]), None))
                     for old in before_values
@@ -1152,7 +1194,7 @@ def cross_policy_rule_findings(policies, *, candidate_id=None, tenant_id=None, d
                     and len(after_values) == len(before_values)
                     and all(old[3] == new[3] for old, new in comparable)
                 )
-                tier_before, tier_after = _lifecycle_tier(predecessor), _lifecycle_tier(successor)
+                tier_before, tier_after = prior.scope.tier, following.scope.tier
                 predecessor_definition = predecessor.get('definition') or {}
                 predecessor_org_floor = is_org_floor(predecessor)
                 explicit_successor = replaces(successor, predecessor)
@@ -1210,10 +1252,10 @@ def cross_policy_rule_findings(policies, *, candidate_id=None, tenant_id=None, d
                     'predecessor_org_floor': predecessor_org_floor,
                     'predecessor_strictly_broader': predecessor_strictly_broader,
                     'explicit_replacement': replaces_predecessor,
-                    'scope': {'predecessor': _canonical_scope(predecessor_scope),
-                              'successor': _canonical_scope(successor_scope)},
-                    'overlapping_effective_interval': {'starts_on': interval[0] or None,
-                                                       'ends_on': None if interval[1] == '\uffff' else interval[1]},
+                    'scope': {'predecessor': prior.scope.evidence(),
+                              'successor': following.scope.evidence()},
+                    'overlapping_effective_interval': {'starts_on': start or None,
+                                                       'ends_on': None if end == '\uffff' else end},
                     'semantic_rule_key': semantic_key,
                     'precedence_tier': {'predecessor': tier_before, 'successor': tier_after},
                     'before_numeric_strictness': (before and {'kind': before[0], 'field': before[1],
@@ -2556,9 +2598,13 @@ def line_validity(policy, line, day):
     return {'effective': effective, 'starts_on': start, 'ends_on': end}
 
 
-def _where(rule, line):
+def _where_fields(line):
     return [_canonical_tree(line.get('where')), sorted(line.get('weekdays') or range(7)), line.get('start_time') or '00:00',
-            line.get('end_time') or '24:00', measure(rule, line)]
+            line.get('end_time') or '24:00']
+
+
+def _where(rule, line):
+    return [*_where_fields(line), measure(rule, line)]
 
 
 def duplicates(rule):
@@ -2633,13 +2679,12 @@ def _weekly_workload(kind, settings):
     return None
 
 
-def _group(rule, line, k, keys, *, default_partition=None):
+def _group(rule, line, k, keys, *, default_partition=None, shared=None):
     """A number's group key: the line's where, days, hours and what number `k` counts there (the old kind it writes
     beside `keys` and that kind's settings, a quota's block aside). Lines share a number only within one group."""
-    entry = _entry(rule)
+    entry, settings, where = shared or (_entry(rule), _settings(rule, line), _where_fields(line))
     slot = _slot(entry, k, rule, line, keys)
     kind = slot['kind']
-    settings = _settings(rule, line)
     given = resolved_settings(kind, settings.get(kind, {}))
     counts = _measure_settings(entry, kind, given, maximum=k == 'max')
     if kind == 'allocation_overtime':
@@ -2662,8 +2707,7 @@ def _group(rule, line, k, keys, *, default_partition=None):
                 partition = next(iter(partitions))
     if partition is None:
         partition = default_partition
-    return json.dumps([partition, _canonical_tree(line.get('where')), sorted(line.get('weekdays') or range(7)), line.get('start_time') or '00:00',
-                       line.get('end_time') or '24:00', kind, counts], sort_keys=True, default=str)
+    return _json_dumps_sorted([partition, *where, kind, counts])
 
 
 def _by_number(rule):
@@ -2672,8 +2716,11 @@ def _by_number(rule):
     entry, out = _entry(rule), {}
     for n, line in enumerate(rule.get('lines') or []):
         keys = [k for k in (line.get('numbers') or {}) if k in entry['numbers']]
+        if not keys:
+            continue
+        shared = entry, _settings(rule, line), _where_fields(line)
         for k in keys:
-            out.setdefault((k, _group(rule, line, k, keys)), []).append(n)
+            out.setdefault((k, _group(rule, line, k, keys, shared=shared)), []).append(n)
     return out
 
 
@@ -2683,24 +2730,25 @@ def strength_of(number):
     return level if level is None or level in LEVELS else 'mandatory'
 
 
-def _strength_takes_over(policy, entry, by_number=None):
+def _strength_takes_over(policy, entry, by_number=None, *, levels=None):
     """takes_over(number, broad line, narrow line): whether their strengths let the narrower line replace the number.
     A must and advice never replace each other. A strength left blank counts as what the line can take from its broader
     lines (`_levels`), never as equal to any: nothing that can only be advice replaces what can only be a must. In
     Allocation order a person has one place in a session, so there a must does replace a broader advice."""
     rule = policy['definition']['rule']
-    lines, shared, known = rule.get('lines') or [], {}, {}
+    lines, shared, known = rule.get('lines') or [], levels or {}, {}
 
     def strengths(n, k):
         if (n, k) not in known:
             level = strength_of(lines[n]['numbers'][k])
             if level is None:
                 if not shared:
-                    shared.update(broader=_broader_levels(lines, by_number or _by_number(rule)), sources=_source_lines(policy),
+                    shared.update(broader=_broader_levels(lines, by_number or _by_number(rule)),
+                                  sources=_source_lines(policy),
                                   keys=[source_key(policy, line) for line in lines], groups={})
                 slot = _slot(entry, k, rule, lines[n], list(lines[n]['numbers']))
                 known[n, k] = {found for found, _ in _levels(lines, n, k, shared['broader'], entry, slot, shared['sources'],
-                                                             shared['keys'], shared['groups'])}
+                                                             shared['keys'], shared['groups'], record=False)}
             else:
                 known[n, k] = {level}
         return known[n, k]
@@ -2713,15 +2761,19 @@ def _strength_takes_over(policy, entry, by_number=None):
     return takes_over
 
 
+def _quota_maximum(entry, rule, line):
+    return has_value(line, 'max') and _slot(entry, 'max', rule, line, list(line['numbers']))['kind'] == 'block_quota'
+
+
 def _drops_work_elsewhere(rule, broader, line):
     """Whether a line's maximum counts this department's rota only (a quota) where a broader mandatory maximum is a limit,
     which counts work elsewhere too. An explicit None is no quota: it removes the limit on purpose."""
-    limit, own = broader['numbers']['max'], line['numbers']['max']
-    if limit.get('value') is None or own.get('value') is None or strength_of(limit) not in ('mandatory', None):
+    limit = broader['numbers']['max']
+    if limit.get('value') is None or strength_of(limit) not in ('mandatory', None):
         return False
     entry = _entry(rule)
     return (_slot(entry, 'max', rule, broader, list(broader['numbers']))['kind'] in LIMIT_MEASURES
-            and _slot(entry, 'max', rule, line, list(line['numbers']))['kind'] == 'block_quota')
+            and _quota_maximum(entry, rule, line))
 
 
 def _limit_stays(rule, broader, line):
@@ -2735,7 +2787,13 @@ def uncounted_elsewhere(policy, by_number=None):
     """[(line index, broader line index)]: a maximum that replaces a broader limit but no longer counts work elsewhere."""
     rule = policy['definition']['rule']
     lines = rule.get('lines') or []
-    return [(w, n) for (n, key), winners in (outranking_by_number(policy) if by_number is None else by_number).items()
+    if by_number is None:
+        # Only a quota maximum can drop work elsewhere. Avoid resolving precedence for ordinary limits.
+        entry = _entry(rule)
+        if 'max' not in entry['numbers'] or not any(_quota_maximum(entry, rule, line) for line in lines):
+            return []
+        by_number = outranking_by_number(policy)
+    return [(w, n) for (n, key), winners in by_number.items()
             if key == 'max' for w in winners if _drops_work_elsewhere(rule, lines[n], lines[w])]
 
 
@@ -2796,7 +2854,7 @@ def _precedence_pairs(lines, members, tiers, selectors, spans, *, same_tier=True
                         yield (a, b)
 
 
-def outranking_by_number(policy, *, by_number=None):
+def outranking_by_number(policy, *, by_number=None, levels=None):
     """{(line index, number): [winning line indexes]} — blank inherits reviewed: a more specific line
     replaces a broader line's number only when it sets that number itself (a value, or None to remove it), with the same
     where, days, hours and measure on overlapping dates and a strength that lets it (`_strength_takes_over`); a number it
@@ -2815,7 +2873,7 @@ def outranking_by_number(policy, *, by_number=None):
     selectors = [_who_selector(line) for line in lines]
     spans, out = _spans(rule, lines, policy), {}
     by_number = _by_number(rule) if by_number is None else by_number
-    takes_over = _strength_takes_over(policy, entry, by_number)
+    takes_over = _strength_takes_over(policy, entry, by_number, levels=levels)
     for (k, _), group in by_number.items():
         if _slot(entry, k, rule, lines[group[0]], list(lines[group[0]].get('numbers') or {}))['kind'] in NEVER_OVERRIDDEN:
             continue
@@ -3175,18 +3233,21 @@ def default_line_strengths(rule, given, previous_ids=(), would=None, *, today=No
     return lines
 
 
-def both_apply(policy, *, same=None, include_safety=False, by_number=None):
+def both_apply(policy, *, same=None, include_safety=False, by_number=None, winners_by_number=None):
     """[(k, n)]: lines of equal tier that set the same number (with a value) with the same where and measure on
     overlapping dates without either outranking the other — neither is more specific, so both apply to anyone both name
     (a rank and a #tag). The same line twice aside (`duplicates`). Include safety to report matching numbers that bind
-    across tiers too."""
+    across tiers too. `by_number` groups lines by measure, `winners_by_number` is the result of
+    `outranking_by_number` for this same policy and line order."""
     rule = policy['definition']['rule']
     lines = rule.get('lines') or []
     same = set(duplicates(rule) if same is None else same)
     tiers, spans, out = [tier(line) for line in lines], _spans(rule, lines, policy), set()
     entry = _entry(rule)
     by_number = _by_number(rule) if by_number is None else by_number
-    beaten = {key: set(winners) for key, winners in outranking_by_number(policy, by_number=by_number).items()}
+    if winners_by_number is None:
+        winners_by_number = outranking_by_number(policy, by_number=by_number)
+    beaten = {key: set(winners) for key, winners in winners_by_number.items()}
     for (number, _), group in by_number.items():
         first = lines[group[0]]
         if include_safety and _slot(entry, number, rule, first, list(first['numbers']))['kind'] in NEVER_OVERRIDDEN:
@@ -3373,7 +3434,7 @@ def _everyone_covers(lines, candidates, mine, dates):
                and (not row['ends_on'] or mine['ends_on'] and mine['ends_on'] <= row['ends_on']) for w, row in zip(candidates, dates))
 
 
-def _levels(lines, n, k, broader, entry, slot, sources, keys, groups):
+def _levels(lines, n, k, broader, entry, slot, sources, keys, groups, *, record=True):
     """Fixed-level copies, selected at evaluation time from matching, dated source lines."""
     from .conditions import effective_severity
 
@@ -3407,7 +3468,8 @@ def _levels(lines, n, k, broader, entry, slot, sources, keys, groups):
         levels.add(fallback)
     if len(levels) == 1:
         return [(next(iter(levels)), None)]
-    mine.setdefault('inherit', {})[k] = {'sources': references, 'fallback': fallback, **({'narrower': narrower} if narrower else {})}
+    if record:  # Precedence probes must not attach selectors to an explicit removal.
+        mine.setdefault('inherit', {})[k] = {'sources': references, 'fallback': fallback, **({'narrower': narrower} if narrower else {})}
     return [(level, f'{keys[n]}#{k}#{level}') for level in LEVELS if level in levels]
 
 
@@ -3419,8 +3481,8 @@ def source_lines(policy):
     """Original line applicability, including None-only lines; shared once across all numeric copies."""
     if '_catalogue_sources' in policy:
         return policy['_catalogue_sources']
-    text = json.dumps(policy, sort_keys=True, default=str)
-    copies = _expanded(text)
+    text = _json_dumps_sorted(policy)
+    copies = _expanded(text, True, True)
     return copies[0]['_catalogue_sources'] if copies else _sources(text)
 
 
@@ -3432,22 +3494,24 @@ def _sources(text):
 
 def _source_lines(policy):
     rule = policy['definition']['rule']
+    entry = _entry(rule)
     out = {}
     for n, line in enumerate(rule.get('lines') or []):
         a, b = when(rule, line)
         settings = _settings(rule, line)
         quota_settings = settings.get('block_quota') or {}
+        numbers = line.get('numbers') or {}
+        number_keys = list(numbers)
         has_block_quota_slot = any(
-            _slot(_entry(rule), key, rule, line,
-                  list(line.get('numbers') or {}))['kind'] == 'block_quota'
-            for key in (line.get('numbers') or {}))
+            _slot(entry, key, rule, line, number_keys)['kind'] == 'block_quota'
+            for key in number_keys)
         out[source_key(policy, line)] = {'id': line.get('_source_identity', line['id']), 'policy_id': policy['id'],
             'line': line.get('_source_index', n), 'tier': tier(line),
             'starts_on': _later(policy.get('starts_on'), a), 'ends_on': _earlier(policy.get('ends_on'), b),
             'exclude_fixed_schedule': (
                 bool(quota_settings.get('exclude_fixed_schedule'))
                 and has_block_quota_slot),
-            'definition': {'scope': scope_of(line)}, 'numbers': line.get('numbers') or {},
+            'definition': {'scope': scope_of(line)}, 'numbers': numbers,
             'whole_person': unconditional_people(line)}
     return out
 
@@ -3456,16 +3520,20 @@ def expand(policy, outrank=True, *, stored_goal=True):
     """The copies a catalogue rule's lines make, in the order checks read them (minimums, maximums, targets, …).
     Each call gets its own copies (definition, scope and rule dicts); equal rules are built once. `outrank=False`:
     each line as it would read alone (what a more specific line takes from it)."""
+    base_exclusions = policy.get('_v2_base_exclusions') or ()
     out = []
-    for c in _expanded(json.dumps(policy, sort_keys=True, default=str), outrank, stored_goal):
+    for c in _expanded(_json_dumps_sorted(policy), outrank, stored_goal):
         d = c['definition']
-        has_template = '_v2_template_line' in c
-        template = c.get('_v2_template_line')
-        item = {k: v for k, v in c.items() if k not in ('_v2_template_line', '_v2_base_exclusions')}
-        scope = and_scope_conditions(d['scope'], policy.get('_v2_base_exclusions') or [])
-        out.append({**item, 'template_line': (deepcopy(template) if template is not None else {}) if has_template else dict(c['template_line']),
-                    **({'_apply_quality': dict(c['_apply_quality'])} if '_apply_quality' in c else {}),
-                    'definition': {**d, 'scope': scope, 'rule': dict(d['rule'])}})
+        item = c.copy()
+        has_template = '_v2_template_line' in item
+        template = item.pop('_v2_template_line', None)
+        item.pop('_v2_base_exclusions', None)
+        scope = and_scope_conditions(d['scope'], base_exclusions)
+        item['template_line'] = (deepcopy(template) if template is not None else {}) if has_template else dict(c['template_line'])
+        if '_apply_quality' in item:
+            item['_apply_quality'] = dict(item['_apply_quality'])
+        item['definition'] = {**d, 'scope': scope, 'rule': dict(d['rule'])}
+        out.append(item)
     return out
 
 
@@ -3473,7 +3541,7 @@ def prepare_catalogue_rule(policy):
     # Cross-tier overlap can be quadratic. Prime its primitive definitions without computing precedence.
     lines = policy['definition']['rule'].get('lines') or []
     outrank = len(lines) <= 1 or all(tier(line) <= 1 for line in lines)
-    _expanded(json.dumps(policy, sort_keys=True, default=str), outrank, True)
+    _expanded(_json_dumps_sorted(policy), outrank, True)
 
 
 @lru_cache(maxsize=64)
@@ -3494,9 +3562,11 @@ def _expand(policy, outrank=True, stored_goal=True):
     sources = _source_lines(policy)
     source_keys = [source_key(policy, line) for line in lines]
     level_groups = {}
-    beaten = outranking_by_number(policy) if outrank else {}
     blank = any(v.get('level', 'mandatory') is None for line in lines for v in (line.get('numbers') or {}).values())
-    broader = _broader_levels(lines, _by_number(rule)) if blank else {}
+    by_number = _by_number(rule) if blank else None
+    broader = _broader_levels(lines, by_number) if blank else {}
+    levels = dict(broader=broader, sources=sources, keys=source_keys, groups=level_groups) if blank else None
+    beaten = outranking_by_number(policy, by_number=by_number, levels=levels) if outrank else {}
     # A must gives way only to a line whose strength, its own or the one it takes at that moment, is a must too.
     keeps_must = {k for _, k in beaten if blank}
     winner_levels = {(w, k): dict(_levels(lines, w, k, broader, entry,
@@ -3811,7 +3881,7 @@ def _copy(policy, line, n, kind, level, numbers, settings, winners, lines, sourc
                   'merged_ids': list(d.get('merged_ids') or []), 'calendar_entry_id': line.get('calendar_entry_id')}
     if d.get('role_equivalence_policies'):
         definition['role_equivalence_policies'] = deepcopy(d['role_equivalence_policies'])
-    valid = _valid(json.dumps(definition, sort_keys=True, default=str), stored_goal)
+    valid = _valid(_json_dumps_sorted(definition), stored_goal)
     quota_window = None
     if kind == 'block_quota':
         block = valid['rule']
@@ -3820,7 +3890,8 @@ def _copy(policy, line, n, kind, level, numbers, settings, winners, lines, sourc
         if b is not None and str(a) >= str(b):
             return None  # Valid ranges with no shared day impose no quota; their source records remain available.
         # A nonempty clipped period must still contain its configured complete rolling window.
-        valid = _valid(json.dumps({**valid, 'rule': {**block, 'starts_on': a, 'ends_on': b}}, sort_keys=True, default=str))
+        if a != block['starts_on'] or b != block['ends_on']:
+            valid = _valid(_json_dumps_sorted({**valid, 'rule': {**block, 'starts_on': a, 'ends_on': b}}))
         if selector and b is not None:
             sources[source_key(policy, line)]['inherit'][numbers[0][2]]['block'] = (a, b)
     if line.get('_source_default_only'):
@@ -4117,7 +4188,7 @@ def attention(rows, would, today, findings=(), soon=ENDING_DAYS, planned=None, d
                                  fixes=[_fix('acknowledge', True), _fix('remove', False,
                                      [{'line_id': ids[n], 'remove': True}], line_id=ids[n])]))
         same_lines = duplicates(rule)
-        for k, n in both_apply(row, same=same_lines, by_number=by_number):
+        for k, n in both_apply(row, same=same_lines, by_number=by_number, winners_by_number=beaten):
             met = people[k] & people[n]
             if not met:
                 continue
@@ -4251,7 +4322,7 @@ def _quota_block(rule, line):
 
 
 def _repeats(block):
-    return block.get('window_alignment', 'rolling') in ('fixed', 'calendar_week', 'calendar_month') or bool(block.get('window_days'))
+    return block.get('window_alignment', 'rolling') in ('fixed', 'calendar_week', 'calendar_month', 'date_set_occurrence') or bool(block.get('window_days'))
 
 
 def _line_with_block(rule, line, start, own_block_start):
@@ -4358,7 +4429,11 @@ def limits_running_out(row, day, until):
 
 def issues(definition):
     """Why a catalogue rule's lines cannot be checked (each line through the old schemas), as solver issues."""
-    from pydantic import ValidationError
+    return issues_and_copies(definition)[0]
+
+
+def issues_and_copies(definition):
+    """Return line issues and strict copies for precision checks. None means no combined expansion succeeded."""
     found, lines = [], definition['rule'].get('lines') or []
     rule = definition['rule']
     for n, line in enumerate(lines):
@@ -4371,10 +4446,10 @@ def issues(definition):
             found.append({'field': f'definition.rule.lines.{n}.numbers', 'code': 'INVALID_RULE_DEFINITION',
                           'message': f'Line {n + 1}: minimum must not exceed target or maximum of the same measure'})
     if found:
-        return found
+        return found, None
     try:  # usually every line is fine: one expansion; otherwise line by line, to name each
-        expand({'id': '', 'definition': {**definition, 'rule': {**definition['rule'], 'on': True}}}, outrank=False, stored_goal=False)
-        return []
+        policy = {'id': '', 'definition': {**definition, 'rule': {**rule, 'on': True}}}
+        return [], expand(policy, outrank=False, stored_goal=False)
     except (ValidationError, ValueError):
         pass
     for n, line in enumerate(lines):
@@ -4392,4 +4467,4 @@ def issues(definition):
                         field += '.settings.' + '.'.join(map(str, detail['loc'][1:]))
             found.append({'field': field, 'code': 'INVALID_RULE_DEFINITION',
                           'message': f"Line {n + 1}: {message.removeprefix('Value error, ')}"})
-    return found
+    return found, None

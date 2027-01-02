@@ -9,7 +9,7 @@ from packages.domain import candidate_evidence, cp_sat, validation
 from packages.domain.conditions import EvaluationSnapshot
 from packages.domain.solver_control import Cancelled, SolverControl
 from packages.domain.time import aware
-from tests.rota_strategies import CLINIC, policy, snapshot, uid
+from tests.rota_strategies import CLINIC, DEPARTMENT, policy, snapshot, uid
 
 
 def _where(kind):
@@ -161,6 +161,27 @@ def _scenario(case):
     elif case == 'symmetric':
         data = _rota([[0, 'night'], [1, 'day']])
         data['policies'] = [policy('either', rest, {'assignment_type_id': uid('day')}), policy('next', transition)]
+    elif case == 'dates':
+        # A holiday night beside an external commitment, with duties on other rotas and the clock change.
+        data = _rota([[0, 'night'], [1, 'night'], [2, 'day'], [3, 'night'], [4, 'day']], people=2,
+                     neighbours=[[-1, 'night', 0], [-2, 'day', 1]])
+        data['availability'] = [{'id': uid('outside'), 'kind': 'external_commitment', 'person_id': uid('p0'),
+                                 'start': '2027-03-29T10:00:00+00:00', 'end': '2027-03-29T14:00:00+00:00'}]
+        data['quota_context'] = {'start': '2026-12-01T00:00:00+00:00', 'end': '2028-02-01T00:00:00+00:00',
+                                 'complete': True}
+        holiday = uid('holiday')
+        data['date_sets'] = {holiday: {'id': holiday, 'department_id': DEPARTMENT, 'name': 'Holiday', 'active': True, 'entries': [{
+            'id': uid('holiday entry'), 'name': 'Holiday', 'repeat': 'once', 'first_day': '2027-03-28',
+            'last_day': '2027-03-29', 'last_day_of_month': False, 'overrides': []}]}}
+        on_holiday = {'match': 'all', 'conditions': [{'field': 'date_set_ids', 'op': 'any', 'values': [holiday]}]}
+        data['policies'] = [
+            policy('rest', {**rest, 'from_where': on_holiday}),
+            policy('next', {**transition, 'from_where': _where('night'), 'to_where': on_holiday}),
+            policy('hours', {'kind': 'max_hours', 'hours': 30, 'window': 'week'}),
+            policy('one each', {'kind': 'block_quota', 'starts_on': '2027-01-01', 'ends_on': '2028-01-01',
+                                'metric': 'duties', 'comparison': 'minimum', 'amount': 1, 'independent_minimum': True,
+                                'window_alignment': 'date_set_occurrence', 'date_set_id': holiday}),
+        ]
     else:
         data = _rota([[0, 'night'], [0, 'night'], [1, 'day'], [1, 'day']], people=2,
                      first=case, neighbours=[[-1, 'night', 0], [-3, 'night', 0]], placed=[[0, 1]])
@@ -187,7 +208,7 @@ def _objectives(prepared):
     return result
 
 
-@pytest.mark.parametrize('case', ['external', 'border', 'hidden', 'symmetric', '2027-03-27', '2026-10-24'])
+@pytest.mark.parametrize('case', ['external', 'border', 'hidden', 'symmetric', 'dates', '2027-03-27', '2026-10-24'])
 @pytest.mark.parametrize('feasibility', [False, True])
 def test_prepared_model_matches_all_pairs(case, feasibility, tmp_path, monkeypatch):
     monkeypatch.setattr(candidate_evidence, 'clock_now', lambda: aware('2026-01-01T00:00:00+00:00'))
@@ -217,6 +238,11 @@ def test_prepared_model_matches_all_pairs(case, feasibility, tmp_path, monkeypat
     if case == 'border':
         assert [r['session_ids'] for r in references.values()] == [sorted([uid('n0'), uid('d0')])]
         assert [r['shift_id'] for r in actual['shortages']] == [uid('d1')]
+    if case == 'dates':
+        held = {(r['name'], tuple(r['session_ids'])) for r in references.values() if r['name'] in ('rest', 'next')}
+        # The holiday night meets the next day duty and the external commitment. The later night is an ordinary one.
+        pair = tuple(sorted([uid('d1'), uid('d2')]))
+        assert held == {('rest', pair), ('rest', (uid('d1'), 'external:' + uid('outside'))), ('next', pair)}
     for name, prepared in [('actual', actual), ('expected', expected)]:
         assert prepared['model'].export_to_file(str(tmp_path / f'{name}.bin'))
     binary = (tmp_path / 'expected.bin').read_bytes()

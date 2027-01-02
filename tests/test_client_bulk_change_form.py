@@ -90,6 +90,27 @@ assert.deepEqual(form.querySelectorAll('.now-chip').map(n=>n.textContent),['Unti
 """)
 
 
+def test_now_resolves_tag_choices_once_per_summary_and_refreshes_on_reselection(client_modules):
+    run(client_modules, FORM + r"""
+let calls=0,label='First';
+bulk.setBulkContext({...bulk.bulkContext(),choices:(_,key)=>{
+  if(key!=='tags')return;
+  calls++;
+  return [{value:'a',label},{value:'a',label:'Second'},{value:'2026-11-01',label:'Date tag'}];
+}});
+await open('people',[{id:'p1',tags:['a','A','2026-11-01']},{id:'p2',tags:['a','A','2026-11-01'],active:false},
+  {id:'p3',tags:['unknown','2026-11-02']},{id:'p4',tags:null},{id:'p5',tags:[]},{id:'p6'}]);
+const check=async()=>{
+  calls=0;await choose('Tags');
+  assert.deepEqual(form.querySelectorAll('.now-chip').map(n=>n.textContent),
+    [label+', A, Date tag: 2','Not set: 2','unknown, Mon 2 Nov 2026: 1']);
+  assert.ok(calls<=2,'One catalogue for the summary and one for the picker, got '+calls);
+};
+await check();
+await choose('Colour');label='Updated';await check();
+""")
+
+
 def test_the_preview_reads_times_in_the_departments_zone(client_modules):
     run(client_modules, FORM + r"""
 answer=()=>json({items:[{index:0,target_id:'leave-1',result:'ready',before:{start:'2027-02-01T06:00:00Z'},after:{start:'2027-02-01T08:15:00Z'}}],

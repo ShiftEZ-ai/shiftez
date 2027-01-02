@@ -80,6 +80,16 @@ class RuleEvaluationSnapshot:
                     target_window: Any, *, evaluator_contract_version: str = EVALUATOR_CONTRACT_VERSION) -> RuleEvaluationSnapshot:
         return cls(people_period, calendar_snapshot, rule_set, target_window,
                    evaluator_contract_version=evaluator_contract_version)
+
+    @classmethod
+    def from_people_period(cls, period, rule_set) -> RuleEvaluationSnapshot:
+        """Keep the organisation's local dates when the period loader returns UTC midnight bounds."""
+        from ..time import zone_info
+
+        data, start, end = period
+        zone = zone_info(data['organisation']['timezone'])
+        return cls.from_inputs(data, {}, rule_set, (start.astimezone(zone).date(), end.astimezone(zone).date()))
+
     @property
     def version(self) -> str:
         return self.evaluator_contract_version
@@ -128,10 +138,7 @@ class StaffingFunnelResult:
             "after_duty_type", "after_availability")}
     @property
     def dropoff_counts(self) -> dict[str, int]:
-        counts = self.stage_counts
-        names = tuple(counts)
-        return {name: counts[names[index - 1]] - counts[name] if index else 0
-                for index, name in enumerate(names)}
+        return dropoff_counts(self.stage_counts)
     def people_at(self, stage: str) -> frozenset[str]:
         return dict(self._stage_sets)[stage]
 @dataclass(frozen=True, slots=True)
@@ -147,3 +154,13 @@ class ScheduleRulesResult:
     mandatory_kinds: frozenset[str] = frozenset()
     input_fingerprint: str = ""
     raw: Any = None
+
+
+
+def dropoff_counts(counts):
+    previous = counts['matched_reach']
+    drops = {}
+    for key, count in counts.items():
+        drops[key] = previous - count
+        previous = count
+    return drops

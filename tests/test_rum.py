@@ -12,6 +12,7 @@ from apps.api.logging_setup import JsonFormatter
 from packages.contracts.schemas import RUM_LIMITS, RumMetric, RumSample
 from packages.web_assets import available_bundle_version
 from tests.clock_support import freeze_clock
+from tests.test_client_command_confirm import run
 from tests.test_client_submit_save_hold import HELD_REPLIES, run_api
 from tests.test_organisation_isolation import OTHER, tenants  # noqa: F401
 from tests.test_postgres_roles import runtime  # noqa: F401
@@ -40,6 +41,42 @@ const file=download();held.shift().refuse();codes.push(await file);
 console.log(JSON.stringify({samples,codes}));
 """)
     assert got == {"samples": [False, True], "codes": ["SESSION_CHANGED"] * 3 + ["ok", "SYNTHETIC"]}
+
+
+# A read with no answer at all, one whose body never ends, a lost one and a refused one, on the virtual clock.
+ENDINGS = r"""
+const samples=[];m.observeApi(failed=>samples.push(failed));
+const end=sent=>sent.then(()=>'ok',e=>e.code);
+globalThis.fetch=async(path,{signal})=>{
+  const aborted=fail=>signal?.addEventListener('abort',()=>fail(signal.reason));
+  if(path.endsWith('silent'))return new Promise((_,fail)=>aborted(fail));
+  if(path.endsWith('stalled'))return new Response(new ReadableStream({start(body){aborted(e=>body.error(e));}}));
+  if(path.endsWith('lost'))throw new TypeError('connection lost');
+  return new Response(JSON.stringify({error:{code:'SYNTHETIC',message:'Refused'}}),{status:422});
+};
+"""
+
+
+def test_a_timed_out_read_is_sampled_once_whether_or_not_its_reply_began(client_modules):
+    got = run(client_modules, "()=>'ok'", ENDINGS + r"""
+const got={};
+for(const name of ['silent','stalled']){
+  samples.length=0;got[name]=[await end(m.get('/api/'+name)),...samples];
+}
+samples.length=0;const left=end(m.get('/api/silent'));m.leavePage();got.left=[await left,...samples];
+console.log(JSON.stringify(got));
+""")
+    assert got == {"silent": ["READ_TIMEOUT", True], "stalled": ["READ_TIMEOUT", False], "left": ["PAGE_LEFT"]}
+
+
+def test_api_samples_exclude_reads_dropped_while_support_access_is_left(client_modules):
+    got = run(client_modules, "()=>'ok'", ENDINGS + r"""
+const names=['silent','stalled','lost','refused'],before=await end(m.get('/api/refused'));
+const reads=names.map(name=>end(m.get('/api/'+name))),file=end(m.downloadBlob('/api/refused'));
+m.dropReads();
+console.log(JSON.stringify({before,codes:await Promise.all(reads),file:await file,samples}));
+""")
+    assert got == {"before": "SYNTHETIC", "codes": ["SESSION_CHANGED"] * 4, "file": "SYNTHETIC", "samples": [True]}
 
 
 @pytest.mark.parametrize("bad", [

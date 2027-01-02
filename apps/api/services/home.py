@@ -55,7 +55,7 @@ def _recent_change_groups(db, scope, limit):
 _HOME_CACHE: OrderedDict[tuple, dict] = OrderedDict()
 _HOME_CACHE_LOCK = Lock()
 _HOME_CACHE_LIMIT = 128
-_HOME_PROJECTION_VERSION = 27
+_HOME_PROJECTION_VERSION = 28
 
 
 def _pending_acknowledgements(actor, today):
@@ -254,6 +254,60 @@ def _home_scalar_counts(db, actor, dept, today, now, pending_requests, review_wo
     return dict(zip(keys, db.execute(select(*(counts[k] for k in keys))).one())), aux
 
 
+def _pending_absences(db, actor, live, today, near_until, zone, now):
+    """Read staged duties alongside the in-force publications Home already needs for cover warnings."""
+    from packages.domain.overlap import overlap_dates
+    from .carried_changes import WAITING
+    from .published_changes import taken_back_for_display
+
+    coordinator = actor.permits('coordinator')
+    candidates = {w.id: w for w in live if w.base_publication_id}
+    if not coordinator and (not candidates or not actor.permits('approver', 'programme_lead')):
+        return None, {}
+    first = overlap_dates(now, now, zone)[0]
+    query = schedule.current_publications(db, [actor.department_id], first, light=True, as_query=True)
+    pub, changes = m.Publication, m.PublicationChangeList
+    if not coordinator:
+        query = query.where(pub.id.in_({w.base_publication_id for w in candidates.values()}))
+    query = query.outerjoin(changes, and_(changes.department_id == actor.department_id,
+        changes.publication_id == pub.id, pub.starts_on < near_until)).add_columns(changes)
+    pubs, staged, sent = [], [], []
+    tz = ZoneInfo(zone)
+    for publication, row in db.execute(query):
+        pubs.append(publication)
+        if row is None:
+            continue
+        ids = set()
+        until = min(near_until, schedule.until(publication))
+        for change in row.changes:
+            if change['status'] not in WAITING:
+                continue
+            ident = change['workspace_id']
+            candidate = candidates.get(ident)
+            if candidate is None:
+                # Archive withdraws review but leaves the candidate id on the list's resubmittable draft.
+                if not coordinator or change['status'] != 'draft':
+                    continue
+                ident = row.workspace_id
+            elif candidate.base_publication_id != publication.id:
+                continue
+            # A replacement without a staged absence is a handover. Never infer one from a reason.
+            for absence in change.get('absences', ()):
+                day = aware(absence['start']).astimezone(tz).date()
+                if today <= day < until:
+                    staged.append((row.id, change['id'], ident, day.isoformat(), change['shift_id']))
+                    if change.get('submitted_session_ids'):
+                        ids.add(change['id'])
+        if ids:
+            sent.append((row, publication.supersedes_id, ids))
+    undone = taken_back_for_display(db, actor.department_id, sent)
+    duties = {}
+    for list_id, change_id, ident, day, shift in staged:
+        if (list_id, change_id) not in undone:
+            duties.setdefault(ident, set()).add((day, shift))
+    return pubs, duties
+
+
 def _home_uncached(db, actor, *, max_days, now, has_pending_acknowledgements):
     # Keep department and organisation alive on the call stack so downstream db.get() calls reuse the identity map.
     department, org = db.execute(select(m.Department, m.Organisation)
@@ -308,6 +362,16 @@ def _home_uncached(db, actor, *, max_days, now, has_pending_acknowledgements):
             for w in live if w.status == 'submitted'
         ]
 
+        shared_current_pubs, absences = _pending_absences(db, actor, live, today, near_until, zone, now)
+
+        def dated(rows):
+            # Keep one action and count per state. Open the rota with the earliest affected duty first.
+            days = sorted({day for w in rows for day, _ in absences.get(w.id, ())})
+            if not days:
+                return rows, {}
+            ordered = sorted(rows, key=lambda w: min(absences.get(w.id, ()), default=(near_until.isoformat(), '')))
+            return ordered, {'absence_days': days}
+
         def health(w):
             summary = checks[w.id].get('health', {}).get('summary')
             if not summary:
@@ -340,8 +404,6 @@ def _home_uncached(db, actor, *, max_days, now, has_pending_acknowledgements):
                 conflict_filters = [S.workspace_id.in_([w.id for w in drafts]), W.status == "draft", R.department_id == dept,
                                     R.status == "approved", R.counts_as_unavailable.is_(True), R.end > now, A.end > now]
                 if any(w.base_publication_id is not None for w in drafts):
-                    from packages.domain.overlap import overlap_dates
-                    shared_current_pubs = schedule.current_publications(db, [dept], overlap_dates(now, now, zone)[0], light=True)
                     conflict_filters.append(~published_operational.amendment_duplicate(db, dept, now, pubs=shared_current_pubs, zone=zone))
                 # Draft duties never close through absence (D38) and impact_duties already excludes cancelled shifts.
                 conflicts = availability.impact_duties(dept, R.start, R.end).join(R, R.person_id == A.person_id).where(*conflict_filters)
@@ -359,8 +421,8 @@ def _home_uncached(db, actor, *, max_days, now, has_pending_acknowledgements):
                 "start": aware(start).isoformat(), "end": aware(end).isoformat(),
                 "rota_id": rota_id, "rota_name": sample_names[rota_id], "shift_id": shift_id, "request_id": request_id,
             } for person, person_id, assignment_id, start, end, rota_id, rota_name, shift_id, request_id in samples])
-            stale = [w for w in live if w.id in outdated]
-            add(30, "resubmit", len(stale), **first(stale))
+            stale, stale_days = dated([w for w in live if w.id in outdated])
+            add(30, "resubmit", len(stale), **first(stale), **stale_days)
             flags = schedule.flags(db, dept, live) if live else {}
             overlapping = [w for w in live if any((flags.get(w.id) or {}).get(kind) for kind in ("drafts", "publications", "archived"))]
             add(35, "overlap", len(overlapping), **first(overlapping))
@@ -372,11 +434,11 @@ def _home_uncached(db, actor, *, max_days, now, has_pending_acknowledgements):
             unchecked = [w for w in drafts if not checked[w.id][0]]
             for w in unchecked:
                 add(75, "unchecked", 1, **first([w]))
-            returned = [w for w in drafts if w.return_note]
+            returned, returned_days = dated([w for w in drafts if w.return_note])
             from .people import visible_identity_references
             returned_refs = visible_identity_references(
                 db, actor, [(w.return_note or {}).get("by") for w in returned[:2]], include_unaffiliated=True) if returned else {}
-            add(12, "returned", len(returned), sample=[{
+            add(12, "returned", len(returned), **returned_days, sample=[{
                 "rota_id": w.id, "rota_name": names[w.id],
                 "returned_at": (w.return_note or {}).get("at"),
                 "by": (returned_refs.get((w.return_note or {}).get("by")) or {}).get("display_name")
@@ -385,9 +447,9 @@ def _home_uncached(db, actor, *, max_days, now, has_pending_acknowledgements):
                    if (pid := (returned_refs.get((w.return_note or {}).get("by")) or {}).get("person_id")) else {}),
                 "reason": (w.return_note or {}).get("reason")
             } for w in returned[:2]])
+        mine = []
         if can("approver", "programme_lead"):
             # Route seats and the shared independence predicate both govern actionable reviews.
-            mine = []
             from apps.api.auth import held_roles
             if any(w.status == 'submitted' and w.id not in outdated for w in live):
                 approval_context['held'] = held_roles(db, actor.identity_id, actor.department_id, day=today)
@@ -404,6 +466,7 @@ def _home_uncached(db, actor, *, max_days, now, has_pending_acknowledgements):
                 G = m.ReviewDelegation
                 review_expires_at = db.scalar(select(func.min(G.expires_at)).where(
                     G.department_id == dept, G.id.in_(used_delegations), G.expires_at > now))
+            mine, review_days = dated(mine)
             review_workspace_id = mine[0].id if mine else None
             # ME-28: an amendment says what it is (its changes and their reasons), read from its one change list.
             amendment = {}
@@ -411,12 +474,19 @@ def _home_uncached(db, actor, *, max_days, now, has_pending_acknowledgements):
                 from .published_changes import _disclosed_change, change_list
                 lst = change_list(db, mine[0].base_publication_id)
                 sent = [c for c in (lst.changes if lst else []) if c.get('workspace_id') == mine[0].id and c['status'] != 'withdrawn']
-                reasons = {_disclosed_change(c, db, actor).get('absence_reason') for c in sent}
+                reasons = {_disclosed_change(c, db, actor).get('absence_reason') for c in sent if c.get('absences')}
                 amendment = {'amendment': {'changes': len(sent), 'reasons': sorted(reason for reason in reasons if reason)}}
-            add(20, "reviews", len(mine), rota_ids=[w.id for w in mine], **first(mine), **amendment)
+            add(20, "reviews", len(mine), rota_ids=[w.id for w in mine], **first(mine), **amendment, **review_days)
         if can("coordinator", "approver"):
-            approved = [w for w in live if w.status == "approved" and w.id not in outdated]
-            add(60, "to_publish", len(approved), **first(approved))
+            approved, approved_days = dated([w for w in live if w.status == "approved" and w.id not in outdated])
+            add(60, "to_publish", len(approved), **first(approved), **approved_days)
+        if can('coordinator') and absences:
+            covered = outdated | {w.id for w in [*mine, *returned, *approved]}
+            statuses = {w.id: w.status for w in live}
+            pending = sorted((day, shift, statuses.get(ident, 'draft'))
+                             for ident, duties in absences.items() if ident not in covered for day, shift in duties)
+            add(15, 'absence_pending', len(pending), sample=[
+                {'day': day, 'shift_id': shift, 'status': status} for day, shift, status in pending[:5]])
         if can("auditor") and not can("coordinator", "approver", "programme_lead"):
             submitted = [w for w in live if w.status == "submitted"]
             add(80, "in_review", len(submitted), **first(submitted))

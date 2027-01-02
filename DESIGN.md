@@ -386,10 +386,11 @@ and a desktop window narrowed below it gets the same rule at once.
   every row whose target opens on a phone (`onPhone` in `home.ts`: requests, availability patterns, swaps and person
   facts to decide; a rota review; a rota to resubmit or an overlapping rota, opening its Schedule screen via
   `#schedule?rota=<rota>`; a reported absence or published-duty unavailability without an open amendment draft; a
-  draft's Fix list; self-approved decisions in their Home sheet; notices to acknowledge), then one quiet line naming
+  pending absence change on a published duty, including its review, return or publication step, and a
+  draft's Fix list, self-approved decisions in their Home sheet and notices to acknowledge), then one quiet line naming
   the rest, "1 more item needs a desktop: Rule change", with no button into the "Best on a desktop" wall. The
   remaining Needs you items stay desktop-only because their target screens are desktop-only: draft planning/editing
-  flows (`leave_conflicts`, open amendment drafts, `returned`, `ready_to_submit`, `to_publish`, auditor `in_review`),
+  flows (`leave_conflicts`, open amendment drafts, `ready_to_submit`, auditor `in_review`, and `returned` or `to_publish` without a pending absence),
   Rules (`rules`, `exceptions`), the operator People table (`no_eligibility`, `no_rank`), Configuration (`no_hours`),
   Programmes (`rotations_soon`) and System (`failed_notifications`, `failed_runs`, `feedback`) and Access
   (`support_requests`). The Rota card and New
@@ -597,6 +598,10 @@ and a desktop window narrowed below it gets the same rule at once.
   count that failed, or a result without one, is said, never taken for covered; it never stops a run or a page.
 - The opening hours form shades the weekend. Its copy button names the days it fills, from the first day that is not
   weekend. Hours in force open on at least one day; the list names the open days.
+- In an editable draft, **Rota tools › Review opening hours** checks one calendar and date set across recurring sessions.
+  Suggest current rules and saved closures first. Keep other visible calendars and date sets available for sessions omitted by a removed rule.
+  Show the last day included, counts to close, reopen or hold, and the people and reasons behind each session on demand.
+  Apply requires the exact preview on screen. It changes only the draft and leaves Auto-schedule to a separate action.
 - The Setup guide orders its steps so that what a form chooses from comes first (hours before services, ranks before duty
   types). A list it opens filtered is filtered for that visit only (`openOnce`); a filter someone sets stays theirs.
 - An action that needs a choice asks for it ("Choose…"), never takes the first of several.
@@ -641,7 +646,9 @@ and a desktop window narrowed below it gets the same rule at once.
   yet").
 - Duty types show the reason when a staffing change is waiting for approval. The fields show the current version.
   Rules › Duty staffing approvals shows the current and proposed values. A different authorised person can approve
-  and activate the complete version with a reason.
+  and activate the complete version with a reason. For mandatory compensation, the duty type editor and approval
+  comparison show the total rate in basis points and as a percentage of ordinary pay including base pay. Only an
+  administrator can set or explicitly clear it. The editor never suggests a rate.
 - Short codes (Places & services): a service or location may carry an optional short code by the duty type's rule (A–Z
   and 0–9, up to 6; `ShortCode` in the contracts), set in its form or in place on one row or many, with Undo; a grid
   chip says the code while its tip and accessible name keep the name, a schedule image copies the drawn grid, and a
@@ -1551,6 +1558,10 @@ and a desktop window narrowed below it gets the same rule at once.
 
 ## Changes to a published rota (approved mockups)
 
+- Home’s **Needs you** shows the local duty day for staged absences from today through the configured Home window.
+  Coordinators open the published session while a change is unsent or waiting. A return, stale review, actionable
+  review or approved change shows the day on its existing row. Publication or Undo clears the reminder.
+  A replacement counts only when it stages an absence.
 - A coordinator changes a published session from its panel: each person has one ⋯ menu (Replace…, Swap with another
   duty…, Mark absent, Move to another session…); the footer has Add a person and Close the session… (reason, approval
   choice, same-button armed "Confirm close?"). Closing has that one name everywhere: panel, change list ("Close") and
@@ -1729,7 +1740,7 @@ and a desktop window narrowed below it gets the same rule at once.
     from it otherwise. Where the file has no hours, nobody is said to work none.
   - Columns are as wide as whole days allow: none stands cut at the edge, and nothing spills out of its box at any width.
   - The key opens beside the schedule, only with what is drawn, and says when the file was made; paper has it at the end.
-  - Icons are the Schedule's (`wb_icons.ts`), colours and sizes its tokens, and role marks the department's own registry (`legendMark`),
+  - Icons are the Schedule's (`icons.ts`), colours and sizes its tokens, and role marks the department's own registry (`marks.ts` / `legendMark`),
     written into the file. It cannot load `dom.ts`, so its lists are the browser's own, styled on the tokens.
   - With a place open, *Coverage* counts filled places only: one more than needed on another session never hides it. Hours are of the days shown, or of the rota beside a target.
   - One file with no address in it: its data, one program allowed by its hash, its styles

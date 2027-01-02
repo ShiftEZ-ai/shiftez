@@ -1,10 +1,11 @@
 /** The interactive schedule page: the program inside the exported file. It reads the one object beside it (page_data.ts)
  *  and draws it, with no other source: nothing is fetched, and every name is put in as text. The build bundles this
- *  module with csv_text.ts, wb_icons.ts, ready_views.ts and load_bar.ts into the one script the file carries, so it imports values from those alone. What is not in the object is
+ *  module with csv_text.ts, icons.ts, marks.ts, ready_views.ts and load_bar.ts into the one script the file carries, so it imports values from those alone. What is not in the object is
  *  not offered: no people, no Staff; no places counted, no Coverage. */
 import type {PageData,PageSession,PageSeat,PageSpan} from './page_data.js';
 import {csvText} from './csv_text.js';
-import {wbIcon,type WbIcon} from './wb_icons.js';
+import {wbIcon,type WbIcon} from './icons.js';
+import {PAGE_FIXED_MARKS,UNCOUNTED,UNCOUNTED_KEY} from './marks.js';
 import {markOf,plainWords,readyViews} from './ready_views.js';
 import {LOAD_FORMS,LOAD_NUMBERS,loadBar,loadCard,loadNumber,loadText,loadWords,undivided,type LoadForm,type LoadNumber,type LoadPart,type PersonLoad} from './load_bar.js';
 
@@ -25,7 +26,7 @@ interface State{view:View;span:'week'|'month';group:string;gthen:string;people:s
 /** The whole program: its page is asked for only when it runs, so the module loads without one (not indented, one function is the file). */
 function page():void{
 const D=JSON.parse(document.getElementById('page-data')!.textContent!) as PageData;
-const root=document.documentElement,SVG='http://www.w3.org/2000/svg';
+const root=document.documentElement;
 const $=<T extends HTMLElement=HTMLElement>(s:string)=>document.querySelector<T>(s)!;
 function el(tag:string,attrs:Record<string,unknown>={},...kids:Kid[]):HTMLElement{
   const n=document.createElement(tag);
@@ -35,7 +36,7 @@ function el(tag:string,attrs:Record<string,unknown>={},...kids:Kid[]):HTMLElemen
     else n.setAttribute(k,v===true&&!k.startsWith('aria-')?'':String(v));}
   const add=(x:Kid):void=>{if(Array.isArray(x))x.forEach(add);else if(x!==null&&x!==undefined&&x!==false&&x!=='')n.append(x instanceof Node?x:String(x));};
   add(kids);return n;}
-/** The Schedule's own icons (wb_icons.ts), by what they stand for here. */
+/** The Schedule's own icons (icons.ts), by what they stand for here. */
 const ICONS={grid:'layout-grid',staff:'users',cover:'chart-no-axes-column',week:'calendar-range',month:'calendar-days',left:'chevron-left',right:'chevron-right',find:'search',filter:'filter',view:'sliders-horizontal',key:'circle-question-mark',
   close:'x',fold:'chevron-down',shut:'fold-vertical',spread:'unfold-vertical',reset:'rotate-ccw',leave:'palmtree',grip:'grip-vertical',up:'chevron-up',down:'chevron-down',all:'ellipsis',star:'star',bin:'trash-2',first:'panel-top',last:'panel-bottom',save:'file-spreadsheet',print:'printer',theme:'moon',warn:'triangle-alert',
   sort:'arrow-up-down',group:'rows-3',colour:'palette',show:'eye',hide:'eye-off',figures:'gauge',layout:'columns-3',go:'chevron-right',plus:'plus',tick:'check',with:'corner-down-right',
@@ -64,13 +65,13 @@ const spansOf=(s:PageSession,w?:PageSeat):PageSpan[]=>w?.v||(s.a?[s as PageSpan]
 const time=(s:PageSession,w?:PageSeat)=>spansOf(s,w).map(x=>`${x.a}–${x.b}${x.z?` +${plural((x.e||0)-(x.f||0),'day')}`:''}`).join(', ');
 /** The date so many after a day of the page; the last day somebody is still on a duty (one that ends at midnight is over). */
 const dateOf=(d:number,on=0)=>new Date(Date.parse(D.days[d]+'T12:00:00Z')+on*864e5).toISOString().slice(0,10),lastDay=({s,w}:Duty)=>s.d+Math.max(0,...spansOf(s,w).map(x=>(x.e||0)-(x.b==='00:00'?1:0)));
-/** The department's own marks as the app draws them, with what only this page has to say. */
-const MARKS:Record<string,[string,string,string?]>={...D.marks,A:['absent','Absent on this duty'],N:['NC','Not counted: does not fill a place']};
+/** The department's own marks as the app draws them, with the shared page-level marks (marks.ts). */
+const MARKS:Record<string,readonly [string,string,string?]>={...D.marks,...PAGE_FIXED_MARKS};
 const folds=new Map<string,string>(),fold=(s:string)=>{let f=folds.get(s);if(f===undefined)folds.set(s,f=plainWords(s));return f;};
 /** Assigned and not there: marked wherever they stand, and not counted as working. */
 const gone=(w:PageSeat)=>!!w.m?.includes('A'),goneFrom=(s:PageSession,p:number)=>!!s.w?.some(w=>w.p===p&&gone(w)),working=(s:PageSession)=>(s.w||[]).filter(w=>!gone(w)).length;
 /** Who is on a session, in words: as a tip, for a screen reader and in the CSV. */
-const whoWords=(s:PageSession,of:(w:PageSeat)=>string,between:string)=>[...(s.w||[]).map(of),s.more?`+${plural(s.more,'other')}`:'',s.u?`${s.u} not counted`:'',s.kept?NOT_SHOWN:''].filter(Boolean).join(between);
+const whoWords=(s:PageSession,of:(w:PageSeat)=>string,between:string)=>[...(s.w||[]).map(of),s.more?`+${plural(s.more,'other')}`:'',s.u?`${s.u} ${UNCOUNTED}`:'',s.kept?NOT_SHOWN:''].filter(Boolean).join(between);
 /** Everyone needed is there, and still a team lead or a skill is missing: never drawn as full, and counted in words. */
 const GAPS=[...new Set(D.sessions.map(s=>s.g||'').filter(Boolean))].sort(),lacks=(s:PageSession)=>!!s.o||!!s.g;
 const gapWords=(xs:PageSession[])=>GAPS.flatMap(g=>{const n=xs.filter(s=>s.g===g).length;return n?[`${n} ${(n===1?g:g.replace('Needs','Need')).toLowerCase()}`]:[];});
@@ -263,7 +264,7 @@ function names(s:PageSession,max:number):Kid[]{const q=fold(U.q.trim()),own=!!q&
   return [...list.slice(0,max).map((w,i)=>{const team=shows('team'),role=team?roleOf(s,w):'',under=team&&w.s!==undefined&&list.slice(0,i).some(x=>x.p===w.s),said=about(w.p);
       return el('span',{class:'p '+tone(s,w)+(role?' '+role:'')+(under?' in':'')+(!lit(w)?' dim':'')+(gone(w)?' gone':''),'data-tip':role==='tr'&&w.s!==undefined?`${label(w.p)}, with ${label(w.s)}`:undefined},name(w.p),marksOf(w).map(m=>raised(m)),said?[' ',el('small',{},said)]:null,w.v?[' ',el('small',{},time(s,w))]:null,marks(w));}),
     all.length+(s.more||0)>Math.min(max,all.length)?el('span',{class:'more'},'+'+(all.length+(s.more||0)-Math.min(max,all.length))):null,
-    s.kept?el('span',{class:'more'},NOT_SHOWN):s.x==='none'&&!s.o?el('span',{class:'more'},'No one'):s.x==='closed'?el('span',{class:'more'},'Closed'):s.x==='published'?el('span',{class:'more'},'Published'):null,s.o?el('b',{class:'open'},`${s.o} open`):s.g&&!s.gs?el('b',{class:'open'},s.g):null,s.u?el('span',{class:'more','data-tip':'On duty without filling a place'},`${s.u} not counted`):null];}
+    s.kept?el('span',{class:'more'},NOT_SHOWN):s.x==='none'&&!s.o?el('span',{class:'more'},'No one'):s.x==='closed'?el('span',{class:'more'},'Closed'):s.x==='published'?el('span',{class:'more'},'Published'):null,s.o?el('b',{class:'open'},`${s.o} open`):s.g&&!s.gs?el('b',{class:'open'},s.g):null,s.u?el('span',{class:'more','data-tip':UNCOUNTED_KEY},`${s.u} ${UNCOUNTED}`):null];}
 const tone=(s:PageSession,w?:PageSeat)=>s.x==='closed'?'slate off':hue(s,w);
 /** Without anyone to name, a block says its duty. */
 const says=(s:PageSession,max:number):Kid[]=>{const n=names(s,max);return n.flat(9).some(Boolean)?n:[el('span',{class:'p '+tone(s)},duty(s))];};
@@ -289,7 +290,7 @@ const CARDS=new WeakMap<Element,()=>HTMLElement>();
 let rows=new Map<string,HTMLElement[]>(),rowsOf='';const numberOf=new Map(D.sessions.map((s,i)=>[s,i]));
 const row=(id:string,make:()=>HTMLElement[]):HTMLElement[]=>{let r=rows.get(id);if(!r){if(rows.size>3000)rows.clear();rows.set(id,r=make());}return r;};
 /** A month's square: how many work on it, or its code where nothing is said of people. */
-const square=(s:PageSession,d:number):HTMLElement=>{const n=working(s),off=(s.w||[]).some(gone),who=s.x==='closed'?'Closed':whoWords(s,w=>label(w.p)+[w.v?` (${time(s,w)})`:'',gone(w)?' (absent)':'',w.m?.includes('N')?' (not counted)':'',w.n?` (${w.n})`:''].join(''),', ')||'No one',open=s.o?`${s.o} open`:s.g&&!s.gs?s.g:'';
+const square=(s:PageSession,d:number):HTMLElement=>{const n=working(s),off=(s.w||[]).some(gone),who=s.x==='closed'?'Closed':whoWords(s,w=>label(w.p)+[w.v?` (${time(s,w)})`:'',gone(w)?` (${MARKS.A[0]})`:'',w.m?.includes('N')?` (${UNCOUNTED})`:'',w.n?` (${w.n})`:''].join(''),', ')||'No one',open=s.o?`${s.o} open`:s.g&&!s.gs?s.g:'';
   return el('button',{type:'button',class:`k ${tone(s)}${kindOf(s)?.night?' night':''}${lacks(s)?' lacks':''}${off?' part':''}`,'data-of':d,'data-tip':[duty(s),has.who?who:'',open].filter(Boolean).join(' · '),
     'aria-label':`${duty(s)}, ${fmt(d,{day:'numeric',month:'long'})}`+(has.who?`: ${who}`:'')+(open?`, ${open}`:''),on:{click:()=>sessionWindow(s)}},!has.who?code(s):s.kept||s.more?(n||'')+'+':n||(s.o||off?'0':'–'));};
 /** Who is away, a line above the duties: names by day, never why. With a filter it would say who is away of whom, so it is not there. */
@@ -494,7 +495,7 @@ function open(cls:string,...kids:Kid[]):void{hideTip();showKey(false);dialog.cla
 const tag=(t:string,h:string)=>el('span',{class:'tag '+h},el('bdi',{},t));
 function sessionWindow(s:PageSession):void{open('side',el('header',{},el('div',{},el('h2',{},duty(s)),el('p',{},[fmt(s.d,{weekday:'long',day:'numeric',month:'long'}),time(s)].filter(Boolean).join(' · ')),service(s)?tag(service(s),D.services[s.s!].h):null,s.x==='closed'?tag('Closed','slate'):s.x==='published'?tag('Published','slate'):null),closeButton()),
   place(s)||s.q||lacks(s)?el('div',{class:'sec facts'},place(s)?el('div',{},el('small',{},'Location'),el('bdi',{},place(s))):null,s.q?el('div',{},el('small',{},'Places filled'),`${s.q[0]} of ${s.q[1]}`):null,s.o?el('div',{},el('small',{},'Open'),el('b',{class:'open'},String(s.o))):null,s.g?el('div',{},el('small',{},'Also needed'),el('b',{class:'open'},s.g.replace(/^Needs (.)/,(_,c:string)=>c.toUpperCase()))):null):null,
-  has.who?el('div',{class:'sec'},(s.w||[]).map(w=>el('button',{type:'button',class:'up'+(w.s!==undefined?' under':'')+(gone(w)?' gone':''),on:{click:()=>personWindow(w.p)}},el('span',{},el('b',{},el('bdi',{},D.people[w.p].n),RAISED.filter(m=>w.m?.includes(m)).map(m=>raised(m))),el('small',{},[w.v?time(s,w):'',D.people[w.p].r,...[...(w.m||'')].map(m=>MARKS[m]?.[1]),w.n].filter(Boolean).join(' · '),w.s!==undefined?[' · with ',el('bdi',{},D.people[w.s].n),goneFrom(s,w.s)?' (absent)':'']:null)),icon('right'))),s.more?el('p',{class:'more'},'+'+plural(s.more,'other')):null,s.kept?el('p',{class:'more'},NOT_SHOWN):!s.w?.length&&!s.more&&s.x!=='closed'?el('p',{class:'more'},'No one'):null):null);}
+  has.who?el('div',{class:'sec'},(s.w||[]).map(w=>el('button',{type:'button',class:'up'+(w.s!==undefined?' under':'')+(gone(w)?' gone':''),on:{click:()=>personWindow(w.p)}},el('span',{},el('b',{},el('bdi',{},D.people[w.p].n),RAISED.filter(m=>w.m?.includes(m)).map(m=>raised(m))),el('small',{},[w.v?time(s,w):'',D.people[w.p].r,...[...(w.m||'')].map(m=>MARKS[m]?.[1]),w.n].filter(Boolean).join(' · '),w.s!==undefined?[' · with ',el('bdi',{},D.people[w.s].n),goneFrom(s,w.s)?` (${MARKS.A[0]})`:'']:null)),icon('right'))),s.more?el('p',{class:'more'},'+'+plural(s.more,'other')):null,s.kept?el('p',{class:'more'},NOT_SHOWN):!s.w?.length&&!s.more&&s.x!=='closed'?el('p',{class:'more'},'No one'):null):null);}
 /** The card of a person's bar, kept open: it leads to the person, and to what the column counts and how. */
 function loadPanel(p:number,l:PersonLoad,by:HTMLElement):void{near(by);open('menu',el('header',{},el('h2',{},name(p)),closeButton()),el('div',{class:'sec'},loadCard(el,l)),
   el('div',{class:'tiles'},tile('Open '+label(p),'Person','staff',()=>personWindow(p)),tile('Count, look and order','Column','figures',()=>openPanel('last',by))));delete dialog.dataset.at;}
@@ -503,7 +504,7 @@ function personWindow(p:number):void{const o=D.people[p],mine=byPerson[p],ds=sho
   open('side',el('header',{},el('div',{},el('h2',{},el('bdi',{},o.n)),o.r||o.g?el('p',{},[o.r,o.g].filter(Boolean).join(' · ')):null,(o.t||[]).map(([t,h])=>tag('#'+t,h))),closeButton()),
     el('div',{class:'sec'},loadCard(el,has.hours||D.goal?loadOf({p}):{name:'Duties',unit:'',have:counted({p}).length,parts:partsOf(counted({p}),byDuty,hueAt,()=>1,()=>'')})),
     el('div',{class:'sec'},el('div',{class:'cal'},Array.from({length:7},(_,i)=>el('span',{},new Intl.DateTimeFormat('en-GB',{weekday:'narrow',timeZone:'UTC'}).format(new Date(Date.UTC(2024,0,1+(D.week+i)%7))))),Array.from({length:pad},()=>el('span')),
-      Array.from({length:month[1]-month[0]+1},(_,i)=>{const d=month[0]+i,xs=by.get(d)||[],away=(awayOf.get(p)||[]).some(([a,b])=>d>=a&&d<=b);return el(xs.length?'button':'div',{...(xs.length?{type:'button',on:{click:()=>sessionWindow(xs[0].s)},'aria-label':`${fmt(d,{day:'numeric',month:'long'})}: ${xs.map(({s,w})=>[duty(s),time(s,w)].filter(Boolean).join(' ')+(gone(w)?' (absent)':'')).join(', ')}`}:{}),class:xs.length?`on ${tone(xs[0].s,xs[0].w)}${nightOf(xs[0].s,xs[0].w)?' night':''}${gone(xs[0].w)?' gone':''}`:away?'away':undefined},fmt(d,{day:'numeric'}),xs.length?el('b',{},el('bdi',{},code(xs[0].s)),xs.length>1?'+':''):null);}))),
+      Array.from({length:month[1]-month[0]+1},(_,i)=>{const d=month[0]+i,xs=by.get(d)||[],away=(awayOf.get(p)||[]).some(([a,b])=>d>=a&&d<=b);return el(xs.length?'button':'div',{...(xs.length?{type:'button',on:{click:()=>sessionWindow(xs[0].s)},'aria-label':`${fmt(d,{day:'numeric',month:'long'})}: ${xs.map(({s,w})=>[duty(s),time(s,w)].filter(Boolean).join(' ')+(gone(w)?` (${MARKS.A[0]})`:'')).join(', ')}`}:{}),class:xs.length?`on ${tone(xs[0].s,xs[0].w)}${nightOf(xs[0].s,xs[0].w)?' night':''}${gone(xs[0].w)?' gone':''}`:away?'away':undefined},fmt(d,{day:'numeric'}),xs.length?el('b',{},el('bdi',{},code(xs[0].s)),xs.length>1?'+':''):null);}))),
     el('div',{class:'sec'},next.slice(0,6).map(({s,w})=>el('button',{type:'button',class:'up'+(gone(w)?' gone':''),on:{click:()=>sessionWindow(s)}},el('time',{},el('b',{},fmt(s.d,{day:'numeric'})),fmt(s.d,{weekday:'short'})),el('span',{},el('b',{},el('bdi',{},duty(s))),el('small',{},[time(s,w),service(s),gone(w)?MARKS.A[1]:''].filter(Boolean).join(' · '))))),!next.length?el('p',{class:'more'},'No duties from here on'):null),
     el('div',{class:'acts'},el('button',{type:'button',class:'btn',on:{click:()=>{dialog.close();input.value=o.n;set({q:o.n});}}},icon('filter'),el('span',{},'Show only')),el('button',{type:'button',class:'btn',on:{click:()=>csv(mine.flatMap(({s,w})=>spansOf(s,w).length?spansOf(s,w).map(x=>({s,x})):[{s}]),o.n)}},icon('save'),el('span',{},'Calendar (CSV)'))));}
 

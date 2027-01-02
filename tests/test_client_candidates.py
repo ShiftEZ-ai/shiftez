@@ -147,3 +147,102 @@ def test_consumers_release_their_share_and_the_last_release_cancels(client_modul
                             'box': {'error': 'STOPPED'}, 'panel': {'error': 'STOPPED'}}
     # Another session on the same surface: the first is released exactly once.
     assert out['next'] == {'first': {'error': 'STOPPED'}, 'released': 1, 'second': {'ok': 1}}
+
+
+def test_fill_options_hands_a_job_wake_across_the_join_reply(client_modules):
+    """Drive real POSTs, job waits and shared status reads. Only the network and the clock are synthetic."""
+    from .test_client_app_fragments import node
+
+    api = json.dumps((client_modules / 'api.js').as_uri())
+    candidates = json.dumps((client_modules / 'candidates.js').as_uri())
+    got = node(f"const api=await import({api}), c=await import({candidates});" + r"""
+import assert from 'node:assert/strict';
+import {getEventListeners} from 'node:events';
+const timers=new Map(), flush=()=>new Promise(setImmediate);
+// A release computes its command key before reaching fetch. Drain that work before checking for stray releases.
+const digests=[],digest=crypto.subtle.digest.bind(crypto.subtle);
+crypto.subtle.digest=(...args)=>{const p=digest(...args);digests.push(p);return p;};
+let now=0, seq=0;
+Date.now=()=>1e12+now;
+globalThis.setTimeout=(fn,ms)=>{timers.set(++seq,{at:now+ms,fn});return seq;};
+globalThis.clearTimeout=id=>timers.delete(id);
+globalThis.window=Object.assign(new EventTarget(),{setTimeout,clearTimeout});
+globalThis.document={cookie:''};
+const tick=async at=>{
+  for(const [id,t] of [...timers].sort((a,b)=>a[1].at-b[1].at)){
+    if(t.at<=at&&timers.delete(id)){now=t.at;t.fn();await flush();}
+  }
+  now=at;
+};
+const wake=detail=>window.dispatchEvent(new CustomEvent('jobs-changed',{detail}));
+const job={id:'shared',kind:'fill_options',status:'running'};
+const final={...job,status:'succeeded',result:{candidates:[{person_id:'final'}]}};
+async function run(mode){
+  now=0;
+  const post=Promise.withResolvers(), prior=Promise.withResolvers(), read=Promise.withResolvers();
+  const reads=[],pages=[],releases=[];
+  let posts=0,stopped=false;
+  globalThis.fetch=async (url,opts)=>{
+    if(url==='/health/service')return new Response();
+    if(url==='/api/planner/fill-options?async_options=true'){
+      const joined=++posts===2;
+      if(joined)await post.promise;
+      return Response.json({job,joined,consumer_token:joined?'second':'first'},{status:202});
+    }
+    if(url==='/api/commands'){
+      const cmd=JSON.parse(opts.body);
+      releases.push([cmd.kind,cmd.target_id,cmd.payload.token]);
+      return Response.json({});
+    }
+    assert.equal(url,'/api/jobs/shared/status');
+    reads.push(now);
+    if(now===10)return Response.json({job});
+    if(now===300){await prior.promise;return Response.json({job});}
+    if(now===340||mode==='prior')await read.promise;
+    if(mode==='progress'&&now<400)return Response.json({job:{...job,progress:{result:{
+      provisional_page:true,candidates:[{person_id:'page'}]}}}});
+    return Response.json({job:mode==='stale'?{...job,status:'failed',error_code:'STALE_INPUTS'}:final});
+  };
+  const ask=options=>c.fillOptions({workspace_id:'w',shift_id:'s'},options)
+    .then(r=>[now,r.candidates[0].person_id],e=>[now,e.code]);
+  const first=ask({slot:'first'});await flush();
+  await tick(10);wake(null);await flush();  // Initial stream pulse, still running.
+  await tick(20);
+  const second=ask({slot:'second',stopped:()=>stopped,onPage:p=>pages.push([now,p.candidates[0].person_id])});
+  await flush();assert.equal(posts,2);
+  if(mode==='early'){await tick(30);post.resolve();await flush();}
+  // This status GET started before the final wake. Its answer can still be running.
+  if(mode==='prior'){await tick(300);wake(['shared']);await flush();}
+  await tick(340);wake(mode==='unrelated'?['other']:['shared']);await flush();
+  if(mode==='stopped')stopped=true;
+  if(mode==='reset')api.clearSessionState();
+  if(mode==='settled'){read.resolve();await flush();}
+  await tick(350);post.resolve();await flush();
+  if(mode==='abort')api.abortSlot('second');
+  if(mode==='prior'){await tick(360);prior.resolve();await flush();}
+  await tick(370);read.resolve();await flush();
+  await tick(400);if(mode==='progress'||mode==='unrelated')wake(['shared']);await flush();
+  await tick(1500);
+  const answers=await Promise.all([first,second]);
+  await Promise.all(digests.splice(0));await flush();
+  assert.deepEqual(api.watchedJobs(),[]);
+  assert.equal(getEventListeners(window,'jobs-changed').length,0);
+  assert.equal(timers.size,0);
+  return {answers,reads,pages,releases};
+}
+const out={};
+for(const mode of ['early','late','settled','prior','unrelated','progress','stopped','abort','reset','stale'])out[mode]=await run(mode);
+console.log(JSON.stringify(out));
+""")
+    complete = {'answers': [[370, 'final'], [370, 'final']], 'reads': [10, 340], 'pages': [], 'releases': []}
+    assert got['early'] == got['late'] == complete
+    assert got['settled'] == {**complete, 'answers': [[340, 'final'], [350, 'final']], 'reads': [10, 340, 350]}
+    assert got['prior'] == {**complete, 'reads': [10, 300, 350]}
+    assert got['unrelated'] == {**complete, 'answers': [[400, 'final']] * 2, 'reads': [10, 400]}
+    assert got['progress'] == {**complete, 'answers': [[400, 'final']] * 2, 'reads': [10, 340, 400],
+                               'pages': [[370, 'page']]}
+    assert got['stopped'] == {**complete, 'answers': [[370, 'final'], [350, 'STOPPED']],
+                              'releases': [['job.release', 'shared', 'second']]}
+    assert got['abort'] == {**got['stopped'], 'answers': [[370, 'final'], [370, 'STOPPED']]}
+    assert got['reset'] == {**complete, 'answers': [[370, 'STOPPED'], [350, 'STOPPED']]}
+    assert got['stale'] == {**complete, 'answers': [[370, 'STALE_INPUTS']] * 2}

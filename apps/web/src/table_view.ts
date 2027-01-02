@@ -8,7 +8,7 @@ import {TABLE_CONDITION_DEFINITIONS} from './generated_tables.js';
 import {bulkSelection,canChange,recentlyChanged,forgetChanged,lastUndo,actOn,bulkContext,type BulkAction} from './bulk.js';
 import {showTheir} from './bulk_children.js';
 import {registry} from './bulk.js';
-import {columnHeader,wrapAllColumns,columnGrip,headerReorder,trackWidths,sized,sizeColumn} from './table_menu.js';
+import {columnHeader,wrapAllColumns,columnGrip,headerReorder,trackWidths,untrackWidths,sized,sizeColumn} from './table_menu.js';
 import {setTriState,triStateOf} from './check_tree.js';
 import {markOpen,rowMark,type PanelPosition} from './side_panel.js';
 import {skeleton,observeSize,delayed,say,unsay,WAIT_WORDS} from './loading.js';
@@ -24,6 +24,7 @@ import {groupToggle as sharedGroupToggle} from './dom.js';  // a group's header 
 import {segmented} from './dom.js';  // the one segmented choice (UX › controls S6)
 import {focusQuietly,helpKeptShut} from './dom.js';  // help kept shut stays shut through a redraw
 import {panelSearch} from './dom.js';  // the one search box: Esc clears first (UX › controls S9)
+import {dropOffPage} from './loading.js';  // a grid can collapse before its first size report
 
 /**
  * The one collection view used by every list (Notion-style): table, cards or board layout; search, filters,
@@ -2027,20 +2028,50 @@ export function dataTable<T>(spec:TableSpec<T>){
   let whole=new Map<string,T[]>();
   const wholeGroups=(rows:T[],groupKey:string,then:string)=>{const m=new Map<string,T[]>();if(!groupKey)return m;
     for(const [k,rs] of grouped(rows,groupKey)){m.set(k,rs);if(then)for(const [k2,s] of grouped(rs,then))m.set(k+' › '+k2,s);}return m;};
-  const groupHead=(k:string,rows:T[],name:string,closed:boolean,key:string)=>{const all=whole.get(key)||rows,ids=all.filter(pickable).map(spec.rowId);
+  const groupHead=(k:string,rows:T[],name:string,closed:boolean,key:string,toggle:(open:boolean)=>void=()=>redrawGroup(key,closed))=>{
+    const all=whole.get(key)||rows,ids=all.filter(pickable).map(spec.rowId);
     const heading=spec.groupLabel?.(k,all)??name;
     const box=ids.length?bulk?.group?.(ids,name==='—'?'without a value':name):null;
-    return [box?checkTarget(box):null,groupToggle(key,groupCount(key,k,all.length),closed,heading),spec.groupAction?.(k,all)];};
+    const button=sharedGroupToggle(el('strong',heading.length>56?{'data-tip':heading}:{},heading==='—'?'None':bidi(heading)),
+      groupCount(key,k,all.length),!closed,toggle,{cls:'dt-group-toggle',attrs:{'data-group':key}});
+    return [box?checkTarget(box):null,button,spec.groupAction?.(k,all)];};
   // A list paged on the server knows how many a group holds beyond the rows read so far ("100 of 411").
   const groupCount=(key:string,k:string,loaded:number)=>{const total=key===k?spec.groupTotal?.(layoutNow().groupKey,k):undefined;return total&&total>loaded?`${loaded} of ${total}`:String(loaded);};
   // Groups opened past their limit this visit ("Show N more").
   const unlimited=new Set<string>();
   const limited=(k:string,rows:T[],name:string):[T[],HTMLElement|null]=>{const n=spec.groupLimit;if(!n||unlimited.has(k)||rows.length<=n+1)return [rows,null];
     return [rows.slice(0,n),button(`Show ${rows.length-n} more`,()=>{unlimited.add(k);redraw();},'link-button',{'aria-label':`Show ${rows.length-n} more in ${name==='—'?'None':name}`})];};
+  const setGroupOpen=(k:string,open:boolean)=>{v.collapsed=open?v.collapsed.filter(x=>x!==k):[...v.collapsed,k];};
   // The redraw replaces the toggle: keep keyboard focus on the same group instead of dropping it to the page.
-  const groupToggle=(k:string,n:string,closed:boolean,name=k)=>sharedGroupToggle(el('strong',name.length>56?{'data-tip':name}:{},name==='—'?'None':bidi(name)),n,!closed,()=>{
-    v.collapsed=closed?v.collapsed.filter(x=>x!==k):[...v.collapsed,k];redraw();[...body.querySelectorAll<HTMLElement>('.dt-group-toggle')].find(x=>x.dataset.group===k)?.focus({preventScroll:true});},
-    {cls:'dt-group-toggle',attrs:{'data-group':k}});
+  function redrawGroup(k:string,open:boolean){
+    setGroupOpen(k,open);redraw();
+    [...body.querySelectorAll<HTMLElement>('.dt-group-toggle')].find(x=>x.dataset.group===k)?.focus({preventScroll:true});}
+  function calendarGroups(shown:T[],groupKey:string,cal:NonNullable<TableSpec<T>['calendar']>){
+    // A calendar has no pages. Folding a group changes neither the other grids nor the heading checkboxes.
+    // The view is shared and can change before the toolbar applies a search or the page redraws its rows.
+    const state=()=>JSON.stringify([definitionOf(v,spec.id),v.viewId,v.preset,spec.resultScope?.()??location.hash]);
+    const drawnState=state(),source=spec.rows.slice();
+    let collapsed=v.collapsed;
+    return grouped(shown,groupKey).flatMap(([k,items,name])=>{
+      const closed=collapsed.includes(k);
+      let grid:HTMLElement|null=null;
+      const toggle=(open:boolean)=>{
+        if(!head.isConnected||account!==tableAccount||views.get(stateId)!==listState)return;
+        if(spec.calendar!==cal||deferredRefresh||busy()||bar.searchPending()||unsettled().length||spec.loading?.()||collapsed!==v.collapsed||
+          state()!==drawnState||source.length!==spec.rows.length||source.some((r,i)=>spec.rows[i]!==r)){
+          redrawGroup(k,open);
+          // A pending search may remove the very heading that had keyboard focus.
+          if(document.activeElement===document.body&&bar.search?.isConnected)bar.search.focus({preventScroll:true});
+          return;}
+        setGroupOpen(k,open);collapsed=v.collapsed;keepView();
+        if(open){grid=cal(items);head.after(grid);}
+        else if(grid){grid.remove();untrackWidths(grid);dropOffPage(grid);grid=null;}
+        fitLater(root);closeOrphanPopover();
+        head.querySelector<HTMLElement>('.dt-group-toggle')!.focus({preventScroll:true});};
+      const head=el('div',{class:'dt-card-group'},...groupHead(k,items,name,closed,k,toggle));
+      if(!closed)grid=cal(items);
+      return grid?[head,grid]:[head];});
+  }
   function grouped(items:T[],key:string){
     const c=spec.columns.find(x=>x.key===key),groups=new Map<string,[string,T[],string]>();
     const first=(keys:string[])=>Array.isArray(c?.ordered)?[...keys].sort((a,b)=>((c.ordered as string[]).indexOf(a)+1||1e9)-((c.ordered as string[]).indexOf(b)+1||1e9)).slice(0,1):keys.slice(0,1);
@@ -2121,6 +2152,9 @@ export function dataTable<T>(spec:TableSpec<T>){
     body.setAttribute('aria-busy',String(searched||!!pendingRead));  // a search answered by a later redraw is busy until then
     if(searched&&body.firstElementChild){bar.sync();return;}
     const {layout,groupKey}=layoutNow();
+    if(spec.calendar){
+      if(body.classList.contains('dt-calendar-groups'))untrackWidths(body);
+      body.classList.toggle('dt-calendar-groups',layout==='calendar'&&!!groupKey);}
     const rows=matches(),per=size(),pages=Math.max(1,Math.ceil(rows.length/per));v.page=Math.min(v.page,pages-1);
     // A changed result set starts at the top. Selection, expansion, wrapping and data refresh keep the reader's place.
     const scope=JSON.stringify([spec.resultScope?.()??location.hash,q,f,v.as_of,v.sort,v.then_sort,v.page,layout,groupKey,v.then,v.preset||'']),keepTop=!resetScroll&&scope===v.scroll?.scope;
@@ -2221,8 +2255,7 @@ export function dataTable<T>(spec:TableSpec<T>){
           ...(closed?[]:!sub&&then?grouped(items,then).flatMap(([k2,rows,subName])=>cardGroup(k2,rows,subName,key+' › '+k2,true)):((few,more)=>[el('div',{class:'dt-cards'},...few.map(cardOf)),...(more?[more]:[])])(...limited(key,items,name)))];};
       body.replaceChildren(...(groupKey?grouped(shown,groupKey).flatMap(([k,items,name])=>cardGroup(k,items,name,k,false)):[el('div',{class:'dt-cards'},...shown.map(cardOf))]));}
     else if(layout==='calendar'){const cal=spec.calendar!;
-      body.replaceChildren(...(groupKey?grouped(shown,groupKey).flatMap(([k,items,name])=>{const closed=v.collapsed.includes(k);
-        return [el('div',{class:'dt-card-group'},...groupHead(k,items,name,closed,k)),...(closed?[]:[cal(items)])];}):[cal(shown)]));}
+      body.replaceChildren(...(groupKey?calendarGroups(shown,groupKey,cal):[cal(shown)]));}
     else if(layout==='timeline'){const w=window_(),s=timelineNow();
       body.replaceChildren(spec.timeline!.draw(groupKey?grouped(rows,groupKey).map(([k,items,name])=>({key:k,name:name==='—'?'None':name,rows:items})):[{key:'',name:'',rows}],
         {start:w.start,end:w.end,zoom:zoomNow(),settings:s,collapsed:v.collapsed,toggle:k=>{v.collapsed=v.collapsed.includes(k)?v.collapsed.filter(x=>x!==k):[...v.collapsed,k];draw();},

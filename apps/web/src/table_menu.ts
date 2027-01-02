@@ -20,10 +20,14 @@ const showWidth=(g:Element,w:number)=>{g.setAttribute('aria-valuenow',String(w))
  *  changes, by one shared observer (no layout read of its own). A removed heading leaves it. */
 const widthOf=(t:Element,{width}:{width:number})=>{const g=t.querySelector(':scope>.dt-resize');if(g&&width)showWidth(g,width);};
 const unwatchWidth=new WeakMap<Element,()=>void>();
+const widthGrips='th>.dt-resize,[role=columnheader]>.dt-resize';
+/** A calendar grid may be replaced between mounting and the observer's first delivery. */
+export function untrackWidths(root:ParentNode){
+  for(const g of root.querySelectorAll(widthGrips)){const th=g.parentElement!;unwatchWidth.get(th)?.();unwatchWidth.delete(th);}}
 /** Watch the gripped headings under `root` (a heading row, or a page once it is shown). Observing again starts afresh: a
  *  page is drawn off-page and shown later (app.ts), and a heading observed before it had a layout can miss its first
  *  report, while a fresh observation of a laid-out heading always reports. */
-export function trackWidths(root:ParentNode){for(const g of root.querySelectorAll('th>.dt-resize,[role=columnheader]>.dt-resize')){const th=g.parentElement!;unwatchWidth.get(th)?.();unwatchWidth.set(th,observeSize(th,widthOf));}}
+export function trackWidths(root:ParentNode){for(const g of root.querySelectorAll(widthGrips)){const th=g.parentElement!;unwatchWidth.get(th)?.();unwatchWidth.set(th,observeSize(th,widthOf));}}
 /**
  * A column's width grip (WAI-ARIA window splitter) on the right edge of its heading: drag it, ← → (Shift: larger
  * steps) or double-click it to fit the contents again. `size` draws a width (undefined: the content's), `keep` stores it.
@@ -225,7 +229,8 @@ export function gripHeadingName(h:Element,label=h.textContent?.trim()||''){
  *  columns, kept on this device per table shape (its class and headings; `rota.*`, forgotten at sign-out). The same grip,
  *  drag and keyboard as the shared collections; a table with spanning or row-heading cells is resized only, never
  *  reordered (moving a matrix's days would misread it). */
-type Sizing={reset:(key:string)=>(()=>void)|undefined;move:(key:string)=>{left:boolean;right:boolean;go:(by:-1|1)=>void}|undefined};
+type Sizing={reset:(key:string)=>(()=>void)|undefined;move:(key:string)=>{left:boolean;right:boolean;go:(by:-1|1)=>void}|undefined;
+  syncWidth?:(store:string,key:string,w:number|undefined)=>void};
 const sizings=new WeakMap<HTMLTableElement,Sizing>();
 export function columnSizing(table:HTMLTableElement,o:{reorder?:boolean;/** Keeps the widths under this name, whatever columns are drawn (days that change with the period). */store?:string;/** What each heading's grip is called, where the headings alone repeat (one Wed a week). */names?:readonly string[]}={}):Sizing{
   const had=sizings.get(table);if(had)return had;
@@ -250,15 +255,24 @@ export function columnSizing(table:HTMLTableElement,o:{reorder?:boolean;/** Keep
   const keys=()=>[...head.cells].map(c=>c.dataset.col!).filter(Boolean);
   const arrange=(order:string[])=>{for(const r of [head,...bodyRows]){const byKey=new Map([...r.cells].map(c=>[c.dataset.col,c]));for(const k of order){const c=byKey.get(k);if(c)r.append(c);}}};
   const setOrder=(order:string[])=>{kept.o=order.join()===cols.map(c=>c.key).join()?[]:order;write();arrange(order);};
+  const remember=(key:string,w:number|undefined)=>{if(w)kept.w[key]=w;else delete kept.w[key];};
+  // Calendar grids stay mounted across folds. Update their shared widths on commit only, so the next
+  // resize in a different grid cannot overwrite this one with an older copy of the same preferences.
+  const keepWidth=(key:string,w:number|undefined)=>{
+    remember(key,w);write();
+    const group=table.closest('.dt-calendar-groups');
+    if(group)for(const other of group.querySelectorAll('table'))if(other!==table)sizings.get(other)?.syncWidth?.(store,key,w);};
   for(const c of cols){
     gripHeadingName(c.th,c.label);
-    c.th.append(columnGrip({label:`${o.names?.[at.get(c.th)!]||c.label} column`,width:()=>kept.w[c.key],keep:w=>{if(w)kept.w[c.key]=w;else delete kept.w[c.key];write();},size:w=>sizeColumn(table,c.key,w)}));
+    c.th.append(columnGrip({label:`${o.names?.[at.get(c.th)!]||c.label} column`,width:()=>kept.w[c.key],keep:w=>keepWidth(c.key,w),size:w=>sizeColumn(table,c.key,w)}));
     if(kept.w[c.key])sizeColumn(table,c.key,kept.w[c.key]);
     if(reorder){c.th.dataset.reorder='';headerReorder(c.th,to=>{const k=keys(),from=k.indexOf(c.key),at=k.indexOf(to.dataset.col!);if(from<0||at<0)return;k.splice(from,1);k.splice(at,0,c.key);setOrder(k);});}
   }
   if(reorder&&kept.o.length&&kept.o.every(k=>cols.some(c=>c.key===k)))arrange(kept.o);
   trackWidths(head);
-  const sizing:Sizing={reset:key=>kept.w[key]?()=>{const c=cols.find(x=>x.key===key),g=c?.th.querySelector(':scope>.dt-resize');if(g&&gripResize.get(g)?.reset)gripResize.get(g)!.reset!();else{delete kept.w[key];write();sizeColumn(table,key,undefined);}}:undefined,
+  const sizing:Sizing={
+    syncWidth:(from,key,w)=>{if(from===store){remember(key,w);sizeColumn(table,key,w);}},
+    reset:key=>kept.w[key]?()=>{const c=cols.find(x=>x.key===key),g=c?.th.querySelector(':scope>.dt-resize');if(g&&gripResize.get(g)?.reset)gripResize.get(g)!.reset!();else{keepWidth(key,undefined);sizeColumn(table,key,undefined);}}:undefined,
     move:key=>{if(!reorder)return undefined;const k=keys(),i=k.indexOf(key);
       return {left:i>0,right:i<k.length-1,go:by=>{const n=keys(),j=n.indexOf(key);[n[j],n[j+by]]=[n[j+by],n[j]];setOrder(n);}};}};
   sizings.set(table,sizing);return sizing;

@@ -79,6 +79,8 @@ class SnapshotInputSpec(NamedTuple):
 # same registry, so a new source cannot silently escape invalidation.
 SNAPSHOT_INPUT_SOURCE_SPECS = (
     # Shared department catalogue and governed records.
+    SnapshotInputSpec('accounting_calendars', m.AccountingCalendar, 'general', 'organisation', 'keyed', frozenset(),
+        SnapshotInputBaseline('captured', ('calendars',))),
     SnapshotInputSpec('operating_calendars', m.OperatingCalendar, 'general', 'department', 'keyed', frozenset(),
         SnapshotInputBaseline('captured', ('calendars',), overlay='openings')),
     SnapshotInputSpec('resource_pools', m.ResourcePool, 'general', 'department', 'keyed', frozenset(),
@@ -2188,6 +2190,7 @@ def _snapshot_inputs(db, org, *, rotation_period=None):
     sources = {spec.key: (spec.model, spec.model.department_id.in_(department_ids))
                for spec in SNAPSHOT_INPUT_SOURCE_SPECS
                if spec.scope == 'department' and spec.shape in {'keyed', 'listed', 'date_set', 'tag', 'tag_member'}}
+    sources['accounting_calendars'] = (m.AccountingCalendar, m.AccountingCalendar.organisation_id == org.id)
     sources['people'] = (m.Person, m.Person.organisation_id == org.id)
     sources['departments'] = (m.Department, m.Department.organisation_id == org.id)
     rotation_where = m.Rotation.department_id.in_(department_ids)
@@ -2721,6 +2724,7 @@ def _snapshot_context(db, workspace, *, operational=False, policy_overrides=None
         result['fairness_default_window'] = own_publication.snapshot.get('fairness_default_window', {'period': 'all_history'})
     kept = {}
     if own_publication and not current_scheduling:
+        result['accounting_calendars'] = own_publication.snapshot.get('accounting_calendars', {})
         frozen_department = own_publication.snapshot.get('department') or {}
         calendar_id = frozen_department.get('operating_calendar_id')
         result['department']['operating_calendar_id'] = calendar_id
@@ -4289,6 +4293,11 @@ def publication_snapshot(db, workspace, evaluation: dict | None = None, *, own_s
         calendar_ids.add(department_calendar_id)
     result['operating_calendars'] = {ident: json_value(data['operating_calendars'][ident])
                                      for ident in sorted(calendar_ids) if ident in data['operating_calendars']}
+    from packages.domain.accounting_calendars import calendar_values
+    calendars = {ident: json_value(calendar_values(row)) for ident, row in data.get('accounting_calendars', {}).items()
+                 if row['department_id'] in (None, workspace.department_id)}
+    if calendars:
+        result['accounting_calendars'] = calendars
     result['date_sets'] = {ident: json_value(row) for ident, row in data['date_sets'].items()
                            if row['department_id'] == workspace.department_id}
     from packages.domain.fairness import offered_intervals

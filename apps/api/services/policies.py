@@ -571,6 +571,7 @@ def people_data(db, actor, day, *, last=None, whole=None):
     asks what somebody holds at any time in it."""
     from packages.domain.time import local_midnight
     from packages.domain.validation import person_active_on
+    from .accounting_calendars import visible_clause as visible_accounting_calendars
     from .date_sets import data as date_set_data
     from .people import period_records
     last = last or day + timedelta(days=1)
@@ -578,13 +579,17 @@ def people_data(db, actor, day, *, last=None, whole=None):
     organisation = db.get(m.Organisation, department.organisation_id)
     zone = organisation.timezone
     # Dated person records come period-bounded (rotations through the ORM for their mentor); catalogues in one read.
-    data = DomainSnapshot({"organisation": {"timezone": zone, "week_start": organisation.week_start}, **period_records(db, department.id, day, last, whole)})
+    data = DomainSnapshot({"organisation": {"id": organisation.id, "timezone": zone, "week_start": organisation.week_start}, **period_records(db, department.id, day, last, whole)})
     keyed = {"categories": m.Category, "capabilities": m.Capability, "programmes": m.Programme,
              "rotation_types": m.RotationType, "cohorts": m.Cohort, "types": m.AssignmentType,
              "services": m.Service, "locations": m.Location}
-    rows = records_many(db, {name: (cls, cls.department_id == actor.department_id) for name, cls in keyed.items()})
+    rows = records_many(db, {
+        **{name: (cls, cls.department_id == actor.department_id) for name, cls in keyed.items()},
+        "accounting_calendars": (m.AccountingCalendar, visible_accounting_calendars(department.organisation_id, actor.department_id)),
+    })
     for name in keyed:
         data[name] = {r["id"]: r for r in rows[name]}
+    data["accounting_calendars"] = {r["id"]: r for r in rows["accounting_calendars"]}
     first_membership = {}
     for row in data["memberships"]:
         first = max(day, date.fromisoformat(row["starts_on"]))

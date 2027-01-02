@@ -2954,6 +2954,41 @@ class OpeningDay(Schema):
         return opening_windows_are_disjoint(value)
 
 
+BLOCK_QUOTA_MAX_DAYS = 366
+
+
+class AccountingCalendarInput(Schema):
+    department_id: ID | None = None
+    slug: str = Field(min_length=1, max_length=80)
+    label: Name
+    kind: Literal['calendar_month', 'weekly', 'fixed_cycle']
+    timezone: str = Field(max_length=80)
+    week_start: int = Field(ge=0, le=6, strict=True)
+    planning_cadence: Literal['calendar_month', '28d_block', 'weekly', 'custom']
+    cycle_days: int | None = Field(default=None, ge=1, le=BLOCK_QUOTA_MAX_DAYS, strict=True)
+    anchor_on: date | None = None
+    payroll_calendar_id: ID | None = None
+    effective_from: date
+    effective_to: date | None = None
+
+    @model_validator(mode='after')
+    def valid_calendar(self):
+        from packages.domain.accounting_calendars import AccountingCalendar
+        AccountingCalendar(id='input', organisation_id='input', **self.model_dump(
+            include=set(AccountingCalendarInput.model_fields) - {'label'}))
+        return self
+
+
+class AccountingCalendarRecord(AccountingCalendarInput):
+    id: ID
+    organisation_id: ID
+    revision: int = Field(ge=1)
+    created_at: datetime
+    updated_at: datetime
+    created_by: ID
+    updated_by: ID
+
+
 class CalendarOverride(Schema):
     on: date
     label: Name
@@ -3790,7 +3825,6 @@ def quota_target_amount(metric, amount):
 
 
 QUOTA_AMOUNT_MAX = 100_000
-BLOCK_QUOTA_MAX_DAYS = 366
 SUPERVISION_CONTINUITY_MAX_PERIOD_DAYS = 366
 OvertimeDutyCap = Annotated[int, Field(ge=0, le=QUOTA_AMOUNT_MAX, strict=True)]
 QuotaProrationBasis = Literal['department_days', 'rotation_weekdays', 'countable_session_days', 'eligible_duty_days']

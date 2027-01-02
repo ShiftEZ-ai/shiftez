@@ -816,6 +816,10 @@ def manifest(data, *, content_revision=None, include_sources=True, include_revie
         if advisory_skills:
             add('objective_inputs', 'live_advisory_skills', period['department_id'], {'digest': digest(advisory_skills)})
         add('mandatory_inputs', 'live_safety_scope', period['department_id'], {'digest': digest(scope_inputs)})
+    for key, row in data.get('accounting_calendars', {}).items():
+        if row.get('department_id') is None or row['department_id'] in departments:
+            from .accounting_calendars import calendar_values
+            add('mandatory_inputs', 'accounting_calendars', key, calendar_values(row), row)
     for key, row in data.get('date_sets', {}).items():
         if row.get('department_id') in departments:
             add('mandatory_inputs', 'date_sets', key, project(row, ('id', 'department_id', 'active', 'entries')), row)

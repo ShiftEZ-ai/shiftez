@@ -151,6 +151,7 @@ COMMAND_SCOPES = {
     'job': ('jobs',), 'score_import': ('jobs', 'workspace'), 'score_check': ('jobs', 'workspace'),
     'ai_provider': ('settings', 'jobs'), 'staff_import': ('people', 'catalogue', 'access'),
     'import': ('workspace', 'catalogue'), 'date_set': ('catalogue',), 'closure': ('catalogue',),
+    'accounting_calendar': ('catalogue', 'rules'),
     'planning': ('settings', 'workspace'), 'planning_group': ('settings', 'workspace'),
     'score': ('settings', 'workspace'),  # score.settings(.rollback): scoring weights → configuration and every rota score
     'table_view': ('settings',), 'planner_view': ('settings',), 'department': ('settings', 'access'),

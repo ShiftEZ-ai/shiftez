@@ -7,7 +7,7 @@ predicates, so a date set has one meaning for every caller.
 from __future__ import annotations
 
 from bisect import bisect_right
-from dataclasses import dataclass
+from dataclasses import dataclass, fields
 from datetime import date, datetime, timedelta
 from collections.abc import Iterable, Mapping, Sequence
 from types import MappingProxyType
@@ -136,6 +136,11 @@ class AccountingCalendar:
                 f"Accounting window for {day.isoformat()} exceeds the supported date range (years 1-9999)"
             ) from error
         return AccountingWindow(starts, ends)
+
+
+def calendar_values(row):
+    """Keep audit and display metadata out of scheduling calculations."""
+    return {field.name: row[field.name] for field in fields(AccountingCalendar) if field.name in row}
 
 
 class CadenceResolver:

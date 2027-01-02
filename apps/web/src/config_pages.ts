@@ -12,6 +12,7 @@ export {recurringSessions} from './recurring_sessions.js';
 export {timesOfDayPage} from './times_of_day.js';
 export {dateSetColumns,dateSetDates,entrySummary,importDateSet,copyDateSet,loadUpcoming} from './date_sets.js';
 export {labelBody} from './label_editor.js';
+export {accessPage,type AccessHost} from './access_page.js';
 export {linkDialog,inviteDialog,onboardingPanel,accessPeopleEmptyState,orderSignInIdentities,signInStatusRank,signInCell,signInDetailsText,signInPersonText} from './accounts.js';
 
 /** The protected-time rule made from an academic calendar entry (the newest one not retired), if any. */

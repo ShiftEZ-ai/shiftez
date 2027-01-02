@@ -47,14 +47,14 @@ assert.match(main.textContent,/Nothing in these dates/);
 
 
 def test_team_import_only_starts_a_read_for_the_current_panel_and_session(client_modules):
-    app = (client_modules / 'app.js').read_text(encoding='utf-8')
-    team = cut(app, r'\n        team: (.*?),\n        feed: events => auditFeed')
+    people = (client_modules / 'people_page.js').read_text(encoding='utf-8')
+    team = cut(people, r'\n        team: (.*?),\n        feed: events => auditFeed')
     run(client_modules, r"""
 const {personProfilePanels}=await mod('person_profile.js'),details=await mod('details_records.js');
 const {el,readFailed}=dom,{skeleton}=await mod('loading.js'),p={id:'p1'},reads=[];
 details.registerDetailsRecords({ctx:()=>ctx,read:async(from,to)=>{reads.push(from);return {ctx,from,to,shifts:[]};}});
 let pending;
-const detailsRecords={load:()=>pending.promise};
+const detailsRecords={load:()=>pending.promise},loadDetailsRecords=()=>detailsRecords.load();
 const teamFor=person=>personProfilePanels(ctx,person,{team:TEAM}).find(([key])=>key==='team');
 assert.equal(teamFor({id:'someone-else'}),undefined);
 for(const status of ['closed','session']){

@@ -167,10 +167,10 @@ def test_person_form_and_bulk_labels_follow_department_work_phone_contact_type(c
 
 def test_people_list_and_person_form_share_single_work_phone_label_helper():
     """People table and person form both delegate work_phone labelling to legacyContactLabel without hardcoded Mobile fallback."""
-    app_ts = (ROOT / 'apps' / 'web' / 'src' / 'app.ts').read_text(encoding='utf-8')
+    people_ts = (ROOT / 'apps' / 'web' / 'src' / 'people_page.ts').read_text(encoding='utf-8')
     forms_ts = (ROOT / 'apps' / 'web' / 'src' / 'forms.ts').read_text(encoding='utf-8')
-    assert "legacyContactLabel('work_phone',allContacts,configuredContactTypes)" in app_ts
-    assert "legacyContactLabel('work_phone',allContacts,configuredContactTypes,'Mobile')" not in app_ts
+    assert "legacyContactLabel('work_phone',allContacts,configuredContactTypes)" in people_ts
+    assert "legacyContactLabel('work_phone',allContacts,configuredContactTypes,'Mobile')" not in people_ts
     assert "legacyContactLabel('work_phone'," in forms_ts
     assert "field('Work phone'" not in forms_ts
 

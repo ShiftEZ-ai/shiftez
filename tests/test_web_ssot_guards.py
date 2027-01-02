@@ -487,7 +487,7 @@ def test_bidi_allowlist_does_not_allow_a_second_feedback_mark():
 def test_bidi_renderers_cover_the_remaining_name_chips_and_direction_stays_in_ua_bdi():
     expected = {
         'dom.ts': r"tagChip=\(text:string\)=>.*bidi\(text\)",
-        'app.ts': r"bidi\(name\(kind,id\)\)",
+        'people_page.ts': r"bidi\(name\(kind,id\)\)",
         'rule_catalogue.ts': r"bidi\(text\)",
         'staff_import.ts': r"bidi\(nameOf\(ctx,kind,id\)\)",
         'tags.ts': r"bidi\(String\(tag\.name\)\)",

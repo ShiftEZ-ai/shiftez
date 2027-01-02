@@ -233,6 +233,7 @@ export const copyDateSet=configCode.here('copyDateSet');
 export const loadUpcoming=configCode.here('loadUpcoming');
 export const labelBody=configCode.here('labelBody');
 export const routingPage=governanceCode.here('routingPage');
+export const accessPage=configCode.here('accessPage');
 export const linkDialog=configCode.here('linkDialog');
 export const inviteDialog=configCode.here('inviteDialog');
 export const onboardingPanel=configCode.here('onboardingPanel');
@@ -247,6 +248,9 @@ export const bulkEditorPage=sheetCode.here('bulkEditorPage');
 export const protectedTimeRule=configCode.on('protectedTimeRule');
 
 export const peopleCode=lazy(()=>import('./people_pages.js'));
+export const peoplePage=peopleCode.here('peoplePage');
+export const whichRuleLookup=peopleCode.on('whichRuleLookup');
+export const personDetailsPage=peopleCode.on('personDetails');
 export const personProfilePanels=peopleCode.on('personProfilePanels');
 export const personSections=peopleCode.on('personSections');
 export const personTabs=peopleCode.on('personTabs');
@@ -297,6 +301,8 @@ export const membersCode=lazy(()=>import('./organisation_members.js'));
 /** One page, or what one press opens. */
 export const requestsCode=lazy(()=>import('./requests.js'));
 export const requestsPage=requestsCode.here('requestsPage');
+export const inboxCode=lazy(()=>import('./inbox_page.js'));
+export const inboxPage=inboxCode.here('inboxPage');
 export const consentPages=lazy(()=>import('./agent_access.js'));
 export const connectedAgentsPage=consentPages.here('connectedAgentsPage');
 export const accountPages=lazy(()=>import('./accounts.js'));

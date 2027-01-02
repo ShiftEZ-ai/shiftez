@@ -5,6 +5,7 @@ from tests.test_client_bulk_permissions import _run_node
 
 ROOT = Path(__file__).resolve().parents[1]
 APP_TS = (ROOT / 'apps/web/src/app.ts').read_text(encoding='utf-8')
+PEOPLE_PAGE_TS = (ROOT / 'apps/web/src/people_page.ts').read_text(encoding='utf-8')
 BULK_CHANGE_TS = (ROOT / 'apps/web/src/bulk_change.ts').read_text(encoding='utf-8')
 
 DOM_EXTRAS = r"""
@@ -117,9 +118,10 @@ N.prototype.reportValidity = function () {
 
 
 def test_card_and_bulk_withdraw_share_command_confirmation_source():
-    assert "collectionAction(kind,'withdraw')" in APP_TS
-    assert 'commandConfirmation(action)' in APP_TS
+    assert "collectionAction(kind,'withdraw')" in PEOPLE_PAGE_TS
+    assert 'commandConfirmation(action)' in PEOPLE_PAGE_TS
     assert "const withdrawn:Record<string,string>={" not in APP_TS
+    assert "const withdrawn:Record<string,string>={" not in PEOPLE_PAGE_TS
     assert 'commandConfirmation(' in BULK_CHANGE_TS
     assert 'bulkBodyConfirmation(' in BULK_CHANGE_TS
     assert "a.kind.endsWith('.withdraw')" not in BULK_CHANGE_TS
@@ -618,8 +620,9 @@ Object.assign(out, {fieldAttrs, afterImpactCheck, whileRefreshing, eventsAfter: 
 def test_end_and_remove_dialogs_omit_history_copy_while_grant_revoke_keeps_immediate_warning(client_modules):
     rotation_board_ts = (ROOT / 'apps/web/src/rotation_board.ts').read_text(encoding='utf-8')
     assert 'The earlier record stays in the history.' not in APP_TS
+    assert 'The earlier record stays in the history.' not in PEOPLE_PAGE_TS
     assert 'The earlier record stays in the history.' not in rotation_board_ts
-    assert "formDialog(`${verb} ${named(r[key])}`,kind==='grants'?'The skill is revoked immediately.':''" in APP_TS
+    assert "formDialog(`${verb} ${named(r[key])}`,kind==='grants'?'The skill is revoked immediately.':''" in PEOPLE_PAGE_TS
     assert "coverConfirmation('Remove rotation','','Remove'," in rotation_board_ts
 
     got = _run_node(

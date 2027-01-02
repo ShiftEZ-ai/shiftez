@@ -59,10 +59,11 @@ def test_builtin_presets_registered_and_role_gated_across_all_seven_areas():
         assert f"'{label}'" in app
 
     # 3. People presets and strict admin gate on Needs account invite
+    people_page = (SRC / 'people_page.ts').read_text(encoding='utf-8')
     for label in ('Where is everyone', 'Active staff by rank', 'Currently away', 'Supervisors and team leads', 'Needs account invite'):
-        assert f"'{label}'" in app
-    assert 'const canSeeAccountInvite=full&&permits(CAPABILITY.ADMIN);' in app
-    assert 'const canSeeAway=full&&!!timeline&&may(\'schedule.read_team\');' in app
+        assert f"'{label}'" in people_page
+    assert 'const canSeeAccountInvite=full&&permits(CAPABILITY.ADMIN);' in people_page
+    assert 'const canSeeAway=full&&!!timeline&&may(\'schedule.read_team\');' in people_page
 
     # 4. Requests presets
     for label in ('Pending approval (oldest first)', 'Affects published duties', 'Upcoming approved leave', 'Pending swaps'):

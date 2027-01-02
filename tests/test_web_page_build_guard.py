@@ -22,7 +22,8 @@ GUARD = re.compile(r"if\(([^()]|\([^()]*\))*?\b[\w.?]+\.isConnected([^()]|\([^()
 
 ALLOWED = {
     'ai_provider.ts': 2,  # redrawn after a save or a Test (user actions on the shown page)
-    'app.ts': 5,  # print dialog; which-rule lookup and rule history (panels, user-run); exceptions table (dock/person panel); inbox popover
+    'app.ts': 4,  # print dialog; rule history (panels, user-run); exceptions table (dock/person panel); inbox popover
+    'people_page.ts': 1,  # which-rule lookup (panel, user-run)
     'bulk.ts': 1,  # a shown list's redraw (whenPageMounts handles the unshown case)
     'bulk_change.ts': 1,  # dialog
     'date_sets.ts': 1,  # dock panel

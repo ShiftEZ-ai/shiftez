@@ -34,7 +34,7 @@ def test_the_sign_in_form_and_the_first_page_load_no_code_of_other_pages(client_
         'planner_week', 'planner_rules', 'planner_tools', 'schedule', 'schedule_grid', 'schedule_export', 'schedule_print', 'export_render', 'export_layout', 'print_presets',
         'fix_list', 'autoschedule_result', 'published_changes', 'issues', 'score_check', 'score_check_audit', 'score_check_report',
         'rule_catalogue', 'rules_tree', 'rule_simplify', 'fairness', 'requests', 'governance', 'sheet', 'rotation_board',
-        'person_profile', 'person_timeline', 'accounts', 'agent_access', 'feedback', 'notifications', 'staff_import',
+        'person_profile', 'person_timeline', 'people_page', 'access_page', 'inbox_page', 'accounts', 'agent_access', 'feedback', 'notifications', 'staff_import',
         'settings_pages', 'autoschedule_settings', 'scheduling_groups', 'branding_settings', 'integrations',
         'wb_schedule', 'wb_page', 'wb_rules', 'wb_dims', 'schedule_two', 'schedule_layouts', 'schedule_year',
         'details_records', 'details_rules', 'platform_organisations',

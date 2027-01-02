@@ -2,11 +2,14 @@ import {covered,uncover,onceUncovered} from './signin_cover.js';
 import {SIGNED_OUT,endRecovery,resuming,sayExpired,showLogin as showSignIn,signInFor,signingIn} from './sign_in.js';
 import {segment} from './segment.js';
 import {feedbackAhead,feedbackForm,feedbackPage,installFeedback,openFeedback,SHORTCUT as FEEDBACK_KEY} from './feedback_open.js';
-import {publishedPaper,nameOnce,ofTeam,timelineItems,notChecked,proofSaid,scheduleLook,rulesLook,workloadAnswer,answerLine,layoutOfView,samePrint,highlightFocus,placeLimit,scheduleEmpty,findsPerson,whomShown,organisationSection,teamLayout,openSession,coverOf,sessionSummary,assignCandidate,inlineFill,removeAssignment,toggleHelp,helpOpen,closeWeekPanel,leaveWeekPanel,stopAsking,queueFill,plannerPanels,resolveQueue,startResolve,plannerSessions,scheduleNav,layered,calendarDays,dayTimeline,scheduleGrid,refreshPeople,bulkImpactDialog,canDropMoveTarget,dropWords,comparePanel,moveAssignmentDialog,scheduleView,patchScheduleView,mountRules,selectTicked,openRotaRules,openRotaRulesFor,hasPendingRulePanel,unpin,pin as pinRules,highlightRule,publishedSession,supervisorFields,changesChip,markChanges,loadChanges,sessionChangesSignature,replaceNext,stagedCoverage,changedSessions,markDiff,openAmendment,viewSettings,fixListPage,fixPanelNodes,fixPills,fixGate,fixRow,fixLevel,reviewItemsOf,reviewedWithRota,outcome,breaksNote,runFacts,resultHead,strictlyCurrent,candidateOptimality,readyWords,scoreTile,tile as statTile,scoreChange as statChange,runFindings,runDid,relaxedApart,draftFindingsThen,borrowedNote,clashCard,isClash,inputsChanged,rechecked,drifted,driftNote,driftChangesAction,nothingApplied,applyNeedsReview,nothingAppliedWords,allocationQualityHeld,allocationQualityMessage,allocationQualityError,allocationReview,adjustForRotaDialog,solverReceipt,solverRationale,outsideGroupLine,placeShortages,otherDiagnostics,keptExisting,nothingWhy,fairShareStopWords,candidateReview,scoreReview,rankedTurnDetails,openReconciliationPanel,openingImpactDialog,closureProposalPanel,checkIssues,checkSection,checkAge,draftConfigPanel,newPrivateDraft,shareDraft,designateDraft,rotaCoordinators,mergePanel,lifecycleItem,lifecycleItems,lifecycleOf,archivedLine,archivedRotas,restoreRota,exportDialog,buildPrintData,scoreCheckPage,issuesPage,reviewPanel,approvalDialog,staffingDialog,draftImpact,scorePill,scoreWhy,shownScore,scoreDelta,timesOfDay,ruleCataloguePage,mountOrganisationFloors,organisationFloors,readRuleCatalogue,relaxForPerson,promoteAdjustment,simplifyPanel,conversions,conversion,dutyStaffingReviews,allLimits,levelBadge,limitPill,numbersEl,numbersBlock,perWords,whoShort,whereShort,whoWhen,plainLines,exceptionList,exceptionsEditor,ruleDetails,overtimeCapFor,quotaPeriod,lineSessions,orderedLines,catalogueDiffNodes,retireConfirmation,restoreConfirmation,perPersonEditor,spreadFields,departmentSection,displaySection,sessionsSection,historyButton,brandingSection,autoscheduleSection,schedulingGroupsPage,aiProviderPage,integrationsPage,signInConfigPage,notificationPolicyPage,systemDeliveryPage,connectedAgentsPage,probeAdminAgentGrants,recentAgentCallsSection,tagsPage,rotationBoard,recurringSessions,timesOfDayPage,leaveAllowanceSettings,dateSetColumns,dateSetDates,entrySummary,importDateSet,copyDateSet,loadUpcoming,labelBody,routingPage,linkDialog,inviteDialog,onboardingPanel,accessPeopleEmptyState,orderSignInIdentities,signInStatusRank,signInCell,signInDetailsText,signInPersonText,staffImportSection,bulkEditorPage,protectedTimeRule,personProfilePanels,personSections,personTabs,profileSection,profileRow,peopleTimeline,configurationImpact,coverConfirmation,notifyPublishedImpact,openRulesWords,copyNumbers,availabilityFields,setRuleNumber,fairnessPage,insightsStack,nothingPublished,insightsPeriod,setInsightsMonth,workloadEmptyLine,exportDownloadRow,personalCalendarExportRow,wishesPanel,planningOf,requestsPage,timelineAvailable,healthStrip,changePasswordDialog,notificationsPanel,sheetStagedCount,forgetLastBatch,endStalePreview,resetFairness,restoreFairnessViews,restoreRulesViews,restoreRulesScroll,requestsWaiting,refreshRequests,readRulesAhead,accountPages,configCode,consentPages,insightsCode,peopleCode,plannerCode,requestsCode,rulesCode,eventsCode,closuresCode,emailCode,monitorCode,archivedHolds,archivedTaken,restoreRefused,saidWithRestore,supportBar,supportCode,drawnPeople} from './page_code.js';
+import {publishedPaper,nameOnce,ofTeam,timelineItems,notChecked,proofSaid,scheduleLook,rulesLook,workloadAnswer,answerLine,layoutOfView,samePrint,highlightFocus,placeLimit,scheduleEmpty,findsPerson,whomShown,organisationSection,teamLayout,openSession,coverOf,sessionSummary,assignCandidate,inlineFill,removeAssignment,toggleHelp,helpOpen,closeWeekPanel,leaveWeekPanel,stopAsking,queueFill,plannerPanels,resolveQueue,startResolve,plannerSessions,scheduleNav,layered,calendarDays,dayTimeline,scheduleGrid,refreshPeople,bulkImpactDialog,canDropMoveTarget,dropWords,comparePanel,moveAssignmentDialog,scheduleView,patchScheduleView,mountRules,selectTicked,openRotaRules,openRotaRulesFor,hasPendingRulePanel,unpin,pin as pinRules,highlightRule,publishedSession,supervisorFields,changesChip,markChanges,loadChanges,sessionChangesSignature,replaceNext,stagedCoverage,changedSessions,markDiff,openAmendment,viewSettings,fixListPage,fixPanelNodes,fixPills,fixGate,fixRow,fixLevel,reviewItemsOf,reviewedWithRota,outcome,breaksNote,runFacts,resultHead,strictlyCurrent,candidateOptimality,readyWords,scoreTile,tile as statTile,scoreChange as statChange,runFindings,runDid,relaxedApart,draftFindingsThen,borrowedNote,clashCard,isClash,inputsChanged,rechecked,drifted,driftNote,driftChangesAction,nothingApplied,applyNeedsReview,nothingAppliedWords,allocationQualityHeld,allocationQualityMessage,allocationQualityError,allocationReview,adjustForRotaDialog,solverReceipt,solverRationale,outsideGroupLine,placeShortages,otherDiagnostics,keptExisting,nothingWhy,fairShareStopWords,candidateReview,scoreReview,rankedTurnDetails,openReconciliationPanel,openingImpactDialog,closureProposalPanel,checkIssues,checkSection,checkAge,draftConfigPanel,newPrivateDraft,shareDraft,designateDraft,rotaCoordinators,mergePanel,lifecycleItem,lifecycleItems,lifecycleOf,archivedLine,archivedRotas,restoreRota,exportDialog,buildPrintData,scoreCheckPage,issuesPage,reviewPanel,approvalDialog,staffingDialog,draftImpact,scorePill,scoreWhy,shownScore,scoreDelta,timesOfDay,ruleCataloguePage,mountOrganisationFloors,organisationFloors,readRuleCatalogue,relaxForPerson,promoteAdjustment,simplifyPanel,conversions,conversion,dutyStaffingReviews,allLimits,levelBadge,limitPill,numbersEl,numbersBlock,perWords,whoShort,whereShort,whoWhen,plainLines,exceptionList,exceptionsEditor,ruleDetails,overtimeCapFor,quotaPeriod,lineSessions,orderedLines,catalogueDiffNodes,retireConfirmation,restoreConfirmation,perPersonEditor,spreadFields,departmentSection,displaySection,sessionsSection,historyButton,brandingSection,autoscheduleSection,schedulingGroupsPage,aiProviderPage,integrationsPage,signInConfigPage,notificationPolicyPage,systemDeliveryPage,connectedAgentsPage,probeAdminAgentGrants,recentAgentCallsSection,tagsPage,rotationBoard,recurringSessions,timesOfDayPage,leaveAllowanceSettings,dateSetColumns,dateSetDates,entrySummary,importDateSet,copyDateSet,loadUpcoming,labelBody,routingPage,staffImportSection,bulkEditorPage,protectedTimeRule,coverConfirmation,availabilityFields,setRuleNumber,fairnessPage,insightsStack,nothingPublished,insightsPeriod,setInsightsMonth,workloadEmptyLine,exportDownloadRow,personalCalendarExportRow,wishesPanel,planningOf,requestsPage,healthStrip,changePasswordDialog,notificationsPanel,sheetStagedCount,forgetLastBatch,endStalePreview,resetFairness,restoreFairnessViews,restoreRulesViews,restoreRulesScroll,requestsWaiting,refreshRequests,readRulesAhead,accountPages,configCode,consentPages,insightsCode,peopleCode,plannerCode,requestsCode,rulesCode,eventsCode,closuresCode,emailCode,monitorCode,archivedHolds,archivedTaken,restoreRefused,saidWithRestore,supportBar,supportCode,drawnPeople} from './page_code.js';
 import {calendarProtectionPanel,catalogueForm,workspaceForm,draftContextForm,shiftForm,relationshipForm,programmeEligibilityForm,policyForm,exceptionForm,availabilityForm,runBulk,openChange,openStaged,ruleReview,forms,bulkChanges,provideSheet,announcementReceipts,emailPanel,blueprintsPanel} from './openers.js';
 import {blueprintDriftBadge} from './blueprint_drift.js';
 import {lazy,preload,warm} from './lazy.js';
-import {noLimitNote,releasesCode,dimsCode,layoutsCode,yearCode,twoCode,billingCode,aiProviderCode,integrationsCode,signInConfigCode,organisationsCode} from './page_code.js';
+import {noLimitNote,releasesCode,dimsCode,layoutsCode,yearCode,twoCode,billingCode,aiProviderCode,integrationsCode,signInConfigCode,organisationsCode,peoplePage as renderPeoplePage,whichRuleLookup as renderWhichRuleLookup,personDetailsPage,accessPage as renderAccessPage,inboxCode,inboxPage as renderInboxPage} from './page_code.js';
+import type {PeopleHost} from './people_page.js';
+import type {AccessHost} from './access_page.js';
+import type {InboxHost} from './inbox_page.js';
 import {RANKED_OFF,RANKED_TURNS} from './balance_goal.js';
 import {watchJob,watchedJobs,ownChange,serverNow,checkSessionOnReturn,sessionHolds,sessionInDoubt,SIGN_IN_UNCHECKED} from './api.js';
 import {SIGNED_OUT_AT,LEGACY_SIGNED_OUT_AT,SIGNED_OUT_KEYS,SESSION_CHANNELS,stored,store} from './storage_names.js';
@@ -27,7 +30,7 @@ import {dayRange,onSaveDrawn,expectRoom,restackToasts,helpHeading,aOrAn,shownNam
 import {pillList,trackWidths} from './table_menu.js';
 import {teamOrder,teamGroups} from './planner_teams.js';
 import {teamView,teamProblem,rankOn} from './team_view.js';
-import {dateRange,dateValue,lastDayIncluded,lastIncludedDate,setDateValue,shiftMonth,shortRange} from './date_picker.js';
+import {dateRange,dateValue,lastDayIncluded,lastIncludedDate,setDateValue,shiftMonth} from './date_picker.js';
 import {storedSetup,keepSetup,addTimeStep,addTimeRoom,scopeCapability,parseGroup,type RunSetup} from './autoschedule_setup.js';
 import {peopleToSchedule,peoplePopoverKey} from './schedule_group.js';
 import {rememberAccount,forgetDeviceMemory} from './account_memory.js';
@@ -148,16 +151,15 @@ import {unreadCount,DETAILS,freshInboxAlerts,setInboxBaseline,beginInboxRise,tak
 import type {AuthConfig,DraftEditDelta,RuleGroupProblem,UndoEdit} from './generated.js';
 import {segmented} from './dom.js';  // the one segmented choice (UX › controls S6)
 import {autoSameSessions,scoreCheckTitle} from './scoreCheckApi.js';
-import {partExceptionWords,exceptionStage,exceptionBadge,ruleSentence as sentenceOf} from './rule_view.js';
+import {exceptionStage,exceptionBadge,ruleSentence as sentenceOf} from './rule_view.js';
 import {wishTypeSettingsFields} from './wishes.js';
 import {conditionBuilder,operands,conditionsText,conditionsSummary,lineMatches,treeMatches,scopeAsConditions,supervisorConditions,isTyped,typedFields,literalValues,negativeOp,forgetResolved,RULE_FIELDS} from './conditions.js';
 import {diagnosticContext} from './candidate_review.js';
 import type {NotificationRequest,AccountTestClassification,AuthLoginSummary,CalendarFeedChangeInput,CalendarFeedSettingsInput,MonitorEventList,SelectionPreview,SystemStatusFiles,WeeklyRoundReport,ContinuationPreview,ViewProperty,PlannerTotal,LiveChange,LiveScope,WorkspacePart,WorkspacePartPage,SolverExclusionCount,FindingObservationSummary,JobRunContext,PublishedOperationalSummary,PublishedOperationalWarning,PublishedScheduleSource,JobRecovery,FindingCauseGroup,FindingFixHint,RotaSummary,WorkerSummary as GeneratedWorkerSummary,SessionSummary,GenerationOptions,PlannerViewDefinition,PlannerViewSettings,PersonLabel,Condition,Conditions,PersonAmount,RotaCauseSummary,NotificationList,VisibleContact,PrintSettings,ScheduleWindow,DirectoryResponse,DirectoryPerson,RequestListPage,CalendarResponse,TimelineResponse,WorkerSlotUsage} from './generated.js';
 import {describePerson,personLabel,personLink,personRef,labelPart,useLabel,useNames,onPersonOpen,personName,nameText,shortCode,labelFacts,displayName,forgetNames,fullNameOf,groupExportLabel,trainingYearText} from './person_label.js';
-import {personCard,swapInPanel} from './person_card.js';
+import {personCard} from './person_card.js';
 import {showPersonHover} from './person_summary.js';
-import {placedOn} from './dated_facts.js';
-import {CONTACT_KINDS,contactAudience,contactLinks,contactTypeLabel,legacyContactLabel,type ContactTypeLabelSource} from './contacts.js';
+import {CONTACT_KINDS,contactAudience,contactLinks,type ContactTypeLabelSource} from './contacts.js';
 import {type ViewSettingsSpec} from './view_settings.js';
 import {WEB_COMMIT} from './build.js';
 import {RUN_SUPERSEDED,AUDIT_ACTION_CATALOGUE,AUDIT_GROUPS as AUDIT_GROUP_LABELS,SCORE_WEIGHT_LABELS,HONORIFIC_DEFAULTS,NAME_PARTICLE_DEFAULTS,NAME_LABEL_DEFAULTS,PLANNER_COLOUR_LABELS,PLANNER_COLOUR_TAG_LIMIT,PLANNER_PERSON_DISPLAYS,PLANNER_PERSON_DISPLAY_DEFAULT,PLANNER_TEAM_ROWS_DEFAULT,PLANNER_WIDTH_KEYS,AUTO_SCHEDULE_LIMITS,GENERATION_SEARCH_FINISHED_STAGES,APP_VERSION,ROLE_NAMES,INSTALLATION_ADMIN_ROLE,LINE_SETTINGS,ANY_LINE_SETTINGS,ENDED_REASON,RULE_NUMBERS,SCHEDULE_SESSIONS_MAX_DAYS,PRINT_MIN_SCALE_DEFAULT,RECOVERY_CAUSES} from './generated.js';
@@ -178,7 +180,6 @@ import {type CheckHooks,type CheckSource} from './check_issues.js';
 import {tagLabel,tagRefs,tagsFor,tagEditor} from './tags.js';
 import {PAGE_TABS,parseRoute,routeHash,routeRefusal,routeSeen,rememberAddress,ruleNotice,withoutPrototype,writeAddress} from './routes.js';
 import {globalStatusStrip} from './status_strip.js';
-import {grantRefusal,inviteRefusal} from './role_grants.js';
 import type {RoleName} from './dom.js';
 import type {BaselineRefreshPreview,WorkspaceBaselineDependenciesPage} from './generated.js';
 import {readinessRegion,requirementEvidence,currency,notCompared,SHORTFALL_WORDS,SUPERSEDED,type Currency} from './planning_context.js';
@@ -187,7 +188,6 @@ import {forgetChanges,holdsChanges,changeable} from './change_sets.js';
 import {readsRules,maySeeImpact,WHO_EDITS_RULES,ruleInForce,inForcePath,namer,countWords,numbersText,daysText,lineWords,changeList,ruleSettingsOf,safetyRetirement,restoredWords,returnedWords,applies} from './rule_words.js';
 import {adoptPicker,awaitPickerAdoption,forgetRecent,openPicker,type PickerConfig} from './picker.js';
 import {AUTHORIZE_PATH,capturePreauthFromLocation,clearAuthorizeRequest,knownAdminAgentGrants,parseConsentHash,takeAuthorizeRequest} from './agent_link.js';
-import {awayOf} from './rota_availability.js';
 import {menu,menuSource,refreshMenu,opens,formButton,opensForm,type MenuEntry as DomMenuEntry} from './dom.js';  // the shared menu (UX › controls S2b)
 import {popup,underHand} from './dom.js';  // what a button opens (UX › controls S4)
 import {byLabel} from './dom.js';  // the one name order of every list of people
@@ -3046,7 +3046,7 @@ onSaveDrawn(()=>{
 });
 /** The code each page needs beyond this file, loaded with the first visit to it. */
 const pageCode:Record<string,{now:()=>unknown;load:()=>Promise<unknown>;ahead:()=>Promise<unknown>}>={schedule:plannerCode,requests:requestsCode,people:peopleCode,programmes:configCode,insights:insightsCode,rules:rulesCode,
-  configuration:configCode,access:configCode,system:configCode,feedback:feedbackForm};
+  configuration:configCode,access:configCode,system:configCode,inbox:inboxCode,feedback:feedbackForm};
 const onDesk=()=>!phoneLite()&&permits(CAPABILITY.COORDINATOR);
 /** The part of the new Schedule or Rules, where this screen shows it. */
 const lookOf=(id:string,query=new URLSearchParams())=>id==='schedule'&&workbenchOn('schedule',query)?scheduleLook:id==='rules'&&workbenchOn('rules',query)?rulesLook:null;
@@ -3237,7 +3237,7 @@ async function drawPage(live=false,readsBefore?:number,denied?:unknown){
     requests:t=>requestsPage(ctx(),t,{query:routeQuery,setQuery:q=>{if(view!=='requests'||location.hash!==routeSeen)return;
       routeQuery=q;writeAddress(routeHash(view,routeParts,q));},
       showDay:(day,person)=>navigate(routeHash('schedule',['week',day],{person}).slice(1)),onCount:setRequestsBadge}),
-    people:peoplePage,
+    people:t=>renderPeoplePage(t,peopleHost()),
     programmes:t=>programmesPage(t,serial),
     insights:t=>pageTabs(t,{fairness:async t=>{
       void fetchViews('fairness').catch(()=>{/* the page says so */});  // beside the versions, not after them
@@ -3285,12 +3285,12 @@ async function drawPage(live=false,readsBefore?:number,denied?:unknown){
     // One /api/access read serves People & roles, Role history and both tab counts for the visit
     // (a save, the pulse or leaving the page reads it again).
     access:t=>{const data=permits(CAPABILITY.ADMIN,CAPABILITY.ACCESS_SYSTEM_ROLES,CAPABILITY.ACCESS_INSTALLATION_ADMIN)?accessRead||=get<Row>('/api/access').catch(e=>{accessRead=null;throw e;}):null;
-      return pageTabs(t,{people:t=>accessPage(t,data!,'people'),routes:t=>routingPage(ctx(),t,{phone:phoneLite()}),history:t=>accessPage(t,data!,'history'),
+      return pageTabs(t,{people:t=>renderAccessPage(t,data!,'people',accessHost()),routes:t=>routingPage(ctx(),t,{phone:phoneLite()}),history:t=>renderAccessPage(t,data!,'history',accessHost()),
         support:async t=>(await supportCode.load()).supportAccessPage(t,zone(),refresh)},
         data?()=>data.then(a=>({people:a.identities.length,history:a.bindings.length})).catch(()=>({})):undefined);},
     system:t=>pageTabs(t,{imports:dataPage,bulk:async t=>bulkEditorPage(t,ctx()),operations:operationsPage,delivery:t=>systemDeliveryPage(t,dirty=>setLeaveCheck(serial,dirty)),audit:auditPage,feedback:t=>feedbackPage(t,{mine:false,query:routeQuery,triage:may('feedback.triage'),github:may('feedback.export_github')})}),
     console:t=>pageTabs(t,{organisations:async t=>(await organisationsCode.load()).platformOrganisationsPage(t,{zone:zone(),refresh:()=>refresh(),moved:movedSession})}),
-    inbox:inboxPage,
+    inbox:t=>renderInboxPage(t,inboxHost()),
     feedback:t=>feedbackPage(t,{mine:true,query:routeQuery,triage:false,github:false}),
     releases:async t=>{markSeenRelease(me?.latest_release_version);return (await releasesCode.load()).releasesPage(t,{me:me!,zone:zone(),editing:!phoneQuery.matches,readsFeatures:may('feature_flags.read'),refresh,onSeen:v=>markSeenRelease(v)});},
   };
@@ -10118,479 +10118,17 @@ const ruleFamilyFor=(p:Row,people:Map<string,string>)=>`${p.definition.rule.kind
 /** A phone or extension with its dial links; several office extensions stay separate links (never one long number). */
 const dial=(p:Row,field:'work_phone'|'work_extension')=>{const parts=contactLinks(p.contacts as VisibleContact[]|undefined,field,p[field]);
   return parts.length?el('span',{},...parts.map(({value,target},i)=>el('span',{},i?' / ':'',target?el('a',{href:target},value):value))):el('span',{class:'muted'},'—');};
-/** People = the department directory and, for those who manage them, ranks, eligibility and skills: one list whose
- * columns and actions follow the role. Staff read contacts from /api/directory (they have no catalogues). */
-async function peoplePage(target:HTMLElement){
-  // The list's As of day ('' = today), as its shared View holds it: ranks, programmes, clinics and skills are read on
-  // that day, as the server's resolver reads them for Select by condition and Show their… (what you see is what gets selected).
-  // Every catalogue is already in memory, so People never blocks under a page skeleton while saved views load: dataTable
-  // keeps its own toolbar in place (drawn disabled with "Loading saved views…") and updates dated facts in place when
-  // the day changes. On a phone the list is the pinned Where is everyone, with its own state.
-  const full=!peopleDirectory(),manager=permits(CAPABILITY.ADMIN,CAPABILITY.COORDINATOR),cred=permits(CAPABILITY.CREDENTIALER);
-  // People › Timeline (View settings › Layout): planners' lists, once the server has the person timeline. Only roles the
-  // server lets read it (GET /api/timeline: staff and team readers) ask, so a credentialer's People never draws a 403.
-  const timelineOn=full&&(may('schedule.read_team')||permits(CAPABILITY.STAFF))&&await timelineAvailable();
-  const pinned=timelineOn&&phoneLite()?'Where is everyone':undefined,listState=tableStateId('people',pinned);
-  let peopleDay=tableAsOf(listState);
-  const people:Row[]=full?rows('people'):(directoryRows=(await get<DirectoryResponse>('/api/directory')).people as (DirectoryPerson & Row)[]);
-  // One primary action: New person for whoever manages people, Authorise eligibility for a credentialer.
-  // Ranks and skills for one person are row actions (several people: bulk); the programme roster acts on a whole programme, so it stays here.
-  // On a phone People is the read-only Where is everyone: no desktop forms in its head.
-  const desk=!phoneLite();
-  target.append(sectionHead('People','',manager&&desk?formButton('New person',()=>newPerson(),'primary'):null,
-    cred&&!manager&&desk?formButton('Authorise eligibility',()=>relationshipForm(ctx(),'eligibility'),'primary'):null,cred&&desk?formButton('Authorise programme',()=>programmeEligibilityForm(ctx()),'secondary'):null));
-  // Everything a row needs, worked out once per person per As of day: each record list is grouped by person in one pass.
-  const byPerson=(kind:string)=>{const m=new Map<string,Row[]>();for(const r of rows(kind)){const l=m.get(r.person_id);if(l)l.push(r);else m.set(r.person_id,[r]);}return m;};
-  const eligibleOf=byPerson('eligibilities'),grantsOf=byPerson('grants'),ranksOf=byPerson('memberships');
-  const infoFor=(day:string)=>{
-    const on=day||departmentToday(),current=(r:Row)=>!r.withdrawn&&activeOn(r,on),placed=day?placedOn(catalogues,day):null;
-    return new Map(people.map(p=>{
-      // Current rank and programmes are the server's (packages/domain/people.py: the department's local day, the same
-      // dated facts as rules), so Home's "without a rank" count and this column agree.
-      // Another day: the same rule over the dated records (dated_facts.ts), as on a duty's card.
-      const then=placed?.(p),ranks:string[]=then?then.ranks:p.current_category_ids||[];
-      // Department membership on that day (today included): the dated memberships every list role holds, never a
-      // field added to the role-safe people projection. Today is departmentToday(), the server's day for the same
-      // instant (tests/test_client_department_today.py).
-      const member=(ranksOf.get(p.id)||[]).some(current);
-      const programmes:string[]=then?then.programmes:p.current_programme_ids||[];
-      const services=[...new Set((eligibleOf.get(p.id)||[]).filter(current).map(r=>String(r.service_id)))];
-      const skills=(grantsOf.get(p.id)||[]).filter(current).map(r=>String(r.capability_id));
-      // What blocks scheduling (warning) or is missing from the record (neutral): the "Details to review" filter.
-      const gaps:[string,string,Tone|''][]=[];
-      if(full&&p.active!==false&&!ranks.length)gaps.push(['No rank','No current rank or department membership','warn']);
-      if(full&&p.active!==false&&!services.length)gaps.push(['No clinic eligibility','Required before assigning clinical duties','warn']);
-      // A withheld number (employee_number_redacted) is not a missing one.
-      if(full&&p.employee_number_redacted===false&&!p.staff_number)gaps.push(['No employee number','Employee number not provided','']);
-      return [p.id,{ranks,services,skills,programmes,gaps,member}];
-    }));
-  };
-  let info=infoFor(peopleDay);
-  const activeDay=()=>peopleDay||departmentToday();
-  let awayPeople:Set<string>|null=null,awayDay='',awayFailed:unknown=null;
-  let awayLoading:(()=>Promise<void>)|null=null,awayReads=0,awayQueued=false;
-  const supFor=(day:string)=>{
-    if(!full)return (_p:Row)=>false;
-    const on=day||departmentToday();
-    const activeTypes=rows('assignment_types').filter(t=>activeOn(t,on));
-    const supCaps=new Set(activeTypes.map(t=>t.definition?.supervision?.capability_id).filter(Boolean).map(String));
-    const trees:Conditions[]=[];
-    for(const t of activeTypes){
-      const lead=t.definition?.lead;
-      if(lead){const c=scopeAsConditions({capability_ids:lead.capability_ids,category_ids:lead.category_ids,conditions:lead.conditions});if(c)trees.push(c);}
-    }
-    for(const pol of rows('policies').filter(p=>p.status==='active'&&activeOn(p,on))){
-      const r=pol.definition?.rule;if(!r)continue;
-      if(r.kind==='team_lead_requirement'||r.kind==='supervision_limit'){
-        const c=scopeAsConditions(pol.definition.scope);if(c)trees.push(c);
-      }else if(r.kind==='catalogue'&&(r.id==='team_lead'||r.id==='supervision')){
-        for(const line of (r.lines||[]) as Row[]){if(line.who)trees.push(line.who as Conditions);}
-      }
-    }
-    const mentors=new Set(rows('mentorships').filter(m=>activeOn(m,on)).map(m=>String(m.mentor_id)));
-    return (p:Row)=>{
-      if(p.active===false)return false;
-      const facts=of(p);
-      if(facts.skills.some(id=>supCaps.has(id))||mentors.has(p.id))return true;
-      if(!trees.length)return false;
-      const have=(k:string):unknown[]=>k==='person_ids'?[p.id]:k==='category_ids'?facts.ranks:k==='capability_ids'?facts.skills:k==='programme_ids'?facts.programmes:k==='eligible_service_ids'?facts.services:k==='tags'?(p.tags||[]) as string[]:[];
-      return trees.some(t=>holds(t,have));
-    };
-  };
-  let isSup=supFor(peopleDay);
-  const syncDay=()=>{const day=tableAsOf(listState);if(day===peopleDay)return false;peopleDay=day;info=infoFor(day);isSup=supFor(day);awayPeople=null;awayDay='';awayFailed=null;awayLoading=null;return true;};
-  const of=(p:Row)=>{syncDay();return info.get(p.id)!;};
-  const membershipLabel=(p:Row)=>of(p).member?'Current member':'No current membership';
-  // Rows stay one line (pillList): the first chips, then "+N" with the whole list; Wrap this column shows them all.
-  // Chips keep the list's own order (Configuration), the same on every row.
-  const chipsOf=(kind:string,ids:string[],label:MoreNoun,cls='role-chip',shown?:number)=>{const at=new Map(rows(kind).map((r,i)=>[r.id,i]));
-    const unique=[...new Set(ids)].sort((a,b)=>(at.get(a)??1e9)-(at.get(b)??1e9));
-    // A rank in its own tint (C21; the chip names it); skills carry no colour, so they stay neutral; clinics keep their hue.
-    return pillList(unique.map(id=>el('span',{class:`${cls} duty-${kind==='categories'?rankColour(id):kind==='capabilities'?'slate':colourOf(find(kind,id),id)}`,'data-ctip':name(kind,id),...(kind==='categories'?{'data-lg-self':''}:{})},el('span',{class:'chip-text'},bidi(name(kind,id))))),{label,shown});};
-  /** Who works in most clinics reads as a bar and "7/9", and the missing ones are named in its tip; its press lists the
-   *  clinics, and Wrap this column shows them, as "+N" does. Who works in a few reads their names. */
-  const clinicsOf=(ids:string[])=>{
-    const has=new Set(ids),open=rows('services').filter(s=>activeOn(s,activeDay())),missing=open.filter(s=>!has.has(s.id)),held=open.length-missing.length;
-    if(held<4||held<missing.length)return chipsOf('services',ids,['clinic','clinics']);
-    const cell=chipsOf('services',ids,['clinic','clinics'],undefined,0),more=cell.querySelector<HTMLElement>('.pill-more')!,count=`${held}/${open.length}`;
-    const words=`${count} clinics`+(missing.length?`. Missing: ${missing.map(s=>name('services',s.id)).join(', ')}`:''),bar=el('span',{class:'clinic-bar','aria-hidden':'true'},el('span',{}));
-    (bar.firstElementChild as HTMLElement).style.setProperty('width',held/open.length*100+'%');
-    more.classList.add('clinic-share');more.replaceChildren(bar,count);more.setAttribute('aria-label',words);more.dataset.tip=words;return cell;};
-  const none=()=>el('span',{class:'muted'},'—');
-  // A person carries a tag by membership or (older records) by its name: either finds a picked tag.
-  const tagIds=new Map(rows('tags').map(t=>[String(t.name).toLowerCase(),t.id as string]));
-  const tagIdsOf=(p:Row)=>[...new Set([
-    ...((p.tag_ids||[]) as string[]),
-    ...tagsFor(ctx(),'people',p.id).map(t=>t.id as string),
-    ...((p.tags||[]) as string[]).map(t=>tagIds.get(t.toLowerCase())||''),
-  ].filter(Boolean))];
-  const records:Column<Row>[]=!full?[]:[
-    // Rank groups read in the department's rank order (Configuration › Ranks), not A–Z.
-    // A person with two current ranks is grouped once, under the first in that order (groupFirst); Filter matches either.
-    {key:'rank',label:'Current rank',ordered:rows('categories').map(r=>name('categories',r.id)),groupFirst:true,text:p=>of(p).ranks.map(id=>name('categories',id)).join(' '),terms:p=>of(p).ranks.map(id=>name('categories',id)),facet:p=>of(p).ranks.length?of(p).ranks.map(id=>name('categories',id)):['No current rank'],ids:p=>of(p).ranks,
-      cell:p=>of(p).ranks.length?chipsOf('categories',of(p).ranks,['rank','ranks']):badge('No current rank','warn')},  // a scheduling gap (P-25)
-    {key:'services',label:'Clinical eligibility',text:p=>of(p).services.map(id=>name('services',id)).join(' '),terms:p=>of(p).services.map(id=>name('services',id)),facet:p=>of(p).services.length?of(p).services.map(id=>name('services',id)):['No current eligibility'],ids:p=>of(p).services,sort:p=>of(p).services.length,
-      cell:p=>of(p).services.length?clinicsOf(of(p).services):badge('No current eligibility','warn')},
-    // Search reads skills, programmes and tags as related records (a picked one by id), each name on its own.
-    {key:'skills',label:'Skills',text:p=>of(p).skills.map(id=>name('capabilities',id)).join(' '),search:'related',terms:p=>of(p).skills.map(id=>name('capabilities',id)),refs:{kind:'capabilities',ids:p=>of(p).skills},facet:p=>of(p).skills.map(id=>name('capabilities',id)),sort:p=>of(p).skills.length,
-      cell:p=>of(p).skills.length?chipsOf('capabilities',of(p).skills,['skill','skills'],'tag-chip'):none()},
-    {key:'programme',label:'Programme',text:p=>of(p).programmes.map(id=>name('programmes',id)).join(' '),search:'related',terms:p=>of(p).programmes.map(id=>name('programmes',id)),refs:{kind:'programmes',ids:p=>of(p).programmes},facet:p=>of(p).programmes.map(id=>name('programmes',id)),
-      cell:p=>of(p).programmes.length?chipsOf('programmes',of(p).programmes,['programme','programmes'],'tag-chip'):none()},
-    {key:'tags',label:'Tags',text:p=>(p.tags||[]).join(' '),search:'related',terms:p=>(p.tags||[]) as string[],ids:p=>tagIdsOf(p),refs:{kind:'tags',ids:p=>tagIdsOf(p)},facet:p=>(p.tags||[]) as string[],
-      cell:p=>{const names=(p.tags||[]) as string[],named=new Set(names.map(n=>n.toLowerCase())),linked=tagsFor(ctx(),'people',p.id);
-        // A confirmed inline edit can precede refreshed membership metadata; show its names without stale counts.
-        return linked.length&&linked.length===named.size&&linked.every(t=>typeof t.name==='string'&&named.has(t.name.toLowerCase()))?tagRefs(ctx(),'people',p.id,openTag):names.length?pillList(names.map(t=>el('span',{class:'tag-chip','data-ctip':t},el('span',{class:'chip-text'},t))),{label:['tag','tags']}):none();},
-      // The reply carries the person, not the tag lists it moved (members, a new tag): read them, as its pulse no longer does.
-      edit:inlineField('people','tags',{kind:'multi',creatable:true,value:p=>p.tags||[],options:()=>[...new Set(rows('people').flatMap(x=>(x.tags||[]) as string[]))].sort().map(t=>({value:t,label:t})),
-        afterSave:()=>refresh(true,new Set<LiveScope>(['catalogue','people']))})},
-    {key:'code',label:'Short code',field:'short_code',text:p=>shortCode(p),cell:p=>el('span',{class:'mono'},p.short_code||el('span',{class:'muted'},'Automatic')),
-      edit:inlineField('people','short_code',{kind:'text',maxLength:6})},
-  ];
-  // Build optional columns and search terms only from contacts already disclosed to this reader.
-  const allContacts:VisibleContact[]=[];
-  const contactTypes=new Map<string,VisibleContact>();
-  const contactValues=new Map(people.map(p=>{
-    const values=new Map<string,string>();
-    for(const c of (p.contacts||[]) as VisibleContact[]){
-      allContacts.push(c);
-      if(c.legacy_field==='work_phone'||c.legacy_field==='work_extension')continue;
-      contactTypes.set(c.contact_type_id,c);
-      values.set(c.contact_type_id,c.value);
-    }
-    return [p.id,values] as const;
-  }));
-  const configuredContactTypes=rows('contact_types') as ContactTypeLabelSource[];
-  const extraContactNames=new Set([...contactTypes.values()].map(c=>contactTypeLabel(c).toLowerCase()));
-  const rawPhoneLabel=legacyContactLabel('work_phone',allContacts,configuredContactTypes);
-  const phoneLabel=extraContactNames.has(rawPhoneLabel.toLowerCase())?'Work phone':rawPhoneLabel;
-  const rawExtLabel=legacyContactLabel('work_extension',allContacts,configuredContactTypes);
-  const extLabel=extraContactNames.has(rawExtLabel.toLowerCase())?'Work extension':rawExtLabel;
-  const extraContacts:Column<Row>[]=[...contactTypes.values()]
-    .sort((a,b)=>a.sort_order-b.sort_order||a.name.localeCompare(b.name)||a.contact_type_id.localeCompare(b.contact_type_id))
-    .map(c=>{
-      const text=(p:Row)=>contactValues.get(p.id)?.get(c.contact_type_id)||'';
-      return {key:'contact_'+c.contact_type_id,label:contactTypeLabel(c),text,cell:p=>text(p)||none()};
-    });
-  const contact:Column<Row>[]=[
-    // The title shown: the recorded one, else the current rank (display_title; the directory sends it as title).
-    // The recorded title only: the rank is its own column (P-02).
-    {key:'title',label:'Title',text:p=>String(p.title??''),facet:p=>String(p.title??''),cell:p=>p.title||none()},
-    {key:'section',label:'Section',field:'directory_section',text:sectionLabel,facet:sectionLabel,cell:p=>sectionLabel(p)||none()},
-    {key:'phone',label:phoneLabel,field:'work_phone',text:p=>String(p.work_phone||''),cell:p=>dial(p,'work_phone')},
-    {key:'ext',label:extLabel,field:'work_extension',text:p=>String(p.work_extension||''),cell:p=>dial(p,'work_extension')},
-    ...extraContacts,
-  ];
-  // Columns follow the role: contacts for everyone; ranks, eligibility and skills for planners; what a credentialer authorises.
-  const hidden=!full?[]:manager?['title','section','programme','code','status','review']:cred?['title','section','rank','programme','tags','code','status','review']:['title','section','skills','programme','code','status'];  // tags show: their chips open the tag read-only
-  // areasChanged waits a microtask: a rebuilt page draws the last answer while `table` below is still being built.
-  const timeline=timelineOn?peopleTimeline<Row>({open:p=>personDetails(p),areasChanged:()=>queueMicrotask(()=>{if(table.uses('works_in_area'))table.refresh();table.fieldsChanged();}),leaveTypes:()=>rows('leave_types').map(r=>[String(r.id),String(r.name)] as [string,string])}):undefined;
-  // Built-in People presets: each is gated strictly to roles permitted to read its underlying data.
-  const canSeeAway=full&&!!timeline&&may('schedule.read_team');
-  const canSeeAccountInvite=full&&permits(CAPABILITY.ADMIN);
-  // A shared GET may outlive this day. Leave room for one replacement, coalescing further choices until a read ends.
-  const startAway=()=>{
-    if(!awayQueued||awayReads>=2)return;
-    awayQueued=false;void awayLoading?.();
-  };
-  const loadAway=()=>{
-    syncDay();
-    const on=activeDay();
-    if(!canSeeAway||(awayDay===on&&(awayPeople||awayLoading)))return;
-    awayDay=on;awayPeople=null;awayFailed=null;
-    const session=sessionKey(),page=pageReadSignal();
-    // Returning to the same date can join its first GET. Only the latest load owns pagination and the busy state.
-    const current=()=>{
-      if(awayLoading!==read||page.aborted||session!==sessionKey()||!alive(table.root))return false;
-      if(table.presetOn()?.onApply!==loadAway){awayLoading=null;awayDay='';return false;}
-      if(!syncDay()&&on===activeDay())return true;
-      awayLoading=null;table.refresh();return false;
-    };
-    const read=async()=>{
-      if(!current())return;
-      awayReads++;
-      try{
-        const path=`/api/timeline?start=${on}&end=${addDays(on,1)}&layers=&bucket=day&limit=200`,ids=new Set<string>();
-        let url=path;
-        for(;;){
-          const result=await get<TimelineResponse>(url);
-          if(!current())return;
-          for(const p of result.people)if(p.segments?.some(g=>awayOf(g)))ids.add(p.id);
-          if(!result.has_more)break;
-          url=`${path}&offset=${result.offset+result.people.length}`;
-        }
-        awayPeople=ids;
-      }catch(e){if(!current())return;awayFailed=e;}
-      finally{awayReads--;startAway();}
-      awayLoading=null;table.refresh();
-    };
-    awayLoading=read;
-    if(awayQueued)return;
-    awayQueued=true;
-    // Let dataTable finish building its root. Group replacements made before the next paint.
-    if(awayReads)requestAnimationFrame(startAway);else queueMicrotask(startAway);
-  };
-  let linkedPeople:Set<string>|null=null,accessLoading=false,accessFailed:unknown=null;
-  const loadAccountLinks=()=>{
-    if(!canSeeAccountInvite||linkedPeople||accessLoading)return;
-    accessLoading=true;accessFailed=null;
-    void get<{identities:Row[]}>('/api/access').then(r=>{
-      linkedPeople=new Set((r.identities||[]).map(i=>i.person_id).filter(Boolean).map(String));
-      accessLoading=false;if(alive(table.root))table.refresh();
-    },e=>{accessFailed=e;accessLoading=false;if(alive(table.root))table.refresh();});
-  };
-  const isSupervisorOrLead=(p:Row)=>{syncDay();return isSup(p);};
-  const peoplePresets=[
-    ...(timeline?[{label:'Where is everyone',definition:{layout:'timeline' as const,group:'rank',filters:{status:['Active']},
-      timeline:{one_line:true,zoom:'year' as const,bar_label:'short' as const,hidden:['short'],density:'comfortable' as const}}}]:[]),
-    ...(full?[{label:'Active staff by rank',definition:{layout:'table' as const,group:'rank',filters:{status:['Active']}}}]:[]),
-    ...(canSeeAway?[{label:'Currently away',definition:{layout:'table' as const,filters:{status:['Active']}},onApply:loadAway,loading:()=>!!awayLoading,failed:()=>awayFailed?readFailed('who is away',awayFailed,()=>{loadAway();table.refresh();}):null,where:(p:Row)=>{syncDay();if(awayDay!==activeDay())loadAway();return p.active!==false&&!!awayPeople?.has(p.id);}}]:[]),
-    ...(full?[{label:'Supervisors and team leads',definition:{layout:'table' as const,filters:{status:['Active']}},where:isSupervisorOrLead}]:[]),
-    ...(canSeeAccountInvite?[{label:'Needs account invite',definition:{layout:'table' as const,filters:{status:['Active']}},onApply:loadAccountLinks,loading:()=>accessLoading,failed:()=>accessFailed?readFailed('who has an account',accessFailed,()=>{loadAccountLinks();table.refresh();}):null,where:(p:Row)=>p.active!==false&&(linkedPeople?!linkedPeople.has(p.id):false)}]:[]),
-  ];
-  // SW3-D-25: rows are named by the person's name; the name column's text also holds every alias (for search).
-  const table=dataTable<Row>({id:'people',noun:['person','people'],rows:people,rowId:p=>p.id,rowLabel:p=>String(p.display_name||''),...(full?{collection:'people',afterChange:()=>refresh(),asOf:()=>{if(syncDay())queueMicrotask(()=>{if(alive(table.root))table.fieldsChanged();});return false;}}:{}),
-    ...(timeline?{timeline,pinned}:{}),...(peoplePresets.length?{presets:peoplePresets}:{}),
-    searchLabel:'Search people',searchKey:compactSearch,searchPlaceholder:full?'Name, code, rank or tag':'Name, title, phone or extension',
-    empty:manager?['No people yet','Add people, then give them a rank and clinical eligibility so they can be scheduled.']:['No people yet','Contacts appear here once people are added.'],
-    columns:[
-      {key:'name',label:'Person',text:p=>[p.display_name,...(p.aliases||[]),full?shortCode(p):'',...(p.tags||[])].join(' '),terms:p=>[p.display_name,...(p.aliases||[]),full?shortCode(p):''],sort:p=>String(p.display_name),
-        cell:p=>el('div',{class:'person-cell'},el('div',{},full?el('span',{class:`code-chip duty-${colourOf(p)}`,'aria-label':'Short code '+shortCode(p)},shortCode(p)):null,el('strong',{},nameText(p.id,String(p.display_name)))),p.active===false?el('div',{class:'tag-row'},statusBadge('inactive','Inactive')):null)},
-      ...records,
-      // Works in: the areas worked over the line's window (the main one first); Group puts a person under the main one.
-      ...(timeline?[{key:'works_in_area',label:'Works in',groupFirst:true,text:(p:Row)=>timeline.worksIn(p.id).join(' '),terms:(p:Row)=>timeline.worksIn(p.id),facet:(p:Row)=>timeline.worksIn(p.id),
-        cell:(p:Row)=>{const a=timeline.worksIn(p.id);return a.length?pillList(a.map(x=>el('span',{class:'tag-chip','data-ctip':x},el('span',{class:'chip-text'},x))),{label:['area','areas']}):none();}}]:[]),
-      ...contact,
-      ...(full?[{key:'membership',label:'Department membership',hidden:true,text:membershipLabel,facet:membershipLabel,cell:membershipLabel}]:[]),
-      ...(!full?[]:[{key:'status',label:'Status',field:'active',options:['Active','Inactive'],text:(p:Row)=>p.active===false?'Inactive':'Active',facet:(p:Row)=>p.active===false?'Inactive':'Active',
-        cell:(p:Row)=>p.active===false?statusBadge('inactive','Inactive'):statusBadge('active','Active'),  // the one status palette (P-21)
-        edit:inlineField('people','active',{kind:'toggle',value:p=>(p.configured_active??p.active)!==false})}]),
-      // Details to review is for the people who can fix them (editors; credentialers for clinic eligibility).
-      ...(manager||cred?[{key:'review',label:'Details to review',options:['Needs attention','Complete'],facet:(p:Row)=>of(p).gaps.length?'Needs attention':'Complete',sort:(p:Row)=>of(p).gaps.length,
-        cell:(p:Row)=>of(p).gaps.length?pillList(of(p).gaps.map(([text,tip,tone])=>{const b=badge(text,tone);b.setAttribute('data-tip',tip);return b;}),{label:['detail to review','details to review']}):el('span',{class:'muted'},'Complete')}]:[]),
-      {key:'order',label:'Directory order',hidden:true,cell:()=>null,sort:p=>Number(p.directory_order??1000)},
-    ],
-    // Active people by default (leavers stay one filter away); the directory keeps its own order.
-    defaults:{hidden:[...hidden,...extraContacts.map(c=>c.key),...(timeline?['works_in_area']:[])],...(full?{filters:{status:['Active']}}:{sort:['order','asc']})},
-    bulk:permits(CAPABILITY.ADMIN,CAPABILITY.COORDINATOR,CAPABILITY.CREDENTIALER)?ids=>peopleBulkActions(ids):undefined,
-    // The row opens the person's side panel; one visible button per row.
-    onOpen:(p,position)=>personDetails(p,position),
-    // One person editor: the side panel reviewed; its sections open the forms.
-    // The keyboard's way to the row's person: focus shows their card, as the name does under the pointer.
-    rowButtons:p=>manager?[describePerson(button('Open',()=>personDetails(p),'secondary small',{'aria-label':'Open '+p.display_name}),p.id,fullNameOf(p),true)]:[],
-    // QA-043b: the row (and its Open button) opens the panel, so the ⋯ menu offers where to go in it (the panel's own
-    // sections for this reader, personSections) and what this reader may do, by the contract's permissions.
-    rowActions:p=>{if(!full)return [];
-      const open=personSections(ctx(),p,holdsLists(catalogues)&&canLookupRules()).map(([key,label,icon])=>({label,icon,run:():void=>personDetails(p,table.position(p.id),key)}));
-      const acts=[...(may('availability.record')?[{label:'Record leave',icon:'leave' as const,form:true,run:()=>availabilityForm(ctx(),false,{person_id:p.id})}]:[]),
-        ...(may('membership.create')?[{label:'Add rank',icon:'people' as const,form:true,run:()=>relationshipForm(ctx(),'membership',p)}]:[]),
-        ...(may('eligibility.create')?[{label:'Authorise eligibility',icon:'shield' as const,form:true,run:()=>relationshipForm(ctx(),'eligibility',p)}]:[]),
-        ...(may('grant.create')?[{label:'Grant skill',icon:'check' as const,form:true,run:()=>relationshipForm(ctx(),'grant',p)}]:[]),
-        ...(may('rule.propose')?[{label:'Add a rule for this person',icon:'rules' as const,form:true,run:()=>policyForm(ctx(),'',{person_id:p.id,title:p.display_name+' · '})}]:[])];
-      return [...(open.length?[{group:'Open',items:open}]:[]),...(open.length&&acts.length?['separator' as const]:[]),...acts];},
-    });
-  target.append(el('section',{class:'panel'},table.root));
-  // Resolve links only within this account's projection. A stale link must not open a different matching name.
-  const open=routeQuery.get('open'),person=open?people.find(p=>p.id===open):undefined;
-  // DL-027: a shared link to someone this reader is not shown lands on the list with a note true either way, never
-  // a blank or another person. (A link to someone since removed reads the same: the projection cannot tell them apart.)
-  if(open&&!person)target.prepend(note(TERMS.personUnavailable,'info'));
-  if(person&&personPanel?.id!==person.id)personDetails(person,table.position(person.id),routeQuery.get('tab')||'overview');  // "N of M" with ↑ ↓ (P-09)
-  else if(!open&&personPanel&&document.querySelector('.dock-panel.person-panel'))dockLeave();  // Back from #people?open=: the card closes (asking first if it holds changes)
-  else personPanel?.redraw();
-}
-const exceptionDays=(r:Row)=>shortRange(r.exception.starts_on,lastIncludedDate(r.exception.ends_on));
-/** Which rules apply to one person on a day (Rules › Which rule applies?, and the person's side panel). */
-function whichRuleLookup(personId='',pickPerson=true):HTMLElement{
-  const who=select('Person',peopleChoices(ctx()),personId),day=field('Day','date',departmentToday(),{required:true});
-  const out=el('div',{'aria-live':'polite'});
-  let request=0;
-  const run=async()=>{
-    const current=++request;
-    const on=dateValue(day.input);
-    if(!who.input.value||!on){out.replaceChildren();return;}
-    out.replaceChildren(working('Finding applicable rules…'));
-    try{
-      const result=await get<{rules:Row[];incomplete?:Row[]}>(`/api/policies/applies?person_id=${encodeURIComponent(who.input.value)}&day=${on}&partial=true`);
-      if(current!==request||!out.isConnected)return;
-      // Rules that ask the same thing for the same reason read as one row with a count (a department can have hundreds).
-      const same=new Map<string,{names:string[];r:Row}>();
-      for(const r of result.rules){const k=String(JSON.stringify([r.applies,ruleSentence(r.rule,r),r.why,r.exception?.id]));const g=same.get(k);if(g)g.names.push(String(r.name));else same.set(k,{names:[String(r.name)],r});}
-      const applying=result.rules.filter(r=>r.applies).length,excepted=result.rules.filter(r=>r.exception?.whole).length,open=openRulesWords((result.incomplete||[]).map(r=>String(r.name)));
-      // Never a line silently missing: rules with too many kinds of session to try are named above what was found.
-      const partial=open?el('p',{class:'notice warning',role:'note'},open):'';
-      // One row per rule (P-06): its name and sentence, the numbers, a badge only when a more specific line replaces it.
-      out.replaceChildren(partial,...(result.rules.length?[el('p',{class:'muted'},`${plural(applying,'rule applies','rules apply')}${result.rules.length>applying?` · ${result.rules.length-applying} replaced`:''}${excepted?` · ${excepted} with an approved exception`:''}.`),
-        el('ul',{class:'ph-rows which-rule-rows'},...[...same.values()].map(({names,r})=>profileRow(el('span',{},el('strong',{},names[0]+(names.length>1?' '+moreWords(names.length-1):'')),' · ',ruleSentence(r.rule,r)),
-          // An exception of the whole period the rule counts lifts it: no number stands beside it as theirs. A shorter one does not.
-          String(r.why||'')+(r.exception&&!r.exception.whole?`. ${partExceptionWords(exceptionDays(r))}`:''),
-          r.exception?.whole?exceptionDays(r):copyNumbers(r.rule,String(r.severity)),
-          r.exception?badge(r.exception.whole?'Approved exception':'Exception for part','info'):r.applies?'':badge('Replaced','neutral'))))]:partial?[]:[empty('No rules apply','No active department rule matches this person on this day.',null,'rules')]),
-        // The session decides the rest (its clinic, duty type, hours): the Schedule shows that day's sessions, and each one's Why.
-        el('p',{},button('See on the Schedule',()=>{const id=who.input.value,on=dateValue(day.input);(out.closest('dialog') as HTMLDialogElement|null)?.close();
-          navigate(`schedule/week/${on}?person=${encodeURIComponent(id)}`);},'',{class:'link-button'})));
-    }catch(error){if(current===request&&out.isConnected&&!sessionChanged(error)){out.replaceChildren(readFailed('the rules',error,run));}}
-  };
-  who.input.addEventListener('change',()=>void run());day.input.addEventListener('change',()=>void run());
-  // A lookup: choosing a person or a day is not an unsaved change (the dialog closes without asking).
-  who.wrap.dataset.lookup='';day.wrap.dataset.lookup='';
-  void run();
-  return el('div',{class:'which-rule'},el('div',{class:'form-grid'},pickPerson?who.wrap:null,day.wrap),out);
-}
-/** A person's side panel (People row, a person link anywhere): one hub with the tabs this role may read — Overview
- *  (contact, rank, clinics, skills, programmes; admins also roles), Schedule, Workload & fairness, Leave & requests, Rules,
- *  History and Access (person_profile.ts decides which). Forms
- *  opened from it stack on top; their save redraws the panel in place (same tab). Escape closes it and focus returns. */
-/** New person, then their panel opens on them: rank, clinics and skills are added there with their own dates and
- *  approvals (nothing is granted here, and a rank is needed only where a duty or rule asks for one). */
-function newPerson(){
-  const before=new Set(rows('people').map(p=>p.id));
-  catalogueForm(ctx(),'people',undefined,undefined,{note:'',run:()=>{const made=rows('people').find(p=>!before.has(p.id));if(made)personDetails(made);}});
+function peopleHost():PeopleHost{
+  return {ctx,catalogues:()=>catalogues,rows,find,name,permits,may,zone,phoneLite,peopleDirectory,canLookupRules,
+    catalogueEditable,rowEditable,view:()=>view,routeParts:()=>routeParts,routeQuery:()=>routeQuery,
+    directoryRows:()=>directoryRows,setDirectoryRows:r=>{directoryRows=r;},
+    personPanel:()=>personPanel,setPersonPanel:panel=>{personPanel=panel;},
+    dial,sectionLabel,openTag,inlineField,peopleBulkActions,exceptionsTable,auditFeed,
+    loadDetailsRecords:()=>detailsRecords.load(),refresh,navigate};
 }
 function personDetails(person:Row,position?:PanelPosition,tab='overview'){
   if(!peopleCode.now()){void peopleCode.later(()=>personDetails(person,position,tab));return;}
-  const today=departmentToday();
-  const stateOf=(r:Row)=>r.revoked?'Revoked':r.ends_on&&r.ends_on<=today?'Ended':r.starts_on>today?'Upcoming':'Current';
-  const tone:Record<string,Tone|''>={Upcoming:'info',Ended:'',Revoked:'neutral'};
-  const order=['Current','Upcoming','Ended','Revoked'];
-  const span=(r:Row)=>dateUnits([formatDate(r.starts_on),'– '+(r.ends_on?formatDate(lastIncludedDate(r.ends_on)):'no end')]);
-  /** One kind of dated record (rank, clinic, skill, programme): current first, then upcoming, then the history. */
-  const records=(p:Row,source:Catalogues,title:string,kind:string,key:string,target:string,can:boolean,add:HTMLElement|null)=>{
-    const named=(id:string)=>labelOf(source[target]?.find(r=>r.id===id));
-    const entries=(source[kind]||[]).filter(r=>r.person_id===p.id).sort((a,b)=>order.indexOf(stateOf(a))-order.indexOf(stateOf(b))||String(b.starts_on).localeCompare(String(a.starts_on)));
-    if(!entries.length&&!add)return null;
-    const impactNotice=(message:string,result?:Impacts)=>notifyPublishedImpact(message,result,kind==='grants'?'grant':'eligibility',zone());
-    const verb=kind==='grants'?'Revoke':'End',live=(r:Row)=>['Current','Upcoming'].includes(stateOf(r));
-    const end=(r:Row)=>can&&kind!=='programme_memberships'&&live(r)?formButton(verb,()=>formDialog(`${verb} ${named(r[key])}`,kind==='grants'?'The skill is revoked immediately.':'',form=>{
-      const day=field('Last day','date',r.starts_on>today?String(r.starts_on):today,{required:true,min:r.starts_on}),reason=area('Reason','');
-      reason.input.required=true;reason.input.minLength=3;reason.input.maxLength=500;form.append(day.wrap,reason.wrap);
-      let result:Impacts|undefined;
-      const save=configurationImpact(form,()=>({kind:kind==='memberships'?'membership.end':kind==='eligibilities'?'eligibility.end':'grant.revoke',
-        payload:{ends_on:dateValue(day.input)?addDays(dateValue(day.input),1):null,reason:reason.input.value.trim()},target_id:r.id,expected_revision:r.revision}),
-        {cover:true,onSaved:reply=>{result=reply;}});
-      // Said before the refresh is awaited: a slow read must not let the shared fallback claim this save's Undo (dom.ts notify).
-      return async()=>{await save();
-        impactNotice(`${named(r[key])} ${kind==='grants'?'revoked':'ends '+formatDate(dateValue(day.input))}.`,result);await refresh();};},verb),
-      'ghost small',{'aria-label':`${verb} ${named(r[key])}`}):'';
-    // DL-071: Extend is folded into Change dates (a later or empty last day), one path for a clinic's dates.
-    // SW3-D-06: a rank, clinic or programme that has not started yet (added by mistake) is withdrawn, keeping its history (maintenance).
-    const withdrawAction=collectionAction(kind,'withdraw');
-    const editProgramme=kind==='programme_memberships'&&can?rowEditable(kind):null;
-    const withdrawable=(r:Row)=>can&&!!withdrawAction&&stateOf(r)==='Upcoming'&&(!editProgramme||editProgramme(r));
-    const withdraw=(r:Row)=>{const action=withdrawAction!,confirm=commandConfirmation(action);
-      return coverConfirmation(`Withdraw ${named(r[key])}?`,
-        kind==='memberships'?'The rank will no longer apply. Published duties stay in place.':"It won't apply. Published rotas keep it.",
-        action.label||'Withdraw',
-        reason=>({kind:action.kind,payload:{reason},target_id:r.id,expected_revision:r.revision}),
-        async result=>{impactNotice(`${named(r[key])} withdrawn.`,result);await refresh();},confirm);};
-    // A skill can be limited to one clinic; the clinic is part of what it says.
-    const scope=(r:Row)=>kind==='programme_memberships'?trainingYearText(r)
-      :kind==='grants'?(r.service_id?labelOf(source.services?.find(s=>s.id===r.service_id)):'All clinics'):'';
-    // Change dates (M1): the start and last day, by the same command and roles the Bulk editor uses (its update_dates).
-    const datesCommand=['memberships','eligibilities','grants'].includes(kind)?`${kind==='memberships'?'membership':kind==='eligibilities'?'eligibility':'grant'}.update_dates`:'';
-    const changeable=(r:Row)=>!!datesCommand&&permits(...(editRoles(kind)||[]))&&!r.revoked;
-    const dates=(r:Row)=>formDialog(`Change dates · ${named(r[key])}`,'',form=>{
-      const first=field('First day','date',String(r.starts_on),{required:true}),last=field('Last day (included, optional)','date',String(r.ends_on||''));
-      lastDayIncluded(last.input);  // dateValue() stays the stored end
-      const reason=area('Reason','');reason.input.required=true;reason.input.minLength=3;reason.input.maxLength=500;reason.wrap.classList.add('span-2');
-      form.append(dateRange('Dates',first,last),reason.wrap);
-      let result:Impacts|undefined;
-      const change=()=>({kind:datesCommand,target_id:r.id,expected_revision:r.revision,payload:{
-        ...(dateValue(first.input)!==r.starts_on?{starts_on:dateValue(first.input)}:{}),
-        ...((dateValue(last.input)||null)!==(r.ends_on||null)?{ends_on:dateValue(last.input)||null}:{}),reason:reason.input.value.trim()}});
-      const save=configurationImpact(form,change,
-        {cover:true,onSaved:reply=>{result=reply;}});
-      // Shortening asks again unless the current clinic preview found no published cover loss.
-      let clearPreview='';
-      form.addEventListener('impact-calculated',event=>{
-        const {noPublishedCoverLoss}=(event as CustomEvent<{noPublishedCoverLoss:boolean}>).detail;
-        clearPreview=noPublishedCoverLoss?JSON.stringify(change()):'';
-      });
-      const shortens=()=>dateValue(first.input)>String(r.starts_on)||!!dateValue(last.input)&&(!r.ends_on||dateValue(last.input)<String(r.ends_on));
-      queueMicrotask(()=>{const s=form.closest('dialog')?.querySelector<HTMLButtonElement>('button[type=submit]');
-        if(s)armed(s,'Confirm?',()=>shortens()&&(kind!=='eligibilities'||clearPreview!==JSON.stringify(change())));});
-      return async()=>{if(Object.keys(change().payload).length===1)throw new Error('Nothing changed.');
-        await save();
-        impactNotice(`${named(r[key])} dates changed.`,result);await refresh();};},'Save');
-    // DL-071: one visible action per row (End / Revoke); Change dates and Withdraw wait in the row's ⋯ menu.
-    const more=(r:Row)=>{const what=named(r[key]),items=[...(changeable(r)?[{label:'Change dates',icon:'edit' as const,run:()=>dates(r)}]:[]),
-      ...(editProgramme?.(r)?[{label:'Edit programme membership',icon:'edit' as const,run:()=>catalogueForm(ctx(),kind,r)}]:[]),
-      ...(withdrawable(r)?[{label:'Withdraw',icon:'close' as const,run:()=>withdraw(r)}]:[])];
-      if(!items.length)return '';
-      const b:HTMLButtonElement=opens(iconButton('More for '+what,'dots',()=>menu(b,'More for '+what,items),{class:'bare','data-tip':'More'}),'menu');return b;};
-    const row=(r:Row)=>profileRow(named(r[key]),scope(r),span(r),stateOf(r)==='Current'?'':badge(stateOf(r),tone[stateOf(r)]),end(r),more(r));
-    // SW3-D-14: ended and revoked records wait behind "Show ended (N)": what holds now comes first, never under 20 ended.
-    const now=entries.filter(live),past=entries.filter(r=>!live(r));
-    const pastList=el('ul',{class:'ph-rows ph-past'},...past.map(row));pastList.hidden=true;
-    const toggle:HTMLButtonElement|null=past.length?button(`Show ended (${past.length})`,()=>{pastList.hidden=!pastList.hidden;
-      toggle!.textContent=pastList.hidden?`Show ended (${past.length})`:'Hide ended';toggle!.setAttribute('aria-expanded',String(!pastList.hidden));},'link-button',{'aria-expanded':'false'}):null;
-    return profileSection(title,add,...(now.length?[el('ul',{class:'ph-rows'},...now.map(row))]:[emptyLine(past.length?'None now':'None')]),...(toggle?[toggle,pastList]:[]));
-  };
-  const sub=(p:Row)=>[p.title,sectionLabel(p)].filter(Boolean).join(' · ');
-  let held:HTMLElement|null=null;  // the open card, moved into the redrawn panel: it follows its own answer (person_card.ts)
-  const parts=(p:Row):ProfileParts=>({
-    contact:()=>{
-      // The card (person_card.ts): everything the server permits this reader, tags included.
-      const card=held||personCard(ctx(),p,{tab:k=>panelTab?.(k),
-        leave:may('availability.record')?()=>availabilityForm(ctx(),false,{person_id:p.id}):undefined});
-      if(peopleDirectory())return card;
-      const facts:[string,Child][]=[];
-      for(const [label,value,shown] of [['Employee number',p.staff_number,p.staff_number],['Short code',true,shortCode(p)]] as [string,unknown,Child][])
-        if(value)facts.push([label,shown]);
-      // Details (P-01): the person's one Edit sits with what it edits (code, tags, directory).
-      return el('div',{class:'ph'},card,profileSection('Details',permits(CAPABILITY.ADMIN,CAPABILITY.COORDINATOR)?formButton('Edit',()=>catalogueForm(ctx(),'people',p),'ghost small',{'aria-label':'Edit '+fullNameOf(p)}):null,ruleFacts(facts)));
-    },
-    records:(source,readOnly)=>{
-      const can=(...roles:string[])=>!readOnly&&permits(...roles),add=(label:string,run:()=>void,ok:boolean,name=label)=>ok?formButton(label,run,'ghost small',{'aria-label':name}):null;
-      const clinical=[records(p,source,'Clinics','eligibilities','service_id','services',can(CAPABILITY.CREDENTIALER),add('Authorise',()=>relationshipForm(ctx(),'eligibility',p),can(CAPABILITY.CREDENTIALER),'Authorise eligibility')),
-        records(p,source,'Skills','grants','capability_id','capabilities',can(CAPABILITY.CREDENTIALER),add('Grant',()=>relationshipForm(ctx(),'grant',p),can(CAPABILITY.CREDENTIALER),'Grant skill'))];
-      const rank=[records(p,source,'Rank','memberships','category_id','categories',can(CAPABILITY.ADMIN,CAPABILITY.COORDINATOR),add('Add rank',()=>relationshipForm(ctx(),'membership',p),can(CAPABILITY.ADMIN,CAPABILITY.COORDINATOR))),
-        records(p,source,'Programmes','programme_memberships','programme_id','programmes',!readOnly&&catalogueEditable('programme_memberships'),null)];
-      // A credentialer's own work comes first for them.
-      // Sign-ins and roles are on the Access tab.
-      return (permits(CAPABILITY.CREDENTIALER)&&!permits(CAPABILITY.ADMIN,CAPABILITY.COORDINATOR)?[...clinical,...rank]:[...rank,...clinical]).filter(Boolean) as Node[];
-    },
-    rules:!peopleDirectory()&&canLookupRules()?()=>{
-      const own=rows('exceptions').some(r=>r.person_id===p.id);
-      return el('div',{class:'ph'},whichRuleLookup(p.id,false),own?profileSection('Exceptions','',exceptionsTable(refresh,p.id)):'');
-    }:undefined,
-    team:async(t,current)=>{
-      const records=await detailsRecords.load();
-      if(current())t.append(records.personTeam(p.id));
-    },
-    feed:events=>auditFeed(events,{details:openAuditDetail}),
-  });
-  let shown=tab,panelTab:((key:string)=>void)|null=null;
-  const body=(p:Row)=>{const list=personProfilePanels(ctx(),p,parts(p));if(!list.some(x=>x[0]===shown))shown=list[0][0];
-    // Only Overview (a colleague's contact details): no tab strip.
-    return list.length>1?personTabs('About '+fullNameOf(p),list,shown,k=>{shown=k;
-      // A link may open a tab (?tab=facts&fact=…); choosing another tab drops that link from the address.
-      if(view==='people'&&routeQuery.has('tab')&&routeQuery.get('tab')!==k){routeQuery.delete('tab');routeQuery.delete('fact');writeAddress(routeHash(view,routeParts,routeQuery));}}):list[0][2]();};
-  dockPanel({key:'person',className:'person-panel',title:fullNameOf(person),sub:sub(person),position,mark:rowMark(person.id),width:640,
-    onClose:leaving=>{if(personPanel?.id===person.id)personPanel=null;if(!leaving&&view==='people'&&routeQuery.get('open')===person.id){routeQuery.delete('open');routeQuery.delete('tab');routeQuery.delete('fact');writeAddress(routeHash(view,routeParts,routeQuery));}},
-    build:({panel:aside,body:root,close,setHead})=>{
-      // DL-027: a card opened over the list is its own history entry, so Back closes it (and stays on People); moving
-      // to another person (↑ ↓) or arriving by its address replaces it.
-      if(view==='people'){const had=routeQuery.get('open');routeQuery.set('open',person.id);
-        writeAddress(routeHash(view,routeParts,routeQuery),{push:!had});}
-      // Another tab, chosen from inside a tab (the card's Rules): the tab strip's own button, so it behaves as a click.
-      panelTab=key=>root.querySelector<HTMLElement>(`[role=tab][id$="-${key}-tab"]`)?.click();
-      root.append(body(person));
-      personPanel={id:person.id,redraw:()=>{
-        // Opened from a page without the people list (Home, the Schedule): the person it opened on stays.
-        const list=peopleDirectory()?directoryRows:rows('people'),p=list?.find(x=>x.id===person.id)||(list&&view==='people'?undefined:person);if(!p||!aside.isConnected){close();return;}
-        // Another page's redraw: only its lists of records follow, and only when they say something new.
-        const card=root.querySelector<HTMLElement>('.pc'),lists=(n:Element)=>[...n.querySelectorAll('.ph-section')].map(x=>x.textContent).join('|');
-        if(view!=='people'&&(shown!=='overview'||!card||!holdsLists(catalogues)))return;
-        const place=el('div');held=card&&shown==='overview'?place:null;const next=body(p) as HTMLElement;held=null;
-        // The card is moved, not drawn again: the browser takes the focus from a control that moves, so it is given back.
-        const on=document.activeElement as HTMLElement|null,back=on&&card?.contains(on)?()=>focusQuietly(on):()=>{};
-        if(view!=='people'){if(lists(next)===lists(root))return;const at=root.scrollTop;swapInPanel(root,()=>{place.replaceWith(card!);root.replaceChildren(next);back();});root.scrollTop=at;setHead(fullNameOf(p),sub(p));return;}
-        if(card)place.replaceWith(card);
-        const inside=root.contains(document.activeElement);root.replaceChildren(next);back();setHead(fullNameOf(p),sub(p));
-        // The control that opened a form may be gone: focus lost with it goes to the open tab rather than the page.
-        requestAnimationFrame(()=>{const lost=!document.activeElement||document.activeElement===document.body;if(aside.isConnected&&(inside||lost)&&!root.contains(document.activeElement))(root.querySelector<HTMLElement>('[role=tab][aria-selected=true]')||root.querySelector<HTMLElement>('a,button'))?.focus();});
-      }};
-    }});
+  personDetailsPage(peopleHost(),person,position,tab);
 }
 /** Programmes: the rotation board first (trainees on a timeline), then the training records it is built from. A trainee
  *  without a planning role sees only their own board (My training). What blocks duties is in the page's help (?). */
@@ -11473,7 +11011,7 @@ async function groupRulesDialog(focus:string[]=[]){
  *  conditions, or another rule that replaces it for them). */
 function whichRuleDialog(personId=''){
   if(!peopleCode.now()){void peopleCode.later(()=>whichRuleDialog(personId));return;}
-  showDialog('Which rule applies?','Every active department rule that applies to a person on a day, the number they get and why.',body=>body.append(whichRuleLookup(personId)));
+  showDialog('Which rule applies?','Every active department rule that applies to a person on a day, the number they get and why.',body=>body.append(renderWhichRuleLookup(peopleHost(),personId)));
 }
 /** A rule's reach on the planner: opens the planner with everything the rule applies to highlighted. */
 function showOnPlanner(family:Row[],labelled=false){
@@ -14390,298 +13928,16 @@ const inboxSearchQuery=()=>{const q=tableSearch('inbox').trim(),so=searchParam(t
 const inboxPath=(offset=0,unread=inboxUnreadOnly(),limit?:number)=>{const q=tableSearch('inbox').trim(),so=searchParam(tableSearchOptions('inbox'));
   const query=String(new URLSearchParams({...(unread?{unread:'true'}:{}),...(q?{search:q}:{}),...(so?{search_options:so}:{}),...(offset?{offset:String(offset)}:{}),...(limit?{limit:String(limit)}:{})}));
   return '/api/notifications'+(query?'?'+query:'');};
-const inboxRead=newest((path:string)=>get<NotificationList>(path));
-async function inboxPage(target:HTMLElement){
-  const initialFilters=tableFilters('inbox'),wantDefaultUnread=inboxDefaulted!==me!.identity_id;
-  const startUnread=wantDefaultUnread?seenUnread!==0:inboxUnreadOnly(initialFilters);
-  let readPath=inboxPath(0,startUnread);
-  let page=inboxPending&&inboxPendingPath===readPath?inboxPending:await get<NotificationList>(readPath,{fresh:true});  // opened: asks the server, never what was kept
-  inboxPending=null;inboxPendingPath='';
-  let unread=page.unread_total??0;
-  const {read,...rest}=initialFilters;
-  const countCache=new Map<string,number>(),pendingCounts=new Set<string>();
-  const rememberTotals=(unreadOnly:boolean,r:NotificationList,q=inboxSearchQuery())=>{
-    countCache.set(unreadOnly+':'+q,r.total??r.notifications.length);
-    if(!q)countCache.set('true:',r.unread_total??0);};
-  rememberTotals(startUnread,page);
-  // Opens on what is unread (once per account); with nothing unread, an Unread-only filter would hide everything.
-  if(!unread){
-    if(read?.join()==='Unread')openFiltered('inbox',rest,tableSearch('inbox'));
-    if(startUnread){readPath=inboxPath(0,false);page=await get<NotificationList>(readPath);unread=page.unread_total??0;rememberTotals(false,page);}
-  }else if(wantDefaultUnread){
-    openFiltered('inbox',{...rest,read:['Unread']},tableSearch('inbox'));
-    if(!startUnread){readPath=inboxPath(0,true);page=await get<NotificationList>(readPath);unread=page.unread_total??0;rememberTotals(true,page);}
-  }
-  inboxDefaulted=me!.identity_id;
-  // The first stream pulse can arrive after this fresh read. Compare it with the list we just opened.
-  inboxPulseKey={activity:seenActivity,unread};
-  // `totals`: the server's counts for the latest read (maintenance); `messages`: every page read so far.
-  const messages:Row[]=[...page.notifications];let totals=page;
-  let firstSize=page.limit??page.notifications.length;inboxSnapshot=inboxSig(page);
-  // Announcements are written here too: to everyone, or to roles, ranks, clinics, programmes, tags, skills or named people.
-  target.append(sectionHead('Inbox','',permits(CAPABILITY.ADMIN,CAPABILITY.COORDINATOR)?withIcon(formButton('New announcement',()=>catalogueForm(ctx(),'department_content'),'primary'),'plus'):null,
-    unread?(phoneQuery.matches?(label:string,name:IconName,run:()=>unknown)=>iconButton(label,name,run,{once:true}):(label:string,_:IconName,run:()=>unknown)=>button(label,run,'secondary'))('Mark all as read','check',async()=>{await ackAll();await refresh();notify('All notifications marked as read.');}):null));
-  const today=departmentToday(),yesterday=toLocal(new Date(Date.now()-864e5).toISOString(),zone()).slice(0,10);
-  const day=(n:Row)=>{const d=toLocal(n.created_at,zone()).slice(0,10);return d===today?'Today':d===yesterday?'Yesterday':formatDate(d,zone());};
-  // maintenance/maintenance: the list says how many of the server's total it shows, and reads the next page on request.
-  const more=el('div',{class:'dt-pager inbox-more'});
-  const sayMore=()=>renderMorePager(more,{show:!!totals.has_more,
-    status:`Showing ${messages.length.toLocaleString('en-GB')} of ${(totals.total??messages.length).toLocaleString('en-GB')} notifications.`,
-    label:'Show more',onMore:()=>void loadMore(),buttonClass:'ghost small'});
-  sayMore();
-  let loadedPath=readPath,requestedPath=readPath,reading=0,latestRead=0,loadingMore=false;
-  let inflight:Promise<unknown>|null=null;
-  const loadMore=async()=>{if(loadingMore||reading||loadedPath!==inboxPath())return;
-    const offset=messages.length,path=inboxPath(offset),unreadOnly=inboxUnreadOnly(),q=inboxSearchQuery();
-    const mine=latestRead,serial=renderSerial,session=sessionKey();loadingMore=true;
-    const current=()=>mine===latestRead&&serial===renderSerial&&session===sessionKey()&&target.isConnected&&path===inboxPath(offset);
-    try{const r=await get<NotificationList>(path);
-      if(!current()||messages.length!==offset)return;
-      // Offsets may have shifted. Restart at page one without joining a check from before the change.
-      if(r.total!==totals.total||r.unread_total!==totals.unread_total){forgetInflight(loadedPath);await renderPage();return;}
-      const fillingFirst=messages.length<firstSize;
-      const have=new Set(messages.map(n=>n.id));messages.push(...r.notifications.filter(n=>!have.has(n.id)));totals=r;
-      if(fillingFirst)inboxSnapshot=inboxSig(totals,messages.slice(0,firstSize));
-      rememberTotals(unreadOnly,r,q);sayMore();table.refresh(true);}
-    catch(e){if(current()&&!sessionChanged(e)&&!pageListFailed(e,target))reportError(e,couldntLoad('more notifications')+' ');}
-    finally{loadingMore=false;}};
-  // Changing Unread/All or search reads from the server and refills this list in place; an older answer is dropped.
-  const reload=()=>{const path=inboxPath();
-    if(path===requestedPath)return inflight??undefined;
-    requestedPath=path;const unreadOnly=inboxUnreadOnly(),q=inboxSearchQuery(),mine=reading=++latestRead;more.hidden=true;
-    const run=inboxRead(path).then(r=>{if(reading===mine)reading=0;
-      if(!r||path!==inboxPath()||!target.isConnected)return;
-      loadedPath=path;messages.splice(0,messages.length,...r.notifications);totals=r;
-      rememberTotals(unreadOnly,r,q);firstSize=r.limit??r.notifications.length;inboxSnapshot=inboxSig(r);sayMore();table.refresh(true);},
-      e=>{if(reading===mine)reading=0;if(requestedPath===path)requestedPath=loadedPath;sayMore();
-        if(!sessionChanged(e)&&target.isConnected&&!pageListFailed(e,target))reportError(e,couldntLoad('notifications')+' ');return false;})
-      .finally(()=>{if(inflight===run)inflight=null;});
-    inflight=run;return run;};
-  const viewCount=(unreadOnly:boolean):number|undefined=>{const q=inboxSearchQuery();
-    if(unreadOnly&&!q)return totals.unread_total;
-    const key=unreadOnly+':'+q;if(countCache.has(key))return countCache.get(key);
-    if(!pendingCounts.has(key)){pendingCounts.add(key);
-      void background<NotificationList>(inboxPath(0,unreadOnly,1)).then(r=>{pendingCounts.delete(key);
-        // Kept also while the page is still being built: dropped, it was asked for again at the next press.
-        countCache.set(key,r.total??r.notifications.length);
-        if(!q&&typeof r.unread_total==='number')countCache.set('true:',r.unread_total);table.refreshToolbar();},
-        ()=>{pendingCounts.delete(key);});}
-    return undefined;};
-  const table=dataTable<Row>({id:'inbox',noun:['notification','notifications'],rows:messages,rowId:n=>n.id,searchLabel:'Search notifications',searchPlaceholder:'Title or message',
-    searchIn:'notifications',onFilter:reload,onSearch:reload,loading:()=>reading>0,serverPaged:true,serverTotal:()=>totals.total??messages.length,  // every page read is drawn; Show more reads the next
-    empty:['Your inbox is clear',''],
-    // Cards grouped by day, newest first.
-    defaults:{layout:'cards',group:'day',sort:['day','desc']},
-    // The server's counts for both views (without capping either at one page of rows).
-    views:()=>[{label:'All notifications',filters:{} as Record<string,string[]>,count:viewCount(false)},{label:'Unread',filters:{read:['Unread']},count:viewCount(true)}],
-    columns:[
-      {key:'note',label:'Notification',text:n=>`${n.title} ${n.message}`,cell:n=>noteItem(n,saved=>marked(n,saved),'div')},
-      {key:'day',label:'Day',hidden:true,ordered:true,facet:day,sort:n=>String(n.created_at),cell:()=>null},
-      {key:'kind',label:'Kind',hidden:true,facet:n=>noteKindOf(n)[2],cell:()=>null},
-      {key:'read',label:'Read',hidden:true,facet:n=>noteRead(n)?'Read':'Unread',options:['Unread','Read'],cell:()=>null},
-    ]});
-  // One marked read here changes its card and the counts, and the reply holds both: nothing is read or drawn again. When it
-  // moved more than that one (a reminder of the same announcement), or was the last unread, the page is drawn from a new read.
-  function marked(n:Row,saved:Row){
-    const row=saved.notification as Row|undefined,at=messages.findIndex(x=>x.id===n.id),left=saved.unread_total;
-    if(!row||at<0||reading||loadingMore||!left||Number(totals.unread_total)-left!==(noteRead(n)?0:1)){void refresh();return;}
-    const unreadOnly=inboxUnreadOnly(),gone=unreadOnly&&!noteRead(n);
-    if(gone)messages.splice(at,1);else messages[at]=row;
-    totals={...totals,unread_total:left,total:totals.total===undefined?undefined:totals.total-(gone?1:0)};
-    inboxSnapshot=inboxSig(totals,messages.slice(0,firstSize));
-    for(const key of [...countCache.keys()])if(key.startsWith('true:'))countCache.delete(key);
-    rememberTotals(unreadOnly,totals);showUnread(left);sayMore();table.refresh();
-    if(!document.activeElement||document.activeElement===document.body){
-      const items=target.querySelectorAll<HTMLElement>('.note-main');items[Math.min(at,items.length-1)]?.focus({preventScroll:true});}
-  }
-  target.append(el('section',{class:'panel inbox-panel'},table.root,more));
-  // Opened on Unread or a saved view changed the server query: read again for what is shown.
-  if(page&&inboxPath()!==loadedPath)void reload();
+function inboxHost():InboxHost{
+  return {me:()=>me!,ctx,permits,zone,seenUnread:()=>seenUnread,seenActivity:()=>seenActivity,renderSerial:()=>renderSerial,
+    inboxUnreadOnly,inboxSearchQuery,inboxPath,inboxSig,
+    takePending:path=>{const p=inboxPending&&inboxPendingPath===path?inboxPending:null;inboxPending=null;inboxPendingPath='';return p;},
+    defaulted:()=>inboxDefaulted,setDefaulted:id=>{inboxDefaulted=id;},
+    setPulseKey:key=>{inboxPulseKey=key;},setSnapshot:sig=>{inboxSnapshot=sig;},
+    ackAll,noteItem,noteKindOf,noteRead,showUnread,refresh,renderPage};
 }
-
-const ROLE_ORDER:readonly string[]=[roleForCapability(CAPABILITY.ADMIN),roleForCapability(CAPABILITY.COORDINATOR),roleForCapability(CAPABILITY.APPROVER),roleForCapability(CAPABILITY.CREDENTIALER),roleForCapability(CAPABILITY.PROGRAMME_LEAD),roleForCapability(CAPABILITY.STAFF),roleForCapability(CAPABILITY.AUDITOR),roleForCapability(CAPABILITY.BILLING),INSTALLATION_ADMIN_ROLE,roleForCapability(CAPABILITY.OPERATOR)];
-/** Access & approvals › People & roles (who signs in, their roles) or › Role history (every grant). */
-async function accessPage(target:HTMLElement,data:Promise<Row>,tab:'people'|'history'){
-  const access=await data;const identities:Row[]=access.identities;
-  const accounts:Record<string,Row>=access.accounts||{};
-  const admin=permits(CAPABILITY.ADMIN),fullAccess=admin||may('access.system_roles');
-  const today=departmentToday();
-  const live=(b:Row)=>activeOn(b,today),unended=(b:Row)=>!b.revoked&&(!b.ends_on||b.ends_on>today);
-  const grantState=(b:Row)=>b.revoked?'Revoked':live(b)?'Current':b.starts_on>today?'Scheduled':'Ended';
-  // Who gives or revokes a role comes from the server permission contract.
-  const manages=(r:RoleName)=>!grantRefusal(r,me!.roles);
-  const canManageRoles=admin||ROLE_NAMES.some(r=>manages(r));
-  const activePeople=async()=>(await get<Catalogues>('/api/catalogues?include=people',{fresh:true})).people;
-  const openInvite=async()=>inviteDialog(peopleChoices(ctx(),await activePeople()),refresh,roleChoices(ROLE_NAMES,inviteRefusal));
-  const emptySpec=accessPeopleEmptyState({admin,accountsEnabled:!!access.accounts_enabled});
-  const invite=admin&&access.accounts_enabled?button('Invite person',openInvite,'primary'):null;
-  // A kept reply can predate a change to the mode checked by the onboarding preview.
-  const signIn=tab==='people'&&admin&&access.accounts_enabled
-    ?await readOutcome(()=>get<AuthConfig>('/auth/config',{fresh:true})):null;
-  const mode=signIn?.status==='loaded'?signIn.data.mode:undefined;
-  const staffPasswords=mode==='password_only'||mode==='both';
-  const onboard=staffPasswords?button('Onboard staff',async()=>onboardingPanel(await activePeople(),new Set(identities.map(i=>i.person_id).filter(Boolean)),refresh),'secondary'):null;
-  const modeFailure=signIn&&!staffPasswords&&mode!=='institutional_only'
-    ?readFailed('the sign-in mode for staff onboarding',signIn.status==='unavailable'?signIn.error:undefined,retryRefresh):null;
-  const addInstitutional=!admin?null:formButton('Add institutional sign-in',institutionalSignIn,access.accounts_enabled?'secondary':'primary',access.accounts_enabled?{}:{'data-tip':'Invitations are off on this server; institutional sign-in still works.'});
-  async function institutionalSignIn(){
-    const cfg=access.institutional_provider;
-    if(!cfg?.issuer){showDialog('Institutional sign-in is not set up','',(body,close)=>body.append(note('This server has no institutional sign-in provider yet, so no one can be added this way.'+(may('access.installation_admin')?'':' An installation administrator sets this up.'),'warning'),
-      ...(may('access.installation_admin')?[el('div',{class:'actions'},button('Open sign-in settings',()=>{close();navigate('configuration/sign_in');},'primary'))]:[])));return;}
-    const choices=peopleChoices(ctx(),await activePeople());
-    formDialog('Add an institutional sign-in','Type the user ID exactly as your organisation’s identity service gives it. The sign-in has no access until it is given a role.',form=>{
-    const issuer=field('Sign-in provider','url',cfg.issuer!,{required:true,readonly:true}),subject=field('User ID (subject)','text','',{required:true}),display=field('Name shown in the app','text','',{required:true}),person=select('Their staff profile',choices,'',false,'None (not on rotas)'),reason=area('Reason');reason.input.required=true;
-    const test=check('Test account');
-    form.append(issuer.wrap,...(!cfg.enabled?[note('Institutional sign-in is switched off in the sign-in settings: this person can sign in once it is on.','info')]:[]),subject.wrap,display.wrap,person.wrap,test.wrap,reason.wrap);return async()=>{await command('identity.bind',{issuer:cfg.issuer,subject:subject.input.value,display_name:display.input.value,person_id:person.input.value||null,is_test:test.input.checked,reason:reason.input.value});await refresh();};
-  });}
-  // Every role of the contract, in this page's order; one this person may not give is shown disabled with why (maintenance).
-  const roleChoices=(roles:readonly RoleName[],refusal=grantRefusal):Choice[]=>[...roles].sort((a,b)=>ROLE_ORDER.indexOf(a)-ROLE_ORDER.indexOf(b))
-    .map(r=>{const why=refusal(r,me!.roles);return {value:r,label:roleLabel(r),...(why?{disabled:true,hint:why}:{})};});
-  // One row per person: how they sign in, which roles they hold now (chips, revocable in place) and whether sign-in is enabled.
-  // The one Give a role form, for one person (their row action) or several (select them, then Give a role).
-  const roleForm=(form:HTMLFormElement,roles:Choice[])=>{
-    const role=select('Role',roles),start=field('From','date',today,{required:true}),end=field('Until (included, optional)','date'),reason=area('Reason');
-    reason.input.required=true;lastDayIncluded(end.input);role.wrap.classList.add('span-2');form.append(role.wrap,dateRange('Dates',start,end),reason.wrap);
-    return {role:role.input,from:start.input,until:end.input,reason:reason.input};};
-  // A role held from today with no end is not offered again; any other is checked against the chosen dates on save.
-  const giveRole=(who:Row)=>formDialog('Give a role to '+who.display_name,'',form=>{
-    const held=(r:string)=>access.bindings.filter((b:Row)=>b.identity_id===who.id&&b.role===r);
-    const f=roleForm(form,roleChoices(ROLE_NAMES.filter(r=>grantOverlap(held(r),today,null)!=='covered')));
-    return async()=>{const from=dateValue(f.from),until=dateValue(f.until)||null,clash=grantOverlap(held(f.role.value),from,until);
-      if(clash)throw new Error(clash==='covered'?`${who.display_name} already has the ${roleLabel(f.role.value)} role for these dates.`
-        :`${who.display_name} has a ${roleLabel(f.role.value)} grant overlapping these dates. Check Role history and choose a period that does not overlap.`);
-      await command('role.grant',{identity_id:who.id,role:f.role.value,starts_on:from,ends_on:until,reason:f.reason.value}).catch(e=>{
-        if(e instanceof ApiError&&e.code==='DUPLICATE_ROLE')throw new Error(`${who.display_name} already has the ${roleLabel(f.role.value)} role for some of these dates: someone else has just given it. Close this form to see it.`);throw e;});
-      notify(`${roleLabel(f.role.value)} role given to ${who.display_name}.`);await refresh();};
-  },'Give role');
-  // The person a sign-in acts as (own duties, requests, swaps, calendar): linked, changed or removed, with Undo.
-  const linkPerson=async(who:Row)=>{
-    const current=String(who.person_id||''),choices:Choice[]=peopleChoices(ctx(),await activePeople());
-    // Keep an existing out-of-scope link selected until the admin chooses to replace or remove it.
-    if(current&&!choices.some(c=>c.value===current)){
-      choices.unshift({value:current,label:fullNameOf(rows('people').find(p=>p.id===current)),disabled:true});
-    }
-    formDialog((current?'Change the person linked to ':'Link a person to ')+who.display_name,'',form=>{
-      const person=select('Their staff profile',choices,current,false,'None (not on rotas)'),reason=area('Reason');
-      reason.input.required=true;form.append(person.wrap,reason.wrap);
-      return async()=>{await command('identity.link_person',{person_id:person.input.value||null,reason:reason.input.value},who.id,who.revision);await refresh();};
-    });
-  };
-  // Keep the index local to this People table. Role history and bulk actions still use the full response.
-  const bindingsByIdentity=new Map<string,Row[]>();
-  if(tab==='people')for(const b of access.bindings){
-    const id=b.identity_id,bindings=bindingsByIdentity.get(id);
-    if(bindings)bindings.push(b);else bindingsByIdentity.set(id,[b]);
-  }
-  const rolesOf=(i:Row)=>bindingsByIdentity.get(i.id)?.filter(unended)??[];
-  // Removing a role is a row action (never a small × on the chip) that acts at once with Undo in its message; your own
-  // asks twice (same-button confirm): without it you may not be allowed to give it back.
-  // Your own last Admin role is not offered: removing it would lock you out of this page.
-  const removeRoles=(i:Row):RowAction[]=>{const held=rolesOf(i).filter((b:Row)=>manages(b.role)),self=i.id===me!.identity_id;
-    return held.filter((b:Row)=>!(self&&b.role===roleForCapability(CAPABILITY.ADMIN)&&held.filter((x:Row)=>x.role===roleForCapability(CAPABILITY.ADMIN)).length<=1)).map((b:Row)=>({label:`Remove ${roleLabel(b.role)} role`,icon:'close' as const,danger:true,armed:self,
-      run:async()=>{await command('role.revoke',{reason:'Role removed in People & roles'},b.id,b.revision);notify(`${roleLabel(b.role)} role removed from ${i.display_name}. It ends on their next request.`);await refresh();}}));};
-  const enabled=identities.filter(i=>!i.disabled).length;
-  // Bulk: never your own identity (self-grants and self-disable are refused anyway).
-  const others=identities.filter(i=>i.id!==me!.identity_id);
-  const accessActions=(all:string[])=>{const ids=all.filter(id=>id!==me!.identity_id);
-    const picked=others.filter(i=>ids.includes(i.id)),held=[...new Set(access.bindings.filter((b:Row)=>ids.includes(b.identity_id)&&unended(b)&&manages(b.role)).map((b:Row)=>String(b.role)))];
-    return [
-      {label:'Give a role',icon:'plus',run:(i:string[],d:()=>void)=>formDialog(`Give a role to ${plural(i.length,'person','people')}`,'',form=>{
-        const {role:roleInput,from:start,until:end,reason}=roleForm(form,roleChoices(ROLE_NAMES.filter(r=>r!==roleForCapability(CAPABILITY.ADMIN)))),role={input:roleInput};
-        return async()=>{const from=dateValue(start),until=dateValue(end)||null;
-          if(until&&until<=from)throw new Error('The last included day must be on or after the first day.');
-          const targets=others.filter(p=>i.includes(p.id)&&!p.disabled),grant:string[]=[],covered:string[]=[],conflicts:string[]=[];
-          if(!targets.length)throw new Error('Select another person with sign-in enabled.');
-          for(const p of targets){const clash=grantOverlap(access.bindings.filter((b:Row)=>b.identity_id===p.id&&b.role===role.input.value),from,until);
-            if(clash==='covered')covered.push(p.id);else if(clash)conflicts.push(String(p.display_name||'Unnamed account'));else grant.push(p.id);}
-          if(conflicts.length)throw new Error(`No roles were granted. These people have grants overlapping those dates: ${conflicts.join(', ')}. Check Role history and choose a non-overlapping period.`);
-          const excluded=i.length-targets.length,summary=[covered.length?`${plural(covered.length,'person','people')} already ${covered.length===1?'has':'have'} access for the whole period.`:'',excluded?`${plural(excluded,'selection')} skipped (your own account or disabled sign-in).`:''].filter(Boolean).join(' ');
-          if(!grant.length){notify('No changes. '+summary,'info');d();return;}
-          await runBulk({collection:'roles',noun:['role','roles'],message:n=>`Role granted to ${plural(n,'person','people')}.`+(summary?' '+summary:''),onDone:async()=>{d();await refresh();},
-            body:{item_kind:'role.grant',common:{role:role.input.value,starts_on:from,ends_on:until},items:grant.map(id=>({payload:{identity_id:id}})),reason:reason.value}});};
-      },'Give role')},
-      ...(held.length?[{label:'Revoke role',icon:'close' as const,run:(i:string[],d:()=>void)=>formDialog(`Revoke a role from ${plural(i.length,'person','people')}`,'Takes effect on their next request. The audit log keeps the record.',form=>{
-        const role=select('Role to revoke',held.map(r=>({value:String(r),label:roleLabel(String(r))}))),reason=area('Reason');reason.input.required=true;reason.input.minLength=3;form.append(role.wrap,reason.wrap);
-        return async()=>{const targets=access.bindings.filter((b:Row)=>ids.includes(b.identity_id)&&i.includes(b.identity_id)&&b.role===role.input.value&&unended(b));
-          await runBulk({collection:'roles',noun:['role','roles'],destructive:true,verb:'Revoke',message:n=>`Role revoked for ${plural(n,'person','people')}.`,onDone:async()=>{d();await refresh();},
-            body:{item_kind:'role.revoke',items:targets.map((b:Row)=>({target_id:b.id,expected_revision:b.revision})),reason:reason.input.value}});};
-      },'Revoke role')}]:[]),
-      ...(admin&&picked.some(i=>!i.disabled)?[{label:TERMS.disableSignIn,icon:'lock' as const,danger:true,run:(i:string[],d:()=>void)=>confirmAction(`Disable sign-in for ${plural(i.length,'person','people')}`,'Their sessions lose access on the next request. You can enable sign-in again later.',async reason=>{
-        const targets=others.filter(x=>i.includes(x.id)&&!x.disabled);await runBulk({collection:'identities',noun:['account','accounts'],destructive:true,verb:'Disable sign-in for',message:n=>`Sign-in disabled for ${plural(n,'person','people')}.`,onDone:async()=>{d();await refresh();},
-          body:{item_kind:'identity.disable',items:targets.map(x=>({target_id:x.id,expected_revision:x.revision})),reason}});},TERMS.disableSignIn)}]:[]),
-      ...(admin&&picked.some(i=>i.disabled)?[{label:TERMS.enableSignIn,icon:'check' as const,run:(i:string[],d:()=>void)=>confirmAction(`Enable sign-in for ${plural(i.length,'person','people')}`,'They can sign in again with the access roles they still hold.',async reason=>{
-        const targets=others.filter(x=>i.includes(x.id)&&x.disabled);await runBulk({collection:'identities',noun:['account','accounts'],message:n=>`Sign-in enabled for ${plural(n,'person','people')}.`,onDone:async()=>{d();await refresh();},
-          body:{item_kind:'identity.enable',items:targets.map(x=>({target_id:x.id,expected_revision:x.revision})),reason}});},TERMS.enableSignIn)}]:[]),
-    ] as BulkAction[];
-  };
-  const enabledStatus=fullAccess&&!admin?'Enabled':'Active';
-  const accountState=(i:Row)=>{const a=accounts[i.id];return i.disabled?'Disabled':a&&!a.accepted_at?(a.invite_open?'Invited':a.invite_expires_at?'Invitation expired':'No active invitation'):enabledStatus;};
-  const testAccountAction=(i:Row):RowAction=>({label:'Change test account status',icon:'edit',form:true,run:()=>formDialog('Change test account status','',form=>{
-    const test=check('Test account',i.is_test===true),reason=area('Reason');
-    reason.input.required=true;form.append(test.wrap,reason.wrap);
-    return async()=>{await command('account.test_classification',{is_test:test.input.checked,reason:reason.input.value} satisfies AccountTestClassification,i.id,i.revision);await refresh();};
-  })});
-  const accountActions=(i:Row):RowAction[]=>{const a=accounts[i.id],who=String(i.display_name),acts:RowAction[]=[];
-    const link=(kind:string,title:string,said:string)=>async()=>{const r=await command(kind,{reason:said},i.id);await refresh();linkDialog(title,who,r);};
-    if(a&&!i.disabled&&!a.accepted_at){
-      acts.push({label:a.invite_open?'Resend invitation':'New invitation link',icon:'send',run:link('account.resend','Invitation link','New invitation link')});
-      if(a.invite_open)acts.push({label:'Revoke invitation',icon:'close',danger:true,armed:true,run:async()=>{await command('account.revoke_invite',{reason:'Invitation revoked'},i.id);await refresh();notify('Invitation revoked. The link no longer works.');}});}
-    if(a&&!i.disabled&&a.accepted_at)acts.push({label:'Password reset link',icon:'lock',run:link('account.reset_link','Password reset link','Password reset link')});
-    if(!i.disabled&&(!a||a.accepted_at))acts.push({label:'End all sessions and calendar link',icon:'logout',danger:true,armed:true,run:async()=>{const r=await command('account.end_sessions',{reason:'Ended all sessions'},i.id);notify((r.ended?`${who} was signed out everywhere (${plural(r.ended,'session')}).`:`${who} had no open sessions.`)+(r.calendar_links_ended?' Their calendar link stopped too.':''));}});
-    return acts;};
-  const orderedIdentities=orderSignInIdentities(identities,accounts);
-  const people=()=>dataTable<Row>({id:'access',noun:['person','people'],rows:orderedIdentities,rowId:i=>i.id,searchLabel:'Search people with access',searchPlaceholder:admin?'Name or sign-in':'Name',
-    defaults:{sort:['status','asc']},
-    empty:[emptySpec.title,emptySpec.description],
-    emptyIcon:'people',
-    emptyAction:emptySpec.actionLabel==='Invite person'?()=>withIcon(button('Invite person',openInvite,'primary'),'plus')
-      :emptySpec.actionLabel==='Add institutional sign-in'?()=>withIcon(formButton('Add institutional sign-in',institutionalSignIn,'primary'),'plus')
-      :undefined,
-    bulk:fullAccess?accessActions:undefined,
-    columns:[
-      {key:'name',label:'Person',text:i=>signInPersonText(i,accounts[i.id]),sort:i=>String(i.display_name||''),cell:i=>el('span',{},el('strong',{},i.display_name),admin&&i.is_test?el('small',{class:'muted'},' · Test account'):null)},
-      ...(admin?[{key:'issuer',label:'Signs in with',text:(i:Row)=>signInDetailsText(i,accounts[i.id]),facet:(i:Row)=>accounts[i.id]?'Sign-in name':String(i.issuer||''),
-        cell:(i:Row)=>signInCell(i,accounts[i.id])}]:[]),
-      {key:'roles',label:'Access roles',text:i=>rolesOf(i).map((b:Row)=>roleLabel(b.role)+' '+grantState(b)).join(' '),facet:i=>rolesOf(i).length?rolesOf(i).map((b:Row)=>roleLabel(b.role)):fullAccess?['No current role']:[],sort:i=>rolesOf(i).length,
-        cell:i=>el('div',{class:'tag-row'},...rolesOf(i).map((b:Row)=>el('span',{class:'role-chip duty-slate','data-tip':`From ${formatDate(b.starts_on)}${b.ends_on?' until '+formatDate(lastIncludedDate(b.ends_on))+' (included)':' · no end date'}`},roleLabel(b.role),live(b)?null:el('small',{},' · Scheduled from '+formatDate(b.starts_on)))),rolesOf(i).length?null:el('span',{class:'muted'},fullAccess?'No current role':'—'))},
-      {key:'status',label:'Status',text:i=>accountState(i),facet:i=>accountState(i),ordered:[enabledStatus,'Invited','Invitation expired','No active invitation','Disabled'],sort:i=>signInStatusRank(i,accounts[i.id]),cell:i=>{const state=accountState(i),a=accounts[i.id];
-        return el('span',{class:'status-dot '+(state===enabledStatus?'on':'off'),'data-tip':a&&!a.accepted_at&&a.invite_expires_at?(a.invite_open?'Link expires ':'Link expired ')+formatDate(a.invite_expires_at,zone()):''},state);}},
-      ...(admin?[{key:'last',label:'Last sign-in',text:(i:Row)=>String(i.last_sign_in_at||''),sort:(i:Row)=>String(i.last_sign_in_at||''),cell:(i:Row)=>i.last_sign_in_at?el('span',{},dateUnits([formatDate(i.last_sign_in_at,zone())]),el('small',{class:'muted'},' '+formatTime(i.last_sign_in_at,zone()))):el('span',{class:'muted'},'Never')}]:[]),
-    ],
-    rowActions:i=>i.id===me!.identity_id?[...removeRoles(i),...(admin?[testAccountAction(i)]:[])]:!admin?(i.disabled||!canManageRoles?removeRoles(i):[{label:'Give a role',icon:'plus' as const,form:true,run:()=>giveRole(i)},...removeRoles(i)]):[...(!i.disabled?[{label:'Give a role',icon:'plus' as const,form:true,run:()=>giveRole(i)}]:[]),{label:i.person_id?'Change linked person':'Link to a person',icon:'people' as const,form:true,run:()=>linkPerson(i)},...removeRoles(i),testAccountAction(i),...accountActions(i),...(!i.disabled?[{label:TERMS.disableSignIn,icon:'lock' as const,danger:true,run:()=>confirmAction(TERMS.disableSignIn,'Existing sessions lose access on their next request. You can enable sign-in again later. Cross-department sign-ins need the institutional operator.',async reason=>{await command('identity.disable',{reason},i.id,i.revision);await refresh();},TERMS.disableSignIn)}]
-      :[{label:TERMS.enableSignIn,icon:'check' as const,run:()=>confirmAction(TERMS.enableSignIn,'They can sign in again with the access roles they still hold.',async reason=>{await command('identity.enable',{reason},i.id,i.revision);await refresh();},TERMS.enableSignIn)}])]});
-  function history(){
-    const bindings:Row[]=access.bindings;
-    const namesById=new Map(identities.map(i=>[String(i.id),String(i.display_name||'').trim()]));
-    const nameOf=(id:string)=>namesById.get(id)||'Institutional identity';
-    const idsByName=new Map<string,string[]>();
-    for(const id of new Set<string>(bindings.map(b=>b.identity_id))){
-      const name=nameOf(id),ids=idsByName.get(name)||[];
-      ids.push(id);idsByName.set(name,ids);
-    }
-    const labels=new Map<string,string>();
-    for(const [name,ids] of idsByName){
-      ids.sort().forEach((id,i)=>labels.set(id,ids.length===1?name:`${name} · ${accounts[id]?.username||`Sign-in ${i+1}`}`));
-    }
-    const subject=(b:Row)=>labels.get(b.identity_id)??nameOf(b.identity_id);
-    const state=(b:Row)=>b.history_state??'unavailable';
-    // People & roles' own words (accountState) for a sign-in not yet accepted; a sign-in this reader cannot see is said plainly.
-    const word=(b:Row)=>{const s=state(b),i=identities.find(x=>String(x.id)===String(b.identity_id));
-      return s==='pending'&&i?accountState(i):s==='pending'||s==='unavailable'?'Not shown to you':statusLabel(s);};
-    // The palette's tones: an open invitation waits (gold); a lapsed one, or a sign-in not shown, is grey.
-    const tone=(b:Row)=>{const s=state(b);return s==='pending'?(word(b)==='Invited'?'invited':''):s==='unavailable'?'':s;};
-    return dataTable<Row>({id:'access-history',noun:['grant','grants'],rows:bindings,rowId:b=>b.id,searchLabel:'Search access history',searchPlaceholder:'Person or role',defaults:{group:'person'},
-      columns:[
-        {key:'role',label:'Role',text:b=>roleLabel(b.role),facet:b=>roleLabel(b.role),cell:b=>el('span',{class:'role-chip duty-slate'},roleLabel(b.role))},
-        {key:'person',label:'Person',text:subject,facet:subject,cell:subject,group:b=>({key:b.identity_id,label:subject(b)})},
-        {key:'from',label:'From',sort:b=>String(b.starts_on),cell:b=>dateUnits([formatDate(b.starts_on)])},
-        {key:'until',label:'Last day',sort:b=>String(b.ends_on||'9999'),cell:b=>b.ends_on?dateUnits([formatDate(lastIncludedDate(b.ends_on))]):'No end date'},
-        {key:'status',label:'State',facet:word,cell:b=>statusBadge(tone(b),word(b))}]}).root;
-  }
-  // Access & approvals › People & roles or › Role history (page tabs, PAGE_TABS).
-  if(tab==='history'){target.replaceChildren(sectionHead('Role history','',viewOnlyBadge()),el('section',{class:'panel'},history()));return;}
-  // One primary CTA when empty (C-03): while no sign-ins exist yet, the empty state carries the primary action.
-  target.replaceChildren(sectionHead('People who can sign in','',identities.length?invite:null,onboard,identities.length||access.accounts_enabled?addInstitutional:null,!canManageRoles?viewOnlyBadge():null),el('section',{class:'panel'},modeFailure,people().root));
+function accessHost():AccessHost{
+  return {me:()=>me!,ctx,permits,may,zone,rows,refresh,retryRefresh,navigate};
 }
 
 let operationsOffset=0;

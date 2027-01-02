@@ -369,9 +369,9 @@ process.exit(0);
 
 
 def test_access_tabs_switch_view_only_markers_and_footer_counts_cleanly(client_modules):
-    app_src = (client_modules / 'app.js').read_text(encoding='utf-8')
-    role_order = cut(app_src, r'\n(const ROLE_ORDER = \[.*?\];)\n')
-    access_fn = cut(app_src, r'\n(async function accessPage\(target, data, tab\) \{.*?\n\})\n')
+    access_src = (client_modules / 'access_page.js').read_text(encoding='utf-8')
+    role_order = cut(access_src, r'\n(export const ROLE_ORDER = \[.*?\];)\n').replace('export ', '', 1)
+    access_fn = cut(access_src, r'\n(export async function accessPage\(target, data, tab, host\) \{.*?\n\})\n').replace('export ', '', 1)
 
     api_url = json.dumps((client_modules / 'api.js').as_uri())
     dom_url = json.dumps((client_modules / 'dom.js').as_uri())
@@ -452,6 +452,7 @@ const linkDialog = () => {{}};
 
 {role_order}
 {access_fn}
+const accessHost = () => ({{me: () => me, ctx, permits, may, zone, rows, refresh, retryRefresh, navigate}});
 
 const accessPayload = {{
   accounts_enabled: true,
@@ -494,7 +495,7 @@ const openTab = async (tab) => {{
   const panel = el('div');
   main.replaceChildren(panel);
   if (tab === 'routes') await govMod.routingPage(ctx(), panel, {{phone: false}});
-  else await accessPage(panel, Promise.resolve(accessPayload), tab);
+  else await accessPage(panel, Promise.resolve(accessPayload), tab, accessHost());
   liftHeader(panel);
   liftFooterStatus(main);
   await settle();
@@ -549,7 +550,7 @@ for (mode of [undefined, 'unknown', new ApiError('READ_UNAVAILABLE', 'Connection
 for (const code of ['PAGE_LEFT', 'SESSION_CHANGED']) {{
   mode = new ApiError(code, '', 0);
   const panel = el('div', {{}}, 'Current page');
-  await assert.rejects(accessPage(panel, Promise.resolve(accessPayload), 'people'), e => e === mode);
+  await assert.rejects(accessPage(panel, Promise.resolve(accessPayload), 'people', accessHost()), e => e === mode);
   assert.equal(panel.textContent, 'Current page');
 }}
 mode = 'both';
@@ -564,7 +565,7 @@ const bindings = [
 ].map(b => ({{...b, get identity_id() {{ reads++; return b.identity_id; }}}}));
 const renderPeople = async grants => {{
   const start = reads;
-  await accessPage(el('div'), Promise.resolve({{...accessPayload, accounts_enabled: false, bindings: grants}}), 'people');
+  await accessPage(el('div'), Promise.resolve({{...accessPayload, accounts_enabled: false, bindings: grants}}), 'people', accessHost());
   assert.ok(reads - start <= grants.length, 'render read binding identities more than once');
   const table = peopleSpec, roles = table.columns.find(c => c.key === 'roles');
   return () => {{

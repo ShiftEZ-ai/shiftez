@@ -11,20 +11,21 @@ from pathlib import Path
 
 SRC = Path(__file__).resolve().parents[1] / 'apps/web/src'
 APP = (SRC / 'app.ts').read_text(encoding='utf-8')
+INBOX = (SRC / 'inbox_page.ts').read_text(encoding='utf-8')
 
 
-def body(name):
-    """The source of one top-level function in app.ts, up to the next top-level declaration."""
-    start = re.search(rf'^(?:async )?function {name}\(', APP, re.M)
+def body(name, source=APP):
+    """The source of one top-level function in a module, up to the next top-level declaration."""
+    start = re.search(rf'^(?:export )?(?:async )?function {name}\(', source, re.M)
     assert start, name
-    end = re.compile(r'^(?:async function|function|const|let|/\*\*)', re.M).search(APP, start.end())
-    return APP[start.start():end.start() if end else None]
+    end = re.compile(r'^(?:export )?(?:async function|function|const|let|/\*\*)', re.M).search(source, start.end())
+    return source[start.start():end.start() if end else None]
 
 
 def test_bell_and_inbox_header_read_one_count():
     alerts = (SRC / 'inbox_alerts.ts').read_text(encoding='utf-8')
     assert re.search(r"export const unreadCount=\(n:number\)=>\(\{text:n>99\?'99\+'", alerts)
-    bell, menu, page = body('showUnread'), body('notificationsMenu'), body('inboxPage')
+    bell, menu, page = body('showUnread'), body('notificationsMenu'), body('inboxPage', INBOX)
     assert 'navBadges.inbox=unreadCount(' in bell
     assert 'showUnread(' in body('inboxPulse')
     # The menu's header and the bell read the same value: the server's unread_total, through unreadCount.
@@ -67,7 +68,7 @@ def test_person_label_switch_sits_with_the_names_default():
 
 
 def test_inbox_unread_view_uses_server_side_unread_filtering():
-    page = body('inboxPage')
+    page = body('inboxPage', INBOX)
     assert "const inboxUnreadOnly=" in APP
     assert "unread:'true'" in APP
     assert "onFilter:reload,onSearch:reload" in page

@@ -350,8 +350,7 @@ process.exit(0);
 
 
 def test_app_wires_access_empty_state_with_matching_permission_gate():
-    app = (WEB / 'app.ts').read_text(encoding='utf-8')
-    fn = app[app.index('async function accessPage('):app.index('let operationsOffset=')]
+    fn = (WEB / 'access_page.ts').read_text(encoding='utf-8')
     assert 'accessPeopleEmptyState({admin,accountsEnabled:!!access.accounts_enabled})' in fn
     assert "empty:[emptySpec.title,emptySpec.description]" in fn
     assert "emptyAction:emptySpec.actionLabel==='Invite person'" in fn

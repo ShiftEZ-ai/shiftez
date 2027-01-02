@@ -131,9 +131,9 @@ globalThis.fetch = async () => new Response(JSON.stringify({views: [], defaults:
 
 
 def _run_role_history(client_modules, script_body):
-    app_src = (client_modules / 'app.js').read_text(encoding='utf-8')
-    role_order = cut(app_src, r'\n(const ROLE_ORDER = \[.*?\];)\n')
-    access_fn = cut(app_src, r'\n(async function accessPage\(target, data, tab\) \{.*?\n\})\n')
+    access_src = (client_modules / 'access_page.js').read_text(encoding='utf-8')
+    role_order = cut(access_src, r'\n(export const ROLE_ORDER = \[.*?\];)\n').replace('export ', '', 1)
+    access_fn = cut(access_src, r'\n(export async function accessPage\(target, data, tab, host\) \{.*?\n\})\n').replace('export ', '', 1)
 
     dom_uri = json.dumps((client_modules / 'dom.js').as_uri())
     picker_uri = json.dumps((client_modules / 'date_picker.js').as_uri())
@@ -210,7 +210,7 @@ const accessPayload = {{
 
 const target = el('main', {{id: 'main'}});
 document.body.append(target);
-await accessPage(target, Promise.resolve(accessPayload), 'history');
+await accessPage(target, Promise.resolve(accessPayload), 'history', {{me: () => me, ctx, permits, may, zone, rows, refresh, retryRefresh: refresh, navigate}});
 
 {script_body}
 process.exit(0);

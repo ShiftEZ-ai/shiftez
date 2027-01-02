@@ -1739,8 +1739,11 @@ def create_app(settings: Settings | None = None, engine=None):
         enforce(engine, "commands", [session_identity(engine, request.cookies.get(cookie_name))],
                 settings.rate_commands_per_minute, 60, "Too many changes in a short time; wait a minute and try again")
         command = s.Command(kind="feedback.create", payload=value.model_dump(mode="json"))
+        # A page whose session ended (support access left in another tab) must not save its report, which can show that
+        # page, in the organisation of the session that replaced it.
         result = execute(engine, settings, request.cookies.get(cookie_name), request.headers.get("x-csrf-token"),
-                       request.headers.get("idempotency-key"), command, request.state.correlation_id)
+                       request.headers.get("idempotency-key"), command, request.state.correlation_id,
+                       expected_session_id=request.headers.get(session_header))
         request.state.session_authenticated = True
         return {"id": result["id"], "matched_report_id": result["matched_report_id"]}
 

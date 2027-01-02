@@ -11,7 +11,7 @@ from apps.api import models as m
 from apps.api.db import transaction
 
 from .conftest import TEST_NOW
-from .test_browser import browser, live_server, navigate, sign_in  # noqa: F401
+from .test_browser import browser, holding, live_server, navigate, reads_settled, sign_in, wait_until  # noqa: F401
 from .test_browser_rule_catalogue import catalogue_rule, flag
 from .test_browser_rule_catalogue_v2 import line, v2_rule
 from .test_rule_catalogue_api import approve, person, propose
@@ -1137,6 +1137,7 @@ def test_typing_in_rules_search_patches_nav_in_place_without_toolbar_reflow_or_l
         expect(nav.locator('.wr-item[data-rule="workload_limit"]')).to_be_visible()
         initial_count = nav.locator('.wr-item').count()
         assert initial_count >= 3, initial_count
+        page.evaluate("() => document.fonts.ready.then(() => true)")  # the tabs are fitted once more when their font arrives
         page.evaluate("""() => {
             const nav = document.querySelector('.wr-nav');
             const tabs = document.querySelector('.wb-tabs');
@@ -1219,6 +1220,46 @@ def test_typing_in_rules_search_patches_nav_in_place_without_toolbar_reflow_or_l
         expect(page.locator('.wr-nav .wr-item-name', has_text='Legacy ward limit')).to_be_visible()
         search.fill('Legacy ward')
         expect(page.locator('.wr-nav .wr-item-name')).to_have_text(['Legacy ward limit'])
+        assert errors == []
+    finally:
+        context.close()
+
+
+def test_the_tabs_are_fitted_when_their_font_arrives_and_never_while_typing(browser, live_server, h):
+    """A font that comes after the tabs were drawn changes how wide they are. They are measured then, once, and not by
+    the letters typed before or after it."""
+    flag(h, legacy=False)
+    workload(h)
+    context, page, errors = opened(browser, live_server, 'coordinator', 'rules/workload_limit')
+    font = re.compile(r'\.woff2')
+    reads = lambda: page.evaluate('() => window.__tabRects')
+    try:
+        with holding(page) as held:
+            held.hold(font)
+            page.reload(wait_until='commit')  # the page is there without its font
+            search = page.get_by_role('searchbox', name='Search rules, people, clinics and tags', exact=True)
+            names = page.locator('.wr-nav .wr-item-name')
+            expect(names.filter(has_text='Workload limit')).to_be_visible()
+            reads_settled(page, held[font])
+            assert page.evaluate('() => document.fonts.status') == 'loading'
+            page.evaluate("""() => {
+                const tabs = document.querySelector('.wb-tabs'), rect = Element.prototype.getBoundingClientRect;
+                window.__tabRects = 0;
+                Element.prototype.getBoundingClientRect = function() {
+                    if (tabs.contains(this)) window.__tabRects++;
+                    return rect.call(this);
+                };
+            }""")
+            search.click()
+            page.keyboard.type('workload limit')
+            expect(names).to_have_text(['Workload limit'])
+            assert reads() == 0
+        page.evaluate('() => document.fonts.ready.then(() => true)')
+        wait_until(page, lambda: reads() > 0, 'the tabs were not fitted to their font')
+        fitted = reads()
+        page.keyboard.type(' nowhere')
+        expect(names).to_have_count(0)
+        assert reads() == fitted
         assert errors == []
     finally:
         context.close()

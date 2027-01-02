@@ -372,7 +372,7 @@ async function projectionReady(path:string,busy:CatalogueUpdating,header:string|
 /** The replies startup.ts asked for before this code was here, each taken once by the first ordinary read of its path.
  *  The live baseline is the oldest of them, so whatever changed after any of them is news to the live updates that
  *  follow (app.ts boot, onPulse). That holds only for the start they were asked for. */
-type EarlyReply={reply:Promise<Response>;at:number;answered:number;stop:AbortController};
+export type EarlyReply={reply:Promise<Response>;at:number;monotonic:number;answered:number;stop:AbortController};
 type EarlyReplies={cookies:string;taken:boolean;replies:Map<string,EarlyReply>};
 const earlyReplies=()=>(globalThis as {rotaEarly?:EarlyReplies}).rotaEarly;
 /** Lets go of every read asked ahead of its page: a start that is over or is made again, and a page that needs none. What
@@ -478,8 +478,13 @@ async function sent<T>(path:string, options:RequestOptions, answered:(down:boole
   const checkEarly=early&&!startingKept&&path!=='/auth/config',earlyAt=earlyVersion;
   if(!options.method&&!onSession&&!['/api/me','/api/pulse'].includes(path)&&!DRAFT_ONLY.test(path))firstReads?.add(path);
   const asked=early?.at??Date.now();if(cached&&cached.tag)headers.set('If-None-Match',cached.tag);
+  const home=path==='/api/home'?{epoch:reviewEpoch,at:asked,monotonic:early?early.monotonic:performance.now()}:undefined;
   let response:Response;
-  const left=()=>{if(options.signal?.aborted)throw new ApiError('PAGE_LEFT','The page that asked for this was left.',0);};
+  const left=()=>{
+    if(options.signal?.aborted)throw new ApiError('PAGE_LEFT','The page that asked for this was left.',0);
+    // A detached badge request can still finish after the next Home read. Never publish or cache its reply.
+    if(home&&home.epoch!==reviewEpoch)throw new ApiError('READ_UNAVAILABLE','The review changed. Try again.',0);
+  };
   try {response=await (early?.reply??fetch(path,{...http,headers,credentials:'same-origin',cache:'no-store'}));}
   catch {
     if(!options.signal?.aborted)answered(true);
@@ -528,7 +533,7 @@ async function sent<T>(path:string, options:RequestOptions, answered:(down:boole
       answered(false);
       if(!quiet)clearApiStatus();
     }
-    cached.at=asked;cached.epoch=epoch;return cached.payload as T;
+    cached.at=asked;cached.epoch=epoch;cached.payload=timedHomeReply(cached.payload,home);return cached.payload as T;
   }
   const text=await response.text().catch(()=>'');let payload:any,parsed=true;
   requireSession(generation,discarded);left();
@@ -609,12 +614,40 @@ async function sent<T>(path:string, options:RequestOptions, answered:(down:boole
   // A reply without an ETag that reads the same as the one kept is the kept one (as a 304 is): a page shown from it
   // needs no redraw (keptReads).
   const digest=tag?undefined:textDigest(text);
-  if(!options.method&&cached&&!tag&&cached.digest===digest){cached.at=asked;cached.epoch=epoch;return cached.payload as T;}
-  const result=plainFindings(payload);
+  if(!options.method&&cached&&!tag&&cached.digest===digest){cached.at=asked;cached.epoch=epoch;cached.payload=timedHomeReply(cached.payload,home);return cached.payload as T;}
+  const result=timedHomeReply(plainFindings(payload),home);
   if(response.ok)clearApiStatus();
   if(!options.method&&!onSession&&parsed&&path!=='/api/pulse')keep(path,{tag,digest,payload:result,size:text.length,at:asked,epoch});
   noteRevision(result);noteAnswer(path,options.body,result);
   return result as T;
+}
+// A delegation can change while a navigation badge, read-ahead or unmounted Home still holds the earlier answer.
+export const REVIEW_SCOPES:LiveScope[]=['workspace','rules','availability','access'];
+let reviewEpoch=0;
+type HomeRead={epoch:number;at:number;monotonic:number};
+const homeReads=new WeakMap<object,HomeRead>();
+function timedHomeReply<T>(value:T,read?:HomeRead):T{
+  if(!read||!value||typeof value!=='object')return value;
+  // Identical timed bodies can answer different requests. Keep the older reader's deadline intact.
+  const previous=homeReads.get(value);
+  if(previous&&previous.epoch===read.epoch&&!('review_refresh_in_ms' in value))return value;
+  const reply=previous?{...value}:value;
+  homeReads.set(reply,read);
+  return reply;
+}
+export function reviewInvalidated(reply:object){
+  const read=homeReads.get(reply);
+  return !!read&&read.epoch!==reviewEpoch;
+}
+// Count transit and startup. Wall time covers sleep when the monotonic clock pauses, and cannot extend a review
+// when the device clock is put back. A startup reply without a dispatch clock cannot establish a safe deadline.
+export function reviewRemaining(reply:{review_refresh_in_ms?:number}){
+  if(reviewInvalidated(reply))return 0;
+  const ms=reply.review_refresh_in_ms;
+  if(ms===undefined)return;
+  const read=homeReads.get(reply);
+  if(!read||!Number.isFinite(read.monotonic)||!Number.isFinite(ms))return 0;
+  return ms-Math.max(Date.now()-read.at,performance.now()-read.monotonic);
 }
 /* Replies kept for this tab (FE-PERF). Every read's last reply, in memory only (never the disk cache), cleared on
  * sign-out: a big one revalidates with its ETag, and a page opened again shows its kept replies at once (keptReads). */
@@ -2156,6 +2189,10 @@ export function forgetReads(scopes:ReadonlySet<LiveScope>|null,changes:readonly 
   // Any change forgets every reply kept for openings: a reply carries more than its reader shows (/api/catalogues holds
   // people and settings), so no page's scopes can say it is unaffected. Its ETag stays: the next use is conditional.
   keptEpoch++;if(!answered)earlyVersion++;
+  // An off-page pulse can invalidate a delegation without a full refresh (readAfresh).
+  if(!answered&&(!scopes||REVIEW_SCOPES.some(scope=>scopes.has(scope)))){
+    reviewEpoch++;forgetInflight('/api/home');
+  }
   if(typeof window!=='undefined')window.dispatchEvent?.(new CustomEvent('reads-forgotten',{detail:{scopes,changes,answered,steady}}));
   const drafts=saved.length>0&&saved.every(k=>draftOnly(k)||k==='workspace.validate'||k==='job.create');
   for(const g of keptGroups.values()){const {keepScopes,scopes:drops,byId=[]}=g.o;if(drafts&&g.o.pastDraftEdits)continue;

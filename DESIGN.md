@@ -269,7 +269,9 @@ per subject; a page that merged several old ones uses tabs, each tab with the ro
 tab lives in the address (`#system/audit`). Old addresses redirect through one alias map (`apps/web/src/routes.ts`).
 Home is everyone's landing page (the approved coordinator and staff Home mockups; `home.ts`), never a wall of tiles: main column
 and a 340px side column (one column on phones; with Today on the page the side cards go below it under 1160px of page width, so the day keeps its room). **Needs you** is one ranked list (server priority order): a tone count pill,
-a title, one muted context line and one action per row; zero rows hidden; "All clear ✓" when empty. **Today** follows it (`home_today.ts`;
+a title, one muted context line and one action per row. Hide rows with a zero count and show "All clear ✓" when empty.
+When a review expires or a live change invalidates it, hide its actions, rota marks, Schedule count and "All clear" until Home checks again.
+Other tasks and pending acknowledgements stay visible during the read. **Today** follows it (`home_today.ts`;
 one read of today's published sessions, a duty still running from yesterday included with its day) and answers three questions. The strip shows
 who is on now and what starts next, so only the open places are put in words, in its corner ("No open places" only when the check covers every session still
 ahead; otherwise nothing is claimed); a phone, which has no strip, also says how many people are on duty now, and each of its rows shows the count by the people mark. Then a row per clinic: a **strip of the day** with a block per session time (the people on duty, never a

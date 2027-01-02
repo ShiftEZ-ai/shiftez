@@ -18,6 +18,7 @@ from .clock_support import freeze_clock
 from .governance_support import identity, route
 from .test_review_routes import submitted
 from .test_browser import route_fetch, browser, live_server, sign_in, navigate, expect_loaded, restart_app  # noqa: F401
+from .test_browser import holding, reads_settled, wait_held
 from .test_home import agreed_home_swap, big_department
 from .unit_seed import SqliteScenarioPool
 
@@ -1103,9 +1104,22 @@ def test_open_home_updates_when_a_review_delegation_starts_and_expires(browser, 
         page.clock.fast_forward(120_050)
         expect(row).to_contain_text(rota['name'])
 
-        set_clock(expires)
-        page.clock.fast_forward(120_050)
+        schedule = page.locator('#department-nav [data-route=schedule]')
+        expect(schedule).to_have_accessible_description('1 rota waiting for review')
+        # The old decision must go before the server answers, even on a slow connection.
+        with holding(page) as held:
+            home = '**/api/home'
+            held.hold(home)
+            set_clock(expires)
+            page.clock.fast_forward(120_050)
+            wait_held(page, held[home])
+            expect(row).to_have_count(0)
+            expect(schedule.locator('.nav-count')).to_have_count(0)
+            expect(card.locator('.home-clear')).to_have_count(0)
+            held.release(home)
+        reads_settled(page)
         expect(row).to_have_count(0)
+        expect(card.locator('[aria-busy="true"], [role=alert]')).to_have_count(0)
     finally:
         context.close()
 

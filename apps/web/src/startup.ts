@@ -11,14 +11,15 @@ setTimeout(() => document.documentElement.classList.remove('starting'), 300);
 // still holds the cookies it was asked with. A link that opens its own page (app.ts accountLink) asks for neither. The
 // notice header is the contract's (api.ts clientHeaders), pinned by tests/test_web_loading.py.
 if (!/^\/(?:invite|reset)\//.test(location.pathname)) {
-  type Early = {reply: Promise<Response>, at: number, answered: number, stop: AbortController};
+  type Early = import('./api.js').EarlyReply;
   const cookies = document.cookie, signedIn = /(?:^|[ -])rota_csrf=/.test(cookies);
   const client = /\/assets\/([^/]+)\/[^/]*$/.exec((document.currentScript as HTMLScriptElement | null)?.src ?? '')?.[1] ?? '';
   const early = {cookies, taken: false, replies: new Map<string, Early>()};
   const ask = (path: string) => {
-    const stop = new AbortController(), reply = fetch(path, {credentials: 'same-origin', cache: 'no-store', signal: stop.signal,
+    const stop = new AbortController(), at = Date.now(), monotonic = performance.now();
+    const reply = fetch(path, {credentials: 'same-origin', cache: 'no-store', signal: stop.signal,
       headers: {Accept: 'application/json', 'X-Rota-Client': client, 'X-Rota-Notice-Kinds': 'duty_reminder'}});
-    const asked: Early = {reply, at: Date.now(), answered: 0, stop};
+    const asked: Early = {reply, at, monotonic, answered: 0, stop};
     const answered = () => { asked.answered = Date.now(); };
     reply.then(answered, answered);
     early.replies.set(path, asked);

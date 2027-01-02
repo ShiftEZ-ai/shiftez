@@ -29,10 +29,6 @@ def same(members, item):
     return expanded(members, {m['id']: 'G' for m in members}, WEEK_START) == expanded([made], None, WEEK_START)
 
 
-def by_shape(items):
-    return {i['shape']: i for i in items}
-
-
 # The contract ------------------------------------------------------------------------------------------------------
 
 def test_a_range_quota_is_checked_as_its_minimum_and_maximum():
@@ -181,7 +177,6 @@ def test_ended_rules_are_retired_unless_a_rota_covers_them():
 
 @pytest.mark.parametrize('mode', ['fill_gaps', 'rebalance'])
 def test_phase_three_through_governance_checks_the_same_and_undoes(h, mode):
-    from sqlalchemy import select
     from apps.api import models as m
     from apps.api.db import transaction
     a, b, c = h.seed['people']

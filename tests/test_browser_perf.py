@@ -150,9 +150,9 @@ def _paths(seen):
 
 @pytest.mark.parametrize('opened_before', [False, True])
 def test_boot_asks_for_the_page_beside_the_lists(browser, live_server, h, opened_before):
-    """The account and the live baseline are asked for before the app's own code is here, and Home's reads and the
-    contacts beside the shared lists, not after them. At an address this account has opened on this device before, all
-    of them are asked for before the app's code. Each is still asked for once."""
+    """The account and live baseline precede the app code. Home's reads start beside the lean department lists,
+    which already include the coordinator's visible contacts. At a remembered address all these reads precede
+    the app code. Each is still asked for once."""
     context, page = sign_in(browser, live_server, 'coordinator')
     held, scripts, seen = [], [], []
     try:
@@ -166,7 +166,7 @@ def test_boot_asks_for_the_page_beside_the_lists(browser, live_server, h, opened
             page.evaluate("() => localStorage.removeItem('rota.first-reads')")
         page.reload(wait_until='commit')
         wait_until(page, lambda: scripts and {'api/me', 'api/pulse'} <= set(_paths(seen)), lambda: f'asked before the app: {seen}')
-        first = {'api/directory', 'api/home', 'api/home/rotas', 'api/schedule/sessions', 'api/calendar', 'api/content'}
+        first = {'api/home', 'api/home/rotas', 'api/schedule/sessions', 'api/calendar', 'api/content'}
         if not opened_before:
             scripts.pop().continue_()
         wait_until(page, lambda: held and first <= set(_paths(seen)), lambda: f'asked beside the lists: {seen}')
@@ -177,6 +177,9 @@ def test_boot_asks_for_the_page_beside_the_lists(browser, live_server, h, opened
         expect_loaded(page, 'home')
         expect(page.locator('#main .loading')).to_have_count(0)
         asked = _paths(seen)
+        assert 'api/directory' not in asked, seen
+        lean = [url for url in seen if '/api/catalogues?' in url and 'boot=true' in url]
+        assert len(lean) == 1 and lean[0].endswith('/api/catalogues?boot=true&people_scope=department'), seen
         assert {path: asked.count(path) for path in {'api/me', 'api/pulse', *first}} == dict.fromkeys({'api/me', 'api/pulse', *first}, 1)
     finally:
         context.close()
@@ -466,7 +469,21 @@ RULE_MARKS = """async ([extra, check]) => {
     }
     if (main.dataset.rkRules === undefined) throw new Error('Rule mark sweep did not finish');
   };
+  // Before the map is requested, only the mount and the selection bar replacement can schedule a sweep.
+  const measure = performance.measure;
+  let mountSweeps = 0;
   try {
+    performance.measure = function(name, ...args) {
+      if (name === 'rk-decorate') mountSweeps++;
+      return measure.call(this, name, ...args);
+    };
+    const bar = document.createElement('div');
+    main.append(bar);
+    m.mountRules(ctx, data, body, main, hooks);
+    bar.replaceWith(document.createElement('div'));
+    await Promise.resolve();  // deliver child-list mutations before queuing the frame checkpoint
+    await new Promise(requestAnimationFrame);
+    performance.measure = measure;
     const loaded = await m.loadRuleMap(data);
     let markerReads = 0;
     for (const [index, marker] of loaded.markers.entries()) {
@@ -497,8 +514,8 @@ RULE_MARKS = """async ([extra, check]) => {
       targets.forEach((t, i) => {const want = old(t), got = nodes[i].querySelector(':scope>.rk-mark');
         if ((want.length ? label(want) : null) !== (got ? got.getAttribute('aria-label') : null)) differences++;});
     }
-    return {markerReads: Math.max(...runs), marked: main.querySelectorAll('.rk-mark').length, differences};
-  } finally {window.fetch = real; body.remove();}
+    return {mountSweeps, markerReads: Math.max(...runs), marked: main.querySelectorAll('.rk-mark').length, differences};
+  } finally {performance.measure = measure; window.fetch = real; body.remove();}
 }"""
 
 
@@ -510,6 +527,7 @@ def test_rule_marks_sweep_reads_indexes_not_every_mark_per_node(browser, live_se
         navigate(page, 'people')
         few = page.evaluate(RULE_MARKS, [0, True])
         many = page.evaluate(RULE_MARKS, [6000, False])
+        assert few['mountSweeps'] == many['mountSweeps'] == 1, (few, many)
         assert few['differences'] == 0 and few['marked'] > 300, few
         assert many['marked'] == few['marked'], (few, many)  # the extra marks name no session on screen
         assert few['markerReads'] <= 2 * 600, few

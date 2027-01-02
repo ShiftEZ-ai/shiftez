@@ -19,6 +19,7 @@ from apps.api import models as m
 from packages.web_assets import bundle_directory
 from apps.api.schema import supported_revision
 from apps.api.settings import COMMON_PASSWORDS_FILE, Settings
+from migrations.writer import exclude_writers
 
 ROOT = Path(__file__).resolve().parents[1]
 EVIDENCE = ('audit_events', 'auth_login_events', 'definition_history', 'approvals', 'command_receipts', 'review_decisions', 'swap_events', 'reference_imports', 'source_mappings')
@@ -71,7 +72,8 @@ def runtime_privilege_findings(db) -> list[str]:
 
 
 def inspect(settings: Settings, *, connect: bool = False, require_production: bool = False,
-            release_image: str | None = None, root: Path = ROOT, worker: bool = False) -> dict:
+            release_image: str | None = None, root: Path = ROOT, worker: bool = False,
+            target_revision: str | None = None) -> dict:
     checks = []
     def add(name, passed, detail):
         checks.append({'check':name, 'status':'passed' if passed else 'failed', 'detail':detail})
@@ -91,6 +93,9 @@ def inspect(settings: Settings, *, connect: bool = False, require_production: bo
     except Exception:
         head = None
         add('migration_graph', False, 'Release must contain exactly one migration head')
+    if target_revision is not None:
+        add('approved_target', connect and require_production and head == target_revision,
+            'Requires a connected production check at the approved release head')
     try:
         web_ready = (bundle_directory(root / 'apps/web/dist') / 'app.js').is_file()
     except (OSError, ValueError):
@@ -125,15 +130,21 @@ def inspect(settings: Settings, *, connect: bool = False, require_production: bo
                 if engine.dialect.name == 'postgresql':
                     db.execute(text('SET TRANSACTION READ ONLY'))
                     db.execute(text("SET LOCAL statement_timeout='5000ms'"))
+                    if target_revision is not None:
+                        exclude_writers(db, reading=True)
                 else:
+                    if target_revision is not None:
+                        raise ValueError('Approved target requires PostgreSQL')
                     db.execute(text('PRAGMA query_only=ON'))
                 revisions = db.scalars(text('SELECT version_num FROM alembic_version')).all()
                 add('database_migration', revisions == [head], 'Recorded migration agrees with this release' if revisions == [head] else 'Absent, multiple, older or newer migration head')
                 missing = sorted(set(m.Base.metadata.tables) - set(schema_inspect(db).get_table_names()))
-                add('database_tables', not missing, missing or 'Required runtime tables are present')
+                add('database_tables', not missing, 'Missing runtime tables' if missing and target_revision is not None
+                    else missing or 'Required runtime tables are present')
                 if engine.dialect.name == 'postgresql':
                     findings = runtime_privilege_findings(db)
-                    add('runtime_privileges', not findings, findings or 'Bounded read-only privilege checks passed; separate denied-write tests still required')
+                    add('runtime_privileges', not findings, 'Runtime privilege check failed' if findings and target_revision is not None
+                        else findings or 'Bounded read-only privilege checks passed; separate denied-write tests still required')
                 else:
                     checks.append({'check':'runtime_privileges','status':'not_applicable','detail':'SQLite development only; no production role isolation claimed'})
                 db.rollback()
@@ -155,13 +166,17 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--connect', action='store_true', help='Read the explicitly configured database using runtime credentials')
     parser.add_argument('--require-production', action='store_true')
+    parser.add_argument('--target-revision', action='append', help='Exact approved head for a connected production check')
     parser.add_argument('--worker', action='store_true', help='Use the worker startup configuration contract; never require API identity/key mounts')
     parser.add_argument('--release-image', default=os.getenv('ROTA_IMAGE'))
     parser.add_argument('--output', type=Path, help='Write a new, non-overwriting private JSON report')
     args = parser.parse_args()
+    if args.target_revision is not None and (len(args.target_revision) != 1 or not args.connect or not args.require_production):
+        parser.error('Use one --target-revision with --connect --require-production')
     try:
         result = inspect(Settings.from_env(), connect=args.connect, require_production=args.require_production,
-                         release_image=args.release_image, worker=args.worker)
+                         release_image=args.release_image, worker=args.worker,
+                         target_revision=args.target_revision[0] if args.target_revision else None)
     except Exception:
         result = {'passed':False,'production_ready':False,'checks':[{'check':'environment','status':'failed','detail':'Environment or secret-file loading failed; values and paths omitted'}]}
     encoded = json.dumps(result,indent=2) + '\n'

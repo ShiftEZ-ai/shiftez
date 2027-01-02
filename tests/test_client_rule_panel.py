@@ -1,14 +1,73 @@
-"""The pinned Rules panel's rule-map answers, run as the real compiled client in Node (logic only, no DOM)."""
+"""The planner's rule-map answers and decoration, run as the real compiled client in Node."""
 import json
 from pathlib import Path
 import subprocess
 import pytest
+
+from tests.test_client_read_recovery import run
 
 ROOT = Path(__file__).resolve().parents[1]
 
 
 def version(revision):
     return {'workspace': {'id': 'w1', 'revision': revision, 'validation': {'evaluated_at': f't{revision}'}}, 'current_fingerprint': f'f{revision}'}
+
+
+def test_mount_and_selection_replacement_share_one_rule_sweep(client_modules):
+    run(client_modules, r"""
+const rules=await mod('planner_rules.js'), observers=new Map(), frames=new Map();
+let frameId=0;
+globalThis.requestAnimationFrame=fn=>{frames.set(frameId,fn);return frameId++;};
+globalThis.cancelAnimationFrame=id=>frames.delete(id);
+const paint=()=>{const work=[...frames.values()];frames.clear();for(const fn of work)fn();};
+globalThis.MutationObserver=class {
+  constructor(fn){this.fn=fn;}
+  observe(node){this.node=node;observers.set(node,this.fn);}
+  disconnect(){observers.delete(this.node);}
+};
+const data={workspace:{id:'w1',revision:1,status:'draft'},shifts:[],current_fingerprint:'f1'};
+const div=()=>document.createElement('div'), host=div(), col=div();
+main.append(host);host.append(col);
+const mount=()=>rules.mountRules(ctx,data,host,col,{refresh:async()=>{}});
+const pin=i=>{
+  const node=div();
+  node.setAttribute('data-rk',JSON.stringify({kind:'person',person:'p'+i}));
+  node.setAttribute('data-rk-pin','1');
+  return node;
+};
+const places=Array.from({length:2000},(_,i)=>pin(i)), bar=div();
+col.append(...places,bar);
+const query=col.querySelectorAll.bind(col), visits=[];
+col.querySelectorAll=selector=>{
+  const nodes=query(selector);
+  if(selector==='[data-rk]')visits.push(nodes.length);
+  return nodes;
+};
+mount();paint();
+assert.deepEqual(visits.splice(0),[2000]);
+// Week keeps the other places and replaces the selection bar just after mount.
+const a=pin(0), b=pin(1);
+places[0].replaceWith(a);places[1].replaceWith(b);
+mount();bar.replaceWith(div());observers.get(col)();paint();
+assert.deepEqual(visits.splice(0),[2000]);
+for(const n of [a,b]){assert.ok(n.classList.contains('rk-pinnable'));assert.equal(n.tabIndex,0);}
+const later=pin(2);
+places[2].replaceWith(later);observers.get(col)();paint();
+assert.deepEqual(visits.splice(0),[2000]);
+assert.ok(later.classList.contains('rk-pinnable'));
+// A remount on the same column supersedes a pending observer frame. Its cached map still
+// marks the focused place immediately, before the frame, and the mark stays unique.
+const marker={kind:'exception',text:'Changed',people:['p0'],services:[],locations:[],types:[],sessions:[]};
+globalThis.fetch=async()=>json({rules:[],markers:[marker],shifts:[],days:[]});
+await rules.loadRuleMap(data);
+a.focus();observers.get(col)();mount();await settle();
+assert.deepEqual(visits.splice(0),[2000]);
+assert.equal(a.querySelectorAll('.rk-mark').length,1);
+paint();
+assert.deepEqual(visits,[2000]);
+assert.equal(a.querySelectorAll('.rk-mark').length,1);
+assert.equal(document.activeElement,a);
+""")
 
 
 def test_an_older_rule_map_answer_never_draws_over_the_newer_rota_version(client_modules):

@@ -113,6 +113,49 @@ console.log(JSON.stringify([said(save),said({{...save,no_restore:true}})]));proc
     assert 'restored' not in plain and lost == plain + 'This save can’t be restored: its settings were not found.'
 
 
+def test_a_save_builds_its_change_list_only_on_first_expansion(client_modules):
+    script = FOOTER_DOM + f"""
+const {{saveRow}} = await import({json.dumps((client_modules / 'settings_history.js').as_uri())});
+""" + r"""
+const tags = prefix => [1, 2].map(i => ({label:'T'+i, name:prefix+i}));
+const save = {id:'1', at:'2026-01-05T09:00:00Z', actor:'Synthetic Admin', reason:'Synthetic reason', changes:[
+  {section:'names', field:'tags', known:true, was:tags('Old'), now:tags('New')},
+  {section:'names', field:'ignore_al_prefix', known:true, was:true, now:false}]};
+let lists = 0;
+const create = document.createElement;
+document.createElement = tag => { if (tag === 'dl') lists++; return create(tag); };
+const undo = document.createElement('button'), row = saveRow(save, false, undo);
+const head = row.querySelector('.sh-row'), more = row.querySelector('.sh-more');
+const state = () => [head.getAttribute('aria-expanded'), more.hidden, lists];
+const texts = (node, selector) => node.querySelectorAll(selector).map(n => n.textContent);
+const closed = state(), summary = head.textContent;
+head.focus();
+head.click();
+const open = state(), list = more.querySelector('.sh-list');
+head.click();
+const folded = state();
+head.click();
+const empty = saveRow({...save, changes:[], first:true}, false, null);
+empty.querySelector('.sh-row').click();
+console.log(JSON.stringify({closed, open, folded, reopened:state(), same:more.firstChild===list,
+  stable:document.activeElement===head && head.textContent===summary && row.querySelector('.sh-undo').firstChild===undo,
+  chips:texts(head,'.sh-part'), rest:head.querySelector('.sh-rest').textContent,
+  labels:texts(list,'dt'), values:texts(list,'dd'), empty:empty.querySelector('.sh-more').textContent}));
+process.exit(0);
+"""
+    got = _run_node(script)
+    assert got['closed'] == ['false', True, 0]
+    assert got['open'] == got['reopened'] == ['true', False, 1]
+    assert got['folded'] == ['false', True, 1]
+    assert got['same'] and got['stable']
+    assert got['chips'] == ['Old1 ', 'Old2 '] and got['rest'] == '+3 more'
+    assert got['labels'] == ['Tags', '', '', '', 'Ignore “Al” at the start of family names']
+    assert got['values'] == [
+        'Old1 from Kept →  to Removed', 'Old2 from Kept →  to Removed',
+        'New1 from None →  to Kept', 'New2 from None →  to Kept', 'from On →  to Off']
+    assert got['empty'] == 'Synthetic reason'
+
+
 def test_open_audit_detail_only_fetches_truncated_entries_and_discards_stale_replies(client_modules):
     """Home's self-approved rows are already complete, while organisation rows may need the scoped detail read."""
     script = FOOTER_DOM + f"""

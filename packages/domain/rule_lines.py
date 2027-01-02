@@ -786,6 +786,7 @@ def _strictness_qualifier(kind, rule):
             str(rule.get('starts_on') or ''),
             str(rule.get('ends_on') or ''),
             rule.get('window_alignment') or 'rolling',
+            rule.get('date_set_id'),
             rule.get('window_days'),
             str(rule.get('window_anchor_on') or ''),
             bool(rule.get('repeat')),
@@ -803,6 +804,7 @@ def _strictness_qualifier(kind, rule):
             rule.get('weekend_days'),
             # An explicit proration policy resolves amounts differently: never one scalar with a legacy copy.
             rule.get('workload_mode'),
+            rule.get('relief_date_set_id'),
             rule.get('proration_bounds'),
             rule.get('rounding') if rule.get('proration_bounds') is not None else None,
         )
@@ -2720,15 +2722,19 @@ def _strength_takes_over(policy, entry, by_number=None, *, levels=None):
     return takes_over
 
 
+def _quota_maximum(entry, rule, line):
+    return has_value(line, 'max') and _slot(entry, 'max', rule, line, list(line['numbers']))['kind'] == 'block_quota'
+
+
 def _drops_work_elsewhere(rule, broader, line):
     """Whether a line's maximum counts this department's rota only (a quota) where a broader mandatory maximum is a limit,
     which counts work elsewhere too. An explicit None is no quota: it removes the limit on purpose."""
-    limit, own = broader['numbers']['max'], line['numbers']['max']
-    if limit.get('value') is None or own.get('value') is None or strength_of(limit) not in ('mandatory', None):
+    limit = broader['numbers']['max']
+    if limit.get('value') is None or strength_of(limit) not in ('mandatory', None):
         return False
     entry = _entry(rule)
     return (_slot(entry, 'max', rule, broader, list(broader['numbers']))['kind'] in LIMIT_MEASURES
-            and _slot(entry, 'max', rule, line, list(line['numbers']))['kind'] == 'block_quota')
+            and _quota_maximum(entry, rule, line))
 
 
 def _limit_stays(rule, broader, line):
@@ -2742,7 +2748,13 @@ def uncounted_elsewhere(policy, by_number=None):
     """[(line index, broader line index)]: a maximum that replaces a broader limit but no longer counts work elsewhere."""
     rule = policy['definition']['rule']
     lines = rule.get('lines') or []
-    return [(w, n) for (n, key), winners in (outranking_by_number(policy) if by_number is None else by_number).items()
+    if by_number is None:
+        # Only a quota maximum can drop work elsewhere. Avoid resolving precedence for ordinary limits.
+        entry = _entry(rule)
+        if 'max' not in entry['numbers'] or not any(_quota_maximum(entry, rule, line) for line in lines):
+            return []
+        by_number = outranking_by_number(policy)
+    return [(w, n) for (n, key), winners in by_number.items()
             if key == 'max' for w in winners if _drops_work_elsewhere(rule, lines[n], lines[w])]
 
 
@@ -3182,18 +3194,21 @@ def default_line_strengths(rule, given, previous_ids=(), would=None, *, today=No
     return lines
 
 
-def both_apply(policy, *, same=None, include_safety=False, by_number=None):
+def both_apply(policy, *, same=None, include_safety=False, by_number=None, winners_by_number=None):
     """[(k, n)]: lines of equal tier that set the same number (with a value) with the same where and measure on
     overlapping dates without either outranking the other — neither is more specific, so both apply to anyone both name
     (a rank and a #tag). The same line twice aside (`duplicates`). Include safety to report matching numbers that bind
-    across tiers too."""
+    across tiers too. `by_number` groups lines by measure, `winners_by_number` is the result of
+    `outranking_by_number` for this same policy and line order."""
     rule = policy['definition']['rule']
     lines = rule.get('lines') or []
     same = set(duplicates(rule) if same is None else same)
     tiers, spans, out = [tier(line) for line in lines], _spans(rule, lines, policy), set()
     entry = _entry(rule)
     by_number = _by_number(rule) if by_number is None else by_number
-    beaten = {key: set(winners) for key, winners in outranking_by_number(policy, by_number=by_number).items()}
+    if winners_by_number is None:
+        winners_by_number = outranking_by_number(policy, by_number=by_number)
+    beaten = {key: set(winners) for key, winners in winners_by_number.items()}
     for (number, _), group in by_number.items():
         first = lines[group[0]]
         if include_safety and _slot(entry, number, rule, first, list(first['numbers']))['kind'] in NEVER_OVERRIDDEN:
@@ -4134,7 +4149,7 @@ def attention(rows, would, today, findings=(), soon=ENDING_DAYS, planned=None, d
                                  fixes=[_fix('acknowledge', True), _fix('remove', False,
                                      [{'line_id': ids[n], 'remove': True}], line_id=ids[n])]))
         same_lines = duplicates(rule)
-        for k, n in both_apply(row, same=same_lines, by_number=by_number):
+        for k, n in both_apply(row, same=same_lines, by_number=by_number, winners_by_number=beaten):
             met = people[k] & people[n]
             if not met:
                 continue
@@ -4268,7 +4283,7 @@ def _quota_block(rule, line):
 
 
 def _repeats(block):
-    return block.get('window_alignment', 'rolling') in ('fixed', 'calendar_week', 'calendar_month') or bool(block.get('window_days'))
+    return block.get('window_alignment', 'rolling') in ('fixed', 'calendar_week', 'calendar_month', 'date_set_occurrence') or bool(block.get('window_days'))
 
 
 def _line_with_block(rule, line, start, own_block_start):
@@ -4375,7 +4390,11 @@ def limits_running_out(row, day, until):
 
 def issues(definition):
     """Why a catalogue rule's lines cannot be checked (each line through the old schemas), as solver issues."""
-    from pydantic import ValidationError
+    return issues_and_copies(definition)[0]
+
+
+def issues_and_copies(definition):
+    """Return line issues and strict copies for precision checks. None means no combined expansion succeeded."""
     found, lines = [], definition['rule'].get('lines') or []
     rule = definition['rule']
     for n, line in enumerate(lines):
@@ -4388,10 +4407,10 @@ def issues(definition):
             found.append({'field': f'definition.rule.lines.{n}.numbers', 'code': 'INVALID_RULE_DEFINITION',
                           'message': f'Line {n + 1}: minimum must not exceed target or maximum of the same measure'})
     if found:
-        return found
+        return found, None
     try:  # usually every line is fine: one expansion; otherwise line by line, to name each
-        expand({'id': '', 'definition': {**definition, 'rule': {**definition['rule'], 'on': True}}}, outrank=False, stored_goal=False)
-        return []
+        policy = {'id': '', 'definition': {**definition, 'rule': {**rule, 'on': True}}}
+        return [], expand(policy, outrank=False, stored_goal=False)
     except (ValidationError, ValueError):
         pass
     for n, line in enumerate(lines):
@@ -4409,4 +4428,4 @@ def issues(definition):
                         field += '.settings.' + '.'.join(map(str, detail['loc'][1:]))
             found.append({'field': field, 'code': 'INVALID_RULE_DEFINITION',
                           'message': f"Line {n + 1}: {message.removeprefix('Value error, ')}"})
-    return found
+    return found, None

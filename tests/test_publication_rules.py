@@ -440,6 +440,21 @@ def without_notes(value):
     return [without_notes(item) for item in value] if isinstance(value, list) else value
 
 
+def test_occurrence_quotas_keep_the_selected_date_set_when_published():
+    from packages.contracts.schemas import PolicyDefinition
+
+    dates = {'date_set_id': str(uuid.UUID(int=1)), 'starts_on': '2026-10-01', 'repeat': True}
+    direct = {'kind': 'block_quota', 'metric': 'duties', 'comparison': 'minimum', 'amount': 3,
+              'window_alignment': 'date_set_occurrence', **dates}
+    catalogue = {'kind': 'catalogue', 'catalogue_version': 2, 'id': 'workload_limit', 'on': True,
+                 'lines': [{'id': str(uuid.UUID(int=2)), 'measure': 'duties',
+                            'period': {'kind': 'date_set_occurrence', **dates},
+                            'numbers': {'min': {'value': 3, 'level': 'mandatory'}}}]}
+    definitions = [PolicyDefinition.model_validate({'rule': rule}).model_dump(mode='json')
+                   for rule in (direct, catalogue)]
+    assert through_the_row(definitions) == without_notes(definitions)
+
+
 def more_kinds(types, ranks, services):
     rank = {'conditions': [{'field': 'category_ids', 'values': ranks[:1]}]}
     return {'handover_overlap': {'service_id': services[0], 'from_type_id': types[0], 'from_start': '08:00',

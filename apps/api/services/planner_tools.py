@@ -377,6 +377,9 @@ def preview_fingerprint(db, actor, workspace, command):
 
 
 def assert_precondition(db, actor, command):
+    from .opening_dates import is_opening
+    if is_opening(command):
+        return  # opening_dates.reconcile binds the full rechecked plan, including actor and live inputs.
     if command.preview_job_id is not None:
         job = scoped(db, m.Job, command.preview_job_id, actor)
         require(job.kind == 'planner_preview' and job.status == 'succeeded', 'STALE_PREVIEW',

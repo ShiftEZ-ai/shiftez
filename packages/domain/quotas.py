@@ -676,7 +676,8 @@ def rotation_working_days(data, pid, present, first, last, department_days, cach
 
 
 def countable_session_days(data, policy, pid, present, first, last, cache, budget, *, working=None, eligible=False,
-                           evidence_window=None, horizon=None, unresolved_info=None, return_dates=False):
+                           evidence_window=None, horizon=None, unresolved_info=None, return_dates=False,
+                           eligible_spans=None):
     """Count present and nominal days. Return None for a zero numerator without the requested evidence."""
     from .conditions import (COUNT_BUCKET, INTERNAL, PERSON_FIELDS, _condition_points, _requirements,
                              absolute_values, evaluate, ever_matches)
@@ -700,7 +701,7 @@ def countable_session_days(data, policy, pid, present, first, last, cache, budge
     # Usual assignees separate duties only when a line, or an internal selector's source lines, can read them.
     reads_usual = has_session_lines({'conditions': _requirements(full['definition']['scope'])},
                                     {'usual_assignee_ids', *(INTERNAL - {COUNT_BUCKET})})
-    key = ('proration_sessions', eligible, first, last, selector_sig, reads_usual)
+    key = ('proration_sessions', eligible, first, last, selector_sig, reads_usual, eligible_spans)
     zone = ZoneInfo(data['organisation']['timezone'])
     a, b = period_bounds(full, zone.key)
     dept_id = data['workspace']['department_id']
@@ -749,6 +750,9 @@ def countable_session_days(data, policy, pid, present, first, last, cache, budge
                        shift.get('_quota_subject_context', False), role)
             days[day].setdefault(context, shift)
             span_start, span_end = min(span_start, start), max(span_end, end)
+        if eligible_spans is not None:
+            # Use the numerator's planned spans so gaps and dates outside rule or policy validity stay out.
+            days = {day: shifts for day, shifts in days.items() if any(a <= day < b for a, b in eligible_spans)}
         cache[key] = days, trainee_ranks, supervisor_capabilities, span_start, span_end
     days, trainee_ranks, supervisor_capabilities, span_start, span_end = cache[key]
     if working is not None:
@@ -855,14 +859,15 @@ def countable_session_days(data, policy, pid, present, first, last, cache, budge
                 if any(can_count(personal, pid, shift) for shift in sessions.values()))
         eligible_days = cache[person_key]
         present_dates = eligible_days.intersection(present)
-        # Keep the complete nominal block for the denominator, clipped to every effective date bound. A
-        # full calendar block may extend beyond the rule or policy validity, and those outside duties must
-        # never establish the denominator for this obligation.
-        reference_start = max(first.isoformat(), data['workspace']['starts_on'], rule['starts_on'],
-                              policy.get('starts_on') or first.isoformat())
-        reference_end = min(last.isoformat(), data['workspace']['ends_on'], rule['ends_on'],
-                            policy.get('ends_on') or last.isoformat())
-        full_dates = frozenset(day for day in days if reference_start <= day.isoformat() < reference_end)
+        if eligible_spans is not None:
+            full_dates = frozenset(days)
+        else:
+            # Legacy quotas measure only this rota, even when other planned work is loaded.
+            reference_start = max(first.isoformat(), data['workspace']['starts_on'], rule['starts_on'],
+                                  policy.get('starts_on') or first.isoformat())
+            reference_end = min(last.isoformat(), data['workspace']['ends_on'], rule['ends_on'],
+                                policy.get('ends_on') or last.isoformat())
+            full_dates = frozenset(day for day in days if reference_start <= day.isoformat() < reference_end)
         if not eligible_days:
             # An entirely ineligible person has no duty denominator. A person whose eligibility exists
             # elsewhere in the reference block still contributes the nominal bound when that eligibility
@@ -1276,7 +1281,7 @@ def _explicit_days(data, policy, pid, cache, budget):
     left = None
     if freed:
         present, left = freed
-    inside = [(date.fromisoformat(a), date.fromisoformat(b)) for a, b in spans]
+    inside = tuple((date.fromisoformat(a), date.fromisoformat(b)) for a, b in spans)
     if session_based:
         working, calendar_id, excluded = None, None, []
         if weekdays is not None:
@@ -1299,6 +1304,7 @@ def _explicit_days(data, policy, pid, cache, budget):
             data, policy, pid, present_sorted, lo, hi, cache, budget,
             working=working, eligible=eligible, evidence_window=evidence_window,
             horizon=horizon, unresolved_info=unresolved_info, return_dates=True,
+            eligible_spans=inside if eligible else None,
         )
         if counted is None:
             reason = unresolved_info.get('reason') or ('no_eligible_days_in_slice' if eligible else 'no_matching_sessions_in_slice')

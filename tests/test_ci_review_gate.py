@@ -1,15 +1,16 @@
 """The review-gate check, run against a synthetic GitHub API, and its workflow, review-gate.yml."""
 from email.message import Message
+import http.client
 import io
 import json
 from pathlib import Path
-from urllib.error import HTTPError
+from urllib.error import HTTPError, URLError
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
 import yaml
 
-from scripts import ci_review_gate
+from scripts import ci_http_retry, ci_review_gate
 
 ROOT = Path(__file__).resolve().parents[1]
 API = "https://api.example.test"
@@ -68,6 +69,7 @@ def gate(monkeypatch, tmp_path, capsys):
             return Answer(rows[path][(page - 1) * size:page * size], link)
 
         monkeypatch.setattr(ci_review_gate, "urlopen", urlopen)
+        monkeypatch.setattr(ci_http_retry, "SLEEP", lambda _: None)
         for name, value in {"PR_NUMBER": "42", "HEAD_SHA": HEAD, "REPO": "example/synthetic", "GH_TOKEN": "synthetic",
                             "CI_REVIEW_APPROVERS": "", "GITHUB_API_URL": API, "GITHUB_STEP_SUMMARY": str(summary), **environment}.items():
             monkeypatch.setenv(name, value)
@@ -95,6 +97,7 @@ def test_a_routine_pull_request_passes_without_reading_any_review(gate):
 @pytest.mark.parametrize("path", [
     ".github/workflows/ci.yml", "migrations/versions/0001_synthetic.py", CRITICAL, "packages/contracts/tenancy.py",
     "packages/contracts/schemas.py", "infra/compose.yml", "scripts/ci_review_gate.py", "scripts/deploy_digest.sh",
+    "scripts/ci_http_retry.py",
     "scripts/ci_pr_python.py",
     "scripts/ci_retry.py",
     "scripts/ci_static.py",
@@ -305,7 +308,8 @@ def test_an_author_without_a_confirmed_write_permission_never_counts(gate, permi
     comments = [said(GO, "CONTRIBUTOR"), said(GO, "CONTRIBUTOR", "Synthetic-Reviewer")]
     code, output, _, requests = gate(files=[CRITICAL], permission=permission, comments=comments)
     assert code == 1 and f"their repository permission is {reason}" in output
-    assert requests.count(PERMISSION) == 1  # Asked once for each author
+    expected_permission_calls = ci_http_retry.DEFAULT_MAX_ATTEMPTS if permission == 500 else 1
+    assert requests.count(PERMISSION) == expected_permission_calls  # Asked once for each author (retried only on 5xx)
     assert gate(files=[CRITICAL], permission=permission, comments=[*comments, said(GO)])[0] == 0
 
 
@@ -467,6 +471,7 @@ def comment(monkeypatch, capsys):
                           following if len(runs) > page * size else None)
 
         monkeypatch.setattr(ci_review_gate, "urlopen", urlopen)
+        monkeypatch.setattr(ci_http_retry, "SLEEP", lambda _: None)
         monkeypatch.delenv("GITHUB_STEP_SUMMARY", raising=False)
         for name, value in {"PR_NUMBER": "42", "COMMENT_BODY": body, "COMMENT_AUTHOR": "synthetic-reviewer",
                             "COMMENT_ASSOCIATION": association, "REPO": "example/synthetic", "GH_TOKEN": "synthetic",
@@ -543,7 +548,7 @@ def test_every_page_of_runs_is_read(comment):
     ({"COMMENT_AUTHOR": ""}, "no author", 0),
     ({"association": "NONE"}, "may not approve", 1),
     ({"association": "CONTRIBUTOR", "permission": "read"}, "may not approve", 1),
-    ({"association": "CONTRIBUTOR", "permission": 500}, "may not approve", 1),
+    ({"association": "CONTRIBUTOR", "permission": 500}, "may not approve", ci_http_retry.DEFAULT_MAX_ATTEMPTS),
     ({"association": "", "CI_REVIEW_APPROVERS": "someone"}, "may not approve", 1),
     ({"state": "closed"}, "the pull request is closed", 1),
     ({"body": f"VERDICT: GO ({OLD[:7]})"}, "the head commit is now abc1234", 1),
@@ -659,3 +664,136 @@ def test_the_rerun_job_runs_only_code_from_main_and_reads_the_comment_from_the_e
         "COMMENT_ASSOCIATION": "${{ github.event.comment.author_association }}",
         "REPO": "${{ github.repository }}", "GH_TOKEN": "${{ github.token }}",
         "CI_REVIEW_APPROVERS": "${{ vars.CI_REVIEW_APPROVERS }}", "WORKFLOW_FILE": "review-gate.yml"}
+
+
+@pytest.mark.parametrize(
+    "make_transient",
+    [
+        lambda: HTTPError(API, 503, "Service Unavailable", Message(), None),
+        lambda: HTTPError(API, 429, "Too Many Requests", Message(), None),
+        lambda: http.client.RemoteDisconnected("peer reset"),
+        lambda: URLError("temporary failure"),
+    ],
+)
+def test_check_recovers_from_transient_errors_with_backoff(monkeypatch, tmp_path, capsys, make_transient):
+    delays: list[float] = []
+    attempts = {"/pulls/42/files": 0, "/pulls/42": 0}
+
+    def urlopen(request, timeout):
+        assert timeout == ci_review_gate.TIMEOUT_SECONDS
+        path = urlsplit(request.full_url).path.removeprefix("/repos/example/synthetic")
+        attempts[path] = attempts.get(path, 0) + 1
+        if path == "/pulls/42/files" and attempts[path] <= 2:
+            raise make_transient()
+        if path == "/pulls/42/files":
+            return Answer([{"filename": ROUTINE}])
+        return Answer({"user": {"login": "synthetic-author"}, "body": "Closes #1",
+                       "labels": [{"name": "kind:ci"}], "head": {"sha": HEAD}, "changed_files": 1})
+
+    monkeypatch.setattr(ci_review_gate, "urlopen", urlopen)
+    monkeypatch.setattr(ci_http_retry, "SLEEP", delays.append)
+    summary = tmp_path / "summary.md"
+    for name, value in {"PR_NUMBER": "42", "HEAD_SHA": HEAD, "REPO": "example/synthetic", "GH_TOKEN": "synthetic",
+                        "CI_REVIEW_APPROVERS": "", "GITHUB_API_URL": API, "GITHUB_STEP_SUMMARY": str(summary)}.items():
+        monkeypatch.setenv(name, value)
+
+    assert ci_review_gate.main() == 0
+    captured = capsys.readouterr()
+    assert "Routine PR — no critical review required" in captured.out
+    assert not captured.err
+    assert attempts["/pulls/42/files"] == 3
+    assert delays == [1.0, 2.0]
+
+
+@pytest.mark.parametrize(
+    "make_transient",
+    [
+        lambda: HTTPError(API, 503, "Service Unavailable", Message(), None),
+        lambda: HTTPError(API, 429, "Too Many Requests", Message(), None),
+        lambda: ConnectionResetError("connection dropped"),
+    ],
+)
+def test_rerun_from_comment_recovers_from_transient_post_errors(monkeypatch, capsys, make_transient):
+    delays: list[float] = []
+    post_attempts = 0
+
+    def urlopen(request, timeout):
+        nonlocal post_attempts
+        assert timeout == ci_review_gate.TIMEOUT_SECONDS
+        address = urlsplit(request.full_url)
+        path = address.path.removeprefix("/repos/example/synthetic")
+        if request.get_method() == "POST":
+            post_attempts += 1
+            if post_attempts < 3:
+                raise make_transient()
+            reply = Answer({})
+            reply.status, reply.url = 201, request.full_url
+            return reply
+        if path == "/pulls/42":
+            return Answer({"state": "open", "head": {"sha": HEAD}})
+        return Answer({"total_count": 1, "workflow_runs": [RUN]})
+
+    monkeypatch.setattr(ci_review_gate, "urlopen", urlopen)
+    monkeypatch.setattr(ci_http_retry, "SLEEP", delays.append)
+    monkeypatch.delenv("GITHUB_STEP_SUMMARY", raising=False)
+    for name, value in {"PR_NUMBER": "42", "COMMENT_BODY": GO, "COMMENT_AUTHOR": "synthetic-reviewer",
+                        "COMMENT_ASSOCIATION": "MEMBER", "REPO": "example/synthetic", "GH_TOKEN": "synthetic",
+                        "CI_REVIEW_APPROVERS": "", "WORKFLOW_FILE": "review-gate.yml", "GITHUB_API_URL": API}.items():
+        monkeypatch.setenv(name, value)
+
+    assert ci_review_gate.main(["--rerun-from-comment"]) == 0
+    assert "Re-running review-gate for abc1234: run 900" in capsys.readouterr().out
+    assert post_attempts == 3
+    assert delays == [1.0, 2.0]
+
+
+@pytest.mark.parametrize("status", [400, 403, 404])
+def test_non_transient_4xx_fails_immediately_without_retry(monkeypatch, tmp_path, capsys, status):
+    delays: list[float] = []
+    calls = 0
+    secret_token = "ghs_unique_non_transient_token_987654"
+
+    def urlopen(request, timeout):
+        nonlocal calls
+        calls += 1
+        raise HTTPError(request.full_url, status, "Client Error", Message(), None)
+
+    monkeypatch.setattr(ci_review_gate, "urlopen", urlopen)
+    monkeypatch.setattr(ci_http_retry, "SLEEP", delays.append)
+    summary = tmp_path / "summary.md"
+    for name, value in {"PR_NUMBER": "42", "HEAD_SHA": HEAD, "REPO": "example/synthetic", "GH_TOKEN": secret_token,
+                        "CI_REVIEW_APPROVERS": "", "GITHUB_API_URL": API, "GITHUB_STEP_SUMMARY": str(summary)}.items():
+        monkeypatch.setenv(name, value)
+
+    assert ci_review_gate.main() == 1
+    captured = capsys.readouterr()
+    assert calls == 1
+    assert delays == []
+    assert f"HTTP Error {status}" in captured.out
+    assert secret_token not in captured.out + captured.err + summary.read_text(encoding="utf-8")
+
+
+def test_exhausted_transient_retries_fail_loudly_without_leaking_token(monkeypatch, tmp_path, capsys):
+    delays: list[float] = []
+    calls = 0
+    secret_token = "ghs_unique_exhausted_token_123456"
+
+    def urlopen(request, timeout):
+        nonlocal calls
+        calls += 1
+        raise HTTPError(request.full_url, 503, "Service Unavailable", Message(), None)
+
+    monkeypatch.setattr(ci_review_gate, "urlopen", urlopen)
+    monkeypatch.setattr(ci_http_retry, "SLEEP", delays.append)
+    summary = tmp_path / "summary.md"
+    for name, value in {"PR_NUMBER": "42", "HEAD_SHA": HEAD, "REPO": "example/synthetic", "GH_TOKEN": secret_token,
+                        "CI_REVIEW_APPROVERS": "", "GITHUB_API_URL": API, "GITHUB_STEP_SUMMARY": str(summary)}.items():
+        monkeypatch.setenv(name, value)
+
+    assert ci_review_gate.main() == 1
+    captured = capsys.readouterr()
+    assert calls == ci_http_retry.DEFAULT_MAX_ATTEMPTS
+    assert delays == [1.0, 2.0]
+    assert "::error title=review-gate::review-gate could not check this pull request" in captured.out
+    assert "HTTP Error 503" in captured.out
+    assert secret_token not in captured.out + captured.err + summary.read_text(encoding="utf-8")

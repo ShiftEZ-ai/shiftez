@@ -11,7 +11,7 @@ are never echoed.
 from __future__ import annotations
 
 import argparse
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 import http.client
 import json
@@ -23,6 +23,11 @@ import tempfile
 import urllib.error
 import urllib.parse
 import urllib.request
+
+try:
+    from scripts import ci_http_retry
+except ModuleNotFoundError:  # Direct invocation: `python3 scripts/ci_tailscale_oidc.py`.
+    import ci_http_retry  # type: ignore[import-not-found,no-redef]
 
 TOKEN_EXCHANGE_URL = "https://api.tailscale.com/api/v2/oauth/token-exchange"
 AUTH_KEYS_URL = "https://api.tailscale.com/api/v2/tailnet/-/keys"
@@ -126,18 +131,34 @@ def auth_key_payload(config: Config) -> dict[str, object]:
     }
 
 
-def _request_secret(request: urllib.request.Request, *, step: str, field: str) -> Secret:
+def _request_secret(
+    request: urllib.request.Request,
+    *,
+    step: str,
+    field: str,
+    max_attempts: int = ci_http_retry.DEFAULT_MAX_ATTEMPTS,
+    sleep: Callable[[float], None] | None = None,
+) -> Secret:
     """Send ``request``, then mask and return one secret string field of its JSON response."""
     failure = ""
     raw = b""
-    try:
+    attempts = 0
+
+    def _call() -> bytes:
+        nonlocal attempts
+        attempts += 1
         with _OPENER.open(request, timeout=HTTP_TIMEOUT_SECONDS) as response:
-            raw = response.read(MAX_RESPONSE_BYTES)
+            return response.read(MAX_RESPONSE_BYTES)
+
+    try:
+        raw = ci_http_retry.run_with_retry(_call, max_attempts=max_attempts, sleep=sleep)
     except urllib.error.HTTPError as exc:
-        failure = f"{step} failed (HTTP {exc.code})."
+        suffix = f" after {attempts} attempts" if attempts > 1 else ""
+        failure = f"{step} failed (HTTP {exc.code}){suffix}."
         exc.close()
     except (OSError, ValueError, http.client.HTTPException) as exc:
-        failure = f"{step} failed ({type(exc).__name__})."
+        suffix = f" after {attempts} attempts" if attempts > 1 else ""
+        failure = f"{step} failed ({type(exc).__name__}){suffix}."
     # Raised outside the handler so the original exception is not chained into a traceback.
     if failure:
         raise TailscaleOidcError(failure)

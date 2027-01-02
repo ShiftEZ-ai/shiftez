@@ -709,21 +709,93 @@ jobs:
       - name: Scan image with Trivy
         env:
           LOCAL_TAG: ${{ steps.meta.outputs.local_tag }}
+          TRIVY_IMAGE: ghcr.io/aquasecurity/trivy:0.77.0
+          TRIVY_MIRROR_IMAGE: mirror.gcr.io/aquasec/trivy:0.77.0
         run: |
-          docker run --rm -v /var/run/docker.sock:/var/run/docker.sock \
-            aquasec/trivy:0.77.0 image \
-            --exit-code 1 --ignore-unfixed --severity CRITICAL,HIGH \
-            "${LOCAL_TAG}"
+          set -euo pipefail
+          base_delay="${TRIVY_RETRY_DELAY:-2}"
+          cache_dir="${RUNNER_TEMP:-/tmp}/trivy-cache"
+          mkdir -p "${cache_dir}"
+
+          pull_trivy() {
+            local ref attempt delay
+            for ref in "${TRIVY_IMAGE}" "${TRIVY_MIRROR_IMAGE}"; do
+              for attempt in 1 2 3; do
+                if docker pull "${ref}"; then
+                  if [[ "${ref}" != "${TRIVY_IMAGE}" ]]; then
+                    docker tag "${ref}" "${TRIVY_IMAGE}"
+                  fi
+                  return 0
+                fi
+                if (( attempt < 3 )); then
+                  delay=$(( base_delay * (2 ** (attempt - 1)) ))
+                  echo "Trivy pull attempt ${attempt}/3 failed for ${ref}; retrying in ${delay}s." >&2
+                  (( delay == 0 )) || sleep "${delay}"
+                fi
+              done
+            done
+            echo "::error::Failed to pull Trivy image from ${TRIVY_IMAGE} and ${TRIVY_MIRROR_IMAGE}." >&2
+            return 1
+          }
+
+          pull_trivy
+
+          # Use exit-code 2 for findings so operational/DB download errors (exit 1 / 125) retry cleanly without ever retrying vulnerabilities.
+          for attempt in 1 2 3; do
+            rc=0
+            docker run --rm -v /var/run/docker.sock:/var/run/docker.sock \
+              -v "${cache_dir}:/root/.cache" \
+              "${TRIVY_IMAGE}" image \
+              --timeout 5m \
+              --exit-code 2 --ignore-unfixed --severity CRITICAL,HIGH \
+              "${LOCAL_TAG}" || rc=$?
+            if (( rc == 0 )); then
+              exit 0
+            fi
+            if (( rc == 2 )); then
+              echo "::error::Trivy found CRITICAL/HIGH vulnerabilities in ${LOCAL_TAG}." >&2
+              exit 2
+            fi
+            if (( attempt < 3 )); then
+              delay=$(( base_delay * (2 ** (attempt - 1)) ))
+              echo "Trivy scan operational failure (exit ${rc}) on attempt ${attempt}/3; retrying in ${delay}s." >&2
+              (( delay == 0 )) || sleep "${delay}"
+            else
+              echo "::error::Trivy scan failed after 3 attempts (exit ${rc})." >&2
+              exit "${rc}"
+            fi
+          done
 
       - name: Generate SPDX SBOM with Trivy
         env:
           LOCAL_TAG: ${{ steps.meta.outputs.local_tag }}
+          TRIVY_IMAGE: ghcr.io/aquasecurity/trivy:0.77.0
         run: |
-          docker run --rm -v /var/run/docker.sock:/var/run/docker.sock \
-            -v "${GITHUB_WORKSPACE}:/work" \
-            aquasec/trivy:0.77.0 image \
-            --format spdx-json --output /work/sbom.spdx.json \
-            "${LOCAL_TAG}"
+          set -euo pipefail
+          base_delay="${TRIVY_RETRY_DELAY:-2}"
+          cache_dir="${RUNNER_TEMP:-/tmp}/trivy-cache"
+          mkdir -p "${cache_dir}"
+          for attempt in 1 2 3; do
+            rc=0
+            docker run --rm -v /var/run/docker.sock:/var/run/docker.sock \
+              -v "${cache_dir}:/root/.cache" \
+              -v "${GITHUB_WORKSPACE}:/work" \
+              "${TRIVY_IMAGE}" image \
+              --timeout 5m \
+              --format spdx-json --output /work/sbom.spdx.json \
+              "${LOCAL_TAG}" || rc=$?
+            if (( rc == 0 )) && [[ -s "${GITHUB_WORKSPACE}/sbom.spdx.json" ]]; then
+              exit 0
+            fi
+            if (( attempt < 3 )); then
+              delay=$(( base_delay * (2 ** (attempt - 1)) ))
+              echo "Trivy SBOM generation failed (exit ${rc}) on attempt ${attempt}/3; retrying in ${delay}s." >&2
+              (( delay == 0 )) || sleep "${delay}"
+            else
+              echo "::error::Trivy SBOM generation failed after 3 attempts (exit ${rc})." >&2
+              exit "$(( rc != 0 ? rc : 1 ))"
+            fi
+          done
 
       - name: Smoke check image imports
         env:
@@ -1292,19 +1364,31 @@ jobs:
           COMMIT_SHA: ${{ needs.plan-release.outputs.checkout_sha }}
         run: |
           set -euo pipefail
+          umask 077
           if [[ -z "${LKGR_VAR_TOKEN}" ]]; then
             echo "Skipping SHIFTEZ_LKGR_STATE repository variable update (optional secret SHIFTEZ_LKGR_VAR_TOKEN is not configured); LKGR record is preserved in the lkgr-state artifact and Step Summary."
             exit 0
           fi
 
-          live_resp="$(mktemp)"
-          trap 'rm -f -- "${live_resp}"' EXIT
-          live_status="$(curl -sS -o "${live_resp}" -w '%{http_code}' \
-            -H "Accept: application/vnd.github+json" \
-            -H "Authorization: Bearer ${LKGR_VAR_TOKEN}" \
-            -H "X-GitHub-Api-Version: 2022-11-28" \
-            "https://api.github.com/repos/${GH_REPO}/actions/variables/SHIFTEZ_LKGR_STATE" || true)"
-          if [[ "${live_status}" == "200" ]]; then
+          work_dir="$(mktemp -d)"
+          trap 'rm -rf -- "${work_dir}"' EXIT
+          live_resp="${work_dir}/live.json"
+          printf 'Authorization: Bearer %s\n' "${LKGR_VAR_TOKEN}" > "${work_dir}/auth"
+
+          curl_common=(
+            -s --fail --show-error --proto '=https'
+            --connect-timeout 10 --max-time 30
+            --retry 3 --retry-connrefused --retry-delay 2 --retry-max-time 60
+            -H "Accept: application/vnd.github+json"
+            -H "@${work_dir}/auth"
+            -H "X-GitHub-Api-Version: 2022-11-28"
+          )
+
+          live_rc=0
+          live_status="$(curl "${curl_common[@]}" \
+            -o "${live_resp}" -w '%{http_code}' \
+            "https://api.github.com/repos/${GH_REPO}/actions/variables/SHIFTEZ_LKGR_STATE")" || live_rc=$?
+          if (( live_rc == 0 )) && [[ "${live_status}" == "200" ]]; then
             live_sha="$(LIVE_RESP="${live_resp}" python3 - <<'PY'
           import json, os, pathlib, re
           try:
@@ -1316,33 +1400,37 @@ jobs:
               print("")
           PY
           )"
-            if [[ -z "${live_sha}" ]] || ! git merge-base --is-ancestor "${live_sha}" "${COMMIT_SHA}"; then
-              echo "::warning::Preserving LKGR because live commit ancestry could not be verified."
+            if [[ -z "${live_sha}" ]]; then
+              echo "::error::Preserving LKGR because live SHIFTEZ_LKGR_STATE payload is malformed." >&2
+              exit 1
+            fi
+            if ! git merge-base --is-ancestor "${live_sha}" "${COMMIT_SHA}"; then
+              echo "::warning::Preserving LKGR because live commit (${live_sha}) is not an ancestor of ${COMMIT_SHA}."
               exit 0
             fi
             method=PATCH
             path=variables/SHIFTEZ_LKGR_STATE
-          elif [[ "${live_status}" == "404" ]]; then
+          elif [[ "${live_status}" == "404" ]] && (( live_rc == 0 || live_rc == 22 )); then
             # Create only. A missing read must never authorize overwriting an existing pointer.
             method=POST
             path=variables
           else
-            echo "::warning::Preserving LKGR because its live record could not be read."
-            exit 0
+            echo "::error::Preserving LKGR because live SHIFTEZ_LKGR_STATE could not be read (HTTP ${live_status:-000}, curl exit ${live_rc})." >&2
+            exit 1
           fi
 
-          payload="$(python3 -c 'import json, pathlib; print(json.dumps({"name": "SHIFTEZ_LKGR_STATE", "value": pathlib.Path("lkgr-state.json").read_text(encoding="utf-8").strip()}))')"
-          status="$(curl -sS -o /dev/null -w '%{http_code}' \
+          python3 -c 'import json, pathlib; print(json.dumps({"name": "SHIFTEZ_LKGR_STATE", "value": pathlib.Path("lkgr-state.json").read_text(encoding="utf-8").strip()}))' > "${work_dir}/payload.json"
+          write_rc=0
+          status="$(curl "${curl_common[@]}" \
+            -o /dev/null -w '%{http_code}' \
             -X "${method}" \
-            -H "Accept: application/vnd.github+json" \
-            -H "Authorization: Bearer ${LKGR_VAR_TOKEN}" \
-            -H "X-GitHub-Api-Version: 2022-11-28" \
-            -d "${payload}" \
-            "https://api.github.com/repos/${GH_REPO}/actions/${path}" || true)"
-          if [[ "${status}" == "201" || "${status}" == "204" ]]; then
+            --data-binary "@${work_dir}/payload.json" \
+            "https://api.github.com/repos/${GH_REPO}/actions/${path}")" || write_rc=$?
+          if (( write_rc == 0 )) && [[ "${status}" == "201" || "${status}" == "204" ]]; then
             echo "Updated repository variable SHIFTEZ_LKGR_STATE (HTTP ${status})."
           else
-            echo "Note: Could not update repository variable SHIFTEZ_LKGR_STATE (HTTP ${status:-err}; token may lack repository variables:write scope); LKGR record remains preserved in the lkgr-state artifact and Step Summary."
+            echo "::error::Failed to update repository variable SHIFTEZ_LKGR_STATE (HTTP ${status:-000}, curl exit ${write_rc})." >&2
+            exit 1
           fi
 
       # Information only: a slow release is still a good release.

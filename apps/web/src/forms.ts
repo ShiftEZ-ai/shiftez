@@ -661,6 +661,12 @@ export function catalogueForm(ctx:Context,kind:string,row?:Row,preset?:Record<st
         for(const w of [services.wrap,assignees.wrap])w.classList.add('span-2');
         // The one shared date list (date_picker.ts): calendar, chips, copy and paste.
         const excluded=dateList('Excluded dates',d.excluded_dates||[],{hint:'The template skips these dates. Duties already on a rota stay there.'});
+        const sets=options(all(ctx,'date_sets').filter(r=>r.active!==false||d.excluded_date_set_ids?.includes(r.id)||d.suspend_default_date_set_ids?.includes(r.id)));
+        const skip=multi('Skip sessions on date sets',sets,d.excluded_date_set_ids||[],'No date sets');
+        const release=multi('Release usual assignees on date sets',sets,d.suspend_default_date_set_ids||[],'No date sets');
+        attachHelp(release.wrap.querySelector('legend,.pick-label'),helpButton('About releasing usual assignees','Sessions stay open for qualified substitutes. Skipping a session takes priority.','field-help'));
+        const missingSets=missingSetup(ctx,'date_sets');if(missingSets)skip.wrap.append(missingSets);
+        release.wrap.hidden=!sets.length;
         // Times come from the duty type until someone types their own (an edit keeps its saved times).
         const timing=()=>lookup(ctx,'assignment_types',typ.input.value)?.definition?.default_timing as {start_time:string;end_time:string}|undefined;
         let ownTimes=!!row;
@@ -704,7 +710,7 @@ export function catalogueForm(ctx:Context,kind:string,row?:Row,preset?:Record<st
           el('div',{class:'week-hours span-2'},...dayRows.map(r=>el('div',{class:'day-row'},r.chosen.wrap,el('div',{},r.begin.wrap,el('span',{class:'hint','aria-hidden':'true'},'to'),r.finish.wrap)))));
         dates.append(el('small',{class:'hint span-2'},'Up to one year per version; leave the last day empty for no end date.'));
         fixed.wrap.classList.add('span-2');closes?.classList.add('span-2');
-        form.append(typ.wrap,location.wrap,services.wrap,name.wrap,dates,hours,assignees.wrap,fixed.wrap,...(closes?[closes]:[]),excluded.wrap,anchor.wrap,interval.wrap,occurrence.wrap,attrBox,active.wrap,description.wrap);
+        form.append(typ.wrap,location.wrap,services.wrap,name.wrap,dates,hours,assignees.wrap,fixed.wrap,...(closes?[closes]:[]),excluded.wrap,skip.wrap,release.wrap,anchor.wrap,interval.wrap,occurrence.wrap,attrBox,active.wrap,description.wrap);
         // Double bookings, checked live by the server's one overlap evaluator (no rule engine here).
         const days=()=>dayRows.filter(r=>r.chosen.input.checked).map(r=>({weekday:r.i,start_time:r.begin.input.value,end_time:r.finish.input.value}));
         const exclude=(day:string)=>{excluded.set([...excluded.values(),day]);
@@ -716,7 +722,7 @@ export function catalogueForm(ctx:Context,kind:string,row?:Row,preset?:Record<st
         const clock=seriesClockEditor(form,seriesZone,days,d.time_overrides||{},row?.id,exclude,proposal);
         clashes=liveClashCheck(form,proposal,exclude,clock.draw);
         clashes.box.append(clock.box);form.append(clashes.box);
-        value=()=>({name:name.input.value,description:description.input.value,active:active.input.checked,starts_on:dateValue(start.input),ends_on:dateValue(end.input)||null,assignment_type_id:typ.input.value,location_id:location.input.value,definition:{schema_version:1,timezone:seriesZone,anchor:dateValue(anchor.input),interval_weeks:Number(interval.input.value),month_occurrence:occurrence.input.value?Number(occurrence.input.value):null,excluded_dates:excluded.values(),service_ids:services.values(),default_person_ids:assignees.values(),
+        value=()=>({name:name.input.value,description:description.input.value,active:active.input.checked,starts_on:dateValue(start.input),ends_on:dateValue(end.input)||null,assignment_type_id:typ.input.value,location_id:location.input.value,definition:{schema_version:1,timezone:seriesZone,anchor:dateValue(anchor.input),interval_weeks:Number(interval.input.value),month_occurrence:occurrence.input.value?Number(occurrence.input.value):null,excluded_dates:excluded.values(),excluded_date_set_ids:skip.values(),suspend_default_date_set_ids:release.values(),service_ids:services.values(),default_person_ids:assignees.values(),
           // Always sent: what the form shows is what is saved (the server's default for a new series is Keep).
           usual_assignees_fixed:fixed.input.checked,
           ...('close_when_all_usual_unavailable' in d?{close_when_all_usual_unavailable:!!d.close_when_all_usual_unavailable}:{}),

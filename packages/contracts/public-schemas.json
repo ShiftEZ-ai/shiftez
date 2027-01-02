@@ -27097,6 +27097,24 @@
             "title": "Capacity Slot Absence Closure",
             "type": "boolean"
           },
+          "excluded_date_set_ids": {
+            "items": {
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+              "type": "string"
+            },
+            "maxItems": 100,
+            "title": "Excluded Date Set Ids",
+            "type": "array"
+          },
+          "suspend_default_date_set_ids": {
+            "items": {
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+              "type": "string"
+            },
+            "maxItems": 100,
+            "title": "Suspend Default Date Set Ids",
+            "type": "array"
+          },
           "time_overrides": {
             "maxProperties": 366,
             "patternProperties": {
@@ -92937,6 +92955,24 @@
             "title": "Capacity Slot Absence Closure",
             "type": "boolean"
           },
+          "excluded_date_set_ids": {
+            "items": {
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+              "type": "string"
+            },
+            "maxItems": 100,
+            "title": "Excluded Date Set Ids",
+            "type": "array"
+          },
+          "suspend_default_date_set_ids": {
+            "items": {
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+              "type": "string"
+            },
+            "maxItems": 100,
+            "title": "Suspend Default Date Set Ids",
+            "type": "array"
+          },
           "time_overrides": {
             "maxProperties": 366,
             "patternProperties": {
@@ -93509,6 +93545,11 @@
             "format": "date",
             "title": "Occurrence On",
             "type": "string"
+          },
+          "defaults_suspended": {
+            "default": false,
+            "title": "Defaults Suspended",
+            "type": "boolean"
           }
         },
         "required": [
@@ -94172,6 +94213,11 @@
             "format": "date",
             "title": "Occurrence On",
             "type": "string"
+          },
+          "defaults_suspended": {
+            "default": false,
+            "title": "Defaults Suspended",
+            "type": "boolean"
           }
         },
         "required": [

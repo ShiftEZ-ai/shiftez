@@ -475,12 +475,16 @@ def _choices_body(index, shift_id, trainee_person_id, visible, disclosure):
         # Configured: no named supervisor is needed for this participation (never the unconfigured answer).
         return {'supervision_configured': True, 'is_trainee': False, 'eligible_ids': [], 'decisions': []}
     kept = [p for p in shift['participants'] if p['id'] != trainee['id']]
-    plan = supervision_plan(index, shift, kept, trainee, {}, choices_only=True)['supervision']
-    chosen = {choice['supervisor_person_id'] for choice in plan['choices']} & visible
     context, pool_target = supervision_pool_context(data, shift, kept)
     definition = _effective_type_definition_view(context, pool_target)
     pool_cache = {'duties': index['duties']}
     decisions = []
+
+    # Keep hidden participants in the trials. Only the resulting decisions are filtered for disclosure.
+    pool = frozenset.intersection(*(reasons.pool_ids(context, pool_target, a, b, definition, pool_cache=pool_cache)
+                                    for a, b in intervals))
+    plan = supervision_plan(index, shift, kept, trainee, {}, choices_only=True, prepared_pool=(intervals, pool))
+    chosen = {choice['supervisor_person_id'] for choice in plan['supervision']['choices']} & visible
     for supervisor in sorted((p for p in kept if p['person_id'] in visible),
                              key=lambda p: (data['people'][p['person_id']]['display_name'].casefold(), p['person_id'])):
         pid = supervisor['person_id']

@@ -728,7 +728,7 @@ function drawPanel(focus=false,fromPanel?:HTMLElement|null){
   }
   // The rota's panel answers both questions beside the schedule: its rules, and who is available over its dates.
   else body.append(tabs('Rules and people',[['rules','Rules',()=>el('div',{},tools,listed)],
-    ['people','Who’s available',()=>availabilityPanel(dataNow!.workspace,dataNow!.current_availability_revision,id=>String((ctxNow?.catalogues.categories||[]).find(c=>c.id===id)?.short_code||''))]],state.tab||'rules',
+    ['people','Who’s available',()=>availabilityPanel(dataNow!,id=>String((ctxNow?.catalogues.categories||[]).find(c=>c.id===id)?.short_code||''))]],state.tab||'rules',
     k=>{state.tab=k as PanelTab;aside.querySelector('#rk-title')!.textContent=k==='people'?'Who’s available':'Rules in this rota';subOf(k==='people');}));
   function renderList(){
     const q=recordMatcher(state.q,state.search_options);

@@ -1972,7 +1972,10 @@ export function exportDialog(host:ExportHost){
     async function draw(){
       if(closed||bundling)return;waitSays();
       if(serverMode()){serial++;stage.removeAttribute('aria-busy');ready=!!serverCtx?.rota;renderServerPreview();sync();return;}
-      if(paged){const mine=++serial;ready=false;able();
+      // Reusing the host's data still repaginates it. The old preview can stay visible, but its Save
+      // must not accept a press and then become disabled under the pointer when page 1 arrives.
+      ready=false;able();
+      if(paged){const mine=++serial;
         try{const out=await paged.pages({...s});if(mine!==serial||closed)return;
           if(out.doc){out.doc.setAttribute('aria-hidden','true');out.doc.inert=true;stage.replaceChildren(out.doc);
             // Fitted to one page's width: on a phone the pages sit side by side and scroll sideways.
@@ -1984,9 +1987,9 @@ export function exportDialog(host:ExportHost){
         return;}
       const i=at,x=sets[i],table=s.format==='csv'&&!s.layout,mine=++serial,chunk=!table&&!interactive(s)&&(s.page_break==='week'||s.page_break==='month')?s.page_break:null;
       const want=wantOf(x,s),stale=()=>closed||bundling||mine!==serial,since=Date.now();drawFailed='';
-      if(x.group===''){stage.removeAttribute('aria-busy');groupDocs=new Map();groupPages=null;nobody=false;pickGroupPage();showGroupPage();ready=false;paintGroups();sync();return;}
+      if(x.group===''){stage.removeAttribute('aria-busy');groupDocs=new Map();groupPages=null;nobody=false;pickGroupPage();showGroupPage();paintGroups();sync();return;}
       // A large sheet takes a moment to lay out: until it is ready the last one is dimmed, never shown as what will be saved.
-      const working=()=>{if(stale()||saving)return;stage.setAttribute('aria-busy','true');ready=false;able();summary.textContent='Laying out the pages…';},waiting=setTimeout(working,200);
+      const working=()=>{if(stale()||saving)return;stage.setAttribute('aria-busy','true');summary.textContent='Laying out the pages…';},waiting=setTimeout(working,200);
       // Cancel leaves the settings and the last drawing as they are; nothing can be saved until it is drawn again.
       const cancel=()=>{serial++;stage.removeAttribute('aria-busy');stage.replaceChildren();drawn='';ready=false;pages=0;notes='';drawFailed='cancelled';pickPage();sync();
         const again=button('Draw again',()=>void draw(),'secondary');waitSays(again);again.focus();};
@@ -1998,7 +2001,7 @@ export function exportDialog(host:ExportHost){
         // behind is drawn again once that draw ends, or it shows the other set until the dialog closes (issue 2244).
         if(want===drawn&&behind!==want)void hostDraw(ask,active,want).catch(()=>{});
         if(want!==drawn){
-          stage.replaceChildren(el('p',{class:'muted export-wait'},'Drawing…'));ready=false;able();
+          stage.replaceChildren(el('p',{class:'muted export-wait'},'Drawing…'));
           const next=await hostDraw(ask,active,want);
           if(!next||!next.length||stale())return;sources=next;drawn=want;paintHours();if(!paged&&!!host.month?.shown()!==monthAsked)rebuild();
           if(sets.some((y,j)=>info[j]?.state==='failed'&&wantOf(y,s)===want)){

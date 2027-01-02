@@ -9,13 +9,16 @@ It only reads what each save already keeps. Three rules hold for every row:
 Where the value before was not kept, the row says the setting changed and gives no value."""
 from functools import cached_property
 import heapq
+import hmac
 from types import SimpleNamespace
 
 from pydantic import ValidationError
 from sqlalchemy import Integer, cast, func, literal, or_, select, tuple_, union_all
 
 from apps.api import models as m
+from apps.api.auth import purpose_key
 from apps.api.errors import require
+from apps.api.settings import Settings
 from packages.contracts import schemas as s
 from .access import can_edit_organisation_settings, may_change_shared_settings
 from .display_settings import STORED_BEFORE_DEFAULTS, form_part
@@ -383,7 +386,7 @@ class _Versions:
             held.append(row)
         return held, len(self.top) < BATCH
 
-    def way_back(self, was, part, version, first):
+    def way_back(self, was, part, version, first, *, save=None):
         """What a save offers: (the version it made, whether it is the latest change, to be taken back), or None. `was` and
         `part` are what it found and left behind, `first` whether the newest save of all was read. No version: not found.
 
@@ -395,14 +398,46 @@ class _Versions:
             return version if part is not None else None, False
         if self.settled or was == part:
             return None
-        held, complete = self.lately
-        if not (first or version and version.id in {row.id for row in held}):
-            return None if complete or version is None else (version, False)
         self.settled = True
+        held, complete = self.lately
+        if not first:
+            if version is None:
+                return None
+            # A version row identifies itself. A department snapshot can match several versions of the same
+            # settings, so only the department's save order can tell whether a later change was skipped.
+            if (save is None or not complete) and version.id not in {row.id for row in held}:
+                return None if complete else (version, False)
+            if save is not None and held and not self._unchanged_since(save):
+                return None
         brought = held[-1] if complete and held else None if complete else version
         if brought and was is not None and self._before(brought) == was:
             return brought, True
         return None if complete and version else (version, False)
+
+    def _unchanged_since(self, save):
+        """Check skipped saves of the one kind that can change this part. A legacy score cursor carries no
+        evidence about earlier pages, so replay at most one page's scan budget in indexed batches."""
+        h = m.DefinitionHistory
+        query = select(h.object_revision, h.snapshot[SNAPSHOT_KEY[self.model]]).where(
+            h.department_id == save.department_id, h.kind == save.kind, h.object_id == save.object_id,
+            h.object_revision > save.object_revision).order_by(h.object_revision.desc())
+        budget = SCAN if self.model is m.ScoreSettingsVersion else BATCH
+        below = None
+        while budget:
+            size = min(budget, BATCH)
+            window = query if below is None else query.where(h.object_revision < below)
+            newer = self.db.execute(window.limit(size)).all()
+            if any(self.part(value) != self.now for _, value in newer):
+                return False
+            if len(newer) < size or newer[-1][0] == save.object_revision + 1:
+                return True
+            below = newer[-1][0]
+            budget -= size
+        # Many unrelated saves (such as swaps) can share the same kind. A complete version history can
+        # still prove the change unique, even when the skipped snapshots would not fit in one window.
+        held, _ = self.lately
+        return self.latest.revision == len(self.top) and all(
+            self.part(row.definition) != self.now for row, _ in self.top[len(held):])
 
     def _before(self, version):
         """What the version before this one holds; None where there is none, or it is not valid today."""
@@ -474,7 +509,11 @@ def _way_back(kept, row, older, first, kind, **more):
     return version and _restore(kind, version, latest, kept.latest.revision, **more)
 
 
-def _department(db, actor, sections, start, *, probe=_ABSENT):
+def _changes_score(changes):
+    return any(change['field'].startswith(('scoring.weights', 'scoring.strengths')) for change in changes)
+
+
+def _department(db, actor, sections, start, *, probe=_ABSENT, score_head=None):
     asked = set(sections) & set(DEPARTMENT_FIELDS)
     if not asked or (start is None and probe is None):
         return
@@ -501,7 +540,9 @@ def _department(db, actor, sections, start, *, probe=_ABSENT):
 
     def back(kind, before, row, version, kept, expected_revision):
         was, part = (kept.part(side.get(SNAPSHOT_KEY[kept.model])) for side in (before, row.snapshot))
-        if (offer := kept.way_back(was, part, version, start is None)) is None:
+        first = start is None or (kept.model is m.ScoreSettingsVersion and kept.latest is not None
+                                  and kept.latest.revision == score_head)
+        if (offer := kept.way_back(was, part, version, first, save=row)) is None:
             return {}
         return {'undo': _restore(kind, *offer, expected_revision, target_id=current_department().id)} if offer[0] else {'no_restore': True}
 
@@ -526,7 +567,7 @@ def _department(db, actor, sections, start, *, probe=_ABSENT):
         if row.kind == 'department_display':
             offer = back('department.display.restore', before, row, display, kept, current_department().revision)
             entry |= offer if changes else {}  # a change of another section counts for the order only
-        elif any(change['field'].startswith(('scoring.weights', 'scoring.strengths')) for change in changes):
+        elif _changes_score(changes):
             kept = kept_of(m.ScoreSettingsVersion, _scoring, _scoring)
             entry |= back('score.settings.rollback', before, row, version_of(row, kept), kept, kept.latest.revision if kept.latest else None)
         yield spot, entry
@@ -748,6 +789,7 @@ def _integrations(db, actor, sections, start, *, probe=_ABSENT):
 
 
 SOURCES = (_department, _organisation, _notifications, _planning, _branding, _sign_in, _ai_provider, _integrations)
+_SCORE_HEAD = -1  # extra probe, not a separate history stream
 
 
 def _has_audit_query(actor, actions, *, target=_ABSENT, shared=False):
@@ -796,6 +838,10 @@ def _probe_sources(db, actor, sections, starts):
     )
     arms = [select(literal(idx).label('idx'), cast(query().scalar_subquery(), Integer).label('top'))
             for idx, active, query in probes if starts[idx] is None and active]
+    if 'auto_schedule' in section_set and starts[0] != '':
+        score = m.ScoreSettingsVersion
+        latest = select(score.revision).where(score.department_id == actor.department_id).order_by(score.revision.desc()).limit(1)
+        arms.append(select(literal(_SCORE_HEAD).label('idx'), latest.scalar_subquery().label('top')))
     return dict(db.execute(arms[0] if len(arms) == 1 else union_all(*arms)).all()) if arms else {}
 
 
@@ -841,15 +887,30 @@ def _name_references(db, actor, entries):
         entry['actor'] = names.get(entry.pop('actor_id')) or 'Someone no longer listed'
 
 
+def _score_proof(db, actor, revision, start):
+    """The department stream reached this save from the top without consuming a scoring change. Bind that fact
+    to the department, its newest score version and the exact next save. Unrelated saves keep it valid."""
+    settings = db.get_bind().get_execution_options().get('rota_write_settings') or Settings.from_env()
+    key = purpose_key(settings, b'settings-history-score:v1')
+    message = f'{actor.department_id}.{revision}.{start}'.encode()
+    return hmac.digest(key, message, 'sha256')[:16].hex()
+
+
 def read(db, actor, section=None, *, cursor=None, limit=30):
     allowed = readable(db, actor)
     require(bool(allowed) if section is None else section in allowed, 'FORBIDDEN', 'Your current role does not permit this action', 403)
     sections, starts = allowed if section is None else [section], cursor.split('.') if cursor else [None] * len(SOURCES)
+    proof = starts.pop() if len(starts) == len(SOURCES) + 1 and len(starts[-1]) == 32 else None
     require(len(starts) == len(SOURCES), 'INVALID_CURSOR', 'Open the history again')
     probes = _probe_sources(db, actor, sections, starts)
+    # Old cursors and stale proofs still resume by id, using the bounded snapshot check for skipped changes.
+    score_head = probes.get(_SCORE_HEAD)
+    if cursor and score_head is not None and (not proof or not hmac.compare_digest(proof, _score_proof(db, actor, score_head, starts[0]))):
+        score_head = None
     # The cursor names the next save of every source, so a page goes on exactly where the one before it stopped, also
     # where a clock was set back between two saves. A source that has ended is an empty place.
-    reads = [iter(()) if start == '' else source(db, actor, sections, start, probe=probes.get(idx, _ABSENT))
+    reads = [iter(()) if start == '' else source(db, actor, sections, start, probe=probes.get(idx, _ABSENT),
+                                                **({'score_head': score_head} if source is _department else {}))
              for idx, (source, start) in enumerate(zip(SOURCES, starts, strict=True))]
     heads, entries, scanned = [next(rows, None) for rows in reads], [], 0
     while any(heads) and len(entries) < limit and scanned < SCAN:
@@ -859,4 +920,8 @@ def read(db, actor, section=None, *, cursor=None, limit=30):
         if entry and (entry['changes'] or entry.get('first')):
             entries.append({key: value for key, value in entry.items() if value is not None})
     _name_references(db, actor, entries)
-    return {'sections': allowed, 'entries': entries, 'next_cursor': '.'.join(head[0][2] if head else '' for head in heads) if any(heads) else None}
+    places = [head[0][2] if head else '' for head in heads]
+    # The prefetched head belongs to the next page. Only consumed entries can end the proof.
+    if places[0] and score_head is not None and not any(_changes_score(entry['changes']) for entry in entries):
+        places.append(_score_proof(db, actor, score_head, places[0]))
+    return {'sections': allowed, 'entries': entries, 'next_cursor': '.'.join(places) if any(heads) else None}

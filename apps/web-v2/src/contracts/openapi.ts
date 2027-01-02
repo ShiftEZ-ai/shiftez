@@ -223,6 +223,7 @@ export type MonitorIncident = { "id": string; "received_at": string; "source": s
 export type MonitorIntegrationStatus = { "configured": boolean; };
 export type MonitorTokenInput = { "reason": string; "rotate"?: true | null; "token"?: null; };
 export type MonitorTokenResult = { "configured": boolean; "token"?: string | null; };
+export type NewOrganisationTimezone = { "locked": boolean; "value": string; };
 export type NotificationAudienceGroup = { "count": number; "hidden_count": number; "reason": "on_rota" | "coordinator" | "approver" | "has_wish"; "visible_count": number; };
 export type NotificationAudienceRecipient = { "channels": Array<"in_app">; "display_name"?: string | null; "identity_id": string; "reasons": Array<"on_rota" | "coordinator" | "approver" | "has_wish">; };
 export type NotificationList = { "has_more": boolean; "limit"?: number; "notifications": Array<NotificationRow>; "offset"?: number; "total"?: number; "unread_total"?: number; };
@@ -301,15 +302,19 @@ export type PlanningContextInput = { "expected_fingerprint": string; "generation
 export type PlanningExclusion = { "allowed_category_ids"?: Array<string>; "capability_id"?: string | null; "code": "PERSON_INACTIVE" | "MEMBERSHIP_MISSING" | "RANK_NOT_ALLOWED" | "ELIGIBILITY_MISSING" | "ELIGIBILITY_ENDED" | "PROGRAMME_MISSING" | "UNAVAILABLE" | "EXTERNAL_ROTATION" | "RESTRICTION" | "USUAL_ASSIGNEES_FIXED" | "OVERTIME_NOT_ALLOWED" | "OUTSIDE_GENERATION_POPULATION" | "CAPABILITY_NOT_GRANTED" | "DUTY_NOT_EDITABLE" | "SUPERVISION_UNAVAILABLE"; "effective_interval"?: EffectiveRecordInterval | null; "effective_reason"?: string | null; "effective_state"?: "current" | "future" | "historical" | "inactive" | "missing" | null; "evidence_state"?: "unknown" | "confirmed_ineligible" | null; "failure_class"?: "data" | "configuration" | "code"; "fix_hints"?: Array<FindingFixHint>; "owner_roles"?: Array<"staff" | "coordinator" | "approver" | "credentialer" | "admin" | "auditor" | "programme_lead" | "operator" | "installation_admin" | "billing">; "programme_ids"?: Array<string>; "related_records"?: Array<PlanningRecordReference>; "remediation_path"?: string | null; "rule_id"?: string | null; "service_id"?: string | null; };
 export type PlanningRecordReference = { "capability_id"?: string | null; "category_id"?: string | null; "collection": "memberships" | "eligibilities" | "grants" | "rotations" | "availability" | "programme_memberships"; "end"?: string | null; "ends_on"?: string | null; "id": string; "programme_id"?: string | null; "service_id"?: string | null; "start"?: string | null; "starts_on"?: string | null; };
 export type PlatformDepartmentAdmin = { "display_name": string; "id": string; };
+export type PlatformEntitlements = { "job_period_ends_on": string; "job_period_starts_on": string; "organisation_id": string; "paused": boolean; "status": "none" | "trial" | "trial_ended" | "active" | "ended"; "subscription": PlatformSubscription | null; "today": string; "usage": PlatformQuotaUsage; };
 export type PlatformFirstAdmin = { "display_name": string; "email": string; "username": string; };
 export type PlatformOrganisation = { "created_at": string; "departments": number; "first_admin": PlatformOrganisationAdmin | null; "id": string; "last_sign_in_at": string | null; "name": string; "own": boolean; "paused_at": string | null; "paused_reason": string | null; "sign_ins": number; "timezone": string; "week_start": number; };
 export type PlatformOrganisationAdmin = { "accepted_at": string | null; "invite_expires_at": string | null; "reference": string; };
 export type PlatformOrganisationChanged = { "one_time_link"?: string | null; "organisation": PlatformOrganisation; };
-export type PlatformOrganisationCreate = { "department_name": string; "first_admin": PlatformFirstAdmin; "id": string; "name": string; "reason": string; "timezone": string; "week_start": number; };
+export type PlatformOrganisationCreate = { "department_name": string; "first_admin": PlatformFirstAdmin; "id": string; "name": string; "reason": string; "timezone"?: string; "week_start": number; };
 export type PlatformOrganisationDetail = { "department_admins": Array<PlatformDepartmentAdmin> | null; "events": Array<PlatformOrganisationEvent>; "organisation": PlatformOrganisation; "pause_billed": boolean; };
 export type PlatformOrganisationEvent = { "action": string; "actor": string | null; "created_at": string; "id": string; "reason": string | null; };
-export type PlatformOrganisationList = { "next_cursor"?: string | null; "organisations": Array<PlatformOrganisation>; "total": number; };
+export type PlatformOrganisationList = { "creation_timezone": NewOrganisationTimezone; "next_cursor"?: string | null; "organisations": Array<PlatformOrganisation>; "total": number; };
 export type PlatformOrganisationPause = { "billed"?: boolean | null; "reason": string; };
+export type PlatformQuota = { "limit": number | null; "remaining": number | null; "used": number; };
+export type PlatformQuotaUsage = { "ai_jobs": PlatformQuota; "api_jobs": PlatformQuota; "departments": PlatformQuota; "people": PlatformQuota; "solver_jobs": PlatformQuota; };
+export type PlatformSubscription = { "activated_on": string | null; "ends_on": string | null; "id": string; "interval": "month" | "year"; "plan_id": string; "revision": number; "started_on": string; "trial_ends_on": string | null; };
 export type PlatformSupport = { "departments": Array<SupportDepartment>; "departments_next_cursor"?: string | null; "grants": Array<SupportGrantView>; "next_cursor"?: string | null; };
 export type PolicyActivationDecision = { "acknowledge_unresolved"?: boolean; "check_job_ids"?: Array<string>; "note"?: string | null; "reason"?: string; "replaces_ids"?: Array<string>; };
 export type PromoteAdjustmentInput = { "adjustment_id": string; "workspace_id": string; };
@@ -1046,6 +1051,9 @@ export interface ApiPaths {
   };
   "/api/platform/organisations/{organisation_id}/billing": {
     GET: { parameters: Array<{ [key: string]: unknown; }>; request: undefined; response: BillingAccount | HTTPValidationError; };
+  };
+  "/api/platform/organisations/{organisation_id}/entitlements": {
+    GET: { parameters: Array<{ [key: string]: unknown; }>; request: undefined; response: PlatformEntitlements | HTTPValidationError; };
   };
   "/api/platform/organisations/{organisation_id}/invitation": {
     POST: { parameters: Array<{ [key: string]: unknown; }>; request: Decision; response: PlatformOrganisationChanged | HTTPValidationError; };

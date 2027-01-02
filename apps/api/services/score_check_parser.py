@@ -420,9 +420,13 @@ def _alias_index(candidates):
     return by_length
 
 
+def _active_alias_index(candidates):
+    return _alias_index(c for c in candidates if c.get('active') is not False)
+
+
 def match_score_check_label(value, candidates):
     """Suggest an existing record; duplicates/ties never select an arbitrary ID."""
-    return _match_label(value, _alias_index(c for c in candidates if c.get('active') is not False))
+    return _match_label(value, _active_alias_index(candidates))
 
 
 def _match_label(value, by_length, day=None):
@@ -606,6 +610,7 @@ def parse_score_check_file(data, filename=None, *, file_ref=None, people=(), dut
     sessions, seats, references = {}, set(), set()
     services = [c for c in clinics if c.get('kind') != 'location']
     locations = locations or [c for c in clinics if c.get('kind') == 'location']
+    catalog_indexes = {}
 
     def unparsed(ref, value, reason):
         if ref not in blocked:
@@ -630,7 +635,10 @@ def parse_score_check_file(data, filename=None, *, file_ref=None, people=(), dut
             return
         candidates = {'duty_codes': duty_types, 'locations': locations,
                       'clinics': services if result['coverage_basis'] == 'complete_sessions' else clinics}[kind]
-        match = match_score_check_label(value, candidates)
+        # Mixed coverage is rejected before declaration, so each kind has one catalog per file.
+        if kind not in catalog_indexes:
+            catalog_indexes[kind] = _active_alias_index(candidates)
+        match = _match_label(value, catalog_indexes[kind])
         item.update(confidence=match['confidence'], reason=match['reason'])
         if kind == 'duty_codes':
             item.update(code=value, meaning_as_written=value, suggested_type_id=match['suggested_id'], kind='other')

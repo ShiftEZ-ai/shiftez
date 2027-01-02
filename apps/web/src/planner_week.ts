@@ -2948,21 +2948,22 @@ function sessionPanel(ctx:Context,data:WorkspaceData,shift:Row,state:Panel,hooks
   const held=asks.held('panel',key,f=>askBody(f),findingKey);
   const list=el('div',{class:'wk-cands'},elapsed('Finding who can work it',held.started));
   const search=panelSearch('Find a person','Search',undefined,'wk-search');search.value=state.q||'';
+  search.addEventListener('input',()=>{if(search.isConnected)state.q=search.value;});
   body.append(search,list);
   // While this panel saves, a press on its held controls does nothing (capture: before their own handlers).
   list.addEventListener('click',e=>{if(list.getAttribute('aria-busy')==='true'&&(e.target as Element).closest('button')){e.preventDefault();e.stopPropagation();}},true);
   focusFill(search);
-  const draw=(result:Row)=>candidateList({result,list,search,code:id=>hooks.code(people.get(id)),replace:!!state.replace,issue,onSearch:q=>{state.q=q;},
+  const draw=(result:Row)=>candidateList({result,list,search,code:id=>hooks.code(people.get(id)),replace:!!state.replace,issue,
     assign:(c,reason,form)=>void assignPerson(c,result,reason,form),supervisorPick:(c,plan,redraw)=>supervisorPick(c,plan,result,redraw)});
   // A provisional page: its people (final for each), one line while the rest are checked; the final page replaces it.
   let final=false;
-  const page=(rows:Row)=>{if(final||!list.isConnected)return;draw(rows);list.append(el('p',{class:'muted fix-still',role:'status'},'Still checking others…'));};
+  const page=(rows:Row|null)=>{if(!final&&list.isConnected)candidatePage(list,held.started,rows,draw);};
   held.on.add(page);if(held.page)page(held.page);
   held.final.then(result=>{final=true;held.on.delete(page);
     // SW3-A-10 (maintenance): the server says before anyone is picked when this replace is not the reader's to make.
-    if(result.replace_refusal){search.remove();list.replaceChildren(note(`${result.replace_refusal}.`,'info'));return;}
+    if(result.replace_refusal)search.remove();
     draw(result);
-  }).catch(error=>{held.on.delete(page);if(!list.isConnected)return;
+  }).catch(error=>{held.on.delete(page);retireCandidates(list);if(!list.isConnected)return;
     // Another session was opened meanwhile (its ask stopped this one): nothing to say here.
     if((error as {code?:string}).code==='STOPPED')return;
     list.replaceChildren(note((error as Error).message,'error',error),button('Try again',()=>{asks.forget(key);redrawCurrent?.();},'secondary small'));});
@@ -2971,11 +2972,13 @@ function sessionPanel(ctx:Context,data:WorkspaceData,shift:Row,state:Panel,hooks
   function supervisorPick(c:Row,plan:StaffingSupervisionPlan,result:Row,render:()=>void){
     const pick=select(`Who supervises ${nameOf(c)}`,plan.choices.map(x=>({value:x.supervisor_person_id,label:x.display_name})),'',false,'Choose…');
     pick.wrap.classList.add('wk-pick');
-    pick.input.addEventListener('change',()=>{const chosen=pick.input.value;if(!chosen)return;pick.input.disabled=true;
-      void fillOptions(askBody(result.issue_gone?'':findingKey,chosen)).then(fresh=>{if(!list.isConnected)return;const next=(fresh.candidates as Row[]).find(x=>x.person_id===c.person_id);
+    const owner=candidateViews.get(list);
+    const stopped=()=>!list.isConnected||candidateViews.get(list)!==owner;
+    pick.input.addEventListener('change',()=>{const chosen=pick.input.value;if(!chosen||stopped())return;pick.input.disabled=true;
+      void fillOptions(askBody(result.issue_gone?'':findingKey,chosen),{stopped}).then(fresh=>{if(stopped())return;const next=(fresh.candidates as Row[]).find(x=>x.person_id===c.person_id);
         if(fresh.workspace_revision!==w.revision||!next){notify('The rota changed. Open the session again to see who can work it now.','warning');return;}
         result.candidates=(result.candidates as Row[]).map(x=>x===c?{...next,assignment_stamp:fresh.assignment_stamp,source_fingerprint:fresh.source_fingerprint}:x);render();},
-        e=>{pick.input.disabled=false;notify((e as Error).message,'error',undefined,e);});});
+        e=>{if(stopped())return;pick.input.disabled=false;notify((e as Error).message,'error',undefined,e);});});
     return pick.wrap;
   }
   async function assignPerson(candidate:Row,result:Row,overrideReason='',form?:HTMLFormElement){
@@ -3038,6 +3041,16 @@ export function benchFill(hooks:WeekHooks,w:Row,shift:Row,replace='',leaver=''){
         else notify((error as Error).message,'error',undefined,error);
         return null;}}};
 }
+// A panel keeps its search and list nodes across pages. Only the current answer may respond to them.
+const candidateViews=new WeakMap<HTMLElement,()=>void>();
+function retireCandidates(list:HTMLElement){candidateViews.get(list)?.();candidateViews.delete(list);}
+// The other surface's preview may be withdrawn while this surface still awaits its own answer.
+function candidatePage(list:HTMLElement,started:number,rows:Row|null,draw:(rows:Row)=>void){
+  if(rows)return draw(rows);
+  retireCandidates(list);
+  list.replaceChildren(elapsed('Finding who can work it',started));
+}
+
 /** Who can take a place (the draft fill panel, and Replace or Add on a published session): the server's candidates in its
  *  order, searchable, with their facts. The first who passes every rule is the one primary Assign; each Assign is named
  *  after its person. "Break rule and assign" (RUL-E04: a reason, then the armed confirm) only where `breakable` allows:
@@ -3045,7 +3058,7 @@ export function benchFill(hooks:WeekHooks,w:Row,shift:Row,replace='',leaver=''){
 let blockedSerial=0,alsoSerial=0,lockWhySerial=0;
 export function candidateList(o:{result:Row;list:HTMLElement;search:HTMLInputElement;code:(personId:string)=>string;replace:boolean;issue?:FillIssue;
   assign:(c:Row,overrideReason?:string,form?:HTMLFormElement)=>void;supervisorPick?:(c:Row,plan:StaffingSupervisionPlan,redraw:()=>void)=>HTMLElement;
-  assignBlockedBy?:()=>string;breakable?:(c:Row)=>boolean;onSearch?:(q:string)=>void;
+  assignBlockedBy?:()=>string;breakable?:(c:Row)=>boolean;
   /** How many who fit are shown before "Show all N" (the session panel 8; the Fix list's fix in place fewer). */
   limit?:number;
   /** The Fix list's fix in place: each card says the server's one short reason (fill-options reason_short) instead of
@@ -3054,14 +3067,26 @@ export function candidateList(o:{result:Row;list:HTMLElement;search:HTMLInputEle
   // SW3-A-15: only where the server says it may be overridden (never a double booking or a safety rule): a candidate
   // without the answer is not offered it.
   const {result,list,search,issue}=o,breakable=o.breakable||((c:Row)=>c.override_allowed===true);
+  retireCandidates(list);
   if(result.replace_refusal){list.replaceChildren(note(`${result.replace_refusal}.`,'info'));return;}
   // The list is never read out as a whole: only how many there are, once typing pauses (as in the picker).
   let counted='',saying=0;
-  const sayCount=()=>{window.clearTimeout(saying);saying=window.setTimeout(()=>{if(alive(list))announce(counted,true);},400);};
-  const supervisorPick=(c:Row,plan:StaffingSupervisionPlan)=>o.supervisorPick?.(c,plan,render)||'';
   let warnOpen=false,whole=false;
+  const filter=()=>{whole=false;render();sayCount();};
+  const dispose=()=>{search.removeEventListener('input',filter);window.clearTimeout(saying);};
+  const current=()=>candidateViews.get(list)===dispose;
+  const active=()=>current()&&alive(list);
+  const sayCount=()=>{
+    window.clearTimeout(saying);
+    const timer=saying=window.setTimeout(()=>{
+      const valid=()=>timer===saying&&active();
+      if(valid())announce(counted,true,valid);
+    },400);
+  };
+  const supervisorPick=(c:Row,plan:StaffingSupervisionPlan)=>o.supervisorPick?.(c,plan,render)||'';
   const warned=(d:HTMLDetailsElement)=>{d.addEventListener('toggle',()=>{warnOpen=d.open;});return d;};
   const render=()=>{
+    if(!current())return;
     const q=search.value.trim().toLowerCase();
     const match=(c:Row)=>!q||nameOf(c).toLowerCase().includes(q)||o.code(c.person_id).toLowerCase().includes(q);
     // Who resolves the issue comes first within the server's own order (a stable sort); unknown is never promised.
@@ -3077,7 +3102,7 @@ export function candidateList(o:{result:Row;list:HTMLElement;search:HTMLInputEle
       const plan=c.supervision as StaffingSupervisionPlan|null|undefined,choose=!!plan&&!plan.proposal&&plan.choices.length>0,open=choose||!!plan?.choice_required,paired=open?'':supervisedBy(c),roles=handoverFields(c,render);
       // "Add with a warning": an advisory finding only; breaking a mandatory rule is a different, armed button (SR-13).
       const why=o.assignBlockedBy?.();
-      const assign=choose||handoverOpen(c)?null:button(tone==='ok'?'Assign':'Assign with warning',()=>o.assign(c),tone==='ok'?primary?'primary small':'secondary small':'secondary small warn',
+      const assign=choose||handoverOpen(c)?null:button(tone==='ok'?'Assign':'Assign with warning',()=>active()&&o.assign(c),tone==='ok'?primary?'primary small':'secondary small':'secondary small warn',
         {disabled:!!why,why:why||'','aria-label':tone==='ok'?`Assign ${nameOf(c)}`:`Assign ${nameOf(c)} with a warning`,...(o.brief?{'data-busy':'Saving…'}:{})});
       const reason=o.brief&&c.reason_short?String(c.reason_short):'';
       return el('div',{class:'wk-cand '+tone},el('div',{class:'wk-cand-top'},avatar(nameOf(c),'duty'),el('strong',{},nameOf(c)),assign),
@@ -3095,7 +3120,7 @@ export function candidateList(o:{result:Row;list:HTMLElement;search:HTMLInputEle
       el('div',{class:'wk-h3-row'},el('h3',{class:'wk-h3'},o.replace?'Can take over':'Can work this session'),el('small',{class:'muted'},`${ok.length} ${ok.length===1?'person':'people'}`),
         // How the list is worked out: contextual help, not a paragraph under it (S-10).
         result.basis?el('button',{type:'button',class:'icon-button bare','aria-label':'How this list is worked out','data-help':'','data-tip':result.basis},icon('help')):''),
-      ...(ok.length?ok.slice(0,limit).map((c:Row,i:number)=>card(c,'ok',i===0)):result.provisional_page?[]:q?[emptyLine(rows.length?'No people who pass every rule match this search.':'No people match this search.',button('Clear search',()=>{search.value='';o.onSearch?.('');render();search.focus();},'secondary small'))]:[emptyLine('Nobody passes every rule for this session.')]),
+      ...(ok.length?ok.slice(0,limit).map((c:Row,i:number)=>card(c,'ok',i===0)):result.provisional_page?[]:q?[emptyLine(rows.length?'No people who pass every rule match this search.':'No people match this search.',button('Clear search',()=>{if(!current())return;search.value='';search.dispatchEvent(new Event('input',{bubbles:true}));search.focus();},'secondary small'))]:[emptyLine('Nobody passes every rule for this session.')]),
       ok.length>limit?moreButton('ok',ok.length,limit):'',
       ...(!warn.length?[]:!o.brief?[el('h3',{class:'wk-h3'},'Would add a warning · '+warn.length),...warn.slice(0,limit).map((c:Row)=>card(c,'warn')),...(warn.length>limit?[moreButton('warn',warn.length,limit)]:[])]
         // UIUX-AUDIT L21: in the Fix list the people who fit stay the one choice; who would add a warning folds behind its
@@ -3128,19 +3153,20 @@ export function candidateList(o:{result:Row;list:HTMLElement;search:HTMLInputEle
               ...also,offered&&handoverFields(c,render)||''),
               f.kind==='NOT ELIGIBLE'?null:c.supervision&&!c.supervision.proposal?(c.supervision.choices.length?supervisorPick(c,c.supervision)||null:null):breakable(c)&&!handoverOpen(c)?anyway:null);})));}),
         blocked.length>shownBlocked?moreButton('blocked',blocked.length,shownBlocked):''):'',
-      '');
+      result.provisional_page?el('p',{class:'muted fix-still',role:'status'},'Still checking others…'):'');
   };
   /** Everyone, and the focus on the first person who was not there. */
   const moreButton=(tone:'ok'|'warn'|'blocked',total:number,from:number)=>{const b=el('button',{type:'button',class:'link-button'},`Show all ${total}`);
-    b.addEventListener('click',()=>{whole=true;render();const next=list.querySelectorAll<HTMLElement>(tone==='blocked'?'.wk-blocked-group li':`.wk-cand.${tone}`)[from],control=next?.querySelector<HTMLElement>('button,select');
+    b.addEventListener('click',()=>{if(!active())return;whole=true;render();const next=list.querySelectorAll<HTMLElement>(tone==='blocked'?'.wk-blocked-group li':`.wk-cand.${tone}`)[from],control=next?.querySelector<HTMLElement>('button,select');
       if(next&&!control)next.tabIndex=-1;(control||next)?.focus();});return b;};
-  search.addEventListener('input',()=>{whole=false;o.onSearch?.(search.value);render();sayCount();});
+  candidateViews.set(list,dispose);
+  search.addEventListener('input',filter);
   /** RUL-E04: breaking a mandatory rule (leave, time away, protected time, an "at most 0" line) is a manual, reasoned
    *  decision: a required reason, then the same-button armed confirm. The blocking issue stays visible after saving. */
   function breakRule(candidate:Row,opener:HTMLButtonElement){
     const row=opener.closest('li')!,open=row.querySelector('form.wk-override');
     if(open){open.remove();opener.setAttribute('aria-expanded','false');return;}
-    const form=reasonForm(nameOf(candidate),(reason,form)=>o.assign(candidate,reason,form));
+    const form=reasonForm(nameOf(candidate),(reason,form)=>{if(active())o.assign(candidate,reason,form);});
     row.append(form);opener.setAttribute('aria-expanded','true');
     const why=opener.getAttribute('aria-describedby'),input=form.querySelector('input')!;if(why)input.setAttribute('aria-describedby',why);input.focus();
   }
@@ -3183,12 +3209,11 @@ export function inlineFill(o:{data:WorkspaceData;shift:Row;issue?:FillIssue;limi
   const busy=(on:boolean)=>list.querySelectorAll('button').forEach(b=>(b as HTMLButtonElement).disabled=on);
   // A provisional page: its people, assignable, and one line while the rest are checked; the final page replaces it.
   let final=false;
-  const page=(rows:Row)=>{if(final||!list.isConnected||assigning.has(flight))return;draw(rows);list.append(el('p',{class:'muted fix-still',role:'status'},'Still checking others…'));};
+  const page=(rows:Row|null)=>{if(!final&&list.isConnected&&!assigning.has(flight))candidatePage(list,held.started,rows,draw);};
   held.on.add(page);if(held.page)page(held.page);
   void held.final.then(result=>{final=true;held.on.delete(page);
-    if(result.replace_refusal){list.replaceChildren(note(`${result.replace_refusal}.`,'info'));return;}
     draw(result);
-  }).catch(error=>{held.on.delete(page);if(!list.isConnected)return;const code=(error as {code?:string}).code;
+  }).catch(error=>{held.on.delete(page);retireCandidates(list);if(!list.isConnected)return;const code=(error as {code?:string}).code;
     // Another session was chosen meanwhile: nothing to say here; this one can be asked for again.
     if(code==='STOPPED'){list.replaceChildren(button('Show who can work it',()=>box.replaceWith(inlineFill({...o,ask:true})),'secondary small'));return;}
     // The rota moved on while it was checked: say so, and read the rota again before asking (its revision is the job's).

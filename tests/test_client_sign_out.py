@@ -260,3 +260,47 @@ def test_sign_out_tears_down_background_job_checks_in_app():
     assert panel_load, 'the background panel load must ignore SESSION_CHANGED'
     assert 'void r(true)' not in panel_load.group(1) or 'catch(e=>{if(!sessionChanged(e))reportError(e);})' in panel_load.group(1)
     assert 'inboxPulse(pulse.unread,pulse.push_enabled===true).catch(e=>{if(!sessionChanged(e))reportError(e);})' in src
+
+
+@pytest.mark.parametrize('moved', [True, False], ids=['moved', 'refused'])
+def test_a_refused_read_ends_no_session_while_support_access_is_opened_or_left(client_modules, moved):
+    """The read of the session that the move ended is refused, which says nothing about the new one. A refused move does:
+    the support session is over, and its page must go."""
+    got = run(client_modules, "const expired=[];window.addEventListener=()=>{};window.dispatchEvent=e=>{if(e.type==='session-expired')expired.push(e.detail.code);return true;};"
+              "const no=code=>new Response(JSON.stringify({error:{code,message:'Ended'}}),{status:401});"
+              f"globalThis.fetch=async p=>p!=='/api/support-access/leave'?no('SESSION_EXPIRED'):{json.dumps(moved)}?new Response('{{}}',{{status:200}}):no('SUPPORT_ENDED');"
+              "let during,failed='';try{await m.moveSession(async()=>{await m.get('/api/home').catch(()=>{});during=expired.length;"
+              "await m.request('/api/support-access/leave',{method:'POST'});});}catch(e){failed=e.code;}"
+              "const after=[...expired];await m.get('/api/calendar').catch(()=>{});"
+              "return {during,failed,after,later:expired.length};")
+    assert got == ({'during': 0, 'failed': '', 'after': [], 'later': 0} if moved
+                   else {'during': 0, 'failed': 'SUPPORT_ENDED', 'after': ['SUPPORT_ENDED'], 'later': 2})
+
+
+MOVE = ("const expired=[];window.addEventListener=()=>{};window.dispatchEvent=e=>{if(e.type==='session-expired')expired.push(e.detail.code);return true;};"
+        "let reply;const asked=[];globalThis.fetch=(p,o)=>{asked.push(p);if(p==='/auth/logout')return Promise.resolve(new Response('{}',{status:200}));"
+        "if(p!=='/api/support-access/leave')return Promise.resolve(new Response(JSON.stringify({error:{code:'SESSION_EXPIRED',message:'Ended'}}),{status:401}));"
+        "return new Promise((ok,fail)=>{reply=ok;o.signal.addEventListener('abort',()=>fail(new DOMException('aborted','AbortError')));});};"
+        "const read=()=>m.get('/api/home').catch(()=>{});"
+        "const move=m.moveSession(signal=>m.request('/api/support-access/leave',{method:'POST',signal})).then(()=>'moved',e=>e.code);")
+
+
+def test_a_sign_out_ends_a_support_move_without_an_answer(client_modules):
+    got = run(client_modules, MOVE + "const before=[m.signingOutNow(),m.sessionMoving()];const out=await m.logout();"
+              "return {before,out,move:await move,after:[m.signingOutNow(),m.sessionMoving()],asked,expired};")
+    assert got == {'before': [True, True], 'out': {'ended': True}, 'move': 'SESSION_CHANGED', 'after': [False, False],
+                   'asked': ['/api/support-access/leave', '/auth/logout'], 'expired': []}
+
+
+def test_a_read_or_download_refused_during_a_support_move_covers_the_page_and_ends_no_session(client_modules):
+    got = run(client_modules, MOVE + "document.createElement=()=>({setAttribute(){},classList:{contains:()=>true,add(){},remove(){}}});"  # the download's progress line
+              "let covered=0;const heard=window.dispatchEvent;window.dispatchEvent=e=>{if(e.type==='session-refused-moving')covered++;return heard(e);};"
+              "await read();const first=covered;await m.downloadBlob('/api/exports/x').catch(()=>{});const second=covered;"
+              "reply(new Response('{}',{status:200}));return {first,second,expired,move:await move};")
+    assert got == {'first': 1, 'second': 2, 'expired': [], 'move': 'moved'}
+
+
+def test_refusals_count_again_once_a_support_move_had_its_time_and_a_late_answer_still_moves(client_modules):
+    got = run(client_modules, MOVE + "await read();const during=expired.length;timers.shift()();await read();const late=expired.length;"
+              "reply(new Response('{}',{status:200}));return {during,late,move:await move,quiet:m.signingOutNow()};")
+    assert got == {'during': 0, 'late': 1, 'move': 'moved', 'quiet': True}

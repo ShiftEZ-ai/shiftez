@@ -5475,6 +5475,73 @@ class PlanUsages(Schema):
     departments: PlanUsage
 
 
+# One page bounds the number of separately RLS-bound organisation transactions per request.
+CONSOLE_LIMITS = {"organisations": 20}
+
+
+class ConsoleBuild(Schema):
+    version: str
+    deployed_release_id: str
+    commit: str | None
+    image_digest: str | None
+
+
+class ConsoleWorkerState(Schema):
+    worker_liveness: WorkerLiveness
+    worker_health: Literal["healthy", "unknown"]
+    worker_health_reason: Literal["never_seen", "stale", "unreported_version"] | None
+    worker_last_seen_age_seconds: int | None
+    workers_running: int
+
+
+class ConsoleJobs(Schema):
+    queued: int
+    oldest_queued_job_age_seconds: int | None
+    running: int
+    expired_running_job_leases: int
+    running_jobs_without_lease_start: int
+    jobs_waiting_for_recovery: int
+    failed_jobs_24h: int
+
+
+class ConsoleDelivery(Schema):
+    due: int
+    lag_seconds: int | None
+    retrying: int
+    failed_enqueued_24h: int
+
+
+class ConsolePlan(Schema):
+    plan_id: ID | None
+    status: SubscriptionStatus
+    usage: PlanUsages
+
+
+class ConsoleOrganisation(Schema):
+    id: ID
+    paused: bool
+    jobs: ConsoleJobs
+    delivery: ConsoleDelivery
+    plan: ConsolePlan | None
+
+
+class ConsoleRateLimits(Schema):
+    active_counters: int
+    peak_hits: int
+
+
+class ConsoleOverview(Schema):
+    observed_at: AwareDatetime
+    build: ConsoleBuild
+    environment: Literal["development", "test", "production"]
+    database_backend: Literal["sqlite", "postgresql"]
+    operational_faults: dict[str, int]
+    worker_state: ConsoleWorkerState
+    rate_limits: ConsoleRateLimits
+    organisations: list[ConsoleOrganisation]
+    next_after_id: ID | None
+
+
 class Subscription(Schema):
     id: ID
     revision: int

@@ -217,6 +217,7 @@ GET_EXPECTATIONS: dict[str, GetSpec] = {
     "/api/notifications": GetSpec(ALL),
     "/api/notifications/{notification_id}/destination": GetSpec(frozenset({"staff"}), denied_status=404, object_scoped=True),
     "/api/openapi.json": GetSpec(ALL, installation_scoped=True),
+    "/api/console/overview": GetSpec(OPERATOR, installation_scoped=True, cross_organisation_ids=True),
     "/api/operations": GetSpec(OPERATOR | AUDITOR),
     "/api/operator/pwa": GetSpec(OPERATOR, installation_scoped=True),
     "/api/operator/pwa/history": GetSpec(OPERATOR, installation_scoped=True),

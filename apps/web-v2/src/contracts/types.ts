@@ -194,6 +194,14 @@ export type ConflictingPlacement = { "addition_indexes": Array<number>; "bundle_
 export type ConsecutiveDays = { "include_overtime"?: boolean; "kind": "max_consecutive_days"; "maximum": number; "overtime_extension_days"?: number; };
 export type ConsecutiveDutyDays = { "assignment_type_ids": Array<string>; "kind": "max_consecutive_duty_days"; "maximum": number; };
 export type ConsecutiveWeekends = { "kind": "max_consecutive_weekends"; "maximum"?: number; "overtime_only"?: boolean; "weekend_days"?: number; "weekend_start"?: number; };
+export type ConsoleBuild = { "commit": string | null; "deployed_release_id": string; "image_digest": string | null; "version": string; };
+export type ConsoleDelivery = { "due": number; "failed_enqueued_24h": number; "lag_seconds": number | null; "retrying": number; };
+export type ConsoleJobs = { "expired_running_job_leases": number; "failed_jobs_24h": number; "jobs_waiting_for_recovery": number; "oldest_queued_job_age_seconds": number | null; "queued": number; "running": number; "running_jobs_without_lease_start": number; };
+export type ConsoleOrganisation = { "delivery": ConsoleDelivery; "id": string; "jobs": ConsoleJobs; "paused": boolean; "plan": ConsolePlan | null; };
+export type ConsoleOverview = { "build": ConsoleBuild; "database_backend": "sqlite" | "postgresql"; "environment": "development" | "test" | "production"; "next_after_id": string | null; "observed_at": string; "operational_faults": { [key: string]: number; }; "organisations": Array<ConsoleOrganisation>; "rate_limits": ConsoleRateLimits; "worker_state": ConsoleWorkerState; };
+export type ConsolePlan = { "plan_id": string | null; "status": "none" | "trial" | "trial_ended" | "active" | "ended"; "usage": PlanUsages; };
+export type ConsoleRateLimits = { "active_counters": number; "peak_hits": number; };
+export type ConsoleWorkerState = { "worker_health": "healthy" | "unknown"; "worker_health_reason": "never_seen" | "stale" | "unreported_version" | null; "worker_last_seen_age_seconds": number | null; "worker_liveness": "running" | "not_responding" | "never_seen"; "workers_running": number; };
 export type ContactDial = { "join"?: "wait" | "pause"; "line"?: string; };
 export type ContactDialPart = { "dial_target"?: string | null; "value": string; };
 export type ContactFormat = { "max_length"?: number; "pattern"?: string | null; };
@@ -1091,6 +1099,7 @@ export const LIMITS = {
   "AUTO_SCHEDULE_LIMITS": {"default_max_minutes":60,"default_minutes":5,"maximum_minutes":1440,"maximum_stall_seconds":600,"minimum_minutes":1},
   "BRANDING_IMAGE_LIMITS": {"file_bytes":10485760,"image_pixels":16000000},
   "BULK_LIMITS": {"max_items_ceiling":50000,"page_size_max":5000,"payload_bytes":4194304,"resolve_candidates":100000,"sample_rows":100},
+  "CONSOLE_LIMITS": {"organisations":20},
   "CSV_IMPORT_LIMITS": {"characters":1000000,"rows":1000},
   "DRAFT_CONFIG_LIMITS": {"entries":2000,"items":200},
   "DUTY_REMINDER_LIMITS": {"maximum":10080,"minimum":1},

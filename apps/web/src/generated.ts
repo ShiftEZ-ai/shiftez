@@ -1816,6 +1816,69 @@ export type ConsecutiveWeekends = {
   "overtime_only"?: boolean;
 };
 
+export type ConsoleBuild = {
+  "version": string;
+  "deployed_release_id": string;
+  "commit": string | null;
+  "image_digest": string | null;
+};
+
+export type ConsoleDelivery = {
+  "due": number;
+  "lag_seconds": number | null;
+  "retrying": number;
+  "failed_enqueued_24h": number;
+};
+
+export type ConsoleJobs = {
+  "queued": number;
+  "oldest_queued_job_age_seconds": number | null;
+  "running": number;
+  "expired_running_job_leases": number;
+  "running_jobs_without_lease_start": number;
+  "jobs_waiting_for_recovery": number;
+  "failed_jobs_24h": number;
+};
+
+export type ConsoleOrganisation = {
+  "id": string;
+  "paused": boolean;
+  "jobs": ConsoleJobs;
+  "delivery": ConsoleDelivery;
+  "plan": ConsolePlan | null;
+};
+
+export type ConsoleOverview = {
+  "observed_at": string;
+  "build": ConsoleBuild;
+  "environment": "development" | "test" | "production";
+  "database_backend": "sqlite" | "postgresql";
+  "operational_faults": Record<string, number>;
+  "worker_state": ConsoleWorkerState;
+  "rate_limits": ConsoleRateLimits;
+  "organisations": Array<ConsoleOrganisation>;
+  "next_after_id": string | null;
+};
+
+export type ConsolePlan = {
+  "plan_id": string | null;
+  "status": "none" | "trial" | "trial_ended" | "active" | "ended";
+  "usage": PlanUsages;
+};
+
+export type ConsoleRateLimits = {
+  "active_counters": number;
+  "peak_hits": number;
+};
+
+export type ConsoleWorkerState = {
+  "worker_liveness": "running" | "not_responding" | "never_seen";
+  "worker_health": "healthy" | "unknown";
+  "worker_health_reason": "never_seen" | "stale" | "unreported_version" | null;
+  "worker_last_seen_age_seconds": number | null;
+  "workers_running": number;
+};
+
 export type ContactDial = {
   "line"?: string;
   "join"?: "wait" | "pause";
@@ -10019,6 +10082,7 @@ export const RUN_SUPERSEDED = "RUN_SUPERSEDED" as const;
 export const RULES_NOT_KNOWN = "Some rules this rota was checked with are not known." as const;
 export const LIVE_RECHECK_BASIS = "today's availability and safety rules" as const;
 export const DRAFT_CONFIG_DEFAULTS = {"safety_change": "stricter_only", "safety_use_default": "allowed", "editors": "department_roles", "non_safety_approval": "free", "rules_source": "own_snapshot", "duties_source": "own_snapshot", "score_source": "own_snapshot", "auto_source": "own_snapshot", "display_source": "own_snapshot", "default_change": "notify", "reason_required": "safety_only"} as const;
+export const CONSOLE_LIMITS = {"organisations": 20} as const;
 export const DRAFT_CONFIG_LIMITS = {"items": 200, "entries": 2000} as const;
 export const ABSENCE_CATEGORIES = ["sick", "leave", "emergency", "other"] as const;
 export const ABSENCE_REPORT_LABEL = "Can\u2019t make it";

@@ -87,6 +87,14 @@ export type ConditionResolvedOperand = { "display": string; "from"?: string | nu
 export type Conditions_Input = { "conditions": Array<Condition | Conditions_Input>; "count"?: "together" | "each"; "match"?: "all" | "any"; };
 export type Conditions_Output = { "conditions": Array<Condition | Conditions_Output>; "count"?: "together" | "each"; "match"?: "all" | "any"; };
 export type ConflictingPlacement = { "addition_indexes": Array<number>; "bundle_id": string; "code": string; "current"?: { [key: string]: unknown; } | null; "findings"?: Array<{ [key: string]: unknown; }>; "launch"?: { [key: string]: unknown; } | null; "person_ids"?: Array<string>; "removal_indexes": Array<number>; "shift_id": string; };
+export type ConsoleBuild = { "commit": string | null; "deployed_release_id": string; "image_digest": string | null; "version": string; };
+export type ConsoleDelivery = { "due": number; "failed_enqueued_24h": number; "lag_seconds": number | null; "retrying": number; };
+export type ConsoleJobs = { "expired_running_job_leases": number; "failed_jobs_24h": number; "jobs_waiting_for_recovery": number; "oldest_queued_job_age_seconds": number | null; "queued": number; "running": number; "running_jobs_without_lease_start": number; };
+export type ConsoleOrganisation = { "delivery": ConsoleDelivery; "id": string; "jobs": ConsoleJobs; "paused": boolean; "plan": ConsolePlan | null; };
+export type ConsoleOverview = { "build": ConsoleBuild; "database_backend": "sqlite" | "postgresql"; "environment": "development" | "test" | "production"; "next_after_id": string | null; "observed_at": string; "operational_faults": { [key: string]: number; }; "organisations": Array<ConsoleOrganisation>; "rate_limits": ConsoleRateLimits; "worker_state": ConsoleWorkerState; };
+export type ConsolePlan = { "plan_id": string | null; "status": "none" | "trial" | "trial_ended" | "active" | "ended"; "usage": PlanUsages; };
+export type ConsoleRateLimits = { "active_counters": number; "peak_hits": number; };
+export type ConsoleWorkerState = { "worker_health": "healthy" | "unknown"; "worker_health_reason": "never_seen" | "stale" | "unreported_version" | null; "worker_last_seen_age_seconds": number | null; "worker_liveness": "running" | "not_responding" | "never_seen"; "workers_running": number; };
 export type ContactDialPart = { "dial_target"?: string | null; "value": string; };
 export type ContinuationPreview = { "earlier_revision": number; "later_revision": number; "solver_status": "OPTIMAL" | "FEASIBLE" | "INFEASIBLE" | "UNKNOWN" | "MODEL_INVALID"; "status": "feasible" | "requirements_conflict" | "inconclusive"; };
 export type ContinuationPreviewInput = { "earlier_revision": number; "later_revision": number; "later_workspace_id": string; "proposal": GenerationApply; };
@@ -730,6 +738,9 @@ export interface ApiPaths {
   };
   "/api/conditions/resolve-operands": {
     POST: { parameters: Array<{ [key: string]: unknown; }>; request: ConditionResolveBatchInput; response: ConditionResolveBatchResult | HTTPValidationError; };
+  };
+  "/api/console/overview": {
+    GET: { parameters: Array<{ [key: string]: unknown; }>; request: undefined; response: ConsoleOverview | HTTPValidationError; };
   };
   "/api/contact-types": {
     GET: { parameters: Array<{ [key: string]: unknown; }>; request: undefined; response: undefined; };

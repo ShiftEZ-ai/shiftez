@@ -1705,7 +1705,7 @@ def _(h, kind):
     from apps.api.services import github_integrations
     from .test_github_integrations import KEY, OTHER_TOKEN, REPO, TOKEN
     object.__setattr__(h.settings, DATA_KEY_ATTR, KEY)
-    accepted = (github_integrations, 'check_repository', lambda repo, token: (True, None))  # never the real host
+    accepted = (github_integrations, 'check_repository', lambda repo, token, *, deadline: (True, None))  # never the real host
     if kind.endswith('connect') and not kind.endswith('disconnect'):
         return Change('operator', {'repo': REPO, 'token': OTHER_TOKEN}, patches=(accepted,), stale={'expected_revision': 7})
     from unittest.mock import patch

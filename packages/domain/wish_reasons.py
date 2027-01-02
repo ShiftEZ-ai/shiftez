@@ -37,12 +37,10 @@ def declined_wishes(data, validation=None, evidence=(), *, preferences_applied=T
         return []
     sessions, typed, duties, own = defaultdict(list), defaultdict(list), defaultdict(list), defaultdict(dict)
     worked = defaultdict(lambda: defaultdict(set))
-    shifts = {}
     for shift in sorted(data['shifts'], key=lambda s: (s['start'], s['id'])):
         check()
         if inactive(shift):
             continue
-        shifts[shift['id']] = shift
         day = day_of(shift['start'], zone)
         sessions[day].append(shift)
         typed[day, shift['assignment_type_id']].append(shift)
@@ -54,7 +52,13 @@ def declined_wishes(data, validation=None, evidence=(), *, preferences_applied=T
     outcomes = wish_evaluations(data, worked)
     if not any(missed for _, _, missed in outcomes.values()):
         return []
-    candidates = {(r['shift_id'], r['person_id']): r['exclusions'] for r in evidence}
+    # Honoured wishers can still be competitors. Keep their evidence, including explicit empty exclusions.
+    candidates = {w['person_id']: {} for w in data['wishes'] if w['id'] in outcomes}
+    for row in evidence:
+        if (by_shift := candidates.get(row['person_id'])) is not None:
+            by_shift[row['shift_id']] = row['exclusions']
+    # Only an assigned wisher can receive a cover reason. Check the whole team on those duties.
+    cover_shifts = {sid: shift for pid in candidates for sid, shift in own.get(pid, {}).items()}
     rules = {p['id']: p['name'] for p in data.get('policies', [])}
     facts = index_person_rows(data)
     context = ({**data, '_person_rows': facts, 'policies': active_rules(data['policies'], context=data)}
@@ -62,7 +66,7 @@ def declined_wishes(data, validation=None, evidence=(), *, preferences_applied=T
     needed_people = defaultdict(set)
     for row in (validation or {}).get('coverage', []):
         check()
-        shift = shifts.get(row['shift_id'])
+        shift = cover_shifts.get(row['shift_id'])
         if (not shift or is_open_extra_cover(shift['type_snapshot'].get('definition', {}))
                 or not 0 < row.get('required', 0) or row['available_eligible'] > row['required']):
             continue
@@ -105,7 +109,7 @@ def declined_wishes(data, validation=None, evidence=(), *, preferences_applied=T
 
     def placement_blocker(pid, shift):
         check()
-        exclusions = candidates.get((shift['id'], pid))
+        exclusions = candidates[pid].get(shift['id'])
         if exclusions:
             return rule_reason(next((e for e in exclusions if e.get('rule_id')), exclusions[0]), shift)
         if 'policies' not in data:
@@ -156,7 +160,7 @@ def declined_wishes(data, validation=None, evidence=(), *, preferences_applied=T
                     or any(assignment_fixed(shift, p) for p in shift['participants'] if p['person_id'] == pid)):
                 return None
             # Retained fill-gaps placements have no candidate row; only newly chosen incumbents can compete.
-            if data.get('generation_options', {}).get('mode') == 'fill_gaps' and candidates.get((shift['id'], pid)) != []:
+            if data.get('generation_options', {}).get('mode') == 'fill_gaps' and candidates[pid].get(shift['id']) != []:
                 return None
             # shortcut: 32 replacement proofs per receipt; raise only after rule-heavy profiling.
             if replacement_checks >= 32:

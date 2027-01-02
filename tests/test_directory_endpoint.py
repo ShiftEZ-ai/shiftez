@@ -5,8 +5,8 @@ import pytest
 from fastapi.testclient import TestClient
 
 from apps.api.auth import CATALOGUE_READ_ROLES, effective_roles
-from packages.contracts.schemas import BILLING_ROLE, DEFAULT_CONTACT_TYPES, ROLE_NAMES
-from .governance_support import identity
+from packages.contracts.schemas import BILLING_ROLE, DEFAULT_CONTACT_TYPES, ROLE_NAMES, ContactTypeInput
+from .governance_support import identity, second_department
 
 
 def test_anonymous_cannot_read_the_directory(h):
@@ -108,6 +108,44 @@ def test_directory_and_people_catalogue_have_role_safe_projections(h, role):
         expected.add('directory_section')
     assert set(row) == expected
     assert ('directory_section' in row) == (role == 'approver')
+
+
+def test_department_people_already_have_the_readers_directory_contacts(h):
+    blank = h.configure('people', {'display_name': 'Synthetic blank', 'directory_section': 'East'})['record']['id']
+    inactive = h.configure('people', {'display_name': 'Synthetic retired', 'active': False,
+                                      'pager': '4417'})['record']['id']
+    shared = h.configure('people', {'display_name': 'Synthetic shared', 'directory_section': 'West',
+                                    'work_extension': '1234 / 5678'})['record']['id']
+    identity(h, 'shared_staff', ['staff'], shared, department=second_department(h))
+    phone = next(t for t in h.get('admin', '/api/contact-types')['contact_types'] if t['legacy_field'] == 'work_phone')
+    h.configure('contact_types', {**{k: phone[k] for k in ContactTypeInput.model_fields}, 'person_may_change': True},
+                phone['id'], phone['revision'])
+    custom = h.configure('contact_types', {'name': 'Synthetic desk', 'kind': 'phone', 'starts_on': '2020-01-01',
+                                           'visibility': {'mode': 'everyone'}})['record']
+    contact = {'person_id': shared, 'contact_type_id': phone['id'], 'reason': 'Synthetic directory test'}
+    h.command('separate-admin', 'person.contact.set', {**contact, 'value': '5550102'})
+    h.command('admin', 'person.contact.set', {**contact, 'value': '5550103',
+                                              'visibility_override': {'mode': 'self_and_admins'}})
+    h.command('admin', 'person.contact.set', {**contact, 'contact_type_id': custom['id'], 'value': '5550104'})
+
+    fields = {'directory_section', 'contacts'} | {t['legacy_field'] for t in DEFAULT_CONTACT_TYPES}
+
+    def projection(row):
+        return {key: row[key] for key in fields.intersection(row)}
+
+    for role in ('admin', 'coordinator'):
+        directory = {p['id']: projection(p) for p in h.get(role, '/api/directory')['people']}
+        assert directory[blank] == {'directory_section': 'East'}
+        assert inactive not in directory
+        assert directory[shared]['directory_section'] == 'West'
+        assert directory[shared].get('work_phone') == ('5550103' if role == 'admin' else None)
+        assert {c['value'] for c in directory[shared]['contacts']} == (
+            {'1234 / 5678', '5550104'} | ({'5550103'} if role == 'admin' else set()))
+        for suffix in ('&boot=true', ''):
+            reply = h.get(role, '/api/catalogues?include=people&people_scope=department' + suffix)
+            rows = {p['id']: p for p in reply['people']}
+            assert {pid: projection(rows[pid]) for pid in directory} == directory
+            assert rows[inactive]['active'] is False and rows[inactive]['pager'] == '4417'
 
 
 @pytest.mark.parametrize('role', ROLE_NAMES)

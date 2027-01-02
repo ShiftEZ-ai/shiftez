@@ -2,7 +2,7 @@ import {covered,uncover,onceUncovered} from './signin_cover.js';
 import {SIGNED_OUT,endRecovery,resuming,sayExpired,showLogin as showSignIn,signInFor,signingIn} from './sign_in.js';
 import {segment} from './segment.js';
 import {feedbackAhead,feedbackForm,feedbackPage,installFeedback,openFeedback,SHORTCUT as FEEDBACK_KEY} from './feedback_open.js';
-import {publishedPaper,nameOnce,ofTeam,timelineItems,notChecked,proofSaid,scheduleLook,rulesLook,workloadAnswer,answerLine,layoutOfView,samePrint,highlightFocus,placeLimit,scheduleEmpty,findsPerson,whomShown,organisationSection,teamLayout,openSession,coverOf,sessionSummary,assignCandidate,inlineFill,removeAssignment,toggleHelp,helpOpen,closeWeekPanel,leaveWeekPanel,stopAsking,queueFill,plannerPanels,resolveQueue,startResolve,plannerSessions,scheduleNav,layered,calendarDays,dayTimeline,scheduleGrid,refreshPeople,bulkImpactDialog,canDropMoveTarget,dropWords,comparePanel,moveAssignmentDialog,scheduleView,patchScheduleView,mountRules,selectTicked,openRotaRules,openRotaRulesFor,hasPendingRulePanel,unpin,pin as pinRules,highlightRule,publishedSession,supervisorFields,changesChip,markChanges,loadChanges,sessionChangesSignature,replaceNext,stagedCoverage,changedSessions,markDiff,openAmendment,viewSettings,fixListPage,fixPanelNodes,fixPills,fixGate,fixRow,fixLevel,reviewItemsOf,reviewedWithRota,outcome,breaksNote,runFacts,resultHead,strictlyCurrent,candidateOptimality,readyWords,scoreTile,tile as statTile,scoreChange as statChange,runFindings,runDid,relaxedApart,draftFindingsThen,borrowedNote,clashCard,isClash,inputsChanged,rechecked,drifted,driftNote,driftChangesAction,nothingApplied,applyNeedsReview,nothingAppliedWords,allocationQualityHeld,allocationQualityMessage,allocationQualityError,allocationReview,adjustForRotaDialog,solverReceipt,solverRationale,outsideGroupLine,placeShortages,otherDiagnostics,keptExisting,nothingWhy,fairShareStopWords,candidateReview,scoreReview,rankedTurnDetails,openReconciliationPanel,closureProposalPanel,checkIssues,checkSection,checkAge,draftConfigPanel,newPrivateDraft,shareDraft,designateDraft,rotaCoordinators,mergePanel,lifecycleItem,lifecycleItems,lifecycleOf,archivedLine,archivedRotas,restoreRota,exportDialog,buildPrintData,scoreCheckPage,issuesPage,reviewPanel,approvalDialog,staffingDialog,draftImpact,scorePill,scoreWhy,shownScore,scoreDelta,timesOfDay,ruleCataloguePage,mountOrganisationFloors,organisationFloors,readRuleCatalogue,relaxForPerson,promoteAdjustment,simplifyPanel,conversions,conversion,dutyStaffingReviews,allLimits,levelBadge,limitPill,numbersEl,numbersBlock,perWords,whoShort,whereShort,whoWhen,plainLines,exceptionList,exceptionsEditor,ruleDetails,overtimeCapFor,quotaPeriod,lineSessions,orderedLines,catalogueDiffNodes,retireConfirmation,restoreConfirmation,perPersonEditor,spreadFields,departmentSection,displaySection,sessionsSection,historyButton,brandingSection,autoscheduleSection,schedulingGroupsPage,aiProviderPage,integrationsPage,signInConfigPage,notificationPolicyPage,systemDeliveryPage,connectedAgentsPage,probeAdminAgentGrants,recentAgentCallsSection,tagsPage,rotationBoard,recurringSessions,timesOfDayPage,leaveAllowanceSettings,dateSetColumns,dateSetDates,entrySummary,importDateSet,copyDateSet,loadUpcoming,labelBody,routingPage,linkDialog,inviteDialog,onboardingPanel,accessPeopleEmptyState,orderSignInIdentities,signInStatusRank,signInCell,signInDetailsText,signInPersonText,staffImportSection,bulkEditorPage,protectedTimeRule,personProfilePanels,personSections,personTabs,profileSection,profileRow,peopleTimeline,configurationImpact,coverConfirmation,notifyPublishedImpact,openRulesWords,copyNumbers,availabilityFields,setRuleNumber,fairnessPage,insightsStack,nothingPublished,insightsPeriod,setInsightsMonth,workloadEmptyLine,exportDownloadRow,personalCalendarExportRow,wishesPanel,planningOf,requestsPage,timelineAvailable,healthStrip,changePasswordDialog,notificationsPanel,sheetStagedCount,forgetLastBatch,endStalePreview,resetFairness,restoreFairnessViews,restoreRulesViews,restoreRulesScroll,requestsWaiting,refreshRequests,readRulesAhead,accountPages,configCode,consentPages,insightsCode,peopleCode,plannerCode,requestsCode,rulesCode,eventsCode,closuresCode,emailCode,monitorCode,archivedHolds,archivedTaken,restoreRefused,saidWithRestore,supportBar,supportCode,drawnPeople} from './page_code.js';
+import {publishedPaper,nameOnce,ofTeam,timelineItems,notChecked,proofSaid,scheduleLook,rulesLook,workloadAnswer,answerLine,layoutOfView,samePrint,highlightFocus,placeLimit,scheduleEmpty,findsPerson,whomShown,organisationSection,teamLayout,openSession,coverOf,sessionSummary,assignCandidate,inlineFill,removeAssignment,toggleHelp,helpOpen,closeWeekPanel,leaveWeekPanel,stopAsking,queueFill,plannerPanels,resolveQueue,startResolve,plannerSessions,scheduleNav,layered,calendarDays,dayTimeline,scheduleGrid,refreshPeople,bulkImpactDialog,canDropMoveTarget,dropWords,comparePanel,moveAssignmentDialog,scheduleView,patchScheduleView,mountRules,selectTicked,openRotaRules,openRotaRulesFor,hasPendingRulePanel,unpin,pin as pinRules,highlightRule,publishedSession,supervisorFields,changesChip,markChanges,loadChanges,sessionChangesSignature,replaceNext,stagedCoverage,changedSessions,markDiff,openAmendment,viewSettings,fixListPage,fixPanelNodes,fixPills,fixGate,fixRow,fixLevel,reviewItemsOf,reviewedWithRota,outcome,breaksNote,runFacts,resultHead,strictlyCurrent,candidateOptimality,readyWords,scoreTile,tile as statTile,scoreChange as statChange,runFindings,runDid,relaxedApart,draftFindingsThen,borrowedNote,clashCard,isClash,inputsChanged,rechecked,drifted,driftNote,driftChangesAction,nothingApplied,applyNeedsReview,nothingAppliedWords,allocationQualityHeld,allocationQualityMessage,allocationQualityError,allocationReview,adjustForRotaDialog,solverReceipt,solverRationale,outsideGroupLine,placeShortages,otherDiagnostics,keptExisting,nothingWhy,fairShareStopWords,candidateReview,scoreReview,rankedTurnDetails,openReconciliationPanel,openingImpactDialog,closureProposalPanel,checkIssues,checkSection,checkAge,draftConfigPanel,newPrivateDraft,shareDraft,designateDraft,rotaCoordinators,mergePanel,lifecycleItem,lifecycleItems,lifecycleOf,archivedLine,archivedRotas,restoreRota,exportDialog,buildPrintData,scoreCheckPage,issuesPage,reviewPanel,approvalDialog,staffingDialog,draftImpact,scorePill,scoreWhy,shownScore,scoreDelta,timesOfDay,ruleCataloguePage,mountOrganisationFloors,organisationFloors,readRuleCatalogue,relaxForPerson,promoteAdjustment,simplifyPanel,conversions,conversion,dutyStaffingReviews,allLimits,levelBadge,limitPill,numbersEl,numbersBlock,perWords,whoShort,whereShort,whoWhen,plainLines,exceptionList,exceptionsEditor,ruleDetails,overtimeCapFor,quotaPeriod,lineSessions,orderedLines,catalogueDiffNodes,retireConfirmation,restoreConfirmation,perPersonEditor,spreadFields,departmentSection,displaySection,sessionsSection,historyButton,brandingSection,autoscheduleSection,schedulingGroupsPage,aiProviderPage,integrationsPage,signInConfigPage,notificationPolicyPage,systemDeliveryPage,connectedAgentsPage,probeAdminAgentGrants,recentAgentCallsSection,tagsPage,rotationBoard,recurringSessions,timesOfDayPage,leaveAllowanceSettings,dateSetColumns,dateSetDates,entrySummary,importDateSet,copyDateSet,loadUpcoming,labelBody,routingPage,linkDialog,inviteDialog,onboardingPanel,accessPeopleEmptyState,orderSignInIdentities,signInStatusRank,signInCell,signInDetailsText,signInPersonText,staffImportSection,bulkEditorPage,protectedTimeRule,personProfilePanels,personSections,personTabs,profileSection,profileRow,peopleTimeline,configurationImpact,coverConfirmation,notifyPublishedImpact,openRulesWords,copyNumbers,availabilityFields,setRuleNumber,fairnessPage,insightsStack,nothingPublished,insightsPeriod,setInsightsMonth,workloadEmptyLine,exportDownloadRow,personalCalendarExportRow,wishesPanel,planningOf,requestsPage,timelineAvailable,healthStrip,changePasswordDialog,notificationsPanel,sheetStagedCount,forgetLastBatch,endStalePreview,resetFairness,restoreFairnessViews,restoreRulesViews,restoreRulesScroll,requestsWaiting,refreshRequests,readRulesAhead,accountPages,configCode,consentPages,insightsCode,peopleCode,plannerCode,requestsCode,rulesCode,eventsCode,closuresCode,emailCode,monitorCode,archivedHolds,archivedTaken,restoreRefused,saidWithRestore,supportBar,supportCode,drawnPeople} from './page_code.js';
 import {calendarProtectionPanel,catalogueForm,workspaceForm,draftContextForm,shiftForm,relationshipForm,programmeEligibilityForm,policyForm,exceptionForm,availabilityForm,runBulk,openChange,openStaged,ruleReview,forms,bulkChanges,provideSheet,announcementReceipts,emailPanel,blueprintsPanel} from './openers.js';
 import {blueprintDriftBadge} from './blueprint_drift.js';
 import {lazy,preload,warm} from './lazy.js';
@@ -522,14 +522,20 @@ type RotaList={workspaces:Row[];total:number;has_more:boolean};
 type PartsAhead={range:string}&Record<'shifts'|'validation',Promise<WorkspacePartPage>>;
 const partPath=(id:string,part:WorkspacePart,range:string,offset=0)=>`/api/workspaces/${encodeURIComponent(id)}/parts?part=${part}&${range}&offset=${offset}`;
 let ahead:{id:string;epoch:number;list:Promise<RotaList>|null;meta:Promise<Awaited<ReturnType<typeof rotaMeta>>>|null;whole?:Promise<WorkspaceData>|null;range:string;window:Promise<ScheduleWindow>|null;parts?:PartsAhead|null;draw?:number}|null=null;
-function readAhead(boot=false){
+function readAhead(boot=false,draw?:number){
   // At boot an app read (the first page change must not abort it); on opening the Schedule a page read, so a kept reply
   // (keptReads) answers it at once.
   const reader:typeof get=boot?background:get;
   const id=routeQuery.get('edit')||'';ahead=null;
-  if(view!=='schedule'||schedSubPage()||!id||id==='none'||wholeSeen.has(id)||!permits(CAPABILITY.COORDINATOR,CAPABILITY.APPROVER,CAPABILITY.PROGRAMME_LEAD,CAPABILITY.AUDITOR)||phoneLite())return;
+  if(view!=='schedule'||schedSubPage()||!id||id==='none'||!permits(CAPABILITY.COORDINATOR,CAPABILITY.APPROVER,CAPABILITY.PROGRAMME_LEAD,CAPABILITY.AUDITOR)||phoneLite())return;
   const dated=planDayFromRoute&&schedView!=='year'&&layerMode!=='side'&&!sourcePublication;
-  const days=dated?periodNow(planDay,me!.organisation.week_start).days:null,range=days?`start=${days[0]}&end=${addDays(days.at(-1)!,1)}`:'';
+  // Returning to a dated Week already read whole: the draw starts the whole read itself. Only its published
+  // days can start here, and a session link can still move to another week when the draft arrives.
+  const publishedOnly=wholeSeen.has(id);
+  if(publishedOnly&&(boot||!dated||schedView!=='week'||routeView||routeShift||weekView.forPrint||phoneQuery.matches))return;
+  const days=dated?periodNow(planDay,me!.organisation.week_start).days:null,end=days?addDays(days.at(-1)!,1):'';
+  if(publishedOnly&&days&&sessionPieces(days[0],end,SCHEDULE_SESSIONS_MAX_DAYS).length!==1)return;
+  const range=days?`start=${days[0]}&end=${end}${publishedOnly?colleaguesNow():''}`:'';
   const quiet=<T,>(p:Promise<T>)=>{p.catch(()=>{});return p;};  // each is awaited (and its failure handled) where it is used
   // Non-window views (People × Days, Coverage, List, Timeline) always read the whole rota (?view=schedule), never
   // ?view=compact: at boot start the whole read directly alongside catalogues instead of wasting a compact round trip.
@@ -539,8 +545,8 @@ function readAhead(boot=false){
   const part=(name:'shifts'|'validation')=>quiet(reader<WorkspacePartPage>(partPath(id,name,range)));
   const parts=boot&&range&&['week','day','month'].includes(schedView)&&layerMode==='edit'&&!routeShift&&!routeQuery.has('shift')&&routeQuery.get('panel')!=='session'&&!phoneQuery.matches
     ?{range,shifts:part('shifts'),validation:part('validation')}:null;
-  ahead={id,epoch:scheduleEpoch,range,parts,list:boot&&!workspaceListOffset?quiet(reader<RotaList>('/api/workspaces?limit=50&offset=0')):null,
-    meta:wholeView?null:quiet(rotaMeta(id,reader)),whole:wholeView?quiet(rotaWhole(id,reader)):null,
+  ahead={id,epoch:scheduleEpoch,draw,range,parts,list:boot&&!workspaceListOffset?quiet(reader<RotaList>('/api/workspaces?limit=50&offset=0')):null,
+    meta:wholeView||publishedOnly?null:quiet(rotaMeta(id,reader)),whole:wholeView?quiet(rotaWhole(id,reader)):null,
     window:range?quiet(reader<ScheduleWindow>('/api/schedule/sessions?'+range)):null};
 }
 const colleaguesNow=()=>canBrowsePublishedDuties()&&staffAllDuties?'&include_colleagues=true':'';
@@ -3852,8 +3858,10 @@ function takeOver(job:NonNullable<typeof checkJob>){checkTaken.add(job.id);check
   done.catch(()=>{});  // read by the job's wait (waitCheck)
   checkOwn={id:job.id,done};}
 /** The joined job's wait. Null: Cancel set it aside, or this page took it over and checked the rota itself. */
-const waitCheck=async(job:Row,key:string)=>{const id=String(job.id),last=checkGone===id?null:
-    await awaitJob(job,{seen:checkSeen,stop:()=>checkCancelled===key||checkGone===id})
+const waitCheck=async(job:Row,key:string,followed?:FollowedCheck)=>{
+  const id=String(job.id),options={seen:checkSeen,stop:()=>checkCancelled===key||checkGone===id};
+  const last=checkGone===id?null:
+    await (followed?followed.join(options):awaitJob(job,options))
       // Exhausting the status read retries tells us nothing about the outcome of the running check (a server's refusal does).
       .catch(e=>{if(lostContact(e))throw new CheckNotReached(e as ApiError);throw e;});
   if(last&&DONE_JOB.includes(last.status))checkEndedSeen(last);
@@ -4045,7 +4053,11 @@ function checkNotReached(e:unknown){
   return lostContact(e)||e instanceof ApiError&&(e.code==='NETWORK_UNCERTAIN'||e.code==='SAVE_UNCONFIRMED');
 }
 async function runCheck(w:Row,key:string,existing?:Row,jobId?:string):Promise<Row|null>{
-  await probeWorkers();
+  // A window's footer can join while the standalone wait is handling the final wake or reading status.
+  // Take that wait synchronously. autoCheck already started the health probe and the job's own proof.
+  const watch=existing&&checksFollowed.get(String(existing.id));
+  const followed=watch&&watch.id===w.id&&watch.revision===w.revision&&watch.session===sessionKey()?watch:undefined;
+  if(!followed)await probeWorkers();
   if(autoCheckKey!==key)return null;
   if(!existing&&jobId){
     // Read actual status before offering Cancel or takeover. The handle alone never establishes validation.
@@ -4058,8 +4070,9 @@ async function runCheck(w:Row,key:string,existing?:Row,jobId?:string):Promise<Ro
     if(job?.id===jobId&&job.workspace_id===w.id&&job.kind==='validation')existing=job;
   }
   if(existing){checkStoppable(existing,key,w);
-    try{const last=await waitCheck(existing,key);return last&&checkEnded(last,w,key);}
-    finally{if(checkJob?.id===existing.id){noteCheckActivity(checkJob.id,checkJob.activity);checkJob=null;}}}
+    const joined=checkJob;
+    try{const last=await waitCheck(existing,key,followed);return last&&checkEnded(last,w,key);}
+    finally{if(checkJob===joined&&checkJob?.id===existing.id){noteCheckActivity(checkJob.id,checkJob.activity);checkJob=null;}}}
   // maintenance: a provisional check (scope command_changes) means the server already queued the complete check for a live
   // worker; join that job (job.create coalesces) instead of a second, synchronous whole-rota check.
   if(!workersKnown()&&!serverChecking(w.validation)){checkSync=true;sayCheck();await command('workspace.validate',{reason:'Automatic rota check',automatic:true},w.id,w.revision);return null;}
@@ -4225,6 +4238,7 @@ function claimCheckRequest(w:Row){
   for(const b of document.querySelectorAll<HTMLButtonElement>(CHECK_CONTROLS))holdCheckButton(press,b);
   return press;
 }
+const followingDraft=(id:string)=>[...checksFollowed.values()].some(watch=>watch.id===id);
 /** A direct rota check (Auto-schedule's readiness, a duty's requirement evidence, All checks' Check rota): one check
  *  request per draft, as Check again and Submit, so none is asked while another is on its way, nor beside a check of
  *  the draft already going (checkObserved: the automatic check, a job the rota's list holds or this page follows),
@@ -4238,7 +4252,7 @@ function directCheck(w:Row,reason='Routine rota check',done:()=>unknown=refresh)
   if(!me||!permits(CAPABILITY.COORDINATOR))return;
   const id=String(w.id),held=heldCheckJob(id);
   if(checkObserved(id,Number(w.revision))){
-    if(held&&!autoCheckOwns(id,Number(w.revision))&&![...checksFollowed.values()].includes(id))followCheckJob(id,w,held);
+    if(held&&!autoCheckOwns(id,Number(w.revision))&&!followingDraft(id))followCheckJob(id,w,held);
     return;}
   const request=claimCheckRequest(w);
   if(!request)return;
@@ -4352,8 +4366,10 @@ async function liveValidationJob(w:Row):Promise<{superseded:boolean;job?:Row}>{
   }
   return {superseded:true};
 }
-/** Check jobs this page follows by themselves (followCheckJob): job id → its draft. */
-const checksFollowed=new Map<string,string>();
+/** Only a live standalone wait can be handed to the footer, once, for the same draft revision. */
+type CheckWaitOptions={seen:typeof checkSeen;stop:()=>boolean};
+type FollowedCheck={id:string;revision:number;session:number;join:(options:CheckWaitOptions)=>Promise<Row|null>};
+const checksFollowed=new Map<string,FollowedCheck>();
 /** The draft is read again from the server (its check moved past what is held): every kept read of it is dropped, with
  *  a held copy no newer than `revision`. */
 function rereadDraft(id:string,revision:number){
@@ -4374,15 +4390,20 @@ function followCheckJob(id:string,w:Row,job:Row){
   const jobId=String(job.id),held=scheduleCache.drafts.get(id);
   if(held&&held.workspace.revision===w.revision)autoCheck(held,job);
   if(checkJob?.id===jobId||checksFollowed.has(jobId)||checksEnded.has(jobId))return;
-  checksFollowed.set(jobId,id);
   const session=sessionKey(),left=()=>session!==sessionKey()||checkViewDraft()!==id||checkSuperseded(id,Number(w.revision));
-  void awaitJob(job,{stop:()=>left()||checkJob?.id===jobId}).then(last=>{
-    if(!last||left())return;
+  let owner:CheckWaitOptions|undefined;
+  const wait=awaitJob(job,{seen:j=>owner?.seen(j),stop:()=>owner?owner.stop():left()||checkJob?.id===jobId});
+  const watch:FollowedCheck={id,revision:w.revision,session,join:options=>{
+    checksFollowed.delete(jobId);owner=options;return wait;
+  }};
+  checksFollowed.set(jobId,watch);
+  void wait.then(last=>{
+    if(owner||!last||left())return;
     if(DONE_JOB.includes(last.status))checkEndedSeen(last);
     rereadDraft(id,Number(w.revision));
   },()=>{
-    if(session===sessionKey()&&jobsOf(confirmedJobs(id)).some(j=>String(j.id)===jobId&&['queued','running'].includes(j.status)))lastJobs=null;
-  }).finally(()=>checksFollowed.delete(jobId));
+    if(!owner&&session===sessionKey()&&jobsOf(confirmedJobs(id)).some(j=>String(j.id)===jobId&&['queued','running'].includes(j.status)))lastJobs=null;
+  }).finally(()=>{if(checksFollowed.get(jobId)===watch)checksFollowed.delete(jobId);});
 }
 /** The worker observation names another draft or revision than `w` (`required`: no observation conflicts too). */
 function workerConflict(worker:WorkerSummary|null|undefined,w:Row,required=false){
@@ -4673,8 +4694,9 @@ function autoCheck(data:WorkspaceData,existing?:Row){
   autoCheckKey=key;autoChecking=true;checkExplicit=!!existing&&!pending&&w.validation_current===true;
   checkStarted=saveCheckClock.since(String(w.id),w.validation?.stale_since,existing?Date.parse(existing.started_at||existing.created_at)||Date.now():Date.now());checkStop=null;checkCancelled='';checkUnstarted='';
   checkSync=!existing&&!workersKnown()&&!serverChecking(w.validation);  // runCheck's own choice, known before the footer draws
-  // Superseded by a newer edit's check, another rota, or a fresh complete read that already cleared this check.
-  const superseded=()=>autoCheckKey!==key;
+  // A new session can join the very same job and key while the old status read is still in flight.
+  const session=existing&&sessionKey();
+  const superseded=()=>autoCheckKey!==key||existing&&session!==sessionKey();
   // Show the result without disturbing someone mid-task: wait while a dialog is open or a field has focus.
   const settle=(job?:Row|null,clearedBefore?:number)=>{if(!me)return;
     // The result is taken in as it lands (its job is this page's own from now: onPulse skips its pulse); only the redraw
@@ -5230,9 +5252,10 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
   // The draft is asked for once: its failure is kept and handled below, not asked again.
   let earlyError:unknown=null;
   const early=(id:string)=>!id?Promise.resolve(undefined):warm(id)?Promise.resolve(scheduleCache.drafts.get(id)):needDraft&&!windowFirst(id)?readDraft(id).catch(e=>{earlyError=e;return undefined;}):Promise.resolve(undefined);
-  // What a pick started is for the draw it asked, not for a later visit. After a pick the address still names the rota left.
+  // What a pick or a draw started is for that draw alone, never a later visit: leaving the page aborts those reads, and a
+  // draw that took them would stop on its skeleton. After a pick the address still names the rota left.
   if(ahead?.draw&&ahead.draw!==mySerial)ahead=null;
-  if(!memo&&!ahead&&(routeQuery.get('edit')||workspaceId)===workspaceId)readAhead();
+  if(!memo&&!ahead&&(routeQuery.get('edit')||workspaceId)===workspaceId)readAhead(false,mySerial);
   const earlyWhole=ahead?.id===workspaceId&&ahead.epoch===scheduleEpoch?ahead.whole||null:null;
   if(earlyWhole&&ahead)ahead.whole=null;
   const earlyId=workspaceId,earlyData=!earlyId?Promise.resolve(undefined):warm(earlyId)?Promise.resolve(scheduleCache.drafts.get(earlyId)):needDraft&&!windowFirst(earlyId)?readDraft(earlyId,true,earlyWhole).catch(e=>{earlyError=e;return undefined;}):Promise.resolve(undefined);
@@ -5896,6 +5919,11 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
         ...section('Edit',...(draft?[
           ...(unrestrictedEdits(reviewData)===true?[item('Earlier draft for checks…','calendar',()=>draftContextForm(w,refresh))]:[]),
           item('Refresh draft baseline','reset',()=>void refreshDraftBaseline(w,refresh).catch(reportError)),...(w.baseline&&!phoneLite()&&permits(CAPABILITY.COORDINATOR)?[item(DRAFT_CONFIG_TITLE,'sliders',()=>draftConfig(w))]:[]),item('Add recurring sessions','calendar',withDraft(seriesMaterialise)),item('Update recurring sessions','reset',withDraft(seriesFollowing)),
+          ...(!phoneLite()&&unrestrictedEdits(reviewData)===true?[item('Review opening hours…','clock',withDraft(async data=>{
+            await ensureCatalogues();
+            const version=catalogueDirty;
+            openingImpactDialog(ctx(),data,()=>workspaceId===data.workspace.id&&!behindKnown(data)&&version===catalogueDirty,setUpRun);
+          }))]:[]),
           item(CLOSE_AWAY_LABEL+'…','close',()=>closureProposalPanel(ctx(),w!,()=>document.querySelector<HTMLElement>('.planner-bar [aria-label="Rota tools"]'))),
           ...(absenceIds.length&&absenceIds.length<=100?[item('Prepare cover for recorded absences','people',withDraft(d=>bulkImpactDialog(ctx(),d,absenceIds,'release_unavailable',()=>{})))]
             :windowDraft&&fixSum?.must?[item('Prepare cover for recorded absences','people',onWhole(()=>{const d=held(w.id);if(d)coverAbsences(d,absencesOf(d));}))]:[]),
@@ -10541,7 +10569,10 @@ function personDetails(person:Row,position?:PanelPosition,tab='overview'){
       const own=rows('exceptions').some(r=>r.person_id===p.id);
       return el('div',{class:'ph'},whichRuleLookup(p.id,false),own?profileSection('Exceptions','',exceptionsTable(refresh,p.id)):'');
     }:undefined,
-    team:()=>{const box=el('div',{},skeleton('lines','Loading their team…')),run=()=>void detailsRecords.load().then(m=>box.replaceChildren(m.personTeam(p.id)),e=>box.replaceChildren(readFailed('their team',e,run)));run();return box;},
+    team:async(t,current)=>{
+      const records=await detailsRecords.load();
+      if(current())t.append(records.personTeam(p.id));
+    },
     feed:events=>auditFeed(events,{details:openAuditDetail}),
   });
   let shown=tab,panelTab:((key:string)=>void)|null=null;
@@ -10640,16 +10671,24 @@ let effectiveSources:Record<string,Row>={};
 let retiredVisit=0;
 const referencePolicy=(id:string)=>effectiveSources[id]||find('policies',id)||(retiredRules||[]).find(p=>p.id===id);
 const referenceContext=():Context=>({...ctx(),catalogues:{...catalogues,policies:rows('policies').map(p=>referencePolicy(p.id)||p)}});
-/** Retired and declined rules, read once per visit to the Rules page (History, and where a rule came from). */
-const loadRetired=async():Promise<Row[]>=>{
+/** Only an unfiltered read can populate History. A source sheet needs just its original and effective version. */
+const loadRetired=async(id?:string):Promise<Row[]>=>{
   if(retiredRules)return retiredRules;
   const visit=retiredVisit;
   // The shared API reader already deduplicates in-flight requests. Keep only this visit's resolved data.
-  // Retained history is paged (stable id order): read every page, merging each page's effective sources.
+  // Older servers ignore policy_id. Follow their unfiltered pages in stable id order as for History.
   const policies:Row[]=[],effective:Record<string,Row>={};
-  for(let more=true;more;){const page=await get<{policies:Row[];effective?:Record<string,Row>;has_more?:boolean}>('/api/policies?status=retired&effective=true'+(policies.length?`&offset=${policies.length}`:''));
+  const filter=id===undefined?'':`&policy_id=${encodeURIComponent(id)}`;
+  for(let more=true;more;){const page=await get<{policies:Row[];effective?:Record<string,Row>;has_more?:boolean}>('/api/policies?status=retired&effective=true'+(policies.length?`&offset=${policies.length}`:filter));
     policies.push(...page.policies);Object.assign(effective,page.effective);more=!!page.has_more&&page.policies.length>0;}
-  if(visit===retiredVisit){retiredRules=policies;effectiveSources=effective;}return policies;
+  if(visit!==retiredVisit)return policies;
+  if(id===undefined){retiredRules=policies;effectiveSources=effective;}
+  else{
+    if(retiredRules)return retiredRules;  // History completed while this source was in flight.
+    const original=policies.find(p=>p.id===id);
+    if(original)effectiveSources[id]=effective[id]||original;
+  }
+  return policies;
 };
 const isNotFound=(e:unknown)=>e instanceof ApiError&&e.status===404;
 const canViewPersonFacts=(personId:string)=>permits(CAPABILITY.FAIRNESS_READ_TEAM)||(permits(CAPABILITY.STAFF)&&!!me?.person_id&&me.person_id===personId);
@@ -10741,7 +10780,7 @@ async function openRuleSource(id:string,target?:string|(RuleSourceTarget&{quiet?
   }
   let policy=find('policies',id);
   if(!policy?.definition){catalogueDirty++;await ensureCatalogues();policy=find('policies',id);}
-  if(!policy?.definition)policy=(await loadRetired()).find(p=>p.id===id);
+  if(!policy?.definition)policy=(await loadRetired(id)).find(p=>p.id===id);
   if(!policy){
     const outcome=await openFact();
     if(outcome==='opened')return true;
@@ -13177,7 +13216,7 @@ const heldCheckJob=(id:string):Row|undefined=>jobsOf(confirmedJobs(id)).find(j=>
  *  draft is asked beside it (Submit, a direct check, a clash's recheck, a background check); only a press's own lookup
  *  sets a proven queued one aside (runManualCheck). */
 function checkObserved(id:string,revision:number){
-  return autoCheckOwns(id,revision)||!!heldCheckJob(id)||[...checksFollowed.values()].includes(id);
+  return autoCheckOwns(id,revision)||!!heldCheckJob(id)||followingDraft(id);
 }
 // A jobs read started before Apply may still say the run is ready for review; one started before Undo or Redo, that it
 // is still applied (patchDraft counts both).

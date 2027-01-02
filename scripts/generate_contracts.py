@@ -40,7 +40,9 @@ CLASSES = [s.DisplaySettingsRestore, s.PersonPropertiesInput, s.ContactTypeInput
            s.MonitorEventList, s.MonitorEventReceipt, s.SystemStatusFiles, s.AuthLoginDayBucket, s.AuthLoginSummary, s.WorkerSlotUsage,
            s.EventTypeInput, s.EventInput, s.EventOccurrenceEdit, s.EventRSVP, s.EventOccurrenceRow, s.EventOccurrenceList, s.ScheduleEventRow,
            s.EventReceiptList, s.CalendarFeedChangeInput, s.CalendarFeedSettingsInput, s.EmailSettingsInput]
-CLASSES += [s.AvailabilityUpdate, s.AvailabilityUndoUpdate, s.RelationshipUpdateDates, s.BulkSettings, s.BulkSettingsInput,
+CLASSES += [s.RequestFileReview, s.RequestFileSource]
+CLASSES += [s.ConsoleOverview]
+CLASSES += [s.LeaveReturnLine, s.AvailabilityUpdate, s.AvailabilityUndoUpdate, s.RelationshipUpdateDates, s.BulkSettings, s.BulkSettingsInput,
             s.BulkApply, s.BulkApplyResult, s.BulkItem, s.BulkChange, s.BulkSelection, s.BulkResolved, s.BulkCollections,
             s.BulkPreview, s.BulkRowsInput, s.BulkRows, s.BulkStageInput, s.BulkStagedRow, s.BulkStagedList]
 CLASSES += [s.BulkRuleLine, s.BulkRuleLinesInput, s.BulkTagActionInput, s.TableViewDefinition, s.TableViewInput,
@@ -228,6 +230,7 @@ def render():
     content += "export const RULES_NOT_KNOWN = " + json.dumps(s.RULES_NOT_KNOWN) + " as const;\n"
     content += "export const LIVE_RECHECK_BASIS = " + json.dumps(s.LIVE_RECHECK_BASIS) + " as const;\n"
     content += "export const DRAFT_CONFIG_DEFAULTS = " + json.dumps(s.DRAFT_CONFIG_DEFAULTS) + " as const;\n"
+    content += "export const CONSOLE_LIMITS = " + json.dumps(s.CONSOLE_LIMITS) + " as const;\n"
     content += "export const DRAFT_CONFIG_LIMITS = " + json.dumps(s.DRAFT_CONFIG_LIMITS) + " as const;\n"
     content += "export const ABSENCE_CATEGORIES = " + json.dumps(list(s.ABSENCE_CATEGORIES)) + " as const;\n"
     content += "export const ABSENCE_REPORT_LABEL = " + json.dumps(s.ABSENCE_REPORT_LABEL) + ";\n"
@@ -242,7 +245,8 @@ def render():
     content += "export const AUDIT_ACTION_CATALOGUE = " + json.dumps(s.AUDIT_ACTION_CATALOGUE) + " as const;\n"
     content += "export const AUDIT_GROUPS = " + json.dumps(s.AUDIT_GROUPS) + " as const;\n"
     content += "export const GENERATION_WEIGHT_PRESETS = " + json.dumps(s.GENERATION_WEIGHT_PRESETS) + " as const;\n"
-    for name in ('USUAL_ASSIGNEES_FIXED_DEFAULT', 'WEEKDAY_SHORT_LABELS', 'STRENGTH_LABELS', 'SESSION_STATE_LABELS', 'ABSENT_WORD',
+    for name in ('REQUEST_FILE_PATH', 'REQUEST_FILE_COLUMNS', 'REQUEST_FILE_KINDS', 'REQUEST_FILE_REASON_LIMITS',
+                 'USUAL_ASSIGNEES_FIXED_DEFAULT', 'WEEKDAY_SHORT_LABELS', 'STRENGTH_LABELS', 'SESSION_STATE_LABELS', 'ABSENT_WORD',
                  'SCORE_WEIGHT_LABELS', 'SCORE_WEIGHT_HELP', 'RULE_KINDS', 'RULE_HELP',
                  'RULE_NUMBER_FIELD', 'RULE_TOPICS', 'SUPPORT_HOURS', 'FINDING_MESSAGES', 'TEAM_PROBLEM_WORDS', 'ISSUE_LIST_LIMIT', 'GENERATION_SCOPE_CAPABILITY', 'CONTACT_KIND_ACTIONS', 'DEFAULT_CONTACT_TYPES',
                  'FIX_ACTION_LABELS', 'FIX_ACTION_GROUPS', 'FIX_GROUP_LABELS', 'DIAGNOSTICS_EXPORT_FORMATS', 'DUTY_RUN_MAX_DAYS', 'DUTY_RUN_MAX_REST_HOURS',
@@ -364,7 +368,9 @@ def render():
     for name, field in times.items():
         field['unit'] = 'minutes' if name.endswith('_minutes') else 'seconds'
     content += "export const GENERATION_TIME_FIELDS = " + json.dumps(times) + " as const;\n"
-    for name in ('SEARCH_MODES', 'SEARCH_SCOPES', 'SEARCH_ENTITY_KINDS', 'PLANNER_LAYER_DEFAULTS', 'MEDIA_LIMITS', 'BRANDING_IMAGE_FORMATS', 'BRANDING_IMAGE_LIMITS', 'PLAN_LIMITS', 'PLAN_FIELD_LIMITS', 'INVOICE_LIMITS', 'PAYMENT_PROVIDERS'):
+    for name in ('SEARCH_MODES', 'SEARCH_SCOPES', 'SEARCH_ENTITY_KINDS', 'PLANNER_LAYER_DEFAULTS', 'MEDIA_LIMITS',
+                 'BRANDING_IMAGE_FORMATS', 'BRANDING_IMAGE_LIMITS', 'PLAN_LIMITS', 'PLAN_QUOTA_LIMITS',
+                 'PLAN_COUNT_LIMITS', 'PLAN_FIELD_LIMITS', 'INVOICE_LIMITS', 'PAYMENT_PROVIDERS'):
         content += f"export const {name} = " + json.dumps(getattr(s, name)) + " as const;\n"
     content += "export const SEARCH_DEFAULTS = " + json.dumps(s.SearchOptions().model_dump(mode='json')) + " as const;\n"
     content += "export type SearchEntityKind = typeof SEARCH_ENTITY_KINDS[number];\n"

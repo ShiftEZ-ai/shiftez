@@ -11,7 +11,7 @@ import re
 import signal
 import sqlite3
 from pathlib import Path
-from typing import Annotated, Literal
+from typing import Annotated, Literal, NamedTuple
 import secrets
 import time
 import traceback
@@ -73,7 +73,7 @@ from packages.web_assets import (
     available_bundle_version,
     is_bundle_id,
 )
-from .schema import accepts_schema, supported_revision
+from .schema import accepts_schema, require_current_schema, supported_revision
 from .snapshots import (domain_snapshot,
                         publication_snapshot, fingerprint, snapshot_hash)
 from .services.common import CATALOGUES, scoped, expected
@@ -152,7 +152,7 @@ class BodyLimitMiddleware:
             elif path == "/api/score-imports" or (
                     path.startswith("/api/score-imports/") and path.endswith("/sources")):
                 maximum = s.SCORE_CHECK_LIMITS["upload_body_bytes"]
-            elif path == "/api/bulk/leave-file":
+            elif path in {"/api/bulk/leave-file", s.REQUEST_FILE_PATH}:
                 maximum = s.SCORE_CHECK_LIMITS["file_bytes"] + 64 * 1024
             elif path == "/api/system/monitor-events":
                 maximum = s.MONITOR_LIMITS["body_bytes"]
@@ -230,6 +230,14 @@ V2_CSP = (
     "base-uri 'none'; "
     "object-src 'none'; form-action 'self'"
 )
+
+
+class _CatalogueFragment(NamedTuple):
+    built_at: float
+    stamp: tuple
+    body: str
+    version: str
+    active_count: int
 
 
 def create_app(settings: Settings | None = None, engine=None):
@@ -1785,9 +1793,12 @@ def create_app(settings: Settings | None = None, engine=None):
              "rotations": (m.Rotation, (m.Rotation, m.Mentorship)),
              "tags": (m.Tag, (m.Tag, m.Policy)),  # each tag carries how many rule lines use it
              **{kind: (cls, (cls,)) for kind, cls in DEPARTMENT_LISTS.items()}}
-    list_cache = OrderedDict()  # (department, roles, reader scope, kind) -> (built at, stamp, JSON fragment, version)
+    list_cache = OrderedDict()  # (department, roles, reader scope, kind) -> _CatalogueFragment
     list_cache_lock = Lock()
     list_building = {}  # key -> Event while one request builds it; concurrent readers wait instead of rebuilding
+
+    def active_count(rows):
+        return sum(row.get('active') is not False for row in rows)
 
     def reader_list(db, actor, kind, fragment):
         """Overlay private workspace policies only after reading the shared fragment."""
@@ -1996,7 +2007,7 @@ def create_app(settings: Settings | None = None, engine=None):
                 exception_identities = []
             # Notices can be for particular people: only those who manage them get them here (others read /api/content).
             manages = actor.permits("admin", "coordinator")
-            fragments, versions = {}, {}
+            fragments, versions, count_sources = {}, {}, {}
             from zoneinfo import ZoneInfo
             today = m.now().astimezone(ZoneInfo(timezone)).date()
             from .services.workspace_access import shared_scope
@@ -2034,12 +2045,12 @@ def create_app(settings: Settings | None = None, engine=None):
                 current_stamp = (*stamp, today) if restricted or kind in {'people', 'rotations'} else stamp
                 if kind == 'department_content':
                     current_stamp = (*current_stamp, content_stamp)
-                def cached():
+                def cached(key=key, current_stamp=current_stamp):
                     with list_cache_lock:
                         hit = list_cache.get(key)
                         if hit is not None:
                             list_cache.move_to_end(key)
-                        fresh = hit and hit[1] == current_stamp and time.monotonic() - hit[0] < 120
+                        fresh = hit and hit.stamp == current_stamp and time.monotonic() - hit.built_at < 120
                         building = None if fresh else list_building.get(key)
                         owner = not fresh and building is None
                         if owner:
@@ -2056,7 +2067,7 @@ def create_app(settings: Settings | None = None, engine=None):
                                 list_cache.move_to_end(key)
                         # Programme scope can change with the local day, even without a write.
                         needs_current = restricted or kind in {'people', 'programme_memberships', 'department_content'}
-                        if hit is None or (needs_current and hit[1] != current_stamp):
+                        if hit is None or (needs_current and hit.stamp != current_stamp):
                             raise Problem(503, "CATALOGUE_BUSY",
                                           "The catalogue is still updating; try again")
                         response.headers["X-FMUC-Stale"] = "1"
@@ -2065,7 +2076,8 @@ def create_app(settings: Settings | None = None, engine=None):
                         with shared_scope(db, actor):
                             entries = build_list(db, actor, kind, manages, today, content_stamp=content_stamp)
                             fragment = json.dumps(entries, default=str, separators=(",", ":"))
-                        hit = (time.monotonic(), current_stamp, fragment, list_version(kind, fragment))
+                        hit = _CatalogueFragment(time.monotonic(), current_stamp, fragment,
+                                                 list_version(kind, fragment), active_count(entries))
                         with list_cache_lock:
                             list_cache[key] = hit
                             list_cache.move_to_end(key)
@@ -2075,9 +2087,11 @@ def create_app(settings: Settings | None = None, engine=None):
                         if owner:
                             with list_cache_lock:
                                 list_building.pop(key).set()
-                fragment = reader_list(db, actor, kind, hit[2])
+                if counts_only:
+                    count_sources[kind] = hit
+                fragment = reader_list(db, actor, kind, hit.body)
                 fragments[kind] = fragment
-                versions[kind] = (hit[3] if fragment == hit[2] else
+                versions[kind] = (hit.version if fragment == hit.body else
                                   hashlib.sha256(f'{kind}:{fragment}'.encode()).hexdigest()[:12])
             # Approval eligibility belongs to this request's actor, never to a department-shared cached fragment.
             inactive_counts = {}
@@ -2123,8 +2137,13 @@ def create_app(settings: Settings | None = None, engine=None):
             if counts_only:
                 # Requested active counts can change independently of the in-force projection.
                 from .services import rule_catalogue
-                counts = {kind: sum(row.get('active') is not False for row in json.loads(fragments[kind]))
-                          for kind in requested_lists}
+                counts = {}
+                for kind in requested_lists:
+                    # Reader overlays and filters replace the immutable JSON string. Only reuse its own count.
+                    source = count_sources.get(kind)
+                    fragment = fragments[kind]
+                    counts[kind] = (source.active_count if source is not None and fragment is source.body
+                                    else active_count(json.loads(fragment)))
                 dependency = rule_catalogue.in_force_dependency_stamp(today, timezone, input_revision, versions)
                 tag = revision_etag("catalogue-counts", actor.department_id, actor.identity_id, actor.person_id,
                                     sorted(actor.roles), catalogue_access, reads_rules, sorted(requested_lists),
@@ -2288,11 +2307,16 @@ def create_app(settings: Settings | None = None, engine=None):
 
     @app.get("/api/policies")
     def policies_list(request: Request, status: str = Query("retired", pattern="^(retired|active|proposed)$"), effective: bool = False,
-                      limit: int = Query(4000, ge=1, le=4000), offset: int = Query(0, ge=0)):
+                      limit: int = Query(4000, ge=1, le=4000), offset: int = Query(0, ge=0),
+                      policy_id: str | None = Query(None, pattern=r'^[^\x00]*$')):
         with transaction(engine) as db:
             actor = actor_for(request, db)
             require_catalogue_read(actor, 'policies')
-            rows = list(db.scalars(select(m.Policy).where(m.Policy.department_id == actor.department_id, m.Policy.status == status).order_by(m.Policy.id).offset(offset).limit(limit + 1)))
+            query = select(m.Policy).where(m.Policy.department_id == actor.department_id, m.Policy.status == status)
+            # A finding can name a scheduling fact instead. Non-policy identifiers must yield an empty page.
+            if policy_id is not None:
+                query = query.where(m.Policy.id == policy_id)
+            rows = list(db.scalars(query.order_by(m.Policy.id).offset(offset).limit(limit + 1)))
             has_more, rows = len(rows) > limit, rows[:limit]
             from .services.scoring_defaults import seeded_rows
             from .services.policies import pending_transition_approvals, policy_versions
@@ -4378,11 +4402,13 @@ def create_app(settings: Settings | None = None, engine=None):
             actor = actor_for(request, db)
             return availability.list_requests(db, actor, status)
 
+    request_page_limit = 100
+
     @app.get("/api/requests/all", response_model=s.RequestListPage | s.RequestListDetail)
     def requests_all(request: Request, type: str | None = Query(None, pattern="^(leave|weekly|wish|swap|other)(,(leave|weekly|wish|swap|other))*$"),
                      status: str | None = Query(None, pattern="^(waiting|reply|accepted|open|approved|declined|withdrawn|expired|unresolved)(,(waiting|reply|accepted|open|approved|declined|withdrawn|expired|unresolved))*$"),
                      person_id: str | None = None, id: str | None = None,
-                     limit: int = Query(100, ge=1, le=200), offset: int = Query(0, ge=0, le=100000),
+                     limit: int = Query(request_page_limit, ge=1, le=200), offset: int = Query(0, ge=0, le=100000),
                      q: str | None = Query(None, max_length=200), person_ids: str | None = Query(None, max_length=20000),
                      sort_by: s.RequestSortField | None = None,
                      sort_direction: str = Query("asc", pattern="^(asc|desc)$"),
@@ -4405,15 +4431,26 @@ def create_app(settings: Settings | None = None, engine=None):
             if isinstance(cached, Response):
                 return cached
             db.info['_request_parents'] = {}
-            from .services.read_projections import cached_department
-            body = cached_department(
-                db, actor, 'requests', tag,
-                lambda: availability.list_all(
+
+            def build():
+                return availability.list_all(
                     db, actor, (type or "").split(",") if type else (),
                     (status or "").split(",") if status else (), person_id, limit, offset, id, q, people,
                     sort_by=sort_by, sort_direction=sort_direction, collection_filter=collection_filter,
-                    decided=decided, for_me=for_me),
-                audience_values=('requests', representation))
+                    decided=decided, for_me=for_me)
+
+            # Only the default list, stage counts and navigation badge have durable pages per audience.
+            cacheable = (
+                (limit, status) in ((request_page_limit, None), (1, None), (1, "waiting"))
+                and offset == 0 and sort_by is None and sort_direction == "asc"
+                and type is None and person_id is None and not people and id is None
+                and q is None and not decided and not for_me and collection_filter == s.CollectionFilter()
+            )
+            if cacheable:
+                from .services.read_projections import cached_department
+                body = cached_department(db, actor, 'requests', tag, build, audience_values=('requests', representation))
+            else:
+                body = build()
         return JSONResponse(jsonable_encoder(body), headers=cached)
 
     @app.get("/api/availability", response_model=s.AvailabilityList)
@@ -5788,7 +5825,7 @@ def create_app(settings: Settings | None = None, engine=None):
             return {"url": prepared}
         enforce(engine, "billing-checkout", [prepared.organisation_id], 20, 3600,
                 "Too many payment pages were opened for this organisation; try again later")
-        page = checkouts.open_page(prepared)  # no transaction is open during the provider's answer
+        page = checkouts.open_page(engine, prepared)
         return {"url": retry_write(engine, lambda db: checkouts.keep(
             db, actor_for(request, db, write=True), prepared, page, settings))}
 
@@ -5799,6 +5836,7 @@ def create_app(settings: Settings | None = None, engine=None):
         with transaction(engine) as db:
             actor = actor_for(request, db, write=True)
             require_permission(actor, "billing.manage")
+            require_current_schema(db)
         enforce(engine, "billing-refresh", [actor.organisation_id], 60, 3600,
                 "The provider was asked too often; try again later")
         return {"received": checkouts.sync(engine, actor.organisation_id, settings)}
@@ -6120,6 +6158,12 @@ def create_app(settings: Settings | None = None, engine=None):
         admit_before_writer(request, csrf=True)
         return retry_write(engine, lambda db: support_access.decide(
             db, actor_for(request, db, write=True), grant_id, decision, data.reason, request.state.correlation_id))
+
+    @app.get("/api/console/overview", response_model=s.ConsoleOverview)
+    def console_overview(request: Request, after_id: s.ID | None = None,
+                         limit: int = Query(s.CONSOLE_LIMITS["organisations"], ge=1, le=s.CONSOLE_LIMITS["organisations"])):
+        from .services import operator_console
+        return operator_console.overview(engine, lambda db: actor_for(request, db), settings, after_id=after_id, limit=limit)
 
     @app.get("/api/operations")
     def operations(request: Request, offset: int = 0, state: str | None = Query(None, max_length=200),
@@ -6579,34 +6623,51 @@ def create_app(settings: Settings | None = None, engine=None):
         with transaction(engine) as db:
             return bulk_selection.resolve(db, actor_for(request, db, write=True), value)
 
-    @app.post("/api/bulk/leave-file")
-    async def leave_file(request: Request):
-        from .services import leave_import
-
+    async def spreadsheet_upload(request, scope, permission, fields, field_size):
         def authorize():
-            bulk_read_limit(request, scope='leave-file')
+            bulk_read_limit(request, scope=scope)
             with transaction(engine) as db:
-                require_permission(actor_for(request, db, write=True), 'availability.import')
+                require_permission(actor_for(request, db, write=True), permission)
 
         await run_in_threadpool(authorize)
         limit = s.SCORE_CHECK_LIMITS['file_bytes']
-        worksheet_name_limit = 31
         require(request.headers.get('content-type', '').partition(';')[0].strip().lower() == 'multipart/form-data',
                 'UPLOAD_MULTIPART', 'Choose a spreadsheet file.', 415)
-        # Allow up to four UTF-8 bytes per worksheet name character.
-        async with request.form(max_files=1, max_fields=2, max_part_size=4 * worksheet_name_limit) as form:
-            part, sheet, column = form.get('file'), form.get('sheet'), form.get('person_column')
-            require(isinstance(part, UploadFile) and set(form) <= {'file', 'sheet', 'person_column'}
+        async with request.form(max_files=1, max_fields=len(fields), max_part_size=field_size) as form:
+            part = form.get('file')
+            require(isinstance(part, UploadFile) and set(form) <= {'file'} | fields
                     and len(form) == len(form.multi_items()), 'UPLOAD_FIELD', 'Choose one spreadsheet file.')
-            require(sheet is None or isinstance(sheet, str) and len(sheet) <= worksheet_name_limit,
-                    'LEAVE_FILE_SHEET', 'Choose a worksheet from this file.')
-            require(column is None or isinstance(column, str) and len(column) <= 3
-                    and column.isascii() and column.isdigit(), 'LEAVE_FILE_PERSON', 'Choose the column that names the person.')
             data = await part.read(limit + 1)
             require(len(data) <= limit, 'UPLOAD_LIMIT', f'The file must be at most {limit // (1024 * 1024)} MiB.', 413,
                     {'file_bytes': limit})
-            return await run_in_threadpool(leave_import.read_file, data, part.filename or '', sheet,
-                                           None if column is None else int(column))
+            return data, part.filename or '', {key: form.get(key) for key in fields}
+
+    @app.post("/api/bulk/leave-file")
+    async def leave_file(request: Request, corrections: bool = False):
+        from .services import leave_import
+        worksheet_name_limit = 31
+        # Allow up to four UTF-8 bytes per worksheet name character.
+        data, filename, fields = await spreadsheet_upload(request, 'leave-file', 'availability.import',
+                                                           {'sheet', 'person_column'}, 4 * worksheet_name_limit)
+        sheet, column = fields['sheet'], fields['person_column']
+        require(sheet is None or isinstance(sheet, str) and len(sheet) <= worksheet_name_limit,
+                'LEAVE_FILE_SHEET', 'Choose a worksheet from this file.')
+        require(column is None or isinstance(column, str) and len(column) <= 3
+                and column.isascii() and column.isdigit(), 'LEAVE_FILE_PERSON', 'Choose the column that names the person.')
+        return await run_in_threadpool(leave_import.read_file, data, filename, sheet,
+                                       None if column is None else int(column), corrections=corrections)
+
+    @app.post(s.REQUEST_FILE_PATH, response_model=s.RequestFileReview)
+    async def request_file(request: Request):
+        from .services import request_import
+        data, filename, fields = await spreadsheet_upload(request, 'request-file', 'request.create', {'columns'}, 1024)
+
+        def review():
+            rows = request_import.read_file(data, filename, fields['columns'])
+            with transaction(engine) as db:
+                return request_import.review(db, actor_for(request, db, write=True), rows, settings)
+
+        return await run_in_threadpool(review)
 
     @app.post("/api/bulk/leave-file/check")
     def leave_file_check(value: list[s.LeaveImportLine], request: Request):
@@ -6618,6 +6679,16 @@ def create_app(settings: Settings | None = None, engine=None):
             maximum = bulk_settings.limits(db, actor, settings)["bulk_max_items"]
             require(len(value) <= maximum, 'BULK_ITEM_LIMIT', f'Choose at most {maximum} lines to check.')
             return leave_import.findings(db, actor, value)
+
+    @app.post("/api/bulk/leave-file/changes")
+    def leave_file_changes(value: list[s.LeaveReturnLine], request: Request):
+        from .services import bulk_settings, leave_import
+        bulk_read_limit(request, scope='leave-file-check')
+        with transaction(engine) as db:
+            actor = actor_for(request, db, write=True)
+            maximum = bulk_settings.limits(db, actor, settings)["bulk_max_items"]
+            require(0 < len(value) <= maximum, 'BULK_ITEM_LIMIT', f'Choose 1 to {maximum} changes.')
+            return leave_import.changes(db, actor, value)
 
     @app.get('/api/search/references')
     def search_references(request: Request, collection: str, kind: s.SearchEntityKind,

@@ -1326,6 +1326,7 @@ if hasattr(os, "register_at_fork"):
 
 # Operational faults recorded by sanitized code: service health reports them (operational_faults).
 # Faults tied to an engine stay scoped to its root Engine so independent apps or test harnesses never leak counts.
+CONNECTION_QUARANTINED = "database_connection_quarantined"
 _fault_guard = Lock()
 _faults: dict[str, int] = {}
 _engine_faults: WeakKeyDictionary = WeakKeyDictionary()
@@ -1367,10 +1368,10 @@ def _quarantine(driver_connection, context, *, engine=None):
     try:
         with _fault_guard:
             target = _engine_faults.setdefault(_root_engine(engine), {}) if engine is not None else _faults
-            target["database_connection_quarantined"] = target.get("database_connection_quarantined", 0) + 1
+            target[CONNECTION_QUARANTINED] = target.get(CONNECTION_QUARANTINED, 0) + 1
             if driver_connection is not None:
                 _quarantined.add(driver_connection)
-        log.error("database_connection_quarantined", extra={**context, "known": driver_connection is not None})
+        log.error(CONNECTION_QUARANTINED, extra={**context, "known": driver_connection is not None})
         if driver_connection is not None:
             driver_connection.close()
     except Exception as error:

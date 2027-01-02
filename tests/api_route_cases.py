@@ -412,6 +412,12 @@ def _(h, method, path):
 
 # ---- Bulk selections and files ----
 
+@route('POST /api/bulk/request-file')
+def _(h, method, path):
+    rows = b'Person,Kind,First day,Last day,Start,End,Points,Leave type\nme,prefer_on,2035-01-01,2035-01-01,,,1,\n'
+    return Send('staff', options={'files': {'file': ('Requests.csv', rows)}})
+
+
 @route('POST /api/bulk/leave-file')
 def _(h, method, path):
     return Send('coordinator', options={'files': {'file': ('Leave.csv', b'Person,Leave type\n10423,Annual leave\n')}})
@@ -421,6 +427,13 @@ def _(h, method, path):
 def _(h, method, path):
     kind = h.get('admin', '/api/catalogues')['leave_types'][0]
     return Send('coordinator', [{'person_id': h.seed['people'][0], 'leave_type_id': kind['id'], 'start': at(6), 'end': at(6, '12:00')}])
+
+
+@route('POST /api/bulk/leave-file/changes')
+def _(h, method, path):
+    from .test_leave_return import example
+    _, _, line, _ = example(h)
+    return Send('coordinator', [line])
 
 
 @route('POST /api/bulk/resolve')

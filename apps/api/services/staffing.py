@@ -601,7 +601,10 @@ def _get_staffing_bundle(db, actor, workspace, *, precomputed_key=None, index_bu
     dept_ids = event_meta[1] if event_meta is not None else None
     baseline_hint = event_meta[2] if event_meta is not None and len(event_meta) > 2 else None
     any_recurring_event = event_meta[3] if event_meta is not None and len(event_meta) > 3 else True
-    event_window = _snapshot_event_window(workspace, source) if can_cache else None
+    # Only the full currency result can rule out blockers before computing the padded window.
+    no_blockers = (event_meta is not None and len(event_meta) == 5
+                   and any_recurring_event is False and event_local_date is None)
+    event_window = _snapshot_event_window(workspace, source) if can_cache and not no_blockers else None
     has_recurring_events = bool(
         can_cache and any_recurring_event and (
             event_local_date is not None
@@ -2085,7 +2088,7 @@ def _shift_policy_scope(index, shift):
     return _ShiftPolicyScope(index, shift)
 
 
-def pairing_check(index, data, shift, participants, people, *, policy_scope=None):
+def pairing_check(index, data, shift, participants, people, *, policy_scope=None, excluded_setup=None):
     """The session with these participants: its own capacity and the named-supervisor rules of these trainees, not
     department-wide fairness/shapes. The selected placement still receives one complete check."""
     from packages.domain.conditions import EvaluationSnapshot
@@ -2133,9 +2136,13 @@ def pairing_check(index, data, shift, participants, people, *, policy_scope=None
         '_supervision_commitments': _trial_supervision_commitments(data, shift, participants),
         '_reuse_supervision_commitments': True,
         'quota_subjects': (),
-        '_partial': {'shifts': {shift['id']}, 'people': set(people),
-                     'setup_cache': index.setdefault('supervision_setup_cache', {})},
+        '_partial': {'shifts': {shift['id']}, 'people': set(people)},
     }
+    # Only the excluded candidate differs from the empty-seat trial. Without another
+    # duty they add no peers even to _kept_near_shift_ids, nor any extra policies.
+    # The snapshot cache accepts an empty mapping and replays setup through add().
+    if excluded_setup is not None and not extra_shifts:
+        extra['_setup_cache'] = excluded_setup
     base = (policy_scope.snapshot(data, partial=True, extra_shifts=extra_shifts)[0]
             if policy_scope is not None else data)
     view = base.view(**extra) if type(base) is EvaluationSnapshot else {**base, **extra}
@@ -2689,9 +2696,10 @@ def _session_cache_for(index, policies):
 
 def supervision_plan(index, shift, kept, candidate, info, *, selected=None, retain=False, resolution_keys=None,
                      require_proposal=False, quota_scope=None, check_quota_baseline=None, choices_only=False, arranged=None,
-                     incremental_balance=None, quota_safe_fn=None, policy_scope=None):
+                     incremental_balance=None, quota_safe_fn=None, policy_scope=None, prepared_pool=None):
     """One named association, checked in the complete roster; never move any other seat. `arranged`: the possible
-    supervisors, each with the other seats as `pairings` found them to work together."""
+    supervisors, each with the other seats as `pairings` found them to work together. `prepared_pool` supplies only
+    the trainee intervals and their common pool for this proposal, never the result of a pairing trial."""
     from packages.domain.conditions import EvaluationSnapshot, snapshot_with_token
     from packages.domain.feasibility import compare_findings
     from packages.domain.validation import coverage_boundary_inputs, trainee_intervals, policy_applies, PERSON_ROWS
@@ -2699,7 +2707,7 @@ def supervision_plan(index, shift, kept, candidate, info, *, selected=None, reta
     from packages.domain.time import aware, zone_info
     from datetime import timedelta
     data = index['fast']
-    intervals = trainee_intervals(data, shift, candidate)
+    intervals, pool = prepared_pool if prepared_pool is not None else (trainee_intervals(data, shift, candidate), None)
     if not intervals:
         return None
     if policy_scope is None:
@@ -2868,7 +2876,9 @@ def supervision_plan(index, shift, kept, candidate, info, *, selected=None, reta
     choices = []
     if not retain:
         # Same attendance, eligibility, restrictions, grant and independent-commitment helpers as validation.
-        supervisors = set(arranged or supervisor_pool(index, data, shift, kept, intervals)) - {candidate['person_id']}
+        if pool is None:
+            pool = arranged or supervisor_pool(index, data, shift, kept, intervals)
+        supervisors = set(pool) - {candidate['person_id']}
         from packages.domain.supervision_levelling import levelled_order, session_spread_policies
         balanced = any(session_spread_policies(
             data['policies'],
@@ -3154,7 +3164,8 @@ def _check_people(source, shift, replaced, candidates, best=False, index=None, *
         hour=0, minute=0, second=0, microsecond=0,
     )
     week_hi = week_lo + timedelta(days=7)
-    definition = effective_type_definition(source, shift)
+    # The source may still share its line cache with the retained base index.
+    definition = effective_type_definition(index['fast'], shift)
     quota_lo = (start.astimezone(zone) - timedelta(days=1)).date().isoformat()
     quota_hi = (end.astimezone(zone) + timedelta(days=1)).date().isoformat()
     assigned = {p['person_id'] for p in kept} | ({replaced['person_id']} if replaced else set())
@@ -4022,6 +4033,10 @@ def _check_people(source, shift, replaced, candidates, best=False, index=None, *
         return outgoing_quota_state
 
     excluded_focus_view = None
+    # Keep setup local to one frozen slot, focus and location/resource snapshot.
+    # Capacity-slot projections may change which sessions are live with a new seat.
+    excluded_setup = ({} if shift.get('series_state_frozen') and not (own_role or holds or retain_assignment)
+                      and not (index['fast'].get('_series_state_cache') or {}).get('has_capacity_evidence') else None)
     from packages.domain.recurrence import series_definition as _series_def
     _shift_hours = max(0.0, (end - start).total_seconds() / 3600.0)
     _tight_max_policies = ()
@@ -4173,9 +4188,11 @@ def _check_people(source, shift, replaced, candidates, best=False, index=None, *
                         excluded_focus_view = (fast.view(focus_ids=[shift['id']])
                                                if type(fast) is EvaluationSnapshot else {**fast, 'focus_ids': [shift['id']]})
                     if without_anyone is None:
-                        without_anyone = pairing_check(index, excluded_focus_view, shift, kept, (), policy_scope=policy_scope)
+                        without_anyone = pairing_check(index, excluded_focus_view, shift, kept, (),
+                                                       policy_scope=policy_scope, excluded_setup=excluded_setup)
                     found = _new_candidate_findings(without_anyone, pairing_check(
-                        index, excluded_focus_view, shift, candidate_participants, {pid}, policy_scope=policy_scope))
+                        index, excluded_focus_view, shift, candidate_participants, {pid},
+                        policy_scope=policy_scope, excluded_setup=excluded_setup))
             else:
                 from packages.domain.validation import programme_missing_message, required_programme_names
                 q_failures = qualification_failures(index['fast'], pid, shift, definition, start, end)
@@ -4770,7 +4787,6 @@ def prepare_why(db, actor, value: s.WhyInput):
         source = domain_snapshot(db, workspace)
         if can_cache_why:
             stored = _shallow_snapshot_copy(source)
-            event_window = _snapshot_event_window(workspace, source)
             # `projection_expiry` already queried all active recurring blockers across the organisation:
             # reuse its result here instead of running an extra SELECT on cold miss.
             has_recurring_events = bool(
@@ -4784,7 +4800,7 @@ def prepare_why(db, actor, value: s.WhyInput):
                 'validation_cache': {},
                 'base_score_cache': {},
                 'cached_at': cached_at,
-                'event_window': event_window,
+                'event_window': _snapshot_event_window(workspace, source) if has_recurring_events else None,
                 'has_recurring_events': has_recurring_events,
                 'weight_bytes': _estimate_snapshot_bytes(stored, with_index=True),
             }

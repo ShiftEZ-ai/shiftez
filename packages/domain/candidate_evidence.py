@@ -90,7 +90,9 @@ def direct_coverage_shortages(data, evidence, editable, *, definitions=None, pop
     break. That holds for a booking the run may move too: the rota as it stands is a plan. A new placement needs the whole duty."""
     from .generation_scope import population_allows
     check = data.get('_check_budget')
-    indexed = {(row['shift_id'], row['person_id']): row for row in evidence}
+    evidence_by_shift = defaultdict(dict)
+    for row in evidence:
+        evidence_by_shift[row['shift_id']][row['person_id']] = row
     findings = []
     checked_at = clock_now().isoformat()
     rule_names = {p['id']: p['name'] for p in data['policies']}
@@ -136,13 +138,14 @@ def direct_coverage_shortages(data, evidence, editable, *, definitions=None, pop
         start, end = aware(shift['start']), aware(shift['end'])
         existing = {p['person_id'] for p in shift['participants']}
         is_editable = sid in editable
+        evidence_by_person = evidence_by_shift.get(sid, {})
         candidates = []
         available = []
         partial = set()
         for pid in people_ids:
             if check is not None:
                 check()
-            row = indexed.get((sid, pid))
+            row = evidence_by_person.get(pid)
             if row is None:
                 row = candidate_evidence(data, pid, shift)
             in_existing = pid in existing
@@ -823,7 +826,7 @@ class PrepareCandidateEvidence:
             entry = self._restriction_lists[key] = list(policies)
         return entry
 
-    def shift_reader(self, shift, definition, a, b, *, existing_people=None):
+    def shift_reader(self, shift, definition, a, b, *, existing_people=None, qualifications=None, proven_modes=None):
         """Return a per-shift read-only evidence evaluator sharing shift-invariant setup facts."""
         sid = shift['id']
         start_str, end_str = shift['start'], shift['end']
@@ -924,7 +927,12 @@ class PrepareCandidateEvidence:
                                 'exclusions': _thaw_reasons(frozen),
                                 'boundary': boundary}
             reasons = None
-            if failures_cache is not None:
+            cached = None
+            # Reconciliation already tested this person on this duty before admission.
+            proven = proven_modes.get(person_id) if proven_modes is not None else None
+            if proven and proven[False] and proven[True]:
+                reasons = []
+            elif failures_cache is not None:
                 points = points_by_person.get(person_id)
                 if points is not None and has_span:
                     if not points:
@@ -958,6 +966,10 @@ class PrepareCandidateEvidence:
                         reasons = list(cached) if cached else []
             else:
                 reasons = qualification_failures(evidence_data, person_id, shift, definition, a, b)
+            # Only the canonical failure tuple proves qualification. A cached report or
+            # boolean shortcut supplies no such tuple, and subsequent exclusions are separate.
+            if qualifications is not None and cached is not None:
+                qualifications[person_id] = not cached
             if usual_fixed and person_id not in allowed_series:
                 if not (has_supervision and participation_for(evidence_data, person_id, shift, a, b) == 'trainee'):
                     reasons.append(fixed_reason)

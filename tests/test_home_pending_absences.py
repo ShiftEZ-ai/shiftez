@@ -5,6 +5,7 @@ import pytest
 
 from apps.api.auth import authenticate
 from apps.api.db import transaction
+from apps.api.services import home as home_service
 from apps.api.services.home import home
 
 from .governance_support import identity, second_department
@@ -64,6 +65,28 @@ def test_absence_follows_the_actionable_home_row_until_publication(request, back
         assert ready['key'] == 'to_publish' and ready['absence_days'] == ['2026-10-04']
     h.lifecycle(approved, 'publish')
     assert not attention(h) and not attention(h, 'approver')
+
+
+def test_upgrade_rebuilds_a_v28_home_stored_without_pending_absences(h, monkeypatch):
+    pub, shifts = issued(h)
+    change(h, pub, shifts[0], absence_reason='sick')
+    build = home_service._home_uncached
+
+    def before_pending_absences(*args, **kwargs):
+        value = build(*args, **kwargs)
+        return {**value, 'attention': [{k: v for k, v in item.items() if k != 'absence_days'}
+                                       for item in value['attention'] if item['key'] != 'absence_pending']}
+
+    with monkeypatch.context() as v28:
+        v28.setattr(home_service, '_HOME_PROJECTION_VERSION', 28)
+        with v28.context() as older_build:
+            older_build.setattr(home_service, '_home_uncached', before_pending_absences)
+            assert attention(h) == []
+        assert attention(h) == []  # The stored v28 Home is served even to the current builder.
+
+    row, = attention(h)
+    assert row == {'key': 'absence_pending', 'count': 1, 'sample': [
+        {'day': '2026-10-04', 'shift_id': shifts[0]['id'], 'status': 'draft'}]}
 
 
 def test_mark_absent_excludes_handover_undo_and_non_actionable_reviews(h):

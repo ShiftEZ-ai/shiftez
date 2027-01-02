@@ -387,7 +387,10 @@ def test_snapshot_reads_do_not_grow_with_a_persons_duties(request, backend):
 
 
 @pytest.mark.parametrize('backend', BACKENDS)
-def test_amendment_refresh_skips_history_but_rechecks_detail_usage_and_access(request, backend):
+def test_amendment_refresh_skips_history_but_rechecks_detail_usage_and_access(request, backend, monkeypatch):
+    # The use of a link is recorded only if that is quick, which a stalled machine is not: here always. The limit has its
+    # own tests (test_calendar_feed_usage.py).
+    monkeypatch.setattr(calendar_feeds, 'USAGE_WRITE_SECONDS', float('inf'))
     rotas = Rotas(request.getfixturevalue(backend))
     h, engine = rotas.h, rotas.h.app.state.engine
     span, previous = ('2026-10-04', '2026-10-11'), None

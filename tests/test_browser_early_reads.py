@@ -223,9 +223,14 @@ def test_a_goals_early_figure_is_never_shown_after_a_publication(browser, live_s
                 else:
                     h.publish(h.shift(h.workspace('November rota', '2026-11-08', '2026-11-15'), start='2026-11-09T13:00:00+02:00',
                                       end='2026-11-09T16:00:00+02:00')['workspace'])
+        if since == 'another rota':
+            # Let the refresh draw first. The older build resumes while the visible page still needs its goals.
+            wait_held(page, held, count=2)
+            held.pop(1).continue_()
+            wait_held(page, goals)
+        page.unroute(PUBLICATIONS)
         for route in held:
             route.continue_()
-        page.unroute(PUBLICATIONS)
         page.unroute(bundle_file('app.js'))
         expect_loaded(page, 'insights')
         if since == 'nothing':
@@ -235,9 +240,13 @@ def test_a_goals_early_figure_is_never_shown_after_a_publication(browser, live_s
         for waits in (goals, figures):
             wait_until(page, lambda: waits, lambda: f"{'goals' if waits is goals else 'figure'} never asked for: {later}")
             reads_settled(page, waiting)
-            expect(figure).to_have_attribute('aria-busy', 'true')
+            phase = 'goals' if waits is goals else 'figure'
+            expect(figure, f'Distribution while the {phase} request is held').to_have_attribute('aria-busy', 'true')
             assert not page.evaluate(OLD_SHOWN, '#main')
             if waits is goals:
+                assert not figures, later
+                if since == 'another rota':
+                    assert len(goals) == 1, later
                 let_go.extend(goals)
                 for route in goals:
                     route.continue_()

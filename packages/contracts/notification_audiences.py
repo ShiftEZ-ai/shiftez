@@ -57,5 +57,11 @@ NOTIFICATION_AUDIENCES = {
 }
 
 
+# Some channel classifications are derived from a publication or request. They are
+# never standalone parents. Returned rotas and approved absences share channel settings.
+PARENT_NOTICE_KINDS = (frozenset(NOTIFICATION_AUDIENCES) - {'duty_changed', 'absence_reported'}
+                       | {'returned', 'absence_approved'})
+
+
 def audience_definition(kind: str) -> NotificationAudienceDefinition:
     return NOTIFICATION_AUDIENCES[kind]

@@ -4,16 +4,13 @@ from copy import deepcopy
 from datetime import date, datetime, timedelta
 from collections.abc import Iterable, Mapping
 from typing import Any
+from .catalogue import evaluate_catalogue_pool, funnel_result
 from .models import (ProposalImpactResult, RuleEvaluationSnapshot, RuleReachResult,
                      ScheduleRulesResult, StaffingFunnelResult, thaw)
-from .resolver import (effective_day_for_ui, resolve_population, resolve_priority_tiers,
+from .resolver import (_rule_parts as _parts, effective_day_for_ui, resolve_population, resolve_priority_tiers,
                        rule_effective_severity, window_bounds)
-def _parts(rule: Any) -> tuple[dict[str, Any], dict[str, Any], str | None, str | None]:
-    policy = rule if isinstance(rule, Mapping) else {}
-    definition = policy.get("definition") if isinstance(policy.get("definition"), Mapping) else policy
-    body = definition.get("rule") if isinstance(definition.get("rule"), Mapping) else definition
-    scope = definition.get("scope") if isinstance(definition.get("scope"), Mapping) else body.get("scope") or {}
-    return dict(body), dict(scope), body.get("kind") or policy.get("kind"), policy.get("starts_on") or body.get("starts_on")
+
+
 def _day(value: Any) -> date | None:
     if value is None:
         return None
@@ -31,6 +28,21 @@ def evaluate_rule_reach(snapshot: RuleEvaluationSnapshot, rule: Any = None, *, q
     target = thaw(snapshot.target_window)
     target_day = target.get("start") if isinstance(target, Mapping) else target[0] if isinstance(target, (list, tuple)) else target
     effective_day = effective_day_for_ui(query_day or _day(target_day), _line_start(rule, line))
+    if _parts(rule)[2] == 'catalogue':
+        from ..conditions import with_tags
+        from ..rule_map import reach
+        from ..time import local_midnight
+
+        data = with_tags({**snapshot.domain_data(), 'policies': [thaw(rule)]})
+        zone = data['organisation']['timezone']
+        a = local_midnight(effective_day, zone)
+        b = local_midnight(effective_day + timedelta(days=1), zone)
+        result = reach(data, data['policies'], a, b, details=True, line_id=(line or {}).get('id'))
+        rows = result['details'].get(rule['id'], {}).get('lines', [])
+        matched = frozenset(person['person_id'] for row in rows for person in row['people'])
+        return RuleReachResult(matched, len(matched), len(matched), effective_day,
+                               input_fingerprint=snapshot.input_fingerprint or "",
+                               mandatory_severity=rule_effective_severity(rule))
     matched = resolve_population(snapshot, rule, day=effective_day)
     tiers = resolve_priority_tiers(snapshot, rule, candidates=matched)
     severity = rule_effective_severity(rule)
@@ -136,10 +148,33 @@ def _minimum(rule: Any) -> int:
     return 0
 def evaluate_staffing_pool(snapshot: RuleEvaluationSnapshot, rule: Any = None, *, candidates: Iterable[str] | None = None,
                            shift: Mapping[str, Any] | None = None, available_ids: Iterable[str] | None = None,
-                           exact: bool = True) -> StaffingFunnelResult:
+                           exact: bool = True, line: Mapping[str, Any] | None = None) -> StaffingFunnelResult:
     """Run one canonical population through category, tier, service, duty, and availability stages."""
     data = snapshot.domain_data()
-    body, scope, _, _ = _parts(rule)
+    body, scope, kind, _ = _parts(rule)
+    if kind == 'catalogue':
+        from ..conditions import with_tags
+        from ..rule_lines import scope_of
+        from ..time import dated_span, local_midnight
+        from .catalogue import catalogue_population
+
+        if line is None:
+            [line] = body['lines']
+        line = thaw(line)
+        zone = data['organisation']['timezone']
+        start, end = window_bounds(snapshot, exact=exact)
+        a, b = local_midnight(start.date(), zone), local_midnight(end.date(), zone)
+        a, b = dated_span(rule, a, b, zone)
+        a, b = dated_span(line, a, b, zone)
+        data = with_tags({**data, 'policies': [thaw(rule)]})
+        [tagged] = data['policies']
+        body = tagged['definition']['rule']
+        scope = scope_of(next(row for row in body['lines'] if row['id'] == line['id']))
+        initial = catalogue_population(data, scope, data['people'] if candidates is None else data['people'].keys() & set(candidates),
+                                       a, b, department_id=rule['department_id'])
+        return evaluate_catalogue_pool(data, initial, scope, a, b, line=line, rule=body,
+                                       available_ids=available_ids,
+                                       fingerprint=snapshot.input_fingerprint or "")
     start, end = window_bounds(snapshot, exact=exact)
     day = start.date()
     # This is the same canonical reach exposed by the UI adapter. Subsequent stages
@@ -153,19 +188,14 @@ def evaluate_staffing_pool(snapshot: RuleEvaluationSnapshot, rule: Any = None, *
     service = _eligible_services(data, tier_people, _scope_service_ids(scope, shift), start, end)
     duty = _duty_type_people(data, service, scope, shift, day)
     available = _available_people(data, duty, start, end, available_ids)
-    stages = (("matched_reach", frozenset(initial)), ("after_category", frozenset(category)),
-              ("after_tag_tiers", frozenset(tier_people)), ("after_service_eligibility", frozenset(service)),
-              ("after_duty_type", frozenset(duty)), ("after_availability", frozenset(available)))
-    counts = {name: len(value) for name, value in stages}
-    minimum = _minimum(rule)
-    return StaffingFunnelResult(
-        matched_person_ids=frozenset(initial), eligible_person_ids=frozenset(available), priority_tiers=tiers,
-        input_fingerprint=snapshot.input_fingerprint or "", shortfall=max(0, minimum - len(available)),
-        mandatory_severity=rule_effective_severity(rule), _stage_sets=stages, **counts)
+    return funnel_result(initial, category, tiers, service, duty, available, _minimum(rule), rule,
+                         snapshot.input_fingerprint or "")
+
+
 def evaluate_proposal_impact(snapshot: RuleEvaluationSnapshot, proposed_rule: Any, *, baseline_rule: Any = None,
-                             query_day: Any = None) -> ProposalImpactResult:
-    baseline = evaluate_rule_reach(snapshot, baseline_rule, query_day=query_day)
-    proposed = evaluate_rule_reach(snapshot, proposed_rule, query_day=query_day)
+                             query_day: Any = None, line: Mapping[str, Any] | None = None) -> ProposalImpactResult:
+    baseline = evaluate_rule_reach(snapshot, baseline_rule, query_day=query_day, line=line)
+    proposed = evaluate_rule_reach(snapshot, proposed_rule, query_day=query_day, line=line)
     return ProposalImpactResult(baseline, proposed,
                                 proposed.matched_person_ids - baseline.matched_person_ids,
                                 baseline.matched_person_ids - proposed.matched_person_ids)
@@ -182,4 +212,14 @@ def evaluate_schedule_rules(snapshot: RuleEvaluationSnapshot, *, data: Mapping[s
     mandatory = frozenset(kind for rule in (snapshot.rule_set if isinstance(snapshot.rule_set, (list, tuple)) else (snapshot.rule_set,))
                           if (kind := _parts(rule)[2]) and rule_effective_severity(rule) == "mandatory")
     return ScheduleRulesResult(findings, evidence, mandatory, snapshot.input_fingerprint or "", raw)
-__all__ = ["evaluate_proposal_impact", "evaluate_rule_reach", "evaluate_schedule_rules", "evaluate_staffing_pool"]
+
+
+def evaluate_workspace_impact(before, after, *, evaluate, previous=None, **options):
+    """Compare captured inputs. Only identical checks with the same options can reuse their result."""
+    from ..input_manifest import check_inputs
+
+    if previous is None:
+        previous = evaluate(before, **options)
+        if check_inputs(before) == check_inputs(after):
+            return previous, previous
+    return previous, evaluate(after, **options)

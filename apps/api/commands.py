@@ -32,6 +32,7 @@ log = logging.getLogger(__name__)
 ACCOUNT_ROLES = list(s.ROLE_NAMES)  # every account ends its own sessions
 DEPARTMENT_ROLES = list(s.DEPARTMENT_MEMBER_ROLES)
 NON_SERIALIZED_COMMANDS = frozenset({"department_content.seen"})
+GITHUB_CHECK_KINDS = frozenset({"integration.github.connect", "integration.github.test"})
 # Generation cancellation coordinates through the job row itself. Other job kinds can mutate shared swap/outbox
 # state, so they must enter the shared writer queue before taking the job row lock.
 COMMAND_PERMISSIONS = {
@@ -316,7 +317,7 @@ def dispatch(db, actor, command, settings, *, github_check=None, github_export=N
         return date_sets.command(db, actor, command)
     if command.kind.startswith("integration.github."):
         from .services import github_integrations
-        if github_check is None and command.kind in {"integration.github.connect", "integration.github.test"}:
+        if github_check is None and command.kind in GITHUB_CHECK_KINDS:
             # Direct maintenance dispatch owns an atomic batch; HTTP prepares the GET outside its transaction.
             context, repo, token = github_integrations.prepare_check(db, actor, command, settings)
             ok, expiry = github_integrations.check_repository(repo, token)
@@ -869,6 +870,10 @@ def announce_rights(db, actor, changes):
 
 def _authorize_result(db, actor, kind, result, *, catalogue_kind=None):
     """Single and nested receipts keep the command's current sensitive-object authority checks."""
+    if kind == 'series.reconcile' and 'opening_impact' in result:
+        from .services import opening_dates, workspace_access
+        workspace_access.require_read(db, actor, result['workspace']['id'])
+        opening_dates.require_participants(db, actor, result['opening_impact'])
     if kind in {'branding.update', 'branding.undo'}:
         from .services import branding
         branding.require_editor(db, actor)
@@ -1210,7 +1215,7 @@ def _execute(engine, settings, token, csrf, idempotency_key, command, correlatio
                             row.github_export_repo = None
                     retry_write(engine, release_rejected_export)
                 raise
-    if command.kind in {"integration.github.connect", "integration.github.test"}:
+    if command.kind in GITHUB_CHECK_KINDS:
         # Count rejected remote checks too, outside the command transaction. Receipt replays call no upstream.
         from .rate_limit import enforce
         with transaction(engine, deadline=deadline) as db:
@@ -1221,7 +1226,7 @@ def _execute(engine, settings, token, csrf, idempotency_key, command, correlatio
             department_id = actor.department_id
         if not replay:
             enforce(engine, "integration-github-check", [department_id], 10, 3600,
-                    "Too many GitHub connection checks for this department; try again later")
+                    "Too many GitHub connection checks for this department; try again later", deadline=deadline)
             from .services import github_integrations
             with transaction(engine, deadline=deadline) as db:
                 require_current_schema(db)
@@ -1234,7 +1239,7 @@ def _execute(engine, settings, token, csrf, idempotency_key, command, correlatio
                     context, repo, credential_token = github_integrations.prepare_check(db, current_actor, command, settings)
             if not replay:
                 # The read transaction is closed and no application writer lock is held during this remote GET.
-                ok, expiry = github_integrations.check_repository(repo, credential_token)
+                ok, expiry = github_integrations.check_repository(repo, credential_token, deadline=deadline)
                 github_check = github_integrations.RepositoryCheck(**context, ok=ok, expiry=expiry)
 
     from .services import generation_reconciliation, planning_groups, planning_preparation
@@ -1601,10 +1606,10 @@ def _execute(engine, settings, token, csrf, idempotency_key, command, correlatio
                                                           if result.get('rule_evidence') else {}),
                                                        **({'closure_provenance': result['closure_provenance']}
                                                           if result.get('closure_provenance') else {}),
-                                                       **({'closed_shift_ids': result['closed_shift_ids'],
-                                                           'closure_policy_ids': result.get('closure_policy_ids', []),
-                                                           'auto_closed': True}
-                                                          if result.get('closed_shift_ids') else {})},
+                                                       **({key: result[key] for key in
+                                                           ('closed_shift_ids', 'reopened_shift_ids', 'closure_review_shift_ids',
+                                                            'closure_policy_ids') if result.get(key)}),
+                                                       **({'auto_closed': True} if result.get('closed_shift_ids') else {})},
                                 correlation_id=correlation_id)
             db.add(audit_envelope(db, command, result, event))
         db.flush()
@@ -1718,16 +1723,24 @@ def _execute(engine, settings, token, csrf, idempotency_key, command, correlatio
     return result
 
 
-def execute(engine, settings, token, csrf, idempotency_key, command, correlation_id, *, invite_guard=None,
-            deadline=None):
-    """Run ``command``. A command that prepares its checks has one deadline from its first checkout to its save:
-    ``deadline`` when the route started it earlier (before its session lookup and rate limit), or one from now."""
+def command_deadline(engine, command):
+    """Share one budget across admission, checks outside the writer and the final save."""
     from .services import planning_preparation
+    if command.kind in GITHUB_CHECK_KINDS or planning_preparation.may_stage(command):
+        return planning_preparation.write_deadline(engine)
+    return None
+
+
+def execute(engine, settings, token, csrf, idempotency_key, command, correlation_id, *, invite_guard=None,
+            deadline=None, expected_session_id=None):
+    """Run ``command``. A command that prepares its checks has one deadline from its first checkout to its save:
+    ``deadline`` when the route started it earlier (before its session lookup and rate limit), or one from now.
+    ``expected_session_id``: the session the page belongs to, refused when the browser holds another one by now."""
     actor = None
     command_engine = engine
     row_first_cancel = False
-    if deadline is None and planning_preparation.may_stage(command):
-        deadline = planning_preparation.write_deadline(engine)
+    if deadline is None:
+        deadline = command_deadline(engine, command)
     # A session edit is also read and evaluated here, before it queues for the writer: from one snapshot.
     editing, prepared_edit = command.kind == 'shift.update', None
     try:
@@ -1737,7 +1750,7 @@ def execute(engine, settings, token, csrf, idempotency_key, command, correlation
                 db.info['_request_parents'] = {}  # one snapshot: the department and organisation are read once
             require_current_schema(db)
             try:
-                actor = authenticate(db, token, csrf, write=True, settings=settings)
+                actor = authenticate(db, token, csrf, write=True, settings=settings, expected_session_id=expected_session_id)
             except Problem as error:
                 # Authentication deliberately rejects support sessions before a write. Re-read the still-valid
                 # session as read-only so the refusal recorder can retain its support grant attribution.

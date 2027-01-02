@@ -75,7 +75,7 @@ def test_a_view_hides_whoever_is_only_in_groups_it_hides(client_modules):
     """Where each group has its own people (People, Grid); a Board or a List names everybody on a session it keeps."""
     got = run(client_modules, """
         const keys = {a: ['r1'], b: ['r2'], c: ['r1', 'r2'], d: ['']}, dims = {keys: (_, s, p) => keys[p.person_id]};
-        return input.map(view => { const hides = hidesPeople({dims, view: {hiddenGroups: [], ...view}}); return hides && Object.keys(keys).filter(id => hides({}, {person_id: id})); });""",
+        return input.map(view => { const hides = hidesPeople({dims, view: {hiddenGroups: [], status: [], ...view}}); return hides && Object.keys(keys).filter(id => hides({}, {person_id: id})); });""",
               [{'layout': 'people', 'group': 'rank', 'hiddenGroups': ['r2']}, {'layout': 'grid', 'group': 'rank', 'hiddenGroups': ['r1', '']}, {'layout': 'grid', 'group': 'rank', 'hiddenGroups': ['r1', 'r2']},
                {'layout': 'board', 'group': 'rank', 'hiddenGroups': ['r2']}, {'layout': 'people', 'group': 'service', 'hiddenGroups': ['r2']}, {'layout': 'people', 'group': 'rank'}, {'layout': 'people', 'group': 'none', 'hiddenGroups': ['r2']}],
               hidesPeople='wb_schedule')

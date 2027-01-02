@@ -321,7 +321,7 @@ def _guard_scoped_change_authority(db, actor, workspace, before, *, review_rejec
     require(not session_definitions, 'SESSION_DEFINITION_AUTHORITY',
             'Only the Rota Coordinator can change session definitions', 403)
     from apps.api.snapshots import domain_snapshot, workspace_content
-    from .planner_tools import normalise_shift
+    from .planner_tools import identical_stored_shift, normalise_shift
     current = deepcopy(after) if after is not None else workspace_content(db, workspace)
     # `_baseline_id` marks a replaced draft baseline (Use all defaults and its Undo or Redo), even with no entries.
     require(all(before['workspace'].get(key) == current['workspace'].get(key) for key in
@@ -333,6 +333,8 @@ def _guard_scoped_change_authority(db, actor, workspace, before, *, review_rejec
     require(old.keys() == new.keys(), 'SESSION_DEFINITION_AUTHORITY', 'Only the Rota Coordinator can add or remove session definitions', 403)
     deltas = []
     for sid in old:
+        if identical_stored_shift(old[sid], new[sid]):
+            continue
         left, right = normalise_shift(old[sid]), normalise_shift(new[sid])
         a, b = left.pop('participants'), right.pop('participants')
         left.pop('series_modified', None)
@@ -382,12 +384,13 @@ def require_change_authority(db, actor, workspace, before, *, after=None, sessio
         before_digest = snapshot_hash(before)
         if cached[3] == before_digest:
             from apps.api.snapshots import workspace_content
-            from .planner_tools import normalise_shift
+            from .planner_tools import identical_stored_shift, normalise_shift
             current = after if after is not None else workspace_content(db, workspace)
             new = {row['id']: row for row in current['shifts']}
             previous = cached[4][1]
             # Automatic pairing and other later mutations must not inherit authority for a different proposal.
-            if new.keys() == previous.keys() and all(normalise_shift(new[sid]) == normalise_shift(previous[sid])
+            if new.keys() == previous.keys() and all(identical_stored_shift(new[sid], previous[sid])
+                    or normalise_shift(new[sid]) == normalise_shift(previous[sid])
                     for sid in new) and all(current['workspace'].get(key) == before['workspace'].get(key) for key in
                     ('starts_on', 'ends_on', 'replaces_publication_id', 'context_draft_id', 'accepted_issues', 'rule_adjustments',
                      'target_overrides', 'input_entries', 'series_selection')) and before.get('_baseline_id') == current.get('_baseline_id'):

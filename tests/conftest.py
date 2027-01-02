@@ -574,10 +574,10 @@ def pytest_runtest_setup(item):
 
 
 def pytest_collection_finish(session):
-    """The collected tests and modules live as long as the process: full collections need not walk them again."""
-    import gc
-    gc.collect()
-    gc.freeze()
+    """The collected tests and modules live as long as the process: full collections need not walk them again,
+    and are as rare as in a process that serves the API."""
+    from apps.process_memory import settle_collections
+    settle_collections()
 
 
 @pytest.fixture

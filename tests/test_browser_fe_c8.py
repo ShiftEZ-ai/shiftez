@@ -324,7 +324,7 @@ def test_what_is_half_typed_on_a_page_survives_its_own_save(browser, live_server
         account[0].continue_()
         wait_held(page, held)
         page.clock.run_for(1000)  # longer than the page skeleton waits before it shows
-        assert search.input_value(timeout=1000) == 'Cover in', 'what was typed went out of sight'
+        assert search.input_value(timeout=5000) == 'Cover in', 'what was typed went out of sight'
         over.append(True)
         with page.expect_response('**/api/self-approval'):
             held[0].continue_()

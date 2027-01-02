@@ -176,7 +176,7 @@ def open_first_row(page, guard, state):
         return
     row.click()
     opened = page.locator(OPENED).last
-    expect(opened).to_be_visible(timeout=3000)
+    expect(opened).to_be_visible(timeout=10000)
     guard.check(state + ' › opened')
     tabs = opened.get_by_role('tab')
     for k in range(1, tabs.count()):

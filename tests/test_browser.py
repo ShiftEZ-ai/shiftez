@@ -939,7 +939,7 @@ def no_opening_hours(h):
         db.query(m.OperatingCalendar).filter_by(name='Demo departmental working days').delete()
 
 
-def sign_in(browser,origin,role,viewport=None,*,credentials=None,route=None,**options):
+def sign_in(browser,origin,role,viewport=None,*,credentials=None,route=None,wait_fonts=True,**options):
     """Open a signed-in page, reusing proved seeded session state when available.
 
     Explicit credentials still use the real login endpoint. The form itself is exercised by
@@ -963,8 +963,10 @@ def sign_in(browser,origin,role,viewport=None,*,credentials=None,route=None,**op
             expect(page.get_by_role("button",name=re.compile(r"^Account menu, "))).to_be_visible(timeout=20000)
             expect_loaded(page,route)
             expect(page.locator("#main [role=alert]")).to_have_count(0)
+            if wait_fonts:
+                fonts_ready(page)
             return context,page
-        return _signed_in(context,open_app(context,origin))
+        return _signed_in(context,open_app(context,origin),wait_fonts=wait_fonts)
     except BaseException:
         context.close()
         raise
@@ -1010,9 +1012,10 @@ def fonts_ready(page):
     """The self-hosted Geist faces have loaded: text measured before then uses the runner's fallback font (font-display:
     swap), whose metrics differ by host. Layout checks call this before measuring."""
     try:
-        page.wait_for_function("() => document.fonts.ready.then(() => { const faces = [...document.fonts];"
+        # Synchronous predicate: Playwright treats a returned Promise as truthy without checking its resolved value.
+        page.wait_for_function("() => document.fonts.status === 'loaded' && (() => { const faces = [...document.fonts];"
                                " return faces.some(f => f.family.replace(/\"/g, '') === 'Geist' && f.status === 'loaded')"
-                               " && !faces.some(f => f.status === 'loading' || f.status === 'error'); })",timeout=15000)
+                               " && !faces.some(f => f.status === 'loading' || f.status === 'error'); })()",timeout=15000)
     except PlaywrightError as exc:
         # Bounded: an unresponsive renderer must not hang the diagnostics too.
         try:state=page.wait_for_function(FONT_DIAGNOSTICS,timeout=5000).json_value()
@@ -1020,13 +1023,15 @@ def fonts_ready(page):
         raise AssertionError(f"Fonts not ready within 15 s. Page state: {state}") from exc
 
 
-def _signed_in(context,page):
+def _signed_in(context,page,*,wait_fonts=True):
     # The first catalogue load can take several seconds on a loaded PostgreSQL host.
     expect(page.get_by_role("button",name=re.compile(r"^Account menu, "))).to_be_visible(timeout=20000)
     # The landing page has finished rendering: a navigation right after sign-in is not overtaken by it.
     expect(page.locator("#main[data-loaded-view]")).to_have_count(1,timeout=PAGE_LOAD_MS)
     # Existing journeys fill whole forms; step-by-step mode has its own test.
     page.evaluate("localStorage.setItem('rota.prefs', JSON.stringify({forms:'all'}))")
+    if wait_fonts:
+        fonts_ready(page)
     return context,page
 
 

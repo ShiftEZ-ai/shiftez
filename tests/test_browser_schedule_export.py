@@ -2259,7 +2259,7 @@ def test_making_images_progress_and_cancel_produces_zero_downloads(browser, live
         # Cancel mid-render aborts cleanly with zero partial downloads.
         dialog.get_by_role('button', name='Cancel', exact=True).click()
         expect(dialog).to_have_count(0)
-        page.evaluate('async () => { while (window.__pngHold.length) window.__pngHold.shift()(); await new Promise(r => setTimeout(r, 20)); }')
+        page.evaluate('async () => { while (window.__pngHold.length) window.__pngHold.shift()(); await new Promise(r => requestAnimationFrame(() => setTimeout(r, 0))); }')
         assert downloads == []
         expect(page.locator('.export-offscreen')).to_have_count(0)
     finally:

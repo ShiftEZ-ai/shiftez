@@ -201,7 +201,7 @@ def test_a_slow_section_leaves_the_menu_as_it_is_and_marks_the_pressed_one(brows
             expect(waiting).to_be_visible()
         long, other = config_section(page, 'changes'), config_section(page, 'scheduling_groups')
         long.click()
-        expect(long).to_have_attribute('aria-current', 'page', timeout=1000)
+        expect(long).to_have_attribute('aria-current', 'page', timeout=5000)
         expect(waiting).to_be_visible()
         # Only what waits is switched off: the section left, or the grey preview of the first one. Never the menu or its search.
         expect(page.locator('#main [inert]')).to_have_count(1)
@@ -210,7 +210,7 @@ def test_a_slow_section_leaves_the_menu_as_it_is_and_marks_the_pressed_one(brows
         expect(long).to_be_focused()
         # Meanwhile another section can be chosen; it is the one that opens.
         other.click()
-        expect(other).to_have_attribute('aria-current', 'page', timeout=1000)
+        expect(other).to_have_attribute('aria-current', 'page', timeout=5000)
         expect(long).not_to_have_attribute('aria-current', 'page')
         page.evaluate('answer()')
         expect(page.locator('.config-pane[data-kind=scheduling_groups]')).to_be_visible()

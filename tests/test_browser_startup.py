@@ -13,7 +13,7 @@ from playwright.sync_api import expect
 
 from packages.web_assets import WEB
 from scripts.preload_web import module_names
-from .test_browser import browser, live_server, bundle_file, route_fetch  # noqa: F401
+from .test_browser import browser, live_server, bundle_file, route_fetch, wait_until  # noqa: F401
 from .test_browser_rule_catalogue import shot
 
 pytestmark = pytest.mark.browser
@@ -63,7 +63,11 @@ def test_failed_import_offers_keyboard_reload_and_recovers(browser, live_server,
         expect(page.get_by_role("alert")).to_have_count(0)
         expect(page.locator("html")).to_have_css("color-scheme", theme)
         # The unchanged static module still registers the worker from window.load.
-        page.wait_for_function("() => navigator.serviceWorker.getRegistration().then(registration => !!registration?.active)")
+        wait_until(
+            page,
+            lambda: page.evaluate("async () => !!(await navigator.serviceWorker.getRegistration())?.active"),
+            "service worker did not become active",
+        )
     finally:
         context.close()
 
@@ -245,10 +249,15 @@ def test_the_offline_page_is_the_last_one_the_server_sent(browser, live_server):
         context.route(live_server + '/', released)
         page.reload()
         expect(page.locator('meta[name="rota-web-commit"][content^="abcdef1"]')).to_have_count(1)
-        kept = page.evaluate('''async () => {const cache = await caches.open((await caches.keys())[0]);
-            for(let i = 0; i < 100; i++){const text = await (await cache.match('/')).text(); if(text.includes('content="abcdef1'))return true; await new Promise(r=>setTimeout(r,50));}
-            return false;}''')
-        assert kept
+        wait_until(
+            page,
+            lambda: page.evaluate('''async () => {
+                const cache = await caches.open((await caches.keys())[0]);
+                const hit = await cache.match('/');
+                return !!hit && (await hit.text()).includes('content="abcdef1');
+            }'''),
+            'updated index.html was not written to the service worker cache',
+        )
         # The page of a release with other files stays out: offline, this worker could not serve the files it names.
         text = "async () => (await (await (await caches.open((await caches.keys())[0])).match('/')).text())"
         before = page.evaluate(text)

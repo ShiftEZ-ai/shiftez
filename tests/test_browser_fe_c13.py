@@ -174,10 +174,11 @@ def test_help_shows_on_keyboard_focus_and_not_on_focus_the_app_sets(browser, liv
         expect(target).to_be_visible()
         tip = target.get_attribute('data-tip')
         assert tip
-        # The app moves focus (no key pressed in this page): it is :focus-visible, yet no help opens. The in-page wait
-        # outlasts the help's own delay (280 ms), so its timer has run by then.
-        said = target.evaluate("""async b => {b.focus(); const visible = b.matches(':focus-visible');
-            await new Promise(r => setTimeout(r, 600)); return [visible, document.querySelectorAll('[role=tooltip]').length];}""")
+        # The app moves focus (no key pressed in this page): it is :focus-visible, yet no help opens. Advance the
+        # context's clock past the help's own delay (280 ms), so its timer has run by then.
+        visible = target.evaluate("b => {b.focus(); return b.matches(':focus-visible');}")
+        page.clock.run_for(600)
+        said = [visible, page.locator('[role=tooltip]').count()]
         assert said == [True, 0]
         page.locator('#main').evaluate('n => n.focus()')
         keyboard_focus(target)

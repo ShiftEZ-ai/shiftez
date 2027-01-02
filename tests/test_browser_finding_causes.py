@@ -6,7 +6,7 @@ import re
 
 import pytest
 from playwright.sync_api import expect
-from .test_browser import form_submit, route_fetch, browser, live_server, sign_in, navigate, open_rota, open_session, open_config, pick_view, planner_tool  # noqa: F401
+from .test_browser import form_submit, route_fetch, browser, live_server, sign_in, navigate, open_rota, open_session, open_config, pick_view, planner_tool, wait_until  # noqa: F401
 from .test_finding_cause_api import minimum
 from .test_browser_source_parity import person_name
 from .test_browser_schedule_views import IN_SIGHT, PHONE
@@ -113,8 +113,13 @@ def test_rota_without_the_sessions_a_rule_needs_explains_the_breach_and_adds_the
         add_sessions.get_by_role('button', name='Add sessions', exact=True).click()
         expect(add_sessions).to_have_count(0, timeout=15000)
         # The draft checks itself again: the breach is gone, on the server and in the footer.
-        page.wait_for_function("""id => fetch('/api/workspaces/'+id).then(r=>r.json()).then(d=>
-            d.workspace.validation && d.workspace.validation.fingerprint===d.current_fingerprint)""", arg=w['id'], timeout=20000)
+        wait_until(
+            page,
+            lambda: (d := h.detail(w))['workspace'].get('validation')
+            and d['workspace']['validation'].get('fingerprint') == d['current_fingerprint'],
+            'draft check did not catch up after adding recurring sessions',
+            seconds=20,
+        )
         check = h.detail(w)['workspace']['validation']
         assert not [f for f in check['findings'] if f['rule_id'] == policy['id']]
         assert not [c for c in h.get('coordinator', f"/api/workspaces/{w['id']}/fix-list")['causes']
@@ -159,8 +164,13 @@ def test_coordinator_adds_the_whole_pattern_to_the_draft_in_one_change_with_one_
         toast = page.locator('.toast.warning').filter(has_text=re.compile(r'2 sessions added to Breach journey · \d+ new issues? to resolve'))
         expect(toast).to_be_visible()
         # The breach is no longer "no sessions": they exist and wait for people.
-        page.wait_for_function("""id => fetch('/api/workspaces/'+id).then(r=>r.json()).then(d=>
-            d.workspace.validation && d.workspace.validation.fingerprint===d.current_fingerprint)""", arg=w['id'], timeout=20000)
+        wait_until(
+            page,
+            lambda: (d := h.detail(w))['workspace'].get('validation')
+            and d['workspace']['validation'].get('fingerprint') == d['current_fingerprint'],
+            'draft check did not catch up after adding sessions',
+            seconds=20,
+        )
         causes = {f['cause']['code'] for f in h.detail(w)['workspace']['validation']['findings']
                   if f['rule_id'] == policy['id'] and f.get('cause')}
         assert causes and 'no_candidate_sessions' not in causes, causes
@@ -168,7 +178,7 @@ def test_coordinator_adds_the_whole_pattern_to_the_draft_in_one_change_with_one_
         expect(found).to_have_count(0)
         # One Undo takes the whole change back.
         toast.get_by_role('button', name='Undo').click()
-        page.wait_for_function("id => fetch('/api/workspaces/'+id).then(r=>r.json()).then(d=>d.shifts.length===0)", arg=w['id'], timeout=15000)
+        wait_until(page, lambda: len(h.detail(w)['shifts']) == 0, 'undo did not remove the added sessions', seconds=15)
     finally:
         context.close()
 

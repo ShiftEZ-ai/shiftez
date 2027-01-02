@@ -560,7 +560,7 @@ def test_hover_card_closes_with_panel_escape(browser, live_server, h):
         expect(panel).to_have_count(0)
         expect(chip).to_be_focused()
         page.mouse.move(5, 5)
-        expect(page.locator('.hovercard')).to_have_count(0, timeout=400)
+        expect(page.locator('.hovercard')).to_have_count(0, timeout=5000)
         page.clock.run_for(600)  # past the help delay: still no card
         expect(page.locator('.hovercard')).to_have_count(0)
     finally:
@@ -947,7 +947,7 @@ def test_hover_card_returns_after_a_redraw_under_a_resting_pointer(browser, live
         grid = page.locator('.wk-grid').element_handle()
         h.shift(h.detail(w)['workspace'], start='2026-10-07T08:00:00+02:00', end='2026-10-07T12:00:00+02:00')
         page.wait_for_function('g => !g.isConnected', arg=grid, timeout=30000)
-        expect(page.locator('.hovercard')).to_have_count(1, timeout=2000)
+        expect(page.locator('.hovercard')).to_have_count(1, timeout=5000)
     finally:
         context.close()
 

@@ -2,12 +2,22 @@ name: Dependency review
 
 on:
   pull_request:
+    paths:
+      - "requirements/**"
+      - "pyproject.toml"
+      - "**/pyproject.toml"
+      - "package.json"
+      - "package-lock.json"
+      - "**/package.json"
+      - "**/package-lock.json"
+      - ".github/workflows/**"
+      - ".github/actions/**"
 
 permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: dependency-review-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:

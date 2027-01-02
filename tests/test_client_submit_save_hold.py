@@ -728,12 +728,12 @@ def test_reconcile_closures_direct_request_is_a_save_hold(client_modules):
 const J=o=>new Response(JSON.stringify(o),{headers:{'Content-Type':'application/json','X-Session-Id':'s1'}});
 let held=[];
 globalThis.fetch=async(p,o)=>String(p).includes('reconcile-closures')
-  ? new Promise(r=>held.push(()=>r(J({workspace:{id:'A',revision:2}}))))
+  ? new Promise(r=>held.push(()=>r(J({workspace:{id:'A',revision:2},applied_count:1,closed_shift_ids:['s1']}))))
   : J({identity_id:'me'});
 const save=api.request('/api/workspaces/A/reconcile-closures?expected_revision=1',{method:'POST',body:'{}'});
-await Promise.resolve();
 const blocked=api.command('workspace.submit',{reason:'x'},'A',1).catch(e=>e.code);
 const before=[api.ownSavingNow(),api.stepSaveBlock('A')?.kind,await blocked];
+await until('closure sent',()=>held.length);
 held.splice(0).forEach(f=>f()); await save;
 console.log(JSON.stringify({before,after:[api.ownSavingNow(),api.stepSaveBlock('A')]}));
 ''')
@@ -801,7 +801,7 @@ def test_unreadable_unconfirmed_rota_drops_its_hold():
     from pathlib import Path
     source = (Path(__file__).resolve().parents[1] / 'apps/web/src/app.ts').read_text(encoding='utf-8')
     assert "e.status===403||e.status===404||e.code==='NOT_FOUND'" in source
-    assert 'clearUnconfirmedSave(id, mark)' in source.replace('(id,mark)', '(id, mark)')
+    assert 'clearUnconfirmedSave(id,since)' in source
     assert 'let unreadable:string|undefined' in source
     assert 'clearUnconfirmedSave(unreadable,since)' in source
 
@@ -811,7 +811,8 @@ HELD_REPLIES = r"""
 const J=(o,s=200)=>new Response(JSON.stringify(o),{status:s,headers:{'Content-Type':'application/json','X-Session-Id':'s1'}});
 const held=[];
 globalThis.fetch=(p,o)=>o?.method==='POST'?new Promise((ok,no)=>{
-  held.push({ok:()=>ok(J({workspace:{id:'A',revision:2}})),answer:body=>ok(J(body)),lose:()=>no(new TypeError('connection lost')),
+  held.push({respond:ok,ok:()=>ok(J({workspace:{id:'A',revision:2},
+    ...(p.includes('reconcile-closures')?{applied_count:1,closed_shift_ids:['s1']}:{})})),answer:body=>ok(J(body)),lose:()=>no(new TypeError('connection lost')),
     refuse:(status=422)=>ok(J({error:{code:'SYNTHETIC',message:'Refused'}},status))});
   o.signal?.addEventListener('abort',()=>no(new DOMException('aborted','AbortError')));}):Promise.resolve(J({identity_id:'me'}));
 const signInAgain=async()=>(await api.probeSession()).adopt();await signInAgain();
@@ -835,6 +836,7 @@ for(const [name,send] of [['command',()=>api.command('shift.update',{workspace_i
     events.length=0;held[0][how]();const code=await save;
     got.push({name,how,during,code,after:[kind('A'),kind('B')],saving:api.ownSavingNow(),failed:events.filter(e=>e.startsWith('rota-save-failed'))});
     api.clearUnconfirmedSave();
+    if(name==='closure'){api.clearSessionState();await signInAgain();}
   }
 console.log(JSON.stringify(got));
 """)
@@ -891,6 +893,34 @@ const all=[closure(),update()];await until('both are sent',()=>held.length===2);
 startAgain('access');const first=await said();held[0].refuse();held[1].ok();await Promise.all(all);
 console.log(JSON.stringify([first,await said(),held.length]));process.exit(0);""")
     assert got == [[], ['One change was saved, one was not saved.'], 2]
+
+
+@pytest.mark.parametrize('method', ['policy', 'manual', 'command'])
+@pytest.mark.parametrize('status,streaming', [(200, False), (200, True), (202, True), (403, False), (403, True)])
+def test_restarted_closure_does_not_confirm_or_decode_a_discarded_reply(client_modules, method, status, streaming):
+    got = restarted(client_modules, f"const method='{method}',status={status},streaming={json.dumps(streaming)};" + r"""
+const write=method==='policy'?closure():(method==='manual'
+  ?api.command('shift.action',{workspace_id:'A',shift_ids:['s1'],action:'cancel'},undefined,1)
+  :api.command('workspace.reconcile_closures',{workspace_id:'A'},'A',1)).catch(e=>e.code);
+await until('closure sent',()=>held.length);
+const reply=J({},status),outcomes=[];
+window.addEventListener('rota-save-outlived',e=>outcomes.push(e.detail));
+let finish,reads=0,decoded=0;
+const body=JSON.stringify({error:{code:'FORBIDDEN',message:'Private reply'}});
+const parse=JSON.parse;
+JSON.parse=(s,...args)=>{if(s===body)decoded++;return parse(s,...args);};
+reply.text=async()=>{reads++;return streaming?new Promise(done=>{finish=()=>done(body);}):body;};
+if(streaming){held[0].respond(reply);await until('body requested',()=>finish);}
+startAgain('access');
+if(streaming)finish();else held[0].respond(reply);
+const code=await write;
+console.log(JSON.stringify({code,words:await said(),outcomes,reads,decoded,posts:held.length,
+  saved:events.includes('rota-saved')}));process.exit(0);
+""")
+    message = ('The change you were saving was not saved.' if status == 403 else
+               'It is not known whether the change you were saving was saved. Check the page.')
+    assert got == {'code': 'SESSION_CHANGED', 'words': [message], 'outcomes': [{'message': message}],
+                   'reads': int(streaming), 'decoded': 0, 'posts': 1, 'saved': False}
 
 
 # `edits` changes are undone together, one step each. `restart` after so many answered steps, before the next one is sent.
@@ -962,6 +992,19 @@ mark([]);console.log(JSON.stringify({first,read,again:[kind('X'),kind('W')]}));
     assert got == {'first': ['unconfirmed'] * 2, 'read': [None, 'unconfirmed'], 'again': ['unconfirmed'] * 2}
 
 
+def test_discarded_write_is_known_to_have_been_sent_without_giving_the_next_account_its_receipt(client_modules):
+    got = run_api(client_modules, HELD_REPLIES + r"""
+const write=api.command('shift.copy',{workspace_id:'A',reason:'Synthetic'},undefined,1).catch(e=>e);
+await until('copy sent',()=>held.length);
+api.clearSessionState();events.length=0;held[0].ok();
+const error=await write,requests=[];
+globalThis.fetch=async path=>{requests.push(path);return J({status:'committed',result:{}});};
+console.log(JSON.stringify({code:error.code,unsent:api.neverSent(error),saved:await api.savedAfterAll(error),
+  requests,events,held:kind('A')}));
+""")
+    assert got == {'code': 'SESSION_CHANGED', 'unsent': False, 'saved': False, 'requests': [], 'events': [], 'held': None}
+
+
 CHECK_FRAGMENT = r'\n(let unconfirmedSaid = .*?\nasync function checkRotaAfterUnconfirmed\(.*?\n\})\n'
 CHECK_STUBS = r"""
 const {sessionKey,unconfirmedRotaIds,unconfirmedMark,clearUnconfirmedSave,ownUnconfirmedNow,unconfirmedReceipts,settleUnconfirmed,sessionChanged,ApiError}=api;
@@ -973,17 +1016,38 @@ const wholeRota=async()=>{during();if(unreadable)throw new ApiError('NOT_FOUND',
 
 
 @pytest.mark.parametrize('where', ['rota', 'unreadable', 'home'])
-def test_a_check_overtaken_by_a_new_start_clears_nothing(client_modules, where):
+@pytest.mark.parametrize('renew', [False, True])
+def test_a_check_overtaken_by_a_new_start_clears_nothing(client_modules, where, renew):
     """The rota answered, was no longer readable, or (on a page without one) the refresh was the reading, after the page
     started again for other roles: the save stays unconfirmed, with its words and the hold, until the next check."""
     source = (client_modules / 'app.js').read_text(encoding='utf-8')
     got = run_api(client_modules, HELD_REPLIES + CHECK_STUBS.replace('releaseSteps=()=>{}', 'releaseSteps=()=>{released++;}') + "let saveErrorIn=null,released=0;\n" + cut(source, CHECK_FRAGMENT)
-                  + f"const where={json.dumps(where)};" + r"""
+                  + f"const where={json.dumps(where)},renew={json.dumps(renew)};" + r"""
 workspaceId=where==='home'?'':'X';unreadable=where==='unreadable';mark(where==='home'?[]:['X']);saveError='Couldn’t confirm';saveUnconfirmed=true;
-during=()=>{bootAttempt++;during=()=>{};};const now=()=>[kind('X'),saveError,saveUnconfirmed,released];
+const restart=renew?(await api.probeSession()).adopt:()=>bootAttempt++;
+during=()=>{restart();during=()=>{};};const now=()=>[kind('X'),saveError,saveUnconfirmed,released];
 await checkRotaAfterUnconfirmed(workspaceId||undefined);const overtaken=now();await checkRotaAfterUnconfirmed(workspaceId||undefined);
 console.log(JSON.stringify([overtaken,now()]));process.exit(0);""")
     assert got == [['unconfirmed', 'Couldn’t confirm', True, 0], [None, '', False, 1]]
+
+
+def test_a_save_lost_during_the_closure_receipt_check_needs_its_own_check(client_modules):
+    source = (client_modules / 'app.js').read_text(encoding='utf-8')
+    got = run_api(client_modules, HELD_REPLIES + CHECK_STUBS + "let saveErrorIn=null;\n" + cut(source, CHECK_FRAGMENT) + r"""
+const write=closure();await until('closure sent',()=>held.length);held[0].lose();const code=await write;
+const requests=[];
+globalThis.fetch=async path=>{
+  requests.push(path.split('/')[2]);
+  if(path.startsWith('/api/workspaces/'))return J({workspace:{id:'A',revision:2}});
+  mark([]);
+  return J({status:'committed',result:{workspace:{id:'A',revision:2},applied_count:1,closed_shift_ids:['s1']}});
+};
+await checkRotaAfterUnconfirmed('A');const first=kind('A');
+await checkRotaAfterUnconfirmed('A');
+console.log(JSON.stringify({code,requests,first,after:kind('A'),elsewhere:kind('B'),posts:held.length}));
+""")
+    assert got == {'code': 'SAVE_UNCONFIRMED', 'requests': ['workspaces', 'commands'], 'first': 'unconfirmed',
+                   'after': None, 'elsewhere': 'unconfirmed', 'posts': 1}
 
 
 def test_read_answered_before_a_mark_never_clears_it(client_modules):
@@ -1017,12 +1081,20 @@ const footer=()=>[saveUnconfirmed,saveError],refuse=()=>window.dispatchEvent(new
 const closed=()=>{const d=new EventTarget();dialogs=[d];return ()=>{dialogs=[];d.dispatchEvent(new Event('close'));};};
 mark([]);const marked=footer();let close=closed();refuse();const refused=footer();close();const again=footer();
 await checkRotaAfterUnconfirmed('X');const checked=footer();close=closed();refuse();const later=footer();close();
-console.log(JSON.stringify({marked,refused,again,checked,later,end:footer(),W:kind('W')}));
+const end=footer(),W=kind('W'),overlap=[];
+for(const where of ['rota','unreadable','home']){
+  workspaceId=where==='home'?'':'X';unreadable=where==='unreadable';
+  mark([]);close=closed();during=refuse;
+  await checkRotaAfterUnconfirmed(workspaceId||undefined);
+  const afterRead=footer();close();overlap.push([where,afterRead,footer()]);
+}
+console.log(JSON.stringify({marked,refused,again,checked,later,end,W,overlap}));
 """)
     assert got['marked'][0] is True and 'Couldn’t confirm' in got['marked'][1]
     assert got['refused'] == [False, 'Refused'] and got['again'] == got['marked']
     assert got['checked'] == [False, ''] and got['later'] == [False, 'Refused'] and got['end'] == [False, '']
     assert got['W'] == 'unconfirmed'
+    assert got['overlap'] == [[where, [False, 'Refused'], [False, '']] for where in ('rota', 'unreadable', 'home')]
 
 
 @pytest.mark.parametrize('late_ms', [0, 60])
@@ -1079,10 +1151,11 @@ def test_closure_sends_its_key_and_is_known_as_an_own_save(client_modules):
     got = run_api(client_modules, r"""
 const seen=[];let sent,answer;
 globalThis.fetch=(p,o)=>{sent=o.headers.get('Idempotency-Key');return new Promise(r=>{answer=()=>r(new Response(JSON.stringify(
-  {workspace:{id:'A',revision:2},activity:7,inputs_moved:true}),{headers:{'Content-Type':'application/json'}}));});};
+  {workspace:{id:'A',revision:2},applied_count:1,closed_shift_ids:['s1'],activity:7,inputs_moved:true}),{headers:{'Content-Type':'application/json'}}));});};
 window.addEventListener('rota-saved',e=>{const d=e.detail;
   seen.push([d.key===sent,d.activity,d.result.inputs_moved,d.rotas,d.replayed,api.ownChange({command:d.key})]);});
 const save=api.reconcileClosures('A',new URLSearchParams({expected_revision:'1'}));
+await until('closure sent',()=>answer);
 const during=[api.savingNow(),api.ownChange({command:sent})];answer();await save;
 console.log(JSON.stringify({length:sent?.length,during,seen,after:api.savingNow()}));
 """)

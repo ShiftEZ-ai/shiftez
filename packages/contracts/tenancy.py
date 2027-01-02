@@ -453,7 +453,7 @@ CACHES = {
     "api/db:_deadline_connection": platform("Database deadline state"),
     **_names("api/schema", "supported_revision earlier_schema", platform("Schema head")),
     **_names("api/services/catalogue", "_referencing_tables _json_reference_columns", platform("Schema references")),
-    **_names("api/serialization", "_RECORD_PLAN _SHIFT_LINK_PLAN", platform("SQLAlchemy column projection metadata")),
+    **_names("api/serialization", "_RECORD_PLAN _SHIFT_LINK_PLAN _record_projection", platform("SQLAlchemy column projection metadata")),
     "api/serialization:_WORKSPACE_JSON_CACHE": scoped("workspaces"),
     "api/workspace_baselines:_review_adapter": platform("Validation adapter"),
     "api/workspace_baselines:_VERIFIED_BASELINES": scoped("workspaces"),

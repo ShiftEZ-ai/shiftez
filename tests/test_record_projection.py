@@ -1,6 +1,6 @@
 """Record reads build each column list's SQL once, and every read keeps its own filter, order and rows."""
 import pytest
-from sqlalchemy import event
+from sqlalchemy import Column, event
 
 from apps.api import models as m
 from apps.api import serialization
@@ -58,3 +58,24 @@ def test_a_kept_column_list_writes_the_same_sql_as_a_new_one(harness):
         serialization._record_projection.cache_clear()
         new = serialization.records_many(db, sources)
     assert kept[0] == kept[1] == new and statements[0] == statements[1] == statements[2]
+
+
+def test_a_kept_column_list_holds_model_columns_and_nothing_of_a_tenant(harness, monkeypatch):
+    """What packages/contracts/tenancy.py declares: no filter, request value, organisation or row in the key or the SQL."""
+    build, kept = serialization._record_projection, {}
+
+    def recorded(name, columns, sqlite):
+        kept[name] = columns, sqlite, build(name, columns, sqlite)
+        return kept[name][2]
+
+    monkeypatch.setattr(serialization, '_record_projection', recorded)
+    draft = harness.shift(harness.workspace())['workspace']
+    for path in (f'/api/workspaces/{draft["id"]}', '/api/home', '/api/audit'):
+        harness.get('coordinator', path)
+    assert {'people', 'policies', 'memberships', 'availability'} <= kept.keys()
+    for name, (columns, sqlite, ((source, encoded), _)) in kept.items():
+        assert type(sqlite) is bool
+        assert all(type(key) is str and isinstance(column, Column) and column.table.metadata is m.Base.metadata
+                   for key, column in columns), name
+        values = {*source.element.compile().params.values(), *encoded.compile().params.values()}
+        assert values == {name, *(key for key, _ in columns)}, name

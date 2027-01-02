@@ -5,6 +5,7 @@ import json
 import math
 import socket
 from time import monotonic
+from typing import Literal
 
 import h11
 import httpx
@@ -15,6 +16,7 @@ from packages.domain.time import now
 
 DELIVERY_TIMEOUT = 8.0
 MAX_BODY = 512 * 1024
+WireFormat = Literal["json", "ndjson"]
 
 
 def project_public_data(value, schema):
@@ -47,16 +49,39 @@ def project_public_data(value, schema):
     return {} if result is omitted else result
 
 
-def _encode(payload):
-    return json.dumps(payload, separators=(",", ":"), sort_keys=True, allow_nan=False).encode()
+def _validate_utf8(value):
+    if isinstance(value, str):
+        value.encode()
+    elif isinstance(value, dict):
+        for key, item in value.items():
+            _validate_utf8(key)
+            _validate_utf8(item)
+    elif isinstance(value, (list, tuple)):
+        for item in value:
+            _validate_utf8(item)
+
+
+def _encode(payload: dict, wire_format: WireFormat) -> bytes:
+    if not isinstance(payload, dict) or wire_format not in ("json", "ndjson"):
+        raise ValueError("Expected a JSON or NDJSON object")
+    ascii_json = wire_format == "json"
+    body = json.dumps(payload, separators=(",", ":"), sort_keys=True, allow_nan=False, ensure_ascii=ascii_json).encode()
+    if not ascii_json:
+        body += b"\n"
+    if len(body) > MAX_BODY:
+        raise ValueError("Webhook body too large")
+    # Legacy JSON escapes even unpaired surrogates, hiding them from UTF-8 encoding.
+    if ascii_json and b"\\ud" in body:
+        _validate_utf8(payload)
+    return body
 
 
 def _signature(secret, timestamp, body):
     return "v1=" + hmac.digest(secret.encode(), f"{timestamp}.".encode() + body, "sha256").hex()
 
 
-def sign_payload(secret: str, timestamp: int, payload: dict) -> str:
-    return _signature(secret, timestamp, _encode(payload))
+def sign_payload(secret: str, timestamp: int, payload: dict, *, wire_format: WireFormat = "json") -> str:
+    return _signature(secret, timestamp, _encode(payload, wire_format))
 
 
 def _remaining(deadline):
@@ -120,11 +145,12 @@ def _exchange(stream, protocol, request, deadline):
             raise ConnectionError
 
 
-def _post(target, address, body, delivery_key, secrets, deadline):
+def _post(target, address, body, delivery_key, secrets, deadline, wire_format: WireFormat):
     timestamp = int(now().timestamp())
     signatures = ",".join(_signature(secret, timestamp, body) for secret in secrets)
+    content_type = "application/x-ndjson; charset=utf-8" if wire_format == "ndjson" else "application/json"
     headers = [
-        ("Host", target.netloc), ("Content-Type", "application/json"), ("Content-Length", str(len(body))),
+        ("Host", target.netloc), ("Content-Type", content_type), ("Content-Length", str(len(body))),
         ("User-Agent", "ShiftEZ-Webhooks/1"), ("X-ShiftEZ-Delivery", delivery_key),
         ("X-ShiftEZ-Timestamp", str(timestamp)), ("X-ShiftEZ-Signature", signatures), ("Connection", "close"),
     ]
@@ -150,7 +176,9 @@ def _post(target, address, body, delivery_key, secrets, deadline):
     return status
 
 
-def send_delivery(url: str, delivery_key: str, payload: dict, secrets: Sequence[str]) -> tuple[int | None, str, int]:
+def send_delivery(
+    url: str, delivery_key: str, payload: dict, secrets: Sequence[str], *, wire_format: WireFormat = "json",
+) -> tuple[int | None, str, int]:
     """Send one already-projected envelope with the active and optional grace key, in order."""
     started = monotonic()
     deadline = started + DELIVERY_TIMEOUT
@@ -162,17 +190,15 @@ def send_delivery(url: str, delivery_key: str, payload: dict, secrets: Sequence[
         if not isinstance(secrets, Sequence) or isinstance(secrets, str) or not 1 <= len(secrets) <= 2:
             raise ValueError
         keys = tuple(secrets)
-        if not isinstance(payload, dict) or not all(isinstance(key, str) and key for key in keys):
+        if not all(isinstance(key, str) and key for key in keys):
             raise ValueError
-        body = _encode(payload)
-        if len(body) > MAX_BODY:
-            raise ValueError
+        body = _encode(payload, wire_format)
     except (Problem, ValueError, TypeError, RecursionError):
         return None, "rejected", round((monotonic() - started) * 1000)
 
     try:
         address = _resolve(peer, deadline)
-        status = _post(target, address, body, delivery_key, keys, deadline)
+        status = _post(target, address, body, delivery_key, keys, deadline, wire_format)
     except (Problem, OSError, h11.ProtocolError, ValueError):
         # DNS, TLS and HTTP exceptions can contain provider-controlled or signed data.
         status = None

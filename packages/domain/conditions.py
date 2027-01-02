@@ -61,7 +61,7 @@ class EvaluationSnapshot(dict):
     __slots__ = ('fact_token', 'has_current_safety', 'session_selectors', 'scope_answers', 'session_kinds',
                  'safety_view', 'location_ancestors', 'scope_person_answers', 'universal_scopes', 'interval_meta',
                  'person_change_points', 'session_match_meta', 'session_sigs', 'clock_boundaries', 'clock_matches',
-                 'policy_meta', 'avail_people', 'away_rot_people')
+                 'policy_meta', 'avail_people', 'away_rot_people', 'availability_intervals')
 
     def __init__(self, facts, *, fact_token=None):
         super().__init__(facts)
@@ -78,6 +78,7 @@ class EvaluationSnapshot(dict):
         self.universal_scopes, self.interval_meta, self.person_change_points = {}, {}, {}
         self.session_match_meta, self.session_sigs = {}, {}
         self.clock_boundaries, self.clock_matches, self.policy_meta = {}, {}, {}
+        self.availability_intervals = {}
         self.safety_view = None
 
     def __reduce_ex__(self, protocol):
@@ -2312,7 +2313,7 @@ def _changes_on_a_date(context):
 
     def first(lines):
         """One line for each pair of dates, those near the work first: most lines find their answer at once. None where no date is near."""
-        lines = list({(when, freeze_key([line['definition']['rule'].get(key) for key in ('window_days', 'window_alignment', 'date_set_id', 'repeat', 'starts_on', 'ends_on')])): (line, who, when)
+        lines = list({(when, freeze_key([line['definition']['rule'].get(key) for key in ('window_days', 'window_alignment', 'date_set_id', 'independent_minimum', 'repeat', 'starts_on', 'ends_on')])): (line, who, when)
                       for line, who, when in lines}.values())
         if work() is None or len(lines) < 2:
             return lines

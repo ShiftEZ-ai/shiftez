@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import http.client
 import io
 import json
 import os
@@ -18,7 +19,7 @@ import urllib.request
 import pytest
 import yaml
 
-from scripts import ci_tailscale_oidc as oidc
+from scripts import ci_http_retry, ci_tailscale_oidc as oidc
 
 ROOT = Path(__file__).resolve().parents[1]
 RELEASE_WORKFLOW = ROOT / ".github" / "workflows" / "release.yml"
@@ -69,6 +70,7 @@ def run(monkeypatch, tmp_path):
                 monkeypatch.setenv(name, value)
         opener = FakeOpener(*responses)
         monkeypatch.setattr(oidc, "_OPENER", opener)
+        monkeypatch.setattr(ci_http_retry, "SLEEP", lambda _: None)
         output = tmp_path / "auth-key"
         return oidc.main(["--output-file", str(output)]), opener, output
 
@@ -176,37 +178,83 @@ def _http_error(status: int) -> urllib.error.HTTPError:
 
 @pytest.mark.parametrize("failing_step", [0, 1, 2])
 @pytest.mark.parametrize(
-    "make_failure",
+    ("make_failure", "expected_attempts"),
     [
-        lambda: _http_error(403),
-        lambda: _http_error(302),
-        lambda: urllib.error.URLError(" ".join(SECRETS)),
-        lambda: TimeoutError(" ".join(SECRETS)),
-        lambda: ValueError(" ".join(SECRETS)),
-        lambda: " ".join(SECRETS).encode(),
-        lambda: {"message": " ".join(SECRETS)},
-        lambda: list(SECRETS),
-        lambda: {"value": "x\n::notice::y", "access_token": "x\n::notice::y", "key": "x\n::notice::y"},
-        lambda: {"value": "", "access_token": "", "key": ""},
+        (lambda: _http_error(400), 1),
+        (lambda: _http_error(403), 1),
+        (lambda: _http_error(404), 1),
+        (lambda: _http_error(302), 1),
+        (lambda: _http_error(503), ci_http_retry.DEFAULT_MAX_ATTEMPTS),
+        (lambda: _http_error(429), ci_http_retry.DEFAULT_MAX_ATTEMPTS),
+        (lambda: urllib.error.URLError(" ".join(SECRETS)), ci_http_retry.DEFAULT_MAX_ATTEMPTS),
+        (lambda: TimeoutError(" ".join(SECRETS)), ci_http_retry.DEFAULT_MAX_ATTEMPTS),
+        (lambda: http.client.RemoteDisconnected(" ".join(SECRETS)), ci_http_retry.DEFAULT_MAX_ATTEMPTS),
+        (lambda: ValueError(" ".join(SECRETS)), 1),
+        (lambda: " ".join(SECRETS).encode(), 1),
+        (lambda: {"message": " ".join(SECRETS)}, 1),
+        (lambda: list(SECRETS), 1),
+        (lambda: {"value": "x\n::notice::y", "access_token": "x\n::notice::y", "key": "x\n::notice::y"}, 1),
+        (lambda: {"value": "", "access_token": "", "key": ""}, 1),
     ],
 )
-def test_failed_requests_never_reveal_secrets_or_write_a_key(run, capsys, failing_step, make_failure):
-    code, opener, output = run(*GOOD_RESPONSES[:failing_step], make_failure())
+def test_failed_requests_never_reveal_secrets_or_write_a_key(run, capsys, failing_step, make_failure, expected_attempts):
+    failures = [make_failure() for _ in range(expected_attempts)]
+    code, opener, output = run(*GOOD_RESPONSES[:failing_step], *failures)
 
     assert code == 1
-    assert len(opener.requests) == failing_step + 1
+    assert len(opener.requests) == failing_step + expected_attempts
     assert not output.exists()
     captured = capsys.readouterr()
     assert captured.err.startswith("Tailscale OIDC: ")
+    if expected_attempts > 1:
+        assert f"after {expected_attempts} attempts" in captured.err
     assert not any(secret in captured.err for secret in SECRETS)
     # Only values already accepted from earlier steps may appear, and only as mask commands.
     accepted = (JWT, ACCESS_TOKEN, AUTH_KEY)[:failing_step]
     assert captured.out.splitlines() == [f"::add-mask::{value}" for value in accepted]
 
 
+@pytest.mark.parametrize("failing_step", [0, 1, 2])
+@pytest.mark.parametrize(
+    "make_transient",
+    [
+        lambda: _http_error(503),
+        lambda: _http_error(429),
+        lambda: http.client.RemoteDisconnected(" ".join(SECRETS)),
+        lambda: TimeoutError(" ".join(SECRETS)),
+    ],
+)
+def test_transient_errors_recover_on_retry_for_every_oidc_step(monkeypatch, tmp_path, capsys, failing_step, make_transient):
+    for name, value in ENV.items():
+        monkeypatch.setenv(name, value)
+    delays: list[float] = []
+    responses = [
+        *GOOD_RESPONSES[:failing_step],
+        make_transient(),
+        make_transient(),
+        *GOOD_RESPONSES[failing_step:],
+    ]
+    opener = FakeOpener(*responses)
+    monkeypatch.setattr(oidc, "_OPENER", opener)
+    monkeypatch.setattr(ci_http_retry, "SLEEP", delays.append)
+    output = tmp_path / "auth-key"
+
+    code = oidc.main(["--output-file", str(output)])
+
+    assert code == 0
+    assert len(opener.requests) == 5
+    assert delays == [1.0, 2.0]
+    assert output.read_text(encoding="utf-8") == AUTH_KEY
+    captured = capsys.readouterr()
+    assert captured.err == ""
+
+
 def test_errors_do_not_chain_the_original_exception(monkeypatch):
-    monkeypatch.setattr(oidc, "_OPENER", FakeOpener(_http_error(500)))
-    with pytest.raises(oidc.TailscaleOidcError, match=r"HTTP 500") as caught:
+    monkeypatch.setattr(
+        oidc, "_OPENER", FakeOpener(_http_error(500), _http_error(500), _http_error(500))
+    )
+    monkeypatch.setattr(ci_http_retry, "SLEEP", lambda _: None)
+    with pytest.raises(oidc.TailscaleOidcError, match=r"HTTP 500.*after 3 attempts") as caught:
         oidc.fetch_github_oidc_token(oidc.load_config(ENV))
     assert caught.value.__cause__ is None
     assert caught.value.__context__ is None

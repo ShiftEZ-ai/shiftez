@@ -47,8 +47,112 @@ EXCLUDED_PREFIXES: tuple[str, ...] = (
     ".github/",
 )
 
+PR_TIER_DOCS_ONLY = "docs_only"
+PR_TIER_TESTS_ONLY = "tests_only"
+PR_TIER_STANDARD = "standard"
+
+# Shared test harnesses and seed fixtures that must never enter the tests-only fast path.
+TEST_INFRA_EXACT_FILES: frozenset[str] = frozenset({
+    "tests/conftest.py",
+    "tests/unit_seed.py",
+    "tests/test_browser.py",
+    "tests/browser_seed.py",
+})
+
+_DOCS_EXTENSIONS: frozenset[str] = frozenset({
+    ".md",
+    ".txt",
+    ".rst",
+    ".png",
+    ".svg",
+    ".jpg",
+    ".jpeg",
+    ".gif",
+    ".webp",
+})
+
 _ZERO_SHA_RE = re.compile(r"^0+$")
 _GITLINK_MODE = "160000"
+
+
+def _has_unsafe_path_parts(path: str) -> bool:
+    if not path or "\0" in path or "\r" in path or "\n" in path:
+        return True
+    p = Path(path)
+    return p.is_absolute() or ".." in p.parts
+
+
+def is_docs_only_path(path: str, *, from_git: bool = False) -> bool:
+    """Return True when ``path`` is a pure documentation file that cannot change runtime, tests, or config."""
+    normalized = normalize_repo_path(path, from_git=from_git)
+    if _has_unsafe_path_parts(normalized):
+        return False
+    if normalized in DEPLOYABLE_EXACT_FILES or normalized.startswith(DEPLOYABLE_PREFIXES):
+        return False
+    suffix = Path(normalized).suffix.lower()
+    if suffix == ".md":
+        return True
+    return normalized.startswith("docs/") and suffix in _DOCS_EXTENSIONS
+
+
+def is_isolated_test_path(path: str, *, from_git: bool = False) -> bool:
+    """Return True when ``path`` is an isolated ``tests/**/test_*.py`` module eligible for tests-only fast-path.
+
+    Excludes any ``conftest.py``, shared harness/seed/support helper modules, non-Python files, and paths outside
+    ``tests/``.
+    """
+    normalized = normalize_repo_path(path, from_git=from_git)
+    if _has_unsafe_path_parts(normalized) or normalized in TEST_INFRA_EXACT_FILES:
+        return False
+    p = Path(normalized)
+    if not p.parts or p.parts[0] != "tests":
+        return False
+    if p.name == "conftest.py" or p.suffix != ".py":
+        return False
+    if p.name.endswith(("_seed.py", "_support.py")):
+        return False
+    return p.name.startswith("test_")
+
+
+def classify_pr_tier(
+    paths: Iterable[str],
+    *,
+    from_git: bool = False,
+    submodule_paths: Iterable[str] = (),
+) -> str:
+    """Classify changed PR paths into ``docs_only``, ``tests_only``, or ``standard`` (fail closed).
+
+    Empty inputs, malformed paths, submodules, deployable/runtime/config/workflow paths, or shared test
+    infrastructure always fail closed to ``standard``.
+    """
+    raw_paths = list(paths)
+    if not raw_paths:
+        return PR_TIER_STANDARD
+    submodules = {
+        normalized
+        for raw in submodule_paths
+        if (normalized := normalize_repo_path(raw, from_git=from_git))
+    }
+    if submodules:
+        return PR_TIER_STANDARD
+
+    has_test = False
+    for raw in raw_paths:
+        if not isinstance(raw, str):
+            return PR_TIER_STANDARD
+        normalized = normalize_repo_path(raw, from_git=from_git)
+        if _has_unsafe_path_parts(normalized):
+            return PR_TIER_STANDARD
+        if is_deployable_path(normalized, from_git=True):
+            return PR_TIER_STANDARD
+        if is_isolated_test_path(normalized, from_git=True):
+            has_test = True
+            continue
+        if is_docs_only_path(normalized, from_git=True):
+            continue
+        return PR_TIER_STANDARD
+
+    return PR_TIER_TESTS_ONLY if has_test else PR_TIER_DOCS_ONLY
 
 
 def normalize_repo_path(path: str, *, from_git: bool = False) -> str:

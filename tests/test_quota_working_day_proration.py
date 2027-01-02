@@ -125,6 +125,24 @@ def test_session_horizon_uses_the_selected_proration_weekdays(working_data):
     assert row['proration']['working_days'] == row['proration']['full_working_days'] == 1
 
 
+def test_explicit_session_minimum_keeps_amount_without_matching_sessions(working_data):
+    from packages.domain.quotas import window_proration
+
+    data, pid = working_data
+    first, last = '2027-03-01', '2027-04-01'
+    data['workspace'].update(starts_on=first, ends_on=last)
+    data['quota_context'].update(start=f'{first}T00:00:00+02:00', end=f'{last}T00:00:00+02:00')
+    data['shifts'] = []
+    policy = add_quota(data, pid, starts_on=first, ends_on=last, amount=4, comparison='minimum',
+                       proration_basis='countable_session_days', proration_bounds='both')
+    policy['_quota_full_window'] = first, last
+
+    amount, proration = window_proration(data, policy, pid, 4, {}, [1000])
+
+    assert amount == 4
+    assert proration['status'] == 'full' and proration['full_working_days'] == 0
+
+
 @pytest.mark.parametrize('basis', ['eligible_duty_days', 'countable_session_days'])
 @pytest.mark.parametrize('comparison', ['minimum', 'target', 'maximum'])
 @pytest.mark.parametrize('case', ['present', 'closed', 'leave', 'partial-absent', 'partial-missing'])

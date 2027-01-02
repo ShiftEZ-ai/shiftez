@@ -40,7 +40,7 @@ import {type PrintSession} from './schedule_print.js';
 import {awayMap,checkWorth,filterNames,publishedExportSource,PUBLICATION_CHECK} from './export_data.js';
 import {DIMENSIONS,TIME_AXES,isDim,personDim,dimOf,type Dim,type Column as GridColumn} from './schedule_dimensions.js';
 import {type SchedView,type SchedRange,type LayerMode,type Period,type ScheduleLayer,type Overlaps,type OverlapValue} from './schedule.js';
-import {SCHED_VIEWS,VIEW_RANGE,RANGE_NAMES,LIVE,scheduleDefaultLanding,phoneScheduleScope,footerIsPublished,sessionUnitsBadge,periodFor,weekOf,clipDays,chunkStarts,sessionPieces,joinWindows,linkMoved,stepAnchor,periodLabel,overlapChoice,scheduleLeave,withStale} from './schedule_data.js';
+import {SCHED_VIEWS,VIEW_RANGE,RANGE_NAMES,LIVE,scheduleDefaultLanding,phoneScheduleScope,footerIsPublished,sessionUnitsBadge,periodFor,weekOf,clipDays,chunkStarts,sessionPieces,joinWindows,linkMoved,stepAnchor,periodLabel,overlapChoice,scheduleLeave,withStale,scheduleDaysPath} from './schedule_data.js';
 import {orderPublishedVersions,orderInsightsPublications,defaultInsightsPublication,publishedVersionPeriod,publishedVersionState,type PublishedVersionRow} from './published_versions.js';
 import {hasCheck,paperCounts,neverChecked,calendarPeriod,addDays,copyDays,startDays,touchesDay,filterShifts,isClosed,closureText,absentFrom,setCheckEnded,findingsNow,coverageNow,outOfDate,checkWords,grantOverlap,membershipCovers,LAYER_DEFAULTS,savedLayers,type PlanRange} from './planner_logic.js';
 import {normalSearch,recordMatcher,fieldMatcher,searchParam,serverCapability,type SearchOptions} from './search.js';
@@ -6659,8 +6659,8 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
       // People away by day, for those who plan or approve; Year reads its leave only when it shows it.
       const seesAway=permits(CAPABILITY.COORDINATOR,CAPABILITY.APPROVER);let awayFailed:unknown=null;const leaveRead=(from:string,to:string)=>{const l=scheduleLeave(me!,from,to,visibleData);return Promise.resolve(l.data??l.p).catch(e=>{if(sessionChanged(e))throw e;awayFailed=e;return null;});};
       const [layouts,,yearMod]=await (monthLayout??loadLayout());if(mySerial!==renderSerial)return;
-      const of=Number(planDay.slice(0,4)),yearPath=`/api/schedule/days?start=${of}-01-01&end=${of+1}-01-01`+colleagueQuery;
-      const drawnNow=schedView==='year'?[]:applyFilters(drawnData.shifts,scheduleCatalogues),week=layouts.weekAround(planDay,viewDays.week_start??ws),weekPath=`/api/schedule/days?start=${week[0]}&end=${addDays(week[6],1)}`+colleagueQuery;
+      const of=Number(planDay.slice(0,4)),yearPath=scheduleDaysPath(`${of}-01-01`,`${of+1}-01-01`,'year')+colleagueQuery;
+      const drawnNow=schedView==='year'?[]:applyFilters(drawnData.shifts,scheduleCatalogues),week=layouts.weekAround(planDay,viewDays.week_start??ws),weekPath=scheduleDaysPath(week[0],addDays(week[6],1),'week')+colleagueQuery;
       const summaries=(path:string)=>{let r=scheduleCache.windows.get(path);if(!r){r=get(path).catch(e=>{scheduleCache.windows.delete(path);throw e;});if(memo)scheduleCache.windows.set(path,r);}return r as Promise<unknown> as Promise<YearDays>;};
       const yearDays=schedView==='year'?withStale(await summaries(yearPath),w?.id||'',yearHolds):null;
       // The week's other days are a help beside the day: a slow or failed read leaves their numbers out, never the day itself.

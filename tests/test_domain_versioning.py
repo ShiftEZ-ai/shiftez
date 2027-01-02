@@ -50,6 +50,12 @@ def test_revision_stamp_rejects_non_string_tokens(bad_tokens):
         revision_stamp("manual-core", bad_tokens)
 
 
+@pytest.mark.parametrize("bad_revisions", ["manual-core-163", "", b"manual-core-163", b""])
+def test_revision_stamp_rejects_bare_string_or_bytes_revisions(bad_revisions):
+    with pytest.raises(TypeError):
+        revision_stamp("manual-core", bad_revisions)
+
+
 def test_is_revision_stamp_distinguishes_hashed_stamps_from_legacy_numbers():
     stamp = revision_stamp("manual-core", {"manual-core-166"})
     assert is_revision_stamp(stamp, "manual-core")
@@ -64,19 +70,20 @@ def test_is_revision_stamp_distinguishes_hashed_stamps_from_legacy_numbers():
     assert not is_revision_stamp(stamp, "")
 
 
-@pytest.mark.parametrize("prefix,revisions,current,legacy_baseline", [
-    ("manual-core", validation.ENGINE_REVISIONS, validation.ENGINE_VERSION, "manual-core-166"),
-    ("cp-sat", solver_rules.COMPILER_REVISIONS, solver_rules.COMPILER_VERSION, "cp-sat-169"),
-    ("finding-causes", finding_causes.DIAGNOSTIC_REVISIONS, finding_causes.DIAGNOSTIC_VERSION, "finding-causes-v8"),
-    ("bounded-greedy", generation.ALGORITHM_REVISIONS, generation.ALGORITHM_VERSION, "bounded-greedy-130"),
-    ("score", score.SCORE_REVISIONS, score.VERSION, "score-v16"),
-    ("fairness", fairness.FAIRNESS_REVISIONS, fairness.VERSION, "fairness-v15"),
+@pytest.mark.parametrize("prefix,revisions,current,legacy_baselines", [
+    ("manual-core", validation.ENGINE_REVISIONS, validation.ENGINE_VERSION, ("manual-core-166", "manual-core-163")),
+    ("cp-sat", solver_rules.COMPILER_REVISIONS, solver_rules.COMPILER_VERSION, ("cp-sat-169", "cp-sat-164")),
+    ("finding-causes", finding_causes.DIAGNOSTIC_REVISIONS, finding_causes.DIAGNOSTIC_VERSION, ("finding-causes-v8",)),
+    ("bounded-greedy", generation.ALGORITHM_REVISIONS, generation.ALGORITHM_VERSION, ("bounded-greedy-130", "bounded-greedy-127")),
+    ("score", score.SCORE_REVISIONS, score.VERSION, ("score-v16",)),
+    ("fairness", fairness.FAIRNESS_REVISIONS, fairness.VERSION, ("fairness-v15",)),
 ])
-def test_domain_version_constants_use_hashed_revision_stamps(prefix, revisions, current, legacy_baseline):
+def test_domain_version_constants_use_hashed_revision_stamps(prefix, revisions, current, legacy_baselines):
     assert isinstance(revisions, frozenset)
-    assert legacy_baseline in revisions
+    for legacy_baseline in legacy_baselines:
+        assert legacy_baseline in revisions
+        assert current != legacy_baseline
     assert current == revision_stamp(prefix, revisions)
-    assert current != legacy_baseline
     assert is_revision_stamp(current, prefix)
 
 

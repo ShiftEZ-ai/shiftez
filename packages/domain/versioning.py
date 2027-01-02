@@ -18,6 +18,8 @@ def revision_stamp(prefix: str, revisions: frozenset[str] | Iterable[str]) -> st
     if not isinstance(prefix, str) or not prefix.strip():
         raise ValueError("prefix must be a non-empty string")
     clean_prefix = prefix.strip()
+    if isinstance(revisions, (str, bytes)):
+        raise TypeError(f"{clean_prefix}: revisions must be a collection of token strings, not {type(revisions).__name__}")
     cleaned: set[str] = set()
     for token in revisions:
         if not isinstance(token, str):

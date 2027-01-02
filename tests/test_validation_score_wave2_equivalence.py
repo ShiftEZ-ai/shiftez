@@ -1078,13 +1078,14 @@ def test_recorded_origin_main_baseline_parity(monkeypatch):
     import hashlib
     from packages.domain.validation import finding_observations
 
-    from packages.domain import finding_causes
+    from packages.domain import fairness, finding_causes
 
     # The recorded aed9ceb69f digests include engine_version and the input_manifest fingerprints, so pinning the
     # versions they were recorded with checks exact domain-output parity without recording the digests again.
     monkeypatch.setattr(validation, 'ENGINE_VERSION', 'manual-core-73')
     monkeypatch.setattr(solver_rules, 'COMPILER_VERSION', 'cp-sat-69')
     monkeypatch.setattr(score, 'VERSION', 'score-v15')
+    monkeypatch.setattr(fairness, 'VERSION', 'fairness-v15')
     monkeypatch.setattr(finding_causes, 'DIAGNOSTIC_VERSION', 'finding-causes-v4')
     d0 = _rich_department(n_people=10, n_days=7, shifts_per_day=2)
     d1 = copy.deepcopy(d0)

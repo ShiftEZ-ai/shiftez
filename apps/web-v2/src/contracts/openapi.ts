@@ -7,6 +7,7 @@ export type AbsoluteOperand = { "kind": "absolute"; "value": string | number | b
 export type AccountOnboarding = { "reason": string; "rows": Array<AccountOnboardingRow>; };
 export type AccountOnboardingApply = { "expected_fingerprint": string; "reason": string; "rows": Array<AccountOnboardingRow>; };
 export type AccountOnboardingRow = { "email": string; "person_id": string; "username": string; };
+export type AccountingCalendarRecord = { "anchor_on"?: string | null; "created_at": string; "created_by": string; "cycle_days"?: number | null; "department_id"?: string | null; "effective_from": string; "effective_to"?: string | null; "id": string; "kind": "calendar_month" | "weekly" | "fixed_cycle"; "label": string; "organisation_id": string; "payroll_calendar_id"?: string | null; "planning_cadence": "calendar_month" | "28d_block" | "weekly" | "custom"; "revision": number; "slug": string; "timezone": string; "updated_at": string; "updated_by": string; "week_start": number; };
 export type AdjustmentEffectInput = { "adjustment": RuleAdjustmentInput; "cause_id"?: string | null; "expected_revision": number; "finding_keys"?: Array<string>; "fit_person_ids"?: Array<string>; };
 export type AgentCallList = { "calls": Array<AgentCallRow>; "has_more": boolean; "limit": number; "next_cursor"?: string | null; "offset": number; "total": number; };
 export type AgentCallRow = { "client_host": string | null; "client_id": string; "client_name": string; "correlation_id": string; "created_at": string; "grant_id": string; "id": string; "identity_display_name": string | null; "outcome": string; "tool": string; };
@@ -566,6 +567,12 @@ export interface ApiPaths {
   };
   "/api/account/password": {
     POST: { parameters: Array<{ [key: string]: unknown; }>; request: PasswordChange; response: HTTPValidationError; };
+  };
+  "/api/accounting-calendars": {
+    GET: { parameters: Array<{ [key: string]: unknown; }>; request: undefined; response: Array<AccountingCalendarRecord> | HTTPValidationError; };
+  };
+  "/api/accounting-calendars/effective": {
+    GET: { parameters: Array<{ [key: string]: unknown; }>; request: undefined; response: AccountingCalendarRecord | HTTPValidationError; };
   };
   "/api/admin/auth-config": {
     DELETE: { parameters: Array<{ [key: string]: unknown; }>; request: AuthConfigChange; response: AuthConfigStatus | HTTPValidationError; };

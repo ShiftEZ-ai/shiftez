@@ -104,11 +104,8 @@ def idle_planner_bar_ms(page, h, w, colleague, seconds):
 
 @pytest.fixture
 def colleague(browser, live_server):
-    planner = Other(browser, live_server, 'coordinator')
-    try:
+    with Other(browser, live_server, 'coordinator') as planner:
         yield planner
-    finally:
-        planner.context.close()
 
 
 @pytest.mark.wall_benchmark

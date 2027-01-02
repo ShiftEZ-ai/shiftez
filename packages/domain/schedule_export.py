@@ -2,9 +2,8 @@
 from dataclasses import dataclass
 from datetime import date, datetime
 from io import BytesIO
-from itertools import chain
+from itertools import chain, islice
 import re
-from string import ascii_uppercase
 from xml.sax.saxutils import escape, quoteattr
 from zipfile import ZIP_DEFLATED, ZipFile
 from zoneinfo import ZoneInfo
@@ -19,6 +18,7 @@ from .session_units import participant_session_units, shift_session_units
 from .supervision_teams import own_and_paired, session_supervision_summary, shown_role
 from .time import aware
 from .validation import finding_observations
+from .xlsx import MAX_XLSX_COLUMNS, xlsx_column
 from .capacity_absence import projection_for_shift
 
 
@@ -562,6 +562,12 @@ def _cell(column, index, value, style=0, *, str_cache=None, dt_cache=None):
     return f'<c r="{column}{index}"{mark} t="inlineStr"><is><t xml:space="preserve">{_escape_inline_str(value, str_cache)}</t></is></c>'
 
 
+def _sized_row(values):
+    if isinstance(values, (tuple, list)):
+        return values
+    return tuple(islice(values, MAX_XLSX_COLUMNS + 1))
+
+
 def _table_head(rows, editable, freeze_columns=0, hidden_columns=()):
     """Before the rows of a table: its header stays in sight, and each column is as wide as what it holds, within reason."""
     if not rows:
@@ -569,6 +575,8 @@ def _table_head(rows, editable, freeze_columns=0, hidden_columns=()):
     else:
         longest = [0] * len(rows[0])
         for row in rows:
+            if len(row) > len(longest):
+                raise ValueError("XLSX table row exceeds its header width")
             for i, value in enumerate(row):
                 t = type(value)
                 size = 16 if t is datetime else len(value) if t is str else 16 if isinstance(value, datetime) else len(str(value))
@@ -589,7 +597,7 @@ def _table_head(rows, editable, freeze_columns=0, hidden_columns=()):
         raise ValueError("Leave at least one scrollable column in the table.")
     split = f'xSplit="{freeze_columns}" ' if freeze_columns else ''
     pane = "bottomRight" if freeze_columns else "bottomLeft"
-    return (f'<sheetViews><sheetView workbookViewId="0"><pane {split}ySplit="1" topLeftCell="{ascii_uppercase[freeze_columns]}2" '
+    return (f'<sheetViews><sheetView workbookViewId="0"><pane {split}ySplit="1" topLeftCell="{xlsx_column(freeze_columns + 1)}2" '
             f'activePane="{pane}" state="frozen"/></sheetView></sheetViews><cols>{"".join(cols)}</cols>')
 
 
@@ -637,20 +645,28 @@ def _xlsx_workbook(sheets, *, tables=False, editable=None, locked_rows=frozenset
         str_get = str_cache.get
         dt_get = dt_cache.get
         needs_esc = _NEEDS_XML_ESCAPE.search
+        columns = []
         for sheet_number, name, row_iter, path in parts:
             with workbook.open(f"xl/{path}", "w") as sheet:
                 head = ""
                 if tables:
-                    row_iter = list(row_iter)
+                    row_iter = list(map(_sized_row, row_iter))
+                    last_column = xlsx_column(len(row_iter[0]) if row_iter else 0)
                     head = (_table_head(row_iter, editable, freeze_columns, hidden_columns)
                             if sheet_number == 1 else _table_head(row_iter, editable))
+                else:
+                    row_iter = map(_sized_row, row_iter)
                 chunks = [f'<worksheet xmlns="{_SHEET_NS}">{head}<sheetData>']
                 inputs = {}
                 for index, values in enumerate(row_iter, 1):
                     style = _HEAD_STYLE if tables and index == 1 else 0
                     row_cells = []
                     append_cell = row_cells.append
-                    for col, value in zip(ascii_uppercase, values):
+                    # Encode each position only once, even across sheets of different widths.
+                    width = len(values)
+                    if width > len(columns):
+                        columns.extend(xlsx_column(i) for i in range(len(columns) + 1, width + 1))
+                    for col, value in zip(columns, values, strict=False):
                         if editable:
                             if value is None:  # Omit a locked blank even in an editable column.
                                 continue
@@ -696,7 +712,6 @@ def _xlsx_workbook(sheets, *, tables=False, editable=None, locked_rows=frozenset
                         chunks.clear()
                 span = ''
                 if tables:
-                    last_column = ascii_uppercase[len(row_iter[0]) - 1]
                     span, definition = _table_filter(sheet_number, name, last_column, len(row_iter))
                     filters.append(definition)
                 protection = '<sheetProtection sheet="1" autoFilter="0" sort="0"/>' if editable else ''

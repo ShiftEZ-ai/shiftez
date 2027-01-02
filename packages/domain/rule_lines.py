@@ -808,6 +808,7 @@ def _strictness_qualifier(kind, rule):
             rule.get('relief_date_set_id'),
             rule.get('proration_bounds'),
             rule.get('rounding') if rule.get('proration_bounds') is not None else None,
+            *((json.dumps(rule['paired_windows'], sort_keys=True),) if rule.get('paired_windows') else ()),
         )
     if kind == 'supervision_limit':
         return (

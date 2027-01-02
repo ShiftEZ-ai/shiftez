@@ -13,7 +13,7 @@ import {openPicker,withoutPickerMarks} from './picker.js';
 import {skeleton,busy,elapsed,working} from './loading.js';
 import {relationOf,lineEffect,effectRunning,waitingWord,CHECK_AGAIN,USE_CHECKS,proposalProtection,effectWords,effectRecheckable,rowEffectText,relationText,broaderStrength,broaderStrengthChoice,relaxSeed,promoteSeed,adjustmentEffect,proposalReview,checkEffect,approveAndActivate,type Relation,type Effect,type RelaxTarget,type Checked,type Adjustment,type ActiveChoices,activeChoices,forgetActiveChoices,applyAdjustment,workspaceRevision,type Review} from './rule_check_api.js';
 import {setRuleDraftCheck,ruleProposing,anyRuleProposing,ruleKey,redrawWhenSettled,lineSelection,type BulkAction} from './bulk.js';
-import {get,background,command,request,readAfresh,keptRead,keptAnswers,forgetRead,forgetInflight,newest,sessionChanged,sessionKey,onSessionReset,ApiError,readOutcome,type KeptReadOptions,type ReadOutcome,type Undone} from './api.js';
+import {get,background,command,request,readAfresh,keptRead,forgetRead,forgetInflight,newest,sessionChanged,sessionKey,onSessionReset,ApiError,readOutcome,type KeptReadOptions,type ReadOutcome,type Undone} from './api.js';
 import {dataTable,optionMenu,type Column,type EditSpec} from './table_view.js';
 import {pillList,columnSizing,type PillItem} from './table_menu.js';
 import {dockPanel,closeDock,closeDockKey,rowMark,type Dock,type PanelPosition} from './side_panel.js';
@@ -24,9 +24,11 @@ const plannerRulesCode=lazy(()=>import('./planner_rules.js'));
 const highlightRule=plannerRulesCode.here('highlightRule');
 import {tagRef,tagLabel,membersOf} from './tags.js';
 import {type Context} from './forms.js';
-import {type RuleBenchList,rulesDatabase,ruleTreeViews} from './rules_tree.js';
-import {ruleConditionFields,safetyRule,catalogueEntryOf,setsSafety} from './form_facts.js';
+import {type RuleBenchList,rulesDatabase} from './rules_tree.js';
+import {occurrencePeriod,occurrenceSet,ruleConditionFields,safetyRule,catalogueEntryOf,setsSafety} from './form_facts.js';
 export {setsSafety};
+import {catalogueUrl,tenantScope,readRuleCatalogue,knownRuleCatalogue,forgetRuleCatalogue,readRulesDisplay,ruleTreeViews} from './rule_catalogue_reads.js';
+export {readRuleCatalogue,forgetRuleCatalogue};
 import {RULE_SCOPES,departmentRules,forgetDepartmentRules,type CapturedRulesSource} from './rules_explained.js';
 import {conversions,readsSimplify} from './rule_simplify.js';
 import {organisationFloors,type FloorResponse} from './org_floors_view.js';
@@ -118,7 +120,7 @@ export type Options={parts:string[];opening?:boolean;openTag:(tag:Row)=>void;nav
   frame?:()=>void;
   bench?:RuleBench;
   /** Reads the rules of earlier versions, which an exception may still name; then finds any rule by its id. */earlierRules?:()=>Promise<(id:string)=>Row|undefined>;
-  /** The Rules list's catalogue read, started at boot (readRulesAhead): taken by the first draw instead of asking again. */ahead?:Promise<Catalogue>|null};
+  /** The Rules list's catalogue read, started at boot (readRulesAhead): taken by the first draw instead of asking again. */ahead?:ReturnType<typeof readRulesAhead>|null};
 
 export const WAITING='Waiting for approval',ENDS_SOON=`Ends within ${LINE_ENDING_DAYS} days`,CURRENT='Current or later';
 export const isOn=(e:Entry)=>!!e.rule&&e.rule.definition.rule.on!==false;
@@ -469,7 +471,7 @@ export function suggestedSettings(e:RuleCatalogueEntry,before:Settings,value:Set
   return out;
 }
 /** The fields of a workload line's counting settings that its measure and period stand for. */
-const COUNTED=['metric','window','window_days','window_alignment','window_anchor_on','prorate_partial_windows','repeat','starts_on','ends_on'],COUNT_KINDS=['block_quota','max_duties','max_hours'];
+const COUNTED=['metric','date_set_id','independent_minimum','window','window_days','window_alignment','window_anchor_on','prorate_partial_windows','repeat','starts_on','ends_on'],COUNT_KINDS=['block_quota','max_duties','max_hours'];
 /** Lines as the server takes them: the measure, period and mode it derives from a Workload line's settings go back only
  *  when changed (they then replace what those settings counted), so the stored settings stay the one representation. */
 export function wire(lines:RuleLine[],saved:RuleLine[]):RuleLine[]{
@@ -496,27 +498,9 @@ export const folded=(id:string|undefined)=>{if(!id||RULE_CATALOGUE_V2.some(e=>e.
   const to=RULE_CATALOGUE.find(e=>e.id===id)?.replacement_id;return to&&RULE_CATALOGUE_V2.some(e=>e.id===to)?to:undefined;};
 /** Who edits rules here (drafts, the pickers' active choices). */
 export const editsRules=(ctx:Context)=>ctx.permits(CAPABILITY.COORDINATOR,CAPABILITY.ADMIN);
-/** Catalogue v2 reads every line, ended ones too (a proposal is the whole rule); the list hides what is not current. */
-const catalogueUrl=(version:number|undefined)=>version===2?'/api/rules/catalogue?version=2&include_hidden=true':'/api/rules/catalogue';
-// Live rule catalogue reads are shared by tenant + URL across Rules list/detail navigation and redraws (api.ts keptRead),
-// dropped on rule/list/people/settings/access/workspace changes, writes, explicit invalidation, or session reset.
-const LIVE_CATALOGUE:KeptReadOptions={scopes:[...RULE_SCOPES,'workspace'],cap:4};
 // Captured rota rule sources are kept across source switches (api.ts keptRead), dropped by rule/list/access changes or
 // a change to that rota (its id). Failed reads are never kept, so Retry reads afresh.
 const CAPTURED_CATALOGUE:KeptReadOptions={scopes:RULE_SCOPES,byId:['workspace'],cap:4};
-const tenantScope=(ctx:Context)=>`${ctx.me.organisation?.id??''}|${ctx.me.department.id}|${ctx.me.identity_id}`;
-const liveCatalogueKey=(ctx:Context,version:number|undefined)=>`${tenantScope(ctx)}|${catalogueUrl(version)}`;
-export function readRuleCatalogue(ctx:Context,o:{version?:number;read?:(path:string)=>Promise<Catalogue>;fresh?:boolean}={}):Promise<Catalogue>{
-  const version=o.version??catalogueVersion(ctx),url=catalogueUrl(version),key=liveCatalogueKey(ctx,version);
-  if(o.fresh){forgetRead(key,LIVE_CATALOGUE);forgetInflight(url);}
-  const reader=o.read??((path:string)=>get<Catalogue>(path,{fresh:true}));
-  return keptRead(key,()=>reader(url),LIVE_CATALOGUE).p;
-}
-export function forgetRuleCatalogue(ctx:Context,version=catalogueVersion(ctx)){
-  const url=catalogueUrl(version);
-  forgetRead(liveCatalogueKey(ctx,version),LIVE_CATALOGUE);
-  forgetInflight(url);
-}
 const capturedCatalogueUrl=(version:number|undefined,workspace:string)=>{
   const path=catalogueUrl(version);
   return `${path}${path.includes('?')?'&':'?'}workspace_id=${encodeURIComponent(workspace)}`;
@@ -530,26 +514,18 @@ const forgetCapturedCatalogue=(ctx:Context,version:number|undefined,workspace:st
   forgetRead(`${workspace}|${tenantScope(ctx)}|${url}`,CAPTURED_CATALOGUE);
   forgetInflight(url);
 };
-/** FE-PERF (scale): the Rules list's own reads, started together as soon as the account is known (app.ts boot), beside
- *  the lists. None of them needs the lists or another read's answer; before, they waited for the lists, then for each
- *  other (4–5 serial waves on a reload). App reads (`background`): the first page draw must not abort them. Each is
- *  read where the page reads it (its memo, kept read or saved-view cache; the catalogue through readRuleCatalogue and
- *  Options.ahead), so every request is still sent once. The questions are asked for the department's today, the day the
- *  catalogue answers with; if it answers another day (midnight), the page asks for that day as before. Same conditions
- *  as the page's own reads. */
-let aheadFloors:Promise<FloorResponse>|null=null;
-onSessionReset(()=>{aheadFloors=null;});
-export function readRulesAhead(ctx:Context):Promise<Catalogue>{
-  const quiet=<T,>(p:Promise<T>)=>{p.catch(()=>undefined);return p;};  // each is awaited (and its failure handled) where the page uses it
+// These background reads need the Rules module. The display reads may already be on their
+// way from boot. Keep the floors with that draw so a refusal is reported only once.
+export function readRulesAhead(ctx:Context,catalogue=readRulesDisplay(ctx)){
+  const quiet=<T,>(p:Promise<T>)=>{p.catch(()=>undefined);return p;};
   void quiet(capabilities(background));
   if(editsRules(ctx))void quiet(activeChoices(background));
-  void quiet(departmentRules(departmentToday(),background));
-  void quiet(ruleTreeViews());
   if(readsSimplify(ctx))void quiet(conversions(true,background));
-  aheadFloors=quiet(organisationFloors(background));
-  return quiet(readRuleCatalogue(ctx,{read:background}));
+  const floors=quiet(organisationFloors(background));
+  return {catalogue,floors};
 }
 export async function ruleCataloguePage(ctx:Context,target:HTMLElement,o:Options){
+  const started=o.ahead?.catalogue();  // recheck ownership before starting any more page reads
   if(o.opening)focusAtOpening=document.activeElement&&new WeakRef(document.activeElement);
   const account=`${ctx.me.identity_id}.${ctx.me.department.id}`;
   if(draftSession!==sessionKey()||draftAccount!==account){drafts.clear();pageDrafts.clear();draftEntries.clear();draftSession=sessionKey();draftAccount=account;}
@@ -575,10 +551,10 @@ export async function ruleCataloguePage(ctx:Context,target:HTMLElement,o:Options
     let forWeek=!!week;
     const d=await detail(q).catch(err=>{if(sessionChanged(err))throw err;forWeek=false;return week?detail(plain).catch(again=>{if(sessionChanged(again))throw again;return null;}):null;});
     if(d){settle(d.entry);learn(linesOf(d.entry),d.entry.line_specificity);learnValidity(d.entry,d.day);if(d.entry.proposed)learn(d.entry.proposed.definition.rule.lines||[],d.entry.proposed.line_specificity);
-      const cached=keptAnswers(LIVE_CATALOGUE).get(liveCatalogueKey(ctx,version));
-      if(version===2&&cached?.done&&cached.data){
-        const prev=(cached.data as Catalogue).entries.find((x:Entry)=>x.id===d.entry.id);
-        const movedOn=(cached.data as Catalogue).day!==d.day||!prev
+      const cached=knownRuleCatalogue(ctx,version);
+      if(version===2&&cached){
+        const prev=cached.entries.find((x:Entry)=>x.id===d.entry.id);
+        const movedOn=cached.day!==d.day||!prev
           ||prev.rule?.id!==d.entry.rule?.id||prev.rule?.revision!==d.entry.rule?.revision
           ||prev.proposed?.id!==d.entry.proposed?.id||prev.proposed?.revision!==d.entry.proposed?.revision;
         if(movedOn)forgetRuleCatalogue(ctx,version);
@@ -590,10 +566,8 @@ export async function ruleCataloguePage(ctx:Context,target:HTMLElement,o:Options
   const learnLive=(data:Catalogue)=>{for(const e of data.entries){settle(e);learn(linesOf(e),e.line_specificity);learnValidity(e,data.day);if(e.proposed)learn(e.proposed.definition.rule.lines||[],e.proposed.line_specificity);}};
   // The list's other reads start beside the catalogue, not after it (as readRulesAhead does at boot): the questions are
   // asked for today, the day the catalogue answers with; an answer for another day asks again below, as before.
-  const takenAheadFloors=o.ahead?aheadFloors:null;
-  aheadFloors=null;
   let early:{day:string;rules:ReturnType<typeof departmentRules>}|null=null;
-  let earlyFloors:Promise<FloorResponse>|null=o.ahead&&!o.parts[0]&&!o.source?.workspace?takenAheadFloors:null;
+  let earlyFloors:Promise<FloorResponse>|null=o.ahead&&!o.parts[0]&&!o.source?.workspace?o.ahead.floors:null;
   if(!o.parts[0]&&!o.ahead&&!o.source?.workspace){
     const day=departmentToday(),rules=departmentRules(day);rules.catch(()=>undefined);early={day,rules};
     earlyFloors=organisationFloors();earlyFloors.catch(()=>undefined);
@@ -601,7 +575,7 @@ export async function ruleCataloguePage(ctx:Context,target:HTMLElement,o:Options
   }
   // Unsent changes or in-flight proposals hold back or mutate the live catalogue. Revalidate on navigation even if the
   // activation pulse has not arrived yet. In-place draws still share the catalogue.
-  let data=await (o.ahead||readRuleCatalogue(ctx,{version,fresh:o.opening&&(drafts.size>0||anyRuleProposing()||!!o.bench&&!!o.parts[0])}));
+  let data=await (started??readRuleCatalogue(ctx,{version,fresh:o.opening&&(drafts.size>0||anyRuleProposing()||!!o.bench&&!!o.parts[0])}));
   learnLive(data);
   const entry=o.parts[0]&&data.entries.find(e=>e.id===o.parts[0]);
   const beside=o.parts[0]?unlistedRules(ctx,data).filter(p=>p.definition.rule.id===o.parts[0]):[];
@@ -740,12 +714,16 @@ export function rulePage(ctx:Context,target:HTMLElement,data:Catalogue,e:Entry,o
   const saved=linesOf(e),draft=pageDraft(e),own=new Set([e.rule,e.proposed,...e.also_in_force||[]].map(r=>r?.id)),dateNotices=(data.rule_notices||[]).filter(n=>n.source_kind!=='fact'&&own.has(n.rule_id));
   learnRunOut(dateNotices,[e],own);
   const rows:LineRow[]=[];
-  // The draft's changes are worked out once per change (draftEdits, which changed() moves), not per number cell: every cell
-  // asked, each comparing every line (a 331-line rule took 3 s to open and 3 s per Keep change).
+  // A newly opened draft is a copy of the saved rule. Only compare lines once it has been edited,
+  // including an edit made by a still-mounted copy of the same page while this one was being built.
+  const pristineAt=drafts.get(e.id)===draft?-1:draftEdits;
   let known=-1,count=0,lineCount=draft.lines.length;
-  const changes=()=>{if(!editable)return 0;if(known!==draftEdits){count=changesIn(e,draft);known=draftEdits;}return count;};
-  // A saved line's text, once: whether a line still reads as the saved one is asked per cell.
-  const savedJSON=new Map(saved.map(l=>[l.id,JSON.stringify(l)]));
+  const changes=()=>{if(!editable||pristineAt===draftEdits)return 0;
+    if(known!==draftEdits){count=changesIn(e,draft);known=draftEdits;}return count;};
+  let savedJSON:Map<string,string>|undefined;
+  const sameLine=(l:RuleLine)=>{if(pristineAt===draftEdits)return !proposedIds.has(l.id);
+    savedJSON??=new Map(saved.map(line=>[line.id,JSON.stringify(line)]));
+    return savedJSON.get(l.id)===JSON.stringify(l);};
   o.setLeave?.(()=>{const n=changes();return n>0&&`${plural(n,'change')} not yet proposed. Propose ${n===1?'it':'them'}, or leave again (the Rules page keeps ${n===1?'it':'them'} until you discard ${n===1?'it':'them'}).`;});
   const proposeBtn=proposeButton(()=>proposeDraft());
   const blocked=!canEdit||editable?'':sending?`A change to ${e.name} is being proposed`:`${e.name} already has a change waiting for approval`;
@@ -857,7 +835,8 @@ export function rulePage(ctx:Context,target:HTMLElement,data:Catalogue,e:Entry,o
     if(blocked||refusedWhy)disabledWhy(proposeBtn,blocked||refusedWhy,openIt());else disabledWhy(proposeBtn,n?'':TERMS.nothingToPropose);
     status.textContent=[n?`${plural(n,'change')} not yet proposed`:''].filter(Boolean).join(' · ');};
   /** After any change: the draft is kept (it counts on the Rules page too), the table, the check and the panel follow. */
-  const changed=(keep=true,notifyBench=true)=>{draftEdits++;
+  // keepDraft advances draftEdits for edits. Opening a rule must not invalidate the whole catalogue.
+  const changed=(keep=true,notifyBench=true)=>{
     // The first line of a rule never in force turns it on (switch it off to keep it off); its last line removed turns
     // it back off, so an empty draft proposes nothing. The Rules list's New line opens its line here too.
     const had=lineCount>0,has=draft.lines.length>0;lineCount=draft.lines.length;
@@ -880,7 +859,7 @@ export function rulePage(ctx:Context,target:HTMLElement,data:Catalogue,e:Entry,o
     if(found?.reach&&l.id in found.reach)return found.reach[l.id];
     const checked=found&&checkedReach(found).get(l.id);
     if(checked)return checked.size;
-    const was=savedJSON.get(l.id);return was!==undefined&&was===JSON.stringify(l)?e.reach[l.id]??null:null;};
+    return sameLine(l)?e.reach[l.id]??null:null;};
   // Each line's people as a check says them, by line once per answer: the column's sort, text and cell ask per row.
   const reachedBy=new WeakMap<Check,Map<string,Set<unknown>>>();
   const checkedReach=(c:Check)=>{let by=reachedBy.get(c);if(!by){by=new Map();reachedBy.set(c,by);
@@ -990,12 +969,12 @@ export function rulePage(ctx:Context,target:HTMLElement,data:Catalogue,e:Entry,o
         list:()=>items.map(label=>el('span',{class:'rp all except','data-negated':'true'},'not '+label))}):null;
     },
     decorate:(r,node)=>{node.dataset.line=r.line.id;node.classList.toggle('is-pointed',r.line.id===pointed);
-      if(!proposedIds.has(r.line.id)&&savedJSON.get(r.line.id)!==JSON.stringify(r.line))node.classList.add('rc-changed');},
+      if(!proposedIds.has(r.line.id)&&!sameLine(r.line))node.classList.add('rc-changed');},
     panelNumber:r=>r.n+1,onOpen:(r,at)=>proposedIds.has(r.line.id)?decideProposal():panel.open(r.line.id,at),
     where:r=>!onlyAffected||issuesOf(r.line.id).length>0,
     bulk:editable?ids=>bulkActions(e,ids,draft,changed,refresh):undefined});
   const table:LinesView=o.bench?o.bench.lines({ctx,entry:e,draft,rows,day:data.day,editable,names,marks,proposed:id=>proposedIds.has(id),
-    changedLine:l=>!proposedIds.has(l.id)&&savedJSON.get(l.id)!==JSON.stringify(l),reach:reachOf,holdsAgain:holdsAgainOf,inherited:inhOf,applied:appliedOf,
+    changedLine:l=>!proposedIds.has(l.id)&&!sameLine(l),reach:reachOf,holdsAgain:holdsAgainOf,inherited:inhOf,applied:appliedOf,
     replaces:()=>found?.line_replaces??(!changes()?e.line_replaces:undefined),checked:()=>!!found||(editable&&!!o.bench&&!changes()&&e.warnings!==undefined),unsettled:()=>found||!changes()?'':checkOutcome?.status==='unavailable'?'Not checked':'Being checked',issues:issuesOf,pointed:()=>pointed,check:checkCell,
     open:id=>proposedIds.has(id)?decideProposal():panel.open(id),decide:decideProposal,openTag:o.openTag,edit:change=>{change(draft);changed();},
     add:at=>newLinePicker(ctx,e,at as HTMLButtonElement,draft,changed,id=>panel.open(id)),
@@ -1715,7 +1694,7 @@ function lineEditor(ctx:Context,e:Entry,draft:Draft,names:Namer,o:Options,s:{edi
         const split=fresh||s.relax?undefined:()=>{for(const r of read)r();const two=splitMaximum(w);if(!two)return;
           const at=draft.lines.findIndex(l=>l.id===w.id);if(at<0)return;
           draft.lines.splice(at,1,two.rest,two.own);d.close();s.changed();open(two.own.id);};
-        const counts=countFields(e,w,s.editable,read,counting,s.counting(next),split,draft.settings),countSection=counts?section('Counts',counts):null;
+        const counts=countFields(e,w,s.editable,read,counting,s.counting(next),split,draft.settings,ctx.catalogues.date_sets),countSection=counts?section('Counts',counts):null;
         mode?.input.addEventListener('change',()=>{for(const r of numberRead)r();
           if(mode.input.value==='no_duties')w.numbers={apply:{value:null,level:'mandatory'}};
           else if(mode.input.value==='count')w.numbers={};
@@ -3225,7 +3204,7 @@ export function splitMaximum(l:RuleLine):{rest:RuleLine;own:RuleLine}|null{
 }
 /** The form's own choice for a rolling period of one day. */
 const ANY_24='any_24';
-const PERIOD_DAYS=['rolling','fixed'],REPEATS=['calendar_week','calendar_month','rolling','fixed'];
+const PERIOD_DAYS=['rolling','fixed'],REPEATS=['calendar_week','calendar_month','rolling','fixed',occurrencePeriod.value];
 /** Counts: what a Workload line counts and over which period (the server's measures and periods), in the shared
  *  dropdown. Hidden while the line keeps people off duty (No duties). The counting dates are the period's own, apart
  *  from the line's Valid dates. `counting` asks the server's rule check for this line's counting-end warning
@@ -3237,7 +3216,7 @@ export type CountingEnd={counting_end:string;validity_end:string|null};
  *  was given, in the quota's own keys. shortcut: in `keep` mode an end cannot be cleared (empty keeps it); add a
  *  "No end" choice if lines need one in bulk. */
 export type CountingWindow={starts_on?:string|null;ends_on?:string|null;anchor_on?:string|null;repeat?:boolean};
-export function countFields(e:RuleCatalogueEntry,w:RuleLine,editable:boolean,read:(()=>void)[],counting?:()=>Promise<CountingEnd|null>,known?:CountingEnd|null,split?:()=>void,rule:Settings={}):HTMLElement|null{
+export function countFields(e:RuleCatalogueEntry,w:RuleLine,editable:boolean,read:(()=>void)[],counting?:()=>Promise<CountingEnd|null>,known?:CountingEnd|null,split?:()=>void,rule:Settings={},sets:Row[]=[]):HTMLElement|null{
   if(!e.measures?.length||!e.periods?.length)return null;
   // Workload v2 stores the canonical metric and counting window in
   // settings.block_quota. Flattened measure/period fields remain readable for
@@ -3248,7 +3227,7 @@ export function countFields(e:RuleCatalogueEntry,w:RuleLine,editable:boolean,rea
     // workload_fields represents rolling alignment without a day count as one whole block.
     const alignment=quota.window_alignment??'rolling';
     const kind=alignment==='rolling'&&quota.window_days==null?'block':alignment;
-    return {kind,...(quota.window_days!=null?{days:quota.window_days}:{}),...(quota.window_anchor_on?{anchor_on:quota.window_anchor_on}:{}),
+    return {kind,...(quota.date_set_id?{date_set_id:quota.date_set_id}:{}),...(quota.independent_minimum?{independent_minimum:true}:{}),...(quota.window_days!=null?{days:quota.window_days}:{}),...(quota.window_anchor_on?{anchor_on:quota.window_anchor_on}:{}),
       ...(quota.repeat!=null?{repeat:quota.repeat}:{}),...(quota.starts_on?{starts_on:quota.starts_on}:{}),...(quota.ends_on?{ends_on:quota.ends_on}:{}),
       ...(quota.prorate_partial_windows?{prorate_partial_windows:true}: {})} as WorkloadPeriod;
   };
@@ -3266,8 +3245,9 @@ export function countFields(e:RuleCatalogueEntry,w:RuleLine,editable:boolean,rea
   // "Any 24 hours" is a rolling period of one day, offered only while the line has nothing but a maximum: beside a minimum
   // or a target the same period counts from midnight to midnight.
   const alone=()=>['duties','scheduled_hours'].includes(measure.input.value)&&!['min','target','apply'].some(k=>k in (w.numbers||{}))&&!w.settings?.block_quota;
-  const period=select('Period',e.periods.flatMap(v=>v==='rolling'?[{value:ANY_24,label:'Any 24 hours'},{value:v,label:words(v)}]:[{value:v,label:words(v)}]),
+  const period=select('Period',e.periods.flatMap(v=>v===occurrencePeriod.value?[occurrencePeriod]:v==='rolling'?[{value:ANY_24,label:'Any 24 hours'},{value:v,label:words(v)}]:[{value:v,label:words(v)}]),
     was.kind==='rolling'&&was.days===1&&alone()?ANY_24:was.kind||'',true);
+  const dateSet=occurrenceSet(sets,was.date_set_id,was.independent_minimum);
   const days=field('Period days','number',was.days??'',{min:1,max:366,step:1});
   const hint=el('small',{class:'hint rc-period-hint',role:'status'}),own=button('Put the maximum on a line of its own',()=>split?.(),'',{class:'link-button'});
   const {block,anchor,repeat}=countingWindowEditor({starts_on:was.starts_on,ends_on:was.ends_on,anchor_on:was.anchor_on,repeat:was.repeat});
@@ -3301,13 +3281,14 @@ export function countFields(e:RuleCatalogueEntry,w:RuleLine,editable:boolean,rea
     const calendar=k==='day'||k==='rolling'&&quota,night=measure.input.value==='scheduled_hours'?' A night counts on both days.':'';
     hint.textContent=max&&calendar?`Midnight to midnight.${night}${k==='rolling'?' Because of the minimum or target on this line.':''}`:k===ANY_24?'A night counts whole.':'';
     hint.hidden=!hint.textContent;own.hidden=!(editable&&split&&max&&k==='rolling'&&splitMaximum({...w,measure:measure.input.value as RuleLine['measure'],period:{...w.period,kind:'rolling',days:n}}));
+    dateSet.sync(k,'min' in (w.numbers||{}));
     days.wrap.hidden=!PERIOD_DAYS.includes(k);days.input.required=!days.wrap.hidden;
     block.node.hidden=k==='day'||!k||!editable&&!was.starts_on&&!was.ends_on;  // for a reader, no dates are nothing to show
     anchor.wrap.hidden=k!=='fixed';repeat.wrap.hidden=!REPEATS.includes(k);};
-  for(const x of [period.input,measure.input,days.input])x.addEventListener('change',()=>{sync();paintWarn();});sync();
+  for(const x of [period.input,measure.input,days.input,dateSet.input,dateSet.independent.input])x.addEventListener('change',()=>{sync();paintWarn();});sync();
   // Opened unchanged: the check the page already has (the rule detail's); asked afresh only after an edit.
   if(known!==undefined)show(known);else paintWarn();
-  const grid=el('div',{class:'rc-lp-grid rc-counts'},measure.wrap,period.wrap,days.wrap,el('div',{class:'span-2'},hint,' ',own),block.node,anchor.wrap,repeat.wrap,warn);
+  const grid=el('div',{class:'rc-lp-grid rc-counts'},measure.wrap,period.wrap,dateSet.wrap,dateSet.independent.wrap,days.wrap,el('div',{class:'span-2'},hint,' ',own),block.node,anchor.wrap,repeat.wrap,warn);
   for(const x of grid.querySelectorAll<HTMLInputElement|HTMLSelectElement>('input,select'))x.disabled=!editable;
   // After the line's fields are read (its Valid dates decide the warning too).
   read.push(()=>{sync();paintWarn();if(!editable||'apply' in (w.numbers||{})||!measure.input.value||!period.input.value)return;
@@ -3316,7 +3297,8 @@ export function countFields(e:RuleCatalogueEntry,w:RuleLine,editable:boolean,rea
     // equal. A value is sent when set and allowed for the kind; an empty one only when the period had it (cleared).
     const has=(k:keyof WorkloadPeriod,on:boolean,v:unknown)=>on&&v||k in was&&(on||!v)?{[k]:v}:{};
     w.measure=measure.input.value as RuleLine['measure'];takeWeekend(w.measure);
-    w.period={kind,...has('repeat',REPEATS.includes(kind),repeat.input.checked),...(PERIOD_DAYS.includes(kind)&&n>0?{days:n}:{}),
+    w.period={kind,...has('repeat',REPEATS.includes(kind),repeat.input.checked),
+      ...dateSet.read(),...(PERIOD_DAYS.includes(kind)&&n>0?{days:n}:{}),
       ...has('anchor_on',fixed,dateValue(anchor.input)||null),
       // Part blocks are prorated by working days automatically (quotas.py); a stored legacy switch is kept as it was
       // (still read by the server) and cleared only when the period stops being fixed, which the server requires.

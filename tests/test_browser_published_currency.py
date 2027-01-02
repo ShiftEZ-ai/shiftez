@@ -1,12 +1,14 @@
 """An open page follows the published rota it shows: the reader's access and the version in force."""
 import re
 import uuid
+import weakref
 
+import httpx
 import pytest
 from playwright.sync_api import expect
 
 from .governance_support import identity
-from .test_browser import browser, draft_chip, holding, live_server, navigate, planner_tool, sign_in, wait_held  # noqa: F401
+from .test_browser import TEST_PASSWORD, browser, draft_chip, holding, live_server, navigate, planner_tool, sign_in, wait_held  # noqa: F401
 from .test_browser_schedule import show
 
 pytestmark = pytest.mark.browser
@@ -32,17 +34,42 @@ def reader(h, roles=('staff', 'coordinator')):
 
 
 class Other:
-    """Another person's session on the live server, so its stream announces each change at once."""
+    """Another person's HTTP session on the live server, so its stream announces each change at once."""
     def __init__(self, browser, origin, role):
-        self.context, self.page = sign_in(browser, origin, role)
+        from .browser_seed import CSRF_COOKIE_NAMES, _cookie, auth_cache_valid
         self.origin = origin
+        self.client = httpx.Client(base_url=origin, headers={'origin': origin}, timeout=30)
+        self._finalizer = weakref.finalize(self, self.client.close)
+        try:
+            harness = getattr(browser, 'harness', None)
+            cookies = getattr(harness, 'browser_auth', {}).get(role, {})
+            if cookies and (harness is None or auth_cache_valid(harness, {role: cookies})):
+                self.client.cookies.update(cookies)
+                csrf = _cookie(cookies, CSRF_COOKIE_NAMES)
+            else:
+                reply = self.client.post('/auth/login', json={'username': role, 'password': TEST_PASSWORD})
+                assert reply.is_success, f'Sign-in failed (HTTP {reply.status_code}): {reply.text}'
+                csrf = _cookie(self.client.cookies, CSRF_COOKIE_NAMES)
+            assert csrf, 'Missing CSRF cookie after sign-in'
+            self.client.headers['x-csrf-token'] = csrf
+        except BaseException:
+            self.close()
+            raise
+
+    def close(self):
+        self._finalizer()
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        self.close()
 
     def command(self, kind, payload, target=None, revision=None):
-        csrf = next(c['value'] for c in self.context.cookies() if c['name'] == 'rota_csrf')
-        r = self.context.request.post(self.origin + '/api/commands', headers={'origin': self.origin, 'x-csrf-token': csrf,
-            'idempotency-key': str(uuid.uuid4())}, data={'kind': kind, 'payload': payload, 'target_id': target, 'expected_revision': revision})
-        assert r.ok, r.text()
-        return r.json()
+        reply = self.client.post('/api/commands', headers={'idempotency-key': str(uuid.uuid4())},
+                                 json={'kind': kind, 'payload': payload, 'target_id': target, 'expected_revision': revision})
+        assert reply.is_success, reply.text
+        return reply.json()
 
 
 def revoke(admin, binding):
@@ -91,13 +118,13 @@ def reading(browser, live_server, h):
     """The reader's own page on version 1, with what it downloads; `end` takes the coordinator role away."""
     _, pub = rota(h)
     binding = reader(h)
-    admin = Other(browser, live_server, 'admin')
-    context, page = sign_in(browser, live_server, 'temporary-reader', viewport=WIDE)
-    page.saved = []
-    page.on('download', lambda d: page.saved.append(d.suggested_filename))
-    page.end = lambda: revoke(admin, binding)
-    page.publication = pub
-    return page
+    with Other(browser, live_server, 'admin') as admin:
+        context, page = sign_in(browser, live_server, 'temporary-reader', viewport=WIDE)
+        page.saved = []
+        page.on('download', lambda d: page.saved.append(d.suggested_filename))
+        page.end = lambda: revoke(admin, binding)
+        page.publication = pub
+        yield page
 
 
 def only_their_own(page, h):
@@ -145,14 +172,14 @@ def test_losing_access_closes_a_prepared_export(reading, h):
 def test_losing_every_role_leaves_nothing_of_the_rota(browser, live_server, h):
     rota(h)
     binding = reader(h, roles=('coordinator',))
-    admin = Other(browser, live_server, 'admin')
-    context, page = sign_in(browser, live_server, 'temporary-reader', viewport=WIDE)
-    week(page, h)
-    dialog = open_export(page)
-    revoke(admin, binding)
-    expect(page.locator('main.login-layout')).to_contain_text('Your access was revoked.', timeout=30000)
-    expect(dialog).to_have_count(0)
-    expect(duty(page, h, 0)).to_have_count(0)
+    with Other(browser, live_server, 'admin') as admin:
+        context, page = sign_in(browser, live_server, 'temporary-reader', viewport=WIDE)
+        week(page, h)
+        dialog = open_export(page)
+        revoke(admin, binding)
+        expect(page.locator('main.login-layout')).to_contain_text('Your access was revoked.', timeout=30000)
+        expect(dialog).to_have_count(0)
+        expect(duty(page, h, 0)).to_have_count(0)
 
 
 def test_a_change_under_way_ends_with_the_access(reading, h):
@@ -193,28 +220,28 @@ def test_words_typed_in_a_form_are_given_back_without_the_form(reading, h):
 def test_an_export_of_a_withdrawn_draft_closes(browser, live_server, h):
     w = h.shift(h.workspace('Draft rota'), at(6), at(6, 12), people=[h.seed['people'][0]])['workspace']
     w = h.lifecycle(w, 'submit')['workspace']
-    other = Other(browser, live_server, 'coordinator')
-    context, page = sign_in(browser, live_server, 'approver', viewport=WIDE)
-    saved = []
-    page.on('download', lambda d: saved.append(d))
-    show(page, f"schedule/week/2026-10-06?edit={w['id']}")
-    dialog = open_export(page)
-    other.command('workspace.reopen', {'reason': 'Withdrawn to correct a duty'}, w['id'], w['revision'])
-    expect(dialog).to_have_count(0)
-    expect(page.get_by_role('status').filter(has_text='This draft changed or was withdrawn.')).to_be_visible()
-    assert not saved
+    with Other(browser, live_server, 'coordinator') as other:
+        context, page = sign_in(browser, live_server, 'approver', viewport=WIDE)
+        saved = []
+        page.on('download', lambda d: saved.append(d))
+        show(page, f"schedule/week/2026-10-06?edit={w['id']}")
+        dialog = open_export(page)
+        other.command('workspace.reopen', {'reason': 'Withdrawn to correct a duty'}, w['id'], w['revision'])
+        expect(dialog).to_have_count(0)
+        expect(page.get_by_role('status').filter(has_text='This draft changed or was withdrawn.')).to_be_visible()
+        assert not saved
 
 
 @pytest.fixture
 def amending(browser, live_server, h):
     """A coordinator's page and another one's session that publishes the amendment (person 0's duty goes to person 2)."""
     old, pub = rota(h)
-    other = Other(browser, live_server, 'coordinator')
-    context, page = sign_in(browser, live_server, 'coordinator', viewport=WIDE)
-    w = moved(h, pub)
-    page.publish = lambda: publish(other, w)
-    page.publication, page.rota = pub, old
-    return page
+    with Other(browser, live_server, 'coordinator') as other:
+        context, page = sign_in(browser, live_server, 'coordinator', viewport=WIDE)
+        w = moved(h, pub)
+        page.publish = lambda: publish(other, w)
+        page.publication, page.rota = pub, old
+        yield page
 
 
 def current(page, h):
@@ -274,3 +301,31 @@ def test_a_replaced_rota_leads_to_the_version_in_force(amending, h, surface):
     page.locator('#main').get_by_role('button', name=CURRENT).click()
     current(page, h)
     assert 'source=' not in page.url and page.publication not in page.url
+
+
+def test_other_session_uses_http_without_browser_context_and_rejects_stale_revisions(browser, live_server, h):
+    """Other() talks to live_server over HTTP without opening Chromium, while keeping real auth, CSRF, and conflicts."""
+    w = h.workspace('Conflict check')
+    shift_payload = {
+        'workspace_id': w['id'], 'assignment_type_id': h.seed['type'], 'location_id': h.seed['locations'][0],
+        'service_ids': [h.seed['services'][0]], 'start': at(6), 'end': at(6, 12), 'participants': [],
+        'attributes': {}, 'override_reason': 'Synthetic HTTP command',
+    }
+    before = len(browser.contexts)
+    with Other(browser, live_server, 'coordinator') as other:
+        assert len(browser.contexts) == before
+        updated = other.command('shift.create', shift_payload, revision=w['revision'])['workspace']
+        assert updated['revision'] > w['revision']
+        with pytest.raises(AssertionError, match=r'CONFLICT|revision'):
+            other.command('shift.create', shift_payload, revision=w['revision'])
+        bad_csrf = other.client.post('/api/commands',
+                                     headers={'x-csrf-token': 'invalid', 'idempotency-key': str(uuid.uuid4())},
+                                     json={'kind': 'workspace.create', 'payload': {'name': 'No csrf',
+                                           'starts_on': '2026-10-04', 'ends_on': '2026-10-11',
+                                           'base_publication_id': None}, 'target_id': None, 'expected_revision': None})
+        assert bad_csrf.status_code == 403
+    with Other(browser, live_server, 'staff') as staff:
+        assert len(browser.contexts) == before
+        with pytest.raises(AssertionError, match=r'FORBIDDEN|permit|role'):
+            staff.command('workspace.create', {'name': 'Forbidden', 'starts_on': '2026-10-04',
+                                               'ends_on': '2026-10-11', 'base_publication_id': None})

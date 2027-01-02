@@ -128,7 +128,9 @@ def plan(policies, labels=None, week_start=0, held=()):
     for p in policies:
         # Approved volunteer requests identify the exact line. A new
         # grouped line cannot stand in for the one that was approved.
-        if p['id'] in held or p['definition']['rule'].get('volunteer_required'):
+        # A grouping plan has no date-set snapshot to prove that joining dates preserves each occurrence.
+        if (p['id'] in held or p['definition']['rule'].get('volunteer_required')
+                or p['definition']['rule'].get('window_alignment') == 'date_set_occurrence'):
             continue
         into = pool if _groupable(p, waiting) else joinable if _joinable(p, waiting) else None
         if into is not None:
@@ -839,7 +841,12 @@ def expanded_copies(copies, id_map=None, week_start=0, select=None):
     from .quotas import applicable_policies
     id_map = id_map or {}
     copies = [_canonical_copy(c, copies, id_map) for c in copies if select is None or select(c)]
-    quotas = [c for c in copies if c['definition']['rule']['kind'] == 'block_quota']
+    # Without a rota's date sets, compare occurrence references and validity symbolically.
+    def expand_window(c):
+        rule = c['definition']['rule']
+        return rule['kind'] == 'block_quota' and rule.get('window_alignment') != 'date_set_occurrence'
+
+    quotas = [c for c in copies if expand_window(c)]
     if quotas:
         # Repeating blocks read as the blocks they are.
         lo = min(c['definition']['rule']['starts_on'] for c in quotas)
@@ -851,7 +858,7 @@ def expanded_copies(copies, id_map=None, week_start=0, select=None):
                   or str(c.get('starts_on') or '') < c['definition']['rule']['ends_on']
                   and c['definition']['rule']['starts_on'] < str(c.get('ends_on') or '9999-12-31')]
     spans = {}
-    for c in [c for c in copies if c['definition']['rule']['kind'] != 'block_quota'] + quotas:
+    for c in [c for c in copies if not expand_window(c)] + quotas:
         d = c['definition']
         rule = {k: v for k, v in d['rule'].items() if v is not None}
         if rule.get('required_policy_ids'):
@@ -872,7 +879,7 @@ def expanded_copies(copies, id_map=None, week_start=0, select=None):
         for field, _, values in split:
             atoms = [a + [json.dumps([field, 'any', [v]])] for a in atoms for v in values]
         if rule['kind'] == 'block_quota':
-            when = (rule['starts_on'], rule['ends_on'])  # a block is one check, known by its dates
+            when = (rule['starts_on'], rule.get('ends_on'))  # a block is one check, known by its dates
         else:
             when = (str(c.get('starts_on') or '0000-01-01'), str(c.get('ends_on') or '9999-12-31'))
         for atom in atoms:

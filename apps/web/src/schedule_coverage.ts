@@ -2,7 +2,7 @@
  *  for each day (or week, weekday …). A cell says what is wrong in words as well as colour, and opens its sessions. */
 import {bidi,el,button,nameByShown,withIcon,formatDate,formatTime,hoverCard,plural,popover,LEGEND_ORDER} from './dom.js';
 import {columnSizing} from './table_menu.js';
-import {wbIcon} from './wb_icons.js';
+import {wbIcon} from './icons.js';
 import {ABSENT_WORD,coverageRowsOf,coverageProjection,isWeekend,usualAbsenceWords,waitSays} from './planner_logic.js';
 import {markToday,markWeekend,uncountedNote} from './planner_week.js';
 import {dayCard,dayEntries,dressSessions,markAround,sessionsCard,withMenu} from './schedule_dress.js';

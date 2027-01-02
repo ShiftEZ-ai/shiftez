@@ -121,7 +121,7 @@ import type {YearDays} from './schedule_year.js';
 import {totalsOf,totalName,totalChoices,quotaMeasure,indexQuotas,pageTarget} from './planner_totals.js';
 import {mayDecide} from './independence.js';
 import {type ProfileParts} from './person_profile.js';
-import {CLOSE_AWAY_LABEL,CLOSE_AWAY_PUBLISHED} from './closure_proposal.js';
+import {CLOSE_AWAY_LABEL,CLOSE_AWAY_PUBLISHED,closureNotice} from './closure_proposal.js';
 import {type Target as RuleTarget,type RuleMap,type MapRule} from './planner_rules.js';
 import {nextTryDue,noteRunAnswer,runHandedOver,runSilent,runSilentWords,runWaits,runWaitsWords} from './run_watch.js';
 import {decidesStep,notDecider,notifyReview} from './review_facts.js';
@@ -732,6 +732,13 @@ window.addEventListener('rota-saved',e=>{const {kind,payload,result,replayed}=(e
   if(kind!=='shift.update'||replayed||!payload)return;
   const rota=String(result?.workspace?.id||payload?.workspace_id||'');
   if(rota)confirmSaving(rota,payload,id=>(scheduleCache.drafts.get(rota)?.shifts as Row[]|undefined)?.find(s=>String(s.id)===id));});
+// A confirmed receipt reports the same changes as an immediate reply, including pre-generation reconciliation.
+window.addEventListener('rota-saved',e=>{
+  const {kind,result}=(e as CustomEvent).detail||{};
+  if(!result||kind!=='workspace.reconcile_closures'&&kind!=='job.create')return;
+  const notice=closureNotice(result);
+  if(notice)notify(notice.words,notice.tone);
+});
 // Session saves use the same must-fix total as the Fix list and footer.
 window.addEventListener('rota-saved',e=>{
   const {kind,result}=(e as CustomEvent).detail||{};
@@ -1981,6 +1988,11 @@ let unconfirmedSaid='';
 /** A refused save's words end (its dialog closed, another page, a later save): a save still unconfirmed is said again. */
 const endSaveRefusal=()=>{if(saveUnconfirmed&&ownUnconfirmedNow())return;
   saveError=ownUnconfirmedNow()?unconfirmedSaid:'';saveUnconfirmed=!!saveError;saveErrorIn=null;paintSave();};
+/** A check settles only the unconfirmed message. A later refusal can already be showing over it. */
+function clearUnconfirmedFooter(){
+  unconfirmedSaid='';
+  if(saveUnconfirmed){saveError='';saveUnconfirmed=false;paintSave();}
+}
 /** Asks for the receipts of the saves in doubt (api.ts settleUnconfirmed). One that is stored is announced there as any
  *  save, and the page reads again. True: nothing is in doubt any more, and the footer and the rota steps say so. */
 async function settleDoubts(onlyNew=false){
@@ -1988,14 +2000,15 @@ async function settleDoubts(onlyNew=false){
   if(session!==sessionKey())return false;
   if(unsaved&&!hasUnconfirmedSaving())notify('Your change was not saved. Make it again if you still need it.','warning');
   if(ownUnconfirmedNow())return false;
-  if(saveUnconfirmed){unconfirmedSaid=saveError='';saveUnconfirmed=false;paintSave();}
+  clearUnconfirmedFooter();
   releaseSteps(true);settleRefusal();  // a found save's rota check may still be queued ('rota-saved')
   return true;
 }
 /** Reads the unconfirmed rota(s) fresh from the server from ANY page (Schedule, Fix list, Home…) and clears the
  *  unconfirmed hold ONLY after a successful read; leaves 'checking' intact if a rota check is still queued (#3996). */
 async function checkRotaAfterUnconfirmed(explicitRota?:string){
-  const session=sessionKey(),start=bootAttempt;
+  // A receipt check can itself read the rota. No part of this check answers for a later lost save.
+  const session=sessionKey(),start=bootAttempt,since=unconfirmedMark();
   // A save's own receipt answers first. Reading a rota is for what no receipt has settled.
   if(unconfirmedReceipts()){
     const settled=await settleDoubts();
@@ -2005,8 +2018,6 @@ async function checkRotaAfterUnconfirmed(explicitRota?:string){
   const targets=explicitRota?[explicitRota]:known.length?known:((id)=>id?[id]:[])(checkViewDraft()||workspaceId);
   const checkedRota=explicitRota||checkViewDraft()||workspaceId;
   let unreadable:string|undefined;
-  // The marks each read can answer for: those that stood as it started.
-  let since=unconfirmedMark();const read:[string,number][]=[];
   forgetSchedule();inPlace=false;
   // Start the visible page redraw before the fresh whole-rota reconciliation. A check may still be running, and its
   // current words and hold must remain on screen while the redraw waits for the authoritative read (#4137).
@@ -2014,8 +2025,7 @@ async function checkRotaAfterUnconfirmed(explicitRota?:string){
   try{
     if(targets.length){
       for(const id of targets){
-        since=unconfirmedMark();
-        try{await wholeRota(id,true,true,true);read.push([id,since]);}
+        try{await wholeRota(id,true,true,true);}
         catch(e){
           if(e instanceof ApiError&&(e.status===403||e.status===404||e.code==='NOT_FOUND'))unreadable=id;
           throw e;
@@ -2028,17 +2038,17 @@ async function checkRotaAfterUnconfirmed(explicitRota?:string){
     }
     // Overtaken by a new start it is no reading of the page now shown, which says the save is unconfirmed and offers the check itself.
     if(session!==sessionKey()||start!==bootAttempt)return;
-    if(targets.length)for(const [id,mark] of read)clearUnconfirmedSave(id,mark);
+    if(targets.length)for(const id of targets)clearUnconfirmedSave(id,since);
     else clearUnconfirmedSave(undefined,since);
-    if(!ownUnconfirmedNow(checkedRota)){unconfirmedSaid=saveError='';saveUnconfirmed=false;paintSave();}
+    if(!ownUnconfirmedNow(checkedRota))clearUnconfirmedFooter();
     settleRefusal();
     if(targets.length)await redraw;
     releaseSteps(false,explicitRota);
   }catch(e){
-    if(start!==bootAttempt)return;
+    if(session!==sessionKey()||start!==bootAttempt)return;
     if(unreadable){
       clearUnconfirmedSave(unreadable,since);
-      if(!ownUnconfirmedNow(unreadable)){unconfirmedSaid=saveError='';saveUnconfirmed=false;paintSave();}
+      if(!ownUnconfirmedNow(unreadable))clearUnconfirmedFooter();
       settleRefusal();releaseSteps(false,unreadable);return;
     }
     if(!sessionChanged(e))notify(couldntLoad('the rota',e),'error',undefined,e);

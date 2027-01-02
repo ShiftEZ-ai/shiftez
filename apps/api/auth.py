@@ -12,7 +12,7 @@ from threading import BoundedSemaphore
 from types import SimpleNamespace
 from zoneinfo import ZoneInfo
 from argon2.exceptions import VerificationError, InvalidHashError
-from sqlalchemy import and_, delete, func, inspect, null, or_, select, text, type_coerce, update
+from sqlalchemy import Select, and_, delete, func, inspect, null, or_, select, text, type_coerce, update
 from sqlalchemy.orm import Session as DatabaseSession, aliased
 from .models import (Account, AuditEvent, AuthLoginEvent, DefinitionHistory, Department, Identity, Membership,
                      Organisation, Person, RateLimit, RoleBinding, Session, now)
@@ -255,11 +255,12 @@ def department_roles(db, department_id: str, effective: bool = True, *, day=None
 
 
 def roles_of(db, department_id: str, identity_ids, *, day=None) -> dict[str, frozenset[str]]:
-    """department_roles for named identities only: one indexed read, not the whole department."""
-    ids = list(identity_ids)
-    if not ids:
-        return {}
-    bindings = list(db.scalars(_department_grants(department_id).where(RoleBinding.identity_id.in_(ids))))
+    """Department roles for an iterable of identity IDs or a single-column SELECT of them."""
+    if not isinstance(identity_ids, Select):
+        identity_ids = list(identity_ids)
+        if not identity_ids:
+            return {}
+    bindings = list(db.scalars(_department_grants(department_id).where(RoleBinding.identity_id.in_(identity_ids))))
     return department_roles(db, department_id, day=day, bindings=bindings)
 
 

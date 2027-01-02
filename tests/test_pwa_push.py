@@ -544,6 +544,110 @@ def test_explicit_email_choice_queues_through_existing_transport_without_push(re
         assert '/n/' in message.get_body(preferencelist=('plain',)).get_content() and not db.scalar(select(m.PushDelivery))
 
 
+@pytest.mark.parametrize('h', ['sqlite', pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
+def test_notification_retry_reloads_local_grants_and_latest_preferences(ready, monkeypatch):
+    from .clock_support import freeze_clock
+    from .test_email_delivery import configuration
+
+    h = ready
+    configuration(h)
+    subscribe(h)
+    subscribe(h, endpoint='https://fcm.googleapis.com/other-device', hint='test-device-2')
+    now = freeze_clock(monkeypatch)
+    dept, recipient = h.seed['department_id'], h.seed['identities']['staff']
+    with transaction(h.app.state.engine, write=True) as db:
+        db.get(m.Person, h.seed['people'][0]).work_email = 'recipient@example.org'
+        foreign = m.Organisation(name='Other synthetic organisation')
+        db.add(foreign)
+        db.flush()
+        other = m.Department(name='Other department', organisation_id=foreign.id)
+        db.add(other)
+        db.flush()
+        local_grant = m.uid()
+        for department, grant_id in [(dept, local_grant), (other.id, m.uid())]:
+            db.add(m.RoleBinding(id=grant_id, identity_id=recipient, department_id=department, role='admin',
+                                 starts_on=now.date() - timedelta(days=1)))
+        for department, revision, choice in [(dept, 1, 'off'), (dept, 2, 'on'), (other.id, 3, 'off')]:
+            db.add(m.NotificationPreferenceVersion(department_id=department, identity_id=recipient,
+                actor_id=recipient, revision=revision, reason='Synthetic channel choice',
+                definition={'event_overrides': {'request': {'push': choice, 'email': choice},
+                                                'absence_reported': {'email': choice}}}))
+    parent_id = event(h, 'request', fan_out=False, request_kind='absence_report')
+    queue = email_delivery.queue_notifications
+    attempted = []
+
+    def deliveries(db):
+        pushes = list(db.scalars(select(m.PushDelivery).where(m.PushDelivery.source_outbox_id == parent_id)))
+        mails = list(db.scalars(select(m.EmailDelivery).where(m.EmailDelivery.source_outbox_id == parent_id)))
+        return ([(p.identity_id, p.event_id, p.preference_revision) for p in pushes],
+                [(e.identity_id, db.get(m.Outbox, e.outbox_id).payload['event_id'], e.address) for e in mails])
+
+    def fail_after_queue(db, parent):
+        count = queue(db, parent)
+        if parent.id == parent_id:
+            db.flush()
+            attempted.append(deliveries(db))
+            raise RuntimeError('Synthetic failure after both queues')
+        return count
+
+    with transaction(h.app.state.engine, write=True) as db:
+        with monkeypatch.context() as failure:
+            failure.setattr(email_delivery, 'queue_notifications', fail_after_queue)
+            worker.dispatch_batch(db)
+        assert attempted == [([(recipient, 'absence_reported', 2)] * 2,
+                              [(recipient, 'absence_reported', 'recipient@example.org')])]
+        parent = db.get(m.Outbox, parent_id)
+        assert parent.state == 'retry' and deliveries(db) == ([], [])
+        assert db.scalar(select(m.Notification.id).where(m.Notification.outbox_id == parent_id)) is None
+        db.get(m.RoleBinding, local_grant).revoked = True
+        parent.next_attempt_at = now
+        db.flush()
+        worker.dispatch_batch(db)
+        assert parent.state == 'available_in_app'
+        assert deliveries(db) == ([(recipient, 'request', 2)] * 2, [(recipient, 'request', 'recipient@example.org')])
+        assert pwa.queue_for_event(db, parent) == 0
+        assert email_delivery.queue_notifications(db, parent) == 0
+
+
+@pytest.mark.parametrize('h', ['sqlite', pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
+def test_small_notification_uses_the_outbox_index_among_unrelated_notices(ready):
+    from sqlalchemy import event as sql_event, insert
+    from .test_email_delivery import configuration
+
+    h = ready
+    configuration(h)
+    subscribe(h)
+    parent_id = event(h)
+    queries = []
+
+    def capture(_conn, _cursor, statement, params, _context, _many):
+        if 'IN (SELECT notifications.identity_id' in statement:
+            queries.append((statement, params))
+
+    with transaction(h.app.state.engine, write=True) as db:
+        history = [m.uid() for _ in range(1024)]
+        db.execute(insert(m.Outbox), [dict(id=key, department_id=h.seed['department_id'], event_key=key,
+            kind='availability', state='available_in_app', payload={}) for key in history])
+        db.execute(insert(m.Notification), [dict(outbox_id=key, identity_id=h.seed['identities']['staff'],
+            title='Earlier notice', message='') for key in history])
+        conn = db.connection()
+        conn.exec_driver_sql('ANALYZE notifications')
+        parent = db.get(m.Outbox, parent_id)
+        sql_event.listen(conn, 'before_cursor_execute', capture)
+        try:
+            assert pwa.queue_for_event(db, parent) == 0
+            assert email_delivery.queue_notifications(db, parent) == 0
+        finally:
+            sql_event.remove(conn, 'before_cursor_execute', capture)
+        assert len(queries) == 6
+        postgres = conn.dialect.name == 'postgresql'
+        prefix = 'EXPLAIN ' if postgres else 'EXPLAIN QUERY PLAN '
+        for statement, params in queries:
+            plan = [row[-1] for row in conn.exec_driver_sql(prefix + statement, params)]
+            assert any(('Index Cond' if postgres else 'SEARCH notifications') in line and 'outbox_id' in line
+                       for line in plan), plan
+
+
 def test_a_run_that_could_not_finish_says_what_to_do_by_its_code(h):
     from .test_autoschedule_budget_worker import expire, generation_job
 

@@ -245,10 +245,12 @@ def queue_notifications(db, parent):
     contacts = list(db.execute(select(m.Notification, m.Identity, m.Person, m.Account).join(
         m.Identity, m.Identity.id == m.Notification.identity_id).outerjoin(m.Person, email_messages.linked_person(organisation_id))
         .outerjoin(m.Account, m.Account.identity_id == m.Identity.id).where(m.Notification.outbox_id == parent.id)))
-    prefs = pwa.preference_rows(db, parent.department_id, [identity.id for _, identity, _, _ in contacts])
+    if not contacts:
+        return 0
+    recipient_ids = pwa.notification_identity_ids(parent.id)
+    prefs = pwa.preference_rows(db, parent.department_id, recipient_ids)
     policy = pwa.policy(db, parent.department_id)[0]
-    # Roles for this parent's recipients only, not a department-wide scan for every parent.
-    roles = roles_of(db, parent.department_id, [identity.id for _, identity, _, _ in contacts])
+    roles = roles_of(db, parent.department_id, recipient_ids)
     sender_id = parent.payload.get('actor_id')
     if parent.kind in TIMED_DUTY_UNCONFIRMED and config.default_sender == 'microsoft':
         # Delegated mail still requires the publisher's connected mailbox in this department.

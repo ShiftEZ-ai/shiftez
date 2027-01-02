@@ -278,7 +278,7 @@ export const serverNow=(now=Date.now())=>serverClockOffsetMs===null?now:now+serv
 // The request path also runs without a page (Node checks of api.ts): the event only where a window is.
 function sayHealth(){const now=serverDown?'down':'ok';if(now!==health){health=now;if(typeof window!=='undefined')window.dispatchEvent(new CustomEvent('server-health',{detail:now}));}}
 export const serverHealth=()=>health;
-type RequestOptions=RequestInit & {question?:true;page?:boolean;quiet?:boolean;retryAttempt?:number};
+type RequestOptions=RequestInit & {question?:true;page?:boolean;quiet?:boolean;retryAttempt?:number;needsValidation?:boolean};
 /** The write budget shared by ordinary saves and the counted closure write. */
 export const SAVE_TIMEOUT_MS=150_000;
 type SessionProbe=(binding:SessionBinding|null)=>void;
@@ -333,9 +333,10 @@ function sendRequest<T>(path:string, options:RequestOptions = {}, onSession?:Ses
     .catch(e=>{if(late&&!own?.aborted&&e instanceof ApiError&&e.code==='PAGE_LEFT')throw new ApiError('READ_TIMEOUT',timedOutWords(limit),0);throw e;})
     .finally(()=>{clearTimeout(timer);release();});
 }
+const closureEndpoint=/^\/api\/workspaces\/([^/]+)\/reconcile-closures(?:\?|$)/;
 export function request<T>(path:string, options:RequestOptions = {}):Promise<T> {
   const method=String(options.method||'GET').toUpperCase();
-  const closure=/^\/api\/workspaces\/([^/]+)\/reconcile-closures(?:\?|$)/.exec(path);
+  const closure=closureEndpoint.exec(path);
   if(closure&&!readMethod(method))return countedClosureRequest<T>(path,options,decodeURIComponent(closure[1]));
   return sendRequest<T>(path,options);
 }
@@ -458,7 +459,7 @@ export function hydrateShiftWire<T>(payload:T):T{
   return payload;
 }
 async function sent<T>(path:string, options:RequestOptions, answered:(down:boolean|null,waiting?:boolean)=>void, catalogueAttempt=0,replayed=false,onSession?:SessionProbe):Promise<T> {
-  const {question,page,quiet,retryAttempt=0,...http}=options;
+  const {question,page,quiet,retryAttempt=0,needsValidation,...http}=options;
   const generation=sessionGeneration,failureAtSend=failureEpoch,reading=question||readMethod(http.method),safeRead=readMethod(http.method);
   const binding=path.startsWith('/api/')&&!onSession?sessionBinding:null;
   if((!options.method||options.method==='GET')&&path!=='/api/pulse')readsSent++;
@@ -470,11 +471,13 @@ async function sent<T>(path:string, options:RequestOptions, answered:(down:boole
   if(!readMethod(http.method)){headers.set('X-CSRF-Token',csrf());if(!question)inflight.clear();}
   // Big reads (catalogues, a rota's detail) revalidate with their ETag: unchanged data is not sent again.
   // Kept in memory only, cleared on sign-out; nothing is written to the browser's disk cache.
-  const cached=!options.method&&!onSession&&kept.get(path),epoch=keptEpoch;
+  const cached=!options.method&&!onSession&&forRevalidation(path),epoch=keptEpoch;
   // A kept reply is as old as its question: one asked before a change made elsewhere can arrive after it, however slow.
   const early=options.method||onSession?null:earlyReply(path,options.signal);
+  // A kept reader owns its own scoped invalidation and replacement, including when it took a startup reply.
+  const checkEarly=early&&!startingKept&&path!=='/auth/config',earlyAt=earlyVersion;
   if(!options.method&&!onSession&&!['/api/me','/api/pulse'].includes(path)&&!DRAFT_ONLY.test(path))firstReads?.add(path);
-  const asked=early?.at??Date.now();if(cached){if(cached.tag)headers.set('If-None-Match',cached.tag);kept.delete(path);kept.set(path,cached);}
+  const asked=early?.at??Date.now();if(cached&&cached.tag)headers.set('If-None-Match',cached.tag);
   let response:Response;
   const left=()=>{if(options.signal?.aborted)throw new ApiError('PAGE_LEFT','The page that asked for this was left.',0);};
   try {response=await (early?.reply??fetch(path,{...http,headers,credentials:'same-origin',cache:'no-store'}));}
@@ -499,12 +502,18 @@ async function sent<T>(path:string, options:RequestOptions, answered:(down:boole
     // Sign-in save, reset and Undo bypass sendCommand but also change replies used on other pages.
     if(path==='/api/admin/auth-config'||path==='/api/admin/auth-config/undo')keptEpoch++;
   }}
-  // Only a save's outcome is kept past its session, never its reply.
-  try{requireSession(generation,reading?undefined:response.ok?SAVE_OUTCOME.saved:response.status<500?SAVE_OUTCOME.refused:SAVE_OUTCOME.unknown);left();}
+  // A discarded closure reply cannot pass validClosureResult. Only a refusal is known from its status alone.
+  const discarded=reading?undefined:response.status>=400&&response.status<500?SAVE_OUTCOME.refused:SAVE_OUTCOME.unknown;
+  try{requireSession(generation,!reading&&response.ok&&!needsValidation?SAVE_OUTCOME.saved:discarded);left();}
   catch(e){unread(response);throw e;}
+  if(checkEarly&&earlyAt!==earlyVersion){
+    unread(response);
+    return sent<T>(path,options,answered,catalogueAttempt,replayed,onSession);
+  }
   recordRequest(response.headers.get('X-Correlation-ID'));noteServerTime(response.headers.get('X-Server-Time'),early?.answered||undefined);
   // maintenance: a projection being rebuilt (the rule catalogue after an approval) answers 202 {state:'updating'}: never data.
   if(response.status===202){const text=await response.text().catch(()=>'');let busy:CatalogueUpdating|null=null;
+    requireSession(generation,discarded);left();
     try{const p=JSON.parse(text);if(p?.state==='updating')busy=p;}catch{/* not the envelope: read below as any 202 */}
     // Only ordinary reads wait for a rebuilt projection. Decisions and questions return control to their caller.
     if(busy&&(!reading||question)){answered(false);requireSession(generation);throw new ApiError('RULES_UPDATING',RULES_UPDATING,202,busy);}
@@ -522,8 +531,10 @@ async function sent<T>(path:string, options:RequestOptions, answered:(down:boole
     cached.at=asked;cached.epoch=epoch;return cached.payload as T;
   }
   const text=await response.text().catch(()=>'');let payload:any,parsed=true;
+  requireSession(generation,discarded);left();
   try{payload=hydrateShiftWire(JSON.parse(text));}catch{parsed=false;payload={error:{code:'UNEXPECTED_RESPONSE',message:'The service returned an unexpected response.'}};}
-  requireSession(generation);left();
+  // The body can still be streaming when a change arrives.
+  if(checkEarly&&earlyAt!==earlyVersion)return sent<T>(path,options,answered,catalogueAttempt,replayed,onSession);
   // Busy reads show the server's explanation and Retry without changing the overall connection status.
   const busyRead=response.status===503&&readBusy(payload?.error?.code);
   answered(busyRead?null:[502,503,504].includes(response.status));
@@ -540,7 +551,7 @@ async function sent<T>(path:string, options:RequestOptions, answered:(down:boole
   }
   // maintenance: a command answered 200 with an unreadable body (a proxy's page) did not say what happened: unknown, not success.
   // So with a read: a network's own sign-in page, or a reply cut off on its way, is never the page's data (#4397).
-  const unreadable=!parsed&&response.ok&&(path==='/api/commands'||reading&&response.status!==204);
+  const unreadable=!parsed&&response.ok&&(path==='/api/commands'||closureEndpoint.test(path)||reading&&response.status!==204);
   if(!unreadable&&response.status!==304)came();
   if(!response.ok||unreadable) {
     // A 4xx without a body is a form problem; a 5xx is the server's, not the person's.
@@ -608,14 +619,31 @@ async function sent<T>(path:string, options:RequestOptions, answered:(down:boole
 /* Replies kept for this tab (FE-PERF). Every read's last reply, in memory only (never the disk cache), cleared on
  * sign-out: a big one revalidates with its ETag, and a page opened again shows its kept replies at once (keptReads). */
 type Kept={tag?:string;digest?:number;payload:unknown;size:number;at:number;epoch:number};
-const kept=new Map<string,Kept>();
+type Validator=Omit<Kept,'payload'>&{ref:WeakRef<object>};
+const kept=new Map<string,Kept|Validator>();
+function forRevalidation(path:string):Kept|undefined{
+  const k=kept.get(path);if(!k)return;
+  kept.delete(path);
+  if('ref' in k){
+    // Hold the body through fetch: the page may release it before the 304 arrives.
+    const payload=k.ref.deref();if(!payload)return;
+    kept.set(path,k);
+    return {...k,payload};
+  }
+  kept.set(path,k);return k;
+}
 // Bounded per tab by the contract's WEB_KEPT_READS: the least recently read go first once the kept replies pass
-// max_chars of JSON text or max_paths; a single reply larger than the whole budget is not kept at all.
+// max_chars of JSON text or max_paths. Schedule already owns its windows, so an oversized one can still be
+// revalidated while it is live. Only the validator counts toward max_paths, never a second strong owner.
 let keptChars=0;
 function keep(path:string,entry:Kept){
   const old=kept.get(path);if(old){keptChars-=old.size;kept.delete(path);}
-  if(entry.size>WEB_KEPT_READS.max_chars)return;
-  kept.set(path,entry);keptChars+=entry.size;
+  if(entry.size>WEB_KEPT_READS.max_chars){
+    if(!entry.tag||!path.startsWith('/api/schedule/sessions?')||typeof WeakRef!=='function'
+      ||!entry.payload||typeof entry.payload!=='object')return;
+    const {payload,...meta}=entry;
+    kept.set(path,{...meta,ref:new WeakRef(payload),size:0});
+  }else{kept.set(path,entry);keptChars+=entry.size;}
   for(const [p,k] of kept){if(keptChars<=WEB_KEPT_READS.max_chars&&kept.size<=WEB_KEPT_READS.max_paths)break;kept.delete(p);keptChars-=k.size;}
 }
 /** FNV-1a over the reply's text: tells an unchanged reply without an ETag from a changed one. */
@@ -639,7 +667,7 @@ export function keptReads<T>(open:()=>Promise<T>,after:(error?:unknown)=>void):P
 }
 function keptReply<T>(path:string):Promise<T>|null{
   const batch=keptBatch,k=batch&&kept.get(path);
-  if(!batch||!k||k.epoch!==keptEpoch)return null;
+  if(!batch||!k||'ref' in k||k.epoch!==keptEpoch)return null;
   if(Date.now()-k.at>=WEB_KEPT_READS.fresh_ms&&!batch.paths.has(path)){batch.paths.add(path);
     // An app read: leaving the page does not abort it, so the kept reply is brought up to date either way.
     batch.checks.push(read<T>(path,'app').then(r=>{if(r!==k.payload)batch.changed=true;},e=>{if(!sessionChanged(e)&&!notReadable(batch.error))batch.error=e;}));}  // a refusal is said whatever else fails
@@ -752,19 +780,53 @@ function storePending(){try{store(sessionStorage,PENDING_STORE,pending.size?JSON
  *  that is one question, with one answer for both. */
 type Receipt<T>={status:string;result:T}|null|undefined;
 const receiptReads=new Map<string,Promise<Receipt<unknown>>>();
-const committedReceipt=<T>(key:string)=>{
-  let read=receiptReads.get(key);
+const committedReceipt=<T>(key:string,quiet=false)=>{
+  const save=unconfirmedKeys.get(key),generation=sessionGeneration;
+  if(save)save.probed=generation;
+  const id=generation+':'+(save?.mark??0)+':'+key;
+  let read=receiptReads.get(id);
   if(!read){
-    read=request<{status:string;result:unknown}>('/api/commands/'+encodeURIComponent(key),{method:'GET',cache:'no-store'})
-      .then(r=>r?.status==='committed'?r:null,e=>{if(sessionChanged(e))throw e;return e instanceof ApiError&&e.code==='RECEIPT_NOT_FOUND'?null:undefined;})
-      .finally(()=>receiptReads.delete(key));
-    receiptReads.set(key,read);
+    read=(async()=>{
+      const closure=save?.closure,options={method:'GET',cache:'no-store',quiet} as const;
+      let receipt:Receipt<unknown>,canRefuse=false;
+      try{
+        // Share the whole pair. Only a fresh revision read BEFORE the receipt can fence out a late closure.
+        let revision:number|undefined;
+        if(closure){
+          const {workspace}=await request<RotaMeta>(rotaPath(closure.rota,'compact'),options);
+          requireSession(generation);
+          if(unconfirmedKeys.get(key)!==save)return;
+          if(workspace?.id===closure.rota&&Number.isSafeInteger(workspace.revision)&&workspace.revision>=0)
+            revision=workspace.revision;
+        }
+        if(!closure||revision!==undefined){
+          // An early GET cannot age into a refusal while its answer is in flight. A newer revision
+          // already rules out a late commit against the old one, but an older read proves nothing.
+          const expected=closure?.revision,expired=!!save&&Date.now()-save.sentAt>=SAVE_TIMEOUT_MS;
+          canRefuse=expected===undefined||revision===expected?expired:revision!==undefined&&revision>expected;
+          const r=await request<{status:string;result:unknown}>('/api/commands/'+encodeURIComponent(key),options);
+          if(r?.status==='committed'&&(!closure||revision!==undefined&&validClosureResult(r.result,closure)
+            &&revision>=r.result.workspace.revision))receipt=r;
+        }
+      }catch(e){
+        if(sessionChanged(e))throw e;
+        if(e instanceof ApiError&&e.status===404&&e.code==='RECEIPT_NOT_FOUND'&&(!closure||canRefuse))receipt=null;
+      }finally{receiptReads.delete(id);}
+      requireSession(generation);
+      // A form sharing this GET must not confirm a newer sending under the same key either.
+      if(unconfirmedKeys.get(key)!==save)return;
+      if(save)answerReceipt(key,save,canRefuse,receipt);
+      return receipt;
+    })();
+    receiptReads.set(id,read);
   }
   return read as Promise<Receipt<T>>;
 };
 /** The operation key of a command whose outcome stayed unknown (no answer, or a server fault): the key is kept, so the
- *  same command sent again is the same operation, and its receipt says whether this exact command committed. */
-const unconfirmedErrors=new WeakMap<object,{key:string;kind:string;confirm:(result:unknown)=>void}>();
+ *  same command sent again is the same operation, and its receipt says whether this exact command committed.
+ *  After sign-out retain only the fact of dispatch, never a receipt key or callback from that account. */
+let unconfirmedErrors=new WeakMap<object,{key:string;kind:string;confirm:(result:unknown)=>void}>();
+const dispatchedBeforeReset=new WeakSet<ApiError>();
 /** This exact command's committed receipt after an unknown outcome (`e` as sendCommand threw it): null when the
  *  server says it never committed, undefined when that cannot be known (no kept key, or the receipt is unreadable).
  *  Another person's or another tab's command with the same target is never this receipt. */
@@ -785,15 +847,16 @@ export const foundMeanwhile=(e:unknown)=>{const key=e&&typeof e==='object'?uncon
 /** Whether that very save went through after all, from its own receipt; the page then learns of it as of any save. False
  *  is no proof that it did not: there may be no receipt yet, or it cannot be read now. */
 export const savedAfterAll=(e:unknown):Promise<boolean>=>foundMeanwhile(e)?Promise.resolve(true):openQuestion(async()=>{
+  const generation=sessionGeneration;
   let timer=0;
   const late=new Promise<undefined>(done=>{timer=window.setTimeout(()=>done(undefined),RECEIPT_WAIT_MS);});
   const receipt=await Promise.race([committedCommand<unknown>(e).catch(()=>undefined),late]).finally(()=>clearTimeout(timer));
-  if(!receipt)return false;
+  if(!receipt||generation!==sessionGeneration)return false;
   if(!foundMeanwhile(e))unconfirmedErrors.get(e as object)!.confirm(receipt.result);  // else the page has announced it
   return true;
 });
 /** A save dropped with the session it was asked for in, before it was sent: nothing of it reached the server. */
-export const neverSent=(e:unknown)=>e instanceof ApiError&&e.code==='SESSION_CHANGED'&&!unconfirmedErrors.has(e);
+export const neverSent=(e:unknown)=>e instanceof ApiError&&e.code==='SESSION_CHANGED'&&!dispatchedBeforeReset.has(e);
 /** What a press says that sent nothing because of an earlier save from the same form. */
 export const SAVED_AFTER_ALL='Your earlier save went through after all, so nothing was saved again.';
 export const SAVED_WITHOUT_EDITS=SAVED_AFTER_ALL+' What you changed since is not in it. Close this and open it again if you still need that.';
@@ -861,7 +924,7 @@ const commandRotas=(kind:string,payload:Record<string,unknown>,target_id?:string
 };
 let ownInFlight=0;
 /** Global set of queued, in-flight, or retrying own saves that block Submit/Approve/Publish/Merge. */
-const pendingSaves=new Map<symbol,{kind:string;rotas:string[];generation:number;way?:WayOut}>();
+const pendingSaves=new Map<symbol,{kind:string;rotas:string[];generation:number;way?:WayOut;closure?:boolean}>();
 /** Unconfirmed own saves: per rota when known, or UNCONFIRMED_ALL ('*') when the rota ID was unknown; each with the
  *  number of its newest mark. */
 const ownUnconfirmedRotas=new Map<string,number>();
@@ -872,7 +935,24 @@ export const unconfirmedMark=()=>unconfirmedMarks;
 const unconfirmedWildcardRead=new Set<string>();
 /** Idempotency keys of saves that became unconfirmed, so confirming that exact save (same key / receipt) clears it.
  *  `sentAt`: when it was last sent; `confirm`: tells the page of it, as of any save, with its receipt's result. */
-type UnconfirmedKey={rotas:string[];mark:number;sentAt:number;confirm:(result:unknown)=>void};
+type ClosureCheck={rota:string;revision?:number;policy:boolean};
+/** A manual cancellation always advances the draft once. Policy reconciliation may find nothing to change.
+ *  The direct answer and a recovered receipt must both describe that same operation. */
+function validClosureResult(value:unknown,check:ClosureCheck):value is {workspace:Row}{
+  const result=value as {workspace?:Row;applied_count?:number;closed_shift_ids?:unknown;
+    reopened_shift_ids?:unknown;closure_review_shift_ids?:unknown};
+  const workspace=result?.workspace;
+  if(!workspace||'error' in result||workspace.id!==check.rota||!Number.isSafeInteger(workspace.revision)||workspace.revision<0)return false;
+  let changed=true;
+  if(check.policy){
+    const {closed_shift_ids:closed,reopened_shift_ids:reopened=[],closure_review_shift_ids:review=[]}=result;
+    const ids=(v:unknown):v is string[]=>Array.isArray(v)&&v.every(id=>typeof id==='string'&&id.length>0);
+    if(!ids(closed)||!ids(reopened)||!ids(review)||result.applied_count!==closed.length+reopened.length)return false;
+    changed=result.applied_count>0;
+  }
+  return check.revision===undefined||workspace.revision===check.revision+Number(changed);
+}
+type UnconfirmedKey={rotas:string[];mark:number;probed?:number;sentAt:number;confirm:(result:unknown)=>void;closure?:ClosureCheck};
 const unconfirmedKeys=new Map<string,UnconfirmedKey>();
 /** The exact save under this key is in doubt no more. A newer mark on its rotas stands. Was the newest its own, the rota
  *  goes back to that of the newest save still in doubt: left at this one's, no later answer could ever end it. */
@@ -885,25 +965,46 @@ function endDoubt(key:string){
   }
 }
 /** Whether a save in doubt can be asked about by its own receipt (settleUnconfirmed). */
-export const unconfirmedReceipts=()=>unconfirmedKeys.size>0;
-let settling:Promise<{saved:number;unsaved:number}>|null=null;
+export const unconfirmedReceipts=(onlyNew=false)=>onlyNew
+  ?[...unconfirmedKeys.values()].some(save=>save.probed!==sessionGeneration):unconfirmedKeys.size>0;
+type ReceiptCounts={saved:number;unsaved:number};
+let settling:{generation:number;questions:Map<UnconfirmedKey,string>;found:ReceiptCounts;done:Promise<ReceiptCounts>}|null=null;
+/** A form can finish a queued question before the page reaches it. Consume each answer once, even a failure:
+ *  a later recovery must be able to ask again while other questions are still open. */
+function answerReceipt(key:string,save:UnconfirmedKey,canRefuse:boolean,receipt:Receipt<unknown>){
+  if(settling?.generation!==sessionGeneration||!settling.questions.delete(save))return;
+  const {found}=settling;
+  if(receipt){foundKeys.add(key);save.confirm(receipt.result);found.saved++;}
+  // A missing receipt speaks only for the instant we asked. The same command still keeps its operation key.
+  else if(receipt===null&&canRefuse){refusedKeys.add(key);endDoubt(key);found.unsaved++;}
+}
 /** Asks the server for the receipt of every save still in doubt, by its key, and sends nothing. One that names no rota (a
  *  rule proposal) holds every rota, and no reading of a rota can answer for it. A receipt settles it as saved. No receipt
  *  settles it as not saved once the server can no longer be at work on its last sending; until then, and while the
  *  receipt cannot be read, it stays in doubt. */
-export const settleUnconfirmed=()=>settling??=openQuestion(async()=>{
-  const generation=sessionGeneration,found={saved:0,unsaved:0};
-  for(const [key,{mark}] of [...unconfirmedKeys]){
-    const receipt=await committedReceipt<unknown>(key).catch(()=>undefined);
-    if(generation!==sessionGeneration)break;
-    const save=unconfirmedKeys.get(key);
-    if(!save||save.mark!==mark||receipt===undefined)continue;  // settled, or sent again, meanwhile
-    if(receipt){foundKeys.add(key);save.confirm(receipt.result);found.saved++;}
-    // The key itself is kept: the same command pressed again is still the same operation.
-    else if(Date.now()-save.sentAt>=SAVE_TIMEOUT_MS){refusedKeys.add(key);endDoubt(key);found.unsaved++;}
-  }
-  return found;
-}).finally(()=>{settling=null;});
+export function settleUnconfirmed(onlyNew=false){
+  const generation=sessionGeneration,batch=settling?.generation===generation?settling:null;
+  // The live iterator visits additions while a GET is pending. Each mark has its own save object.
+  const questions=batch?.questions??new Map<UnconfirmedKey,string>();
+  for(const [key,save] of unconfirmedKeys)if(!onlyNew||save.probed!==generation)questions.set(save,key);
+  if(batch)return batch.done;
+  const found={saved:0,unsaved:0};
+  if(!questions.size)return Promise.resolve(found);
+  const done=openQuestion(async()=>{
+    try{
+      for(const [save,key] of questions){
+        if(generation!==sessionGeneration)break;
+        if(unconfirmedKeys.get(key)!==save)continue;
+        // A failed receipt alone is no site-wide maintenance notice.
+        try{await committedReceipt<unknown>(key,true);}
+        catch(e){if(sessionChanged(e))break;throw e;}
+      }
+      return found;
+    }finally{if(settling?.questions===questions)settling=null;}
+  });
+  settling={generation,questions,found,done};
+  return done;
+}
 const otherPending=(exclude?:symbol|null)=>pendingSaves.size>(exclude&&pendingSaves.has(exclude)?1:0);
 /** The person's own saves on their way (queued, in flight, or retrying). */
 export const ownSavingNow=()=>ownInFlight>0||pendingSaves.size>0;
@@ -951,6 +1052,12 @@ export const clearUnconfirmedSave=(rotaId?:string,since=unconfirmedMarks)=>{
   }
   // A global '*' receipt may cover several rotas. Reading one named rota cannot prove it is reconciled.
   for(const [k,save] of unconfirmedKeys)if(save.mark<=since){
+    // A rota alone cannot identify this operation. Only its paired check can release a closure.
+    if(save.closure){
+      const id=save.closure.rota;
+      ownUnconfirmedRotas.set(id,Math.max(ownUnconfirmedRotas.get(id)??0,save.mark));
+      continue;
+    }
     const left=rotaId?save.rotas.filter(r=>r!==rotaId):[];
     if(left.length)save.rotas=left;else unconfirmedKeys.delete(k);
   }
@@ -997,38 +1104,25 @@ export function beginSaveHold(kind:string,rotas:string[],way?:WayOut):SaveHold{
   release.unconfirm=()=>{if(!pendingSaves.has(token))return;endedUnsaved();markUnconfirmed(rotas);window.dispatchEvent(new CustomEvent('rota-save-failed',{detail:{...detail,code:'SAVE_UNCONFIRMED',message:UNCONFIRMED_CHANGE_MESSAGE}}));release();};
   return release;
 }
-function markUnconfirmed(rotas:string[],save?:Pick<UnconfirmedKey,'sentAt'|'confirm'>&{key:string}){
+function markUnconfirmed(rotas:string[],save?:Pick<UnconfirmedKey,'sentAt'|'confirm'|'closure'>&{key:string}){
   const targets=rotas.length?rotas:[UNCONFIRMED_ALL];
   if(targets.includes(UNCONFIRMED_ALL))unconfirmedWildcardRead.clear();
   const mark=++unconfirmedMarks;
   for(const r of targets)ownUnconfirmedRotas.set(r,mark);
-  if(save)unconfirmedKeys.set(save.key,{rotas:targets,mark,sentAt:save.sentAt,confirm:save.confirm});
+  if(save)unconfirmedKeys.set(save.key,{rotas:targets,mark,sentAt:save.sentAt,confirm:save.confirm,closure:save.closure});
 }
-/** Count the one rota-writing workspace endpoint that is intentionally outside /api/commands. */
+/** The REST shortcut runs the same audited command. Keep its URL and the caller's cancellation
+ *  signal, but share the command's operation key, save holds and receipt handling. */
+type ClosureRequest={path:string;options:RequestOptions};
 function countedClosureRequest<T>(path:string,options:RequestOptions,rota:string):Promise<T>{
-  const generation=sessionGeneration,token=Symbol('reconcile-closures'),rotas=[rota],key=crypto.randomUUID();
-  pendingSaves.set(token,{kind:'reconcile-closures',rotas,generation});
-  inFlight++;ownInFlight++;keptEpoch++;sentSaves.add(token);
-  const detail={kind:'reconcile-closures',payload:{workspace_id:rota},target_id:rota,rotas};
-  window.dispatchEvent(new CustomEvent('rota-save-pending',{detail}));
-  window.dispatchEvent(new CustomEvent('rota-saving',{detail}));
-  const finish=()=>{if(!pendingSaves.delete(token))return;inFlight=Math.max(0,inFlight-1);ownInFlight=Math.max(0,ownInFlight-1);window.dispatchEvent(new CustomEvent('rota-save-settled',{detail}));};
-  const stop=new AbortController();let timedOut=false;
-  const timer=setTimeout(()=>{timedOut=true;stop.abort();},SAVE_TIMEOUT_MS);
-  const release=endsWith(options.signal,stop);
-  // The server refuses a write without a key; the live update of this one names it (ownChange), as a command's does.
-  const headers=new Headers(options.headers);headers.set('Idempotency-Key',key);
-  return sendRequest<T>(path,{...options,headers,signal:stop.signal}).then(result=>{sentSaves.delete(token);ownKey(key);finish();return announceSave(detail.kind,detail.payload,result,false,rota,key);},error=>{
-    endedUnsaved(key);sentSaves.delete(token);
-    // Signed out meanwhile: this save belongs to nobody here now, so nothing is marked or said.
-    if(!pendingSaves.has(token)){saveOutlived(error);throw error;}
-    const cause=timedOut?new ApiError('NETWORK_UNCERTAIN',LOST_MESSAGE,0):error;
-    // Signed in again meanwhile: the reply is discarded whatever it was, so its outcome is unknown too (as sendCommand's).
-    const unknown=generation!==sessionGeneration||unknownOutcome(cause);if(unknown)markUnconfirmed(rotas);
-    finish();window.dispatchEvent(new CustomEvent('rota-save-failed',{detail:{...detail,code:unknown?'SAVE_UNCONFIRMED':(cause as ApiError)?.code,message:unknown?UNCONFIRMED_CHANGE_MESSAGE:(cause as Error)?.message}}));
-    throw unknown?new ApiError('SAVE_UNCONFIRMED',UNCONFIRMED_MESSAGE,0):cause;
-  }).finally(()=>{clearTimeout(timer);release();});
+  const params=new URLSearchParams(path.split('?')[1]),revision=params.get('expected_revision');
+  params.delete('expected_revision');
+  const payload={...Object.fromEntries(params),workspace_id:rota},kind='workspace.reconcile_closures';
+  return countedSave(kind,payload,rota,token=>sendCommand<T>(kind,payload,rota,revision===null?undefined:Number(revision),
+    undefined,undefined,token,{path,options}));
 }
+const closesSessions=(kind:string,payload:Record<string,unknown>)=>kind==='workspace.reconcile_closures'
+  ||kind==='shift.action'&&payload.action==='cancel';
 type SessionPendingSettlement={pending:boolean;converted:boolean};
 function settlePendingOnSessionChange(convertToUnconfirmed:boolean):SessionPendingSettlement{
   const pending=pendingSaves.size>0;
@@ -1117,7 +1211,18 @@ async function writeDraft<T>(writes:DraftWrites,id:string,kind:string,payload:Re
 function countedSave<T>(kind:string,payload:Record<string,unknown>,target_id:string|undefined,run:(token:symbol|null)=>Promise<T>):Promise<T>{
   if(!isStepBlockingSave(kind,payload))return run(null);
   const token=Symbol(kind),rotas=commandRotas(kind,payload,target_id),detail={kind,payload,target_id,rotas};
-  pendingSaves.set(token,{kind,rotas,generation:sessionGeneration});
+  const closure=closesSessions(kind,payload);
+  if(closure){
+    if([...pendingSaves.values()].some(p=>p.closure&&p.rotas.some(id=>rotas.includes(id))))
+      return Promise.reject(new ApiError('SAVE_IN_PROGRESS','Wait until your change finishes saving.',0));
+    if(rotas.some(id=>ownUnconfirmedNow(id))){
+      // A check already under way cannot answer a later press. Keep the original key and send time.
+      if(settling)for(const [key,save] of unconfirmedKeys)if(save.closure&&rotas.includes(save.closure.rota))
+        markUnconfirmed(save.rotas,{...save,key});
+      return Promise.reject(new ApiError('SAVE_UNCONFIRMED',UNCONFIRMED_MESSAGE,0));
+    }
+  }
+  pendingSaves.set(token,{kind,rotas,generation:sessionGeneration,closure});
   if(typeof window!=='undefined')window.dispatchEvent(new CustomEvent('rota-save-pending',{detail}));
   return run(token).catch(e=>{
     // Still counted here: it ended without being sent. Its caller has the reason; the page says it if that has closed (app.ts tellSaves).
@@ -1155,7 +1260,7 @@ export function command<T=any>(kind:string,payload:Record<string,unknown>={},tar
     });
   });
 }
-async function sendCommand<T>(kind:string,payload:Record<string,unknown>,target_id?:string,expected_revision?:number,expected_fingerprint?:string,current?:()=>boolean,token?:symbol|null):Promise<T> {
+async function sendCommand<T>(kind:string,payload:Record<string,unknown>,target_id?:string,expected_revision?:number,expected_fingerprint?:string,current?:()=>boolean,token?:symbol|null,endpoint?:ClosureRequest):Promise<T> {
   const generation=sessionGeneration,sender=signedInAs;
   // Re-check send boundary right before dispatch (in case state moved before entering sendCommand).
   if(STEP_DECISIONS.has(kind)){
@@ -1165,20 +1270,33 @@ async function sendCommand<T>(kind:string,payload:Record<string,unknown>,target_
   // Declined: nothing is sent, and the empty message tells forms and reportError there is nothing to say (PAGE_LEFT).
   if(draftGuard&&DRAFT_EDITS.has(kind)&&!String(payload.reason||'').startsWith('Undo')&&!await draftGuard(kind,payload,target_id))throw new ApiError('PAGE_LEFT','',0);
   const value:Command={kind,payload,target_id,expected_revision,expected_fingerprint};
-  const body=JSON.stringify(value),id=await bodyId(body);
+  const body=JSON.stringify(value);
+  // URL parameter order and the REST shortcut must not give the same operation a new key.
+  const id=await bodyId(kind==='workspace.reconcile_closures'
+    ?JSON.stringify({...value,payload:Object.fromEntries(Object.entries(payload).sort(([a],[b])=>a.localeCompare(b)))}):body);
+  const closure=closesSessions(kind,payload)?{rota:String(payload.workspace_id??target_id),revision:expected_revision,
+    policy:kind==='workspace.reconcile_closures'}:undefined;
   requireSession(generation);
   if(current&&!current())throw new ApiError('PAGE_LEFT','The draft changed. Check the details and save again.',0);
   // A key still kept: an earlier press of this very change has no answer yet, or none that settled it.
   const unsettled=pending.has(id),key=pending.get(id)||crypto.randomUUID();
+  if(closure&&foundKeys.has(key)){
+    // A panel left open on the old revision is asking for the change already announced by its receipt.
+    const receipt=await committedReceipt<T>(key);
+    requireSession(generation);
+    if(receipt&&validClosureResult(receipt.result,closure))return receipt.result;
+    throw new ApiError('ALREADY_SAVED',SAVED_AFTER_ALL,0);
+  }
   pending.set(id,key);storePending();const release=()=>{if(pending.get(id)===key){pending.delete(id);storePending();}};
   const own=!automatic(kind,payload),blocks=isStepBlockingSave(kind,payload),rotas=commandRotas(kind,payload,target_id);
   const unconfirmed=()=>new UnconfirmedSave(kind,current=>openQuestion(async()=>{
     const allowed=()=>generation===sessionGeneration&&pending.get(id)===key&&current();
-    if(!allowed())return;
+    if(!allowed()||closure&&!unconfirmedKeys.has(key))return;
     const receipt=await committedReceipt<Row>(key);
     const workspace=receipt?.result?.workspace;
     if(!allowed()||!receipt||!workspace||workspace.id!==payload.workspace_id
       ||expected_revision===undefined||workspace.revision!==expected_revision+1)return;
+    if(foundKeys.has(key))return receipt.result;  // the page already announced this shared answer
     release();
     rememberUndo(kind,payload,receipt.result);
     return announceSave(kind,payload,receipt.result,true,target_id,key);
@@ -1186,11 +1304,14 @@ async function sendCommand<T>(kind:string,payload:Record<string,unknown>,target_
   /** Found stored by its receipt after it ended in doubt: the page learns of it as of any save. */
   const confirm=(reply:unknown,spent=true)=>{
     const saved=kind==='bulk.apply'?bulkSessionOutcomes(reply as T,payload,false):reply;
-    if(spent)release();rememberUndo(kind,payload,saved);announceSave(kind,payload,saved,true,target_id,key);
+    if(closure)ownKey(key);
+    if(spent)release();if(!endpoint)rememberUndo(kind,payload,saved);announceSave(kind,payload,saved,true,target_id,key);
   };
   // Bound to a revision that has moved on, the same command can only be this save again: it keeps its key, and the server
   // answers it with the receipt. Any other may be meant once more, so its key is spent (foundMeanwhile tells its open form).
-  const found=(reply:unknown)=>confirm(reply,expected_revision===undefined);
+  // Eligibility can change without a draft edit. A confirmed no-op must not answer the next Apply.
+  const found=(reply:unknown)=>confirm(reply,expected_revision===undefined
+    ||!!closure?.policy&&(reply as {applied_count:number}).applied_count===0);
   let sentAt=0;
   inFlight++;
   // The person's save may change what any page shows: no reply kept from before it is shown as current (keptReads).
@@ -1198,17 +1319,24 @@ async function sendCommand<T>(kind:string,payload:Record<string,unknown>,target_
   window.dispatchEvent(new CustomEvent('rota-saving',{detail:{kind,payload,target_id,rotas}}));
   let result!:T,checking=false,replayed=false;
   try {
+    // A reload may have kept a key without the in-memory hold. Re-establish it before any POST.
+    if(closure&&unsettled&&!refusedKeys.has(key)&&!standingEnds.has(key)){sentAt=Date.now();throw unconfirmed();}
     let deadline=0;  // set when the first try ends unknown: the end of the confirmation window
     for(let attempt=0;;attempt++){
       // The top bar is for the person's own saves (loading.ts track); the app's automatic commands stay silent.
       const limit=attempt?Math.min(REPLAY_TIMEOUT_MS,Math.max(0,deadline-Date.now())):COMMAND_TIMEOUT_MS;
       const stop=new AbortController(),timer=setTimeout(()=>stop.abort(),limit);
       sentAt=Date.now();const doubt=unconfirmedKeys.get(key);if(doubt)doubt.sentAt=sentAt;refusedKeys.delete(key);
-      const sent=request<T>('/api/commands',{method:'POST',body,headers:{'Idempotency-Key':key},signal:stop.signal});
-      try{result=await (own?track(sent):sent);break;}
+      const releaseSignal=endsWith(endpoint?.options.signal,stop);
+      const headers=new Headers(endpoint?.options.headers);headers.set('Idempotency-Key',key);
+      const sent=sendRequest<T>(endpoint?.path??'/api/commands',{...(endpoint?.options??{method:'POST',body}),headers,signal:stop.signal,
+        needsValidation:!!closure});
+      try{result=await (own&&!endpoint?track(sent):sent);break;}
       // Abandoned at the timeout (sent() says PAGE_LEFT for an aborted request): as unknown as no answer at all.
       // Once one answer for this key was unknown, being turned away cannot say "not saved" either: asked again.
-      catch(e){const unsure=checking||unsettled;if(!stop.signal.aborted&&!unknownOutcome(e)&&!(unsure&&turnedAway(e))){
+      catch(e){
+        if(closure&&generation===sessionGeneration&&(stop.signal.aborted||mayBeSaved(e)))throw unconfirmed();
+        const unsure=checking||unsettled&&!closure;if(!stop.signal.aborted&&!unknownOutcome(e)&&!(unsure&&turnedAway(e))){
           // D-139: a replay refused (STALE_REVISION: the rota moved on) may be refused BECAUSE the first try committed
           // after this replay was admitted. The receipt (GET /api/commands/{key}) is the answer: committed is saved.
           // Without a receipt a conflict is final: the rota's version has moved on, so an earlier sending with the same old
@@ -1224,16 +1352,18 @@ async function sendCommand<T>(kind:string,payload:Record<string,unknown>,target_
         const wait=CONFIRM_DELAYS[Math.min(attempt,CONFIRM_DELAYS.length-1)];
         if(Date.now()+wait>=deadline)throw unconfirmed();
         await untilReconnected(wait);requireSession(generation);}  // never sent as another account
-      finally{clearTimeout(timer);}
+      finally{clearTimeout(timer);releaseSignal();}
     }
+    requireSession(generation);
+    if(closure&&!validClosureResult(result,closure))throw unconfirmed();
     if(kind==='bulk.apply')result=bulkSessionOutcomes(result,payload,false);
-    if(checking){checking=false;if(own&&generation===sessionGeneration)confirming--;replayed=true;}release();rememberUndo(kind,payload,result);}
+    if(checking){checking=false;if(own&&generation===sessionGeneration)confirming--;replayed=true;}release();if(!endpoint)rememberUndo(kind,payload,result);}
   catch(caught) {if(own)endedUnsaved(key);sentSaves.delete(wire);ownKeys.delete(key);  // a held pulse must be read if no reply could update the page
     if(changesPages(kind))keptEpoch++;  // an unknown outcome may have committed
-    if(!automatic(kind,payload)&&(checking||unknownOutcome(caught)))clearKeptEntries();
+    if(!automatic(kind,payload)&&(checking||caught instanceof UnconfirmedSave||unknownOutcome(caught)))clearKeptEntries();
     const sameSession=generation===sessionGeneration;
     // Mark unconfirmed BEFORE removing token / decrementing ownInFlight / firing rota-save-settled so Submit never unlocks.
-    if(blocks&&sameSession&&(caught instanceof UnconfirmedSave||(caught as ApiError)?.code==='SAVE_UNCONFIRMED'))markUnconfirmed(rotas,{key,sentAt,confirm:found});
+    if(blocks&&sameSession&&(caught instanceof UnconfirmedSave||(caught as ApiError)?.code==='SAVE_UNCONFIRMED'))markUnconfirmed(rotas,{key,sentAt,confirm:found,closure});
     if(mayBeSaved(caught))noteMaybeSaved(sender,kind,payload,rotas,expected_revision);
     if(sameSession){
       if(checking&&own)confirming--;
@@ -1243,22 +1373,30 @@ async function sendCommand<T>(kind:string,payload:Record<string,unknown>,target_
       window.dispatchEvent(new CustomEvent('rota-save-settled',{detail:{kind,payload,target_id,rotas}}));
     }else{
       // A re-authentication changes the request generation, but the old request still owns its hold until it ends.
-      // Do not unlock Submit while that request is on the wire. Once it ends, its outcome is unconfirmed and can be
-      // reconciled by reading the rota under the new session. Sign-out has already removed the token, so it must not
-      // resurrect an old account's hold.
+      // A sign-out discarded the key and token. Only the outcome can outlive it, never the payload
+      // or a change to the next account's counters. Renewal keeps the original receipt check intact.
       const retained=!!token&&pendingSaves.has(token);
-      if(retained&&blocks)markUnconfirmed(rotas,{key,sentAt,confirm:found});
+      if(caught instanceof ApiError)dispatchedBeforeReset.add(caught);
+      if(!retained&&pending.get(id)!==key){
+        if(own)saveOutlived(caught);
+        throw caught;
+      }
+      if(retained&&blocks){
+        markUnconfirmed(rotas,{key,sentAt,confirm:found,closure});
+        if(closure)window.dispatchEvent(new CustomEvent('rota-save-failed',{detail:{kind,payload,target_id,rotas,code:'SAVE_UNCONFIRMED',message:UNCONFIRMED_CHANGE_MESSAGE}}));
+      }
       inFlight=Math.max(0,inFlight-1);
       if(own)ownInFlight=Math.max(0,ownInFlight-1);
       if(token)pendingSaves.delete(token);
       if(typeof window!=='undefined')window.dispatchEvent(new CustomEvent('rota-save-settled',{detail:{kind,payload,target_id,rotas}}));
       if(own)saveOutlived(caught);
+      if(closure)throw new ApiError('SAVE_UNCONFIRMED',UNCONFIRMED_MESSAGE,0);
     }
     let e=sessionRefusal(caught,kind,payload,false,!!current);
     // A real refusal releases the key; an unconfirmed outcome (or a server fault) keeps it for the same command again. So a
     // key still kept, in the tab's storage too, always means doubt: a definite "not saved" keeps none, whatever its status,
     // unless an earlier sending of the command is in doubt.
-    if(e instanceof ApiError&&e.status>0&&(e.status<500||!checking&&!unsettled&&definiteRefusal(e.code)))release();
+    if(e instanceof ApiError&&e.status>0&&(e.status<500||!checking&&(!unsettled||closure)&&definiteRefusal(e.code)))release();
     else if(e&&typeof e==='object')unconfirmedErrors.set(e,{key,kind,confirm});
     // SW3-B-03b/21: a rota decision refused because the rota moved on (returned, reopened, approved elsewhere) reads the
     // rota again, so the refusal can say what it is now and the page can show it (details.current; dom.ts settledWords).
@@ -1764,6 +1902,7 @@ export function readPageAhead(paths:string[]){
   for(const path of paths){const ahead=background(path);ahead.catch(()=>{/* said by the card that takes it */});pageAhead.set(path,{read:ahead,epoch:keptEpoch});}
 }
 function read<T>(path:string,scope:'page'|'app',quiet=false,fresh=false):Promise<T>{
+  if(startingKept)(startingKept.paths??=new Set()).add(path);
   const ahead=scope==='page'?pageAhead.get(path):undefined;
   if(ahead){pageAhead.delete(path);if(ahead.epoch===keptEpoch)return ahead.read as Promise<T>;}
   // A kept reply (keptReads) answers at once: no wait for the person, so never part of the opening's top bar.
@@ -1886,6 +2025,10 @@ export async function awaitJob<J extends {id:string;[k:string]:any}>(job:J,{ever
         const now=Date.now();
         while(validationTarget(validationStep)<=now)validationStep++;
         delay=Math.min(Math.max(minValidationWait,validationTarget(validationStep++)-now),maxDelay);
+      }else if(job.kind==='fill_options'&&job.status==='running'){
+        // Progress wakes replace the next poll. Don't let each page push a missed final wake
+        // further away: keep the first backoff (2 s by default) while the picker is running.
+        delay=Math.min(every*2,maxDelay);
       }else delay=Math.min(every*2**backoff++,maxDelay);}
     catch(e){wokenDuringRead=false;
       if(generation!==sessionGeneration||signal?.aborted||sessionChanged(e))return null;
@@ -1935,28 +2078,56 @@ export type KeptReadOptions={keepScopes?:readonly LiveScope[];scopes?:readonly L
   /** Nothing of a draft is in these answers: an edit of one leaves them. */pastDraftEdits?:boolean};
 /** One kept answer: `data` once it landed (a rebuilt page paints from it at once), `stop` aborts a read nobody wants. */
 export type KeptRead<T>={p:Promise<T>;data?:T;done:boolean;stop:AbortController;page:AbortSignal};
-type KeptGroup={o:KeptReadOptions;entries:Map<string,KeptRead<any>>;running:Map<string,Promise<any>>;queued:Map<string,Promise<any>>};
+// Only while a kept fetch starts synchronously: remember the underlying shared GETs even for a composite key.
+type ReadSource={paths?:Set<string>};
+let startingKept:ReadSource|undefined,earlyVersion=0;
+type KeptEntry<T>=KeptRead<T>&ReadSource&{stale?:boolean;queued?:boolean};
+type KeptGroup={o:KeptReadOptions;entries:Map<string,KeptEntry<any>>;running:Map<string,Promise<any>>};
 const keptGroups=new Map<KeptReadOptions,KeptGroup>();
-const groupOf=(o:KeptReadOptions)=>{let g=keptGroups.get(o);if(!g)keptGroups.set(o,g={o,entries:new Map(),running:new Map(),queued:new Map()});return g;};
+const groupOf=(o:KeptReadOptions)=>{let g=keptGroups.get(o);if(!g)keptGroups.set(o,g={o,entries:new Map(),running:new Map()});return g;};
 /** The consumer's kept answers by key, for its own housekeeping (an alias of one answer under a second key, aborting
  *  what a draw no longer wants). */
 export const keptAnswers=(o:KeptReadOptions)=>groupOf(o).entries;
 export function keptRead<T>(key:string,fetch:(signal:AbortSignal)=>Promise<T>,o:KeptReadOptions):KeptRead<T>{
-  const g=groupOf(o),had=g.entries.get(key),mine=pageReads.signal;
+  return keepAnswer(key,fetch,o,2);
+}
+function keepAnswer<T>(key:string,fetch:(signal:AbortSignal)=>Promise<T>,o:KeptReadOptions,retriesLeft:number):KeptRead<T>{
+  const g=groupOf(o),had=g.entries.get(key),mine=pageReads.signal,generation=sessionGeneration;
   // A page read on its way for a page since left is aborted (leavePage): the newer page's join then asks again.
-  if(had)return had.done||had.page===mine?had:{...had,p:had.p.catch(e=>{
+  if(had&&!had.stale)return had.done||had.page===mine?had:{...had,p:had.p.catch(e=>{
     if(e instanceof ApiError&&e.code==='PAGE_LEFT'&&!mine.aborted)return keptRead(key,fetch,o).p;throw e;})};
-  const stop=new AbortController();
-  const begin=()=>{const p=fetch(stop.signal);
+  const stop=new AbortController(),ahead=o.queueBehindInFlight?g.running.get(key):undefined;
+  const entry:KeptEntry<T>={stop,page:mine,done:false,queued:!!ahead,p:undefined!};
+  const check=(needsPage:boolean)=>{
+    requireSession(generation);
+    if(stop.signal.aborted||needsPage&&mine.aborted)throw new ApiError('PAGE_LEFT','The read was cancelled.',0);
+  };
+  const begin=()=>{
+    check(!!ahead);
+    entry.queued=false;
+    const previous=startingKept;
+    startingKept=entry;
+    let p:Promise<T>;
+    try{p=fetch(stop.signal);}catch(e){return Promise.reject(e);}finally{startingKept=previous;}
     if(o.queueBehindInFlight){const clear=()=>{if(g.running.get(key)===p)g.running.delete(key);};p.then(clear,clear);g.running.set(key,p);}
     return p;};
-  // A read on its way may predate the change that dropped its answer: wait for it, then read once.
-  const ahead=o.queueBehindInFlight?g.running.get(key):undefined,next=()=>{g.queued.delete(key);return begin();};
-  const p:Promise<T>=!ahead?begin():g.queued.get(key)||(()=>{
-    const q=ahead.then(next,e=>{if(e instanceof ApiError&&e.code==='SESSION_CHANGED'){g.queued.delete(key);throw e;}return next();});g.queued.set(key,q);return q;})();
-  const entry:KeptRead<T>={stop,page:mine,done:false,p:p.then(d=>{entry.data=d;entry.done=true;return d;},
-    e=>{for(const [k,v] of g.entries)if(v===entry)g.entries.delete(k);throw e;})};  // never kept, under any alias
+  // Register before starting the request: its own synchronous events may invalidate it.
   g.entries.set(key,entry);while(g.entries.size>o.cap)g.entries.delete(g.entries.keys().next().value!);
+  // An invalidation before the queued read starts is covered by that read.
+  const p=ahead?ahead.then(begin,e=>{
+    if(e instanceof ApiError&&e.code==='SESSION_CHANGED')throw e;
+    return begin();
+  }):begin();
+  const finish=(data:T)=>{check(!!entry.stale);entry.data=data;entry.done=true;entry.paths=undefined;return data;};
+  entry.p=p.then(data=>{
+    if(!entry.stale)return finish(data);
+    check(true);
+    const current=g.entries.get(key);
+    if(!current)throw new ApiError('PAGE_LEFT','The read was cancelled.',0);
+    // Join an existing refresh even if it finished first. Bound automatic replacements under continuous changes.
+    if(current.stale&&!retriesLeft)throw new ApiError('READ_UNAVAILABLE','The data changed again. Try again.',0);
+    return keepAnswer(key,fetch,o,retriesLeft-1).p.then(finish);
+  }).catch(e=>{for(const [k,v] of g.entries)if(v===entry)g.entries.delete(k);throw e;});
   return entry;
 }
 /** Drop one consumer-owned answer (and any queued replacement) before a retry. Other kept-read groups and keys keep
@@ -1964,7 +2135,16 @@ export function keptRead<T>(key:string,fetch:(signal:AbortSignal)=>Promise<T>,o:
  * the guard that prevents a replacement read from joining it or a late answer from being shown. */
 export function forgetRead(key:string,o:KeptReadOptions){
   const g=keptGroups.get(o),entry=g?.entries.get(key);if(!g||!entry)return;
-  g.entries.delete(key);g.running.delete(key);g.queued.delete(key);entry.stop.abort();
+  g.entries.delete(key);g.running.delete(key);entry.stop.abort();
+  if(!entry.stale)entry.paths?.forEach(path=>forgetInflight(path));
+}
+function invalidateAnswer(g:KeptGroup,key:string,entry:KeptEntry<unknown>,answered=false){
+  if(entry.done){g.entries.delete(key);return;}
+  if(answered||entry.queued||entry.stale)return;
+  // Keep the handle until replaced so a later explicit drop can still cancel it. A new reader must not join
+  // the same old network request through get() after bypassing this entry.
+  entry.stale=true;
+  entry.paths?.forEach(path=>forgetInflight(path));
 }
 /** A refresh with the live scopes it reads (null: anything may have changed) and, when known, the changes behind them
  *  (their ids): each group drops what they can alter. */
@@ -1975,23 +2155,28 @@ export function forgetRead(key:string,o:KeptReadOptions){
 export function forgetReads(scopes:ReadonlySet<LiveScope>|null,changes:readonly LiveChange[]|null=null,answered=false,steady='',saved:readonly string[]=[]){
   // Any change forgets every reply kept for openings: a reply carries more than its reader shows (/api/catalogues holds
   // people and settings), so no page's scopes can say it is unaffected. Its ETag stays: the next use is conditional.
-  keptEpoch++;
+  keptEpoch++;if(!answered)earlyVersion++;
   if(typeof window!=='undefined')window.dispatchEvent?.(new CustomEvent('reads-forgotten',{detail:{scopes,changes,answered,steady}}));
   const drafts=saved.length>0&&saved.every(k=>draftOnly(k)||k==='workspace.validate'||k==='job.create');
   for(const g of keptGroups.values()){const {keepScopes,scopes:drops,byId=[]}=g.o;if(drafts&&g.o.pastDraftEdits)continue;
-    const clear=()=>{for(const [k,v] of [...g.entries])if(!answered||v.done)g.entries.delete(k);};
+    const clear=()=>{for(const [k,v] of g.entries)invalidateAnswer(g,k,v,answered);};
     if(!scopes){clear();continue;}
     const named=[...scopes].filter(s=>!byId.includes(s));
     if(!(keepScopes?named.every(s=>keepScopes.includes(s)):named.every(s=>!drops?.includes(s)))){clear();continue;}
     for(const scope of byId.filter(s=>scopes.has(s))){const ids=changes?changes.filter(c=>c.scope===scope).map(c=>c.id):null;
       // A change that names no id (or a refresh that does not say which) may be any record's.
       if(!ids?.length||ids.includes(null)){clear();break;}
-      for(const [key,v] of [...g.entries])if((!answered||v.done)&&ids.some(id=>key.startsWith(id+'|')))g.entries.delete(key);}}
+      for(const [key,v] of g.entries)if(ids.some(id=>key.startsWith(id+'|')))invalidateAnswer(g,key,v,answered);}}
 }
-const clearKeptEntries=(kind='')=>{const draft=draftOnly(kind);for(const g of keptGroups.values())if(!draft||!g.o.pastDraftEdits)g.entries.clear();};
+const clearKeptEntries=(kind='')=>{
+  earlyVersion++;
+  const draft=draftOnly(kind);
+  for(const g of keptGroups.values())if(!draft||!g.o.pastDraftEdits)
+    for(const [key,entry] of g.entries)invalidateAnswer(g,key,entry);
+};
 if(typeof window!=='undefined')window.addEventListener('rota-saved',e=>{const d=(e as CustomEvent).detail||{};
   if(!automatic(String(d.kind||''),d.payload))clearKeptEntries(String(d.kind||''));});
-const forgetKept=()=>{for(const g of keptGroups.values()){g.entries.clear();g.running.clear();g.queued.clear();}};
+const forgetKept=()=>{for(const g of keptGroups.values()){g.entries.clear();g.running.clear();}};
 /** Any change of the signed-in identity starts with no diagnostics or prior session caches: a sign-out that failed or
  *  timed out leaves the previous account's trace in the feedback context and kept reads in memory, so sign-in clears both. */
 const signedIn=<T>(reply:T):T=>{nextSession();sessionBinding=null;inflight.clear();kept.clear();keptChars=0;forgetKept();clearFeedbackContext();rotatedNow();return reply;};
@@ -2253,4 +2438,4 @@ export async function download(path:string,filename=''){
  *  registers how to forget it, and a sign-out or account switch forgets it all with the rest of the session. */
 const sessionResets=new Set<()=>void>();
 export const onSessionReset=(forget:()=>void)=>{sessionResets.add(forget);return ()=>{sessionResets.delete(forget);};};
-export function clearSessionState(){nextSession();signedInAs='';ownUnconfirmedRotas.clear();unconfirmedKeys.clear();foundKeys.clear();maybeSavedAt.clear();const settled=settlePendingOnSessionChange(false);sessionBinding=null;for(const c of latestControllers.values())c.abort();latestControllers.clear();pageReads.abort();pageReads=new AbortController();pageUndo=null;clearFeedbackContext();pending.clear();storePending();ownKeys.clear();kept.clear();keptChars=0;forgetKept();revisions.clear();draftWrites.clear();inflight.clear();undoBatch=[];window.clearTimeout(undoTimer);undoing=false;notifySession(sessionResets,undefined);announceSessionPendingSettlement(settled);}
+export function clearSessionState(){unconfirmedErrors=new WeakMap();nextSession();signedInAs='';ownUnconfirmedRotas.clear();unconfirmedKeys.clear();foundKeys.clear();maybeSavedAt.clear();const settled=settlePendingOnSessionChange(false);sessionBinding=null;for(const c of latestControllers.values())c.abort();latestControllers.clear();pageReads.abort();pageReads=new AbortController();pageUndo=null;clearFeedbackContext();pending.clear();storePending();ownKeys.clear();kept.clear();keptChars=0;forgetKept();revisions.clear();draftWrites.clear();inflight.clear();undoBatch=[];window.clearTimeout(undoTimer);undoing=false;notifySession(sessionResets,undefined);announceSessionPendingSettlement(settled);}

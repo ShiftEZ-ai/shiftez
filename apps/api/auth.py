@@ -12,7 +12,7 @@ from threading import BoundedSemaphore
 from types import SimpleNamespace
 from zoneinfo import ZoneInfo
 from argon2.exceptions import VerificationError, InvalidHashError
-from sqlalchemy import and_, delete, func, inspect, null, or_, select, text, update
+from sqlalchemy import and_, delete, func, inspect, null, or_, select, text, type_coerce, update
 from sqlalchemy.orm import Session as DatabaseSession, aliased
 from .models import (Account, AuditEvent, AuthLoginEvent, DefinitionHistory, Department, Identity, Membership,
                      Organisation, Person, RateLimit, RoleBinding, Session, now)
@@ -452,7 +452,16 @@ def _admit_activity(connection, expected, token, csrf, write, settings, arrived)
 
 def session_actor(db, token, csrf, settings) -> Actor:
     """Who a session belongs to, checked for a change, without binding the transaction to their organisation."""
-    return refuse_support_change(_response_authority(db, token, csrf, True, settings)[0])
+    db.info.pop('_session_authority', None)
+    actor = refuse_support_change(_response_authority(db, token, csrf, True, settings)[0])
+    db.info['_session_authority'] = (db.get_transaction(), actor)
+    return actor
+
+
+def authenticated_session_actor(db) -> Actor | None:
+    """Only the transaction that checked the session and CSRF token may reuse its authority."""
+    transaction, actor = db.info.get('_session_authority', (None, None))
+    return actor if transaction is not None and transaction is db.get_transaction() else None
 
 
 def refuse_support_change(actor):
@@ -551,26 +560,35 @@ def session_event(db, session, person_id, action, *, actor_id=None, correlation_
                       correlation_id=correlation_id or db.info.get("correlation_id") or "session"))
 
 
-def allowed_departments(db, identity: Identity):
-    require(not identity.disabled, "INVALID_LOGIN", "Unable to sign in with these credentials", 401)
-    # Resolve all dated grants in one joined read. The previous loop called
-    # current_roles for every department, which re-read the department,
-    # organisation and bindings on every successful sign-in.
+def active_department_roles(db, identity_id):
+    """Evaluate all department grants at one instant, using each organisation's local day."""
     moment = now()
     grants = db.execute(select(RoleBinding.department_id, RoleBinding.role, RoleBinding.starts_on,
                                RoleBinding.ends_on, RoleBinding.revoked, Organisation.timezone, Organisation.paused_at)
                         .join(Department, Department.id == RoleBinding.department_id)
                         .join(Organisation, Organisation.id == Department.organisation_id)
-                        .where(RoleBinding.identity_id == identity.id)).all()
+                        .where(RoleBinding.identity_id == identity_id)).all()
     held: dict[str, set[str]] = {}
     paused = False
-    for department_id, role, starts_on, ends_on, revoked, timezone, paused_at in grants:
-        day = moment.astimezone(ZoneInfo(timezone)).date()
-        if not revoked and starts_on <= day and (ends_on is None or day < ends_on):
-            if paused_at is not None:
-                paused = True
-                continue
-            held.setdefault(department_id, set()).add(role)
+    for grant in grants:
+        if not _live(grant, moment.astimezone(ZoneInfo(grant.timezone)).date()):
+            continue
+        if grant.paused_at is not None:
+            paused = True
+            continue
+        held.setdefault(grant.department_id, set()).add(grant.role)
+    return held, paused
+
+
+def admin_departments(held):
+    return {department_id for department_id, roles in held.items() if "admin" in roles}
+
+
+def allowed_departments(db, identity: Identity, *, recovery=False):
+    require(not identity.disabled, "INVALID_LOGIN", "Unable to sign in with these credentials", 401)
+    held, paused = active_department_roles(db, identity.id)
+    if recovery:
+        return sorted(admin_departments(held))
     allowed = sorted(department_id for department_id, roles in held.items() if _effective(roles))
     require(bool(allowed) or not paused, ORGANISATION_PAUSED, ORGANISATION_PAUSED_MESSAGE, 403)
     require(bool(allowed), "UNPROVISIONED_IDENTITY", NO_DEPARTMENT_ACCESS, 403)
@@ -579,18 +597,25 @@ def allowed_departments(db, identity: Identity):
 
 def issue_session(db, identity: Identity, department_id: str | None, settings, *, user_agent=None, peer=None,
                   correlation_id=None, id_token=None, method="oidc", remember_me=False):
-    allowed = allowed_departments(db, identity)
-    if department_id is None:
+    from .services import auth_configuration
+    config = auth_configuration.current(db, settings) if method == "password" or remember_me else None
+    recovery = method == "password" and auth_configuration.password_requires_admin(config, identity.id)
+    allowed = allowed_departments(db, identity, recovery=recovery)
+    if recovery:
+        require(bool(allowed) and (department_id is None or department_id in allowed)
+                and auth_configuration.local_password_usable(db, identity, settings, password_verified=True),
+                "INVALID_LOGIN", "Unable to sign in with these credentials", 401)
+    if department_id is None and len(allowed) > 1:
         names = dict(db.execute(select(Department.id, Department.name).where(Department.id.in_(allowed))).all())
-        require(len(allowed) == 1, "DEPARTMENT_REQUIRED", "Select a department for this session", 409,
-                {"departments": [{"id": d, "name": names[d]} for d in allowed]})
+        raise Problem(409, "DEPARTMENT_REQUIRED", "Select a department for this session",
+                      {"departments": [{"id": d, "name": names[d]} for d in allowed]})
+    if department_id is None:
         department_id = allowed[0]
     require(department_id in allowed, "FORBIDDEN", "No access to this department", 403)
     token, csrf = secrets.token_urlsafe(48), secrets.token_urlsafe(32)
     idle, hours = session_limits(db.get(Department, department_id), settings)
     if remember_me:
-        from .services.auth_configuration import current
-        idle, hours = None, current(db, settings).remember_me_days * 24
+        idle, hours = None, config.remember_me_days * 24
     moment = now()
     deadline = session_expiry(moment, moment, idle, hours)
     cookie_deadline = session_expiry(moment, moment, None, hours)
@@ -949,15 +974,11 @@ def identifier_method(engine, identifier, peer, settings):
         _, identity = resolve_identifier(db, identifier, settings,
             institutional_issuer=config.issuer if config.institutional_enabled and config.mode != "password_only" else None)
         # Unknown names do the same queries/file read; only a configured binding selects the provider.
-        local_admin = auth_configuration.local_password_admin(db, identity, settings)
-        grants = db.execute(select(RoleBinding, Organisation.timezone)
-            .join(Department, Department.id == RoleBinding.department_id)
-            .join(Organisation, Organisation.id == Department.organisation_id)
-            .where(RoleBinding.identity_id == (identity.id if identity else ""))).all()
-        active = any(_live(binding, now().astimezone(ZoneInfo(zone)).date()) for binding, zone in grants)
+        held, _ = active_department_roles(db, identity.id if identity else "")
+        local_admin = auth_configuration.local_password_admin(db, identity, settings, held=held)
         bound = any(item.identity_id == (identity.id if identity else None) and item.issuer == config.issuer
                     for item in config.institutional_bindings)
-        institutional = (identity is not None and not identity.disabled and active and not local_admin and bound
+        institutional = (identity is not None and not identity.disabled and held and not local_admin and bound
                          and config.institutional_enabled and config.mode != "password_only")
         return {"method": "institutional" if institutional else "password"}
 
@@ -980,7 +1001,6 @@ def _lock_login(db, keys):
 def password_login(engine, data, peer: str, settings, *, user_agent=None, correlation_id=None, previous_token=None):
     from .identity_store import IdentityStoreError, store_for
     from .rate_limit import counter_key, hit
-    from .services import auth_configuration
     window, moment = settings.password_login_window_seconds, now()
     progressive = settings.password_login_progressive_delay
     keys, limits, delay_key, account_delay_key, consecutive_key = None, None, None, None, None
@@ -1160,8 +1180,6 @@ def password_login(engine, data, peer: str, settings, *, user_agent=None, correl
         current = valid and all(locked_rows.get(model) is not None for model, row in
                                 ((Account, current_account), (Identity, current_identity)) if row is not None)
         current = bool(current and state == _credential_state(current_account, current_identity))
-        current = bool(current and auth_configuration.password_eligible(
-            db, current_identity, settings, password_verified=True))
         if current and users:
             try:
                 current = users.credential_matches(username, credential)
@@ -1247,13 +1265,17 @@ def rotate_session(db, actor, settings, *, presented_token):
 def department_person(organisation_id, department_id, *, person=Person):
     """A person's department links also preserve access to retired records."""
     identities = select(Identity.id).where(Identity.person_id == person.id).correlate(person)
+    # Check each identity's departments so even a single-person lookup avoids
+    # reading the department's entire role history.
+    department = type_coerce(department_id, RoleBinding.department_id.type)
+    role_departments = select(RoleBinding.department_id).where(
+        RoleBinding.identity_id == Identity.id).correlate(Identity)
     return and_(person.organisation_id == organisation_id, or_(
         select(DefinitionHistory.id).where(DefinitionHistory.department_id == department_id,
             DefinitionHistory.kind == "people", DefinitionHistory.object_id == person.id).correlate(person, Department).exists(),
         select(Membership.id).where(Membership.department_id == department_id,
             Membership.person_id == person.id).correlate(person, Department).exists(),
-        select(RoleBinding.id).where(RoleBinding.department_id == department_id,
-            RoleBinding.identity_id.in_(identities)).correlate(person, Department).exists(),
+        identities.where(department.in_(role_departments)).correlate(person, Department).exists(),
         select(Session.id).where(Session.department_id == department_id,
             Session.identity_id.in_(identities)).correlate(person, Department).exists()))
 

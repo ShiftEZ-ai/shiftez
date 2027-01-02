@@ -137,7 +137,7 @@ def _queue_recipient(db, parent, source, mode, sender_id, identity, person, acco
         child.state, child.last_error = "failed", "EMAIL_ADDRESS_MISSING"
 
 
-def queue(db, parent):
+def queue(db, parent, *, occurrences=None):
     """Queue each current recipient once, including events whose inbox channel is off."""
     row = _source(db, parent)
     if row is None:
@@ -152,24 +152,26 @@ def queue(db, parent):
     if parent.kind == "announcement":
         sources = [row]
     else:
-        query = select(m.EventOccurrence).where(m.EventOccurrence.event_id == row.id,
-                                                m.EventOccurrence.department_id == parent.department_id)
-        if "occurrence_ids" in parent.payload:
-            query = query.where(m.EventOccurrence.id.in_(parent.payload["occurrence_ids"]))
-        sources = list(db.scalars(query.order_by(m.EventOccurrence.start, m.EventOccurrence.id)))
-    existing = list(db.scalars(select(m.EmailDelivery).where(m.EmailDelivery.source_outbox_id == parent.id)))
+        sources = occurrences if occurrences is not None else event_delivery.occurrence_page(db, parent)[0]
+        if any(source.event_id != row.id or source.department_id != parent.department_id for source in sources):
+            raise ValueError("Event page does not belong to this notice")
+    previous = select(m.EmailDelivery).where(m.EmailDelivery.source_outbox_id == parent.id)
+    if parent.kind == "event":
+        previous = previous.where(m.EmailDelivery.event_occurrence_id.in_([source.id for source in sources]))
+    existing = list(db.scalars(previous))
     done = {delivery.receipt_id for delivery in existing if delivery.receipt_id}
     done_people = {(delivery.person_id, delivery.event_occurrence_id) for delivery in existing if delivery.identity_id is None}
     count = 0
     policy = pwa.policy(db, parent.department_id)[0]
-    contacts_prefs = None
+    extra = email_audiences.extra_context(db, parent.department_id) if parent.kind == "event" and sources else None
     organisation_id = db.get(m.Department, parent.department_id).organisation_id
     for source in sources:
         mode = _choice(source, config)
         is_event = isinstance(source, m.EventOccurrence)
-        day = event_delivery.local_day(db, source) if is_event else today(db, parent.department_id)
+        context = event_delivery.delivery_context(db, source) if is_event else None
+        day = context[2][None]['date'] if is_event else today(db, parent.department_id)
         audience = source.data.get("audience") if is_event else source.audience
-        target_ids = (event_delivery.targets(db, source) if is_event else
+        target_ids = (event_delivery.targets(db, source, context) if is_event else
                       audiences.recipients(db, parent.department_id, audience, day))
         from apps.api.services.notification_audience import filter_people, filter_recipients
         target_ids = filter_recipients(db, parent, target_ids)
@@ -187,7 +189,7 @@ def queue(db, parent):
             if choice != 'off' and recipient_mode in modes:
                 eligible.add(identity.id)
         if is_event:
-            targets = event_delivery.sync_receipts(db, source, identity_ids=eligible) if eligible else set()
+            targets = event_delivery.sync_receipts(db, source, context, identity_ids=eligible) if eligible else set()
             query = select(m.AnnouncementReceipt).where(m.AnnouncementReceipt.event_occurrence_id == source.id)
         else:
             targets, _ = announcements.sync_receipts(db, source, deliver=False, identity_ids=eligible) if eligible else (set(), 0)
@@ -212,12 +214,13 @@ def queue(db, parent):
                 person, account, receipt=receipt)
             done.add(receipt.id)
             count += 1
-        people = {person.id: person for person in email_audiences.extra_people(db, parent.department_id, audience, day)}
+        people = {person.id: person for person in email_audiences.extra_people(
+            db, parent.department_id, audience, day, context=extra)}
         if is_event and source.cancelled:
             previous = list(db.scalars(select(m.EmailDelivery.person_id).where(
                 m.EmailDelivery.event_occurrence_id == source.id, m.EmailDelivery.identity_id.is_(None))))
             people.update({person.id: person for person in email_audiences.extra_people(db, parent.department_id,
-                {"person_ids": previous}, day)})
+                {"person_ids": previous}, day, context=extra)})
         for person in filter_people(db, parent, people.values()):
             if mode not in modes:
                 continue

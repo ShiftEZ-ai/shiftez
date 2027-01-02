@@ -1060,15 +1060,19 @@ def pytest_runtest_logfinish():
             running.write_text("", encoding="utf-8")
 
 
+def case_target(nodeid):
+    """A shard can name a module-level test or class, including all its parameter values."""
+    path, _, name = nodeid.partition("[")[0].partition("::")
+    return f"{path}::{name.partition('::')[0]}"
+
+
 def pytest_collection_modifyitems(config, items):
     slices = json.loads(os.environ.get("CI_TEST_SLICES") or "{}")
     if not slices:
         return
     cases = defaultdict(list)
     for item in items:
-        # The planned name is the module-level test or class: the history times cases under the same name.
-        path, _, name = item.nodeid.partition("[")[0].partition("::")
-        cases[f"{path}::{name.partition('::')[0]}"].append(item.nodeid)
+        cases[case_target(item.nodeid)].append(item.nodeid)
     dropped = set()
     for name, (count, numbers) in slices.items():
         dropped.update(nodeid for index, nodeid in enumerate(sorted(cases[name])) if index % count + 1 not in numbers)

@@ -328,10 +328,10 @@ function sendRequest<T>(path:string, options:RequestOptions = {}, onSession?:Ses
   };
   if(!options.question&&!readMethod(options.method))return sent<T>(path,options,health,0,false,onSession);
   arm(true);
-  const release=endsWith(own,stop);
+  const release=endsWith(own,stop),generation=sessionGeneration;
   return sent<T>(path,{...options,signal:stop.signal,page:!!own},health,0,false,onSession)
     .catch(e=>{if(late&&!own?.aborted&&e instanceof ApiError&&e.code==='PAGE_LEFT')throw new ApiError('READ_TIMEOUT',timedOutWords(limit),0);throw e;})
-    .finally(()=>{clearTimeout(timer);release();});
+    .finally(()=>{clearTimeout(timer);release();if(generation===dropped)throw new ApiError('SESSION_CHANGED',SESSION_CHANGED_MESSAGE,0);});
 }
 const closureEndpoint=/^\/api\/workspaces\/([^/]+)\/reconcile-closures(?:\?|$)/;
 export function request<T>(path:string, options:RequestOptions = {}):Promise<T> {
@@ -594,6 +594,7 @@ async function sent<T>(path:string, options:RequestOptions, answered:(down:boole
       if(!unsure)window.dispatchEvent(new CustomEvent('session-expired',{detail:{code:error.code}}));
       throw new ApiError(error.code,question&&unsure?RENEWAL_UNAVAILABLE:question?'Your sign-in needs renewing. Sign in again to continue the check.'
         :'Your sign-in needs renewing. Sign in again to save; what you entered stays on the page.',response.status,error.details);}
+    refusedWhileMoving(response.status);
     if(!signingOut&&!unsure&&(response.status===401 || (response.status===403 && ['/api/me','/api/pulse'].includes(path))))window.dispatchEvent(new CustomEvent('session-expired',{detail:{code:error.code}}));
     const ux=apiErrorUX(response.status,error.code);
     if(!quiet)apiStatus({status:response.status,code:error.code,ux,retryAfter:retryAfterMs(response.headers.get('Retry-After'))});
@@ -2339,6 +2340,33 @@ export async function probeSession<T>(signal?:AbortSignal):Promise<{account:T;id
     notifySession(sessionChanges,account as Me);
   }};
 }
+let moving:AbortController|null=null;
+/** Support access is being opened or left: unlike a sign-out under way, a sign-out goes ahead of it (logout ends it). */
+export const sessionMoving=()=>!!moving;
+let dropped=-1;
+/** What this session's reads still answer, or how they fail, is for nobody: a slow one would open its panel over the cover. */
+export const dropReads=()=>{dropped=sessionGeneration;};
+/** A read refused meanwhile ends no session, but what the page shows is no longer the reader's to see (app.ts coverLeaving). */
+const refusedWhileMoving=(status:number)=>{if(moving&&signingOut&&status===401)window.dispatchEvent(new CustomEvent('session-refused-moving'));};
+/** Support access opened or left (`run`): the server ends this session and gives the browser another one, and the page loads
+ *  again. A read of the ended one that is still on its way is refused then, which is no sign-out: acted on, it would end the
+ *  new session. If the move fails, or has no answer within SIGN_OUT_TIMEOUT_MS, refusals count again; those not heard
+ *  meanwhile are made up for by asking once whether the session holds. A late answer still moves the page. */
+export async function moveSession(run:(signal:AbortSignal)=>Promise<unknown>){
+  const mine=moving=new AbortController();signingOut=true;
+  const timer=setTimeout(()=>{if(moving===mine){signingOut=false;void checkSessionOnReturn();}},SIGN_OUT_TIMEOUT_MS);
+  try{await run(mine.signal);if(moving===mine)signingOut=true;}
+  catch(e){
+    if(moving===mine){  // else a sign-out took over
+      const unheard=signingOut;moving=null;signingOut=false;
+      if(!(e instanceof ApiError&&e.status===401))void checkSessionOnReturn();
+      else if(unheard)window.dispatchEvent(new CustomEvent('session-expired',{detail:{code:e.code}}));
+    }
+    throw e;
+  }finally{clearTimeout(timer);}
+}
+/** Whether the browser holds another session than this page's own: another tab opened or left support access. */
+export const sessionMoved=()=>!!sessionBinding&&!!csrf()&&csrf()!==sessionBinding.csrf;
 /** maintenance: how long a sign-out waits for the server before it says it could not (the session may still be valid). */
 export const SIGN_OUT_TIMEOUT_MS=20_000;
 /** The server's word on a sign-out: ended (2xx, or 401 because the session had already gone), else not known to have ended. */
@@ -2349,7 +2377,10 @@ let signOutRun:Promise<SignOutResult>|null=null;
  *  It waits for an ongoing renewal before sending so it uses the current tokens; the time limit covers that wait. */
 export function logout():Promise<SignOutResult>{
   if(signOutRun)return signOutRun;
-  const id=sessionBinding?.id;
+  // Support access being opened or left: its answer must not bring a session after this. Whichever one the browser holds
+  // by now ends, so none is named.
+  const id=moving?undefined:sessionBinding?.id;
+  moving?.abort();moving=null;
   signingOut=true;clearSessionState();
   const stop=new AbortController(),timer=setTimeout(()=>stop.abort(),SIGN_OUT_TIMEOUT_MS);
   const headers=id?{[SESSION_HEADER]:id}:undefined;
@@ -2416,6 +2447,7 @@ export async function downloadBlob(path:string,options:BinaryDownloadOptions={},
       if(!unsure)window.dispatchEvent(new CustomEvent('session-expired',{detail:{code:error.code}}));
       throw new ApiError(error.code,unsure?RENEWAL_UNAVAILABLE:'Your sign-in needs renewing. Sign in again to continue the download.',response.status,error.details);
     }
+    refusedWhileMoving(response.status);
     if(!signingOut&&!unsure&&response.status===401)window.dispatchEvent(new CustomEvent('session-expired',{detail:{code:error.code}}));
     const retryAfter=response.headers.get('Retry-After');
     const details=retryAfter?{...(error.details&&typeof error.details==='object'&&!Array.isArray(error.details)?error.details:{}),retry_after:retryAfter}:error.details;

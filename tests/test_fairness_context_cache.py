@@ -154,6 +154,42 @@ def test_cached_goal_applicability_matches_dated_source_and_condition_scopes(dim
                and original['starts_on'] == '2020-01-01' for original, measured in sources)
 
 
+@pytest.mark.parametrize('cached', [False, True])
+def test_planned_measures_once_but_checks_rank_on_each_duty(monkeypatch, cached):
+    rank = uid(30)
+    data = world([duty(i, day, [A, B]) for i, day in enumerate((5, 9, 10), 1)])
+    data['categories'] = {rank: {}}
+    data['memberships'][0].update(category_id=rank, ends_on='2026-10-10')
+    data['memberships'][1].update(category_id=rank, starts_on='2026-10-10')
+    goal = policy({'metric': 'duties', 'period': 'rolling', 'period_days': 84}, {'category_ids': [rank]})
+    # The goal starts mid-rota but measures the whole rota. Rank still changes on the 10th.
+    goal['starts_on'] = '2026-10-08'
+    data['policies'] = [goal]
+    data['fairness_history'] = {f.goal_identity(goal): {'people': {B: {'value': 3, 'available': 5}}}}
+    original = deepcopy(data)
+    expected = ({A: 2, B: 1}, {})
+    report = f.goal_report(data, goal, planned_values=expected)
+    assert {r['person_id']: r['actual'] for r in report['people']} == {A: 2, B: 4}
+
+    snapshot = {**data, '_policy_applies_cache': {}, '_line_index_cache': {}} if cached else data
+    measure = f.measurement_context
+    calls = 0
+
+    def counted(value):
+        nonlocal calls
+        calls += 1
+        return measure(value)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(f, 'measurement_context', counted)
+        assert f.planned(snapshot, goal, who=[]) == ({}, {})
+        assert calls == 0
+        assert f.planned(snapshot, goal, who=[A, B]) == expected
+        assert calls == 1
+    assert f.goal_report(snapshot, goal) == report
+    assert data == original
+
+
 def test_cached_report_preserves_dated_membership_audiences_and_available_days():
     data = world([duty(1, 5, [A]), duty(2, 15, [B])])
     data['memberships'][0]['ends_on'] = '2026-10-10'

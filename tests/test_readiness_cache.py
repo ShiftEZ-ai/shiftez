@@ -2,11 +2,15 @@
 from datetime import UTC, date, datetime, timedelta
 from unittest.mock import Mock
 
+import pytest
+
 from apps.api import models as m
 from apps.api.auth import Actor, PASSWORDS
 from apps.api.db import transaction
-from apps.api.services import planning_context
+from apps.api.errors import Problem
+from apps.api.services import planning, planning_context
 from packages.contracts import schemas as s
+from packages.domain.input_manifest import manifest
 from .clock_support import freeze_clock
 from .conftest import TEST_PASSWORD
 from .test_organisation_isolation import OTHER, second_organisation
@@ -36,7 +40,8 @@ def test_readiness_reuses_one_snapshot_and_detaches_responses(monkeypatch):
     db.execute.return_value.mappings.return_value.one.return_value = row
     value = s.PlanningContextInput(expected_fingerprint='a' * 64)
 
-    def snapshot(*args):
+    def snapshot(*args, include_manifest_sources):
+        assert include_manifest_sources is False
         duty = dict(shift('s1', 5, ['a']), locked=False)
         return dict(data([duty]), department={}, policies=[], fingerprint=value.expected_fingerprint,
                     availability=[dict(id='leave', person_id='a', start=duty['start'], end=duty['end'])])
@@ -66,6 +71,77 @@ def test_readiness_reuses_one_snapshot_and_detaches_responses(monkeypatch):
     db.bind.info.clear()
     db.info['_snapshot_input_revisions'] = {'general': {'org'}}
     assert read()['groups'] and load.call_count == 5
+
+
+def test_scoped_readiness_and_evidence_match_full_manifest(monkeypatch):
+    from .test_validation_score_wave2_equivalence import _rich_department
+
+    freeze_clock(monkeypatch, datetime(2026, 10, 1, tzinfo=UTC))
+    draft = _rich_department(n_people=4, n_days=3, shifts_per_day=1)
+    full = draft['input_manifest']
+    assert full['sources']
+    ws = m.Workspace(**draft['workspace'])
+    ws.starts_on = date.fromisoformat(ws.starts_on)
+    ws.ends_on = date.fromisoformat(ws.ends_on)
+    actor = Actor('planner', ws.department_id, draft['organisation']['id'], 'Planner',
+                  frozenset({'coordinator'}), None, 'session')
+    # Force both passes through the evaluator, even with an unchanged fingerprint.
+    db = Mock(info={}, dirty={ws}, deleted=set())
+    db.get.return_value = ws
+    db.scalar.return_value = len(draft['people'])
+    staff = next(iter(draft['people']))
+    db.execute.return_value = [(staff, 'staff', ws.starts_on, None)]
+    ws.validation = planning.revalidate(
+        db, ws, acquired_data=draft, store=False, include_internal=True)
+    check = planning_context.normalized_check(ws.validation)
+    observations = planning_context.requirement_references(check['findings'], set())[1]
+    observation = next(o for o in observations if o['code'] == 'UNAVAILABLE')
+    role = {'field': 'roles', 'op': 'any', 'values': ['staff']}
+    value = s.RequirementEvidenceInput(
+        expected_fingerprint=full['token'], session_ids=[observation['shift_id']],
+        limit=2, generation_scope={'conditions': {'conditions': [role]}})
+
+    def snapshot(*args, include_manifest_sources):
+        assert include_manifest_sources is False
+        lean = manifest(draft, include_sources=include_manifest_sources)
+        assert lean == {**full, 'sources': {}}
+        return {**draft, 'input_manifest': lean, 'fingerprint': lean['token']}
+
+    def evidence(**changes):
+        return planning_context.evidence(
+            db, actor, ws.id, observation['id'], value.model_copy(update=changes))
+
+    def read():
+        ready = planning_context.readiness(db, actor, ws.id, value)
+        return ready, [evidence(offset=0), evidence(offset=value.limit)]
+
+    monkeypatch.setattr(planning_context, 'domain_snapshot',
+                        lambda *args, **kwargs: dict(draft))
+    expected = read()
+    monkeypatch.setattr(planning_context, 'domain_snapshot', snapshot)
+    ready, pages = read()
+    assert (ready, pages) == expected
+    assert ready['checked'] and ready['shortfalls']
+    assert ready['session_ids'] == value.session_ids and ready['sessions'] == 1
+    assert ready['generation_scope'] == value.generation_scope.model_dump(mode='json')
+    assert ready['groups'][0]['code'] == 'UNAVAILABLE'
+    assert [page['has_more'] for page in pages] == [True, False]
+    for page in pages:
+        assert page['observation'] == observation
+        assert page['fingerprint'] == ready['fingerprint'] == full['token']
+        assert page['context_fingerprint'] == ready['context_fingerprint']
+    candidates = [row for page in pages for row in page['candidates']]
+    assert [row['person_id'] for row in candidates] == sorted(draft['people'])
+    assert {'UNAVAILABLE', 'OUTSIDE_GENERATION_POPULATION'} <= {
+        reason['code'] for row in candidates for reason in row['exclusions']}
+
+    with pytest.raises(Problem) as stale:
+        evidence(expected_fingerprint='0' * 64)
+    assert (stale.value.status, stale.value.code) == (409, 'STALE_INPUTS')
+    others = [sid for sid in draft['focus_ids'] if sid not in value.session_ids]
+    with pytest.raises(Problem) as outside:
+        evidence(session_ids=others)
+    assert (outside.value.status, outside.value.code) == (422, 'INVALID_SCOPE')
 
 
 def _readiness_post(h, ws, payload=None):

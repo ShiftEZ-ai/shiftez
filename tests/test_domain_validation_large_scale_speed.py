@@ -10,6 +10,7 @@ import pytest
 from packages.contracts.schemas import PolicyDefinition
 from packages.domain import conditions, fairness, finding_causes, leadership, score, validation, weekly_rounds
 from packages.domain.conditions import EvaluationSnapshot
+from tests.fact_guard import snapshots_released
 from tests.test_validation_evaluate_parity import assert_same_as_reference
 from tests.test_validation_score_wave2_equivalence import _id, _rich_department
 
@@ -514,16 +515,11 @@ def test_weekly_rounds_empty_rules_does_not_import_solver_control(monkeypatch):
 def test_evaluation_snapshot_gc_has_no_reference_cycles():
     """Per-call caches (including leadership SetupPolicies) leave zero leaked EvaluationSnapshot objects without GC."""
     data, _, _ = _multi_clinic_department(n_clinics=3, people_per_clinic=4, n_days=3)
-    validation.evaluate(data)  # Warm one-time imports.
-    gc.collect()
-    gc.disable()
-    try:
+    with snapshots_released():
+        validation.evaluate(data)  # Warm one-time imports.
+        gc.collect()
         result = validation.evaluate(data)
         assert result['findings']
-        leaked = [obj for obj in gc.get_objects() if type(obj) is EvaluationSnapshot]
-        assert not leaked
-    finally:
-        gc.enable()
 
 
 def test_org_wide_mandatory_team_lead_policy_applies_identically_to_reference(monkeypatch):

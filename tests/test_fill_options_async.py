@@ -13,6 +13,7 @@ from apps.worker import main as worker
 from apps.worker.main import process_one
 from apps.api.services import staffing
 from tests.conftest import TEST_PASSWORD
+from tests.test_worker_heartbeat import check_renewal_sql
 
 
 PATH = '/api/planner/fill-options'
@@ -156,6 +157,7 @@ def test_async_fill_options_rechecks_inputs_changed_during_evaluation(h, monkeyp
     assert detail.get('result') is None and not (detail.get('progress') or {}).get('result')
 
 
+@pytest.mark.parametrize('h', ['sqlite', pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
 def test_replace_publishes_checked_rows_while_evaluation_is_still_running(h, monkeypatch):
     workspace = h.shift(h.workspace(), people=[h.seed['people'][0]])['workspace']
     shift, = h.detail(workspace)['shifts']
@@ -183,7 +185,7 @@ def test_replace_publishes_checked_rows_while_evaluation_is_still_running(h, mon
     monkeypatch.setattr(worker, 'heartbeat_job', observe_commit)
     monkeypatch.setattr(staffing, 'fill_options', hold_first_page)
     path = f"/api/jobs/{queued['id']}/status"
-    with ThreadPoolExecutor(max_workers=1) as background:
+    with check_renewal_sql(h.app.state.engine, queued['id']), ThreadPoolExecutor(max_workers=1) as background:
         running = background.submit(process_one, h.app.state.engine, kinds=worker.INTERACTIVE_KINDS)
         try:
             assert committed.wait(10), 'Checked rows were held until the lease tick'

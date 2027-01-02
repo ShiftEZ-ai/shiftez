@@ -1,6 +1,6 @@
 """The one-line day precedence and period area selection, shared by all timeline consumers."""
 from collections import Counter, defaultdict
-from datetime import date, timedelta
+from datetime import timedelta
 import re
 
 DAY = timedelta(days=1)

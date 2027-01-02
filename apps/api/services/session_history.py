@@ -210,7 +210,9 @@ def of_day(db, actor, workspace_id, day: date):
                                  lambda rota_id, change_ids: sessions_on(db, rota_id, change_ids, day, on_day))
     entries = []
     for change, before, after in steps:
-        found = {key: row for rows in (before, after) for key, row in rows.items() if on_day(row["start"])}
+        # Compact edits carry unchanged rows through by identity. Keep both sides of a move.
+        found = {key: row for rows, other in ((before, after), (after, before)) for key, row in rows.items()
+                 if on_day(row["start"]) and row is not other.get(key)}
         for key, row in sorted(found.items(), key=lambda x: (x[1]["start"], x[0])):
             if changes := words(before.get(key), after.get(key), people):
                 entries.append({**entry(change, changes), "session": {

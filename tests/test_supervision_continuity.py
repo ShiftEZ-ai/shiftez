@@ -19,11 +19,14 @@ from uuid import NAMESPACE_URL, uuid5
 import pytest
 
 from packages.contracts.schemas import CatalogueRule, PolicyDefinition, SupervisionContinuity
+from packages.domain import supervision_continuity
 from packages.domain.cp_sat import generate as cp_sat_generate
 from packages.domain.score import schedule_score
 from packages.domain.supervision_continuity import continuing_rotation_spans, continuity_windows
 from packages.domain.validation import evaluate
 from tests.scheduler_departments import apply
+from tests.test_engine_fairness_review import A, B, policy
+from tests.test_supervision_balance import TRAINEE, supervision_world
 
 
 def _uid(*parts):
@@ -150,6 +153,76 @@ def _continuity_data(h, *, rotations, shift_days, severity='mandatory', same_sup
     }]
     data['generation_options'] = {'mode': 'fill_gaps', 'shortlist_width': 0}
     return data, sup1, sup2, trainee, policy_id
+
+
+def _findings(data, rule):
+    findings = []
+    supervision_continuity.evaluate_supervision_continuity(
+        data, data['shifts'], data['focus_ids'], [rule],
+        lambda code, message, **finding: findings.append(finding), lambda: None,
+    )
+    return findings
+
+
+def test_only_paired_sessions_reach_each_window_in_history_then_input_order(monkeypatch):
+    data = supervision_world([A] * 20)
+    for day, shift in enumerate(data['shifts'], 1):
+        if day not in (1, 4, 16, 20):
+            shift['participants'].pop()  # Unrelated work for the supervisors.
+    data['continuity_history'] = data['shifts'][:14][::-1]
+    data['shifts'] = data['shifts'][14:][::-1]
+    data['focus_ids'] = [s['id'] for s in data['shifts']]
+    data['workspace']['starts_on'] = '2026-10-15'
+    data['rotations'] = [{'person_id': TRAINEE, 'starts_on': '2026-10-01', 'ends_on': '2026-11-01'}]
+    cadence = policy({'kind': 'supervision_continuity', 'period_days': 7, 'fallback_period_days': 14,
+                      'primary_miss_percent': 35}, {'person_ids': [TRAINEE, A]})
+    before = copy.deepcopy(data)
+    days = []
+    window_index = supervision_continuity._window_index
+
+    def record(day, windows):
+        days.append(day.day)
+        return window_index(day, windows)
+
+    monkeypatch.setattr(supervision_continuity, '_window_index', record)
+    findings = _findings(data, cadence)
+    assert [(f['person'], f['extra']['penalty_percent']) for f in findings] == [(A, 100), (TRAINEE, 35)]
+    assert [w['pairings'] for w in findings[1]['extra']['windows']] == [{A: 2}, {}, {A: 2}, {}]
+    assert data == before
+    assert days == [4, 1, 20, 16] * 2
+
+
+def test_first_participant_decides_even_if_unpaired_and_only_eligible_pairs_count():
+    data = supervision_world([A, A, A, TRAINEE, B, A, A])
+    unpaired, paired, absent, _, _, cancelled, closed = data['shifts']
+    unpaired['participants'].insert(0, {**unpaired['participants'][-1], 'supervisor_person_id': None})
+    paired['participants'].append(paired['participants'][-1].copy())
+    absent['participants'].pop(0)
+    data['grants'][1]['revoked'] = True
+    cancelled['cancelled'] = True
+    closed['closed'] = True
+    scope = {'person_id': TRAINEE}
+    usual = policy({'kind': 'supervision_continuity'}, scope)
+    assert _findings(data, usual) == []
+    stricter = policy({'kind': 'supervision_continuity', 'minimum_pairings': 2}, scope)
+    [finding] = _findings(data, stricter)
+    assert finding['extra']['windows'][0]['pairings'] == {A: 1}
+
+
+def test_unchecked_spans_do_not_read_participants():
+    data = supervision_world()
+
+    class UnreadParticipants(list):
+        def __iter__(self):
+            pytest.fail('No checked span needs a participant scan')
+
+    data['shifts'][0]['participants'] = UnreadParticipants(data['shifts'][0]['participants'])
+    rule = policy({'kind': 'supervision_continuity'}, {'person_id': TRAINEE})
+    data['rotations'] = [{'person_id': TRAINEE, 'starts_on': '2026-10-10', 'ends_on': '2026-11-15'}]
+    assert _findings(data, rule) == []
+    data['rotations'] = []
+    data['memberships'] = []
+    assert _findings(data, rule) == []
 
 
 def test_schema_and_catalogue_v2_support_supervision_continuity():

@@ -24,7 +24,7 @@ import type {Row,WorkspaceData,Evaluation,DutyRevisions} from './types.js';
 import {sidePanel,panelResizeButton} from './side_panel.js';
 import {clashesOf} from './double_booking.js';
 import type {YearDays} from './schedule_year.js';
-import {periodLabel,stepAnchor,monthStart,weekOf,UNIT,withStale,LIVE} from './schedule_data.js';
+import {periodLabel,stepAnchor,monthStart,weekOf,UNIT,withStale,LIVE,scheduleDaysPath} from './schedule_data.js';
 export {withStale} from './schedule_data.js';
 export {overlapChoice,actsOn,scheduleLeave,sessionPieces,periodLabel,stepAnchor,linkMoved,weekOf,joinWindows,chunkStarts,clipDays,periodFor,sessionUnitsBadge,formatScheduleSessionUnits,visibleSessionUnits,footerIsPublished,LIVE,phoneScheduleScope,scheduleDefaultLanding,defaultRota,RANGE_NAMES,VIEW_RANGE,SCHED_VIEWS} from './schedule_data.js';
 
@@ -258,7 +258,7 @@ export async function calendarDays(ctx:Context,target:HTMLElement,o:CalendarOpti
   const zone=ctx.me.organisation.timezone,ws=ctx.me.organisation.week_start;
   const first=o.view==='year'?o.anchor.slice(0,4)+'-01-01':weekOf(monthStart(o.anchor),ws);
   const end=o.view==='year'?`${Number(o.anchor.slice(0,4))+1}-01-01`:addDays(first,42);
-  const path=`/api/schedule/days?start=${first}&end=${end}`,data=withStale(await (o.read?o.read(path):get(path)) as Days,o.stale||'',!o.stale);
+  const path=scheduleDaysPath(first,end,o.view),data=withStale(await (o.read?o.read(path):get(path)) as Days,o.stale||'',!o.stale);
   o.onSources?.(data.sources.filter((s):s is PublishedScheduleSource=>s.kind==='published'));
   const sources=new Map(data.sources.map(s=>[s.id,s]));
   const shown=(e:DayEntry)=>{const s=sources.get(e.source);return !!s&&(s.kind==='published'||o.drafts.includes(s.id));};

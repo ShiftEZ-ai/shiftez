@@ -21,9 +21,11 @@ from apps.api.snapshots import (
     COVER_EVIDENCE_FIELDS,
     COVER_EVIDENCE_FORMAT,
     FAIRNESS_QUALIFICATION_KEYS,
+    _verified_baseline,
     domain_snapshot,
     issued_type_definition,
     project_series_shifts,
+    shift_records,
     snapshot_hash,
     workspace_content,
     workspace_shifts,
@@ -48,6 +50,7 @@ from . import (
     wishes,
 )
 from .common import bump_inputs, expected, history, outbox, scoped, supersede_outbox
+from .duty_types import visible_changes
 from .leave_disclosure import leave_wording, with_leave_wording
 from .planning_preparation import command_id, command_time
 from .workspace_access import access_record
@@ -511,6 +514,7 @@ def validation_scope(db, workspace, data, *, own=None, evidence=None):
     from packages.domain.recurrence import inactive
     from packages.domain.validation import (
         _effective_type_definition_view,
+        booked_duty,
         cover_role_changed,
         cover_role_context,
         coverage_eligible,
@@ -554,10 +558,10 @@ def validation_scope(db, workspace, data, *, own=None, evidence=None):
             affected_people = set()
             for p in sh['participants']:
                 pid, start, end = p['person_id'], aware(p['start']), aware(p['end'])
-                if (not coverage_eligible(inputs, sh, definition, pid, start, end)
+                if (not coverage_eligible(inputs, booked_duty(sh, p), definition, pid, start, end)
                         or drift and frozen and (
                             cover_role_changed(inputs, previous, sh, p, definition, previous_shift=old)
-                            or not coverage_eligible(previous, old, issued_definition, pid, start, end))):
+                            or not coverage_eligible(previous, booked_duty(old, p), issued_definition, pid, start, end))):
                     affected_people.add(pid)
             if lines and sh['id'] not in line_reach:
                 line_reach[sh['id']] = _duty_rule_changed(sh, definition, lines)
@@ -701,17 +705,20 @@ def urgent_route(db, workspace):
 
 
 def _disclosed_change(change, db, actor):
-    if 'absence_reason' not in change:
-        return change
-    if actor is None:
-        return {key: value for key, value in change.items() if key not in {'absence_reason', 'reason'}}
+    # An empty category on a handover is not an uncategorised absence. Only a real
+    # staged absence goes through leave_wording, which otherwise falls back to "other".
+    public = {key: value for key, value in change.items() if key not in {'absence_reason', 'reason'}}
+    if change['kind'] == 'replace':
+        public['records_absence'] = bool(change.get('absences'))
+    if actor is None or not change.get('absences'):
+        return public
     department = current_request_parent(db, m.Department, actor.department_id)
     row = SimpleNamespace(kind='absence_report', person_id=None, private_reason=change.get('absence_reason'),
                           details={'reporter_category': change.get('absence_reason')})
     wording = leave_wording(department, actor, row, own=False)
-    return {key: value for key, value in change.items()
-            if key not in {'absence_reason', 'reason'}} | (
-        {'absence_reason': wording['absence_reason']} if wording.get('absence_reason') else {})
+    if wording.get('absence_reason'):
+        public['absence_reason'] = wording['absence_reason']
+    return public
 
 
 def review_payload(db, workspace, actor=None, *, projected_shifts=None, publication=None, change_list_row=None,
@@ -726,7 +733,7 @@ def review_payload(db, workspace, actor=None, *, projected_shifts=None, publicat
         before = issued_shifts if issued_shifts is not None else schedule.in_force_snapshot(db, publication)['shifts']
         after = (projected_shifts if projected_shifts is not None
                  else project_series_shifts(db, workspace, workspace_shifts(db, workspace.id)))
-        sessions = delta(before, after)
+        sessions = visible_changes(actor, delta(before, after))
         if projected_shifts is not None:
             # The full response decorates participants after projecting the review diff.
             sessions = copy.deepcopy(sessions)
@@ -740,11 +747,15 @@ def review_payload(db, workspace, actor=None, *, projected_shifts=None, publicat
     why = {}
     for c in row.changes if row else []:
         if c.get('workspace_id') == workspace.id and active_change(c):
+            disclosed = _disclosed_change(c, db, actor)
+            facts = {key: disclosed[key] for key in ('kind', 'records_absence', 'absence_reason') if key in disclosed}
+            # The issued assignment still identifies the person in "before" when submission copies the session.
+            if c['kind'] == 'replace' and c.get('assignment_id'):
+                facts['assignment_id'] = c['assignment_id']
+            if c.get('session_changed'):
+                facts['session_changed'] = True
             for sid in {sh['id'] for sh in c['after']} | set(c.get('submitted_session_ids', {}).values()):
-                disclosed = _disclosed_change(c, db, actor)
-                why.setdefault(sid, []).append({'kind': disclosed['kind'], **(
-                    {'absence_reason': disclosed['absence_reason']} if disclosed.get('absence_reason') else {}), **(
-                    {'session_changed': True} if c.get('session_changed') else {})})
+                why.setdefault(sid, []).append(facts)
     sessions = [{**r, 'changes': why.get((r['after'] or {}).get('id'), [])} for r in sessions]
     if archived:
         moment = worked_before(db, archived)
@@ -1146,6 +1157,9 @@ def new_workspace(db, actor, publication, *, saved_rows=None, edit_sources_out=N
         preparation['inputs']['prepared_baseline'] = prepared_baseline_out
     if edit_sources_out is not None and not baseline.omitted_sources:
         edit_sources_out['shared_inputs'] = baseline.canonical_payload
+        # A cancellation may take its first snapshot only after changed() advances the revision.
+        # Keep this pass's verified capture with the other inputs for that single edit.
+        edit_sources_out['draft_inputs'] = _verified_baseline(db, workspace)
     planning.copy_snapshot_into(db, actor, workspace, schedule.in_force_snapshot(db, publication), saved_rows=saved_rows)
     return workspace
 
@@ -1169,10 +1183,16 @@ def participant(rows, assignment):
     return matches[0]
 
 
-def restore_rows(db, actor, workspace, rows):
+def restore_rows(db, actor, workspace, rows, *, read_ids=None):
     """Restore only owned draft rows, retaining their IDs and the existing shift writer's provenance."""
+    selected = None
+    # Undo can request more sessions than it restores. Also keep the full reread if the ORM
+    # could return a previously loaded instance instead of the current columns.
+    if (read_ids is not None and read_ids == {data['id'] for data in rows}
+            and not any(db.identity_key(m.Shift, sid) in db.identity_map for sid in read_ids)):
+        selected = planning.selected_shifts(db, workspace, read_ids)
     for data in rows:
-        row = db.get(m.Shift, data['id'])
+        row = selected[data['id']] if selected is not None else db.get(m.Shift, data['id'])
         require(row is not None and row.workspace_id == workspace.id, 'NOT_FOUND', 'Session not found', 404)
         input_changes.bulk_delete(db, m.Assignment, m.Assignment.shift_id == row.id)
         db.flush()
@@ -1189,6 +1209,12 @@ def restore_rows(db, actor, workspace, rows):
                                 start=aware(p['start']), end=aware(p['end']), created_at=aware(p['created_at']),
                                 source_at=aware(p['source_at']) if p.get('source_at') else None))
     db.flush()
+    if selected is not None:
+        # The writer changes only shift fields and assignments. Read all links live, including
+        # services and capacity closures that may have changed since the saved snapshot.
+        return shift_records(db, sorted(selected.values(), key=lambda row: (aware(row.start), row.id)))
+    if read_ids is not None:
+        return workspace_shifts(db, workspace.id, shift_ids=read_ids)
 
 
 def changed_sessions(db, change, kept, seats, data, origin):
@@ -1437,8 +1463,7 @@ def command(db, actor, command, settings):
         now = {sh['id']: sh for sh in changed}
         name_supervisors(db, actor, workspace, {**before, 'shifts': [now.get(sh['id'], sh) for sh in before['shifts']]},
                          comers(kept, changed), value.supervisors)
-    restore_rows(db, actor, workspace, changed)
-    saved_changed = workspace_shifts(db, workspace.id, shift_ids=ids)
+    saved_changed = restore_rows(db, actor, workspace, changed, read_ids=ids)
     if value.supervisor_person_id or value.kind in {'move', 'swap', 'supervise'} or value.handover and value.handover.supervisors:
         planning.require_pairing_authority(db, actor, workspace, saved_changed, planning.saved_sessions(before))
     absences = []
@@ -1502,8 +1527,8 @@ def undo(db, actor, row, workspace, command, undone):
         index = changes.index(change)
         require(not any(active_change(c) and ids & {r['id'] for r in c['after']} for c in changes[index + 1:]),
                 'CHANGE_HAS_DEPENDENTS', 'Undo the later change to this session first', 409)
-        restore_rows(db, actor, workspace, change['before'])
-        saved_by_id = {r['id']: r for r in workspace_shifts(db, workspace.id, shift_ids=ids)}
+        saved = restore_rows(db, actor, workspace, change['before'], read_ids=ids)
+        saved_by_id = {r['id']: r for r in saved}
         after_rows = [saved_by_id.get(r['id'], r) for r in rows]
         for aid in change['availability_ids']:
             absence = db.get(m.Availability, aid)
@@ -1674,7 +1699,7 @@ def require_own_roles(db, workspace, data):
                         409, {'change_ids': [change['id']]})
 
 
-def on_reviewed(db, actor, workspace, reason, *, fresh=False):
+def on_reviewed(db, actor, workspace, reason, *, fresh=False, notify_reviewers=True):
     if workspace.status == 'draft':
         drop_carried_reasons(db, workspace)
     row = change_list(db, workspace.base_publication_id) if workspace.base_publication_id else None
@@ -1710,6 +1735,7 @@ def on_reviewed(db, actor, workspace, reason, *, fresh=False):
         pending = next((step for step in (workspace.review_snapshot or {}).get('steps', ())
                         if sum(decision.step_key == step['key'] for decision in decisions) < step['approvals_required']), None)
         if pending is not None:
+            warning = reviews.review_approver_warning(db, workspace, actor=actor, fresh=fresh, decisions_so_far=decisions)
             action = 'submitted' if not decisions else 'step'
             if not fresh:
                 active = db.scalar(select(m.Outbox).where(
@@ -1721,15 +1747,23 @@ def on_reviewed(db, actor, workspace, reason, *, fresh=False):
                     or_(m.Outbox.payload["decision_count"].as_integer().is_(None),
                         m.Outbox.payload["decision_count"].as_integer() == len(decisions))))
                 if active is not None:
-                    return
+                    return warning
             # A different step, or a newly restored/resubmitted review, replaces
             # the old queued notice before opening the current seat.
             supersede_outbox(db, actor, [], prefixes=(f'review:{workspace.id}:',),
                              states=("queued", "retry", "available_in_app"))
             key = f'review:{workspace.id}:{workspace.revision}:{pending["key"]}:{len(decisions)}'
-            outbox(db, actor, key, 'review',
-                   {'workspace_id': workspace.id, 'action': action, 'step_key': pending['key'],
-                    'content_revision': workspace.content_revision, 'decision_count': len(decisions)})
+            # A carried swap can skip a repeat invitation but still need a coordinator's help.
+            if notify_reviewers:
+                outbox(db, actor, key, 'review',
+                       {'workspace_id': workspace.id, 'action': action, 'step_key': pending['key'],
+                        'content_revision': workspace.content_revision, 'decision_count': len(decisions)})
+            if warning:
+                outbox(db, actor, key + ':blocked', 'review',
+                       {'workspace_id': workspace.id, 'action': 'no_eligible_approver',
+                        'blocked_step': warning['step_key'], 'role': warning['role'],
+                        'content_revision': workspace.content_revision, 'decision_count': len(decisions)})
+            return warning
 
 
 

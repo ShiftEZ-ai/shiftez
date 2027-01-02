@@ -2,7 +2,7 @@ import {disabledWhy,missingProblem,aOrAn,holdAfterPress,holdOnRefusal,unavailabl
 import {coverLines,type Impacts} from './configuration_impact.js';
 import {working} from './loading.js';
 import {repeatedNote,sayRepeated,type RepeatedTime} from './repeated_times.js';
-import {maybeSavedKind,savedAfterAll,SAVED_AFTER_ALL,STILL_UNCONFIRMED,bulkSessionOutcomes,unavailableSessionGroup,UnavailableChange,sessionRefusal,readOutcome,request,command,instant,applyUndone,sessionChanged,sessionKey,ApiError,onSessionReset} from './api.js';
+import {maybeSavedKind,savedAfterAll,SAVED_AFTER_ALL,STILL_UNCONFIRMED,bulkSessionOutcomes,UnavailableChange,sessionRefusal,readOutcome,request,command,instant,applyUndone,sessionChanged,sessionKey,ApiError,onSessionReset} from './api.js';
 import {dockPanel,setPanelWidth} from './side_panel.js';
 import {dateInput,dateTimeInput,dateValue,lastDayIncluded,showDay,lastIncludedDate} from './date_picker.js';
 import {dataTable,openFiltered,tableFilters,tableSearch,type Column,type FilterState} from './table_view.js';
@@ -10,7 +10,7 @@ import {conditionBuilder} from './conditions.js';
 import {CONDITION_FIELD_DEFINITIONS,type BulkPreviewItem,type RuleLeavers} from './generated.js';
 import {LEAVERS_UNKNOWN} from './rule_leavers.js';
 import {keepRows,stagedRows,registry,nounOf,bulkContext,bulkSettings,resolveSelection,knownName,markRows,ruleHasDraft,markProposing,bulkWork,lineSelection,LAST_DAY,actingList,switchesOff,commandConfirmation,combineConfirmations,bulkChangeConfirmation,bulkBodyConfirmation,SWITCH_OFF_CONFIRMATION,type FieldSpec,type ActionSpec,type SelectionValue,type CommandConfirmation} from './bulk.js';
-import {recordText,isStructured} from './record_text.js';
+import {recordText,isStructured,writtenOut,bothWritten} from './record_text.js';
 import {countingWindowEditor} from './counting_window.js';
 import {settingWords} from './rule_words.js';
 import {BULK_DEFAULTS,REASON_LIMITS} from './generated.js';
@@ -50,13 +50,14 @@ export type BulkRun={
   withRows?:<R>(read:()=>R)=>R;
   /** A change already chosen (a shortcut, a form of its own): straight to Preview. */body?:BulkBody;
   /** Rows of the universal form to start with (e.g. the field a shortcut changes). */preset?:BulkChange[];
-  title?:string;reviewNote?:string;destructive?:boolean;governed?:boolean;
+  title?:string;reviewNote?:string;skippedNote?:string;destructive?:boolean;governed?:boolean;
   /** The destructive verb, for the armed Apply: "End" → "Confirm end 88?". */verb?:string;
   /** The page shows what changed (redraws its list). */onDone?:(reply:Reply)=>unknown;
   /** The changed rows, to mark "Changed" in the list (table id). */table?:string;
   /** Where the change was made, when not the Change form (the Bulk editor's sheet): Preview's Back goes there, and
    *  editing there re-checks this preview. */back?:{label:string;run:()=>void};
   /** How the list names a record (its row's first column), for Preview and Results. */labelOf?:(id:string)=>string;
+  /** Physical row in the source spreadsheet, keyed by the matched record. */sheetRowOf?:(id:string)=>number|undefined;
   /** The list's row of a record (as read from the server): the Change form's "now" values and Group by person /
    *  clinic / tag in Preview and Results. */rowOf?:(id:string)=>Record<string,unknown>|undefined;
   /** What the toast says once applied ({n} or function: how many changed), instead of "N records changed". */message?:string|((n:number)=>string);
@@ -88,7 +89,10 @@ function valueText(collection:string,key:string,v:unknown,label?:(spec:FieldSpec
   if(/^\d{4}-\d{2}-\d{2}T/.test(s))return departmentDateTime(s);
   return s;
 }
-export const bulkWords={label:bulkFieldLabel,value:valueText};
+/** A field's name and its value in words, a list of structures written out in full; `both`: two versions, to be compared. */
+export const bulkWords={label:bulkFieldLabel,value:(collection:string,key:string,v:unknown)=>v&&typeof v==='object'&&isStructured(key,v)?writtenOut(key,v,knownName):valueText(collection,key,v),
+  both:(collection:string,key:string,mine:unknown,theirs:unknown):[string,string]=>[mine,theirs].some(v=>v&&typeof v==='object'&&isStructured(key,v))?bothWritten(key,mine,theirs,knownName)
+    :[valueText(collection,key,mine),valueText(collection,key,theirs)]};
 /** "Last day 30 Nov 2026 → 31 Dec 2026 · Tags #a → #a, #b" (only what changes). */
 const changeText=(collection:string,r:Row)=>Object.keys({...r.before,...r.after}).map(k=>[fieldLabel(collection,k),valueText(collection,k,r.before?.[k]),valueText(collection,k,r.after?.[k])]).filter(([,a,b])=>a!==b);
 const META=/^(id|revision|department_id|schema_version|object_revision|.*_by|.*_at)$/;
@@ -174,11 +178,19 @@ function draftedRules(run:BulkRun,body:BulkBody|null|undefined=run.body){
   if(![...rulesOf(run,body)].some(ruleHasDraft))return false;
   notify('This rule has unsaved edits on the Rules page: propose or discard them first.','warning');return true;
 }
+function sheetRefusal(run:BulkRun,body:BulkBody,error:unknown){
+  if(!run.sheetRowOf||!(error instanceof ApiError)||error.status<400||error.status>=500)return error;
+  const index=(error.details as {failed_index?:number})?.failed_index;
+  const id=index!==undefined&&Number.isInteger(index)?body.items?.[index]?.target_id:undefined;
+  const row=id&&run.sheetRowOf(id);
+  return row?new ApiError(error.code,`Row ${row}: ${error.message}`,error.status,error.details,error.ux):error;
+}
+const previewRun=(run:BulkRun,body:BulkBody)=>previewBulk(body).catch(e=>{throw sheetRefusal(run,body,e);});
 export const runBulk=(run:BulkRun)=>bulkWork(()=>runBulkNow(run));
 async function runBulkNow(run:BulkRun){
   if(draftedRules(run))return;
   // Every step after an await belongs to the session it started in: a change begun by another account is dropped.
-  const session=sessionKey(),body=run.body!;const p=await previewBulk(body);
+  const session=sessionKey(),body=run.body!;const p=await previewRun(run,body);
   const confirm=bulkBodyConfirmation(run.collection,body);
   const quick=await light(run,p,!!run.destructive||confirm.preview);if(sessionKey()!==session)return;
   if(quick){
@@ -290,8 +302,11 @@ async function applyNow(run:BulkRun,body:BulkBody,p:Preview){
 }
 const changedIds=(reply:Reply)=>reply.items.filter(r=>r.result==='changed'||r.result==='ready'||r.result==='fixed').map(r=>String(r.target_id||r.record?.id||'')).filter(Boolean);
 function said(run:BulkRun,reply:Reply){
-  const changed=reply.items.filter(r=>r.result==='changed'||r.result==='ready'||r.result==='fixed').length,waiting=reply.items.filter(r=>r.result==='waiting').length,kept=reply.staged_count||0;
-  return [changed?run.message?typeof run.message==='function'?run.message(changed):run.message.replace('{n}',String(changed)):`${plural(changed,run.noun[0],run.noun[1])} changed`:'',waiting?`${waiting} waiting for approval`:'',kept?`${kept} kept to resolve`:''].filter(Boolean).join(' · ')||'Nothing needed changing.';
+  const c=counted(reply.items),changed=c.changed+c.ready+c.fixed,kept=reply.staged_count||0;
+  // Explicit skips can also be kept for resolution. Count each row only once.
+  const skipped=c.skipped-(kept-c.staged);
+  return [changed?run.message?typeof run.message==='function'?run.message(changed):run.message.replace('{n}',String(changed)):`${plural(changed,run.noun[0],run.noun[1])} changed`:'',
+    c.waiting?`${c.waiting} waiting for approval`:'',skipped>0?`${skipped} skipped`:'',kept?`${kept} kept to resolve`:''].filter(Boolean).join(' · ')||'Nothing needed changing.';
 }
 function markChanged(run:BulkRun,reply:Reply){if(reply.staged_count)keepRows();const table=run.table||actingList;if(table)markRows(table,changedIds(reply),(reply.undo?.payload?.items as unknown[]|undefined)?.length?reply.undo:undefined);}
 
@@ -300,7 +315,7 @@ const sameFilter=(a:string[]|undefined,b:string[])=>!!a&&a.length===b.length&&[.
 const hasStatusCondition=(c:FilterState['conditions']):boolean=>!!c&&c.conditions.some(n=>'conditions' in n?hasStatusCondition(n):n.field==='status');
 const fixableProblem=(r:Row)=>r.result==='problem'&&!!r.issues?.some(i=>i.fixable_here);
 const unavailableStatus='Unavailable';
-const unavailable=(r:Row)=>r.result==='problem'&&r.issues?.[0]?.group_key===unavailableSessionGroup;
+const unavailable=(r:Row)=>r.result==='problem'&&!r.issues?.some(i=>i.fixable_here||i.resolutions?.length||i.handoff);
 const previewStatus=(r:Row)=>unavailable(r)?unavailableStatus:r.result==='problem'&&!r.issues?.some(i=>i.fixable_here)?PREVIEW.waiting[0]:PREVIEW[r.result][0];
 
 type State={step:1|2|3;body:BulkBody|null;preview:Preview|null;reply?:Reply;rows?:Row[];stale?:boolean;error?:string;cause?:unknown;busy?:boolean;wide?:boolean;fixes?:Record<string,string>;
@@ -379,7 +394,7 @@ function openFlow(run:BulkRun,s:State){
       const mine=s.gen=(s.gen||0)+1;s.checking=true;s.asked=new Set([...(s.asked||[]),...indexes]);draw();
       const body={...s.body!,resolutions:{...s.fixes},...(s.preview?.published_impact?{}:{only:[...s.asked]})};
       let p:Preview;
-      try{p=await previewBulk(body);}catch(e){if(!sessionChanged(e)&&s.gen===mine){s.checking=false;s.asked=undefined;s.error=(e as Error).message;s.cause=e;draw();}return;}
+      try{p=await previewRun(run,body);}catch(e){if(!sessionChanged(e)&&s.gen===mine){s.checking=false;s.asked=undefined;s.error=(e as Error).message;s.cause=e;draw();}return;}
       if(s.gen!==mine)return;
       s.checking=false;s.asked=undefined;
       const before=s.rows!,by=new Map(rowsOf(p).map(r=>[r.index,r]));
@@ -465,7 +480,7 @@ function openFlow(run:BulkRun,s:State){
         // A problem group's header: its best fix as a split button (others in its menu) and Skip all.
         groupAction:(_,group)=>{const i=group[0]?.result==='problem'?group[0].issues?.[0]:undefined;if(!i?.resolutions?.length||!group.every(r=>r.issues?.[0]?.group_key===i.group_key))return null;
           const best=i.resolutions.find(x=>x.best)||i.resolutions.find(x=>x.id!=='skip');
-          // A server group may also include a refused session whose fixes have been withheld.
+          // A server group may also include an unavailable row whose fixes have been withheld.
           const keys=blocked?group.map(r=>({index:r.index})):[{group:i.group_key}];
           const more=opens(el('button',{type:'button',class:'button secondary small bulk-split-more','aria-label':'Other fixes'},icon('chevronDown')),'menu');
           more.addEventListener('click',()=>fixMenu(more,keys,i));
@@ -484,16 +499,16 @@ function openFlow(run:BulkRun,s:State){
         ...(s.preview?.undoable===false?[note('undo_partial' in s.preview&&s.preview.undo_partial?'Undo will not restore removed records or erased personal details. Other changes can be undone.':'This change cannot be undone once applied.','warning')]:[]),
         ...repeatedNote(s.preview?.repeated_times,false),
         ...(total?[run.previewNotice?.(rows)||policyLineLeaverNotice(run,rows)||'']:[]),
-        ...(s.stale?[el('div',{class:'bulk-stale'},note('Things changed since the preview.','warning'),button('Preview again',()=>again(),'secondary small'))]:[]),
-        ...(s.error?[note(s.error,'error',s.cause)]:[]),
+        ...(s.stale?[el('div',{class:'bulk-stale'},s.error?note(s.error,'error',s.cause):note('Things changed since the preview.','warning'),button('Preview again',()=>again(),'secondary small'))]:
+          s.error?[note(s.error,'error',s.cause)]:[]),
         ...(run.back?[el('p',{class:'muted bulk-keep'},`Editing the ${run.back.label.replace(/^Back to /i,'')} re-checks this preview.`)]:[]),
         ...(s.busy?[el('div',{class:'bulk-progress',role:'status'},el('div',{class:'bulk-progress-bar'}),el('span',{},`Applying ${plural(send,'change')}… you can close this panel; you will be told when it is done.`))]:[]),
         table.root,
         el('div',{class:'bulk-foot'},back,el('span',{class:'grow'}),button(s.wide?'Narrower':'Wider',()=>{s.wide=!s.wide;width();},'ghost small'),apply)];
     }
     const again=()=>bulkWork(async()=>{if(s.cause instanceof UnavailableChange||draftedRules(run,s.body))return;s.stale=false;s.error='';const mine=s.gen=(s.gen||0)+1;s.checking=true;s.asked=undefined;draw();
-      try{const p=await previewBulk({...s.body!,resolutions:{...s.fixes}});if(s.gen!==mine)return;s.preview=p;s.rows=rowsOf(p);}
-      catch(e){if(sessionChanged(e)||s.gen!==mine)return;s.error=(e as Error).message;s.cause=e;}
+      try{const p=await previewRun(run,{...s.body!,resolutions:{...s.fixes}});if(s.gen!==mine)return;s.preview=p;s.rows=rowsOf(p);}
+      catch(e){if(sessionChanged(e)||s.gen!==mine)return;s.stale=true;s.error=(e as Error).message;s.cause=e;}
       s.checking=false;draw();});
     async function applyStep(){
       if(s.cause instanceof UnavailableChange||draftedRules(run,s.body))return;
@@ -505,8 +520,10 @@ function openFlow(run:BulkRun,s:State){
       try{const stop=s.unsure?await settle(sent):'';if(stop)throw new Error(stop);
         reply=await applyBulk(body,s.preview!.source_fingerprint);}
       catch(e){hold.thaw();s.busy=false;if(maybeSavedKind(e))s.unsure={error:e,sent};if(sessionChanged(e))return;
-        if(e instanceof ApiError&&(e.code==='STALE_PREVIEW'||e.code.startsWith('STALE_')))s.stale=true;else{s.error=(e as Error).message;s.cause=e;}
-        if(d.body.isConnected)draw();else notify((e as Error).message,'error',undefined,e);return;}
+        const refusal=sheetRefusal(run,body,e) as Error;
+        s.stale=e instanceof ApiError&&e.code.startsWith('STALE_');
+        if(!s.stale||refusal!==e){s.error=refusal.message;s.cause=refusal;}
+        if(d.body.isConnected)draw();else notify(refusal.message,'error',undefined,refusal);return;}
       s.busy=false;s.reply=reply;markChanged(run,reply);committed();
       hold.settled();
       if(!reply.async_job){sayRepeated(said(run,reply),d.body.isConnected?[]:reply.repeated_times);try{await run.onDone?.(reply);}finally{hold.thaw();}}
@@ -578,6 +595,7 @@ function openFlow(run:BulkRun,s:State){
       return [el('h3',{tabindex:-1},run.governed?'Proposed · waiting for approval':'Results'),
         tileRow,
         ...repeatedNote(reply.repeated_times),
+        ...(counts.skipped&&run.skippedNote?[note(run.skippedNote,'warning')]:[]),
         ...(resolve?[el('div',{class:'bulk-staged-note'},icon('alert'),el('span',{},`${plural(reply.staged_count,'row')} kept to resolve.`),resolve)]:[]),
         table.root,
         el('div',{class:'bulk-foot'},undo,el('a',{href:'#system/audit',class:'link-button'},'Audit entry'),el('span',{class:'grow'}),button('Close',()=>d.close(),'primary'))];

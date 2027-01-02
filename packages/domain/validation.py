@@ -122,7 +122,9 @@ from .request_leave_provenance import (
 # 158: exact regular workload exemptions use nominal days and skip exempt credits (#6248).
 # 159: count duties once per date-set occurrence (#6248).
 # 160: allocate separate credits only for opted-in occurrence minima (#6248).
-ENGINE_VERSION = "manual-core-160"
+# 166: recheck weekly hours split by rank, programme or skill changes at midnight (#5398).
+# 163: bind paired duty windows to verified full-window leave (#6248).
+ENGINE_VERSION = "manual-core-163"
 STAFFING_RULE_KINDS = frozenset({'minimum_cover', 'maximum_participants'})
 LEAVE_BUFFER_KINDS = frozenset({'approved_leave', 'recorded_leave'})
 OVER_MAXIMUM = {"MAXIMUM_PARTICIPANTS", "SCOPED_PARTICIPANT_LIMIT"}
@@ -1241,7 +1243,7 @@ _CONFIGURATION_REMEDIATION_CODES = frozenset({
     'REQUIREMENT_OUTSIDE_SHIFT', 'RESOURCE_INTERVAL_OUTSIDE_SHIFT',
     'RESOURCE_INACTIVE', 'RESOURCE_UNKNOWN', 'RESOURCE_LOCATION',
     'CATALOGUE_VALIDITY_CHANGED', 'PLACE_CAPACITY_INCREASED', 'LEAD_COUNT_CONFLICT', 'HANDOVER_AMBIGUOUS',
-    'QUOTA_STRUCTURAL_SHORTFALL', 'QUOTA_PRORATION_UNRESOLVED', 'QUOTA_SCOPE_LIMIT',
+    'QUOTA_STRUCTURAL_SHORTFALL', 'QUOTA_PAIR_UNRESOLVED', 'QUOTA_PRORATION_UNRESOLVED', 'QUOTA_SCOPE_LIMIT',
     'QUOTA_TIME_AMBIGUOUS', 'TARGET_OVERRIDE_STALE', 'CONFLICTING_REQUIREMENTS',
     'SCORE_PRECISION_UNSUPPORTED', 'UNSUPPORTED_RULE', 'RECURRING_SESSIONS_ENDED',
     'PERSON_MINIMUM_SHORTFALL', 'SUPERVISED_MINIMUM_SHORTFALL', 'MINIMUM_ABOVE_MAXIMUM',
@@ -5167,10 +5169,13 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
              trial_cache=None, workload_hours_cache=None, quota_source=None, quota_goals=False, goal_source=None,
              include_fairness_goals=True, draft_assignment_save=False, _skip_rounds=None, _round_proof=None,
              allocation_round_source=None, apply_round_source=None, _ranked_proof=None, previous_scope=None,
-             session_focus=None, _person_blockers_only=False, _placement_gap_keys=None) -> dict:
+             session_focus=None, _person_blockers_only=False, _placement_gap_keys=None,
+             explain_open_place=None) -> dict:
     """`session_cache`: private to assignment-copy trials on one otherwise immutable snapshot.
     Reuse unchanged sessions' checks; department reports remain fresh.
     Internal decision/score trials may omit cause/hint decoration; all constraint checks still run.
+    `explain_open_place` selects grouped findings for hypothetical fill explanations only.
+    All findings remain in the check and in the candidate comparison baseline.
     `session_parts` records private session indices and person-rule findings for assignment-only edits.
     Complete partials retain other people's findings and refresh every cross-person report.
     Greedy's private person-duty lookup belongs to an assignment-only trial. It needs only
@@ -7380,6 +7385,7 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
             quota_report=quota_report,
             data_focus_set=focus,
             has_amendment_scope='_published_session_checks' in data,
+            explain_open_place=explain_open_place,
         )
     from .generation_scope import population_info
     population = population_info(data)

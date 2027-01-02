@@ -1,4 +1,4 @@
-"""Golden witnesses for preserving assignments and enforcing an exact programme count."""
+"""Golden witnesses for preserving assignments and enforcing exact duty counts."""
 from copy import deepcopy
 from datetime import date
 
@@ -10,7 +10,7 @@ from packages.domain.assignment_override import assignment_reason_allowed
 from packages.domain.overlap import per_session_overlaps
 from packages.domain.time import local_midnight
 from packages.domain.validation import evaluate, finding_observations
-from tests.golden_checks import feasible, place, register_check, retime, shift, solve
+from tests.golden_checks import disabled, feasible, place, register_check, retime, shift, solve
 from tests.scheduler_departments import _id, apply
 
 
@@ -265,3 +265,41 @@ def check_exact_count(data, ids, spec):
         check(off_draft, (over, exact), ((0, upper),))
     return {'assertions': {'validator', 'boundary', 'counterfactual', 'inheritance', 'separate_scope', 'location_kind',
                            'programme_restrictions', 'seed_robustness'}, 'bindings': {'workload': len(observed_codes)}}
+
+
+@register_check
+def check_paired_windows(data, ids, spec):
+    expected = spec['expect']
+    met, shortfall = expected['met'], expected['shortfall']
+    member, cover, quota = ids['member'], ids['cover'], ids['quota']
+
+    def check_window(work, actual):
+        result = evaluate(work)
+        report = result['quota_report']
+        assert report['complete'], report
+        rows = [r for r in report['rows'] if r['policy_id'] == quota]
+        assert len(rows) == 2
+        assert {(r['person_id'], r['starts_on'], r['ends_on'], r['comparison'], r['amount'], r['actual'])
+                for r in rows} == {
+            (member, met['starts_on'], met['ends_on'], bound, met['amount'], actual)
+            for bound in ('minimum', 'maximum')}
+        return result
+
+    assert check_window(data, met['amount'])['valid']
+
+    short = deepcopy(data)
+    place(short, ids['second'], [cover])
+    place(short, ids['outside'], [member])
+    result = check_window(short, shortfall['actual'])
+    assert not result['valid']
+    errors = [f for f in finding_observations(result) if f['severity'] == 'error']
+    assert [(f['rule_id'], f['person_id'], f['code']) for f in errors] == [(quota, member, shortfall['code'])]
+    assert evaluate(disabled(short, quota))['valid']
+
+    empty = deepcopy(data)
+    for key in ('first', 'second', 'outside'):
+        place(empty, ids[key], [])
+    for seed in expected['seed_robustness']['seeds']:
+        candidate = feasible(empty, solve(empty, seed))
+        assert check_window(candidate, met['amount'])['valid']
+    return {'assertions': {'met', 'shortfall', 'seed_robustness'}, 'bindings': {'quota': len(errors)}}

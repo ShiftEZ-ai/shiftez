@@ -231,7 +231,8 @@ def week_return(client_modules, scenario):
     source = (client_modules / 'app.js').read_text(encoding='utf-8')
     page = app_function(client_modules, 'schedulePage')
     reads = cut(page, r'\n    (const bareSchedule = .*?const initialViews = await savedViewsOutcome;)')
-    draft = cut(page, r'\n    (const cached = workspaceId .*?let pre = [^\n]+;)')
+    draft = (cut(page, r'\n    (const named = work\.find\([^\n]+;)\n')
+             + cut(page, r'\n    (const showsPeopleBand = .*?\n    let pre = [^\n]+;)\n'))
     published = cut(page, r'\n    (const sideBySide = layerMode .*?)\n    const issued = ')
     return node(whole_state(client_modules)
                 + ''.join(app_function(client_modules, name) for name in ('wholeRota', 'readAhead', 'takeAhead'))
@@ -239,6 +240,10 @@ def week_return(client_modules, scenario):
                 + cut(source, r'\n(const colleaguesNow = .*?\nconst publishedDaysPath = .*?\n\};)\n')
                 + f"\nconst scenario={json.dumps(scenario)};\n" + r"""
 const initial=wholeRota('w');answers.shift().resolve(rota(1));await initial;sent.length=0;
+// An amendment not yet read whole this visit: its draw reads it whole, and the address starts the rest ahead.
+const unread=scenario==='unread',row={id:'w',...(unread?{base_publication_id:'p'}:{})};
+if(unread)wholeSeen.clear();
+const rotaMeta=(id,reader)=>reader('/api/workspaces/'+id+'?view=compact');
 scheduleCache.windows=new Map();
 const view='schedule',routeParts=['week','2026-10-06'],routeQuery=new URLSearchParams('edit=w'),
   me={organisation:{week_start:6,input_revision:2,availability_revision:1}},ws=6,weekView={},viewDays={},
@@ -248,11 +253,14 @@ const view='schedule',routeParts=['week','2026-10-06'],routeQuery=new URLSearchP
   sessionPieces=(a,b)=>[[a,b]],addDays=day=>day==='2026-10-10'?'2026-10-11':'2026-10-18',
   periodNow=day=>({days:day===routeParts[1]?['2026-10-04','2026-10-10']:['2026-10-11','2026-10-17']}),
   plannerViewsLast=[],readViews=async()=>({status:'empty',data:[]}),panelWakes=0,generationApplyEpoch=0,
-  keptPanelJobs=(_,reuse)=>reuse,remoteDrafts=new WeakSet(),plannerMemo={offset:0,page:{workspaces:[{id:'w'}]},views:[]},
-  document={querySelector:()=>null},sessionChanged=e=>e.code==='SESSION_CHANGED',couldntLoad=()=>'',notify=()=>{},
+  keptPanelJobs=(_,reuse)=>reuse,remoteDrafts=new WeakSet(),plannerMemo={offset:0,page:{workspaces:[row]},views:[]},
+  document={querySelector:()=>null},sessionChanged=e=>['SESSION_CHANGED','PAGE_LEFT'].includes(e.code),couldntLoad=()=>'',notify=()=>{},
   fresh=[],pageReadSignal=()=>null,request=async path=>{fresh.push(path);return duties('fresh');},
   duties=(id,revision=2)=>({id,current_input_revision:revision,current_availability_revision:1});
-let staffAllDuties=scenario==='colleagues',workspaceId=routeQuery.get('edit'),planDay=routeParts[1],planDayFromRoute=true,rotaRows=[],ahead=null,
+const calendars=[],useGrid=()=>true,academicEntries=days=>{calendars.push(days);return {};},
+  tabs=['calendar','left'].includes(scenario)?{view:{layout:'people',layers:{leave:true}}}:null,
+  jumpToDraft=false,exportSpan=null,shiftLink=null,routeShifts=[];
+let staffAllDuties=scenario==='colleagues',workspaceId=routeQuery.get('edit'),planDay=routeParts[1],planDayFromRoute=true,rotaRows=[row],ahead=null,
   renderSerial=2,reuseFor=0,lostRota,jobsEarly,drawFailure;
 async function draw(mySerial){
 """ + reads + r"""
@@ -263,6 +271,15 @@ const period=periodNow(planDay,ws),earlyPubCache=new Map(),w=draftData.workspace
 return win?.id||drawFailure?.cause.message;
 }
 const paths=()=>sent.map(x=>x.path),pending=draw(renderSerial),before=paths();
+if(unread){
+  // The page is left before its rota list answers: that draw never takes what it started, and its reads are aborted.
+  renderSerial++;
+  for(const {reject} of answers)reject(new ApiError('PAGE_LEFT','',0));
+  const left=await pending.catch(e=>e.code),back=draw(++renderSerial),asked=paths().slice(before.length);
+  for(const [i,{path}] of sent.entries())if(i>=before.length)
+    answers[i].resolve(path.includes('/schedule/sessions?')?duties('back'):path.includes('/workspaces/w')?rota(2):plannerMemo.page);
+  console.log(JSON.stringify({before,left,asked,shown:await back.catch(e=>e.code)}));process.exit(0);
+}
 const whole=before.indexOf('/api/workspaces/w?view=schedule'),sessions=before.findIndex(p=>p.startsWith('/api/schedule/sessions?'));
 for(const [i,answer] of answers.entries()){
   if(i===whole||i===sessions)continue;
@@ -276,17 +293,26 @@ await new Promise(setImmediate);
 if(scenario==='epoch')scheduleEpoch++;
 if(scenario==='range')planDay='2026-10-13';
 if(scenario==='scope')staffAllDuties=true;
+if(scenario==='left')renderSerial++;
 answers[whole].resolve(rota(2));
 await new Promise(setImmediate);
 if(scenario==='session'){dutyRevisions=latestDuties([]);answers[sessions].resolve(duties('old'));}
 for(const more of answers.slice(before.length))more.resolve(duties('later'));
 const shown=await pending.catch(e=>e.code),after=paths();
+const windows=scheduleCache.windows.size;let next;
 if(scenario==='normal'){reuseFor=++renderSerial;planDayFromRoute=false;await draw(renderSerial);}
-console.log(JSON.stringify({before,after,shown,fresh,extra:paths().slice(after.length),windows:scheduleCache.windows.size}));
+if(scenario==='left'){
+  // The draw that overtook it starts its own published read and never takes the one left behind.
+  const newer=draw(renderSerial);
+  for(const [i,{path}] of sent.entries())if(i>=after.length)
+    answers[i].resolve(path.includes('/schedule/sessions?')?duties('next'):path.includes('view=schedule')?rota(3):plannerMemo.page);
+  next=await newer;
+}
+console.log(JSON.stringify({before,after,shown,fresh,extra:paths().slice(after.length),windows,next,calendars}));
 """)
 
 
-@pytest.mark.parametrize('scenario', ['normal', 'colleagues', 'reject', 'stale', 'epoch', 'range', 'scope', 'session'])
+@pytest.mark.parametrize('scenario', ['normal', 'colleagues', 'reject', 'stale', 'epoch', 'range', 'scope', 'session', 'calendar'])
 def test_dated_week_return_reads_only_matching_published_days_alongside_whole(client_modules, scenario):
     got = week_return(client_modules, scenario)
     path = '/api/schedule/sessions?start=2026-10-04&end=2026-10-11'
@@ -302,6 +328,23 @@ def test_dated_week_return_reads_only_matching_published_days_alongside_whole(cl
     assert got['shown'] == expected.get(scenario, 'later' if scenario in replacement else 'early')
     assert got['windows'] == (0 if scenario == 'reject' else 1)
     assert got['extra'] == []
+    assert got['calendars'] == ([['2026-10-04', '2026-10-10']] if scenario == 'calendar' else [])
+
+
+def test_a_dated_return_overtaken_beside_its_calendar_read_leaves_the_newer_draw_its_own_days(client_modules):
+    got = week_return(client_modules, 'left')
+    path = '/api/schedule/sessions?start=2026-10-04&end=2026-10-11'
+    assert 'shown' not in got and got['windows'] == 0
+    assert got['after'] == got['before'] and got['before'].count(path) == 1
+    assert got['extra'].count(path) == 1 and got['next'] == 'next' and got['fresh'] == []
+
+
+def test_a_return_to_a_schedule_left_while_loading_never_takes_the_reads_that_page_aborted(client_modules):
+    got = week_return(client_modules, 'unread')
+    reads = {'/api/workspaces?limit=50&offset=0', '/api/workspaces/w?view=schedule', '/api/workspaces/w?view=compact',
+             '/api/schedule/sessions?start=2026-10-04&end=2026-10-11', '/api/jobs?workspace_id=w'}
+    assert set(got['before']) == reads and got['left'] == 'PAGE_LEFT'
+    assert set(got['asked']) == reads and got['shown'] == 'back'
 
 
 def test_whole_reads_coalesce_until_answered_and_keep_the_newer_draft(client_modules):

@@ -3074,7 +3074,7 @@ def watch_agreed_swaps(engine):
     first rounds after the update also look at the swaps agreed before it (swaps.renewable).
 
     Which organisations have any is one read. Each is then asked in a transaction that names it, and each swap is written
-    in its own, so one that fails holds up no other."""
+    in its own, so one that fails holds up no other. The next round asks it again."""
     from apps.api.services import swaps
 
     started = time.monotonic()
@@ -3084,7 +3084,8 @@ def watch_agreed_swaps(engine):
         organisations = swaps.organisations_with_agreed(db)
     changed = 0
     for organisation_id in organisations:
-        with transaction(engine) as db:
+        waiting = ()
+        with organisation_faults.apart(organisation_id, 'agreed_swap_watch_failed', set()), transaction(engine) as db:
             bind_organisation(db, organisation_id)
             waiting = swaps.agreed_to_watch(db, organisation_id)
         for swap_id in waiting:
@@ -3122,7 +3123,8 @@ _published_limit_notices_progress = WeakKeyDictionary()
 
 def tell_swaps_ended_earlier(engine):
     """Once per worker start: one notice for each person whose swaps an earlier release ended without a word. The outbox
-    keeps one for each person for good, so neither a second worker nor a restart sends another."""
+    keeps one for each person for good, so neither a second worker nor a restart sends another. An organisation or person
+    that fails holds up no other, and the look is repeated until nobody fails."""
     from apps.api.services import published_changes
 
     due = _ended_earlier_due.setdefault(engine, time.monotonic() + ENDED_EARLIER_SECONDS)
@@ -3131,9 +3133,10 @@ def tell_swaps_ended_earlier(engine):
     _ended_earlier_due[engine] = time.monotonic() + ENDED_EARLIER_SECONDS  # a look that fails is repeated
     with transaction(engine) as db:
         organisations = published_changes.organisations_with_ended_earlier(db)
-    told = 0
+    told, failed = 0, set()
     for organisation_id in organisations:
-        with transaction(engine) as db:
+        found = {}
+        with organisation_faults.apart(organisation_id, 'ended_swap_notice_failed', failed), transaction(engine) as db:
             bind_organisation(db, organisation_id)
             found = published_changes.ended_earlier(db, organisation_id)
         for (department_id, person_id), entries in sorted(found.items()):
@@ -3141,8 +3144,10 @@ def tell_swaps_ended_earlier(engine):
                 require_current_schema(db)
                 bind_organisation(db, organisation_id)
                 return published_changes.tell_ended_earlier(db, department_id, person_id, entries)
-            told += retry_write(engine, tell)
-    _ended_earlier_due[engine] = None
+            with organisation_faults.apart(organisation_id, 'ended_swap_notice_failed', failed):
+                told += retry_write(engine, tell)
+    if not failed:
+        _ended_earlier_due[engine] = None
     return told
 
 
@@ -3572,6 +3577,7 @@ def issue_invoices(engine, settings=None):
     if time.monotonic() - _invoices_issued.get(engine, -3600.0) < 3600:
         return 0
     with transaction(engine) as db:
+        require_current_schema(db)
         if db.scalar(select(m.InvoiceSettings.id)) is None:
             return 0
         organisations = list(db.scalars(select(m.Organisation.id).where(m.Organisation.paused_at.is_(None))
@@ -3585,19 +3591,19 @@ def issue_invoices(engine, settings=None):
         try:
             issued += retry_write(organisation_engine(engine, organisation_id), lambda db, own=organisation_id: issue_for(db, own))
         except Exception as exc:  # one organisation's fault never stops the others' invoices
-            if organisation_faults.database_fault(exc):
+            if organisation_faults.everyones(exc):
                 raise
             log.warning("invoice_issue_failed", extra={"organisation_id": organisation_id, "error_code": type(exc).__name__})
         if time.monotonic() > until:
             continue
-        _payment_lookup_ended[engine] = organisation_id
         try:  # a notice that never arrived
             sync(engine, organisation_id, settings or Settings.from_env(), until=until)
         except Exception as exc:
-            if organisation_faults.database_fault(exc):
+            if organisation_faults.everyones(exc):
                 raise
             log.warning("payment_sync_failed", extra={"organisation_id": organisation_id,
                                                       "error_code": getattr(exc, 'code', type(exc).__name__)})
+        _payment_lookup_ended[engine] = organisation_id
     _invoices_issued[engine] = time.monotonic()
     return issued
 

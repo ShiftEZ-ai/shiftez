@@ -73,7 +73,7 @@ from packages.web_assets import (
     available_bundle_version,
     is_bundle_id,
 )
-from .schema import accepts_schema, supported_revision
+from .schema import accepts_schema, require_current_schema, supported_revision
 from .snapshots import (domain_snapshot,
                         publication_snapshot, fingerprint, snapshot_hash)
 from .services.common import CATALOGUES, scoped, expected
@@ -1495,15 +1495,18 @@ def create_app(settings: Settings | None = None, engine=None):
 
     @app.get("/api/schedule/days")
     def schedule_days(request: Request, response: Response, start: s.date, end: s.date, include_colleagues: bool = False,
+                      include_warnings: bool = True,
                       collection_filter: s.CollectionFilter = Depends(parse_collection_filter("schedule"))):
-        """One summary per source per day. Staff may opt into department published duties."""
+        """One summary per source per day. Staff may opt into department published duties.
+        include_warnings=false omits individual warning rows while preserving counts and fingerprints."""
         from .services import schedule_view
         with transaction(engine) as db:
             actor = actor_for(request, db)
             require_role(actor, "staff", *s.PERMISSIONS['schedule.read_team'])
             require(start < end and (end - start).days <= 400, "VALUE_INVALID", "Ask for 1 to 400 days (end is the day after the last)")
             tag, body = schedule_view.days(db, actor, start, end, request.headers.get("if-none-match"),
-                                           collection_filter=collection_filter, include_colleagues=include_colleagues)
+                                           collection_filter=collection_filter, include_colleagues=include_colleagues,
+                                           include_warnings=include_warnings)
         if body is None:
             return Response(status_code=304, headers={"ETag": tag})
         from .serialization import fast_json_response
@@ -5825,7 +5828,7 @@ def create_app(settings: Settings | None = None, engine=None):
             return {"url": prepared}
         enforce(engine, "billing-checkout", [prepared.organisation_id], 20, 3600,
                 "Too many payment pages were opened for this organisation; try again later")
-        page = checkouts.open_page(prepared)  # no transaction is open during the provider's answer
+        page = checkouts.open_page(engine, prepared)
         return {"url": retry_write(engine, lambda db: checkouts.keep(
             db, actor_for(request, db, write=True), prepared, page, settings))}
 
@@ -5836,6 +5839,7 @@ def create_app(settings: Settings | None = None, engine=None):
         with transaction(engine) as db:
             actor = actor_for(request, db, write=True)
             require_permission(actor, "billing.manage")
+            require_current_schema(db)
         enforce(engine, "billing-refresh", [actor.organisation_id], 60, 3600,
                 "The provider was asked too often; try again later")
         return {"received": checkouts.sync(engine, actor.organisation_id, settings)}
@@ -6642,7 +6646,7 @@ def create_app(settings: Settings | None = None, engine=None):
             return data, part.filename or '', {key: form.get(key) for key in fields}
 
     @app.post("/api/bulk/leave-file")
-    async def leave_file(request: Request):
+    async def leave_file(request: Request, corrections: bool = False):
         from .services import leave_import
         worksheet_name_limit = 31
         # Allow up to four UTF-8 bytes per worksheet name character.
@@ -6654,7 +6658,7 @@ def create_app(settings: Settings | None = None, engine=None):
         require(column is None or isinstance(column, str) and len(column) <= 3
                 and column.isascii() and column.isdigit(), 'LEAVE_FILE_PERSON', 'Choose the column that names the person.')
         return await run_in_threadpool(leave_import.read_file, data, filename, sheet,
-                                       None if column is None else int(column))
+                                       None if column is None else int(column), corrections=corrections)
 
     @app.post(s.REQUEST_FILE_PATH, response_model=s.RequestFileReview)
     async def request_file(request: Request):
@@ -6678,6 +6682,16 @@ def create_app(settings: Settings | None = None, engine=None):
             maximum = bulk_settings.limits(db, actor, settings)["bulk_max_items"]
             require(len(value) <= maximum, 'BULK_ITEM_LIMIT', f'Choose at most {maximum} lines to check.')
             return leave_import.findings(db, actor, value)
+
+    @app.post("/api/bulk/leave-file/changes")
+    def leave_file_changes(value: list[s.LeaveReturnLine], request: Request):
+        from .services import bulk_settings, leave_import
+        bulk_read_limit(request, scope='leave-file-check')
+        with transaction(engine) as db:
+            actor = actor_for(request, db, write=True)
+            maximum = bulk_settings.limits(db, actor, settings)["bulk_max_items"]
+            require(0 < len(value) <= maximum, 'BULK_ITEM_LIMIT', f'Choose 1 to {maximum} changes.')
+            return leave_import.changes(db, actor, value)
 
     @app.get('/api/search/references')
     def search_references(request: Request, collection: str, kind: s.SearchEntityKind,

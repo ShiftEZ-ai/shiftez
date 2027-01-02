@@ -8,6 +8,7 @@ import {skeleton} from './loading.js';
 import {PERMISSIONS,type Conditions} from './generated.js';
 import {BULK_COLLECTIONS,TABLE_CONDITION_DEFINITIONS} from './generated_tables.js';
 import {pasteDialog,readValue,LEAVE_IMPORT_NOTE,type AddRows} from './sheet_paste.js';
+import {leaveChanges} from './leave_return.js';
 import {parseTable,toTable,joinValues} from './table_text.js';
 import {bulkContext,bulkSettings,bulkRows,canRead,nounOf,lineSelection,LAST_DAY,editAction} from './bulk.js';
 import {runBulk,openChange,switchesOff,type BulkBody} from './bulk_change.js';
@@ -647,7 +648,10 @@ export function bulkEditorPage(target:HTMLElement,ctx:Context){
       controls:[typeButton()],
       // Structured columns (who / where, rule lines, details) are neither typed nor pasted: their own editors change them.
       // Changing rows matches them, so it needs some; adding rows does not.
-      actions:canPaste?[withIcon(formButton('Paste from Excel',()=>paste(key,changes?fields.filter(f=>f.kind!=='other'):[]),'secondary small'),'clipboard')]:[],
+      actions:canPaste?[withIcon(formButton('Paste from Excel',()=>paste(key,changes?fields.filter(f=>f.kind!=='other'):[]),'secondary small'),'clipboard'),
+        ...(key==='availability'&&roleOk(PERMISSIONS['availability.import'])?
+          [formButton('Leave changes from Excel',()=>leaveChanges(stagedOf(key),run=>runBulk({
+            ...run,collection:key,noun,review:true,title:'Review leave changes',verb:'apply',onDone:()=>load()})),'secondary small')]:[])]:[],
       empty:[`No ${noun[1]} yet`,'']});
     host.replaceChildren(table!.root);
     if(host.isConnected)liftFooterStatus(host);

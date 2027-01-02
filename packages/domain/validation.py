@@ -42,7 +42,9 @@ from .supervision_levelling import (levelled_finding, round_robin_finding, sessi
                                     session_spread_policies, spread_gap, spread_policy_key, spread_tie_key)  # noqa: E501
 from .generation_scope import pooled_anchor, selected_session_ids
 from .staffing_combinations import CODE as STAFFING_COMBINATION_TARGET, membership_classes, rank_and_shortfall
-from .request_leave_provenance import UNAVAILABLE_SAFE_MESSAGE, UNRESOLVED_SAFE_MESSAGE, effective_status
+from .request_leave_provenance import (
+    UNAVAILABLE_SAFE_MESSAGE, UNRESOLVED_SAFE_MESSAGE, effective_status, row_is_operational,
+)
 
 # 47: bind rotation leave policies and actual-absence conflicts to validation results.
 # 48: invalidate stored checks for actionable, grouped session overlap findings.
@@ -119,7 +121,9 @@ from .request_leave_provenance import UNAVAILABLE_SAFE_MESSAGE, UNRESOLVED_SAFE_
 # 157: recurring opportunity hints follow the date sets of the reviewed draft (#6248).
 # 158: exact regular workload exemptions use nominal days and skip exempt credits (#6248).
 # 159: count duties once per date-set occurrence (#6248).
-ENGINE_VERSION = "manual-core-159"
+# 160: allocate separate credits only for opted-in occurrence minima (#6248).
+# 166: recheck weekly hours split by rank, programme or skill changes at midnight (#5398).
+ENGINE_VERSION = "manual-core-166"
 STAFFING_RULE_KINDS = frozenset({'minimum_cover', 'maximum_participants'})
 LEAVE_BUFFER_KINDS = frozenset({'approved_leave', 'recorded_leave'})
 OVER_MAXIMUM = {"MAXIMUM_PARTICIPANTS", "SCOPED_PARTICIPANT_LIMIT"}
@@ -2628,18 +2632,27 @@ def rotation_blocks(data, pid, a, b):
     return bool(rotation_block_rows(data, pid, a, b))
 
 
+def _availability_intervals(data, pid):
+    """All coverage cuts in source order. Only an immutable evaluation can keep the normalized times."""
+    cache = data.availability_intervals if type(data) is EvaluationSnapshot else None
+    if cache is not None and pid in cache:
+        return cache[pid]
+    intervals = ((row, aware(row['start']), aware(row['end']))
+                 for row in person_rows(data, 'availability', pid))
+    if cache is None:
+        return intervals
+    cache[pid] = tuple(intervals)
+    return cache[pid]
+
+
 def unavailability_overlaps(data, pid, a, b):
     avail = _avail_people(data)
     if avail is not None and pid not in avail:
         return
-    for row in person_rows(data, 'availability', pid):
-        # Effective retirement is date-driven. Unresolved rows deliberately remain
-        # here so they fail closed as unavailable until an operator resolves them.
-        from .request_leave_provenance import effective_status
-        if effective_status(row, a) == 'retired' or row.get('retracted'):
-            continue
-        start, end = aware(row['start']), aware(row['end'])
-        if overlaps(a, b, start, end):
+    for row, start, end in _availability_intervals(data, pid):
+        # Only overlapping rows need a lifecycle check. Retirement depends on this
+        # query's start and unresolved rows still block coverage.
+        if overlaps(a, b, start, end) and row_is_operational(row, a):
             yield row, max(a, start), min(b, end)
 
 
@@ -3747,8 +3760,7 @@ def participation_coverage_boundaries(data, shift, participant, a, b, *, interva
     if data.get('availability'):
         avail = _avail_people(data)
         if avail is None or pid in avail:
-            for absence in person_rows(data, 'availability', pid):
-                ab_s, ab_e = aware(absence['start']), aware(absence['end'])
+            for _, ab_s, ab_e in _availability_intervals(data, pid):
                 if a < ab_s < b:
                     points.add(ab_s)
                 if a < ab_e < b:
@@ -3989,9 +4001,12 @@ class SetupPolicies:
         return merged
 
     def __call__(self, shift, data=None):
+        return self.matching(shift, self.data if data is None else data, self.found)
+
+    def matching(self, shift, ctx, found):
+        """Query the policy index with the current evaluation's facts and setup answers."""
         s_type = shift['assignment_type_id']
         s_services = tuple(shift['service_ids'])
-        ctx = self.data if data is None else data
         projected = bool(shift.get('_date_projection'))
         if self.department_of is not None:
             department = self.department_of(ctx, shift)
@@ -3999,7 +4014,7 @@ class SetupPolicies:
         else:
             key = s_type, s_services, shift.get('location_id'), projected
             department = None
-        cached = self.found.get(key)
+        cached = found.get(key)
         if cached is not None:
             return cached
         if self.department_of is None:
@@ -4011,7 +4026,7 @@ class SetupPolicies:
                 candidates = sorted(list(candidates) + list(org_rows), key=lambda row: row[0]) if candidates else org_rows
         result = [policy for _, req_type, policy in candidates
                   if (not req_type or req_type == s_type) and not setup_excludes(ctx, policy, shift)]
-        self.found[key] = result
+        found[key] = result
         return result
 
 
@@ -5153,10 +5168,13 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
              trial_cache=None, workload_hours_cache=None, quota_source=None, quota_goals=False, goal_source=None,
              include_fairness_goals=True, draft_assignment_save=False, _skip_rounds=None, _round_proof=None,
              allocation_round_source=None, apply_round_source=None, _ranked_proof=None, previous_scope=None,
-             session_focus=None, _person_blockers_only=False, _placement_gap_keys=None) -> dict:
+             session_focus=None, _person_blockers_only=False, _placement_gap_keys=None,
+             explain_open_place=None) -> dict:
     """`session_cache`: private to assignment-copy trials on one otherwise immutable snapshot.
     Reuse unchanged sessions' checks; department reports remain fresh.
     Internal decision/score trials may omit cause/hint decoration; all constraint checks still run.
+    `explain_open_place` selects grouped findings for hypothetical fill explanations only.
+    All findings remain in the check and in the candidate comparison baseline.
     `session_parts` records private session indices and person-rule findings for assignment-only edits.
     Complete partials retain other people's findings and refresh every cross-person report.
     Greedy's private person-duty lookup belongs to an assignment-only trial. It needs only
@@ -5318,6 +5336,7 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
             'person_by_pid': p_person_by_pid,
         }
         if trial_cache is not None:
+            eval_pidx['setup_token'] = trial_cache.get('policy_setup_token')
             trial_cache['eval_policy_index'] = (policies, counted_policies, eval_pidx)
     policies_by_id = eval_pidx['policies_by_id']
     if trial_cache is not None and '_quota_policies' not in data:
@@ -5966,12 +5985,22 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
     # Every edit/allocation attempt calls evaluate again with a fresh cache.
     peer_cache = {}
 
-    # Restrictions in rule order, each with the only people it can apply to (most name one person): asked per participant.
-    restrictions = eval_pidx['restrictions']
-    restrictions_for = SetupPolicies(data, [p for p, _ in restrictions]) if restrictions else None
-    restriction_named_by_id = {id(p): named for p, named in restrictions}
+    from .weekly_rounds import round_report, strict_rules
+    # The index identifies both policy lists. Only views of the same immutable facts share
+    # preparation. Neither the trial snapshot nor its setup answers belong in the batch.
     staffing = eval_pidx['staffing']
-    staffing_for = SetupPolicies(data, staffing)
+    share_setup = incoming_token is not None and eval_pidx.get('setup_token') is incoming_token
+    if share_setup and 'setup' in eval_pidx:
+        restrictions_for, restriction_named_by_id, staffing_for, weekly = eval_pidx['setup']
+    else:
+        restrictions = eval_pidx['restrictions']
+        restrictions_for = SetupPolicies(None, [p for p, _ in restrictions]) if restrictions else None
+        restriction_named_by_id = {id(p): named for p, named in restrictions}
+        staffing_for = SetupPolicies(None, staffing)
+        weekly = strict_rules(policies)
+        if share_setup:
+            eval_pidx['setup'] = restrictions_for, restriction_named_by_id, staffing_for, weekly
+    restriction_setups, staffing_setups = {}, {}
     staffing_pf = {}
     is_eval_snap = type(data) is EvaluationSnapshot
     spread_policies = eval_pidx['spread_policies']
@@ -6077,8 +6106,8 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
                     pid = participant['person_id']
                     for lo, hi in presence[(peer['id'], pid)]:
                         bounds.update(t for t in (lo, hi) if start < t < end)
-                    for absence in person_rows(data, 'availability', pid):
-                        bounds.update(t for t in (aware(absence['start']), aware(absence['end'])) if start < t < end)
+                    for _, lo, hi in _availability_intervals(data, pid):
+                        bounds.update(t for t in (lo, hi) if start < t < end)
                     for restriction in blocking_restrictions(data, pid, peer, start, end):
                         for lo, hi in applicable_restriction_intervals(data, restriction, pid, peer, start, end):
                             bounds.update(t for t in (lo, hi) if start < t < end)
@@ -6110,7 +6139,7 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
                     if pb > r_hi:
                         r_hi = pb
             shift_restrictions = [
-                (rp, restriction_named_by_id[id(rp)]) for rp in restrictions_for(shift)
+                (rp, restriction_named_by_id[id(rp)]) for rp in restrictions_for.matching(shift, data, restriction_setups)
                 if within_dates(rp, r_lo, r_hi, zone)
                 and (rp['definition']['rule'].get('leave_buffer_days')
                      or restricted_intervals(data, rp, r_lo, r_hi))
@@ -6245,7 +6274,7 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
             planning_demand = max([0, *[max(r['minimum'], r.get('target') or 0) for r in applicable]])
             place_requirements = []
             found_before = len(findings)  # findings only grow: this segment's are the ones after
-            for policy in staffing_for(shift):
+            for policy in staffing_for.matching(shift, data, staffing_setups):
                 if not staffing_applies(data, policy, shift, a, b):
                     continue
                 rule = policy["definition"]["rule"]
@@ -6632,13 +6661,11 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
             and eval_pidx['has_sup_continuity']):
         from .supervision_continuity import evaluate_supervision_continuity
         evaluate_supervision_continuity(data, shifts, focus, counted_policies, add, check)
-    from .weekly_rounds import round_report, strict_rules
     # Partial edits, candidate trials and score passes are never proof of a
     # complete rota. A final check may also collect session parts for reuse.
     skip_rounds = data.get('_skip_rounds') if _skip_rounds is None else _skip_rounds
     trial = (partial is not None or session_cache is not None or trial_cache is not None
              or session_parts and skip_rounds is None)
-    weekly = strict_rules(policies)
     personal_parts = {}
     retained_people = (partial['previous'].get('_person_parts') if complete_partial else None)
     signatures = {pid: (frozenset(s['id'] for s, _, _, _ in entries if s['id'] in focus),
@@ -7357,6 +7384,7 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
             quota_report=quota_report,
             data_focus_set=focus,
             has_amendment_scope='_published_session_checks' in data,
+            explain_open_place=explain_open_place,
         )
     from .generation_scope import population_info
     population = population_info(data)

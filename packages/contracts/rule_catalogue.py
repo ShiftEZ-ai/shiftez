@@ -927,6 +927,7 @@ def workload_fields(rule, line):
               **({'repeat': settings.get('repeat', False)} if 'repeat' in settings or
                  not line.get('source_bindings') and (settings.get('ends_on') or line.get('ends_on')) else {}),
               **({'date_set_id': settings['date_set_id']} if settings.get('date_set_id') else {}),
+              **({'independent_minimum': True} if settings.get('independent_minimum') else {}),
               **({'days': settings['window_days']} if settings.get('window_days') else {}),
               **({'anchor_on': settings['window_anchor_on']} if settings.get('window_anchor_on') else {}),
               **({'prorate_partial_windows': True} if settings.get('prorate_partial_windows') else {})}
@@ -962,7 +963,7 @@ def workload_settings(measure, period, settings, keys, bindings=None):
             if previous == kind or previous not in out:
                 continue
             values = out.pop(previous)
-            if set(values) & {'metric', 'date_set_id', 'window', 'window_days', 'window_alignment', 'window_anchor_on',
+            if set(values) & {'metric', 'date_set_id', 'independent_minimum', 'window', 'window_days', 'window_alignment', 'window_anchor_on',
                               'prorate_partial_windows', 'starts_on', 'ends_on'}:
                 raise ValueError('Measure/period conflict with the canonical workload settings')
             chosen = out.setdefault(kind, {})
@@ -996,8 +997,9 @@ def workload_settings(measure, period, settings, keys, bindings=None):
             translated = {'metric': measure, 'window_alignment': 'rolling' if alignment in ('day', 'block') else alignment}
             if alignment == 'day' or period.get('days') is not None:
                 translated['window_days'] = 1 if alignment == 'day' else period['days']
-            if 'date_set_id' in period:
-                translated['date_set_id'] = period['date_set_id']
+            for key in ('date_set_id', 'independent_minimum'):
+                if key in period:
+                    translated[key] = period[key]
             if 'anchor_on' in period:
                 translated['window_anchor_on'] = period['anchor_on']
             if 'prorate_partial_windows' in period:

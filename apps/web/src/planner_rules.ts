@@ -4,7 +4,7 @@ import {sidePanel,panelResizeButton} from './side_panel.js';
 /* Rules in context on the schedule: what applies to whatever you point at, which rule wins, where something deviates
  * from the general rule, and a highlight of everything one rule applies to. The server decides every match
  * (GET /api/workspaces/{id}/rule-map, the same evaluator the checks use); this file only maps ids to the screen. */
-import {el,icon,plural,overflowMore,hoverCard,refreshHoverCard,restingHover,notify,reportError,button,guard,labelOf,formatDate,formatTime,formatDutySpan,formatDutyDays,unavailableNote,announce,toLocal,tabs,legend,segmented,menu,menuSource,awaitAdoption,opens,openerOf,returnFocus,alive,whenPageMounts,toggleClass,type Opener,type Legend,type Child,type MenuEntry,legendAt,roleMenuAction,onlyHolders} from './dom.js';
+import {el,icon,plural,overflowMore,hoverCard,refreshHoverCard,restingHover,notify,reportError,button,guard,labelOf,formatDate,formatTime,formatDutySpan,formatDutyDays,unavailableNote,announce,toLocal,tabs,legend,segmented,menu,menuSource,awaitAdoption,opens,openerOf,returnFocus,alive,whenPageMounts,toggleClass,type Opener,type Legend,type Child,type MenuEntry,legendAt,roleMenuAction,onlyHolders,whenPressEnds} from './dom.js';
 import {availabilityPanel} from './rota_availability.js';
 import {personLink,fullNameOf} from './person_label.js';
 import {rotaSentences,unexplainedLine,type ExplainedRule,type Conflict} from './rules_explained.js';
@@ -94,6 +94,9 @@ function rulesWait(rota:string,run:()=>void,explicit=false){
   const runs=deferredRules.get(rota);if(runs)runs.push(run);else deferredRules.set(rota,[run]);
   return true;
 }
+/** An answer that came by itself draws the rule rows again (the panel's, or Why in the session panel): never under a press,
+ *  whose button would be gone when it is let go. */
+const drawArrived=(run:()=>void)=>{if(host)whenPressEnds(host,run);else run();};
 function loadSentences(onLoad?:()=>void,explicit=false){
   if(!dataNow)return;const data=dataNow,rota=data.workspace.id,k=keyOf(data);
   // A redraw asked for by an earlier page is dropped, as mountRules does with onSentences.
@@ -102,8 +105,8 @@ function loadSentences(onLoad?:()=>void,explicit=false){
   saidKey=k;said=null;conflicts=[];overlaps=new Map();onSentences=onLoad||null;
   rotaSentences(dataNow.workspace.id,k).then(reply=>{if(saidKey!==k)return;said=new Map((reply.rules??[]).map(r=>[r.rule_id,r]));
     const all=reply.conflicts??[];overlaps=ownOverlaps(all);conflicts=all.filter(c=>c.kind==='cannot_be_met'||c.rule_ids[0]!==c.rule_ids[1]);
-    const done=onSentences;onSentences=null;
-    if(refill)refill();else if(pinned)drawPanel();done?.();},
+    drawArrived(()=>{if(saidKey!==k)return;const done=onSentences;onSentences=null;
+      if(refill)refill();else if(pinned)drawPanel();done?.();});},
     ()=>{if(saidKey===k){saidKey='';onSentences=null;  // the rows keep the client's sentence; the next draw asks again
       if(dataNow&&keyOf(dataNow)===k&&ready())host?.querySelector(':scope>.rk-panel')?.removeAttribute('aria-busy');}});
 }
@@ -903,7 +906,7 @@ function drawWhenReady(state:object){
       else{lock=null;notify('That rule does not apply to this rota.','info');}
       pending='';decorate();
     }
-    drawPanel();
+    drawArrived(()=>{if(mine())drawPanel();});
   }).catch(e=>{if(!sessionChanged(e))throw e;});
 }
 /** Whether a rule-map answer asked for rota version `asked` by the pinned panel `state` may still draw: the same pin is

@@ -209,9 +209,12 @@ def test_lead_and_remove_redraw_the_open_panel_before_the_grid_refresh(browser, 
             assert checks_open(h, w)
             return result['workspace']['revision']
 
+        # The first press reads the whole rota to open the panel. Hold only the refreshes that follow the edits.
+        make_lead = panel.get_by_role('button', name='Make team lead')
+        expect(make_lead).to_be_enabled()
         with holding(page) as held:
             held.hold(re.compile(r'/api/workspaces/' + re.escape(w['id']) + r'\?view=schedule$'))
-            lead = edit(panel.get_by_role('button', name='Make team lead'))
+            lead = edit(make_lead)
             expect(panel).to_contain_text('leads this session')
             panel.get_by_role('tab', name='Why', exact=True).click()
             removed = edit(panel.get_by_role('button', name='Remove ' + names[other], exact=True))

@@ -148,13 +148,29 @@ def check_write(db, actor, value, row):
             + '; '.join(used), 409)
 
 
+def _current_data(db, department_ids, set_ids=None):
+    query = select(m.DateSet).where(m.DateSet.department_id.in_(department_ids)).order_by(m.DateSet.name, m.DateSet.id)
+    if set_ids is None:
+        rows = db.scalars(query)
+    else:
+        selected = {row.id: row for row in db.scalars(query.where(m.DateSet.id.in_(set(set_ids))))}
+        # Validate the whole selection before serializing it. Inactive sets still exist.
+        for set_id in set_ids:
+            require(bool(set_id), 'TARGET_REQUIRED', 'A target record is required')
+            row = selected.get(set_id)
+            require(row is not None and row.department_id in department_ids
+                    and row not in db.deleted and not getattr(row, 'withdrawn', False),
+                    'NOT_FOUND', 'Record not found', 404)
+        rows = selected.values()
+    return {row.id: record(row) for row in rows}
+
+
 def data(db, department_ids, when=None, *, acquired=None):
     """Canonical records, or the immutable versions existing when a rota was published."""
     if when is None:
         if acquired is not None:
             return {row['id']: row for row in sorted(acquired, key=lambda row: (row['name'], row['id']))}
-        return {row.id: record(row) for row in db.scalars(select(m.DateSet).where(
-            m.DateSet.department_id.in_(department_ids)).order_by(m.DateSet.name, m.DateSet.id))}
+        return _current_data(db, department_ids)
     versions = {}
     for row in db.scalars(select(m.DefinitionHistory).where(
             m.DefinitionHistory.department_id.in_(department_ids), m.DefinitionHistory.kind == 'date_sets',
@@ -176,10 +192,9 @@ def resolved(db, actor, first_day, last_day, set_ids=None, entry_names=None, inc
         require_permission(actor, 'date_sets.read_all')
     require(first_day <= last_day, 'DATE_SET_RANGE', 'The last day must be on or after the first day')
     require((last_day - first_day).days <= 3660, 'DATE_SET_RANGE', 'Resolve at most ten years at a time')
-    for set_id in set_ids or []:
-        scoped(db, m.DateSet, set_id, actor)
     try:
-        return resolve_date_sets({'date_sets': data(db, [actor.department_id])}, first_day, last_day,
+        sets = _current_data(db, [actor.department_id], set_ids)
+        return resolve_date_sets({'date_sets': sets}, first_day, last_day,
                                  set_ids=set_ids, entry_names=entry_names, include_inactive=include_inactive, errors={})
     except ValueError as exc:
         require(False, 'DATE_SET_RANGE', str(exc))

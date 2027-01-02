@@ -1,13 +1,17 @@
 """Date set configuration shares checked catalogue writes, audit and immutable publications."""
 import copy
 import uuid
+from datetime import date
+from types import SimpleNamespace
 
 import pytest
 from alembic import command
-from sqlalchemy import select, text
+from sqlalchemy import event, select, text
 
 from apps.api import models as m
 from apps.api.db import make_engine, transaction
+from apps.api.errors import Problem
+from apps.api.services import date_sets
 from apps.api.snapshots import domain_snapshot
 from packages.contracts import schemas as s
 from scripts.manage import alembic_config, migrate
@@ -119,6 +123,52 @@ def test_admin_can_preview_inactive_sets_without_activating_them(h):
     assert not h.get('admin', path + f"&include_inactive=true&set_id={inactive['id']}&entry_name=Other")
     assert not h.get('staff', path + f"&include_inactive=false&set_id={inactive['id']}")
     assert {row['id'] for row in h.get('staff', '/api/date-sets')['date_sets']} == {active['id']}
+    both = path + f"&set_id={inactive['id']}&set_id={active['id']}"
+    assert h.get('staff', both) == h.get('staff', path)
+    assert h.get('admin', both + '&include_inactive=true') == h.get('admin', path + '&include_inactive=true')
+
+
+def test_resolved_reads_only_selected_sets_once_in_catalogue_order(h):
+    last, unused, first = (str(uuid.UUID(int=i)) for i in (1, 2, 3))
+    engine = h.app.state.engine
+    with transaction(engine, write=True) as db:
+        for ident, name in [(last, 'Winter'), (unused, 'Summer'), (first, 'Spring')]:
+            db.add(m.DateSet(id=ident, department_id=h.seed['department_id'], name=name, entries=[entry()]))
+    path = '/api/date-sets/resolved?start=2026-01-01&end=2026-12-31'
+    all_rows = h.get('staff', path)
+    assert [row['set_name'] for row in all_rows] == ['Spring', 'Summer', 'Winter']
+    loaded = []
+    queries = []
+
+    def on_load(row, _context):
+        loaded.append(row.id)
+
+    def on_query(_conn, _cursor, statement, *_args):
+        if 'from date_sets' in statement.lower():
+            queries.append(statement)
+
+    event.listen(m.DateSet, 'load', on_load)
+    event.listen(engine, 'before_cursor_execute', on_query)
+    try:
+        selected = h.get('staff', path + f'&set_id={last}&set_id={first}&set_id={last}')
+    finally:
+        event.remove(engine, 'before_cursor_execute', on_query)
+        event.remove(m.DateSet, 'load', on_load)
+    assert selected == [all_rows[0], all_rows[2]]
+    assert loaded == [first, last]
+    assert len(queries) == 1
+
+
+def test_resolved_empty_selection_and_pending_deletion(h):
+    set_id = date_set(h)['id']
+    actor = SimpleNamespace(department_id=h.seed['department_id'])
+    day = date(2026, 10, 4)
+    with transaction(h.app.state.engine, write=True) as db, db.no_autoflush:
+        assert date_sets.resolved(db, actor, day, day, set_ids=[]) == []
+        db.delete(db.get(m.DateSet, set_id))
+        with pytest.raises(Problem) as exc:
+            date_sets.resolved(db, actor, day, day, set_ids=[set_id])
+        assert (exc.value.status, exc.value.code) == (404, 'NOT_FOUND')
 
 
 def test_invalid_hijri_start_is_rejected_on_write_and_old_stored_entries_are_isolated(h):
@@ -236,6 +286,10 @@ def test_department_isolation_and_reference_validation(h):
     assert foreign_id not in {item['id'] for item in h.get('admin', '/api/date-sets')['date_sets']}
     h.get('admin', f'/api/date-sets/resolved?start=2026-01-01&end=2026-12-31&set_id={foreign_id}', status=404)
     h.get('admin', f'/api/date-sets/resolved?start=2026-01-01&end=2026-12-31&include_inactive=true&set_id={foreign_id}', status=404)
+    path = f"/api/date-sets/resolved?start=2026-01-01&end=2026-12-31&set_id={row['id']}"
+    for invalid in (foreign_id, str(uuid.uuid4())):
+        error = h.get('admin', path + f'&set_id={invalid}', status=404)['error']
+        assert (error['code'], error['message']) == ('NOT_FOUND', 'Record not found')
     h.command('admin', 'date_set.delete', {'reason': 'Cross-department refusal'}, foreign_id, 1, status=404)
     for set_id, names, status in [(foreign_id, [], 404), (str(uuid.uuid4()), [], 404),
                                  (row['id'], ['Typo'], 422), (row['id'], ['Public holiday'], 200)]:
@@ -510,6 +564,9 @@ def test_all_date_set_references_need_named_entries_in_every_selected_set(h):
 
 def test_resolved_range_validation_and_contract_metadata(h):
     row = date_set(h)
+    invalid = f'/api/date-sets/resolved?start=2026-10-05&end=2026-10-04&set_id={uuid.uuid4()}'
+    assert h.get('staff', invalid + '&include_inactive=true', status=403)['error']['code'] == 'FORBIDDEN'
+    assert h.get('staff', invalid, status=422)['error']['code'] == 'DATE_SET_RANGE'
     h.get('admin', '/api/date-sets/resolved?start=2026-10-05&end=2026-10-04', status=422)
     h.get('admin', '/api/date-sets/resolved?start=2026-01-01&end=2040-01-01', status=422)
     h.get('admin', '/api/date-sets/resolved?start=not-a-date&end=2026-10-04', status=422)

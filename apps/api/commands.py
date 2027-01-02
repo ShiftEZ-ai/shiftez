@@ -179,7 +179,7 @@ def command_roles(command):
         return ["coordinator", "approver", "programme_lead"]
     if kind in {"policy.create", "policy.group", "rule.migrate_to_catalogue", "rule.acknowledge", "rule.unacknowledge"}:
         return ["admin", "coordinator"]
-    if kind in {"request.create", "request.edit", "request.undo_edit"}:
+    if kind in {"request.edit", "request.undo_edit"}:
         return ["staff", "coordinator"]
     if kind in {"notification.ack", "notification.ack_all", "notification.unack", "notification.acknowledge", "session.logout"} or kind.startswith("table_view.") or kind.startswith("calendar_feed."):
         return DEPARTMENT_ROLES
@@ -693,6 +693,7 @@ def authorize_receipt(db, actor, receipt):
             authorize_command_context(actor, value, checked)
     if kind == "bulk.apply":
         rotations, requests, legacy_requests, legacy_patterns = [], [], [], []
+        created_subjects = set()
         items = (receipt.result.get('items') or ()) if receipt.result.get('items') == receipt.result.get('rows') else (
             bulk_result_rows(receipt.result))
         for item in items:
@@ -706,12 +707,18 @@ def authorize_receipt(db, actor, receipt):
                     continue
                 command = authorize_command_context(actor, value, checked)
                 catalogue_kind = command.payload.get("catalogue")
-                if command.kind.startswith("catalogue.") and catalogue_kind == "rotations":
+                if command.kind in {"request.create", "wish.create"}:
+                    saved = reply.get("record") or reply.get("wish") or {}
+                    created_subjects.add(saved.get('person_id'))
+                elif command.kind.startswith("catalogue.") and catalogue_kind == "rotations":
                     rotations.extend(_rotation_result_records(reply))
                 elif command.kind in {"request.decide", "request.decide_many", "request.undo"}:
                     requests.append((command.kind, reply))
                 else:
                     _authorize_result(db, actor, command.kind, reply, catalogue_kind=catalogue_kind)
+        if created_subjects:
+            from .services import request_import
+            request_import.require_subjects(db, actor, created_subjects)
         if rotations:
             from .services.training import rotation_records_access
             rotation_records_access(db, actor, rotations)

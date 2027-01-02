@@ -6,7 +6,7 @@ import {notify,toLocal} from './dom.js';
 import type {Context} from './forms.js';
 import {fillOptions} from './candidates.js';
 import type {Row} from './types.js';
-import {ABSENCE_CATEGORIES,ABSENCE_CATEGORY_LABELS,ABSENCE_OPEN_POINT_KINDS,type AbsenceReportInput,type DutyHandover,type PublicationChangeReach} from './generated.js';
+import {ABSENCE_CATEGORIES,ABSENCE_CATEGORY_LABELS,ABSENCE_OPEN_POINT_KINDS,type AbsenceReportInput,type DutyHandover,type PublicationChangeReach,type ApprovalWarning} from './generated.js';
 
 export type AbsenceOpenPointKind=typeof ABSENCE_OPEN_POINT_KINDS[number];
 /** One mandatory open point that a standalone absence leaves open, ordered supervision -> team_lead -> skill -> place (#4952). */
@@ -21,7 +21,7 @@ export type Urgency='urgent'|'routine';
 /** One change of a publication's list. The changed sessions (and the changed people's other duties) are what is checked,
  *  never the whole published rota (D11). */
 export interface PublishedChange{id:string;kind:ChangeKind;shift_id:string;assignment_id?:string|null;person_id?:string|null;
-  target_shift_id?:string|null;target_assignment_id?:string|null;absence_reason?:string;reason?:string;handover?:DutyHandover|null;status:ChangeStatus;workspace_id:string;created_at:string;
+  target_shift_id?:string|null;target_assignment_id?:string|null;records_absence?:boolean;absence_reason?:string;reason?:string;handover?:DutyHandover|null;status:ChangeStatus;workspace_id:string;created_at:string;
   /** The sessions it changed, with who was on them before and after (still readable after an urgent subset publishes). */
   sessions?:{id:string;start:string;end:string;location_id:string;service_ids:string[];before_person_ids:string[];after_person_ids:string[];cancelled:boolean}[];
   /** The new person's role on the duty, decided by the server from their rank and skills; null when nobody comes to it. */
@@ -81,7 +81,7 @@ export const undoChange=(publication:string,id:string,set:{workspace?:Row|null},
   command<{workspace:Row;changes:PublishedChange[];stopping?:Row[]}>('publication.change.undo',{change_id:id,reason},publication,revisionOf(set));
 /** Sends changes for approval: omitted ids send every unsent change; a subset must be urgent (D12). */
 export const submitChanges=(publication:string,o:{ids?:string[];urgency:Urgency;reason:string},set:{workspace?:Row|null})=>
-  command<{workspace:Row;changes:PublishedChange[]}>('publication.changes.submit',{...(o.ids?{change_ids:o.ids}:{}),urgency:o.urgency,reason:o.reason},publication,revisionOf(set));
+  command<{workspace:Row;changes:PublishedChange[];approval_warning?:ApprovalWarning}>('publication.changes.submit',{...(o.ids?{change_ids:o.ids}:{}),urgency:o.urgency,reason:o.reason},publication,revisionOf(set));
 /** Takes the set under review back into the list (unsent again); one set per publication is in review at a time.
  *  Its reply is the pending list (the hidden workspace again). */
 export const withdrawChanges=(publication:string,set:{workspace?:Row|null},reason='Withdrawn by the coordinator')=>

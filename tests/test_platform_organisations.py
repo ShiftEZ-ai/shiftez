@@ -13,23 +13,27 @@ from sqlalchemy import func, select, update
 
 from apps.api import models as m
 from apps.api.auth import digest
-from apps.api.db import transaction
+from apps.api.db import bind_organisation, transaction
 from apps.api.errors import Problem
 from apps.api.main import create_app
 from apps.api.services import auth_configuration, platform_organisations
+from apps.api.services.hierarchical_settings import upsert
 from apps.worker.main import oldest_queued_job
 from packages.contracts import schemas as s
 from packages.domain.time import aware
 from scripts import manage
+from .clock_support import freeze_clock
 from .test_accounts import PASSWORD, anonymous, sign_in, token_of
 from .test_agent_oauth import enable, swap_token, tokens_for
 from .test_agent_transport import call
 from .test_billing_plans import PLAN, SELLER
+from .test_hierarchical_settings import set_installation_timezone
 from .test_monitor_events import EVENT, EVENTS, configure
 from .test_postgres_roles import runtime  # noqa: F401 (the production-shaped role harness)
 
 PATH = "/api/platform/organisations"
 REASON = "Synthetic platform change"
+PAUSE_REASON = "Synthetic private pause note for dispatch"
 
 
 @pytest.fixture(params=["sqlite", pytest.param("postgres", marks=pytest.mark.postgres)])
@@ -89,6 +93,73 @@ def listed(h):
     return {row["id"]: row for row in h.get("operator", PATH)["organisations"]}
 
 
+@pytest.mark.unit
+def test_first_department_timezone_contract_preserves_valid_choices_and_accepts_omission():
+    request = value()
+    assert s.PlatformOrganisationCreate.model_validate(request).timezone == "Europe/Dublin"
+    del request["timezone"]
+    omitted = s.PlatformOrganisationCreate.model_validate(request)
+    assert omitted.timezone is None and omitted.model_dump() == request
+    for invalid in (None, "", "Unknown/Zone", "../UTC", 42):
+        with pytest.raises(ValueError, match="timezone"):
+            s.PlatformOrganisationCreate.model_validate({**request, "timezone": invalid})
+
+
+def test_creation_default_ignores_the_operators_tenant_and_uses_utc_without_configuration(platform, monkeypatch):
+    h, request = platform, value()
+    monkeypatch.delenv("ROTA_DEFAULT_TIMEZONE", raising=False)
+    org = h.seed["organisation_id"]
+    with transaction(h.app.state.engine, write=True) as db:
+        bind_organisation(db, org)
+        upsert(db, organisation_id=org, scope_type="organisation", scope_id=org,
+               setting_key="default_timezone", value="Pacific/Kiritimati", state="override")
+    assert h.get("operator", "/api/me")["organisation"]["timezone"] == "Etc/GMT-2"
+    assert h.get("operator", PATH)["creation_timezone"] == {"value": "UTC", "locked": False}
+    del request["timezone"]
+    assert post(h, body=request)["organisation"]["timezone"] == "UTC"
+    assert listed(h)[org]["timezone"] == "Etc/GMT-2"
+
+
+def test_creation_rechecks_the_lock_and_replays_the_original_result_after_reset(platform, monkeypatch):
+    h, request = platform, value()
+    monkeypatch.setenv("ROTA_DEFAULT_TIMEZONE", "Etc/GMT+11")
+    set_installation_timezone(h, "Pacific/Kiritimati")
+    assert h.get("operator", PATH)["creation_timezone"] == {"value": "Pacific/Kiritimati", "locked": False}
+    set_installation_timezone(h, "Pacific/Kiritimati", "locked")
+    assert h.get("operator", PATH)["creation_timezone"] == {"value": "Pacific/Kiritimati", "locked": True}
+    before = h.users.read_bytes()
+    assert refusal(h, body=request, status=409) == "SETTING_LOCKED"
+    assert h.users.read_bytes() == before and request["id"] not in listed(h)
+    del request["timezone"]
+    first = post(h, body=request)
+    assert first["organisation"]["timezone"] == "Pacific/Kiritimati"
+    set_installation_timezone(h, None, "inherit")
+    assert h.get("operator", PATH)["creation_timezone"] == {"value": "Etc/GMT+11", "locked": False}
+    set_installation_timezone(h, "UTC", "locked")
+    again = post(h, body=request)
+    assert again["organisation"] == first["organisation"] and again["one_time_link"] is None
+    assert listed(h)[request["id"]]["timezone"] == "Pacific/Kiritimati"
+
+
+def test_creation_refuses_invalid_installation_values_before_writing(platform, monkeypatch):
+    h, request = platform, value()
+    del request["timezone"]
+    before = h.users.read_bytes()
+    monkeypatch.setenv("ROTA_DEFAULT_TIMEZONE", "Invalid/Zone")
+    assert h.get("operator", PATH, status=422)["error"]["code"] == "SETTING_VALUE_INVALID"
+    assert refusal(h, body=request, status=422) == "SETTING_VALUE_INVALID"
+    monkeypatch.setenv("ROTA_DEFAULT_TIMEZONE", "UTC")
+    assert request["id"] not in listed(h) and h.users.read_bytes() == before
+
+
+def test_an_invalid_stored_default_cannot_be_masked_by_an_explicit_zone(h):
+    with transaction(h.app.state.engine, write=True) as db:
+        db.add(m.InstallationSetting(setting_key="default_timezone", state="locked", value="Invalid/Zone"))
+    assert h.get("operator", PATH, status=422)["error"]["code"] == "SETTING_VALUE_INVALID"
+    assert refusal(h, body=value(), status=422) == "SETTING_VALUE_INVALID"
+    assert h.get("admin", PATH, status=403)["error"]["code"] == "FORBIDDEN"
+
+
 def test_a_new_organisation_is_ready_for_its_invited_administrator(harbour):
     h, organisation, client = harbour
     me = client.get("/api/me").json()
@@ -98,6 +169,7 @@ def test_a_new_organisation_is_ready_for_its_invited_administrator(harbour):
     row = listed(h)[organisation]
     assert (row["name"], row["departments"], row["sign_ins"], row["own"], row["paused_at"]) == (
         "Harbour Logistics (test)", 1, 1, False, None)
+    assert row["paused_reason"] is None
     assert row["last_sign_in_at"] and row["first_admin"]["accepted_at"] and "email" not in row["first_admin"]
     assert listed(h)[h.seed["organisation_id"]]["own"] is True
     # The administrator starts with leave types and sees nobody from the first organisation.
@@ -106,27 +178,83 @@ def test_a_new_organisation_is_ready_for_its_invited_administrator(harbour):
     assert h.seed["organisation_id"] not in text and "Fictional" not in text
 
 
+def test_platform_list_is_cursor_paged_and_hides_administrator_identity(harbour):
+    h, organisation, _ = harbour
+    first = h.client("operator").get(PATH, params={"limit": 1})
+    assert first.status_code == 200, first.text
+    page = first.json()
+    assert len(page["organisations"]) == 1 and page["next_cursor"]
+    second = h.client("operator").get(PATH, params={"limit": 1, "cursor": page["next_cursor"]})
+    assert second.status_code == 200, second.text
+    assert {row["id"] for row in page["organisations"]}.isdisjoint(
+        {row["id"] for row in second.json()["organisations"]})
+    searched = h.client("operator").get(PATH, params={"search": "harbour", "limit": 1}).json()
+    row = next(row for row in searched["organisations"] if row["id"] == organisation)
+    assert set(row["first_admin"]) == {"reference", "accepted_at", "invite_expires_at"}
+    assert organisation not in row["first_admin"]["reference"]
+    detail = h.client("operator").get(f"{PATH}/{organisation}").json()
+    assert all(event["actor"] is None for event in detail["events"])
+
+
+@pytest.mark.parametrize("path, collection, cursor, next_cursor", [
+    (PATH, "organisations", "cursor", "next_cursor"),
+    ("/api/feature-rollouts", "organisations", "organisation_cursor", "organisations_next_cursor"),
+    (PATH + "/{organisation}/support", "departments", "department_cursor", "departments_next_cursor"),
+])
+def test_selector_pages_use_the_database_order_for_non_ascii_names(
+        harbour, owner_engine, path, collection, cursor, next_cursor):
+    h, organisation, _ = harbour
+    # The first page exposes Python casefold vs SQL lower. The second must fit a full-length Unicode name.
+    names = ["Cursor Straße A", "Cursor Straße B" + "界" * 145, "Cursor Straße C"]
+    with transaction(owner_engine, write=True) as db:
+        if collection == "departments":
+            db.add_all(m.Department(organisation_id=organisation, name=name) for name in names)
+        else:
+            db.add_all(m.Organisation(name=name) for name in names)
+
+    params = {"search": "Cursor", "limit": 1}
+    for index, name in enumerate(names):
+        response = h.client("operator").get(path.format(organisation=organisation), params=params)
+        assert response.status_code == 200, response.text
+        page = response.json()
+        assert [row["name"] for row in page[collection]] == [name]
+        assert bool(page[next_cursor]) == (index < len(names) - 1)
+        params[cursor] = page[next_cursor]
+        if index == 0:
+            changed = h.client("operator").get(path.format(organisation=organisation), params={**params, "search": "Other"})
+            assert changed.status_code == 422 and changed.json()["error"]["code"] == "INVALID_CURSOR"
+
+
 def test_every_step_is_audited_where_its_own_auditor_reads_it(harbour):
     h, organisation, client = harbour
     with transaction(h.app.state.engine, write=True) as db:
         db.add(m.RoleBinding(identity_id=client.get("/api/me").json()["identity_id"], role="auditor", starts_on=date(2020, 1, 1),
                              department_id=client.get("/api/me").json()["department"]["id"]))
-    post(h, f"/{organisation}/pause")
+    post(h, f"/{organisation}/pause", {"reason": PAUSE_REASON})
     post(h, f"/{organisation}/reactivate")
     seen = client.get("/api/audit").json()["events"]
     actions = {row["action"]: row for row in seen}
     assert {"organisation.create", "organisation.pause", "organisation.reactivate", "account.invite"} <= set(actions)
-    assert all(actions["organisation." + verb]["reason"] == REASON for verb in ("create", "pause", "reactivate"))
+    assert actions["organisation.create"]["reason"] == REASON
+    assert actions["organisation.pause"]["reason"] == PAUSE_REASON
+    assert actions["organisation.reactivate"]["reason"] == REASON
     assert not any(row["action"].startswith("organisation.") for row in h.get("auditor", "/api/audit")["events"])
     detail = h.get("operator", f"{PATH}/{organisation}")
     assert [row["action"] for row in detail["events"]] == [
         "organisation.reactivate", "organisation.pause", "organisation.create"]
+    assert all(row["reason"] is None and row["actor"] is None for row in detail["events"])
+    assert PAUSE_REASON not in json.dumps(detail) and REASON not in json.dumps(detail)
 
 
 def test_a_repeated_request_makes_one_organisation_and_no_second_link(platform):
     h, request = platform, value()
-    first, again = post(h, body=request), post(h, body=request)
+    set_installation_timezone(h, "Etc/GMT-11")
+    first = post(h, body=request)
+    assert first["organisation"]["timezone"] == request["timezone"]
+    set_installation_timezone(h, "UTC", "locked")
+    again = post(h, body=request)
     assert first["one_time_link"] and again["one_time_link"] is None
+    assert first["organisation"]["sign_ins"] == 0 and first["organisation"]["last_sign_in_at"] is None
     assert again["organisation"] == first["organisation"]
     assert h.get("operator", PATH)["total"] == 2
     with transaction(h.app.state.engine) as db:
@@ -161,17 +289,31 @@ def test_a_new_invitation_replaces_the_earlier_link(platform):
     assert refusal(h, f"/{h.seed['organisation_id']}/invitation", status=409) == "NO_PLATFORM_INVITATION"
 
 
-def test_pausing_stops_one_organisation_and_reactivating_restores_it(harbour):
+def test_pausing_stops_one_organisation_and_reactivating_restores_it(harbour, owner_engine):
     h, organisation, client = harbour
-    paused = post(h, f"/{organisation}/pause")["organisation"]
-    assert paused["paused_at"] and paused["paused_reason"] == REASON
+    receipt = post(h, f"/{organisation}/pause", {"reason": PAUSE_REASON, "billed": True})
+    page = h.get("operator", PATH)
+    detail = h.get("operator", f"{PATH}/{organisation}")
+    paused = receipt["organisation"]
+    listed_row = next(row for row in page["organisations"] if row["id"] == organisation)
+    assert paused["id"] == organisation and paused["paused_at"]
+    for row in (paused, listed_row, detail["organisation"]):
+        assert row["paused_at"] == paused["paused_at"] and row["paused_reason"] is None
+    assert PAUSE_REASON not in json.dumps([receipt, page, detail])
+    assert detail["pause_billed"] is True
+    with transaction(owner_engine) as db:
+        assert db.get(m.Organisation, organisation).paused_reason == PAUSE_REASON
     refused = client.get("/api/me")
     assert (refused.status_code, refused.json()["error"]["code"]) == (401, "ORGANISATION_PAUSED")
     assert sign_in(h, "avery.quill", PASSWORD)[1] == 403
     assert h.client("staff").get("/api/me").status_code == 200
     assert refusal(h, f"/{organisation}/pause", status=409) == "ORGANISATION_STATE"
-    active = post(h, f"/{organisation}/reactivate")["organisation"]
+    reactivated = post(h, f"/{organisation}/reactivate")
+    assert PAUSE_REASON not in json.dumps(reactivated) and REASON not in json.dumps(reactivated)
+    active = reactivated["organisation"]
     assert active["paused_at"] is None and active["paused_reason"] is None
+    with transaction(owner_engine) as db:
+        assert db.get(m.Organisation, organisation).paused_reason is None
     assert client.get("/api/me").status_code == 200  # the same session, still signed in
     assert sign_in(h, "avery.quill", PASSWORD)[1] == 200
     assert refusal(h, f"/{organisation}/reactivate", status=409) == "ORGANISATION_STATE"
@@ -321,8 +463,7 @@ def test_the_host_reactivates_an_organisation_nobody_can_sign_in_to(harbour, mon
     run("--organisation", "harbour logistics (TEST)", "--reason", REASON)
     assert client.get("/api/me").status_code == 200
     latest = h.get("operator", f"{PATH}/{organisation}")["events"][0]
-    assert (latest["action"], latest["reason"]) == ("organisation.reactivate", REASON)
-    assert latest["actor"] == "System maintenance (not a user)"
+    assert (latest["action"], latest["actor"], latest["reason"]) == ("organisation.reactivate", None, None)
     with pytest.raises(SystemExit):
         run("--organisation", organisation, "--reason", REASON)
     assert "already active" in capsys.readouterr().err
@@ -454,3 +595,133 @@ def test_a_department_can_be_added_only_to_the_operators_own_organisation(harbou
     assert {h.seed["identities"][role] for role in ("admin", "coordinator")} <= ids
     assert h.seed["identities"]["operator"] not in ids and "Avery Quill (test)" not in str(own)
     assert h.get("operator", f"{PATH}/{organisation}")["department_admins"] is None
+
+
+def summary_departments(db):
+    east = m.Organisation(name="East (test)", timezone="Pacific/Kiritimati")
+    west = m.Organisation(name="West (test)", timezone="Pacific/Pago_Pago")
+    db.add_all([east, west])
+    db.flush()
+    rows = [m.Department(organisation_id=org.id, name=name)
+            for org, name in ((east, "First"), (east, "Second"), (west, "Third"))]
+    db.add_all(rows)
+    db.flush()
+    return rows
+
+
+def summary_identity(db, name, issuer="local-development", **fields):
+    identity = m.Identity(subject=name, display_name=name, issuer=issuer, **fields)
+    db.add(identity)
+    db.flush()
+    return identity
+
+
+def grant(db, identity, department, *, role="staff", starts_on=date(2020, 1, 1), **fields):
+    db.add(m.RoleBinding(identity_id=identity.id, department_id=department.id, role=role,
+                         starts_on=starts_on, **fields))
+
+
+def assert_summaries(h, expected):
+    page = listed(h)
+    for organisation, (people, last) in expected.items():
+        for row in (page[organisation], h.get("operator", f"{PATH}/{organisation}")["organisation"]):
+            assert row["sign_ins"] == people
+            assert (aware(row["last_sign_in_at"]) if row["last_sign_in_at"] else None) == last
+
+
+def test_separate_sign_ins_with_one_account(harbour, owner_engine, monkeypatch):
+    h, organisation, client = harbour
+    first = aware(listed(h)[organisation]["last_sign_in_at"])
+    me = client.get("/api/me").json()
+    with transaction(owner_engine, write=True) as db:
+        db.add(m.RoleBinding(identity_id=me["identity_id"], department_id=h.seed["department_id"],
+                             role="staff", starts_on=date(2020, 1, 1)))
+    second = freeze_clock(monkeypatch, first + timedelta(minutes=1))
+    response = anonymous(h).post("/auth/login", json={
+        "username": "avery.quill", "password": PASSWORD, "department_id": h.seed["department_id"]})
+    assert response.status_code == 200, response.text
+    assert_summaries(h, {organisation: (1, first)})
+    assert aware(listed(h)[h.seed["organisation_id"]]["last_sign_in_at"]) == second
+
+
+def test_console_counts_people_on_each_local_day(platform, owner_engine, monkeypatch):
+    from apps.api.services.access import SWAP_AUTOMATION_ISSUER
+    from scripts.system_command import MAINTENANCE_ISSUER
+
+    # 4 October in the east, 2 October in the west.
+    freeze_clock(monkeypatch, aware("2026-10-03T10:30:00Z"))
+    with transaction(owner_engine, write=True) as db:
+        east, second, west = summary_departments(db)
+        person = m.Person(organisation_id=east.organisation_id, display_name="Member (test)")
+        db.add(person)
+        db.flush()
+        member = summary_identity(db, "member", person_id=person.id)
+        grant(db, member, east)
+        grant(db, member, second)
+        grant(db, member, second, role="auditor")
+        grant(db, summary_identity(db, "alias", person_id=person.id), east)
+        grant(db, summary_identity(db, "unlinked", id=person.id), east)
+        grant(db, summary_identity(db, "disabled", disabled=True), east)
+        grant(db, summary_identity(db, "revoked"), east, revoked=True)
+        for issuer in (SWAP_AUTOMATION_ISSUER, MAINTENANCE_ISSUER):
+            grant(db, summary_identity(db, "automated", issuer), east)
+        grant(db, summary_identity(db, "west-member"), west)
+        grant(db, summary_identity(db, "west-second"), west)
+        east_id, west_id = east.organisation_id, west.organisation_id
+    assert_summaries(platform, {east_id: (2, None), west_id: (2, None)})
+
+    # Check starts separately from ends so using the wrong day cannot swap two people unnoticed.
+    with transaction(owner_engine, write=True) as db:
+        grant(db, summary_identity(db, "starting"), east, starts_on=date(2026, 10, 4))
+        grant(db, summary_identity(db, "future"), east, starts_on=date(2026, 10, 5))
+        grant(db, summary_identity(db, "west-start"), west, starts_on=date(2026, 10, 3))
+    assert_summaries(platform, {east_id: (3, None), west_id: (2, None)})
+    with transaction(owner_engine, write=True) as db:
+        grant(db, summary_identity(db, "ending"), east, ends_on=date(2026, 10, 4))
+        grant(db, summary_identity(db, "west-end"), west, ends_on=date(2026, 10, 3))
+    assert_summaries(platform, {east_id: (3, None), west_id: (3, None)})
+
+
+def test_console_sign_in_history_and_pause_receipts(platform, owner_engine, monkeypatch):
+    moment = freeze_clock(monkeypatch, aware("2026-10-03T10:30:00Z"))
+    first, latest = moment - timedelta(days=2), moment - timedelta(days=1)
+    with transaction(owner_engine, write=True) as db:
+        east, second, west = summary_departments(db)
+        east_id, west_id = east.organisation_id, west.organisation_id
+        member = summary_identity(db, "shared", last_sign_in_at=latest)
+        grant(db, member, east)
+        grant(db, member, west)
+        grant(db, member, second, revoked=True)
+        former = summary_identity(db, "former")
+        grant(db, former, east, revoked=True)
+
+        def event(department, at, actor=member, action="auth.sign_in", **fields):
+            db.add(m.AuditEvent(department_id=department.id, created_at=at, actor_id=actor.id, action=action,
+                                target_id=m.uid(), reason=REASON, correlation_id=m.uid(),
+                                detail=fields.pop("detail", {"identity_id": actor.id}), **fields))
+
+        # Durable history, including older sessions with no envelope or surviving session row.
+        event(west, latest, organisation_id=west_id, outcome="success", target_type="session")
+        event(east, moment, actor=former)
+        event(east, moment, action="auth.sign_out")
+        event(east, moment, outcome="failure")
+        event(east, moment, target_type="account")
+        event(east, moment, organisation_id=west_id)
+        event(east, moment, detail={"identity_id": former.id})
+        event(east, moment, support_grant_id=m.uid())
+        event(east, moment, impersonator_id=m.uid())
+        event(east, moment, detail={"identity_id": member.id, "context_switch": True})
+        second_id, member_id = second.id, member.id
+
+    assert_summaries(platform, {east_id: (1, None), west_id: (1, latest)})
+    with transaction(owner_engine, write=True) as db:
+        db.add(m.AuditEvent(department_id=second_id, created_at=first, actor_id=member_id, action="auth.sign_in",
+                            target_id=m.uid(), reason=REASON, correlation_id=m.uid(), detail={"identity_id": member_id}))
+    active = {east_id: (1, first), west_id: (1, latest)}
+    assert_summaries(platform, active)
+    paused = post(platform, f"/{east_id}/pause")["organisation"]
+    assert (paused["sign_ins"], paused["last_sign_in_at"]) == (0, None)
+    assert_summaries(platform, {east_id: (0, None), west_id: (1, latest)})
+    restored = post(platform, f"/{east_id}/reactivate")["organisation"]
+    assert (restored["sign_ins"], aware(restored["last_sign_in_at"])) == (1, first)
+    assert_summaries(platform, active)

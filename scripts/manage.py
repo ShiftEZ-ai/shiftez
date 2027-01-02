@@ -2,7 +2,7 @@
 """Explicit operator entry points. No migrations or demo seeding on normal reads."""
 import argparse
 from collections import defaultdict
-from contextlib import contextmanager, redirect_stdout, suppress
+from contextlib import contextmanager, redirect_stderr, redirect_stdout, suppress
 from dataclasses import replace
 from datetime import date
 import json
@@ -31,7 +31,7 @@ from apps.api.auth import PASSWORDS
 from apps.api import models as m
 from apps.api.serialization import record
 from packages.contracts.schemas import AccountInvite, Decision, DUTY_RELATIVE_FIX, INSTALLATION_ADMIN_ROLE, PERMISSIONS, ROLE_LABELS, TypeDefinition
-from migrations import safety
+from migrations import safety, writer
 from migrations.source_safety import assigned, preflight_analyzer, scan_cache
 from migrations.sql_safety import CURRENT_SCHEMA, duplicate_precheck_tokens
 
@@ -47,6 +47,69 @@ def alembic_config(url):
 
 def migrate(url):
     command.upgrade(alembic_config(url), "head")
+
+
+def migrate_approved(url, approval):
+    """Return only after the connected guard, transaction commit and session close succeed."""
+    stage = 'SESSION'
+
+    def guard(migration, run):
+        nonlocal stage
+        stage = 'VALIDATION'
+
+        def execute():
+            nonlocal stage
+            stage = 'EXECUTION'
+            run()
+
+        approval.apply(migration, _check_pending_migrations, execute)
+        stage = 'COMMIT'
+
+    try:
+        if make_url(url).drivername != 'postgresql+psycopg':
+            raise writer.Refused('MIGRATION_SESSION_REQUIRED')
+        config = alembic_config(url)
+        config.attributes['migration_guard'] = guard
+        with redirect_stdout(None), redirect_stderr(None):
+            command.upgrade(config, approval.target)
+        if stage != 'COMMIT':
+            raise writer.Refused('MIGRATION_GUARD_MISSING')
+    except writer.Refused as exc:
+        raise SystemExit(str(exc)) from None
+    except SystemExit as exc:
+        reason = str(exc).partition(':')[0]
+        if reason in {'MIGRATION_UNREVIEWED_DESTRUCTIVE', 'MIGRATION_COMPATIBILITY_FAILED',
+                      'MIGRATION_DUPLICATE_PRECHECK_FAILED', 'MIGRATION_DECLARATION_INVALID',
+                      'MIGRATION_CONFIRMATION_MISSING'}:
+            raise SystemExit(reason) from None
+        raise SystemExit(f'MIGRATION_{stage}_FAILED') from None
+    except Exception:
+        raise SystemExit(f'MIGRATION_{stage}_FAILED') from None
+
+
+def _approved_command():
+    # Keep this command's arguments disjoint from bootstrap and ordinary migration options.
+    class ApprovalParser(argparse.ArgumentParser):
+        def error(self, message):
+            raise SystemExit('MIGRATION_APPROVAL_ARGUMENTS_INVALID')
+
+    parser = ApprovalParser(prog='manage.py migrate-approved', allow_abbrev=False)
+    for flag in ('source-revision', 'target-revision', 'declaration-sha256', 'confirm-destructive'):
+        parser.add_argument('--' + flag, action='append', required=flag != 'confirm-destructive')
+    args = parser.parse_args(sys.argv[2:])
+    if any(len(values) != 1 for values in vars(args).values() if values is not None):
+        raise SystemExit('MIGRATION_APPROVAL_ARGUMENTS_INVALID')
+    try:
+        refuse_test_flags(os.getenv('ROTA_ENV', 'development'))
+        url = secret_from_env('DATABASE_URL')
+        approval = writer.Approval(args.source_revision[0], args.target_revision[0],
+                                   args.declaration_sha256[0], args.confirm_destructive[0] if args.confirm_destructive else None)
+    except writer.Refused as exc:
+        raise SystemExit(str(exc)) from None
+    except RuntimeError:
+        raise SystemExit('MIGRATION_CONFIGURATION_INVALID') from None
+    migrate_approved(url, approval)
+    print('MIGRATION_POST_HEAD_VERIFIED')
 
 
 def check_duplicate_prechecks(db, pending, fresh):
@@ -282,11 +345,13 @@ def _check_pending_migrations(db, script, confirmed):
 
 
 def demo_data(db, passwords=None, empty=False, *, timezone=None):
+    from apps.api.services.hierarchical_settings import new_organisation_timezone
+
     if db.scalar(select(func.count()).select_from(m.Organisation)):
         raise RuntimeError("Refusing to seed a nonempty installation")
     credentials = passwords or {name: secrets.token_urlsafe(18) for name in ("admin", "coordinator", "approver", "credentialer", "staff", "operator", "auditor")}
     organisation = m.Organisation(name="Demonstration organisation · fictional data",
-                                  timezone=new_department_timezone(timezone), week_start=6)
+                                  timezone=new_organisation_timezone(db, timezone).value, week_start=6)
     db.add(organisation); db.flush()
     from apps.api.db import bind_organisation
     bind_organisation(db, organisation.id)
@@ -619,10 +684,13 @@ def init_institution(settings, args, invite, confirmed):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    if sys.argv[1:2] == ['migrate-approved']:
+        return _approved_command()
+    parser = argparse.ArgumentParser(description=__doc__, epilog='For an approved exact step see migrate-approved --help.')
     parser.add_argument("action", choices=["migrate", "check-migrations", "init-demo", "init-institution",
                         "reissue-first-admin", "grant-operator", "reactivate-organisation", "init-production-seed", "rebuild-fairness",
-                        "check-rule-dates", "sync-release-notes"])
+                        "check-rule-dates", "sync-release-notes",
+                        "publish-release-notes"])
     parser.add_argument("--confirm-destructive", default="", metavar="REV[,REV]",
                         help="Production: allow these exact reviewed destructive revisions to run")
     parser.add_argument("--database-url", default=secret_from_env("DATABASE_URL", "sqlite:///./var/rota.db"))
@@ -635,15 +703,44 @@ def main():
     parser.add_argument("--seed-version", type=int, choices=[1])
     parser.add_argument("--reason", help="Recorded owner reason for bootstrap, recovery, operator grant or reactivation")
     parser.add_argument("--output", type=Path, help="New file in a private directory for the setup link or operator receipt")
-    parser.add_argument("--timezone", help="IANA timezone for bootstrap, overriding the install default")
+    parser.add_argument("--timezone", help="IANA timezone for bootstrap, overriding an unlocked installation default")
     parser.add_argument("--week-start", type=int, choices=range(7), default=6, help="Institution calendar: Monday=0 through Sunday=6")
+    parser.add_argument(
+        "--stdin",
+        action="store_true",
+        help=(
+            "Read a single JSON payload (<= 256 KiB) from stdin for "
+            "publish-release-notes"
+        ),
+    )
+    parser.add_argument(
+        "--release-id",
+        help="Runtime release version (CalVer or SemVer) for publish-release-notes",
+    )
+    parser.add_argument(
+        "--commit-sha", help="40-hex Git commit SHA for publish-release-notes"
+    )
+    parser.add_argument("--title", help="Release title for publish-release-notes")
+    parser.add_argument(
+        "--summary", default="", help="Optional summary for publish-release-notes"
+    )
+    parser.add_argument(
+        "--items-json",
+        type=Path,
+        help="JSON items list or release note object for publish-release-notes",
+    )
+    parser.add_argument(
+        "--published-at",
+        help="Optional ISO-8601 UTC timestamp for publish-release-notes",
+    )
     parser.add_argument("--weekend", type=int, nargs="+", choices=range(7), metavar="DAY",
                         help="The department's weekend days, Monday=0 through Sunday=6 (without it: 4 5, Friday and Saturday)")
     args = parser.parse_args()
     try:
         refuse_test_flags(os.getenv("ROTA_ENV", "development"))
         if args.action in {"init-demo", "init-institution"}:
-            args.timezone = new_department_timezone(args.timezone)
+            # Validate before migrating, but preserve omission for the installation setting after migration.
+            new_department_timezone(args.timezone)
     except RuntimeError as exc:
         parser.error(str(exc))
     # Reject invalid bootstrap requests before any migration/database creation.
@@ -710,6 +807,107 @@ def main():
             with transaction(engine) as db:
                 require_current_schema(db)
             print(json.dumps(sync_bundled_notes_for_engine(engine), sort_keys=True))
+        finally:
+            engine.dispose()
+        return
+    if args.action == "publish-release-notes":
+        from apps.api.schema import require_current_schema
+        from apps.api.services.releases import publish_release_notes_for_engine
+
+        max_stdin_bytes = 256 * 1024
+        allowed_keys = frozenset({
+            "release_id", "commit_sha", "title", "summary", "items", "published_at",
+        })
+        if args.stdin:
+            if any((
+                args.release_id,
+                args.commit_sha,
+                args.title,
+                args.summary,
+                args.items_json,
+                args.published_at,
+            )):
+                parser.error(
+                    "publish-release-notes --stdin cannot be combined with "
+                    "--release-id, --commit-sha, --title, --summary, "
+                    "--items-json or --published-at"
+                )
+            raw_bytes = sys.stdin.buffer.read(max_stdin_bytes + 1)
+            if len(raw_bytes) > max_stdin_bytes:
+                parser.error(
+                    f"publish-release-notes --stdin payload exceeds "
+                    f"{max_stdin_bytes} bytes"
+                )
+            try:
+                payload = json.loads(raw_bytes.decode("utf-8"))
+            except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+                parser.error(f"Could not parse --stdin JSON payload: {exc}")
+            if not isinstance(payload, dict):
+                parser.error("--stdin payload must be a JSON object")
+            extra_keys = sorted(set(payload) - allowed_keys)
+            if extra_keys:
+                parser.error(
+                    f"Unexpected keys in --stdin payload: {', '.join(extra_keys)}"
+                )
+            release_id = payload.get("release_id")
+            commit_sha = payload.get("commit_sha")
+            title = payload.get("title", "")
+            summary = payload.get("summary", "")
+            items = payload.get("items")
+            published_at = payload.get("published_at")
+            if not isinstance(release_id, str) or not isinstance(commit_sha, str):
+                parser.error(
+                    "--stdin payload requires string 'release_id' and 'commit_sha'"
+                )
+            if not isinstance(title, str) or not isinstance(summary, str):
+                parser.error("--stdin payload 'title' and 'summary' must be strings")
+            if not isinstance(items, list):
+                parser.error("--stdin payload requires list 'items'")
+            if published_at is not None and not isinstance(published_at, str):
+                parser.error("--stdin payload 'published_at' must be a string or null")
+        else:
+            if not (
+                args.release_id and args.commit_sha and args.title and args.items_json
+            ):
+                parser.error(
+                    "publish-release-notes requires --stdin or --release-id, "
+                    "--commit-sha, --title and --items-json"
+                )
+            try:
+                raw_items = json.loads(args.items_json.read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError) as exc:
+                parser.error(f"Could not read --items-json: {exc}")
+            if isinstance(raw_items, dict) and isinstance(raw_items.get("items"), list):
+                items = raw_items["items"]
+            elif isinstance(raw_items, list):
+                items = raw_items
+            else:
+                parser.error(
+                    "--items-json must contain a JSON list or an object with 'items'"
+                )
+            release_id = args.release_id
+            commit_sha = args.commit_sha
+            title = args.title
+            summary = args.summary or ""
+            published_at = args.published_at
+
+        engine = make_engine(args.database_url)
+        try:
+            if items:
+                with transaction(engine) as db:
+                    require_current_schema(db)
+            result = publish_release_notes_for_engine(
+                engine,
+                release_id=release_id.strip(),
+                commit_sha=commit_sha.strip(),
+                title=title,
+                summary=summary,
+                items=items,
+                published_at=published_at,
+            )
+            print(json.dumps(result, sort_keys=True))
+        except (ValueError, ValidationError) as exc:
+            parser.error(str(exc))
         finally:
             engine.dispose()
         return

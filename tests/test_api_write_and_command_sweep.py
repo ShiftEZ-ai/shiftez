@@ -178,6 +178,7 @@ WRITE_ROUTE_EXPECTATIONS: dict[tuple[str, str], WriteRouteSpec] = {
     ("POST", "/api/admin/auth-config/test-connection"): WriteRouteSpec(INST_ADMIN, csrf=True, mutates=False),
     ("POST", "/api/admin/auth-config/undo"): WriteRouteSpec(INST_ADMIN, csrf=True, mutates=True),
     ("POST", "/api/admin/branding/images"): WriteRouteSpec(INST_ADMIN, csrf=True, mutates=True),
+    ("POST", "/api/bulk/request-file"): WriteRouteSpec(roles("staff", "coordinator")),
     ("POST", "/api/bulk/leave-file"): WriteRouteSpec(COORD, csrf=True, mutates=False),
     ("POST", "/api/bulk/leave-file/check"): WriteRouteSpec(COORD, csrf=True, mutates=False),
     ("POST", "/api/bulk/resolve"): WriteRouteSpec(ALL - {"billing"}, csrf=True, mutates=False),
@@ -189,6 +190,7 @@ WRITE_ROUTE_EXPECTATIONS: dict[tuple[str, str], WriteRouteSpec] = {
     ("PATCH", "/api/capacity-slot-absence-closures/{closure_id}"): WriteRouteSpec(COORD, csrf=True, mutates=True, path_id_map={"closure_id": "shift_id"}),
     ("DELETE", "/api/capacity-slot-absence-closures/{closure_id}"): WriteRouteSpec(COORD, csrf=True, mutates=True, path_id_map={"closure_id": "shift_id"}),
     ("POST", "/api/commands"): WriteRouteSpec(ALL, csrf=True, mutates=True),
+    ("POST", "/api/v1/commands"): WriteRouteSpec(ALL - {"billing"}, csrf=True, mutates=True),
     ("POST", "/api/commands/preview"): WriteRouteSpec(ALL - {"billing"}, csrf=True, mutates=False),
     ("POST", "/api/conditions/parse-date"): WriteRouteSpec(ALL - {"billing"}, csrf=True, mutates=False),
     ("POST", "/api/conditions/resolve-operand"): WriteRouteSpec(ALL - {"billing"}, csrf=True, mutates=False),
@@ -247,6 +249,7 @@ WRITE_ROUTE_EXPECTATIONS: dict[tuple[str, str], WriteRouteSpec] = {
     ("POST", "/api/workspaces/{workspace_id}/adjustment-effect"): WriteRouteSpec(COORD, csrf=True, mutates=False),
     ("POST", "/api/workspaces/{workspace_id}/lead-context"): WriteRouteSpec(TEAM, csrf=False, mutates=False),
     ("POST", "/api/workspaces/{workspace_id}/observations/{observation_id}/evidence"): WriteRouteSpec(TEAM, csrf=False, mutates=False),
+    ("POST", "/api/workspaces/{workspace_id}/leave-preview"): WriteRouteSpec(COORD, csrf=False, mutates=False),
     ("POST", "/api/workspaces/{workspace_id}/readiness"): WriteRouteSpec(TEAM, csrf=False, mutates=False),
     ("POST", "/api/workspaces/{workspace_id}/reconcile-closures"): WriteRouteSpec(COORD, csrf=True, mutates=True, path_id_map={"workspace_id": "other_workspace_id"}),
 }

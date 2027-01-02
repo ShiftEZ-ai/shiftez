@@ -424,3 +424,96 @@ assert.match(dialog.textContent,/Try again later/);
 assert.equal(dialog.querySelector('.read-failed'),null);
 assert.ok(sent.every(([path])=>path==='/api/rules/catalogue/team_leads/check'));
 """)
+
+
+def test_cached_read_restores_connection_and_clears_the_status_strip(client_modules):
+    run(client_modules, r"""
+const {globalStatusStrip}=await mod('status_strip.js');
+const strip=globalStatusStrip(ctx.me,'UTC',()=>{});main.append(strip);
+const health=[],sent=[];
+let clears=0;
+window.addEventListener('server-health',e=>health.push(e.detail));
+window.addEventListener('api-status-clear',()=>clears++);
+const path='/api/catalogues',tag='"v1"';
+const replies=[new Response('{}',{headers:{ETag:tag}}),null,new Response(null,{status:304}),
+  ...[429,503].map(status=>new Response('{}',{status,headers:{'Retry-After':'0'}})),new Response(null,{status:304})];
+globalThis.fetch=async(url,opts)=>{
+  sent.push([url,opts.headers.get('If-None-Match')]);
+  const reply=replies.shift();if(!reply)throw new TypeError('Connection lost');return reply;
+};
+const kept=await api.get(path);
+clears=0;
+await assert.rejects(api.get(path),{code:'READ_UNAVAILABLE'});
+assert.equal(api.serverHealth(),'down');assert.match(strip.textContent,/Connection lost/);
+for(const [attempts,done] of [[3,2],[6,3]]){
+  assert.equal(await api.get(path),kept);
+  assert.deepEqual([api.readsAsked(),api.readsDone()],[attempts,done]);
+  assert.deepEqual([api.serverHealth(),clears,strip.hidden],['ok',1,true]);
+  assert.deepEqual(health.splice(0),['down','ok']);
+  clears=0;
+}
+assert.deepEqual(sent,[[path,null],...Array(5).fill([path,tag])]);
+""")
+
+
+def test_late_and_quiet_revalidations_preserve_newer_status(client_modules):
+    run(client_modules, r"""
+const {globalStatusStrip}=await mod('status_strip.js');
+const strip=globalStatusStrip(ctx.me,'UTC',()=>{});main.append(strip);
+const path='/api/catalogues',late=hold(),same=()=>new Response(null,{status:304});
+globalThis.fetch=async()=>new Response('{}',{headers:{ETag:'"v1"'}});
+const kept=await api.get(path);
+globalThis.fetch=async url=>{if(url===path)return late.promise;throw new TypeError('Connection lost');};
+const older=api.get(path);
+await assert.rejects(api.get('/api/other'),{code:'READ_UNAVAILABLE'});
+late.send(same());
+assert.equal(await older,kept);
+assert.equal(api.serverHealth(),'down');assert.match(strip.textContent,/Connection lost/);
+const delayed=hold();
+globalThis.fetch=async url=>url===path?delayed.promise:fail(403);
+const beforeDenied=api.get(path);
+await assert.rejects(api.get('/api/restricted'),{status:403});
+delayed.send(same());
+assert.equal(await beforeDenied,kept);
+assert.match(strip.textContent,/restricted/);
+globalThis.fetch=async()=>same();
+assert.equal(await api.get(path,{quiet:true}),kept);
+assert.match(strip.textContent,/restricted/);
+const aborted=hold(),stop=new AbortController();
+globalThis.fetch=async()=>aborted.promise;
+const left=api.request(path,{signal:stop.signal});
+stop.abort();aborted.send(same());
+await assert.rejects(left,{code:'PAGE_LEFT'});
+assert.match(strip.textContent,/restricted/);
+const stale=hold();
+globalThis.fetch=async()=>stale.promise;
+const previous=api.request(path);
+api.clearSessionState();stale.send(same());
+await assert.rejects(previous,{code:'SESSION_CHANGED'});
+assert.match(strip.textContent,/restricted/);
+""")
+
+
+def test_occurrence_period_keeps_the_selected_set_and_clears_it_when_switching(client_modules):
+    run(client_modules, r"""
+const {countFields,wire}=await mod('rule_catalogue.js'),{RULE_CATALOGUE_V2}=await mod('generated_tables.js');
+const entry=RULE_CATALOGUE_V2.find(e=>e.id==='workload_limit');
+const line={id:'one',numbers:{min:{value:3},max:{value:3}},settings:{block_quota:{
+  metric:'duties',window_alignment:'date_set_occurrence',date_set_id:'first'}}};
+const read=[],root=countFields(entry,line,true,read,undefined,null,undefined,{},
+  [{name:'First',id:'first'},{name:'Second',id:'second'}]);
+main.append(root);
+const set=named(root,'Date set'),period=named(root,'Period');
+assert.equal(period.value,'date_set_occurrence');assert.equal(set.value,'first');assert.equal(set.required,true);
+change(set,'second');read.forEach(f=>f());
+assert.deepEqual(wire([line],[])[0].period,{kind:'date_set_occurrence',date_set_id:'second'});
+const independent=named(root,'Require separate duties for this minimum');
+assert.ok(!independent.checked);
+independent.checked=true;read.forEach(f=>f());
+assert.deepEqual(wire([line],[])[0].period,{kind:'date_set_occurrence',date_set_id:'second',independent_minimum:true});
+change(period,'calendar_week');read.forEach(f=>f());
+const changed=wire([line],[])[0];
+assert.equal(set.required,false);
+assert.deepEqual(changed.period,{kind:'calendar_week'});
+assert.deepEqual(changed.settings.block_quota,{});
+""")

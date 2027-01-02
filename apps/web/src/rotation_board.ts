@@ -3,7 +3,7 @@ import {formButton,shownName,el,legend,icon,button,iconButton,empty,badge,status
 import {coverConfirmation} from './configuration_impact.js';
 import {textFile} from './text_file.js';
 import {readFailed} from './dom.js';  // a failed read (DL-045)
-import {personName,fullNameOf} from './person_label.js';
+import {personName,fullNameOf,trainingYearText} from './person_label.js';
 import {get,command,instant,onSessionReset,request,sessionChanged} from './api.js';
 import type {Change,DragSpec,Drop} from './timeline_drag.js';
 import {collectionToolbar,conditionFilter,holds,joinFilter,savedViewItems,readViews,openingView,type FilterState,type SavedView,type SortValue} from './table_view.js';
@@ -368,7 +368,7 @@ export async function rotationBoard(target:HTMLElement,deps:BoardDeps,releasePop
   }
   function drag():DragSpec|undefined{
     if(!board.can_plan&&!deps.mine||phoneQuery.matches)return undefined;  // phones read; changes are made on a wide screen
-    return {movable:(bar,row)=>board.rotations.some(r=>r.id===bar)&&(board.can_plan&&!deps.mine||row===ctx.me.person_id),
+    return {movable:(bar,row)=>rotationsOf(row).some(r=>r.id===bar)&&(board.can_plan&&!deps.mine||row===ctx.me.person_id),
       preview:async c=>{if((c.action==='create'||c.action==='template')&&!cohortFor(c.row,c.start,c.end))return {ok:false,lines:[{text:'No cohort for this trainee then: add them to a programme cohort first',tone:'error'}]};
         const x=await request<TimelinePreview>('/api/timeline/preview',{method:'POST',body:JSON.stringify(input(c))});
         return {ok:x.can_apply,lines:[...x.conflicts.map(f=>({text:f.message,tone:f.severity==='error'?'error' as const:'warn' as const})),
@@ -473,6 +473,7 @@ export async function rotationBoard(target:HTMLElement,deps:BoardDeps,releasePop
     dockPanel({key:'trainee',title:fullNameOf(p),sub:membershipsOf(p.id).map(m=>named('programmes',m.programme_id)).join(', '),width:560,mark:`[data-row="${CSS.escape(p.id)}"]`,build:({body})=>{
       const memberships=membershipsOf(p.id);
       if(memberships.length)body.append(el('h3',{},'Programmes'),el('ul',{class:'rb-list'},...memberships.map(m=>el('li',{},el('strong',{},named('programmes',m.programme_id)),' · ',span(m.starts_on,m.ends_on),
+        m.training_years?.length?' · '+trainingYearText(m):'',
         m.external?badge('External rotator'+(m.home_programme?' · from '+m.home_programme:''),'warn'):null))));
       const list=rotationsOf(p.id);
       if(list.length)body.append(el('h3',{},'Rotations in these months'),el('ul',{class:'rb-list'},...list.map(r=>{const b=el('button',{type:'button',class:'link-button'},rotationName(r));b.addEventListener('click',()=>rotationPanel(r));

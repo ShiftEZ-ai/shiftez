@@ -14,6 +14,7 @@ from apps.api.commands import command_roles, dispatch
 from apps.api.db import transaction
 from apps.api.serialization import json_value
 from packages.contracts import schemas as s
+from .governance_support import identity as add_identity
 from .unit_seed import SqliteScenarioPool, restore_scenario
 
 
@@ -244,6 +245,12 @@ def case(h, kind):
         if kind == "availability.restore":
             row = run("coordinator", "availability.retract", row=row)
         return "coordinator", command(kind, {"kind": "off_duty"} if kind.endswith("update") else {}, row)
+    if kind == "request.create":
+        from .test_request_import import MEETING, selected, upload
+        body = selected(upload(h, MEETING)['rows'])
+        source = body['request_import'][0]
+        return "staff", command(kind, {**body['items'][0]['payload'], 'source_kind': 'import',
+                                       'source_ref': 'request-file:' + source['fingerprint']})
     if kind.startswith("request."):
         row = _cached_request(h, approved=kind == "request.undo")
         if kind == "request.undo":
@@ -294,6 +301,7 @@ def case(h, kind):
     if kind.startswith(("role.", "identity.")):
         identity = h.seed["identities"]["auditor"]
         if kind.startswith("identity."):
+            add_identity(h, "replacement_auditor", ["auditor"])
             with transaction(h.app.state.engine) as db:
                 row = {"id": identity, "revision": db.get(m.Identity, identity).revision}
             if kind == "identity.enable":
@@ -423,11 +431,14 @@ def effective_tables(state, kind):
               "person": ["scheduling_facts"], "calendar": ["scheduling_facts"],
               "shift": ["workspaces", "shifts", "assignments", "shift_services"],
               "issues": ["workspaces", "shifts", "assignments", "shift_services"]}.get(family, [])
+    if kind == 'request.create':
+        tables = ['requests']
     result = {}
     for table in tables:
         rows = []
         for source in state[table]:
-            if (table == "availability" and source["retracted"] or table == "role_bindings" and source["revoked"]
+            if (table == "requests" and source["status"] == "withdrawn"
+                    or table == "availability" and source["retracted"] or table == "role_bindings" and source["revoked"]
                     or table == "staff_wishes" and source["status"] != "open"
                     or table in {"policies", "scheduling_facts", "availability_patterns", "policy_exceptions"}
                     and source["status"] != ("approved" if table == "policy_exceptions" else "active")):
@@ -504,6 +515,12 @@ def test_every_bulk_kind_preserves_single_records_and_history(h, monkeypatch, ki
                 target = item["payload"].pop("items")[0]
                 item.update(target_id=target["id"], expected_revision=target["revision"])
             bulk = command("bulk.apply", {"items": [item]})
+            if kind == 'request.create':
+                from apps.api.services.bulk import preview
+                item['payload'].pop('source_kind')
+                proof = item['payload'].pop('source_ref').removeprefix('request-file:')
+                bulk.payload['request_import'] = [{'row': item['payload']['import_row_no'], 'fingerprint': proof}]
+                bulk.expected_fingerprint = preview(db, actor, bulk, h.settings)['expected_fingerprint']
             result = dispatch(db, actor, bulk, h.settings)
             db.flush()
             batched = canonical(persisted(db), before)

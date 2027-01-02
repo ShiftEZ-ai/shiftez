@@ -1,5 +1,5 @@
 import type {QuotaReport} from './quotas.js';
-import type { TypeDefinition, SeriesDefinition, DateSetMarker, PublishedScheduleSummary, ScheduleSession, ReviewedRuleChanges } from './generated.js';
+import type { ApprovalWarning, TypeDefinition, SeriesDefinition, DateSetMarker, PublishedScheduleSummary, ScheduleSession, ReviewedRuleChanges } from './generated.js';
 /** A named date on a day (date_set_markers of the schedule and calendar reads). */
 export type {DateSetMarker};
 
@@ -26,7 +26,10 @@ export interface Me {
   department: Row & {name: string; offline_duties_ttl_hours?: number}; environment: string; deployment: string; production_qualified: boolean;
   /** The running server version, and release (version+commit: apps/api/version.py build()); the bundle's own is WEB_RELEASE. */
   version: string; release: string;
-  /** Highest published release note version running here (<= version), for the shell version pill unread indicator. */
+  /** Runtime release identifier (CalVer YYYY.MM.DD.N or SemVer fallback) and 7-char short commit SHA. */
+  deployed_release_id?: string | null;
+  deployed_release_commit?: string | null;
+  /** Highest published release note version running here (<= deployed_release_id), for the shell version pill unread indicator. */
   latest_release_version?: string | null;
   /** The department's rule catalogue: 1 until its rules are converted to one rule per idea, then 2 (server-resolved). */
   catalogue_version: 1 | 2;
@@ -53,6 +56,7 @@ export interface Finding {code: string; message: string; severity: string; shift
 export interface Evaluation {valid: boolean; error_count: number; warning_count: number; findings: Finding[]; coverage: Row[]; fingerprint?: string; quota_report?: QuotaReport}
 export type PlannerSession = ScheduleSession & {context?: boolean; approvedLeaveFor?: string; leave_status_unknown?: boolean; saving?: 'saving' | 'unconfirmed'};
 export interface WorkspaceData {/** For paper from a check that is out of date: what it counted is not said, what it found open is (schedule_facts.ts). */ old_check?:boolean;/** An edit's reply named newer scheduling inputs than this copy was read with: they are not drawn until it is read again (edit_delta.ts). */ inputs_behind?: boolean; /** A pending edit was compared with a newer check than the one this copy's findings come from (edit_delta.ts). */ check_behind?: boolean; /** Only the days in view (app.ts readWindow): never used for whole-rota work. */ partial?: boolean; /** The rota's compact health from a window or a newer check or edit. */ health?: {fresh?: boolean; summary?: Row}; workspace: Row; shifts: PlannerSession[]; current_fingerprint: string; current_input_revision: number; current_availability_revision: number; approvals: Row[]; review_items?: Row[]; wishes?: Row[]; review_progress: {route: {name:string;mode:string;route_id:string|null}|null;steps:Row[];pending_step:Row|null;complete:boolean;stale_inputs?:boolean;
+    approval_warning?:ApprovalWarning;
     can_decide?:boolean;can_decide_as_self?:boolean;decision_delegations?:{id:string;expires_at:string}[];decision_reason?:string|null};
   /** Schedule: a draft drawn inside the published layer. Days outside the draft are read-only context; sessions with
    *  `context: true` are published ones (grey, read-only). `published`: the days [from, until) a publication is in force. */

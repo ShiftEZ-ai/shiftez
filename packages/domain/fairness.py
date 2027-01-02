@@ -16,7 +16,7 @@ from math import ceil, gcd
 import math
 from functools import lru_cache, reduce
 
-from .conditions import (_month_shift, _source_points, change_points, conditions_match, counting_key, counting_views,
+from .conditions import (_month_shift, _source_points, bound_fact_cache, change_points, conditions_match, counting_key, counting_views,
                          freeze_key, published_places, safety_scope_inputs, scope_tree, selector_sources, scope_matches_throughout)
 from . import leadership
 from .time import (
@@ -648,6 +648,361 @@ def goal_period(data, policy, pid):
     return bounds
 
 
+def _merge_date_intervals(intervals):
+    merged = []
+    for lo, hi in sorted(intervals):
+        if lo >= hi:
+            continue
+        if merged and lo <= merged[-1][1]:
+            merged[-1] = (merged[-1][0], max(hi, merged[-1][1]))
+        else:
+            merged.append((lo, hi))
+    return merged
+
+
+def _duty_required_capabilities(definition):
+    """Capabilities every single seat on this duty requires, plus mandatory distinct-seat capability unions."""
+    from .validation import is_open_extra_cover
+
+    if not definition or is_open_extra_cover(definition):
+        return frozenset(), ()
+    required_all = set()
+    any_of_groups = set()
+    for req in definition.get('requirements') or ():
+        minimum = req.get('minimum') or 0
+        clauses = req.get('capabilities') or ()
+        maximum = req.get('maximum')
+        if minimum <= 0 or not clauses or maximum is None or maximum <= 0:
+            continue
+        seat_ceiling = maximum
+        for clause in clauses:
+            if (clause.get('minimum') or 0) >= seat_ceiling:
+                required_all.add(clause['capability_id'])
+        if req.get('distinct_capability_seats'):
+            positive = frozenset(c['capability_id'] for c in clauses if (c.get('minimum') or 0) > 0)
+            if positive and sum(c.get('minimum') or 0 for c in clauses) >= seat_ceiling:
+                any_of_groups.add(positive)
+    return frozenset(required_all), tuple(sorted(any_of_groups, key=lambda group: sorted(group)))
+
+
+def _shifts_cache_identity(data, shifts):
+    """Cache key + strong refs for shift views, preventing id() reuse or narrowed focus_ids collisions."""
+    if shifts is not None:
+        return ('explicit', id(shifts), len(shifts)), (shifts,)
+    data_shifts = data.get('shifts')
+    history_shifts = data.get('_fair_share_history_shifts')
+    focus_ids = tuple(data.get('focus_ids') or ())
+    token = ('data', id(data_shifts), len(data_shifts or ()),
+             id(history_shifts), len(history_shifts or ()),
+             focus_ids)
+    return token, (data_shifts, history_shifts)
+
+
+def _shift_type_definition(data, shift):
+    if 'definition' not in (shift.get('type_snapshot') or {}):
+        return {}
+    from .validation import _effective_type_definition_view
+    return _effective_type_definition_view(data, shift)
+
+
+def _active_mandatory_restrictions(data):
+    department = data['workspace']['department_id']
+    return tuple(
+        policy for policy in data.get('policies') or ()
+        if policy.get('status') == 'active' and policy.get('active', True)
+        and policy['definition']['rule']['kind'] == 'restriction'
+        and policy['definition'].get('severity') == 'mandatory'
+        and policy.get('department_id') == department
+        and not policy['definition']['rule'].get('leave_buffer_days')
+        and not policy.get('_protected_interval')
+    )
+
+
+def _lead_profile_key(lead_summary):
+    if not lead_summary:
+        return None
+    reqs = lead_summary.get('_requirements')
+    if not reqs:
+        return freeze_key(lead_summary)
+    return tuple(
+        ('legacy', freeze_key(r['legacy'])) if 'legacy' in r
+        else (leadership.requirement_key(r),
+              r['policy'].get('starts_on'), r['policy'].get('ends_on'))
+        for r in reqs
+    )
+
+
+def _lead_qualified_on_interval(lead_data, pid, shift_rep, lead_summary, lo, hi, zone):
+    from .conditions import _CLOCK_KEYS, scope_matches_throughout
+    from .validation import lead_qualified, within_dates
+
+    reqs = lead_summary.get('_requirements')
+    if not reqs:
+        return lead_qualified(lead_data, pid, shift_rep, lead_summary, lo, hi)
+    for req in reqs:
+        if 'legacy' in req:
+            if not lead_qualified(lead_data, pid, shift_rep, req['legacy'], lo, hi):
+                return False
+        else:
+            pol = req['policy']
+            if not within_dates(pol, lo, hi, zone):
+                return False
+            scope = pol['definition']['scope']
+            if any(k in scope for k in _CLOCK_KEYS):
+                scope = {k: v for k, v in scope.items() if k not in _CLOCK_KEYS}
+            if not scope_matches_throughout(lead_data, scope, pid, shift_rep, lo, hi):
+                return False
+    return True
+
+
+def _matching_duty_profiles(data, policy, *, shifts=None):
+    """Deduplicated duty qualification profiles for one source goal (cached per immutable read when opted in)."""
+    from .conditions import _clock_all_day, is_universal_scope, resolved_rule_context
+    from .recurrence import series_definition
+    from .validation import _programme_key, eligibility_mode, session_matches
+
+    if shifts is not None and not isinstance(shifts, (list, tuple)):
+        shifts = tuple(shifts)
+    cache = data.get('_person_dates_cache')
+    w = data['workspace']
+    shifts_token, shift_refs = _shifts_cache_identity(data, shifts)
+    cache_key = ('duty_profiles', id(policy), shifts_token, w['department_id'], w['starts_on'], w['ends_on'])
+    if cache is not None:
+        hit = cache.get(cache_key)
+        if hit is not None and hit[0] is policy and len(hit[1]) == len(shift_refs) and all(a is b for a, b in zip(hit[1], shift_refs, strict=True)):
+            return hit[2]
+
+    ctx = resolved_rule_context(data)
+    closure_policies = active_absence_closure_policies(ctx)
+    if shifts is None:
+        focus = set(ctx.get('focus_ids', ()))
+        raw = [s for s in ctx.get('shifts', ()) if s['id'] in focus and counts_in_workload_targets(ctx, s, policies=closure_policies)]
+        historical = ctx.get('_fair_share_history_shifts', ())
+        if historical:
+            raw = [*raw, *(s for s in historical if counts_in_workload_targets(ctx, s, policies=closure_policies))]
+    else:
+        raw = [s for s in shifts if counts_in_workload_targets(ctx, s, policies=closure_policies)]
+
+    rule = policy['definition']['rule']
+    scope = policy['definition']['scope']
+    measured_view = measurement_context(ctx)
+    univ = is_universal_scope(scope)
+    matched = [s for s in raw if s.get('_date_projection')
+               or (counts(rule, s) and (univ or session_matches(measured_view, scope, s)))]
+
+    restrictions = _active_mandatory_restrictions(ctx)
+    metric = rule['metric']
+    static = not matched
+    lead_data = None
+    if static:
+        matched = _static_duties(ctx, rule)
+    if metric == 'lead_turns':
+        lead_data = dict(ctx)
+        leadership.prepare(lead_data)
+        if static:
+            # With no duty clock, only standing obligations are known. Resolve them on the dated
+            # interval below, outside the per-session cache which requires actual shift times.
+            lead_data.pop('_leadership_cache')
+            lead_data['types'] = dict(ctx.get('types') or {})
+            lead_data['_leadership_policies'] = [
+                p for p in lead_data['_leadership_policies'] if _clock_all_day(p['definition']['scope'])]
+    dated_policies = list(restrictions)
+    profiles = {}
+    for shift in matched:
+        snapshot = shift.get('type_snapshot') or {}
+        definition = snapshot['definition'] if static else _shift_type_definition(ctx, shift)
+        req_caps, any_caps = _duty_required_capabilities(definition)
+        lead_summary = None
+        if metric == 'lead_turns' and 'definition' in snapshot:
+            if not static:
+                lead_summary = leadership.summary(lead_data, shift)
+            elif shift['assignment_type_id'] is not None:
+                # The leadership reader needs no staffing minutes. Only a real duty has times to
+                # resolve those rows against. Qualification still uses the complete definition.
+                tid = shift['assignment_type_id']
+                lead_type = {**definition, 'requirements': []}
+                lead_data['types'][tid] = {**lead_data['types'][tid], 'definition': lead_type}
+                shift = {**shift, 'type_snapshot': {**snapshot, 'definition': lead_type}}
+        supervision = definition.get('supervision') if metric == 'supervision' else None
+        applicable = tuple(_profile_restrictions(ctx, shift, restrictions))
+        pkey = (
+            shift['assignment_type_id'],
+            eligibility_mode(shift, definition),
+            tuple(sorted(shift['service_ids'])),
+            shift.get('location_id') if (restrictions or metric == 'lead_turns') else None,
+            shift.get('series_id'),
+            # Fixed placement depends on this occurrence's snapshot, participants and dated trainee status.
+            id(shift) if series_definition(shift).get('usual_assignees_fixed') else None,
+            tuple(sorted(definition.get('allowed_category_ids') or ())),
+            _programme_key(definition, shift),
+            req_caps,
+            any_caps,
+            _lead_profile_key(lead_summary),
+            (supervision['capability_id'], tuple(sorted(supervision.get('trainee_category_ids') or ()))) if supervision else None,
+            tuple(index for index, _ in applicable),
+        )
+        if pkey not in profiles:
+            profiles[pkey] = (shift, definition, req_caps, any_caps, lead_summary, supervision,
+                              tuple(p for _, p in applicable))
+            dated_policies.extend(req['policy'] for req in (lead_summary or {}).get('_requirements', ())
+                                  if 'policy' in req)
+    if static and lead_data:
+        dated_policies.extend(lead_data['_leadership_policies'])
+    boundaries = {p[field] for p in dated_policies for field in ('starts_on', 'ends_on') if p.get(field)}
+    if static and lead_data:
+        boundaries.update(row['effective_on'] for row in ctx.get('type_lead_ownership') or ())
+    result = (tuple(profiles.values()), boundaries, lead_data, static)
+
+    if cache is not None:
+        cache[cache_key] = (policy, shift_refs, result)
+    return result
+
+
+def _eligibility_change_points(data, pid, a, b, boundaries):
+    """Local midnights inside [a, b) where `pid`'s duty eligibility can change."""
+    zone = data['organisation']['timezone']
+    points = set(change_points(data, pid, a, b))
+    person = (data.get('people') or {}).get(pid) or {}
+    if not person.get('active', True) and person.get('inactive_from'):
+        cutoff = local_midnight(str(person['inactive_from'])[:10], zone)
+        if a < cutoff < b:
+            points.add(cutoff)
+    for boundary in boundaries:
+        point = local_midnight(str(boundary), zone)
+        if a < point < b:
+            points.add(point)
+    return sorted(points)
+
+
+def _static_duties(data, rule):
+    """Without sessions, evaluate each selected duty type and service without assuming a time."""
+    types = data.get('types') or {}
+    selected = [types[tid] for tid in rule.get('assignment_type_ids') or () if tid in types]
+    for typ in selected or [{}]:
+        for sid in rule.get('service_ids') or [None]:
+            yield {'id': f'_static:{typ.get("id")}:{sid}', 'assignment_type_id': typ.get('id'),
+                   'service_ids': [sid] if sid else [], 'location_id': None, 'type_revision': typ.get('revision'),
+                   'workspace_id': data['workspace'].get('id'),
+                   'type_snapshot': {'name': typ.get('name', ''), 'definition': typ.get('definition') or {}}}
+
+
+def _profile_restrictions(data, shift, restrictions):
+    """Intersect both clocks on the actual duty. Evaluate dates and person facts later on each eligibility span."""
+    from .conditions import _CLOCK_KEYS, _clock_all_day
+    from .validation import applicable_restriction_intervals
+
+    for index, policy in enumerate(restrictions):
+        definition = policy['definition']
+        scope = definition['scope']
+        if _clock_all_day(scope) and _clock_all_day(definition['rule']):
+            yield index, policy
+            continue
+        if not shift.get('start') or not shift.get('end'):
+            continue
+        clock = {k: scope[k] for k in _CLOCK_KEYS if k in scope}
+        timing = {**policy, 'starts_on': None, 'ends_on': None, 'definition': {**definition, 'scope': clock}}
+        if any(applicable_restriction_intervals(data, timing, None, shift, aware(shift['start']), aware(shift['end']))):
+            remaining = {k: v for k, v in scope.items() if k not in _CLOCK_KEYS}
+            yield index, {**policy, 'definition': {**definition, 'scope': remaining}}
+
+
+def _eligible_on_interval(data, policy, pid, profile_spec, lo, hi):
+    """Whether `pid` is eligible for at least one matching duty profile throughout constant-fact [lo, hi)."""
+    from .conditions import scope_applies
+    from .recurrence import series_placement_allowed
+    from .validation import (capabilities_for, is_trainee, person_active_for_interval, person_rows,
+                             policy_applies, qualified, valid_dates, within_dates)
+
+    if not person_active_for_interval(data, pid, lo, hi):
+        return False
+    entries, _, lead_data, static = profile_spec
+    zone = data['organisation']['timezone']
+    metric = policy['definition']['rule']['metric']
+    for shift_rep, definition, req_caps, any_caps, lead_summary, supervision, restrictions in entries:
+        if static and shift_rep['assignment_type_id'] is None:
+            # Only the service and person scope are known. There is no type to qualify against.
+            if shift_rep['service_ids'] and not any(
+                    row['service_id'] in shift_rep['service_ids'] and valid_dates(row, lo, hi, zone)
+                    for row in person_rows(data, 'eligibilities', pid)):
+                continue
+            if not any(within_dates(p, lo, hi, zone) and scope_applies(
+                    data, p['definition']['scope'], pid, shift_rep, lo, hi) for p in restrictions):
+                return True
+            continue
+        if not series_placement_allowed(data, shift_rep, pid):
+            continue
+        if not qualified(data, pid, shift_rep, definition, lo, hi):
+            continue
+        if req_caps or any_caps:
+            caps = capabilities_for(data, pid, shift_rep, lo, hi)
+            if not (req_caps <= caps and all(group & caps for group in any_caps)):
+                continue
+        if metric == 'lead_turns':
+            if static:
+                lead_summary = leadership.summary(lead_data, shift_rep, lo, hi)
+            if not lead_summary or not _lead_qualified_on_interval(lead_data, pid, shift_rep, lead_summary, lo, hi, zone):
+                continue
+        if metric == 'supervision':
+            if not supervision:
+                continue
+            if is_trainee(data, supervision, {'person_id': pid, 'participation': 'staff'}, lo, hi):
+                continue
+            if supervision['capability_id'] not in capabilities_for(data, pid, shift_rep, lo, hi):
+                continue
+        if any(policy_applies(data, p, pid, shift_rep, lo, hi) for p in restrictions):
+            continue
+        return True
+    return False
+
+
+def eligibility_intervals(data, policy, pid, first, last, *, shifts=None):
+    """Local-date sub-spans inside [first, last) during which `pid` matches the goal scope AND is eligible
+    for at least one matching duty profile. Canonical single source for fair-share proration."""
+    if shifts is not None and not isinstance(shifts, (list, tuple)):
+        shifts = tuple(shifts)
+    cache = data.get('_person_dates_cache')
+    if cache is None:
+        return _eligibility_intervals(data, policy, pid, first, last, shifts=shifts)
+    w = data['workspace']
+    shifts_token, shift_refs = _shifts_cache_identity(data, shifts)
+    key = ('eligibility_intervals', id(policy), pid, first, last, shifts_token,
+           w['department_id'], w['starts_on'], w['ends_on'])
+    hit = cache.get(key)
+    if hit is None or hit[0] is not policy or len(hit[1]) != len(shift_refs) or not all(a is b for a, b in zip(hit[1], shift_refs, strict=True)):
+        hit = cache[key] = (policy, shift_refs, _eligibility_intervals(data, policy, pid, first, last, shifts=shifts))
+    return hit[2]
+
+
+def _eligibility_intervals(data, policy, pid, first, last, *, shifts=None):
+    if policy.get('_balance_sources'):
+        combined = [interval for source in goal_sources(policy, pid)
+                    for interval in eligibility_intervals(data, source, pid, first, last, shifts=shifts)]
+        return _merge_date_intervals(combined)
+    intervals = goal_intervals(data, policy, pid, first, last)
+    if not intervals:
+        return []
+    # Legacy/reduced snapshots without qualification facts fall back to scope/membership intervals.
+    if any('active' not in person for person in (data.get('people') or {}).values()):
+        return intervals
+    profile_spec = _matching_duty_profiles(data, policy, shifts=shifts)
+    _, boundaries, _, _ = profile_spec
+    zone = data['organisation']['timezone']
+    result = []
+    for iv_lo, iv_hi in intervals:
+        a, b = local_midnight(iv_lo, zone), local_midnight(iv_hi, zone)
+        points = _eligibility_change_points(data, pid, a, b, boundaries)
+        for lo, hi in zip(points, points[1:] + [b], strict=False):
+            if lo >= hi:
+                continue
+            if _eligible_on_interval(data, policy, pid, profile_spec, lo, hi):
+                first_day, last_day = local_day(lo, zone), local_day(hi, zone)
+                if result and result[-1][1] == first_day:
+                    result[-1] = (result[-1][0], last_day)
+                else:
+                    result.append((first_day, last_day))
+    return result
+
+
 def goal_intervals(data, policy, pid, first, last):
     """The configured period's matching person intervals inside [first, last), in local dates."""
     cache = data.get('_person_dates_cache')
@@ -872,11 +1227,22 @@ def _goal_context_key(data, policy):
                  '_period_override', '_comparison_scope')},
                 [inputs(s) for s in source.get('_balance_sources', [])])
 
+    frozen_policy = None
+    if cache is not None:
+        pkey = ('policy_input_key', id(policy))
+        p_entry = cache.get(pkey)
+        if p_entry is not None and p_entry[0] is policy:
+            frozen_policy = p_entry[1]
+    if frozen_policy is None:
+        frozen_policy = freeze_key(inputs(policy))
+        if cache is not None:
+            cache[('policy_input_key', id(policy))] = (policy, frozen_policy)
+
     options = data['_score_options'] if '_score_options' in data else data.get('generation_options') or {}
     workspace, organisation = data['workspace'], data['organisation']
     return (repr(data.get('generation_scope')), repr(data.get('planning_population')),
             tuple(data['applied_planning_population']) if data.get('applied_planning_population') is not None else None,
-            freeze_key(inputs(policy)),
+            frozen_policy,
             workspace['department_id'], str(workspace['starts_on']), str(workspace['ends_on']),
             organisation['timezone'], week_start_of(data),
             options.get('balance_measure', 'reserved_hours'),
@@ -953,10 +1319,29 @@ def _goal_people(data, policy, *, preload=False):
     return {'who': who, 'partners': partners}
 
 
+def _eligibility_context(data):
+    """Reuse only rule expansion within one immutable audience pass, never a goal's working view."""
+    from .conditions import resolved_rule_context
+    if data.get('_check_budget') is not None:
+        return resolved_rule_context(data)
+    # Catalogue sources and materialization state are additional to the dated scope facts.
+    cache = bound_fact_cache(data.get('_eligibility_rule_cache'), data, extra=(
+        'source_bindings', 'scheduling_facts', 'policy_seed_lines', '_catalogue_v2_materialized',
+        '_active_policies', '_overtime_originals'))
+    if cache is None:
+        return resolved_rule_context(data)
+    if 'patch' in cache:
+        return {**data, **cache['patch']}
+    context = resolved_rule_context(data)
+    # Already resolved EvaluationSnapshots retain their own fast path and slot caches.
+    if type(context) is dict:
+        cache['patch'] = {key: value for key, value in context.items() if key not in data or value is not data[key]}
+    return context
+
+
 def eligible_people(data, policy, people):
     """The fixed Fair share audience: people able to work a matching focused session."""
-    from .conditions import resolved_rule_context
-    data = resolved_rule_context(data)
+    data = _eligibility_context(data)
     from .candidate_evidence import candidate_eligible, potential_candidate_people
     from .validation import person_rows, session_matches
     focus = set(data['focus_ids'])
@@ -1300,18 +1685,29 @@ def planned(data, policy, who=None, partners=None):
                for start, end in [goal_period(data, policy, pid)]}
     partner_tree = rule.get('partners')
     values, pairs, days = defaultdict(float), defaultdict(float), defaultdict(set)
-    focus, partners = set(data['focus_ids']), set(partners or ())
-    closure_policies = active_absence_closure_policies(data)
+    focus, partners = frozenset(data['focus_ids']), set(partners or ())
+    dist_cache = data.get('_distribution_cache')
+    view = dist_cache.get('goal_shift_view') if dist_cache is not None else None
+    if view is not None and view[0] is data['shifts'] and view[1] == focus:
+        counted_shifts = view[2]
+        closure_policies = None
+    else:
+        closure_policies = active_absence_closure_policies(data)
+        counted_shifts = [shift for shift in data['shifts']
+                          if shift['id'] in focus and counts_in_workload_targets(data, shift, policies=closure_policies)]
     shared_leads = None
     if rule['metric'] == 'lead_turns':
         from . import leadership
+        if closure_policies is None:
+            closure_policies = active_absence_closure_policies(data)
         shared_leads = leadership.lead_turn_pairs(data, [
             shift for shift in data['shifts'] if counts_in_workload_targets(data, shift, policies=closure_policies)])
     metric = rule['metric']
-    for shift in data['shifts']:
-        data.get('_check_budget', lambda: None)()
-        if shift['id'] not in focus or not counts_in_workload_targets(data, shift, policies=closure_policies):
-            continue
+    check_budget = data.get('_check_budget')
+    measured_view = None
+    for shift in counted_shifts:
+        if check_budget is not None:
+            check_budget()
         partner_ok = {}
         shift_window = None
         for p in metric_participants(metric, shift):
@@ -1324,7 +1720,9 @@ def planned(data, policy, who=None, partners=None):
             day = a.astimezone(tz).date()
             if not periods[pid][0] <= day < periods[pid][1]:
                 continue
-            if not goal_applies(data, policy, pid, shift, a, b):
+            if measured_view is None:
+                measured_view = measurement_context(data)
+            if not goal_applies(data, policy, pid, shift, a, b, measured=measured_view):
                 continue
             if metric == 'weekends':
                 days[pid].update(participant_weekends(p, zone, rule))
@@ -1910,8 +2308,8 @@ def goal_sources(policy, pid):
 
 def goal_reports(data, groups=None, planned_values=None):
     """The validator, score, solver and dashboard compare the same across-line audiences and amounts."""
-    elig = data.get('_fair_share_eligibility', {})
-    data = data.view(_fair_share_eligibility=elig) if hasattr(data, 'view') else {**data, '_fair_share_eligibility': elig}
+    private = {'_fair_share_eligibility': data.get('_fair_share_eligibility', {}), '_eligibility_rule_cache': {}}
+    data = data.view(**private) if hasattr(data, 'view') else {**data, **private}
     return [goal_report(data, comparison_goal(policies), planned_values=planned_values)
             for policies in (goal_groups(data) if groups is None else groups)]
 

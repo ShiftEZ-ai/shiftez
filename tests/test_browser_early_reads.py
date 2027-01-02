@@ -223,9 +223,14 @@ def test_a_goals_early_figure_is_never_shown_after_a_publication(browser, live_s
                 else:
                     h.publish(h.shift(h.workspace('November rota', '2026-11-08', '2026-11-15'), start='2026-11-09T13:00:00+02:00',
                                       end='2026-11-09T16:00:00+02:00')['workspace'])
+        if since == 'another rota':
+            # Let the refresh draw first. The older build resumes while the visible page still needs its goals.
+            wait_held(page, held, count=2)
+            held.pop(1).continue_()
+            wait_held(page, goals)
+        page.unroute(PUBLICATIONS)
         for route in held:
             route.continue_()
-        page.unroute(PUBLICATIONS)
         page.unroute(bundle_file('app.js'))
         expect_loaded(page, 'insights')
         if since == 'nothing':
@@ -235,9 +240,13 @@ def test_a_goals_early_figure_is_never_shown_after_a_publication(browser, live_s
         for waits in (goals, figures):
             wait_until(page, lambda: waits, lambda: f"{'goals' if waits is goals else 'figure'} never asked for: {later}")
             reads_settled(page, waiting)
-            expect(figure).to_have_attribute('aria-busy', 'true')
+            phase = 'goals' if waits is goals else 'figure'
+            expect(figure, f'Distribution while the {phase} request is held').to_have_attribute('aria-busy', 'true')
             assert not page.evaluate(OLD_SHOWN, '#main')
             if waits is goals:
+                assert not figures, later
+                if since == 'another rota':
+                    assert len(goals) == 1, later
                 let_go.extend(goals)
                 for route in goals:
                     route.continue_()
@@ -400,4 +409,46 @@ def test_a_default_year_view_keeps_the_controls_of_the_draft_its_address_names(b
         expect(page.locator('#schedule-view[data-view-key*="|year|"]')).to_have_count(1)
         expect(page.locator('.planner-bar').get_by_role('button', name='Auto-schedule')).to_be_visible()
     finally:
+        context.close()
+
+
+def test_a_goal_answer_arriving_during_the_publication_refresh_is_never_shown(browser, live_server, h):
+    """Hold the refresh itself. The old page can still paint while its replacement waits for the lists."""
+    w = h.workspace('Later rota', '2026-10-18', '2026-10-25')
+    at = {'start': '2026-10-20T13:00:00+02:00', 'end': '2026-10-20T16:00:00+02:00'}
+    h.publish(h.shift(w, **at, people=[{'person_id': h.seed['people'][0], **at}])['workspace'])
+    context, page = sign_in(browser, live_server, 'coordinator')
+    figures, refresh = [], []
+    lists = re.compile(r'/api/(me$|catalogues|publications$)')
+
+    def hold_first(route):
+        figures.append(route.request.url)
+        if len(figures) > 1:
+            return route.continue_()
+        response = route_fetch(route)
+        body = marked_as_old(response.json())
+        assert OLD in {person.get('actual') for person in body['people']}
+        release.append(lambda: route.fulfill(response=response, json=body))
+
+    release = []
+    try:
+        page.route(GOAL, hold_first)
+        page.evaluate("() => {location.hash = '#insights/fairness';}")
+        wait_until(page, lambda: release, 'No goal figure requested')
+        page.route(lists, lambda route: refresh.append(route))
+        h.publish(h.shift(h.workspace('November rota', '2026-11-08', '2026-11-15'), start='2026-11-09T13:00:00+02:00',
+                          end='2026-11-09T16:00:00+02:00')['workspace'])
+        wait_until(page, lambda: refresh, 'Publication refresh did not start')
+        release[0]()
+        reads_settled(page, refresh)
+        assert not page.evaluate(OLD_SHOWN, '#main')
+        for route in refresh:
+            route.continue_()
+        page.unroute(lists)
+        sections_drawn(page)
+        expect(page.locator('.fx-page [data-section=distribution]')).to_contain_text('Staff 01')
+        assert not page.evaluate(OLD_SHOWN, '#main')
+        assert len(figures) == 2 and figures[0] == figures[1]
+    finally:
+        page.unroute_all(behavior='ignoreErrors')
         context.close()

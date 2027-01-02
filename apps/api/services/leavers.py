@@ -17,7 +17,7 @@ are never written to them (serialization.TYPED_LEAVE_TEXT). An import row withou
 uploaded. Unapplied staged payloads involving the person are cleared. The change is audited; old values are not copied
 anywhere. Later writes cannot fill the contact values again (contacts.refuse_refill).
 """
-from sqlalchemy import func, inspect, or_, select
+from sqlalchemy import and_, func, inspect, or_, select
 from sqlalchemy.orm import undefer
 from packages.contracts import schemas as s
 from packages.domain.time import aware
@@ -28,10 +28,10 @@ from apps.api.identity_store import store_for
 from apps.api.serialization import record
 from .accounts import lock_link_account, written
 from .leave_disclosure import canonical_absence_category
-from .audit_log import (AMBIGUOUS_DECISION_REASON, FORMER_STAFF_MEMBER, former_staff_label,
+from .audit_log import (AMBIGUOUS_DECISION_REASON, FORMER_STAFF_MEMBER, erasure_departments, former_staff_label,
                         project_shared_decision, shared_decision_narratives,
                         shared_overtime_fact, withdrawal_wording)
-from .access import keep_admin, keep_developer, keep_installation_admin
+from .access import keep_admin, keep_installation_admin, keep_role_cover
 from .agent_grants import lock_agent_identity, revoke_grants
 from .common import bump_inputs, expected, materialise_defaults
 from .independence import today as local_today
@@ -54,10 +54,51 @@ def _current_rows(db, model, query, matches):
 
 def _person_rows(db, model, person_id):
     query = select(model).where(model.person_id == person_id)
-    if model is m.RequestRecord:
-        query = query.options(undefer(m.RequestRecord.private_undo_note))
     return _current_rows(db, model, query,
                          lambda row: row.person_id == person_id)
+
+
+_ERASURE_REQUEST = object()
+
+
+def _request_scope(request, person, shared):
+    return and_(request.department_id.in_(erasure_departments(person)),
+                or_(request.person_id == person.id, request.id.in_(shared)))
+
+
+def _request_scrub_fields(person, shared):
+    """Load only scrub fields. Ordinary Session.get must never reuse a hidden request."""
+    request = m.RequestRecord
+    fields = request.__table__.c
+    query = select(fields.id, fields.department_id, fields.person_id, fields.kind, fields.revision, fields.status,
+                   fields.private_reason, fields.private_undo_note, fields.source_ref, fields.decision_reason,
+                   fields.details, fields.overtime).where(_request_scope(fields, person, shared))
+    return (select(request).options(undefer(request.private_undo_note)).from_statement(query)
+            .execution_options(identity_token=_ERASURE_REQUEST))
+
+
+def _erasure_requests(db, actor, person):
+    """The leaver's own requests and proven copies, including links outside the actor's workspace graph."""
+    from .availability import request_read_scope
+
+    request = m.RequestRecord
+    with db.no_autoflush:
+        shared = shared_decision_narratives(db, erased_subject=person)
+        # Keep ordinary in-session objects current only within the actor's request scope.
+        visible = list(db.scalars(select(request).options(undefer(request.private_undo_note)).where(
+            request.department_id == actor.department_id, request_read_scope(db, actor),
+            _request_scope(request, person, shared))))
+        # Pending ownership wins over stored ownership, including a move away from the leaver.
+        pending = {row for row in [*db.new, *db.dirty, *db.deleted] if isinstance(row, request)}
+        known = {row.id for row in [*visible, *pending]}
+        hidden = [row for row in db.scalars(_request_scrub_fields(person, shared)) if row.id not in known]
+        rows = [row for row in visible if row not in pending]
+        if pending:
+            allowed = set(db.scalars(erasure_departments(person).where(
+                m.Department.id.in_({row.department_id for row in pending}))))
+            rows.extend(row for row in pending if row not in db.deleted and row.department_id in allowed and (
+                row.person_id == person.id or row.id in shared and not inspect(row).attrs.person_id.history.has_changes()))
+    return [*rows, *hidden], shared
 
 
 def _scrub_availability_history(db, person_id, availability_ids):
@@ -106,6 +147,27 @@ def _scrub_request_withdrawal(row):
     return True
 
 
+def _scrub_request(row, person_id, proof, clear_texts):
+    """Only the subject's own fields and proven copies of a shared decision may change."""
+    own = row.person_id == person_id
+    if not own and not proof:
+        return False
+    changed = own and _scrub_request_withdrawal(row)
+    if own and row.kind == "absence_report":
+        changed = _scrub_absence_report(row, clear_texts) or changed
+    before = {key: getattr(row, key) for key in ('decision_reason', 'details', 'overtime')}
+    projected = project_shared_decision(before, proof, status=row.status, revision=row.revision,
+                                        source={'kind': row.kind})
+    for key in before:
+        if projected[key] != before[key]:
+            setattr(row, key, projected[key])
+            changed = True
+    if own and (changed or row.private_reason or row.private_undo_note or row.source_ref):
+        row.private_reason, row.private_undo_note, row.source_ref = "", None, None
+        return True
+    return changed
+
+
 def _require_left_other_departments(db, actor, person_id, identity_ids):
     """The person record and its sign-ins are shared, so a current or later place in any other department keeps them."""
     today = local_today(db, actor.department_id)
@@ -141,7 +203,7 @@ def anonymise(db, actor, command, settings):
     identities = sorted(_person_rows(db, m.Identity, person.id), key=lambda identity: identity.id)
     identity_ids = {identity.id for identity in identities}
     if identities:
-        keep_developer(db, identity_ids)
+        keep_role_cover(db, identity_ids)
         keep_installation_admin(db, actor, identity_ids=identity_ids)
         keep_admin(db, actor.department_id, identity_ids)
     _require_left_other_departments(db, actor, person.id, identity_ids)
@@ -161,56 +223,47 @@ def anonymise(db, actor, command, settings):
         setattr(person, field, "")
     person.revision += 1
     erased = db.info.setdefault("anonymised_records", {}) if db.info.get("bulk") else {}
-    erased[person.id] = record(person)
+    # Erasure spans departments. Give the receipt writer only field names to clear, never records to disclose.
+    erased[person.id] = (*ANONYMISED_FIELDS, "display_name", "tags", "rota_aliases", "contacts")
     scrubbed = {}
     availability_ids = set()
-    shared = shared_decision_narratives(db, erased_subject=person.id)
+    requests, shared = _erasure_requests(db, actor, person)
     clear_texts = effective(db, actor.organisation_id).clear_leaver_absence_notes
+    scrubbed["requests"] = 0
+    for row in requests:
+        changed = _scrub_request(row, person.id, shared.get(row.id), clear_texts)
+        scrubbed["requests"] += int(changed)
+        if row.person_id == person.id or changed:
+            fields = ("private_undo_note", "details", "overtime")
+            if row.status == "withdrawn" or row.id in shared:
+                fields += ("decision_reason",)
+            erased[row.id] = fields
+    affected += scrubbed["requests"]
     for model, fields in ((m.Availability, {"private_reason": "", "source_ref": None}),
-                          (m.RequestRecord, {"private_reason": "", "private_undo_note": None, "source_ref": None}),
                           (m.AvailabilityPattern, {"note": ""}), (m.StaffWish, {"note": ""})):
         rows = _person_rows(db, model, person.id)
-        if model is m.RequestRecord and shared:
-            copied = _current_rows(db, model, select(model).where(model.id.in_(shared)).options(
-                undefer(m.RequestRecord.private_undo_note)), lambda row: row.id in shared)
-            rows = list(dict.fromkeys([*rows, *copied]))
         if model is m.Availability:
             availability_ids = {row.id for row in rows}
-        changed = []
+        cleared = 0
         for row in rows:
-            own = row.person_id == person.id
-            withdrawal = model is m.RequestRecord and own and _scrub_request_withdrawal(row)
-            if model is m.RequestRecord and own and row.kind == "absence_report":
-                withdrawal = _scrub_absence_report(row, clear_texts) or withdrawal
-            if model is m.RequestRecord and (own or row.id in shared):
-                proof = shared.get(row.id)
-                fields_before = {key: getattr(row, key) for key in ('decision_reason', 'details', 'overtime')}
-                projected = project_shared_decision(fields_before, proof, status=row.status, revision=row.revision,
-                                                    source={'kind': row.kind})
-                for key in fields_before:
-                    if projected[key] != fields_before[key]:
-                        setattr(row, key, projected[key])
-                        withdrawal = True
-            if withdrawal or (own and any(getattr(row, field) for field in fields)):
-                changed.append(row)
-                if own:
-                    for field, empty in fields.items():
-                        setattr(row, field, empty)
-        erased.update((row.id, record(row, exclude=("private_reason",))) for row in rows
-                      if row.person_id == person.id or row in changed)
-        scrubbed[model.__tablename__] = len(changed)
-        affected += len(changed)
+            if any(getattr(row, field) for field in fields):
+                cleared += 1
+                for field, empty in fields.items():
+                    setattr(row, field, empty)
+            erased[row.id] = tuple(fields)
+        scrubbed[model.__tablename__] = cleared
+        affected += cleared
     contacts = _person_rows(db, m.PersonContact, person.id)
     for row in contacts:
         materialise_defaults(row)
     held = [row for row in contacts if row.value or row.visibility_override is not None]
     for row in held:
         row.value, row.visibility_override, row.revision = "", None, row.revision + 1
-    erased.update((row.id, record(row)) for row in contacts)
+    erased.update((row.id, ("value", "visibility_override")) for row in contacts)
     scrubbed["person_contacts"] = len(held)
     affected += len(held)
     fact = m.SchedulingFact
-    offers = list(db.scalars(select(fact).where(shared_overtime_fact(db, fact, erased_subject=person.id))))
+    offers = list(db.scalars(select(fact).where(shared_overtime_fact(db, fact, erased_subject=person))))
     for offer in offers:
         offer.reason = AMBIGUOUS_DECISION_REASON
     scrubbed["scheduling_facts"] = len(offers)
@@ -276,7 +329,7 @@ def anonymise(db, actor, command, settings):
         materialise_defaults(identity)
         identity.display_name, identity.disabled, identity.revision = name, True, identity.revision + 1
         identity.subject = f"former:{identity.id}"
-        erased[identity.id] = record(identity, exclude=("password_hash",))
+        erased[identity.id] = ("display_name", "subject")
     if users is not None:
         for username in usernames:
             written(lambda: users.remove(username))

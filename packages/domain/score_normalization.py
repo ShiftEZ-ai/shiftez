@@ -83,9 +83,14 @@ def rule_opportunities(data):
     return instances
 
 
-def rule_normalization(data, strengths, quota_weights):
-    return (sum(strengths[p['definition'].get('strength', 'medium')] for p in rule_opportunities(data).values())
-            + sum(quota_weights))
+def rule_normalization(data, strengths, quota_weights, *, placement_weights=None):
+    """Fixed opportunities share one weight across placement trials. Quota rows belong to each trial."""
+    weight = placement_weights.get('rules') if placement_weights is not None else None
+    if weight is None:
+        weight = sum(strengths[p['definition'].get('strength', 'medium')] for p in rule_opportunities(data).values())
+        if placement_weights is not None:
+            placement_weights['rules'] = weight
+    return weight + sum(quota_weights)
 
 
 def rule_loss(violated, total, *, unit=1, clip=min, divide=truediv):

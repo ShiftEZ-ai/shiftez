@@ -9,7 +9,7 @@ import pytest
 
 from packages.domain import rule_lines
 from packages.domain.conditions import OUTRANKED, active_rules, conditions_match, scope_tree
-from packages.domain.solver_rules import definition_issues
+from packages.domain.solver_rules import compatibility_issues, definition_issues
 
 A, B, C, PROG, CLINIC, VIP = (str(uuid.uuid4()) for _ in range(6))
 
@@ -212,6 +212,139 @@ def test_definition_issues_name_the_line():
     assert definition_issues(fine)[0]['code'] == 'UNSUPPORTED_SOLVER_PRECISION'
 
 
+def hours(value, side='max', **block):
+    return line(numbers={side: {'value': value}}, settings={'block_quota': block},
+                starts_on='2026-10-01', ends_on='2026-11-01')
+
+
+def precision_issue(index):
+    return {'field': f'definition.rule.lines.{index}.rule.amount', 'code': 'UNSUPPORTED_SOLVER_PRECISION',
+            'message': 'Use a simpler fraction for this value.'}
+
+
+@pytest.fixture
+def expansions(monkeypatch):
+    calls = []
+    expand = rule_lines.expand
+
+    def record(policy, outrank=True, *, stored_goal=True):
+        copies = expand(policy, outrank, stored_goal=stored_goal)
+        calls.append((policy['id'], outrank, stored_goal, len(copies)))
+        return copies
+
+    monkeypatch.setattr(rule_lines, 'expand', record)
+    return calls
+
+
+def test_compatibility_expands_once_then_runtime_applies_precedence(expansions):
+    from copy import deepcopy
+
+    everyone = line(numbers={'max': {'value': 5}})
+    mine = line(who=person(A), numbers={'max': {'value': 3}})
+    policy = rule('duties_per_week', everyone, mine)
+    data = {'policies': [policy], '_catalogue_v2_materialized': True}
+    before = deepcopy(data)
+    assert compatibility_issues(data) == []
+    broad, specific = active_rules(data)
+    assert internal(broad) == [{'field': OUTRANKED, 'op': 'none', 'values': [mine['id']]}]
+    assert internal(specific) == []
+    assert expansions == [('', False, False, 2), (policy['id'], True, True, 2)]
+    assert data == before
+
+
+def test_disjoint_quota_is_a_successful_empty_expansion(expansions):
+    disjoint = hours(1 / 3, starts_on='2026-11-01', ends_on='2026-12-01')
+    assert definition_issues(rule('hours_per_period', disjoint)['definition']) == []
+    assert expansions == [('', False, False, 0)]
+
+
+def test_precision_uses_strict_copy_order_even_when_switched_off(expansions):
+    definition = rule('hours_per_period', hours(1 / 3), hours(2 / 3, 'min'))['definition']
+    definition['rule']['on'] = False
+    assert definition_issues(definition) == [precision_issue(1), precision_issue(0)]
+    assert expansions == [('', False, False, 2)]
+    assert definition['rule']['on'] is False
+    assert rule_lines.issues(definition) == []
+
+
+def test_combined_failure_without_line_issues_retries_for_precision(monkeypatch):
+    definition = rule('hours_per_period', hours(1 / 3), hours(2 / 3, 'min'))['definition']
+    original = rule_lines.expand
+    calls = []
+
+    def fail_combined(policy, outrank=True, *, stored_goal=True):
+        count = len(policy['definition']['rule']['lines'])
+        calls.append((count, outrank, stored_goal))
+        if count == 2 and not stored_goal:
+            raise ValueError('Only the combined strict expansion fails')
+        return original(policy, outrank, stored_goal=stored_goal)
+
+    monkeypatch.setattr(rule_lines, 'expand', fail_combined)
+    assert rule_lines.issues(definition) == []
+    assert calls == [(2, False, False), (1, True, False), (1, True, False)]
+    calls.clear()
+    assert definition_issues(definition) == [precision_issue(1), precision_issue(0)]
+    assert calls == [(2, False, False), (1, True, False), (1, True, False), (2, False, True)]
+
+
+def test_reversed_bounds_stop_before_expansion(expansions):
+    reversed_bounds = hours(3)
+    reversed_bounds['numbers']['min'] = {'value': 5}
+    definition = rule('hours_per_period', hours(1 / 3), reversed_bounds)['definition']
+    assert definition_issues(definition)[0]['field'] == 'definition.rule.catalogue.lines.1.numbers.max'
+    assert definition_issues(definition, historical=True) == rule_lines.issues(definition) == [
+        {'field': 'definition.rule.lines.1.numbers', 'code': 'INVALID_RULE_DEFINITION',
+         'message': 'Line 2: minimum must not exceed target or maximum of the same measure'}]
+    assert expansions == []
+
+
+def test_line_errors_precede_precision_and_keep_source_order():
+    missing = [line(numbers={'max': {'value': n}}, settings={'block_quota': {}}) for n in (3, 4)]
+    definition = rule('hours_per_period', hours(1 / 3), *missing)['definition']
+    definition['rule']['on'] = False
+    assert definition_issues(definition) == rule_lines.issues(definition) == [
+        {'field': f'definition.rule.lines.{n}', 'code': 'INVALID_RULE_DEFINITION',
+         'message': f'Line {n + 1}: Input should be a valid date'} for n in (1, 2)]
+
+
+def test_historical_limits_and_stored_quotas_still_use_strict_copies(monkeypatch, expansions):
+    from packages.contracts import schemas
+
+    zero = rule('days_in_a_row', line(numbers={'max': {'value': 0}}))['definition']
+    zero['rule']['catalogue_version'] = 2
+    assert definition_issues(zero)[0]['field'] == 'definition.rule.catalogue.lines.0.numbers.max'
+    assert definition_issues(zero, historical=True) == []
+    monkeypatch.setattr(schemas, 'QUOTA_PRORATION_WRITES', False)
+    quota = rule('hours_per_period', hours(1 / 3, proration_bounds='none'))['definition']
+    assert schemas.QUOTA_PRORATION_READ_ONLY in definition_issues(quota)[0]['message']
+    assert definition_issues(quota, stored_quota=True) == [precision_issue(0)]
+    assert expansions == [('', False, False, 1)] * 2
+
+
+def test_goal_weight_is_strict_unless_deferred():
+    goal = line(numbers={'apply': {'level': 'medium'}}, settings={'balance_goal': {'metric': 'duties', 'weight': 0.03125}})
+    definition = rule('fair_share', goal)['definition']
+    assert definition_issues(definition, historical=True, defer_goals=True) == []
+    assert definition_issues(definition, historical=True) == [
+        {'field': 'definition.rule.lines.0', 'code': 'INVALID_RULE_DEFINITION',
+         'message': 'Line 1: Use at most four decimal places for fairness weights and shares'}]
+
+
+def test_compatibility_cancellation_stops_before_next_expansion(expansions):
+    policies = [rule('duties_per_week', line(numbers={'max': {'value': n}})) for n in (3, 4)]
+    checks = 0
+
+    def check_budget():
+        nonlocal checks
+        checks += 1
+        if checks == 2:
+            raise RuntimeError('cancelled')
+
+    with pytest.raises(RuntimeError, match='cancelled'):
+        compatibility_issues({'policies': policies, '_check_budget': check_budget})
+    assert expansions == [('', False, False, 1)]
+
+
 @pytest.fixture(scope='module')
 def department_active_rules():
     clinics = [str(uuid.uuid4()) for _ in range(7)]
@@ -327,3 +460,66 @@ def test_damaged_fair_share_settings_types_are_skipped_when_inactive_and_reporte
                                             {'id': 'l1', 'settings': {'balance_goal': 'x'}})
     assert rule_number({'kind': 'catalogue', 'id': 'duties_per_week',
                         'lines': [{'id': 'l1', 'numbers': {'max': {'value': 3}}, 'settings': 'x'}]}) is None
+
+
+@pytest.mark.parametrize('version,catalogue_id,metric', [
+    (1, 'other_counts_per_period', 'session_units'),
+    (1, 'duties_per_period', 'duties'),
+    (2, 'workload_limit', 'duties'),
+    (2, 'workload_limit', 'session_units'),
+])
+@pytest.mark.parametrize('bound,level', [
+    ('min', 'mandatory'),
+    ('max', 'mandatory'),
+    ('target', 'medium'),
+])
+def test_undated_counting_rule_matches_dated_twin_without_mutating_input(version, catalogue_id, metric, bound, level):
+    from copy import deepcopy
+
+    line_id = str(uuid.uuid4())
+    base_line = {
+        'id': line_id,
+        'numbers': {bound: {'value': 2, 'level': level}},
+        'settings': {'block_quota': {'metric': metric}},
+    }
+    undated = rule(catalogue_id, base_line, starts_on='2026-10-01', ends_on=None)
+    undated['definition']['rule']['catalogue_version'] = version
+    twin = rule(catalogue_id, {**base_line, 'starts_on': '2026-10-01', 'ends_on': '2027-10-01'},
+                id=undated['id'], starts_on='2026-10-01', ends_on=None)
+    twin['definition']['rule']['catalogue_version'] = version
+
+    original = deepcopy(undated)
+    copies = active_rules([undated])
+    twin_copies = active_rules([twin])
+    assert copies == twin_copies
+    assert len(copies) == 1
+    assert copies[0]['starts_on'] == '2026-10-01'
+    assert copies[0]['ends_on'] == '2027-10-01'
+    assert copies[0]['definition']['rule']['starts_on'] == '2026-10-01'
+    assert copies[0]['definition']['rule']['ends_on'] == '2027-10-01'
+    assert copies[0]['_quota_full_window'] == ('2026-10-01', '2027-10-01')
+    assert rule_lines.source_lines(undated) == rule_lines.source_lines(twin)
+    assert rule_lines.unresolved_lines(undated) == []
+    assert undated == original
+
+
+def test_undated_counting_rule_keeps_explicit_rule_end_and_normalizes_repeating_quota():
+    # A rule with its own end date keeps that exact block interval (never stretched to a year).
+    short = rule('other_counts_per_period',
+                 line(numbers={'min': {'value': 2, 'level': 'mandatory'}},
+                      settings={'block_quota': {'metric': 'session_units'}}),
+                 starts_on='2026-10-01', ends_on='2026-12-01')
+    [short_copy] = active_rules([short])
+    assert (short_copy['starts_on'], short_copy['ends_on']) == ('2026-10-01', '2026-12-01')
+    assert short_copy['_quota_full_window'] == ('2026-10-01', '2026-12-01')
+
+    # A repeating monthly quota stored without line dates or explicit repeat matches with_blocks.
+    raw_line = line(numbers={'min': {'value': 1, 'level': 'mandatory'}})
+    repeating = rule('duties_per_month', raw_line, starts_on='2026-10-01', ends_on=None)
+    [dated_line] = rule_lines.with_blocks('duties_per_month', {}, [raw_line], '2026-10-01', 1)
+    twin = rule('duties_per_month', dated_line, id=repeating['id'], starts_on='2026-10-01', ends_on=None)
+    assert active_rules([repeating]) == active_rules([twin])
+    [rep_copy] = active_rules([repeating])
+    assert rep_copy['definition']['rule']['repeat'] is True
+    assert rep_copy['definition']['rule']['starts_on'] == '2026-10-01'
+    assert rep_copy['definition']['rule']['ends_on'] is None

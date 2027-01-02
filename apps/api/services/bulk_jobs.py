@@ -34,7 +34,7 @@ def _job_dict(job: m.BulkJob) -> dict:
 
 def _chunk_safe(value: dict, items: list[dict]) -> bool:
     """Only independent row writes can be split from the atomic bulk path."""
-    if value.get('leave_import_retractions') is not None:
+    if value.get('leave_import_retractions') is not None or value.get('request_import') is not None:
         return False
     from . import bulk
     try:
@@ -152,6 +152,7 @@ def _finish(db, job, actor, status, *, error_code=None):
     job.revision += 1
     if actor is not None:
         record_event(db, actor, f'bulk.job.{status}', reason='Asynchronous bulk job finished', target_id=job.id,
+                     outcome='failure' if status in {'failed', 'partial'} else 'success',
                      detail={'bulk_job_id': job.id, 'status': status, 'processed_items': job.processed_items,
                              'changed_items': job.changed_items, 'unchanged_items': job.unchanged_items,
                              'failed_items': job.failed_items})

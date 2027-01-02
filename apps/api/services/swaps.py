@@ -1998,6 +1998,8 @@ def settle_agreed(db, swap_id, result, error=None):
     if prepared is None and not db.get(m.Department, row.department_id).swap_auto_prepare:
         return  # a coordinator prepares it, and it is checked then
     if error:
+        if prepare_refusal(db, row):
+            return  # said already: the end of a job may be told again (the worker's tell_job_end_later)
         event(db, system_actor(db, row.department_id), row, "prepare_refused", NOT_CHECKED,
               {"code": "SWAP_NOT_CHECKED", "message": NOT_CHECKED})
         return

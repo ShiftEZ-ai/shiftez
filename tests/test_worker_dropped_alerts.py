@@ -485,6 +485,83 @@ def test_an_alert_is_not_put_back_after_a_later_try(ready, clock, monkeypatch): 
 
 
 @BOTH
+@pytest.mark.parametrize('channel', ['email', 'push'])
+def test_an_alert_that_cannot_be_put_back_at_first_is_sent_later_and_once(ready, clock, monkeypatch, channel):  # noqa: F811
+    """Settings that cannot be read for a while stop the alert before its provider is asked, and then its way back."""
+    h, engine, sent, now = ready, ready.app.state.engine, [], [time.monotonic()]
+    enable_channels(h)
+    dropped(h, clock, monkeypatch)
+    clock.now = before((START,), hours=10)
+    worker.dispatch_pending(engine)
+    monkeypatch.setattr(email_delivery, 'send', lambda *args: sent.append('email'))
+    monkeypatch.setattr(pwa_transport, 'post', lambda *args: (sent.append('push') or 201, None))
+    monkeypatch.setattr(time, 'monotonic', lambda: now[0])  # it stands still, so a slow machine ends no wait early
+
+    def later(seconds):
+        now[0] += seconds
+        clock.now += timedelta(seconds=seconds)
+
+    def unreadable(*args, **values):
+        raise ValueError('Synthetic settings that cannot be read')
+
+    def turn():
+        with contextlib.suppress(ValueError):
+            if channel == 'push':
+                push_delivery.dispatch_pending(engine, h.settings)
+            else:
+                unsent.put_back(engine, 'email')
+                email_delivery.dispatch_one(engine, h.settings, h.seed['department_id'])
+
+    def stored():
+        with transaction(engine) as db:
+            return db.scalar(select(m.Outbox.state).where(m.Outbox.kind == channel))
+
+    with monkeypatch.context() as trouble:
+        if channel == 'push':
+            trouble.setattr(push_delivery, 'payload', lambda *args: (_ for _ in ()).throw(
+                OperationalError('SELECT 1', {}, Exception('database is locked'))))
+            with contextlib.suppress(OperationalError):
+                turn()
+            trouble.setattr(push_delivery.pwa, 'policy', unreadable)
+        else:
+            trouble.setattr(email_delivery.s.EmailSettings, 'model_validate', unreadable)
+            turn()
+        put_back = []
+        unsent.remember(engine, channel, h.seed['organisation_id'], lambda db: put_back.append(1))
+        turn()
+        assert put_back == [1]  # the alert behind it is not held up
+        later(61)
+        turn()
+    later(60)
+    turn()
+    assert sent == [] and stored() == 'failed'  # its second wait is two minutes long
+    later(61)
+    for _ in range(3):
+        turn()
+        later(3600)
+    assert sent == [channel] and stored() == 'sent'
+    assert not unsent._WAITING[engine.pool].get(channel)
+
+
+def test_an_alert_that_can_never_be_put_back_is_given_up_and_named(h, monkeypatch, caplog):
+    engine, tries, now = h.app.state.engine, [], [0.0]
+    monkeypatch.setattr(unsent, 'retry_write', lambda engine, write: write(None))
+    monkeypatch.setattr(unsent.time, 'monotonic', lambda: now[0])
+
+    def fails(db):
+        tries.append(now[0] / 60)
+        raise RuntimeError('Synthetic fault')
+    unsent.remember(engine, 'email', h.seed['organisation_id'], fails)
+    for _ in range(24 * 60):
+        unsent.put_back(engine, 'email')
+        now[0] += 60
+    assert tries == [0, 1, 3, 7, 15, 31, 63, 127, 255, 511]
+    assert not unsent._WAITING[engine.pool].get('email')
+    logged = [(row.levelname, row.will_retry) for row in caplog.records if row.message == 'unsent_alert_not_put_back']
+    assert logged == [('WARNING', True)] * 9 + [('ERROR', False)]
+
+
+@BOTH
 def test_a_fence_that_was_never_stored_lifts_no_later_one(ready, clock, monkeypatch):  # noqa: F811
     h, engine, department, sent = ready, ready.app.state.engine, ready.seed['department_id'], []
     enable_channels(h)

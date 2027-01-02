@@ -14,13 +14,14 @@ from sqlalchemy import func, select, text
 from sqlalchemy.exc import OperationalError
 
 from apps.api import live, models as m
-from apps.api.db import transaction
+from apps.api.db import DatabaseCommitUnconfirmed, transaction
 from apps.api.errors import Problem
 from apps.api.logging_setup import JsonFormatter
 from apps.api.main import create_app
 from apps.api.services import generation_sequence
-from apps.worker import email_delivery, main as worker
+from apps.worker import email_delivery, main as worker, unsent
 from packages.contracts import schemas as s
+from tests.test_agreed_swap_continuation import agree, unrelated_change
 from tests.test_catalogue_proof_jobs_rc12 import fixture as catalogue_rota, queue as queue_catalogue_proof
 from tests.test_email_delivery import configuration, evidence, queued, source
 from tests.test_generation_sequence import begin, linked
@@ -51,6 +52,16 @@ def queue(h, kind, monkeypatch, stack):
         h.command('staff', 'swap.offer', open_swap(publication, first, 'give'))
         with transaction(h.app.state.engine) as db:
             return db.scalar(select(m.Job.id).where(m.Job.kind == kind, m.Job.status == 'queued'))
+    if kind == 'agreed_swap':  # the same kind of job: it checks a swap that a publication carried on
+        stack.enter_context(ordered_clock(monkeypatch))
+        publication, first, second, _ = source_pair(h, third=True)
+        agree(h, publication, first, second)
+        drain(h)
+        unrelated_change(h, publication)
+        with transaction(h.app.state.engine) as db:
+            [waiting] = db.scalars(select(m.Job).where(m.Job.kind == 'swap_audience', m.Job.status == 'queued'))
+            assert waiting.input_snapshot['agreed']
+            return waiting.id
     if kind == 'catalogue_proof':
         catalogue_rota(h)
         drain(h)
@@ -480,6 +491,114 @@ def test_a_job_whose_failure_cannot_be_stored_either_still_ends_with_the_first_r
             assert db.scalar(select(func.count()).select_from(m.Outbox).where(
                 m.Outbox.event_key == f'generation-finished:{job_id}:failed:1')) == 1
     assert PRIVATE not in ''.join(JsonFormatter().format(record) for record in caplog.records)
+
+
+def messages(h, kind):
+    """How many messages say that this failed job has ended."""
+    with transaction(h.app.state.engine) as db:
+        rows = list(db.scalars(select(m.Outbox)))
+    if kind == 'swap_audience':
+        return sum(row.payload.get('audience_pending') is False and row.payload['audience_failed'] for row in rows)
+    if kind == 'agreed_swap':
+        return sum(row.event_key.endswith(':prepare_refused') for row in rows)
+    return sum(row.kind == 'generation_finished' for row in rows)
+
+
+class Telling:
+    """One job ends with the least that can be stored, and its end cannot be told: not the message, or only not the signal."""
+    def __init__(self, h, monkeypatch, job_id, part):
+        self.failing, self.told, self.signalled, self.passed = True, 0, 0, 0
+        finish, tell, signal = worker.finish_job, worker.tell_job_end, worker.signal_job_end
+        self.engine, monotonic = h.app.state.engine, worker.time.monotonic
+
+        def broken(db, claim, result, error, **kwargs):
+            if claim['id'] == job_id:
+                raise RuntimeError(PRIVATE)
+            return finish(db, claim, result, error, **kwargs)
+
+        def tell_or_fail(db, job):
+            self.told += 1
+            tell(db, job)
+            if self.failing and part == 'message':
+                db.flush()
+                raise RuntimeError(PRIVATE)
+
+        def signal_or_fail(db, claim):
+            if self.failing and part == 'signal':
+                raise RuntimeError(PRIVATE)
+            self.signalled += 1
+            signal(db, claim)
+
+        monkeypatch.setattr(worker.time, 'monotonic', lambda: monotonic() + self.passed)
+        monkeypatch.setattr(worker, 'finish_job', broken)
+        monkeypatch.setattr(worker, 'tell_job_end', tell_or_fail)
+        monkeypatch.setattr(worker, 'signal_job_end', signal_or_fail)
+        works(h, job_id)
+        assert job(h, job_id)['status'] == 'failed'
+        self.failing = False
+
+    def later(self):
+        self.passed += 3600  # the next try is due
+        unsent.put_back(self.engine, 'job ends')
+
+
+@both
+@pytest.mark.parametrize('reply', ['confirmed', 'lost'])
+@pytest.mark.parametrize('part', ['message', 'signal'])
+@pytest.mark.parametrize('kind', ['swap_audience', 'agreed_swap', 'generation'])
+def test_an_end_that_could_not_be_told_is_told_later_and_once(h, monkeypatch, stack, kind, part, reply):
+    """`lost`: the first late try is saved, but the worker never hears so and tries again."""
+    write, lost = unsent.retry_write, [False]
+
+    def saved_without_a_reply(engine, operation):
+        write(engine, operation)
+        if lost[0]:
+            lost[0] = False
+            raise DatabaseCommitUnconfirmed()
+
+    job_id = queue(h, kind, monkeypatch, stack)
+    monkeypatch.setattr(unsent, 'retry_write', saved_without_a_reply)
+    telling = Telling(h, monkeypatch, job_id, part)
+    lost[0] = reply == 'lost'
+    assert messages(h, kind) == (1 if part == 'signal' else 0)
+    with_the_end = telling.signalled
+    for _ in range(4):
+        telling.later()
+    assert messages(h, kind) == 1
+    assert telling.signalled - with_the_end == (2 if reply == 'lost' else 1)
+    if part == 'signal':
+        assert telling.told == 1  # the message was stored with the end: only the signal is tried again
+
+
+@both
+@pytest.mark.parametrize('part', ['message', 'signal'])
+def test_the_end_of_an_earlier_run_is_not_told_once_the_job_was_queued_again(h, monkeypatch, stack, part):
+    """A job that is queued again and refused before it starts has failed again, with the same number of attempts."""
+    job_id = queue(h, 'generation', monkeypatch, stack)
+    telling = Telling(h, monkeypatch, job_id, part)
+    before = messages(h, 'generation'), telling.told, telling.signalled
+    with transaction(h.app.state.engine, write=True) as db:
+        db.get(m.Job, job_id).revision += 2  # queued again, then refused: that end was told with itself
+    telling.later()
+    assert (messages(h, 'generation'), telling.told, telling.signalled) == before
+
+
+@both
+def test_a_late_message_waits_while_the_database_has_another_schema(h, monkeypatch, stack):
+    job_id = queue(h, 'agreed_swap', monkeypatch, stack)
+    telling = Telling(h, monkeypatch, job_id, 'message')
+    signalled = telling.signalled
+
+    def other_schema(_db):
+        raise Problem(503, 'MIGRATION_REQUIRED', PRIVATE)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(worker, 'require_current_schema', other_schema)
+        for _ in range(unsent.TRIES + 1):  # no fault of this message, so it uses up none of its tries
+            telling.later()
+    assert (messages(h, 'agreed_swap'), telling.signalled) == (0, signalled)
+    telling.later()
+    assert (messages(h, 'agreed_swap'), telling.signalled) == (1, signalled + 1)
 
 
 def test_a_job_that_cannot_even_be_ended_is_left_to_its_lease_and_the_others_go_on(h, monkeypatch, stack):

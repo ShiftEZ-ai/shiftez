@@ -283,7 +283,7 @@ def billing_account(engine, authorise, organisation_id):
     with transaction(engine) as db:
         require_permission(authorise(db), PERMISSION)
         _found(db, organisation_id)
-    with transaction(organisation_engine(engine, organisation_id)) as db:
+    with transaction(organisation_engine(engine, organisation_id), snapshot=True) as db:
         return invoices.account_of(db, _found(db, organisation_id))
 
 

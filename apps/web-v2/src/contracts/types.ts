@@ -94,7 +94,7 @@ export type BenchmarkRule = { "counts": Array<number>; "lost_points"?: Array<num
 export type BenchmarkSession = { "advisory_count"?: number; "cancelled"?: boolean; "date": string; "duty_type": string; "end": string; "finding_indices"?: Array<number>; "label": string; "location"?: string | null; "mandatory_count"?: number; "open_places"?: number; "people"?: Array<string>; "person_ids"?: Array<string>; "services"?: Array<string>; "session_id": string; "start": string; };
 export type BenchmarkSide = { "before_cap": number | null; "blocking": number; "detail": string; "fairness_gap": number | null; "finding_details"?: Array<BenchmarkFindingDetail>; "findings_total"?: number; "findings_truncated"?: boolean; "name": string; "not_covered": number; "origin": "planner" | "auto" | "import"; "parts": Array<BenchmarkPart>; "people": number; "publishable": boolean; "schedule_sessions"?: Array<BenchmarkSession>; "score": number | null; "score_review_lines"?: Array<ScoreReviewLine>; "sessions_truncated"?: boolean; "solver_evidence"?: BenchmarkSolverEvidence | null; "stability_detail"?: string; "time_basis": "entered" | "estimated" | null; "time_detail": string; "time_hours": number | null; "warnings": number; "wishes_met": number | null; "within_fair": number | null; "workspace_id": string; };
 export type BenchmarkSolverEvidence = { "algorithm_version"?: string | null; "is_optimal"?: boolean | null; "job_id"?: string | null; "source": "manual" | "auto" | "planner"; "status"?: string | null; "stop_reason"?: string | null; "toolchain_fingerprint"?: string | null; "weighted_status"?: string | null; };
-export type BillingAccount = { "balance_minor": number; "checkout_open": boolean; "currency": string | null; "details": BillingDetails | null; "invoices": Array<Invoice>; "organisation_name": string; "pay_online": "live" | "test" | null; "payments": Array<Payment>; "today": string; };
+export type BillingAccount = { "balance_minor": number; "balance_minor_exact": string; "checkout_open": boolean; "checkout_status": "reconciliation_required" | "refresh_required" | "available" | "settled" | "unavailable"; "currency": string | null; "details": BillingDetails | null; "invoices": Array<Invoice>; "organisation_name": string; "pay_online": "live" | "test" | null; "payments": Array<Payment>; "today": string; };
 export type BillingDetails = { "address"?: string; "id": string; "name": string; "revision": number; "tax_number"?: string; };
 export type BillingDetailsInput = { "address"?: string; "name": string; "reason": string; "tax_number"?: string; };
 export type BillingOverview = { "auto_schedule_runs": number; "plans": Array<BillingPlan>; "status": "none" | "trial" | "trial_ended" | "active" | "ended"; "subscription": Subscription | null; "today": string; "trial_available": boolean; "usage": PlanUsages; };
@@ -167,8 +167,9 @@ export type ChangedRule = { "change": "changed" | "added" | "removed"; "id": str
 export type CheckItem = { "as_written": string; "confidence": number | null; "decision": CheckItemDecision | null; "detail": string; "id": string; "kind": "person" | "duty_code" | "clinic" | "location" | "session" | "cell"; "location_required"?: boolean; "reading_context"?: ReadingContext | null; "section": "missing" | "unknown" | "unsure" | "cell"; "suggested": CheckSuggested | null; };
 export type CheckItemDecision = { "kind": "acknowledge" | "add" | "match" | "leave_out" | "confirm" | "skip"; "label": string; };
 export type CheckSuggested = { "id": string; "label": string; };
-export type CheckoutRefresh = { "received": number; };
+export type CheckoutRefresh = { "balance_minor": number; "balance_minor_exact": string; "checkout_status": "reconciliation_required" | "refresh_required" | "available" | "settled" | "unavailable"; "currency": string | null; "pay_online": "live" | "test" | null; "received": number; };
 export type CheckoutReply = { "url": string; };
+export type CheckoutState = { "balance_minor": number; "balance_minor_exact": string; "checkout_status": "reconciliation_required" | "refresh_required" | "available" | "settled" | "unavailable"; "currency": string | null; "pay_online": "live" | "test" | null; };
 export type ClosureInput = { "end": string; "location_id": string; "reason": string; "start": string; };
 export type ClosureSourceAbsence = { "codes"?: Array<string>; "ends_at": string; "person_id": string; "source_id"?: string | null; "source_kind": "availability" | "rotation" | "event"; "starts_at": string; };
 export type CohortInput = { "ends_on": string; "name": string; "programme_id": string; "starts_on": string; };
@@ -1119,7 +1120,7 @@ export const LIMITS = {
   "EDIT_DELTA_LIMITS": {"coverage":200,"findings":200,"shifts":100},
   "FEATURE_FLAG_LIMITS": {"key":64,"note":200},
   "FEEDBACK_LIMITS": {"body_bytes":3145728,"duplicate_days":30,"expected":2000,"message":4000,"page_size":50,"recent_errors":20,"recent_routes":10,"reports_per_hour":10,"request_ids":20,"route":2000,"screenshot_bytes":2097152,"screenshot_days":180,"user_agent":300,"view_state_bytes":16384},
-  "INVOICE_LIMITS": {"address":500,"due_days":365,"number_prefix":12,"reference":120,"tax_name":20,"tax_number":40},
+  "INVOICE_LIMITS": {"address":500,"amount_minor":2147483647,"due_days":365,"number_prefix":12,"reference":120,"tax_name":20,"tax_number":40},
   "MEDIA_LIMITS": {"file_bytes":10485760,"image_pixels":16000000},
   "MONITOR_LIMITS": {"alert_lines":200,"body_bytes":65536,"page_size":50,"status_bytes":1048576},
   "OFFLINE_DUTIES_TTL_HOURS_LIMITS": {"maximum":168,"minimum":0},

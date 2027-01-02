@@ -104,7 +104,10 @@ def test_billing_manager_uses_their_own_invoices_and_nothing_of_the_seller(tenan
     checkout = client.post("/api/billing/checkout")
     assert (checkout.status_code, checkout.json()["error"]["code"]) == (409, "PAYMENT_PROVIDER_OFF")
     refreshed = client.post("/api/billing/checkout/refresh")
-    assert (refreshed.status_code, refreshed.json()) == (200, {"received": 0})
+    owed = account.json()["balance_minor"]
+    assert (refreshed.status_code, refreshed.json()) == (200, {
+        "received": 0, "checkout_status": "unavailable", "balance_minor": owed,
+        "balance_minor_exact": str(owed), "currency": "SAR", "pay_online": None})
 
     for kind in ("billing.settings.save", "billing.plan.save", "billing.provider.save"):
         assert h.command(s.BILLING_ROLE, kind, reason, status=403)["error"]["code"] == "FORBIDDEN", kind

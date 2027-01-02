@@ -235,25 +235,20 @@ def balance(db, organisation_id):
             - _total(db, m.BillingPayment.amount_minor, m.BillingPayment.organisation_id == organisation_id))
 
 
-def account(db, actor):
+def account(db, actor, settings):
     require_permission(actor, 'billing.manage')
-    return account_of(db, db.get(m.Organisation, actor.organisation_id))
+    return account_of(db, db.get(m.Organisation, actor.organisation_id), settings if actor.support_grant_id is None else None)
 
 
-def account_of(db, organisation):
+def account_of(db, organisation, settings=None):
     """One organisation's account. The caller has checked who asks and bound the transaction to that organisation."""
-    from .checkouts import open_checkouts, provider_view, reconciliation_pending
+    from .checkouts import account_state
     organisation_id, day = organisation.id, _day(organisation)
     invoices, details = _invoices(db, organisation_id), _details(db, organisation_id)
     payments = list(db.scalars(select(m.BillingPayment).where(m.BillingPayment.organisation_id == organisation_id).order_by(
         m.BillingPayment.received_on.desc(), m.BillingPayment.created_at.desc(), m.BillingPayment.id)))
-    row, owed, provider = _subscription(db, organisation_id), balance(db, organisation_id), provider_view(db)
     return {'organisation_name': organisation.name, 'today': day,
-            'currency': invoices[-1].currency if invoices else row.terms['currency'] if row is not None else None,
-            'balance_minor': owed, 'pay_online': None if (owed <= 0 or owed > s.SIGNED_BIGINT_MAX or provider is None
-                or not provider['enabled'] or reconciliation_pending(db, organisation_id))
-                else 'live' if provider['live'] else 'test',
-            'checkout_open': bool(open_checkouts(db, organisation_id)),
+            **account_state(db, organisation_id, settings, invoices[-1].currency if invoices else None),
             'details': _values(details, s.BillingDetails) if details is not None else None,
             'invoices': settled(invoices, payments, day)[::-1],
             'payments': [_values(row, s.Payment) for row in payments]}

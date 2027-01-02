@@ -5806,8 +5806,8 @@ def create_app(settings: Settings | None = None, engine=None):
     @app.get("/api/billing/account", response_model=s.BillingAccount)
     def billing_account(request: Request):
         from .services import invoices
-        with transaction(engine) as db:
-            return invoices.account(db, actor_for(request, db))
+        with transaction(engine, snapshot=True) as db:
+            return invoices.account(db, actor_for(request, db), settings)
 
     @app.get("/api/billing/settings", response_model=s.InvoiceSettingsReply)
     def invoice_settings(request: Request):
@@ -5815,23 +5815,7 @@ def create_app(settings: Settings | None = None, engine=None):
         with transaction(engine) as db:
             return invoices.settings_view(db, actor_for(request, db), settings)
 
-    @app.post("/api/billing/checkout", response_model=s.CheckoutReply)
-    def open_checkout(request: Request):
-        from .services import checkouts
-        request.state.database.write_intent = True
-        admit_before_writer(request, csrf=True)
-        prepared = retry_write(engine, lambda db: checkouts.prepare(db, actor_for(request, db, write=True), settings))
-        if isinstance(prepared, str):
-            return {"url": prepared}
-        enforce(engine, "billing-checkout", [prepared.organisation_id], 20, 3600,
-                "Too many payment pages were opened for this organisation; try again later")
-        page = checkouts.open_page(engine, prepared)
-        return {"url": retry_write(engine, lambda db: checkouts.keep(
-            db, actor_for(request, db, write=True), prepared, page, settings))}
-
-    @app.post("/api/billing/checkout/refresh", response_model=s.CheckoutRefresh)
-    def refresh_checkout(request: Request):
-        from .services import checkouts
+    def checkout_actor(request):
         request.state.database.write_intent = True
         with transaction(engine) as db:
             actor = actor_for(request, db, write=True)
@@ -5839,7 +5823,17 @@ def create_app(settings: Settings | None = None, engine=None):
             require_current_schema(db)
         enforce(engine, "billing-refresh", [actor.organisation_id], 60, 3600,
                 "The provider was asked too often; try again later")
-        return {"received": checkouts.sync(engine, actor.organisation_id, settings)}
+        return actor
+
+    @app.post("/api/billing/checkout", response_model=s.CheckoutReply)
+    def open_checkout(request: Request):
+        from .services import checkouts
+        return {"url": checkouts.checkout(engine, checkout_actor(request), settings, lambda db: actor_for(request, db, write=True))}
+
+    @app.post("/api/billing/checkout/refresh", response_model=s.CheckoutRefresh)
+    def refresh_checkout(request: Request):
+        from .services import checkouts
+        return checkouts.refresh(engine, checkout_actor(request), settings, lambda db: actor_for(request, db, write=True))
 
     @app.post("/api/billing/notices/{organisation_id}/{token}", status_code=204, response_class=Response)
     def payment_notice(organisation_id: str, token: str, request: Request):

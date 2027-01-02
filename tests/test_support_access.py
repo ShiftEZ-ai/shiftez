@@ -188,6 +188,25 @@ def test_leaving_returns_to_the_operators_own_organisation(inside):
     enter(h, organisation, grant)
 
 
+def test_feedback_from_a_support_page_left_in_another_tab_is_not_saved(inside):
+    """The browser already holds the operator's own session: what the old page shows must not reach that organisation."""
+    h, _, _, _, client = inside
+    page = client.get("/api/me").headers["x-session-id"]
+    adopt(client, client.post(OURS + "/leave"))
+    own = client.get("/api/me").headers["x-session-id"]
+
+    def send(session):
+        return client.post("/api/feedback", json={"kind": "problem", "message": "Synthetic", "route": "#home"},
+                           headers={"x-session-id": session, "idempotency-key": "feedback-from-" + session})
+
+    def saved():
+        return client.get("/api/feedback").json()["total"]
+
+    before = saved()
+    assert page != own and code(send(page), 401) == "SESSION_EXPIRED" and saved() == before
+    assert send(own).status_code == 200 and saved() == before + 1
+
+
 def test_the_organisation_ends_access_at_once(inside):
     _, _, admin, grant, client = inside
     assert decide(admin, grant, "end")["state"] == "ended"

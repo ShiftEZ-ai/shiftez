@@ -5410,12 +5410,18 @@ class FeatureRolloutList(Schema):
     organisations_next_cursor: str | None = None
 
 
-# What a plan can limit, in words. A limit stops growth only: nothing already saved is hidden, changed or removed.
+# Growth limits never hide, change or remove anything already saved.
 PLAN_LIMITS = {'people': 'Active people', 'departments': 'Departments'}
+PLAN_QUOTA_LIMITS = {
+    'solver_jobs': 'Auto-schedule jobs per period',
+    'ai_jobs': 'AI jobs per period',
+    'api_jobs': 'API jobs per period',
+}
+PLAN_COUNT_LIMITS = {'min': 1, 'max': MAX_DB_INT}
 PLAN_FIELD_LIMITS = {'trial_days': 365, 'description': 300, 'price_minor': MAX_DB_INT}
 PlanInterval = Literal['month', 'year']
 SubscriptionStatus = Literal['none', 'trial', 'trial_ended', 'active', 'ended']
-PlanCount = Annotated[int, Field(strict=True, ge=1, le=MAX_DB_INT)]
+PlanCount = Annotated[int, Field(strict=True, ge=PLAN_COUNT_LIMITS['min'], le=PLAN_COUNT_LIMITS['max'])]
 PlanMoney = Annotated[int, Field(strict=True, ge=0, le=PLAN_FIELD_LIMITS['price_minor'])]
 
 

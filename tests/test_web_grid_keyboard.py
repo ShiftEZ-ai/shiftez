@@ -64,7 +64,7 @@ def test_qa127_schedule_semantics_stay_in_their_shared_helpers():
     nav = (SRC / 'schedule.ts').read_text(encoding='utf-8')
     assert 'announce(' in nav and ',true);' in nav[nav.index('let stepped='):nav.index('const nav=periodNav(')]
     dom = (SRC / 'dom.ts').read_text(encoding='utf-8')
-    assert "export function announce(message: string, polite = false)" in dom
+    assert "export function announce(message: string, polite = false, current?: () => boolean)" in dom
     # (e) Every shared table has a caption.
     table = (SRC / 'table_view.ts').read_text(encoding='utf-8')
     assert "el('caption',{class:'sr-only'}" in table

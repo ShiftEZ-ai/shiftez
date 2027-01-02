@@ -211,5 +211,5 @@ def test_grant_published_impact_notice_has_one_owner():
     action_owners = [name for name, text in files.items() if "'View affected duties'" in text]
     assert panel_owners == ['configuration_impact.ts'], panel_owners
     assert action_owners == ['configuration_impact.ts'], action_owners
-    assert 'notifyPublishedImpact(' in files['app.ts']
+    assert 'notifyPublishedImpact(' in files['people_page.ts']
     assert 'notifyPublishedImpact(' in files['forms.ts']

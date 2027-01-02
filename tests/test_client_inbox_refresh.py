@@ -4,7 +4,11 @@ from .test_client_app_fragments import cut, node
 
 def run_inbox(client_modules, scenario):
     app = (client_modules / 'app.js').read_text(encoding='utf-8')
-    page = cut(app, r'\n(let inboxSnapshot = .*?async function inboxPage\(target\) \{.*?\n\})\n')
+    inbox_src = (client_modules / 'inbox_page.js').read_text(encoding='utf-8')
+    state = cut(app, r'\n(let inboxSnapshot = .*?function inboxHost\(\) \{.*?\n\})\n')
+    page = cut(inbox_src, r'\n(const inboxRead = .*?export async function inboxPage\(target, host\) \{.*?\n\})\n').replace(
+        'export async function inboxPage', 'async function inboxPage', 1
+    )
     check = cut(app, r"else (if \(view === 'inbox' && !changes .*?showConnection\(true\);)")
     return node(r"""
 import assert from 'node:assert/strict';
@@ -16,6 +20,7 @@ const tableFilters=()=>filters,tableSearch=()=>query,tableSearchOptions=()=>({})
   openFiltered=(_,next)=>{filters=next;},sessionKey=()=>account,savingNow=()=>false,see=()=>{},
   document={querySelector:()=>null,activeElement:{}},el=()=>({}),sectionHead=()=>{},phoneQuery={matches:false},
   CAPABILITY={},permits=()=>false,button=()=>{},departmentToday=()=>'',toLocal=()=>'',zone=()=>'UTC',
+  ctx=()=>({}),ackAll=async()=>{},noteKindOf=()=>['bell','slate','Notice'],
   dataTable=options=>{table=options;return {refresh(){},refreshToolbar(){}};},renderMorePager=(_,p)=>{pager=p;},
   noteItem=(_,after)=>after,noteRead=n=>!!n.read_at,showUnread=()=>{},sessionChanged=()=>false,
   pageListFailed=()=>false,couldntLoad=()=>'',errors=[],reportError=e=>errors.push(e.message);
@@ -42,12 +47,12 @@ const get=path=>{
 };
 const background=get,renderPage=async()=>{
   if(target)target.isConnected=false;
-  renderSerial++;target={isConnected:true,append(){}};await inboxPage(target);
+  renderSerial++;target={isConnected:true,append(){}};await inboxPage(target,inboxHost());
 },refresh=renderPage;
 const more=async()=>{pager.onMore();await new Promise(setImmediate);};
 const holdRead=(fail=false)=>{const {promise,resolve,reject}=Promise.withResolvers();holdNext=promise;
   return fail?()=>reject(Error('offline')):resolve;};
-""" + page + """
+""" + state + "\n" + page + """
 async function check(given=false){
   const session=sessionKey(),pulse={activity:seenActivity,unread:unread()};
 """ + check + """

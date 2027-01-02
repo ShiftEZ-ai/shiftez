@@ -19,7 +19,7 @@ def test_primary_verbs_consistent():
     assert not stale, stale
     assert "'New '+singularOf(kind)" in source('config_kinds.ts')
     assert "`${row?'Edit':'New'} ${titleNames[kind]||kind}`" in source('forms.ts')
-    assert "'Invite person'" in source('app.ts')  # accounts are invited
+    assert "'Invite person'" in source('access_page.ts')  # accounts are invited
 
 
 # One vocabulary (DESIGN.md › Fix list, Words; UIUX-AUDIT-CODE C15, C27): the Fix list's levels are "Must fix" and

@@ -124,7 +124,7 @@ console.log(JSON.stringify({{january:at('2027-01-15'),march:at('2027-03-01'),apr
 
 def test_peoples_as_of_reads_the_same_rule(client_modules):
     """Another day on People: a closed rank or programme is nobody's (the table's column, its filter and "No rank")."""
-    body = cut((client_modules / 'app.js').read_text(encoding='utf-8'), r'\n    (const infoFor = \(day\) => \{.*?\n    \};)\n')
+    body = cut((client_modules / 'people_page.js').read_text(encoding='utf-8'), r'\n    (const infoFor = \(day\) => \{.*?\n    \};)\n')
     script = f"""const {{placedOn,activeOn}}=await import({json.dumps((client_modules / 'dated_facts.js').as_uri())}),catalogues={json.dumps(DATED)};
 const people=catalogues.people,full=true,departmentToday=()=>'2026-12-24',none=new Map(),eligibleOf=none,grantsOf=none,ranksOf=new Map([['p1',catalogues.memberships.filter(r=>r.person_id==='p1')]]);
 {body}

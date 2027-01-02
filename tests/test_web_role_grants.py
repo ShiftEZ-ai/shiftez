@@ -85,15 +85,16 @@ def test_only_invitations_also_require_permission_to_issue_the_link(client_modul
 
 def test_access_page_lists_every_role_through_the_shared_rule():
     app = (SRC / 'app.ts').read_text(encoding='utf-8')
+    access = (SRC / 'access_page.ts').read_text(encoding='utf-8')
     grants = (SRC / 'role_grants.ts').read_text(encoding='utf-8')
     assert "from './generated.js'" in grants and 'ROLE_GRANT_PERMISSIONS' in grants and 'PERMISSIONS[' in grants
     assert 'Unknown role' not in grants
     # No second copy of the rule in the page, and every role picker starts from the contract's ROLE_NAMES.
-    assert 'EXPLICIT_ROLES' not in app
-    assert "const manages=(r:RoleName)=>!grantRefusal(r,me!.roles);" in app
-    assert 'inviteDialog(peopleChoices(ctx(),await activePeople()),refresh,roleChoices(ROLE_NAMES,inviteRefusal))' in app
-    assert len(re.findall(r'roleForm\(form,roleChoices\(ROLE_NAMES', app)) == 2  # Give a role: one person, several
-    assert 'grantable(' not in app
+    assert 'EXPLICIT_ROLES' not in app and 'EXPLICIT_ROLES' not in access
+    assert "const manages=(r:RoleName)=>!grantRefusal(r,me.roles);" in access
+    assert 'inviteDialog(peopleChoices(ctx(),await activePeople()),refresh,roleChoices(ROLE_NAMES,inviteRefusal))' in access
+    assert len(re.findall(r'roleForm\(form,roleChoices\(ROLE_NAMES', access)) == 2  # Give a role: one person, several
+    assert 'grantable(' not in app and 'grantable(' not in access
 
 
 def test_an_invitation_requires_and_sends_a_reason():

@@ -5,7 +5,7 @@ from pathlib import Path
 
 from .test_client_toast_save import FAKE_DOM
 
-APP_SRC = Path(__file__).resolve().parents[1] / 'apps' / 'web' / 'src' / 'app.ts'
+ACCESS_SRC = Path(__file__).resolve().parents[1] / 'apps' / 'web' / 'src' / 'access_page.ts'
 
 NODE_DOM = FAKE_DOM + """
 Object.defineProperty(N.prototype, 'placeholder', {
@@ -257,7 +257,7 @@ console.log(JSON.stringify({{
 
 
 def test_access_page_wires_active_first_ordering_and_concise_sign_in_cells():
-    source = APP_SRC.read_text(encoding='utf-8')
+    source = ACCESS_SRC.read_text(encoding='utf-8')
     start = source.index('const orderedIdentities=')
     block = source[start:source.index('  function history(){', start)]
     assert 'orderSignInIdentities(identities,accounts)' in block

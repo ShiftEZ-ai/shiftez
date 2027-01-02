@@ -550,8 +550,10 @@ process.exit(0);
 
 
 def test_staff_empty_inbox_shows_heading_only(client_modules):
-    app_src = (client_modules / 'app.js').read_text(encoding='utf-8')
-    inbox_fn = cut(app_src, r'\n(async function inboxPage\(target\) \{.*?\n\})\n')
+    inbox_src = (client_modules / 'inbox_page.js').read_text(encoding='utf-8')
+    inbox_fn = cut(inbox_src, r'\n(export async function inboxPage\(target, host\) \{.*?\n\})\n').replace(
+        'export async function inboxPage', 'async function inboxPage', 1
+    )
     dom_url = json.dumps((client_modules / 'dom.js').as_uri())
     tv_url = json.dumps((client_modules / 'table_view.js').as_uri())
     got = _run_node(BASE_DOM + f"""
@@ -579,11 +581,21 @@ const inboxSig = () => '';
 const noteItem = () => el('div');
 const noteKindOf = () => ['info', 'bell', 'Notice'];
 const noteRead = () => true;
+const showUnread = () => {{}};
+const renderPage = async () => {{}};
 let inboxSnapshot = '', inboxDefaulted = '', inboxPending = null, inboxPendingPath = '', seenUnread = 0, seenActivity = 0, inboxPulseKey = null;
+const host = {{
+  me: () => me, ctx: () => ctx, permits, zone, seenUnread: () => seenUnread, seenActivity: () => seenActivity,
+  renderSerial: () => 0, inboxUnreadOnly, inboxSearchQuery, inboxPath, inboxSig,
+  takePending: path => {{ const p = inboxPending && inboxPendingPath === path ? inboxPending : null; inboxPending = null; inboxPendingPath = ''; return p; }},
+  defaulted: () => inboxDefaulted, setDefaulted: id => {{ inboxDefaulted = id; }},
+  setPulseKey: key => {{ inboxPulseKey = key; }}, setSnapshot: sig => {{ inboxSnapshot = sig; }},
+  ackAll, noteItem, noteKindOf, noteRead, showUnread, refresh, renderPage,
+}};
 {inbox_fn}
 const target = document.createElement('div');
 document.body.append(target);
-await inboxPage(target);
+await inboxPage(target, host);
 await settle();
 const emptyBox = target.querySelector('.empty-state');
 console.log(JSON.stringify({{

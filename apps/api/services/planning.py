@@ -2175,7 +2175,7 @@ def assignment_override_people(db, workspace, value, previous, existing, typ, kn
         known['assignment_inputs'] = {**data, 'policies': active_rules(data['policies'], context=data)}
     data = known['assignment_inputs']
     shift = {**(record(existing) if existing else {}),
-             **value.model_dump(mode='json', exclude={'workspace_id', 'shift_id', 'override_reason'}),
+             **value.model_dump(mode='json', include=set(s.ShiftInput.model_fields)),
              'id': existing.id if existing else command_id(db), 'cancelled': False, 'locked': False,
              'type_revision': typ.revision, 'type_snapshot': known['snapshot', typ.id]}
     known['override_shift'] = shift
@@ -2433,6 +2433,9 @@ def write_shift(db, actor, workspace, value, existing=None, series_id=None, batc
                                              {pid: p for pid, p in previous.items() if p.id not in carried}, existing, typ, known,
                                              blockers=override_blockers)
                   if override_refusal else set())
+    if known.get('reason_target'):
+        require(not overridden and not carried and typ.revision == existing.type_revision,
+                'EDIT_INVALID', 'The session has changed. Refresh it before saving a reason.', 422)
     allowed = known.get('override_allowed_people', set())
     if overridden - allowed:
         from .staffing import exclusion_text
@@ -2487,6 +2490,8 @@ def write_shift(db, actor, workspace, value, existing=None, series_id=None, batc
         for person_id in sorted(needs_reason) if reasoned else ():
             blockers += [rule for rule in rules_broken_by_placement(db, workspace, person_id, known) if rule not in blockers]
         db.info.setdefault('_assignment_override_blockers', []).extend(blockers)
+    if target := known.get('reason_target'):
+        needs_reason.add(target)
     if existing:
         row = existing
         row.revision += 1
@@ -2528,6 +2533,9 @@ def write_shift(db, actor, workspace, value, existing=None, series_id=None, batc
         # Compared with the place before, not the whole row: new hours or overtime do not make its role a chosen one.
         fields['participation'] = stored_role(fields['participation'], provenance['source'], prior and {
             'participation': prior.participation, 'source': prior.source})
+        if participant.person_id == known.get('reason_target'):
+            # Keep the source role (including automatic selection), but date and attribute the new decision.
+            provenance.update(source_actor_id=actor.identity_id, source_at=command_time(db))
         # A reason was typed for these times: a duty that moves, also with its recurring pattern, needs its own.
         provenance['override_reason'] = (
             reason if participant.person_id in needs_reason else None if prior and prior.id in carried
@@ -3521,8 +3529,68 @@ SESSION_ANSWER_CACHES = ('_policy_applies_cache', '_allocation_match_cache', '_w
                          '_cover_trigger_cache', '_restriction_index_cache')
 
 
+def _people_errors(shift, check):
+    """The errors a check has for each person about this session, by person."""
+    from packages.domain.overlap import overlap_pair_keys
+    from packages.domain.validation import finding_observations
+    errors = defaultdict(list)
+    for f in finding_observations(check):
+        pid = f.get('person_id')
+        if not pid or f['severity'] != 'error':
+            continue
+        detail = f.get('detail') or {}
+        if ((shift['id'], pid) in overlap_pair_keys(f) or shift['id'] in (detail.get('affected_shift_ids') or ())
+                or shift['id'] in (detail.get('previous_shift_id'), detail.get('next_shift_id'))):
+            errors[pid].append(f)
+    return errors
+
+
+def existing_reason_options(data, shift, check):
+    """Only offer reasons for actual errors, never the placement-only concession for a zero limit."""
+    from packages.domain.assignment_override import policy_override_allowed
+    from packages.domain.schedule_facts import shift_state
+    if shift.get('locked') or shift_state(shift) != 'scheduled':
+        return {}
+    return {pid: rows for pid, rows in _people_errors(shift, check).items()
+            if all(assignment_reason_allowed(data, f) and
+                   (f['code'] not in ZERO_LIMIT_FINDING_CODES or policy_override_allowed(data, f)) for f in rows)}
+
+
+def _with_active_policies(data):
+    from packages.domain.conditions import active_rules
+    return data if '_active_policies' in data else {
+        **data, '_active_policies': active_rules(data['policies'], context=data)}
+
+
+UNTARGETED_REASON = 'Choose one person on the session to give a reason'
+
+
+def refuse_untargeted_reason(data, shift, check):
+    """A reason that names nobody, on an otherwise unchanged session, is only a note. Refuse it while somebody there has
+    a conflict that a reason could allow: the note would look like that exception."""
+    data = _with_active_policies(data)
+    require(not any(assignment_reason_allowed(data, f) for rows in _people_errors(shift, check).values() for f in rows),
+            'EDIT_INVALID', UNTARGETED_REASON, 422)
+
+
+def confirmed_reason(data, shift, pid, before, after):
+    """Only record what the validator actually excused for this booking, using the same live inputs on both sides."""
+    from packages.domain.rota_summary import issue_key
+    from packages.domain.validation import finding_observations
+    data = _with_active_policies(data)
+    errors = existing_reason_options(data, shift, before).get(pid)
+    def key(f):
+        detail = f.get('detail') or {}
+        return issue_key(f), detail.get('line'), detail.get('slot')
+    applied = {key(f) for f in finding_observations(after)
+               if f['severity'] == 'warning' and (f.get('detail') or {}).get('override_applied')}
+    require(errors and all(key(f) in applied for f in errors), 'EDIT_INVALID',
+            'No current conflict on this assignment can be resolved by this reason. Check the rota again.', 422)
+    return [{'shift_id': shift['id'], **{k: f[k] for k in ('person_id', 'code', 'rule_id') if f.get(k)}} for f in errors]
+
+
 def _admission_check(db, workspace, before, data, checked=None, *, override_reason=None, staffing_gaps_only=False,
-                     saved_shift_id=None, draft_assignment_save=False):
+                     saved_shift_id=None, draft_assignment_save=False, reason_target=None, untargeted_reason=False):
     """The comparison that admits an edit, read from its snapshot alone: a save and its preparation share it.
 
     None when a staffing-only check has nothing to compare."""
@@ -3534,7 +3602,8 @@ def _admission_check(db, workspace, before, data, checked=None, *, override_reas
     old = {row['id']: row for row in before['shifts']}
     current = [row for row in data['shifts'] if row['id'] in focus]
     touched = [row for row in current if row['id'] not in old or
-               (row != old[row['id']] and shift_input(row) != shift_input(old[row['id']]))]
+               (row != old[row['id']] and shift_input(row) != shift_input(old[row['id']]))
+               or (untargeted_reason and row['id'] == saved_shift_id)]
     prior = [old[row['id']] for row in touched if row['id'] in old]
     open_places = []
     if staffing_gaps_only:
@@ -3564,13 +3633,23 @@ def _admission_check(db, workspace, before, data, checked=None, *, override_reas
     baseline = with_series_state({**data, 'shifts': before['shifts'] + open_places +
         [row for row in data['shifts'] if row['id'] not in focus]})
 
-    def blocking_findings(findings):
+    left = ({p['person_id'] for row in prior for p in row['participants']}
+            - {p['person_id'] for row in touched for p in row['participants']})
+
+    def unanswered(finding, override_people):
+        """Whether the reason was given for somebody else. Taking a duty off somebody never breaks an upper limit of theirs:
+        the comparison can only cite another duty for a limit they were over before, and they have no place to excuse."""
+        pid = finding.get('person_id')
+        return pid not in override_people and not (pid in left and finding.get('code') in ZERO_LIMIT_FINDING_CODES)
+
+    def blocking_findings(findings, override_people=None):
         # Open places and quota minimum shortfalls stay as must-fix work in the Fix list.
         findings = [f for f in findings if f.get('code') not in EDIT_NON_REFUSING_CODES]
         if staffing_gaps_only:
             findings = [f for f in findings if f.get('code') in DRAFT_STAFFING_GAP_CODES]
         if override_reason is not None and len(override_reason.strip()) >= 3:
-            findings = [f for f in findings if not assignment_reason_allowed(data, f)]
+            findings = [f for f in findings if (override_people is not None and unanswered(f, override_people))
+                        or not assignment_reason_allowed(data, f)]
         return findings
 
     shared_trial_caches = None
@@ -3620,11 +3699,17 @@ def _admission_check(db, workspace, before, data, checked=None, *, override_reas
         before_check = evaluate_assignments(before_data, scope, explain_findings=False, draft_assignment_save=defer_limits)
         after_check = checked if checked is not None else evaluate_assignments(
             after_data, scope, explain_findings=False, draft_assignment_save=defer_limits)
-        return compare_checks(before_check, after_check), after_check
+        comparison = compare_checks(before_check, after_check)
+        if reason_target:
+            comparison['assignment_override_blockers'] = confirmed_reason(
+                before_data, old[saved_shift_id], reason_target, before_check, after_check)
+        if untargeted_reason:
+            refuse_untargeted_reason(after_data, old[saved_shift_id], after_check)
+        return comparison, after_check
 
     def check_admission():
         has_reason = override_reason is not None and len(override_reason.strip()) >= 3
-        if draft_assignment_save and not has_reason and assignment_check_scope(data, before):
+        if draft_assignment_save and not has_reason and not reason_target and assignment_check_scope(data, before):
             changed_rows = [row for row in touched if row['participants'] != old[row['id']]['participants']]
             settle_scope = bounded_assignment_scope(
                 _with_mask_token_basis(data), [old[row['id']] for row in changed_rows], changed_rows,
@@ -3642,7 +3727,8 @@ def _admission_check(db, workspace, before, data, checked=None, *, override_reas
 
 def admit_assignment_change(db, actor, workspace, before, code=None, *, shared_inputs=None,
                             override_reason=None, message=None, staffing_gaps_only=False, evaluated=None,
-                            edit_sources=None, saved_shift_id=None, draft_assignment_save=False, reason_ask=None):
+                            edit_sources=None, saved_shift_id=None, draft_assignment_save=False, reason_ask=None, reason_target=None,
+                            untargeted_reason=False):
     # `reason_ask`: the edit needs a reason and has none. The check a reasoned save must pass says which answer is true:
     # ask for the reason, or name what no reason can allow. Either way the edit is refused.
     if reason_ask:
@@ -3660,14 +3746,15 @@ def admit_assignment_change(db, actor, workspace, before, code=None, *, shared_i
         include_manifest_sources=False, edit_sources=edit_sources))
     admission = _admission_check(db, workspace, before, data, checked, override_reason=override_reason,
                                  staffing_gaps_only=staffing_gaps_only, saved_shift_id=saved_shift_id,
-                                 draft_assignment_save=draft_assignment_save)
+                                 draft_assignment_save=draft_assignment_save, reason_target=reason_target,
+                                 untargeted_reason=untargeted_reason)
     if admission is None:
         return None
     from packages.domain.input_manifest import shift_input
     preparation = db.info.get('_planning_preparation') if db is not None else None
     verdict = edit_sources.pop('verdict', None) if edit_sources else None
     # A verdict that left limits for later cannot say what no reason admits.
-    if verdict is not None and edit_sources['prepared'].holds and not (
+    if not reason_target and verdict is not None and edit_sources['prepared'].holds and not (
             reason_ask and '_assignment_settle_scope' in verdict.computed[1]):
         computed = verdict.computed  # evaluated before the writer lock, from this same snapshot
         data = {**data, '_pending_scope': verdict.pending,
@@ -3679,9 +3766,19 @@ def admit_assignment_change(db, actor, workspace, before, code=None, *, shared_i
         computed = command_compute(db, 'edit_admission', data, admission.check,
             options={'before': [shift_input(row) for row in admission.prior],
                      'scope': {k: sorted(v) if isinstance(v, set) else v for k, v in admission.scope.items()},
-                     'draft_assignment_save': draft_assignment_save},
+                     'draft_assignment_save': draft_assignment_save, 'reason_target': reason_target,
+                     'untargeted_reason': untargeted_reason},
             input_token=data['fingerprint'] if preparation else None,
-            defer=bool(preparation and preparation['kind'] == 'shift.update' and not reason_ask))
+            defer=bool(preparation and preparation['kind'] == 'shift.update' and not reason_ask and not reason_target
+                       and not untargeted_reason))
+
+    # A placement reason must never admit a second person's new conflict in the same edit. Read now: a preview enforces
+    # after its trial has ended, when the session no longer holds whom the reason admitted.
+    override_people = None
+    if reason_ask:
+        override_people = set(reason_ask['details']['people'])
+    elif override_reason and db is not None:
+        override_people = {b['person_id'] for b in db.info.get('_assignment_override_blockers', ())}
 
     def enforce(comparison, checked, workspace=workspace):
         findings = comparison['new_or_worse_findings']
@@ -3692,7 +3789,7 @@ def admit_assignment_change(db, actor, workspace, before, code=None, *, shared_i
             known_findings = {(f.get('code'), f.get('shift_id'), f.get('start'), f.get('end')) for f in findings}
             findings.extend(f for f in current_calendar
                             if (f.get('code'), f.get('shift_id'), f.get('start'), f.get('end')) not in known_findings)
-        findings = admission.blocking_findings(findings)
+        findings = admission.blocking_findings(findings, override_people)
         if code == 'SWAP_INVALID':
             from .published_changes import only_new_problems
             findings = only_new_problems(db, workspace, findings)
@@ -3727,6 +3824,8 @@ def admit_assignment_change(db, actor, workspace, before, code=None, *, shared_i
             retain_assignment_authority(db, workspace, before, actor, authority)
         return None
     enforce(*computed)
+    if reason_target:
+        db.info['_assignment_override_blockers'] = computed[0]['assignment_override_blockers']
     checked = computed[1]
     if actor is not None:
         retain_assignment_authority(db, workspace, before, actor, authority)
@@ -3919,6 +4018,8 @@ def save_shift(db, actor, command, update=False):
         from .bulk import create_session
         return create_session(db, actor, workspace, value)
     batch = None
+    if update and value.override_assignment_id:
+        require('bulk' not in db.info, 'EDIT_INVALID', 'Give a reason on one session at a time', 422)
     if update and 'session_edits' in db.info.get('bulk', {}):
         from .bulk import session_edit_batch
         batch = session_edit_batch(db, actor, workspace)
@@ -3954,6 +4055,22 @@ def save_shift(db, actor, command, update=False):
     for participant, parsed in zip(proposed['participants'], value.participants):
         if 'fixed' not in parsed.model_fields_set:
             participant['fixed'] = previous.get(parsed.person_id, {}).get('fixed', False)
+        participant['override_reason'] = previous.get(parsed.person_id, {}).get('override_reason')
+    reason_target, untargeted_reason = None, False
+    if update and value.override_reason:
+        from .planner_tools import normalise_shift
+        unchanged = normalise_shift(proposed) == normalise_shift(prior)
+        if value.override_assignment_id:
+            seat = next((p for p in previous.values() if p['id'] == value.override_assignment_id), None)
+            require(seat and unchanged and not existing.cancelled and not prior.get('closed'),
+                    'EDIT_INVALID', 'Choose a current assignment and save its reason separately from other edits', 422)
+            require(not seat.get('override_reason'), 'EDIT_INVALID', 'This assignment already has a reason', 422)
+            reason_target = seat['person_id']
+            for participant in proposed['participants']:
+                if participant['person_id'] == reason_target:
+                    participant['override_reason'] = value.override_reason
+        else:
+            untargeted_reason = unchanged
     require_change_authority(db, actor, workspace, before, after={**before, 'shifts': [
         row for row in before['shifts'] if row['id'] != proposed['id']] + [proposed]})
     if any(p.supervisor_person_id for p in value.participants):
@@ -3964,6 +4081,9 @@ def save_shift(db, actor, command, update=False):
         from .supervisor_options import require_final_pairings
         require_final_pairings(db, actor, workspace, [({**proposed, 'type_snapshot': None}, value.participants,
                                                        prior or None, ())])
+    # Only after the checks above: a lapsed or hidden link gets the same answer with a reason as without one.
+    # A batch checks its rota once at the end and cannot answer for one session, so it refuses every such note.
+    require(not (untargeted_reason and 'bulk' in db.info), 'EDIT_INVALID', UNTARGETED_REASON, 422)
     edit_sources = ({**(prepared.sources if prepared.snapshot.unmoved else prepared.rota_sources), 'prepared': prepared.snapshot}
                     if prepared else
                     {'draft_refs': snapshots._draft_catalogue_refs(db, workspace, own_shifts=before['shifts'])}
@@ -3973,6 +4093,8 @@ def save_shift(db, actor, command, update=False):
         inputs[(m.AssignmentType, prefetched_type.id)] = prefetched_type
     if prepared:
         inputs['assignment_ids'] = prepared.ids
+    if reason_target:
+        inputs['reason_target'] = reason_target
     if existing and prior:
         inputs['shift_services'] = {existing.id: set(prior.get('service_ids') or ())}
     # The session editor (a new session, or its impact preview) has no reason field; the fill panel does.
@@ -3996,7 +4118,7 @@ def save_shift(db, actor, command, update=False):
                                          saved_assignments=inputs.get('saved_assignments'),
                                          service_ids=value.service_ids) if assignment_reply else None)
     named = False
-    if value.participants:
+    if value.participants and not reason_target:
         # Keep an explicit clear visible to admission even when an attachment could fill it again.
         explicit_clears = {p.person_id for p in value.participants
                            if 'supervisor_person_id' in p.model_fields_set and p.supervisor_person_id is None
@@ -4029,23 +4151,37 @@ def save_shift(db, actor, command, update=False):
                                 shared_inputs=inputs.get('shared_inputs'), saved_shift_id=row.id, reason_ask=reason_ask)
     if 'bulk' not in db.info and update:
         admission = admit_assignment_change(db, actor, workspace, before, 'EDIT_INVALID',
-            shared_inputs=inputs.get('shared_inputs'), override_reason=value.override_reason, message=refusal,
+            shared_inputs=inputs.get('shared_inputs'), override_reason=None if reason_target else value.override_reason,
+            reason_target=reason_target, message=refusal,
+            # A reason carried over from another duty is replaced by this one: then it did admit that person.
+            untargeted_reason=untargeted_reason and not db.info.get('_assignment_override_blockers'),
             edit_sources=edit_sources, saved_shift_id=row.id, reason_ask=reason_ask,
             draft_assignment_save=bool(assignment_reply and not db.info.get('_planner_preview')))
     if reason_ask:  # nothing left to check is still no reason given
         require(False, 'PERSON_UNAVAILABLE', reason_ask['message'], 422, reason_ask['details'])
     reason = value.override_reason.strip() if value.override_reason is not None else None
+    blockers = db.info.get('_assignment_override_blockers')
     if batch:
         from .bulk import keep_session_edit
-        return keep_session_edit(db, actor, batch, edited_shift, reason or 'Edit session')
-    result = changed(db, actor, workspace, before, reason or ("Edit session" if update else "Create session"),
-                     shared_inputs=inputs.get('shared_inputs'), defer_assignments=update,
-                     shift_update=(prior, row) if update else None,
-                     prepared=admission if assignment_reply else None,
-                     edit_sources=edit_sources,
-                     session_count=len(before['shifts']) + (0 if update else 1),
-                     staffed_creation=not update and bool(value.participants) and 'bulk' not in db.info)
-    result["shift_id"] = row.id
+        result = keep_session_edit(db, actor, batch, edited_shift, reason or 'Edit session')
+    else:
+        if blockers:
+            before = {**before, '_assignment_override': {
+                'shift_id': row.id, 'person_id': blockers[0]['person_id'],
+                'codes': sorted({b['code'] for b in blockers})}}
+        result = changed(db, actor, workspace, before, reason or ("Edit session" if update else "Create session"),
+                         shared_inputs=inputs.get('shared_inputs'), defer_assignments=update,
+                         shift_update=(prior, row) if update else None,
+                         prepared=admission if assignment_reply else None,
+                         edit_sources=edit_sources,
+                         session_count=len(before['shifts']) + (0 if update else 1),
+                         staffed_creation=not update and bool(value.participants) and 'bulk' not in db.info)
+        result["shift_id"] = row.id
+    if reason:
+        result['override_applied'] = bool(blockers)
+        if not blockers:
+            # Legacy clients also use this field as the audit note for a session edit.
+            result['override_notice'] = 'Session edit note only. No person receives an exception.'
     return result
 
 

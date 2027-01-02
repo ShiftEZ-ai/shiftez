@@ -12,6 +12,7 @@ import {dateRange,dateValue,setDateValue,lastIncludedDate} from './date_picker.j
 import {addDays} from './planner_logic.js';
 import {REQUEST_FORM_KINDS,LEAVE_RECORD_KINDS,peopleChoices,options,all} from './form_facts.js';
 import type {Choice} from './dom.js';
+import type {PairedWindows} from './generated.js';
 import type {Row,PersonRow} from './types.js';
 import type {Context} from './forms.js';
 
@@ -19,17 +20,19 @@ export function lookup(ctx:Context,kind:'people',id:string):PersonRow|undefined;
 export function lookup(ctx:Context,kind:string,id:string):Row|undefined;
 export function lookup(ctx:Context,kind:string,id:string):Row|undefined{return all(ctx,kind).find(r=>r.id===id);}
 /** The one leave Type control: the shared picker over the department's active types, required. */
-export function leaveTypePicker(current?:Row){
-  const value=String(current?.leave_type_id||'');
-  const active=():Choice[]=>leaveTypes().map(t=>({value:String(t.id),label:String(t.name),hint:t.counts_as_unavailable===false?'Does not block duties':undefined})),choices=active();
-  if(value&&!choices.some(c=>c.value===value))choices.push({value,label:leaveTypeName(current!)||'Archived leave type'});
-  const type=select('Type',choices,value);
+export function leaveTypePicker(current?:Row,paired?:Partial<PairedWindows>){
+  // A paired quota always requires an explicit, duty-blocking choice, even with only one active type.
+  const value=String(paired?.leave_type_id||current?.leave_type_id||'');
+  const active=():Choice[]=>leaveTypes().filter(t=>!paired||t.active===true&&t.counts_as_unavailable===true).map(t=>({value:String(t.id),label:String(t.name),hint:t.counts_as_unavailable===false?'Does not block duties':undefined})),choices=active();
+  const missing=value&&!choices.some(c=>c.value===value);
+  if(missing&&!paired)choices.push({value,label:leaveTypeName(current!)||'Archived leave type'});
+  const type=select(paired?'Approved request type':'Type',choices,paired&&missing?'':value,true,undefined,!paired);
   // Nothing to choose says why: the types could not be read (with Retry), or there are none yet (#1379).
   const say=(error:unknown):HTMLElement=>{const said=error?readFailed('leave types',error,()=>void get<{leave_types:Row[]}>('/api/leave-types',{fresh:true}).then(r=>{setLeaveTypes(r.leave_types);
-      for(const c of active())if(c.value!==value)type.input.append(el('option',{value:c.value,...(c.hint?{'data-hint':c.hint}:{})},c.label));
+      for(const c of active())if(paired||c.value!==value)type.input.append(el('option',{value:c.value,...(c.hint?{'data-hint':c.hint}:{})},c.label));
       if(active().length)said.remove();else said.replaceWith(say(null));},e=>{if(!sessionChanged(e))said.replaceWith(say(e));}),'leave types')
-    :el('small',{class:'hint'},'No leave types yet. An admin adds them in Configuration › Leave types.');return said;};
-  if(!leaveTypes().length)type.wrap.append(say(leaveTypesUnread()));
+    :el('small',{class:'hint'},paired?'An admin must add a leave type that blocks duties.':'No leave types yet. An admin adds them in Configuration › Leave types.');return said;};
+  if(!leaveTypes().length||paired&&!choices.length)type.wrap.append(say(leaveTypesUnread()));
   return type;
 }
 /** Prefill: the planner opens this for a person and day it already knows. */

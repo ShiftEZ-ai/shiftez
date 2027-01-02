@@ -88,7 +88,8 @@ from .staffing_combinations import CODE as STAFFING_COMBINATION_TARGET
 # 124: allocate separate credits only for opted-in occurrence minima (#6248).
 # 130: reconsider placements rejected by a false weekly hours breach at a midnight change of group (#5398).
 # 127: bind paired duty windows to verified full-window leave (#6248).
-ALGORITHM_VERSION = "bounded-greedy-127"
+# 132: route shortage-only staffing to CP-SAT for an independent minimum before Apply.
+ALGORITHM_VERSION = "bounded-greedy-132"
 # Person-level errors that only the person's own duties decide (overlap, rest, travel, transitions, hours and duty limits).
 OWN_DUTY_CODES = {'TIME_OVERLAP', 'MIN_REST', 'TRAVEL_BUFFER', 'FORBIDDEN_TRANSITION', 'MAX_HOURS', 'MAX_DUTIES',
                   'CONSECUTIVE_DAYS', 'CONSECUTIVE_WEEKENDS', DAY_PAIRING_CODE, *DUTY_RUN_CODES.values()}
@@ -1454,7 +1455,8 @@ def requires_strict_proof(snapshot):
 
 def effective_engine(snapshot, configured):
     """Select the actual engine before freezing compiler and checkpoint identity."""
-    return 'cp_sat' if configured == 'legacy' and requires_strict_proof(snapshot) else configured
+    from .shortage_only import required
+    return 'cp_sat' if configured == 'legacy' and (requires_strict_proof(snapshot) or required(snapshot)) else configured
 
 
 def scheduler_version_stale(snapshot, result):

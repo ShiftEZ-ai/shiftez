@@ -544,6 +544,25 @@ def test_bulk_session_creation_names_nobody_without_destination_authority(h):
     assert state(h, w) == before
 
 
+def test_a_bulk_edit_with_a_note_answers_for_a_lapsed_link_as_the_save_does(h):
+    """The reason names nobody and the session is unchanged, which bulk refuses; the lapsed link is still answered first."""
+    case = supervised(h, grant={})
+    created = fast_shift(h, fast_workspace(h), *DAY, typ=case.typ, people=[
+        seat(case.trainee, participation='trainee', supervisor_person_id=case.supervisor), seat(case.supervisor)])
+    w = h.detail(created['workspace'])['workspace']
+    shift = next(r for r in h.detail(w)['shifts'] if r['id'] == created['shift_id'])
+    edit = edit_command(w, shift, inputs(shift))
+    item = {'item_kind': 'shift.update', 'target_id': w['id'], 'expected_revision': w['revision'], 'payload': edit['payload']}
+    kept = h.command('coordinator', 'bulk.apply', {'items': [item], 'reason': REASON}, status=409)['error']
+    assert kept['code'] == 'EDIT_INVALID' and 'one person' in kept['message']
+    set_local_dates(h, case.supervisor, ends_on=date(2026, 10, 1))
+    before = state(h, w)
+    saved = post(h, edit, status=409)['error']
+    bulk = h.command('coordinator', 'bulk.apply', {'items': [item], 'reason': REASON}, status=409)['error']
+    assert saved['code'] == bulk['code'] == 'SUPERVISOR_UNAVAILABLE' and saved['message'] == bulk['message']
+    assert state(h, w) == before
+
+
 def add_shared_link(h, shift_id, trainee, shared, span=DAY):
     """A shared supervisor seated and linked as saved state (sharing was on when it was named)."""
     with transaction(h.app.state.engine, write=True) as db:

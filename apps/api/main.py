@@ -3318,9 +3318,18 @@ def create_app(settings: Settings | None = None, engine=None):
                 order = {"broken": 0, "warning": 1, "unchecked": 2, "passes": 3, "replaced": 4}
                 return sorted(rows, key=lambda r: (order[r["status"]], r["name"]))
 
-            people = [{"person_id": p["person_id"], "rules": rules_for(p["person_id"], aware(p["start"]), aware(p["end"]))}
+            from .services.planning import existing_reason_options
+            from .services.planning_groups import reason_editors_scope
+            options = set()
+            if fresh and workspace.status == "draft" and actor.permits("coordinator"):
+                options = set(existing_reason_options(data, shift, validation))
+                if options:
+                    options &= reason_editors_scope(db, actor, workspace, data, shift)
+            people = [{"person_id": p["person_id"], "rules": rules_for(p["person_id"], aware(p["start"]), aware(p["end"])),
+                       "override_allowed": p["person_id"] in options and not p.get("override_reason")}
                       for p in shift["participants"]]
             return {"fresh": fresh, "checked": bool(validation), "people": people, "active_rules": len({p["id"] for p in policies}),
+                    **({"source_fingerprint": current} if options else {}),
                     "rules_note": data.get("_rules_note")}
 
     @app.get("/api/workspaces/{workspace_id}/archive-effect")

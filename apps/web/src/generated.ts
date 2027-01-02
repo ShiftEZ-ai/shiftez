@@ -981,6 +981,7 @@ export type BlockQuota = {
   "window_alignment"?: "rolling" | "fixed" | "calendar_week" | "calendar_month" | "date_set_occurrence";
   "date_set_id"?: string | null;
   "independent_minimum"?: boolean;
+  "paired_windows"?: PairedWindows | null;
   "window_anchor_on"?: string | null;
   "prorate_partial_windows"?: boolean;
   "prorate_department_days"?: boolean;
@@ -4869,6 +4870,11 @@ export type OwnAbsenceReportSummary = {
   "absence_category"?: "sick" | "leave" | "emergency" | "other" | null;
   "note"?: string | null;
   "created_at": string;
+};
+
+export type PairedWindows = {
+  "date_set_id": string;
+  "leave_type_id": string;
 };
 
 export type ParticipantInput = {

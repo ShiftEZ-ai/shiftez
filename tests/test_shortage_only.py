@@ -127,7 +127,10 @@ def test_worker_routes_legacy_to_proof_and_applies_whole_solution(staffing_case)
 @pytest.mark.parametrize('changes', [
     {'severity': 'advisory'}, {'exception_allowed': True},
     {'rule': quota(metric='scheduled_hours')}, {'rule': quota(comparison='minimum', maximum_amount=None)},
-    {'rule': quota(target_amount=3)}, {'rule': quota(shortage_only='true')}])
+    {'rule': quota(target_amount=3)}, {'rule': quota(shortage_only='true')},
+    {'rule': quota(maximum_amount=2, paired_windows={
+        'date_set_id': '00000000-0000-0000-0000-000000000001',
+        'leave_type_id': '00000000-0000-0000-0000-000000000002'})}])
 def test_opt_in_needs_mandatory_duty_bounds(changes):
     with pytest.raises(ValidationError):
         PolicyDefinition.model_validate({'rule': quota(), **changes})

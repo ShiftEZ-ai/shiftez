@@ -5249,6 +5249,17 @@
             "title": "Independent Minimum",
             "type": "boolean"
           },
+          "paired_windows": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/PairedWindows"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
           "window_anchor_on": {
             "anyOf": [
               {
@@ -7158,6 +7169,28 @@
           "minimum"
         ],
         "title": "MinimumCover",
+        "type": "object"
+      },
+      "PairedWindows": {
+        "additionalProperties": false,
+        "description": "The two occurrences in this block and the request type that designates the one off.",
+        "properties": {
+          "date_set_id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Date Set Id",
+            "type": "string"
+          },
+          "leave_type_id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Leave Type Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "date_set_id",
+          "leave_type_id"
+        ],
+        "title": "PairedWindows",
         "type": "object"
       },
       "PersonAmount": {
@@ -23858,6 +23891,17 @@
             "title": "Independent Minimum",
             "type": "boolean"
           },
+          "paired_windows": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/PairedWindows"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
           "window_anchor_on": {
             "anyOf": [
               {
@@ -25513,6 +25557,28 @@
           "minimum"
         ],
         "title": "MinimumCover",
+        "type": "object"
+      },
+      "PairedWindows": {
+        "additionalProperties": false,
+        "description": "The two occurrences in this block and the request type that designates the one off.",
+        "properties": {
+          "date_set_id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Date Set Id",
+            "type": "string"
+          },
+          "leave_type_id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Leave Type Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "date_set_id",
+          "leave_type_id"
+        ],
+        "title": "PairedWindows",
         "type": "object"
       },
       "PersonAmount": {

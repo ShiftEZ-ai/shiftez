@@ -62,6 +62,8 @@ def _load_integration_dependencies():
     _load_late_modules()
     from tests import shared_statements
     shared_statements.use()
+    from tests import shared_fields
+    shared_fields.use()
     _INTEGRATION_LOADED = True
 
 

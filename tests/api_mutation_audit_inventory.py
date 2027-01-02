@@ -96,7 +96,7 @@ _NON_BUSINESS = (
            "/api/policies/{policy_id}/relax", "/api/policies/{policy_id}/promote-adjustment",
            "/api/tags/{tag_id}/preview", "/api/series/preview", "/api/organisation/policy-blueprints/{blueprint_id}/preview-adopt",
            "/api/system/monitor-events", "/api/commands/preview", "/api/account-onboarding/preview",
-           "/api/bulk/resolve", "/api/bulk/leave-file", "/api/bulk/leave-file/check", "/api/bulk/leave-file/changes",
+           "/api/bulk/resolve", "/api/bulk/request-file", "/api/bulk/leave-file", "/api/bulk/leave-file/check", "/api/bulk/leave-file/changes",
            "/api/conditions/resolve-operand", "/api/conditions/resolve-operands",
            "/api/conditions/parse-date", "/api/bulk/rows", "/mcp"),
     *_keys("GET", "/api/events"),

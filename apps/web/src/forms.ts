@@ -16,6 +16,7 @@ import {overlapChoice} from './schedule_data.js';
 import {archivedHolds,restoreRefused} from './rota_lifecycle.js';
 import {operatingCalendarFields,resourceRequirementsBuilder} from './resource_forms.js';
 import {configurationImpact,notifyPublishedImpact,type Impacts} from './configuration_impact.js';
+import {compensationFields} from './mandatory_compensation.js';
 import {pendingDutyStaffing} from './duty_staffing.js';
 import {renderPager} from './table_view.js';
 import {warningLines} from './findings.js';
@@ -34,6 +35,7 @@ import type {ParticipantInput,RotaCoverageGap,CustomField,TypeDefinition,Require
 import {CONTACT_KINDS,CONTACT_VISIBILITY,contactAutocomplete,legacyContactLabel,type ContactTypeLabelSource} from './contacts.js';
 import {SPREAD_GAP_LIMITS,TAG_LIMITS,DEPARTMENT_MEMBER_ROLES,ROLE_LABELS,CONDITION_FIELD_DEFINITIONS,MAX_SCORE_INPUT,USUAL_ASSIGNEES_FIXED_DEFAULT,WEEKDAY_SHORT_LABELS,RULE_HELP as GEN_RULE_HELP,STAFFING_COMBINATION_KIND,LINE_KINDS,PER_PERSON_KINDS,LINE_SETTINGS,ANY_LINE_SETTINGS} from './generated.js';
 import {WEEKEND_START_DEFAULT,WEEKEND_DAYS_DEFAULT,DUTY_RUN_MAX_DAYS,DUTY_RUN_MAX_REST_HOURS} from './generated.js';
+import {TRAINING_YEAR_LIMITS,type TrainingYearPeriod} from './generated.js';
 import {BULK_COLLECTIONS} from './generated_tables.js';
 import type {Conditions,PersonAmount,LineSettings,RuleLine} from './generated.js';
 import {tagChoices,tagLabel} from './tags.js';
@@ -50,7 +52,7 @@ import {issueList,findingIssue} from './issue_marker.js';
 import {leadContext,leadFailureText,leadState,leadNeed,type LeadState} from './planner_teams.js';
 import {menu,opens} from './dom.js';  // the shared menu (UX › controls S2b)
 import {panelSearch} from './dom.js';
-import {programmePeople,REQUEST_FORM_KINDS,staffNeeded,allowsException,neverExcepted,safetyRule,quotaNumberLabel,quotaLimits,LEAVE_RECORD_KINDS,sessionsHeld,colourSwatches,peopleChoices,options,locationOptions,activeOn,all,storedOrder,displayOrder,ruleConditionFields,lineHasNumber,lineSetting,MODE_LABELS,settingOptions,spread,settingLabel,lineWho,lineLabel,lineField,part,RULE_TOPICS,RULE_KINDS,type ChoiceRow} from './form_facts.js';
+import {occurrencePeriod,occurrenceSet,participationPicker,programmePeople,REQUEST_FORM_KINDS,staffNeeded,allowsException,neverExcepted,safetyRule,quotaNumberLabel,quotaLimits,LEAVE_RECORD_KINDS,sessionsHeld,colourSwatches,peopleChoices,options,locationOptions,activeOn,all,storedOrder,displayOrder,ruleConditionFields,lineHasNumber,lineSetting,MODE_LABELS,settingOptions,spread,settingLabel,lineWho,lineLabel,lineField,part,RULE_TOPICS,RULE_KINDS,type ChoiceRow} from './form_facts.js';
 import {lookup} from './leave_forms.js';
 export {leaveTypePicker,availabilityEditForm,availabilityForm,availabilityFields,overlappingPublishedDuties,calendarWindows} from './leave_forms.js';
 export {programmePeople,REQUEST_FORM_KINDS,SETTING_LABELS,placesOf,staffNeeded,allowsException,neverExcepted,safetyRule,catalogueEntryOf,quotaNumberLabel,quotaLimits,LEAVE_RECORD_KINDS,unrestrictedEdits,sessionsHeld,colourSwatches,peopleChoices,activeOn,storedOrder,displayOrder,ruleConditionFields,lineHasNumber,lineSetting,MODE_LABELS,settingOptions,settingLabel,isOrder,lineWho,lineLabel,RULE_NUMBER_FIELD,lineField,ruleTopic,RULE_TOPICS,RULE_KINDS} from './form_facts.js';  // the one search box in a panel (UX › controls S10)
@@ -280,6 +282,26 @@ export function rotationBlocks(ctx:Context,initial:RotationBlock[]=[]){
     read:()=>rows.map(r=>r.read())};
 }
 
+/** Each year has its own dates. Advancing or repeating a year leaves the enrolment intact. */
+function trainingYears(initial:TrainingYearPeriod[],start:HTMLInputElement,end:HTMLInputElement){
+  const wrap=el('div',{class:'span-2 form-grid'}),rows=new Map<HTMLElement,()=>TrainingYearPeriod>();
+  const more=button('Add training year',()=>add(),'ghost small');
+  const changed=()=>{more.disabled=rows.size>=TRAINING_YEAR_LIMITS.max_periods;wrap.dispatchEvent(new Event('change',{bubbles:true}));};
+  function add(period?:TrainingYearPeriod){
+    const year=field('Training year','number',period?.year??'',{required:true,min:1,max:TRAINING_YEAR_LIMITS.max_year,step:1});
+    const from=field('Year starts','date',period?.starts_on??(rows.size?'':dateValue(start)),{required:true});
+    const until=field('Year ends (included)','date',period?.ends_on??(rows.size?'':dateValue(end)),{required:true});
+    lastDayIncluded(until.input);
+    const node=el('div',{class:'span-2 training-period'},year.wrap,dateRange('Training dates',from,until),
+      button('Remove year',()=>{rows.delete(node);node.remove();changed();more.focus();},'ghost small'));
+    rows.set(node,()=>({year:Number(year.input.value),starts_on:dateValue(from.input),ends_on:dateValue(until.input)}));
+    wrap.insertBefore(node,more);changed();
+    if(!period)year.input.focus();
+  }
+  wrap.append(more);initial.forEach(add);
+  return {wrap,read:()=>Array.from(rows.values(),read=>read())};
+}
+
 /** `preset`: values a new record starts from (a recurring session made from an empty slot of the week grid, or from a
  *  breach's fix); its dates and Active also change an edited record (a recurring session extended or switched on).
  *  `then`: what saving leads to next (said on the form), run after the save. */
@@ -374,15 +396,19 @@ export function catalogueForm(ctx:Context,kind:string,row?:Row,preset?:Record<st
       value=()=>({person_id:person.get(),mentor_id:mentor.input.value,programme_id:programme.input.value||null,starts_on:dateValue(start.input),ends_on:dateValue(end.input)||null,
         assignment_type_ids:types.values(),service_ids:clinics.values(),strength:strength.input.value});
     }else if(kind==='programme_memberships'){
-      const person=personField(row?.person_id||preset?.person_id||''),programme=select('Programme',options(all(ctx,'programmes')),row?.programme_id||preset?.programme_id||'');
+      // A trainee without a rank may be named only by the scoped membership.
+      const people=all(ctx,'people');
+      const choices=row?.person_name&&!people.some(p=>p.id===row.person_id)?[...people,...programmePeople([row],people)]:people;
+      const person=personField(row?.person_id||preset?.person_id||'',choices),programme=select('Programme',options(all(ctx,'programmes')),row?.programme_id||preset?.programme_id||'');
       attachEmptySetup(ctx,programme,'programmes','',false);
       // An external rotator: a trainee of another programme placed here, managed by this department's programme lead.
       const external=check('External rotator',row?.external===true,'A trainee from another programme, placed here for these dates.');
       const home=field('Home programme','text',row?.home_programme||'',{maxlength:160,placeholder:'e.g. Visiting clinical programme'});
       const syncExternal=()=>{home.wrap.hidden=!external.input.checked;};external.input.addEventListener('change',syncExternal);syncExternal();
-      programme.wrap.classList.add('span-2');end.input.required=true;form.append(person.wrap,programme.wrap,dates,external.wrap,home.wrap);
+      const years=trainingYears(row?.training_years||[],start.input,end.input);
+      programme.wrap.classList.add('span-2');end.input.required=true;form.append(person.wrap,programme.wrap,dates,years.wrap,external.wrap,home.wrap);
       value=()=>({person_id:person.get(),programme_id:programme.input.value,starts_on:dateValue(start.input),ends_on:dateValue(end.input),
-        external:external.input.checked,home_programme:external.input.checked?home.input.value:''});
+        training_years:years.read(),external:external.input.checked,home_programme:external.input.checked?home.input.value:''});
     }else if(kind==='rotations'){
       const trainees=programmePeople(all(ctx,'programme_memberships'),all(ctx,'people'));
       const person=personField(row?.person_id||'',trainees),cohort=select('Cohort',options(all(ctx,'cohorts')),row?.cohort_id||'');
@@ -562,6 +588,7 @@ export function catalogueForm(ctx:Context,kind:string,row?:Row,preset?:Record<st
         attachHelp(unfilled.wrap.querySelector('label'),helpButton('About If nobody volunteers','Leave it open: the place stays open and never blocks submitting or publishing. Treat as a cover gap: it blocks them like any other gap.','field-help'));
         unfilled.wrap.append(el('small',{class:'hint'},'Minimum-cover rules still apply either way.'));
         const extraCoverPart=part('Extra cover','Auto-schedule fills these sessions only with people allowed overtime on this duty, and marks them overtime. It gives nobody permission to work overtime; overtime offers and caps still decide who may.',extraCover.wrap,unfilled.wrap);
+        const compensation=compensationFields(ctx,d.mandatory_compensation,()=>purpose.input.value==='staffed'&&!extraCover.input.checked);
         const sessionUnits=field('Session units per duty','number',d.session_units??1,{step:'any',min:0,max:100,required:true});
         const workload=field('Workload credits per scheduled hour','number',d.workload_credit_per_hour??1,{step:'any',min:0,max:10,required:true});
         const training=field('Educational credits per scheduled hour','number',d.training_credit_per_hour??0,{step:'any',min:0,max:10,required:true});
@@ -595,18 +622,18 @@ export function catalogueForm(ctx:Context,kind:string,row?:Row,preset?:Record<st
         requirements.wrap.dataset.step='Staffing';
         supervisionPart.dataset.step='Roles & counting';
         reason.wrap.dataset.step='Impact check';
-        form.append(part('Participation and time','All supported purposes reserve the participant’s time. There is no unchecked overlap exemption.',preview,purpose.wrap,shortCode.wrap,maximumDuration.wrap,defaultStart.wrap,defaultEnd.wrap,colour.wrap,allowedCategories.wrap,allowedLocations.wrap,shared.wrap,sharedReason.wrap),requirements.wrap,extraCoverPart,resources.wrap,supervisionPart,leadPart,part('Counting','Session units count once for the complete assignment. Configure a separate duty type and unit value for shorter duties.',sessionUnits.wrap,workload.wrap,training.wrap),custom.wrap);
+        form.append(part('Participation and time','All supported purposes reserve the participant’s time. There is no unchecked overlap exemption.',preview,purpose.wrap,shortCode.wrap,maximumDuration.wrap,defaultStart.wrap,defaultEnd.wrap,colour.wrap,allowedCategories.wrap,allowedLocations.wrap,shared.wrap,sharedReason.wrap),requirements.wrap,extraCoverPart,resources.wrap,supervisionPart,leadPart,part('Counting','Session units count once for the complete assignment. Configure a separate duty type and unit value for shorter duties.',sessionUnits.wrap,workload.wrap,training.wrap),...(compensation?[compensation.wrap]:[]),custom.wrap);
         function sync(){const protectedTime=purpose.input.value==='protected';if(missingService)missingService.hidden=purpose.input.value!=='staffed';requirements.wrap.hidden=protectedTime;supervisionPart.hidden=protectedTime;for(const root of [requirements.wrap,supervisionPart])root.querySelectorAll<HTMLInputElement|HTMLSelectElement>('input,select').forEach(control=>control.disabled=protectedTime);sharedReason.input.disabled=!shared.input.checked;sharedReason.input.required=shared.input.checked;supervisorCap.input.disabled=protectedTime||!supervise.input.checked;supervisorCap.input.required=!protectedTime&&supervise.input.checked;ratio.input.disabled=protectedTime||!supervise.input.checked;
           traineeCategories.wrap.hidden=pairing.wrap.hidden=protectedTime||!supervise.input.checked;
           leadPart.hidden=protectedTime;extraCoverPart.hidden=protectedTime;unfilled.wrap.hidden=!extraCover.input.checked;unfilled.input.disabled=protectedTime||!extraCover.input.checked;const lead=!protectedTime&&needsLead.input.checked,range=leadCount.input.value==='range';
           leadCount.input.disabled=!lead;leadMin.wrap.hidden=leadMax.wrap.hidden=!range;leadMin.input.disabled=leadMax.input.disabled=!lead||!range;
-          leadWhoWrap.hidden=!lead;}
+          leadWhoWrap.hidden=!lead;compensation?.sync?.();}
         purpose.input.addEventListener('change',sync);shared.input.addEventListener('change',sync);supervise.input.addEventListener('change',sync);needsLead.input.addEventListener('change',sync);extraCover.input.addEventListener('change',sync);leadCount.input.addEventListener('change',sync);sync();
         const readLead=()=>!needsLead.input.checked||purpose.input.value==='protected'?null:{...(leadCount.input.value==='one'?{minimum:1,maximum:1}
           :{minimum:Number(leadMin.input.value||0),maximum:leadMax.input.value===''?null:Number(leadMax.input.value)}),capability_ids:[],category_ids:[],conditions:leadWho.read(),
           // A former per-type lead cap now lives in the Workload limit rule; it is kept as stored, never edited here.
           most_turns:d.lead?.most_turns??null,most_turns_per:d.lead?.most_turns_per||'month'};
-        value=()=>({name:name.input.value,short_code:shortCode.input.value,description:description.input.value,starts_on:dateValue(start.input),ends_on:dateValue(end.input)||null,active:active.input.checked,definition:{schema_version:1,purpose:purpose.input.value,extra_cover:purpose.input.value!=='protected'&&extraCover.input.checked,extra_cover_unfilled:unfilled.input.value as 'open'|'gap',colour:colour.input.value,maximum_duration_minutes:Number(maximumDuration.input.value),default_timing:defaultStart.input.value||defaultEnd.input.value?{start_time:defaultStart.input.value,end_time:defaultEnd.input.value}:null,allowed_category_ids:allowedCategories.values(),allowed_location_type_ids:allowedLocations.values(),allow_shared_services:shared.input.checked,shared_duty_reason:shared.input.checked?sharedReason.input.value:'',requirements:purpose.input.value==='protected'?[]:requirements.read(),supervision:supervise.input.checked&&purpose.input.value!=='protected'?{trainee_category_ids:traineeCategories.values(),capability_id:supervisorCap.input.value,trainees_per_supervisor:ratio.input.value===''?null:Number(ratio.input.value),require_pairing:pairing.input.checked}:null,lead:readLead(),session_units:Number(sessionUnits.input.value),session_unit_basis:'fixed',workload_credit_per_hour:Number(workload.input.value),training_credit_per_hour:Number(training.input.value),resources:resources.read(),fields:custom.read()}});
+        value=()=>({name:name.input.value,short_code:shortCode.input.value,description:description.input.value,starts_on:dateValue(start.input),ends_on:dateValue(end.input)||null,active:active.input.checked,definition:{schema_version:1,purpose:purpose.input.value,extra_cover:purpose.input.value!=='protected'&&extraCover.input.checked,extra_cover_unfilled:unfilled.input.value as 'open'|'gap',colour:colour.input.value,maximum_duration_minutes:Number(maximumDuration.input.value),default_timing:defaultStart.input.value||defaultEnd.input.value?{start_time:defaultStart.input.value,end_time:defaultEnd.input.value}:null,allowed_category_ids:allowedCategories.values(),allowed_location_type_ids:allowedLocations.values(),allow_shared_services:shared.input.checked,shared_duty_reason:shared.input.checked?sharedReason.input.value:'',requirements:purpose.input.value==='protected'?[]:requirements.read(),supervision:supervise.input.checked&&purpose.input.value!=='protected'?{trainee_category_ids:traineeCategories.values(),capability_id:supervisorCap.input.value,trainees_per_supervisor:ratio.input.value===''?null:Number(ratio.input.value),require_pairing:pairing.input.checked}:null,lead:readLead(),...compensation?.read?.(),session_units:Number(sessionUnits.input.value),session_unit_basis:'fixed',workload_credit_per_hour:Number(workload.input.value),training_credit_per_hour:Number(training.input.value),resources:resources.read(),fields:custom.read()}});
       }
       if(kind==='recurring_series'){
         const d=row?.definition||preset?.definition||{},seriesZone=row?.definition?.timezone||ctx.me.organisation.timezone,types=all(ctx,'assignment_types');
@@ -634,6 +661,12 @@ export function catalogueForm(ctx:Context,kind:string,row?:Row,preset?:Record<st
         for(const w of [services.wrap,assignees.wrap])w.classList.add('span-2');
         // The one shared date list (date_picker.ts): calendar, chips, copy and paste.
         const excluded=dateList('Excluded dates',d.excluded_dates||[],{hint:'The template skips these dates. Duties already on a rota stay there.'});
+        const sets=options(all(ctx,'date_sets').filter(r=>r.active!==false||d.excluded_date_set_ids?.includes(r.id)||d.suspend_default_date_set_ids?.includes(r.id)));
+        const skip=multi('Skip sessions on date sets',sets,d.excluded_date_set_ids||[],'No date sets');
+        const release=multi('Release usual assignees on date sets',sets,d.suspend_default_date_set_ids||[],'No date sets');
+        attachHelp(release.wrap.querySelector('legend,.pick-label'),helpButton('About releasing usual assignees','Sessions stay open for qualified substitutes. Skipping a session takes priority.','field-help'));
+        const missingSets=missingSetup(ctx,'date_sets');if(missingSets)skip.wrap.append(missingSets);
+        release.wrap.hidden=!sets.length;
         // Times come from the duty type until someone types their own (an edit keeps its saved times).
         const timing=()=>lookup(ctx,'assignment_types',typ.input.value)?.definition?.default_timing as {start_time:string;end_time:string}|undefined;
         let ownTimes=!!row;
@@ -677,7 +710,7 @@ export function catalogueForm(ctx:Context,kind:string,row?:Row,preset?:Record<st
           el('div',{class:'week-hours span-2'},...dayRows.map(r=>el('div',{class:'day-row'},r.chosen.wrap,el('div',{},r.begin.wrap,el('span',{class:'hint','aria-hidden':'true'},'to'),r.finish.wrap)))));
         dates.append(el('small',{class:'hint span-2'},'Up to one year per version; leave the last day empty for no end date.'));
         fixed.wrap.classList.add('span-2');closes?.classList.add('span-2');
-        form.append(typ.wrap,location.wrap,services.wrap,name.wrap,dates,hours,assignees.wrap,fixed.wrap,...(closes?[closes]:[]),excluded.wrap,anchor.wrap,interval.wrap,occurrence.wrap,attrBox,active.wrap,description.wrap);
+        form.append(typ.wrap,location.wrap,services.wrap,name.wrap,dates,hours,assignees.wrap,fixed.wrap,...(closes?[closes]:[]),excluded.wrap,skip.wrap,release.wrap,anchor.wrap,interval.wrap,occurrence.wrap,attrBox,active.wrap,description.wrap);
         // Double bookings, checked live by the server's one overlap evaluator (no rule engine here).
         const days=()=>dayRows.filter(r=>r.chosen.input.checked).map(r=>({weekday:r.i,start_time:r.begin.input.value,end_time:r.finish.input.value}));
         const exclude=(day:string)=>{excluded.set([...excluded.values(),day]);
@@ -689,7 +722,7 @@ export function catalogueForm(ctx:Context,kind:string,row?:Row,preset?:Record<st
         const clock=seriesClockEditor(form,seriesZone,days,d.time_overrides||{},row?.id,exclude,proposal);
         clashes=liveClashCheck(form,proposal,exclude,clock.draw);
         clashes.box.append(clock.box);form.append(clashes.box);
-        value=()=>({name:name.input.value,description:description.input.value,active:active.input.checked,starts_on:dateValue(start.input),ends_on:dateValue(end.input)||null,assignment_type_id:typ.input.value,location_id:location.input.value,definition:{schema_version:1,timezone:seriesZone,anchor:dateValue(anchor.input),interval_weeks:Number(interval.input.value),month_occurrence:occurrence.input.value?Number(occurrence.input.value):null,excluded_dates:excluded.values(),service_ids:services.values(),default_person_ids:assignees.values(),
+        value=()=>({name:name.input.value,description:description.input.value,active:active.input.checked,starts_on:dateValue(start.input),ends_on:dateValue(end.input)||null,assignment_type_id:typ.input.value,location_id:location.input.value,definition:{schema_version:1,timezone:seriesZone,anchor:dateValue(anchor.input),interval_weeks:Number(interval.input.value),month_occurrence:occurrence.input.value?Number(occurrence.input.value):null,excluded_dates:excluded.values(),excluded_date_set_ids:skip.values(),suspend_default_date_set_ids:release.values(),service_ids:services.values(),default_person_ids:assignees.values(),
           // Always sent: what the form shows is what is saved (the server's default for a new series is Keep).
           usual_assignees_fixed:fixed.input.checked,
           ...('close_when_all_usual_unavailable' in d?{close_when_all_usual_unavailable:!!d.close_when_all_usual_unavailable}:{}),
@@ -1272,12 +1305,13 @@ export function shiftForm(ctx:Context,data:WorkspaceData,shift?:Row,like?:{shift
       const own=prior&&shift?{person:String(prior.person_id),times:{start:String(prior.start),end:String(prior.end),segments:((prior.segments||[]) as Row[]).map(x=>({start:String(x.start),end:String(x.end)}))},was:{start:String(shift.start),end:String(shift.end)}}:null;
       const saved=(id:string|undefined)=>prior?.id&&id?{value:id,label:fullNameOf(lookup(ctx,'people',id))}:undefined;
       const person=people.picker('Participant',{value:prior?.person_id||'',saved:saved(prior?.person_id)});
-      const participation=select('Participation role',[{value:'staff',label:'Staff member'},{value:'trainee',label:'Trainee'},{value:'supervisor',label:'Supervisor · verified capability required'}],prior?.participation||'staff');
+      const participation=participationPicker(prior?.participation||'staff',true);
       const overtime=check('Overtime',prior?prior.overtime||false:Boolean(lookup(ctx,'assignment_types',typ.input.value)?.definition?.extra_cover)),fixed=check('Keep assigned',prior?.fixed||false);
       // Two ideas named side by side (SR-15): Keep assigned holds this person; Lock (on the session) holds all of it.
       fixed.wrap.dataset.tip='Auto-schedule keeps this person here. Lock the session to keep everyone.';
       const supervisor=people.picker('Named supervisor',{value:prior?.supervisor_person_id||'',
-        saved:saved(prior?.supervisor_person_id),savedActive:()=>person.input.value===prior?.person_id,required:false});
+        saved:saved(prior?.supervisor_person_id),savedActive:()=>person.input.value===prior?.person_id,required:false,
+        deferUntilShown:ordinary()});
       const leadInput=el('input',{type:'checkbox',name:leadGroup,checked:Boolean(prior?.team_lead)}) as HTMLInputElement,leadWhy=el('span',{class:'hint'});
       const lead={wrap:el('label',{class:'checkbox'},leadInput,el('span',{class:'check-text'},el('span',{},'Team lead'),leadWhy)),input:leadInput};
       const syncLead=()=>{
@@ -1295,7 +1329,7 @@ export function shiftForm(ctx:Context,data:WorkspaceData,shift?:Row,like?:{shift
       const syncRow=()=>{
         const who=person.input.value?person.input.selectedOptions[0]?.textContent||'':'this participant';
         overtime.input.setAttribute('aria-label',`Overtime — ${who}`);fixed.input.setAttribute('aria-label',`Keep assigned — ${who}`);
-        supervisor.wrap.hidden=participation.input.value!=='trainee'&&!supervisor.input.value;
+        supervisor.setHidden(participation.input.value!=='trainee'&&!supervisor.input.value);
       };
       // Another person never takes over what was decided for the one before: role, overtime and Keep assigned start anew
       // (on extra cover the overtime stays with the place), and choosing the first person again brings theirs back.
@@ -2310,8 +2344,10 @@ export async function policyForm(ctx:Context,rotationTypeId='',scope:RuleScope={
         const limits=quotaLimits(given);
         const blockStart=field('From','date',given.starts_on||dateValue(start.input),{required:true}),blockEnd=field('Until (included)','date',given.ends_on||'',{required:true});lastDayIncluded(blockEnd.input);
         // One rule covers every week or month of the dates: no per-week copies.
-        const repeat=select('Repeat',[{value:'once',label:'Once — the whole period'},{value:'calendar_week',label:'Each week'},{value:'calendar_month',label:'Each month'},{value:'fixed',label:'Every block of N days'},{value:'rolling',label:'Every rolling window of N days'}],
+        const repeat=select('Repeat',[{value:'once',label:'Once — the whole period'},{value:'calendar_week',label:'Each week'},{value:'calendar_month',label:'Each month'},occurrencePeriod,{value:'fixed',label:'Every block of N days'},{value:'rolling',label:'Every rolling window of N days'}],
           given.window_days?given.window_alignment:!given.window_alignment||given.window_alignment==='rolling'?'once':given.window_alignment);
+        const dateSet=occurrenceSet(all(ctx,'date_sets'),given.date_set_id,given.independent_minimum);
+        attachEmptySetup(ctx,dateSet,'date_sets','',false);
         repeat.input.dataset.reviewDisabled='true';  // Prorating fixes the saved period to Once.
         const inBlocks=()=>repeat.input.value==='fixed'||repeat.input.value==='rolling';
         const windowDays=field('Days in each block','number',given.window_days||28,{min:1,max:366,required:true});
@@ -2319,6 +2355,7 @@ export async function policyForm(ctx:Context,rotationTypeId='',scope:RuleScope={
         const referenceDays=field('Target is for this many days','number',given.reference_days||28,{required:true,min:1,max:366});
         const workloadMode=select('Workload mode',[{value:'',label:'Standard (limits or target)'},{value:'exact',label:'Exact regular workload'}],given.workload_mode||'',false);
         const prorationBounds=select('Adjust bounds for partial periods',[{value:'',label:'Default (minimums and targets scale up; maximums fixed)'},{value:'none',label:'Neither bound (keep whole)'},{value:'minimum',label:'Minimum only'},{value:'maximum',label:'Maximum only'},{value:'both',label:'Both minimum and maximum'}],given.proration_bounds||'',false);
+        const relief=select('Regular workload exemption dates',options(all(ctx,'date_sets')),given.relief_date_set_id||'',false,'None');
         const prorationBasis=select('Days counted for partial periods',[{value:'',label:'Default (department days)'},{value:'department_days',label:'Department days'},{value:'rotation_weekdays',label:'Rotation weekdays'},{value:'countable_session_days',label:'Countable session days'},{value:'eligible_duty_days',label:'Eligible duty days'}],given.proration_basis||'',false);
         const prorationWeekdays=multi('Working days for partial periods',weekdayOptions(),(given.proration_weekdays||[]).map(String),'Every working day');
         prorationWeekdays.wrap.classList.add('span-2');
@@ -2332,9 +2369,12 @@ export async function policyForm(ctx:Context,rotationTypeId='',scope:RuleScope={
           workloadMode.wrap.hidden=prorationBounds.wrap.hidden=hideExplicit;
           workloadMode.input.disabled=prorationBounds.input.disabled=hideExplicit;
           if(hideExplicit){workloadMode.input.value='';prorationBounds.input.value='';}
+          relief.wrap.hidden=relief.input.disabled=workloadMode.input.value!=='exact'||prorationBounds.input.value!=='both';
           referenceDays.wrap.hidden=!prorate.input.checked;referenceDays.input.disabled=!prorate.input.checked;
           const showRounding=prorate.input.checked||Boolean(prorationBounds.input.value)||Boolean(prorationBasis.input.value);
           rounding.wrap.hidden=!showRounding;rounding.input.disabled=!showRounding;
+          dateSet.sync(repeat.input.value,['minimum','range'].includes(limits.read().comparison));
+          dateSet.input.disabled=dateSet.wrap.hidden;
           windowDays.wrap.hidden=!inBlocks();windowDays.input.disabled=!inBlocks();
           for(const field of [weekendStart,weekendDays])field.wrap.hidden=field.input.disabled=metric.input.value!=='weekends';
           // A target alone is advisory; once a limit is set again the classification goes back to what it was.
@@ -2345,7 +2385,7 @@ export async function policyForm(ctx:Context,rotationTypeId='',scope:RuleScope={
         syncQuota();
         for(const w of [types.wrap,participation.wrap])w.classList.add('span-2');
         config.append(limits.wrap,metric.wrap,weekendStart.wrap,weekendDays.wrap,overtime.wrap,types.wrap,participation.wrap,
-          el('fieldset',{class:'span-2 form-grid quota-period'},el('legend',{},'Period'),dateRange('Dates',blockStart,blockEnd),repeat.wrap,windowDays.wrap,prorate.wrap,referenceDays.wrap,workloadMode.wrap,prorationBounds.wrap,prorationBasis.wrap,prorationWeekdays.wrap,rounding.wrap,
+          el('fieldset',{class:'span-2 form-grid quota-period'},el('legend',{},'Period'),dateRange('Dates',blockStart,blockEnd),repeat.wrap,dateSet.wrap,dateSet.independent.wrap,windowDays.wrap,prorate.wrap,referenceDays.wrap,workloadMode.wrap,prorationBounds.wrap,relief.wrap,prorationBasis.wrap,prorationWeekdays.wrap,rounding.wrap,
             el('p',{class:'hint span-2'},'Weeks start on the department’s first day of the week. Duties count on the day they start.')));
         readRule=()=>{
           const basisVal=prorationBasis.input.value;
@@ -2353,10 +2393,12 @@ export async function policyForm(ctx:Context,rotationTypeId='',scope:RuleScope={
           // What other duties change about the number is set on the Rules page; this form keeps it.
           return {kind:value,...Object.fromEntries(Object.entries(given).filter(([key])=>key.startsWith('adjust_'))),...limits.read(),
             ...(basisVal?{proration_basis:basisVal}:{}),
+            ...(!relief.input.disabled&&relief.input.value?{relief_date_set_id:relief.input.value}:{}),
             ...(basisDays.length?{proration_weekdays:basisDays}:{}),
             ...(workloadMode.input.value?{workload_mode:workloadMode.input.value}:{}),
             ...(prorationBounds.input.value?{proration_bounds:prorationBounds.input.value}:{}),
             prorate_department_days:prorate.input.checked,reference_days:Number(referenceDays.input.value),rounding:rounding.input.value,
+            ...dateSet.read(),
             window_days:inBlocks()?Number(windowDays.input.value):null,window_alignment:repeat.input.value==='once'?'rolling':repeat.input.value,
             starts_on:dateValue(blockStart.input),ends_on:dateValue(blockEnd.input),metric:metric.input.value,overtime:overtime.input.value,assignment_type_ids:types.values(),participation:participation.values(),
             ...(metric.input.value==='weekends'?{weekend_start:Number(weekendStart.input.value),weekend_days:Number(weekendDays.input.value)}:{})};

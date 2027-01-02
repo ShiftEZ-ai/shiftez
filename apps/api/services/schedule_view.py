@@ -33,6 +33,7 @@ from packages.domain.reports import shift_session_units
 from packages.domain.supervision_teams import own_and_paired, session_supervision_summary, staff_places
 from packages.domain.overlap import evaluate_overlaps, overlap_dates, per_session_overlaps
 from apps.api.services.common import NAMED_PER_READ, rota_names
+from .duty_types import visible_shifts, without_compensation
 
 # shortcut: per-process memo of lightweight source facts, 64 source versions, oldest dropped first; a shared cache if the API
 # runs many workers and Year views stay slow.
@@ -42,7 +43,7 @@ _schedule_etags: OrderedDict = OrderedDict()
 _operational_cache: OrderedDict = OrderedDict()
 _SCHEDULE_CACHE_LOCK = Lock()
 _DAYS_ETAG_VERSION = "days-v6"  # v6: a published day says who is away since
-_SESSIONS_ETAG_VERSION = "v11"  # v11: team lead mark follows the rota check rule for readers not shown the check
+_SESSIONS_ETAG_VERSION = "v12"  # v12: team lead marks use the attendee's booked overtime mode
 
 
 def _sessions_representation(planner: bool) -> str:
@@ -470,29 +471,6 @@ def _prefetch_summaries(db, missing, zone, former=None, *, department_id=None, o
     return prefetched
 
 
-def _coverage_sessions(check):
-    """Per-session coverage totals matching packages.domain.rota_summary.rota_summary['sessions']."""
-    from packages.domain.validation import finding_observations
-    sessions = {}
-    for row in check.get('coverage', []):
-        if row['status'] in {'cancelled', 'closed'}:
-            continue
-        session = sessions.setdefault(row['shift_id'], {'shift_id': row['shift_id'],
-            'places_needed': 0, 'places_open': 0, 'extra_cover_places_open': 0, 'has_gap': False})
-        session['places_needed'] = max(session['places_needed'], row['places_needed'])
-        session['places_open'] = max(session['places_open'], row['places_open'])
-        session['has_gap'] |= row['status'] == 'gap'
-    for finding in finding_observations(check):
-        session = sessions.get(finding.get('shift_id'))
-        if finding['code'] == 'OPEN_EXTRA_COVER' and session is not None:
-            detail = finding.get('detail') or {}
-            session['extra_cover_places_open'] = max(session['extra_cover_places_open'],
-                max(0, detail.get('required', 0) - detail.get('available', 0)))
-    for session in sessions.values():
-        session['places_filled'] = session['places_needed'] - session['places_open']
-    return list(sessions.values())
-
-
 def summary(db, kind, row, zone, former=None, *, _prefetched=None):
     """Read source facts once; viewer and collection filters are applied after the shared memo."""
     if _prefetched is None:
@@ -501,6 +479,7 @@ def summary(db, kind, row, zone, former=None, *, _prefetched=None):
             {row.id: former} if former else {},
             department_id=getattr(row, 'department_id', None),
         )[(kind, row.id)]
+    from packages.domain.coverage import coverage_sessions
     from packages.domain.rota_summary import normalized_check
     found = list(_prefetched['found'])
     if kind == 'published':
@@ -535,7 +514,7 @@ def summary(db, kind, row, zone, former=None, *, _prefetched=None):
     tz = ZoneInfo(zone)
     return {'rows': found, 'day_of': {r.id: aware(r.start).astimezone(tz).date().isoformat() for r in found},
             'people': people, 'people_on': _people_on(check),
-            'sessions': _session_open_split(check, _coverage_sessions(check)),
+            'sessions': _session_open_split(check, coverage_sessions(check)),
             # A gap several sessions share is one finding on one of them: `shared` names the others.
             'waiting': waiting,
             'findings': [{**{key: finding.get(key) for key in ('shift_id', 'start', 'severity', 'message')},
@@ -994,7 +973,7 @@ def staff_capacity(state, person_ids):
 def staff_shift(shift, person_id):
     """Project one published session through the same staff privacy boundary for every reader."""
     participants = own_and_paired(staff_places([shift])[0]['participants'], person_id)
-    definition = shift['type_snapshot']['definition']
+    definition = without_compensation(shift['type_snapshot'])['definition']
     fields = [field for field in definition.get('fields', []) if field['visibility'] == 'staff']
     allowed = {field['key'] for field in fields}
     result = {**shift, 'participants': participants,
@@ -1132,7 +1111,9 @@ def session_overlap_flags(db, actor, shifts, zone, *, team, people=None, service
     from .series_conflicts import session_actions
     shifts = session_actions(db, actor, shifts, own_only=not team)
     # Closure uses complete usual-assignee evidence before provenance and other people's fields are redacted.
-    return shifts if team else [staff_shift(shift, actor.person_id) for shift in shifts]
+    if team:
+        return visible_shifts(actor, shifts)
+    return [staff_shift(shift, actor.person_id) for shift in shifts]
 
 
 def publication_session_flags(db, actor, publication, shifts, zone, *, team=None, partial=False, hydrated=None):

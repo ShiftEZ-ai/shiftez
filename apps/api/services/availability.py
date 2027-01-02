@@ -14,7 +14,7 @@ from apps.api.db import current_request_parent
 from apps.api.errors import Problem, require
 from apps.api.serialization import TYPED_LEAVE_TEXT, bulk_result_rows, json_value, record
 from apps.api.snapshots import inactive_series_shift_ids
-from .common import scoped, expected, bump_inputs, history, history_version, outbox, supersede_outbox
+from .common import scoped, expected, bump_inputs, history, history_version, materialise_defaults, outbox, supersede_outbox
 from . import independence, scheduling_facts, leave_types, overtime_availability
 from packages.domain.request_leave_provenance import effective_status, provenance_values
 from .audit_log import (ABSENCE_WITHDRAWAL_REASON, AMBIGUOUS_DECISION_REASON, REQUEST_WITHDRAWAL_REASON, command_event,
@@ -22,7 +22,7 @@ from .audit_log import (ABSENCE_WITHDRAWAL_REASON, AMBIGUOUS_DECISION_REASON, RE
                         SHARED_DECISION_STATES, shared_decision_narratives, withdrawal_wording, without_overtime_withdrawal)
 from .leave_disclosure import leave_display_mode, leave_wording
 from . import collection_filters
-from apps.api.services.common import neutral_rota_name
+from apps.api.services.common import neutral_rota_names
 from .conditional_reads import revision_etag
 
 UPDATE_FIELDS = ('kind', 'start', 'end', 'leave_type_id')
@@ -240,8 +240,8 @@ def _update_reply(db, actor, row, previous, reason, findings):
                      'payload': {'receipt_id': db.info.get('receipt_id', operation_id), 'operation_id': operation_id, 'reason': reason}}}
 
 
-def _availability_values(db, actor, value):
-    require((value.end - value.start).days <= 366, "INTERVAL_TOO_LONG", "Availability entries are bounded to one year")
+def availability_values(db, actor, value):
+    require((value.end - value.start).days <= s.AVAILABILITY_RANGE_MAX_DAYS, "INTERVAL_TOO_LONG", "Availability entries are bounded to one year")
     require(value.kind in leave_types.LEAVE_KINDS or value.leave_type_id is None,
             'LEAVE_TYPE_NOT_APPLICABLE', 'Only leave or absence records use a leave type')
     typ = leave_types.resolve(db, actor, value.leave_type_id, getattr(value, 'leave_type', ''), value.kind in leave_types.LEAVE_KINDS)
@@ -270,7 +270,7 @@ def record_availability(db, actor, command):
     value = s.AvailabilityInput.model_validate(command.payload)
     person_access(db, actor, value.person_id)
     lead_protects(db, actor, value.kind, value.person_id, value.start, value.end)
-    values = {**value.model_dump(), **_availability_values(db, actor, value)}
+    values = {**value.model_dump(), **availability_values(db, actor, value)}
     values.update(provenance_values(source_kind=value.source_kind, source_ref=value.source_ref,
                                     import_batch_id=value.import_batch_id, import_row_no=value.import_row_no,
                                     category=value.category, unresolved=value.unresolved,
@@ -319,12 +319,12 @@ def update_availability(db, actor, command):
     previous = _update_snapshot(row)
     value = s.AvailabilityUpdate.model_validate({**{key: previous[key] for key in UPDATE_FIELDS}, **changes, 'reason': patch.reason})
     s.InstantInterval.model_validate({'start': value.start, 'end': value.end})
-    require((value.end - value.start).days <= 366, "INTERVAL_TOO_LONG", "Availability entries are bounded to one year")
+    require((value.end - value.start).days <= s.AVAILABILITY_RANGE_MAX_DAYS, "INTERVAL_TOO_LONG", "Availability entries are bounded to one year")
     type_changed = value.kind != row.kind or value.leave_type_id != row.leave_type_id
     values = {key: getattr(value, key) for key in UPDATE_FIELDS}
     # Date edits retain the recorded type's availability decision, even if that type was later archived or changed.
     if type_changed:
-        values.update(_availability_values(db, actor, value))
+        values.update(availability_values(db, actor, value))
     findings = rotation_leave_conflicts(db, actor, absence={**values, 'id': row.id, 'person_id': row.person_id})
     require_rotation_leave(findings, record_kind=value.kind)
     _require_record_approval(db, row, values, findings)
@@ -607,7 +607,11 @@ def _ordinary_request_values(db, actor, value, original=None, *, undo_snapshot=N
         typ = leave_types.resolve(db, actor, value.leave_type_id, required=value.kind == 'leave')
         type_id, counts_as_unavailable = (typ.id, typ.counts_as_unavailable) if typ else (None, True)
     exclude = original.id if original is not None else None
-    require_no_duplicate_request(db, actor, value.person_id, value.kind, type_id, value.start, value.end, exclude=exclude)
+    if original is None and db.info.get('bulk', {}).get('request_import'):
+        from .request_import import require_checked_request
+        require_checked_request(db, value)
+    else:
+        require_no_duplicate_request(db, actor, value.person_id, value.kind, type_id, value.start, value.end, exclude=exclude)
     competing = _open_requests(actor, value.person_id, exclude)
     warnings = []
     findings = rotation_leave_conflicts(db, actor, absence=value) if value.kind == 'leave' else []
@@ -648,7 +652,13 @@ def create_request(db, actor, command):
     if row.unresolved:
         row.status = 'unresolved'
     db.add(row)
-    db.flush()
+    batch = db.info.get('bulk', {})
+    if batch.get('request_import'):
+        batch.setdefault('created_requests', []).append(row)  # Keep Undo targets in the identity map.
+    if batch.get('request_import') and row.kind != 'leave':
+        materialise_defaults(row)
+    else:
+        db.flush()  # Later leave overlap checks must see earlier leave requests.
     if row.source_ref is None:
         row.source_ref = f"request:{row.id}"
     outbox(db, actor, "request:" + row.id, "request", {"request_id": row.id, "person_id": row.person_id,
@@ -686,7 +696,8 @@ def edit_request(db, actor, command):
     # Where a request came from does not change with its dates, and the receipt's Undo must hold no copy of it.
     require(value.source_ref in (None, row.source_ref), 'REQUEST_SOURCE_CHANGED', 'Keep the same source on this request', 422)
     values, findings, warnings = _ordinary_request_values(db, actor, value, original=row, undo_snapshot=undo_snapshot)
-    values['source_ref'] = row.source_ref
+    for field in ('source_ref', 'source_kind', 'import_batch_id', 'import_row_no'):
+        values[field] = getattr(row, field)
     previous = {name: old for name, old in before.items() if values[name] != old}
     require(bool(previous), 'NOTHING_TO_CHANGE', 'Change the dates, type or reason before saving')
     row.private_undo_note = None
@@ -1648,7 +1659,8 @@ def _impact(db, actor, items, *, horizon=...):
     rows = db.execute(duties_query).all()
     closing_shift_ids = {sid for *_, sid, closes in rows if closes is True}
     inactive_ids = inactive_series_shift_ids(db, closing_shift_ids) if closing_shift_ids else set()
-    duties = [(p, aware(a), aware(b), name, pub, aid, wid, neutral_rota_name(rota), status)
+    names = neutral_rota_names(db, {row[7]: row[8] for row in rows})
+    duties = [(p, aware(a), aware(b), name, pub, aid, wid, names[wid], status)
               for p, a, b, name, pub, until, aid, wid, rota, status, sid, _ in rows
               if sid not in inactive_ids and (not until or aware(a) < local_midnight(until, zone))]
     duties_by_person = {}

@@ -10,6 +10,48 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 
 
+def test_npm_contracts_writes_both_clients_and_check_rejects_drift(tmp_path):
+    shutil.copy2(ROOT / "package.json", tmp_path)
+    compiler = tmp_path / "node_modules/typescript/bin/tsc"
+    compiler.parent.mkdir(parents=True)
+    compiler.write_text(
+        "require('node:fs').writeFileSync('typechecked', '')", encoding="utf-8"
+    )
+    scripts = tmp_path / "scripts"
+    scripts.mkdir()
+    # Exercise the real npm entry points without importing the API or compiling the app.
+    outputs = [
+        scripts / "generate_contracts.ts",
+        scripts / "generate_web_v2_contracts.ts",
+    ]
+    for output in outputs:
+        output.with_suffix(".py").write_text(
+            "import sys\nfrom pathlib import Path\n"
+            "output = Path(__file__).with_suffix('.ts')\n"
+            "if sys.argv[1:] == ['--check']:\n"
+            "    sys.exit(output.read_text() != 'current')\n"
+            "output.write_text('current')\n", encoding="utf-8")
+
+    def run(script):
+        return subprocess.run(
+            ["npm", "run", script], cwd=tmp_path,
+            capture_output=True, text=True, timeout=15,
+        )
+
+    result = run("contracts")
+    assert result.returncode == 0, result.stdout + result.stderr
+    for output in outputs:
+        assert output.read_text() == "current"
+    result = run("check")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert (tmp_path / "typechecked").is_file()
+    for output in outputs:
+        output.write_text("stale")
+        assert run("check").returncode == 1, output
+        assert output.read_text() == "stale"
+        output.write_text("current")
+
+
 def stand_in_build(tmp_path, cycles=()):
     scripts = tmp_path / "scripts"
     scripts.mkdir()
@@ -63,7 +105,7 @@ def test_the_compiled_client_carries_no_comments_but_the_icons_attribution(clien
     tsc keeps a "/*!" comment only at the top of a module and with an empty line after it."""
     settings = json.loads((ROOT / "apps/web/tsconfig.json").read_text(encoding="utf-8"))
     assert settings["compilerOptions"]["removeComments"] is True
-    first = (client_modules / "wb_icons.js").read_text(encoding="utf-8").splitlines()[0]
+    first = (client_modules / "icons.js").read_text(encoding="utf-8").splitlines()[0]
     assert first.startswith("/*!") and "Lucide (LICENSE-lucide.txt)" in first
 
 

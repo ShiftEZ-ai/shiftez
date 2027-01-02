@@ -1637,3 +1637,36 @@ def test_cold_submitted_rota_outside_home_months_shows_on_desktop_rota_card_and_
             expect(needs(page, 'Rota to review')).to_have_count(0)
     finally:
         context.close()
+
+
+def test_pending_absence_opens_the_published_session_and_dates_the_review(browser, live_server, h):
+    from .test_be16_published import send
+    from .test_published_changes import change, issued, leave_display
+
+    pub, shifts = issued(h)
+    leave_display(h, 'none')
+    result = change(h, pub, shifts[0], absence_reason='Private explanation')
+    context, page = sign_in(browser, live_server, 'coordinator', PHONE)
+    try:
+        row = page.locator('.home-needs li[data-need=absence_pending]')
+        expect(row).to_contain_text('Sun 4 Oct')
+        expect(row).to_contain_text('not sent')
+        expect(row).not_to_contain_text('Private explanation')
+        row.get_by_role('button', name='Open', exact=True).click()
+        expect_loaded(page, 'schedule')
+        expect(page).to_have_url(re.compile('shift=' + shifts[0]['id']))
+        expect(page.locator('.wk-session')).to_be_visible()
+    finally:
+        context.close()
+
+    sent = send(h, pub, result)['workspace']
+    context, page = sign_in(browser, live_server, 'approver', DESKTOP)
+    try:
+        row = page.locator('.home-needs li[data-need=reviews]')
+        expect(row).to_contain_text('Absence · Sun 4 Oct')
+        expect(row).not_to_contain_text('Private explanation')
+        expect(page.locator('.home-needs li[data-need=absence_pending]')).to_have_count(0)
+        row.get_by_role('button', name=re.compile('^Review')).click()
+        expect(page).to_have_url(re.compile('approve=' + sent['id']))
+    finally:
+        context.close()

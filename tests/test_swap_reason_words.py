@@ -289,7 +289,9 @@ def test_with_no_reason_of_their_own_they_read_the_neutral_sentence(_w2a_swaps_s
         return
     listed, _, answer = read
     neutral = [{"code": "SWAP_WAITS", "message": WAITS}]
-    assert (listed["message"], listed["findings"], answer["message"], answer["details"]["findings"]) == (WAITS, neutral, WAITS, neutral)
+    assert listed["message"] == swaps.COLLEAGUE_NOT_FREE_MESSAGE
+    assert listed["findings"] == [{"code": swaps.COLLEAGUE_NOT_FREE, "message": listed["message"]}]
+    assert (answer["message"], answer["details"]["findings"]) == (WAITS, neutral)
 
 
 @pytest.mark.parametrize("kind", ["give", "exchange"])
@@ -363,9 +365,9 @@ def test_who_supervises_by_skill_and_is_away_is_no_reason_of_the_two(h, on_duty,
     hinder(h, ids["R"], absence)
     # With older problems allowed by default, C (who may supervise) can take the seat without worsening the rota,
     # while `refused` still reads only the neutral wait. With the setting on, both wait without naming supervision.
-    assert read() == {"C": (True, [], None), refused: (False, [swaps.SWAP_WAITS], WAITS)}
+    assert read() == {"C": (True, [], None), refused: (False, [swaps.COLLEAGUE_NOT_FREE], swaps.COLLEAGUE_NOT_FREE_MESSAGE)}
     switch_older_problems(h, True)
-    assert read() == dict.fromkeys(("C", refused), (False, [swaps.SWAP_WAITS], WAITS))
+    assert read() == dict.fromkeys(("C", refused), (False, [swaps.COLLEAGUE_NOT_FREE], swaps.COLLEAGUE_NOT_FREE_MESSAGE))
 
 
 @pytest.mark.parametrize("absence", ABSENCES)
@@ -410,9 +412,10 @@ def returns(pool, monkeypatch, duties, first):
     shifts = sorted(h.get("coordinator", "/api/publications/" + pid)["snapshot"]["shifts"], key=lambda row: row["start"])
     assert min(shifts[1:], key=lambda row: row["id"]) is shifts[1 + duties.index(first)]
     seat = shifts[0]["participants"][0]["id"]
-    options = h.get("staff", f"/api/swaps/options?kind=exchange&assignment_id={seat}")
+    identity(h, "planner", ["staff", "coordinator"], s)
+    options = h.get("planner", f"/api/swaps/options?kind=exchange&assignment_id={seat}")
     listed, = [{key: value for key, value in choice.items() if key != "id"} for choice in options["recipients"] if choice["id"] == c]
-    refused = h.command("staff", "swap.offer", {"kind": "exchange", "publication_id": pid, "assignment_id": seat, "recipient_person_id": c,
+    refused = h.command("planner", "swap.offer", {"kind": "exchange", "publication_id": pid, "assignment_id": seat, "recipient_person_id": c,
                                                 "expires_at": (m.now() + timedelta(hours=1)).isoformat(), "reason": ""}, status=422)["error"]
     return listed, options["no_eligible_recipients_reason"], refused
 
@@ -473,10 +476,6 @@ def reads_a_gap(h, offer, role, taker, code, when):  # noqa: F811
     listed = next(choice for choice in h.get(role, path)["recipients"] if choice["id"] == taker)
     refused = h.command(role, "swap.offer", {**offer, "kind": "give", "recipient_person_id": taker, "reason": "",
                                              "expires_at": (m.now() + timedelta(hours=1)).isoformat()}, status=422)["error"]
-    if when == THERE:
-        assert listed["message"] == swaps.SWAP_WAITS_MESSAGE and refused["details"]["findings"] == listed["findings"]
-        assert [(f["code"], f["message"]) for f in listed["findings"]] == [(swaps.SWAP_WAITS, swaps.SWAP_WAITS_MESSAGE)]
-        return
     # Staff read the one answer about the colleague; a coordinator reads the exact gap the swap would make.
     assert listed["message"] == swaps.COLLEAGUE_NOT_FREE_MESSAGE and refused["details"]["findings"] == listed["findings"]
     assert listed["findings"] == [{"code": swaps.COLLEAGUE_NOT_FREE, "message": swaps.COLLEAGUE_NOT_FREE_MESSAGE}]
@@ -484,6 +483,9 @@ def reads_a_gap(h, offer, role, taker, code, when):  # noqa: F811
                         for p in row["participants"] if p["id"] == offer["assignment_id"])
     identity(h, "coordinator_staff", ["staff", "coordinator"], giver_person)
     exact = next(choice for choice in h.get("coordinator_staff", path)["recipients"] if choice["id"] == taker)
+    if when == THERE:
+        assert {f["code"] for f in exact["findings"]} == {swaps.SWAP_WAITS}
+        return
     codes = [code, *(["LEAD_NOT_QUALIFIED"] if code == "LEAD_GAP" else [])]  # the lead's place goes along, and C may not lead
     words = "This swap fails a required scheduling check. Ask the coordinator to arrange cover."
     assert sorted((f["code"], f["message"]) for f in exact["findings"]) == [(each, words) for each in codes]

@@ -8,7 +8,7 @@ import time
 from ortools.sat.python import cp_model
 import pytest
 
-from packages.contracts.schemas import GenerationOptions
+from packages.contracts.schemas import MAX_SCORE_INPUT, GenerationOptions, StrengthMultipliers
 from packages.domain import allocation_score, cp_sat
 from packages.domain.cp_sat_score import ScoreModel, begin_score_program, finish_score_program
 from packages.domain.solver_control import SolverControl, TimeLimit
@@ -166,6 +166,67 @@ def test_nonmatching_session_preindex_checks_cancellation(monkeypatch):
     with pytest.raises(TimeLimit):
         allocation_score.allocation_score_items(data)
     assert probes == ['first']
+
+
+@pytest.mark.parametrize('medium', [6, 7])
+def test_overlapping_priority_ceilings_keep_exact_regular_and_overtime_losses(medium):
+    strengths = StrengthMultipliers(low=2, medium=medium, high=10).model_dump()
+    regular = shift('regular', 4, ['a', 'b'])
+    extra = shift('extra', 11, ['a', 'c'])
+    extra['participants'][0]['overtime'] = True
+    excluded = shift('excluded', 3, ['d'], 'u')
+    cancelled = {**shift('cancelled', 5, ['d'], 'u'), 'cancelled': True}
+    data = _snapshot([regular, extra, excluded, cancelled], [
+        {**_rule('weekly', {'kind': 'allocation_preference', 'priority': 2}, 'low'), 'starts_on': None},
+        {**_rule('dated', {'kind': 'allocation_preference', 'priority': 3}),
+         'starts_on': '2026-10-04', 'ends_on': '2026-10-11'},
+        _rule('personal', {'kind': 'allocation_preference', 'priority': -2, 'overtime_priority': 7},
+              'high', {'person_id': 'a'}),
+        _rule('outside', {'kind': 'allocation_preference', 'priority': MAX_SCORE_INPUT},
+              'critical', {'assignment_type_id': 'u'}),
+    ])
+    data['focus_ids'].remove('excluded')
+    # Both Sundays share the weekly credit. Only the first also has the dated credit.
+    # Its best possible credit includes overtime even though a worked regular hours.
+    weekly, dated, overtime = 2 * 2, 3 * medium, 5 * 10
+    best = weekly + dated + overtime
+
+    def loss(missed):
+        return allocation_score.SCALE * missed // best
+
+    expected = [('a', (loss(overtime) + loss(dated)) // 2), ('b', loss(overtime)), ('c', loss(dated + overtime))]
+    for math in (None, allocation_score._Numbers()):
+        items = allocation_score.allocation_score_items(data, strengths=strengths, math=math)
+        assert [(i['person_id'], i['loss']) for i in items
+                if i['label'] == 'missed positive allocation priority' and i['active']] == expected
+        assert [i['loss'] for i in items if i['policy'] and i['policy']['id'] == 'personal'] == [
+            allocation_score.SCALE // 2]
+
+
+def test_priority_fraction_work_does_not_grow_with_person_opportunities(monkeypatch):
+    fraction = allocation_score.Fraction
+    calls = 0
+
+    def counted(*args):
+        nonlocal calls
+        calls += 1
+        return fraction(*args)
+
+    monkeypatch.setattr(allocation_score, 'Fraction', counted)
+
+    def work(size):
+        sessions = [shift(str(day), day, ['a', 'b']) for day in range(1, size + 1)]
+        data = _snapshot(sessions, [
+            _rule('named', {'kind': 'allocation_preference', 'priority': MAX_SCORE_INPUT},
+                  'low', {'person_id': 'a'}),
+        ])
+        before = calls
+        items = allocation_score.allocation_score_items(data)
+        assert [(i['person_id'], i['loss']) for i in items if i['label'] == 'missed positive allocation priority'] == [
+            ('a', 0), ('b', allocation_score.SCALE)]
+        return calls - before
+
+    assert work(20) == work(1)
 
 
 @pytest.mark.parametrize('diagnostic', [False, True], ids=['strict', 'diagnostic'])

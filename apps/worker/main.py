@@ -4811,6 +4811,7 @@ def notification_loop(engine, settings, stopped, wake=None, *, dispatch=True):
                 listener = None
     try:
         while not stopped.is_set():
+            timeout = settings.worker_notification_poll_seconds
             if dispatch:
                 try:
                     worked = process_push_one(engine, settings, record_worker_heartbeat=False)
@@ -4821,8 +4822,10 @@ def notification_loop(engine, settings, stopped, wake=None, *, dispatch=True):
                     log.warning('notification_dispatch_failed', extra={'error_code': type(exc).__name__})
                     worked = False
                 if worked:
-                    continue
-            timeout = settings.worker_notification_poll_seconds
+                    if listener is None or stopped.is_set():
+                        continue
+                    # Give job wakes a turn without delaying the next outbox batch.
+                    timeout = 0
             if listener is None:
                 stopped.wait(timeout)
                 continue

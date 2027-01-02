@@ -12,7 +12,7 @@ import {askWorked} from './page_code.js';
 import {type Context} from './forms.js';
 import {upcoming,upcomingPaths,type DutyCalendar} from './agenda.js';
 import {restNode,weekOf,weeksModel,weeksView,READ_DAYS} from './home_weeks.js';
-import {onSessionReset,get,command,download,sessionChanged,ApiError,pageReadSignal,reviewRemaining} from './api.js';
+import {onSessionReset,get,command,download,sessionChanged,ApiError,pageReadSignal,reviewInvalidated,reviewRemaining} from './api.js';
 import {summaryCheckWords} from './rule_check_api.js';
 import {publishedAbsenceLabel,leaveDates,leaveShown,leaveTypes} from './findings.js';
 import {fixSummaryOf,checkedAgo,couldWords} from './fix_facts.js';
@@ -79,7 +79,6 @@ export const reviewAttention=(data:HomeData)=>(reviewRemaining(data)??Infinity)<
 /** A Schedule badge can outlive the page that supplied it. Both withdraw on expiry, but only the visible card
  *  asks for a replacement. A wake event can arrive before a suspended timer runs. */
 export function watchReview(data:HomeData,withdraw:()=>void,refresh?:()=>void,lifetime?:AbortSignal){
-  if(reviewRemaining(data)===undefined)return;
   const clock=new AbortController(),{signal}=clock;
   let timer:number|undefined,expired=false;
   const stop=()=>{clearTimeout(timer);clock.abort();};
@@ -94,6 +93,12 @@ export function watchReview(data:HomeData,withdraw:()=>void,refresh?:()=>void,li
     stop();refresh?.();
   };
   lifetime?.addEventListener('abort',stop,{once:true,signal});
+  // A live change supersedes even an untimed answer. Its own refresh supplies the next read.
+  window.addEventListener('reads-forgotten',()=>{
+    if(!reviewInvalidated(data))return;
+    stop();if(!expired)withdraw();
+  },{signal});
+  if(reviewRemaining(data)===undefined)return stop;
   document.addEventListener('visibilitychange',check,{signal});
   for(const event of ['focus','pageshow'])window.addEventListener(event,check,{signal});
   check();
@@ -160,14 +165,14 @@ export function patchHome(shown:HTMLElement,fresh:HTMLElement){
   holdPlace(()=>keepFocus(shown,()=>{keepWaiting(shown,fresh);patch(shown,fresh);}));
   if(focused instanceof HTMLElement&&shown.contains(focused)&&document.activeElement===document.body)focused.focus({preventScroll:true});  // moved with its card
 }
-const needsAnswers=new WeakMap<Element,HomeData>();
+const reviewCards=new WeakSet<Element>();
 /** A part still reading shows what it showed: never a placeholder over content. A card this reader no longer gets is not
  *  in `fresh`, so it goes now. */
 function keepWaiting(shown:HTMLElement,fresh:HTMLElement){
-  // Moving just the contents would lose their timer, or re-publish an answer a live change invalidated.
+  // Moving just the contents would leave their deadline and invalidation listeners on the old card.
   const checkingReviews=[shown,fresh].some(page=>{
-    const card=page.querySelector('.home-needs'),answer=card&&needsAnswers.get(card);
-    return answer&&reviewRemaining(answer)!==undefined;
+    const card=page.querySelector('.home-needs');
+    return card&&reviewCards.has(card);
   });
   for(const n of fresh.querySelectorAll<HTMLElement>('[data-waiting]')){
     if(n.dataset.part){const old=shown.querySelector(`.${n.dataset.part}`);if(old)n.after(old);continue;}
@@ -608,7 +613,7 @@ function needsCard(ctx:Context,hooks:HomeHooks,phone:boolean,reading:Promise<Hom
       if(body.querySelector('[data-need="reviews"],.home-clear,.home-elsewhere,.loading')){turn(body);paint();}
       showReviews();
     },()=>read(false),lifetime);
-    if(stop)untilLeft(node,stop);
+    untilLeft(node,stop);
   };
   const take=(data:HomeData|Error,source:'opening'|'deadline'|'retry')=>{
     const retried=source==='retry';
@@ -617,7 +622,7 @@ function needsCard(ctx:Context,hooks:HomeHooks,phone:boolean,reading:Promise<Hom
       const failed=loadFailed('what needs you',data,()=>read(true),'needs');
       whenPageMounts(node,()=>{if(!lifetime.aborted)showReviews();});
       void put(body,[failed],refused(data));if(retried)failed.querySelector('button')?.focus();return;}
-    needsAnswers.set(node,data);
+    if(data.review_refresh_in_ms!==undefined||data.review_rotas?.length||ctx.permits(CAPABILITY.APPROVER,CAPABILITY.PROGRAMME_LEAD))reviewCards.add(node);
     whenPageMounts(node,()=>{
       if(lifetime.aborted)return;
       checking=false;
@@ -630,7 +635,7 @@ function needsCard(ctx:Context,hooks:HomeHooks,phone:boolean,reading:Promise<Hom
       }
       recovered('needs');const every=needsOf(ctx,hooks,data);rows=every.filter(n=>!phone||onPhone(n));away=every.filter(n=>phone&&!onPhone(n));draw();
       showReviews(data);if(retried){status('');heading.focus();}
-      if(left!==undefined)watch(data);
+      if(reviewCards.has(node))watch(data);
     });
   };
   const read=(retried:boolean)=>{

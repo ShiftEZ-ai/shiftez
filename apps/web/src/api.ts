@@ -635,12 +635,17 @@ function timedHomeReply<T>(value:T,read?:HomeRead):T{
   homeReads.set(reply,read);
   return reply;
 }
+export function reviewInvalidated(reply:object){
+  const read=homeReads.get(reply);
+  return !!read&&read.epoch!==reviewEpoch;
+}
 // Count transit and startup. Wall time covers sleep when the monotonic clock pauses, and cannot extend a review
 // when the device clock is put back. A startup reply without a dispatch clock cannot establish a safe deadline.
 export function reviewRemaining(reply:{review_refresh_in_ms?:number}){
-  const read=homeReads.get(reply),ms=reply.review_refresh_in_ms;
-  if(read&&read.epoch!==reviewEpoch)return 0;
+  if(reviewInvalidated(reply))return 0;
+  const ms=reply.review_refresh_in_ms;
   if(ms===undefined)return;
+  const read=homeReads.get(reply);
   if(!read||!Number.isFinite(read.monotonic)||!Number.isFinite(ms))return 0;
   return ms-Math.max(Date.now()-read.at,performance.now()-read.monotonic);
 }

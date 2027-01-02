@@ -12,7 +12,7 @@ from sqlalchemy import select
 from apps.api import models as m
 from apps.api.db import transaction
 from apps.api.services import github_integrations as github
-from .test_github_integrations import TOKEN, OTHER_TOKEN, REPO, configure, connect, read, saved, repository_response
+from .test_github_integrations import TOKEN, OTHER_TOKEN, REPO, configure, connect, read, saved, repository_response, mock_repository_get
 
 
 @contextmanager
@@ -27,7 +27,7 @@ def paused_repository(monkeypatch, token=TOKEN, *, only_first=False):
             assert release.wait(15), 'The synthetic GitHub response was not released'
         return httpx.Response(200, json={'has_issues': True}, request=httpx.Request('GET', url))
 
-    monkeypatch.setattr(github.httpx, 'get', get)
+    mock_repository_get(monkeypatch, get)
     try:
         yield entered, release, calls
     finally:
@@ -146,7 +146,7 @@ def test_receipt_replay_calls_no_upstream_even_after_department_rate_limit(h, mo
     for _ in range(10 - len(calls)):
         h.command('operator', 'integration.github.test', {})
     assert len(calls) == 10
-    monkeypatch.setattr(github.httpx, 'get', lambda *args, **kwargs: pytest.fail('A receipt replay called GitHub'))
+    mock_repository_get(monkeypatch, lambda *args, **kwargs: pytest.fail('A receipt replay called GitHub'))
     replay = send(client, kind, payload, key)
     assert replay.status_code == 200 and replay.json() == first.json(), replay.text
 

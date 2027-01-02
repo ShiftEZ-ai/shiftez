@@ -1,26 +1,24 @@
-import {formButton,isolate,el,badge,field,select,check,button,inlineCheck,note,notify,confirmAction,table,dateUnits,plural,labelOf,statusBadge,reportError,departmentToday,type Choice,CAPABILITY,attachHelp,helpButton,helpHeading} from './dom.js';
+import {formButton,isolate,el,badge,field,select,check,button,inlineCheck,note,notify,table,dateUnits,plural,labelOf,statusBadge,reportError,departmentToday,type Choice,CAPABILITY,attachHelp,helpButton,helpHeading} from './dom.js';
+import {REPEATS,HIJRI_PATTERN,type Repeat} from './date_set_entries.js';
 import {textFile} from './text_file.js';
 import {coverConfirmation} from './openers.js';
 import {couldntLoad,readFailed} from './dom.js';  // a failed read: refused (403) or an error with Retry (maintenance)
-import {command,get} from './api.js';
+import {get} from './api.js';
 import {dateRange,dateValue,showDay} from './date_picker.js';
 import {dockPanel,rowMark} from './side_panel.js';
 import {skeleton} from './loading.js';
 import type {Context} from './forms.js';
 import type {DateSetMarker,Row} from './types.js';
-import {DATE_SET_IMPORT_CHARACTERS,type DateSetEntry,type ResolvedDateSetEntry} from './generated.js';
+import {DATE_SET_IMPORT_CHARACTERS,type DateSetAdjustmentInput,type DateSetEntry,type ResolvedDateSetEntry} from './generated.js';
 
 
 /** Department date sets (Configuration › Holidays & dates off). Dates are worked out by the
  *  server's one resolver (packages/domain/date_sets.py, GET /api/date-sets/resolved): nothing here converts calendars. */
-type Repeat=NonNullable<DateSetEntry['repeat']>;
-const REPEATS:Record<Repeat,string>={once:'Once',yearly_gregorian:'Every year (Gregorian)',yearly_hijri:'Every year (Hijri, Umm al-Qura)'};
 /** The same, short, where the entry's name is beside it (Dates). */
 const SHORT:Record<Repeat,string>={once:'Once',yearly_gregorian:'Every year',yearly_hijri:'Every Hijri year'};
 const REPEAT_CHOICES:Choice[]=(Object.keys(REPEATS) as Repeat[]).map(value=>({value,label:REPEATS[value]}));
 /** Month names of the Hijri calendar, only to read a typed Hijri date back in words ("1 Shawwal"). */
 const HIJRI_MONTHS=['Muharram','Safar','Rabi al-Awwal','Rabi al-Thani','Jumada al-Ula','Jumada al-Akhirah','Rajab','Shaban','Ramadan','Shawwal','Dhu al-Qadah','Dhu al-Hijjah'];
-const HIJRI_PATTERN='\\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|30)';
 const hijriWords=(d:string)=>{const m=/^(\d{4})-(\d{2})-(\d{2})$/.exec(d);return m&&HIJRI_MONTHS[Number(m[2])-1]?`${Number(m[3])} ${HIJRI_MONTHS[Number(m[2])-1]}`:'';};
 const addDays=(day:string,n:number)=>{const x=new Date(day+'T12:00:00Z');x.setUTCDate(x.getUTCDate()+n);return x.toISOString().slice(0,10);};
 const dayCount=(a:string,b:string)=>Math.round((Date.parse(b)-Date.parse(a))/864e5)+1;
@@ -121,8 +119,8 @@ export function dateSetEntries(row?:Row){
 }
 
 // ---- Dates: one year's occurrences, adjusted one year at a time ----
-/** The set's dates in a year (docked beside the list): each occurrence, marked when adjusted, with Adjust this year and
- *  Back to the computed dates for admins. Everyone else reads the dates. */
+/** The set's dates in a year (docked beside the list): with cancelled native years listed separately so
+ *  admins can restore them even when no dates resolve or the last move crossed a year boundary. */
 export function dateSetDates(ctx:Context,set:Row){
   const thisYear=Number(departmentToday().slice(0,4));let year=thisYear;
   // The set as last saved: a reply (an adjustment, its Undo) lands before the lists are read again.
@@ -147,13 +145,21 @@ export function dateSetDates(ctx:Context,set:Row){
       const can=editable(ctx)&&current.active!==false;
       // Actions sit under the entry they change, so the table stays three columns wide on a phone too.
       const rows=list.sort((a,b)=>a.first_day.localeCompare(b.first_day)).map(o=>{const e=entries.get(o.entry_id),h=e?.repeat==='yearly_hijri';
-        const acts=can&&e&&e.repeat!=='once'?el('span',{class:'ds-acts'},formButton('Adjust this year',()=>adjust(e,o),'secondary small',{'aria-label':`Adjust ${o.name} ${o.year}`}),
-          o.adjusted?formButton('Back to the computed dates',()=>restore(e,o),'ghost small',{'aria-label':`Back to the computed dates for ${o.name} ${o.year}`}):null):null;
+        const acts=can&&e&&e.repeat&&e.repeat!=='once'?el('span',{class:'ds-acts'},formButton('Adjust this year',()=>adjust(e,o),'secondary small',{'aria-label':`Adjust ${o.name} ${o.year}`}),
+          formButton('Cancel this year',()=>cancelYear(e,o),'ghost small',{'aria-label':`Cancel ${o.name} ${o.year}`}),
+          o.adjusted?formButton('Back to the computed dates',()=>restore(e,o.year),'ghost small',{'aria-label':`Back to the computed dates for ${o.name} ${o.year}`}):null):null;
         return [el('span',{class:'ds-name'},el('strong',{},o.name),el('small',{class:'muted'},(e?SHORT[e.repeat||'once']:'')+(h?` · ${o.year} AH`:'')),o.adjusted?statusBadge('preview','Adjusted'):null,acts),
           occurrenceDates(o),String(dayCount(o.first_day,o.last_day))];});
+      const cancelled=[...entries.values()].flatMap(e=>(e.overrides||[]).flatMap(o=>{
+        if(!('cancelled' in o))return [];
+        const nativeYear=yearLabel(e,o.year);
+        return [[e.name,nativeYear,...(can?[formButton('Restore',()=>restore(e,o.year),'secondary small',
+          {'aria-label':`Restore ${e.name} ${nativeYear}`})]:[])]];
+      }));
       // A set switched off has no dates in force: say so rather than an empty year.
       out.replaceChildren(...(current.active===false?[note('This set is switched off: rules and opening hours do not follow its dates. Switch it on in the list to use them again.','warning')]
-        :[table(['Entry','Dates','Days'],rows,`No dates in ${year}.`)]));
+        :[table(['Entry','Dates','Days'],rows,`No dates in ${year}.`),
+          ...(cancelled.length?[el('h3',{},'Cancelled years'),table(['Entry','Year',...(can?['Action']:[])],cancelled)]:[])]));
     };
     // An adjustment, its Undo or an edit of this set elsewhere draws the dates again.
     again=(e:Event)=>{if(!body.isConnected)return;
@@ -163,24 +169,33 @@ export function dateSetDates(ctx:Context,set:Row){
     body.append(el('div',{class:'ds-dates-head'},pick.wrap,el('p',{class:'hint'},'Dates are the department’s local days, first and last day included. Adjusting changes one year only.')),out);
     void load();
   }});
-  /** A one-year adjustment (a moon-sighting shift): the replacement Gregorian dates, with a reason. */
+  function yearLabel(e:DateSetEntry,y:number){return String(y)+(e.repeat==='yearly_hijri'?' AH':'');}
+  function changeYear(e:DateSetEntry,y:number,title:string,description:string,label:string,
+    read:()=>DateSetAdjustmentInput['override'],message:string,intro?:Node){
+    // Bind to the revision the admin saw, even if another edit arrives during confirmation.
+    const {id,revision}=latest;
+    coverConfirmation(title,description,label,
+      reason=>({kind:'date_set.adjust',target_id:id,expected_revision:revision,
+        payload:{entry_id:e.id,year:y,override:read(),reason}}),
+      async()=>{notify(message);await ctx.refresh();},{intro});
+  }
   function adjust(e:DateSetEntry,o:ResolvedDateSetEntry){
     const first=field('First day','date',o.first_day,{required:true}),last=field('Last day','date',o.last_day,{required:true});
-    const intro=el('div',{class:'form-grid'},dateRange('Dates',first,last),el('p',{class:'hint span-2'},`Computed: ${occurrenceText(o)}${o.adjusted?' (already adjusted)':''}. Other years keep their own dates.`));
-    const current=fresh();
-    coverConfirmation(`Adjust ${o.name} ${o.year}${e.repeat==='yearly_hijri'?' AH':''}`,
+    const intro=el('div',{class:'form-grid'},dateRange('Dates',first,last),el('p',{class:'hint span-2'},`Current dates: ${occurrenceText(o)}`));
+    changeYear(e,o.year,`Adjust ${o.name} ${yearLabel(e,o.year)}`,
       'Only this year changes. Sessions already in a rota are checked again.','Save adjustment',
-      reason=>({kind:'date_set.adjust',target_id:current.id,expected_revision:current.revision,payload:{
-        entry_id:e.id,year:o.year,override:{year:o.year,first_day:dateValue(first.input),last_day:dateValue(last.input)},reason}}),
-      async()=>{notify(`${o.name} adjusted for ${o.year}.`);await ctx.refresh();},{intro});
+      ()=>({year:o.year,first_day:dateValue(first.input),last_day:dateValue(last.input)}),
+      `${o.name} adjusted for ${o.year}.`,intro);
   }
-  function restore(e:DateSetEntry,o:ResolvedDateSetEntry){
-    const current=fresh();
-    coverConfirmation(`Back to the computed dates for ${o.name} ${o.year}`,
-      'The adjustment for this year is removed; the calendar’s dates apply again.','Use computed dates',
-      reason=>({kind:'date_set.adjust',target_id:current.id,expected_revision:current.revision,
-        payload:{entry_id:e.id,year:o.year,override:null,reason}}),
-      async()=>{notify(`${o.name} ${o.year} is back to the computed dates.`);await ctx.refresh();});
+  function cancelYear(e:DateSetEntry,o:ResolvedDateSetEntry){
+    const name=`${o.name} ${yearLabel(e,o.year)}`;
+    changeYear(e,o.year,`Cancel ${name}?`,`${occurrenceText(o)} will no longer count for this entry. Other years stay the same.`,
+      'Cancel this year',()=>({year:o.year,cancelled:true}),`${name} cancelled.`);
+  }
+  function restore(e:DateSetEntry,y:number){
+    const name=`${e.name} ${yearLabel(e,y)}`;
+    changeYear(e,y,`Back to the computed dates for ${name}`,'The calendar’s dates apply again for this year.',
+      'Use computed dates',()=>null,`${name} is back to the computed dates.`);
   }
 }
 
@@ -204,14 +219,17 @@ export function importDateSet(ctx:Context,set:Row){
 /** A separate set for the next year: once-only dates move one year on; yearly entries are not copied because they
  *  already repeat in the original set, which stays as it is. */
 export function copyDateSet(ctx:Context,set:Row){
+  const current=setOf(ctx,set.id)||set;
   const thisYear=Number(departmentToday().slice(0,4));
   const year=select('Copy the dates of',Array.from({length:5},(_,i)=>thisYear-1+i).map(y=>({value:String(y),label:`${y} → ${y+1}`})),String(thisYear));
   const name=field('Name of the new set (optional)','text','',{maxlength:160});
-  const hint=()=>{name.input.placeholder=`${labelOf(set)} ${Number(year.input.value)+1}`;};year.input.addEventListener('change',hint);hint();
-  confirmAction(`Copy ${labelOf(set)} to next year`,'Creates a new set with that year’s once-only dates moved one year on. Yearly entries already repeat, so they are not copied.',async reason=>{
-    const current=setOf(ctx,set.id)||set;
-    const result=await command('date_set.copy_next_year',{year:Number(year.input.value),...(name.input.value.trim()?{name:name.input.value.trim()}:{}),reason},current.id,current.revision);
-    notify(`${isolate(labelOf(result.record))} created.`);await ctx.refresh();},'Copy',el('div',{class:'form-grid'},year.wrap,name.wrap));
+  const hint=()=>{name.input.placeholder=`${labelOf(current)} ${Number(year.input.value)+1}`;};year.input.addEventListener('change',hint);hint();
+  coverConfirmation(`Copy ${labelOf(current)} to next year`,
+    'Creates a new set with that year’s once-only dates moved one year on. Yearly entries already repeat, so they are not copied.','Copy',
+    reason=>({kind:'date_set.copy_next_year',target_id:current.id,expected_revision:current.revision,
+      payload:{year:Number(year.input.value),...(name.input.value.trim()?{name:name.input.value.trim()}:{}),reason}}),
+    async result=>{notify(`${isolate(labelOf(result.record))} created.`);await ctx.refresh();},
+    {intro:el('div',{class:'form-grid'},year.wrap,name.wrap)});
 }
 
 // ---- Markers on the Schedule's day headers ----

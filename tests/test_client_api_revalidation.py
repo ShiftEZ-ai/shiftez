@@ -325,7 +325,8 @@ def test_a_finished_request_leaves_no_listener_on_the_pages_signal(client_module
       const {getEventListeners}=await import('node:events'), [path,method]=process.argv.slice(1);
       globalThis.document={cookie:'rota_csrf=synthetic'}; globalThis.window=new EventTarget();
       const page=new AbortController(), listening=()=>getEventListeners(page.signal,'abort').length, seen={};
-      const replies={answered:()=>new Response('{"ok":true}'), refused:()=>new Response('{"error":{"code":"NO","message":"No"}}',{status:422}),
+      const answered=method==='POST'?{workspace:{id:'r1',revision:2},applied_count:1,closed_shift_ids:['s1']}:{ok:true};
+      const replies={answered:()=>new Response(JSON.stringify(answered)), refused:()=>new Response('{"error":{"code":"NO","message":"No"}}',{status:422}),
         broken:()=>{throw new TypeError('offline');}};
       for(const [name,reply] of Object.entries(replies)){
         let during; globalThis.fetch=async()=>{during=listening();return reply();};

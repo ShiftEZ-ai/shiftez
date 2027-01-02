@@ -34,7 +34,7 @@ from urllib.request import Request, urlopen
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
-from scripts import ci_test_history
+from scripts import ci_first_stage, ci_test_history  # noqa: E402 - needs the path above
 from scripts.ci_review_gate import CRITICAL_PATHS, names_on
 from scripts.ci_shard_tests import (
     MATRIX_LIMIT, STARTUP_SECONDS, WEB_BLAST_STARTUP_SECONDS, _make_postgres_audit_cache, durations, is_browser, matrix, plan_shards,
@@ -111,6 +111,8 @@ FULL_WORKERS, FULL_TARGET_SECONDS = 120, 90.0
 # The same for any other pull request: CI_PR_MAX_WORKERS and CI_PR_TARGET_SHARD_SECONDS.
 PR_WORKERS, PR_TARGET_SECONDS = 16, 60.0
 PR_FULL_WORKERS = 90  # Leave half of the organisation's runners for review-gate, release, and deploy.
+# Runner minutes of the first stage of a full pull request run, start-up included: CI_PR_FIRST_STAGE_MINUTES. 0 means none.
+FIRST_STAGE_MINUTES = 0
 DRAFT_WORKERS = 16  # The most shards of a draft pull request, whatever it changes. Lower limits still apply.
 MIN_TARGET_SECONDS = 1  # Far less, such as 1e-320, would ask for endless shards.
 MAX_TARGET_SECONDS = 20 * 60  # A longer shard could reach its 30-minute job limit.
@@ -604,6 +606,28 @@ def select(changed, repository, history, budget, edited="", python_budget=None, 
     return chosen
 
 
+@cache
+def integration_module(source):
+    """Only an explicit module marker proves there is no unit layer, even with missing or stale history."""
+    if "pytest.mark.integration" not in source:
+        return False
+    for node in ast.parse(source).body:
+        if isinstance(node, ast.Assign) and any(isinstance(t, ast.Name) and t.id == "pytestmark" for t in node.targets):
+            marks = node.value.elts if isinstance(node.value, ast.List) else [node.value]
+            return any(ast.unparse(mark) == "pytest.mark.integration" for mark in marks)
+    return False
+
+
+def without_empty_unit_layers(selection, repository):
+    # Filter only after relevance ranking and escalation so an affected integration guard always runs in full.
+    omitted = {path for path, depth in selection.items()
+               if depth == "unit" and integration_module(repository.text[path])}
+    if not omitted:
+        return selection
+    print("No unit tests in these integration modules: " + ", ".join(sorted(omitted)))
+    return {path: depth for path, depth in selection.items() if path not in omitted}
+
+
 def git(*arguments, check=True):
     errors = None if check else subprocess.DEVNULL
     return subprocess.run(["git", *arguments], cwd=ROOT, check=check, stdout=subprocess.PIPE, stderr=errors,
@@ -832,6 +856,7 @@ def main():
     parser.add_argument("--history", type=Path, default=ROOT / "ci-history/history.json")
     parser.add_argument("--plan", type=Path, default=ROOT / "ci-plan.json")
     parser.add_argument("--changed", nargs="*", help="plan a pull request that changes these paths")
+    parser.add_argument("--failed-before", type=Path, help="a directory with lists of tests that failed earlier")
     parser.add_argument("--prepare-base", action="append", metavar="BRANCH", help="only make origin/BRANCH usable")
     options = parser.parse_args()
     if options.prepare_base:
@@ -912,8 +937,22 @@ def main():
         workers = full_web_worker_limit(full_web_workers)
         # Thousands of browser tests spend roughly 261s in collection before xdist starts.
         packed = max(target - WEB_BLAST_STARTUP_SECONDS, target / 4)
+    selection = without_empty_unit_layers(selection, repository)
     plan = plan_shards(selection, history, repository.needs(history), max_workers=workers, target=packed, cores=cores,
                        read=repository.text.__getitem__)
+    # The first stage only adds shards: nothing above knows of it, so the full suite is the same with and without it. Only
+    # a pull request that runs the full suite has changed paths and no selection. The full-ci label reads no paths.
+    first = []
+    if selected is None and changed:
+        minutes = setting("CI_PR_FIRST_STAGE_MINUTES", FIRST_STAGE_MINUTES, float, 0, 200)
+        first = ci_first_stage.plan(minutes, selection, set(changed), words(edited), options.failed_before, repository,
+                                    history, words, cores)
+    if first:
+        note = (f"First stage: {sum(len(shard['full']) for shard in first)} tests or files in {len(first)} shards. The full "
+                f"suite, {len(plan['tests'])} Python and {len(plan['browser'])} browser shards, starts only after they pass.")
+        print(note)
+        write_summary("First stage", note)
+    plan["first"] = first
     if selected is not None:  # Shards narrow their marker audit to these paths, which a full run must not.
         plan["changed"] = changed
     if draft:
@@ -988,7 +1027,8 @@ def main():
         }
         print(note)
         write_summary("Web blast-radius escalation", note)
-    options.plan.write_text(json.dumps(plan), encoding="utf-8")
+    encoded = json.dumps(plan).encode("utf-8")
+    options.plan.write_bytes(encoded)
     buckets = ("tests", "browser")
     total_browser_files = sum(is_browser(path) for path in repository.tests)
     for bucket in buckets:
@@ -1005,8 +1045,11 @@ def main():
     if output := os.environ.get("GITHUB_OUTPUT"):
         with open(output, "a", encoding="utf-8") as file:
             file.write(f"full_ci={json.dumps(selected is None)}\n")
+            file.write(f"plan_sha256={hashlib.sha256(encoded).hexdigest()}\n")
             for bucket in buckets:
                 file.write(f"{bucket}={json.dumps(matrix(plan[bucket]), separators=(',', ':'))}\n")
+            kinds = [{**row, "browser": shard["bucket"] == "browser"} for row, shard in zip(matrix(first), first, strict=True)]
+            file.write(f"first={json.dumps(kinds, separators=(',', ':'))}\n")
 
 
 if __name__ == "__main__":

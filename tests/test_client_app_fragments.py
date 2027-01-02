@@ -2791,7 +2791,7 @@ def test_academic_calendar_missing_members_renders_and_gates_add_members_action(
     """Issue 586: uncovered academic calendar periods offer an inline Add members action beside the warning badge
     on both Programmes > Academic calendar and the Schedule academic band, gated by programme membership permission."""
     source = (client_modules / 'app.js').read_text(encoding='utf-8')
-    helpers = cut(source, r'\n(let pendingMembershipPreset = null;\n.*?async function academicBand\(days\) \{.*?\n\})\n')
+    helpers = cut(source, r'\n(const academicCache = .*?async function academicBand\(days, early\) \{.*?\n\})\n')
     cat_block = cut(source, r"\n\s*(if \(kind === 'programme_calendar_entries'\) \{.*?\n\s*\})\n\s*if \(kind === 'rotations'\)")
     cat_editable = cut(source, r'\n(const catalogueEditable = \(kind\) => \{.*?\n\};\n)')
     script = DOM_GLOBALS + f"""
@@ -2821,8 +2821,7 @@ const find=(kind,id)=>rows(kind).find(r=>r.id===id);
 const name=(kind,id)=>find(kind,id)?.name||id;
 const ctx=()=>({{}});
 const protectedTimeRule=()=>null;
-const academicCache=new Map();
-let academicRevision='';
+const sessionKey=()=>1;
 let bandEntries=[];
 const get=async()=>({{programme_calendar:bandEntries}});
 const opened=[],navigated=[];
@@ -2847,7 +2846,7 @@ const covered={{id:'e2',programme_id:'prog-a',programme_name:'Residency programm
 const otherProg={{id:'e3',programme_id:'prog-b',programme_name:'Residency programme B',name:'Spring seminar',kind:'academic_block',starts_on:'2026-10-05',ends_on:'2026-10-10',confirmed_members:0}};
 
 async function inspectRole(account,entry,withCoveringMember=false){{
-  me={{...account,organisation:{{input_revision:1}}}};
+  me={{...account,organisation:{{id:'org',input_revision:1}},department:{{id:'dept'}}}};
   memberships=withCoveringMember
     ?[{{id:'pm-cov',person_id:'p-trainee',programme_id:'prog-a',starts_on:'2026-10-01',ends_on:'2026-12-01'}}]
     :[{{id:'pm-lead',person_id:'p-lead-member',programme_id:'prog-a',starts_on:'2026-01-01',ends_on:'2027-01-01'}}];
@@ -2873,7 +2872,7 @@ memberships=[];
 const coord=await inspectRole({{identity_id:'id-coord',person_id:'p-c',roles:['coordinator']}},{{...uncovered}},false);
 // Override memberships empty for uncovered check on catalogue too:
 const runEmpty=async(account,entry)=>{{
-  me={{...account,organisation:{{input_revision:1}}}};
+  me={{...account,organisation:{{id:'org',input_revision:1}},department:{{id:'dept'}}}};
   memberships=account.extraMemberships||[];
   academicCache.clear();
   bandEntries=[entry];

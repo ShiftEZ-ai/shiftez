@@ -5327,8 +5327,17 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
     if(landing.jumpToDraft)jumpToDraft=true;
     draftWhy=landing.draftWhy;
   }
+  // A dated draft already in the permitted list cannot move the settled tab's days unless a session link follows it.
+  // Start only the data read here. The band still belongs to the draw below, once the draft and its dates are known.
+  const showsPeopleBand=(draft:boolean)=>tabs?.view.layout==='people'&&tabs.view.layers.leave&&!(layerMode==='side'&&draft)&&useGrid();
+  const earlyCalendar=showsPeopleBand(true)&&planner&&named&&!named.archived_at&&!selectedData&&!earlyError
+    &&workspaceId&&workspaceId===earlyId&&routeQuery.get('edit')===workspaceId&&planDayFromRoute&&planDay
+    &&!jumpToDraft&&!sourcePublication&&!weekView.forPrint&&!exportSpan&&!routeShift&&!shiftLink&&!routeShifts.length
+    &&!routeQuery.has('shift')&&!routeQuery.has('shifts')&&routeQuery.get('panel')!=='session'&&!routeQuery.has('replace')
+    ?academicEntries(periodNow(planDay,ws).days):undefined;
   const cached=workspaceId?heldNow(workspaceId):undefined;
   let draftData:WorkspaceData|null=!workspaceId?null:selectedData||(earlyId===workspaceId?await earlyData:undefined)||(warm(workspaceId)||!needDraft)&&cached||null;
+  if(earlyCalendar&&mySerial!==renderSerial)return;
   // An amendment opens on its change's week (change_diff, in the whole detail only): it is read whole.
   let pre=workspaceId&&mySerial===renderSerial?takeAhead(workspaceId):null;  // a newer pick's reads are not this draw's
   // A draft's window read this visit (compact detail and parts, per range) is reused by a redraw; a save or refresh forgets it.
@@ -5475,7 +5484,7 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
   jumpToDraft=false;planDayFromRoute=false;if(!planDay)planDay=today;
   // Start the People-view academic calendar read in parallel with draft/window reads once planDay is settled.
   const academicRead=schedView==='people'&&peopleView.leave&&!(layerMode==='side'&&!!w)&&!useGrid()?academicBand(periodNow(planDay,ws).days):null;
-  const peopleBand=tabs?.view.layout==='people'&&tabs.view.layers.leave&&!(layerMode==='side'&&!!w)&&useGrid()?academicBand(periodNow(planDay,ws).days):null;
+  const peopleBand=showsPeopleBand(!!w)?academicBand(periodNow(planDay,ws).days,earlyCalendar):null;
   // Start the published-layer sessions read in parallel with draft window /parts reads once planDay is settled.
   const preWindowed=schedView!=='year'&&!(layerMode==='side'&&!!w)&&!source&&!(weekView.forPrint&&viewDays.weekdays);
   const preColleagueQuery=colleaguesNow();
@@ -7149,7 +7158,7 @@ const merged=(list:Row[],extra?:Record<string,{id:string;revision?:number}>)=>{i
 // entry and whether confirmed members cover it). Read once per account, period and department input revision (a saved
 // calendar entry or membership bumps it, so a refresh reads the new entries).
 const academicCache=new Map<string,Promise<Row[]>>();
-let academicRevision='';
+let academicScope='';
 let pendingMembershipPreset:{person_id?:string;programme_id?:string;starts_on?:string;ends_on?:string}|null=null;
 /** Whether this viewer may add people to a programme (server: enrolment_access: membership gives a lead
  *  authority over the person, so a coordinator or admin starts it). */
@@ -7180,11 +7189,29 @@ function missingMembersAction(entry:Row):HTMLButtonElement|null{
   if(!entry.programme_id||!canEnrol())return null;
   return button('Add members',()=>openProgrammeMemberships(entry),'',{class:'link-button'});
 }
-async function academicBand(days:string[]):Promise<HTMLElement[]>{
-  const revision=String(me?.organisation.input_revision??'');if(revision!==academicRevision){academicCache.clear();academicRevision=revision;}
-  const start=days[0],end=addDays(days.at(-1)!,1),key=`${me?.identity_id}|${start}|${end}`;
-  if(!academicCache.has(key))academicCache.set(key,get<CalendarResponse>(`/api/calendar?start=${start}&end=${end}`).then(r=>r.programme_calendar||[],()=>{academicCache.delete(key);return [];}));
-  const list=await academicCache.get(key)!;
+type AcademicRead={scope:string;path:string;entries:Promise<Row[]>};
+function academicEntries(days:string[],early?:AcademicRead):AcademicRead{
+  const scope=JSON.stringify([sessionKey(),me?.identity_id,me?.organisation.id,me?.department.id,me?.organisation.input_revision]);
+  const path=`/api/calendar?start=${days[0]}&end=${addDays(days.at(-1)!,1)}`;
+  const fresh=!!academicScope&&scope!==academicScope;
+  if(scope!==academicScope){
+    // get also coalesces by URL alone. A pending read for the old revision cannot answer the new one.
+    for(const previous of academicCache.keys())forgetInflight(previous);
+    academicCache.clear();academicScope=scope;
+  }
+  // Even a failure before the draft arrived is this draw's answer. Only a subsequent draw retries.
+  if(early?.scope===scope&&early.path===path)return early;
+  const held=academicCache.get(path);
+  if(held)return {scope,path,entries:held};
+  const entries:Promise<Row[]>=get<CalendarResponse>(path,{fresh}).then(r=>r.programme_calendar||[],()=>{
+    if(academicCache.get(path)===entries)academicCache.delete(path);
+    return [];
+  });
+  academicCache.set(path,entries);
+  return {scope,path,entries};
+}
+async function academicBand(days:string[],early?:AcademicRead):Promise<HTMLElement[]>{
+  const list=await academicEntries(days,early).entries;
   if(!list.length)return [];
   return [el('section',{class:'cal-academic','aria-label':'Academic calendar'},el('h3',{},`Academic calendar · ${plural(list.length,'entry','entries')}`),
     el('ul',{},...list.map(e=>{
@@ -9559,7 +9586,7 @@ const discardSettings=()=>{leaveCheck=null;return renderPage();};
 let accessRead:Promise<Row>|null=null;
 // Reads that belong to the signed-in account: a sign-out or account switch (clearSessionState) forgets them, so the next
 // account never sees the last one's Access, leave, checks or counts.
-onSessionReset(()=>{forgetAreas();autoFound=null;accessRead=null;configNavScroll=null;baselineDriftCache.clear();rankCodeClashes=null;plannerViewsLast=[];forgetNames();recheckWait=null;academicCache.clear();liveChecks.clear();resetLiveCoverage();
+onSessionReset(()=>{forgetAreas();autoFound=null;accessRead=null;configNavScroll=null;baselineDriftCache.clear();rankCodeClashes=null;plannerViewsLast=[];forgetNames();recheckWait=null;academicCache.clear();academicScope='';liveChecks.clear();resetLiveCoverage();
   resetManualChecks();saveCheckClock.clear();deferringSaveCount.clear();rotaWorkers.clear();rotaWorkerReads.clear();summaryRevisions.clear();for(const t of rotaWorkerTimers.values())window.clearTimeout(t.timer);rotaWorkerTimers.clear();checksFollowed.clear();
   pillCounts.clear();draftChoice=null;draftMaps.clear();catalogueDirty=0;catalogueClean=0;missingCatalogueIds.clear();});
 function settingsPatched(result:Row){

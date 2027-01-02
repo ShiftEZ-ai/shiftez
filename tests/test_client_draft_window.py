@@ -37,6 +37,132 @@ console.log(JSON.stringify({sent,id:ahead.id,epoch:ahead.epoch,range:ahead.range
         'id': 'w', 'epoch': 2, 'range': 'start=2026-10-04&end=2026-10-11'}
 
 
+def test_people_calendar_overlaps_only_a_settled_dated_draft_and_still_gates_the_grid(client_modules):
+    """Run the boot, tab/draft handoff, band and grid call from schedulePage with independently held replies."""
+    source = (client_modules / 'app.js').read_text(encoding='utf-8')
+    boot = app_function(client_modules, 'readAhead')
+    period = app_function(client_modules, 'periodNow')
+    axes = cut(source, r'\n(const MODE_VIEW = [^\n]+;)\n') + cut(source, r'\n(let gridRows = .*?function setLayoutRange\(.*?\n\})\n')
+    calendar = cut(source, r'\n(const academicCache = .*?async function academicBand\(.*?\n\})\n')
+    early = cut(source, r'\n    (const earlyId = workspaceId, earlyData = [^\n]+;)\n')
+    select = cut(source, r'\n    (const tabs = wb && !weekView.forPrint .*?)\n    let pre = workspaceId')
+    band = cut(source, r'\n    (const peopleBand = [^\n]+;)\n')
+    grid = cut(source, r'\n        (if \(peopleBand\) \{.*?const body = scheduleGrid\([^\n]+;)\n')
+    got = node(f"""
+const {{periodFor,clipDays,LIVE,VIEW_RANGE}}=await import({json.dumps((client_modules / 'schedule_data.js').as_uri())});
+const {{addDays}}=await import({json.dumps((client_modules / 'planner_logic.js').as_uri())});
+const {{PageView}}=await import({json.dumps((client_modules / 'wb_page.js').as_uri())});
+const {{scheduleBuiltIns}}=await import({json.dumps((client_modules / 'wb_view.js').as_uri())});
+""" + r"""
+const tick=()=>new Promise(setImmediate),entry={programme_name:'Training',name:'Seminar',confirmed_members:2,
+  starts_on:'2027-03-02',ends_on:'2027-03-04'};
+const excluded=['before','off','denied','other','cards','legacy','off-list','side','print','undated','jump','shift','moved',
+  'shifts','panel','replace','archived','source'];
+async function run(change=''){
+  const tab=Promise.withResolvers(),draft=Promise.withResolvers(),reads=[],sent=[],pending=new Map(),drawn=[],nodes=[];
+  const get=path=>{
+    if(pending.has(path))return pending.get(path);
+    sent.push(path);
+    if(path.includes('/calendar?')){
+      const r=Promise.withResolvers();reads.push(r);pending.set(path,r.promise);return r.promise;
+    }
+    return path.endsWith('?view=schedule')?draft.promise:Promise.resolve({});
+  };
+  const forgetInflight=path=>pending.delete(path),background=get,rotaWhole=(id,read)=>read('/api/workspaces/'+id+'?view=schedule');
+  let generation=1,renderSerial=1,workspaceId='draft',ahead=null,earlyError=null,needDraft=true,schedView='people',viewRange='',
+    openTabs,scheduleLinked='',searchCleared=false,peopleCells,pickedDay,planDay='2027-03-03';
+  const me={identity_id:'coord',organisation:{id:'org',week_start:6,input_revision:1},department:{id:'dept'}},
+    sessionKey=()=>generation,ws=6,view='schedule',schedSubPage=()=>false,wholeSeen=new Set(),scheduleEpoch=1,
+    workspaceListOffset=0,phoneLite=()=>false,phoneQuery={matches:false},permits=()=>true,CAPABILITY={},
+    planDayFromRoute=change!=='undated',jumpToDraft=change==='jump',routeShift=change==='shift'?'s':'',
+    routeShifts=change==='shifts'?['s']:[],shiftLink=change==='moved',exportSpan=null,SESSION_GROUPS=['service'],peopleView={group:'rank'},
+    routeQuery=new URLSearchParams('edit=draft&look=new'+(change==='panel'?'&panel=session':'')),
+    viewDays={},weekView={forPrint:change==='print'},rangeNow=()=>viewRange||VIEW_RANGE[schedView],
+    planner=change!=='denied',work=change==='off-list'?[]:[{id:'draft',status:'draft',archived_at:change==='archived'}],
+    warm=()=>false,heldNow=()=>null,windowFirst=()=>false,readDraft=(id,seen,whole)=>whole,
+    mySerial=1,newLook=change!=='legacy',askedView='',tabsPage={},address=()=>{},visited=false,linked=null;
+  let layerMode='edit',sourcePublication='';
+  const memo=null,publicationDetail=async()=>({publication:{current:true}});
+""" + boot + period + axes + calendar + r"""
+  readAhead(true);
+  const earlyWhole=ahead.whole;
+  layerMode=change==='side'?'side':'edit';
+  if(change==='source')sourcePublication='version';
+  if(change==='replace')routeQuery.set('replace','s');
+  const list=scheduleBuiltIns(true),store={...list[0],meta:{builtin:true},on(){},find:f=>list.find(t=>f(t.view))?.id,
+    open:id=>Object.assign(store,list.find(t=>t.id===id)),change(fn){fn(store.view);return true;}};
+  const state={opened(){},show({planner:p}){setLayoutRange(MODE_VIEW[p.mode]||'calendar',p.range);weekView.groupBy=p.group_by;},
+    read:()=>({planner:{mode:({people:'person',timeline:'timeline'})[schedView]||'week',range:rangeNow(),group_by:groupNow()}})};
+  const page=new PageView(store,state,()=>{});
+  function settle(){
+    page.settle(true,()=>{schedView='people';viewRange='';});
+    if(change==='off')page.view.layers.leave=false;
+    if(change==='other')page.view.layout='grid';
+    if(change==='cards')schedView='people';
+    return page;
+  }
+  const wb=newLook?{openPage:settle,openSchedule:async()=>{await tab.promise;return settle();}}:null;
+  const el=(tag,attrs,...children)=>{nodes.push(tag);return children.join('');},plural=n=>String(n),zone=()=>'UTC',
+    formatDate=d=>d,lastIncludedDate=d=>addDays(d,-1),viewPanel={append:(...bands)=>drawn.push(...bands)},
+    scheduleGrid=(ctx,data,shifts,days,axes)=>drawn.push([days[0],days.at(-1),axes]),sctx=()=>({}),
+    applyFilters=x=>x,scheduleCatalogues={},seeksPeople=true,searchText='',weekHooks={};
+  async function draw(){
+""" + early + select + r"""
+    const w=draftData.workspace,drawnData=draftData,period=periodNow(planDay,ws);
+""" + band + grid + r"""
+  }
+  const task=draw(),before=sent.slice();
+  if(change==='before')renderSerial++;
+  tab.resolve();await tick();
+  const held=reads.length;
+  if(excluded.includes(change))return held;
+  if(change==='fast')reads[0].resolve({programme_calendar:[entry]});
+  if(change==='failed'){pending.clear();reads[0].reject(new Error('offline'));}
+  if(change==='revision')me.organisation.input_revision++;
+  if(change==='identity')me.identity_id='other';
+  if(change==='org')me.organisation.id='other';
+  if(change==='dept')me.department.id='other';
+  if(change==='session')generation++;
+  if(change==='period')planDay='2027-03-17';
+  if(change==='left')renderSerial++;
+  await tick();
+  const speculative=nodes.length;
+  draft.resolve({workspace:work[0],shifts:[]});await tick();
+  const blocked=drawn.length;
+  if(change==='stale')renderSerial++;
+  if(reads.length===2)reads[0].reject(new Error('superseded'));
+  reads.at(-1).resolve({programme_calendar:change?[entry]:[]});
+  await task;
+  const total=reads.length;
+  pending.clear();  // Only the academic cache can answer another draw after the network has settled.
+  if(!['stale','left'].includes(change))void academicBand(periodNow(planDay,ws).days);
+  return {before,held,speculative,blocked,drawn,total,after:reads.length,paths:sent.slice(before.length)};
+}
+const result={};
+for(const c of ['','fast','failed','revision','identity','org','dept','session','period','left','stale',...excluded])
+  result[c]=await run(c);
+console.log(JSON.stringify(result));
+""")
+    span = 'start=2027-02-28&end=2027-03-14'
+    path = '/api/calendar?' + span
+    axes = dict(rows='person', columns='day', group='rank', subgroup='none', cells='codes', find='')
+    grid = ['2027-02-28', '2027-03-13', axes]
+    label = 'Academic calendar · 1Training: Seminar · 2027-03-02 – 2027-03-03'
+    expected = dict(before=['/api/workspaces?limit=50&offset=0', '/api/workspaces/draft?view=schedule',
+                            '/api/schedule/sessions?' + span], held=1, speculative=0, blocked=0, total=1,
+                    after=1, paths=[path], drawn=[grid])
+    assert got.pop('') == expected
+    assert got.pop('fast') == dict(expected, blocked=2, drawn=[label, grid])
+    assert got.pop('failed') == dict(expected, blocked=1, after=2, paths=[path, path])
+    for case in ['revision', 'identity', 'org', 'dept', 'session']:
+        assert got.pop(case) == dict(expected, total=2, after=2, paths=[path, path], drawn=[label, grid])
+    assert got.pop('period') == dict(expected, total=2, after=2, paths=[path, '/api/calendar?start=2027-03-14&end=2027-03-28'],
+                                     drawn=[label, ['2027-03-14', '2027-03-27', axes]])
+    for case in ['left', 'stale']:
+        assert got.pop(case) == dict(expected, drawn=[])
+    assert got and all(count == 0 for count in got.values()), got
+
+
 PICK = r"""
 const sent=[],get=path=>{sent.push(path);return Promise.resolve({});},rotaMeta=id=>get('/api/workspaces/'+id+'?view=compact');
 const partPath=(id,part,range)=>`/api/workspaces/${id}/parts?part=${part}&${range}&offset=0`,scheduleEpoch=2,sourcePublication='',

@@ -113,6 +113,7 @@ UNAVAILABLE_OUTCOME: dict[str, Literal['definite', 'unknown']] = {
     'SCORE_ISOLATION_UNAVAILABLE': 'definite',
     'SIGN_IN_SERVICE_UNAVAILABLE': 'unknown',
     'STATUS_UNAVAILABLE': 'definite',
+    'WEBHOOK_DNS_TIMEOUT': 'definite',
     'WEB_NOT_BUILT': 'definite',
 }
 # Live invalidation is intentionally a small reader-facing vocabulary. Writers map their domain change to one scope;

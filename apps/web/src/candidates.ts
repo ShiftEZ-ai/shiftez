@@ -1,12 +1,12 @@
-import {abortSlot,awaitJob,command,latestSignal,pageReadSignal,probeWorkers,request} from './api.js';
+import {abortSlot,awaitJob,command,jobSubmission,latestSignal,pageReadSignal,probeWorkers,request} from './api.js';
 import type {Row as Reply} from './types.js';
 
 type Row=Record<string,any>;
 type HoldJob=(release:()=>void,jobId:string)=>void;
 
 /** One candidate check owns one server consumer token. A shared job is never cancelled globally. */
-export type AskDeps={post:(body:Row)=>Promise<Row>;wait:(job:Row,o:{seen:(job:Row)=>void;stop:()=>boolean})=>Promise<Row|null>;
-  release:(job:Row,token:string)=>unknown};
+export type AskDeps={post:(body:Row)=>Promise<Row>;wait:(job:Row,o:{woken?:boolean;seen:(job:Row)=>void;stop:()=>boolean})=>Promise<Row|null>;
+  submission?:ReturnType<typeof jobSubmission>;release:(job:Row,token:string)=>unknown};
 
 /** Merge provisional pages by person while retaining the newest facts for each person. */
 export function mergePage(held:Row|null,page:Row):Row{
@@ -23,17 +23,20 @@ export async function askCandidates(body:Row,deps:AskDeps,o:{onPage:(rows:Row)=>
   let queued:Row;
   try{queued=await deps.post(body);}
   catch(error){if(o.stopped())throw Object.assign(new Error('Another session was chosen.'),{code:'STOPPED'});throw error;}
+  const job=queued.job as Row,token=String(queued.consumer_token||'');
+  let held:Row|null=null,seen:unknown=null,done=!token;
+  const release=()=>{
+    if(done||!job)return;
+    done=true;
+    if(deps.submission?.current()!==false)void deps.release(job,token);
+  };
   if(o.stopped()){
-    const job=queued.job as Row|undefined,token=String(queued.consumer_token||'');
-    if(job&&token)void deps.release(job,token);
+    release();
     throw Object.assign(new Error('Another session was chosen.'),{code:'STOPPED'});
   }
   if(Array.isArray(queued.candidates))return {...queued,provisional_page:false};
-  const job=queued.job as Row,token=String(queued.consumer_token||'');
-  let held:Row|null=null,seen:unknown=null,done=!token;
-  const release=()=>{if(done)return;done=true;void deps.release(job,token);};
   o.held?.(release,job.id);
-  const last=await deps.wait(job,{stop:o.stopped,seen:j=>{
+  const last=await deps.wait(job,{stop:o.stopped,woken:deps.submission?.woken,seen:j=>{
     if(o.stopped()||j.status!=='running')return;
     const page=j.progress?.result;
     if(page&&page!==seen&&page.provisional_page){seen=page;held=mergePage(held,page);if(!o.stopped())o.onPage(held);}
@@ -51,13 +54,15 @@ export const assignFingerprint=(candidate:Row,result:Row)=>String(candidate.assi
 
 export function fillOptions(body:Row,o:{onPage?:(rows:Row)=>void;stopped?:()=>boolean;held?:HoldJob;slot?:string;waitSignal?:AbortSignal}={}):Promise<Reply>{
   const signal=o.slot?latestSignal(o.slot):undefined;
-  return <Promise<Reply>>askCandidates(body,{post:b=>probeWorkers().then(up=>{
-      if(signal?.aborted||o.stopped?.())throw Object.assign(new Error('Another session was chosen.'),{code:'STOPPED'});
-      return request<Row>('/api/planner/fill-options'+(up?'?async_options=true':''),{method:'POST',body:JSON.stringify(b),...(signal?{signal}:{})});
+  const submission=jobSubmission();
+  return <Promise<Reply>>askCandidates(body,{submission,post:b=>probeWorkers().then(up=>{
+      if(!submission.current()||signal?.aborted||o.stopped?.())throw Object.assign(new Error('Another session was chosen.'),{code:'STOPPED'});
+      const send=up?submission.post:request;
+      return send<Row>('/api/planner/fill-options'+(up?'?async_options=true':''),{method:'POST',body:JSON.stringify(b),...(signal?{signal}:{})});
     }),
     wait:(job,x)=>awaitJob(job as {id:string},{...x,signal:signal||o.waitSignal}) as Promise<Row|null>,
     release:(job,token)=>command('job.release',{token},String(job.id)).catch(()=>undefined)},
-    {onPage:o.onPage||(()=>{}),stopped:o.stopped||(()=>false),held:o.held});
+    {onPage:o.onPage||(()=>{}),stopped:()=>!submission.current()||!!o.stopped?.(),held:o.held});
 }
 
 export type HeldAsk={started:number;readonly page:Reply|null;on:Set<(rows:Reply|null)=>void>;final:Promise<Reply>;release?:()=>void};

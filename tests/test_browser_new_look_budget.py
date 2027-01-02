@@ -129,7 +129,8 @@ WATCH_DOM = """(selector, click = true) => {
     const entries = [];
     const resources = new PerformanceObserver(list => entries.push(...list.getEntries()));
     resources.observe({type: 'resource', buffered: true});
-    window.timings = () => [...entries, ...resources.takeRecords()];
+    // A status read can already be in the records drained by the Put sample.
+    window.timings = () => { entries.push(...resources.takeRecords()); return entries; };
     if (selector) watch(0);
   }
 }"""
@@ -356,6 +357,55 @@ def worker_choices(page, shift, engine, record_property):
         page.remove_listener('response', received)
 
 
+# Arm while the worker is held. The result can be visible before Python even reads the stored count.
+WATCH_CHECK = r"""shift => {
+  const view = document.querySelector('#schedule-view'), grid = view.querySelector('.wk-grid');
+  const cells = [...grid.querySelectorAll('.wk-cell[data-session]')];
+  const untouched = cells.filter(c => !c.dataset.session.split(/\s+/).includes(shift));
+  const message = () => document.querySelector('.wg-bench .wg-done .truncate');
+  const visible = n => n?.getClientRects().length && n.checkVisibility({visibilityProperty: true});
+  if (!untouched.length || untouched.length === cells.length || !visible(message()) ||
+      !message().textContent.includes('Checking the rest of the rota')) throw Error('Missing pending Week edit');
+  const now = () => new PerformanceMark('check').startTime;
+  const pending = now();
+  const observer = new MutationObserver(() => {
+    const node = message();
+    const match = node?.textContent.match(/ (?:Rota check passed|(\d+) must fix left in the rota)\.$/);
+    if (!match || !visible(node)) return;
+    const end = now();
+    observer.disconnect();
+    const current = document.querySelector('#schedule-view'), week = current?.querySelector('.wk-grid');
+    window.completedCheck = {pending, end, errors: Number(match[1] || 0),
+      same_view: view === current, same_grid: grid === week, untouched: untouched.length,
+      kept: untouched.filter(c => week?.contains(c)).length};
+  });
+  observer.observe(document, {subtree: true, childList: true, characterData: true,
+    attributeFilter: ['hidden', 'class', 'style', 'data-reading']});
+}"""
+
+
+def validation_response_ms(resources, jobs, sample, job_id, workspace_id, revision):
+    """Pair only serial reads of this exact status endpoint. Resource Timing has no job body."""
+    if len(resources) != len(jobs):
+        return None
+    previous = 0
+    matches = []
+    for (start, end), job in zip(sorted(resources), jobs, strict=True):
+        if not previous < start <= end:
+            return None  # Overlap makes response order ambiguous.
+        previous = end
+        if not sample['pending'] <= end <= sample['end']:
+            continue
+        delta = job.get('delta') or {}
+        if (job.get('id') == job_id and job.get('kind') == 'validation' and job.get('status') == 'succeeded'
+                and job.get('workspace_id') == workspace_id and delta.get('kind') == 'complete_check'
+                and delta.get('workspace_id') == workspace_id and delta.get('revision') == revision
+                and delta.get('stale') is False and delta.get('partial') is False
+                and (delta.get('validation') or {}).get('error_count') == sample['errors']):
+            matches.append(end)
+    return round(sample['end'] - matches[0], 1) if len(matches) == 1 else None
+
+
 @pytest.mark.parametrize('size', ['s', 'm', 'l'])
 def test_golden_clinic_week_save_with_worker(browser, h, request, record_property, size):  # noqa: F811
     """One controlled worker pass per job. Click-to-check includes the deliberate hold for pending assertions."""
@@ -375,6 +425,13 @@ def test_golden_clinic_week_save_with_worker(browser, h, request, record_propert
         page.evaluate(f'({WATCH_DOM})(null, false)')  # Start resource timing without a navigation sample.
         worker_choices(page, shift, engine, record_property)
         heartbeat(engine, ping=False)
+        finished = []
+
+        def status_read(read):
+            if read.url.endswith('/status'):
+                finished.append(read)
+
+        page.on('requestfinished', status_read)
         person, chip, response = put_first(page, shift, record_property)
         saved = response.json()
         revision = draft['revision'] + 1
@@ -395,6 +452,7 @@ def test_golden_clinic_week_save_with_worker(browser, h, request, record_propert
             assert job.input_snapshot['workspace']['revision'] == revision
 
         # Take both observations on the click's native Chromium clock. Neither is a production queue wait.
+        page.evaluate(WATCH_CHECK, shift)
         since_click = "() => new PerformanceMark('check').startTime - window.sample.start"
         record_property('click_to_controlled_validation_start_ms', round(page.evaluate(since_click), 1))
         run_worker(engine, CHECK_KINDS, record_property, 'validation_worker_ms')
@@ -411,6 +469,22 @@ def test_golden_clinic_week_save_with_worker(browser, h, request, record_propert
                                      timeout=PAGE_LOAD_MS)
         record_property('click_to_validation_message_observed_ms', round(page.evaluate(since_click), 1))
         expect(page.locator(chip).first).to_have_attribute('data-assignment', assignment)
+        # Live events wake awaitJob's ordinary GET. ?events=true belongs to the Auto-schedule panel.
+        status = f'{server}/api/jobs/{job_id}/status'
+        sample, resources = page.evaluate("""url => [window.completedCheck, window.timings()
+          .filter(r => r.name === url && r.initiatorType === 'fetch')
+          .map(r => [r.startTime, r.responseEnd])]""", status)
+        assert sample and sample['errors'] == errors and sample['pending'] <= sample['end']
+        for key in ('same_view', 'same_grid', 'untouched', 'kept'):
+            record_property(f'validation_{key}', sample[key])
+        page.remove_listener('requestfinished', status_read)
+        replies = [r.response() for r in finished if r.url == status]
+        jobs = [r.json().get('job') or {} if r and r.status == 200 and r.request.method == 'GET' else {}
+                for r in replies]
+        ms = validation_response_ms(resources, jobs, sample, job_id, draft['id'], revision)
+        record_property('validation_response_matched', ms is not None)
+        if ms is not None:
+            record_property('validation_response_to_dom_ms', ms)
     finally:
         context.close()
 

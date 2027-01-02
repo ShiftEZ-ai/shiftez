@@ -51,6 +51,7 @@ BULK_OVERRIDE_REFUSAL = 'Save the session without this person, then use the plan
 MAX_SHIFTS = GENERATION_LIMITS['max_sessions']
 SYNC_VALIDATION_SHIFT_LIMIT = 200
 ROTA_EDIT_VALIDATION_CONFLICT_MESSAGE = 'The rota changed while saving this edit; try the edit again'
+SHIFT_INPUTS_CHANGED = 'The session inputs or worker changed; refresh before saving again'
 _VALIDATION_CONFLICT_MESSAGES = {
     'workspace.create': 'The rota changed while creating this draft; try creating it again',
     'workspace.undo': 'The rota changed while undoing this edit; try undoing again',
@@ -633,10 +634,10 @@ def revalidate(db, workspace, own=None, *, data_out=None, external_snapshot=None
         overlap_data = {**data, 'focus_ids': overlap_focus} if overlap_focus is not None else data
         focus_ids = set(data['focus_ids'])
         previous_ids = {row['id'] for row in _overlap_before['shifts']}
-        old_data = with_series_state({**data,
+        # The overlap sweep projects recurrence against these exact sessions and the current absences.
+        old_overlap_data = {**data,
             'shifts': _overlap_before['shifts'] + [row for row in data['shifts'] if row['id'] not in focus_ids],
-            'focus_ids': previous_ids})
-        old_overlap_data = {**old_data, 'focus_ids': overlap_focus} if overlap_focus is not None else old_data
+            'focus_ids': overlap_focus if overlap_focus is not None else previous_ids}
         return result, (per_session_overlaps(overlap_data, conflicts=_overlap_witness.get('conflicts') if _overlap_witness else None,
                                               focus_ids=focus_ids),
                         per_session_overlaps(old_overlap_data, focus_ids=previous_ids) if previous_ids else {})
@@ -915,10 +916,33 @@ def pending_assignment_check(db, workspace, before, *, admission=None):
             {'scope': 'command_changes', '_command_scope': scope, 'findings': [], 'coverage': []}), data
 
 
-def assignment_check(db, workspace, before, *, shared_inputs=None):
+def _shift_time_change(prior, saved):
+    """Only a difference outside ASSIGNMENT_FIELDS can rule out assignment_check_scope early."""
+    if not prior:
+        return None
+    interval = tuple((aware(prior[key]), aware(getattr(saved, key)))
+                     for key in ('start', 'end') if key not in ASSIGNMENT_FIELDS)
+    return (saved.id, interval) if any(old != new for old, new in interval) else None
+
+
+def assignment_check(db, workspace, before, *, shared_inputs=None, shift_update=None):
     """Only assignment edits may defer the complete check; structural/configuration changes stay synchronous."""
-    if (workspace.base_publication_id or db.info.get('bulk') is not None or db.info.get('_planner_preview')
-            or not background_checks_available(db)):
+    if workspace.base_publication_id or db.info.get('bulk') is not None or db.info.get('_planner_preview'):
+        return None
+    worker = background_checks_available(db)
+    preparation = db.info.get('_planning_preparation')
+    if shift_update and preparation and preparation.get('kind') == 'shift.update':
+        change = _shift_time_change(*shift_update)
+        # The extra snapshot used to make a worker flip visible to replay through its position.
+        evidence = (change, worker) if change else None
+        if preparation['replay']:
+            require(preparation['inputs'].get('shift_time_change') == evidence,
+                    'STALE_INPUTS', SHIFT_INPUTS_CHANGED, 409, {'recoverable': True})
+        else:
+            preparation['inputs']['shift_time_change'] = evidence
+        if change:
+            return None
+    if not worker:
         return None
     data = domain_snapshot(db, workspace, shared_inputs=shared_inputs)
     if assignment_check_scope(data, before) is None:
@@ -1151,7 +1175,7 @@ def changed(db, actor, workspace, before, reason, *, content_changed=True, undoa
             external_snapshot=None, shared_inputs=None, prepared=None, defer_assignments=False, review_rejection=False,
             staffed_creation=False, generation_apply=False, allow_large_reply_delta=False, edit_action=None,
             edit_sources=None, session_count=None, known_own_shifts=None, projected_shifts_out=None,
-            defer_full_validation=False):
+            defer_full_validation=False, shift_update=None):
     """Every draft edit: one ChangeSet (one Undo) and an admission check. The reply says what changed, the same for a forward
     edit, an undo and a Resolve issues batch: the rota and its health summary, the sessions changed or removed, and the
     issues that came and went, so the open page patches it in place instead of reading the rota again."""
@@ -1212,7 +1236,7 @@ def changed(db, actor, workspace, before, reason, *, content_changed=True, undoa
         prepared = pending_assignment_check(db, workspace, before, admission=prepared)
         pending_reply = prepared is not None
     elif assignment_prepared:
-        prepared = assignment_check(db, workspace, before, shared_inputs=shared_inputs)
+        prepared = assignment_check(db, workspace, before, shared_inputs=shared_inputs, shift_update=shift_update)
 
     def _record_change():
         """Build and attach the compact ChangeSet once the post-edit shifts in `now` are known."""
@@ -3888,8 +3912,7 @@ def save_shift(db, actor, command, update=False):
         )
         require(assignment_reply_available(db, command, workspace=workspace, row=existing,
                                            service_ids=known_services, assignment_type=prefetched_type),
-                'STALE_INPUTS',
-                'The session inputs or worker changed; refresh before saving again', 409, {'recoverable': True})
+                'STALE_INPUTS', SHIFT_INPUTS_CHANGED, 409, {'recoverable': True})
     if not update and 'session_creation' in db.info.get('bulk', {}):
         from .bulk import create_session
         return create_session(db, actor, workspace, value)
@@ -4015,6 +4038,7 @@ def save_shift(db, actor, command, update=False):
         return keep_session_edit(db, actor, batch, edited_shift, reason or 'Edit session')
     result = changed(db, actor, workspace, before, reason or ("Edit session" if update else "Create session"),
                      shared_inputs=inputs.get('shared_inputs'), defer_assignments=update,
+                     shift_update=(prior, row) if update else None,
                      prepared=admission if assignment_reply else None,
                      edit_sources=edit_sources,
                      session_count=len(before['shifts']) + (0 if update else 1),

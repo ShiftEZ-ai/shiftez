@@ -23,8 +23,8 @@ PLAN_WITHOUT_LIMITS = {"name": "Synthetic plan", "currency": "SAR", "interval": 
 PLAN = {**PLAN_WITHOUT_LIMITS, "limits": {"people": 50, "departments": 5}}
 
 
-def save_plan(h, target=None, revision=None, status=200, **changes):
-    reply = h.command("operator", "billing.plan.save", {**PLAN, **changes, "reason": REASON}, target, revision, status)
+def save_plan(h, target=None, revision=None, status=200, role="operator", **changes):
+    reply = h.command(role, "billing.plan.save", {**PLAN, **changes, "reason": REASON}, target, revision, status)
     return reply["record"] if status == 200 else reply["error"]
 
 

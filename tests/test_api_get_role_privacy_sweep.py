@@ -108,8 +108,10 @@ UNEXERCISED_GET_ROUTES: dict[str, str] = {
 }
 
 
-def quote_ids(h, role="billing"):
-    plan = save_plan(h, name=f"Synthetic trial for {role}", price_minor=0, person_price_minor=0)
+def quote_ids(h, prefix=""):
+    """Each organisation's own operator saves its plan, so no other audit log names it."""
+    role = prefix + "billing"
+    plan = save_plan(h, role=prefix + "operator", name=f"Synthetic trial for {role}", price_minor=0, person_price_minor=0)
     row = choose(h, plan, trial=True, role=role)["subscription"]
     assert plan["revision"] == row["revision"] == 1
     return {"plan_id": plan["id"], "subscription_id": row["id"]}

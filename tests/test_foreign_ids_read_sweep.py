@@ -308,7 +308,7 @@ def scopes(tenants):  # noqa: F811
                        "assignment": assignment(m.Shift.workspace_id == draft["id"])},
                SIBLING: {**records(db, sibling["id"]), **shared, "person_id": world.sibling_ids["person_id"]}}
     for prefix in ("", OTHER):
-        ids[prefix].update(quote_ids(h, prefix + "billing"))
+        ids[prefix].update(quote_ids(h, prefix))
     return h, ids
 
 

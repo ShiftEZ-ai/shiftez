@@ -40,6 +40,66 @@ def test_rebuilt_timelines_share_one_request_per_window_until_a_change(client_mo
                    'saved': 4, 'signedOut': 5}
 
 
+def test_phone_agenda_only_builds_the_first_bar_per_section_until_the_full_timeline_opens(client_modules):
+    from .client_clock import CLOCK
+    from .test_client_toast_save import FAKE_DOM
+
+    script = GLOBALS + FAKE_DOM + CLOCK + """
+    globalThis.matchMedia=q=>({matches:q.includes('max-width'),addEventListener(){}});
+    globalThis.localStorage={getItem:()=>null,setItem(){},removeItem(){}};
+    const Real=Date,now=Date.parse('2026-11-12T12:00:00Z');
+    globalThis.Date=class extends Real{constructor(...a){super(...(a.length?a:[now]));}};
+    const m=await import(""" + json.dumps((client_modules / 'person_timeline.js').as_uri()) + """);
+    const api=await import(""" + json.dumps((client_modules / 'api.js').as_uri()) + """);
+    const day=d=>'2026-11-'+String(d).padStart(2,'0');
+    const item=(kind,label,a,b,details={})=>({id:label,kind,label,starts_on:day(a),ends_on:b?day(b):null,details,status:'active'});
+    const layers=['leave','rotation','grant','eligibility'].map(kind=>({kind,label:kind,style_key:kind}));
+    layers.push({kind:'protected_time',label:'Protected time',style_key:'protected'},
+                {kind:'duty_density',label:'Published duties',style_key:'density'});
+    const people=[
+      {id:'a',display_name:'A',duty_density:[{day:day(11),count:2}],conflicts:[],items:[
+        item('grant','Ongoing',1),item('leave','Ended',2,12),item('rotation','External',4,20,{department_available:false}),
+        item('leave','First',12,13),item('leave','Second',12,14),item('eligibility','Hidden',13),
+        item('protected_time','Day fourteen',26,27),item('rotation','Same day',26,28)]},
+      {id:'b',display_name:'B',duty_density:[],conflicts:[],items:[item('protected_time','Today',12,13),item('leave','Day fifteen',27,28)]}];
+    const wire=JSON.stringify({people,layers,timezone:'UTC',has_more:false}),reads=new Set();
+    let path;globalThis.fetch=async p=>{path=p;return new Response(wire);};
+    const rows=[{id:'b',display_name:'Beta'},{id:'missing'},{id:'a',display_name:'Alpha'}];
+    const tl=m.peopleTimeline({}),draw=()=>tl.draw([{key:'',name:'',rows}],{start:day(1),end:'2027-11-01',zoom:'year',
+      settings:{hidden:['eligibility'],one_line:false},collapsed:[],sub:()=>{reads.add('subtitle');return '';}});
+    const first=draw();
+    await until('phone agenda',()=>first.querySelector('.tl-agenda'));
+    // Watch which fields a redraw reads from the cached response, independent of CPU speed.
+    const cached=await api.keptReads(()=>api.get(path),()=>{});
+    function watch(row,key,what){const value=row[key];Object.defineProperty(row,key,{get(){reads.add(what);return value;}});}
+    for(const p of cached.people){
+      watch(p,'duty_density','heat');watch(p,'conflicts','conflicts');
+      for(const it of p.items)watch(it,'label',it.label);
+    }
+    reads.clear();
+    const host=draw();await Promise.resolve();  // the legend paints in a microtask
+    const cards=host.querySelectorAll('.tl-ag-item').map(n=>n.getAttribute('aria-label'));
+    const key=host.querySelectorAll('.lg-words').map(n=>n.textContent);
+    const before=[...reads].sort();
+    host.querySelector('.tl-ag-note').querySelector('button').click();
+    console.log(JSON.stringify({before,cards,key,full:!!host.querySelector('.tl'),after:[...reads].sort()}));
+    """
+    out = subprocess.run(['node', '--input-type=module', '-e', script], capture_output=True, text=True, timeout=15)
+    assert out.returncode == 0, out.stderr
+    got = json.loads(out.stdout)
+    assert got['before'] == ['Day fourteen', 'External', 'First', 'Today'], got['before']
+    assert got['key'] == ['Protected time', 'leave', 'rotation']
+    assert got['full']
+    assert got['after'] == ['Day fifteen', 'Day fourteen', 'Ended', 'External', 'First', 'Ongoing', 'Same day',
+                            'Second', 'Today', 'conflicts', 'heat', 'subtitle']
+    assert got['cards'] == [
+        'Beta, Today · 12 Nov – 12 Nov 2026 · 1 day: Protected time: Today, 12 Nov – 12 Nov 2026',
+        'Alpha, First · 12 Nov – 12 Nov 2026 · 1 day: leave: First, 12 Nov – 12 Nov 2026',
+        'Alpha, External · 4 Nov – 19 Nov 2026 · 2 wk: rotation: External, 4 Nov – 19 Nov 2026',
+        'Alpha, Day fourteen · 26 Nov – 26 Nov 2026 · 1 day: Protected time: Day fourteen, 26 Nov – 26 Nov 2026',
+    ]
+
+
 def test_works_in_redraws_only_when_its_answer_changes_what_the_list_says(client_modules):
     """Before its read Works in says nothing for anyone: an answer naming no areas changes no cell, so the list is not
     rebuilt under the reader (People, run 42863010208); an answer naming one does."""

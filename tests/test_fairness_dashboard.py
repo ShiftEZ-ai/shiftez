@@ -182,6 +182,62 @@ def test_draft_schedule_currency_discards_legacy_cached_verdict(h, monkeypatch):
     assert current.json()['schedule']['fresh'] is True
 
 
+def refreshed_after_upgrade(client, path, previous):
+    current = client.get(path, headers={'if-none-match': previous.headers['etag']})
+    assert current.status_code == 200 and current.headers['etag'] != previous.headers['etag']
+    repeat = client.get(path, headers={'if-none-match': current.headers['etag']})
+    assert repeat.status_code == 304 and repeat.content == b''
+    assert repeat.headers['etag'] == current.headers['etag']
+    return current.json()
+
+
+def test_staff_goals_refresh_stored_projection_after_fairness_upgrade(h, monkeypatch):
+    person = h.seed['people'][0]
+    h.policy({'kind': 'balance_goal', 'metric': 'duties', 'aim': 'equal_share'}, {}, severity='advisory')
+    workspace = session(h, h.workspace(), 4, [person])
+    h.publish(workspace)
+    client = h.client('staff')
+    path = '/api/fairness/goals?' + PERIOD[1:]
+
+    def stored():
+        projection = m.WorkspaceReadProjection
+        with transaction(h.app.state.engine) as db:
+            return db.execute(select(projection.stamp, projection.value).where(
+                projection.workspace_id == workspace['id'], projection.kind == 'fairness_goals')).one()
+
+    with monkeypatch.context() as previous:
+        previous.setattr(f, 'VERSION', 'synthetic-previous')
+        previous.setattr(f, 'goal_reports', lambda *args, **kwargs: [])
+        old = client.get(path)
+        assert old.status_code == 200 and old.json()['goals'] == []
+        old_stamp, old_body = stored()
+        assert old_body == old.json()
+
+    current = refreshed_after_upgrade(client, path, old)
+    stamp, body = stored()
+    assert stamp != old_stamp and body == current
+    assert {row['person_id'] for goal in current['goals'] for row in goal['people']} == {person}
+    assert current['schedule'] is None and current['score_trend'] == []
+
+
+@pytest.mark.parametrize('role', ['coordinator', 'staff'])
+def test_distribution_refreshes_eligibility_after_fairness_upgrade(h, monkeypatch, role):
+    person = h.seed['people'][0]
+    h.publish(session(h, h.workspace(), 4, [person]))
+    client = h.client(role)
+    path = '/api/fairness/distribution?metric=duties' + PERIOD
+    with monkeypatch.context() as previous:
+        previous.setattr(f, 'VERSION', 'synthetic-previous')
+        previous.setattr(fairness_service, '_eligible_candidates', lambda *args: {person})
+        old = client.get(path)
+        assert old.status_code == 200
+        assert {row['person_id']: row['expected'] for row in old.json()['people']} == {person: 1}
+
+    current = refreshed_after_upgrade(client, path, old)
+    visible = [person] if role == 'staff' else h.seed['people']
+    assert {row['person_id']: row['expected'] for row in current['people']} == {pid: 0.33 for pid in visible}
+
+
 def test_distribution_and_exposure_support_conditional_reads(h):
     person = h.seed['people'][0]
     published = session(h, h.workspace('Conditional fairness'), 4, [person])

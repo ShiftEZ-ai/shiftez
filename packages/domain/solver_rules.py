@@ -93,8 +93,10 @@ from .rule_serialization import stored_definition
 # 159: exact regular workload exemptions use nominal days and skip exempt credits (#6248).
 # 160: count duties once per date-set occurrence (#6248).
 # 161: allocate separate credits only for opted-in occurrence minima (#6248).
-# 167: enforce period round-robin pairing and load gaps over selected eligible duties (#6619).
-COMPILER_VERSION = 'cp-sat-167'
+# 168: compile weekly limits against the rank, programme or skill held on each side of midnight (#5398).
+# 169: a shared minimum with a single protected credit is checked across its editable window (#6248).
+# 172: enforce period round-robin pairing and load gaps over selected eligible duties (#6619).
+COMPILER_VERSION = 'cp-sat-172'
 PLANNING_LIMITS = {'max_sessions': 1500, 'max_people': 500, 'max_period_days': 31}
 
 

@@ -86,7 +86,8 @@ from .staffing_combinations import CODE as STAFFING_COMBINATION_TARGET
 # 122: exact regular workload exemptions use nominal days and skip exempt credits (#6248).
 # 123: count duties once per date-set occurrence (#6248).
 # 124: allocate separate credits only for opted-in occurrence minima (#6248).
-ALGORITHM_VERSION = "bounded-greedy-124"
+# 130: reconsider placements rejected by a false weekly hours breach at a midnight change of group (#5398).
+ALGORITHM_VERSION = "bounded-greedy-130"
 # Person-level errors that only the person's own duties decide (overlap, rest, travel, transitions, hours and duty limits).
 OWN_DUTY_CODES = {'TIME_OVERLAP', 'MIN_REST', 'TRAVEL_BUFFER', 'FORBIDDEN_TRANSITION', 'MAX_HOURS', 'MAX_DUTIES',
                   'CONSECUTIVE_DAYS', 'CONSECUTIVE_WEEKENDS', DAY_PAIRING_CODE, *DUTY_RUN_CODES.values()}

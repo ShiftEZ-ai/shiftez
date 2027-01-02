@@ -180,6 +180,7 @@ WRITE_ROUTE_EXPECTATIONS: dict[tuple[str, str], WriteRouteSpec] = {
     ("POST", "/api/admin/branding/images"): WriteRouteSpec(INST_ADMIN, csrf=True, mutates=True),
     ("POST", "/api/bulk/request-file"): WriteRouteSpec(roles("staff", "coordinator")),
     ("POST", "/api/bulk/leave-file"): WriteRouteSpec(COORD, csrf=True, mutates=False),
+    ("POST", "/api/bulk/leave-file/changes"): WriteRouteSpec(COORD, csrf=True, mutates=False),
     ("POST", "/api/bulk/leave-file/check"): WriteRouteSpec(COORD, csrf=True, mutates=False),
     ("POST", "/api/bulk/resolve"): WriteRouteSpec(ALL - {"billing"}, csrf=True, mutates=False),
     ("POST", "/api/bulk/rows"): WriteRouteSpec(ALL - {"billing"}, csrf=True, mutates=False),

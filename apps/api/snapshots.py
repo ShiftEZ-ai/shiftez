@@ -348,6 +348,7 @@ _SHIFT_DT_KEYS = tuple(attr.key for attr in _SHIFT_ATTRS if isinstance(attr.colu
 _SHIFT_DATE_ONLY_KEYS = tuple(attr.key for attr in _SHIFT_ATTRS
                               if isinstance(attr.columns[0].type, Date) and not isinstance(attr.columns[0].type, DateTime))
 _SHIFT_JSON_KEYS = tuple(attr.key for attr in _SHIFT_ATTRS if isinstance(attr.columns[0].type, JSON))
+SHARED_SESSION_JSON = ('type_snapshot', 'series_snapshot')
 _SHIFT_SQLITE_COLUMNS = tuple(
     cast(getattr(m.Shift, attr.key), Text).label(attr.key)
     if isinstance(attr.columns[0].type, (DateTime, Date, JSON))
@@ -472,15 +473,16 @@ def workspace_shifts(db, workspace_id: str, *, window=None, shift_ids=None) -> l
     return shift_records(db, rows)
 
 
-def full_shifts(db, workspace_id):
+def full_shifts(db, workspace_id, *, shared=False):
+    """Read every session. Only read-only projections may share decoded type and series snapshots."""
     shift = m.Shift
     # Mapped columns retain workspace visibility criteria without creating Shift instances.
     rows = db.execute(select(*shift_select_columns(db)).where(shift.workspace_id == workspace_id)
                       .order_by(shift.start, shift.id)).mappings()
-    return shift_records(db, rows)
+    return shift_records(db, rows, shared=shared)
 
 
-def shift_records(db, rows, *, include_participants=True) -> list[dict]:
+def shift_records(db, rows, *, include_participants=True, shared=False) -> list[dict]:
     """Attach clinics and optionally people in batches to ORM sessions or selected session fields."""
     rows = list(rows)
     if not rows:
@@ -508,6 +510,7 @@ def shift_records(db, rows, *, include_participants=True) -> list[dict]:
     for assignments in people.values():
         assignments.sort(key=by_person)
     jloads = json.loads
+    decoded = {} if shared else None
     result = []
     for row, sid in zip(rows, ids):
         if isinstance(row, (Row, RowMapping)):
@@ -521,7 +524,14 @@ def shift_records(db, rows, *, include_participants=True) -> list[dict]:
                     shift[key] = _iso_date(value)
             for key in _SHIFT_JSON_KEYS:
                 if type(raw := shift.get(key)) is str:
+                    # Only these captured values are read-only. Even identical attributes belong to each session.
+                    reuse = decoded is not None and key in SHARED_SESSION_JSON
+                    if reuse and raw in decoded:
+                        shift[key] = decoded[raw]
+                        continue
                     shift[key] = {} if raw == '{}' else [] if raw == '[]' else jloads(raw)
+                    if reuse:
+                        decoded[raw] = shift[key]
         elif isinstance(row, Mapping):
             shift = json_value(dict(row))
         else:

@@ -3844,6 +3844,8 @@ def create_app(settings: Settings | None = None, engine=None):
             from .services.published_changes import review_payload
             canonical = db.info.get('read_snapshots', {}).get(workspace.id)
             use_canonical = canonical is not None and workspace.status == 'draft'
+            shared_snapshots = (not use_canonical and view == 'schedule' and wire_mode == 'compact'
+                                and engine.dialect.name == 'sqlite')
             wishes = (canonical['wishes'] if use_canonical else snapshot_wishes(db, [workspace.department_id], workspace))
             from .snapshots import project_draft_type_labels, project_series_shifts
             from .services.series_conflicts import session_actions, finding_actions
@@ -3852,7 +3854,7 @@ def create_app(settings: Settings | None = None, engine=None):
                 focus = set(canonical.get("focus_ids") or ())
                 own_shifts = [row for row in canonical.get("shifts", ()) if row.get("id") in focus]
             else:
-                own_shifts = workspace_detail.full_shifts(db, workspace.id)
+                own_shifts = workspace_detail.full_shifts(db, workspace.id, shared=shared_snapshots)
             normalized_for_check = (None if is_live_amendment or (workspace.validation or {}).get('display_pending')
                                     else validation)
             data['workspace']['validation_current'] = current_check(
@@ -3896,7 +3898,7 @@ def create_app(settings: Settings | None = None, engine=None):
             from .serialization import schedule_projection
             data = schedule_projection(data)
         if wire_mode == "compact":
-            data = compact_shifts_payload(data, field="shifts")
+            data = compact_shifts_payload(data, field="shifts", shared=shared_snapshots)
         from .serialization import workspace_json_response
         return workspace_json_response(data, cache_key=cache_key, headers=cached, gzip_accepted=gzip_accepted)
 

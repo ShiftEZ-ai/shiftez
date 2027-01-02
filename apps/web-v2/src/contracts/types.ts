@@ -547,6 +547,8 @@ export type ParticipantRecord = { "created_at": string; "end": string; "fixed"?:
 export type ParticipationInterval = { "end": string; "fixed"?: boolean; "overtime"?: boolean; "participation"?: "staff" | "trainee" | "supervisor"; "segments"?: Array<InstantInterval>; "start": string; "supervisor_person_id"?: string | null; "team_lead"?: boolean; };
 export type PasswordChange = { "current_password": string; "new_password": string; };
 export type PasswordSet = { "password": string; };
+export type PasteColumn = { "field": number; "use": "match" | "value"; };
+export type PasteMapping = { "columns": Array<PasteColumn | null>; "roles": Array<"staff" | "coordinator" | "approver" | "credentialer" | "admin" | "auditor" | "programme_lead" | "operator" | "installation_admin" | "billing">; };
 export type PatternDecision = { "decision": "approve" | "decline"; "note"?: string | null; "reason"?: string; };
 export type Payment = { "amount_minor": number; "id": string; "received_on": string; "reference": string; "source": string; };
 export type PaymentInput = { "amount_minor": number; "reason": string; "received_on": string; "reference": string; };
@@ -993,7 +995,7 @@ export type SwapSupervision = { "person": string; "person_id": string; "supervis
 export type SystemStatusFiles = { "alerts": Array<string>; "health": string | null; };
 export type TableViewDefaultInput = { "built_in_view"?: string | ""; "clear"?: boolean; "scope"?: "personal" | "department"; "screen"?: "desktop" | "phone"; "table_key": string; "view_id"?: string | null; };
 export type TableViewDefaults = { "department_set"?: boolean; "department_view_id"?: string | null; "personal_set"?: boolean; "personal_view_id"?: string | null; "phone_set"?: boolean; "phone_view_id"?: string | null; "tabs"?: ViewTabs | null; };
-export type TableViewDefinition = { "as_of"?: string | null; "conditions"?: CollectionConditions | null; "fairness"?: FairnessViewSettings | null; "filters"?: { [key: string]: unknown; }; "group"?: string | ""; "group_sort"?: Array<Array<unknown>> | null; "hidden"?: Array<string>; "label"?: PersonLabel | null; "layout"?: "table" | "cards" | "board" | "calendar" | "sheet" | "timeline"; "look"?: ViewLook | null; "order"?: Array<string>; "planner"?: PlannerViewSettings | null; "print"?: PrintSettings | null; "q"?: string; "rules"?: RulesViewSettings | null; "schema_version"?: 1; "search_options"?: SearchOptions | null; "sort"?: Array<unknown> | null; "then"?: string | ""; "then_sort"?: Array<Array<unknown>>; "timeline"?: TimelineViewSettings | null; "widths"?: { [key: string]: unknown; } | null; "wrap"?: Array<string>; };
+export type TableViewDefinition = { "as_of"?: string | null; "conditions"?: CollectionConditions | null; "fairness"?: FairnessViewSettings | null; "filters"?: { [key: string]: unknown; }; "group"?: string | ""; "group_sort"?: Array<Array<unknown>> | null; "hidden"?: Array<string>; "label"?: PersonLabel | null; "layout"?: "table" | "cards" | "board" | "calendar" | "sheet" | "timeline"; "look"?: ViewLook | null; "order"?: Array<string>; "paste"?: PasteMapping | null; "planner"?: PlannerViewSettings | null; "print"?: PrintSettings | null; "q"?: string; "rules"?: RulesViewSettings | null; "schema_version"?: 1; "search_options"?: SearchOptions | null; "sort"?: Array<unknown> | null; "then"?: string | ""; "then_sort"?: Array<Array<unknown>>; "timeline"?: TimelineViewSettings | null; "widths"?: { [key: string]: unknown; } | null; "wrap"?: Array<string>; };
 export type TableViewInput = { "definition": TableViewDefinition; "name": string; "scope"?: "personal" | "department"; "table_key": string; "workspace_id"?: string | null; };
 export type TagDefinition = { "label": string; "name": string; };
 export type TagInput = { "active"?: boolean; "colour"?: "" | "teal" | "blue" | "violet" | "amber" | "slate" | "coral" | "indigo" | "pink"; "description"?: string; "labels": Array<"people" | "services" | "locations" | "assignment_types" | "programmes" | "policies" | "events" | "department_content">; "name": string; "short_name"?: string; };
@@ -1110,7 +1112,7 @@ export const LIMITS = {
   "AUTOSCHEDULE_PRECHECK_LIMITS": {"issues":50,"samples":3},
   "AUTO_SCHEDULE_LIMITS": {"default_max_minutes":60,"default_minutes":5,"maximum_minutes":1440,"maximum_stall_seconds":600,"minimum_minutes":1},
   "BRANDING_IMAGE_LIMITS": {"file_bytes":10485760,"image_pixels":16000000},
-  "BULK_LIMITS": {"max_items_ceiling":50000,"page_size_max":5000,"payload_bytes":4194304,"resolve_candidates":100000,"sample_rows":100},
+  "BULK_LIMITS": {"max_items_ceiling":50000,"page_size_max":5000,"paste_columns":256,"payload_bytes":4194304,"resolve_candidates":100000,"sample_rows":100},
   "CONSOLE_LIMITS": {"organisations":20},
   "CSV_IMPORT_LIMITS": {"characters":1000000,"rows":1000},
   "DRAFT_CONFIG_LIMITS": {"entries":2000,"items":200},

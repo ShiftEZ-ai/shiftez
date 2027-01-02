@@ -4912,6 +4912,16 @@ export type PasswordSet = {
   "password": string;
 };
 
+export type PasteColumn = {
+  "field": number;
+  "use": "match" | "value";
+};
+
+export type PasteMapping = {
+  "roles": Array<"staff" | "coordinator" | "approver" | "credentialer" | "admin" | "auditor" | "programme_lead" | "operator" | "installation_admin" | "billing">;
+  "columns": Array<PasteColumn | null>;
+};
+
 export type Payment = {
   "id": string;
   "received_on": string;
@@ -9212,6 +9222,7 @@ export type TableViewDefaults = {
 };
 
 export type TableViewDefinition = {
+  "paste"?: PasteMapping | null;
   "label"?: PersonLabel | null;
   "search_options"?: SearchOptions | null;
   "schema_version"?: 1;
@@ -10261,7 +10272,7 @@ export const BULK_ITEM_KINDS = ["membership.withdraw", "membership.restore", "el
 export type BulkItemKind = typeof BULK_ITEM_KINDS[number];
 export const TAG_LIMITS = {"length": 24, "per_person": 30} as const;
 export const MAX_APPROVALS_REQUIRED = 3;
-export const BULK_LIMITS = {"payload_bytes": 4194304, "resolve_candidates": 100000, "sample_rows": 100, "max_items_ceiling": 50000, "page_size_max": 5000} as const;
+export const BULK_LIMITS = {"paste_columns": 256, "payload_bytes": 4194304, "resolve_candidates": 100000, "sample_rows": 100, "max_items_ceiling": 50000, "page_size_max": 5000} as const;
 export const REASON_LIMITS = {"min": 3, "max": 500} as const;
 export const BULK_DEFAULTS = {"bulk_max_items": 10000, "bulk_direct_max": 50, "bulk_staged_days": 14, "rate_bulk_preview_per_minute": 30, "bulk_resolve_max": 50000, "bulk_page_size": 200, "bulk_chunk_size": 250, "bulk_async_threshold": 1000} as const;
 export const AUTO_SCHEDULE_LIMITS = {"minimum_minutes": 1, "default_minutes": 5, "default_max_minutes": 60, "maximum_minutes": 1440, "maximum_stall_seconds": 600} as const;

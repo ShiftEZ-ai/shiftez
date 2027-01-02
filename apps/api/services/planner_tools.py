@@ -415,7 +415,7 @@ def assert_precondition(db, actor, command):
         # as a stand-alone fingerprint would bypass the preview job binding.
         require(command.expected_fingerprint != source_fingerprint(db, actor, workspace, command),
                 'STALE_PREVIEW', 'Apply this edit with its completed preview receipt.', 409)
-    if command.kind in {'staff_import.apply', 'department.create'}:
+    if command.kind in {'staff_import.apply', 'department.create', 'table_view.create'}:
         return  # These handlers check their reviewed inputs after role guards, before any write.
     from . import catalogue_preview
     if command.kind in catalogue_preview.KINDS:

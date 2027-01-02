@@ -72,7 +72,8 @@ export function closureProposalPanel(ctx:Context,w:Row,focusBack:()=>HTMLElement
     let uncertain=ownUnconfirmedNow(w.id);
     let rows:Proposed[]=[],filter:''|'ready'|'required'='',serial=0,applying=false,refused='';
     const ticked=new Set<string>();
-    const required=(r:Proposed)=>r.required_by.length>0||!!r.auto_close_review;
+    const blocked=(r:Proposed)=>r.closure_allowed===false;
+    const readyToClose=(r:Proposed)=>!blocked(r)&&!r.required_by.length&&!r.auto_close_review;
     function drawSelection(){
       if(uncertain){
         status.textContent=UNCONFIRMED_MESSAGE;
@@ -82,7 +83,7 @@ export function closureProposalPanel(ctx:Context,w:Row,focusBack:()=>HTMLElement
         },'secondary'));
         return;
       }
-      const n=ticked.size,count=plural(n,'session'),kept=rows.filter(r=>ticked.has(r.shift_id)&&required(r));
+      const n=ticked.size,count=plural(n,'session'),kept=rows.filter(r=>ticked.has(r.shift_id)&&!readyToClose(r));
       const lines=kept.flatMap(r=>r.required_by);
       const words=[
         lines.some(l=>l.kind==='cover'&&!l.pooled)?'Closing this session removes it from its own cover check.':'',
@@ -130,18 +131,21 @@ export function closureProposalPanel(ctx:Context,w:Row,focusBack:()=>HTMLElement
     }
     function draw(){
       if(!rows.length){status.textContent=reopen||review?'':'No session in this period has every usual person away.';list.replaceChildren();drawSelection();return;}
-      const ready=rows.filter(r=>!required(r)),kept=rows.filter(required);
+      const ready=rows.filter(readyToClose),kept=rows.filter(r=>!readyToClose(r));
       const tile=(key:'ready'|'required',label:string,count:number,glyph:'check'|'alert',tone:string)=>{
         const b=el('button',{type:'button',class:`bulk-tile ${tone}`,'aria-pressed':String(filter===key)},icon(glyph),el('strong',{},String(count)),el('span',{},label));
         b.addEventListener('click',()=>{filter=filter===key?'':key;draw();});return b;};
-      const box=(r:Proposed)=>{const blocked=r.closure_allowed===false;
-        const b=el('input',{type:'checkbox',checked:!blocked&&ticked.has(r.shift_id),disabled:blocked,'aria-label':`Close ${formatDay(r.start,zone)} ${formatTime(r.start,zone)}`,'aria-describedby':'close-away-'+r.shift_id});
-        b.addEventListener('change',()=>{if(b.checked)ticked.add(r.shift_id);else ticked.delete(r.shift_id);});return b;};
+      const box=(r:Proposed)=>{
+        const b=el('input',{type:'checkbox',checked:ticked.has(r.shift_id),disabled:blocked(r),'aria-label':`Close ${formatDay(r.start,zone)} ${formatTime(r.start,zone)}`,'aria-describedby':'close-away-'+r.shift_id});
+        b.addEventListener('change',()=>{
+          if(blocked(r))b.checked=false;
+          if(b.checked)ticked.add(r.shift_id);else ticked.delete(r.shift_id);
+        });return b;};
       // One stacked cell per session (its time, clinic and duty, usual people and any cover line): two columns at every width.
       const cell=(r:Proposed)=>el('div',{id:'close-away-'+r.shift_id},el('strong',{},`${formatDay(r.start,zone)} · ${formatTime(r.start,zone)}–${formatTime(r.end,zone)}`),
         el('div',{class:'muted'},[...r.service_ids.map(id=>named('services',id)),named('assignment_types',r.assignment_type_id),named('locations',r.location_id)].join(' · ')),
         ...r.away.map(a=>el('div',{},`${person(a.person_id)} — ${awayReason(a)}`)),
-        ...(r.closure_allowed===false?[el('div',{},badge(`Closure disallowed by policy${r.closure_policy_name?' · '+r.closure_policy_name:''}`,'err'))]:[]),
+        ...(blocked(r)?[el('div',{},badge(`Closure disallowed by policy${r.closure_policy_name?' · '+r.closure_policy_name:''}`,'err'))]:[]),
         ...(r.auto_close_eligible===true?[el('div',{},badge(`Auto-close policy${r.closure_policy_name?' · '+r.closure_policy_name:''}`,'info'))]:[]),
         ...(r.auto_close_review?[el('div',{},badge(r.auto_close_review,'warn'))]:[]),
         ...r.required_by.map(l=>el('div',{},badge(lineWords(l),'warn'))));
@@ -180,7 +184,7 @@ export function closureProposalPanel(ctx:Context,w:Row,focusBack:()=>HTMLElement
           if(reopen)policy.append(badge(`${plural(reopen,'session')} to reopen`,'info'));
           if(review)policy.append(badge(`Review ${plural(review,'session')} on the rota`,'warn'));
         }
-        rows=value.sessions;for(const r of rows)if(r.selected&&r.closure_allowed!==false&&!required(r))ticked.add(r.shift_id);draw();
+        rows=value.sessions;for(const r of rows)if(r.selected&&readyToClose(r))ticked.add(r.shift_id);draw();
       }catch(e){if(mine!==serial||uncertain)return;status.textContent='';list.replaceChildren(readFailed('sessions',e,()=>void read()));}
     }
     // Select all dispatches a change for each checkbox. Draw once after the whole selection has changed.

@@ -3,6 +3,7 @@ import pytest
 from playwright.sync_api import expect
 
 from .conftest import TEST_ZONE
+from .test_absence_closure_automation import _absence_policy
 from .test_browser import browser, live_server, navigate, route_fetch  # noqa: F401
 from .test_browser_schedule import at, show, sign_in
 from .test_closure_proposal import PRIVATE, REASON, away_all_week, leave_display, series
@@ -124,10 +125,22 @@ def test_close_sessions_review_by_keyboard(browser, live_server, h):
 
         # Reopened by Undo, the sessions are proposed again; a department that hides leave types shows "Away".
         leave_display(h, 'none')
+        policy = _absence_policy(h, starts_on='2026-10-05', ends_on='2026-10-06', allow_closure=False)
         _, panel = open_panel(page)
         expect(panel.get_by_role('status')).to_contain_text('3 sessions have every usual person away')
         expect(panel).to_contain_text('— Away')
         expect(panel).not_to_contain_text('— ' + selected(h)['name'])
+        # Monday has no staffing minimum, but policy now protects it. Only Wednesday can be bulk-selected.
+        blocked = panel.get_by_label('Close Mon 5 Oct 08:00', exact=True)
+        expect(blocked).to_be_disabled()
+        expect(panel).to_contain_text(f"Closure disallowed by policy · {policy['name']}")
+        ready = panel.get_by_label('Select all 1 ready session', exact=True)
+        expect(ready).to_be_checked()
+        ready.press('Space')
+        expect(panel.get_by_role('button', name='Close 0 sessions', exact=True)).to_be_disabled()
+        ready.press('Space')
+        expect(panel.get_by_role('button', name='Close 1 session', exact=True)).to_be_enabled()
+        expect(blocked).not_to_be_checked()
         panel.get_by_role('button', name='Close panel', exact=True).press('Enter')
         expect(panel).to_have_count(0)
 

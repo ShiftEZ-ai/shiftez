@@ -66,9 +66,16 @@ def check_continuation(data, ids, spec):
     probe = generation_reconciliation.solve_continuation
     bad = expect['quota']['infeasible_selection']
     good = expect['quota']['feasible_selection']
-    with patch.object(generation_reconciliation, 'solve_continuation', wraps=probe) as captured:
+    with (
+        patch.object(generation_reconciliation, 'solve_continuation', wraps=probe) as captured,
+        patch.object(generation_reconciliation, 'prepare_continuation',
+                     wraps=generation_reconciliation.prepare_continuation) as prepared,
+    ):
         assert preview(bad)['status'] == 'requirements_conflict'
         assert preview(good)['status'] == 'feasible'
+    assert prepared.call_count == 2
+    for call in prepared.call_args_list:
+        assert not {'validation', 'summary_cache', 'overlap_flags'}.intersection(call.kwargs['plan'])
     assert persisted() == before
     assert h.get('coordinator', job_path)['job']['revision'] == job['revision']
     [(blocked,), (open_,)] = [call.args for call in captured.call_args_list]

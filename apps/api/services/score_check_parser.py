@@ -105,7 +105,7 @@ def _coordinates(value):
     return row, col
 
 
-def _store(prepared, sheet, row, col, value, reason=''):
+def _store(prepared, sheet, row, col, value, reason='', *, literal=False):
     if row > MAX_ROWS or col > MAX_COLUMNS:
         raise ScoreCheckParseError('The spreadsheet has too many rows or columns')
     value = str(value).strip()
@@ -123,7 +123,7 @@ def _store(prepared, sheet, row, col, value, reason=''):
         raise ScoreCheckParseError('The spreadsheet has too many populated cells')
     if prepared.chars > MAX_TEXT_CHARS:
         raise ScoreCheckParseError('The spreadsheet has too much text')
-    if reason or value.startswith('='):
+    if reason or (not literal and value.startswith('=')):
         prepared.unparsed.append({'file_ref': prepared.file_ref,
             'cell_ref': f'{sheet}!{_column(col)}{row}', 'value': value,
             'reason': reason or 'Formula cells are not evaluated; replace with a value'})
@@ -153,7 +153,26 @@ def _part_path(target):
     return result
 
 
-def _xlsx(data, prepared, *, times=True):
+def check_workbook_room(data: bytes, *, extra_bytes: int, total_chars: int):
+    """Reserve room for edits in a generated workbook, including the largest expanded part.
+
+    For the server's own output only. Untrusted uploads must go through prepare_score_check_file.
+    """
+    with zipfile.ZipFile(io.BytesIO(data)) as archive:
+        sizes = [part.file_size for part in archive.infolist()]
+    if (max(sizes) + extra_bytes > MAX_PART_BYTES or sum(sizes) + extra_bytes > MAX_EXPANDED_BYTES
+            or len(data) + extra_bytes > MAX_FILE_BYTES or total_chars > MAX_TEXT_CHARS):
+        raise ScoreCheckParseError('The workbook would be too large after editing')
+
+
+def _xlsx_text(element):
+    # Undo Excel's quoting of a literal _xHHHH_ exactly once per text run.
+    # Never reinterpret the resulting name (e.g. _x0041_) as a character code.
+    return ''.join(re.sub(r'_x005[Ff]_(?=x[0-9a-fA-F]{4}_)', '_', t.text or '')
+                   for t in element.findall('.//{*}t'))
+
+
+def _xlsx(data, prepared, *, times=True, text_and_days=False, flat_table=False):
     try:
         archive = zipfile.ZipFile(io.BytesIO(data))
     except zipfile.BadZipFile as exc:
@@ -165,6 +184,8 @@ def _xlsx(data, prepared, *, times=True):
                 or any(p.file_size > MAX_PART_BYTES or p.flag_bits & 1
                        or p.file_size > max(p.compress_size, 1) * 200 for p in parts)):
             raise ScoreCheckParseError('The expanded workbook exceeds safe archive limits')
+        if flat_table and any(p.filename.lower().endswith('.bin') for p in parts):
+            raise ScoreCheckParseError('Save a copy without binary parts such as printer settings, macros or embedded objects')
         workbook = _xml(archive, 'xl/workbook.xml')
         relationships = _xml(archive, 'xl/_rels/workbook.xml.rels')
         targets = {}
@@ -178,7 +199,7 @@ def _xlsx(data, prepared, *, times=True):
         shared_path = next((targets[r.get('Id')] for r in relationships
                             if r.get('Type', '').endswith('/sharedStrings')), 'xl/sharedStrings.xml')
         if shared_path in archive.namelist():
-            shared = [''.join(t.text or '' for t in el.findall('.//{*}t')) for el in _xml(archive, shared_path)]
+            shared = [_xlsx_text(el) for el in _xml(archive, shared_path)]
         styles_path = next((targets[r.get('Id')] for r in relationships
                             if r.get('Type', '').endswith('/styles')), 'xl/styles.xml')
         date_styles, time_styles, stamp_styles = set(), set(), set()
@@ -213,15 +234,19 @@ def _xlsx(data, prepared, *, times=True):
             if targets[rel_id] in read:
                 raise ScoreCheckParseError('Workbook sheets must not share one worksheet')
             read.add(targets[rel_id])
+            if flat_table and sheet.get('state', 'visible') != 'visible':
+                raise ScoreCheckParseError('Use visible worksheets only')
             if sheet.get('state', 'visible') in {'hidden', 'veryHidden'}:
                 continue
             prepared.sheets[name] = {}
             worksheet = _xml(archive, targets[rel_id])
+            if flat_table and worksheet.find('./{*}mergeCells/{*}mergeCell') is not None:
+                raise ScoreCheckParseError('Unmerge cells so each edit belongs to just one row and column')
             cells = worksheet.findall('./{*}sheetData/{*}row/{*}c')
             cell_count += len(cells)
             if cell_count > MAX_WORKBOOK_CELLS:
                 raise ScoreCheckParseError('The spreadsheet has too many cells')
-            cell_reasons = {}
+            cell_sources = {}
             for cell in cells:
                 row, col = _coordinates(cell.get('r', ''))
                 kind = cell.get('t', '')
@@ -230,6 +255,8 @@ def _xlsx(data, prepared, *, times=True):
                 if cell.find('./{*}f') is not None:
                     raw = '=' + cell.findtext('./{*}f', '')
                     reason = 'Formula cells are not evaluated; replace with a value'
+                elif flat_table and kind not in ('s', 'inlineStr', '', 'n', 'd', 'str'):
+                    raise ScoreCheckParseError('Use text or dates instead of errors or logical values')
                 elif kind == 's':
                     try:
                         index = int(raw)
@@ -239,7 +266,7 @@ def _xlsx(data, prepared, *, times=True):
                     except (ValueError, IndexError) as exc:
                         raise ScoreCheckParseError('Invalid workbook shared string reference') from exc
                 elif kind == 'inlineStr':
-                    raw = ''.join(t.text or '' for t in cell.findall('./{*}is//{*}t'))
+                    raw = ''.join(_xlsx_text(el) for el in cell.findall('./{*}is'))
                 elif kind == 'e':
                     reason = 'Workbook cell contains an error'
                 elif raw and kind in ('', 'n'):
@@ -248,6 +275,8 @@ def _xlsx(data, prepared, *, times=True):
                         try:
                             number = float(raw)
                             if not math.isfinite(number) or number < 0:
+                                raise ValueError
+                            if text_and_days and (style not in date_styles or not number.is_integer()):
                                 raise ValueError
                             if style in date_styles:
                                 if epoch is None and int(number) == 60:
@@ -265,10 +294,18 @@ def _xlsx(data, prepared, *, times=True):
                                 raise ValueError
                         except (ValueError, OverflowError):
                             reason = 'Unsupported spreadsheet date or time value'
-                _store(prepared, name, row, col, raw, reason)
+                    elif text_and_days:
+                        reason = 'Format identifiers as Text in Excel and re-enter the original digits, including zeros.'
+                elif raw and text_and_days and kind != 'str':
+                    reason = 'Use text or a whole day.'
+
+                literal = kind in ('s', 'inlineStr') and not reason
+                _store(prepared, name, row, col, raw, reason, literal=literal)
                 if raw:
-                    cell_reasons[row, col] = reason
+                    cell_sources[row, col] = reason, literal
             for merged in worksheet.findall('./{*}mergeCells/{*}mergeCell'):
+                if text_and_days:
+                    raise ScoreCheckParseError('Unmerge cells before reviewing changes.')
                 refs = merged.get('ref', '').split(':')
                 if len(refs) == 1 and refs[0]:
                     refs.append(refs[0])
@@ -284,16 +321,22 @@ def _xlsx(data, prepared, *, times=True):
                 value = prepared.sheets[name].get((start_row, start_col))
                 if value is None:
                     continue
-                reason = cell_reasons.get((start_row, start_col), '')
+                reason, literal = cell_sources[start_row, start_col]
                 for row in range(start_row, end_row + 1):
                     for col in range(start_col, end_col + 1):
                         if (row, col) not in prepared.sheets[name]:
-                            _store(prepared, name, row, col, value, reason)
+                            _store(prepared, name, row, col, value, reason, literal=literal)
+                            cell_sources[row, col] = reason, literal
 
 
-def prepare_score_check_file(data: bytes, filename: str, *, file_ref: str | None = None, times: bool = True):
+def prepare_score_check_file(data: bytes, filename: str, *, file_ref: str | None = None, times: bool = True,
+                             text_and_days: bool = False, flat_table: bool = False):
     """Keep bounded source values and exact references for deterministic/AI validation.
 
+    `text_and_days`: preserve exact identifiers and explicit actions in correction sheets. Excel numbers
+    can lose leading zeros and merged cells would copy an action into other rows.
+    `flat_table`: for editable tables, refuse hidden sheets and merged cells rather than
+    dropping sheets or propagating a value into adjacent records.
     `times`: whether a workbook cell with a date and a time keeps its time.
     The score check wants the time: a duty has a start and an end.
     The leave import wants the day: leave is entered by whole days, and other programs write a day as its midnight.
@@ -310,7 +353,7 @@ def prepare_score_check_file(data: bytes, filename: str, *, file_ref: str | None
     extension = PurePath(filename).suffix.casefold()
     if extension == '.xlsx':
         try:
-            _xlsx(data, prepared, times=times)
+            _xlsx(data, prepared, times=times, text_and_days=text_and_days, flat_table=flat_table)
         except (ValueError, OverflowError, TypeError, zipfile.BadZipFile) as exc:
             if isinstance(exc, ScoreCheckParseError):
                 raise
@@ -420,9 +463,13 @@ def _alias_index(candidates):
     return by_length
 
 
+def _active_alias_index(candidates):
+    return _alias_index(c for c in candidates if c.get('active') is not False)
+
+
 def match_score_check_label(value, candidates):
     """Suggest an existing record; duplicates/ties never select an arbitrary ID."""
-    return _match_label(value, _alias_index(c for c in candidates if c.get('active') is not False))
+    return _match_label(value, _active_alias_index(candidates))
 
 
 def _match_label(value, by_length, day=None):
@@ -606,6 +653,7 @@ def parse_score_check_file(data, filename=None, *, file_ref=None, people=(), dut
     sessions, seats, references = {}, set(), set()
     services = [c for c in clinics if c.get('kind') != 'location']
     locations = locations or [c for c in clinics if c.get('kind') == 'location']
+    catalog_indexes = {}
 
     def unparsed(ref, value, reason):
         if ref not in blocked:
@@ -630,7 +678,10 @@ def parse_score_check_file(data, filename=None, *, file_ref=None, people=(), dut
             return
         candidates = {'duty_codes': duty_types, 'locations': locations,
                       'clinics': services if result['coverage_basis'] == 'complete_sessions' else clinics}[kind]
-        match = match_score_check_label(value, candidates)
+        # Mixed coverage is rejected before declaration, so each kind has one catalog per file.
+        if kind not in catalog_indexes:
+            catalog_indexes[kind] = _active_alias_index(candidates)
+        match = _match_label(value, catalog_indexes[kind])
         item.update(confidence=match['confidence'], reason=match['reason'])
         if kind == 'duty_codes':
             item.update(code=value, meaning_as_written=value, suggested_type_id=match['suggested_id'], kind='other')

@@ -24,6 +24,7 @@ from apps.api.data_crypto import configured_data_key, decrypt_secret, encrypt_se
 from apps.api.db import bind_organisation, retry_write, transaction
 from apps.api.errors import Problem, require
 from apps.api.rate_limit import enforce
+from apps.api.schema import require_current_schema
 from packages.contracts import schemas as s
 from .billing import _subscription
 from .departments import is_test_deployment
@@ -191,6 +192,7 @@ class _Terms:
 def _locked_terms(db, organisation_id):
     subscription = _subscription(db, organisation_id, lock=True)
     row = _provider(db, lock='share', with_key=True)
+    require_current_schema(db)  # Waiting for either lock may have spanned a migration.
     return _Terms(subscription, row, balance(db, organisation_id), _currency(db, organisation_id),
                   reconciliation_pending(db, organisation_id))
 
@@ -267,6 +269,7 @@ def account_state(db, organisation_id, settings, currency):
 def prepare(db, actor, settings, *, prepared=None, confirmation=None, previous=None) -> Prepared | str:
     """Both sides of the provider call take the same locks as invoice, payment and settings writers."""
     _authorise(actor, prepared or previous)
+    require_current_schema(db)
     organisation_id = actor.organisation_id
     terms = _locked_terms(db, organisation_id)
     row, owed, currency = terms.provider, terms.owed, terms.currency
@@ -297,7 +300,14 @@ def prepare(db, actor, settings, *, prepared=None, confirmation=None, previous=N
                     expires_at.astimezone(UTC).strftime('%Y-%m-%dT%H:%M:%SZ')), expires_at, verified)
 
 
-def open_page(prepared) -> Page:
+def _check_schema(engine):
+    """A fresh check at a provider boundary, releasing the connection before any network call."""
+    with transaction(engine) as db:
+        require_current_schema(db)
+
+
+def open_page(engine, prepared) -> Page:
+    _check_schema(engine)  # Rate limiting runs in a separate transaction after preparation.
     return PROVIDERS[prepared.provider](prepared.key).open_page(prepared.page)
 
 
@@ -307,6 +317,8 @@ def keep(db, actor, prepared, page, settings, confirmation=None):
         token=prepared.token, reference=page.reference, url=page.url,
         amount_minor=prepared.page.amount_minor, currency=prepared.page.currency,
         expires_at=prepared.expires_at, opened_by=actor.identity_id))
+    db.flush()
+    require_current_schema(db)
     return page.url
 
 
@@ -325,7 +337,7 @@ def checkout(engine, actor, settings, authorise):
         return prepared
     enforce(engine, "billing-checkout", [actor.organisation_id], CHECKOUTS_PER_HOUR, 3600,
             "Too many payment pages were opened for this organisation; try again later")
-    page = open_page(prepared)
+    page = open_page(engine, prepared)
     final = confirm() if prepared.verified_pages else None
     return retry_write(engine, lambda db: keep(db, authorise(db), prepared, page, settings, final))
 
@@ -449,6 +461,7 @@ def _sync(engine, organisation_id, settings, token=None, until=None, *, explicit
     the provider does not answer for keeps no other from being asked about; its problem is raised at the end. `until`
     (time.monotonic) leaves the pages not reached by then to the next pass."""
     with transaction(engine, snapshot=explicit) as db:
+        require_current_schema(db)
         bind_organisation(db, organisation_id)
         if token is not None:
             page = db.scalar(select(m.BillingCheckout).where(m.BillingCheckout.organisation_id == organisation_id,
@@ -480,6 +493,7 @@ def _sync(engine, organisation_id, settings, token=None, until=None, *, explicit
         confirmation = _Confirmation(generation, balance(db, organisation_id), _currency(db, organisation_id)) if explicit else None
     received, problem = 0, None
     for index, opened in enumerate(pages):
+        _check_schema(engine)
         if (explicit and index >= CHECKOUTS_PER_HOUR) or (until is not None and time.monotonic() > until):
             if confirmation is not None:
                 confirmation.complete = False
@@ -488,18 +502,30 @@ def _sync(engine, organisation_id, settings, token=None, until=None, *, explicit
                           _notice_path(organisation_id, opened.token), _current(opened.token, generation))
         try:
             outcome, failure = PROVIDERS[name](key).look_up(invoice), None
-        except ProviderProblem as exc:
+        except Exception as exc:
+            _check_schema(engine)
+            if not isinstance(exc, ProviderProblem):
+                raise
             # A replacement merchant may not know the old invoice. Its refusal is not payment evidence.
             if not invoice.current_generation and opened.reconciliation is None and not isinstance(exc, UnconfirmedPayment):
                 problem = problem or exc
                 continue
             outcome, failure = None, exc
         recorded = _Recorded(opened.revision)
+
+        def record(db, page=opened, result=outcome, issue=failure):
+            require_current_schema(db)
+            written = _record(db, page, result, issue)
+            # Payments, closures and holds all commit only on the schema they were written for.
+            db.flush()
+            require_current_schema(db)
+            return written
         if failure or outcome.payments or outcome.closed or outcome.pending or opened.reconciliation is not None:
-            recorded = retry_write(engine, lambda db, page=opened, result=outcome, issue=failure:
-                                   _record(db, page, result, issue))
+            recorded = retry_write(engine, record)
             received += recorded.received
             problem = problem or recorded.error
+        else:
+            _check_schema(engine)
         if confirmation is not None:
             if recorded.revision is None:
                 confirmation.complete = False

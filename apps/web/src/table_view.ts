@@ -213,6 +213,7 @@ export interface TableSpec<T>{
   /** Built-in views that set a whole view (a layout, its grouping and settings), offered under Built-in after the
    *  default or status views: People › Where is everyone. Choosing one names the toolbar's Saved view until another view is chosen. */
   presets?:{label:string;definition:Partial<Definition>;/** Optional client-side filter applied while this preset is active. */where?:(row:T)=>boolean;/** Called when this preset becomes active (e.g. to load lazy preset data). */onApply?:()=>void;
+    /** A lazy preset's read only holds its own empty state. */loading?:()=>boolean;
     /** Its rows could not be told, because a read failed: said in place of the empty list. */failed?:()=>HTMLElement|null}[];
   /** Pin this preset's layout (People on a phone: Where is everyone). Its state is kept apart from the list's own (another
    *  device's choices stay), and the Saved view control stays first while keeping the pinned layout. */
@@ -1451,9 +1452,27 @@ export function dataTable<T>(spec:TableSpec<T>){
   // A list in the bulk registry offers the one universal Change… (any field or action, preview, one Undo); others keep
   // Edit field… (one value for every selected row). Operator bulk is desktop only.
   const universal=()=>!!spec.collection&&canChange(spec.collection)&&!narrowQuery.matches;
-  const revisionOf=(id:string)=>(spec.rows.find(r=>spec.rowId(r)===id) as {revision?:number}|undefined)?.revision;
-  const editAction=(ids:string[]):BulkAction[]=>universal()?[{label:'Change…',icon:'edit',primary:true,run:(chosen,_,all)=>openChange({collection:spec.collection!,noun:spec.noun,...(all?{selection:all}:{ids:chosen}),revision:revisionOf,table:spec.id,labelOf:id=>{const r=spec.rows.find(x=>spec.rowId(x)===id);return r?label(r):'';},
-      rowOf:id=>spec.rows.find(x=>spec.rowId(x)===id) as Record<string,unknown>|undefined,
+  function changeLookups(){
+    // A panel can outlive edits, reordering and replacement of spec.rows. Only share work within a synchronous pass.
+    let pass:{byId:Map<string,T>;next:number}|undefined;
+    const find=(id:string)=>{
+      if(!pass)return spec.rows.find(r=>spec.rowId(r)===id);
+      // Stop at the first match even for a single pick. Later lookups resume where this one stopped.
+      while(!pass.byId.has(id)&&pass.next<spec.rows.length){
+        const row=spec.rows[pass.next++],key=spec.rowId(row);
+        if(!pass.byId.has(key))pass.byId.set(key,row);
+      }
+      return pass.byId.get(id);
+    };
+    return {
+      withRows<R>(read:()=>R){const previous=pass;pass={byId:new Map(),next:0};
+        try{return read();}finally{pass=previous;}},
+      revision:(id:string)=>(find(id) as {revision?:number}|undefined)?.revision,
+      labelOf:(id:string)=>{const row=find(id);return row?label(row):'';},
+      rowOf:(id:string)=>find(id) as Record<string,unknown>|undefined,
+    };
+  }
+  const editAction=(ids:string[]):BulkAction[]=>universal()?[{label:'Change…',icon:'edit',primary:true,run:(chosen,_,all)=>openChange({collection:spec.collection!,noun:spec.noun,...(all?{selection:all}:{ids:chosen}),...changeLookups(),table:spec.id,
       onDone:async()=>{await spec.afterChange?.();}})}]
     :fieldEditable.length&&ids.length>1?[{label:'Edit field…',icon:'edit',run:(chosen,done)=>editDialog(rowsById(chosen),done)}]:[];
   // "Show their…": the child records of the selected ones (a list of its own; level 2 has no Show their… again).
@@ -1513,10 +1532,12 @@ export function dataTable<T>(spec:TableSpec<T>){
   // Built-in views (a status tab strip, as views): each sets the filters it names; the shown one is the one whose
   // filters match on those properties, so filtering by hand names it too.
   // Before the toolbar: its views count rows as it is built.
-  const base=()=>spec.rows.filter(r=>!spec.where||spec.where(r));
+  const offeredRow=(r:T)=>!spec.where||spec.where(r);
+  const base=()=>spec.rows.filter(offeredRow);
   const builtins=()=>spec.views?.()||[];
   type Builtin=ReturnType<typeof builtins>[number];
   const presetOn=()=>!v.viewId&&v.preset?spec.presets?.find(x=>x.label===v.preset):undefined;
+  const loading=()=>spec.loading?.()||presetOn()?.loading?.();
   const dims=()=>[...new Set(builtins().flatMap(b=>Object.keys(b.filters)))];
   const sameSet=(a:string[]=[],b:string[]=[])=>[...a].sort().join('\n')===[...b].sort().join('\n');
   const builtinOn=()=>{if(v.viewId||presetOn())return undefined;const keys=dims();return builtins().find(b=>keys.every(k=>sameSet(v.filters[k],b.filters[k])));};
@@ -1659,6 +1680,8 @@ export function dataTable<T>(spec:TableSpec<T>){
   if(spec.panel)root.append(el('section',{class:'panel'},...(spec.panel===true?[]:[spec.panel]),...content));
   else root.append(...content);
   if(bulk)root.append(bulk.bar);bulk?.keys?.(body);
+  // Headers only need one choice. Count and sort the current values when the filter opens.
+  const hasValues=(c:Column<T>)=>!!c.options?.length||spec.rows.some(r=>offeredRow(r)&&list(c.facet!(r)).length>0);
   const values=(c:Column<T>)=>{const m=new Map<string,number>();for(const x of c.options||[])m.set(x,0);for(const r of base())for(const x of list(c.facet!(r)))m.set(x,(m.get(x)||0)+1);return [...m.entries()].sort((a,b)=>collator.compare(a[0],b[0]));};
   // The rows the current draw matches, kept until the next draw: ticking a row (bulk "matching") or reading the order
   // again never filters and sorts the whole list anew (AD-2). A draw or new rows start afresh.
@@ -1842,7 +1865,7 @@ export function dataTable<T>(spec:TableSpec<T>){
       const b=columnHeader({label:c.label,
         content:c.unit?el('span',{class:'dt-column-label'},c.label,' ',el('span',{class:'dt-col-unit'},`(${c.unit})`)):undefined,
         sort:sortableCols.includes(c)?{dir,set:d=>{v.sort=d?[c.key,d]:null;v.then_sort=[];v.page=0;redraw();}}:undefined,
-        filter:own&&c.facet&&values(c).length?panel=>panel.append(multiPick(c.label,values(c).map(([x,n])=>({value:x,label:x,hint:c.options?undefined:String(n)})),v.filters[c.key]||[],
+        filter:own&&c.facet&&hasValues(c)?panel=>panel.append(multiPick(c.label,values(c).map(([x,n])=>({value:x,label:x,hint:c.options?undefined:String(n)})),v.filters[c.key]||[],
           picked=>{if(picked.length)v.filters[c.key]=picked;else delete v.filters[c.key];v.page=0;drawLive();},'Any',false,undefined,`table:${stateId}:col-filter:${c.key}`).wrap):undefined,
         group:c.facet?{on:v.group===c.key,set:g=>{v.group=g?c.key:'';if(!g||v.then===c.key)v.then='';v.page=0;draw();}}:undefined,
         wrap:{on:v.wrap.includes(c.key),set:w=>{v.wrap=w?[...v.wrap,c.key]:v.wrap.filter(k=>k!==c.key);draw();}},
@@ -2123,7 +2146,7 @@ export function dataTable<T>(spec:TableSpec<T>){
     const optionWords=()=>searching?searchWords(v.search_options):'';
     // The toolbar's filtered strip says what the search and the filters beyond the view's own hide (a list the server
     // searches or filters says only how many it shows), none left included: that is the way back.
-    if(rows.length||!spec.loading?.())bar.shown(rows.length,(spec.onSearch||spec.onFilter)&&rows.length>=offered?undefined:offered,spec.noun);
+    if(rows.length||!loading())bar.shown(rows.length,(spec.onSearch||spec.onFilter)&&rows.length>=offered?undefined:offered,spec.noun);
     const why=unresolvedWhy();unresolvedNote.hidden=!why;
     if(why)unresolvedNote.replaceChildren(icon('alert'),el('span',{},`${why}: the list is not filtered by it yet, and Select all matching waits.`),
       button('Retry',()=>{void retryUnresolved();},'',{class:'link-button'}));
@@ -2143,7 +2166,7 @@ export function dataTable<T>(spec:TableSpec<T>){
         notify('Undone. The previous values are back.');},'',{class:'link-button'}),
       el('a',{href:'#system/audit',class:'link-button'},'History')]:[]));
     // Nothing matches: one message, with the way back (Show all) inside it.
-    if(!rows.length&&spec.loading?.()){spec.onEmptyAction?.(false);body.replaceChildren(skeleton('lines'));pager.replaceChildren();drawn=null;if(root.isConnected)closeOrphanPopover();return;}
+    if(!rows.length&&loading()){spec.onEmptyAction?.(false);body.replaceChildren(skeleton('lines'));pager.replaceChildren();drawn=null;if(root.isConnected)closeOrphanPopover();return;}
     const failed=rows.length?null:presetOn()?.failed?.();
     if(failed){spec.onEmptyAction?.(false);body.replaceChildren(failed);pager.replaceChildren();drawn=null;if(root.isConnected)closeOrphanPopover();return;}
     // A built-in view with its own words, shown as it is (no search or conditions): those words, and the unfiltered view.
@@ -2355,5 +2378,5 @@ export function dataTable<T>(spec:TableSpec<T>){
   const filters=():FilterState=>({filters:{...v.filters},conditions:v.conditions||null});
   /** One row's cell saved from elsewhere on the row (its menu), exactly as an edit in the cell. */
   const change=async(r:T,key:string,value:unknown)=>{const c=spec.columns.find(c=>c.key===key);if(c?.edit)await commit(c,[r],value,()=>{});};
-  return {root,change,refresh,refreshToolbar:bar.sync,fieldsChanged:()=>resultChanged?.(true),uses,selected:()=>bulk?[...bulk.selected]:[],parts,ids,position,setFilter,filters};
+  return {root,change,refresh,refreshToolbar:bar.sync,fieldsChanged:()=>resultChanged?.(true),uses,selected:()=>bulk?[...bulk.selected]:[],parts,ids,position,setFilter,filters,presetOn};
 }

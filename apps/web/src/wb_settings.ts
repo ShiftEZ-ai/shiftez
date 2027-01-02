@@ -8,12 +8,13 @@ import {FORM_NAMES,ITEM_DRAWS,PROPERTY_FORMS,PROPERTY_NAMES,propertiesOf,type It
 import {labelBody} from './label_editor.js';
 import type {LabelPart} from './person_label.js';
 import {totalsOf} from './planner_totals.js';
+import {LOAD_FORMS,LOAD_NUMBERS,type LoadForm,type LoadNumber} from './load_bar.js';
 import {LABEL_PART_DEFINITIONS,PLANNER_COLOUR_TAG_LIMIT,PLANNER_PERSON_DISPLAYS,PLANNER_TEAM_ROWS_DEFAULT,PLANNER_TEAM_ROWS_LIMIT,PLANNER_TOTALS_LIMIT,type Conditions,type PersonLabel,type PlannerTotal,type ViewProperty} from './generated.js';
 import {RANGE_NAMES} from './schedule_data.js';
 import type {SchedRange} from './schedule.js';
 import {TIME_AXES} from './schedule_dimensions.js';
 import type {Row} from './types.js';
-import {isWbIcon,wbIcon,type WbIcon} from './wb_icons.js';
+import {isWbIcon,wbIcon,type WbIcon} from './icons.js';
 import {attempt,chipChoice,chipToggle,colourPicker,dragList,eyeButton,groupHead,iconPicker,segmentRow,selectRow,settingsRow,sliderRow,tiles,toggleRow,valueMark,wbButton,wbIconButton} from './wb_controls.js';
 import {STATUS_FILTERS,takenBy,WB_DIMS,wbDim} from './wb_dim_defs.js';
 import type {Dims} from './wb_dims.js';
@@ -237,7 +238,8 @@ export function settingsPanel(store:ViewStore<any>,host:SettingsHost):HTMLElemen
       b.append(toggleRow('Show supervision teams','network',!!p.on,on=>toggleProp('supervisor',on)));if(!p.on)return;
       if(surfaceOf(v)!=='chip')b.append(groupHead('Drawn as'),teamForms());if(v.teamRows===0)return;
       b.append(sliderRow('Trainees shown',{min:1,max:PLANNER_TEAM_ROWS_LIMIT,value:v.teamRows},n=>quietly(x=>{x.teamRows=n;})),el('p',{class:'wb-note'},'The rest are behind “+N”. Press it to see everyone.'));},
-    totals(b){const t=host.totals;if(!t)return;const list=totalsOf(S().totals).filter(x=>t.name(x.key)),set=(next:PlannerTotal[])=>setS(v=>{v.totals=canonical(totalsOf(next))===canonical(totalsOf(null))?null:next;});
+    totals(b){const t=host.totals;if(!t)return;const v=S();b.append(segmentRow<LoadForm>('Show as',LOAD_FORMS,v.totalForm,k=>setS(x=>{x.totalForm=k;})),...(v.totalForm==='bar'?[]:[segmentRow<LoadNumber>('Number',LOAD_NUMBERS,v.totalNumber,k=>setS(x=>{x.totalNumber=k;}))]),groupHead('Count'));
+      const list=totalsOf(S().totals).filter(x=>t.name(x.key)),set=(next:PlannerTotal[])=>setS(v=>{v.totals=canonical(totalsOf(next))===canonical(totalsOf(null))?null:next;});
       b.append(dragList('Totals',list.map(x=>({key:x.key,name:t.name(x.key),off:x.on===false,row:[el('span',{class:'wb-order-name truncate'},t.name(x.key),t.hint(x.key)?el('small',{},t.hint(x.key)):null),eyeButton(t.name(x.key),x.on!==false,on=>set(list.map(y=>y===x?{...y,on}:y)))]})),keys=>set(moveTo(list,keys,x=>x.key))));
       const more=t.choices().filter(c=>!list.some(x=>x.key===c.value));
       if(more.length&&list.length<PLANNER_TOTALS_LIMIT)b.append(selectRow('Add a total',[{value:'',label:'Choose'},...more],'',k=>{if(k)set([...list,{key:k,on:true}]);}));},

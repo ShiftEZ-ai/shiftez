@@ -13,7 +13,8 @@ from .test_browser_pwa import PHONE, _account, _device, policy
 from .test_duty_reminders import RELEASE_C_PENDING, START, active, choose, notes, preferences, publish  # noqa: F401
 
 
-pytestmark = pytest.mark.browser
+# The shell reports alerts as denied, and the settings then show other controls.
+pytestmark = [pytest.mark.browser, pytest.mark.full_browser]
 
 
 def test_reader_first_release_shows_no_reminder_controls(browser, h, live_server):

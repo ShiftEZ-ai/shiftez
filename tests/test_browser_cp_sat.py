@@ -6,7 +6,7 @@ from datetime import datetime, timedelta
 import pytest
 from playwright.sync_api import expect
 from .test_browser import reads_settled, wait_run_created, route_fetch, browser, live_server, sign_in, navigate, open_scheduling, pick_view, open_rota, wait_held, wait_until, auto_setup, auto_result, holding, view_settings, choose_layout, close_popover, pause_clock
-from apps.api.main import create_app
+from .conftest import AppOnUse
 from apps.worker.main import process_one
 from packages.contracts.schemas import FIX_ACTION_LABELS, GENERATION_WEIGHT_PRESETS
 from .test_be18_command_latency import worker_up
@@ -41,7 +41,7 @@ def cp_server(h, monkeypatch, request):
     engine.update_execution_options(rota_write_settings=replace(
         engine.get_execution_options()['rota_write_settings'], generation_engine='cp_sat'))
     h.settings = replace(h.settings, generation_engine='cp_sat')
-    h.app = create_app(h.settings, engine=engine)
+    h.app = AppOnUse(h.settings, engine=engine)
     h.clients.clear()  # they were bound to the old app
     return request.getfixturevalue('live_server')
 

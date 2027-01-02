@@ -1077,7 +1077,7 @@ def test_auto_check_settles_a_check_not_reached_and_rejoins_once_by_reading_jobs
     (no request loop); answered, a check still going is joined once, and none going leaves the footer to say so."""
     source = (client_modules / 'app.js').read_text(encoding='utf-8')
     not_reached = cut(source, r'\n(class CheckNotReached extends ApiError \{.*?\n\})\n')
-    got = node(modules(client_modules, ('api.js', 'ApiError')) + not_reached + r"""
+    got = node(modules(client_modules, ('api.js', 'ApiError,sessionKey')) + not_reached + r"""
 const w={id:'w1',revision:5,status:'draft',validation:{scope:'command_changes'}},data={workspace:w,current_fingerprint:''};
 const scheduleCache={drafts:new Map([['w1',{workspace:{...w},shifts:[]}]])};
 let plannerMemo=null,forgotSchedule=0,redraws=0,me={id:'u1'},autoCheckKey='',autoChecking=false,checkExplicit=false,

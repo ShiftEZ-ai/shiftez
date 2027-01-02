@@ -383,7 +383,7 @@ def spread_department(h, source_id):
                            .where(m.Membership.department_id == first.department_id))
         rules = db.scalar(select(func.count()).select_from(m.Policy).where(m.Policy.department_id == first.department_id))
         assert (people, len(shifts), rules, len(workspaces)) == (163, 768, 1005, 40)
-        return first.id
+        return tuple(w.id for w in workspaces)
 
 
 def _first_json_difference(expected, actual, path=()):
@@ -408,12 +408,30 @@ def _first_json_difference(expected, actual, path=()):
     return None
 
 
+TRIAL_GROUPS = 10
+
+
+def _trial_group(rota_ids, group):
+    return set(rota_ids[group::TRIAL_GROUPS])
+
+
+def test_trial_groups_compare_every_rota_once():
+    rotas = tuple(range(40))
+    groups = [_trial_group(rotas, group) for group in range(TRIAL_GROUPS)]
+    assert all(len(group) == 4 for group in groups)
+    assert sorted(rota for group in groups for rota in group) == list(rotas)
+
+
 @scale_backends
-def test_trial_source_snapshot_bytes_at_department_scale(h, preview_department, tmp_path):
+@pytest.mark.parametrize('group', range(TRIAL_GROUPS))
+def test_trial_source_snapshot_bytes_at_department_scale(h, preview_department, tmp_path, group):
     from apps.api.catalogue_snapshot_sources import capture_catalogue_sources, capture_issued_sources, catalogue_source_reader
 
-    source_id, tag = preview_department
-    first = spread_department(h, source_id)
+    first, tag = preview_department
+    # Use the same creation order as the duty distribution. UUID order can change
+    # between cases, so slicing the live query could miss a rota or check it twice.
+    rota_ids = spread_department(h, first)
+    selected = _trial_group(rota_ids, group)
     engine = h.app.state.engine
     identity = h.seed['identities']['admin']
     actor = Actor(identity, h.seed['department_id'], h.seed['organisation_id'], 'Synthetic operator',
@@ -467,6 +485,7 @@ def test_trial_source_snapshot_bytes_at_department_scale(h, preview_department, 
             revision = db.get(m.Organisation, actor.organisation_id).input_revision
             workspaces = preview_service.candidates(db, actor)
             assert len(workspaces) == 40
+            assert {w.id for w in workspaces} == set(rota_ids)
             trial = db.begin_nested()
             try:
                 issued = capture_issued_sources(db, actor.organisation_id, workspaces)
@@ -476,7 +495,10 @@ def test_trial_source_snapshot_bytes_at_department_scale(h, preview_department, 
                 proposed = snapshots.snapshot_inputs(db, db.get(m.Organisation, actor.organisation_id))
                 assert proposed['organisation']['input_revision'] > revision
                 expected = {}
+                # Both source captures above always see all forty rotas.
                 for index, w in enumerate(workspaces):
+                    if w.id not in selected:
+                        continue
                     for operational in (True, False):
                         encoded, population, wishes = snapshot_bytes(db, w, proposed, operational=operational)
                         oracle = tmp_path / f'{index}-{operational}.json'
@@ -494,10 +516,11 @@ def test_trial_source_snapshot_bytes_at_department_scale(h, preview_department, 
                 assert (hashlib.sha256(encoded).hexdigest(), population, wishes) == value[:3], (
                     case, ident, operational, 'first differing JSON path',
                     _first_json_difference(json.loads(value[3].read_bytes()), json.loads(encoded)))
-        if case == 'link':
-            assert old_person in expected[first, True][1]
-        # A superseded publication must not masquerade as an unissued settled rota and close these wish days.
-        assert expected[first, True][2] > 0
+        if first in selected:
+            if case == 'link':
+                assert old_person in expected[first, True][1]
+            # A superseded publication must not close these wish days.
+            assert expected[first, True][2] > 0
 
 
 @pytest.mark.parametrize('backend', ['h', pytest.param('pg', marks=pytest.mark.postgres)])

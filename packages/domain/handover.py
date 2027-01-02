@@ -49,8 +49,8 @@ def handover_issue(data, by_id, editable, finding):
         if duty['id'] in editable:
             reason = 'editable'
         elif duty.get('workspace_id') and duty['workspace_id'] != period.get('id'):
-            draft = (data.get('context_draft') or {}).get('id')
-            reason = 'fixed draft context' if duty['workspace_id'] == draft else 'published'
+            from .quotas import linked_draft
+            reason = 'fixed draft context' if linked_draft(data, duty['workspace_id']) else 'published'
         elif period.get('base_publication_id') or period.get('status') == 'published':
             reason = 'published'
         else:
@@ -119,7 +119,7 @@ def handover_groups(data, shifts, policy):
 
 def _qualified(data, policy, duty, a, b, attendees, boundaries):
     """Merge adjacent qualifying slices for each person, never across a break or a change of person."""
-    from .validation import coverage_eligible, effective_type_definition, participation_coverage_boundaries
+    from .validation import booked_duty, coverage_eligible, effective_type_definition, participation_coverage_boundaries
 
     # When selects the transfer once. Only qualifications must continue after that boundary.
     scope = {k: v for k, v in policy['definition']['scope'].items() if k not in ('weekdays', 'start_time', 'end_time')}
@@ -129,6 +129,7 @@ def _qualified(data, policy, duty, a, b, attendees, boundaries):
     check = data.get('_check_budget', lambda: None)
     for participant, intervals in attendees(duty):
         pid = participant['person_id']
+        booked = booked_duty(duty, participant)
         check()
         cuts = participation_coverage_boundaries(data, duty, participant, a, b, intervals=intervals)
         for start, end in intervals:
@@ -137,8 +138,8 @@ def _qualified(data, policy, duty, a, b, attendees, boundaries):
                 continue
             segments = scope_segments(data, scope, pid, boundary_duty, lo, hi, extra_points=cuts | boundaries)
             for x, y in merge_intervals((x, y) for x, y, matches in segments
-                                        if matches and coverage_eligible(data, duty, definition, pid, x, y)):
-                yield pid, x, y
+                                        if matches and coverage_eligible(data, booked, definition, pid, x, y)):
+                yield pid, x, y, bool(participant.get('overtime'))
 
 
 @dataclass(frozen=True)
@@ -163,7 +164,7 @@ class Handover:
         # At each new start only the two latest ends per side matter. The furthest
         # end might belong to the same person, in which case use the other one.
         latest = [{}, {}]
-        for start, end, side, pid in sorted((a, b, i, pid) for i, rows in enumerate(self.sides) for pid, a, b in rows):
+        for start, end, side, pid in sorted((a, b, i, pid) for i, rows in enumerate(self.sides) for pid, a, b, _ in rows):
             for other, until in latest[1 - side].items():
                 if other != pid:
                     longest = max(longest, min(end, until) - start)
@@ -176,9 +177,17 @@ class Handover:
     def windows(self):
         """A meeting can start at the later of the two qualifying starts. No per-minute grid."""
         duration = timedelta(minutes=self.policy['definition']['rule']['minutes'])
-        for start in sorted({x for side in self.sides for _, x, y in side if y - x >= duration}):
-            left, right = ({pid for pid, x, y in side if x <= start and start + duration <= y} for side in self.sides)
-            if left and right and len(left | right) >= 2:
+
+        def qualifying_modes(side, start):
+            people = defaultdict(set)
+            for pid, x, y, overtime in side:
+                if x <= start and start + duration <= y:
+                    people[pid].add(overtime)
+            return people
+
+        for start in sorted({x for side in self.sides for _, x, y, _ in side if y - x >= duration}):
+            left, right = (qualifying_modes(side, start) for side in self.sides)
+            if left and right and len(left.keys() | right.keys()) >= 2:
                 yield left, right
 
 

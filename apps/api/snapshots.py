@@ -1622,15 +1622,24 @@ POLICY_ORDER = (m.Policy.seq, m.Policy.id)
 def policies_as_of(db, policies, when, *, keep_catalogue_lineage=False, department_ids=(), bindings=()):
     """Resolve this publication's pins even when it receives workspace-less shared inputs."""
     P, H = m.Policy, m.DefinitionHistory
-    eligible = (select(P.id).where(P.department_id.in_(department_ids)) if policies is None
-                else [policy['id'] for policy in policies])
     # Rank metadata before loading JSON, and test status only after choosing the version.
     latest = select(H.id, func.row_number().over(partition_by=H.object_id,
         order_by=(H.created_at.desc(), H.object_revision.desc())).label('position')).where(
-            H.kind == 'policy', H.object_id.in_(eligible), H.created_at <= when).subquery()
+            H.kind == 'policy', H.created_at <= when)
+    if policies is None:
+        # Carry the visible policy's order through ranking. A separate eligibility subquery
+        # made PostgreSQL rescan history per policy before it had department statistics.
+        latest = latest.add_columns(P.seq).join(P, (P.id == H.object_id) & (P.department_id == H.department_id)).where(
+            P.department_id.in_(department_ids))
+    else:
+        latest = latest.where(H.object_id.in_([policy['id'] for policy in policies]))
+    latest = latest.subquery()
     versions = select(H.object_id.label('policy_id'), H.snapshot, H.snapshot['status'].as_string().label('status'),
         H.snapshot['definition'].label('definition')).join(
-            latest, H.id == latest.c.id).where(latest.c.position == 1).subquery()
+            latest, H.id == latest.c.id).where(latest.c.position == 1)
+    if policies is None:
+        versions = versions.add_columns(latest.c.seq)
+    versions = versions.subquery()
     active = versions.c.status == 'active'
     where = active
     if keep_catalogue_lineage or bindings:
@@ -1647,7 +1656,7 @@ def policies_as_of(db, policies, when, *, keep_catalogue_lineage=False, departme
         where = or_(active, lineage)
     query = select(versions.c.policy_id, versions.c.snapshot).where(where)
     if policies is None:
-        return [version for _, version in db.execute(query.join(P, P.id == versions.c.policy_id).order_by(*POLICY_ORDER))]
+        return [version for _, version in db.execute(query.order_by(versions.c.seq, versions.c.policy_id))]
     then = {ident: version for ident, version in db.execute(query)}
     return [then[policy['id']] for policy in policies if policy['id'] in then]
 

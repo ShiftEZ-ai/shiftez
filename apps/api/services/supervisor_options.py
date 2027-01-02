@@ -479,7 +479,7 @@ def _choices_body(index, shift_id, trainee_person_id, visible, disclosure):
     chosen = {choice['supervisor_person_id'] for choice in plan['choices']} & visible
     context, pool_target = supervision_pool_context(data, shift, kept)
     definition = _effective_type_definition_view(context, pool_target)
-    pool_cache = {}
+    pool_cache = {'duties': index['duties']}
     decisions = []
     for supervisor in sorted((p for p in kept if p['person_id'] in visible),
                              key=lambda p: (data['people'][p['person_id']]['display_name'].casefold(), p['person_id'])):

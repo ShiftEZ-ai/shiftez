@@ -16,9 +16,9 @@ from packages.contracts.schemas import CONDITION_OPERATORS, condition_line_defin
 from packages.domain.conditions import EvaluationContext, evaluate
 from tests.rota_strategies import profile
 
-pytestmark = pytest.mark.invariant(guards=(
+pytestmark = [pytest.mark.integration, pytest.mark.invariant(guards=(
     'tests/rota_strategies.py', 'tests/conftest.py', 'requirements/', 'packages/contracts/',
-    'packages/domain/conditions.py', 'apps/web/src/'))
+    'packages/domain/conditions.py', 'apps/web/src/'))]
 
 RUNNER = r"""
 import {createInterface} from 'node:readline';

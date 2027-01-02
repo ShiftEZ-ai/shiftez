@@ -124,15 +124,18 @@ def summarise(data, validation, evidence, editable, *, diagnostics=(), explain_l
     short_ids = {sid for _, sid, _, _ in short}
     open_by_shift = {sid: missing for _, sid, _, missing in short}
     evidence_by_shift = defaultdict(list)
+    broad_codes = {'PERSON_INACTIVE', 'MEMBERSHIP_MISSING'}
     people_exclusions = {}
     for position, row in enumerate(evidence):
         if position % 2048 == 0:
             check()
         evidence_by_shift[row['shift_id']].append(row)
         if row['shift_id'] in editable:
-            codes = {e['code'] for e in row['exclusions']} & {'PERSON_INACTIVE', 'MEMBERSHIP_MISSING'}
             pid = row['person_id']
-            people_exclusions[pid] = people_exclusions[pid] & codes if pid in people_exclusions else codes
+            # Only unseen people start with both codes. An empty intersection stays empty.
+            remaining = people_exclusions.get(pid, broad_codes)
+            if remaining:
+                people_exclusions[pid] = {e['code'] for e in row['exclusions']} & remaining
     excluded = defaultdict(set)
     for pid, codes in people_exclusions.items():
         for code in codes:

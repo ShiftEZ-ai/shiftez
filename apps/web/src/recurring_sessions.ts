@@ -10,7 +10,7 @@ import {peopleChoices,staffNeeded} from './form_facts.js';
 import {nameText,personName,fullNameOf} from './person_label.js';
 import {dateRange,dateValue,lastDayIncluded,showDay,lastIncludedDate} from './date_picker.js';
 import type {BulkAction} from './bulk.js';
-import type {Row} from './types.js';
+import type {PersonRow,Row} from './types.js';
 import {menu} from './dom.js';
 import {seriesGroups} from './series_groups.js';
 export {seriesGroups} from './series_groups.js';  // the shared menu (UX › controls S2b)
@@ -71,8 +71,10 @@ async function acknowledged(steps:Step[]):Promise<{items:Step[];ack:{overlap_ack
 }
 
 export function recurringSessions(target:HTMLElement,deps:SeriesDeps){
-  const {ctx}=deps,people=ctx.catalogues.people||[];
-  const person=(id:string)=>people.find(p=>p.id===id);
+  const {ctx}=deps,people=new Map<string,PersonRow>();
+  // Index this view's catalogue once, keeping the first match and reading names from the live rows.
+  for(const p of ctx.catalogues.people||[])if(!people.has(p.id))people.set(p.id,p);
+  const person=(id:string)=>people.get(id);
   const chip=(id:string)=>person(id)?nameText(id,'',{class:'rp person'}):el('span',{class:'rp person'},'Unknown person');
   const groups=seriesGroups(ctx,deps.today),byId=new Map(groups.map(g=>[g.id,g]));
   const seriesIds=(ids:string[])=>ids.flatMap(id=>byId.get(id)?.series.map(s=>s.id)||[]);

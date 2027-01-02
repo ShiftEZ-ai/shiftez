@@ -2,10 +2,11 @@
  *  file. Names and words wrap or widen their column, never cut; every mark is stamped into the one key (dom.ts legend).
  *  Also the HTML file itself: the drawn table, the app's own rules for what it draws, and nothing else (no script, no
  *  link, no request). */
-import {bidi,collator,el,EXTERNAL_MARK,legend,LEGEND_ORDER,legendMark,markOf,plural,type Child,type LegendItem} from './dom.js';
+import {bidi,collator,el,legend,legendMark,markOf,plural,type Child} from './dom.js';
+import {EXTERNAL_MARK,LEGEND_ORDER,NC,OVER_KEY,UNCOUNTED,UNCOUNTED_KEY,type LegendItem} from './marks.js';
 import {PRINT_DIMENSIONS} from './generated.js';
 import {filteredLine} from './export_filtered.js';
-import {NC,OVER_KEY,ROLE_GAP_WORDS,UNCOUNTED,UNCOUNTED_KEY,type RoleGap} from './planner_logic.js';
+import {ROLE_GAP_WORDS,type RoleGap} from './planner_logic.js';
 import {PROBLEM_KEY} from './team_view.js';
 import {axisName,barColumns,countWords,coverOfCell,coverWords,dayBlocks,fieldName,hiddenWords,hoursWords,isOvernight,isTimeAxis,lackWords,lineTotal,openLeft,openWords,dayWords,timeWords,STATE_WORDS,saidOf,UNSAID,
   type Bar,type Column,type Cover,type FieldKey,type Group,type Item,type LayoutModel,type Line,type Person} from './export_layout.js';

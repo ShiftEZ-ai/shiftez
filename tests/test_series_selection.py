@@ -369,11 +369,18 @@ def test_new_weekdays_can_open_immediately_or_after_their_only_holiday_clears(h)
     assert expand(h, w, newer, status=409)['error']['code'] == 'NO_NEW_OCCURRENCES'
 
 
+@pytest.mark.parametrize('source', ['opening', 'exclusion'])
 @pytest.mark.parametrize('other', ['service_week', 'resource_week', 'resource_override', 'partial_rule', 'same_calendar'])
-def test_only_credit_holiday_when_all_other_windows_fit(other):
+def test_only_credit_source_when_all_other_windows_fit(source, other):
+    from packages.domain.recurrence import stored_series_definition
     data, series, definition = _opening_selection()
+    holiday = '00000000-0000-0000-0000-000000000005'
+    data['date_sets'][holiday] = data['date_sets']['holiday']
     clinic = _opening_calendar('clinic')
-    clinic['definition']['date_set_rules'] = [{'date_set_id': 'holiday', 'windows': []}]
+    if source == 'exclusion':
+        definition = stored_series_definition({**definition.model_dump(mode='json'), 'excluded_date_set_ids': [holiday]})
+    else:
+        clinic['definition']['date_set_rules'] = [{'date_set_id': holiday, 'windows': []}]
     competitor = _opening_calendar('department')
     if other.startswith('resource'):
         data['department']['operating_calendar_id'] = None
@@ -394,4 +401,21 @@ def test_only_credit_holiday_when_all_other_windows_fit(other):
             target['definition']['week'] = [{'weekday': 6, 'windows': windows}]
         proof = {}
         assert series_occurrences(data, series, definition, day, date(2026, 10, 5), omissions=proof) == []
-        assert proof == ({day.isoformat(): ['holiday', 'clinic']} if fits else {})
+        owner = 'clinic' if source == 'opening' else None
+        assert proof == ({day.isoformat(): [holiday, owner]} if fits else {})
+
+
+def test_competing_series_exclusions_and_calendar_closures_cannot_claim_the_date():
+    from packages.domain.recurrence import stored_series_definition
+    data, series, base = _opening_selection()
+    day, end = date(2026, 10, 4), date(2026, 10, 5)
+    a, b = ('00000000-0000-0000-0000-000000000005', '00000000-0000-0000-0000-000000000006')
+    data['date_sets'] = dict.fromkeys((a, b), data['date_sets']['holiday'])
+    calendar = _opening_calendar('clinic')
+    data['operating_calendars'] = {'clinic': calendar}
+    for exclusions, closures in [([a, b], []), ([a], [a]), ([a], [b]), ([], [a, b])]:
+        definition = stored_series_definition({**base.model_dump(mode='json'), 'excluded_date_set_ids': exclusions})
+        calendar['definition']['date_set_rules'] = [{'date_set_id': sid, 'windows': []} for sid in closures]
+        proof = {}
+        assert series_occurrences(data, series, definition, day, end, omissions=proof) == []
+        assert proof == {}

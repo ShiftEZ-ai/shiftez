@@ -10,8 +10,11 @@ from sqlalchemy.orm import Session
 
 from apps.api import models as m
 from apps.api.auth import authenticated_session_actor
-from apps.api.errors import require
-from packages.contracts.schemas import EffectiveHierarchicalSetting, HierarchyScope, HierarchyState, PERMISSIONS, valid_timezone
+from apps.api.errors import Problem, require
+from apps.api.settings import new_department_timezone
+from packages.contracts.schemas import (
+    PERMISSIONS, EffectiveHierarchicalSetting, HierarchyScope, HierarchyState, NewOrganisationTimezone, valid_timezone,
+)
 from packages.domain.time import now, zone_info
 from .audit_log import record_event
 from .org_floors import projected_rows
@@ -36,11 +39,47 @@ class Scope:
 
 def validate_setting_value(setting_key: str, value: Any) -> Any:
     validate_setting_key(setting_key)
-    require(isinstance(value, str), "SETTING_VALUE_INVALID", "Timezone must be an IANA timezone", 422)
+    require(isinstance(value, str) and len(value) <= 80, "SETTING_VALUE_INVALID", "Timezone must be an IANA timezone", 422)
     try:
         return _SETTING_VALIDATORS[setting_key](value)
     except ValueError:
         require(False, "SETTING_VALUE_INVALID", "Timezone must be an IANA timezone", 422)
+
+
+def _installation_setting(db: Session, setting_key: str) -> m.InstallationSetting | None:
+    if setting_key not in _PUBLIC_SYSTEM_SETTING_KEYS:
+        return None
+    return db.scalar(select(m.InstallationSetting).filter_by(setting_key=setting_key).execution_options(populate_existing=True))
+
+
+def _require_tenant_context(db: Session, organisation_id: str | None,
+                            message: str = "The database transaction is not bound to this organisation") -> None:
+    """Check both bindings. Installation operations require an explicitly unbound unit of work."""
+    require(db.info.get("rota_organisation_id") == organisation_id, "SETTING_AUTH_REQUIRED", message, 403)
+    if db.get_bind().dialect.name == "postgresql":
+        bound = db.scalar(text("SELECT COALESCE(NULLIF(current_setting('rota.organisation_id', true), ''), NULL)"))
+        require(bound == organisation_id, "SETTING_AUTH_REQUIRED", message, 403)
+
+
+def new_organisation_timezone(db: Session, requested: str | None = None) -> NewOrganisationTimezone:
+    """Resolve only the installation default, before a new organisation has a tenant context."""
+    _require_tenant_context(db, None, "A tenant-bound transaction cannot resolve a new organisation's time zone")
+    return _creation_timezone(_installation_setting(db, "default_timezone"), requested)
+
+
+def _creation_timezone(row: m.InstallationSetting | None, requested: str | None) -> NewOrganisationTimezone:
+    if requested is not None:
+        validate_setting_value("default_timezone", requested)
+    if row is None or row.state == "inherit":
+        try:
+            return NewOrganisationTimezone(value=new_department_timezone(requested), locked=False)
+        except RuntimeError as exc:
+            raise Problem(422, "SETTING_VALUE_INVALID", "The installation needs a valid IANA time zone.") from exc
+    default = validate_setting_value("default_timezone", row.value)
+    locked = row.state == "locked"
+    require(not locked or requested is None or requested == default, "SETTING_LOCKED",
+            "The installation time zone is locked. Use the current installation default.", 409)
+    return NewOrganisationTimezone(value=default if requested is None else requested, locked=locked)
 
 
 class HierarchicalSettingsResolver:
@@ -79,9 +118,7 @@ class HierarchicalSettingsResolver:
         by_scope = {(row.scope_type, row.scope_id): row for row in rows}
         effective = _effective_floors(self.db, organisation_id, zone,
                                       {row.compliance_floor_id for row in by_scope.values() if row.state == "locked"})
-        if setting_key in _PUBLIC_SYSTEM_SETTING_KEYS:
-            by_scope[("system", SYSTEM_SCOPE_ID)] = self.db.scalar(
-                select(m.InstallationSetting).filter_by(setting_key=setting_key).execution_options(populate_existing=True))
+        by_scope[("system", SYSTEM_SCOPE_ID)] = _installation_setting(self.db, setting_key)
         # Retain the pre-hierarchy organisation timezone during expansion.
         if setting_key == "timezone" and ("organisation", organisation_id) not in by_scope:
             by_scope[("organisation", organisation_id)] = SimpleNamespace(
@@ -249,11 +286,7 @@ def platform_upsert(db: Session, **kwargs) -> m.InstallationSetting:
             "SETTING_AUTH_REQUIRED", "Platform writes must name the authenticated actor", 403)
     require(actor.permits(*PERMISSIONS["platform.organisations"]), "SETTING_AUTH_REQUIRED",
             "The authenticated actor lacks platform setting permission", 403)
-    require(db.info.get("rota_organisation_id") is None, "SETTING_AUTH_REQUIRED",
-            "A tenant-bound transaction cannot use the platform write path", 403)
-    if db.get_bind().dialect.name == "postgresql":
-        require(db.scalar(text("SELECT COALESCE(NULLIF(current_setting('rota.organisation_id', true), ''), NULL)")) is None,
-                "SETTING_AUTH_REQUIRED", "A tenant-bound transaction cannot use the platform write path", 403)
+    _require_tenant_context(db, None, "A tenant-bound transaction cannot use the platform write path")
     db.info["rota_platform_write"] = True
     try:
         if db.get_bind().dialect.name == "postgresql":
@@ -274,16 +307,6 @@ def _effective_floors(db: Session, organisation_id: str, zone: str, ids: set[str
         m.OrganisationComplianceFloor.id.in_(requested)).execution_options(populate_existing=True))
     today = now().astimezone(zone_info(zone)).date()
     return {floor["id"] for floor in projected_rows(floors, as_of=today)}
-
-
-def _require_tenant_context(db: Session, organisation_id: str) -> None:
-    """Refuse tenant reads and writes unless the unit of work names that tenant."""
-    require(db.info.get("rota_organisation_id") == organisation_id,
-            "SETTING_AUTH_REQUIRED", "The database transaction is not bound to this organisation", 403)
-    if db.get_bind().dialect.name == "postgresql":
-        bound = db.scalar(text("SELECT COALESCE(NULLIF(current_setting('rota.organisation_id', true), ''), NULL)"))
-        require(bound == organisation_id, "SETTING_AUTH_REQUIRED",
-                "The database transaction is not bound to this organisation", 403)
 
 
 def resolve(db: Session, organisation_id: str, setting_key: str, **scope_ids) -> EffectiveHierarchicalSetting:

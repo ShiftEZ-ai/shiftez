@@ -200,6 +200,28 @@ def test_a_clock_choice_of_a_series_is_compared_when_only_one_has_it(client_modu
     assert both_new['asks'][clock] and both_new['mine']['definition'] == mine['definition']
 
 
+def test_the_date_sets_of_a_series_are_one_question_with_its_other_settings(client_modules):
+    """A stored series leaves out an empty list of date sets; its form always sends both lists."""
+    def series(weeks, **sets):
+        return {'definition': {'interval_weeks': weeks, **sets}}
+    none = {'excluded_date_set_ids': [], 'suspend_default_date_set_ids': []}
+    skips = {**none, 'excluded_date_set_ids': ['holidays']}
+    plain = {'id': 's1', 'revision': 1, 'name': 'Weekly', **series(1)}
+    skipping = {**plain, **series(1, excluded_date_set_ids=['holidays'])}
+    form, form_skipping = {'name': 'Weekly', **series(1, **none)}, {'name': 'Weekly', **series(1, **skips)}
+    added, both, removed = run(client_modules, MERGE, [
+        case('recurring_series', plain, series(1, excluded_date_set_ids=['holidays']), form, {'name': 'Weekly 2'}),
+        case('recurring_series', plain, series(1, excluded_date_set_ids=['holidays']), form, series(2, **none)),
+        case('recurring_series', skipping, series(1), form_skipping, series(2, **skips))])
+    sets = 'definition.excluded_date_set_ids'
+    assert added['asks'] == {sets: False} and added['theirs'] == {'name': 'Weekly 2', **series(1, **skips)}
+    assert both['asks'] == removed['asks'] == {sets: True, 'definition.interval_weeks': True}
+    assert both['mine'] == {'name': 'Weekly', **series(2, **none)} and both['theirs'] == {'name': 'Weekly', **series(1, **skips)}
+    # Taken away by the other person: left out, and the server keeps what is stored, which is none.
+    assert removed['mine'] == {'name': 'Weekly', **series(2, **skips)}
+    assert removed['theirs'] == {'name': 'Weekly', **series(1, suspend_default_date_set_ids=[])}
+
+
 def test_what_the_form_does_not_show_never_asks_and_is_sent_as_stored_now(client_modules):
     """A rotation's mentor, a duty type's old lead cap and a date set's exceptions have no control in their forms."""
     rotation = {'id': 'r1', 'revision': 1, 'person_id': 'a', 'mentor_id': 'm1', 'service_id': 's1', 'starts_on': '2026-01-01', 'ends_on': '2026-03-01'}

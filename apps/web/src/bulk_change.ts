@@ -46,6 +46,8 @@ export type BulkRun={
   collection:string;noun:[string,string];
   /** The records: ids (with revisions, when the list knows them) or a server selection. */
   ids?:string[];revision?:(id:string)=>number|undefined;selection?:SelectionValue;
+  /** Share the source table's row lookups for one synchronous read or draw only. */
+  withRows?:<R>(read:()=>R)=>R;
   /** A change already chosen (a shortcut, a form of its own): straight to Preview. */body?:BulkBody;
   /** Rows of the universal form to start with (e.g. the field a shortcut changes). */preset?:BulkChange[];
   title?:string;reviewNote?:string;destructive?:boolean;governed?:boolean;
@@ -62,6 +64,8 @@ export type BulkRun={
   /** Optional product warning rendered from the server's checked row before Apply. */
   previewNotice?:(rows:readonly Row[])=>Child|null};
 
+const withRows=<R>(run:BulkRun,read:()=>R)=>run.withRows?run.withRows(read):read();
+
 // ---- Words and tones (one each) ----
 const PREVIEW:Record<Outcome,[string,Tone]>={ready:['Ready','draft'],fixed:['Fixed','ok'],problem:['Problem','err'],waiting:['Waiting for approval','info'],skipped:['Skipped','neutral'],unchanged:['No change','neutral'],
   changed:['Changed','ok'],refused:['Refused','err'],staged:['Skipped','neutral']};
@@ -72,13 +76,13 @@ const contactFieldLabel=(collection:string,key:string)=>collection==='people'&&O
   ?legacyContactLabel(key,[],bulkContext().contactTypes?.()||[]):'';
 export const bulkFieldLabel=(collection:string,key:string)=>contactFieldLabel(collection,key)||registry(collection)?.fields[key]?.label||registry(collection)?.columns?.[key]?.label||humane(key);
 const fieldLabel=bulkFieldLabel;
-function valueText(collection:string,key:string,v:unknown):string{
+function valueText(collection:string,key:string,v:unknown,label?:(spec:FieldSpec,value:string)=>string|undefined):string{
   if(v===null||v===undefined||v===''||(Array.isArray(v)&&!v.length))return EMPTY_DASH;
   if(isStructured(key,v))return recordText(key,v,knownName);
-  if(Array.isArray(v))return v.map(x=>valueText(collection,key,x)).join(', ');
+  if(Array.isArray(v))return v.map(x=>valueText(collection,key,x,label)).join(', ');
   if(typeof v==='boolean')return v?'Yes':'No';
   const s=String(v),spec=registry(collection)?.fields[key];
-  const named=spec&&choicesOf(collection,key,spec).find(c=>c.value===s)?.label;if(named)return named;
+  const named=spec&&(label?label(spec,s):choicesOf(collection,key,spec).find(c=>c.value===s)?.label);if(named)return named;
   // ends_on is stored as the day after the last day: shown as the last day included, as every date field does.
   if(/^\d{4}-\d{2}-\d{2}$/.test(s))return showDay(LAST_DAY.has(key)?lastIncludedDate(s):s);
   if(/^\d{4}-\d{2}-\d{2}T/.test(s))return departmentDateTime(s);
@@ -162,7 +166,7 @@ function choicesOf(collection:string,key:string,f:FieldSpec):Choice[]{
 function rulesOf(run:BulkRun,body:BulkBody|null|undefined=run.body){
   const ids=new Set<string>();if(run.collection!=='policy_lines'&&run.collection!=='policies')return ids;
   const add=(x:unknown)=>{if(typeof x==='string'&&x)ids.add(x);};
-  for(const id of run.ids||[])add(run.collection==='policies'?id:run.rowOf?.(id)?.policy_id);
+  withRows(run,()=>{for(const id of run.ids||[])add(run.collection==='policies'?id:run.rowOf?.(id)?.policy_id);});
   for(const sel of [run.selection,body?.selection])for(const p of sel?.where?.filters?.policy_id||[])add(p);
   // A first version (a rule not in use yet) has no policy: it is named by its catalogue entry (bulk.ts ruleKey).
   for(const i of body?.items||[])if((i.item_kind||body?.item_kind)==='rule.propose'){add(i.target_id);
@@ -331,7 +335,7 @@ function openFlow(run:BulkRun,s:State){
         return {title:t,state:k===s.step?'current' as const:k<s.step?'done' as const:undefined,go:()=>go(k),disabled:k>s.step||k===1&&!form||s.step===3&&k<3};}),
         {cls:'stepper bulk-steps'});
       rail.replaceWith(next);rail=next;
-      stage.replaceChildren(...(s.step===1?[form!.root]:s.step===2?previewStep():resultsStep()).filter(Boolean) as (Node|string)[]);
+      stage.replaceChildren(...(s.step===1?[form!.root]:withRows(run,s.step===2?previewStep:resultsStep)).filter(Boolean) as (Node|string)[]);
       if(s.step===3&&s.reply?.async_job&&s.reply.job&&!s.jobPoll)void pollBulkJob(s.reply.job.id);
       // Preview replaces the pressed control. Only take back focus if the user has not moved elsewhere.
       if(s.step===2&&s.cause instanceof UnavailableChange&&stage.isConnected){
@@ -457,7 +461,9 @@ function openFlow(run:BulkRun,s:State){
             if(r.result!=='problem'||!i?.resolutions?.length)return '';const b=button('Fix',()=>fixMenu(b,[{index:r.index}],i),'secondary small',{'aria-haspopup':'menu','aria-label':'Fix '+nameOf(run,r)});b.append(icon('chevronDown'));return b;}},
         ],
         // Selected rows take one fix together (the fixes they share).
-        bulk:ids=>{const picked=rows.filter(r=>ids.includes(String(r.index))&&r.result==='problem'),shared=(picked[0]?.issues?.[0]?.resolutions||[]).filter(x=>picked.every(r=>r.issues?.[0]?.resolutions?.some(y=>y.id===x.id)));
+        bulk:ids=>{
+          const selected=new Set(ids),picked=rows.filter(r=>selected.has(String(r.index))&&r.result==='problem');
+          const shared=(picked[0]?.issues?.[0]?.resolutions||[]).filter(x=>picked.every(r=>r.issues?.[0]?.resolutions?.some(y=>y.id===x.id)));
           return shared.map((x,i)=>({label:x.label,icon:x.id==='skip'?'close' as const:'check' as const,primary:i===0,run:(chosen:string[],done:()=>void)=>fix(chosen.map(id=>({index:Number(id)})),x.id).then(done)}));},
         // A problem group's header: its best fix as a split button (others in its menu) and Skip all.
         groupAction:(_,group)=>{const i=group[0]?.result==='problem'?group[0].issues?.[0]:undefined;if(!i?.resolutions?.length||!group.every(r=>r.issues?.[0]?.group_key===i.group_key))return null;
@@ -590,7 +596,16 @@ const HOW:Record<string,string>={set:'Set to',clear:'Clear',move_by:'Move by day
  *  day reads Until changed, as a relationship without an end does. */
 function nowValues(run:BulkRun,key:string):[string,number][]{
   const rows=(run.ids||[]).map(id=>run.rowOf?.(id)).filter((r):r is Record<string,unknown>=>!!r&&key in r);if(!rows.length)return [];
-  const m=new Map<string,number>();for(const r of rows){const v=valueText(run.collection,key,r[key]);const t=v===EMPTY_DASH?LAST_DAY.has(key)?'Until changed':'Not set':v;m.set(t,(m.get(t)||0)+1);}
+  // Choices can scan the whole catalogue. Index them only for this summary, keeping the first match as find does.
+  let labels:Map<string,string>|undefined;
+  const label=(spec:FieldSpec,value:string)=>{
+    if(!labels){
+      labels=new Map();
+      for(const c of choicesOf(run.collection,key,spec))if(!labels.has(c.value))labels.set(c.value,c.label);
+    }
+    return labels.get(value);
+  };
+  const m=new Map<string,number>();for(const r of rows){const v=valueText(run.collection,key,r[key],label);const t=v===EMPTY_DASH?LAST_DAY.has(key)?'Until changed':'Not set':v;m.set(t,(m.get(t)||0)+1);}
   const all=[...m.entries()].sort((a,b)=>b[1]-a[1]);return all.length>4?[...all.slice(0,3),[`${all.length-3} other values`,all.slice(3).reduce((a,x)=>a+x[1],0)]]:all;
 }
 /** The kind that carries field changes (the collection's edit / update / update-dates command); records whose one
@@ -647,11 +662,19 @@ function changeForm(run:BulkRun,close:()=>void){
     out.confirmation=confirm;
     if(confirm.requireReason&&reason.input.value.trim().length<REASON_LIMITS.min)
       throw new Error(confirm.withdrawal?'Give a reason for withdrawing these records.':'Give a reason: this change ends or removes records.');
-    // Saved rule lines propose one version per rule: chosen lines go as these lines of their rule versions.
-    const chosenLines=run.collection==='policy_lines'&&edit?.kind==='rule.propose'&&run.ids?lineSelection(run.ids.map(id=>String(run.rowOf?.(id)?.policy_id||'')).filter(Boolean),run.ids):null;
-    const fieldChanges=changes.filter(c=>c.field),items=chosenLines?undefined:run.ids?.map(id=>({target_id:id,...(run.revision?.(id)!==undefined?{expected_revision:run.revision(id)}:{})}));
-    return {...(fieldChanges.length&&edit?{item_kind:edit.kind}:{}),...(spec.catalogue?{common:{catalogue:spec.catalogue}}:{}),
-      ...(items?{items}:{selection:chosenLines||run.selection}),changes,reason:routineReason(reason.input.value,!confirm.requireReason)};}};
+    const targets=withRows(run,()=>{
+      const ids=run.ids;
+      if(!ids)return {selection:run.selection};
+      // Saved rule lines propose one version per rule: chosen lines go as these lines of their rule versions.
+      if(run.collection==='policy_lines'&&edit?.kind==='rule.propose')
+        return {selection:lineSelection(ids.map(id=>String(run.rowOf?.(id)?.policy_id||'')).filter(Boolean),ids)};
+      return {items:ids.map(id=>{
+        const revision=run.revision?.(id);
+        return {target_id:id,...(revision!==undefined?{expected_revision:revision}:{})};
+      })};
+    });
+    return {...(changes.some(c=>c.field)&&edit?{item_kind:edit.kind}:{}),...(spec.catalogue?{common:{catalogue:spec.catalogue}}:{}),
+      ...targets,changes,reason:routineReason(reason.input.value,!confirm.requireReason)};}};
   function line(start?:BulkChange){
     const what=select('What to change',choices,start?.field?'f:'+start.field:start?.item_kind?'a:'+(acts.find(([,a])=>a.kind===start.item_kind)?.[0]||''):'');
     const how=el('span',{class:'bulk-how'}),value=el('span',{class:'bulk-value cond-rest'});
@@ -665,7 +688,7 @@ function changeForm(run:BulkRun,close:()=>void){
       const [type,key]=what.input.value.split(/:(.*)/s);me.what=what.input.value;
       // Nothing chosen yet (a new line starts empty): the select's own "Choose…" asks for it.
       if(!key){how.replaceChildren();value.replaceChildren();now.hidden=true;read=async()=>null;confirm=()=>commandConfirmation(null);return;}
-      const spread=type==='f'?nowValues(run,key):[];now.hidden=!spread.length;
+      const spread=type==='f'?withRows(run,()=>nowValues(run,key)):[];now.hidden=!spread.length;
       now.replaceChildren(el('span',{class:'muted'},'Now'),...spread.map(([v,n])=>el('span',{class:'now-chip'},v,el('span',{class:'sr-only'},': '),el('b',{},String(n)))));
       if(type==='a'){const a=spec.actions[key],c=commandConfirmation(a,actionLabel(key,a));how.replaceChildren();
         confirm=()=>c;

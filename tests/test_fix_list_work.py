@@ -161,3 +161,64 @@ def test_compact_summary_has_the_same_fix_list_and_counts():
     assert compact['fix_list'] == full['fix_list']  # with the sessions' current locks, which the saved check does not know
     assert compact['fix_list'] != domain.rota_summary(check, compact=True)['fix_list']
     assert compact['repair_counts'] == full['repair_counts'] == domain.repair_counts(check['findings'])
+
+
+def test_lean_fix_list_preserves_order_and_omits_detail_only_fields():
+    from packages.contracts.schemas import FIX_ACTION_LABELS, FixListLean
+
+    value = domain.rota_summary(gap_check(sessions=2, rules=1))['fix_list']
+    value['causes'].reverse()
+    cause = value['causes'][0]
+    cause.update(where={'label': 'Ward', 'details': 'private'}, already_published=False,
+                 from_absence=True, absence_open='place', new=True)
+    cause['finding_keys'] = ['z', *cause['session_findings'].values(), 'a', 'z']
+    cause['attribution'] = {'kind': 'other', 'classification': 'mine', 'group_ids': ['team'],
+                            'responsible_group_ids': ['team'], 'required_group_ids': [], 'complete': True,
+                            'responsibility_version_ids': ['internal']}
+    cause['action'] = {**cause['action'], 'label': 'stale', 'scope': {'keep_existing': False}}
+    value['summary'].update(rules_note='', check_status='running', checking=True)
+
+    lean = domain.lean_fix_list(value)
+    wire = FixListLean.model_validate(lean).model_dump(mode='json', exclude_unset=True)
+    assert wire == lean
+    assert [row['id'] for row in wire['causes']] == [c['id'] for c in value['causes']]
+    assert 'rule_notices' not in wire
+    assert 'rules_note' not in wire['summary'] and 'could_score_gain' not in wire['summary']
+    assert wire['summary']['checking'] is True and wire['summary']['check_status'] == 'running'
+    row = wire['causes'][0]
+    assert row['new'] is True and row['from_absence'] is True and row['absence_open'] == 'place'
+    assert {'already_published', 'evidence', 'evidence_hash', 'rule_lines', 'row_hash'}.isdisjoint(row)
+    assert row['where'] == {'label': 'Ward'}
+    assert row['finding_keys'] == ['z', 'a']
+    assert row['attribution'] == {'kind': 'mine', 'classification': 'mine', 'group_ids': ['team'],
+                                  'responsible_group_ids': ['team'], 'required_group_ids': [], 'complete': True}
+    assert row['action']['label'] == FIX_ACTION_LABELS[cause['action']['kind']]
+    assert row['action']['scope']['shift_ids'] == []
+    assert row['action']['scope']['keep_existing'] is False
+    assert 'shift_ids' not in row['fixes'][0]['scope']
+
+
+def test_lean_summary_distinguishes_missing_check_data_and_optional_notices():
+    value = domain.rota_summary(gap_check(sessions=0, rules=0))['fix_list']
+    value['summary'].pop('checking')
+    value['summary']['rules_note'] = 'Rules changed'
+    value['rule_notices'] = []
+
+    lean = domain.lean_fix_list(value)
+    assert lean['summary']['checking'] is None
+    assert lean['summary']['rules_note'] == 'Rules changed'
+    assert lean['rule_notices'] == []
+
+
+def test_lean_rule_comes_from_the_first_binding_line_then_evidence_only():
+    value = domain.rota_summary(gap_check(sessions=1, rules=0))['fix_list']
+    (cause,) = value['causes']
+    cause.update(rule_id='top-level', rule_lines=[{}, {'rule_id': 'binding', 'policy_revision': 2}],
+                 evidence=[{'rule_id': 'evidence', 'detail': {'line_id': 'line', 'slot': 'minimum'}}])
+
+    binding = domain.lean_cause_row(cause)
+    evidence = domain.lean_cause_row({**cause, 'rule_lines': []})
+    neither = domain.lean_cause_row({**cause, 'rule_lines': [], 'evidence': []})
+    assert (binding['rule_id'], binding['rule_version']) == ('binding', 2)
+    assert (evidence['rule_id'], evidence['line_id'], evidence['slot']) == ('evidence', 'line', 'minimum')
+    assert neither['rule_id'] is None

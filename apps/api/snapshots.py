@@ -944,6 +944,15 @@ def workspace_content(db, workspace, *, shifts=None) -> dict:
             **({CLOSURE_REASONS_KEY: reasons} if reasons else {})}
 
 
+def draft_edit_manifest_options(db, workspace):
+    """A staged session save uses the precondition fingerprint and compact check receipt only."""
+    preparation = db.info.get('_planning_preparation')
+    if (preparation and preparation.get('kind') == 'shift.update' and not db.info.get('_planner_preview')
+            and workspace.status == 'draft' and not workspace.base_publication_id):
+        return {'include_manifest_sources': False}
+    return {}
+
+
 def precondition_snapshot(db, workspace, *, for_series_expansion=False):
     """Acquire current preview inputs once per unchanged rota in this transaction."""
     held = db.info.get('_precondition_snapshot') or {}
@@ -967,7 +976,7 @@ def precondition_snapshot(db, workspace, *, for_series_expansion=False):
     inputs = snapshot_inputs(db, organisation)
     content = workspace_content(db, workspace)
     edit_sources = {'shared_inputs': inputs} if for_series_expansion else None
-    snapshot_options = {'complete_own_shifts': True} if for_series_expansion else {}
+    snapshot_options = {'complete_own_shifts': True} if for_series_expansion else draft_edit_manifest_options(db, workspace)
     events = []
     if state is not None:
         snapshot_options['_event_currency'] = events
@@ -1335,10 +1344,8 @@ def fingerprints(db, workspaces, *, checks=None, rebuild=None, reload=True, revi
             continue
         revisions = department_revisions.get(org.id)
         if revisions is None:
-            rows = db.execute(select(m.Department.id, m.Department.revision, m.Department.catalogue_revision)
-                              .where(m.Department.organisation_id == org.id)
-                              .order_by(m.Department.id)).all()
-            revisions = department_revisions[org.id] = [[row[0], row[1], row[2]] for row in rows]
+            rows = _org_department_revisions(db, org.id)
+            revisions = department_revisions[org.id] = [list(row) for row in rows]
             db.info.setdefault('_snapshot_department_ids', {}).setdefault(org.id, [row[0] for row in rows])
         if (currency_match(input_hint(hint), input_hint({'input_revision': org.input_revision,
                 'availability_revision': org.availability_revision, 'content_revision': workspace.content_revision,
@@ -1624,15 +1631,24 @@ POLICY_ORDER = (m.Policy.seq, m.Policy.id)
 def policies_as_of(db, policies, when, *, keep_catalogue_lineage=False, department_ids=(), bindings=()):
     """Resolve this publication's pins even when it receives workspace-less shared inputs."""
     P, H = m.Policy, m.DefinitionHistory
-    eligible = (select(P.id).where(P.department_id.in_(department_ids)) if policies is None
-                else [policy['id'] for policy in policies])
     # Rank metadata before loading JSON, and test status only after choosing the version.
     latest = select(H.id, func.row_number().over(partition_by=H.object_id,
         order_by=(H.created_at.desc(), H.object_revision.desc())).label('position')).where(
-            H.kind == 'policy', H.object_id.in_(eligible), H.created_at <= when).subquery()
+            H.kind == 'policy', H.created_at <= when)
+    if policies is None:
+        # Carry the visible policy's order through ranking. A separate eligibility subquery
+        # made PostgreSQL rescan history per policy before it had department statistics.
+        latest = latest.add_columns(P.seq).join(P, (P.id == H.object_id) & (P.department_id == H.department_id)).where(
+            P.department_id.in_(department_ids))
+    else:
+        latest = latest.where(H.object_id.in_([policy['id'] for policy in policies]))
+    latest = latest.subquery()
     versions = select(H.object_id.label('policy_id'), H.snapshot, H.snapshot['status'].as_string().label('status'),
         H.snapshot['definition'].label('definition')).join(
-            latest, H.id == latest.c.id).where(latest.c.position == 1).subquery()
+            latest, H.id == latest.c.id).where(latest.c.position == 1)
+    if policies is None:
+        versions = versions.add_columns(latest.c.seq)
+    versions = versions.subquery()
     active = versions.c.status == 'active'
     where = active
     if keep_catalogue_lineage or bindings:
@@ -1649,7 +1665,7 @@ def policies_as_of(db, policies, when, *, keep_catalogue_lineage=False, departme
         where = or_(active, lineage)
     query = select(versions.c.policy_id, versions.c.snapshot).where(where)
     if policies is None:
-        return [version for _, version in db.execute(query.join(P, P.id == versions.c.policy_id).order_by(*POLICY_ORDER))]
+        return [version for _, version in db.execute(query.order_by(versions.c.seq, versions.c.policy_id))]
     then = {ident: version for ident, version in db.execute(query)}
     return [then[policy['id']] for policy in policies if policy['id'] in then]
 
@@ -2040,6 +2056,29 @@ def currency_hint(db, workspace, *, mandatory_rules=True):
     return current
 
 
+def _org_department_revisions(db, organisation_id):
+    """Share the ordered SQL projection only under a writer lock or a repeatable snapshot."""
+    cache = db.info.get('_tx_dept_revisions')
+    if cache is None and not db.in_nested_transaction():
+        connection = db.connection()
+        # SQLite preparation starts BEGIN IMMEDIATE itself. An outermost SAVEPOINT can end on release.
+        if (connection.get_execution_options().get('isolation_level') == 'REPEATABLE READ'
+                or (connection.dialect.name == 'sqlite' and connection.connection.driver_connection.in_transaction)):
+            cache = db.info['_tx_dept_revisions'] = {}
+    if cache is not None and organisation_id in cache:
+        # Preserve SELECT's autoflush boundary. Department flushes and session DML invalidate this projection.
+        if db.autoflush:
+            db.flush()
+        if organisation_id in cache:
+            return cache[organisation_id]
+    rows = tuple(tuple(row) for row in db.execute(
+        select(m.Department.id, m.Department.revision, m.Department.catalogue_revision)
+        .where(m.Department.organisation_id == organisation_id).order_by(m.Department.id)))
+    if cache is not None:
+        cache[organisation_id] = rows
+    return rows
+
+
 def activation_shared_inputs(db, org):
     """Reuse one department input projection across activation read phases.
 
@@ -2052,9 +2091,7 @@ def activation_shared_inputs(db, org):
     if db.connection().info.get('rota_write'):
         return snapshot_inputs(db, org)
     memo = db.info.setdefault('_activation_shared_inputs', {})
-    department_revisions = tuple(db.execute(select(m.Department.id, m.Department.revision,
-        m.Department.catalogue_revision).where(m.Department.organisation_id == org.id)
-        .order_by(m.Department.id)).all())
+    department_revisions = _org_department_revisions(db, org.id)
     key = (org.id, org.revision, org.input_revision, org.availability_revision, department_revisions)
     if key not in memo:
         memo[key] = snapshot_inputs(db, org)
@@ -2072,9 +2109,7 @@ def prepared_snapshot_inputs(db, org):
     if state is None or state['replay']:
         return snapshot_inputs(db, org)
     token = (org.id, org.revision, org.input_revision, org.availability_revision,
-             tuple(db.execute(select(m.Department.id, m.Department.revision, m.Department.catalogue_revision)
-                              .where(m.Department.organisation_id == org.id)
-                              .order_by(m.Department.id)).all()))
+             _org_department_revisions(db, org.id))
     import pickle
     if state['input_tokens'].get(org.id) == token and org.id in state['inputs']:
         return pickle.loads(state['inputs'][org.id])
@@ -2082,6 +2117,22 @@ def prepared_snapshot_inputs(db, org):
     state['inputs'][org.id] = pickle.dumps(value, protocol=pickle.HIGHEST_PROTOCOL)
     state['input_tokens'][org.id] = token
     return value
+
+
+def pending_group_inputs(db, org):
+    """Use only the shift writer's raw catalogue, never the draft overlay or detached admission."""
+    memo = db.info.get('_assignment_reply_inputs')
+    if memo is None or not db.info.get('_assignment_reply'):
+        return snapshot_inputs(db, org)
+    from .db import inputs_moved
+    # Flush before trusting the guard's read. An observed draft can move the inputs, and
+    # repeated mutations in one transaction need not increment the revision a second time.
+    if inputs_moved(db, org.id) or (org.id in memo and memo[org.id]['organisation'] != record(org)):
+        memo.pop(org.id, None)
+    inputs = prepared_snapshot_inputs(db, org)
+    # Admission may have seeded the same ids from the draft's captured versions.
+    _seed_snapshot_privacy(db, inputs)
+    return inputs
 
 
 def _snapshot_policy_where(db, department_ids, binding_where):
@@ -3929,9 +3980,8 @@ def preparation_stamp(db, workspace):
     organisation = db.get(m.Organisation, department.organisation_id)
     # Retain weak-identity-map parents for the entire pass.
     db.info.setdefault('_preparation_parents', {}).update({department.id: department, organisation.id: organisation})
-    revisions = list(db.execute(select(m.Department.id, m.Department.revision, m.Department.catalogue_revision)
-                    .where(m.Department.organisation_id == organisation.id).order_by(m.Department.id)))
-    db.info.setdefault('_snapshot_department_ids', {}).setdefault(organisation.id, [row.id for row in revisions])
+    revisions = _org_department_revisions(db, organisation.id)
+    db.info.setdefault('_snapshot_department_ids', {}).setdefault(organisation.id, [row[0] for row in revisions])
     stamp = {**currency_hint(db, workspace), 'validation_stamp': validation_stamp(db, workspace),
              'department_revisions': [list(row) for row in revisions],
              'toolchain': digest(toolchain(quota_policy_limit()))}
@@ -3964,11 +4014,15 @@ def domain_snapshot(db, workspace, *args, edit_sources=None, _known_own_shifts=N
     """Reuse detached preparation inputs only after checking current relational currency."""
     value = _domain_snapshot_cached(db, workspace, *args, edit_sources=edit_sources,
                                     _known_own_shifts=_known_own_shifts, **kwargs)
-    from .services.finding_privacy import seed_policy_cache
     if isinstance(value, dict):
-        seed_policy_cache(db, value.get('policies'))
-        seed_policy_cache(db, value.get('scheduling_facts'))
+        _seed_snapshot_privacy(db, value)
     return value
+
+
+def _seed_snapshot_privacy(db, value):
+    from .services.finding_privacy import seed_policy_cache
+    seed_policy_cache(db, value.get('policies'))
+    seed_policy_cache(db, value.get('scheduling_facts'))
 
 
 def _domain_snapshot_cached(db, workspace, *args, edit_sources=None, _known_own_shifts=None, **kwargs):
@@ -3986,7 +4040,7 @@ def _domain_snapshot_cached(db, workspace, *args, edit_sources=None, _known_own_
                                          'include_fairness', 'include_objectives', 'include_fairness_history',
                                          'include_manifest', 'include_manifest_sources', 'include_external'} or value is None
                                  for key, value in kwargs.items())
-    prepared_kinds = {'shift.update', 'workspace.undo', 'workspace.redo', 'job.create',
+    prepared_kinds = {'shift.create', 'shift.update', 'workspace.undo', 'workspace.redo', 'job.create',
                       'publication.change', 'publication.change.undo'}
     if (supported and state and state.get('kind') in prepared_kinds
             and not db.info.get('_cold_publication_workspace')):
@@ -4013,7 +4067,10 @@ def _domain_snapshot_cached(db, workspace, *args, edit_sources=None, _known_own_
             value = pickle.loads(cached[1])
             budget()
             return value
-        if state['replay'] and state['kind'] == 'job.create':
+        if state['replay'] and state['kind'] in {'job.create', 'shift.create'}:
+            # A new duty decides on current inputs: its checks refuse it below if what they read has changed.
+            if _known_own_shifts is not None and 'own_shifts' not in kwargs:
+                kwargs = {**kwargs, 'own_shifts': _known_own_shifts, 'complete_own_shifts': True}
             return _domain_snapshot(db, workspace, *args, **kwargs)
         from .errors import require
         require(not state['replay'], 'STALE_INPUTS',

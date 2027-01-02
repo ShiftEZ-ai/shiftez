@@ -431,6 +431,10 @@ def policy_references(db, actor, definition, *, reference_rows=None):
     if isinstance(definition.rule, s.SupervisionLimit):
         for category_id in definition.rule.trainee_category_ids:
             scoped(db, m.Category, category_id, actor)
+    if isinstance(definition.rule, s.BlockQuota):
+        from .date_sets import references as date_references
+        date_references(db, actor, [ident for ident in (definition.rule.date_set_id, definition.rule.relief_date_set_id)
+                                    if ident], [], active=True)
     if isinstance(definition.rule, (s.BlockQuota, s.DutyRun)):
         for type_id in definition.rule.assignment_type_ids:
             scoped(db, m.AssignmentType, type_id, actor)
@@ -659,12 +663,16 @@ def sessions_past_midnight(db, actor, day, zone, *, publications=None, recurring
     series_iter = recurring_series if recurring_series is not None else db.scalars(select(m.RecurringSeries).where(
         m.RecurringSeries.department_id == actor.department_id, m.RecurringSeries.active.is_(True), m.RecurringSeries.starts_on <= day,
         or_(m.RecurringSeries.ends_on.is_(None), m.RecurringSeries.ends_on > day)))
+    calendar = None
     for series in series_iter:
         get = series.__getitem__ if isinstance(series, dict) else lambda k: getattr(series, k)
         definition = stored_series_definition(get('definition'))
+        if calendar is None and definition.excluded_date_set_ids:
+            from .date_sets import data as date_set_data
+            calendar = {'date_sets': date_set_data(db, [actor.department_id])}
         rows += [{'id': get('id'), '_quota_subject_context': True, 'assignment_type_id': get('assignment_type_id'),
                   'location_id': get('location_id'), 'service_ids': definition.service_ids, 'start': times['start'], 'end': times['end']}
-                 for times in expand_dated(definition, day, day + timedelta(days=1), [])]
+                 for times in expand_dated(definition, day, day + timedelta(days=1), [], data=calendar)]
     return [row for row in rows if a <= aware(row['start']) < b < aware(row['end'])]
 
 
@@ -1086,12 +1094,10 @@ def check_policy(db, actor, definition, *, preview=True, stored_quota=False, rea
             from .org_floors import active_rows as active_floor_rows
             lifecycle_rows = [*policy_rows, *active_floor_rows(db, actor.organisation_id)]
             lifecycle = cross_policy_rule_findings(
-                [*lifecycle_rows, candidate], candidate_id=candidate['id'],
+                [*lifecycle_rows, candidate], candidate_id=candidate['id'], candidate_only=True,
                 tenant_id=actor.organisation_id, department_id=actor.department_id,
                 workspace_id=candidate_workspace_id,
                 replaces_ids=tuple(replaces_ids) + tuple(dumped.get('overrides') or ()))
-            lifecycle = [finding for finding in lifecycle
-                         if candidate['id'] in (finding['predecessor_id'], finding['successor_id'])]
             result['lifecycle_findings'] = lifecycle
             if preview:
                 blocking = [finding for finding in lifecycle

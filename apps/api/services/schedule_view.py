@@ -471,29 +471,6 @@ def _prefetch_summaries(db, missing, zone, former=None, *, department_id=None, o
     return prefetched
 
 
-def _coverage_sessions(check):
-    """Per-session coverage totals matching packages.domain.rota_summary.rota_summary['sessions']."""
-    from packages.domain.validation import finding_observations
-    sessions = {}
-    for row in check.get('coverage', []):
-        if row['status'] in {'cancelled', 'closed'}:
-            continue
-        session = sessions.setdefault(row['shift_id'], {'shift_id': row['shift_id'],
-            'places_needed': 0, 'places_open': 0, 'extra_cover_places_open': 0, 'has_gap': False})
-        session['places_needed'] = max(session['places_needed'], row['places_needed'])
-        session['places_open'] = max(session['places_open'], row['places_open'])
-        session['has_gap'] |= row['status'] == 'gap'
-    for finding in finding_observations(check):
-        session = sessions.get(finding.get('shift_id'))
-        if finding['code'] == 'OPEN_EXTRA_COVER' and session is not None:
-            detail = finding.get('detail') or {}
-            session['extra_cover_places_open'] = max(session['extra_cover_places_open'],
-                max(0, detail.get('required', 0) - detail.get('available', 0)))
-    for session in sessions.values():
-        session['places_filled'] = session['places_needed'] - session['places_open']
-    return list(sessions.values())
-
-
 def summary(db, kind, row, zone, former=None, *, _prefetched=None):
     """Read source facts once; viewer and collection filters are applied after the shared memo."""
     if _prefetched is None:
@@ -502,6 +479,7 @@ def summary(db, kind, row, zone, former=None, *, _prefetched=None):
             {row.id: former} if former else {},
             department_id=getattr(row, 'department_id', None),
         )[(kind, row.id)]
+    from packages.domain.coverage import coverage_sessions
     from packages.domain.rota_summary import normalized_check
     found = list(_prefetched['found'])
     if kind == 'published':
@@ -536,7 +514,7 @@ def summary(db, kind, row, zone, former=None, *, _prefetched=None):
     tz = ZoneInfo(zone)
     return {'rows': found, 'day_of': {r.id: aware(r.start).astimezone(tz).date().isoformat() for r in found},
             'people': people, 'people_on': _people_on(check),
-            'sessions': _session_open_split(check, _coverage_sessions(check)),
+            'sessions': _session_open_split(check, coverage_sessions(check)),
             # A gap several sessions share is one finding on one of them: `shared` names the others.
             'waiting': waiting,
             'findings': [{**{key: finding.get(key) for key in ('shift_id', 'start', 'severity', 'message')},

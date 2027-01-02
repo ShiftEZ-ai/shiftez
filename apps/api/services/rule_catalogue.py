@@ -740,7 +740,7 @@ def _both_in_time(db, actor, row, today, near, *, same=None, groups=None, winner
     open-ended), intersecting each person's matched spans so someone who switches groups is never counted, and
     returns the earliest day on which any person is under both lines.
     """
-    from packages.domain.conditions import ScopeContextLimit, change_points, scope_has_duty_witness, scope_segments
+    from packages.domain.conditions import ScopeContextLimit, change_points, person_tag_values, scope_has_duty_witness, scope_segments
     from packages.domain.quotas import MAX_SUBJECT_CONTEXTS
     from packages.domain.rule_lines import _earlier, _later, both_apply, bound_policies, expand, when
     from packages.domain.rule_map import scope_and_sources
@@ -850,10 +850,15 @@ def _both_in_time(db, actor, row, today, near, *, same=None, groups=None, winner
                 for r in view.get('eligibilities') or ():
                     if r.get('service_id'):
                         index.setdefault(r['service_id'], set()).add(r['person_id'])
+                # This is only a prefilter. The dated scope check below decides
+                # which of the rotation's potential grants actually apply.
+                for grant in view.get('rotation_type_service_grants') or ():
+                    index.setdefault(grant['service_id'], set()).update(
+                        people_with('rotation_type_ids', [grant['rotation_type_id']]))
             elif field == 'tags':
-                for pid, person in view['people'].items():
-                    for tag in person.get('tags') or ():
-                        index.setdefault(str(tag).lower(), set()).add(pid)
+                for pid in view['people']:
+                    for tag in person_tag_values(view, pid):
+                        index.setdefault(tag, set()).add(pid)
             field_indexes[field] = index
         index = field_indexes[field]
         matched = set()

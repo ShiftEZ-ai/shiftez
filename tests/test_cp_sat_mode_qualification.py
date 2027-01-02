@@ -124,6 +124,7 @@ def test_composite_and_rotation_modes(monkeypatch, tmp_path, source, mode):
     else:
         data['eligibilities'].remove(grant)
         rotation = uid('rotation')
+        data['rotation_types'][rotation] = {'id': rotation, 'department_id': DEPARTMENT, 'name': 'Synthetic'}
         data['rotations'] = [{'id': uid('placement'), 'rotation_type_id': rotation,
                               'person_id': uid('p0'), 'starts_on': '2027-03-27',
                               'ends_on': '2027-03-28', 'department_available': True}]

@@ -89,7 +89,8 @@ from .staffing_combinations import CODE as STAFFING_COMBINATION_TARGET
 # 130: reconsider placements rejected by a false weekly hours breach at a midnight change of group (#5398).
 # 127: bind paired duty windows to verified full-window leave (#6248).
 # 132: route shortage-only staffing to CP-SAT for an independent minimum before Apply.
-ALGORITHM_VERSION = "bounded-greedy-132"
+# 133: bind rotation service grants to the current cohort and programme (#6248).
+ALGORITHM_VERSION = "bounded-greedy-133"
 # Person-level errors that only the person's own duties decide (overlap, rest, travel, transitions, hours and duty limits).
 OWN_DUTY_CODES = {'TIME_OVERLAP', 'MIN_REST', 'TRAVEL_BUFFER', 'FORBIDDEN_TRANSITION', 'MAX_HOURS', 'MAX_DUTIES',
                   'CONSECUTIVE_DAYS', 'CONSECUTIVE_WEEKENDS', DAY_PAIRING_CODE, *DUTY_RUN_CODES.values()}

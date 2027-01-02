@@ -23,7 +23,8 @@ from .serialization import clear_generation_recovery_marker, generation_defaults
 from .settings import Settings
 from .snapshots import SNAPSHOT_INPUT_BASELINE, checked_policy_shapes, snapshot_hash, snapshot_inputs, snapshot_input_specs
 from packages.contracts import schemas as s
-from packages.domain.conditions import SAFETY_SCOPE_DEFINITIONS, active_rules, reported_rule_id, safety_scope_uses_changes
+from packages.domain.conditions import (COVER_CATALOGUE_KEYS, SAFETY_SCOPE_DEFINITIONS, active_rules,
+                                        reported_rule_id, safety_scope_uses_changes)
 from packages.domain.generation_scope import selected_session_ids
 from packages.domain.input_manifest import (FIELDS as INPUT_FIELDS, bound_policy_ids, catalogue_overlay_input,
                                             draft_covered_slots, multiple_versions, policy_input)
@@ -1117,6 +1118,15 @@ def _needs_todays_lists(policy, memberships, changes, tag_views):
         or safety_scope_uses_changes(policy["definition"], changes, tag_views=tag_views))
 
 
+def bind_duty_catalogues(result, lists):
+    """Keep current intrinsic qualification separate from captured rule selectors."""
+    for kind in COVER_CATALOGUE_KEYS:
+        if kind in ("cohorts", "rotation_types") and not result.get("rotation_type_service_grants"):
+            continue
+        if kind in lists:
+            result["_duty_" + kind] = lists[kind]
+
+
 def bind_todays_lists(data, lists):
     """Let every mandatory limit read today's lists, as safety kinds do; advice keeps the draft's lists.
 
@@ -1538,9 +1548,7 @@ def live_safety_inputs(db, workspace, frozen, *, kinds=LIVE_SAFETY_KINDS, curren
 
     # Intrinsic duty qualification uses current definitions. Each governed rule
     # still resolves its selectors on the basis on which it independently binds.
-    result["_duty_categories"] = current["categories"]
-    result["_duty_capabilities"] = current["capabilities"]
-    result["_duty_programmes"] = current["programmes"]
+    bind_duty_catalogues(result, current)
     # Whether a rotation allows leave is a setting, not advice: rotations on this rota's days use today's.
     types, live_types = result.get("rotation_types") or {}, current.get("rotation_types") or {}
     held = {row.get("rotation_type_id") for row in rows(current.get("rotations"))

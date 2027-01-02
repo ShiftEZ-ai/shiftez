@@ -19,7 +19,8 @@ from sqlalchemy.orm import defer, object_session
 from . import models as m
 from .serialization import (CATALOGUE_CONVERSION_DETAIL_FIELDS, TYPED_LEAVE_TEXT, _record_fields, json_array_rows, json_strings, json_value,
                             record, records_many, rows_many, shift_link_rows, active_closure_links)
-from packages.domain.conditions import COVER_AUTHORITY_KEYS, COVER_DUTY_AUTHORITY_KEYS, has_session_lines, with_tags
+from packages.domain.conditions import (COVER_AUTHORITY_KEYS, COVER_CATALOGUE_KEYS, COVER_DUTY_AUTHORITY_KEYS,
+                                        has_session_lines, with_tags)
 from packages.domain.duty_runs import MAX_CONTEXT_PADDING_DAYS, REST, context_padding
 from packages.domain.input_manifest import advice_cache_hint
 from packages.domain.time import aware, local_midnight, overlaps
@@ -35,7 +36,6 @@ from .settings import Settings, quota_policy_limit
 FAIRNESS_QUALIFICATION_KEYS = ('memberships', 'grants', 'rotations', 'programme_memberships', 'eligibilities',
                                'rotation_type_service_grants')
 COVER_EVIDENCE_FORMAT = 2
-COVER_CATALOGUE_KEYS = ('categories', 'capabilities', 'programmes', 'cohorts', 'rotation_types')
 COVER_EVIDENCE_FIELDS = (dict.fromkeys((*COVER_CATALOGUE_KEYS, 'people', 'commitments'), dict)
                          | dict.fromkeys(('policies', 'availability', 'exceptions'), list))
 
@@ -2948,14 +2948,12 @@ def _snapshot_context(db, workspace, *, operational=False, policy_overrides=None
                 if key in fq:
                     result[key] = json_value(fq[key])
         if published_lists is not None:
-            from .workspace_baselines import bind_todays_lists
+            from .workspace_baselines import bind_duty_catalogues, bind_todays_lists
             bind_todays_lists(result, published_lists)
             list_inputs = published_lists[0]
             if list_inputs and any(row.get('_current_safety_scope') for row in result['policies']):
                 result.setdefault('_current_safety_scope_inputs', list_inputs)
-            result.update({duty: list_inputs[kind] for duty, kind in (
-                ('_duty_categories', 'categories'), ('_duty_capabilities', 'capabilities'), ('_duty_programmes', 'programmes'))
-                if kind in list_inputs})
+            bind_duty_catalogues(result, list_inputs)
         else:
             bind_checked_lists(result, checked, operational=operational, clinics=booked_clinics, live=live_inputs)
     if explain_rules:
@@ -4138,7 +4136,7 @@ def _publication_cover(data, department_id, shifts, person_ids, starts_on, ends_
         references.update(row[key] for row in data[source] if row['person_id'] in person_ids
                           and row.get(key) and within_dates(row, start, end, zone))
     safety = data.get('_current_safety_scope_inputs') or {}
-    for cohorts in (data['cohorts'], safety.get('cohorts', {})):
+    for cohorts in (data['cohorts'], data.get('_duty_cohorts', {}), safety.get('cohorts', {})):
         references.update(row['programme_id'] for ident, row in cohorts.items()
                           if ident in references and row['department_id'] == department_id)
 
@@ -4147,8 +4145,11 @@ def _publication_cover(data, department_id, shifts, person_ids, starts_on, ends_
                 if ident in ids and row['department_id'] == department_id}
 
     authority = {key: scoped(data[key], references) for key in COVER_DUTY_AUTHORITY_KEYS if key in data}
-    if authority.get('_duty_programmes') == scoped(data['programmes'], references):
-        authority.pop('_duty_programmes', None)  # An earlier release takes the evidence only without a key it does not know.
+    # Omit redundant overlays so older releases can still read unchanged evidence.
+    for kind in ('programmes', 'cohorts', 'rotation_types'):
+        key = '_duty_' + kind
+        if key in authority and authority[key] == scoped(data[kind], references):
+            del authority[key]
     if safety and any((p['definition'].get('scope') or {}).get('_current_safety_scope') for p in policies):
         # The resolved cover lines already carry expanded tag selectors.
         scope = {key: scoped(safety[key], references) for key in (*COVER_CATALOGUE_KEYS, 'date_sets') if key in safety}

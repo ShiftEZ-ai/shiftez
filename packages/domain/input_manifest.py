@@ -563,7 +563,15 @@ def required_programmes(data, shifts, people=None):
     """The programmes that decide who can work these duties: those their duty types ask for, of the people who hold them."""
     if not (held := {row['programme_id'] for row in data.get('programme_memberships', ()) if people is None or row['person_id'] in people}):
         return set()
-    named, department = set(), data.get('department') or {}
+    # A rotation can require a live programme even when the duty does not.
+    grants = data.get('rotation_type_service_grants') or ()
+    named = {grant.get('programme_id') for grant in grants}
+    if grants:
+        types = {grant['rotation_type_id'] for grant in grants}
+        cohorts = data.get('_duty_cohorts', data.get('cohorts')) or {}
+        named.update(cohorts.get(row.get('cohort_id'), {}).get('programme_id')
+                     for row in data.get('rotations', ()) if row.get('rotation_type_id') in types)
+    department = data.get('department') or {}
     wide = any((department.get(key) or {}).get('programme_required_category_ids') for key in ('generation_defaults', 'display_settings'))
     if wide or department.get('programme_required_category_ids'):
         return held
@@ -580,22 +588,44 @@ def required_programmes(data, shifts, people=None):
     return held & named
 
 
+def _authority_changes(data, kind, ids, fields=None):
+    key = '_duty_' + kind
+    if key not in data:
+        return {}
+    public, current = data.get(kind, {}), data[key]
+
+    def validity(rows, ident):
+        return project(rows[ident], fields or FIELDS[key]) if ident in rows else None
+
+    return {ident: value for ident in ids if (value := validity(current, ident)) != validity(public, ident)}
+
+
+def _rotation_authority_changes(data, people=None):
+    """Only dated validity and programme links on grant-bearing placements can affect qualification."""
+    grants = data.get('rotation_type_service_grants')
+    if not grants:
+        return {}
+    grant_types = {grant['rotation_type_id'] for grant in grants}
+    types, cohorts = set(), set()
+    for row in data.get('rotations', ()):
+        kind = row.get('rotation_type_id')
+        if kind in grant_types and (people is None or row['person_id'] in people):
+            types.add(kind)
+            if row.get('cohort_id'):
+                cohorts.add(row['cohort_id'])
+    validity = FIELDS['_duty_programmes']
+    return {key: changed for key, ids, fields in (
+        ('cohorts', cohorts, (*validity, 'programme_id')), ('rotation_types', types, validity))
+        if (changed := _authority_changes(data, key, ids, fields))}
+
+
 def duty_authority_changes(data):
     """Private duty validity that differs from the public definitions already in a checkpoint key."""
     from .conditions import resolved_rule_context
     from .validation import duty_places, inactive
 
-    def changes(kind, ids):
-        key = '_duty_' + kind
-        if key not in data:
-            return {}
-        public, current = data.get(kind, {}), data[key]
-        def validity(rows, ident):
-            return project(rows[ident], FIELDS[key]) if ident in rows else None
-        return {ident: value for ident in ids if (value := validity(current, ident)) != validity(public, ident)}
-
-    ranks = changes('categories', {m['category_id'] for m in data.get('memberships', ())})
-    skills = changes('capabilities', {g['capability_id'] for g in data.get('grants', ()) if not g.get('revoked')})
+    ranks = _authority_changes(data, 'categories', {m['category_id'] for m in data.get('memberships', ())})
+    skills = _authority_changes(data, 'capabilities', {g['capability_id'] for g in data.get('grants', ()) if not g.get('revoked')})
     if skills:
         # A held skill unused by any duty or rule cannot change the model. Proposed
         # occurrences have their own projection in series_write_inputs.
@@ -607,12 +637,13 @@ def duty_authority_changes(data):
                 (data.get('applied_planning_population'), data.get('generation_options')),
             ), skills.keys())
             skills = {ident: skills[ident] for ident in used}
-    programmes = changes('programmes', {row['programme_id'] for row in data.get('programme_memberships', ())})
+    programmes = _authority_changes(data, 'programmes', {row['programme_id'] for row in data.get('programme_memberships', ())})
     if programmes:
         used = required_programmes(data, [s for s in data.get('shifts', ()) if not inactive(s)])
         programmes = {ident: value for ident, value in programmes.items() if ident in used}
-    return {kind: rows for kind, rows in (('categories', ranks), ('capabilities', skills), ('programmes', programmes),
-                                      ('places', duty_places(data, [s for s in data.get('shifts', ()) if not inactive(s)]))) if rows}
+    places = duty_places(data, [s for s in data.get('shifts', ()) if not inactive(s)])
+    changes = {'categories': ranks, 'capabilities': skills, 'programmes': programmes, 'places': places}
+    return {kind: rows for kind, rows in changes.items() if rows} | _rotation_authority_changes(data)
 
 
 def _within(row, first, last):
@@ -747,6 +778,9 @@ def manifest(data, *, content_revision=None, include_sources=True, include_revie
                 continue
             objective = kind == 'wishes' or (kind in ('capabilities', '_duty_capabilities') and row['id'] in advisory_skill_ids)
             add('objective_inputs' if objective else 'mandatory_inputs', kind, row['id'], project(row, fields), row)
+    for kind, changes in _rotation_authority_changes(data, people).items():
+        for ident, value in changes.items():
+            add('mandatory_inputs', '_duty_' + kind, ident, value)
     # An effective parent capacity can bind outside the ordinary catalogue date window.
     capacity = place_capacity_inputs(data, data['shifts'])
     own_capacity = {ident: row for ident, row in capacity['duties'].items() if ident in focus}

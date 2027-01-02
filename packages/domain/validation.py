@@ -125,7 +125,8 @@ from .request_leave_provenance import (
 # 166: recheck weekly hours split by rank, programme or skill changes at midnight (#5398).
 # 163: bind paired duty windows to verified full-window leave (#6248).
 # 168: identify above-base duties in checked quota reports for shortage-only Apply.
-ENGINE_VERSION = "manual-core-168"
+# 169: bind rotation service grants to the current cohort and programme (#6248).
+ENGINE_VERSION = "manual-core-169"
 STAFFING_RULE_KINDS = frozenset({'minimum_cover', 'maximum_participants'})
 LEAVE_BUFFER_KINDS = frozenset({'approved_leave', 'recorded_leave'})
 OVER_MAXIMUM = {"MAXIMUM_PARTICIPANTS", "SCOPED_PARTICIPANT_LIMIT"}
@@ -1331,24 +1332,30 @@ def _required_programme_spec(data, definition, shift, memberships):
     return False, ()
 
 
-def active_programme_memberships(data, person_id, dept, a, b, *, allowed_programme_ids=()):
+def active_programme_memberships(data, person_id, dept, a, b, *, allowed_programme_ids=(), require_definition=False):
     """Return active programme_memberships rows covering [a, b) in department `dept`."""
     zone = data["organisation"]["timezone"]
     # Whether a programme runs is asked of today's list, as for a duty's ranks and skills.
-    programmes = data["_duty_programmes"] if "_duty_programmes" in data else data.get("programmes") or {}
+    programmes = data.get("_duty_programmes", data.get("programmes")) or {}
+    check_programme = require_definition or "programmes" in data or "_duty_programmes" in data
+    # Reduced snapshots can omit ownership for an ordinary programme check.
+    # A placement grant needs positive evidence for both membership and definition.
+    membership_owners = (dept,) if require_definition else (dept, None)
+    default_department = None if require_definition else dept
     allowed = set(allowed_programme_ids)
     matched = []
     for row in person_rows(data, "programme_memberships", person_id):
         if row.get("withdrawn"):
             continue
-        if row.get("department_id") not in (None, dept):
+        if row.get("department_id") not in membership_owners:
             continue
         pid = row.get("programme_id")
         if allowed and pid not in allowed:
             continue
-        if programmes:
+        if check_programme:
             prog = programmes.get(pid)
-            if not prog or not valid_dates(prog, a, b, zone):
+            if (not prog or prog.get("department_id", default_department) != dept
+                    or not valid_dates(prog, a, b, zone)):
                 continue
         if valid_dates(row, a, b, zone):
             matched.append(row)
@@ -1380,53 +1387,87 @@ def active_eligibilities_for_shift(data, person_id, shift, definition, a, b):
     return rows, composite, legacy
 
 
-def active_rotation_service_grants(data, person_id, shift, a, b, definition=None):
-    """Resolve additive rotation grants for one immutable snapshot interval."""
-    raw_grants = data.get('rotation_type_service_grants')
-    if not raw_grants:
-        return False, frozenset()
-    dept = type_department(data, shift)
-    configured = [row for row in raw_grants if row.get('department_id') in (None, dept)]
-    if not configured:
-        return False, frozenset()
+def rotation_grant_services(data, person_id, a, b, *, shift=None, definition=None, rotation_at=None):
+    """Dated clinic permissions from the placement itself, without changing personal credentials.
+
+    A person condition asks which grants are held. A real duty additionally needs
+    the permitted department, type and mode. The placement follows the duty start
+    across midnight, while programme membership must cover the participation.
+    """
+    grants = data.get('rotation_type_service_grants')
+    if not grants:
+        return frozenset()
+    dept = type_department(data, shift) if shift is not None else (
+        (data.get('workspace') or {}).get('department_id') or (data.get('department') or {}).get('id'))
+    if shift is not None and dept is None:
+        return frozenset()
     zone = data['organisation']['timezone']
-    mode = eligibility_mode(shift, definition)
-    duty_type_id = shift.get('assignment_type_id')
-    configured_types = {row.get('rotation_type_id') for row in configured}
-    configured_programmes = {row.get('programme_id') for row in configured if row.get('programme_id')}
-    has_unscoped = any(not row.get('programme_id') for row in configured)
-    memberships = [row for row in person_rows(data, 'programme_memberships', person_id)
-                   if valid_dates(row, a, b, zone)
-                   and (has_unscoped or row.get('programme_id') in configured_programmes)]
-    rotations = [row for row in person_rows(data, 'rotations', person_id)
-                 if row.get('department_available', True)
-                 and row.get('rotation_type_id') in configured_types
-                 and valid_dates(row, a, a + timedelta(microseconds=1), zone)]
-    managed = bool(memberships or rotations)
-    if not managed:
-        return False, frozenset()
-    programme_ids = {row.get('programme_id') for row in memberships}
+    start, end = (rotation_at, rotation_at + timedelta(microseconds=1)) if rotation_at is not None else (a, b)
+    types = data.get('_duty_rotation_types', data.get('rotation_types'))
+    cohorts = data.get('_duty_cohorts', data.get('cohorts')) or {}
+    legacy = not any(key in data for key in (
+        'programmes', 'cohorts', 'rotation_types', '_duty_programmes', '_duty_cohorts', '_duty_rotation_types'))
     allowed = set()
-    rotation_types = {row.get('rotation_type_id') for row in rotations}
-    for grant in configured:
-        if grant.get('rotation_type_id') not in rotation_types:
+    for row in person_rows(data, 'rotations', person_id):
+        kind = row.get('rotation_type_id')
+        if (not kind or row.get('withdrawn') or not row.get('department_available', True)
+                or (dept and row.get('department_id') not in (None, dept))
+                or not valid_dates(row, start, end, zone)):
             continue
-        if grant.get('programme_id') and grant.get('programme_id') not in programme_ids:
+        department = dept or row.get('department_id')
+        if not department:
             continue
-        if grant.get('duty_type_ids') and duty_type_id not in set(grant['duty_type_ids']):
+        if not legacy:
+            rotation_type = (types or {}).get(kind)
+            if (not rotation_type or rotation_type.get('department_id') != department
+                    or not valid_dates(rotation_type, start, end, zone)):
+                continue
+        cohort = cohorts.get(row.get('cohort_id'))
+        programme = None
+        if 'cohort_id' in row or cohorts:
+            if (row.get('department_id') != department or not cohort or cohort.get('department_id') != department
+                    or not valid_dates(cohort, start, end, zone)):
+                continue
+            programme = cohort.get('programme_id')
+            if not programme or not active_programme_memberships(
+                    data, person_id, department, a, b, allowed_programme_ids=(programme,), require_definition=True):
+                continue
+        elif legacy:
+            # Older projections have no catalogues. Only a unique enrolment
+            # can identify a programme there.
+            held = {(m['programme_id'], m.get('department_id'))
+                    for m in active_programme_memberships(data, person_id, department, a, b) if m.get('programme_id')}
+            if len(held) == 1:
+                ident, owner = next(iter(held))
+                if owner == department:
+                    programme = ident
+        elif (data.get('programmes') or '_duty_programmes' in data or '_duty_cohorts' in data
+              or '_duty_rotation_types' in data or person_rows(data, 'programme_memberships', person_id)):
+            # A reduced type-only placement may carry an unscoped grant.
+            # Never infer a missing cohort from another enrolment.
             continue
-        if grant.get('duty_mode', 'any') not in {'any', mode}:
-            continue
-        if grant.get('service_id'):
-            allowed.add(grant['service_id'])
-    return True, frozenset(allowed)
+        included = rotation_service_ids(row)
+        excluded = rotation_excluded_service_ids(row)
+        for grant in grants:
+            service = grant.get('service_id')
+            if (grant.get('rotation_type_id') != kind or grant.get('department_id') != department
+                    or grant.get('programme_id') and grant['programme_id'] != programme
+                    or not service or service in excluded or len(included) > 1 and service not in included):
+                continue
+            if shift is not None:
+                if grant.get('duty_type_ids') and shift.get('assignment_type_id') not in grant['duty_type_ids']:
+                    continue
+                if grant.get('duty_mode', 'any') not in {'any', eligibility_mode(shift, definition)}:
+                    continue
+            allowed.add(service)
+    return frozenset(allowed)
 
 
 def has_eligibility_for_shift(data, person_id, shift, definition, a, b):
     """Canonical fail-closed eligibility predicate shared by validation and solver helpers."""
     services = tuple(dict.fromkeys(shift.get('service_ids') or ()))
     rows, composite, legacy = active_eligibilities_for_shift(data, person_id, shift, definition, a, b)
-    _, rotation_services = active_rotation_service_grants(data, person_id, shift, a, b, definition)
+    rotation_services = rotation_grant_services(data, person_id, a, b, shift=shift, definition=definition, rotation_at=a)
     return bool(not services or composite or all(service_id in set(legacy) | set(rotation_services) for service_id in services))
 
 
@@ -1484,7 +1525,7 @@ def qualification_failures(data, person_id, shift, definition, a, b):
         excluded_scope, excluded_rotations, included_rotations, included_union = (), {}, (), None
     _, active_composites, active_legacy = active_eligibilities_for_shift(
         data, person_id, shift, definition, a, b)
-    _, rotation_services = active_rotation_service_grants(data, person_id, shift, a, b, definition)
+    rotation_services = rotation_grant_services(data, person_id, a, b, shift=shift, definition=definition, rotation_at=a)
     # Keep references to recorded grants even when their dates or duty mode do not
     # cover this duty.  The active lists above decide eligibility, while these IDs
     # explain which existing record needs correction or extension.
@@ -1627,14 +1668,21 @@ def _completeness_peers(data, shifts):
     grants = data.get('rotation_type_service_grants') or ()
     grant_types = {grant.get('rotation_type_id') for grant in grants}
     mode_specific_types = {grant.get('rotation_type_id') for grant in grants if grant.get('duty_mode', 'any') != 'any'}
+    cohort_ids = set()
     for pid in people:
         for row in person_rows(data, 'rotations', pid):
             rotation_type = row.get('rotation_type_id')
             if grant_types and row.get('department_available', True) and rotation_type in grant_types:
                 mode_specific = mode_specific or rotation_type in mode_specific_types
+                cohort_ids.add(row.get('cohort_id'))
                 dated.append(row)
             elif row.get('service_id') or row.get('exclude_service_ids') or len(row.get('include_service_ids') or ()) > 1:
                 dated.append(row)
+    # A cohort or rotation type can expire before its grant-bearing placement.
+    if grant_types:
+        for key, ids in (('rotation_types', grant_types), ('cohorts', cohort_ids)):
+            catalogue = data.get('_duty_' + key, data.get(key)) or {}
+            dated.extend(catalogue[ident] for ident in ids if ident in catalogue)
     days = {row[field] for row in dated for field in ('starts_on', 'ends_on') if row.get(field)}
     days.update(effective_points(data))
     days |= {str(person['inactive_from'])[:10] for person in people.values() if person.get('inactive_from')}
@@ -1923,7 +1971,8 @@ def _qualification_setup(data, shift, definition):
              *_programme_key(definition, shift),
              mode,
              id(duty_cats) if duty_cats is not None else None,
-             id(duty_progs) if duty_progs is not None else None)
+             id(duty_progs) if duty_progs is not None else None,
+             id(data.get('_duty_cohorts')), id(data.get('_duty_rotation_types')))
     if type(data) is EvaluationSnapshot and len(setups) < _EVAL_CACHE_LIMIT:
         setups[key] = definition, setup
     return setup
@@ -3725,6 +3774,7 @@ def coverage_boundary_inputs(data):
                   data.get("rotations", []), data["eligibilities"], data["grants"],
                   data.get("_duty_capabilities", {}).values(), data.get("_duty_categories", {}).values(),
                   data.get("_duty_programmes", {}).values(),
+                  data.get("_duty_cohorts", {}).values(), data.get("_duty_rotation_types", {}).values(),
                   *(source.get(key, {}).values() for source in (data, data.get('_current_safety_scope_inputs') or {})
                     for key in ('categories', 'capabilities', 'programmes', 'cohorts', 'rotation_types')))
     authority_bounds = {_midnight(value, zone)

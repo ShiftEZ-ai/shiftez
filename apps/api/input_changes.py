@@ -1,4 +1,5 @@
 """Sanitized source references on the existing command audit, including bulk histories."""
+from packages.domain.conditions import COVER_CATALOGUE_KEYS
 from sqlalchemy import and_, event, select, delete, func, column, JSON, true, inspect, case, literal
 from sqlalchemy.orm import Session
 from . import models as m
@@ -48,7 +49,7 @@ _KIND_ALIASES = {'policy': 'policies', 'scheduling_fact': 'scheduling_facts', 'e
                  'department_settings': 'department', 'organisation_settings': 'organisation'}
 # Manifest sources that project a record the audit names differently.
 _SOURCE_KIND_ALIASES = {'rotation_leave_availability': 'availability', 'types': 'assignment_types',
-                        '_duty_capabilities': 'capabilities', '_duty_categories': 'categories', '_duty_programmes': 'programmes'}
+                        **{'_duty_' + kind: kind for kind in COVER_CATALOGUE_KEYS}}
 
 
 def _actor_key(row):

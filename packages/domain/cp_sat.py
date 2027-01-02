@@ -69,7 +69,7 @@ _DEFAULT_QUALIFIED = qualified
 _DEFAULT_FAILURES = validation.qualification_failures
 _DEFAULT_CACHED_FAILURES = validation._cached_qualification_failures
 _DEFAULT_ELIGIBILITIES = validation.active_eligibilities_for_shift
-_DEFAULT_ROTATION_GRANTS = validation.active_rotation_service_grants
+_DEFAULT_ROTATION_GRANTS = validation.rotation_grant_services
 _DEFAULT_POPULATION_ALLOWS = population_allows
 _DEFAULT_SERIES_PLACEMENT_ALLOWED = series_placement_allowed
 _DEFAULT_CATEGORIES_FOR = categories_for
@@ -94,7 +94,7 @@ def _can_share_mode_qualification(data):
             and evidence_module.qualification_failures is validation.qualification_failures is _DEFAULT_FAILURES
             and validation._cached_qualification_failures is _DEFAULT_CACHED_FAILURES
             and validation.active_eligibilities_for_shift is _DEFAULT_ELIGIBILITIES
-            and validation.active_rotation_service_grants is _DEFAULT_ROTATION_GRANTS):
+            and validation.rotation_grant_services is _DEFAULT_ROTATION_GRANTS):
         return False
     sources = (data.get('eligibilities', ()), data.get('rotation_type_service_grants', ()))
     indexed = index['eligibilities']
@@ -4543,6 +4543,7 @@ def _generate(snapshot, time_budget_seconds, workers, control, options, feasibil
         control.check_stop_grace()
     check_resume()
     # Frozen rules must be compatible before advice expansion or any checkpoint can be trusted.
+    from .conditions import COVER_DUTY_AUTHORITY_KEYS
     from .input_manifest import duty_authority_changes, live_safety_scope_inputs, quota_advice_inputs
     checked = {'policies': [], **snapshot, '_check_budget': check_resume if resume_state else control.check}
     issues = compatibility_issues(checked)
@@ -4580,12 +4581,11 @@ def _generate(snapshot, time_budget_seconds, workers, control, options, feasibil
         # type change or qualification that the saved precheck saw but its key omitted.
         if prepared is not None:
             saved = prepared['data']
-            if any(saved.get(k) != snapshot.get(k) for k in ('_series_write_types', '_duty_capabilities', '_duty_categories', '_duty_programmes', '_duty_places')):
+            if any(saved.get(k) != snapshot.get(k) for k in ('_series_write_types', *COVER_DUTY_AUTHORITY_KEYS, '_duty_places')):
                 prior = {**checked, '_series_write_types': saved.get('_series_write_types'),
-                         '_duty_categories': saved.get('_duty_categories', snapshot.get('categories', {})),
                          '_duty_places': saved.get('_duty_places'),
-                         '_duty_programmes': saved.get('_duty_programmes', snapshot.get('programmes', {})),
-                         '_duty_capabilities': saved.get('_duty_capabilities', snapshot.get('capabilities', {}))}
+                         **{key: saved.get(key, snapshot.get(key.removeprefix('_duty_'), {}))
+                            for key in COVER_DUTY_AUTHORITY_KEYS}}
                 if quota_advice_inputs(prior) != advice or duty_authority_changes(prior) != duty_authority_changes(checked):
                     prepared = None
     # A rejected model invalidates its entire checkpoint, even when an old key omitted

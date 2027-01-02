@@ -46,7 +46,8 @@ def _pair(kind, side, mode='overtime', *, overtime=True, rotation=False):
     if rotation:
         data['eligibilities'] = [row for row in data['eligibilities'] if row['person_id'] != person]
         rt = next(iter(data['rotation_types']))
-        data['rotations'] = [{'id': _id('placement'), 'rotation_type_id': rt, 'person_id': person,
+        data['rotation_types'][rt]['department_id'] = dept
+        data['rotations'] = [{'id': _id('placement'), 'department_id': dept, 'rotation_type_id': rt, 'person_id': person,
                               'starts_on': data['workspace']['starts_on'], 'department_available': True}]
         data['rotation_type_service_grants'] = [{'id': _id('grant'), 'department_id': dept, 'rotation_type_id': rt,
                                                  'service_id': service, 'duty_mode': mode}]
@@ -89,6 +90,21 @@ def test_booked_credit(kind, side, rotation, mode, overtime, eligible):
     assert {f['code'] for f in findings if f['code'] in (gap, 'NOT_ELIGIBLE')} == (
         set() if eligible else {gap, 'NOT_ELIGIBLE'})
     assert data == before
+
+
+@pytest.mark.parametrize('kind', ['lead', 'handover'])
+@pytest.mark.parametrize('foreign', [False, True])
+def test_booked_credit_requires_rotation_type_in_duty_department(kind, foreign):
+    data = _pair(kind, 0, rotation=True)
+    [rotation_type] = data['rotation_types'].values()
+    assert _credit(data, kind) == ((1, 1) if kind == 'lead' else (timedelta(minutes=30), None))
+    if foreign:
+        rotation_type['department_id'] = _id('other-department')
+    else:
+        del rotation_type['department_id']
+    assert _credit(data, kind) == ((0, 1) if kind == 'lead' else (timedelta(), None))
+    assert {f['code'] for f in validation.finding_observations(validation.evaluate(data))} == {
+        'NOT_ELIGIBLE', 'LEAD_GAP' if kind == 'lead' else 'HANDOVER_OVERLAP'}
 
 
 @pytest.mark.parametrize('kind', ['lead', 'handover'])

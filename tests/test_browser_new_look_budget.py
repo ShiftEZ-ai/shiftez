@@ -5,6 +5,7 @@ allowance for a slow machine: the nightly report gives the machine's own speed b
 
 Golden clinics also report single-sample navigation and assignment times to visible DOM at three sizes.
 These observations have no pass/fail time budget."""
+import datetime as dt
 import json
 from statistics import median
 from time import perf_counter
@@ -101,15 +102,25 @@ def test_the_new_day_view_opens_and_shows_a_session_within_its_budget(browser, l
 
 # Clocked installs Playwright's virtual performance.now(). Native marks and resource entries
 # share Chromium's navigation time origin. Stop at visible DOM, before Playwright's next poll.
-WATCH_DOM = """(selector, click = true) => {
+WATCH_DOM = """(selector, click = true, week = false) => {
   const now = () => new PerformanceMark('sample').startTime;
   window.sample = null;
   function watch(start) {
-    const observer = new MutationObserver(() => {
+    let skeleton, attached, released;
+    const observer = new MutationObserver(records => {
+      if (week && !skeleton) {
+        skeleton = document.querySelector('#main .page-sk.sk-calendar[aria-busy=true]');
+        if (skeleton) attached = now();
+      }
+      if (skeleton && released == null && records.some(r =>
+          r.target === skeleton && r.attributeName === 'aria-busy' && !skeleton.hasAttribute('aria-busy'))) {
+        released = now();
+      }
       const node = document.querySelector(selector);
       if (!node?.getClientRects().length || !node.checkVisibility({visibilityProperty: true})) return;
       observer.disconnect();
       window.sample = {start, end: now()};
+      if (week) Object.assign(window.sample, {attached, released});
     });
     observer.observe(document, {subtree: true, childList: true,
       attributeFilter: ['data-loaded-view', 'data-reading', 'aria-busy', 'hidden']});
@@ -119,7 +130,8 @@ WATCH_DOM = """(selector, click = true) => {
     const entries = [];
     const resources = new PerformanceObserver(list => entries.push(...list.getEntries()));
     resources.observe({type: 'resource', buffered: true});
-    window.timings = () => [...entries, ...resources.takeRecords()];
+    // Keep pending entries for subsequent counts against the same visibility mark.
+    window.timings = () => { entries.push(...resources.takeRecords()); return entries; };
     if (selector) watch(0);
   }
 }"""
@@ -239,20 +251,66 @@ def assign_twice(page, targets, record_property):
     return saved
 
 
-def golden_clinic(h, size, record_property):
+# Only aggregates leave the page. The gap after the observed responses can include other reads,
+# offscreen work and settle(). Neither assembly, grid construction nor the added hold is observable.
+WEEK_TIMINGS = """({draft, first, until}) => {
+  const {start, end, attached, released} = window.sample;
+  const path = '/api/workspaces/' + encodeURIComponent(draft);
+  const reads = {list: [], compact: [], shifts: [], validation: [], published: []};
+  const firstPages = new Set();
+  for (const r of window.timings()) {
+    if (r.initiatorType !== 'fetch' || !(start <= r.startTime && r.startTime <= r.responseEnd &&
+        r.responseEnd > 0 && r.responseEnd <= end)) continue;
+    const {origin, pathname, searchParams: q} = new URL(r.name);
+    if (origin !== location.origin) continue;
+    if (pathname === '/api/workspaces' && q.get('offset') === '0') reads.list.push(r.responseEnd);
+    if (pathname === path && q.get('view') === 'compact') reads.compact.push(r.responseEnd);
+    if (q.get('start') !== first || q.get('end') !== until) continue;
+    if (pathname === '/api/schedule/sessions') reads.published.push(r.responseEnd);
+    const part = q.get('part');
+    if (pathname === path + '/parts' && (part === 'shifts' || part === 'validation')) {
+      reads[part].push(r.responseEnd);
+      if (q.get('offset') === '0') firstPages.add(part);
+    }
+  }
+  const ms = n => Math.round(n * 10) / 10;
+  const metrics = {};
+  for (const [key, ends] of Object.entries(reads)) {
+    metrics[key + '_count'] = ends.length;
+    metrics[key + '_response_end_ms'] = ends.length ? ms(Math.max(...ends) - start) : null;
+  }
+  const groups = Object.values(reads);
+  metrics.last_observed_read_to_grid_ms = firstPages.size === 2 && groups.every(g => g.length)
+    ? ms(end - Math.max(...groups.flat())) : null;
+  const mounted = Number.isFinite(attached) && start <= attached && attached <= end;
+  metrics.skeleton_attached_ms = mounted ? ms(attached - start) : null;
+  metrics.skeleton_released_ms = mounted && Number.isFinite(released) && attached <= released && released <= end
+    ? ms(released - start) : null;
+  metrics.assembly_ms = metrics.grid_build_ms = metrics.skeleton_added_delay_ms = null;
+  return metrics;
+}"""
+
+
+def golden_clinic_with_week_start(h, size, record_property):
     flag(h, legacy=False)
     clinic = seed_synthetic(h, size, 'clinic', seed=0)
     draft = checked(h, clinic.receipt['workspace'])
-    sessions = clinic.sessions()
+    data = clinic.snapshot()
+    sessions = clinic.sessions(data)
     assert len(sessions) == clinic.spec['session_count']
     record_property('sessions', len(sessions))
+    return draft, sessions, data['organisation']['week_start']
+
+
+def golden_clinic(h, size, record_property):
+    draft, sessions, _ = golden_clinic_with_week_start(h, size, record_property)
     return draft, sessions
 
 
 @pytest.mark.parametrize('size', ['s', 'm', 'l'])
 def test_golden_clinic_routes_and_consecutive_saves(browser, live_server, h, record_property, size):  # noqa: F811
     """Fresh signed-in contexts (browser cold, server shared), then two edits in the same Week."""
-    draft, sessions = golden_clinic(h, size, record_property)
+    draft, sessions, week_start = golden_clinic_with_week_start(h, size, record_property)
     # Wednesday has two places so the next edit also exercises leaving the filtered People tray.
     targets = [sessions['clinic-0-mid', day(offset)]['id'] for offset in (2, 3)]
     auth = storage_state(live_server, h.client('coordinator').cookies, harness=h, role='coordinator')
@@ -273,13 +331,18 @@ def test_golden_clinic_routes_and_consecutive_saves(browser, live_server, h, rec
         selector = f'#main[data-loaded-view="{loaded_page(route)}"] {content}'
         context = new_context(browser, storage_state=auth, todays_look=False)
         try:
-            context.add_init_script(f'({WATCH_DOM})({json.dumps(selector)}, false)')
+            context.add_init_script(f'({WATCH_DOM})({json.dumps(selector)}, false, {json.dumps(name == "week")})')
             page = open_app(context, live_server, route)
             record_property(f'cold_{name}_ms', visible_ms(page, selector))
             cold_resources(page, name, record_property)
             expect(page.locator('#main [role=alert]')).to_have_count(0)
             if name == 'week':
                 reads_settled(page)
+                anchor = dt.date.fromisoformat(day(2))
+                first = anchor - dt.timedelta(days=(anchor.weekday() - week_start) % 7)
+                week = {'draft': draft['id'], 'first': first.isoformat(), 'until': (first + dt.timedelta(days=7)).isoformat()}
+                for key, value in page.evaluate(WEEK_TIMINGS, week).items():
+                    record_property(f'cold_week_{key}', value)
                 saved = assign_twice(page, targets, record_property)
         finally:
             context.close()

@@ -1,6 +1,5 @@
 """Real Chromium, real HTTP API and migrated database. No network mocks."""
 from contextlib import contextmanager
-import gc
 import json
 import os
 import re
@@ -18,7 +17,7 @@ import httpx
 import pytest
 from playwright._impl._sync_base import SyncBase
 from playwright.sync_api import expect, Error as PlaywrightError, TimeoutError as PlaywrightTimeoutError
-from .conftest import BROWSER_CLEANUP_SECONDS, TEST_PASSWORD, browser_cleanup_call
+from .conftest import BROWSER_CLEANUP_SECONDS, TEST_PASSWORD, browser_cleanup_call, hold_collections
 from .governance_support import identity
 from . import two_api_processes
 from packages.contracts.schemas import ROLE_NAMES
@@ -526,23 +525,23 @@ def browser(chromium,request,schedule_look):
     folder=os.getenv("PW_TRACE_DIR")
     def disconnected(_):
         _browser_boundary("browser_disconnected")
-    raw=chromium.ensure()
+    whole=request.node.get_closest_marker("full_browser") is not None
+    raw=chromium.ensure(whole)
     chromium.last_test=request.node.nodeid
     raw.on("disconnected", disconnected)
     request.addfinalizer(lambda: raw.remove_listener("disconnected", disconnected))
     # A route a test holds unanswered leaves Playwright's route coroutine suspended. Collected by the GC on another thread
     # with a running asyncio loop (e.g. a TestClient portal), its `finally` sends from there and the main thread reads the reply
     # before its callback exists: KeyError '<call id>' in Connection.dispatch kills the driver connection (PR #642, G62).
-    # Cyclic GC therefore runs only here, on Playwright's own thread, after the test's contexts are closed.
-    gc_was_enabled=gc.isenabled()
-    gc.disable()
-    request.addfinalizer(lambda:(gc.collect(),gc_was_enabled and gc.enable()))
+    # Cyclic GC therefore stays off from here until the test has ended and its contexts are closed (conftest.py).
+    hold_collections()
     coverage=None
     if coverage_folder:=os.getenv("UI_COVERAGE_DIR"):
         from .ui_coverage import UICoverage
         coverage=UICoverage(coverage_folder,request.node.nodeid)
         request.addfinalizer(coverage.write)
-    clocked=Clocked(raw,coverage,todays_rules=request.node.get_closest_marker('todays_rules') is not None,schedule_look=schedule_look)
+    clocked=Clocked(raw,coverage,todays_rules=request.node.get_closest_marker('todays_rules') is not None,schedule_look=schedule_look,
+                    notifications=whole or request.config.getoption("browser_engine")!="chromium")
     traced=Traced(clocked,Path(folder) if folder else None,re.sub(r"[^\w.-]+","_",request.node.nodeid)[-150:],request.node,
                   close_browser=getattr(chromium, "close", None))
     traced.harness=request.getfixturevalue('h') if 'h' in request.fixturenames else None
@@ -582,11 +581,12 @@ class Clocked:
     The app's service worker is blocked: it installs about a second after the first load and then takes control of the
     page, and a request that goes through it is not seen by page.route (Playwright's documented limit), so a test that
     routes /api/... would race the worker's activation (test_directory_failure_shows_retry_and_recovers did)."""
-    def __init__(self,browser,coverage=None,todays_rules=False,schedule_look='earlier'):
+    def __init__(self,browser,coverage=None,todays_rules=False,schedule_look='earlier',notifications=True):
         self._browser=browser
         self.coverage=coverage
         self.todays_rules=todays_rules
         self.schedule_look=schedule_look
+        self.notifications=notifications
 
     def __getattr__(self,name):
         return getattr(self._browser,name)
@@ -597,6 +597,8 @@ class Clocked:
         if self.coverage is not None or coverage_inventory:
             from .ui_coverage import install
             install(context, None if coverage_inventory else self.coverage)
+        if not self.notifications:
+            _refuse_notifications(context)
         context.set_default_timeout(ACTION_MS);context.set_default_navigation_timeout(PAGE_LOAD_MS)
         context.add_init_script('window.importBundle = ' + IMPORT_BUNDLE)
         context.clock.install(time=clock_now())
@@ -608,6 +610,16 @@ class Clocked:
         if todays_look and self.schedule_look=='earlier':context.add_init_script(todays('schedule'))
         if self.todays_rules:context.add_init_script(todays('rules'))
         return context
+
+
+def _refuse_notifications(context):
+    """The headless shell takes the grant and still reports "denied", so a test could pass without what it granted."""
+    grant=context.grant_permissions
+
+    def checked(permissions,**options):
+        assert 'notifications' not in permissions,'Mark the test full_browser: the headless shell never grants notifications'
+        return grant(permissions,**options)
+    context.grant_permissions=checked
 
 
 # Each context's requests still waiting on their reply (the live stream aside), for reads_settled.

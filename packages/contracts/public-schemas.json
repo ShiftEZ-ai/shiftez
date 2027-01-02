@@ -5220,10 +5220,29 @@
               "rolling",
               "fixed",
               "calendar_week",
-              "calendar_month"
+              "calendar_month",
+              "date_set_occurrence"
             ],
             "title": "Window Alignment",
             "type": "string"
+          },
+          "date_set_id": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Date Set Id"
+          },
+          "independent_minimum": {
+            "default": false,
+            "title": "Independent Minimum",
+            "type": "boolean"
           },
           "window_anchor_on": {
             "anyOf": [
@@ -5350,6 +5369,27 @@
             ],
             "default": null,
             "title": "Proration Bounds"
+          },
+          "relief_date_set_id": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Relief Date Set Id",
+            "x-applies-to": {
+              "proration_bounds": [
+                "both"
+              ],
+              "workload_mode": [
+                "exact"
+              ]
+            }
           },
           "exclude_fixed_schedule": {
             "default": false,
@@ -9458,10 +9498,29 @@
               "calendar_month",
               "rolling",
               "fixed",
-              "block"
+              "block",
+              "date_set_occurrence"
             ],
             "title": "Kind",
             "type": "string"
+          },
+          "date_set_id": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Date Set Id"
+          },
+          "independent_minimum": {
+            "default": false,
+            "title": "Independent Minimum",
+            "type": "boolean"
           },
           "days": {
             "anyOf": [
@@ -18162,6 +18221,596 @@
     "title": "DisplaySettingsInput",
     "type": "object"
   },
+  "OpeningReconcile": {
+    "additionalProperties": false,
+    "description": "One shared calendar rule across the draft, in local occurrence dates [from_on, until_on).",
+    "properties": {
+      "workspace_id": {
+        "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+        "title": "Workspace Id",
+        "type": "string"
+      },
+      "calendar_id": {
+        "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+        "title": "Calendar Id",
+        "type": "string"
+      },
+      "date_set_id": {
+        "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+        "title": "Date Set Id",
+        "type": "string"
+      },
+      "from_on": {
+        "format": "date",
+        "title": "From On",
+        "type": "string"
+      },
+      "until_on": {
+        "format": "date",
+        "title": "Until On",
+        "type": "string"
+      },
+      "reason": {
+        "maxLength": 500,
+        "minLength": 3,
+        "title": "Reason",
+        "type": "string"
+      }
+    },
+    "required": [
+      "workspace_id",
+      "calendar_id",
+      "date_set_id",
+      "from_on",
+      "until_on",
+      "reason"
+    ],
+    "title": "OpeningReconcile",
+    "type": "object"
+  },
+  "OpeningImpact": {
+    "$defs": {
+      "OpeningParticipant": {
+        "additionalProperties": false,
+        "properties": {
+          "person_id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Person Id",
+            "type": "string"
+          },
+          "source": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source"
+          },
+          "fixed": {
+            "title": "Fixed",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "person_id",
+          "source",
+          "fixed"
+        ],
+        "title": "OpeningParticipant",
+        "type": "object"
+      }
+    },
+    "additionalProperties": false,
+    "properties": {
+      "shift_id": {
+        "anyOf": [
+          {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Shift Id"
+      },
+      "series_id": {
+        "anyOf": [
+          {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Series Id"
+      },
+      "occurrence_on": {
+        "anyOf": [
+          {
+            "format": "date",
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Occurrence On"
+      },
+      "calendar_id": {
+        "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+        "title": "Calendar Id",
+        "type": "string"
+      },
+      "date_set_id": {
+        "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+        "title": "Date Set Id",
+        "type": "string"
+      },
+      "start": {
+        "format": "date-time",
+        "title": "Start",
+        "type": "string"
+      },
+      "end": {
+        "format": "date-time",
+        "title": "End",
+        "type": "string"
+      },
+      "action": {
+        "enum": [
+          "close",
+          "reopen",
+          "review",
+          "unchanged"
+        ],
+        "title": "Action",
+        "type": "string"
+      },
+      "reasons": {
+        "items": {
+          "enum": [
+            "ASSIGNMENT_FIXED",
+            "ASSIGNMENT_LOCKED",
+            "SERIES_MODIFIED",
+            "SERIES_LINEAGE_UNKNOWN",
+            "SERIES_CHANGED",
+            "OTHER_CLOSURE",
+            "APPROVAL",
+            "EXCEPTION",
+            "CLOSURE_DISALLOWED_BY_POLICY",
+            "REOPEN_UNSAFE",
+            "CALENDAR_CLOSED"
+          ],
+          "type": "string"
+        },
+        "title": "Reasons",
+        "type": "array"
+      },
+      "participants": {
+        "items": {
+          "$ref": "#/$defs/OpeningParticipant"
+        },
+        "title": "Participants",
+        "type": "array"
+      }
+    },
+    "required": [
+      "shift_id",
+      "series_id",
+      "occurrence_on",
+      "calendar_id",
+      "date_set_id",
+      "start",
+      "end",
+      "action",
+      "reasons",
+      "participants"
+    ],
+    "title": "OpeningImpact",
+    "type": "object"
+  },
+  "OpeningPreview": {
+    "$defs": {
+      "OpeningCounts": {
+        "additionalProperties": false,
+        "properties": {
+          "closed_count": {
+            "title": "Closed Count",
+            "type": "integer"
+          },
+          "reopened_count": {
+            "title": "Reopened Count",
+            "type": "integer"
+          },
+          "review_count": {
+            "title": "Review Count",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "closed_count",
+          "reopened_count",
+          "review_count"
+        ],
+        "title": "OpeningCounts",
+        "type": "object"
+      },
+      "OpeningImpact": {
+        "additionalProperties": false,
+        "properties": {
+          "shift_id": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Shift Id"
+          },
+          "series_id": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Series Id"
+          },
+          "occurrence_on": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Occurrence On"
+          },
+          "calendar_id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Calendar Id",
+            "type": "string"
+          },
+          "date_set_id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Date Set Id",
+            "type": "string"
+          },
+          "start": {
+            "format": "date-time",
+            "title": "Start",
+            "type": "string"
+          },
+          "end": {
+            "format": "date-time",
+            "title": "End",
+            "type": "string"
+          },
+          "action": {
+            "enum": [
+              "close",
+              "reopen",
+              "review",
+              "unchanged"
+            ],
+            "title": "Action",
+            "type": "string"
+          },
+          "reasons": {
+            "items": {
+              "enum": [
+                "ASSIGNMENT_FIXED",
+                "ASSIGNMENT_LOCKED",
+                "SERIES_MODIFIED",
+                "SERIES_LINEAGE_UNKNOWN",
+                "SERIES_CHANGED",
+                "OTHER_CLOSURE",
+                "APPROVAL",
+                "EXCEPTION",
+                "CLOSURE_DISALLOWED_BY_POLICY",
+                "REOPEN_UNSAFE",
+                "CALENDAR_CLOSED"
+              ],
+              "type": "string"
+            },
+            "title": "Reasons",
+            "type": "array"
+          },
+          "participants": {
+            "items": {
+              "$ref": "#/$defs/OpeningParticipant"
+            },
+            "title": "Participants",
+            "type": "array"
+          }
+        },
+        "required": [
+          "shift_id",
+          "series_id",
+          "occurrence_on",
+          "calendar_id",
+          "date_set_id",
+          "start",
+          "end",
+          "action",
+          "reasons",
+          "participants"
+        ],
+        "title": "OpeningImpact",
+        "type": "object"
+      },
+      "OpeningParticipant": {
+        "additionalProperties": false,
+        "properties": {
+          "person_id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Person Id",
+            "type": "string"
+          },
+          "source": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source"
+          },
+          "fixed": {
+            "title": "Fixed",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "person_id",
+          "source",
+          "fixed"
+        ],
+        "title": "OpeningParticipant",
+        "type": "object"
+      }
+    },
+    "additionalProperties": false,
+    "properties": {
+      "preview": {
+        "const": true,
+        "title": "Preview",
+        "type": "boolean"
+      },
+      "committed": {
+        "const": false,
+        "title": "Committed",
+        "type": "boolean"
+      },
+      "source_revision": {
+        "title": "Source Revision",
+        "type": "integer"
+      },
+      "source_fingerprint": {
+        "title": "Source Fingerprint",
+        "type": "string"
+      },
+      "opening_impact": {
+        "items": {
+          "$ref": "#/$defs/OpeningImpact"
+        },
+        "title": "Opening Impact",
+        "type": "array"
+      },
+      "counts": {
+        "$ref": "#/$defs/OpeningCounts"
+      },
+      "validation": {
+        "additionalProperties": true,
+        "title": "Validation",
+        "type": "object"
+      }
+    },
+    "required": [
+      "preview",
+      "committed",
+      "source_revision",
+      "source_fingerprint",
+      "opening_impact",
+      "counts",
+      "validation"
+    ],
+    "title": "OpeningPreview",
+    "type": "object"
+  },
+  "OpeningResult": {
+    "$defs": {
+      "OpeningImpact": {
+        "additionalProperties": false,
+        "properties": {
+          "shift_id": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Shift Id"
+          },
+          "series_id": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Series Id"
+          },
+          "occurrence_on": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Occurrence On"
+          },
+          "calendar_id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Calendar Id",
+            "type": "string"
+          },
+          "date_set_id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Date Set Id",
+            "type": "string"
+          },
+          "start": {
+            "format": "date-time",
+            "title": "Start",
+            "type": "string"
+          },
+          "end": {
+            "format": "date-time",
+            "title": "End",
+            "type": "string"
+          },
+          "action": {
+            "enum": [
+              "close",
+              "reopen",
+              "review",
+              "unchanged"
+            ],
+            "title": "Action",
+            "type": "string"
+          },
+          "reasons": {
+            "items": {
+              "enum": [
+                "ASSIGNMENT_FIXED",
+                "ASSIGNMENT_LOCKED",
+                "SERIES_MODIFIED",
+                "SERIES_LINEAGE_UNKNOWN",
+                "SERIES_CHANGED",
+                "OTHER_CLOSURE",
+                "APPROVAL",
+                "EXCEPTION",
+                "CLOSURE_DISALLOWED_BY_POLICY",
+                "REOPEN_UNSAFE",
+                "CALENDAR_CLOSED"
+              ],
+              "type": "string"
+            },
+            "title": "Reasons",
+            "type": "array"
+          },
+          "participants": {
+            "items": {
+              "$ref": "#/$defs/OpeningParticipant"
+            },
+            "title": "Participants",
+            "type": "array"
+          }
+        },
+        "required": [
+          "shift_id",
+          "series_id",
+          "occurrence_on",
+          "calendar_id",
+          "date_set_id",
+          "start",
+          "end",
+          "action",
+          "reasons",
+          "participants"
+        ],
+        "title": "OpeningImpact",
+        "type": "object"
+      },
+      "OpeningParticipant": {
+        "additionalProperties": false,
+        "properties": {
+          "person_id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Person Id",
+            "type": "string"
+          },
+          "source": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source"
+          },
+          "fixed": {
+            "title": "Fixed",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "person_id",
+          "source",
+          "fixed"
+        ],
+        "title": "OpeningParticipant",
+        "type": "object"
+      }
+    },
+    "additionalProperties": false,
+    "properties": {
+      "closed_count": {
+        "title": "Closed Count",
+        "type": "integer"
+      },
+      "reopened_count": {
+        "title": "Reopened Count",
+        "type": "integer"
+      },
+      "review_count": {
+        "title": "Review Count",
+        "type": "integer"
+      },
+      "opening_impact": {
+        "items": {
+          "$ref": "#/$defs/OpeningImpact"
+        },
+        "title": "Opening Impact",
+        "type": "array"
+      }
+    },
+    "required": [
+      "closed_count",
+      "reopened_count",
+      "review_count",
+      "opening_impact"
+    ],
+    "title": "OpeningResult",
+    "type": "object"
+  },
   "SeriesReconcile": {
     "additionalProperties": false,
     "properties": {
@@ -23175,10 +23824,29 @@
               "rolling",
               "fixed",
               "calendar_week",
-              "calendar_month"
+              "calendar_month",
+              "date_set_occurrence"
             ],
             "title": "Window Alignment",
             "type": "string"
+          },
+          "date_set_id": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Date Set Id"
+          },
+          "independent_minimum": {
+            "default": false,
+            "title": "Independent Minimum",
+            "type": "boolean"
           },
           "window_anchor_on": {
             "anyOf": [
@@ -23305,6 +23973,27 @@
             ],
             "default": null,
             "title": "Proration Bounds"
+          },
+          "relief_date_set_id": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Relief Date Set Id",
+            "x-applies-to": {
+              "proration_bounds": [
+                "both"
+              ],
+              "workload_mode": [
+                "exact"
+              ]
+            }
           },
           "exclude_fixed_schedule": {
             "default": false,
@@ -26846,10 +27535,29 @@
               "calendar_month",
               "rolling",
               "fixed",
-              "block"
+              "block",
+              "date_set_occurrence"
             ],
             "title": "Kind",
             "type": "string"
+          },
+          "date_set_id": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Date Set Id"
+          },
+          "independent_minimum": {
+            "default": false,
+            "title": "Independent Minimum",
+            "type": "boolean"
           },
           "days": {
             "anyOf": [
@@ -27096,6 +27804,24 @@
             "default": false,
             "title": "Capacity Slot Absence Closure",
             "type": "boolean"
+          },
+          "excluded_date_set_ids": {
+            "items": {
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+              "type": "string"
+            },
+            "maxItems": 100,
+            "title": "Excluded Date Set Ids",
+            "type": "array"
+          },
+          "suspend_default_date_set_ids": {
+            "items": {
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+              "type": "string"
+            },
+            "maxItems": 100,
+            "title": "Suspend Default Date Set Ids",
+            "type": "array"
           },
           "time_overrides": {
             "maxProperties": 366,
@@ -30573,6 +31299,294 @@
     "title": "AvailabilityInput",
     "type": "object"
   },
+  "LeaveSimulationInput": {
+    "additionalProperties": false,
+    "properties": {
+      "start": {
+        "bulk": true,
+        "format": "date-time",
+        "title": "Start",
+        "type": "string"
+      },
+      "end": {
+        "bulk": true,
+        "format": "date-time",
+        "title": "End",
+        "type": "string"
+      },
+      "person_ids": {
+        "items": {
+          "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+          "type": "string"
+        },
+        "maxItems": 500,
+        "minItems": 1,
+        "title": "Person Ids",
+        "type": "array"
+      },
+      "kind": {
+        "enum": [
+          "recorded_leave",
+          "actual_absence"
+        ],
+        "title": "Kind",
+        "type": "string"
+      },
+      "leave_type_id": {
+        "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+        "title": "Leave Type Id",
+        "type": "string"
+      }
+    },
+    "required": [
+      "start",
+      "end",
+      "person_ids",
+      "kind",
+      "leave_type_id"
+    ],
+    "title": "LeaveSimulationInput",
+    "type": "object"
+  },
+  "LeaveSimulation": {
+    "$defs": {
+      "LeaveImpactFinding": {
+        "additionalProperties": false,
+        "properties": {
+          "area": {
+            "enum": [
+              "cover",
+              "supervision",
+              "unavailable"
+            ],
+            "title": "Area",
+            "type": "string"
+          },
+          "code": {
+            "title": "Code",
+            "type": "string"
+          },
+          "severity": {
+            "enum": [
+              "error",
+              "warning"
+            ],
+            "title": "Severity",
+            "type": "string"
+          },
+          "start": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Start"
+          },
+          "end": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "End"
+          },
+          "required": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Required"
+          },
+          "available": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Available"
+          }
+        },
+        "required": [
+          "area",
+          "code",
+          "severity",
+          "start",
+          "end",
+          "required",
+          "available"
+        ],
+        "title": "LeaveImpactFinding",
+        "type": "object"
+      },
+      "LeaveQuotaChange": {
+        "additionalProperties": false,
+        "properties": {
+          "person_id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Person Id",
+            "type": "string"
+          },
+          "starts_on": {
+            "format": "date",
+            "title": "Starts On",
+            "type": "string"
+          },
+          "ends_on": {
+            "format": "date",
+            "title": "Ends On",
+            "type": "string"
+          },
+          "metric": {
+            "enum": [
+              "duties",
+              "session_units",
+              "scheduled_hours",
+              "reserved_hours",
+              "workload_credit",
+              "training_credit",
+              "lead_turns",
+              "weekends"
+            ],
+            "title": "Metric",
+            "type": "string"
+          },
+          "comparison": {
+            "enum": [
+              "minimum",
+              "maximum",
+              "target"
+            ],
+            "title": "Comparison",
+            "type": "string"
+          },
+          "before": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/LeaveQuotaValue"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "after": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/LeaveQuotaValue"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "person_id",
+          "starts_on",
+          "ends_on",
+          "metric",
+          "comparison",
+          "before",
+          "after"
+        ],
+        "title": "LeaveQuotaChange",
+        "type": "object"
+      },
+      "LeaveQuotaValue": {
+        "additionalProperties": false,
+        "properties": {
+          "actual": {
+            "title": "Actual",
+            "type": "number"
+          },
+          "amount": {
+            "title": "Amount",
+            "type": "number"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "actual",
+          "amount",
+          "status"
+        ],
+        "title": "LeaveQuotaValue",
+        "type": "object"
+      }
+    },
+    "additionalProperties": false,
+    "properties": {
+      "counts_as_unavailable": {
+        "title": "Counts As Unavailable",
+        "type": "boolean"
+      },
+      "rules_note": {
+        "anyOf": [
+          {
+            "maxLength": 200,
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Rules Note"
+      },
+      "before": {
+        "items": {
+          "$ref": "#/$defs/LeaveImpactFinding"
+        },
+        "title": "Before",
+        "type": "array"
+      },
+      "after": {
+        "items": {
+          "$ref": "#/$defs/LeaveImpactFinding"
+        },
+        "title": "After",
+        "type": "array"
+      },
+      "quotas_complete": {
+        "title": "Quotas Complete",
+        "type": "boolean"
+      },
+      "quota_changes": {
+        "items": {
+          "$ref": "#/$defs/LeaveQuotaChange"
+        },
+        "title": "Quota Changes",
+        "type": "array"
+      }
+    },
+    "required": [
+      "counts_as_unavailable",
+      "before",
+      "after",
+      "quotas_complete",
+      "quota_changes"
+    ],
+    "title": "LeaveSimulation",
+    "type": "object"
+  },
   "RotationBoard": {
     "$defs": {
       "RotationBoardChoices": {
@@ -34028,7 +35042,8 @@
               "off_duty",
               "leave",
               "rotation_calendar_closed",
-              "calendar_closed"
+              "calendar_closed",
+              "workload_relief"
             ],
             "title": "Reason",
             "type": "string"
@@ -44687,10 +45702,29 @@
               "calendar_month",
               "rolling",
               "fixed",
-              "block"
+              "block",
+              "date_set_occurrence"
             ],
             "title": "Kind",
             "type": "string"
+          },
+          "date_set_id": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Date Set Id"
+          },
+          "independent_minimum": {
+            "default": false,
+            "title": "Independent Minimum",
+            "type": "boolean"
           },
           "days": {
             "anyOf": [
@@ -47365,10 +48399,29 @@
               "calendar_month",
               "rolling",
               "fixed",
-              "block"
+              "block",
+              "date_set_occurrence"
             ],
             "title": "Kind",
             "type": "string"
+          },
+          "date_set_id": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Date Set Id"
+          },
+          "independent_minimum": {
+            "default": false,
+            "title": "Independent Minimum",
+            "type": "boolean"
           },
           "days": {
             "anyOf": [
@@ -47784,10 +48837,29 @@
               "calendar_month",
               "rolling",
               "fixed",
-              "block"
+              "block",
+              "date_set_occurrence"
             ],
             "title": "Kind",
             "type": "string"
+          },
+          "date_set_id": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Date Set Id"
+          },
+          "independent_minimum": {
+            "default": false,
+            "title": "Independent Minimum",
+            "type": "boolean"
           },
           "days": {
             "anyOf": [
@@ -54394,6 +55466,28 @@
   },
   "DateSetInput": {
     "$defs": {
+      "DateSetCancellation": {
+        "additionalProperties": false,
+        "properties": {
+          "year": {
+            "maximum": 9999,
+            "minimum": 1,
+            "title": "Year",
+            "type": "integer"
+          },
+          "cancelled": {
+            "const": true,
+            "title": "Cancelled",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "year",
+          "cancelled"
+        ],
+        "title": "DateSetCancellation",
+        "type": "object"
+      },
       "DateSetEntry": {
         "additionalProperties": false,
         "properties": {
@@ -54454,7 +55548,14 @@
           },
           "overrides": {
             "items": {
-              "$ref": "#/$defs/DateSetOverride"
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/DateSetOverride"
+                },
+                {
+                  "$ref": "#/$defs/DateSetCancellation"
+                }
+              ]
             },
             "maxItems": 500,
             "title": "Overrides",
@@ -54532,6 +55633,28 @@
   },
   "DateSetRecord": {
     "$defs": {
+      "DateSetCancellation": {
+        "additionalProperties": false,
+        "properties": {
+          "year": {
+            "maximum": 9999,
+            "minimum": 1,
+            "title": "Year",
+            "type": "integer"
+          },
+          "cancelled": {
+            "const": true,
+            "title": "Cancelled",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "year",
+          "cancelled"
+        ],
+        "title": "DateSetCancellation",
+        "type": "object"
+      },
       "DateSetEntry": {
         "additionalProperties": false,
         "properties": {
@@ -54592,7 +55715,14 @@
           },
           "overrides": {
             "items": {
-              "$ref": "#/$defs/DateSetOverride"
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/DateSetOverride"
+                },
+                {
+                  "$ref": "#/$defs/DateSetCancellation"
+                }
+              ]
             },
             "maxItems": 500,
             "title": "Overrides",
@@ -54802,6 +55932,28 @@
   },
   "DateSetEntryWriteInput": {
     "$defs": {
+      "DateSetCancellation": {
+        "additionalProperties": false,
+        "properties": {
+          "year": {
+            "maximum": 9999,
+            "minimum": 1,
+            "title": "Year",
+            "type": "integer"
+          },
+          "cancelled": {
+            "const": true,
+            "title": "Cancelled",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "year",
+          "cancelled"
+        ],
+        "title": "DateSetCancellation",
+        "type": "object"
+      },
       "DateSetEntry": {
         "additionalProperties": false,
         "properties": {
@@ -54862,7 +56014,14 @@
           },
           "overrides": {
             "items": {
-              "$ref": "#/$defs/DateSetOverride"
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/DateSetOverride"
+                },
+                {
+                  "$ref": "#/$defs/DateSetCancellation"
+                }
+              ]
             },
             "maxItems": 500,
             "title": "Overrides",
@@ -54950,6 +56109,28 @@
   },
   "DateSetAdjustmentInput": {
     "$defs": {
+      "DateSetCancellation": {
+        "additionalProperties": false,
+        "properties": {
+          "year": {
+            "maximum": 9999,
+            "minimum": 1,
+            "title": "Year",
+            "type": "integer"
+          },
+          "cancelled": {
+            "const": true,
+            "title": "Cancelled",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "year",
+          "cancelled"
+        ],
+        "title": "DateSetCancellation",
+        "type": "object"
+      },
       "DateSetOverride": {
         "additionalProperties": false,
         "description": "The recurrence's native year: Hijri for a Hijri repeat, Gregorian otherwise.",
@@ -55005,9 +56186,13 @@
             "$ref": "#/$defs/DateSetOverride"
           },
           {
+            "$ref": "#/$defs/DateSetCancellation"
+          },
+          {
             "type": "null"
           }
-        ]
+        ],
+        "title": "Override"
       }
     },
     "required": [
@@ -58980,6 +60165,818 @@
     "title": "EmailSettingsInput",
     "type": "object"
   },
+  "RequestFileReview": {
+    "$defs": {
+      "RequestFileItem": {
+        "additionalProperties": false,
+        "properties": {
+          "item_kind": {
+            "enum": [
+              "request.create",
+              "wish.create",
+              "availability_pattern.propose"
+            ],
+            "title": "Item Kind",
+            "type": "string"
+          },
+          "payload": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/RequestFileRequest"
+              },
+              {
+                "$ref": "#/$defs/RequestFileWish"
+              },
+              {
+                "$ref": "#/$defs/RequestFilePattern"
+              }
+            ],
+            "title": "Payload"
+          }
+        },
+        "required": [
+          "item_kind",
+          "payload"
+        ],
+        "title": "RequestFileItem",
+        "type": "object"
+      },
+      "RequestFilePattern": {
+        "additionalProperties": false,
+        "properties": {
+          "person_id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Person Id",
+            "type": "string"
+          },
+          "import_row_no": {
+            "minimum": 1,
+            "title": "Import Row No",
+            "type": "integer"
+          },
+          "weekdays": {
+            "items": {
+              "type": "integer"
+            },
+            "title": "Weekdays",
+            "type": "array"
+          },
+          "starts_on": {
+            "format": "date",
+            "title": "Starts On",
+            "type": "string"
+          },
+          "ends_on": {
+            "format": "date",
+            "title": "Ends On",
+            "type": "string"
+          },
+          "start_time": {
+            "pattern": "^(([01][0-9]|2[0-3]):[0-5][0-9]|24:00)$",
+            "title": "Start Time",
+            "type": "string"
+          },
+          "end_time": {
+            "pattern": "^(([01][0-9]|2[0-3]):[0-5][0-9]|24:00)$",
+            "title": "End Time",
+            "type": "string"
+          }
+        },
+        "required": [
+          "person_id",
+          "import_row_no",
+          "weekdays",
+          "starts_on",
+          "ends_on",
+          "start_time",
+          "end_time"
+        ],
+        "title": "RequestFilePattern",
+        "type": "object"
+      },
+      "RequestFileRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "start": {
+            "bulk": true,
+            "format": "date-time",
+            "title": "Start",
+            "type": "string"
+          },
+          "end": {
+            "bulk": true,
+            "format": "date-time",
+            "title": "End",
+            "type": "string"
+          },
+          "person_id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Person Id",
+            "type": "string"
+          },
+          "import_row_no": {
+            "minimum": 1,
+            "title": "Import Row No",
+            "type": "integer"
+          },
+          "kind": {
+            "enum": [
+              "leave",
+              "clinic_change",
+              "meeting",
+              "administrative"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "leave_type_id": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Leave Type Id"
+          }
+        },
+        "required": [
+          "start",
+          "end",
+          "person_id",
+          "import_row_no",
+          "kind",
+          "leave_type_id"
+        ],
+        "title": "RequestFileRequest",
+        "type": "object"
+      },
+      "RequestFileRow": {
+        "additionalProperties": false,
+        "properties": {
+          "row": {
+            "title": "Row",
+            "type": "integer"
+          },
+          "problem": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Problem"
+          },
+          "person": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Person"
+          },
+          "leave_type": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Leave Type"
+          },
+          "item": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/RequestFileItem"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "fingerprint": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Fingerprint"
+          }
+        },
+        "required": [
+          "row"
+        ],
+        "title": "RequestFileRow",
+        "type": "object"
+      },
+      "RequestFileWish": {
+        "additionalProperties": false,
+        "properties": {
+          "person_id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Person Id",
+            "type": "string"
+          },
+          "import_row_no": {
+            "minimum": 1,
+            "title": "Import Row No",
+            "type": "integer"
+          },
+          "kind": {
+            "enum": [
+              "prefer_on",
+              "prefer_off"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "first_day": {
+            "format": "date",
+            "title": "First Day",
+            "type": "string"
+          },
+          "last_day": {
+            "format": "date",
+            "title": "Last Day",
+            "type": "string"
+          },
+          "points": {
+            "maximum": 2147483647,
+            "minimum": 1,
+            "title": "Points",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "person_id",
+          "import_row_no",
+          "kind",
+          "first_day",
+          "last_day",
+          "points"
+        ],
+        "title": "RequestFileWish",
+        "type": "object"
+      }
+    },
+    "additionalProperties": false,
+    "properties": {
+      "timezone": {
+        "title": "Timezone",
+        "type": "string"
+      },
+      "rows": {
+        "items": {
+          "$ref": "#/$defs/RequestFileRow"
+        },
+        "title": "Rows",
+        "type": "array"
+      }
+    },
+    "required": [
+      "timezone",
+      "rows"
+    ],
+    "title": "RequestFileReview",
+    "type": "object"
+  },
+  "RequestFileSource": {
+    "additionalProperties": false,
+    "properties": {
+      "row": {
+        "minimum": 1,
+        "title": "Row",
+        "type": "integer"
+      },
+      "fingerprint": {
+        "pattern": "^[a-f0-9]{64}$",
+        "title": "Fingerprint",
+        "type": "string"
+      }
+    },
+    "required": [
+      "row",
+      "fingerprint"
+    ],
+    "title": "RequestFileSource",
+    "type": "object"
+  },
+  "ConsoleOverview": {
+    "$defs": {
+      "ConsoleBuild": {
+        "additionalProperties": false,
+        "properties": {
+          "version": {
+            "title": "Version",
+            "type": "string"
+          },
+          "deployed_release_id": {
+            "title": "Deployed Release Id",
+            "type": "string"
+          },
+          "commit": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Commit"
+          },
+          "image_digest": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Image Digest"
+          }
+        },
+        "required": [
+          "version",
+          "deployed_release_id",
+          "commit",
+          "image_digest"
+        ],
+        "title": "ConsoleBuild",
+        "type": "object"
+      },
+      "ConsoleDelivery": {
+        "additionalProperties": false,
+        "properties": {
+          "due": {
+            "title": "Due",
+            "type": "integer"
+          },
+          "lag_seconds": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Lag Seconds"
+          },
+          "retrying": {
+            "title": "Retrying",
+            "type": "integer"
+          },
+          "failed_enqueued_24h": {
+            "title": "Failed Enqueued 24H",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "due",
+          "lag_seconds",
+          "retrying",
+          "failed_enqueued_24h"
+        ],
+        "title": "ConsoleDelivery",
+        "type": "object"
+      },
+      "ConsoleJobs": {
+        "additionalProperties": false,
+        "properties": {
+          "queued": {
+            "title": "Queued",
+            "type": "integer"
+          },
+          "oldest_queued_job_age_seconds": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Oldest Queued Job Age Seconds"
+          },
+          "running": {
+            "title": "Running",
+            "type": "integer"
+          },
+          "expired_running_job_leases": {
+            "title": "Expired Running Job Leases",
+            "type": "integer"
+          },
+          "running_jobs_without_lease_start": {
+            "title": "Running Jobs Without Lease Start",
+            "type": "integer"
+          },
+          "jobs_waiting_for_recovery": {
+            "title": "Jobs Waiting For Recovery",
+            "type": "integer"
+          },
+          "failed_jobs_24h": {
+            "title": "Failed Jobs 24H",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "queued",
+          "oldest_queued_job_age_seconds",
+          "running",
+          "expired_running_job_leases",
+          "running_jobs_without_lease_start",
+          "jobs_waiting_for_recovery",
+          "failed_jobs_24h"
+        ],
+        "title": "ConsoleJobs",
+        "type": "object"
+      },
+      "ConsoleOrganisation": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Id",
+            "type": "string"
+          },
+          "paused": {
+            "title": "Paused",
+            "type": "boolean"
+          },
+          "jobs": {
+            "$ref": "#/$defs/ConsoleJobs"
+          },
+          "delivery": {
+            "$ref": "#/$defs/ConsoleDelivery"
+          },
+          "plan": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/ConsolePlan"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "paused",
+          "jobs",
+          "delivery",
+          "plan"
+        ],
+        "title": "ConsoleOrganisation",
+        "type": "object"
+      },
+      "ConsolePlan": {
+        "additionalProperties": false,
+        "properties": {
+          "plan_id": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Plan Id"
+          },
+          "status": {
+            "enum": [
+              "none",
+              "trial",
+              "trial_ended",
+              "active",
+              "ended"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "usage": {
+            "$ref": "#/$defs/PlanUsages"
+          }
+        },
+        "required": [
+          "plan_id",
+          "status",
+          "usage"
+        ],
+        "title": "ConsolePlan",
+        "type": "object"
+      },
+      "ConsoleRateLimits": {
+        "additionalProperties": false,
+        "properties": {
+          "active_counters": {
+            "title": "Active Counters",
+            "type": "integer"
+          },
+          "peak_hits": {
+            "title": "Peak Hits",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "active_counters",
+          "peak_hits"
+        ],
+        "title": "ConsoleRateLimits",
+        "type": "object"
+      },
+      "ConsoleWorkerState": {
+        "additionalProperties": false,
+        "properties": {
+          "worker_liveness": {
+            "enum": [
+              "running",
+              "not_responding",
+              "never_seen"
+            ],
+            "title": "Worker Liveness",
+            "type": "string"
+          },
+          "worker_health": {
+            "enum": [
+              "healthy",
+              "unknown"
+            ],
+            "title": "Worker Health",
+            "type": "string"
+          },
+          "worker_health_reason": {
+            "anyOf": [
+              {
+                "enum": [
+                  "never_seen",
+                  "stale",
+                  "unreported_version"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Worker Health Reason"
+          },
+          "worker_last_seen_age_seconds": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Worker Last Seen Age Seconds"
+          },
+          "workers_running": {
+            "title": "Workers Running",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "worker_liveness",
+          "worker_health",
+          "worker_health_reason",
+          "worker_last_seen_age_seconds",
+          "workers_running"
+        ],
+        "title": "ConsoleWorkerState",
+        "type": "object"
+      },
+      "PlanUsage": {
+        "additionalProperties": false,
+        "properties": {
+          "used": {
+            "title": "Used",
+            "type": "integer"
+          },
+          "limit": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Limit"
+          }
+        },
+        "required": [
+          "used",
+          "limit"
+        ],
+        "title": "PlanUsage",
+        "type": "object"
+      },
+      "PlanUsages": {
+        "additionalProperties": false,
+        "properties": {
+          "people": {
+            "$ref": "#/$defs/PlanUsage"
+          },
+          "departments": {
+            "$ref": "#/$defs/PlanUsage"
+          }
+        },
+        "required": [
+          "people",
+          "departments"
+        ],
+        "title": "PlanUsages",
+        "type": "object"
+      }
+    },
+    "additionalProperties": false,
+    "properties": {
+      "observed_at": {
+        "format": "date-time",
+        "title": "Observed At",
+        "type": "string"
+      },
+      "build": {
+        "$ref": "#/$defs/ConsoleBuild"
+      },
+      "environment": {
+        "enum": [
+          "development",
+          "test",
+          "production"
+        ],
+        "title": "Environment",
+        "type": "string"
+      },
+      "database_backend": {
+        "enum": [
+          "sqlite",
+          "postgresql"
+        ],
+        "title": "Database Backend",
+        "type": "string"
+      },
+      "operational_faults": {
+        "additionalProperties": {
+          "type": "integer"
+        },
+        "title": "Operational Faults",
+        "type": "object"
+      },
+      "worker_state": {
+        "$ref": "#/$defs/ConsoleWorkerState"
+      },
+      "rate_limits": {
+        "$ref": "#/$defs/ConsoleRateLimits"
+      },
+      "organisations": {
+        "items": {
+          "$ref": "#/$defs/ConsoleOrganisation"
+        },
+        "title": "Organisations",
+        "type": "array"
+      },
+      "next_after_id": {
+        "anyOf": [
+          {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Next After Id"
+      }
+    },
+    "required": [
+      "observed_at",
+      "build",
+      "environment",
+      "database_backend",
+      "operational_faults",
+      "worker_state",
+      "rate_limits",
+      "organisations",
+      "next_after_id"
+    ],
+    "title": "ConsoleOverview",
+    "type": "object"
+  },
+  "LeaveReturnLine": {
+    "additionalProperties": false,
+    "description": "A whole-day spreadsheet correction. Both last days are inclusive.",
+    "properties": {
+      "row": {
+        "minimum": 1,
+        "title": "Row",
+        "type": "integer"
+      },
+      "staff_number": {
+        "maxLength": 80,
+        "minLength": 1,
+        "title": "Staff Number",
+        "type": "string"
+      },
+      "leave_type": {
+        "maxLength": 80,
+        "minLength": 1,
+        "title": "Leave Type",
+        "type": "string"
+      },
+      "first": {
+        "format": "date",
+        "title": "First",
+        "type": "string"
+      },
+      "last": {
+        "format": "date",
+        "title": "Last",
+        "type": "string"
+      },
+      "action": {
+        "enum": [
+          "amend",
+          "withdraw"
+        ],
+        "title": "Action",
+        "type": "string"
+      },
+      "new_first": {
+        "anyOf": [
+          {
+            "format": "date",
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "New First"
+      },
+      "new_last": {
+        "anyOf": [
+          {
+            "format": "date",
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "New Last"
+      },
+      "new_type": {
+        "anyOf": [
+          {
+            "maxLength": 80,
+            "minLength": 1,
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "New Type"
+      }
+    },
+    "required": [
+      "row",
+      "staff_number",
+      "leave_type",
+      "first",
+      "last",
+      "action"
+    ],
+    "title": "LeaveReturnLine",
+    "type": "object"
+  },
   "AvailabilityUpdate": {
     "additionalProperties": false,
     "properties": {
@@ -59441,6 +61438,7 @@
                   "availability.undo_update",
                   "availability.retract",
                   "availability.restore",
+                  "request.create",
                   "request.decide",
                   "request.decide_many",
                   "request.undo",
@@ -59564,6 +61562,7 @@
                   "availability.undo_update",
                   "availability.retract",
                   "availability.restore",
+                  "request.create",
                   "request.decide",
                   "request.decide_many",
                   "request.undo",
@@ -59675,6 +61674,7 @@
                   "availability.undo_update",
                   "availability.retract",
                   "availability.restore",
+                  "request.create",
                   "request.decide",
                   "request.decide_many",
                   "request.undo",
@@ -60348,6 +62348,27 @@
         "title": "RelativeOperand",
         "type": "object"
       },
+      "RequestFileSource": {
+        "additionalProperties": false,
+        "properties": {
+          "row": {
+            "minimum": 1,
+            "title": "Row",
+            "type": "integer"
+          },
+          "fingerprint": {
+            "pattern": "^[a-f0-9]{64}$",
+            "title": "Fingerprint",
+            "type": "string"
+          }
+        },
+        "required": [
+          "row",
+          "fingerprint"
+        ],
+        "title": "RequestFileSource",
+        "type": "object"
+      },
       "SearchOptions": {
         "additionalProperties": false,
         "properties": {
@@ -60487,6 +62508,7 @@
               "availability.undo_update",
               "availability.retract",
               "availability.restore",
+              "request.create",
               "request.decide",
               "request.decide_many",
               "request.undo",
@@ -60656,6 +62678,38 @@
         "default": null,
         "title": "Undo Of"
       },
+      "request_import": {
+        "anyOf": [
+          {
+            "items": {
+              "$ref": "#/$defs/RequestFileSource"
+            },
+            "maxItems": 50000,
+            "minItems": 1,
+            "type": "array"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "Reviewed request file sources, one per explicitly selected creation, in item order.",
+        "title": "Request Import"
+      },
+      "leave_return": {
+        "anyOf": [
+          {
+            "const": true,
+            "type": "boolean"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "Preview required. Only amend or explicitly retract independent recorded leave.",
+        "title": "Leave Return"
+      },
       "leave_import_retractions": {
         "anyOf": [
           {
@@ -60801,6 +62855,7 @@
                   "availability.undo_update",
                   "availability.retract",
                   "availability.restore",
+                  "request.create",
                   "request.decide",
                   "request.decide_many",
                   "request.undo",
@@ -60970,6 +63025,38 @@
             "default": null,
             "title": "Undo Of"
           },
+          "request_import": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/$defs/RequestFileSource"
+                },
+                "maxItems": 50000,
+                "minItems": 1,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Reviewed request file sources, one per explicitly selected creation, in item order.",
+            "title": "Request Import"
+          },
+          "leave_return": {
+            "anyOf": [
+              {
+                "const": true,
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Preview required. Only amend or explicitly retract independent recorded leave.",
+            "title": "Leave Return"
+          },
           "leave_import_retractions": {
             "anyOf": [
               {
@@ -61092,6 +63179,7 @@
                   "availability.undo_update",
                   "availability.retract",
                   "availability.restore",
+                  "request.create",
                   "request.decide",
                   "request.decide_many",
                   "request.undo",
@@ -61301,6 +63389,7 @@
                   "availability.undo_update",
                   "availability.retract",
                   "availability.restore",
+                  "request.create",
                   "request.decide",
                   "request.decide_many",
                   "request.undo",
@@ -61412,6 +63501,7 @@
                   "availability.undo_update",
                   "availability.retract",
                   "availability.restore",
+                  "request.create",
                   "request.decide",
                   "request.decide_many",
                   "request.undo",
@@ -61657,6 +63747,7 @@
                   "availability.undo_update",
                   "availability.retract",
                   "availability.restore",
+                  "request.create",
                   "request.decide",
                   "request.decide_many",
                   "request.undo",
@@ -61872,6 +63963,7 @@
                   "availability.undo_update",
                   "availability.retract",
                   "availability.restore",
+                  "request.create",
                   "request.decide",
                   "request.decide_many",
                   "request.undo",
@@ -63246,6 +65338,27 @@
         "title": "RelativeOperand",
         "type": "object"
       },
+      "RequestFileSource": {
+        "additionalProperties": false,
+        "properties": {
+          "row": {
+            "minimum": 1,
+            "title": "Row",
+            "type": "integer"
+          },
+          "fingerprint": {
+            "pattern": "^[a-f0-9]{64}$",
+            "title": "Fingerprint",
+            "type": "string"
+          }
+        },
+        "required": [
+          "row",
+          "fingerprint"
+        ],
+        "title": "RequestFileSource",
+        "type": "object"
+      },
       "RuleDays": {
         "additionalProperties": false,
         "properties": {
@@ -63577,6 +65690,7 @@
             "availability.undo_update",
             "availability.retract",
             "availability.restore",
+            "request.create",
             "request.decide",
             "request.decide_many",
             "request.undo",
@@ -63987,6 +66101,7 @@
                   "availability.undo_update",
                   "availability.retract",
                   "availability.restore",
+                  "request.create",
                   "request.decide",
                   "request.decide_many",
                   "request.undo",
@@ -64110,6 +66225,7 @@
               "availability.undo_update",
               "availability.retract",
               "availability.restore",
+              "request.create",
               "request.decide",
               "request.decide_many",
               "request.undo",
@@ -64221,6 +66337,7 @@
               "availability.undo_update",
               "availability.retract",
               "availability.restore",
+              "request.create",
               "request.decide",
               "request.decide_many",
               "request.undo",
@@ -64425,6 +66542,7 @@
               "availability.undo_update",
               "availability.retract",
               "availability.restore",
+              "request.create",
               "request.decide",
               "request.decide_many",
               "request.undo",
@@ -65552,6 +67670,7 @@
                   "availability.undo_update",
                   "availability.retract",
                   "availability.restore",
+                  "request.create",
                   "request.decide",
                   "request.decide_many",
                   "request.undo",
@@ -65767,6 +67886,7 @@
                   "availability.undo_update",
                   "availability.retract",
                   "availability.restore",
+                  "request.create",
                   "request.decide",
                   "request.decide_many",
                   "request.undo",
@@ -67469,6 +69589,7 @@
                   "availability.undo_update",
                   "availability.retract",
                   "availability.restore",
+                  "request.create",
                   "request.decide",
                   "request.decide_many",
                   "request.undo",
@@ -67638,6 +69759,38 @@
             "default": null,
             "title": "Undo Of"
           },
+          "request_import": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/$defs/RequestFileSource"
+                },
+                "maxItems": 50000,
+                "minItems": 1,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Reviewed request file sources, one per explicitly selected creation, in item order.",
+            "title": "Request Import"
+          },
+          "leave_return": {
+            "anyOf": [
+              {
+                "const": true,
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Preview required. Only amend or explicitly retract independent recorded leave.",
+            "title": "Leave Return"
+          },
           "leave_import_retractions": {
             "anyOf": [
               {
@@ -67760,6 +69913,7 @@
                   "availability.undo_update",
                   "availability.retract",
                   "availability.restore",
+                  "request.create",
                   "request.decide",
                   "request.decide_many",
                   "request.undo",
@@ -67883,6 +70037,7 @@
                   "availability.undo_update",
                   "availability.retract",
                   "availability.restore",
+                  "request.create",
                   "request.decide",
                   "request.decide_many",
                   "request.undo",
@@ -67994,6 +70149,7 @@
                   "availability.undo_update",
                   "availability.retract",
                   "availability.restore",
+                  "request.create",
                   "request.decide",
                   "request.decide_many",
                   "request.undo",
@@ -68665,6 +70821,27 @@
           "token"
         ],
         "title": "RelativeOperand",
+        "type": "object"
+      },
+      "RequestFileSource": {
+        "additionalProperties": false,
+        "properties": {
+          "row": {
+            "minimum": 1,
+            "title": "Row",
+            "type": "integer"
+          },
+          "fingerprint": {
+            "pattern": "^[a-f0-9]{64}$",
+            "title": "Fingerprint",
+            "type": "string"
+          }
+        },
+        "required": [
+          "row",
+          "fingerprint"
+        ],
+        "title": "RequestFileSource",
         "type": "object"
       },
       "SearchOptions": {
@@ -68890,6 +71067,7 @@
                   "availability.undo_update",
                   "availability.retract",
                   "availability.restore",
+                  "request.create",
                   "request.decide",
                   "request.decide_many",
                   "request.undo",
@@ -69059,6 +71237,38 @@
             "default": null,
             "title": "Undo Of"
           },
+          "request_import": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/$defs/RequestFileSource"
+                },
+                "maxItems": 50000,
+                "minItems": 1,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Reviewed request file sources, one per explicitly selected creation, in item order.",
+            "title": "Request Import"
+          },
+          "leave_return": {
+            "anyOf": [
+              {
+                "const": true,
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Preview required. Only amend or explicitly retract independent recorded leave.",
+            "title": "Leave Return"
+          },
           "leave_import_retractions": {
             "anyOf": [
               {
@@ -69181,6 +71391,7 @@
                   "availability.undo_update",
                   "availability.retract",
                   "availability.restore",
+                  "request.create",
                   "request.decide",
                   "request.decide_many",
                   "request.undo",
@@ -69304,6 +71515,7 @@
                   "availability.undo_update",
                   "availability.retract",
                   "availability.restore",
+                  "request.create",
                   "request.decide",
                   "request.decide_many",
                   "request.undo",
@@ -69415,6 +71627,7 @@
                   "availability.undo_update",
                   "availability.retract",
                   "availability.restore",
+                  "request.create",
                   "request.decide",
                   "request.decide_many",
                   "request.undo",
@@ -70086,6 +72299,27 @@
           "token"
         ],
         "title": "RelativeOperand",
+        "type": "object"
+      },
+      "RequestFileSource": {
+        "additionalProperties": false,
+        "properties": {
+          "row": {
+            "minimum": 1,
+            "title": "Row",
+            "type": "integer"
+          },
+          "fingerprint": {
+            "pattern": "^[a-f0-9]{64}$",
+            "title": "Fingerprint",
+            "type": "string"
+          }
+        },
+        "required": [
+          "row",
+          "fingerprint"
+        ],
+        "title": "RequestFileSource",
         "type": "object"
       },
       "SearchOptions": {
@@ -70378,6 +72612,7 @@
                   "availability.undo_update",
                   "availability.retract",
                   "availability.restore",
+                  "request.create",
                   "request.decide",
                   "request.decide_many",
                   "request.undo",
@@ -70547,6 +72782,38 @@
             "default": null,
             "title": "Undo Of"
           },
+          "request_import": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/$defs/RequestFileSource"
+                },
+                "maxItems": 50000,
+                "minItems": 1,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Reviewed request file sources, one per explicitly selected creation, in item order.",
+            "title": "Request Import"
+          },
+          "leave_return": {
+            "anyOf": [
+              {
+                "const": true,
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Preview required. Only amend or explicitly retract independent recorded leave.",
+            "title": "Leave Return"
+          },
           "leave_import_retractions": {
             "anyOf": [
               {
@@ -70669,6 +72936,7 @@
                   "availability.undo_update",
                   "availability.retract",
                   "availability.restore",
+                  "request.create",
                   "request.decide",
                   "request.decide_many",
                   "request.undo",
@@ -70792,6 +73060,7 @@
                   "availability.undo_update",
                   "availability.retract",
                   "availability.restore",
+                  "request.create",
                   "request.decide",
                   "request.decide_many",
                   "request.undo",
@@ -70903,6 +73172,7 @@
                   "availability.undo_update",
                   "availability.retract",
                   "availability.restore",
+                  "request.create",
                   "request.decide",
                   "request.decide_many",
                   "request.undo",
@@ -71668,6 +73938,27 @@
           "token"
         ],
         "title": "RelativeOperand",
+        "type": "object"
+      },
+      "RequestFileSource": {
+        "additionalProperties": false,
+        "properties": {
+          "row": {
+            "minimum": 1,
+            "title": "Row",
+            "type": "integer"
+          },
+          "fingerprint": {
+            "pattern": "^[a-f0-9]{64}$",
+            "title": "Fingerprint",
+            "type": "string"
+          }
+        },
+        "required": [
+          "row",
+          "fingerprint"
+        ],
+        "title": "RequestFileSource",
         "type": "object"
       },
       "SearchOptions": {
@@ -72573,10 +74864,29 @@
               "calendar_month",
               "rolling",
               "fixed",
-              "block"
+              "block",
+              "date_set_occurrence"
             ],
             "title": "Kind",
             "type": "string"
+          },
+          "date_set_id": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Date Set Id"
+          },
+          "independent_minimum": {
+            "default": false,
+            "title": "Independent Minimum",
+            "type": "boolean"
           },
           "days": {
             "anyOf": [
@@ -73917,10 +76227,29 @@
               "calendar_month",
               "rolling",
               "fixed",
-              "block"
+              "block",
+              "date_set_occurrence"
             ],
             "title": "Kind",
             "type": "string"
+          },
+          "date_set_id": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Date Set Id"
+          },
+          "independent_minimum": {
+            "default": false,
+            "title": "Independent Minimum",
+            "type": "boolean"
           },
           "days": {
             "anyOf": [
@@ -76979,12 +79308,13 @@
                     "improve",
                     "away",
                     "overtime",
+                    "lead",
                     "locked",
                     "staffed"
                   ],
                   "type": "string"
                 },
-                "maxItems": 7,
+                "maxItems": 8,
                 "type": "array"
               },
               {
@@ -77365,6 +79695,40 @@
             ],
             "default": null,
             "title": "Yearshow"
+          },
+          "totalForm": {
+            "anyOf": [
+              {
+                "enum": [
+                  "both",
+                  "bar",
+                  "number"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Totalform"
+          },
+          "totalNumber": {
+            "anyOf": [
+              {
+                "enum": [
+                  "of",
+                  "total",
+                  "left"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Totalnumber"
           }
         },
         "title": "ScheduleLook",
@@ -81188,12 +83552,13 @@
                     "improve",
                     "away",
                     "overtime",
+                    "lead",
                     "locked",
                     "staffed"
                   ],
                   "type": "string"
                 },
-                "maxItems": 7,
+                "maxItems": 8,
                 "type": "array"
               },
               {
@@ -81574,6 +83939,40 @@
             ],
             "default": null,
             "title": "Yearshow"
+          },
+          "totalForm": {
+            "anyOf": [
+              {
+                "enum": [
+                  "both",
+                  "bar",
+                  "number"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Totalform"
+          },
+          "totalNumber": {
+            "anyOf": [
+              {
+                "enum": [
+                  "of",
+                  "total",
+                  "left"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Totalnumber"
           }
         },
         "title": "ScheduleLook",
@@ -92466,6 +94865,24 @@
             "title": "Capacity Slot Absence Closure",
             "type": "boolean"
           },
+          "excluded_date_set_ids": {
+            "items": {
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+              "type": "string"
+            },
+            "maxItems": 100,
+            "title": "Excluded Date Set Ids",
+            "type": "array"
+          },
+          "suspend_default_date_set_ids": {
+            "items": {
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+              "type": "string"
+            },
+            "maxItems": 100,
+            "title": "Suspend Default Date Set Ids",
+            "type": "array"
+          },
           "time_overrides": {
             "maxProperties": 366,
             "patternProperties": {
@@ -93038,6 +95455,11 @@
             "format": "date",
             "title": "Occurrence On",
             "type": "string"
+          },
+          "defaults_suspended": {
+            "default": false,
+            "title": "Defaults Suspended",
+            "type": "boolean"
           }
         },
         "required": [
@@ -93701,6 +96123,11 @@
             "format": "date",
             "title": "Occurrence On",
             "type": "string"
+          },
+          "defaults_suspended": {
+            "default": false,
+            "title": "Defaults Suspended",
+            "type": "boolean"
           }
         },
         "required": [
@@ -95103,7 +97530,8 @@
               "off_duty",
               "leave",
               "rotation_calendar_closed",
-              "calendar_closed"
+              "calendar_closed",
+              "workload_relief"
             ],
             "title": "Reason",
             "type": "string"
@@ -96788,7 +99216,8 @@
               "off_duty",
               "leave",
               "rotation_calendar_closed",
-              "calendar_closed"
+              "calendar_closed",
+              "workload_relief"
             ],
             "title": "Reason",
             "type": "string"
@@ -98982,7 +101411,8 @@
               "off_duty",
               "leave",
               "rotation_calendar_closed",
-              "calendar_closed"
+              "calendar_closed",
+              "workload_relief"
             ],
             "title": "Reason",
             "type": "string"
@@ -100420,7 +102850,8 @@
               "off_duty",
               "leave",
               "rotation_calendar_closed",
-              "calendar_closed"
+              "calendar_closed",
+              "workload_relief"
             ],
             "title": "Reason",
             "type": "string"
@@ -113443,10 +115874,29 @@
               "calendar_month",
               "rolling",
               "fixed",
-              "block"
+              "block",
+              "date_set_occurrence"
             ],
             "title": "Kind",
             "type": "string"
+          },
+          "date_set_id": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Date Set Id"
+          },
+          "independent_minimum": {
+            "default": false,
+            "title": "Independent Minimum",
+            "type": "boolean"
           },
           "days": {
             "anyOf": [
@@ -114850,10 +117300,29 @@
               "calendar_month",
               "rolling",
               "fixed",
-              "block"
+              "block",
+              "date_set_occurrence"
             ],
             "title": "Kind",
             "type": "string"
+          },
+          "date_set_id": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Date Set Id"
+          },
+          "independent_minimum": {
+            "default": false,
+            "title": "Independent Minimum",
+            "type": "boolean"
           },
           "days": {
             "anyOf": [
@@ -130053,10 +132522,29 @@
               "calendar_month",
               "rolling",
               "fixed",
-              "block"
+              "block",
+              "date_set_occurrence"
             ],
             "title": "Kind",
             "type": "string"
+          },
+          "date_set_id": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Date Set Id"
+          },
+          "independent_minimum": {
+            "default": false,
+            "title": "Independent Minimum",
+            "type": "boolean"
           },
           "days": {
             "anyOf": [
@@ -132584,10 +135072,29 @@
               "calendar_month",
               "rolling",
               "fixed",
-              "block"
+              "block",
+              "date_set_occurrence"
             ],
             "title": "Kind",
             "type": "string"
+          },
+          "date_set_id": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Date Set Id"
+          },
+          "independent_minimum": {
+            "default": false,
+            "title": "Independent Minimum",
+            "type": "boolean"
           },
           "days": {
             "anyOf": [
@@ -137275,7 +139782,6 @@
     "required": [
       "id",
       "name",
-      "timezone",
       "week_start",
       "department_name",
       "first_admin",
@@ -137286,6 +139792,27 @@
   },
   "PlatformOrganisationList": {
     "$defs": {
+      "NewOrganisationTimezone": {
+        "additionalProperties": false,
+        "properties": {
+          "value": {
+            "maxLength": 80,
+            "minLength": 1,
+            "title": "Value",
+            "type": "string"
+          },
+          "locked": {
+            "title": "Locked",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "value",
+          "locked"
+        ],
+        "title": "NewOrganisationTimezone",
+        "type": "object"
+      },
       "PlatformOrganisation": {
         "additionalProperties": false,
         "properties": {
@@ -137437,6 +139964,9 @@
         "title": "Organisations",
         "type": "array"
       },
+      "creation_timezone": {
+        "$ref": "#/$defs/NewOrganisationTimezone"
+      },
       "total": {
         "title": "Total",
         "type": "integer"
@@ -137456,6 +139986,7 @@
     },
     "required": [
       "organisations",
+      "creation_timezone",
       "total"
     ],
     "title": "PlatformOrganisationList",
@@ -137881,6 +140412,228 @@
       "organisation"
     ],
     "title": "PlatformOrganisationChanged",
+    "type": "object"
+  },
+  "PlatformEntitlements": {
+    "$defs": {
+      "PlatformQuota": {
+        "additionalProperties": false,
+        "description": "Remaining quota excludes pause and other access restrictions. Null means unbounded.",
+        "properties": {
+          "used": {
+            "minimum": 0,
+            "title": "Used",
+            "type": "integer"
+          },
+          "limit": {
+            "anyOf": [
+              {
+                "maximum": 2147483647,
+                "minimum": 1,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Limit"
+          },
+          "remaining": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Remaining"
+          }
+        },
+        "required": [
+          "used",
+          "limit",
+          "remaining"
+        ],
+        "title": "PlatformQuota",
+        "type": "object"
+      },
+      "PlatformQuotaUsage": {
+        "additionalProperties": false,
+        "properties": {
+          "people": {
+            "$ref": "#/$defs/PlatformQuota"
+          },
+          "departments": {
+            "$ref": "#/$defs/PlatformQuota"
+          },
+          "solver_jobs": {
+            "$ref": "#/$defs/PlatformQuota"
+          },
+          "ai_jobs": {
+            "$ref": "#/$defs/PlatformQuota"
+          },
+          "api_jobs": {
+            "$ref": "#/$defs/PlatformQuota"
+          }
+        },
+        "required": [
+          "people",
+          "departments",
+          "solver_jobs",
+          "ai_jobs",
+          "api_jobs"
+        ],
+        "title": "PlatformQuotaUsage",
+        "type": "object"
+      },
+      "PlatformSubscription": {
+        "additionalProperties": false,
+        "description": "The saved agreement, independent of subsequent catalogue edits.",
+        "properties": {
+          "id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Id",
+            "type": "string"
+          },
+          "revision": {
+            "minimum": 1,
+            "title": "Revision",
+            "type": "integer"
+          },
+          "plan_id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Plan Id",
+            "type": "string"
+          },
+          "interval": {
+            "enum": [
+              "month",
+              "year"
+            ],
+            "title": "Interval",
+            "type": "string"
+          },
+          "started_on": {
+            "format": "date",
+            "title": "Started On",
+            "type": "string"
+          },
+          "trial_ends_on": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Trial Ends On"
+          },
+          "activated_on": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Activated On"
+          },
+          "ends_on": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ends On"
+          }
+        },
+        "required": [
+          "id",
+          "revision",
+          "plan_id",
+          "interval",
+          "started_on",
+          "trial_ends_on",
+          "activated_on",
+          "ends_on"
+        ],
+        "title": "PlatformSubscription",
+        "type": "object"
+      }
+    },
+    "additionalProperties": false,
+    "description": "People and departments count today. Job periods use local dates with an exclusive end.",
+    "properties": {
+      "organisation_id": {
+        "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+        "title": "Organisation Id",
+        "type": "string"
+      },
+      "paused": {
+        "title": "Paused",
+        "type": "boolean"
+      },
+      "today": {
+        "format": "date",
+        "title": "Today",
+        "type": "string"
+      },
+      "status": {
+        "enum": [
+          "none",
+          "trial",
+          "trial_ended",
+          "active",
+          "ended"
+        ],
+        "title": "Status",
+        "type": "string"
+      },
+      "subscription": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/PlatformSubscription"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "job_period_starts_on": {
+        "format": "date",
+        "title": "Job Period Starts On",
+        "type": "string"
+      },
+      "job_period_ends_on": {
+        "format": "date",
+        "title": "Job Period Ends On",
+        "type": "string"
+      },
+      "usage": {
+        "$ref": "#/$defs/PlatformQuotaUsage"
+      }
+    },
+    "required": [
+      "organisation_id",
+      "paused",
+      "today",
+      "status",
+      "subscription",
+      "job_period_starts_on",
+      "job_period_ends_on",
+      "usage"
+    ],
+    "title": "PlatformEntitlements",
     "type": "object"
   },
   "NamedInput": {
@@ -138894,10 +141647,29 @@
               "calendar_month",
               "rolling",
               "fixed",
-              "block"
+              "block",
+              "date_set_occurrence"
             ],
             "title": "Kind",
             "type": "string"
+          },
+          "date_set_id": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Date Set Id"
+          },
+          "independent_minimum": {
+            "default": false,
+            "title": "Independent Minimum",
+            "type": "boolean"
           },
           "days": {
             "anyOf": [

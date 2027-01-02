@@ -45,11 +45,14 @@ def delivery_statements(kind, ids):
     if kind == 'announcement':
         announcements._deliver(db, notice(), envelope(kind), ids)
     else:
-        db.get.side_effect = [m.Event(id='source', department_id='dept', revision=1),
-                              m.Department(organisation_id='org'), m.Organisation(timezone='UTC')]
+        db.info = {
+            'event_recipient_facts': {'dept': (None, None, {'organisation': {'timezone': 'UTC'}})},
+            'event_recipient_contexts': {('dept', DAY): ({}, [SimpleNamespace(id=i) for i in ids],
+                                                        {None: {'date': DAY}}, {})},
+        }
+        db.get.side_effect = [m.Event(id='source', department_id='dept', revision=1)]
         db.scalars.side_effect = [[m.EventOccurrence(id='slot', department_id='dept', start=START, data={})], []]
-        context = ({}, [SimpleNamespace(id=i) for i in ids], {None: {'date': DAY}}, {})
-        event_delivery.deliver(db, envelope(kind), recipient_context={('dept', DAY): context})
+        event_delivery.deliver(db, envelope(kind))
     return [call.args[0] for call in db.execute.call_args_list]
 
 
@@ -186,10 +189,10 @@ def test_cancelled_event_redacts_former_recipient_and_replays_once(inbox, extra)
     db.add(event)
     db.add(m.RoleBinding(identity_id='current', department_id='dept', starts_on=DAY, role='coordinator'))
     add_members(db, extra, 'coordinator')
-    context = audiences.recipient_context(db, 'dept', start.date())
-    contexts = {('dept', start.date()): context}
-    assert event_delivery.deliver(db, event, recipient_context=contexts) == 2 + extra
-    assert event_delivery.deliver(db, event, recipient_context=contexts) == 0
+    assert [occurrence.id for occurrence in event_delivery.deliver(db, event)] == ['slot']
+    assert len(list(db.scalars(select(m.Notification)))) == 2 + extra
+    assert [occurrence.id for occurrence in event_delivery.deliver(db, event)] == ['slot']
+    assert len(list(db.scalars(select(m.Notification)))) == 2 + extra
     assert {n.identity_id: (n.title, n.message) for n in db.scalars(select(m.Notification))} == {
         **{i: ('Cancelled: Private', 'Details') for i in ['current', *map(str, range(extra))]},
         'former': ('Cancelled: Event', 'An event previously shared with you has been cancelled.')}

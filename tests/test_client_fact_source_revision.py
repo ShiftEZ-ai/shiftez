@@ -15,6 +15,7 @@ def _cut(source: str, pattern: str) -> str:
 def _run_open_rule_source(client_modules, body: str):
     app_js = (client_modules / 'app.js').read_text(encoding='utf-8')
     helpers = '\n'.join((
+        _cut(app_js, r'\n(let retiredRules = .*?)\nconst isNotFound = '),
         _cut(app_js, r'\n(const isNotFound = .*?;)\n'),
         _cut(app_js, r'\n(const canViewPersonFacts = .*?;)\n'),
         _cut(app_js, r'\n(function openFactSheet\(.*?\n\})\n'),
@@ -45,7 +46,7 @@ const {{routeHash}} = await import({routes_uri});
 let me = {{ roles: ['coordinator'], person_id: null }};
 const permits = (...keys) => Boolean(me && keys.some(key => hasAccess(me.roles, key)));
 const requests = [], navigated = [], notifications = [], panels = [];
-let catalogueCalls = 0, retiredCalls = 0, getHandler = async () => {{ throw new Error('unexpected get'); }};
+let catalogueCalls = 0, getHandler = async () => {{ throw new Error('unexpected get'); }};
 const get = async (path) => {{ requests.push(path); return getHandler(path); }};
 const navigate = (hash) => {{ navigated.push(hash); }};
 const notify = (message, tone = 'info', action, error) => {{ notifications.push({{ message, tone, hasError: error !== undefined }}); }};
@@ -69,16 +70,17 @@ const dockPanel = (opts) => {{
     isClosed: () => closed,
   }});
 }};
-const find = () => undefined;
+let catalogue = [], refreshed = [];
+const find = (_, id) => catalogue.find(p => p.id === id);
 let catalogueDirty = 0;
-const ensureCatalogues = async () => {{ catalogueCalls++; }};
-const loadRetired = async () => {{ retiredCalls++; return []; }};
+const ensureCatalogues = async () => {{ catalogueCalls++; catalogue = refreshed; }};
 const ruleCatalogueOn = () => true;
 const catalogueEntryOf = () => undefined;
 const labelOf = () => '';
-const ruleSheet = () => {{}};
-const conversions = async () => ({{ records: [] }});
-const conversion = async () => ({{ record: {{ plan: {{ bindings: [], targets: [], scheduling_facts: [] }} }} }});
+const sheets = [], ruleSheet = (policy, title, options) => sheets.push({{policy, options}});
+let records = [];
+const conversions = async () => ({{records}});
+const conversion = async id => ({{record: records.find(record => record.id === id)}});
 const may = () => false;
 const mayDecide = () => false;
 const rulesCode = {{now: () => true}};
@@ -95,7 +97,11 @@ const reset = (roles = ['coordinator'], personId = null) => {{
   notifications.length = 0;
   panels.length = 0;
   catalogueCalls = 0;
-  retiredCalls = 0;
+  catalogue = refreshed = [];
+  sheets.length = 0;
+  retiredRules = null;
+  effectiveSources = {{}};
+  retiredVisit++;
 }};
 """ + helpers + body
     done = subprocess.run(
@@ -313,7 +319,7 @@ const runCase = async (opts, handler, roles = ['staff'], personId = 'p-self') =>
     panelCount: panels.length,
     notifications: [...notifications],
     catalogueCalls,
-    retiredCalls,
+    retiredCalls: requests.filter(path => path.startsWith('/api/policies?')).length,
   };
 };
 
@@ -449,3 +455,123 @@ console.log(JSON.stringify({
 
     assert got['p1SessionChanged']['ok'] is False and got['p1SessionChanged']['notifications'] == []
     assert got['p2PageLeft']['ok'] is False and got['p2PageLeft']['notifications'] == []
+
+
+def test_retired_source_opens_original_with_destinations_without_completing_history(client_modules):
+    _run_open_rule_source(client_modules, r"""
+const {default: assert} = await import('node:assert/strict');
+const path = '/api/policies?status=retired&effective=true';
+const source = {id:'old', status:'retired', revision:4, approved_by:'reviewer', definition:{rule:{kind:'max_duties'}}};
+const effective = {...source, status:'active', revision:3};
+const other = {...source, id:'other'};
+const destination = {kind:'policy', id:'live', line_id:'line'};
+records = [{id:'conversion', status:'active', plan:{
+  bindings:[{source_policy_id:source.id, destinations:[destination]}],
+  targets:[{row:{id:'live'}, catalogue_id:'workload_limit'}], scheduling_facts:[]
+}}];
+const selected = {policies:[source], effective:{old:effective}};
+const earlier = {policies:[other], effective:{other}, has_more:true};
+getHandler = async () => selected;
+assert.equal(await openRuleSource('old', {lineId:'line'}), true);
+assert.deepEqual(requests, [path+'&policy_id=old']);
+assert.equal(catalogueCalls, 1);
+assert.deepEqual(sheets[0].policy, {...source, _conversion_id:'conversion',
+  _destinations:[{...destination, catalogue_id:'workload_limit', fact:undefined}]});
+assert.equal(sheets[0].options.lineId, 'line');
+assert.equal(referencePolicy('old'), effective);
+assert.equal(retiredRules, null);
+getHandler = async url => url === path ? earlier : selected;
+assert.deepEqual(await loadRetired(), [other, source]);
+assert.deepEqual(requests.slice(1), [path, path+'&offset=1']);
+assert.deepEqual(effectiveSources, {old:effective, other});
+assert.equal(await openRuleSource('other'), true);
+assert.equal(sheets[1].policy, other);
+assert.equal(requests.length, 3);
+
+// An older server ignores the filter. Even then, only an exact match opens.
+reset();
+getHandler = async url => url.includes('offset=') ? selected : earlier;
+assert.equal(await openRuleSource('old'), true);
+assert.deepEqual(requests, [path+'&policy_id=old', path+'&offset=1']);
+assert.equal(sheets[0].policy.id, 'old');
+assert.equal(retiredRules, null);
+reset();
+const dropped = new ApiError('READ_UNAVAILABLE', 'Dropped', 0);
+getHandler = async url => {
+  if (url.includes('offset=')) throw dropped;
+  return {...selected, has_more:true};
+};
+await assert.rejects(openRuleSource('old'), e => e === dropped);
+assert.deepEqual(sheets, []);
+assert.deepEqual(effectiveSources, {});
+assert.equal(retiredRules, null);
+reset();
+refreshed = [effective];
+assert.equal(await openRuleSource('old', {sheet:true}), true);
+assert.equal(sheets[0].policy, effective);
+assert.deepEqual(requests, []);
+console.log('{}');
+""")
+
+
+def test_retired_source_failure_retry_visit_and_fact_fallback(client_modules):
+    _run_open_rule_source(client_modules, r"""
+const {default: assert} = await import('node:assert/strict');
+const source = {id:'old', status:'retired', definition:{rule:{}}};
+const page = {policies:[source], effective:{old:source}};
+for (const error of [new ApiError('FORBIDDEN','Denied',403), new ApiError('SESSION_CHANGED','Left',0),
+                     new ApiError('READ_UNAVAILABLE','Dropped',0)]) {
+  reset();
+  getHandler = async () => { throw error; };
+  await assert.rejects(openRuleSource('old'), e => e === error);
+  assert.equal(requests.length, 1);
+  assert.deepEqual(sheets, []);
+  assert.equal(retiredRules, null);
+  assert.deepEqual(effectiveSources, {});
+}
+getHandler = async () => page;
+assert.equal(await openRuleSource('old'), true);
+assert.equal(sheets[0].policy, source);
+reset();
+let start, release;
+const started = new Promise(resolve => {start = resolve;});
+getHandler = () => new Promise(resolve => {release = resolve; start();});
+const opening = openRuleSource('old');
+await started;
+assert.deepEqual(sheets, []);
+assert.deepEqual(effectiveSources, {});
+const newer = {...source, revision:5};
+getHandler = async () => ({policies:[newer], effective:{old:newer}});
+await loadRetired();
+release(page);
+await opening;
+assert.equal(sheets[0].policy, newer);
+assert.equal(referencePolicy('old'), newer);
+assert.deepEqual(retiredRules, [newer]);
+reset();
+getHandler = () => new Promise(resolve => {release = resolve;});
+const pending = loadRetired('old');
+assert.deepEqual(effectiveSources, {});
+assert.equal(retiredRules, null);
+retiredVisit++;
+release(page);
+await pending;
+assert.deepEqual(effectiveSources, {});
+assert.equal(retiredRules, null);
+
+for (const missing of [true, false]) {
+  reset();
+  getHandler = async url => {
+    if (url.startsWith('/api/policies?')) return {policies:[], effective:{}};
+    if (missing) throw new ApiError('NOT_FOUND','Missing',404);
+    return {fact:{id:'fact&1', kind:'overtime_offer', revision:1}};
+  };
+  assert.equal(await openRuleSource('fact&1'), !missing);
+  assert.deepEqual(requests, ['/api/policies?status=retired&effective=true&policy_id=fact%261',
+                              '/api/scheduling-facts/fact%261']);
+  assert.deepEqual(sheets, []);
+  assert.equal(panels.length, Number(!missing));
+  assert.equal(notifications.length, Number(missing));
+}
+console.log('{}');
+""")

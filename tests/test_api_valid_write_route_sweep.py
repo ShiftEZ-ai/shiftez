@@ -25,7 +25,7 @@ SHARED = {**INSTALLATION, 'allowed': OPERATOR}
 LEFT_OUT = {'neighbours': dict.fromkeys(NEIGHBOURS, (200, None)), 'single': dict.fromkeys(('people', 'leave_types'), (200, None))}
 EXPECTED = {
     **dict.fromkeys((('HEAD', '/auth/session'), ('POST', '/auth/refresh'), ('POST', '/auth/logout'), ('POST', '/api/feedback'),
-                     ('POST', '/api/bulk/leave-file'), ('POST', '/api/conditions/parse-date'),
+                     ('POST', '/api/bulk/request-file'), ('POST', '/api/bulk/leave-file'), ('POST', '/api/conditions/parse-date'),
                      ('POST', '/api/conditions/resolve-operand'), ('POST', '/api/conditions/resolve-operands'),
                      ('POST', '/api/time/resolve'), ('POST', '/api/score-imports'), ('PUT', '/api/system/monitor-integration')), ELSEWHERE),
     **dict.fromkeys((('PUT', '/api/admin/auth-config'), ('DELETE', '/api/admin/auth-config'), ('POST', '/api/admin/auth-config/undo'),
@@ -34,6 +34,7 @@ EXPECTED = {
     **dict.fromkeys((('POST', '/api/billing/checkout'), ('POST', '/api/billing/checkout/refresh')), INSTALLATION),
     **dict.fromkeys((key for key in ROUTES if key[1].startswith(('/api/platform/', '/api/releases/', '/api/feature-rollouts/'))), INSTALLATION),
     ('POST', '/api/admin/branding/images'): SHARED,
+    ('POST', '/api/bulk/leave-file/changes'): {'own_scope': dict.fromkeys(NEIGHBOURS, (422, 'LEAVE_PERSON'))},
     # Only these roles have a list of people to select from.
     **dict.fromkeys((('POST', '/api/bulk/resolve'), ('POST', '/api/bulk/rows')),
                     {**LEFT_OUT, 'limited': frozenset({'staff', 'operator', 'installation_admin', 'billing'})}),

@@ -1,14 +1,21 @@
 """Golden clinic, seed zero. Each workflow starts on its own copy of the same open rota."""
 import gzip
+from collections import Counter, defaultdict
+from functools import partial
+from time import perf_counter
 from uuid import uuid4
 
 import pytest
 from sqlalchemy import select
 
-from apps.api import models as m
+from apps.api import commands, models as m, snapshots
 from apps.api.db import transaction
+from apps.api.services import planner_tools, planning, planning_preparation
 from apps.api.services.issues import stored_findings
+from apps.api.serialization import fast_json_bytes
 from apps.api.snapshots import publication_snapshot
+from packages.contracts.schemas import FINDING_MESSAGES
+from packages.domain import rota_summary, validation_scope
 from packages.domain.time import aware
 from scripts.golden_department import day
 from tests.clock_support import freeze_clock
@@ -52,18 +59,135 @@ def rota(clinic, tmp_path, monkeypatch, record_property):
         yield h, workspace, ids, sessions, data
 
 
-def request(h, record, name, method, path, **kwargs):
+def request(h, record, name, method, path, *, sql_counts=None, **kwargs):
     client = h.client('coordinator')
-    response, metrics = measure(h, name, lambda: client.request(method, path, **kwargs))
+    response, metrics = measure(h, name, lambda: client.request(method, path, **kwargs), sql_counts=sql_counts)
     assert response.status_code == 200
     for key in ('wall_seconds', 'cpu_seconds'):
         record(f'{name}_{key}', metrics[key])
     statements = sum(metrics['sql'].values())
     assert statements > 0
     record(f'{name}_sql', statements)
+    # TestClient counts raw body chunks even on streams without Content-Length.
+    encoding = response.headers.get('content-encoding', 'identity').lower()
+    assert encoding in ('gzip', 'identity')
+    record(f'{name}_encoded_body_bytes', response.num_bytes_downloaded)
+    record(f'{name}_gzip_responses', int(encoding == 'gzip'))
+    record(f'{name}_identity_responses', int(encoding == 'identity'))
+    # Keep the historical series for decoded JSON and its level-9 recompression.
     record(f'{name}_bytes', len(response.content))
-    record(f'{name}_gzip_bytes', len(gzip.compress(response.content, mtime=0)))
+    recompressed = gzip.compress(response.content, compresslevel=9, mtime=0)
+    record(f'{name}_gzip_bytes', len(recompressed))
     return response.json()
+
+
+def save_sizes(record, name, reply):
+    """Compact JSON values only. Each __ child is already included in its parent's bytes."""
+    def section(parent, key, prefix=''):
+        size = len(fast_json_bytes(parent[key])) if key in parent else 0
+        record(f'{name}_{prefix}{key}_json_bytes', size)
+
+    def findings(prefix, rows):
+        record(f'{name}_{prefix}_count', len(rows))
+        # Only contract labels can enter property names, never IDs or free text.
+        for field, allowed in (('severity', ('error', 'warning', 'info')), ('code', FINDING_MESSAGES)):
+            counts = Counter(row[field] if row.get(field) in allowed else 'other' for row in rows)
+            for label, count in counts.items():
+                record(f'{name}_{prefix}_{field}_{label}_count', count)
+
+    def items(value):
+        # Delta includes scope IDs around each array. Count items, size the whole envelope.
+        return value['items'] if isinstance(value, dict) else value or []
+
+    for key in ('fix_list_delta', 'issues', 'validation', 'health', 'shifts', 'delta'):
+        section(reply, key)
+    record(f'{name}_delta_missing', int('delta' not in reply))
+    record(f'{name}_delta_null', int('delta' in reply and reply['delta'] is None))
+    record(f'{name}_delta_present', int(reply.get('delta') is not None))
+
+    fix = reply.get('fix_list_delta') or {}
+    for key in ('causes', 'changed'):
+        section(fix, key, 'fix_list_delta__')
+        record(f'{name}_fix_list_delta__{key}_count', len(fix.get(key, [])))
+    issues = reply.get('issues') or {}
+    findings('issues__added', issues.get('added', []))
+    record(f'{name}_issues__removed_count', len(issues.get('removed', [])))
+    for parent in ('validation', 'delta'):
+        check = reply.get(parent) or {}
+        for key in ('findings', 'coverage', 'quota_report'):
+            section(check, key, f'{parent}__')
+        findings(f'{parent}__findings', items(check.get('findings')))
+        record(f'{name}_{parent}__coverage_count', len(items(check.get('coverage'))))
+        record(f'{name}_{parent}__quota_report_rows_count', len((check.get('quota_report') or {}).get('rows', [])))
+    section(reply.get('validation') or {}, 'fix_list_delta', 'validation__')
+
+
+def save(h, record, name, body, *, pending=False):
+    """One synchronous command. Each __ separates a child from its inclusive parent.
+
+    Staged preparation includes rolled-back trials, detached checks and restoration.
+    Assignment preparation is a separate read. Writer includes waiting, retries and commit.
+    """
+    counts, stages, stack = Counter(), defaultdict(Counter), []
+
+    def timed(label, operation, /, *args, **kwargs):
+        stack.append(label)
+        started, before = perf_counter(), counts.total()
+        try:
+            return operation(*args, **kwargs)
+        finally:
+            # A trial normally ends by raising to hand off its pending checks.
+            elapsed = perf_counter() - started
+            stage = stages['__'.join(stack)]
+            stack.pop()
+            stage['calls'] += 1
+            stage['wall_seconds'] += elapsed
+            stage['sql'] += counts.total() - before
+
+    # Time the actual callback, even when invoked after rollback. Registering or
+    # replaying a prepared result is not another execution of the check.
+    command_compute = planning.command_compute
+
+    def observe_check(db, kind, data, compute, **options):
+        return command_compute(db, kind, data, partial(timed, kind, compute), **options)
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(planning, 'command_compute', observe_check)
+        for module, attribute, label in (
+            (planning, 'assignment_reply_available', 'eligibility'),
+            (planning, 'prepare_assignment_edit', 'prepare_edit'),
+            (planning_preparation, 'prepare_then_replay', 'prepare'),
+            (planning_preparation, 'restore_replay', 'restore'),
+            (commands, 'retry_write', 'writer'),
+            (planner_tools, 'assert_precondition', 'precondition'),
+            (snapshots, '_domain_snapshot_cached', 'snapshot'),
+            (snapshots, 'prepared_edit_snapshot', 'edit_snapshot'),
+            (snapshots, 'prepared_edit_snapshot_from_base', 'preview_snapshot'),
+            (validation_scope, 'evaluate_assignments', 'evaluate_assignments'),
+            (planning, 'evaluate_complete', 'evaluate_complete'),
+            (rota_summary, 'remember_fix_list', 'remember_fix_list'),
+            (planning, '_queue_edit_validation', 'queue_validation'),
+        ):
+            patch.setattr(module, attribute, partial(timed, label, getattr(module, attribute)))
+        result = request(h, record, name, 'POST', '/api/commands', sql_counts=counts,
+                         headers={'Idempotency-Key': str(uuid4())}, json=body)
+
+    save_sizes(record, name, result)
+    for path, metrics in stages.items():
+        for key, value in metrics.items():
+            record(f'{name}_{path}_{key}', value)
+    assert stages['writer']['calls'] == 1 and stages['writer']['sql'] > 0
+    if pending:
+        assert {'prepare_edit', 'writer__snapshot', 'writer__queue_validation'} <= stages.keys()
+        # The writer repeats admission if it cannot use the prepared verdict.
+        assert {'prepare_edit__evaluate_assignments', 'writer__edit_admission__evaluate_assignments'} & stages.keys()
+        assert 'prepare' not in stages
+    else:
+        assert {'prepare__snapshot', 'prepare__rota_check__evaluate_complete', 'prepare__restore'} <= stages.keys()
+        assert 'prepare_edit' not in stages and 'writer__queue_validation' not in stages
+        if body['kind'] == 'shift.update':
+            assert 'prepare__edit_admission__evaluate_assignments' in stages
+    return result
 
 
 def read_twice(h, record, method, path, **kwargs):
@@ -133,6 +257,21 @@ def check_planner_result(result, action, workspace, shift, data):
     assert {r['person_id'] for r in rows} == set(data['people'])
 
 
+def assert_pending_assignment(db, result):
+    saved = result['workspace']
+    workspace = db.get(m.Workspace, saved['id'])
+    assert workspace.revision == saved['revision']
+    assert planning.assignment_check_pending(workspace)
+    assert workspace.validation['scope'] == result['validation']['scope'] == 'command_changes'
+    assert result['validation']['stale_since']
+    assert workspace.validation['stale_since'] == result['validation']['stale_since']
+    job = db.scalars(select(m.Job).where(
+        m.Job.department_id == workspace.department_id, m.Job.workspace_id == workspace.id,
+        m.Job.kind == 'validation', m.Job.status == 'queued')).one()
+    assert job.input_snapshot['validation_basis'] == 'current'
+    assert job.input_snapshot['workspace']['revision'] == saved['revision']
+
+
 def assign_from_fill(h, record, workspace, shift, options):
     # Advertise a worker only for this save. Measure through commit and queueing, excluding worker execution.
     worker_up(h)
@@ -140,23 +279,47 @@ def assign_from_fill(h, record, workspace, shift, options):
     slot = options['slot']
     stamp = options['assignment_stamp']
     assert stamp
-    saved = request(h, record, 'assign_from_fill', 'POST', '/api/commands',
-                    headers={'Idempotency-Key': str(uuid4())}, json={
-                        'kind': 'shift.update', 'expected_revision': options['workspace_revision'],
-                        'expected_fingerprint': stamp,
-                        'payload': edit_payload(workspace, shift, participants=[{**slot, 'person_id': person}])})
+    saved = save(h, record, 'assign_from_fill', {
+        'kind': 'shift.update', 'expected_revision': options['workspace_revision'],
+        'expected_fingerprint': stamp,
+        'payload': edit_payload(workspace, shift, participants=[{**slot, 'person_id': person}])}, pending=True)
     assert saved['shift_id'] == shift['id'] and saved['workspace']['id'] == workspace['id']
     assert saved['workspace']['revision'] == workspace['revision'] + 1
-    assert saved['validation']['scope'] == 'command_changes' and saved['validation']['stale_since']
     with transaction(h.app.state.engine) as db:
-        assert db.get(m.Workspace, workspace['id']).revision == saved['workspace']['revision']
+        assert_pending_assignment(db, saved)
         row = db.scalars(select(m.Assignment).where(m.Assignment.shift_id == shift['id'])).one()
         assert row.person_id == person
         assert (aware(row.start), aware(row.end)) == (aware(slot['start']), aware(slot['end']))
-        job = db.scalars(select(m.Job).where(
-            m.Job.workspace_id == workspace['id'], m.Job.kind == 'validation', m.Job.status == 'queued')).one()
-        assert job.input_snapshot['validation_basis'] == 'current'
-        assert job.input_snapshot['workspace']['revision'] == saved['workspace']['revision']
+
+
+def test_supervisor_options(rota, record_property):
+    h, workspace, ids, sessions, _ = rota
+    shift = sessions['clinic-0-teaching', day(0)]
+    assert not shift['participants'] and not shift.get('closed') and not shift.get('cancelled')
+    # Let the resident's rank and the consultant's grant decide, without forcing any roles.
+    trainee, consultant, clinician = ids['p006'], ids['p001'], ids['p019']
+    proposal = edit_payload(workspace, shift, participants=[
+        {'person_id': person, 'start': shift['start'], 'end': shift['end']}
+        for person in (trainee, consultant, clinician)])
+    del proposal['workspace_id'], proposal['shift_id']
+    result = read_twice(h, record_property, 'POST', '/api/planner/supervisor-options', json={
+        'workspace_id': workspace['id'], 'shift_id': shift['id'],
+        'expected_revision': workspace['revision'], 'trainee_person_id': trainee, 'shift': proposal})
+    assert result['workspace_id'] == workspace['id'] and result['expected_revision'] == workspace['revision']
+    assert result['trainee_person_id'] == trainee and result['supervision_configured'] and result['is_trainee']
+    assert result['eligible_ids'] == [consultant]
+    decisions = {row['supervisor_person_id']: row for row in result['decisions']}
+    assert len(result['decisions']) == 2 and set(decisions) == {consultant, clinician}
+    for person, eligible, codes in ((consultant, True, []), (clinician, False, ['GRANT_MISSING'])):
+        row = decisions[person]
+        interval, = row['intervals']
+        assert row['eligible'] is interval['eligible'] is eligible
+        assert (aware(interval['start']), aware(interval['end'])) == (aware(shift['start']), aware(shift['end']))
+        assert [reason['code'] for reason in interval['reasons']] == codes
+
+    with transaction(h.app.state.engine) as db:
+        assert db.get(m.Workspace, workspace['id']).revision == workspace['revision']
+        assert db.scalar(select(m.Assignment.id).where(m.Assignment.shift_id == shift['id'])) is None
 
 
 def test_replace_preview(rota, record_property):
@@ -200,12 +363,27 @@ def issued_rota(h, workspace, data):
         return pub.id
 
 
-@pytest.mark.parametrize('kind', ['shift.update', 'publication.change'])
+assignment_kinds = pytest.mark.parametrize('kind', ['shift.update', 'publication.change'])
+
+
+@assignment_kinds
 def test_assign(rota, record_property, kind):
     # Keep the original saves on their own copy with no worker heartbeat.
+    exercise_assignments(rota, record_property, kind, heartbeat=False)
+
+
+@assignment_kinds
+def test_assign_with_worker(rota, record_property, kind):
+    # Advertise availability only. No worker executes between the two saves.
+    exercise_assignments(rota, record_property, kind, heartbeat=True)
+
+
+def exercise_assignments(rota, record_property, kind, *, heartbeat):
     h, workspace, ids, sessions, data = rota
     published = kind == 'publication.change'
     target = issued_rota(h, workspace, data) if published else None
+    if heartbeat:
+        worker_up(h)
     revision = None if published else workspace['revision']
     for offset, phase in enumerate(('first', 'next')):
         shift = sessions['daily-response-am', day(offset)]
@@ -219,8 +397,7 @@ def test_assign(rota, record_property, kind):
             body['expected_fingerprint'] = data['fingerprint']
             body['payload'] = edit_payload(workspace, shift, participants=[
                 {'person_id': person, 'start': shift['start'], 'end': shift['end']}])
-        result = request(h, record_property, phase, 'POST', '/api/commands',
-                         headers={'Idempotency-Key': str(uuid4())}, json=body)
+        result = save(h, record_property, phase, body, pending=heartbeat and not published)
         saved = result['workspace']
         if revision is not None:
             assert saved['revision'] == revision + 1
@@ -231,3 +408,12 @@ def test_assign(rota, record_property, kind):
         assert [p['person_id'] for p in edited['participants']] == [person]
         if published:
             assert saved['id'] != workspace['id'] and result['change']['kind'] == 'add'
+            assert result['validation']['scope'] == 'published_changes'
+        else:
+            assert saved['id'] == workspace['id'] and result['shift_id'] == shift['id']
+            if heartbeat:
+                with transaction(h.app.state.engine) as db:
+                    assert_pending_assignment(db, result)
+            else:
+                assert not result['validation'].get('scope')
+                assert result['validation']['fingerprint'] == data['fingerprint']

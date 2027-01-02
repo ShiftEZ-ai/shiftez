@@ -198,10 +198,9 @@ def test_leave_clash_reads_as_the_server_words_it(browser, live_server, h, mode)
     [flag] = h.get('coordinator', '/api/schedule/sessions?start=2026-10-05&end=2026-10-06')['shifts'][0]['double_booking_conflicts']
     words = flag['label']
     assert (words == 'Unavailable') == (mode == 'none') and NOTE not in words
-    context, page = sign_in(browser, live_server, 'coordinator', viewport={'width': 1440, 'height': 900})
+    context, page = sign_in(browser, live_server, 'coordinator', viewport={'width': 1440, 'height': 900}, route='schedule/week/2026-10-05')
     try:
         # The Schedule (GET /api/schedule/sessions), as everyone reads published rotas.
-        navigate(page, 'schedule/week/2026-10-05')
         drawn_people(page, person).first.click()
         dialog = page.locator('.dock-panel')  # a published session opens docked, read-only (S-22)
         expect(dialog.locator('.clash-note')).to_contain_text(f'{person}: {words}, Mon 5 Oct 08:00–12:00')
@@ -417,9 +416,8 @@ def check_cancels_a_saved_occurrence_with_the_server(browser, live_server, h, co
     session itself), never by excluding its date locally, which would clear the clash on screen while the session stays."""
     w = materialised_form_clash(h, 'Synthetic saved clash', corrected)
     assert len(h.detail(w)['shifts']) == 2
-    context, page = sign_in(browser, live_server, 'admin', viewport={'width': 1440, 'height': 1000})
+    context, page = sign_in(browser, live_server, 'admin', viewport={'width': 1440, 'height': 1000}, route='configuration/recurring_series')
     try:
-        navigate(page, 'configuration/recurring_series')
         page.locator('.sw-entry').first.click()  # either series: its own occurrence is a saved session
         form = page.get_by_role('dialog', name=re.compile('^Edit recurring session'))
         check = form.locator('.clash-check')
@@ -457,9 +455,8 @@ def check_never_cancels_a_locked_saved_occurrence_locally(browser, live_server, 
     assert len(shifts) == 2
     w = h.command('coordinator', 'shift.action', {'workspace_id': w['id'], 'shift_ids': [s['id'] for s in shifts], 'action': 'lock',
                                                   'reason': 'Keep reviewed'}, revision=w['revision'])['workspace']
-    context, page = sign_in(browser, live_server, 'admin', viewport={'width': 1440, 'height': 1000})
+    context, page = sign_in(browser, live_server, 'admin', viewport={'width': 1440, 'height': 1000}, route='configuration/recurring_series')
     try:
-        navigate(page, 'configuration/recurring_series')
         page.locator('.sw-entry').first.click()
         form = page.get_by_role('dialog', name=re.compile('^Edit recurring session'))
         check = form.locator('.clash-check')
@@ -492,9 +489,8 @@ def test_double_booking_popover_reattaches_across_schedule_redraw_and_closes_whe
     for row in rows:
         w = materialise(h, row, w)
     assert len(h.detail(w)['shifts']) == 2
-    context, page = sign_in(browser, live_server, 'coordinator', viewport={'width': 1440, 'height': 900})
+    context, page = sign_in(browser, live_server, 'coordinator', viewport={'width': 1440, 'height': 900}, route="planner/" + (w['id']))
     try:
-        open_rota(page, w['id'])
         marks = page.locator('.clash-mark')
         expect(marks).to_have_count(2, timeout=15000)
 
@@ -628,7 +624,7 @@ def test_unchanged_sunday_proposal_can_recover_after_peer_is_switched_off(browse
     day.update(start_time='10:00', end_time='12:00')
     first = reviewed(h, value)
     peer = next(s for s in h.get('admin', '/api/catalogues')['recurring_series'] if s['name'] == 'Synthetic overnight peer')
-    context, page = sign_in(browser, live_server, 'admin')
+    context, page = sign_in(browser, live_server, 'admin', route='configuration')
     try:
         open_config(page, 'Recurring sessions')
         layout(page, 'Table')
@@ -770,7 +766,7 @@ def test_successful_impact_recalculation_updates_ordinary_clashes(browser, live_
     person = next(p for p in h.get('admin', '/api/catalogues')['people'] if p['id'] == h.seed['people'][0])
     history = f"/api/catalogues/recurring_series/{focal['id']}/history"
     previous = h.get('admin', history)['versions']
-    context, page = sign_in(browser, live_server, 'admin')
+    context, page = sign_in(browser, live_server, 'admin', route='configuration')
     try:
         open_config(page, 'Recurring sessions')
         layout(page, 'Table')
@@ -865,7 +861,7 @@ def test_unchanged_clearance_is_revoked_when_a_peer_is_reactivated(browser, live
 
     toggle(False)
     before = history()
-    context, page = sign_in(browser, live_server, 'admin')
+    context, page = sign_in(browser, live_server, 'admin', route='configuration')
     try:
         open_config(page, 'Recurring sessions')
         layout(page, 'Table')
@@ -921,7 +917,7 @@ def test_overnight_end_warning_names_occurrence_and_endpoint_days(browser, live_
     value['definition'].update(default_person_ids=[], usual_assignees_fixed=False,
                                days=[{'weekday': 5, 'start_time': '19:00', 'end_time': '21:00'}])
     first = reviewed(h, value)
-    context, page = sign_in(browser, live_server, 'admin')
+    context, page = sign_in(browser, live_server, 'admin', route='configuration')
     try:
         open_config(page, 'Recurring sessions')
         layout(page, 'Table')

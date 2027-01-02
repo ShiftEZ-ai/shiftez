@@ -20,9 +20,8 @@ def test_choose_which_suggestions_to_apply_then_undo(browser, live_server, h):
     from apps.worker.main import process_one
     w = h.shift(h.workspace('Choose suggestions'), people=[])['workspace']
     w = h.shift(w, start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00', people=[])['workspace']
-    context, page = sign_in(browser, live_server, 'coordinator')
+    context, page = sign_in(browser, live_server, 'coordinator', route='planner')
     try:
-        navigate(page, 'planner')
         open_scheduling(page)
         open_rota(page, w['id'])
         page.get_by_role('button', name='Run auto-schedule', exact=True).click()
@@ -58,9 +57,8 @@ def test_chosen_apply_then_undo_restores_the_draft(browser, live_server, h):
     from apps.worker.main import process_one
     w = h.shift(h.workspace('Choose then undo'), people=[])['workspace']
     w = h.shift(w, start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00', people=[])['workspace']
-    context, page = sign_in(browser, live_server, 'coordinator')
+    context, page = sign_in(browser, live_server, 'coordinator', route='planner')
     try:
-        navigate(page, 'planner')
         open_scheduling(page)
         open_rota(page, w['id'])
         page.get_by_role('button', name='Run auto-schedule', exact=True).click()
@@ -87,9 +85,8 @@ def test_chosen_apply_then_undo_restores_the_draft(browser, live_server, h):
 def test_resolve_walks_through_open_places(browser, live_server, h):
     w = h.shift(h.workspace('Resolve rota'), people=[])['workspace']
     h.lifecycle(w, 'validate')
-    context, page = sign_in(browser, live_server, 'coordinator')
+    context, page = sign_in(browser, live_server, 'coordinator', route='planner')
     try:
-        navigate(page, 'planner')
         open_rota(page, w['id'])
         planner_tool(page, 'Resolve problems one by one')
         panel = page.locator('.wk-panel')
@@ -105,9 +102,8 @@ def test_arrow_keys_move_between_people_in_the_week(browser, live_server, h):
     a, b = h.seed['people'][:2]
     w = h.shift(h.workspace('Keyboard rota'), people=[a])['workspace']
     w = h.shift(w, start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00', people=[b])['workspace']
-    context, page = sign_in(browser, live_server, 'coordinator')
+    context, page = sign_in(browser, live_server, 'coordinator', route='planner')
     try:
-        navigate(page, 'planner')
         open_rota(page, w['id'])
         chips = page.locator('.wk-grid button.pchip')
         expect(chips).to_have_count(2)
@@ -129,9 +125,8 @@ def test_long_rota_is_scheduled_a_month_at_a_time(browser, live_server, h):
     w = h.workspace('Two month rota', '2026-10-04', '2026-12-04')
     w = h.shift(w, start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00', people=[])['workspace']
     w = h.shift(w, start='2026-11-20T08:00:00+02:00', end='2026-11-20T12:00:00+02:00', people=[])['workspace']
-    context, page = sign_in(browser, live_server, 'coordinator')
+    context, page = sign_in(browser, live_server, 'coordinator', route='planner')
     try:
-        navigate(page, 'planner')
         open_scheduling(page)
         open_rota(page, w['id'])
         # It opens on the first month with an open place; a longer range is refused before anything runs.
@@ -152,9 +147,8 @@ def test_staff_subscribe_to_their_calendar_and_stop_sharing(browser, live_server
     me = h.get('staff', '/api/me')['person_id']
     assert me == h.seed['people'][0], 'Seeded staff account must be linked to its person'
     h.publish(h.shift(h.workspace('Subscribed rota'), people=[me])['workspace'])
-    context, page = sign_in(browser, live_server, 'staff')
+    context, page = sign_in(browser, live_server, 'staff', route='insights/exports')
     try:
-        navigate(page,'insights/exports')  # the subscription lives in Insights › Exports (and Home › Add to my calendar)
         page.get_by_role('button', name='Subscribe in my calendar', exact=True).click()
         link = page.get_by_label('Your private calendar link', exact=True)
         expect(link).to_have_value(re.compile(r'/calendar/[\w-]+\.ics$'))
@@ -181,9 +175,8 @@ def test_staff_choose_how_much_their_calendar_shows_and_undo_it(browser, live_se
     feed = h.command('staff', 'calendar_feed.create', {})
     hidden = [event_type(h)['id']]
     h.command('staff', 'calendar_feed.settings', {'hidden_event_type_ids': hidden}, revision=feed['revision'])
-    context, page = sign_in(browser, live_server, 'staff')
+    context, page = sign_in(browser, live_server, 'staff', route='insights/exports')
     try:
-        navigate(page, 'insights/exports')
         shows = page.get_by_role('radiogroup', name='Shows', exact=True)
         expect(shows.get_by_role('radio', name='Generic', exact=True)).to_have_attribute('aria-checked', 'true')
         shows.get_by_role('radio', name='Event and date', exact=True).click()
@@ -267,9 +260,8 @@ def test_calendar_detail_reports_committed_settings_when_status_read_fails(brows
     h.publish(h.shift(h.workspace('Subscribed rota'), people=[me])['workspace'])
     feed = h.command('staff', 'calendar_feed.create', {})
     initial = h.command('staff', 'calendar_feed.settings', {'detail': 'event_date'}, revision=feed['revision'])
-    context, page = sign_in(browser, live_server, 'staff')
+    context, page = sign_in(browser, live_server, 'staff', route='insights/exports')
     try:
-        navigate(page, 'insights/exports')
         shows = page.get_by_role('radiogroup', name='Shows', exact=True)
         generic = shows.get_by_role('radio', name='Generic', exact=True)
         detailed = shows.get_by_role('radio', name='Event and date', exact=True)
@@ -315,9 +307,8 @@ def test_calendar_detail_undo_refuses_a_superseded_change(browser, live_server, 
     feed = h.command('staff', 'calendar_feed.create', {})
     h.command('staff', 'calendar_feed.settings', {'detail': 'event_date'}, revision=feed['revision'])
     hidden = [event_type(h)['id']] if replace_link else []
-    context, page = sign_in(browser, live_server, 'staff')
+    context, page = sign_in(browser, live_server, 'staff', route='insights/exports')
     try:
-        navigate(page, 'insights/exports')
         shows = page.get_by_role('radiogroup', name='Shows', exact=True)
         shows.get_by_role('radio', name='Event', exact=True).click()
         expect(page.get_by_text('Calendar shows: Event.', exact=True)).to_be_visible()
@@ -398,9 +389,8 @@ def reopen_calendar(page, later_visit):
 
 @pytest.mark.parametrize('later_visit', [False, True], ids=['same-visit-redraw', 'later-visit'])
 def test_delayed_creation_shows_private_link_only_in_its_own_visit(browser, live_server, h, later_visit):
-    context, page = sign_in(browser, live_server, 'staff')
+    context, page = sign_in(browser, live_server, 'staff', route='insights/exports')
     try:
-        navigate(page, 'insights/exports')
         release = hold_calendar_reply(page, 'calendar_feed.create')
         page.get_by_role('button', name='Subscribe in my calendar', exact=True).click()
         page.wait_for_function('() => window.calendarCommitted')
@@ -427,9 +417,8 @@ def test_delayed_creation_shows_private_link_only_in_its_own_visit(browser, live
 def test_delayed_privacy_reply_preserves_more_recent_status(browser, live_server, h, later_visit, replace):
     feed = h.command('staff', 'calendar_feed.create', {})
     h.command('staff', 'calendar_feed.settings', {'detail': 'event'}, feed['feed_id'], feed['revision'])
-    context, page = sign_in(browser, live_server, 'staff')
+    context, page = sign_in(browser, live_server, 'staff', route='insights/exports')
     try:
-        navigate(page, 'insights/exports')
         release = hold_calendar_reply(page, 'calendar_feed.settings')
         page.get_by_role('radio', name='Generic', exact=True).click()
         page.wait_for_function('() => window.calendarCommitted')
@@ -463,9 +452,8 @@ def test_delayed_privacy_reply_preserves_more_recent_status(browser, live_server
 def test_calendar_accepts_only_confirmed_privacy_evidence(browser, live_server, h, stale_edit):
     feed = h.command('staff', 'calendar_feed.create', {})
     h.command('staff', 'calendar_feed.settings', {'detail': 'event'}, feed['feed_id'], feed['revision'])
-    context, page = sign_in(browser, live_server, 'staff')
+    context, page = sign_in(browser, live_server, 'staff', route='insights/exports')
     try:
-        navigate(page, 'insights/exports')
         release = hold_calendar_reply(page, 'calendar_feed.settings')
         generic = page.get_by_role('radio', name='Generic', exact=True)
         generic.click()
@@ -527,9 +515,8 @@ def test_calendar_accepts_only_confirmed_privacy_evidence(browser, live_server, 
 @pytest.mark.parametrize('hold_status', [False, True], ids=['replacement-before-receipt', 'replacement-after-failed-refresh'])
 def test_delayed_stop_does_not_report_a_replacement_link_stopped(browser, live_server, h, hold_status):
     first = h.command('staff', 'calendar_feed.create', {})
-    context, page = sign_in(browser, live_server, 'staff')
+    context, page = sign_in(browser, live_server, 'staff', route='insights/exports')
     try:
-        navigate(page, 'insights/exports')
         release = hold_calendar_reply(page, 'calendar_feed.revoke')
         page.get_by_role('button', name='More link actions', exact=True).click()
         page.get_by_role('menuitem', name='Stop sharing', exact=True).click()
@@ -668,9 +655,8 @@ def test_undelivered_subscribe_cannot_reverse_a_confirmed_stop(browser, live_ser
 def test_unknown_calendar_write_waits_for_current_evidence(browser, live_server, h, action, newer):
     if action != 'subscribe':
         h.command('staff', 'calendar_feed.create', {})
-    context, page = sign_in(browser, live_server, 'staff')
+    context, page = sign_in(browser, live_server, 'staff', route='insights/exports')
     try:
-        navigate(page, 'insights/exports')
         if action == 'undo':
             page.get_by_role('radio', name='Event and date', exact=True).click()
             expect(page.get_by_text('Calendar shows: Event and date.', exact=True)).to_be_visible()
@@ -888,9 +874,8 @@ def test_calendar_link_lost_response_retries_without_disclosing_secret(browser, 
 
 def test_setup_guide_lists_what_is_missing_with_a_fix(browser, live_server, h):
     h.configure('people', {'display_name': 'Unranked Newcomer'})
-    context, page = sign_in(browser, live_server, 'admin')
+    context, page = sign_in(browser, live_server, 'admin', route='configuration/setup')
     try:
-        navigate(page,'configuration/setup')
         health = page.locator('.setup-health')
         expect(health).to_contain_text('1 · People missing rank records')
         expect(health).not_to_contain_text('Unranked Newcomer')
@@ -906,9 +891,8 @@ def test_setup_guide_lists_what_is_missing_with_a_fix(browser, live_server, h):
 def test_add_a_rule_for_this_rota_only(browser, live_server, h):
     from .test_browser import save_dialog
     w = h.shift(h.workspace('Own rules rota'))['workspace']
-    context, page = sign_in(browser, live_server, 'coordinator')
+    context, page = sign_in(browser, live_server, 'coordinator', route='planner')
     try:
-        navigate(page, 'planner')
         open_rota(page, w['id'])
         planner_tool(page, 'Rules in this rota')
         page.get_by_role('button', name='Add a rule for this rota', exact=True).click()
@@ -975,9 +959,8 @@ def test_leaving_the_planner_quickly_keeps_the_new_pages_top_bar(browser, live_s
 
 
 def test_messages_about_a_page_clear_when_you_leave_it(browser, live_server, h):
-    context, page = sign_in(browser, live_server, 'coordinator')
+    context, page = sign_in(browser, live_server, 'coordinator', route='rules')
     try:
-        navigate(page, 'rules')
         # A plain message, then a message that offers Undo.
         page.evaluate("""() => { const tray = document.querySelector('#toast-tray') || document.body.appendChild(Object.assign(document.createElement('div'), {id: 'toast-tray'}));
           tray.append(Object.assign(document.createElement('div'), {className: 'toast success', textContent: 'Saved on rules'}));
@@ -992,9 +975,8 @@ def test_messages_about_a_page_clear_when_you_leave_it(browser, live_server, h):
 def test_empty_calendar_week_offers_the_next_scheduled_day(browser, live_server, h):
     """The schedule is one continuous timeline: the Year view shows where the next published day is and opens its week."""
     h.publish(h.shift(h.workspace('Later rota', '2026-11-29', '2026-12-06'), start='2026-12-01T08:00:00+02:00', end='2026-12-01T12:00:00+02:00')['workspace'])
-    context, page = sign_in(browser, live_server, 'coordinator')
+    context, page = sign_in(browser, live_server, 'coordinator', route='schedule/week/2026-11-15?edit=none')
     try:
-        navigate(page, 'schedule/week/2026-11-15?edit=none')
         expect(page.get_by_text('No sessions', exact=False).first).to_be_visible()
         navigate(page, 'schedule/year/2026-11-15?edit=none')
         day = page.locator('.sd-yday[aria-label^="1 Dec 2026:"]')
@@ -1036,9 +1018,8 @@ def test_rota_spread_previews_and_proposes_its_own_settings(browser, supervision
     from .test_browser import save_dialog
 
     w = h.shift(h.workspace('Supervised rota'))['workspace']
-    context, page = sign_in(browser, supervision_server, 'coordinator')
+    context, page = sign_in(browser, supervision_server, 'coordinator', route='planner')
     try:
-        navigate(page, 'planner')
         open_rota(page, w['id'])
         planner_tool(page, 'Rules in this rota')
         page.get_by_role('button', name='Add a rule for this rota', exact=True).click()

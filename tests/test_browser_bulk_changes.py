@@ -140,8 +140,8 @@ def settled(page, left=0):
     page.wait_for_function("left => Number(document.documentElement.getAttribute('data-bulk-busy') || 0) <= left", arg=left)
 
 
-def errors_of(page):
-    errors = []
+def errors_of(page, errors=None):
+    errors = [] if errors is None else errors
     page.on('pageerror', lambda e: errors.append(str(e)))
     return errors
 
@@ -229,8 +229,8 @@ def test_held_back_rows_open_results_and_resolve_reopens_just_them(browser, live
     taylor, clinic = h.seed['people'][2], h.seed['services'][0]
     r = next(x for x in eligibilities(h, taylor) if x['service_id'] == clinic)
     h.command('credentialer', 'eligibility.end', {'ends_on': '2026-11-01', 'reason': 'Test setup'}, r['id'], r['revision'])
-    context, page = sign_in(browser, live_server, 'credentialer', viewport=DESKTOP, route='people')
-    errors = errors_of(page)
+    errors = []
+    context, page = sign_in(browser, live_server, 'credentialer', viewport=DESKTOP, route='people', on_page=lambda p: errors_of(p, errors))
     try:
         open_their_permissions(page)
         page.get_by_role('checkbox', name=re.compile('^Select all .* shown')).check()
@@ -264,8 +264,8 @@ def test_services_by_tag_condition_change_light_path_and_switch_off_armed(browse
     services = h.seed['services']
     tag = h.configure('tags', {'name': 'walkin', 'labels': ['services']})['record']
     h.command('admin', 'tag.members', {'add': [{'kind': 'services', 'id': services[0]}], 'remove': [], 'reason': 'Test setup'}, tag['id'], tag['revision'])
-    context, page = sign_in(browser, live_server, 'admin', viewport=DESKTOP, route='configuration')
-    errors = errors_of(page)
+    errors = []
+    context, page = sign_in(browser, live_server, 'admin', viewport=DESKTOP, route='configuration', on_page=lambda p: errors_of(p, errors))
     try:
         config_section(page, 'Services').click()
         caret(page.locator('#main')).get_by_role('menuitem', name='Select by condition…').click()
@@ -316,8 +316,8 @@ def test_imported_leave_records_retyped_together(browser, live_server, h):
         h.command('coordinator', 'availability.record', {'person_id': people[n % 3], 'kind': 'recorded_leave', 'leave_type_id': first['id'],
                   'start': f'2027-0{1 + n // 28}-{1 + n % 28:02d}T00:00:00+02:00', 'end': f'2027-0{1 + n // 28}-{1 + n % 28:02d}T23:00:00+02:00',
                   'private_reason': 'Imported record'})
-    context, page = sign_in(browser, live_server, 'coordinator', viewport=DESKTOP, route='requests')
-    errors = errors_of(page)
+    errors = []
+    context, page = sign_in(browser, live_server, 'coordinator', viewport=DESKTOP, route='requests', on_page=lambda p: errors_of(p, errors))
     try:
         whole_list(page)  # the whole list, not the decider's Waiting for you
         page.get_by_role('checkbox', name=re.compile('^Select all requests shown')).check()
@@ -348,8 +348,8 @@ def test_people_with_a_tag_set_a_rule_number_is_proposed(browser, live_server, h
     people = h.get('admin', '/api/catalogues')['people']
     for p in people[:2]:
         h.command('admin', 'catalogue.update', {'catalogue': 'people', 'value': {**{k: p[k] for k in ('display_name', 'active')}, 'tags': ['student']}, 'reason': 'Test setup'}, p['id'], p['revision'])
-    context, page = sign_in(browser, live_server, 'coordinator', viewport=DESKTOP, route='people')
-    errors = errors_of(page)
+    errors = []
+    context, page = sign_in(browser, live_server, 'coordinator', viewport=DESKTOP, route='people', on_page=lambda p: errors_of(p, errors))
     try:
         for name in (people[0]['display_name'], people[1]['display_name']):
             page.locator('#main tr', has_text=name).locator('.bulk-check').check()
@@ -378,8 +378,8 @@ def test_their_leave_pages_on_the_server_and_selects_all_matching_by_count(brows
               'common': {'person_id': alex, 'kind': 'recorded_leave', 'leave_type_id': kind, 'private_reason': 'Paged record'},
               'items': [{'payload': {'start': f'{d}T08:00:00+02:00', 'end': f'{d}T09:00:00+02:00'}} for d in days]})
     other = h.get('admin', '/api/catalogues')['leave_types'][1]
-    context, page = sign_in(browser, live_server, 'coordinator', viewport=DESKTOP, route='people')
-    errors = errors_of(page)
+    errors = []
+    context, page = sign_in(browser, live_server, 'coordinator', viewport=DESKTOP, route='people', on_page=lambda p: errors_of(p, errors))
     out = set()  # the API reads out (the event stream aside), for the clock steps at the end
     page.on('request', lambda r: out.add(r) if '/api/' in r.url and '/api/events' not in r.url else None)
     page.on('requestfinished', lambda r: out.discard(r))
@@ -469,10 +469,9 @@ def test_their_leave_keeps_rows_shown_with_show_more_after_a_save(browser, live_
     h.command('coordinator', 'bulk.apply', {'item_kind': 'availability.record', 'reason': 'Test setup',
               'common': {'person_id': alex, 'kind': 'recorded_leave', 'leave_type_id': kinds[0]['id'], 'private_reason': 'Paged record'},
               'items': [{'payload': {'start': f'{d}T08:00:00+02:00', 'end': f'{d}T09:00:00+02:00'}} for d in days]})
-    context, page = sign_in(browser, live_server, 'coordinator', viewport=DESKTOP)
+    context, page = sign_in(browser, live_server, 'coordinator', viewport=DESKTOP, route='people')
     held = []
     try:
-        navigate(page, 'people')
         page.locator('#main tr', has_text='Staff 01(test)').locator('.bulk-check').check()
         bar(page).get_by_role('button', name='Show their…').click()
         page.get_by_role('menu', name='Show their…').get_by_role('menuitem', name=re.compile('^Leave')).click()
@@ -663,8 +662,8 @@ def test_apply_disarms_after_back_results_close_without_unsaved_and_child_list_s
     taylor, clinic = h.seed['people'][2], h.seed['services'][0]
     r = next(x for x in eligibilities(h, taylor) if x['service_id'] == clinic)
     h.command('credentialer', 'eligibility.end', {'ends_on': '2026-11-01', 'reason': 'Test setup'}, r['id'], r['revision'])
-    context, page = sign_in(browser, live_server, 'credentialer', viewport=DESKTOP, route='people')
-    errors = errors_of(page)
+    errors = []
+    context, page = sign_in(browser, live_server, 'credentialer', viewport=DESKTOP, route='people', on_page=lambda p: errors_of(p, errors))
     try:
         open_their_permissions(page)
         page.reload()
@@ -801,8 +800,8 @@ def people_sheet(page):
 def test_people_sheet_opened_directly_reads_only_for_a_role_that_may_not_change_people(browser, live_server, h):
     """Review #6: the Sheet reads roles live, so a role that may not change people opens People › Sheet without
     visiting the Bulk editor first and reads it only (no crash on a context made before sign-in finished)."""
-    context, page = sign_in(browser, live_server, 'credentialer', viewport=DESKTOP)
-    errors = errors_of(page)
+    errors = []
+    context, page = sign_in(browser, live_server, 'credentialer', viewport=DESKTOP, route='people', on_page=lambda p: errors_of(p, errors))
     try:
         main, grid = people_sheet(page)
         expect(grid).to_have_attribute('aria-readonly', 'true')
@@ -844,8 +843,8 @@ def test_saved_rule_lines_change_proposes_a_version_for_independent_approval(bro
     from .test_browser_rule_catalogue import catalogue_rule, flag, line, selection
     flag(h)
     rule = catalogue_rule(h, 'duties_per_month', [line({'max': {'value': 5, 'level': 'mandatory'}}, note='Everyone')])
-    context, page = sign_in(browser, live_server, 'coordinator', viewport=DESKTOP, route='rules/duties_per_month')
-    errors = errors_of(page)
+    errors = []
+    context, page = sign_in(browser, live_server, 'coordinator', viewport=DESKTOP, route='rules/duties_per_month', on_page=lambda p: errors_of(p, errors))
     try:
         main = page.locator('#main')
         main.locator('tr[data-row]').first.locator('input.bulk-check').check()
@@ -927,8 +926,8 @@ def test_leave_dates_and_record_leave_take_a_date_and_a_time(browser, live_serve
     h.command('coordinator', 'bulk.apply', {'item_kind': 'availability.record', 'reason': 'Test setup',
               'common': {'person_id': alex, 'kind': 'recorded_leave', 'leave_type_id': kind['id'], 'private_reason': 'Dated record'},
               'items': [{'payload': {'start': '2027-02-01T08:00:00+02:00', 'end': '2027-02-01T17:00:00+02:00'}}]})
-    context, page = sign_in(browser, live_server, 'coordinator', viewport=DESKTOP, route='people')
-    errors = errors_of(page)
+    errors = []
+    context, page = sign_in(browser, live_server, 'coordinator', viewport=DESKTOP, route='people', on_page=lambda p: errors_of(p, errors))
     try:
         page.locator('#main tr', has_text='Staff 01(test)').locator('.bulk-check').check()
         bar(page).get_by_role('button', name='Change…').click()
@@ -1656,10 +1655,9 @@ def record_enabled(button):
 def test_paste_names_a_late_reply_for_earlier_names_never_selects_them(browser, live_server, h):
     """Review (5th) #3: Staff 01(test)'s matching reply arrives after Staff 02(test) was typed: it never enables Select nor
     selects Staff 01; only Staff 02's own reply counts."""
-    context, page = sign_in(browser, live_server, 'coordinator', viewport=DESKTOP)
+    context, page = sign_in(browser, live_server, 'coordinator', viewport=DESKTOP, route='people')
     held = []
     try:
-        navigate(page, 'people')
         caret(page.locator('#main')).get_by_role('menuitem', name='Paste names or codes…').click()
         dialog = page.get_by_role('dialog', name='Paste names or codes')
         names = dialog.get_by_label('Names or codes', exact=True)
@@ -1845,8 +1843,8 @@ def test_a_server_selection_holds_after_show_more_loads_the_last_page(browser, l
     h.command('coordinator', 'bulk.apply', {'item_kind': 'availability.record', 'reason': 'Test setup',
               'common': {'person_id': alex, 'kind': 'recorded_leave', 'leave_type_id': kinds[0]['id'], 'private_reason': 'Paged record'},
               'items': [{'payload': {'start': f'{d}T08:00:00+02:00', 'end': f'{d}T09:00:00+02:00'}} for d in days]})
-    context, page = sign_in(browser, live_server, 'coordinator', viewport=DESKTOP, route='people')
-    errors = errors_of(page)
+    errors = []
+    context, page = sign_in(browser, live_server, 'coordinator', viewport=DESKTOP, route='people', on_page=lambda p: errors_of(p, errors))
     try:
         their_leave(page)
         main, pager = page.locator('#main'), page.locator('.dt-pager')
@@ -1923,8 +1921,8 @@ def test_change_proposes_is_not_offered_over_unsaved_rule_edits(browser, live_se
     from .test_browser_rule_catalogue import catalogue_rule, flag, line, selection, set_numbers
     flag(h)
     catalogue_rule(h, 'duties_per_month', [line({'max': {'value': 5, 'level': 'mandatory'}}, note='Everyone')])
-    context, page = sign_in(browser, live_server, 'coordinator', viewport=DESKTOP, route='rules/duties_per_month')
-    errors = errors_of(page)
+    errors = []
+    context, page = sign_in(browser, live_server, 'coordinator', viewport=DESKTOP, route='rules/duties_per_month', on_page=lambda p: errors_of(p, errors))
     try:
         main = page.locator('#main')
         main.locator('tr[data-row]').first.locator('input.bulk-check').check()
@@ -1969,8 +1967,8 @@ def test_select_all_matching_by_ctrl_a_twice_takes_every_server_match(browser, l
     banner and the menu do (test_client_paged_selection)."""
     alex = h.seed['people'][0]
     kinds = leave_210(h, alex)
-    context, page = sign_in(browser, live_server, 'coordinator', viewport=DESKTOP, route='people')
-    errors = errors_of(page)
+    errors = []
+    context, page = sign_in(browser, live_server, 'coordinator', viewport=DESKTOP, route='people', on_page=lambda p: errors_of(p, errors))
     try:
         their_leave(page)
         main = page.locator('#main')
@@ -1991,8 +1989,8 @@ def test_a_server_selection_with_an_exclusion_survives_leaving_the_list_and_comi
     those 209. The list read again in place, and Cards and back to Table: test_client_paged_selection."""
     alex = h.seed['people'][0]
     kinds = leave_210(h, alex)
-    context, page = sign_in(browser, live_server, 'coordinator', viewport=DESKTOP, route='people')
-    errors = errors_of(page)
+    errors = []
+    context, page = sign_in(browser, live_server, 'coordinator', viewport=DESKTOP, route='people', on_page=lambda p: errors_of(p, errors))
     try:
         their_leave(page)
         main = page.locator('#main')
@@ -2019,8 +2017,8 @@ def test_a_server_selection_with_an_exclusion_survives_leaving_the_list_and_comi
 def test_change_on_several_people_starts_with_no_field_and_offers_no_identity_fields(browser, live_server, h):
     """UX review P-01: Change… on several people starts with nothing chosen ("Choose…", Continue asks for it) and never
     offers Name, Short code or Staff number, which say which person a record is; one person still offers them."""
-    context, page = sign_in(browser, live_server, 'admin', viewport=DESKTOP, route='people')
-    errors = errors_of(page)
+    errors = []
+    context, page = sign_in(browser, live_server, 'admin', viewport=DESKTOP, route='people', on_page=lambda p: errors_of(p, errors))
     try:
         page.get_by_role('checkbox', name=re.compile('^Select all .* shown')).check()
         bar(page).get_by_role('button', name='Change…').click()
@@ -2056,8 +2054,8 @@ def test_set_a_rule_number_waits_for_unsaved_edits_of_that_rule(browser, live_se
     from .test_browser_rule_catalogue_v2 import v2_rule
     flag(h, legacy=False)
     v2_rule(h, 'workload_limit', [line({'max': {'value': 5, 'level': 'mandatory'}}, measure='duties', period={'kind': 'calendar_week'})])
-    context, page = sign_in(browser, live_server, 'coordinator', viewport=DESKTOP, route='rules/workload_limit')
-    errors = errors_of(page)
+    errors = []
+    context, page = sign_in(browser, live_server, 'coordinator', viewport=DESKTOP, route='rules/workload_limit', on_page=lambda p: errors_of(p, errors))
     try:
         page.locator('#main tr[data-row]').first.locator('input.bulk-check').check()
         set_numbers(page, max=6)
@@ -2086,8 +2084,8 @@ def test_show_their_rule_lines_open_on_the_collections_own_statuses(browser, liv
     from .test_rule_catalogue_api import line as api_line, person, propose
     who = h.seed['people'][0]
     propose(h, 'duties_per_week', [api_line(who=person(who), numbers={'max': {'value': 3}}, note='Proposed for this test')])
-    context, page = sign_in(browser, live_server, 'coordinator', viewport=DESKTOP, route='people')
-    errors = errors_of(page)
+    errors = []
+    context, page = sign_in(browser, live_server, 'coordinator', viewport=DESKTOP, route='people', on_page=lambda p: errors_of(p, errors))
     try:
         page.locator('#main tr', has_text='Staff 01(test)').locator('.bulk-check').check()
         bar(page).get_by_role('button', name='Show their…').click()
@@ -2170,8 +2168,8 @@ def every_status(page):
 def test_a_child_lists_selection_belongs_to_its_parents(browser, live_server, h):
     """Pre-review #5: a leave record ticked among Staff 01's is not still selected (hidden) in Staff 02's leave."""
     two_peoples_leave(h)
-    context, page = sign_in(browser, live_server, 'coordinator', viewport=DESKTOP, route='people')
-    errors = errors_of(page)
+    errors = []
+    context, page = sign_in(browser, live_server, 'coordinator', viewport=DESKTOP, route='people', on_page=lambda p: errors_of(p, errors))
     try:
         their_leave_of(page, 'Staff 01(test)')
         page.locator('#main tbody tr[data-row]').first.locator('.bulk-check').check()
@@ -2260,10 +2258,9 @@ def test_people_waits_for_slow_saved_views_then_keeps_a_day_chosen_after(browser
     """Pre-review #8, as issue 2414 changed it: People on a saved view of 1 Jan 2030, reloaded, with the saved views slow
     to arrive, waits for them (its toolbar shown but disabled, DESIGN.md Loading) and opens on 1 Jan 2030; 15 Nov 2026
     chosen after that stays."""
-    context, page = sign_in(browser, live_server, 'coordinator', viewport=DESKTOP)
+    context, page = sign_in(browser, live_server, 'coordinator', viewport=DESKTOP, route='people')
     held = []
     try:
-        navigate(page, 'people')
         main = page.locator('#main')
         toolbar(main, 'Filter').locator('.dt-as-of input').fill('01/01/2030')
         page.keyboard.press('Tab')
@@ -2330,11 +2327,10 @@ def test_an_older_fix_recheck_never_overwrites_a_newer_choice(browser, live_serv
     for r in eligibilities(h, alex):
         h.command('credentialer', 'eligibility.end', {'ends_on': '2026-11-01', 'reason': 'Test setup'}, r['id'], r['revision'])
     h.command('credentialer', 'eligibility.create', {'person_id': alex, 'service_id': clinic, 'starts_on': '2026-12-01', 'ends_on': None})
-    context, page = sign_in(browser, live_server, 'credentialer', viewport=DESKTOP)
-    errors = errors_of(page)
+    errors = []
+    context, page = sign_in(browser, live_server, 'credentialer', viewport=DESKTOP, route='people', on_page=lambda p: errors_of(p, errors))
     held = []
     try:
-        navigate(page, 'people')
         page.locator('#main tr', has_text='Staff 01(test)').locator('.bulk-check').check()
         bar(page).get_by_role('button', name='Show their…').click()
         show_their_permissions(page)
@@ -2379,8 +2375,8 @@ def test_pasting_a_shared_name_in_a_child_list_selects_the_chosen_persons_record
     add_current_rank(h, *(person['id'] for person in twins))
     permits = [h.command('credentialer', 'eligibility.create', {'person_id': t['id'], 'service_id': service['id'],
                          'starts_on': '2026-10-01', 'ends_on': '2026-12-01'})['record'] for t in twins]
-    context, page = sign_in(browser, live_server, 'credentialer', viewport=DESKTOP, route='people')
-    errors = errors_of(page)
+    errors = []
+    context, page = sign_in(browser, live_server, 'credentialer', viewport=DESKTOP, route='people', on_page=lambda p: errors_of(p, errors))
     try:
         for row in page.locator('#main tr', has_text='Twin').all():
             row.locator('.bulk-check').check()
@@ -2413,11 +2409,10 @@ def test_an_older_preview_reply_never_replaces_a_newer_one(browser, live_server,
     for r in eligibilities(h, alex):
         h.command('credentialer', 'eligibility.end', {'ends_on': '2026-11-01', 'reason': 'Test setup'}, r['id'], r['revision'])
     h.command('credentialer', 'eligibility.create', {'person_id': alex, 'service_id': clinic, 'starts_on': '2026-12-01', 'ends_on': None})
-    context, page = sign_in(browser, live_server, 'credentialer', viewport=DESKTOP)
-    errors = errors_of(page)
+    errors = []
+    context, page = sign_in(browser, live_server, 'credentialer', viewport=DESKTOP, route='people', on_page=lambda p: errors_of(p, errors))
     held = []
     try:
-        navigate(page, 'people')
         page.locator('#main tr', has_text='Staff 01(test)').locator('.bulk-check').check()
         bar(page).get_by_role('button', name='Show their…').click()
         show_their_permissions(page)
@@ -2529,8 +2524,8 @@ def test_change_proposes_rechecks_rule_edits_made_after_it_opened(browser, live_
     from .test_browser_rule_catalogue import catalogue_rule, flag, line, selection, set_numbers
     flag(h)
     catalogue_rule(h, 'duties_per_month', [line({'max': {'value': 5, 'level': 'mandatory'}}, note='Everyone')])
-    context, page = sign_in(browser, live_server, 'coordinator', viewport=DESKTOP, route='rules/duties_per_month')
-    errors = errors_of(page)
+    errors = []
+    context, page = sign_in(browser, live_server, 'coordinator', viewport=DESKTOP, route='rules/duties_per_month', on_page=lambda p: errors_of(p, errors))
     try:
         main = page.locator('#main')
         main.locator('tr[data-row]').first.locator('input.bulk-check').check()
@@ -2556,11 +2551,10 @@ def test_rule_editors_wait_while_a_proposal_is_being_sent(browser, live_server, 
     from .test_browser_rule_catalogue import catalogue_rule, flag, line, selection
     flag(h)
     catalogue_rule(h, 'duties_per_month', [line({'max': {'value': 5, 'level': 'mandatory'}}, note='Everyone')])
-    context, page = sign_in(browser, live_server, 'coordinator', viewport=DESKTOP)
-    errors = errors_of(page)
+    errors = []
+    context, page = sign_in(browser, live_server, 'coordinator', viewport=DESKTOP, route='rules/duties_per_month', on_page=lambda p: errors_of(p, errors))
     held = []
     try:
-        navigate(page, 'rules/duties_per_month')
         main = page.locator('#main')
         main.locator('tr[data-row]').first.locator('input.bulk-check').check()
         selection(page).get_by_role('button', name='Propose a change…').click()
@@ -2597,11 +2591,10 @@ def test_a_rule_stays_read_only_on_any_page_while_its_proposal_is_out(browser, l
     from .test_browser_rule_catalogue import catalogue_rule, flag, line, selection
     flag(h)
     rule = catalogue_rule(h, 'duties_per_month', [line({'max': {'value': 5, 'level': 'mandatory'}}, note='Everyone')])
-    context, page = sign_in(browser, live_server, 'coordinator', viewport=DESKTOP)
-    errors = errors_of(page)
+    errors = []
+    context, page = sign_in(browser, live_server, 'coordinator', viewport=DESKTOP, route='rules/duties_per_month', on_page=lambda p: errors_of(p, errors))
     held = []
     try:
-        navigate(page, 'rules/duties_per_month')
         main = page.locator('#main')
         main.locator('tr[data-row]').first.locator('input.bulk-check').check()
         selection(page).get_by_role('button', name='Propose a change…').click()
@@ -2689,8 +2682,8 @@ def test_narrowing_parents_keeps_a_selected_row_beyond_the_first_page(browser, l
         h.command('coordinator', 'bulk.apply', {'item_kind': 'availability.record', 'reason': 'Test setup',
                   'common': {'person_id': who, 'kind': 'recorded_leave', 'leave_type_id': kinds[0]['id'], 'private_reason': 'Paged'},
                   'items': [{'payload': {'start': f'{d}T08:00:00+02:00', 'end': f'{d}T09:00:00+02:00'}} for d in dates]})
-    context, page = sign_in(browser, live_server, 'coordinator', viewport=DESKTOP, route='people')
-    errors = errors_of(page)
+    errors = []
+    context, page = sign_in(browser, live_server, 'coordinator', viewport=DESKTOP, route='people', on_page=lambda p: errors_of(p, errors))
     try:
         their_leave_of(page, 'Staff 01(test)', 'Staff 02(test)')
         every_status(page)
@@ -2741,11 +2734,10 @@ def test_a_first_rule_version_proposed_from_people_holds_that_rule_read_only(bro
     drawn meanwhile is read only with the notice, as for a saved rule, and the proposal arrives once released."""
     from .test_browser_rule_catalogue import flag
     flag(h, legacy=False)
-    context, page = sign_in(browser, live_server, 'coordinator', viewport=DESKTOP)
-    errors = errors_of(page)
+    errors = []
+    context, page = sign_in(browser, live_server, 'coordinator', viewport=DESKTOP, route='people', on_page=lambda p: errors_of(p, errors))
     held = []
     try:
-        navigate(page, 'people')
         page.locator('#main tr', has_text='Staff 01(test)').locator('.bulk-check').check()
         bar(page).get_by_role('button', name='More actions').click()
         page.get_by_role('menu', name='More actions').get_by_role('menuitem', name='Set a rule number…').click()
@@ -2780,10 +2772,9 @@ def test_a_failed_proposal_gives_the_rule_page_drawn_meanwhile_back_its_editing(
     from .test_browser_rule_catalogue import catalogue_rule, flag, line, selection
     flag(h)
     catalogue_rule(h, 'duties_per_month', [line({'max': {'value': 5, 'level': 'mandatory'}}, note='Everyone')])
-    context, page = sign_in(browser, live_server, 'coordinator', viewport=DESKTOP)
+    context, page = sign_in(browser, live_server, 'coordinator', viewport=DESKTOP, route='rules/duties_per_month')
     held = []
     try:
-        navigate(page, 'rules/duties_per_month')
         main = page.locator('#main')
         main.locator('tr[data-row]').first.locator('input.bulk-check').check()
         selection(page).get_by_role('button', name='Propose a change…').click()
@@ -2820,10 +2811,9 @@ def test_a_proposal_failing_while_the_rule_page_loads_leaves_it_editable(browser
     from .test_browser_rule_catalogue import catalogue_rule, flag, line, selection
     flag(h)
     catalogue_rule(h, 'duties_per_month', [line({'max': {'value': 5, 'level': 'mandatory'}}, note='Everyone')])
-    context, page = sign_in(browser, live_server, 'coordinator', viewport=DESKTOP)
+    context, page = sign_in(browser, live_server, 'coordinator', viewport=DESKTOP, route='rules/duties_per_month')
     held, reads = [], []
     try:
-        navigate(page, 'rules/duties_per_month')
         main = page.locator('#main')
         main.locator('tr[data-row]').first.locator('input.bulk-check').check()
         selection(page).get_by_role('button', name='Propose a change…').click()
@@ -2886,10 +2876,9 @@ def test_a_rule_stays_read_only_until_every_proposal_of_it_has_settled(browser, 
     from .test_browser_rule_catalogue_v2 import v2_rule
     flag(h, legacy=False)
     v2_rule(h, 'workload_limit', [line({'max': {'value': 5, 'level': 'mandatory'}}, measure='duties', period={'kind': 'calendar_week'}, note='Sheet line')])
-    context, page = sign_in(browser, live_server, 'coordinator', viewport=DESKTOP)
+    context, page = sign_in(browser, live_server, 'coordinator', viewport=DESKTOP, route='rules/workload_limit')
     held = []
     try:
-        navigate(page, 'rules/workload_limit')
         main = page.locator('#main')
         main.locator('tr[data-row]').first.locator('input.bulk-check').check()
         selection(page).get_by_role('button', name='Propose a change…').click()
@@ -3003,8 +2992,8 @@ def test_another_credentialer_sees_opens_and_approves_a_change_sent_for_review(b
     review = sent['reviews'][0]
     retry_write(h.app.state.engine, lambda db: worker.dispatch_batch(db))
     assert h.get('credentialer', '/api/me').get('bulk_review_count') == 1  # the signed-in summary says one waits
-    context, page = sign_in(browser, live_server, 'credentialer', viewport=DESKTOP, route='people')
-    errors = errors_of(page)
+    errors = []
+    context, page = sign_in(browser, live_server, 'credentialer', viewport=DESKTOP, route='people', on_page=lambda p: errors_of(p, errors))
     try:
         # The list of clinic permissions says a change waits for this person's review.
         page.locator('#main tr', has_text='Staff 01(test)').locator('.bulk-check').check()
@@ -3044,8 +3033,8 @@ def test_a_review_notification_waits_for_the_unsaved_editor_open_beside_it(brows
               'items': [{'payload': {'person_id': person, 'service_id': service['id'], 'starts_on': '2026-10-01'}}],
               'resolutions': {'0': 'send_for_approval'}})
     retry_write(h.app.state.engine, lambda db: worker.dispatch_batch(db))
-    context, page = sign_in(browser, live_server, 'credentialer', viewport=DESKTOP, route='people')
-    errors = errors_of(page)
+    errors = []
+    context, page = sign_in(browser, live_server, 'credentialer', viewport=DESKTOP, route='people', on_page=lambda p: errors_of(p, errors))
     try:
         page.locator('#main tr', has_text='Staff 01(test)').locator('.bulk-check').check()
         bar(page).get_by_role('button', name='Change…').click()
@@ -3087,11 +3076,10 @@ def test_a_late_apply_never_closes_the_next_review_opened_in_the_same_dock(brows
     # B's row now overlaps a permission given meanwhile: its preview has a problem to skip.
     h.command('credentialer', 'eligibility.create', {'person_id': person, 'service_id': second['id'], 'starts_on': '2026-10-01', 'ends_on': None})
     retry_write(h.app.state.engine, lambda db: worker.dispatch_batch(db))
-    context, page = sign_in(browser, live_server, 'credentialer', viewport=DESKTOP)
-    errors = errors_of(page)
+    errors = []
+    context, page = sign_in(browser, live_server, 'credentialer', viewport=DESKTOP, route='people', on_page=lambda p: errors_of(p, errors))
     held = []
     try:
-        navigate(page, 'people')
         notes = page.locator('.note-pop .note-main', has_text='independent reviewer')
         dock = page.locator('.dock-panel.bulk-panel')
         heading = dock.get_by_role('heading', name='Preview — nothing saved yet')

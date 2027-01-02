@@ -102,9 +102,8 @@ def test_a_press_let_go_over_another_rotas_same_button_does_nothing_and_says_so(
         w = h.shift(h.workspace(name))['workspace']
         rotas.append(h.lifecycle(w, 'submit' if stage == 'submitted' else 'validate')['workspace'])
     a, b = rotas
-    context, page = sign_in(browser, live_server, role)
+    context, page = sign_in(browser, live_server, role, route=WEEK.format(a['id']))
     try:
-        navigate(page, WEEK.format(a['id']))
         press = page.get_by_role('button', name=words, exact=True)
         expect(press).to_be_enabled()
         old, x, y = pressed(page, press)

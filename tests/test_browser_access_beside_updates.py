@@ -20,12 +20,17 @@ HOLD_STEP = """async reasons => {const {addStepHold} = await import(document.que
     for (const reason of reasons) addStepHold(document.querySelector('.rota-decisions [data-rota-step]'), reason, {why: 'Waits: ' + reason, shown: true});}"""
 
 
-def draft(h, page):
-    w = h.shift(h.workspace('Draft rota'), at(6), at(6, 12), people=[h.seed['people'][0]])['workspace']
-    navigate(page, f"schedule/week/2026-10-06?edit={w['id']}")
+def _draft_rota(h):
+    return h.shift(h.workspace('Draft rota'), at(6), at(6, 12), people=[h.seed['people'][0]])['workspace']
+
+
+def _open_draft(browser, live_server, h, *roles):
+    w = _draft_rota(h)
+    reader = Reader(browser, live_server, h, *roles, route=f"schedule/week/2026-10-06?edit={w['id']}")
+    page = reader.page
     expect(page.locator('.rota-decisions [data-rota-step]')).to_be_visible()
     reads_settled(page)
-    return w
+    return reader, page, w
 
 
 def without(page, role):
@@ -53,9 +58,7 @@ def own_leave(page, h):
 
 def test_no_reason_that_holds_submit_holds_a_lost_role(browser, live_server, h):
     """All of them at once, and a save of the person's own unanswered throughout."""
-    reader = Reader(browser, live_server, h, 'staff', 'coordinator', 'approver', 'auditor')
-    page = reader.page
-    draft(h, page)
+    reader, page, _ = _open_draft(browser, live_server, h, 'staff', 'coordinator', 'approver', 'auditor')
     submit, save = page.locator('.rota-decisions [data-rota-step]'), own_leave(page, h)
     page.evaluate(HOLD_STEP, HOLDS)
     assert set(submit.get_attribute('data-step-holds').split(',')) >= set(HOLDS)
@@ -73,9 +76,7 @@ def test_no_reason_that_holds_submit_holds_a_lost_role(browser, live_server, h):
 
 def test_an_undo_of_the_draft_under_way_never_holds_a_lost_role(browser, live_server, h):
     """The page starts again, so the reply itself is dropped; how the save ended is still said, once."""
-    reader = Reader(browser, live_server, h, 'staff', 'coordinator', 'auditor')
-    page = reader.page
-    draft(h, page)
+    reader, page, _ = _open_draft(browser, live_server, h, 'staff', 'coordinator', 'auditor')
 
     def undo():
         page.locator('.planner-bar').get_by_role('button', name=re.compile('^Undo')).first.click()
@@ -95,9 +96,7 @@ def test_a_lost_role_beside_a_colleagues_change(browser, live_server, h, heard):
     """`waiting`: the change is kept while someone types; the draw for the roles left shows it. `being read`: the account
     was answered before the role went, and lands after the draw: it never comes back. `refused`: the lists are refused after
     it: a refusal for the old account is not shown on the new page."""
-    reader = Reader(browser, live_server, h, 'staff', 'coordinator', 'approver')
-    page = reader.page
-    draft(h, page)
+    reader, page, _ = _open_draft(browser, live_server, h, 'staff', 'coordinator', 'approver')
     if heard == 'waiting':
         page.evaluate("document.querySelector('#main').prepend(Object.assign(document.createElement('input'), {id: 'typing'}))")
         page.locator('#typing').focus()
@@ -133,9 +132,7 @@ def test_a_lost_role_beside_a_colleagues_change(browser, live_server, h, heard):
 @pytest.mark.parametrize('role', ['approver', 'coordinator'])
 def test_a_lost_role_beside_an_own_save_that_moved_the_inputs(browser, live_server, h, role):
     """The server has saved it, and says so only once the page is drawn for the roles left: that reply brings nothing back."""
-    reader = Reader(browser, live_server, h, 'staff', 'coordinator', 'approver', 'auditor')
-    page = reader.page
-    draft(h, page)
+    reader, page, _ = _open_draft(browser, live_server, h, 'staff', 'coordinator', 'approver', 'auditor')
     keep_messages(page)
     save = own_leave(page, h)
     reply = route_fetch(save)
@@ -152,9 +149,7 @@ def test_a_lost_role_beside_an_own_save_that_moved_the_inputs(browser, live_serv
 def test_an_unconfirmed_save_is_still_said_and_checked_after_a_lost_role(browser, live_server, h):
     """"Check the rota" is pressed, the role goes, and the rota is answered after the page was drawn again. That answer is
     no reading of the new page: it still says the save is unconfirmed and offers the check, which then works."""
-    reader = Reader(browser, live_server, h, 'staff', 'coordinator', 'approver')
-    page = reader.page
-    w = draft(h, page)
+    reader, page, w = _open_draft(browser, live_server, h, 'staff', 'coordinator', 'approver')
     page.evaluate("""async id => {const {beginSaveHold} = await import(document.querySelector('script[type=module]').src.replace(/[^/]*$/, 'api.js'));
         beginSaveHold('shift.update', [id]).unconfirm();}""", w['id'])
     check = page.locator('.planner-bar .check-rota-btn')
@@ -180,12 +175,10 @@ def test_an_unconfirmed_save_is_still_said_and_checked_after_a_lost_role(browser
 @pytest.mark.parametrize('role', ['approver', 'coordinator'])
 def test_a_lost_role_before_a_linked_session_opens(browser, live_server, h, role):
     """The rota is drawn and its session is about to open. The draw for the roles left opens it, with only their actions."""
-    reader = Reader(browser, live_server, h, 'staff', 'coordinator', 'approver', 'auditor')
-    page = reader.page
-    w = h.shift(h.workspace('Draft rota'), at(6), at(6, 12), people=[h.seed['people'][0]])['workspace']
+    w = _draft_rota(h)
     shift = h.detail(w)['shifts'][0]['id']
-    reader.context.add_init_script(FRAMES)
-    page.reload()
+    reader = Reader(browser, live_server, h, 'staff', 'coordinator', 'approver', 'auditor', init_scripts=(FRAMES,))
+    page = reader.page
     expect(page.locator('#main')).to_have_attribute('data-loaded-view', 'home', timeout=RELOADED)
     reads_settled(page)
     page.evaluate('() => {frames_.hold = true}')
@@ -217,13 +210,12 @@ def test_how_a_save_ended_is_said_once_in_every_order(browser, live_server, h, e
     """An own save meets the withdrawal. `auditor`: the page stays and is drawn again, with the save's own message.
     `nothing`: the app starts again, and says how the save ended once the new page stands."""
     day = published(h)[0].isoformat()
-    reader = Reader(browser, live_server, h, *['staff', 'coordinator'] + (['auditor'] if kept == 'auditor' else []))
+    route = f'schedule/week/{day}?edit=none'
+    reader = Reader(browser, live_server, h, *['staff', 'coordinator'] + (['auditor'] if kept == 'auditor' else []),
+                    route=route, init_scripts=(PULSES, GATE, KEEP_MESSAGES))
     page = reader.page
-    for script in (PULSES, GATE, KEEP_MESSAGES):
-        reader.context.add_init_script(script)
-    page.reload()
     page.wait_for_function('() => window.live.seen.length > 0')
-    show(page, f'schedule/week/{day}?edit=none')
+    show(page, route)
     expect(duty(page, h, 0)).to_have_count(1)
     reads_settled(page)
 
@@ -279,10 +271,9 @@ def test_how_a_save_ended_is_said_once_in_every_order(browser, live_server, h, e
 def test_a_message_waiting_for_its_page_gives_up_its_undo_with_the_role(browser, live_server, h):
     """The save is answered while the page is being read again, so its message waits for that page (#5136); the coordinator
     role goes meanwhile. The message is still said, once, without the Undo that is no longer theirs."""
-    reader = Reader(browser, live_server, h, 'staff', 'coordinator', 'auditor')
-    page = reader.page
     w = h.workspace('Draft rota')
-    navigate(page, 'schedule/week/2026-10-06?edit=none')
+    reader = Reader(browser, live_server, h, 'staff', 'coordinator', 'auditor', route='schedule/week/2026-10-06?edit=none')
+    page = reader.page
     keep_messages(page)
     reads_settled(page)
     lists = []
@@ -307,10 +298,10 @@ def test_a_change_waiting_behind_another_is_said_after_a_lost_role(browser, live
     """Two changes to one rota: the first is saved but not answered, the second waits for it. `nothing`: the app starts
     again, the second is never sent, and one sentence says how both ended. `auditor`: the page stays, the second is
     sent then and refused for the role that is gone, and both are answered."""
-    reader = Reader(browser, live_server, h, *['staff', 'coordinator'] + (['auditor'] if kept == 'auditor' else []))
-    page = reader.page
     w = h.workspace('Draft rota')
-    navigate(page, 'schedule/week/2026-10-06?edit=none')
+    reader = Reader(browser, live_server, h, *['staff', 'coordinator'] + (['auditor'] if kept == 'auditor' else []),
+                    route='schedule/week/2026-10-06?edit=none')
+    page = reader.page
     keep_messages(page)
     reads_settled(page)
     asked = []

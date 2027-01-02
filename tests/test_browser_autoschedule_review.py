@@ -33,9 +33,7 @@ NARROW = {'width': 1024, 'height': 900}  # the panel stacks under the schedule
 
 
 def _open(browser, server, h, w, view, scheme):
-    context, page = sign_in(browser, server, 'coordinator', viewport=view)
-    page.emulate_media(color_scheme=scheme)
-    open_rota(page, w['id'])
+    context, page = sign_in(browser, server, 'coordinator', viewport=view, color_scheme=scheme, route=f"planner/{w['id']}")
     open_scheduling(page)
     return context, page, page.locator('#auto-panel')
 
@@ -297,9 +295,8 @@ def test_admin_creates_moves_schedules_and_publishes_rota(browser, cp_server, h)
     clinic = next(s['name'] for s in h.get('admin', '/api/catalogues')['services'] if s['id'] == h.seed['services'][0])
     name = 'Admin schedule chain'
     first, original_day, moved_day, last = '2026-10-04', '2026-10-05', '2026-10-06', '2026-10-10'
-    context, page = sign_in(browser, cp_server, 'admin', viewport=DESKTOP)
+    context, page = sign_in(browser, cp_server, 'admin', viewport=DESKTOP, route=f'schedule/week/{first}?edit=none')
     try:
-        navigate(page, f'schedule/week/{first}?edit=none')
         main = page.get_by_role('main')
         page.get_by_role('button', name='New rota', exact=True).click()
         form = page.get_by_role('dialog', name='New rota', exact=True)
@@ -649,9 +646,8 @@ def test_run_priorities_link_to_the_fair_share_rule(browser, cp_server, h):
 
 def test_run_priorities_are_presets_and_scoring_lives_in_configuration(browser, cp_server, h):
     w = h.shift(h.workspace('FM presets only'), people=[])['workspace']
-    context, page = sign_in(browser, cp_server, 'admin', viewport=DESKTOP)
+    context, page = sign_in(browser, cp_server, 'admin', viewport=DESKTOP, route=f"planner/{w['id']}")
     try:
-        open_rota(page, w['id'])
         open_scheduling(page)
         panel = page.locator('#auto-panel')
         expect(panel.get_by_role('radiogroup', name='Priorities').get_by_role('radio')).to_have_count(len(GENERATION_WEIGHT_PRESETS))
@@ -733,9 +729,8 @@ def test_derived_shortfalls_are_said_inside_the_one_coverage_gap(browser, live_s
     w = h.lifecycle(w, 'validate')['workspace']
     codes = [f['code'] for f in w['validation']['findings']]
     assert 'COVERAGE_GAP' in codes and 'COVERAGE_TARGET' not in codes
-    context, page = sign_in(browser, live_server, 'coordinator')
+    context, page = sign_in(browser, live_server, 'coordinator', route=f'schedule/issues?draft={w["id"]}&view=checks')
     try:
-        navigate(page, f'schedule/issues?draft={w["id"]}&view=checks')
         main = page.locator('#main')
         expect(main.locator('tbody tr[data-row]')).to_have_count(1)
         expect(main.locator('tbody tr[data-row]')).to_contain_text('Also below the preferred 3')
@@ -861,11 +856,11 @@ def test_assignment_hover_card_leads_with_facts_and_one_rules_line(browser, live
     """SI-03/SI-04/SI-46/LIVE-40/SI-02/SI-09: a name's card says who, their hours and rest, and the rules in one line from the
     rota check, without reading the session's rules on hover; the score effect is read only after the pointer rests."""
     w = h.shift(h.workspace('FM hover facts'))['workspace']
-    context, page = sign_in(browser, live_server, 'coordinator', viewport=DESKTOP)
     reads = []
-    page.on('request', lambda r: reads.append(r.url) if re.search(r'/shifts/[^/]+/rules$|/api/planner/why$', r.url) else None)
+    context, page = sign_in(
+        browser, live_server, 'coordinator', viewport=DESKTOP, route=f"planner/{w['id']}",
+        on_page=lambda p: p.on('request', lambda r: reads.append(r.url) if re.search(r'/shifts/[^/]+/rules$|/api/planner/why$', r.url) else None))
     try:
-        open_rota(page, w['id'])
         chips = page.locator('.pchip:not(.gap)')
         chips.first.click()
         session = page.locator('.wk-panel')
@@ -931,10 +926,9 @@ def test_resolve_issues_offers_only_what_the_selection_allows(browser, live_serv
     the Rule column is hidden while no issue names a rule. No pills repeat the reasons."""
     view, scheme = DESKTOP, 'light'
     w = h.lifecycle(h.shift(h.workspace('FM issue actions'), people=[])['workspace'], 'validate')['workspace']
-    context, page = sign_in(browser, live_server, 'coordinator', viewport=view)
-    page.emulate_media(color_scheme=scheme)
+    context, page = sign_in(browser, live_server, 'coordinator', viewport=view, color_scheme=scheme,
+                            route=f'schedule/issues?draft={w["id"]}&view=checks')
     try:
-        navigate(page, f'schedule/issues?draft={w["id"]}&view=checks')
         main = page.locator('#main')
         expect(main.get_by_role('heading', name=re.compile('^All checks'))).to_be_visible()
         expect(main.locator('.issues-counts')).to_have_text(re.compile(r'^\d+ open · 0 resolved$'))
@@ -966,11 +960,9 @@ def test_one_press_is_one_run_row_and_a_queued_run_says_queued(browser, cp_serve
     process_one(h.app.state.engine)
     w = h.detail(w)['workspace']
     h.command('coordinator', 'job.create', {'workspace_id': w['id'], 'kind': 'generation'}, revision=w['revision'])
-    context, page = sign_in(browser, cp_server, 'coordinator', viewport=view)
-    page.emulate_media(color_scheme=scheme)
+    context, page = sign_in(browser, cp_server, 'coordinator', viewport=view, color_scheme=scheme, route=f"planner/{w['id']}")
     panel = page.locator('#auto-panel')
     try:
-        open_rota(page, w['id'])
         expect(panel).to_be_visible()  # a run going opens the panel
         expect(panel.locator('.run-list li').first.locator('.badge')).to_have_text('Queued')
         expect(panel.locator('.auto-head small')).to_have_text(re.compile(r'^FM queued label( · queued)?$'))
@@ -991,11 +983,10 @@ def test_a_check_older_than_the_rota_says_so_and_is_asked_again(browser, cp_serv
         process_one(h.app.state.engine)
         if day:
             h.shift(h.detail(w)['workspace'], f'2026-10-0{day}T08:00:00+02:00', f'2026-10-0{day}T12:00:00+02:00', people=[])
-    context, page = sign_in(browser, cp_server, 'coordinator', viewport=DESKTOP)
+    context, page = sign_in(browser, cp_server, 'coordinator', viewport=DESKTOP, route=f"planner/{w['id']}")
     dialog = page.get_by_role('dialog', name='Full rota check results')
     changed = dialog.get_by_text('Changed since this check.')
     try:
-        open_rota(page, w['id'])
         open_scheduling(page)
         checks = page.locator('#auto-panel .run-list').get_by_role('button', name=re.compile('^Review '))
         checks.first.click()

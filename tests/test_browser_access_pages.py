@@ -32,13 +32,13 @@ def access_scenario(h, roles):
 
 class Reader:
     """Someone with `roles`, on their own page; `lose` takes roles away through another session on the live server."""
-    def __init__(self, browser, origin, h, *roles, seeded_setup: bool = False):
+    def __init__(self, browser, origin, h, *roles, seeded_setup: bool = False, route=None, init_scripts=()):
         roles = tuple(roles)
         self.who = access_scenario(h, roles) if seeded_setup else identity(h, 'changing-reader', list(roles), person=h.seed['people'][1])
         self.h = h
         self.held = {role: binding(h, self.who, role) for role in roles}
         self.admin = Other(browser, origin, 'admin')
-        self.context, self.page = sign_in(browser, origin, 'changing-reader', viewport=WIDE)
+        self.context, self.page = sign_in(browser, origin, 'changing-reader', viewport=WIDE, route=route, init_scripts=init_scripts)
 
     def lose(self, *roles):
         for role in roles:
@@ -59,8 +59,7 @@ PAGES = {'home': 'coordinator', 'people': 'coordinator', 'configuration': 'coord
 
 @pytest.mark.parametrize('address', PAGES)
 def test_a_page_goes_with_the_role_that_showed_it(browser, live_server, h, address):
-    reader = Reader(browser, live_server, h, 'staff', PAGES[address], seeded_setup=True)
-    navigate(reader.page, address)
+    reader = Reader(browser, live_server, h, 'staff', PAGES[address], seeded_setup=True, route=address)
     hold(reader.page)
     reader.lose(PAGES[address])
     expect(reader.page.locator('[data-before], .popover')).to_have_count(0)
@@ -68,9 +67,8 @@ def test_a_page_goes_with_the_role_that_showed_it(browser, live_server, h, addre
 
 
 def test_a_focused_search_never_keeps_the_people_list(browser, live_server, h):
-    reader = Reader(browser, live_server, h, 'staff', 'coordinator', seeded_setup=True)
+    reader = Reader(browser, live_server, h, 'staff', 'coordinator', seeded_setup=True, route='people')
     page = reader.page
-    navigate(page, 'people')
     page.locator('#main input[type=search]').first.fill('Staff')
     page.evaluate("document.querySelector('#main').firstElementChild.dataset.before = ''")
     reader.lose('coordinator')
@@ -80,7 +78,7 @@ def test_a_focused_search_never_keeps_the_people_list(browser, live_server, h):
 @pytest.mark.parametrize('open_', ['duty', 'export', 'form'])
 def test_a_role_that_still_reads_the_rota_keeps_it(browser, live_server, h, open_):
     """Coordinator to auditor: the published rota, its panel and its export stay; what only a coordinator edits closes."""
-    reader = Reader(browser, live_server, h, 'staff', 'coordinator', 'auditor', seeded_setup=True)
+    reader = Reader(browser, live_server, h, 'staff', 'coordinator', 'auditor', seeded_setup=True, route='schedule/week/2026-10-06?edit=none')
     page = reader.page
     week(page, h)
     page.evaluate("""chip => {window.emptied = 0; new MutationObserver(() => {
@@ -133,7 +131,7 @@ def keep_messages(page):
 def test_a_lost_role_is_drawn_before_anything_under_way_ends(browser, live_server, h, busy):
     """Nothing holds the draw for the roles left: not the person's own save (unanswered here until the page is drawn), nor
     someone typing. The save's answer is said once, afterwards."""
-    reader = Reader(browser, live_server, h, 'staff', 'coordinator', 'auditor', seeded_setup=True)
+    reader = Reader(browser, live_server, h, 'staff', 'coordinator', 'auditor', seeded_setup=True, route='schedule/week/2026-10-06?edit=none')
     page = reader.page
     week(page, h)
     keep_messages(page)
@@ -181,7 +179,7 @@ def test_a_lost_role_is_drawn_before_anything_under_way_ends(browser, live_serve
 
 def test_a_lost_role_is_drawn_under_an_open_menu(browser, live_server, h):
     """A coordinator who also approved: no page or window needs the approver role alone, and still nothing waits."""
-    reader = Reader(browser, live_server, h, 'staff', 'coordinator', 'approver', seeded_setup=True)
+    reader = Reader(browser, live_server, h, 'staff', 'coordinator', 'approver', seeded_setup=True, route='schedule/week/2026-10-06?edit=none')
     page = reader.page
     week(page, h)
     reads_settled(page)
@@ -200,7 +198,7 @@ SESSIONS = '**/api/schedule/sessions?*'  # what every draw of the week waits for
 def test_the_page_kept_for_new_roles_can_be_used_again(browser, live_server, h, order):
     """While the page is drawn for the new roles the old one stays, not to be used. A quiet redraw of the page's own meets
     that draw, before or after it, and the reader has opened the account menu: the page never stays unusable."""
-    reader = Reader(browser, live_server, h, 'staff', 'coordinator', 'auditor', seeded_setup=True)
+    reader = Reader(browser, live_server, h, 'staff', 'coordinator', 'auditor', seeded_setup=True, route='schedule/week/2026-10-06?edit=none')
     page = reader.page
     week(page, h)
     reads_settled(page)
@@ -245,9 +243,8 @@ def test_the_page_kept_for_new_roles_can_be_used_again(browser, live_server, h, 
 def test_a_draft_closes_with_the_role_that_edits_it(browser, live_server, h, kept):
     """Staff read no draft; an auditor still reads it, without anything to edit it with."""
     w = h.shift(h.workspace('Draft rota'), at(6), at(6, 12), people=[h.seed['people'][0]])['workspace']
-    reader = Reader(browser, live_server, h, kept, 'coordinator')
+    reader = Reader(browser, live_server, h, kept, 'coordinator', route=f"schedule/week/2026-10-06?edit={w['id']}")
     page, chip, add = reader.page, draft_chip(h.seed['people'][0]), re.compile('^Add session')
-    navigate(page, f"schedule/week/2026-10-06?edit={w['id']}")
     expect(page.locator(chip).first).to_be_visible()
     expect(page.get_by_role('button', name=add).first).to_be_visible()
     hold(page)
@@ -297,7 +294,7 @@ def started_elsewhere(page, h):
 def test_another_department_starts_the_page_again(browser, live_server, h, open_):
     """The same browser signs in to another department in a second tab: the first tab's live stream then answers for that
     department, and everything of the first one goes before anything of the second is drawn."""
-    reader = Reader(browser, live_server, h, 'staff', 'coordinator', seeded_setup=True)
+    reader = Reader(browser, live_server, h, 'staff', 'coordinator', seeded_setup=True, route='schedule/week/2026-10-06?edit=none')
     other = second_department(h)
     add_role(h, reader.who, other)
     page = reader.page
@@ -346,9 +343,8 @@ def test_a_page_that_followed_a_check_still_learns_of_an_access_change(browser, 
 
 
 def test_a_form_of_other_people_gives_back_only_the_typed_words(browser, live_server, h):
-    reader = Reader(browser, live_server, h, 'staff', 'coordinator', seeded_setup=True)
+    reader = Reader(browser, live_server, h, 'staff', 'coordinator', seeded_setup=True, route='requests')
     page = reader.page
-    navigate(page, 'requests')
     form = new_request(page, 'Record leave')
     form.locator('textarea:visible').first.press_sequentially('Agreed by phone')
     assert 'Staff 01' in page.content()
@@ -362,7 +358,7 @@ def test_a_form_of_other_people_gives_back_only_the_typed_words(browser, live_se
 def test_a_page_signed_out_by_another_department_starts_again_when_it_is_used(browser, live_server, h):
     """The other order: a read of the page's own is refused before its stream learns of the other department. The page is
     covered by the sign-in at once, over an open form too; coming back to the tab starts it again for that department."""
-    reader = Reader(browser, live_server, h, 'staff', 'coordinator', seeded_setup=True)
+    reader = Reader(browser, live_server, h, 'staff', 'coordinator', seeded_setup=True, route='schedule/week/2026-10-06?edit=none')
     other = second_department(h)
     add_role(h, reader.who, other)
     page = reader.page

@@ -50,13 +50,11 @@ class Desk:
         for day in (5, 6, 7):
             rota = h.shift(rota, f'2026-10-0{day}T08:00:00+02:00', f'2026-10-0{day}T12:00:00+02:00')['workspace']
         self.id = rota['id']
-        self.context, self.page = sign_in(browser, live_server, 'coordinator', viewport={'width': 1440, 'height': 900})
-        self.other, self.colleague = sign_in(browser, live_server, 'second')
-        self.context.add_init_script(PULSES)
         self.reads, self.checks, self.keys = [], 0, []
-        self.page.on('request', self.sent)
-        self.page.reload()
-        open_rota(self.page, self.id)
+        self.context, self.page = sign_in(
+            browser, live_server, 'coordinator', viewport={'width': 1440, 'height': 900},
+            route=f'planner/{self.id}', init_scripts=(PULSES,), on_page=lambda p: p.on('request', self.sent))
+        self.other, self.colleague = sign_in(browser, live_server, 'second')
         self.page.wait_for_function('() => window.live.seen.length > 0', timeout=15_000)
         self.settle()
         expect(self.pill).to_have_count(1)
@@ -591,13 +589,12 @@ def test_ones_own_save_on_rules_or_people_is_read_once_more_at_most(browser, liv
     flag(h, legacy=False)
     if screen == 'rules':
         retirement_vote(h, v2_rule(h, 'duty_spacing', [line({'min': {'value': 11, 'level': 'mandatory'}})]), 'No longer needed')
-    context, page = sign_in(browser, live_server, 'approver' if screen == 'rules' else 'coordinator')
+    context, page = sign_in(
+        browser, live_server, 'approver' if screen == 'rules' else 'coordinator',
+        route='rules/duty_spacing' if screen == 'rules' else 'people', init_scripts=(PULSES,))
     reads = []
     try:
-        context.add_init_script(PULSES)
-        page.reload()
         if screen == 'rules':
-            navigate(page, 'rules/duty_spacing')
             rule_action(page, 'Retire rule')
             form, save = page.get_by_role('dialog', name=re.compile('^Retire ')), 'Retire rule'
             form.get_by_label('Reason', exact=True).fill('No longer needed')
@@ -667,12 +664,9 @@ def test_the_update_of_ones_own_save_does_not_draw_the_page_again(browser, live_
     else:
         change = CASES[kind](h, kind)
         role, path, send, args = change.role, '/api/commands', SEND, [kind.split(':')[0], change.payload, change.target, change.revision]
-    context, page = sign_in(browser, live_server, role)
+    context, page = sign_in(browser, live_server, role, route='people', init_scripts=(PULSES,))
     reads, key = [], None
     try:
-        context.add_init_script(PULSES)
-        page.reload()
-        navigate(page, 'people')
         page.wait_for_function('() => window.live.seen.length > 0', timeout=15_000)
         reads_settled(page)
         page.evaluate('() => {window.live.held = true;}')

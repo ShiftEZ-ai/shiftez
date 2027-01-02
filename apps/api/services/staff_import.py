@@ -63,7 +63,10 @@ def parse(text):
     # Excel in many locales saves "CSV" with semicolons (or tabs): the header row says which.
     header = text.split("\n", 1)[0]
     delimiter = next((d for d in ",;\t" if d in header), ",")
-    lines = list(csv.reader(io.StringIO(text, newline=""), delimiter=delimiter))
+    try:
+        lines = list(csv.reader(io.StringIO(text, newline=""), delimiter=delimiter, strict=True))
+    except csv.Error:
+        require(False, "MALFORMED_CSV", "Malformed CSV quoting")
     require(bool(lines), "EMPTY_IMPORT", "The file is empty")
     headers = [column(h) for h in lines[0]]
     named = [h for h in headers if h]

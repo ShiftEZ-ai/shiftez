@@ -4,6 +4,7 @@ import json
 
 import pytest
 
+from apps.api.errors import Problem
 from apps.api.services.staff_import import COLUMNS, parse, split, template_csv
 from tests.governance_support import identity, second_department
 
@@ -581,6 +582,12 @@ def test_template_and_parsing_are_forgiving_about_headers_but_not_unknown_column
     expected = [(2, {"display_name": "Alex", "clinics": "Minor injuries; Review"})]
     assert parse('﻿display_name;clinics\r\nAlex;"Minor injuries; Review"\r\n') == expected
     assert parse("display_name\tclinics\r\nAlex\tMinor injuries; Review\r\n") == expected
+
+
+def test_staff_import_rejects_malformed_quoted_csv():
+    with pytest.raises(Problem) as error:
+        parse('display_name,title\r\n"Synthetic person,Consultant\r\n')
+    assert error.value.code == "MALFORMED_CSV"
 
 
 def test_preview_matches_rows_and_reports_errors_per_cell(h):

@@ -147,6 +147,8 @@ export const DESCRIPTORS = {
     "notifications": "organisation",
     "oidc_flows": "platform",
     "operating_calendars": "organisation",
+    "organisation_closure_events": "organisation",
+    "organisation_closures": "organisation",
     "organisation_compliance_floors": "organisation",
     "organisation_feature_flags": "organisation",
     "organisation_policy_blueprints": "organisation",

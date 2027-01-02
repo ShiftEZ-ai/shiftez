@@ -319,11 +319,12 @@ def compact_reply(result):
 AUDIT_ENVELOPE_FIELDS = ('organisation_id', 'impersonator_id', 'support_grant_id', 'target_type', 'outcome',
                          'ip_address', 'user_agent', 'request_id', 'trace_id', 'schema_version',
                          'before_summary', 'after_summary')
+ORGANISATION_ACCESS_FIELDS = ('paused_at', 'paused_reason', 'pause_billed', 'closed_at', 'closed_reason')
 _RECORD_EXCLUSIONS = {
     'audit_events': AUDIT_ENVELOPE_FIELDS,
     'publications': ('calendar_lineage',),
     'push_subscription_versions': ('endpoint_ciphertext', 'endpoint_digest', 'p256dh_ciphertext', 'auth_ciphertext'),
-    'organisations': ('paused_at', 'paused_reason', 'pause_billed'),
+    'organisations': ORGANISATION_ACCESS_FIELDS,
     'jobs': ('resume_state', 'resume_checkpoint', 'read_metadata', 'result_summary', 'worker_id', 'supersedes'),
     'rotations': ('mentor_id',),
     'requests': ('private_undo_note',),

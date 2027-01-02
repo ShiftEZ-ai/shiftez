@@ -32,6 +32,7 @@ _COMMON_WRITER = (
            "/api/account-links/{token}", "/api/account/password", "/auth/oidc/department",
            "/auth/oidc/cancel", "/api/score-imports", "/api/score-imports/{import_id}/sources",
            "/api/billing/checkout", "/api/billing/checkout/refresh",
+           "/api/organisation/closure", "/api/organisation/closure/cancel", "/api/organisation/closure/export",
            "/api/billing/notices/{organisation_id}/{token}", "/api/organisation/compliance-floors",
            "/api/organisation/compliance-floors/{floor_id}/activate",
            "/api/organisation/compliance-floors/{floor_id}/retire",

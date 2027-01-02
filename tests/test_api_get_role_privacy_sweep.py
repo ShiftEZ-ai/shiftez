@@ -225,6 +225,7 @@ GET_EXPECTATIONS: dict[str, GetSpec] = {
     # Needs both the Admin and the Installation admin role; tests/test_organisation_settings.py opens it with both.
     "/api/organisation": GetSpec(frozenset(), denied_codes=dict.fromkeys(ALL, "ORGANISATION_ADMIN_REQUIRED")),
     "/api/organisation/members": GetSpec(frozenset(), denied_codes=dict.fromkeys(ALL, "ORGANISATION_ADMIN_REQUIRED")),
+    "/api/organisation/closure": GetSpec(frozenset(), denied_codes=dict.fromkeys(ALL, "ORGANISATION_ADMIN_REQUIRED")),
     "/api/organisation/compliance-floors": GetSpec(RULE_READ),
     "/api/organisation/policy-blueprints": GetSpec(RULE_READ),
     "/api/organisation/feature-flags": GetSpec(ADMIN | {"installation_admin"}),

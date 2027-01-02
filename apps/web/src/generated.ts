@@ -4588,6 +4588,21 @@ export type OpposingMaximum = {
   "text": string;
 };
 
+export type OrganisationClosureRequest = {
+  "reason": string;
+  "confirmation": true;
+};
+
+export type OrganisationClosureStatus = {
+  "organisation_id": string;
+  "state": "pending" | "cancelled" | "purging" | "purged" | "blocked";
+  "purge_at": string;
+  "retention_until": string;
+  "exported_at"?: string | null;
+  "purged_at"?: string | null;
+  "export_sha256"?: string | null;
+};
+
 export type OrganisationDepartment = {
   "id": string;
   "name": string;

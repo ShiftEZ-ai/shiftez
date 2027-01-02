@@ -96,6 +96,9 @@ def check_tables(tables, declarations):
             platform_links(name, table)
         exact(f"{name} stored formats", (c.name for c in table.c if isinstance(c.type, (JSON, LargeBinary))),
               declarations[name].stored.split())
+        secret_columns = declarations[name].secret_columns
+        if len(set(secret_columns)) != len(secret_columns) or not set(secret_columns) <= {c.name for c in table.c}:
+            raise ValueError(f"{name} secret columns: unknown or duplicate {secret_columns}")
 
 
 def symbol(node):

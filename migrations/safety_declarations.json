@@ -917,6 +917,11 @@
     "review": "Adds a display-only period list with an empty default for existing memberships and older writers. Previous readers ignore the new column.",
     "sha256": "0d1f25133b5d1b4620b7c9c667415a11a76063ef5d3ec6a2a3afd3a29dce3965"
   },
+  "0210_organisation_closure": {
+    "class": "destructive",
+    "sha256": "dd5219b7ceefaefe19dfd7befa97775a276f03e7bc5ab6836c0bd1c34afb90e8",
+    "review": "Adds forward-only organisation closure state, the nullable export artifact and append-only closure evidence. No existing rows are rewritten and no migration-time purge runs. Purge and retention expiry are disabled pending legal hold integration."
+  },
   "0228_series_selection": {
     "class": "additive",
     "sha256": "e08ac4492d9ed6c49b537096ba0c76ae85691f59c69b7e4833bc2dd5447fb17b",

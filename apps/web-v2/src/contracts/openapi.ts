@@ -238,6 +238,8 @@ export type OfferedFeature = { "description": string; "enabled": boolean; "flag_
 export type OpenPlaceLimitBlock = { "count": number; "name"?: string | null; "personal"?: boolean; "rule_id"?: string | null; };
 export type OpenPlaceLimitBlocks = { "eligible_people": number; "limits": Array<OpenPlaceLimitBlock>; };
 export type OpposingMaximum = { "amount": number; "ends_on": string; "line"?: number | null; "line_id"?: string | null; "metric": "duties" | "session_units" | "scheduled_hours" | "reserved_hours" | "workload_credit" | "training_credit" | "lead_turns" | "weekends"; "period_days": number; "periods"?: number; "rule_id"?: string | null; "rule_name"?: string | null; "slot"?: string | null; "starts_on": string; "text": string; };
+export type OrganisationClosureRequest = { "confirmation": true; "reason": string; };
+export type OrganisationClosureStatus = { "export_sha256"?: string | null; "exported_at"?: string | null; "organisation_id": string; "purge_at": string; "purged_at"?: string | null; "retention_until": string; "state": "pending" | "cancelled" | "purging" | "purged" | "blocked"; };
 export type OrganisationComplianceFloorInput = { "definition"?: { [key: string]: unknown; }; "ends_on"?: string | null; "kind": string; "name": string; "reason"?: string; "starts_on": string; };
 export type OrganisationDepartment = { "admins": Array<string>; "id": string; "name": string; "people": number; };
 export type OrganisationMember = { "disabled": boolean; "id": string; "name": string; "roles": Array<OrganisationMemberRole>; };
@@ -910,6 +912,16 @@ export interface ApiPaths {
   };
   "/api/organisation": {
     GET: { parameters: Array<{ [key: string]: unknown; }>; request: undefined; response: OrganisationOverview; };
+  };
+  "/api/organisation/closure": {
+    GET: { parameters: Array<{ [key: string]: unknown; }>; request: undefined; response: OrganisationClosureStatus | null; };
+    POST: { parameters: Array<{ [key: string]: unknown; }>; request: OrganisationClosureRequest; response: OrganisationClosureStatus | HTTPValidationError; };
+  };
+  "/api/organisation/closure/cancel": {
+    POST: { parameters: Array<{ [key: string]: unknown; }>; request: undefined; response: OrganisationClosureStatus; };
+  };
+  "/api/organisation/closure/export": {
+    POST: { parameters: Array<{ [key: string]: unknown; }>; request: undefined; response: undefined; };
   };
   "/api/organisation/compliance-floors": {
     GET: { parameters: Array<{ [key: string]: unknown; }>; request: undefined; response: undefined; };

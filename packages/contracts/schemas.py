@@ -10245,6 +10245,20 @@ class PlatformOrganisationChanged(Schema):
     one_time_link: str | None = None
 
 
+class OrganisationClosureStatus(Schema):
+    organisation_id: ID
+    state: Literal['pending', 'cancelled', 'purging', 'purged', 'blocked']
+    purge_at: AwareDatetime
+    retention_until: AwareDatetime
+    exported_at: AwareDatetime | None = None
+    purged_at: AwareDatetime | None = None
+    export_sha256: Annotated[str, StringConstraints(pattern=r'^[a-f0-9]{64}$')] | None = None
+
+
+class OrganisationClosureRequest(Decision):
+    confirmation: Literal[True]
+
+
 # hours: the longest an organisation can be asked for; pending_days: an unanswered request lapses after this.
 SUPPORT_LIMITS = {'hours': 72, 'pending_days': 7, 'rows': 50}
 SUPPORT_HOURS = [1, 4, 8, 24, 72]  # what the request form offers

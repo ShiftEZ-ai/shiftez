@@ -1563,11 +1563,15 @@ _SECRET_FIELD = re.compile(r"(^|_)(password|passwd|pass|passphrase|secret|token|
                            r"|credential|webhook_url)s?($|_(hash|ciphertext|value)$)")
 
 
+def secret_field(key):
+    return _SECRET_FIELD.search(re.sub(r"(?<=[a-z0-9])(?=[A-Z])", "_", str(key)).lower().replace('-', '_')) is not None
+
+
 def _secret_fields(value):
     """The names in a value, at any depth, that hold a secret; `clientSecret` is read as `client_secret`."""
     if isinstance(value, dict):
         for key, child in value.items():
-            if _SECRET_FIELD.search(re.sub(r"(?<=[a-z0-9])(?=[A-Z])", "_", str(key)).lower().replace('-', '_')):
+            if secret_field(key):
                 yield str(key)
             yield from _secret_fields(child)
     elif isinstance(value, (list, tuple)):

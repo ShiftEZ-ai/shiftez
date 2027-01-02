@@ -133874,6 +133874,106 @@
     "title": "OrganisationMembers",
     "type": "object"
   },
+  "OrganisationClosureRequest": {
+    "additionalProperties": false,
+    "properties": {
+      "reason": {
+        "maxLength": 500,
+        "minLength": 3,
+        "title": "Reason",
+        "type": "string"
+      },
+      "confirmation": {
+        "const": true,
+        "title": "Confirmation",
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "reason",
+      "confirmation"
+    ],
+    "title": "OrganisationClosureRequest",
+    "type": "object"
+  },
+  "OrganisationClosureStatus": {
+    "additionalProperties": false,
+    "properties": {
+      "organisation_id": {
+        "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+        "title": "Organisation Id",
+        "type": "string"
+      },
+      "state": {
+        "enum": [
+          "pending",
+          "cancelled",
+          "purging",
+          "purged",
+          "blocked"
+        ],
+        "title": "State",
+        "type": "string"
+      },
+      "purge_at": {
+        "format": "date-time",
+        "title": "Purge At",
+        "type": "string"
+      },
+      "retention_until": {
+        "format": "date-time",
+        "title": "Retention Until",
+        "type": "string"
+      },
+      "exported_at": {
+        "anyOf": [
+          {
+            "format": "date-time",
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Exported At"
+      },
+      "purged_at": {
+        "anyOf": [
+          {
+            "format": "date-time",
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Purged At"
+      },
+      "export_sha256": {
+        "anyOf": [
+          {
+            "pattern": "^[a-f0-9]{64}$",
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Export Sha256"
+      }
+    },
+    "required": [
+      "organisation_id",
+      "state",
+      "purge_at",
+      "retention_until"
+    ],
+    "title": "OrganisationClosureStatus",
+    "type": "object"
+  },
   "HierarchicalSettingInput": {
     "additionalProperties": false,
     "description": "A validated value at one node of the system configuration hierarchy.",
